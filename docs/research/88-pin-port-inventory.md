@@ -94093,3 +94093,48 @@ retries: none. slow-downs: one pass over the edges' and vertices' own records pe
 own-result check (no geometry read); Prove unchanged. sampled: none new. pin-shape: none.
 solidcore bugs: none (the pin's `unchecked_faces` lists a face whose net was not proved; this
 is that).
+## PF2995 as built (12-06, line-join-3): PF2957 slice 2, the crevice along two parallel cylinders is closed
+
+`scx_ssi::analytic::section::mouth::cylinders` answers two cylinders whose axes run parallel within the coincidence
+([`quadric::Parallel`]) and touch along a line, side by side or the smaller inside the larger, with depth within
+`(-zone, tol]`: two lines on the smaller cylinder where it stands the zone (less the axes' tilt reach) off the larger,
+clipped to both faces, `near` the zone. A tilt reach of half the zone or more leaves no mouth (as a plane's lean,
+PF2937). `scx-boolean` `mouth` reads such a pair as a crevice only (`two_cylinders`: a union's void between two
+solids, never a wall: parallel bores are not opened), with the larger cylinder standing for the plane
+(`flat_side`, B on equal radii) in `pinched_at`'s outside test and `opened_piece`. The slice 1 fix's
+`too_narrow` keeps a mouth no wider than twice the reach and the zone as the four-fin edge.
+
+Verdicts (main 7018aa75c1 / branch):
+
+- #21104 (`api_cases::a_cylinder_sunk_the_resolution_on_its_seam_unites`, plane and cylinder, a lens exactly the
+  resolution deep): builds, volume held, both orders / the same (no mouth: the lens is a crossing).
+- #18639 (`api_cases::a_box_face_a_hair_inside_a_cylinder_wall_unites_whole`, `radial_tie`): all ten unions build /
+  the same; `radial_tie`'s exact-resolution case keeps its four fins (slice 1's split).
+- acid-4 stage 4 (two r 5 cylinders at x 26 and 35.99999, overlap 1.0000000003e-5 in floats): main refuses the union
+  `Unsupported(NonManifold)`; the branch builds one solid at the exact union's volume within the recorded bound, both
+  orders (`line_join::acid_4_s_two_cylinders_overlapping_by_the_resolution_join_into_one_solid`). The pin probe of
+  the same pair at heights 10 and 20 builds (volume 2356.1944901923443, its lump count not read). In the acid run the pin fails stage 4
+  (its check fails, 3 bodies not 2; research 74).
+
+New in `tests/line_join.rs`: `two_cylinders_side_by_side_within_the_resolution_join_into_one_solid` (radii 5:5,
+0.1:10, 10:0.1, the smaller the shorter and the taller, g -1e-5..9e-6, both orders);
+`two_cylinders_the_resolution_apart_are_not_joined` (four fins, two solids); `two_cylinders_a_hair_under_the_resolution_apart_join_or_keep_their_line`
+(5:5, 0.1:10, 100:100, 1:100 at g = res - 1e-7..1e-10 and one float step, 100s touching; a rod in a bore the same:
+joined where the half-width exceeds 2e-5, else two solids, Radial-valid); `a_rod_in_a_bore_within_the_resolution_of_its_wall_joins_it_into_one_solid`
+(the internal case, r 2 in a bore of r 5, g -1e-5..9e-6); the acid-4 pair. None removed.
+
+Cost, instructions:u, one pinned core, best of 3, one union per process less the load-only run; two z cylinders of
+radius 5, h 10 and h 20 (the shorter inside the taller's heights), walls `g` apart; scx test binary with debug
+assertions off, pin release probe:
+
+| g | main 7018aa75c1 (two solids, four fins) | branch (one solid, closed) | pin ba1011fe0d (builds) |
+|---|---|---|---|
+| -5e-6 | 3.08M | 15.70M | 303.5M |
+| 0 | 2.28M | 14.99M | 283.7M |
+| 5e-6 | 2.69M | 22.59M | 305.1M |
+
+The branch is 5.1-8.4x main (main's is the four-fin answer, not the same work) and 0.05-0.07x the pin: a declared
+slow-down, the mouth's meet, as slice 1's.
+
+Check lines: sampled: none. retries: none. slow-downs: the closed two-cylinder union 5.1-8.4x main's four-fin union
+(0.05-0.07x the pin). pin-shape: none. solidcore bugs: none new. Ledger: no keys (beyond the pin).

@@ -11,6 +11,10 @@
 //! closed with a bound on the volume. Main built two lumps sharing an edge of four fins (valid
 //! only under `Contacts::Radial`); the pin builds two solids sharing nothing. A gap of exactly
 //! the resolution is not closed (clause (e)): the four-fin body as before.
+//!
+//! Two cylinders on parallel axes touching along a line (PF2995, PF2957 slice 2) are the same:
+//! side by side, or a rod lying in a block's bore against its wall, the crevice about the line
+//! is closed along the mouth on the smaller cylinder.
 
 #![allow(
     clippy::unwrap_used,
@@ -69,10 +73,14 @@ const R: f64 = 5.0;
 const H: f64 = 10.0;
 
 fn union(a: &Brep, b: &Brep) -> Brep {
+    run(a, b, BooleanOp::Union)
+}
+
+fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    boolean(a, b, BooleanOp::Union, &mut cx).unwrap().body
+    boolean(a, b, op, &mut cx).unwrap().body
 }
 
 fn contract(body: &Brep, contacts: Contacts) -> Result<(), String> {
@@ -265,6 +273,34 @@ fn a_cylinder_a_hair_under_the_resolution_off_a_face_joins_it_or_keeps_its_line(
     }
 }
 
+/// A cylinder of radius `r` on the z axis through `[x, 0]`, from `z` up by `h`.
+fn rod(x: f64, r: f64, z: f64, h: f64, doc: Document) -> Brep {
+    made::cylinder(
+        &frame([x, 0.0, z]),
+        Length::from_mm(r),
+        Length::from_mm(h),
+        &doc,
+    )
+    .unwrap()
+    .body
+}
+
+/// The area two circles of radii `r1` and `r2`, centres `d` apart, share.
+fn shared_area(r1: f64, r2: f64, d: f64) -> f64 {
+    use scx_num::fmath::acos;
+    if d >= r1 + r2 {
+        return 0.0;
+    }
+    if d <= (r1 - r2).abs() {
+        let r = r1.min(r2);
+        return core::f64::consts::PI * r * r;
+    }
+    // Each circle's segment past the radical line, `x` from its centre.
+    let segment = |r: f64, x: f64| r * r * acos(x / r) - x * ((r - x) * (r + x)).sqrt();
+    let x1 = (d * d + r1 * r1 - r2 * r2) / (2.0 * d);
+    segment(r1, x1) + segment(r2, d - x1)
+}
+
 /// Checks a joined union `body`: one manifold solid, every removal closed, its volume the
 /// exact `want` plus no more than the recorded bound.
 fn assert_joined(body: &Brep, want: f64, what: &str) {
@@ -283,4 +319,166 @@ fn assert_joined(body: &Brep, want: f64, what: &str) {
         got >= want - 1e-9 * want.max(1.0) && got <= want + bound + 1e-9 * want.max(1.0),
         "{what}: volume {got} against {want}, bound {bound}"
     );
+}
+
+/// Two cylinders side by side on parallel axes, their walls `g` apart (an overlap up to the
+/// resolution, a touch, a gap under it), radii 1:1 and 1:100 (PF2995): the crevice about the
+/// line is closed along the mouth on the smaller, one solid in both orders. The smaller is the
+/// shorter, standing inside the larger's heights, and the other way round: the mouth's lines
+/// end on the smaller's rims, or on the larger's.
+#[test]
+fn two_cylinders_side_by_side_within_the_resolution_join_into_one_solid() {
+    let doc = Document::default();
+    for (r1, r2) in [(5.0, 5.0), (0.1, 10.0), (10.0, 0.1)] {
+        for ((z1, h1), (z2, h2)) in [((0.0, 10.0), (-5.0, 20.0)), ((-5.0, 20.0), (0.0, 10.0))] {
+            for g in [-1e-5, -5e-6, 0.0, 5e-6, 9e-6] {
+                let d = r1 + r2 + g;
+                let a = rod(0.0, r1, z1, h1, doc);
+                let b = rod(d, r2, z2, h2, doc);
+                let shared = f64::min(z1 + h1, z2 + h2) - f64::max(z1, z2);
+                let pi = core::f64::consts::PI;
+                let want = pi * (r1 * r1 * h1 + r2 * r2 * h2) - shared_area(r1, r2, d) * shared;
+                for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
+                    let what = format!("r {r1}:{r2} h {h1}:{h2} g {g:e} {order}");
+                    assert_joined(&union(x, y), want, &what);
+                }
+            }
+        }
+    }
+}
+
+/// Gaps just under the resolution between two cylinders, beside each other and one inside the
+/// other (linejoin-review-1, as for a cylinder on a face): the mouth's half-width is
+/// `sqrt(2 k (res - g))`, `k` the radii's product over their sum (outside) or difference
+/// (inside). Wider than the coincidence and the zone together the crevice is closed, one
+/// solid; narrower it is no mouth and the four-fin edge of two solids stays (valid under
+/// `Contacts::Radial`), decided from the width. Radius 100 pairs also at an exact touch.
+#[test]
+fn two_cylinders_a_hair_under_the_resolution_apart_join_or_keep_their_line() {
+    let doc = Document::default();
+    let res = 1e-5;
+    let pi = core::f64::consts::PI;
+    let block = made::block(
+        &frame([-10.0, -10.0, 0.0]),
+        [20.0, 20.0, 20.0].map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let bored = run(&block, &rod(0.0, 5.0, -5.0, 30.0, doc), BooleanOp::Subtract);
+    for (r1, r2) in [(5.0, 5.0), (0.1, 10.0), (100.0, 100.0), (1.0, 100.0)] {
+        let mut gaps: Vec<(f64, String)> = [1e-7, 1e-8, 1e-9, 1e-10]
+            .into_iter()
+            .map(|s| (res - s, format!("res - {s:e}")))
+            .collect();
+        gaps.push((
+            ((r1 + r2) + res).next_down() - (r1 + r2),
+            "one step under".into(),
+        ));
+        if r2 == 100.0 {
+            gaps.push((0.0, "touch".into()));
+        }
+        for (g, label) in gaps {
+            let d = r1 + r2 + g;
+            let (a, b) = (rod(0.0, r1, 0.0, 10.0, doc), rod(d, r2, -5.0, 20.0, doc));
+            let want = pi * (r1 * r1 * 10.0 + r2 * r2 * 20.0) - shared_area(r1, r2, d) * 10.0;
+            let half = (2.0 * r1 * r2 / (r1 + r2) * (res - g)).sqrt();
+            for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
+                joined_or_line(
+                    &union(x, y),
+                    want,
+                    half > 2.0 * res,
+                    &format!("r {r1}:{r2} {label} {order}"),
+                );
+            }
+        }
+    }
+    for s in [1e-7, 1e-8, 1e-9, 1e-10] {
+        let g = res - s;
+        let d = 3.0 - g;
+        let inner = rod(d, 2.0, 5.0, 10.0, doc);
+        let want = 8000.0 - pi * 25.0 * 20.0 + shared_area(5.0, 2.0, d) * 10.0;
+        let half = (2.0 * 10.0 / 3.0 * s).sqrt();
+        for (x, y, order) in [(&bored, &inner, "a b"), (&inner, &bored, "b a")] {
+            joined_or_line(
+                &union(x, y),
+                want,
+                half > 2.0 * res,
+                &format!("bore res - {s:e} {order}"),
+            );
+        }
+    }
+}
+
+/// [`assert_joined`] where `joined`, else two solids at the line's four-fin edge, valid under
+/// `Contacts::Radial`, nothing removed.
+fn joined_or_line(body: &Brep, want: f64, joined: bool, what: &str) {
+    if joined {
+        assert_joined(body, want, what);
+    } else {
+        assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{what}");
+        contract(body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(body.removed().is_empty(), "{what}");
+    }
+}
+
+/// Acid-4 stage 4's pair: two cylinders of radius 5 at x 26 and 35.99999, both z -30 to 30,
+/// overlapping by the resolution as written (1.0000000003e-5 in floats). Main refused the
+/// union (`Unsupported(NonManifold)`); one solid now, in both orders.
+#[test]
+fn acid_4_s_two_cylinders_overlapping_by_the_resolution_join_into_one_solid() {
+    let doc = Document::default();
+    let (a, b) = (
+        rod(26.0, 5.0, -30.0, 60.0, doc),
+        rod(35.99999, 5.0, -30.0, 60.0, doc),
+    );
+    let want = core::f64::consts::PI * 25.0 * 120.0 - shared_area(5.0, 5.0, 35.99999 - 26.0) * 60.0;
+    for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
+        assert_joined(&union(x, y), want, order);
+    }
+}
+
+/// A gap of exactly the resolution between two cylinders is not closed (clause (e)): two
+/// solids sharing the line's edge of four fins, at the summed volume.
+#[test]
+fn two_cylinders_the_resolution_apart_are_not_joined() {
+    let doc = Document::default();
+    let (a, b) = (
+        rod(0.0, 5.0, 0.0, 10.0, doc),
+        rod(10.0 + 1e-5, 5.0, -5.0, 20.0, doc),
+    );
+    let body = union(&a, &b);
+    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2);
+    contract(&body, Contacts::Radial).unwrap();
+    assert!(body.removed().is_empty());
+    let want = core::f64::consts::PI * 25.0 * 30.0;
+    let got = volume(&body);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} against {want}");
+}
+
+/// A rod of radius 2 lying in a block's bore of radius 5 against its wall, `g` in from it
+/// (PF2995, one cylinder inside the other): the crevice between the rod and the bore's wall
+/// about the line is closed, one solid in both orders.
+#[test]
+fn a_rod_in_a_bore_within_the_resolution_of_its_wall_joins_it_into_one_solid() {
+    let doc = Document::default();
+    let block = made::block(
+        &frame([-10.0, -10.0, 0.0]),
+        [20.0, 20.0, 20.0].map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let bored = run(&block, &rod(0.0, 5.0, -5.0, 30.0, doc), BooleanOp::Subtract);
+    let pi = core::f64::consts::PI;
+    for g in [-1e-5, -5e-6, 0.0, 5e-6, 9e-6] {
+        let d = 3.0 - g;
+        let inner = rod(d, 2.0, 5.0, 10.0, doc);
+        // The rod's part in the bore, and the block less the bore.
+        let want = 8000.0 - pi * 25.0 * 20.0 + shared_area(5.0, 2.0, d) * 10.0;
+        for (x, y, order) in [(&bored, &inner, "a b"), (&inner, &bored, "b a")] {
+            let what = format!("g {g:e} {order}");
+            assert_joined(&union(x, y), want, &what);
+        }
+    }
 }

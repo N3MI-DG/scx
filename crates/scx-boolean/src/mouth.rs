@@ -40,6 +40,12 @@
 //! Gaps strictly under the zone, exact touches and overlaps up to the tolerance alike, as the
 //! mouth reads them. A ball's touch is the point weld's ([`crate::weld`]), not this.
 //!
+//! Two cylinders on parallel axes touching along a line within the zone (side by side, or a
+//! rod in a bore) leave the same crevice in a union (PF2995): their mouth is two lines on the
+//! smaller where the larger stands the zone off ([`scx_ssi::analytic::opened`]), the larger
+//! standing for the plane. Only the crevice is read for them: a wall between two parallel
+//! bores within the zone of each other is not opened here.
+//!
 //! The wall is read for both ways the surfaces could lie (the quadric short of the plane or
 //! past it), as the cells either side of the contact ([`crate::guard::slab`]): a wall in one
 //! of them is what the depth rule's one answer stands for. A cell of both operands' material
@@ -125,6 +131,32 @@ fn plane_and_quadric(a: &Surface, b: &Surface) -> bool {
     matches!((a, b), (Surface::Plane(_), q) | (q, Surface::Plane(_)) if quadric(q))
 }
 
+/// Whether the two surfaces are two cylinders (PF2995: their mouth closes a union's crevice).
+fn two_cylinders(a: &Surface, b: &Surface) -> bool {
+    matches!((a, b), (Surface::Cylinder(_), Surface::Cylinder(_)))
+}
+
+/// Whether the two surfaces have a mouth: a plane and a cylinder or sphere, or two cylinders.
+fn mouthed(a: &Surface, b: &Surface) -> bool {
+    plane_and_quadric(a, b) || two_cylinders(a, b)
+}
+
+/// The side whose surface stands for the plane of a mouth's pair, the one its lines stand the
+/// zone off: the plane, or of two cylinders the larger (`b`'s for equal radii, the lines lying
+/// on `a`'s, as [`scx_ssi::analytic::opened`] places them). `None` for any other pair.
+fn flat_side(a: &Surface, b: &Surface) -> Option<Side> {
+    match (a, b) {
+        (Surface::Plane(_), _) => Some(Side::A),
+        (_, Surface::Plane(_)) => Some(Side::B),
+        (Surface::Cylinder(ka), Surface::Cylinder(kb)) => Some(if kb.radius() < ka.radius() {
+            Side::A
+        } else {
+            Side::B
+        }),
+        _ => None,
+    }
+}
+
 /// What the contact of `faces` (`a`'s, then `b`'s) at `at`, a plane and a cylinder or sphere
 /// tangent there, pinches under `pinch` (module docs): a wall between two voids, a union's
 /// crevice, or nothing (`None`).
@@ -144,20 +176,23 @@ fn pinched_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Pinched>, BooleanError> {
-    if !plane_and_quadric(fa.surface(), fb.surface()) {
+    if !mouthed(fa.surface(), fb.surface()) {
         return Ok(None);
     }
+    let cyls = two_cylinders(fa.surface(), fb.surface());
     let cells = Labels::PLAIN.face_cells(ops.a, fa.id())?;
     let b_back = material_back(ops.b, fb.id())?;
     // PF2957: a union's crevice along a cylinder's line on a plane (a void between two solids,
     // thinner than the resolution) is the wall's twin: closed along the same mouth.
     // perf: a closed crevice pays the mouth's meet as an opened wall does: the line-join union
-    // is 4.4-4.6x main's four-fin answer, 0.5x the pin's (88, PF2957 slice 1).
+    // is 4.4-4.6x main's four-fin answer, 0.5x the pin's (88, PF2957 slice 1); two r 5
+    // cylinders side by side 5.0-8.4x main's, 0.05-0.07x the pin's (88, PF2995).
     let line = matches!(fa.surface(), Surface::Cylinder(_))
         || matches!(fb.surface(), Surface::Cylinder(_));
     let walled = |s: f64, toward: bool| {
         let [below, between, above] = slab(Labels::PLAIN, cells, b_back, s, toward);
-        let wall = pinch.solid(between)
+        let wall = !cyls
+            && pinch.solid(between)
             && between.bits().is_power_of_two()
             && !pinch.solid(below)
             && !pinch.solid(above);
@@ -194,9 +229,11 @@ fn pinched_at(
     let toward = na.dot(nb) > 0.0;
     // The cell between lies outside the quadric, where the surfaces part both ways from the
     // contact (a wall); inside it, it is the quadric's cap past the plane, a lump of its own.
-    // `a`'s surface stands at 0 along `na`, `b`'s at `s`.
+    // Of two cylinders the smaller is the quadric (the cell is outside both side by side,
+    // inside the larger's bore). `a`'s surface stands at 0 along `na`, `b`'s at `s`.
+    let quadric_a = flat_side(fa.surface(), fb.surface()) != Some(Side::A);
     let outside = |s: f64| match (outward(fa.surface(), at), outward(fb.surface(), at)) {
-        (Some(out), _) => s * na.dot(out) > 0.0,
+        (Some(out), _) if quadric_a => s * na.dot(out) > 0.0,
         (_, Some(out)) => s * na.dot(out) < 0.0,
         _ => false,
     };
@@ -343,7 +380,8 @@ fn mouth_on_faces(
 /// between two voids under `pinch`: the stages are then asked again with it, so that pair is
 /// answered by its mouth ([`open`]).
 ///
-/// Its work is two feet per tangent contact of a plane and a cylinder or sphere.
+/// Its work is two feet per tangent contact of a plane and a cylinder or sphere, or of two
+/// cylinders.
 ///
 /// # Errors
 ///
@@ -436,7 +474,7 @@ pub(crate) fn open(
     stop: &Stop,
 ) -> Result<(Closed<Intersection>, Answer), BooleanError> {
     let [fa, fb] = faces;
-    if !plane_and_quadric(fa.surface(), fb.surface()) {
+    if !mouthed(fa.surface(), fb.surface()) {
         return Ok((answer, Answer::Given));
     }
     let Some(at) = tangent_at(&answer) else {
@@ -673,7 +711,8 @@ pub(crate) fn drop_lying(ops: Operands<'_>, ff: &mut FaceFace) {
     });
 }
 
-/// The pair `ff` opened ([`FaceFace::opened`]) whose plane `side`'s face `of` is, where its
+/// The pair `ff` opened ([`FaceFace::opened`]) whose plane (or larger of two cylinders,
+/// PF2995) `side`'s face `of` is, where its
 /// piece `f` (one the selection leaves out) runs along one of that pair's mouth edges, with an
 /// upper bound on the piece's area ([`crate::removed::area_over`] its uv box): the plane's
 /// side of the wall the mouth opened (PF2786), which the mouth's edges alone cut there (the
@@ -681,6 +720,7 @@ pub(crate) fn drop_lying(ops: Operands<'_>, ff: &mut FaceFace) {
 ///
 /// Its work is nothing where `ff` opened no pair; else a walk over the piece's boundary uses.
 pub(crate) fn opened_piece(
+    ops: Operands<'_>,
     ff: &FaceFace,
     m: &crate::imprint::Imprint,
     side: Side,
@@ -695,7 +735,10 @@ pub(crate) fn opened_piece(
         Side::A => p[0] == of,
         Side::B => p[1] == of,
     })?;
-    if !matches!(face.surface(), Surface::Plane(_)) {
+    let (Some(pa), Some(pb)) = (ops.a.face(pair[0]), ops.b.face(pair[1])) else {
+        return None;
+    };
+    if flat_side(pa.surface(), pb.surface()) != Some(side) {
         return None;
     }
     let edges: Vec<scx_brep::EdgeId> = ff

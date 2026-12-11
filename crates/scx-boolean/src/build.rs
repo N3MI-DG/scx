@@ -559,7 +559,7 @@ fn selected(
             // is, whether stage 5 read it as lying on the other face or not: a hole tilted a
             // hair into a wall's side passes the plane, so the piece between its mouth's
             // lines is not `On`, and the split the opening made went unseen.
-            let mouth = crate::mouth::opened_piece(ff, &m, side, of, f);
+            let mouth = crate::mouth::opened_piece(ops, ff, &m, side, of, f);
             let solid = match (c, sides) {
                 (Class::On { .. }, Some(sides)) => Some((rule.solid)(sides[0])),
                 _ => mouth.filter(|_| !unites).map(|_| false),
