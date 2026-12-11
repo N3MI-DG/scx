@@ -94138,3 +94138,29 @@ slow-down, the mouth's meet, as slice 1's.
 
 Check lines: sampled: none. retries: none. slow-downs: the closed two-cylinder union 5.1-8.4x main's four-fin union
 (0.05-0.07x the pin). pin-shape: none. solidcore bugs: none new. Ledger: no keys (beyond the pin).
+
+Re-expected tests (line-join-4, Brett's Q4-A and sub-resolution ruling (a): a union's crevice thinner than the
+resolution is closed; the shared volume checks widened by the recorded removal bound only):
+
+- `tangent::parallel_cylinders_touching_along_{a_whole,part_of_a}_ruling` (now `..._unite_closed_into_one`): union
+  edges of four fins 1 -> 0.
+- `drum::a_column_touching_both_channel_walls` (now `..._closes_both_crevices_wherever_the_seams_lie`): two four-fin
+  edges -> one manifold solid.
+- `ops_cases::two_large_cylinders_touching_along_a_line` (now `..._unite_to_one_solid`),
+  `two_cylinders_overlapping_by_up_to_the_tolerance` (now `..._unite_closed_into_one`),
+  `cylinders_overlapping_by_about_the_tolerance`, and the union rows of `parallel_holes_a_hair_less_than_tangent`
+  (and `_whole`): 2 solids -> 1; the cut rows unchanged (walls between parallel bores are not opened).
+- `given::an_edge_on_a_tangent_wall_gives_the_same_answer`, `zone_apart::two_pins_a_zone_apart_join_a_plate`: the
+  volume read to the closed form plus the recorded bound (up to 1.1e-9).
+- `replace::a_bottom_moved_past_three_pins_touching_in_a_row_builds_to_its_closed_form`: the pins join into one foot,
+  the bottom's loops no longer touch (`Some(true)` -> `None`); the touching loops are kept covered by the new
+  `a_bottom_moved_past_two_ribs_touching_at_a_corner_builds_to_its_closed_form`.
+
+Regression closed by PF3009 (line-join-5, 12-12): after the pins join, `replace` d = 0.07 answered
+`Defect(Pcurves(OffSurface { miss: 1.0000000000010001e-5 }))`: the kept mouth line, placed exactly the zone off the
+next pin, evaluates a hair past its record of the zone. PF3009 (in main) gives such a kept edge a fresh certified
+`CurveOnSurfaces` record over its new run; on main with PF3009 the case builds to its closed form, so per the 12-12
+ruling the mouth's own record is not changed here. Open: the same under-statement stands at the section itself (an
+`f64` point of a mouth line of two unequal pins at an angle is 5.1e-16 past its `near` of the zone); a certified
+record at construction (interval bounds of each curve's distance from both surfaces, the plane mouth's lines and circle
+too) is drafted and held for a ruling.
