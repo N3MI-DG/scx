@@ -103,7 +103,8 @@ fn volume(b: &Brep) -> f64 {
 }
 
 /// `facts` are true for `a op b`: the same body (to the bit) and changes as without them,
-/// in no more work, with the closed-form `truth` volume. Returns the work without and with.
+/// in no more work, with the closed-form `truth` volume (plus at most the bound of what a
+/// closed crevice recorded, PF2957). Returns the work without and with.
 fn same(a: &Brep, b: &Brep, op: BooleanOp, facts: &Incidences, truth: f64) -> (u64, u64) {
     let want = plain(a, b, op).unwrap();
     let got = given(a, b, op, facts).unwrap();
@@ -114,9 +115,10 @@ fn same(a: &Brep, b: &Brep, op: BooleanOp, facts: &Incidences, truth: f64) -> (u
     );
     assert_eq!(got.changes, want.changes, "the changes differ");
     let v = volume(&got.body);
+    let bound: f64 = got.body.removed().iter().map(|r| r.bound).sum();
     assert!(
-        (v - truth).abs() <= 1e-9 * truth,
-        "volume {v}, truth {truth}"
+        v >= truth - 1e-9 * truth && v <= truth + bound + 1e-9 * truth,
+        "volume {v}, truth {truth}, bound {bound}"
     );
     let (w0, w1) = (want.report.work, got.report.work);
     assert!(w1 <= w0, "work {w1} with the facts, {w0} without");
@@ -251,7 +253,7 @@ fn coaxial_walls_give_the_same_answer() {
 #[test]
 fn an_edge_on_a_tangent_wall_gives_the_same_answer() {
     // BO22: two level r=2 cylinders 4 apart touch along a whole ruling, which is the left
-    // one's seam edge. Stated on the right one's wall, the fact is judged where the line
+    // one's seam edge (the union closes the crevice beside it, PF2995). Stated on the right one's wall, the fact is judged where the line
     // meets that wall in a double root (tangent, not crossing); true, it gives the plain
     // union, true to the closed form. Moved off by 1e-3 the line misses the wall and the
     // same fact is refused.

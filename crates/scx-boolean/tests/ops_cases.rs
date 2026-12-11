@@ -450,8 +450,12 @@ fn a_large_cylinder_resting_on_a_block_edge_unites_to_one_solid_cases(strict: bo
 // Every union was `NonManifold` before BO31b: the cylinder's side is slit along the line.
 const REST_REFUSED: [&str; 0] = [];
 
+/// Two cylinders of radius 7.5 k side by side touching along a line, at 1 to 1000 times the
+/// size: the union closes the crevice beside the line into one solid (PF2995, Brett's Q4-A
+/// and sub-resolution ruling (a)); the intersection is empty. Two solids at an edge of four
+/// fins before PF2995 (`BO31b`).
 #[test]
-fn two_large_cylinders_touching_along_a_line_unite_to_two_solids() {
+fn two_large_cylinders_touching_along_a_line_unite_to_one_solid() {
     let mut log = Log::default();
     for k in [1.0, 100.0, 1000.0] {
         let left = || cyl([0.0; 3], 7.5 * k, 25.0 * k);
@@ -463,10 +467,7 @@ fn two_large_cylinders_touching_along_a_line_unite_to_two_solids() {
         {
             let label = format!("k {k} order {order}");
             if let Some(u) = log.ans(&label, &a, &b, BooleanOp::Union) {
-                proved(&u, &label);
-                assert_eq!(solids(&u), 2, "{label}");
-                let v = volume(&u);
-                assert!(near(v, want), "{label}: {v}, closed form {want}");
+                closed_into_one(&u, want, &label);
             }
         }
         if let Some(i) = log.ans(&format!("k {k}"), &left(), &right(), BooleanOp::Intersect) {
@@ -480,20 +481,21 @@ fn two_large_cylinders_touching_along_a_line_unite_to_two_solids() {
 const TWO_REFUSED: [&str; 0] = [];
 
 /// Two equal cylinders of radius 5 along z from -30 to 30, at x = 26 and x = 36 - eps, so that
-/// they overlap by eps, united (the pin's #23685). Below the contact tolerance (1e-5) the walls
-/// touch along one line and the coplanar caps' rims at one point: the union is the two solids
-/// touching along the line, of the two volumes 2 pi 5^2 60 (the lens they share is under
-/// 6e-6 mm^3). Each pair is run with both seams on the touching line (frame x along +x and -x),
+/// they overlap by eps, united (the pin's #23685). Up to the contact tolerance (1e-5) the walls
+/// touch along one line and the crevice beside it is closed (PF2995, Brett's Q4-A: an overlap
+/// of exactly the resolution joins): one solid, the exact union `2 pi 5^2 60` less the lens
+/// (under 6e-6 mm^3) plus at most the recorded bound. Two solids touching along the line
+/// before PF2995. Each pair is run with both seams on the touching line (frame x along +x and -x),
 /// one on it (both along +x, the pin's frames), both off it (along +y) and both where SolidCraft's
 /// `rod` puts them (0.6131 rad from +x), in both orders. At
 /// the tolerance itself `36 - eps` rounds to either side of it, within the rounding of copies,
-/// so it is a touch too, as the pin builds it (PF1179; one solid less the lens before, `PF740`).
+/// so it is a touch too (PF1179), closed the same.
 #[test]
-fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
-    let want = 2.0 * PI * 25.0 * 60.0;
+fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_closed_into_one() {
     let (s, c) = 0.6131_f64.sin_cos();
     let mut log = Log::default();
     for eps in [1e-7, 5e-6, 1e-5] {
+        let want = (2.0 * PI * 25.0 - lens_area(5.0, 10.0 - eps)) * 60.0;
         for (seam, (xa, xb)) in [
             ("on", ([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0])),
             ("one", ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0])),
@@ -509,10 +511,7 @@ fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
             for (order, (p, q)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
                 let label = format!("eps {eps} seam {seam} order {order}");
                 if let Some(u) = log.ans(&label, p, q, BooleanOp::Union) {
-                    proved(&u, &label);
-                    assert_eq!(solids(&u), 2, "{label}");
-                    let v = volume(&u);
-                    assert!(near(v, want), "{label}: {v}, closed form {want}");
+                    closed_into_one(&u, want, &label);
                 }
             }
         }
@@ -720,10 +719,8 @@ fn parallel_holes_a_hair_less_than_tangent_cut_as_touching_cases(strict: bool) {
     for eps in [-1e-9, 1e-9, 2.3e-9, 1e-8, 1e-7] {
         let label = format!("union {eps}");
         if let Some(u) = log.ans(&label, &hole(10.0), &hole(5.0 + eps), BooleanOp::Union) {
-            proved(&u, &label);
-            assert_eq!(solids(&u), 2, "{label}");
-            let want = (2.0 * PI * r * r - lens(eps)) * 12.0;
-            assert!(near(volume(&u), want), "{label}: {}", volume(&u));
+            // The crevice beside the line closed (PF2995): one solid; two before.
+            closed_into_one(&u, (2.0 * PI * r * r - lens(eps)) * 12.0, &label);
         }
     }
     log.expect(&HOLES_REFUSED, strict);
@@ -1808,8 +1805,9 @@ fn a_bore_crossed_by_a_near_meeting_bore_is_the_closed_form_or_refused() {
 }
 
 /// Two cylinders of radius 3 and height 10 side by side, overlapping by `ov`, united: up to
-/// the tolerance they touch (two solids, the closed form within the tolerance band), beyond
-/// it one solid less their lens.
+/// the tolerance they touch and the crevice beside the line is closed (PF2995: one solid, the
+/// exact union plus at most the recorded bound; two solids within the tolerance band before),
+/// beyond it one solid less their lens.
 #[test]
 fn cylinders_overlapping_by_about_the_tolerance_unite_in_closed_form_or_are_refused() {
     let r = 3.0;
@@ -1828,12 +1826,9 @@ fn cylinders_overlapping_by_about_the_tolerance_unite_in_closed_form_or_are_refu
             proved(&u, &label);
             let v = volume(&u);
             if ov <= REACH {
-                assert_eq!(solids(&u), 2, "{label}: a touch");
-                let band = REACH * area(&u);
-                assert!(
-                    (v - want).abs() <= band,
-                    "{label}: {v} against {want} within {band}"
-                );
+                // A touch: the crevice beside it closed (PF2995); two solids within the band
+                // before.
+                closed_into_one(&u, want, &label);
             } else {
                 assert_eq!(solids(&u), 1, "{label}");
                 assert!(near(v, want), "{label}: {v} against {want}");
