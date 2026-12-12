@@ -413,8 +413,8 @@ fn a_rod_moved_up_along_the_rim_reads_its_proven_stretch() {
 /// (refused `Nurbs AfterFoot`). The piece of the seam from the crossing to the corner lies
 /// within the wall's coincidence all the way (proved by enclosure), so the crossing is the
 /// corner's touch and the sliver goes, named `FeatureRemoved` (collapsed) and recorded (the
-/// piece's proved length times its reach; the rims' stretch past the corner records its own
-/// wedge, PF3006): each
+/// area of the thread's face over its uv box, a proved bound on the sliver, which lies on it;
+/// the rims' stretch past the corner records its own wedge, PF3006): each
 /// answer builds clean with no Full finding, at the moved rod's volume (the pin's union
 /// `8.71815590921153`, rod less thread `0.03290403625288497`, thread less rod
 /// `8.215501084637156` at `-1e-10`). Moved forward by `1e-10` the crescent holds no seam, and
@@ -477,8 +477,13 @@ fn a_rod_seamed_aslant_moved_back_reads_the_seams_crossing_as_the_corner() {
                 .collect();
             if dx < 0.0 {
                 assert!(collapsed > 0, "seams {k} dx {dx} {op:?}: no sliver named");
+                // the record bounds the sliver by the area of the thread's face it lies on
+                // (proved, loose: rod-review-4 item 2, PF3409 for the tighter bound)
                 assert!(
-                    slivers.len() == 1 && slivers[0].area > 0.0 && slivers[0].area < 1e-9,
+                    slivers.len() == 1
+                        && slivers[0].area.is_finite()
+                        && slivers[0].area >= 7.67e-9
+                        && slivers[0].bound <= slivers[0].area * 1e-5 * (1.0 + 1e-12),
                     "seams {k} dx {dx} {op:?}: {removed:?}"
                 );
             } else {
@@ -487,6 +492,50 @@ fn a_rod_seamed_aslant_moved_back_reads_the_seams_crossing_as_the_corner() {
                     "seams {k} dx {dx} {op:?}: {removed:?}"
                 );
             }
+        }
+    }
+}
+
+/// rod-review-4 item 1: the rod moved back `-2.5e-6` to `-4e-6` across the rim, seamed as
+/// [`SEAMS`]' first. The seam then crosses the rod wall `5.6e-3` to `7e-3` from the rims'
+/// corner, within reach of the wall all the way, but past the crossing's own uncertainty
+/// along it (`approx / sin(beta)`, `sin(beta) ~ 9e-4`): the section resolves that crossing,
+/// so it is no reading of the corner's, and the answers build as on main (main's march
+/// route), at the moved quadrature's volume, with no collapsed sliver recorded.
+#[test]
+fn a_rod_moved_back_past_the_crossings_uncertainty_keeps_its_crossing() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    for dx in [-2.5e-6, -3e-6, -4e-6] {
+        let common = overlap_at([dx, 0.0]);
+        for (op, a_is_thread, truth) in [
+            (BooleanOp::Union, true, thread + rod - common),
+            (BooleanOp::Union, false, thread + rod - common),
+            (BooleanOp::Subtract, false, rod - common),
+        ] {
+            let doc = Document::default();
+            let (seam, rod_x) = SEAMS[0];
+            let (wound, rodb) = bodies(doc, seam, rod_x, [dx, 0.0]);
+            let (a, b) = if a_is_thread {
+                (&wound, &rodb)
+            } else {
+                (&rodb, &wound)
+            };
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let settings = Settings::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done =
+                boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("dx {dx} {op:?}: {e:?}"));
+            let v = volume(&done.body);
+            assert!(
+                (v - truth).abs() <= 1e-9,
+                "dx {dx} {op:?} thread first {a_is_thread}: {v} vs {truth}"
+            );
+            let removed = done.body.removed();
+            assert!(
+                !removed.iter().any(|r| r.how == Removal::Collapsed),
+                "dx {dx} {op:?}: {removed:?}"
+            );
         }
     }
 }

@@ -762,8 +762,8 @@ pub(crate) fn interferences(
                     })
             })
             .collect();
-        let mut keep = Vec::with_capacity(found.contacts.len());
-        for c in &found.contacts {
+        let mut touches = Vec::new();
+        for (i, c) in found.contacts.iter().enumerate() {
             stop.check()?;
             let touch = crate::points::face_touch_of_vertex(
                 ops,
@@ -774,11 +774,28 @@ pub(crate) fn interferences(
                 budget,
                 stop,
             )?;
-            keep.push(touch.is_none());
-            found.touches.extend(touch);
+            touches.extend(touch.map(|t| (i, t)));
         }
-        let mut keep = keep.into_iter();
-        found.contacts.retain(|_| keep.next().unwrap_or(true));
+        // rod-review-4 item 3: a crossing stage 3 merges into its vertex anyway is no reading
+        // (nothing is cut, so nothing is removed or warned)
+        if !touches.is_empty() {
+            let absorbed =
+                crate::points::absorbed_by_vertex(ops, &found.contacts, &touches, budget, stop)?;
+            touches = touches
+                .into_iter()
+                .zip(absorbed)
+                .filter(|&(_, a)| !a)
+                .map(|(t, _)| t)
+                .collect();
+        }
+        let gone: BTreeSet<usize> = touches.iter().map(|&(i, _)| i).collect();
+        found.touches.extend(touches.into_iter().map(|(_, t)| t));
+        let mut i = 0_usize;
+        found.contacts.retain(|_| {
+            let kept = !gone.contains(&i);
+            i += 1;
+            kept
+        });
         Ok(())
     };
     if let Err(e) = run(&mut found) {

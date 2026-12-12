@@ -17,7 +17,7 @@ use scx_brep::op::PlainCx;
 
 use scx_bodyq::{PointClass, classify_point, pick, tight_body_box, tight_box_charged};
 use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean, boolean_all};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
+use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, WarningKind, sampled_warnings};
 use scx_brep::{Brep, Document, EdgeShape, Entity, EntityKind, UseGeom};
 use scx_curve::{Curve, Curve2};
 use scx_make::{Screw, ScrewAxis, Span, Turn, block, cylinder, extrude, revolve, screw};
@@ -828,6 +828,23 @@ fn a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact() {
             Ok(d) => {
                 let (got, want) = (volume(&d.body), 479.0 * PI / 24.0);
                 assert!((got - want).abs() <= 1e-6 * want, "{wall}: {got}, {want}");
+                // the groove's edges crossing the disc's walls within its vertices' points
+                // are merged there anyway: no sliver is cut, so none is recorded or warned
+                // (rod-review-4 item 3)
+                let collapsed = d
+                    .body
+                    .removed()
+                    .iter()
+                    .filter(|r| r.how == Removal::Collapsed);
+                assert_eq!(collapsed.count(), 0, "{wall}: {:?}", d.body.removed());
+                assert!(
+                    !d.report.warnings.iter().any(|w| w.kind
+                        == WarningKind::FeatureRemoved {
+                            how: Removal::Collapsed
+                        }),
+                    "{wall}: {:?}",
+                    d.report.warnings
+                );
             }
             // The disc's rim sweeps a level circle's wall the union reads by its closed forms
             // since PF1917; the walls' meeting with the groove's is the named SSI refusal.
