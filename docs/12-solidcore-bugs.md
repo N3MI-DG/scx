@@ -245,6 +245,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`seam-split-blend-face`](#seam-split-blend-face): a blend running on across a closed support's seam is split into two faces there, though its surface runs on smoothly.
 
+- [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
+
 **Suspected**
 
 - [`oblique-g2-corner-weight`](#oblique-g2-corner-weight): a curvature-continuous corner where the edges meet at different angles may be slightly off.
@@ -2236,6 +2238,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - scx: two faces, the pin's volume to 1e-9 (row PF2703, `geom/groups.rs` `paths`, `trace/joined_run.rs`): the members of a group join across a Join on a support's seam too, a NURBS support whose seam the joined run crosses is unrolled there (as for a single link, research 80 `BL45f`) and the run is then the pin's sampled one (`Owed::TraceAtSeam`), and a group that closes on itself is cut at its seam Joins. A procedural support (a revolved spindle's) has no unrolled copy to trace across, so there the pin's split stands (`slot_in_revolved_body.rs`). `open_shaft_flat` becomes 5 faces, 9 edges and 6 vertices at the pin's volumes; tracing on as one face costs more there (SD310).
 - Evidence: `hell_chamfer.rs` `a_chamfer_round_a_rim_split_at_the_walls_seam_is_one_face_across_the_seam`; `open_shaft_flat.rs` (every build); research 88, "chamfer-beyond-pin slice 2 as built". Beyond the pin by the SolidCraft owner's ruling (12-10); SolidCraft's pin-encoding test becomes a Test change.
 - Seen: current pin.
+
+### `wall-fold-largest-overstated`
+
+**Differs on purpose (row `PF3342`, coordinator ruling 12-12): the pin names the fold's wall as "the largest wall that works"; no wall under it builds on the pin's own run, so scx names it an upper bound.**
+
+- Input: SolidCraft's folding form wall (scx's `folding_form_wall`, a closed body whose face 0 is a 19 x 19 bicubic wall), shelled inward with no face open, walls 12 down to 0.5.
+- Truth: a wall at or past 7.1844 folds face 0's offset (the least radius of curvature on the inward side, 7.18439830925018). Walls from 7.184 down to 2.7 are refused anyway, because the continuation of the face past its sides that the meets need turns back on itself; 2.7 is refused by a crease; 2.6 and thinner build (2.0 is a solid of volume 6531.271).
+- solidcore (ba1011fe0d): `WallFolds.largest` is documented as the largest wall that works, and 7.3 reports 7.18439830925018; every wall tried from 7.184 down to 0.5 is refused too (not supported yet: an offset surface's normal is its base's only where it does not fold).
+- scx: `OffsetError::WallTooThin.room` is "the wall at or past which the offset folds or collapses, an upper bound on any wall that builds" (a fold's is the pin's search, sampled `Owed::FoldWall`), and a wall under it whose continuation is undefined is `OffsetError::ContinuationUndefined` naming the face and the wall. No search below the room (the coordinator's option b) unless asked for.
+- Evidence: scx-offset `folding_form_wall.rs`.
+- Seen: pin ba1011fe0d.
 
 ## Suspected
 

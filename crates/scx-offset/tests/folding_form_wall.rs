@@ -12,8 +12,7 @@ use scx_brep::{Brep, Document, FaceId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::units::Length;
-use scx_offset::{Join, OffsetError, OffsetFacesError, OffsetSurfaceError, shell};
-use scx_surface::{OffsetError as SurfaceOffsetError, ProceduralError};
+use scx_offset::{Join, OffsetError, shell};
 
 fn wall(doc: Document) -> Brep {
     scx_record::read_text(
@@ -56,20 +55,54 @@ fn twelve_millimetres_in_is_too_thin_a_wall() {
 #[test]
 fn ninety_five_hundredths_of_the_room_is_refused_where_the_continuation_turns_back() {
     let e = shelled(-6.825_178).unwrap_err();
-    let OffsetError::Faces(OffsetFacesError::Face { face, cause }) = &e else {
+    let OffsetError::ContinuationUndefined { face, wall, cell } = &e else {
         panic!("{e:?}");
     };
     assert_eq!(*face, FaceId::from_raw(0), "{e:?}");
-    let OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(ProceduralError::Unbounded {
-        cell,
-    })) = cause
-    else {
-        panic!("{e:?}");
-    };
+    assert!((wall.mm() - 6.825_178).abs() < 1e-9, "{e:?}");
     // Not within the face's own box, [0, 1] x [0, 1].
     let (lo, hi) = (cell.min(), cell.max());
     assert!(
         !(lo.x >= 0.0 && lo.y >= 0.0 && hi.x <= 1.0 && hi.y <= 1.0),
         "{cell:?}"
     );
+}
+
+/// Walls between the fold's room and 2.7: the same cause at 5.0 (the wall is under the room,
+/// so not `WallTooThin`, which names a wall at or past it), the room's own upper bound at
+/// 7.3, and a wall that builds at 2.0, a solid of volume 6531.271.
+#[test]
+fn the_room_bounds_the_walls_that_build_and_the_cause_past_it_is_named() {
+    let e = shelled(-7.3).unwrap_err();
+    assert!(
+        matches!(e, OffsetError::WallTooThin { face: Some(f), room, asked }
+            if f == FaceId::from_raw(0)
+                && (room.mm() - 7.184_398).abs() < 1e-5
+                && (asked.mm() - 7.3).abs() < 1e-12),
+        "{e:?}"
+    );
+    let e = shelled(-5.0).unwrap_err();
+    assert!(
+        matches!(e, OffsetError::ContinuationUndefined { face, wall, .. }
+            if face == FaceId::from_raw(0) && (wall.mm() - 5.0).abs() < 1e-12),
+        "{e:?}"
+    );
+    assert_eq!(e.name(), "offset_continuation_undefined");
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
+    let body = shelled(-2.0).unwrap();
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let class = scx_check::check(&body, &mut cx, scx_check::Scope::Full).map(|r| r.class);
+    assert!(matches!(class, Ok(scx_check::Class::Solid)), "{class:?}");
+    let v = scx_mass::volume(
+        &body,
+        scx_mass::RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut scx_num::budget::Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((v - 6531.271).abs() < 1e-3, "{v}");
 }
