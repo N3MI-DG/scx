@@ -48,6 +48,18 @@ fn volume(body: &Brep) -> f64 {
 /// (`[dx, dy]`) in `x` and `y`.
 fn bodies(doc: Document, seam: [f64; 2], rod_x: [f64; 3], d: [f64; 2]) -> (Brep, Brep) {
     let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    bodies_in(doc, seam, rod_x, d, &plain)
+}
+
+/// [`bodies`] placed by the frame `g`: the thread's frame, the rod's origin, axis and seam
+/// direction given in it.
+fn bodies_in(
+    doc: Document,
+    seam: [f64; 2],
+    rod_x: [f64; 3],
+    d: [f64; 2],
+    plain: &Frame,
+) -> (Brep, Brep) {
     let seg = Segment::circle_seamed_at(
         Point2::new(5.5, 0.5),
         0.4,
@@ -63,15 +75,21 @@ fn bodies(doc: Document, seam: [f64; 2], rod_x: [f64; 3], d: [f64; 2]) -> (Brep,
     };
     let wound = screw(
         &region,
-        &plain,
-        ScrewAxis::of(&plain),
+        plain,
+        ScrewAxis::of(plain),
         &motion,
         &mut PlainCx::new().cx(&doc),
     )
     .unwrap()
     .body;
+    let rod_frame = Frame::new(
+        plain.to_world(Point3::new(5.5 + d[0], 0.5 + d[1], 0.0)),
+        plain.dir_to_world(Vec3::new(0.0, 0.0, -1.0)),
+        plain.dir_to_world(Vec3::new(rod_x[0], rod_x[1], rod_x[2])),
+    )
+    .unwrap();
     let rod = cylinder(
-        &frame([5.5 + d[0], 0.5 + d[1], 0.0], [0.0, 0.0, -1.0], rod_x),
+        &rod_frame,
         Length::from_mm(0.4),
         Length::from_mm(1.0),
         &mut PlainCx::new().cx(&doc),
@@ -478,14 +496,16 @@ fn a_rod_seamed_aslant_moved_back_reads_the_seams_crossing_as_the_corner() {
             if dx < 0.0 {
                 assert!(collapsed > 0, "seams {k} dx {dx} {op:?}: no sliver named");
                 // the record bounds the sliver by the area of the thread's face it lies on
-                // (proved, loose: rod-review-4 item 2, PF3409 for the tighter bound)
+                // (proved: rod-review-4 item 2), near that face's own area (PF3409)
+                let wall = wall_area(&wound);
                 assert!(
                     slivers.len() == 1
-                        && slivers[0].area.is_finite()
-                        && slivers[0].area >= 7.67e-9
+                        && slivers[0].area >= wall
+                        && slivers[0].area <= 2.0 * wall
                         && slivers[0].bound <= slivers[0].area * 1e-5 * (1.0 + 1e-12),
-                    "seams {k} dx {dx} {op:?}: {removed:?}"
+                    "seams {k} dx {dx} {op:?}: {removed:?} wall {wall}"
                 );
+                gone_named(&done.report.warnings, &got);
             } else {
                 assert!(
                     collapsed == 0 && slivers.is_empty(),
@@ -687,4 +707,95 @@ fn overlap_at(d: [f64; 2]) -> f64 {
         )
     };
     adapt(&inner, -1.0, 0.0, 1e-10, 0)
+}
+
+/// The thread's wall area (the face its seam bounds), by quadrature.
+fn wall_area(wound: &Brep) -> f64 {
+    let wall = wound
+        .edges()
+        .next()
+        .and_then(|e| e.fins().next())
+        .and_then(|f| wound.face(f.face))
+        .unwrap();
+    scx_mass::face_area(
+        wall,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// PF3456: each collapsed sliver's `FeatureRemoved` names only pieces the result does not
+/// hold.
+fn gone_named(warnings: &[Warning], got: &Brep) {
+    for w in warnings {
+        if w.kind
+            == (WarningKind::FeatureRemoved {
+                how: Removal::Collapsed,
+            })
+        {
+            let scx_brep::Entity::Face(f) = w.entity else {
+                panic!("{w:?}");
+            };
+            assert!(got.face(f).is_none(), "{f:?} is still in the result");
+        }
+    }
+}
+
+/// rod-review-5 (c), PF3455: the rod moved back `1e-11` across the rim, seamed as [`SEAMS`]'
+/// first, with the thread and the rod turned off the axes (z `(0.3, -0.5, 0.8)`). The seam's
+/// crossing is read as the corner as in the plain frame: each answer builds clean with no
+/// Full finding at the moved rod's volume, the sliver named by its removed pieces only
+/// (PF3456) and recorded near the thread wall's area (`43.46`; the cells give `147.1` where
+/// the whole uv box gave `1213`, PF3409).
+#[test]
+fn a_turned_rod_moved_back_reads_the_seams_crossing_as_the_corner() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    let dx = -1e-11;
+    let g = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
+    let common = overlap_at([dx, 0.0]);
+    for (op, a_is_thread, truth) in [
+        (BooleanOp::Union, true, thread + rod - common),
+        (BooleanOp::Union, false, thread + rod - common),
+        (BooleanOp::Subtract, false, rod - common),
+        (BooleanOp::Subtract, true, thread - common),
+    ] {
+        let doc = Document::default();
+        let (seam, rod_x) = SEAMS[0];
+        let (wound, rodb) = bodies_in(doc, seam, rod_x, [dx, 0.0], &g);
+        let (a, b) = if a_is_thread {
+            (&wound, &rodb)
+        } else {
+            (&rodb, &wound)
+        };
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let settings = Settings::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
+        let got = done.body;
+        let mut pcx = PlainCx::new();
+        let full = scx_check::check(&got, &mut pcx.cx(&doc), scx_check::Scope::Full)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(full.list.is_empty(), "{op:?}: {:?}", full.list);
+        let v = volume(&got);
+        assert!(
+            (v - truth).abs() <= 1e-9,
+            "{op:?} thread first {a_is_thread}: {v} vs {truth}"
+        );
+        let removed = got.removed();
+        let slivers: Vec<_> = removed
+            .iter()
+            .filter(|r| r.how == Removal::Collapsed)
+            .collect();
+        let wall = wall_area(&wound);
+        assert!(
+            slivers.len() == 1 && slivers[0].area >= wall && slivers[0].area <= 4.0 * wall,
+            "{op:?}: {removed:?} wall {wall}"
+        );
+        gone_named(&done.report.warnings, &got);
+    }
 }
