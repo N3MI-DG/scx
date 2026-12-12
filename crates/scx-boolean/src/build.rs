@@ -629,6 +629,36 @@ fn selected(
         }
         corner_slivers.push((area, named));
     }
+    // PF3435: each lens under the resolution a tangent point stood for in stage 4, read as
+    // that point: named and recorded as a corner's sliver is, the pieces of the pair's two
+    // faces whose uv boxes hold the point (every piece of a face where none does). The vertex made there holds the lens within the
+    // point's gap, so its area is at most the disc of that radius.
+    for dip in &ff.dips {
+        let mut named = Vec::new();
+        for (side, of) in [Side::A, Side::B].into_iter().zip(dip.faces) {
+            let Some(face) = ops.of(side).face(of) else {
+                continue;
+            };
+            let (uv, _, _) = crate::geom::surface_foot(face, side, dip.at, budget, stop)?;
+            let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
+            let holding: Vec<FaceId> = pieces
+                .iter()
+                .copied()
+                .filter(|&p| {
+                    m.draft
+                        .face(p)
+                        .and_then(scx_brep::Face::uv_box)
+                        .is_some_and(|b| b.contains_point(uv, 0.0))
+                })
+                .collect();
+            named.extend(if holding.is_empty() {
+                pieces.to_vec()
+            } else {
+                holding
+            });
+        }
+        corner_slivers.push((std::f64::consts::PI * dip.gap * dip.gap, named));
+    }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
     // PF2784: each piece on a face of the other side (a coincident pair's) the selection
