@@ -618,3 +618,36 @@ fn edges_round_a_thin_tube_are_apart_by_their_heights() {
     assert!(f.is_clean(), "{f:?}");
     assert!(f.spent.work < 100_000, "{}", f.spent.work);
 }
+
+/// The wall of a rod of radius `r` and height 5 about the z axis, its seam written before its
+/// rims (so the seam is each pair's first edge), every edge within the resolution.
+fn thin_rod_wall(r: f64) -> Brep {
+    let mut s = Sheet::new(&[[r, 0.0, 0.0], [r, 0.0, 5.0]]);
+    let seam = s.line(0, 1);
+    let low = s.arc([0.0; 3], r, 0.0, TAU, 0, 0);
+    let high = s.arc([0.0, 0.0, 5.0], r, 0.0, TAU, 1, 1);
+    let wall =
+        Surface::Cylinder(Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap());
+    s.on(
+        &wall,
+        &[vec![
+            low,
+            seam,
+            (high.0, Sense::Reversed),
+            (seam.0, Sense::Reversed),
+        ]],
+    )
+}
+
+/// A rod just past the resolution across, as a shell's cavity is (row PF3333): the whole of
+/// each rim lies within the allowance of the seam's end, so the seam's pieces beside that end
+/// can only meet a rim within the vertex's reach. Decided, not exhausted.
+#[test]
+fn a_rod_just_past_the_resolution_across_is_decided_beside_its_seam_s_ends() {
+    let zone = Document::default().resolution().zone().mm();
+    for k in [1.05, 1.5, 2.0, 4.0] {
+        let f = found(&thin_rod_wall(k * zone));
+        assert!(f.is_clean(), "k {k}: {f:?}");
+        assert!(f.spent.work < 10_000, "k {k}: {}", f.spent.work);
+    }
+}

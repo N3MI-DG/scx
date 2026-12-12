@@ -817,6 +817,53 @@ fn selected(
             bound: area * zone,
         });
     }
+
+    // PF3006: each sliver a traced section along a face's side stands in for (the side taken
+    // as the curve, the surfaces' crossing a hair beside it), left out of the result as
+    // thinner than the resolution: the kept pieces of its two faces beside it are named
+    // (every kept piece of them where no uv box holds it), and the result records its area
+    // with the bound area x zone. Opened or closed as a mouth's is (a union closes it). A pair
+    // with no kept piece of either face leaves nothing out along it.
+    for (faces, strip) in &ff.strips {
+        let of_pair: Vec<(FaceId, usize)> = kept
+            .iter()
+            .filter_map(|(&p, k)| {
+                [(Side::A, faces[0]), (Side::B, faces[1])]
+                    .iter()
+                    .position(|&key| (k.side, k.of) == key)
+                    .map(|i| (p, i))
+            })
+            .collect();
+        if of_pair.is_empty() {
+            continue;
+        }
+        let holding: Vec<FaceId> = of_pair
+            .iter()
+            .filter(|&&(p, i)| {
+                let uv = strip.uv.get(i).copied();
+                m.draft
+                    .face(p)
+                    .and_then(scx_brep::Face::uv_box)
+                    .zip(uv)
+                    .is_some_and(|(b, uv)| b.contains_point(uv, 0.0))
+            })
+            .map(|&(p, _)| p)
+            .collect();
+        let named = if holding.is_empty() {
+            of_pair.iter().map(|&(p, _)| p).collect()
+        } else {
+            holding
+        };
+        warnings.extend(named.into_iter().map(|p| Warning {
+            entity: Entity::Face(p),
+            kind: WarningKind::FeatureRemoved { how },
+        }));
+        m.draft.note_removed(Removed {
+            how,
+            area: strip.area,
+            bound: strip.area * ops.a.resolution().zone().mm(),
+        });
+    }
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
             .into_iter()
@@ -953,13 +1000,16 @@ fn selected(
     // A touch inside a face (stage 4 records no other) where both faces keep a piece: the
     // result meets itself at that point, a lone vertex in the face. Written before edges
     // are joined, so a vertex an edge was cut at for the touch stays.
-    if !ff.touches.is_empty() {
+    // PF3336: so is an edge or vertex of one side touching the inside of a face of the
+    // other at a merged point alone (`FaceFace::edge_touches`).
+    if !ff.touches.is_empty() || !ff.edge_touches.is_empty() {
         let live: Vec<(FaceId, Side, FaceId)> = kept
             .iter()
             .filter(|(f, _)| m.draft.face(**f).is_some())
             .map(|(&f, k)| (f, k.side, k.of))
             .collect();
         cells::touches(&mut m, &ff.touches, &live, budget, stop)?;
+        cells::touches(&mut m, &ff.edge_touches, &live, budget, stop)?;
     }
     join_edges(ops, &mut m, &joinable, doc, budget, stop)?;
     vertices(&mut m);

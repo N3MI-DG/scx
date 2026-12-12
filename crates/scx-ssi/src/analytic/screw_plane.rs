@@ -538,13 +538,15 @@ fn cut(
     let rows = [m.path(origin).ok()?, m.path(origin + direction).ok()?];
     let spans = spans_of(&rows, n, level.c)?;
     // The rounding of the rows' points and of the cutter's offset: what a value tested
-    // against zero carries.
+    // against zero carries. The rows turn their points by the angle itself, rounded to its
+    // own size, so a point at the angle `t` stands off by up to `|t|` roundings of its
+    // reach: a ruling a hundred turns on is in the plane only to that (row PF3298).
     let reach = [origin, origin + direction]
         .iter()
         .map(|p| p.to_vec().length())
         .fold(level.reach, f64::max)
         + (v0.abs().max(v1.abs()) * direction.length());
-    let rounding = rounding_at(reach);
+    let rounding = rounding_at(reach) * (1.0 + u0.abs().max(u1.abs()));
     if !(wall.bound() + rounding + level.deviation <= tol) {
         return None;
     }
