@@ -532,17 +532,17 @@ fn touching_pins_tilted_through_a_blocks_face_join_into_one_solid() {
 /// side along y, their axes `2r / cos t` apart there so the walls touch), each joined to the
 /// block `[-2, 2]^2 x [0, 1]` through its bottom in turn (linejoin review 4): the touch line
 /// runs up the block's bottom's slope, and the crevice is closed up to that face, one solid.
-/// 0.7 to 0.8 are still `Defect(Trace)` in the second union (main builds the exact
-/// 16.006186627834779 at 0.8): pin 2's section of the block's face is cut at the touch vertex
-/// between the mouth's feet there, and its two pieces stay as cuts beside the rim (line-join-10
-/// sweep; the coordinator's 12-12 ruling (a) is the open fix), and 0.9 and 1.0 build joined
-/// but 5.8e-6 under the exact volume at 0.9, past the recorded bound (open), so they are left
-/// out here.
+/// From about 0.87 each pin's top cap dips below the block's bottom too, so the pin's part
+/// outside the block is clipped by both caps ([`tilted_pin_below`]); the pin builds the same
+/// volumes. 0.7 to 0.86 are still `Defect(Trace)` in the second union (main and the pin build
+/// them): pin 2's section of the block's face is cut at the touch vertex between the mouth's
+/// feet, and the walk orders its pieces and the rim's by their directions at the feet, where
+/// the two stand 1.3 zones apart (docs/88, PF2995 line-join-11), so they are left out here.
 #[test]
 fn touching_pins_tilted_across_their_touch_through_a_blocks_face_join_into_one_solid() {
     let doc = Document::default();
     let r = 0.07;
-    for t in [0.3_f64, 0.5, 0.68] {
+    for t in [0.3_f64, 0.5, 0.68, 0.88, 0.9, -0.9, 1.0] {
         let (s, c) = (scx_num::fmath::sin(t), scx_num::fmath::cos(t));
         let axis = Vec3::new(0.0, s, c);
         let mut body = made::block(
@@ -560,7 +560,28 @@ fn touching_pins_tilted_across_their_touch_through_a_blocks_face_join_into_one_s
                 .body;
             body = run_named(&body, &pin, &format!("tilt {t}"));
         }
-        let disc = core::f64::consts::PI * r * r;
-        assert_joined(&body, 16.0 + 2.0 * disc * 0.14 / c, &format!("tilt {t}"));
+        assert_joined(
+            &body,
+            16.0 + 2.0 * tilted_pin_below(r, 0.14, 0.3, t),
+            &format!("tilt {t}"),
+        );
     }
+}
+
+/// The volume below `z = 0` of a cylinder of radius `r` and length `h` whose axis leans `t`
+/// from z, its bottom cap's centre at depth `depth`: over the disc, each line along the axis
+/// is `(depth + v sin |t|) / cos t` long below the plane (`v` across the disc, toward the
+/// lean), up to the length `h`, past which the top cap dips below the plane too.
+fn tilted_pin_below(r: f64, depth: f64, h: f64, t: f64) -> f64 {
+    let (s, c) = (scx_num::fmath::sin(t.abs()), scx_num::fmath::cos(t));
+    let full = depth / c * core::f64::consts::PI * r * r;
+    // The `v` past which a line runs the whole length `h` below the plane.
+    let v = (h * c - depth) / s;
+    if v >= r {
+        return full;
+    }
+    let w = (r * r - v * v).sqrt();
+    let segment = r * r * scx_num::fmath::acos(v / r) - v * w;
+    let moment = 2.0 / 3.0 * w * w * w;
+    full - s / c * (moment - v * segment)
 }

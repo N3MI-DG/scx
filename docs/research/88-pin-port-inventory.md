@@ -94357,3 +94357,62 @@ retries: none (the read is chosen from the records up front, no fallback). slow-
 arc in the plane readers (a few flops), not measured alone. The Width(zone/64) records' cost (line-join-9) has not
 been measured against main or the pin. pin-shape: none (scx-offset's `join::plane_loops` is a second plane-loop
 reader beside scx-local's, pre-existing; both now share the arc read). solidcore bugs: none.
+
+## PF2995/PF3101 tilt-x sweep as built (12-12, line-join-11): 0.9 is right, 0.7-0.86 still refuse
+
+Two pins r 0.07 tilted about x by `t`, unioned in turn into the block `[-2,2]^2 x [0,1]`, swept
+0.5-1.0 in steps of 0.02, mirrored (`-t`) and with the operands swapped, on main, the branch and
+the pin (one release probe on the pin's `boolean`).
+- The "wrong result" at 0.9 was the test's expectation. From about 0.87 each pin's top cap dips
+  below the block's bottom as well (its lowest point is at `-0.14 + 0.3 cos t - r sin t`), so the
+  part outside the block is clipped by both caps. With both caps the closed form
+  (`tilted_pin_below`) gives 16.006928231915 at 0.9; the pin and main build exactly that, and
+  the branch builds 16.00692823260419, 6.9e-10 over, within its recorded closed-crevice bound
+  of 2.09e-9. The same holds at 0.88-1.0 (all 16 runs of each). The test now runs 0.88, 0.9,
+  -0.9 and 1.0 against the clipped form.
+- 0.5-0.68 and 0.88-1.0: the branch builds one solid, Full-clean, two fins, the crevice closed
+  (bound 1.4-2.2e-9), in all four orders. Main builds the exact volume with a four-fin edge
+  (Full `NonManifoldEdge`; valid under `Contacts::Radial`) at 0.5-0.86 and two fins with no
+  crevice at 0.88-1.0. The pin builds the exact volume (Full-clean, 11 faces, 12 from 0.88) at
+  every tilt.
+- 0.7-0.86 (wider than the 0.7-0.8 reported before): the branch is `Defect(Trace)` in the second
+  union, every order (face 0 of operand 0, or face 4 of operand 1 when swapped). Main and the pin
+  build them. That is built -> refused, so it still blocks the merge.
+
+Cause, from a walk dump at 0.7 (`walked_cycles`): face 0's boundary is pin 1's rim, split at the
+feet 16 and 15 and at the touch 11, with pin 2's section cut there too (28: 16->11, 29: 11->15).
+The feet are one vertex each for both curves, though the curves stand 1.3e-5 apart there in the
+plane (each within the foot's 1e-5 record). Toward the touch they converge: at 16, pin 1's rim
+(18) leaves at +0.0156 rad and pin 2's section (28) at -0.0156 rad, so by direction 18 lies on
+pin 2's side and 28 on pin 1's, the reverse of where they stand. The lens test does not read them
+as one touch (angle^2 9.8e-4 against 2 zone |k1 - k2| = 7.5e-4), so `next` orders them by
+direction: arriving at 16 along 28 back from 11, it takes 27 (pin 2's long arc) instead of 18,
+reaches 27 a second time, and the walk fails. The sliver between 18 and 28 (and 17/29) is real by
+ruling (a) (1.3 zones at the feet) but under the zone over most of its length (1.3e-5 (1 -
+s/L)^2: 3.3e-6 at the middle), so neither a midpoint reading nor `parted` (which needs a parting
+by more than the zone) can order the two by where they stand.
+
+Not built: the fix is a change to how `next` orders two half-edges whose ends a merge put more
+than the zone apart across their direction, and that converge (here: the gap's quadratic model
+`g0 - dθ s + dk s^2 / 2` has a double root at the touch, so it is a knife edge). That is a design
+question for the coordinator (below), and any rule there reaches every walk in scx-boolean.
+
+Costs (instructions:u, op only: the second union, run minus load, best of 3, one pinned core;
+scx test binaries with debug assertions off; the pin's release probe, one union per process after
+the first):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| tilt-x 0.5 | 4.41M (four fins) | 264.0M (2.10x the pin, 60x main) | 125.8M |
+| tilt-x 0.9 | 5.27M (two fins, no crevice) | 266.6M (2.18x the pin, 51x main) | 122.5M |
+
+Not measured: the o100, skewed, tilted and 1000 cut repros and the offset family's zone/64
+records against main and the pin, and the arc read alone (time box).
+
+The closed union is over 1.5x the pin here (the closed crevice's mouth and records, built by
+line-join-3 to -10; this slice changes no kernel code), where two side-by-side r 5 cylinders were
+0.42-0.72x (PF2995 as built): an SD row is owed.
+
+Check lines: sampled: none. retries: none. slow-downs: the closed tilt-x union 2.10x / 2.18x the
+pin and 51-60x main's open answer (table), not new in this slice. pin-shape: none. solidcore bugs: none (the pin is right
+at every tilt).
