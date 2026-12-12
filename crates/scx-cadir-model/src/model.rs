@@ -15,6 +15,12 @@ pub struct Model {
     /// The source's linear tolerance in `units`: how far apart two points it holds to be one
     /// may be. `None` where the source states none.
     pub tolerance: Option<f64>,
+    /// The source's description, line by line (as STEP's `FILE_DESCRIPTION`): free text an
+    /// application carries with the model. scx's writer ends it with `not certified: ..` lines
+    /// where the body written is not certified (research 105 §5.3), which a reader of the model
+    /// gives back through `scx_cadir::write::Provenance::read`; empty where the source says
+    /// nothing.
+    pub description: Vec<String>,
     /// The bodies.
     pub bodies: Vec<Body>,
     /// The regions of the bodies.

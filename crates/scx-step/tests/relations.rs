@@ -40,7 +40,7 @@ fn exchanged(body: &Brep) -> Result<Brep, String> {
         )
     })
     .map_err(|e| format!("write: {e:?}"))?;
-    let ex = parse(&w.text)
+    let ex = parse(&w.into_parts().0.text)
         .map_err(|e| format!("parse: {e:?}"))?
         .exchange;
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).map_err(|e| format!("{e:?}"))?;

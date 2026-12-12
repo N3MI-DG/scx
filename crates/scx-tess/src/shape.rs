@@ -56,6 +56,7 @@ use scx_num::fmath::{atan2, tan};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, sqrt};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use crate::cdt::CdtError;
@@ -119,7 +120,34 @@ pub(crate) struct Shaping<'a> {
     pub(crate) zone: f64,
     pub(crate) chord: f64,
     pub(crate) surface: &'a Surface,
+    /// The grid [`foot`] searches from where the guess misses, made on first use: one face's
+    /// surface only.
+    pub(crate) starts: Starts,
 }
+
+/// The grid of surface points [`foot`] searches from where Gauss-Newton from the guess ends
+/// beyond the reach (the pin's `Starts`): each start's point and parameters, at most
+/// [`MAX_STARTS`], the same for every point of one surface, evaluated once on first use.
+#[derive(Default)]
+pub(crate) struct Starts(std::cell::OnceCell<Vec<(Point3, Point2)>>);
+
+impl Starts {
+    /// Whether the search ran on the face, found or not: it makes the grid before its first
+    /// start. The mark of the Sample site `uv_grid_start` ([`Owed::UvGridStart`](scx_num::cert::Owed::UvGridStart)).
+    pub(crate) fn searched(&self) -> bool {
+        self.0.get().is_some()
+    }
+}
+
+/// Evenly spaced starts along each direction of the grid (the pin's `EVEN_STARTS`).
+const EVEN_STARTS: usize = 16;
+/// Starts inside each knot span of a direction where the surface has its own knots (the
+/// pin's `SPAN_STARTS`).
+const SPAN_STARTS: usize = 2;
+/// The most points of the surface the grid holds (the pin's `MAX_STARTS`).
+const MAX_STARTS: usize = 1 << 14;
+/// The most of them Gauss-Newton is run from, the nearest first (the pin's `NEWTON_STARTS`).
+const NEWTON_STARTS: usize = 32;
 
 /// How shaping a face ended.
 #[derive(Debug)]
@@ -1447,11 +1475,20 @@ fn circumcentre(p: [Point3; 3]) -> Option<[f64; 3]> {
     (sum.is_finite() && sum > 0.0).then(|| w.map(|v| v / sum))
 }
 
-/// The parameters of the point of `sh.surface` closest to `centre`, by damped Gauss-Newton
-/// (Levenberg-Marquardt) from the guess `from`, as the pin's `project` runs it first: `None`
-/// where the surface does not evaluate on the way or the point it ends on is farther than
-/// `reach`. It ends where a step moves the point by no more than the resolution zone, or
-/// after [`PROJECT_STEPS`]; each step is a unit of the budget.
+/// The parameters of the point of `sh.surface` closest to `centre`, as the pin's `project`
+/// finds it: damped Gauss-Newton (Levenberg-Marquardt, [`newton`]) from the guess `from`,
+/// taken where it ends within `reach`. Where it ends beyond, the search goes on from a grid
+/// over the surface's parameter box ([`grid`]): Gauss-Newton from its [`NEWTON_STARTS`] points
+/// nearest `centre`, nearest first, until one ends within `reach` (the pin's `project_with`).
+/// The point is `None` where none does, or the surface's box is unbounded along a direction
+/// (the pin's `None`). Each Gauss-Newton step and each grid point is a unit of the budget.
+///
+/// Sample site `uv_grid_start` ([`Owed::UvGridStart`](scx_num::cert::Owed::UvGridStart), class pending: no Prove arm, so Prove
+/// mode runs it too, marked): the grid is a sample of starts. The mark is the grid itself,
+/// made before the first start ([`Starts::searched`]), so a search that finds nothing is
+/// marked too; the caller names the face. It is also the pin's own fallback after the guess
+/// misses (RD89 in the parity debt), decided after the miss, not up front; a certified foot
+/// would decide up front.
 fn foot(
     sh: &Shaping<'_>,
     centre: Point3,
@@ -1459,6 +1496,64 @@ fn foot(
     reach: f64,
     budget: &mut Budget,
 ) -> Result<Option<Point2>, Halt> {
+    let domain = sh.surface.domain();
+    let mut best = newton(sh, centre, from, budget)?;
+    if best.is_some_and(|(_, d)| d <= reach) {
+        return Ok(best.map(|(uv, _)| uv));
+    }
+    let (Some(ru), Some(rv)) = (box_of(domain.u), box_of(domain.v)) else {
+        return Ok(None);
+    };
+    // Sample site uv_grid_start (Owed::UvGridStart), pending.
+    let grid = grid(sh, ru, rv, budget)?;
+    // The nearest starts first (in grid order where equally near), until one ends within the
+    // reach: where turns of a surface pass close to each other, the nearest few can all lie on
+    // the wrong turn (the pin's comment).
+    let mut near: Vec<(f64, usize)> = grid
+        .iter()
+        .enumerate()
+        .map(|(i, (q, _))| ((*q - centre).length_squared(), i))
+        .collect();
+    let by_distance = |a: &(f64, usize), b: &(f64, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+    if near.len() > NEWTON_STARTS {
+        near.select_nth_unstable_by(NEWTON_STARTS, by_distance);
+        near.truncate(NEWTON_STARTS);
+    }
+    near.sort_by(by_distance);
+    for (_, i) in &near {
+        let Some(&(_, start)) = grid.get(*i) else {
+            continue;
+        };
+        if let Some((uv, d)) = newton(sh, centre, start, budget)?
+            && best.is_none_or(|(_, bd)| d < bd)
+        {
+            best = Some((uv, d));
+        }
+        if best.is_some_and(|(_, d)| d <= reach) {
+            break;
+        }
+    }
+    // A start's point lies in the period the domain reports: moved by whole periods to the
+    // guess's, where the triangle is (the pin's `unwrap`).
+    let at = best.filter(|(_, d)| *d <= reach).map(|(uv, _)| {
+        Point2::new(
+            unwrap(uv.x, from.x, domain.u),
+            unwrap(uv.y, from.y, domain.v),
+        )
+    });
+    Ok(at)
+}
+
+/// Damped Gauss-Newton (Levenberg-Marquardt) for the point of `sh.surface` closest to
+/// `centre`, from `from` (the pin's `newton`): its parameters and distance, `None` where the
+/// surface does not evaluate at the start. It ends where a step moves the point by no more
+/// than the resolution zone, or after [`PROJECT_STEPS`]; each step is a unit of the budget.
+fn newton(
+    sh: &Shaping<'_>,
+    centre: Point3,
+    from: Point2,
+    budget: &mut Budget,
+) -> Result<Option<(Point2, f64)>, Halt> {
     let domain = sh.surface.domain();
     let clamp = |d: ParamDomain, x: f64| match d {
         ParamDomain::Bounded(e) => x.clamp(e.min(), e.max()),
@@ -1512,7 +1607,107 @@ fn foot(
             }
         }
     }
-    Ok((dist <= reach).then_some(uv))
+    Ok(dist.is_finite().then_some((uv, dist)))
+}
+
+/// The parameter range of a direction the grid spans: a bounded one's ends, a closed one's
+/// period from its base; `None` for a direction without both ends (the pin's grid is empty
+/// there).
+fn box_of(d: ParamDomain) -> Option<(f64, f64)> {
+    match d {
+        ParamDomain::Bounded(e) => Some((e.min(), e.max())),
+        ParamDomain::Periodic { period, base, .. } => Some((base, base + period)),
+        _ => None,
+    }
+}
+
+/// `x` moved by whole periods to lie within half a period of `near` along a closed direction
+/// (the pin's `unwrap`); as it is along any other.
+fn unwrap(x: f64, near: f64, d: ParamDomain) -> f64 {
+    match d {
+        ParamDomain::Periodic { period, .. } if period > 0.0 => {
+            x - ((x - near) / period).round() * period
+        }
+        _ => x,
+    }
+}
+
+/// The grid of [`Shaping::starts`] over `ru x rv` (the pin's `Starts::of`): [`starts_along`]
+/// in each direction, the longer list thinned (every other start, its last kept) until the
+/// grid holds at most [`MAX_STARTS`], each start's point. Made once a face; each point made is
+/// a unit of the budget.
+fn grid<'s>(
+    sh: &'s Shaping<'_>,
+    ru: (f64, f64),
+    rv: (f64, f64),
+    budget: &mut Budget,
+) -> Result<&'s [(Point3, Point2)], Halt> {
+    if let Some(g) = sh.starts.0.get() {
+        return Ok(g);
+    }
+    let knots = |axis: ParamAxis| match sh.surface {
+        Surface::Nurbs(n) => Some(n.knots(axis)),
+        Surface::Procedural(p) => Some(p.net().knots(axis)),
+        _ => None,
+    };
+    let mut us = starts_along(knots(ParamAxis::U), ru);
+    let mut vs = starts_along(knots(ParamAxis::V), rv);
+    while us.len().saturating_mul(vs.len()) > MAX_STARTS {
+        let longer = if us.len() >= vs.len() {
+            &mut us
+        } else {
+            &mut vs
+        };
+        let last = longer.last().copied();
+        *longer = longer.iter().step_by(2).copied().chain(last).collect();
+        longer.dedup();
+    }
+    // perf: up to MAX_STARTS surface points once a face, only on a face where a guess missed
+    // (PF3493, the pin makes its grid again on every miss).
+    let mut made = Vec::with_capacity(us.len().saturating_mul(vs.len()));
+    for &u in &us {
+        for &v in &vs {
+            budget.charge(1)?;
+            let uv = Point2::new(u, v);
+            let q = sh.surface.point(uv);
+            if q.x.is_finite() && q.y.is_finite() && q.z.is_finite() {
+                made.push((q, uv));
+            }
+        }
+    }
+    Ok(sh.starts.0.get_or_init(|| made))
+}
+
+/// The parameters along one direction, over `(a, b)`, the grid starts from (the pin's
+/// `starts_along`): [`EVEN_STARTS`] even steps across the range, and where the surface has its
+/// own knots along it, each span's start and [`SPAN_STARTS`] points inside it, so a surface
+/// that winds several turns along the direction is searched on every turn. Sorted, once each.
+fn starts_along(knots: Option<&[f64]>, (a, b): (f64, f64)) -> Vec<f64> {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let mut out: Vec<f64> = (0..=EVEN_STARTS)
+        .map(|k| a + (b - a) * k as f64 / EVEN_STARTS as f64)
+        .collect();
+    if let Some(knots) = knots {
+        let inside = knots.iter().copied().filter(|k| *k > lo && *k < hi);
+        let mut ends: Vec<f64> = core::iter::once(lo)
+            .chain(inside)
+            .chain(core::iter::once(hi))
+            .collect();
+        ends.dedup();
+        for w in ends.windows(2).take(MAX_STARTS) {
+            let (Some(&k0), Some(&k1)) = (w.first(), w.get(1)) else {
+                continue;
+            };
+            out.extend(
+                (0..SPAN_STARTS).map(|j| k0 + (k1 - k0) * (j as f64 + 0.5) / SPAN_STARTS as f64),
+            );
+            out.push(k0);
+        }
+    }
+    out.retain(|x| x.is_finite());
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
 }
 
 /// Twice the signed area of the triangle `a b c`.
@@ -1589,6 +1784,7 @@ mod tests {
             zone: 1e-6,
             chord,
             surface: on,
+            starts: super::Starts::default(),
         };
         let read = Reader {
             bound,
@@ -2009,6 +2205,7 @@ mod tests {
             zone: 1e-9,
             chord: 0.1,
             surface: &on,
+            starts: super::Starts::default(),
         };
         let centre = Point3::new(14.0, 0.0, 5.0);
         let tau = 10.0 * core::f64::consts::TAU;
@@ -2030,11 +2227,107 @@ mod tests {
             3.9,
             &mut Budget::unlimited(),
         );
+        // Beyond the reach from the guess, and the cylinder unbounded along its axis: no grid
+        // to search (the pin's `None`), and no search marked.
         assert_eq!(none, Ok(None));
+        assert!(!sh.starts.searched());
         let spent = foot(&sh, centre, Point2::new(4.0, 4.0), 6.0, &mut Budget::new(0));
         assert!(
             matches!(spent, Err(Halt::Cdt(CdtError::Exhausted(_)))),
             "{spent:?}"
+        );
+    }
+
+    /// A hairpin sheet, degree 1 along `u` (x from 0 to 4 at z = 0, up to z = 1, back to x = 0)
+    /// and straight along `v` (y from 0 to 1): two sheets a unit apart, as two turns of a
+    /// thread lie, and the shaping over it.
+    fn hairpin() -> Surface {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let mut pts = Vec::new();
+        for (x, z) in [(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (0.0, 1.0)] {
+            for y in [0.0, 1.0] {
+                pts.push([x, y, z]);
+            }
+        }
+        let net = Net::new(4, 2, pts).unwrap();
+        Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(ku, kv, net, None).unwrap(),
+        ))
+    }
+
+    /// The pin's `projects_points_back_to_their_parameters` and its grid (`project_with`,
+    /// `starts_along`): where Gauss-Newton from the guess ends on the wrong sheet (a local
+    /// closest point a unit away, beyond the reach), the grid's nearest starts find the point on
+    /// its own sheet, and the search is marked sampled ([`Owed::UvGridStart`](scx_num::cert::Owed::UvGridStart)); from a guess on
+    /// the right sheet nothing is searched and the point is the same; off the surface by more
+    /// than the reach, no point, the search still marked (it ran). The grid is made once.
+    #[test]
+    fn a_guess_on_the_wrong_sheet_is_searched_from_the_grid() {
+        let on = hairpin();
+        let sh = Shaping {
+            min: 0.4,
+            scale: (1.0, 1.0),
+            zone: 1e-12,
+            chord: 0.01,
+            surface: &on,
+            starts: super::Starts::default(),
+        };
+        // On the upper sheet at x = 1: u = 2/3 + 3/12.
+        let centre = Point3::new(1.0, 0.5, 1.0);
+        let want = Point2::new(2.0 / 3.0 + 0.25, 0.5);
+        let budget = &mut Budget::unlimited();
+        let q = foot(&sh, centre, Point2::new(0.9, 0.4), 0.1, budget)
+            .unwrap()
+            .unwrap();
+        assert!(!sh.starts.searched(), "no grid made where the guess holds");
+        assert!((q - want).length() < 1e-9, "{q:?}");
+        // From the lower sheet below it: Gauss-Newton stays there, a unit away.
+        let q = foot(&sh, centre, Point2::new(1.0 / 12.0, 0.5), 0.1, budget)
+            .unwrap()
+            .unwrap();
+        assert!(sh.starts.searched());
+        assert!((q - want).length() < 1e-9, "{q:?}");
+        let made = sh.starts.0.get().map(Vec::len).unwrap();
+        assert!(made > 0 && made <= super::MAX_STARTS);
+        // Off the surface by more than the reach: none, searched (the grid is not made again).
+        let off = foot(
+            &sh,
+            Point3::new(1.0, 0.5, 3.0),
+            Point2::new(1.0 / 12.0, 0.5),
+            0.1,
+            budget,
+        )
+        .unwrap();
+        assert_eq!(off, None);
+        assert_eq!(sh.starts.0.get().map(Vec::len), Some(made));
+    }
+
+    /// The pin's `starts_along`: even starts across the range, and each knot span's start and
+    /// two points inside it, sorted, once each; and its `unwrap` (the pin's
+    /// `unwraps_across_the_period`): a parameter moved by whole periods to within half a period
+    /// of the one it is near, along a closed direction only.
+    #[test]
+    fn starts_lie_on_every_span_and_unwrap_moves_by_periods() {
+        let plain = super::starts_along(None, (0.0, 1.0));
+        assert_eq!(plain.len(), super::EVEN_STARTS + 1);
+        let knots = [0.0, 0.0, 0.1, 0.1, 1.0, 1.0];
+        let spans = super::starts_along(Some(&knots), (0.0, 1.0));
+        for x in [0.025, 0.075, 0.1, 0.325, 0.775] {
+            assert!(
+                spans.iter().any(|s| (s - x).abs() < 1e-15),
+                "{x}: {spans:?}"
+            );
+        }
+        assert!(spans.windows(2).all(|w| w[0] < w[1]));
+        let tau = core::f64::consts::TAU;
+        let closed = scx_num::domain::ParamDomain::TURN;
+        assert!((super::unwrap(0.1, tau - 0.1, closed) - (tau + 0.1)).abs() < 1e-12);
+        assert_eq!(
+            super::unwrap(0.1, 6.0, scx_num::domain::ParamDomain::Unbounded),
+            0.1
         );
     }
 

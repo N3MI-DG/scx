@@ -1286,6 +1286,7 @@ fn screwed(
             walls: vec![walls],
             corners: Vec::new(),
             basis: made.faces.basis,
+            warnings: Vec::new(),
         },
     }))
 }

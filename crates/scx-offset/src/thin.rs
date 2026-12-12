@@ -571,7 +571,7 @@ fn dome_inset(body: &Brep, face: Face<'_>, wall: f64) -> Option<DomeInset> {
 /// Whether the sphere face `face` (on `s`) holds its material inside the sphere: its solid
 /// side is the one the sphere's normal points away from, where that normal points out of
 /// the centre, or the other way round.
-fn holds_inside(face: Face<'_>, s: &scx_surface::Sphere) -> bool {
+pub(crate) fn holds_inside(face: Face<'_>, s: &scx_surface::Sphere) -> bool {
     let uv = scx_num::vector2d::Point2::new(0.0, 0.5);
     let out = s.normal(uv).as_vec().dot(s.point(uv) - s.frame().origin()) > 0.0;
     let solid = |side| face.shell(side).region().is_solid();

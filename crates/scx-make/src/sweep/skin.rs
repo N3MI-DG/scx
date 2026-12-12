@@ -398,6 +398,7 @@ fn chain_sheet(
             basis: Some(Basis::Sampled {
                 owed: Owed::PathSkin,
             }),
+            warnings: Vec::new(),
         },
     })
 }
@@ -527,6 +528,7 @@ fn tubes(
             basis: Some(Basis::Sampled {
                 owed: Owed::PathSkin,
             }),
+            warnings: Vec::new(),
         },
     })
 }

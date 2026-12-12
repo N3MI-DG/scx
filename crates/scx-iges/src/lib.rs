@@ -24,4 +24,4 @@ mod write;
 pub use error::{IgesError, Malformed};
 pub use file::{Entity, File, Global, MAX_IGES_BYTES, read};
 pub use to_step::{MAX_TRIM_GAP, Translated, import, to_step};
-pub use write::{Body, WriteOptions, write_bodies};
+pub use write::{Body, WriteOptions, Written, write_bodies};

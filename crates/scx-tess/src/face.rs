@@ -460,6 +460,7 @@ pub(crate) fn plan_run(
     stats.lenient = round.lenient;
     stats.owed = round.owed;
     stats.unshaped = round.unshaped;
+    stats.searched = round.searched;
     stats.averaged_poles = round.averaged_poles;
     stats.pinched = round.pinched;
     stats.unmeshed.sort_unstable_by_key(|r| r.face);
@@ -652,6 +653,13 @@ fn plan_all(
     let mut run = rounds(body, spec, uv, on, budget, meshed, met)?;
     let (_, mut round) = core::mem::take(&mut run.out);
     round.pinched = run.pinched;
+    let mut searched = core::mem::take(&mut run.points.searched);
+    searched.sort_unstable();
+    searched.dedup();
+    if !searched.is_empty() {
+        round.owed.get_or_insert(Owed::UvGridStart);
+    }
+    round.searched = searched;
     on.1 = run.params;
     Ok((
         run.mesh,

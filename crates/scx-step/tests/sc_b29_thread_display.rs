@@ -138,6 +138,8 @@ fn step_round_trip(b: &Brep) -> Brep {
         )
     })
     .unwrap()
+    .into_parts()
+    .0
     .text;
     let ex = parse(&text)
         .unwrap_or_else(|e| panic!("{}", e.one_line()))

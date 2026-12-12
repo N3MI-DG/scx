@@ -319,7 +319,7 @@ mod tests {
             cx,
         )
         .unwrap();
-        let ex = scx_p21::parse(&w.text).unwrap().exchange;
+        let ex = scx_p21::parse(&w.into_parts().0.text).unwrap().exchange;
         let read = import(&ex, &ReadOptions::default().healing(), cx).unwrap();
         read.built.into_iter().next().unwrap()
     }

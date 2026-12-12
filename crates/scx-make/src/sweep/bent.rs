@@ -33,14 +33,16 @@
 //! walls are surfaces of revolution; a run of segments the sweep joins (PF2617) revolves as
 //! one wall on each side of the cut, its parts there found by the cut's sources.
 
-use core::f64::consts::SQRT_2;
+use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_brep::FaceId;
 use scx_brep::op::Cx;
+use scx_brep::op::{Removal, Removed, Warning, WarningKind};
 use scx_num::cert::Basis;
+use scx_num::certified::{UNDERFLOW_ROOT, gamma};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
-use scx_num::tol::zone_for_size;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, RegionBooleanError, RegionOp, Segment, Which};
@@ -104,6 +106,8 @@ fn reached(
 ) -> Result<Vec<Option<Bend>>, MakeError> {
     let outer = profile.outer().segments();
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
+    // read only for an open path (`takes`, `plain`)
+    let lone = super::walls::lone_axis(path, false).is_some();
     let mut out = Vec::new();
     for (i, (piece, f, _)) in path.joints().enumerate() {
         let Piece::Arc {
@@ -128,14 +132,16 @@ fn reached(
         };
         let u = u.as_vec() * -1.0;
         let inward = reach(outer, (u.dot(ex), u.dot(ey)), zone);
-        let near = zone.max(zone_for_size(radius).mm() * SQRT_2);
-        out.push((radius - inward < -near).then_some(Bend {
-            piece: i,
-            radius,
-            reach: inward,
-            toward: (u.dot(ex), u.dot(ey)),
-            near,
-        }));
+        let near = super::walls::band(radius, zone, lone);
+        out.push(
+            super::walls::past_band(radius - inward, near, lone).then_some(Bend {
+                piece: i,
+                radius,
+                reach: inward,
+                toward: (u.dot(ex), u.dot(ey)),
+                near,
+            }),
+        );
     }
     Ok(out)
 }
@@ -216,11 +222,15 @@ fn sides(
     bend: &Bend,
     through: usize,
     basis: &mut Option<Basis>,
+    removed: &mut Vec<Removed>,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<(u8, Part)>, MakeError> {
     let res = cx.doc.resolution();
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let last = through + 1 == joints.len();
+    let zone = res.zone().mm();
+    // the whole path one turn about one axis (PF3238): its sides meet only along the axis
+    let lone = bend.piece == 0 && last && super::walls::lone_axis(path, false).is_some();
     let Some(&(
         Piece::Arc {
             centre,
@@ -333,6 +343,38 @@ fn sides(
             RegionBooleanError::Stopped => MakeError::Stopped(Stopped),
             e => MakeError::Unsupported(Unsupported::BendCut(e)),
         })?;
+        // a lone bend's side past the axis, turned less than half way: a fin within its reach
+        // of the axis, thinner than the resolution or a hair off the near side (`Fin`)
+        // nothing past the axis is left by the cut: the arrangement read it all as within the
+        // resolution of the axis (its crossings of the axis one place) and moved it there
+        if !near && cut.is_empty() {
+            removed.push(dropped(&mapped, turn, zone)?);
+            continue;
+        }
+        let fin = if near || !lone || turn >= PI {
+            Fin::Stands
+        } else {
+            Fin::of(&cut, turn, (centre - Point3::ORIGIN).length(), zone)?
+        };
+        match fin {
+            Fin::Gone(r) => {
+                removed.push(r);
+                continue;
+            }
+            Fin::Closed(r) => removed.push(r),
+            Fin::Stands => {}
+        }
+        // a closed fin the near side does not cover across the axis at every height
+        // (bendband-review-1 FIX 1): only where both caps stand opposite is the gap the
+        // crevice; past the near side's reach the far side's caps face the outside, and the
+        // whole far side turned round to the near side's caps would add material there. Not
+        // built: refused by name (main's union there was testkit-unclean)
+        if let Fin::Closed(_) = fin
+            && !covered(&mapped, &cut, res, cx)?
+        {
+            return Err(tight());
+        }
+        let closed = matches!(fin, Fin::Closed(_));
         for piece in cut {
             let Some(src) = piece.sources else {
                 return Err(MakeError::Defect(Defect::Interval));
@@ -347,9 +389,17 @@ fn sides(
                 &piece.region,
                 &piece_joins,
                 &frame,
-                Turn::Partial {
-                    from: 0.0,
-                    to: turn,
+                if closed {
+                    // from the near side's end cap round to its start cap
+                    Turn::Partial {
+                        from: turn - PI,
+                        to: PI,
+                    }
+                } else {
+                    Turn::Partial {
+                        from: 0.0,
+                        to: turn,
+                    }
                 },
                 RevolveOptions::default(),
                 cx,
@@ -391,13 +441,27 @@ fn sides(
                     // what is left of each (none where a stretch buries it, one face where the two
                     // merge across the axis, one each round a lone bend turned at most half way,
                     // whose sides meet only along the axis: PF3238)
+                    // (a closed fin's start cap lies in the sweep's end plane, its end cap in
+                    // the start plane)
                     start: if bend.piece == 0 {
-                        made.faces.start.into_iter().collect()
+                        if closed {
+                            made.faces.end
+                        } else {
+                            made.faces.start
+                        }
+                        .into_iter()
+                        .collect()
                     } else {
                         Vec::new()
                     },
                     end: if last {
-                        made.faces.end.into_iter().collect()
+                        if closed {
+                            made.faces.start
+                        } else {
+                            made.faces.end
+                        }
+                        .into_iter()
+                        .collect()
                     } else {
                         Vec::new()
                     },
@@ -408,6 +472,238 @@ fn sides(
         }
     }
     Ok(out)
+}
+
+/// Whether a closed fin's side past the axis, `far` (the cut's pieces), lies within the near
+/// side mirrored across the axis (`x` to `-x` in the side's frame): at each height the near
+/// side reaches across the axis at least as far as the far side does, so every point of the
+/// far side's caps stands opposite the near side's and the gap between them is the crevice
+/// [`Fin::Closed`] closes (bendband-review-1 FIX 1: an L whose near side is narrower than its
+/// far side is not covered). Decided exactly by the planar difference being empty.
+fn covered(
+    mapped: &Region,
+    far: &[scx_planar::RegionPiece],
+    res: scx_num::units::Resolution,
+    cx: &mut Cx<'_>,
+) -> Result<bool, MakeError> {
+    let mirror = mirrored(mapped, res)?;
+    let regions: Vec<&Region> = far.iter().map(|p| &p.region).collect();
+    let mut budget = cx.budget();
+    // perf: one planar difference per closed fin
+    let left = scx_planar::boolean_chorded(
+        &regions,
+        &[&mirror],
+        RegionOp::Subtract,
+        res,
+        &mut budget,
+        cx.stop,
+    )
+    .map_err(|e| match e {
+        RegionBooleanError::Stopped => MakeError::Stopped(Stopped),
+        e => MakeError::Unsupported(Unsupported::BendCut(e)),
+    })?;
+    Ok(left.is_empty())
+}
+
+/// `region` mirrored across the line `x = 0` of its plane, exactly (each coordinate's sign):
+/// lines, arcs and whole circles in closed form (an arc's sense reversed), any other curve
+/// as the mirror's image (`skin::mapped`); its loops reoriented by [`Region::new`].
+fn mirrored(region: &Region, res: scx_num::units::Resolution) -> Result<Region, MakeError> {
+    let m = |q: Point2| Point2::new(-q.x, q.y);
+    let flip = Affine::from_axes(
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::ORIGIN,
+    );
+    let undecided = || MakeError::Unsupported(Unsupported::BendCut(RegionBooleanError::Undecided));
+    let segs = |l: &scx_planar::Loop| -> Result<Vec<Segment>, MakeError> {
+        l.segments()
+            .iter()
+            .map(|g| match *g {
+                Segment::Line { start, end } => Ok(Segment::line(m(start), m(end))),
+                Segment::Arc {
+                    centre,
+                    start,
+                    end,
+                    sense,
+                } => Ok(Segment::arc(m(centre), m(start), m(end), sense.reversed())),
+                Segment::Circle {
+                    centre,
+                    radius,
+                    seam,
+                    sense,
+                } => {
+                    let v = seam.as_vec();
+                    let seam = scx_num::vector2d::Vec2::new(-v.x, v.y)
+                        .normalized()
+                        .ok_or_else(undecided)?;
+                    Ok(Segment::circle_from(
+                        m(centre),
+                        radius,
+                        seam,
+                        sense.reversed(),
+                    ))
+                }
+                _ => super::skin::mapped(core::slice::from_ref(g), &flip)
+                    .ok()
+                    .and_then(|mut v| v.pop())
+                    .ok_or_else(undecided),
+            })
+            .collect()
+    };
+    let holes = region
+        .holes()
+        .iter()
+        .map(segs)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Region::new(segs(region.outer())?, holes, res)?)
+}
+
+/// What the cut leaves out where it keeps nothing of the profile past the axis (bend-review-3
+/// F3: a tip whose edges run almost along the axis's normal, `1.2e-5` past it, its two
+/// crossings `2e-7` apart, one place at the resolution): the profile as if each vertex
+/// past the axis (`x > 0` in the side's frame, `x` its distance) were moved square onto it,
+/// as the cut's merged crossing stands there. Each segment ending at such a vertex moves by a
+/// sliver no thicker than `x |sin a|` (`a` between the segment and the move; 1 for a
+/// curve), thinning to its far end; turned through `turn` at most `R` from the axis (its
+/// farther end, `x` more) it sweeps at most `turn R l |sin a|` (`l` its length, a curve's
+/// box's diagonal), and the sliver (at most `l x |sin a|` of the profile) at most that times
+/// `x`: the record's area and bound, as `walls::collapsed` reads a vertex turned in place
+/// ([`Removal::Collapsed`]). Every sliver is thinner than the zone, or the cut moved what it
+/// may not: [`Unsupported::BendCut`] undecided, by name.
+fn dropped(mapped: &Region, turn: f64, zone: f64) -> Result<Removed, MakeError> {
+    let mut area = 0.0;
+    let mut bound = 0.0;
+    let undecided = || MakeError::Unsupported(Unsupported::BendCut(RegionBooleanError::Undecided));
+    for lp in core::iter::once(mapped.outer()).chain(mapped.holes()) {
+        let segs = lp.segments();
+        for g in segs {
+            for (v, far) in [(g.start(), g.end()), (g.end(), g.start())] {
+                if v.x <= 0.0 {
+                    continue;
+                }
+                let x = v.x;
+                let (l, sin) = if let Segment::Line { .. } = g {
+                    let (dx, dy) = (far.x - v.x, far.y - v.y);
+                    let l = fmath::hypot(dx, dy);
+                    (
+                        l,
+                        if l > 0.0 {
+                            (dy.abs() / l).min(1.0)
+                        } else {
+                            1.0
+                        },
+                    )
+                } else {
+                    let b = g.bounds().ok_or(MakeError::Defect(Defect::Interval))?;
+                    let (lo, hi) = (b.min(), b.max());
+                    (fmath::hypot(hi.x - lo.x, hi.y - lo.y), 1.0)
+                };
+                let thick = x * sin;
+                if thick.is_nan() || thick >= zone {
+                    return Err(undecided());
+                }
+                let r = v.x.abs().max(far.x.abs()) + x;
+                let a = turn * r * l * sin;
+                area += a;
+                bound += a * x;
+            }
+        }
+    }
+    Ok(Removed {
+        how: Removal::Collapsed,
+        area,
+        bound,
+    })
+}
+
+/// A lone bend's side past the axis turned through `turn` less than half way: a fin of the
+/// profile's part past the axis, within its reach `e` of the axis, meeting the near side
+/// only along the axis (the two are two solids there, PF3238). Read up front from the cut's
+/// boxes ([`Segment::bounds`], never smaller than the curves), so decided before anything is
+/// revolved (12-12 rulings: what is thinner than the resolution is gone, and says so; nothing
+/// at or above it is removed, 12-10 (e)).
+#[derive(Clone, Copy)]
+enum Fin {
+    /// Neither below: swept as it is.
+    Stands,
+    /// Turned at most a right angle, the fin lies in the sector of radius `e` and angle
+    /// `turn` about the axis, so within `e sin(turn)` of the plane of either cap: thinner than
+    /// the resolution at every point when that is under the zone. It is gone
+    /// ([`Removal::Opened`]: a solid with the outside on every side), over the area `e h` it
+    /// projects on a cap (`h` its extent along the axis), bound that times `e sin(turn)`.
+    Gone(Removed),
+    /// Turned past a right angle, each of its caps stands from the near side's cap across
+    /// the axis (in one plane with it at the start or end) by the angle `pi - turn`: the
+    /// crevice between them, in the sector of that angle and radius `e`, lies within
+    /// `e sin(pi - turn)` of the near cap's plane. Under the zone it is a gap thinner than
+    /// the resolution between the two, closed ([`Removal::Closed`]): the side past the axis
+    /// turns from the near side's end cap round to its start cap, the two then one solid
+    /// meeting face to face in those planes. Area `2 e h`, bound that times `e sin(pi - turn)`.
+    /// Only where the near side mirrored across the axis covers the far side ([`covered`]);
+    /// else [`Refusal::TightArc`].
+    Closed(Removed),
+}
+
+impl Fin {
+    fn of(
+        cut: &[scx_planar::RegionPiece],
+        turn: f64,
+        size: f64,
+        zone: f64,
+    ) -> Result<Self, MakeError> {
+        // the far side's box: x from the axis outward, y along it
+        let (mut e, mut lo, mut hi) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
+        // the reach of its own points (nine along each segment), under the box's
+        let mut at = 0.0_f64;
+        for piece in cut {
+            let segs = core::iter::once(piece.region.outer())
+                .chain(piece.region.holes())
+                .flat_map(scx_planar::Loop::segments);
+            for g in segs {
+                let b = g.bounds().ok_or(MakeError::Defect(Defect::Interval))?;
+                e = e.max(b.max().x);
+                at = (0..=8).fold(at, |m, k| m.max(g.point_at(f64::from(k) / 8.0).x));
+                lo = lo.min(b.min().y);
+                hi = hi.max(b.max().y);
+            }
+        }
+        if cut.is_empty() {
+            return Ok(Self::Stands);
+        }
+        let h = hi - lo;
+        let sin = fmath::sin(turn.min(FRAC_PI_2));
+        let own = e * sin;
+        if own < zone {
+            let area = e * h;
+            return Ok(Self::Gone(Removed {
+                how: Removal::Opened,
+                area,
+                bound: area * own,
+            }));
+        }
+        // its points under the zone where its box is not: a fin at the resolution, its own
+        // edges not provably longer, undecided by name (not swept into a short edge)
+        // (with the rounding of the side's placement about the centre at `size`, as
+        // `walls::rail_width` counts it)
+        let round = 32.0 * gamma(32) * (size + e) + UNDERFLOW_ROOT;
+        if at * sin - round <= zone {
+            return Err(MakeError::Unsupported(Unsupported::BendCut(
+                RegionBooleanError::Undecided,
+            )));
+        }
+        let gap = e * fmath::sin(PI - turn);
+        if turn > FRAC_PI_2 && gap < zone {
+            let area = 2.0 * e * h;
+            return Ok(Self::Closed(Removed {
+                how: Removal::Closed,
+                area,
+                bound: area * gap,
+            }));
+        }
+        Ok(Self::Stands)
+    }
 }
 
 /// The runs `joins` asks for (as given to the profile's [`Region::new`]) carried onto one
@@ -605,13 +901,24 @@ pub(super) fn plain(
     let mut groups: Vec<Vec<(u8, Part)>> = Vec::new();
     let mut lead: Vec<(u8, Part)> = Vec::new();
     let mut basis = None;
+    let mut removed = Vec::new();
     let mut i = 0;
     while i < n {
         if let Some(Some(bend)) = bends.get(i) {
             // the reached bends after it about its axis turn with it as one: their sides
             // continue each other's surfaces, no union between them
             let through = run_through(&bends, &joints, i);
-            let parts = sides(profile, joins, plane, path, bend, through, &mut basis, cx)?;
+            let parts = sides(
+                profile,
+                joins,
+                plane,
+                path,
+                bend,
+                through,
+                &mut basis,
+                &mut removed,
+                cx,
+            )?;
             match groups.last_mut() {
                 Some(g) => g.extend(parts),
                 None => lead.extend(parts),
@@ -719,14 +1026,38 @@ pub(super) fn plain(
         .enumerate()
         .map(|(piece, w)| w.ok_or_else(|| lost(piece)))
         .collect::<Result<Vec<_>, MakeError>>()?;
+    // what a lone bend's fin left out (`Fin`): recorded on the body, warned on its caps
+    // (both caps' planes hold the axis the fin stood on)
+    let (body, warnings) = if removed.is_empty() {
+        (whole.body, Vec::new())
+    } else {
+        let mut draft = whole.body.edit();
+        for &r in &removed {
+            draft.note_removed(r);
+        }
+        let (body, _) = draft
+            .finish(cx.doc)
+            .map_err(|e| MakeError::Defect(Defect::Finish(e.cause)))?;
+        let warnings = removed
+            .iter()
+            .flat_map(|r| {
+                whole.start.iter().chain(&whole.end).map(|&f| Warning {
+                    entity: scx_brep::Entity::Face(f),
+                    kind: WarningKind::FeatureRemoved { how: r.how },
+                })
+            })
+            .collect();
+        (body, warnings)
+    };
     Ok(Made {
-        body: whole.body,
+        body,
         faces: SweepFaces {
             start: whole.start,
             end: whole.end,
             walls,
             corners: Vec::new(),
             basis,
+            warnings,
         },
     })
 }

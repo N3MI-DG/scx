@@ -44,6 +44,7 @@ fn unit_cube() -> Model {
     let mut m = Model {
         units: LengthUnit::Millimetre,
         tolerance: Some(1e-6),
+        description: Vec::new(),
         bodies: vec![Body {
             id: "b".into(),
             name: None,

@@ -137,6 +137,11 @@ impl<'d> Assembly<'d> {
         Ok(self.draft.add_vertex(record)?)
     }
 
+    /// Records that the body leaves `r` out ([`Draft::note_removed`]).
+    pub(crate) fn note_removed(&mut self, r: scx_brep::op::Removed) {
+        self.draft.note_removed(r);
+    }
+
     /// An edge along `curve` over `interval` from `ends[0]` to `ends[1]`, not shared.
     pub(crate) fn edge(
         &mut self,

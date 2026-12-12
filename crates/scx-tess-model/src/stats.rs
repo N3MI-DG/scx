@@ -41,7 +41,8 @@ pub struct PlanStats {
     /// with its first refusal, a defect in its pcurves or seams upstream; its triangles hold
     /// the chord but are not proved to cover the face's region alone.
     pub lenient: Vec<RefusedFace>,
-    /// [`Owed::LenientFill`] where a face is in [`PlanStats::lenient`]: for the caller that
+    /// [`Owed::LenientFill`] where a face is in [`PlanStats::lenient`], else
+    /// [`Owed::UvGridStart`] where one is in [`PlanStats::searched`]: for the caller that
     /// holds an operation's scratch to owe.
     pub owed: Option<Owed>,
     /// Edges that could not be sampled: left out (no polyline), so the rest is still
@@ -53,6 +54,14 @@ pub struct PlanStats {
     /// would have cut a boundary segment shorter than the resolution allows (the pin's
     /// `unshaped`). Its triangles still hold the chord.
     pub unshaped: Vec<Unshaped>,
+    /// Under a smallest angle, each face whose shaping searched a grid of starts for a point
+    /// it adds, in any round of the plan (a point found so may have asked an edge cut the
+    /// final round meshes on), its circumcentre's closest point not found from the
+    /// triangle's own guess (the pin's `project_with`): a sampled search, not proved to find
+    /// the point where one is, nor the closest ([`Owed::UvGridStart`], also set in
+    /// [`PlanStats::owed`] where no other kind is). Its triangles still hold the chord. Sorted,
+    /// each once.
+    pub searched: Vec<FaceIndex>,
     /// Each pole of a face whose net refused its limit normal (a pole of order above three,
     /// or one its enclosure cannot read: [`NurbsSurface::pole_normal`]): its triangles'
     /// corners there have the area-weighted mean of their normals instead, a display normal

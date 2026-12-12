@@ -324,6 +324,8 @@ fn export(b: &Brep) -> String {
         )
     })
     .unwrap()
+    .into_parts()
+    .0
     .text
 }
 

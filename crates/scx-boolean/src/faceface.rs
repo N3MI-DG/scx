@@ -4157,6 +4157,9 @@ struct Ask {
     res: Resolution,
     within: Length,
     sampled: bool,
+    /// Stage 3's proved crossings of one face's rim with the other's surface
+    /// ([`rim_crossings`]).
+    crossings: Vec<general::RimCrossing>,
 }
 
 /// Which general intersection a pair is asked.
@@ -4195,6 +4198,38 @@ impl Asked {
             .push((ask, budget.used().saturating_sub(before), answer.clone()));
         Ok(answer)
     }
+}
+
+/// Stage 3's crossings of a rim of the face pair `faces` (`a`'s, `b`'s) with the other face's
+/// surface, for the general intersector (row PF3434, [`general::intersect_crossing`]): each
+/// of stage 3's merged points (`found`; not the points this stage adds) through both faces,
+/// not tangent, inside one face (at its `uv` there) and on an edge of the other. Such a point
+/// is proved where it is: stage 2 placed it on the edge as a crossing, and two of them
+/// farther apart than the reach are two places. A pair asked again with seeds added asks
+/// with the same crossings, so the stage's kept answer serves it.
+fn rim_crossings(ix: &Index, found: &[Point], faces: [FaceId; 2]) -> Vec<general::RimCrossing> {
+    let [fa, fb] = faces;
+    let mut out = Vec::new();
+    for i in ix.through(fa, fb) {
+        let Some(p) = found.get(i) else {
+            continue;
+        };
+        if p.tangent {
+            continue;
+        }
+        let [on_a, on_b] = &p.on;
+        for (side, face, own, other) in [(0, fa, on_a, on_b), (1, fb, on_b, on_a)] {
+            let inside = own.iter().find_map(|o| match *o {
+                On::Face { face: f, uv } if f == face => Some(uv),
+                _ => None,
+            });
+            let on_rim = other.iter().any(|o| matches!(o, On::Edge { .. }));
+            if let (Some(uv), true) = (inside, on_rim) {
+                out.push(general::RimCrossing { side, uv });
+            }
+        }
+    }
+    out
 }
 
 /// What the general intersector reads for `o` over its uv box `uv`, and the gap that adds
@@ -4516,6 +4551,7 @@ fn pairs(
                     _ if sampled => Route::Sampled,
                     _ => Route::Proved,
                 };
+                let crossings = rim_crossings(&ix, &found.points, [fa, fb]);
                 let ask = Ask {
                     faces: [fa, fb],
                     surfaces: [na.clone(), nb.clone()],
@@ -4525,19 +4561,19 @@ fn pairs(
                     res,
                     within,
                     sampled,
+                    crossings: crossings.clone(),
                 };
                 let (traced, owed) = asked
-                    .answer(ask, budget, stop, |budget| match route {
-                        Route::Read(gaps) => general::intersect_read(
-                            na, &wa, nb, &wb, acc, gaps, res, within, sampled, budget, stop,
-                        ),
-                        Route::Sampled => general::intersect_sampled(
-                            na, &wa, nb, &wb, acc, res, within, budget, stop,
-                        ),
-                        Route::Proved => {
-                            general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
-                                .map(|t| (t, None))
-                        }
+                    .answer(ask, budget, stop, |budget| {
+                        let (gaps, sampled) = match route {
+                            Route::Read(gaps) => (gaps, sampled),
+                            Route::Sampled => ([Length::ZERO; 2], true),
+                            Route::Proved => ([Length::ZERO; 2], false),
+                        };
+                        general::intersect_crossing(
+                            na, &wa, nb, &wb, acc, gaps, &crossings, res, within, sampled, budget,
+                            stop,
+                        )
                     })
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
                 out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
@@ -5388,7 +5424,58 @@ fn sections(
     // perf: one curve point per near merged point, and the beside test per widened cut.
     widened.retain(|&cut| !stands_beside(cut, &cuts));
     cuts.extend(widened);
-    cuts.extend(oblique);
+    // An oblique cut at a tangent point whose dip the curve crosses is not where the curve
+    // meets the point's edge: the edge dips across the other face and the curve meets it at
+    // the dip's two crossings, one either side of the cut (PF3458: a frustum's rim leaning
+    // 1e-3, 1e-7 under a block's top; the top's section of the wall runs 1e-4 from the rim's
+    // lowest point, the crossings 6.4e-4 either side, and the cut there ended both halves of
+    // the section at the point, a touch spread no vertex proves, `TouchSpread`; 1e-6 under,
+    // no oblique cut, the section's ends are points of their own and the union is built
+    // through them, as the pin builds both). There the curve is cut at the crossings, as a
+    // closed section is ([`dip_crossings`], PF2250), each certified on the curve and on the
+    // edge.
+    // perf: one curve-surface intersection per edge through a tangent point cut obliquely.
+    let mut crossed: Vec<(f64, EdgeEnd)> = Vec::new();
+    let mut kept_oblique = Vec::with_capacity(oblique.len());
+    for (t, i) in oblique {
+        if let Some(q) = merged(points, i).filter(|q| q.tangent) {
+            // The crossings made points already (a seeded pass): cuts on the curve at points
+            // of an edge through the tangent point, one either side.
+            let on_its_edge = |&&(_, j): &&(f64, usize)| {
+                merged(points, j).is_some_and(|p| j != i && shares_edge(p, q))
+            };
+            let made = cuts.iter().filter(on_its_edge).any(|&(u, _)| u < t)
+                && cuts.iter().filter(on_its_edge).any(|&(u, _)| u > t);
+            if made {
+                continue;
+            }
+            let ends = dip_crossings(
+                ops,
+                ix,
+                points,
+                &[i],
+                of,
+                &on_curve,
+                reach,
+                acc,
+                budget,
+                stop,
+            )?;
+            let across = ends.iter().any(|(u, _)| *u < t) && ends.iter().any(|(u, _)| *u > t);
+            if across {
+                crossed.extend(ends);
+                continue;
+            }
+        }
+        kept_oblique.push((t, i));
+    }
+    cuts.extend(kept_oblique);
+    for (t, end) in crossed {
+        let [found, added] = points;
+        cuts.push((t, found.len() + added.len() + fresh.len()));
+        beside.extend(end.spans.iter().copied());
+        fresh.push(end);
+    }
     // A closed section no merged point cuts, beside a tangent point whose dip it crosses: cut at
     // the dip's crossings (PF2250, [`dip_crossings`]).
     if closed && cuts.is_empty() {
@@ -6669,6 +6756,19 @@ fn through(mine: Of<'_>, on: &[On]) -> Vec<(EdgeId, f64)> {
         }
     }
     out
+}
+
+/// Whether `p` and `q` are both on one edge of one side (PF3458).
+fn shares_edge(p: &Point, q: &Point) -> bool {
+    p.on.iter().zip(&q.on).any(|(ps, qs)| {
+        ps.iter().any(|a| {
+            let On::Edge { edge, .. } = *a else {
+                return false;
+            };
+            qs.iter()
+                .any(|b| matches!(*b, On::Edge { edge: e, .. } if e == edge))
+        })
+    })
 }
 
 /// A kept piece's open end made a merged point of its own on a boundary edge ([`edge_end`]).
@@ -8737,6 +8837,7 @@ mod asked_tests {
             res: Resolution::new(Length::from_mm(1e-5)).unwrap(),
             within: Length::from_mm(within),
             sampled: false,
+            crossings: Vec::new(),
         }
     }
 

@@ -56,9 +56,10 @@ pub fn display_plan(
         written: false,
         corners: true,
     };
-    let quality = match proofs {
-        Proofs::Prove => Quality::Proved,
-        Proofs::Defer => Quality::Sampled,
+    let quality = if proofs.defers() {
+        Quality::Sampled
+    } else {
+        Quality::Proved
     };
     let (mesh, mut stats, captured) =
         plan_run(body, spec, &[], &[], capture, quality, budget, stop)?;
