@@ -95561,3 +95561,74 @@ only where two run-outs share a planar end face.
 
 Check lines: sampled: none. retries: none. slow-downs: none (refused to built; `joined` scans the end face's edges once per pair of run-outs on one face). pin-shape: none.
 solidcore bugs: none.
+
+## PF3369 fix round as built (12-06, disk-notch-2): ends meet by their sections, not by an edge
+
+**Review.** notch-review-1 (FIX): `crease::joined` (one edge of the end face between the two
+run-out vertices) refused PF978's wall and ledge pair where the ledge top's front edge is split
+by a vertex of two edges (all 12 cases, `PastFace` / `PastSideEdge`; main builds them), and it
+left the pin's quarters turned 45 degrees (no seam vertex under the notch) on the crease route,
+refused `Unrolled { End { chain 4 }, Crowded }` on main and branch alike.
+
+**Change** (ruling 12-12, PF3369 notch ends 'meet'). `met_ends` reads each run-out's section at
+its vertex: the edge's point and the run's traced rails' points at the edge's parameter there,
+carried along the edge's tangent onto the end face's plane (`end_section`). The round's region
+crosses that plane inside the triangle (the round bulges towards the edge). Two ends meet unless
+the two triangles are proved apart by more than the zone on an axis in the plane square to one
+of their sides (`apart_on`, separating axes; the dot products' rounding is far under the zone).
+PF978's ledge round of 3 or more reaches the wall's vertex (touching at exactly 3), so the pair
+keeps the crease route however the ledge top's boundary is cut into edges; the notch's rounds of
+0.05 lie about 0.2 apart, so the insert caps each, turned pin or not. A section that cannot be
+read (no trace, no run of the edge, a point not finite) is not proved apart: main's route. No
+new constant (the zone is the resolution's), no retry.
+
+**Results.** Split PF978 (ledge 3, 3.5, 4.5, 5, 6, 6.5 at t 0.5 and 0.2, both ask orders):
+all build, Full-clean, the closed form (rel 0), counts as unsplit (main the same). Turned
+notch, backs 0.43 / 0.445 / 0.47: mitre 19 / 18 / 18 faces, removed 0.001800278117 /
+0.001767520040 / 0.001715871302 (the unturned scx bodies' volumes to 1e-12; the pin
+0.001800278278 / 0.001767520215 / 0.001715871508, 22 faces); Auto 21 / 20 / 18 faces, the
+unturned Auto volumes. All Full-clean. Reviewer's sweep (back 0.40..0.48, r 0.03/0.05/0.07,
+W 0.04/0.06/0.09): unchanged from 15b6bf44d8 - all build Full-clean except back 0.40 r 0.03
+(below) and back 0.46/0.47 r 0.07 (`Unrolled { Leaves chain 2 }`, row PF3422, not this row).
+
+**Open: back 0.40 at r 0.03** (both turn choices). Builds, removed 0.000683076301 against the
+pin's 0.000683076351 (7e-8 rel); Full is undecided: `SsiRefused Unresolved` between the arc
+side's round (a torus about (0, 0.6), minor 0.03) and the corner sphere (radius 0.03, its centre
+on the torus's centre circle, so the two are tangent along the shared tube circle), at
+(+-0.157, 0.452, 9.989). The same pair decides at back 0.42 and at r 0.05. Not fixed on this
+branch: the undecided pair is the check's intersector (scx-check cross / scx-ssi), and there is
+no geometric up-front reason in the blend to refuse this one size (main refused it only because
+it took the two run-outs for PF978's meeting ends, which the ruling rejects). Question to the
+coordinator.
+
+**Reach** (met_ends instrumented: main's rule, any two run-outs of different chains on one planar
+end face, against the new one; not committed). scx-blend whole program (2351 passed) and
+scx-difftest (747 passed): differences in the two notch tests and in
+`pocket_rims::pocket_rim_rounds_meeting_another_round_build_sound_or_are_refused`,
+`sc_corner_rounds::sloped_basin_rim_fillets`,
+`sc_smlib_blend::a_pocket_edge_clipped_by_symmetric_through_bores_chamfers_both_sides`,
+`sc_smlib_blend::oblique_chamfer_end_fillet_after_joined_boss_succeeds` (route crease ->
+insert); in those four every blend's outcome is the same under both rules (the same refusal,
+or the same counts and vertices). In difftest only `t_fillets::pin_tests_fillets_progress` reaches a difference (one call); its 1725 blend outcomes are the same multiset under both rules.
+
+**Tests.** New `over_ledge::two_rounds_that_run_out_on_the_ledge_with_its_front_edge_split`
+and `sc::b5::rounds::the_disk_notch_on_a_turned_pin_builds_as_the_unturned_one`
+(`disk_notched` gains `turned`). Nothing removed.
+
+**Cost.** instructions:u, op alone (op run minus load-only run), best of 3 on one core; scx test
+profile (debug assertions on), one host; prior = 15b6bf44d8 (`joined`), whose route is main's for
+the turned notch and the unsplit ledge:
+| case | prior | tip | pin |
+|---|---|---|---|
+| notch 0.445 Auto (built both) | 1412.27 M | 1412.25 M | 3381.86 M (release, 15b6bf44d8's figure) |
+| notch 0.445 mitre (built both) | 1842.25 M | 1842.24 M | as above |
+| turned notch 0.445 Auto | 170.67 M (refused, as main) | 696.03 M (built) | not measured (the pin probe has no turned case) |
+| turned notch 0.445 mitre | 170.66 M (refused, as main) | 1126.35 M (built) | not measured |
+| turned notch 0.47 Auto | 168.26 M (refused, as main) | 1151.78 M (built) | not measured |
+| PF978 ledge 5 unsplit (built both, crease) | 64.80 M | 64.77 M | not measured |
+| PF978 ledge 5 split 0.5 | 23.37 M (refused; main builds) | 65.81 M (built) | not measured |
+| PF978 ledge 3 split 0.5 | 72.26 M (refused; main builds) | 111.26 M (built) | not measured |
+The section reads cost no more than `joined`'s edge scan (within 0.002%).
+
+Check lines: sampled: none. retries: none. slow-downs: none measured (cases where both build: within 0.002%; refused to built: the build's cost). pin-shape: none.
+solidcore bugs: none.
