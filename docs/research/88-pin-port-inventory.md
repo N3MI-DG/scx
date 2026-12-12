@@ -93160,6 +93160,81 @@ recorded at area x zone; a film-proved body split is built as the solids either 
   split cases build where main refused. Not measured on this slice. sampled: none. solidcore bugs: the strip-cube
   retirement tightened. pin-shape: none.
 
+## PF3319 + PF3347 thin-res-4 as built (12-12): lying-edge pinches and the cone beside a hole
+
+Brett 12-12 ruling (b) (sub-resolution leftovers touching at an edge are built valid with a warning) and the PF3319
+coordinator ruling (a wall pinched at a tangent section is the D5 four-fin edge, named `FeatureRemoved` (`Opened`),
+recorded at area x zone), carried from tangent sections to the other places thin-res-3 left refused, and PF3347.
+
+- **Pinched corner (`guard::pinched_corner`).** A convex edge lying a hair inside a face of the other side, its faces
+  parting from the face past the zone (a pocket whose tool top is tilted a hair under the plate's top; a ridge), was
+  refused `ThinnerThanResolution`. `Reading::Pinched` now carries the wall's depth at the edge all along the lying
+  piece: the edge's height over the face at the middle with the feet's rounding, plus `line_spread` (below). Under
+  the zone the pair is pinched (`Thin::pinch`) and built as the four-fin edge the build closes it into, the pair's
+  kept pieces named and the result recording area x zone, as at a tangent section; at or past it, refused as before.
+- **Lying-edge pinches (`thin_at_contacts`).** A lost wall read at a lying edge whose solid is kept elsewhere (a
+  tube's seam on the line where a bore a micron from its wall touches it, brep-bench
+  `tangent/bore-a-micron-from-the-wall`) is pinched where its depth plus the piece's `line_spread` is under the
+  zone; refused otherwise. One read as a coincident pair's film (`pair_depth`) is bounded over the whole pair
+  already and adds nothing.
+- **`line_spread`.** How much more than at its middle a straight piece (a lying edge, or a tangent section) may stand
+  off its surfaces: a point's distance from a plane changes along a line at the cosine of the line to the normal,
+  from a cylinder at the line's sine to the axis; a cone's distance is at most the point's distance from the
+  generator in its half-plane, `cos a |rho - (r + k v)|`, whose rate along the line is `cos a (d . e - k d . z)`.
+  `d . e` is the cosine of the radial position's angle to the radial part of `d`, which only closes moving along `d`,
+  so the rate is monotone along the piece and read at its ends (infinite where the line meets the axis). Times the
+  farther end's distance from the middle, plus the normal's rounding. Any other curve or surface: infinite
+  (refused). The thin-res-3 cylinder-cylinder section bound (length x sine between the axes) is kept as reviewed;
+  other straight tangent sections now read `line_spread`.
+- **PF3347 (cylinder hole beside a tilted cone hole along its generator).** The cause: `scx_ssi::analytic::generator`
+  (a cone and a cylinder sharing a generator, PF1996) answered the generator as `Transversal` always, so stage 4 had
+  no tangent section, no guard reading fired, and the wall (1e-9, 5e-6) was pinched silently. `Generator::tangent`
+  now reads the two normals along the generator (each constant along it): where their angle turns one surface off
+  the other by no more than the tolerance over the smaller extent's reach, the line is `Tangent`, the rule two cones
+  about one apex already use (`quadric`). The guard then reads the wall; `line_spread` bounds it along the
+  generator (cylinder lean 0, cone rate 0 to rounding at both ends), and the result is the four-fin pinch as before,
+  now named (4 `FeatureRemoved`) and recorded (bound 4.83e-3). At 2e-5 the wall stands, unchanged.
+- **strip_cubes at d = 1e-5 (thin-res-3's Open line): closed, correct.** thin-review-3's trace: the piece on A's
+  y = 20 face stands 9.9504e-6 over B's slanted plane, and `dipped_corner` reads the same, d cos(atan 0.1) =
+  1e-5 / sqrt(1.01): the wedge lies in a slab 9.95e-6 thick along B's normal, strictly under the resolution though
+  1e-5 deep along A's normal. Gone is right; no knife edge, no bug. Imported accuracies read the same.
+- Still refused (left for a successor): `weld.rs` / `classify.rs` weld refusals (rig
+  `booleans/3437-revolved-ring-and-extruded-profile` #2) and lens collapse (`build/lens.rs`).
+- **Tests.** `tilted_film`: `an_edge_a_hair_under_the_top_with_its_faces_parting_past_the_zone_is_pinched` (renamed
+  from `..._is_refused`; the four blocks and two ridges now build one solid with one four-fin edge, `Contacts::Radial`,
+  named and recorded, lost volume within the record of the closed form; an edge just past the zone builds the closed
+  pocket), `the_film_excuse_and_the_pinched_corner_agree_on_a_top_a_hair_under` and
+  `a_tilted_top_past_the_resolution_is_not_dropped` re-expected the same way (the latter's edge at exactly the zone:
+  refused or the closed pocket). `bore_wall`: `a_bore_a_micron_from_the_wall_is_pinched_to_an_edge_of_four_fins`
+  (renamed from `..._is_refused_as_thinner_than_the_resolution`; one four-fin edge, Radial, recorded, volume within
+  the record; a 2e-5 wall added, a manifold). `thin_at_the_zone::a_rod_tilted_a_hair_under_a_blocks_top_opens_only_
+  where_its_mouth_stays_within_the_zone`: the lean-past-half-the-zone rod (-9e-6, 1.5e-5), plus (-9.5e-6, 1.5e-5) and
+  (-9e-6, 1.8e-5), now pinched along the rod's top ruling (Radial, one four-fin edge, recorded, lost within the
+  record of the rod's volume); was refused. New `cone_beside_hole` (PF3347): walls 1e-9 and 5e-6 one solid, one
+  four-fin edge, named and recorded; 2e-5 stands with no four-fin edge and no warning. `scx-make`
+  `revolve_sheet_tp::a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume`: the corners 1e-12 to
+  1e-6 outside the rim (the wall between the tool and the cone wall's inside, along a tangent line) now build
+  (Radial, recorded, volume within the record of 128 pi - 9, as the pin builds it); were refused. No test removed; the only
+  assertions dropped are the refusals above, each replaced by the build it now is. The pin has no tests for these.
+- **Costs** (instructions:u, one host, one pinned core, best of 3, op alone = run minus load-only; scx release probe, debug
+  assertions off; the pin a release probe of `solidcore_ops::boolean`, one op per process):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | ridge pocket t 5e-6 (pinched corner) | 1.164M refused | 2.354M built | 188.8M built |
+  | bore a micron from the wall (lying seam) | 4.361M refused | 5.214M built | 73.1M built |
+  | rod tilted -9e-6..+6e-6 under a block top (lying ruling) | 1.006M refused | 2.204M built | 279.5M built |
+  | cone beside a hole, w 5e-6 (PF3347) | 16.142M built silently | 16.284M (+0.9%) built, named | 2662.2M built |
+
+  Every case main refused now builds, well under the pin. A refusal that stays refused pays one `line_spread` (two
+  end points and a lean per surface) per lying piece asked, and none elsewhere; not measured separately.
+- retries: none. slow-downs: +0.9% on the cone case (the tangent test and the guard's reading of the now-tangent
+  section, `// perf:` at the lying-piece spread); the others go from a refusal to a build. sampled: none.
+  solidcore bugs: none. pin-shape: none.
+- **Pre-existing, new row suggested:** the rod tilted (-5e-6, 1.5e-5) under the block's top (its top ruling from
+  5e-6 under the top to 1e-5 over it) builds on main and on this branch one solid with a four-fin edge and no warning
+  and no record (as PF3347 did): no guard reading fires.
+
 ## PF3065 and PF3066 as built (12-06, area-boundary-surf-1): a boundary network's flat corners, and a reversed side's knots
 
 **Rows.** SolidCraft batch B11 (PF3018), `kernel-solidcore/src/boundary_network.rs`.

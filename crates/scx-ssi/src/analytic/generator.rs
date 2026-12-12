@@ -45,7 +45,7 @@ use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Closed;
 
-use super::Contact::Transversal;
+use super::Contact::{Tangent, Transversal};
 use super::Intersection;
 use super::clip::Clip;
 use super::coaxial::{Form, Revolution};
@@ -66,7 +66,12 @@ pub(super) fn shared(
     match class(cone, cyl, tol) {
         Some(g) if !g.rest_inside(clip) => {
             let mut found = Found::default();
-            if found.line(g.apex, g.d, Transversal).is_none() {
+            let contact = if g.tangent(cone, cyl, tol) {
+                Tangent
+            } else {
+                Transversal
+            };
+            if found.line(g.apex, g.d, contact).is_none() {
                 return Closed::General;
             }
             section::clipped(clip, found, tol)
@@ -131,6 +136,25 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
 }
 
 impl Generator {
+    /// Whether the two surfaces are tangent along the generator (PF3347): each one's normal
+    /// is constant along it, so they meet at one angle all along it, and where that angle
+    /// turns one surface off the other by no more than the tolerance over the smaller extent's
+    /// reach they are one place there, a tangent line (as two cones about one apex are,
+    /// [`super::quadric`]). The cone's normal along the generator lies in the plane of its
+    /// axis and the generator, square to the generator; the cylinder's points from its
+    /// moved axis to the generator.
+    fn tangent(&self, cone: &Revolution, cyl: &Revolution, tol: f64) -> bool {
+        let z = cone.axes.z;
+        let Some(cone_n) = (z - self.d * z.dot(self.d)).normalized() else {
+            return false;
+        };
+        let w = cyl.axes.o - self.apex;
+        let Some(cyl_n) = (w - self.d * w.dot(self.d)).normalized() else {
+            return false;
+        };
+        (*cone_n).cross(*cyl_n).length() * cone.reach.min(cyl.reach) <= tol
+    }
+
     /// The rest's point at `t`.
     fn rest(&self, t: f64) -> Point3 {
         let [n0, n1, n2, n3] = self.num;
