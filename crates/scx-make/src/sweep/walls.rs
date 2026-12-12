@@ -1430,12 +1430,23 @@ impl Plan {
                     let snap = |j: usize| on(j) && snaps.contains(&(p, j % m.max(1)));
                     walls.push(if line && on(i) && on(i + 1) {
                         None
-                    } else if snap(i) || snap(i + 1) {
-                        // the horn torus's wall (`wall` takes it for a circle within the
-                        // zone of the axis that is not kept exact), the sliver recorded
-                        let form = (s, lp.form(i), Turning::Snapped);
+                    } else {
+                        let turning = if snap(i) || snap(i + 1) {
+                            // the horn torus's wall (`wall` takes it for a circle within the
+                            // zone of the axis that is not kept exact)
+                            Turning::Snapped
+                        } else if on(i) || on(i + 1) {
+                            // the piece, where an end turns in place about its axis (`touch`)
+                            Turning::InPlace(p)
+                        } else {
+                            Turning::No
+                        };
+                        let form = (s, lp.form(i), turning);
                         let how = (&place, oblique, region);
                         let surface = wall(run, how, ends, t, form, lp.at(i), zone)?;
+                        // a horn torus standing in for a circle off the axis by less than the
+                        // zone, on either side of it (snapped short of it, PF3346 / PF3526, or
+                        // crossing it, PF3569): the sliver recorded
                         if let Some((r, gap)) = horn_sliver(run, &place, s, &surface) {
                             removed.insert((p, l, i), r);
                             // the wall's rims in its two sections stand off it by `gap`
@@ -1445,16 +1456,6 @@ impl Plan {
                             }
                         }
                         Some(surface)
-                    } else {
-                        // the piece, where an end turns in place about its axis (`touch`)
-                        let turning = if on(i) || on(i + 1) {
-                            Turning::InPlace(p)
-                        } else {
-                            Turning::No
-                        };
-                        let form = (s, lp.form(i), turning);
-                        let how = (&place, oblique, region);
-                        Some(wall(run, how, ends, t, form, lp.at(i), zone)?)
                     });
                 }
                 per_loop.push(walls);
@@ -2488,20 +2489,24 @@ fn turns(
     Ok((out, snaps))
 }
 
-/// The sliver a wall snapped to the horn torus leaves out (`Snaps`, PF3346): `surface` the
-/// horn torus [`wall`] made for the arc `s` of the profile placed by `place` on the arc
-/// piece `run`, whose circle (radius `r`, centre `cr` from the axis) keeps off the axis by
-/// `d = cr - r`, under the zone. The horn torus's circle (radius and centre `(cr + r) / 2`)
-/// shares the circle's far point and is within `d` of it everywhere (its centre and radius
-/// each `d / 2` off), so the region between the two lies in the annulus of half-width `d`
-/// about the circle, of area `4 pi r d`, at most `cr + r + d` from the axis: over the piece's
-/// angle `theta` it holds at most `theta (cr + r + d) 4 pi r d` (Pappus), the bound. The
-/// area is the ring torus's whole tube over `theta`, `2 pi r theta (cr + r)` at most.
-/// `None` where `surface` is no horn torus or the circle is on the axis (`d <= 0`).
+/// The sliver a wall on the horn torus leaves out: `surface` the horn torus [`wall`] made for
+/// the arc `s` of the profile placed by `place` on the arc piece `run`, whose circle (radius
+/// `r`, centre `cr` from the axis) is off the axis by `|d|`, `d = cr - r`, under the zone:
+/// short of it (`d > 0`, a wall `turns` snapped, `Snaps`, PF3346) or crossing it (`d < 0`,
+/// a circle past a lone bend's axis, PF3569). The horn torus's circle (radius and centre
+/// `(cr + r) / 2`) shares the circle's far point and is within `|d|` of it everywhere (its
+/// centre and radius each `|d| / 2` off; inside the circle where it crosses the axis, about
+/// it where it is short), so the region between the two lies in the annulus of half-width
+/// `|d|` about the circle, of area `4 pi r |d|`, at most `cr + r + |d|` from the axis: over
+/// the piece's angle `theta` it holds at most `theta (cr + r + |d|) 4 pi r |d|` (Pappus),
+/// the bound. Crossing the axis that annulus holds the lens past it too, wherever its turn
+/// takes it. The area is the ring torus's whole tube over `theta`, `2 pi r theta (cr + r)`
+/// at most. `None` where `surface` is no horn torus or the circle is on the axis (`|d|`
+/// within its rounding, `keeps_off_axis`: the horn torus is the circle's own revolution).
 ///
 /// With it, how far the circle (a rim of the wall in each of the piece's sections) stands
-/// off the horn torus at most: `d`, the same-angle points of the two circles being
-/// `(d / 2) |x - dir(phi)| <= d` apart (`x` away from the axis), plus `d`'s rounding,
+/// off the horn torus at most: `|d|`, the same-angle points of the two circles being
+/// `(|d| / 2) |x - dir(phi)| <= |d|` apart (`x` away from the axis), plus `d`'s rounding,
 /// `gamma_8` of the magnitudes it is made of (as `keeps_off_axis` reads them). PF3526: the
 /// rim edge records it as its accuracy, and its use on the wall is the horn's own circle at
 /// the same angle ([`Build::horn_rim`]).
@@ -2513,14 +2518,14 @@ fn horn_sliver(run: Run, place: &Place, s: &Segment, surface: &Surface) -> Optio
     t.pole()?;
     let centre = place.point(g.centre);
     let (cr, r) = ((centre - foot).dot(u), g.radius);
-    let d = cr - r;
-    if d.is_nan() || d <= 0.0 {
+    let magnitudes = (centre - Point3::ORIGIN).length() + (foot - Point3::ORIGIN).length() + r;
+    let d = (cr - r).abs();
+    if d.is_nan() || !keeps_off_axis(d, magnitudes) {
         return None;
     }
     let theta = angle.abs();
     let area = TAU * r * theta * (cr + r);
-    let gap =
-        d + gamma(8) * ((centre - Point3::ORIGIN).length() + (foot - Point3::ORIGIN).length() + r);
+    let gap = d + gamma(8) * magnitudes;
     Some((
         Removed {
             how: Removal::Collapsed,

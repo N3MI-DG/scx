@@ -99235,7 +99235,7 @@ union stops with `Unsupported(CornerJoin(SsiPair))` on the axis, which stays a r
 behaviour, the same with or without bend-touch-7: the TAU-0.01 bend is VerticesWithinCoincidence at -1.4e-5 and
 NeedsFit at -1e-5 (PF3540), and the half turn in the moved frame leaves one cap LoopsCross undecided (PF3541).
 
-### PF3526 as built (12-06)
+### PF3526 as built (12-12)
 
 **What was wrong.** A wall that `turns` snaps to the horn torus (a circle short of a lone bend's axis by less than
 the zone, PF3346) keeps its rims: the profile circle in each section. That circle stands off the horn tube by up
@@ -99248,12 +99248,15 @@ gap `d + gamma_8 (|centre| + |foot| + r)`. `Plan::rim_gaps` keeps it for the wal
 records it on the rim edge as `Recorded { acc, basis: Measured }`. On the wall, each rim's use is given
 (`Build::horn_rim`): the pcurve of the horn tube's own circle in the rim's plane, in the rim's frame, so each
 parameter lifts to the tube point at the rim's angle. `Assembly::face_given_between` hands these to
-`Draft::fitted_loops` (Prove, no fit budget), and the writer certifies the gap against the recorded accuracy. A
+`Draft::fitted_loops` (Prove, no fit budget), and the writer certifies the given trim against `max(acc, zone) +
+zone` (`acc` the rim's recorded accuracy; `standing_off` / `between_bound`) and records the certified gap on the use. A
 rim with no such circle meets the writer as before.
 
 **Results.** Half turn, R2 r1, frame 0, short by 5e-6 and 9.99e-6: Full clean, with |V - Pappus| (2.5e-5, 4.9e-5)
 inside the recorded bound (9.9e-4, 2.0e-3). R100 r5 in the far frame at 1e-10 .. 5e-6: Full clean. R2 r1 short by
-5e-6 in the far and moved frames: no finding, but cap LoopsCross is left undecided for precision (PF3541's family;
+5e-6 in the far and moved frames: no finding, but cap LoopsCross is left undecided for precision (PF3541's family,
+wider than first written: rim-review-1 found it at every size in the moved, rotated and far frames, R100 r5 moved
+and rotated included;
 the allowed 2e-5 is twice the resolution and does not come from the new accuracy). Main gives NeedsFit on all of
 these.
 
@@ -99272,7 +99275,7 @@ The pin cannot run these: it refuses a profile that reaches a lone bend's axis. 
 on cases that built before (-1e-6 is 15% faster; the cause is not traced). sampled: none.
 pin-shape: none. solidcore bugs: none.
 
-### PF3539 as built (12-06)
+### PF3539 as built (12-12)
 
 **(3) One snap decision.** `wall` now takes `Turning` (`No`, `InPlace(piece)`, `Snapped`) in place of
 `Option<usize>`. A segment `turns` snapped is the horn torus by that decision alone: `wall` no longer reads it
@@ -99283,10 +99286,14 @@ not. No test: the two readings straddle only at the rounding of one distance, an
 cuts (faces by `kept_all`, vertices by `vertex_kept_in` along the edits), through `unite` (`kept_all` / `taken_all`,
 vertices by operand), and through `sewn` (by stitch operand). A warning whose entity is buried goes with it.
 `cornered::swept` returns them, and `bent::plain` returns its sub-sweeps' warnings ahead of its own fin warnings.
-No test can reach these paths yet. The cornered horn-snap path (a half turn short by 5e-6 or 1e-6, then a corner)
-stops before any union, on main and on the branch alike: `Defect(Pcurve(Winds))` for R2 r1. For R100 r5 the merge
-gives NeedsFit on edge 0 and the branch gives NeedsFit on edge 9. At -1e-9 both stop at
-`CornerJoin(Nurbs CurveSearch)`. bent's sub-sweeps (stretches) hold no snap.
+Reached (corrected 12-12 by rim-review-1; this section first said no test reaches it): a half turn then a sharp
+corner (the line leaving across the bend plane) in the far frame goes through `cornered::swept`, each record warned
+once on a live entity (main before this: no warnings). R100 r5 short of the axis by 1e-9 and past it by 1e-9 and
+1e-7 (with PF3569) is Full clean. R3 r0.1 past it by 1e-9 and 1e-7 has no finding, but a cap `LoopsCross` is left
+undecided (PF3541). Test (PF3570):
+`sweep::a_half_turn_then_a_sharp_corner_warns_what_it_removed`. Other cornered horn-snap cases (a half turn short by
+5e-6 or 1e-6, then a corner) stop before any union, as before: `Defect(Pcurve(Winds))` for R2 r1, NeedsFit on edge
+9 for R100 r5. bent's sub-sweeps (stretches) hold no snap.
 ## PF3092 as built (12-06, sweep-corner-1 slice 1): tests re-expected, no kernel change
 
 SolidCraft moves a line-line profile corner within 1e-4 mm of the revolve axis onto it in its own adapter (`AXIS_SNAP`, kernel-solidcore `build.rs` `revolved`), not in solidcore: app-side sketch intent. Ruled 12-12 (rulings.md "PF3092 revolve axis snap - option (B)"): scx keeps the resolution rule, a point within the resolution of the axis is on it, nothing at or above it is moved. `revolve` already does that (`pieces_of` snaps radii within the zone, `reach_x` lets a region reach the zone across). The three ported tests are re-expected and each also proves the within-resolution side: a corner 1.19e-5 off keeps the thin cone (5 faces, Full clean, volume by Pappus to 1e-9) and at 9e-6 off is on the axis (4 faces); a corner 1.19e-5 past the axis is CrossesAxis and at 9e-6 past builds the cylinder (3 faces, `pi 5^2 5`); the sliver 9e-5 past is CrossesAxis and at 9e-6 past turns where the on-axis triangle does (box to 1e-9). No warning is returned for a within-resolution snap: nothing at or above the resolution is removed. sampled: none. solidcore bugs: none.
@@ -99774,3 +99781,68 @@ new Owed kind.
   period as on the analytic rod.
 - retries: none. slow-downs: #478 +0.41% op (refused -> built); one certified area per fitted multi-loop joined face.
   sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3569 as built (12-12, bend-rim-2)
+
+**What was wrong.** A circle crossing a lone bend's axis by less than the zone (`d = cr - r < 0`) is swept as the
+horn torus (`wall`: `|cr - r| <= zone` and not kept exact), but `horn_sliver` answered `None` for `d <= 0`. So no
+sliver was recorded or warned, and the rims (the profile circle in each cap) stood off the horn tube by up to
+`|d|` with no recorded accuracy. From about 1e-7 the pcurve writer's exact check refused them with
+`Defect(Pcurve(NeedsFit))`. That is against the 12-12 rule: sub-resolution geometry is removed with a warning,
+never refused.
+
+**As built.** The fix mirrors the short side (PF3526). `horn_sliver` reads `|d|`. Inside a circle that crosses the
+axis, the horn circle (centre and radius `(cr + r) / 2`) is internally tangent at the far point and lies within
+`|d|` of it. So the bound is the same annulus, `theta (cr + r + |d|) 4 pi r |d|`, and it holds the lens past the
+axis wherever the turn takes it. The rim gap is `|d| + gamma_8 (|centre| + |foot| + r)`. A circle on the axis to
+that rounding (`keeps_off_axis`) still records nothing, on either side. `Plan::new` now makes every wall in one
+`wall` call, with `Turning` chosen first (`Snapped`, `InPlace`, `No`), and reads the sliver for any horn-torus wall
+whichever route gave it. The snapped short side is unchanged. A circle crossing the axis now records each horn
+wall (`Removal::Collapsed`, `FeatureRemoved` on its face), and its rims get the recorded accuracy and the horn's
+own circle as their given use (`Build::horn_rim`).
+
+**Census** (probe of 2860 cases, main 5f337cf001 vs branch, same probe source; 13 shapes: lone arc at pi, pi/2,
+3pi/2, 1.9pi, 0.3; half discs right/up/down; circle seamed on the far side; cw circle; line+quarter+line; two
+quarters; half turn then a sharp corner along +x; frames plain/moved/rot/far; R/r 2/1, 100/5, 10/1, 1000/1,
+3/0.1; e -1e-9 .. -1.2e-5 and +1e-9, +1e-7, +5e-6).
+
+| | main | branch |
+|---|---|---|
+| Full clean | 1647 | 1821 |
+| no findings, undecided only | 448 | 506 |
+| finding | 20 | 20 (same cases) |
+| refused | 745 | 513 |
+
+- No case got worse: 0 built->refused and 0 clean->unclean.
+- In every built case, warnings equal records, and |V - truth| is within the records' bound. Truth is
+  `theta (pi r^2 (r - e) + 2 M)`, with `M` the lens's moment.
+- 174 refused -> Full clean, and 58 refused -> undecided only. The undecided ones are the half turn's caps
+  `LoopsCross` Precision in the moved, rot and far frames (PF3541's family, as on the short side).
+- Cases past the axis that built on main (+1e-9, +1e-7) keep their class. They record 3 (5 for two quarters,
+  2 for the half discs up/down) where they had 1: the turning vertex's strip, plus the horn walls.
+- Still refused past the axis: only the half turn then a sharp corner. It goes from main's NeedsFit(edge 0) to the
+  cornered route's own Defects (Winds, PoleEdgeOffPole, NeedsFit edge 9, CornerJoin Nurbs). That is the class its
+  short side has on main, and it stops before any union (open, for a row).
+
+**Costs** (op-only instructions:u, best of 3 on one pinned core: the run that builds minus the load-only run; test
+profile, debug assertions on).
+
+| case | main | branch |
+|---|---|---|
+| half turn R2 r1 plain, +5e-6 | 0.13M (Defect NeedsFit) | 6.37M (Full clean) |
+| half turn R2 r1 plain, +1e-9 | 5.41M | 4.90M |
+| half turn R2 r1 plain, +1e-7 | 5.50M | 4.90M |
+| half turn R100 r5 far, +1e-7 | 4.85M | 4.27M |
+| bend 0.3 R2 r1 plain, +1e-7 | 3.95M | 3.36M |
+| half turn R2 r1 plain, -5e-6 (short side) | 6.34M | 6.34M |
+
+The pin cannot run these: it refuses a profile that reaches a lone bend's axis (PF3526). The cases that built
+before are 10-15% cheaper, because the given rim uses replace the writer's search.
+
+**Tests.**
+- `sweep::a_circle_past_a_lone_bend_s_axis_under_the_zone_is_removed_with_a_warning`: plain and far frames;
+  R2 r1, R100 r5, R3 r0.1; bends pi, pi/2, 0.3; past by 1e-9, 1e-7, 5e-6. Each is Full clean (the far half turn
+  but R100 r5: no finding, PF3541), every record is warned on a live entity, and the volume is within the bound.
+- PF3570: `sweep::a_half_turn_then_a_sharp_corner_warns_what_it_removed` (see PF3539 (1)).
+
+retries: none. slow-downs: none (one sliver read per horn wall; measured cases are faster or equal).
+sampled: none (the gap is derived, `Basis::Measured` as PF3526). pin-shape: none. solidcore bugs: none.
