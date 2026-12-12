@@ -414,8 +414,8 @@ impl Pair<'_> {
         for p in &found.points {
             match classify(self.s, self.e, p, tol, budget, stop)? {
                 Class::Touch => touches.push(self.touch(p)),
-                Class::Start => starts.push(*p),
-                Class::Beside => {}
+                Class::Start if !self.in_strip(p, &found.stretches) => starts.push(*p),
+                Class::Start | Class::Beside => {}
             }
         }
         edge_crossings_last(&mut starts);
@@ -876,6 +876,63 @@ impl Pair<'_> {
         })
     }
 
+    /// Whether start `p` lies in the coincidence strip of a crossing stretch (row PF3006,
+    /// slice 2): its foot on the stretch's side (the side's parameter held at `p`'s on the
+    /// stretch's own patch) is inside the stretch, and `p` stands across the side from it by at
+    /// most `tol / rate`, `rate` the rate the walls close at there going across the side (as
+    /// [`Pair::strip`] reads it): the walls stand within the coincidence all the way from the
+    /// side to `p`. The stretch, which the answer takes as the section there, stands in for
+    /// the crossing that starts at `p` (the wedge between them is thinner than the resolution,
+    /// recorded by [`Pair::strip`]), so `p` is no start of its own.
+    ///
+    /// Read at `p`'s foot only, to first order: sampled, as the strip
+    /// (`Owed::RimStripWidth`). Not the crossing's own width `d / rate`: `p` is on the
+    /// crossing, so that test would be a knife edge at `p`.
+    fn in_strip(&self, p: &RimPoint, stretches: &[Stretch]) -> bool {
+        stretches.iter().any(|s| {
+            let (own, side) = s.on;
+            let other = 1 - own;
+            if s.kind != Kind::Crossing {
+                return false;
+            }
+            let (Some(so), Some(sx), Some(po), Some(px), Some(at)) = (
+                self.s.get(own),
+                self.s.get(other),
+                s.pcurves.get(own),
+                s.pcurves.get(other),
+                p.uv.get(own),
+            ) else {
+                return false;
+            };
+            let (t, across) = match side {
+                Side::ULow | Side::UHigh => (at.y, (1, 0)),
+                Side::VLow | Side::VHigh => (at.x, (0, 1)),
+            };
+            if !s.over.contains_value(t, 0.0) {
+                return false;
+            }
+            let foot = po.point(t);
+            let Some(n) = normal(sx, px.point(t)) else {
+                return false;
+            };
+            let Some(dir) = so
+                .jet::<1>(foot, [Approach::Above; 2])
+                .get(across.0, across.1)
+            else {
+                return false;
+            };
+            let (q, ux) = (so.point(foot), px.point(t));
+            let d = (q - sx.point(ux)).dot(n).abs();
+            let off = (so.point(*at) - q).length();
+            let rate = dir.dot(n).abs() / dir.length();
+            // The walls' slopes part by at most `bend` per unit across, read at the feet.
+            let Some(bend) = across_bend([so, sx], [foot, ux], dir, n, off.max(d)) else {
+                return false;
+            };
+            d + rate * off + bend * off * off / 2.0 <= self.tol
+        })
+    }
+
     /// Whose extent a stretch's end leaves, in the caller's order: that of the patch whose
     /// side it is, and the other's where the end is on its boundary too.
     fn rim(&self, s: &Stretch, end: &StretchEnd) -> Rim {
@@ -974,6 +1031,20 @@ fn relative_bend(
     let ho = height_hessian(so, uo, ro, frame)?;
     let hx = height_hessian(sx, ux, rx, frame)?;
     Some(ho[0] - hx[0])
+}
+
+/// How fast the walls' slopes part going `into` the own patch across a side, `|h_o - h_x|`
+/// along it at its widest ([`relative_bend`]), read at the feet `uo`, `ux` (balls of `reach`).
+fn across_bend(
+    s: [&Surface; 2],
+    feet: [Point2; 2],
+    into: Vec3,
+    n: Vec3,
+    reach: f64,
+) -> Option<f64> {
+    let rel = relative_bend(s, feet, across_frame(into, n)?, [reach; 2])?;
+    let m = rel.lo.abs().max(rel.hi.abs());
+    m.is_finite().then_some(m)
 }
 
 /// Stretch `s` cut at `cuts` (node, parameter; in order): each piece with the nodes it ends
