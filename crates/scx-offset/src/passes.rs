@@ -35,12 +35,15 @@
 //!
 //! A plane that lands short of the face it meets, or past it, by more than the inputs can
 //! tell apart (the heights' rounding and the vertices' recorded accuracies) but within the
-//! tolerance (a step riser left thinner than the resolution) is joined all the same: the step
-//! between the two planes is gone. That is geometry removed for being under the resolution
-//! (12-12 sub-resolution rule, row `PF3448`): the face that closes is named by a
-//! [`WarningKind::FeatureRemoved`] warning, and the result records a bound on the moved
-//! face's area and on the volume the join moved (that area times the gap, read to what the
-//! inputs tell apart).
+//! tolerance, strictly under it (a step riser left thinner than the resolution; one of the
+//! zone itself stands), is joined all the same: the step between the two planes is gone.
+//! That is geometry removed for being under the resolution (12-12 sub-resolution rule, row
+//! `PF3448`): every face that closes there left that far is named by a
+//! [`WarningKind::FeatureRemoved`] warning, and the result records a bound on the area the
+//! landing replaced (what the faces that stay gained at the landing height, a sloped
+//! neighbour's run-on and a second closing face's place included, not the moved face's own
+//! area) and on the volume the join moved (that area times the gap, read to what the inputs
+//! tell apart).
 
 use scx_brep::op::{Cx, Done, Removal, Removed, Report, Warning, WarningKind};
 use scx_brep::{Brep, EdgeShape, Entity, FaceId};
@@ -115,7 +118,12 @@ pub(crate) fn squeezed(
     let cur = done.as_ref().map_or(body, |x| &x.body);
     if let Some(Landing { all, gone, steps }) = landing(cur, &moved, distance, tol) {
         let cut = deleted(cur, &gone, &moved, cx)?;
-        let cut = then(done, stepped(cut, &steps, cx)?);
+        // A record must bound what it removes: where the area replaced has no bound, the
+        // landing is not taken and the move goes on as if it did not land.
+        let Some(records) = step_records(cur, &cut.body, &steps, tol) else {
+            return Ok(done.map(Squeezed::Closed));
+        };
+        let cut = then(done, stepped(cut, &records, cx)?);
         return Ok(Some(if all {
             Squeezed::Landed(cut)
         } else {
@@ -179,7 +187,7 @@ pub(crate) fn deleted(
 /// named in its report (module docs).
 fn stepped(
     mut cut: Done<Offset>,
-    steps: &[(FaceId, Removed)],
+    steps: &[(Vec<FaceId>, Removed)],
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     if steps.is_empty() {
@@ -188,12 +196,14 @@ fn stepped(
     // perf: only where a landing joined across a step under the resolution: one edit that
     // touches no entity (a record noted, the body finished again), PF3448.
     let mut draft = cut.body.edit();
-    for &(face, removed) in steps {
-        draft.note_removed(removed);
-        cut.report.warnings.push(Warning {
-            entity: Entity::Face(face),
-            kind: WarningKind::FeatureRemoved { how: removed.how },
-        });
+    for (faces, removed) in steps {
+        draft.note_removed(*removed);
+        for &face in faces {
+            cut.report.warnings.push(Warning {
+                entity: Entity::Face(face),
+                kind: WarningKind::FeatureRemoved { how: removed.how },
+            });
+        }
     }
     // Only the records change: no entity is touched, so the changes stand as they are.
     cut.body = draft
@@ -241,6 +251,7 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
         let p = outward_plane(body, f)?;
         let mut meets = false;
         let mut closing_here = Vec::new();
+        let (mut stays, mut left, mut warned) = (None, 0.0_f64, Vec::new());
         for u in body.face(f)?.uses() {
             for c in u.edge().fins().map(|x| x.face) {
                 if moved.contains(&c) {
@@ -250,7 +261,9 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
                     continue;
                 };
                 let gap = (closing.height.abs() - distance.abs()).abs();
-                let at = closing.height * distance > 0.0 && gap <= closing.tolerance;
+                // Strictly under the tolerance, to what the inputs tell apart: a step of the
+                // zone itself stands (12-12 sub-resolution rule, at the zone it stays).
+                let at = closing.height * distance > 0.0 && gap + closing.told < closing.tolerance;
                 if at {
                     // A face that stays facing the moved plane (a block's top lowered onto
                     // its bottom) is no landing: the solid between closes, the winding
@@ -258,22 +271,19 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
                     if closing.meets_staying && !closing.merges {
                         return None;
                     }
-                    meets |= closing.meets_staying;
+                    if closing.meets_staying {
+                        meets = true;
+                        stays = Some(closing.height);
+                    }
                     if !closing_here.contains(&c) {
                         closing_here.push(c);
-                        // A step the inputs tell apart from none, under the tolerance: gone.
-                        if closing.meets_staying && gap > closing.told {
-                            let area = plane_area_bound(body, f);
-                            steps.push((
-                                c,
-                                Removed {
-                                    how: Removal::Collapsed,
-                                    area,
-                                    // the gap, read off rounded copies, is good to `told`
-                                    bound: area * (gap + closing.told),
-                                },
-                            ));
+                        // A face left a height the inputs tell apart from none, under the
+                        // tolerance: gone, each one named.
+                        if gap > closing.told {
+                            warned.push(c);
                         }
+                        // the gap, read off rounded copies, is good to `told`
+                        left = left.max(gap + closing.told);
                     }
                 }
             }
@@ -286,14 +296,17 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
                     gone.push(c);
                 }
             }
+            if let (false, Some(height)) = (warned.is_empty(), stays) {
+                steps.push(Step {
+                    plane: p,
+                    height,
+                    left,
+                    warned,
+                });
+            }
         }
     }
     if landed.is_empty() {
-        return None;
-    }
-    // A record must bound what it removes: a moved face whose area has no bound lands as
-    // nothing here, and the move goes on as if it did not land.
-    if steps.iter().any(|(_, r)| !r.area.is_finite()) {
         return None;
     }
     Some(Landing {
@@ -303,22 +316,150 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
     })
 }
 
-/// An upper bound on the area of plane face `f`: its uv box's area (a plane's uv is its
-/// frame's, lengths kept), rounded up; infinite where the box cannot be enclosed.
-fn plane_area_bound(body: &Brep, f: FaceId) -> f64 {
-    body.face(f)
-        .and_then(scx_brep::Face::uv_box)
-        .map_or(f64::INFINITY, |b| {
-            b.x_interval().length() * b.y_interval().length() * (1.0 + gamma(4))
-        })
-}
-
 /// What [`landing`] found: the faces to delete, whether every moved plane lands, and each
-/// step under the resolution it joins across: the face closing there and its record.
+/// moved plane's landing that joins across a step under the resolution.
 struct Landing {
     all: bool,
     gone: Vec<FaceId>,
-    steps: Vec<(FaceId, Removed)>,
+    steps: Vec<Step>,
+}
+
+/// A moved plane `plane` landing on the faces that stay at `height` above it, where some
+/// face it deletes (`warned`) is left a height the inputs tell apart from none: `left`
+/// bounds every such height, read to what the inputs tell apart.
+struct Step {
+    plane: Plane,
+    height: f64,
+    left: f64,
+    warned: Vec<FaceId>,
+}
+
+/// Each step's warned faces and its record: the area replaced is the area the faces in the
+/// landing plane gained from `before` to `after` (the face that stays extended over the
+/// moved face's place and over the place of every face its neighbours ran on over, a sloped
+/// neighbour's included, [`replaced_area`]), and the volume moved that area times `left`.
+/// `None` where an area has no bound.
+fn step_records(
+    before: &Brep,
+    after: &Brep,
+    steps: &[Step],
+    tol: f64,
+) -> Option<Vec<(Vec<FaceId>, Removed)>> {
+    steps
+        .iter()
+        .map(|s| {
+            let area = replaced_area(before, after, s.plane, s.height, tol)?;
+            Some((
+                s.warned.clone(),
+                Removed {
+                    how: Removal::Collapsed,
+                    area,
+                    bound: area * s.left * (1.0 + gamma(1)),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// An upper bound on the area the plane faces of `after` facing `p`'s way at `height` above
+/// it cover beyond those of `before` (every such face of `before` stays, extended, in
+/// `after`): the upper bound of `after`'s sum less the lower bound of `before`'s
+/// ([`plane_face_area`]). `None` where a face's area has no bound.
+fn replaced_area(before: &Brep, after: &Brep, p: Plane, height: f64, tol: f64) -> Option<f64> {
+    let sum = |b: &Brep, upper: bool| -> Option<f64> {
+        let mut s = 0.0;
+        for face in b.faces().filter(|&g| in_landing_plane(g, p, height, tol)) {
+            let (lo, hi) = plane_face_area(face)?;
+            s += if upper { hi } else { lo };
+        }
+        Some(s)
+    };
+    let (gained, kept) = (sum(after, true)?, sum(before, false)?);
+    // Each sum rounds once per term: at most gamma(n) of it, n the faces (a few).
+    let n = after.faces().len() + before.faces().len();
+    Some(((gained - kept) + gamma(n) * (gained + kept)).max(0.0))
+}
+
+/// Whether `g` is a plane face facing the way `p` does with every vertex at `height` above
+/// `p`, each to its tolerance and its height's rounding ([`height`]).
+fn in_landing_plane(g: scx_brep::Face<'_>, p: Plane, height_at: f64, tol: f64) -> bool {
+    if !matches!(g.surface(), Surface::Plane(_)) {
+        return false;
+    }
+    if outward_plane_of(g).is_none_or(|n| n.dot(p.normal) <= 0.0) {
+        return false;
+    }
+    g.uses().all(|u| {
+        let v = u.start();
+        let acc = tol.max(v.accuracy().map_or(0.0, |r| r.acc.length().mm()));
+        let (h, slack) = height(p, v.point(), acc);
+        (h - height_at).abs() <= slack + tol
+    })
+}
+
+/// Face `g`'s outward normal, where it is a plane with solid on one side.
+fn outward_plane_of(g: scx_brep::Face<'_>) -> Option<Vec3> {
+    let Surface::Plane(pl) = g.surface() else {
+        return None;
+    };
+    let solid = |side| g.shell(side).region().is_solid();
+    let z = pl.frame().z().as_vec();
+    match (
+        solid(scx_brep::FaceSide::Front),
+        solid(scx_brep::FaceSide::Back),
+    ) {
+        (false, true) => Some(z),
+        (true, false) => Some(-z),
+        _ => None,
+    }
+}
+
+/// Bounds `(lo, hi)` on the area of plane face `g`. Bounded by lines alone: the shoelace sum
+/// of its loops (each use from its start vertex to its end, about the face's first vertex,
+/// along the plane's normal), give or take its rounding and each vertex's recorded accuracy
+/// times the lengths of its two edges. Any other edge: `(0, its uv box's area)` (a plane's uv
+/// is its frame's, lengths kept). `None` where the box cannot be enclosed.
+fn plane_face_area(g: scx_brep::Face<'_>) -> Option<(f64, f64)> {
+    let Surface::Plane(pl) = g.surface() else {
+        return None;
+    };
+    let lines = g.uses().all(|u| {
+        matches!(
+            u.edge().shape(),
+            EdgeShape::Curve {
+                curve: Curve::Line(_),
+                ..
+            }
+        ) && u.start().id() != u.end().id()
+    });
+    if !lines {
+        let b = g.uv_box()?;
+        let hi = b.x_interval().length() * b.y_interval().length() * (1.0 + gamma(4));
+        return hi.is_finite().then_some((0.0, hi));
+    }
+    let z = pl.frame().z().as_vec();
+    let o = g.uses().next()?.start().point();
+    let (mut sum, mut mag, mut moved) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for u in g.uses() {
+        let (s, e) = (u.start(), u.end());
+        let (a, b) = (s.point() - o, e.point() - o);
+        let c = a.cross(b);
+        sum += c.dot(z);
+        mag += (a.y * b.z).abs()
+            + (a.z * b.y).abs()
+            + (a.z * b.x).abs()
+            + (a.x * b.z).abs()
+            + (a.x * b.y).abs()
+            + (a.y * b.x).abs();
+        let acc = |v: scx_brep::Vertex<'_>| v.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        moved += (e.point() - s.point()).length() * (acc(s) + acc(e));
+    }
+    // Each term rounds its differences, products and sums (gamma(6) of its magnitudes,
+    // with z's own rounding), and the sum once per term.
+    let n = g.uses().count();
+    let err = 0.5 * (gamma(8 + n) * mag) + moved;
+    let area = 0.5 * sum.abs();
+    Some(((area - err).max(0.0), area + err))
 }
 
 /// The faces that the move of the planes (or cylinders, [`Level`]) `moved` by `distance` closes first, at or short of
@@ -398,19 +539,9 @@ fn outward_plane(body: &Brep, f: FaceId) -> Option<Plane> {
     let Surface::Plane(pl) = face.surface() else {
         return None;
     };
-    let solid = |side| face.shell(side).region().is_solid();
-    let z = pl.frame().z().as_vec();
-    let normal = match (
-        solid(scx_brep::FaceSide::Front),
-        solid(scx_brep::FaceSide::Back),
-    ) {
-        (false, true) => z,
-        (true, false) => -z,
-        _ => return None,
-    };
     Some(Plane {
         origin: pl.frame().origin(),
-        normal,
+        normal: outward_plane_of(face)?,
     })
 }
 

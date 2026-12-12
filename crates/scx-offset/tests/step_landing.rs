@@ -47,20 +47,37 @@ fn step(zone: f64) -> (Brep, f64) {
 /// Under the zone the tread lands on the top: 6 faces, the step gone with a warning on the
 /// riser and one `Collapsed` record whose bound holds the volume moved (the tread's 100 mm^2
 /// times the riser left) and is within `area x zone`; landed exactly, no warning. From the zone
-/// up the step stands (8 faces), exact.
+/// up the step stands (8 faces), exact: a riser of the zone itself (`k = +-1`) is no landing
+/// and no removal. (`k = 1` builds a body Full does not pass, as on main: not checked here;
+/// `k = -1` is built by the winding route as on main, below.)
 #[test]
 fn a_step_left_under_the_zone_is_gone_with_a_warning() {
     let zone = scx_brep::Document::default().resolution().zone().mm();
     let (b, top) = step(zone);
     let tread = face_at(&b, [15.0, 10.0, 5.0]);
     let riser = face_at(&b, [10.0, 10.0 + 1.5 * zone, 5.0]);
-    for k in [3.0, 1.5, 1.02, 0.5, 0.2, 0.0, -0.5, -1.5] {
+    for k in [3.0, 1.5, 1.02, 1.0, 0.5, 0.2, 0.0, -0.5, -1.0, -1.5] {
         let d = (3.0 - k) * zone;
         let truth = 10.0 * (20.0 * (10.0 + d) + 10.0 * (top - 10.0 - d));
         let made = with_cx(|cx| offset_faces(&b, &[(tread, mm(d))], Join::Extend, cx))
             .unwrap_or_else(|e| panic!("k {k}: {e:?}"));
         let v = vol(&made.body);
-        sound(&format!("k {k}"), &made.body);
+        if k != 1.0 {
+            sound(&format!("k {k}"), &made.body);
+        }
+        if k == -1.0 {
+            // No landing at the zone itself. The face-by-face join refuses the crossed
+            // riser, and the winding route then reads the two planes one zone apart as one
+            // (`planar`'s coincidence is `<=` the zone), 6 faces, as main builds it: that is
+            // the winding route's, not the landing's, and no removal is named here.
+            assert!(
+                made.report.warnings.is_empty(),
+                "k {k}: {:?}",
+                made.report.warnings
+            );
+            assert!(made.body.removed().is_empty(), "k {k}");
+            continue;
+        }
         if k.abs() >= 1.0 {
             assert_eq!(made.body.faces().len(), 8, "k {k}");
             assert!(
@@ -115,6 +132,134 @@ fn a_step_left_under_the_zone_is_gone_with_a_warning() {
         // the volume moved is the riser left over the tread, and no more
         let step = 100.0 * k.abs() * zone;
         assert!((moved - step).abs() <= 1e-12 * truth, "k {k}: {v} {truth}");
+    }
+}
+
+/// The signed area of polygon `pts`.
+fn shoelace(pts: &[[f64; 2]]) -> f64 {
+    0.5 * pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(a, b)| a[0] * b[1] - a[1] * b[0])
+        .sum::<f64>()
+}
+
+/// The tread at `y = 10` of `profile` (10 deep) offset by `d`: built under the zone of the
+/// top at `top`, the faces `gone` (found at their points in the input) each named by a
+/// `FeatureRemoved` warning, one `Collapsed` record of `area` (the region the top gained, at
+/// its height, not the tread's own) whose bound holds the volume moved from `truth`'s
+/// (the polygon's area times 10).
+fn lands(profile: &[[f64; 2]], tread: [f64; 3], gone: &[[f64; 3]], d: f64, truth: f64, area: f64) {
+    let b = extrude_xy(polygon(profile), 0.0, 10.0);
+    let zone = b.resolution().zone().mm();
+    let tread = face_at(&b, tread);
+    let gone: Vec<_> = gone.iter().map(|&q| face_at(&b, q)).collect();
+    let case = format!("{profile:?} d {d}");
+    let made = with_cx(|cx| offset_faces(&b, &[(tread, mm(d))], Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+    sound(&case, &made.body);
+    assert_eq!(made.body.faces().len(), 6, "{case}");
+    let mut named: Vec<_> = made
+        .report
+        .warnings
+        .iter()
+        .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+        .map(|w| w.entity)
+        .collect();
+    named.sort();
+    let mut want: Vec<_> = gone.iter().map(|&f| Entity::Face(f)).collect();
+    want.sort();
+    assert_eq!(named, want, "{case}: {:?}", made.report.warnings);
+    let [r] = made.body.removed() else {
+        panic!("{case}: {:?}", made.body.removed());
+    };
+    assert_eq!(r.how, Removal::Collapsed, "{case}");
+    assert!(
+        r.area >= area && r.area <= area * (1.0 + 1e-12),
+        "{case}: {r:?} want {area}"
+    );
+    let moved = (vol(&made.body) - truth).abs();
+    assert!(
+        r.bound >= moved - 1e-12 * truth,
+        "{case}: {r:?} moved {moved}"
+    );
+    assert!(r.bound <= r.area * zone, "{case}: {r:?}");
+}
+
+/// The bound holds the area the landing replaces, not the moved face's own: a tread whose end
+/// neighbour slopes out (slope 1) lands on a top `hr` above it over a region `(10 + hr) x
+/// 10` (the tread is 10 x 10); a tread beside a second closing face (a 3:2 slope up to the
+/// end wall, meeting no face that stays) lands over 10 x 10 (the tread is 8 x 10), and that
+/// slope is named too.
+#[test]
+fn a_landing_bounds_the_region_it_replaces() {
+    let zone = scx_brep::Document::default().resolution().zone().mm();
+    for hr in [1.0, 5.0] {
+        let top = 10.0 + hr;
+        let profile = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [20.0, 10.0],
+            [10.0, 10.0],
+            [10.0, top],
+            [0.0, top],
+        ];
+        for k in [0.5, 0.2, -0.5] {
+            let d = hr - k * zone;
+            let truth = 10.0
+                * shoelace(&[
+                    [0.0, 0.0],
+                    [10.0, 0.0],
+                    [20.0 + d, 10.0 + d],
+                    [10.0, 10.0 + d],
+                    [10.0, top],
+                    [0.0, top],
+                ]);
+            let riser = [10.0, 10.0 + 0.5 * hr, 5.0];
+            lands(
+                &profile,
+                [15.0, 10.0, 5.0],
+                &[riser],
+                d,
+                truth,
+                (10.0 + hr) * 10.0,
+            );
+        }
+    }
+    let profile = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 13.0],
+        [18.0, 10.0],
+        [10.0, 10.0],
+        [10.0, 13.0],
+        [0.0, 13.0],
+    ];
+    for k in [0.5, 0.2, -0.5] {
+        let d = 3.0 - k * zone;
+        let truth = 10.0
+            * if d < 3.0 {
+                shoelace(&[
+                    [0.0, 0.0],
+                    [20.0, 0.0],
+                    [20.0, 13.0],
+                    [18.0 + 2.0 * d / 3.0, 10.0 + d],
+                    [10.0, 10.0 + d],
+                    [10.0, 13.0],
+                    [0.0, 13.0],
+                ])
+            } else {
+                shoelace(&[
+                    [0.0, 0.0],
+                    [20.0, 0.0],
+                    [20.0, 10.0 + d],
+                    [10.0, 10.0 + d],
+                    [10.0, 13.0],
+                    [0.0, 13.0],
+                ])
+            };
+        let gone = [[10.0, 11.5, 5.0], [19.0, 11.5, 5.0]];
+        lands(&profile, [14.0, 10.0, 5.0], &gone, d, truth, 100.0);
     }
 }
 
