@@ -38,6 +38,10 @@
 //!   share, lies within that vertex's allowance: a crossing there is at the vertex, as one
 //!   found by halving would be read (row `PF3333`: a cavity just past the resolution across,
 //!   its rims wholly beside the seam's end, cut 4096 times without it);
+//! - the edges leave a vertex they share as a tangent departure: from the vertex past the
+//!   pieces, `D` keeps within the sum of the two edges' recorded accuracies on one side of
+//!   zero and ends clear on the other (`Pair::departs`, row `PF3041`: a round's sampled end
+//!   edge 7e-7 to the wrong side of the certified edge it leaves tangent);
 //! - `D` is clear of zero over the window, or is monotone with one sign at both ends;
 //! - `D` is monotone or bends one way, and the crossings that leaves are no deeper than the
 //!   allowance: the dip between two of them is within it (a tangent contact), or an edge
@@ -101,7 +105,7 @@ use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_curve_gap, point
 
 use crate::error::CheckError;
 use crate::findings::{Finding, Undecided, Why};
-use crate::gaps::{Found, NEAR, reach};
+use crate::gaps::{Found, NEAR, reach, stated};
 
 mod spans;
 
@@ -160,6 +164,9 @@ struct Bound<'a> {
     ends: [VertexId; 2],
     bx: Point3<Ivl>,
     reach: f64,
+    /// Its recorded accuracy as [`stated`] reads it: the true edge lies within this of the
+    /// curve.
+    stated: f64,
     /// The derivative is continuous, so a second-order form holds over any piece.
     smooth: bool,
     /// Whether the curve stops at each end with zero speed, exactly ([`Curve::stops_at`],
@@ -648,6 +655,9 @@ struct Pair<'a, 'b> {
     same: f64,
     /// The allowance at an edge's end: a shared vertex's own reach is added on both sides.
     end: f64,
+    /// The sum of the two edges' recorded accuracies, for a tangent departure from a vertex
+    /// they share ([`Self::departs`]); `None` for the two halves of one edge.
+    slack: Option<f64>,
 }
 
 impl Pair<'_, '_> {
@@ -821,6 +831,156 @@ impl Pair<'_, '_> {
             .any(|(i, row)| row.iter().any(|hit| *hit) && self.arm_within(self.a, pa, i))
     }
 
+    /// Whether the two pieces lie where the edges leave a vertex they share as a tangent
+    /// departure (row `PF3041`): over a window from the vertex past the pieces' far ends, in
+    /// frame `f`, `D` is enclosed at most [`Self::slack`] on one side of zero, the sum of the
+    /// two edges' recorded accuracies, and clear of zero on the other side at the window's
+    /// far end. The window is the arms to the pieces' far ends, then past them by the pieces'
+    /// own lengths, doubled until its far end is clear (at most [`WINDOWS`] tries); `D` over
+    /// it is enclosed piece by piece ([`Self::one_side`]).
+    ///
+    /// **Why that is no crossing.** Both arms start at the vertex, so every point where the
+    /// pieces meet has an `x` in the window, and `D` there is within the enclosure. Say `D`
+    /// is at most `slack` over the window and below zero at its far end (the other side is
+    /// the same upside down). The true edges lie within their accuracies of the curves, so
+    /// moving the first edge by at most `slack` across the frame (each edge within its own
+    /// accuracy) leaves `D` at most zero over the whole window and below zero at its far end,
+    /// where the edges go on as recorded: they touch at the vertex and wherever `D` is `slack`
+    /// exactly, and never pass through each other. A sign change of `D` there, a bump of the
+    /// recorded curve to the wrong side by less than the accuracies (a sampled edge's polyline
+    /// beside a certified one that it leaves tangent), is not a crossing the records prove;
+    /// nor can one be proved deeper than the allowance, which needs `D` past it on both
+    /// sides. A far end on the bump's side is not read: the crossing may lie just past the
+    /// window. A bump past `slack` on both sides of zero is read as before: a crossing once
+    /// it is proved deeper than the allowance, else undecided.
+    fn departs(&self, f: Frame, pa: &Piece, pb: &Piece, budget: &mut Budget) -> bool {
+        let Some(slack) = self.slack else {
+            return false;
+        };
+        // The arm from end `i` past the far end of piece `p` by `k` times the piece.
+        let arm = |e: &Bound<'_>, p: &Piece, i: usize, k: f64| {
+            let w = k * (p.hi - p.lo);
+            if i == 0 {
+                [e.lo, (p.hi + w).min(e.hi)]
+            } else {
+                [(p.lo - w).max(e.lo), e.hi]
+            }
+        };
+        self.joint.iter().enumerate().any(|(i, row)| {
+            row.iter().enumerate().any(|(j, hit)| {
+                if !*hit {
+                    return false;
+                }
+                // The vertex's `x`, to tell the window's far end: a guess, never part of a
+                // proof.
+                let x = f.t.dot(self.a.curve.point(self.a.end(i)) - f.o);
+                let mut k = 0.0;
+                let mut last = None;
+                for _ in 0..WINDOWS {
+                    let arms = (arm(self.a, pa, i, k), arm(self.b, pb, j, k));
+                    // Both arms whole already: no further to go.
+                    if last == Some(arms) {
+                        return false;
+                    }
+                    last = Some(arms);
+                    let (Some(ga), Some(gb)) = (piece(self.a, arms.0, f), piece(self.b, arms.1, f))
+                    else {
+                        return false;
+                    };
+                    let Some(w) = Window::new(&ga, &gb) else {
+                        return false;
+                    };
+                    let far = if (w.lo - x).abs() > (w.hi - x).abs() {
+                        w.left.0
+                    } else {
+                        w.right.0
+                    };
+                    // The side the edges go on past the window: `D` must keep within `slack`
+                    // of zero on the other.
+                    if far.lo > 0.0 || far.hi < 0.0 {
+                        let up = far.lo > 0.0;
+                        return self.one_side(f, arms.0, &gb, [w.lo, w.hi], (up, slack), budget);
+                    }
+                    k = if k == 0.0 { 1.0 } else { 2.0 * k };
+                }
+                false
+            })
+        })
+    }
+
+    /// Whether `D` is at least `-slack` (`up`) or at most `slack` over the window `x` of
+    /// `a`'s arm `run` and `b`'s arm `gb`, by the enclosures of the windows of `a`'s pieces
+    /// against pieces of `b`'s arm proved to cover their `x`: the pieces are halved where an
+    /// enclosure is too loose to tell, and the answer is no where `D` at a piece's middle is
+    /// past `slack`, a piece is cut [`CUTS`] times, [`PIECES`] pieces are read or the budget
+    /// (one unit a piece) is spent.
+    fn one_side(
+        &self,
+        f: Frame,
+        run: [f64; 2],
+        gb: &Graph<'_>,
+        x: [f64; 2],
+        (up, slack): (bool, f64),
+        budget: &mut Budget,
+    ) -> bool {
+        let (a, b) = (self.a, self.b);
+        let mut stack = vec![(run, 0)];
+        let mut read = 0;
+        while let Some(([lo, hi], cuts)) = stack.pop() {
+            read += 1;
+            if read > PIECES || budget.charge(1).is_err() {
+                return false;
+            }
+            let Some(ga) = piece(a, [lo, hi], f) else {
+                return false;
+            };
+            // The `x` of this piece inside the window.
+            let (l, r) = (ga.left.0.lo.max(x[0]), ga.right.0.hi.min(x[1]));
+            if l > r {
+                continue;
+            }
+            // A piece of `b`'s arm whose `x` holds `[l, r]`: from the guessed feet, widened
+            // twice over until it does, up to the whole arm.
+            let (u, v) = (param(gb, l), param(gb, r));
+            let (mut s, mut t) = (u.min(v), u.max(v));
+            let sub = loop {
+                let g = piece(b, [s, t], f);
+                if g.as_ref()
+                    .is_some_and(|g| g.left.0.lo <= l && g.right.0.hi >= r)
+                {
+                    break g;
+                }
+                // Twice over: the piece's width, or the arm's where it has none.
+                let w = if t > s { t - s } else { gb.hi - gb.lo };
+                let wider = ((s - w).max(gb.lo), (t + w).min(gb.hi));
+                if wider == (s, t) {
+                    break None;
+                }
+                (s, t) = wider;
+            };
+            let Some(w) = sub.and_then(|gs| Window::new(&ga, &gs)) else {
+                return false;
+            };
+            let held = if up {
+                w.all.lo >= -slack
+            } else {
+                w.all.hi <= slack
+            };
+            if held {
+                continue;
+            }
+            let m = lo + 0.5 * (hi - lo);
+            let at = f.t.dot(a.curve.point(m) - f.o);
+            let d = ga.read(at).0 - gb.read(at).0;
+            let past = if up { d.hi < -slack } else { d.lo > slack };
+            if past || cuts >= CUTS {
+                return false;
+            }
+            stack.extend([([lo, m], cuts + 1), ([m, hi], cuts + 1)]);
+        }
+        true
+    }
+
     /// The most piece pairs this pair's search is cut into: [`PIECES`] for each run of the
     /// edge of more runs.
     fn most_pieces(&self) -> u32 {
@@ -908,6 +1068,9 @@ impl Pair<'_, '_> {
                                 found.push((at, depth, over));
                                 continue;
                             }
+                            // A crossing left open may be a tangent departure (no crossing
+                            // settled deeper than the allowance is one: `Pair::departs`).
+                            Settled::Open(_) if self.departs(f, &pa, &pb, budget) => continue,
                             Settled::Open(why @ (Why::AtAllowance | Why::Exhausted)) => {
                                 open = open.or_else(|| Some((a.curve.point(s), why)));
                                 continue;
@@ -920,7 +1083,13 @@ impl Pair<'_, '_> {
             }
             let (la, lb) = (side(&pa.p), side(&pb.p));
             if pa.cuts.min(pb.cuts) >= CUTS || la.max(lb) <= NEAR * self.allowed {
-                if shared.is_none() && !self.by_joint(&pa, &pb) {
+                // A tangent departure is read only here, where the pieces are as fine as
+                // they get, and where a crossing is left open: elsewhere they are cut as before.
+                let mut departs = || {
+                    Frame::new(self.surface, a, s, b, t)
+                        .is_some_and(|f| self.departs(f, &pa, &pb, budget))
+                };
+                if shared.is_none() && !self.by_joint(&pa, &pb) && !departs() {
                     open = open.or_else(|| Some((a.curve.point(s), Why::Precision)));
                 }
                 continue;
@@ -1211,6 +1380,7 @@ fn bounds<'a>(body: &Brep, f: Face<'a>, read: &mut Read<'a>) -> Result<Vec<Bound
                 ends: e.ends(),
                 bx,
                 reach: reach(e.accuracy(), body.resolution()),
+                stated: stated(e.accuracy(), body.resolution().zone().mm()),
                 smooth: smooth(curve, lo, hi),
                 stops: [curve.stops_at(lo), curve.stops_at(hi)],
             };
@@ -1305,6 +1475,7 @@ fn two(
         allowed,
         same: a.reach.max(b.reach),
         end: 2.0 * wide + allowed,
+        slack: Some(round_up(a.stated + b.stated)),
     };
     let mm = Length::from_mm(allowed);
     if let Some(run) = pair.overlap(budget, stop)? {
@@ -1441,6 +1612,7 @@ fn own(
             } else {
                 allowed
             },
+            slack: None,
         };
         let (found, open) = pair.search(&(l, r), budget);
         all.0.extend(found);

@@ -11,9 +11,10 @@
 use std::sync::Arc;
 
 use scx_brep::{Draft, VertexRecord};
-use scx_curve::Line;
+use scx_curve::{Line, Line2};
 use scx_num::fmath;
 use scx_num::frame::Frame as Placed;
+use scx_num::vector2d::Vec2;
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::Plane;
 
@@ -132,6 +133,7 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool 
         ends: [v, v],
         bx: Curve::enclose_over(curve, lo, hi),
         reach: same,
+        stated: same,
         smooth: false,
         stops: [false; 2],
     };
@@ -145,6 +147,7 @@ fn overlaps(a: Part<'_>, b: Part<'_>, joint: [[bool; 2]; 2], same: f64) -> bool 
         allowed: 2.0 * same,
         same,
         end: 2.0 * same,
+        slack: None,
     };
     pair.overlap(&mut Budget::new(1 << 24), &Stop::new())
         .unwrap()
@@ -218,5 +221,124 @@ fn a_range_of_spans_is_enclosed_as_its_spans_are() {
                 assert!(side(&one.point) <= side(&direct.point) + 1e-12, "{lo} {hi}");
             }
         }
+    }
+}
+
+/// Where the tangent departure is read: a line along `x` from the origin, and a polyline of
+/// degree 1 leaving the origin tangent to it, through `y = k x^2 (x - X0)`, a bump of `depth`
+/// to the wrong side over `(0, X0)` and the crossing at `X0` (row `PF3041`: a round's sampled
+/// end edge beside the certified edge it leaves tangent, 4.96e-6 and 2.9e-7). Each edge
+/// reaches the zone 1e-5; the accuracies sum to 5.25e-6.
+fn departure(depth: f64, slack: Option<f64>) -> Told {
+    const X0: f64 = 2.5e-3;
+    const LONG: f64 = 2e-2;
+    const SPANS: u32 = 200;
+    let k = 27.0 * depth / (4.0 * X0 * X0 * X0);
+    let along = |i: u32| LONG * f64::from(i) / f64::from(SPANS);
+    let xy: Vec<[f64; 2]> = (0..=SPANS)
+        .map(|i| {
+            let x = along(i);
+            [x, k * x * x * (x - X0)]
+        })
+        .collect();
+    let knots: Vec<f64> = core::iter::once(0.0)
+        .chain((0..=SPANS).map(along))
+        .chain(core::iter::once(LONG))
+        .collect();
+    let poly = Curve::Nurbs(Arc::new(
+        NurbsCurve::<3>::new(
+            KnotVector::new(1, knots.clone()).unwrap(),
+            xy.iter().map(|[x, y]| [*x, *y, 0.0]).collect(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let poly2 = Curve2::Nurbs(Arc::new(
+        NurbsCurve::<2>::new(KnotVector::new(1, knots).unwrap(), xy, None).unwrap(),
+    ));
+    let line =
+        Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+    let line2 = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+    let mut d = Draft::new();
+    let v = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let e = d.add_edge_pending([v, v]).unwrap();
+    let bound = |curve: &'static Curve, uv: &'static Curve2, stated: f64| Bound {
+        id: e,
+        curve,
+        spans: Rc::new(Spans::new(curve, 0.0, LONG)),
+        uv: vec![(0, uv)],
+        lo: 0.0,
+        hi: LONG,
+        ends: [v, v],
+        bx: Curve::enclose_over(curve, 0.0, LONG),
+        reach: 1e-5,
+        stated,
+        smooth: smooth(curve, 0.0, LONG),
+        stops: [false; 2],
+    };
+    let (a, b) = (
+        bound(
+            Box::leak(Box::new(line)),
+            Box::leak(Box::new(line2)),
+            2.9e-7,
+        ),
+        bound(
+            Box::leak(Box::new(poly)),
+            Box::leak(Box::new(poly2)),
+            4.96e-6,
+        ),
+    );
+    let surface = Surface::Plane(Plane::new(Placed::WORLD));
+    let pair = Pair {
+        surface: &surface,
+        a: &a,
+        b: &b,
+        joint: START,
+        allowed: 2e-5,
+        same: 1e-5,
+        end: 4e-5,
+        slack,
+    };
+    pair.search(&(a.whole(), b.whole()), &mut Budget::new(1 << 24))
+}
+
+/// The accuracies' sum.
+const SLACK: Option<f64> = Some(5.25e-6);
+
+/// A bump of 7e-7 to the wrong side, inside the accuracies: a tangent departure, no crossing
+/// and nothing undecided. Without the rule it was halved to [`Why::Precision`].
+#[test]
+fn a_bump_within_the_accuracies_from_a_shared_vertex_is_a_tangent_departure() {
+    let (found, open) = departure(7e-7, SLACK);
+    assert!(
+        found.is_empty() && open.is_none(),
+        "{found:?} {:?}",
+        open.map(|o| o.1)
+    );
+    let (found, open) = departure(7e-7, None);
+    assert!(found.is_empty(), "{found:?}");
+    assert!(
+        matches!(open, Some((_, Why::Precision))),
+        "{:?}",
+        open.map(|o| o.1)
+    );
+}
+
+/// Past the accuracies the bump is not excused: under the allowance it stays undecided, and
+/// past the allowance it is the crossing, whichever side the edge leaves on (upside down,
+/// `D` is within the accuracies of zero only just past the crossing, on the side it goes on).
+#[test]
+fn a_bump_past_the_accuracies_from_a_shared_vertex_is_not() {
+    let (found, open) = departure(1e-5, SLACK);
+    assert!(
+        found.is_empty() && open.is_some(),
+        "{found:?} {:?}",
+        open.map(|o| o.1)
+    );
+    for depth in [6e-5, -6e-5] {
+        let (found, _) = departure(depth, SLACK);
+        assert_eq!(found.len(), 1, "{depth:e}: {found:?}");
     }
 }
