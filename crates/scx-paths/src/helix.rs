@@ -9,7 +9,8 @@
 //! - **Helix.** The profile of `plane` is swept by `scx_make::screw` about the axis (in the
 //!   plane, or across it: 88 `PT41b`) `turns` turns, rising `pitch` per turn, right-handed
 //!   about the axis; with a radial law of `(turn, offset)` pairs, a thread's groove fading in
-//!   or out. Turns are in `(0, 200]` and the law's turns ascend within the sweep (pin).
+//!   or out. Turns are in `(0, MAX_TURNS]` (1500, the pin's kernel bound) and the law's
+//!   turns ascend within the sweep (pin).
 //!   The pin sweeps the profile's outer loop only; the holes of the region are swept here too
 //!   (a hollow profile gives a hollow coil), which `scx_make::screw` does for every region.
 //! - **Loft to a point.** A planar loop of lines and arcs to an apex off its plane: a pyramid or
@@ -38,8 +39,12 @@ use scx_planar::{Region, Segment};
 
 use crate::error::Caused;
 
-/// Most turns of a helical sweep (the pin's cap).
-pub const MAX_TURNS: f64 = 200.0;
+/// Most turns of a helical sweep: the pin's `helix::MAX_HELIX_TURNS`, which is the kernel's
+/// `sweep::SCREW_MAX_TURNS` ([`scx_make::Screw::MAX_TURNS`], 1500), so the app takes every
+/// coil the screw sweep takes.
+pub const MAX_TURNS: f64 = Screw::MAX_TURNS;
+/// Most turns of a mesh sweep ([`sweep_helix_mesh`]): the pin's own bound there (200).
+pub const MESH_TURNS: f64 = 200.0;
 /// The pitch's bound, in mm per turn (the pin's cap).
 pub const MAX_PITCH: f64 = 1e7;
 
@@ -48,7 +53,7 @@ pub const MAX_PITCH: f64 = 1e7;
 pub struct Helix<'a> {
     /// The rise per turn (mm), signed.
     pub pitch: f64,
-    /// The turns, in `(0, 200]`.
+    /// The turns, in `(0, MAX_TURNS]`.
     pub turns: f64,
     /// The radial law: `(turn, offset mm)` pairs, turns strictly ascending within
     /// `[0, turns]`; empty for none.
@@ -61,7 +66,8 @@ pub struct Helix<'a> {
 pub enum HelixCause {
     /// The axis has no direction, or a point is not finite.
     Axis,
-    /// The turns are not in `(0, 200]`, or the pitch is not finite and below 1e7 mm.
+    /// The turns are not in `(0, MAX_TURNS]` (`(0, MESH_TURNS]` for a mesh sweep), or the
+    /// pitch is not finite and below 1e7 mm.
     Motion,
     /// The radial law's turns do not ascend within the sweep's turns, or are not finite.
     Law,
@@ -77,7 +83,7 @@ pub enum HelixCause {
     /// than [`scx_make::loft::MAX_RAILS`] rails.
     Rails,
     /// A mesh sweep's polygon, stations or turns out of range (3 to 64 corners, 8 to 720
-    /// stations a turn, turns in `(0, 200]`).
+    /// stations a turn).
     MeshRange,
     /// The welded mesh was refused.
     Mesh(scx_mesh::MeshError),
@@ -281,7 +287,8 @@ pub const MESH_STATIONS: core::ops::RangeInclusive<usize> = 8..=720;
 ///
 /// # Errors
 ///
-/// [`HelixCause::Axis`], [`HelixCause::Motion`] (turns not in `(0, 200]`, a pitch not finite),
+/// [`HelixCause::Axis`], [`HelixCause::Motion`] (turns not in `(0, MESH_TURNS]`, a pitch not
+/// finite),
 /// [`HelixCause::MeshRange`], and [`HelixCause::Mesh`] if the welded mesh is not a manifold
 /// (a polygon that crosses itself).
 pub fn sweep_helix_mesh(
@@ -296,7 +303,7 @@ pub fn sweep_helix_mesh(
 ) -> Result<scx_mesh::TriMesh, HelixCause> {
     let k = axis.normalized().ok_or(HelixCause::Axis)?.as_vec();
     let m = polygon.len();
-    if !(pitch.is_finite() && turns.is_finite() && turns > 0.0 && turns <= MAX_TURNS) {
+    if !(pitch.is_finite() && turns.is_finite() && turns > 0.0 && turns <= MESH_TURNS) {
         return Err(HelixCause::Motion);
     }
     if !(MESH_CORNERS.contains(&m) && MESH_STATIONS.contains(&stations)) {

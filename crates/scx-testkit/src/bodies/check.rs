@@ -49,7 +49,8 @@ pub enum Invariant {
     /// A pcurve's interval is its edge's.
     IntervalMismatch,
     /// A pcurve lifts onto its edge: the surface at the pcurve is the edge's curve (for a
-    /// collapsed edge, its vertex).
+    /// collapsed edge, its vertex), within the tolerance or the use's own recorded bound where
+    /// it states a wider one (a screw wall's net row, read on the wall's definition: PF3298).
     PcurveOffEdge,
     /// An edge's curve ends at its vertices.
     VertexOffEdge,
@@ -240,7 +241,12 @@ fn loops(d: &Draft, tol: Tolerance) -> BTreeSet<Invariant> {
                     {
                         out.insert(Invariant::IntervalMismatch);
                     }
-                    if !lifts(d, surface, curve, rec.edge, over, tol) {
+                    let stated = rec.bound.as_ref().map_or(0.0, |r| r.acc.length().mm());
+                    let within = Tolerance {
+                        space: tol.space.max(stated),
+                        ..tol
+                    };
+                    if !lifts(d, surface, curve, rec.edge, over, within) {
                         out.insert(Invariant::PcurveOffEdge);
                     }
                 }
