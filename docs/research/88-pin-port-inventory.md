@@ -95501,3 +95501,77 @@ Removed: none.
 
 retries: none. slow-downs: none (memory: one face's whole-span parts while the body is checked).
 sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3390 (cone-cross-1) as built (12-06): a rod turned a hair about a cone ruling touches along it
+
+Row PF3390 (tier S): the cone r 4 to 1 over 6 about z and a radius-1 rod lying along its ruling
+through (0, 4, 0) (PF3335's case), turned about the ruling by w, lengths 3 (from 1.5) and 10
+(from -2, past both of the cone's ends). Reviewer notes: coord cone-review-1.
+
+**Why the traced edges came out within coincidence.** The shared-generator closed form
+(`scx_ssi::analytic::generator`) calls the ruling `Tangent` only where the turn moves no point
+of the rod's extent past the tolerance (PF3335: angle times axis distance plus reach). Past
+that it is `Transversal`, and where the rest of the quartic (a rational cubic) reaches both
+extents the pair went to the general path. Near the ruling the rest runs beside it, `2 r |mu_0
+cos phi + mu_1 sin phi|` off it (the moved cylinder's chord along the plane through the
+generator at `phi = atan t`), about `2 w` over the summed curvatures: 4e-6 at w 3e-6, 1.4e-5
+to 1.6e-5 at 1e-5, 1.5e-4 at 1e-4. The two crossings meet at an angle of about w, so the
+tracer's stated accuracy across them is the tolerance over that angle, far past their gap: the
+check's `EdgesWithinCoincidence` bar (the wider reach) reads them as one edge held twice, and
+the Boolean's lens collapse (PF2204, the same bar) collapsed them as a lens wherever a lens face
+was left, so main's differences and intersection came out right (operand, empty) but the union
+kept two four-fin edges.
+
+Main (bb86929ce3, scx-boolean probe, Full check), pin (ba1011fe0d, release probe, `check(All)`):
+
+| w, length | main U | main A-B, I, B-A | pin |
+|---|---|---|---|
+| 3e-6, 3 | 45 pi, 2 four-fin, EdgesWithinCoincidence + 5 undecided | 42 pi, empty, 3 pi (B-A EdgesWithinCoincidence) | all right, valid |
+| 3e-6, 10 | 52 pi, 1 four-fin, SsiRefused undecided | right, clean | all right, valid |
+| 1e-5, 3 | 45 pi, 2 four-fin, EdgesWithinCoincidence + 6 undecided | right (B-A EdgesWithinCoincidence) | all right, valid |
+| 1e-5, 10 | 52 pi, SsiRefused undecided | right, clean | all right, valid |
+| 3e-5 / 1e-4, 3 | 45 pi, EdgesWithinCoincidence undecided | right (B-A undecided) | union 42 pi (rod lost) |
+| 3e-5 / 1e-4, 10 | 52 pi, SsiRefused undecided | right, clean | refusals / invalid (docs/12 `cone-ruling-turned-rod-loses-rod`) |
+
+**Built.** `generator::shared` reads every piece of the rest inside both extents
+(`Generator::rest_spans`, the old `rest_inside`'s cuts kept as directions of the `(1, t)` plane)
+against the generator (`Generator::reach`): over a span with no zero of the chord (the apex) its
+most is at an end or at `psi = atan2(mu_1, mu_0)` inside. Where every piece is within the
+tolerance less the class's moves and the rounding (`slack`), the lens is one place with the
+generator (Brett's 12-10 clause (a)): the pair is `Tangent` along it, the generator alone, as at
+w = 0. The rest further off anywhere is `General`, as before. Branch, w 3e-6: union 45 pi / 52
+pi, one four-fin edge, two solids, no finding, one `RadialOrder(Tangent)` undecided (PF3355, as
+PF3335's case); the others right and clean; both lengths and orders. w 1e-5 and up: unchanged
+from main.
+
+**Tried and not kept: the exact rest.** Answering the rest too, as the exact rational cubic per
+span (a Bezier whose homogeneous points are the form's blossom at the span's end directions),
+gives the two crossings exactly, 1.4e-5 apart at w 1e-5: then every operation at w 1e-5 to
+1e-4, both lengths, refused `ThinWall` (the cone's face against itself): the crescent between
+the crossings is a few 1e-11 to 1e-9 thick, so stage 4's classification finds every point it
+tries across it within coincidence of the other face. Worse than main, so not kept.
+
+**Open (PF3390 continues; coordinator's call).** w 1e-5 to 1e-4 is a crossing whose lens is
+wider than the resolution but thinner than it everywhere (thickness about `chord^2 (1/r +
+cos(alpha)/R) / 8`, 6e-11 at w 1e-5). Two readings: (a) band.rs's (PF670, the 12-06 ruling on
+boolean28 slice 1): where the crescent parts the walls by no more than twice the tolerance the
+pair is one touch, so the generator is `Tangent` and the rest dropped, up to w about 5e-3 here
+(the pin's answer at w 1e-5; the check, using the same closed form, then agrees); or (b) the
+exact crossings, with stage 4 reading a crescent under the resolution as coincident (the
+union one solid joined along the crescent, the differences the operands). (a) needs a proved
+bound on the crescent's thickness over each span (the chord bound above with the cone's least
+radius over the span); (b) a stage-4 change.
+
+Tests: `scx-ssi` `generator::tests::a_rod_turned_a_hair_about_the_generator_touches_along_it`
+(turned 2e-10 at a 1e-9 tolerance: past the turn bound, the rest within it: one `Tangent` line,
+both orders; turned 1e-7: `General`). `scx-boolean`
+`tests::tangent::a_rod_turned_a_hair_about_a_cone_ruling_still_unites_at_one_edge` (w 3e-6,
+lengths 3 and 10: U, S, I and swapped S volumes to 1e-9, four-fin counts; the union's and both
+differences' Full checks no finding, only `RadialOrder(Tangent)` undecided). Removed: none.
+
+Cost (instructions:u, one pinned core): the pin's op alone, union w 3e-6: 407.6 M (length 3), 309.3 M
+(length 10), one call per process, best of 3. scx: the pair no longer reaches the tracer at w
+3e-6 (a closed form in place of a trace), so the op does less; scx op-only not measured.
+
+retries: none. slow-downs: none known (the rest's cuts are the old `rest_inside`'s; `reach` is
+a few multiplies per span); not measured op-only. sampled: none. pin-shape: none. solidcore
+bugs: `cone-ruling-turned-rod-loses-rod`.

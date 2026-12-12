@@ -348,3 +348,72 @@ fn a_cylinder_inside_a_cone_ruling_is_never_ordered_wrongly() {
         }
     }
 }
+
+/// The radius-1 rod of [`cylinder_on_a_cone_ruling`]'s cone, from `from` along the ruling for
+/// `len`, its axis turned about the ruling by `w` (from the cone's outward normal towards
+/// `x`), so it lies tangent along the ruling only at `w = 0`.
+fn rod_turned_on_a_cone_ruling(from: f64, len: f64, w: f64, doc: Document) -> Brep {
+    let s5 = 5.0f64.sqrt();
+    let (d, n) = ([0.0, -1.0 / s5, 2.0 / s5], [0.0, 2.0 / s5, 1.0 / s5]);
+    let (sw, cw) = (scx_num::fmath::sin(w), scx_num::fmath::cos(w));
+    let side = [sw, n[1] * cw, n[2] * cw];
+    let o = [side[0], 4.0 + from * d[1] + side[1], from * d[2] + side[2]];
+    cyl(o, d, X, 1.0, len, doc)
+}
+
+#[test]
+fn a_rod_turned_a_hair_about_a_cone_ruling_still_unites_at_one_edge() {
+    // PF3390: turned by 3e-6 about the ruling the rod crosses the cone along the ruling and
+    // along the rest of their quartic, which stands under the resolution (1e-5) off the ruling
+    // inside both faces (the chord `2 w` over the summed curvatures, about 4e-6): the lens
+    // between them is one place with the ruling, so the pair touches along it as at w = 0
+    // (`a_cylinder_lying_on_a_cone_ruling_unites_at_one_edge`). Before, the closed form
+    // called the ruling a crossing and left the rest to the tracer, whose two edges came out
+    // within coincidence of each other: an `EdgesWithinCoincidence` finding on the union and
+    // the rod less the cone (length 3), and a pair the full check could not intersect
+    // (`SsiRefused`, length 10). The pin builds all four, valid, the same volumes (union 7
+    // faces, the intersection empty). The rod's length 10 runs past both of the cone's ends.
+    let doc = Document::default();
+    let vcone = 42.0 * PI;
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    for (from, len) in [(1.5, 3.0), (-2.0, 10.0)] {
+        let rod = rod_turned_on_a_cone_ruling(from, len, 3e-6, doc);
+        let vrod = len * PI;
+        let want = [
+            built(vcone + vrod, 1),
+            built(vcone, 0),
+            built(0.0, 0),
+            built(vrod, 0),
+        ];
+        case(&format!("rod {len} turned 3e-6"), &cone, &rod, want, doc);
+        for which in [UNION, SUBTRACT] {
+            for (x, y) in [(&cone, &rod), (&rod, &cone)] {
+                let body = result(x, y, which, doc);
+                let mut scratch = scx_brep::op::Scratch::new();
+                let (stop, settings) =
+                    (scx_num::budget::Stop::new(), scx_brep::op::Settings::new());
+                let mut cx = scx_brep::op::Cx::new(
+                    &doc,
+                    &settings,
+                    &mut scratch,
+                    &stop,
+                    &scx_brep::op::NoTrace,
+                );
+                let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(found.list.is_empty(), "{len} {which:?}: {found:?}");
+                // The union's four-fin edge's radial order stays undecided, as at w = 0
+                // (PF3355); nothing else is.
+                assert!(
+                    found.undecided.iter().all(|u| matches!(
+                        u,
+                        scx_check::Undecided::RadialOrder {
+                            why: scx_check::Why::Tangent,
+                            ..
+                        }
+                    )),
+                    "{len} {which:?}: {found:?}"
+                );
+            }
+        }
+    }
+}
