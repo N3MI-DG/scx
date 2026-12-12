@@ -1500,3 +1500,38 @@ fn the_memo_of_middles_stays_within_its_cap() {
     assert!(middles <= MIDDLES_CAP && middles > 0, "{middles}");
     assert!(boxes <= BOXES_CAP && boxes > 0, "{boxes}");
 }
+
+/// Row PF3429: past [`MIDDLES_CAP`] tables the kept ones become the previous generation, and
+/// a table read from it is kept again, so one asked once in every generation survives any
+/// number of others (the pin's emptying dropped it), and gives the bits it was kept with; one
+/// never asked again is gone two generations on; neither generation holds more than the cap.
+#[test]
+fn a_table_asked_again_survives_the_cap() {
+    let m = Middles::<3>::default();
+    let key = |k: usize| MiddleKey {
+        span: [k, 0],
+        at: [0, 0],
+        orders: [1, 1],
+        flat: [false, false],
+        weight: false,
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let table = |k: usize| [Ivl::new(k as f64, k as f64 + 0.5); 4];
+    let bits = |t: &[Ivl]| {
+        t.iter()
+            .map(|x| [x.lo, x.hi].map(f64::to_bits))
+            .collect::<Vec<_>>()
+    };
+    m.keep(key(0), &table(0));
+    let mut hm = [IZ; 4];
+    for k in 1..4 * MIDDLES_CAP {
+        if k % (MIDDLES_CAP / 2) == 0 {
+            assert!(m.read(&key(0), &mut hm), "asked again at {k}");
+            assert_eq!(bits(&hm), bits(&table(0)));
+        }
+        m.keep(key(k), &table(k));
+    }
+    assert!(!m.read(&key(1), &mut hm), "never asked again");
+    let held = m.held.lock().unwrap();
+    assert!(held.at.len() <= MIDDLES_CAP && held.old_at.len() <= MIDDLES_CAP);
+}

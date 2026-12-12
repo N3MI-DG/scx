@@ -368,6 +368,10 @@ pub(crate) struct FaceFace {
     /// merged point no pair's touch names ([`edge_touches`], PF3336): for the build alone to
     /// hold as a lone vertex in that face where both sides keep a piece there.
     pub(crate) edge_touches: Vec<Touch>,
+    /// The crossings of an edge with a face stage 2 read as an end vertex's touch and left
+    /// out (PF3279, [`crate::points::face_touch_of_vertex`]): the sliver each would have cut
+    /// is removed, recorded by the build.
+    pub(crate) vertex_touches: Vec<crate::points::VertexTouch>,
 }
 
 impl FaceFace {
@@ -3351,9 +3355,11 @@ impl Found {
         }
         // A loop closed by its ends meeting within `tol` (at a node, across rims, or both) is
         // closed to the bit, as [`loop_of`] closes one, and states the move (PF3055).
+        // Where the ends straddle a bounded seam, the loop closes on it (PF3376).
         for a in &mut arcs {
             if a.closed {
-                shut(a);
+                let on = seam_between(a, surfaces);
+                shut(a, on);
             }
         }
         // A closed curve's pcurve is kept only where it closes in uv too: on a NURBS face
@@ -3457,7 +3463,14 @@ fn joint_gap(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> f64 {
 /// (row PF3055, a ball 2e-4 inside a roll's face). The curve moves by at most the gap, which
 /// its bounds state. Left as it is where its points are too few or the curve cannot be
 /// rebuilt.
-fn shut(a: &mut Arc3) {
+///
+/// With `on`, the point of a face's seam the ends straddle ([`seam_between`]), both end
+/// control points are moved onto it instead: closed at either end, the curve would run on
+/// past the seam into the other end's side for the length of the gap, a piece under the
+/// resolution that a bounded uv cannot follow and the pcurve fit reads as a jump (row
+/// PF3376, a weld tack's dome whose loop on its plate closed 2e-7 either side of its seam).
+/// Each end moves by at most its distance to that point, which the bounds state.
+fn shut(a: &mut Arc3, on: Option<[f64; 3]>) {
     let pts = a.curve.points();
     let (Some(&first), Some(&last), Some(&second), Some(&before)) = (
         pts.first(),
@@ -3472,14 +3485,28 @@ fn shut(a: &mut Arc3) {
         return;
     }
     let mut moved = pts.to_vec();
-    let at_end = dist(before, last) >= dist(first, second);
-    let slot = if at_end {
-        moved.last_mut()
+    let gap = if let Some(p) = on {
+        if let Some(x) = moved.first_mut() {
+            *x = p;
+        }
+        if let Some(x) = moved.last_mut() {
+            *x = p;
+        }
+        dist(first, p).max(dist(last, p))
     } else {
-        moved.first_mut()
+        let at_end = dist(before, last) >= dist(first, second);
+        let slot = if at_end {
+            moved.last_mut()
+        } else {
+            moved.first_mut()
+        };
+        if let Some(x) = slot {
+            *x = if at_end { first } else { last };
+        }
+        gap
     };
-    if let Some(x) = slot {
-        *x = if at_end { first } else { last };
+    if gap.is_nan() {
+        return;
     }
     let weights = a.curve.weights().map(<[f64]>::to_vec);
     let Some(curve) = KnotVector::new(a.curve.degree(), a.curve.knots().to_vec())
@@ -3493,6 +3520,52 @@ fn shut(a: &mut Arc3) {
     a.stated = a.stated.moved(gap);
     a.defs = a.defs.take().map(|x| moved_defs(&x, gap));
     a.sampled = a.sampled.map(|m| m.grown(gap));
+}
+
+/// The point of a face's seam that the closed loop `a`'s ends straddle, where its pcurve on
+/// that face starts at one rim of a bounded direction and ends at the other (more than half
+/// the width apart, while the ends are one point to `tol` in space: the face's uv meets
+/// itself there, a NURBS face closed round without a period). The crossing is read on the
+/// chord between the two ends' uv, the far one taken across the seam, and the face's point
+/// there is the seam's point between the ends. `None` where no pcurve's ends straddle such
+/// a seam; a direction with a period has no rim to run past (the uv runs on across it).
+fn seam_between(a: &Arc3, surfaces: [&Surface; 2]) -> Option<[f64; 3]> {
+    a.pcurves.iter().zip(surfaces).find_map(|(p, s)| {
+        let p = p.as_ref()?;
+        let (&[fu, fv], &[lu, lv]) = (p.points().first()?, p.points().last()?);
+        let d = s.domain();
+        [(d.u, fu, lu, fv, lv, true), (d.v, fv, lv, fu, lu, false)]
+            .into_iter()
+            .find_map(|(dom, f, l, g, h, along_u)| {
+                let ParamDomain::Bounded(e) = dom else {
+                    return None;
+                };
+                let w = e.max() - e.min();
+                // NaN reads as no straddle.
+                let straddles = 2.0 * (f - l).abs() > w;
+                if !straddles {
+                    return None;
+                }
+                // `l` taken across the seam: one width on from the rim `f` is near.
+                let (rim, far) = if f > l {
+                    (e.max(), l + w)
+                } else {
+                    (e.min(), l - w)
+                };
+                let k = ((rim - f) / (far - f)).clamp(0.0, 1.0);
+                let other = g + (h - g) * k;
+                let uv = if along_u {
+                    Point2::new(rim, other)
+                } else {
+                    Point2::new(other, rim)
+                };
+                let q = s.point(uv);
+                [q.x, q.y, q.z]
+                    .iter()
+                    .all(|c| c.is_finite())
+                    .then_some([q.x, q.y, q.z])
+            })
+    })
 }
 
 /// Where one of two arcs met end to start (`a`'s end at `b`'s start, at a seam node or
@@ -3834,10 +3907,168 @@ fn stage(
     }
     crate::seam_strip::seam_strips(ops, &mut found.points, &mut out, budget, stop)?;
     out.edge_touches = edge_touches(ops, &found.points, &out.touches);
+    lone_lens(ops, &mut found.points, &out);
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
     out.feet.extend(found.ranged.iter().copied());
     Ok(out)
+}
+
+/// PF3411 (the 12-12 point-touch ruling): a circle edge touching a plane face at a merged
+/// point alone ([`FaceFace::edge_touches`]), its lowest point dipping past the plane inside
+/// the coincidence, is an exact touch over a lens wider than the point's members: a
+/// cylinder's end rim `1e-9` into a block's top crosses the top `6.3e-5` either side of the
+/// point. The point records the lens's extent ([`touch_lens`]) as its gap, so
+/// the lone vertex made there holds the lens (the Full check found the shells touching at the
+/// dip's crossings, outside the zone the vertex held). Only where no section or lying piece
+/// of this stage ends within the lens beside the point: there the dip is built as the
+/// sections place it (a rim leaning `1e-3` and `1e-6` under the top: the wall's section
+/// runs `1e-3` along the wall, cut at the rim), and the vertex holds only its own place.
+// perf: one pass over the edge touches; per circle-on-plane touch three circle points, an
+// arc cosine and one pass over the section and lying ends.
+fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) {
+    for t in &out.edge_touches {
+        let Some(i) = t.point else {
+            continue;
+        };
+        let Some(q) = points.get(i) else {
+            continue;
+        };
+        let mut lens: Option<f64> = None;
+        for side in Side::BOTH {
+            let (mine, theirs) = match side {
+                Side::A => (&q.on[0], &q.on[1]),
+                Side::B => (&q.on[1], &q.on[0]),
+            };
+            let [On::Face { face, .. }] = mine.as_slice() else {
+                continue;
+            };
+            let Some(fc) = ops.of(side).face(*face) else {
+                continue;
+            };
+            let Surface::Plane(p) = fc.surface() else {
+                continue;
+            };
+            for o in theirs {
+                let On::Edge { edge, .. } = *o else {
+                    continue;
+                };
+                let Some(ed) = ops.of(side.other()).edge(edge) else {
+                    continue;
+                };
+                let EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } = ed.shape()
+                else {
+                    continue;
+                };
+                let reach = ops.coincidence(recorded(ed.accuracy()), fc.accuracy());
+                if let Some(by) = touch_lens(ops, side.other(), ed, c, p, reach) {
+                    lens = Some(lens.map_or(by, |l| l.max(by)));
+                }
+            }
+        }
+        // A lens past the capture distance is no one place a vertex holds (a rim leaning
+        // 2e-6, 1e-5 under the top: 5 mm along the wall): it is left as it was.
+        let Some(by) = lens.filter(|&by| by > q.gap && by <= ops.capture()) else {
+            continue;
+        };
+        let at = q.at;
+        let ends = out
+            .sections
+            .iter()
+            .filter_map(|x| x.ends)
+            .chain(out.lying.iter().map(|x| x.ends))
+            .flatten();
+        let clear = ends
+            .filter(|&j| j != i)
+            .filter_map(|j| points.get(j))
+            .all(|x| x.at.distance(at) > by);
+        if clear && let Some(q) = points.get_mut(i) {
+            q.gap = by;
+        }
+    }
+}
+
+/// The extent of the touch the end circle `c` of a cylinder or cone wall makes with the plane
+/// `p` at its lowest point, dipping past it inside the coincidence `reach` ([`lone_lens`]):
+/// the farthest any point of the lens (the part of the solid past the plane) lies from the
+/// circle's lowest point, bounded above; `0` where the circle does not pass the plane. `None`
+/// where it dips past `reach` (a crossing, not a touch), where no wall of the edge `ed` is the
+/// cylinder or cone the circle ends, or where the wall runs on past the plane from the circle
+/// (the rim does not close the lens).
+///
+/// The height of the circle over the plane is the sinusoid `h_c + M cos(t - phi)`, read from
+/// the circle at `0`, `pi / 2` and `pi`; the dip is `d = M - |h_c|`, raised by the rounding of
+/// the copies at the circle's size. The rim passes the plane only within the half-angle
+/// `w = acos(1 - d / M)` of its lowest point, a chord `2 r sin(w / 2)` from it.
+///
+/// Along the wall's axis `z` into the face (PF3441): the section `t` in is a disc of radius
+/// `r + g t` (`g` the wall's slope along `z`, `0` for a cylinder) whose centre rises `s t`
+/// (`s = z . n`, `n` the plane's normal toward the circle's centre) and whose lowest point
+/// falls `g m t` (`m = M / r`, the sine of the normal's angle to the axis). So the section's
+/// lowest point stands at `s' t - d`, `s' = s - g m`, and no section past `T = d / s'` meets
+/// the plane; `s' <= 0` is the wall running on past it. The section's part past the plane is a
+/// segment at most `d / m` deep, its farthest point from the section's lowest point a chord
+/// end, `sqrt(2 (r + g t) depth)` away: at most the rim's chord times
+/// `sqrt(1 + max(g, 0) T / r)`. The section's lowest point lies `t sqrt(1 + g^2)` along the
+/// generator from the circle's, so the lens lies within
+/// `T sqrt(1 + g^2) + chord sqrt(1 + max(g, 0) T / r) + d` of the point (the `d` covers the
+/// merged point standing off the lowest point). A cylinder's is `T + chord + d`.
+// perf: three circle points, an arc cosine, a sine and two square roots per
+// circle-on-plane lone touch.
+fn touch_lens(
+    ops: Operands<'_>,
+    side: Side,
+    ed: Edge<'_>,
+    c: &scx_curve::Circle,
+    p: &scx_surface::Plane,
+    reach: f64,
+) -> Option<f64> {
+    let (q, n) = (p.frame().origin(), p.frame().z().as_vec());
+    let h = |t: f64| (c.point(t) - q).dot(n);
+    let (h0, h1, h2) = (h(0.0), h(0.5 * PI), h(PI));
+    let hc = 0.5 * (h0 + h2);
+    let big_m = fmath::hypot(h0 - hc, h1 - hc);
+    let r = c.radius().mm();
+    let centre = c.frame().origin();
+    let size = (centre - q).length() + r;
+    let rounding = scx_num::tol::rounding_of_copies(size).mm();
+    let d = big_m - hc.abs() + rounding;
+    if !d.is_finite() || big_m <= 0.0 || d - 2.0 * rounding > reach {
+        return None;
+    }
+    let w = fmath::acos((1.0 - d / big_m).clamp(-1.0, 1.0));
+    let chord = 2.0 * r * fmath::sin(0.5 * w);
+    let axis = c.frame().z().as_vec();
+    let (z, slope, uv) = ed.fins().find_map(|fin| {
+        let g = ops.of(side).face(fin.face)?;
+        // the wall's frame, its axis along `v`, and its radius and slope at `v`
+        let (frame, sense, at, slope) = match g.surface() {
+            Surface::Cylinder(k) => (k.frame(), k.sense(), k.radius().mm(), 0.0),
+            Surface::Cone(k) => (k.frame(), k.sense(), k.radius().mm(), k.slope()),
+            _ => return None,
+        };
+        let z = frame.z().as_vec() * sense.sign();
+        let off = centre - frame.origin();
+        let v_c = off.dot(z);
+        let coaxial = (at + slope * v_c - r).abs() <= reach
+            && z.cross(axis).length() * size <= reach
+            && (off - z * v_c).length() <= reach;
+        // the wall's side of the circle along the axis, from its uv box's heights
+        let v = g.uv_box()?.y_interval().mid();
+        coaxial.then_some((z, slope, v - v_c))
+    })?;
+    let (into, g) = if uv >= 0.0 { (z, slope) } else { (-z, -slope) };
+    let s = into.dot(n) * hc.signum();
+    let rise = s - g * big_m / r;
+    if rise.is_nan() || rise <= 0.0 {
+        return None;
+    }
+    let deep = d / rise;
+    let extent = deep * fmath::hypot(1.0, g) + chord * (1.0 + g.max(0.0) * deep / r).sqrt() + d;
+    extent.is_finite().then_some(extent.max(0.0))
 }
 
 /// The tangent merged points where an edge or a vertex of one side touches the other side inside a
@@ -4051,7 +4282,10 @@ fn pairs(
     let touched = &found.touched;
     let mut ix = Index::of(ops, touched, &found.points);
     let res = ops.a.resolution();
-    let mut out = FaceFace::default();
+    let mut out = FaceFace {
+        vertex_touches: found.touches.clone(),
+        ..FaceFace::default()
+    };
     let mut beside = Vec::new();
     let mut off = Vec::new();
     let mut fresh = Vec::new();
@@ -5410,16 +5644,12 @@ fn sections(
                                 BooleanUnsupported::TouchSpread { faces },
                             ));
                         }
-                        None if seam_sliver(
-                            ops, points, near, of, &curve, t, ends, reach, budget, stop,
-                        )? =>
-                        {
-                            return Err(BooleanError::Refused(
-                                BooleanRefusal::ThinnerThanResolution { faces },
-                            ));
-                        }
                         // An open end on a boundary edge that runs along the other face
-                        // from its next point: a point of its own (`PF1124`).
+                        // from its next point: a point of its own (`PF1124`). A seam is
+                        // such an edge too (PF3419): a seam bounds no material, so a section
+                        // that runs within the coincidence of one ends where it leaves it
+                        // (the pin's `runs_along_seam`), and the seam's stretch stands for
+                        // the run (#25023 at 1e-6 and 5e-6, rig 3437 #2).
                         None => {
                             let mut got = ends;
                             for (slot, at) in got.iter_mut().zip(cut.iter_mut()) {
@@ -7020,114 +7250,6 @@ fn edge_end(
     Ok(None)
 }
 
-/// Whether a kept piece of a section ends open on a seam edge of one face that runs within
-/// the coincidence of the other face's surface all the way from a tangent merged point to
-/// the end (PF1115, #25023 at 1e-6 and 5e-6: a notch's wall crossing a torus's seam
-/// meridian at 1.3e-3 rad, the meridian 8.93e-6 off the wall between its two crossings).
-///
-/// Stage 2 reads such a run as one touch at the point, so the section's crossing of the seam
-/// has no point of its own. The section then crosses the seam and comes back beside it: the
-/// face between the seam and the other surface is a sliver no wider than the coincidence,
-/// which no body of the resolution represents (docs/12 `thin-lens-intersection-empty`, the
-/// class WR-537 is refused in). The run is proved, never sampled: the seam's stretch from
-/// the point (where the point is on the seam or on its vertex) to the foot of the open end
-/// is within `reach` plus the point's gap of the other surface ([`curve_surface_gap`]).
-/// Read only on the way to a refusal.
-#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
-fn seam_sliver(
-    ops: Operands<'_>,
-    points: [&[Point]; 2],
-    near: &[usize],
-    of: &[Of<'_>; 2],
-    curve: &Curve,
-    t: Extent1d,
-    ends: [Option<usize>; 2],
-    reach: f64,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, BooleanError> {
-    let at = match ends {
-        [Some(_), None] => t.max(),
-        [None, Some(_)] => t.min(),
-        _ => return Ok(false),
-    };
-    let p = curve.point(at);
-    let [oa, ob] = *of;
-    for (k, (mine, other)) in [(oa, ob), (ob, oa)].into_iter().enumerate() {
-        // The face's seam edges: those its loops use twice.
-        let mut used: Vec<EdgeId> = mine
-            .face
-            .loops()
-            .flat_map(|l| l.uses().map(|u| u.record().edge))
-            .collect();
-        used.sort_unstable();
-        let seams: Vec<EdgeId> = used
-            .array_windows::<2>()
-            .filter(|[x, y]| x == y)
-            .map(|[x, _]| *x)
-            .collect();
-        for &edge in &seams {
-            let Some(ed) = ops.of(mine.side).edge(edge) else {
-                continue;
-            };
-            let EdgeShape::Curve { curve: e, interval } = ed.shape() else {
-                continue;
-            };
-            let Some(EdgeFoot {
-                t: tp, distance, ..
-            }) = edge_foot(ed, mine.side, p, reach, budget, stop)?
-                .map(|f| f.certified(edge, mine.side))
-                .transpose()?
-            else {
-                continue;
-            };
-            if distance > reach {
-                continue;
-            }
-            for &i in near {
-                let Some(q) = merged(points, i).filter(|q| q.tangent) else {
-                    continue;
-                };
-                let Some(members) = q.on.get(k) else {
-                    continue;
-                };
-                // The point's place on the seam: on it, or at the end of it nearer the foot.
-                let tq = members.iter().find_map(|on| match *on {
-                    On::Edge { edge: x, t } if x == edge => Some(t),
-                    On::Vertex(v) => ed
-                        .ends()
-                        .into_iter()
-                        .zip([interval.min(), interval.max()])
-                        .filter(|&(w, _)| w == v)
-                        .map(|(_, tv)| tv)
-                        .min_by(|x, y| (x - tp).abs().total_cmp(&(y - tp).abs())),
-                    _ => None,
-                });
-                let Some(over) = tq.and_then(|tq| Extent1d::new(tq.min(tp), tq.max(tp))) else {
-                    continue;
-                };
-                let within = reach + q.gap;
-                match curve_surface_gap(
-                    e,
-                    &over,
-                    other.face.surface(),
-                    Aim::Against(within),
-                    budget,
-                    stop,
-                ) {
-                    Ok(gap) if gap.exceeds(within) == Some(false) => return Ok(true),
-                    Err(GapError::Undecided {
-                        why: Short::Stopped,
-                        ..
-                    }) => return Err(BooleanError::Cancelled),
-                    _ => {}
-                }
-            }
-        }
-    }
-    Ok(false)
-}
-
 /// Whether one end of a piece is open and the other is a merged point where an edge touches
 /// a surface without crossing it (stage 3's tangent point).
 ///
@@ -8275,7 +8397,7 @@ mod speck_tests {
         let hi = Point3::new(1.0 + 1e-9, 1.0 + 1e-9, 1e-9);
         a.defs = Definitions::of(vec![(lo, hi, Length::from_mm(1e-9))]);
         a.closed = true;
-        shut(&mut a);
+        shut(&mut a, None);
         // Closed to the bit, at its first point (the longer leg, 1 against 0.5).
         assert_eq!(a.curve.points().first(), a.curve.points().last());
         assert_eq!(a.curve.points().first(), Some(&[gap, 0.0, 0.0]));

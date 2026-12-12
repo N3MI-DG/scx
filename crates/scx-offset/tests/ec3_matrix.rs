@@ -17,8 +17,8 @@
 //! plate's `end 1e-7` shell, which the pin's room test refuses, PF1439, and scx refused
 //! `WallTooThin` before). The plate's `end 1e-5` shell leaves a cavity exactly the zone thick,
 //! which stays (the coordinator's 12-12 measure: a full thickness strictly under the zone is
-//! gone) and is not built: the planar offset joins planes within the zone, `TopologyChanges`
-//! (row PF3362; the pin refuses it too, `NoRoom`).
+//! gone) and is built (row PF3361: the replacement reads the cavity's edges, the zone long, as
+//! two ends; it refused `TopologyChanges` before, row PF3362; the pin refuses it, `NoRoom`).
 #![allow(
     clippy::disallowed_methods,
     clippy::unwrap_used,
@@ -283,7 +283,7 @@ const EXPECT: &[(&str, &str)] = &[
     ("end 0.0000001 shell", "TRUTH"),
     ("end 0.0000001 offset", "TRUTH"),
     ("end 0.0000001 sweep", "REFUSED Piece"),
-    ("end 0.00001 shell", "REFUSED TopologyChanges"),
+    ("end 0.00001 shell", "TRUTH"),
     ("end 0.00001 offset", "TRUTH"),
     ("end 0.00001 sweep", "REFUSED ShortPiece"),
     ("end 0.001 shell", "TRUTH"),

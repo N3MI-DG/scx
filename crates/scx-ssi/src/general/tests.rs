@@ -406,6 +406,76 @@ fn the_answer_is_the_same_bits_every_run_and_under_any_budget_that_suffices() {
     }
 }
 
+/// The kept cells give the bits, the work and the cut of the cells worked out again (row
+/// PF3428): each marched pair, also moved far off (into a local frame), asked with one store
+/// in both orders, against [`intersect`] each time.
+#[test]
+fn kept_cells_give_the_same_answer_work_and_cut() {
+    let far = scx_num::math::Affine::translation(Vec3::new(4.0e5, -3.0e5, 2.5e5));
+    let moved = |pair: [(Surface, Extent2d); 2]| {
+        pair.map(|(s, e)| {
+            let (m, map) = s.transformed(&far).unwrap();
+            assert_eq!(map, scx_surface::UvMap::IDENTITY);
+            (m, e)
+        })
+    };
+    let bits = |t: &Traced| {
+        points(t)
+            .iter()
+            .flat_map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+            .collect::<Vec<_>>()
+    };
+    for pair in marched_pairs()
+        .into_iter()
+        .flat_map(|p| [p.clone(), moved(p)])
+    {
+        let [(a, ae), (b, be)] = &pair;
+        let mut kept = super::KeptCells::new();
+        // The second order finds the first's cells kept.
+        for [(x, xe), (y, ye)] in [[(a, ae), (b, be)], [(b, be), (a, ae)]] {
+            let mut plain = Budget::unlimited();
+            let want =
+                intersect(x, xe, y, ye, acc(), res(), zone(), &mut plain, &Stop::new()).unwrap();
+            let mut used = Budget::unlimited();
+            let got = super::intersect_kept(
+                x,
+                xe,
+                y,
+                ye,
+                acc(),
+                res(),
+                zone(),
+                &mut kept,
+                &mut used,
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(bits(&got), bits(&want));
+            assert_eq!(used.used(), plain.used());
+            // One unit short: cut where the plain call is cut.
+            let short = plain.used() - 1;
+            let (mut b0, mut b1) = (Budget::new(short), Budget::new(short));
+            let alone = intersect(x, xe, y, ye, acc(), res(), zone(), &mut b0, &Stop::new());
+            let with = super::intersect_kept(
+                x,
+                xe,
+                y,
+                ye,
+                acc(),
+                res(),
+                zone(),
+                &mut kept,
+                &mut b1,
+                &Stop::new(),
+            );
+            assert_eq!(format!("{:?}", with.err()), format!("{:?}", alone.err()));
+            assert_eq!(b1.used(), b0.used());
+        }
+        // One entry a surface: each is asked over one extent, in one frame.
+        assert_eq!(kept.len(), 2);
+    }
+}
+
 #[test]
 fn swapping_the_operands_gives_the_same_points() {
     // NURBS against NURBS is marched in one order of the operands: the same points either

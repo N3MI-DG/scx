@@ -425,6 +425,7 @@
 
 use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, UseGeom, UvSide, VertexId};
 use scx_curve::Curve;
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -2983,6 +2984,8 @@ pub(super) fn local(
     claim: f64,
     least: f64,
     trims: &[(EdgeId, [f64; 2])],
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Local {
     // The room the inner disc's bound has (module doc, "The inner disc").
     let room = allowed - gap;
@@ -3041,7 +3044,7 @@ pub(super) fn local(
     {
         if let Some(p) = p {
             let off = (s.point(foot) - v).length();
-            let Some(read) = pole_read(s, p, o, beat + off) else {
+            let Some(read) = pole_read(s, p, o, beat + off, budget, stop) else {
                 return Local::Open;
             };
             if let Some(x) = sized.get_mut(k) {
@@ -3130,7 +3133,7 @@ pub(super) fn local(
             // best of 3 in two runs) and 0.3% to loft_tip's test (12.81G -> 12.85G); no pin
             // counterpart (row `PF2998`).
             let past = (reach_k + 2.0 * allowed) * (1.0 + 16.0 * f64::EPSILON);
-            let Some(read) = pole_read(s, p, o, past) else {
+            let Some(read) = pole_read(s, p, o, past, budget, stop) else {
                 return Local::Open;
             };
             if read.dirs.0.iter().all(|&x| x) {
@@ -4066,8 +4069,17 @@ fn past_reach(s: &Surface, bx: [Ivl; 2], c: Point3, reach: f64) -> bool {
 /// `λ` times [`scx_nurbs_surface::PlaneReading::along`], so its distance is at least
 /// `|λ| min |along|`. The line is halved along up to [`NEAR_HALVINGS`] times where one
 /// enclosure is too loose; every piece must be proved past. `high` is the side at the band's
-/// high end (the line read from the run's side of it).
-fn run_end_past(p: &PoleFactor, along: Ivl, end: f64, high: bool, reach: f64) -> bool {
+/// high end (the line read from the run's side of it). One unit of `budget` and a poll of
+/// `stop` a piece (row `PF3380`); either cut short leaves the line unproved.
+fn run_end_past(
+    p: &PoleFactor,
+    along: Ivl,
+    end: f64,
+    high: bool,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
     let back = if high {
         Approach::Above
     } else {
@@ -4079,6 +4091,9 @@ fn run_end_past(p: &PoleFactor, along: Ivl, end: f64, high: bool, reach: f64) ->
     }
     let mut pieces = vec![(along, 0_u32)];
     while let Some((piece, depth)) = pieces.pop() {
+        if stop.is_set() || budget.charge(1).is_err() {
+            return false;
+        }
         let (uv, side) = match p.across() {
             ParamAxis::U => ([Ivl::from(end), piece], [back, Approach::Above]),
             ParamAxis::V => ([piece, Ivl::from(end)], [Approach::Above, back]),
@@ -4120,7 +4135,8 @@ struct RestCell {
 /// A` by the mean-value form about the cell's middle, `N = S_u x S_v` kept from the plane, the
 /// plane distance `ρ` growing across (`q⊥ . S_c⊥` of `away`'s sign) and kept from zero, giving
 /// `h / ρ²`, the gradient and the directions. The cells at the box's far end across must be
-/// past (the graph argument). `None` where a cell is neither past nor read.
+/// past (the graph argument). `None` where a cell is neither past nor read, or where `stop`
+/// is set or `budget` runs out (one unit a cell, row `PF3380`).
 fn rest_read(
     s: &Surface,
     bx: [Ivl; 2],
@@ -4129,6 +4145,8 @@ fn rest_read(
     [e1, e2, n]: [Vec3<Ivl>; 3],
     apex: Point3,
     reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<Vec<RestCell>> {
     let ci = match across {
         ParamAxis::U => 0,
@@ -4145,7 +4163,7 @@ fn rest_read(
     let mut seen = 0_usize;
     while let Some((cell, depth)) = cells.pop() {
         seen += 1;
-        if seen > REST_CELLS {
+        if seen > REST_CELLS || stop.is_set() || budget.charge(1).is_err() {
             return None;
         }
         let ext = Extent2d::from_bounds(cell[0].lo, cell[1].lo, cell[0].hi, cell[1].hi)?;
@@ -4321,7 +4339,14 @@ const LINE_PIECES: u32 = 16;
 /// `|q - p| >= |(q - p) . d / |d|| = |λ_c| ∫ Q . d / |d| >= cos θ s`: `s <= sec θ |q - p|`.
 /// The run is read in [`LINE_PIECES`] pieces, a piece whose `Q . d` is not kept above zero
 /// halved up to [`NEAR_HALVINGS`] times. `None` where a piece is not read or not kept so.
-fn line_secant(p: &PoleFactor, along: f64, run: Ivl, high: bool) -> Option<(f64, Dirs)> {
+fn line_secant(
+    p: &PoleFactor,
+    along: f64,
+    run: Ivl,
+    high: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<(f64, Dirs)> {
     let into = if high {
         Approach::Below
     } else {
@@ -4355,6 +4380,9 @@ fn line_secant(p: &PoleFactor, along: f64, run: Ivl, high: bool) -> Option<(f64,
         })
         .collect();
     while let Some((piece, depth)) = pieces.pop() {
+        if stop.is_set() || budget.charge(1).is_err() {
+            return None;
+        }
         let (uv, side) = box_of(piece);
         let arc = p
             .plane_reading_over(uv, side)
@@ -4422,10 +4450,18 @@ fn ratio_into(bins: &mut [Option<Ivl>], touched: &Dirs, ratio: Ivl) {
 /// proved past `reach` (and the face's gap from the surface read) of `A`. `None`, and the
 /// corner open, where a cell is not read (no reading, `|P|` not kept from zero), its rest is
 /// not proved past, or `m~ . n` is not of one sign over every cell (review conditions 4, 5).
-fn pole_read(s: &Surface, p: &PoleFactor, own: Option<Extent2d>, reach: f64) -> Option<PoleRead> {
+fn pole_read(
+    s: &Surface,
+    p: &PoleFactor,
+    own: Option<Extent2d>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<PoleRead> {
     // One pass for the whole face (review of 12-10): every cell by the band reading, else
     // every cell on the face's own chart, so a face never mixes `M`-only strips with a seam.
-    pole_read_by(s, p, own, reach, false).or_else(|| pole_read_by(s, p, own, reach, true))
+    pole_read_by(s, p, own, reach, false, budget, stop)
+        .or_else(|| pole_read_by(s, p, own, reach, true, budget, stop))
 }
 
 /// [`pole_read`] by one route for every cell: the band reading (`chart` false: the face past
@@ -4439,6 +4475,8 @@ fn pole_read_by(
     own: Option<Extent2d>,
     reach: f64,
     chart: bool,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Option<PoleRead> {
     // perf: on setback3 (two pole corners, each read twice: sizing, then the ball) this adds
     // about 562M instructions to the Full check, against a pin build and check of 0.13 s in
@@ -4499,6 +4537,11 @@ fn pole_read_by(
         })
         .collect();
     while let Some((along, depth)) = cells.pop() {
+        // One unit and a poll of `stop` per cell read, as every piece the check bounds
+        // (row `PF3380`); a cell not read leaves the corner open.
+        if stop.is_set() || budget.charge(1).is_err() {
+            return None;
+        }
         // the run of `λ` from the side, in the across parameter
         let run_of = |lam: f64| {
             let run = (lam * h).min(h);
@@ -4547,7 +4590,7 @@ fn pole_read_by(
                 // to the vertex"): `M`'s plane distance at the run's end past `reach + gap` on
                 // every along line, so each level set `{ρ = ρ0}` within it is one curve over
                 // the whole side.
-                if !chart && !run_end_past(p, along, end, high, reach + gap) {
+                if !chart && !run_end_past(p, along, end, high, reach + gap, budget, stop) {
                     continue;
                 }
                 let rest = if !chart && !flat {
@@ -4555,8 +4598,18 @@ fn pole_read_by(
                 } else {
                     // with no face past the run the far side itself must be proved past
                     // (`rest_read` reads the zero-width box at `far`, which may not be read)
-                    rest_read(s, bx, p.across(), away, frame, apex, reach + gap)
-                        .filter(|r| chart || r.is_empty())
+                    rest_read(
+                        s,
+                        bx,
+                        p.across(),
+                        away,
+                        frame,
+                        apex,
+                        reach + gap,
+                        budget,
+                        stop,
+                    )
+                    .filter(|r| chart || r.is_empty())
                 };
                 let Some(rest) = rest else {
                     continue;
@@ -4641,7 +4694,7 @@ fn pole_read_by(
             let line = if chart {
                 None
             } else {
-                line_secant(p, t, run, high)
+                line_secant(p, t, run, high, budget, stop)
             };
             let line = match line {
                 Some((sec, dirs)) => EndLine {
@@ -6759,6 +6812,8 @@ mod tests {
                 1e-4,
                 0.0,
                 &[],
+                &mut Budget::unlimited(),
+                &Stop::new(),
             )
         };
         let Some(&q0) = quads.first() else {
@@ -6821,6 +6876,8 @@ mod tests {
                 1e-4,
                 least,
                 &[],
+                &mut Budget::unlimited(),
+                &Stop::new(),
             );
             let Local::Ball { r, inner, .. } = l else {
                 panic!("no ball at least {least:e}: {l:?}")
@@ -6870,6 +6927,8 @@ mod tests {
             0.0,
             0.0,
             &[],
+            &mut Budget::unlimited(),
+            &Stop::new(),
         ) else {
             panic!("the quads across the vertex get a ball")
         };
@@ -6943,6 +7002,8 @@ mod tests {
             0.0,
             0.0,
             &[],
+            &mut Budget::unlimited(),
+            &Stop::new(),
         ) else {
             panic!("the quads across the vertex get a ball")
         };
@@ -7070,6 +7131,8 @@ mod tests {
             0.0,
             0.0,
             &[],
+            &mut Budget::unlimited(),
+            &Stop::new(),
         ) else {
             panic!("the quads across the vertex get a ball")
         };
@@ -7201,6 +7264,8 @@ mod tests {
             0.0,
             0.0,
             &[],
+            &mut Budget::unlimited(),
+            &Stop::new(),
         ) else {
             panic!("the quads across the vertex get a ball")
         };
@@ -7573,6 +7638,8 @@ mod tests {
                 1e-4,
                 0.0,
                 &[],
+                &mut Budget::unlimited(),
+                &Stop::new(),
             ) {
                 Local::Ball { inner, .. } => {
                     assert!(inner <= 1e-5, "{inner:e}");
@@ -7644,6 +7711,8 @@ mod tests {
                 1e-4,
                 0.0,
                 &[],
+                &mut Budget::unlimited(),
+                &Stop::new(),
             ) {
                 Local::Ball { inner, r, .. } => {
                     assert!(inner <= 1e-5 && r < 2.0, "{inner:e} {r}");
@@ -7824,7 +7893,14 @@ mod tests {
                 ([0.0, 1.0, 0.0], 1.0),
             ],
         ]);
-        let Some(read) = pole_read(&surf, &p, None, 0.05) else {
+        let Some(read) = pole_read(
+            &surf,
+            &p,
+            None,
+            0.05,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        ) else {
             panic!("the octant's pole is read")
         };
         // at least the true 1/2 about the pole; the cells' natural extension is loose
@@ -7839,7 +7915,20 @@ mod tests {
         assert!((BINS / 4..BINS).contains(&held), "{held}");
         // a reach holding the whole octant (within 1.5 of its pole): the band read whole in
         // cells this wide does not keep `|P|` from zero, so it is refused (the corner open)
-        assert!(pole_read(&surf, &p, None, 1.5).is_none());
+        assert!(pole_read(&surf, &p, None, 1.5, &mut Budget::unlimited(), &Stop::new()).is_none());
+        // Row `PF3380`: the read charges one unit a cell and piece it reads, polling the
+        // stop at each; a budget run out, or a stop set, leaves the corner open (an end
+        // line's secant cut short is not taken, as where it is not proved).
+        let mut all = Budget::unlimited();
+        assert!(pole_read(&surf, &p, None, 0.05, &mut all, &Stop::new()).is_some());
+        assert!(all.used() > 0);
+        let mut none = Budget::new(0);
+        assert!(pole_read(&surf, &p, None, 0.05, &mut none, &Stop::new()).is_none());
+        let stop = Stop::new();
+        stop.set();
+        let mut b = Budget::unlimited();
+        assert!(pole_read(&surf, &p, None, 0.05, &mut b, &stop).is_none());
+        assert!(b.used() <= 1, "{}", b.used());
     }
 
     /// Row `PF2643`: the octant's pole read past its run on the surface's own chart, with the
@@ -7878,7 +7967,9 @@ mod tests {
         for net in &shapes {
             let (surf, p) = bezier(net);
             seen.insert((p.across() == ParamAxis::U, p.end() == p.band().1));
-            let Some(read) = pole_read(&surf, &p, None, 0.3) else {
+            let Some(read) =
+                pole_read(&surf, &p, None, 0.3, &mut Budget::unlimited(), &Stop::new())
+            else {
                 panic!(
                     "the octant's pole is read past its run ({:?}, {})",
                     p.across(),
@@ -7931,7 +8022,8 @@ mod tests {
             // below the parabola by `0.04 t (1 - t)`
             assert!(h < -0.25 * x * x - 1e-4 * t * (1.0 - t), "{t}");
         }
-        let Some(read) = pole_read(&surf, &p, None, 0.5) else {
+        let Some(read) = pole_read(&surf, &p, None, 0.5, &mut Budget::unlimited(), &Stop::new())
+        else {
             panic!("the fan is read about its pole")
         };
         let [e1, e2, _] = p.frame().map(|[x, y, z]| Vec3::new(x, y, z));
@@ -7992,7 +8084,8 @@ mod tests {
                 "{q:?}"
             );
         }
-        let Some(read) = pole_read(&surf, &p, None, 0.5) else {
+        let Some(read) = pole_read(&surf, &p, None, 0.5, &mut Budget::unlimited(), &Stop::new())
+        else {
             panic!("the fan is read about its pole")
         };
         let [e1, e2, _] = p.frame().map(|[x, y, z]| Vec3::new(x, y, z));
@@ -8082,7 +8175,8 @@ mod tests {
             [o, ([1.0, 1.0, 0.0], 1.0), ([1.5, 1.5, 0.0], 1.0)],
             [o, ([0.0, 1.0, 0.0], 1.0), ([0.0, 2.0, 0.0], 1.0)],
         ]);
-        let Some(read) = pole_read(&surf, &p, None, 0.5) else {
+        let Some(read) = pole_read(&surf, &p, None, 0.5, &mut Budget::unlimited(), &Stop::new())
+        else {
             panic!("the fan is read about its pole")
         };
         let [e1, e2, _] = p.frame().map(|[x, y, z]| Vec3::new(x, y, z));
@@ -8146,7 +8240,15 @@ mod tests {
                 ([0.0, 1.0, 0.0], 1.0),
             ],
         ]);
-        let Some(read) = pole_read_by(&surf, &p, None, 0.05, false) else {
+        let Some(read) = pole_read_by(
+            &surf,
+            &p,
+            None,
+            0.05,
+            false,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        ) else {
             panic!("the octant's pole is read by the band route")
         };
         assert!(read.delta == 0.0 && read.gap == 0.0, "{read:?}");
@@ -8163,8 +8265,24 @@ mod tests {
             ParamAxis::V => Ivl::new(dom.x_min(), dom.x_max()),
         };
         // a quarter of the way across the octant is at least sin(pi / 8) > 0.38 from the pole
-        assert!(run_end_past(&p, along, quarter, high, 0.05));
-        assert!(!run_end_past(&p, along, quarter, high, 1.5));
+        assert!(run_end_past(
+            &p,
+            along,
+            quarter,
+            high,
+            0.05,
+            &mut Budget::unlimited(),
+            &Stop::new()
+        ));
+        assert!(!run_end_past(
+            &p,
+            along,
+            quarter,
+            high,
+            1.5,
+            &mut Budget::unlimited(),
+            &Stop::new()
+        ));
     }
 
     /// Row `PF2654`: a pole face that folds over itself in the plane within the reach. The
@@ -8256,8 +8374,29 @@ mod tests {
         assert!(
             (first - Point3::ORIGIN).length() < reach && (last - Point3::ORIGIN).length() < reach
         );
-        assert!(pole_read_by(&surf, &p, None, reach, false).is_none());
-        assert!(pole_read(&surf, &p, None, reach).is_none());
+        assert!(
+            pole_read_by(
+                &surf,
+                &p,
+                None,
+                reach,
+                false,
+                &mut Budget::unlimited(),
+                &Stop::new()
+            )
+            .is_none()
+        );
+        assert!(
+            pole_read(
+                &surf,
+                &p,
+                None,
+                reach,
+                &mut Budget::unlimited(),
+                &Stop::new()
+            )
+            .is_none()
+        );
     }
 
     /// Row `PF2654`: a steep bowl over a quarter-turn fan whose middle along line is pinched
@@ -8308,10 +8447,32 @@ mod tests {
         // the middle line's far end is within the reach in the plane
         let mid = surf.point(Point2::new(0.5, 1.0));
         assert!(fmath::hypot(mid.x, mid.y) < 0.5, "{mid:?}");
-        assert!(pole_read_by(&surf, &p, None, 0.5, false).is_none());
-        assert!(pole_read(&surf, &p, None, 0.5).is_none());
+        assert!(
+            pole_read_by(
+                &surf,
+                &p,
+                None,
+                0.5,
+                false,
+                &mut Budget::unlimited(),
+                &Stop::new()
+            )
+            .is_none()
+        );
+        assert!(pole_read(&surf, &p, None, 0.5, &mut Budget::unlimited(), &Stop::new()).is_none());
         // a reach the middle line leaves in the plane is read on the band route
-        assert!(pole_read_by(&surf, &p, None, 0.3, false).is_some());
+        assert!(
+            pole_read_by(
+                &surf,
+                &p,
+                None,
+                0.3,
+                false,
+                &mut Budget::unlimited(),
+                &Stop::new()
+            )
+            .is_some()
+        );
     }
 
     /// Row `PF2643`: a bin widened by the seam's straddle takes the hull of its neighbours
@@ -8364,7 +8525,14 @@ mod tests {
                 ([0.0, 1.0, 0.0], 1.0),
             ],
         ]);
-        let Some(read) = pole_read(&surf, &p, None, 0.05) else {
+        let Some(read) = pole_read(
+            &surf,
+            &p,
+            None,
+            0.05,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        ) else {
             panic!("the octant's pole is read")
         };
         let Some(f) = Frame::new(
@@ -8447,14 +8615,34 @@ mod tests {
             ]
         };
         let (surf, p) = bezier(&[row(l0), row(l1), row(l2)]);
-        assert!(pole_read(&surf, &p, None, 1e-3).is_none());
+        assert!(
+            pole_read(
+                &surf,
+                &p,
+                None,
+                1e-3,
+                &mut Budget::unlimited(),
+                &Stop::new()
+            )
+            .is_none()
+        );
         // the cells away from it are read: the refusal is the vanishing direction's
         let away = Extent2d::from_bounds(0.5, 0.0, 1.0, 1.0);
         let away = away.map(|b| match p.across() {
             ParamAxis::V => b,
             ParamAxis::U => Extent2d::from_bounds(0.0, 0.5, 1.0, 1.0).unwrap_or(b),
         });
-        assert!(pole_read(&surf, &p, away, 1e-3).is_some());
+        assert!(
+            pole_read(
+                &surf,
+                &p,
+                away,
+                1e-3,
+                &mut Budget::unlimited(),
+                &Stop::new()
+            )
+            .is_some()
+        );
     }
 
     /// A wall of the tangent-tip loft (row `PF2624`): degree 1 along `u` between the sides
@@ -8546,14 +8734,28 @@ mod tests {
         let apex = Point3::new(0.0, 0.0, 30.0);
         assert_eq!(pa.apex(), [0.0, 0.0, 30.0]);
         let reach = 0.5;
-        let Some(ra) = pole_read(&w[0], &pa, None, reach) else {
+        let Some(ra) = pole_read(
+            &w[0],
+            &pa,
+            None,
+            reach,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        ) else {
             panic!("the first wall is read")
         };
         for (other, shares) in [(1, true), (3, true), (2, false)] {
             let Some(pb) = second_pole(&w[other], foot, &pa) else {
                 panic!("wall {other} is factored in the first's frame")
             };
-            let Some(rb) = pole_read(&w[other], &pb, None, reach) else {
+            let Some(rb) = pole_read(
+                &w[other],
+                &pb,
+                None,
+                reach,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ) else {
                 panic!("wall {other} is read")
             };
             let Some((t, _)) = pole_pair([&ra, &rb], Some(&pa), apex) else {
@@ -8627,8 +8829,22 @@ mod tests {
         };
         assert!(pv.across() == ParamAxis::V && pu.across() == ParamAxis::U);
         let (Some(rv), Some(ru)) = (
-            pole_read(&w[1], &pv, None, reach),
-            pole_read(&side_u, &pu, None, reach),
+            pole_read(
+                &w[1],
+                &pv,
+                None,
+                reach,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ),
+            pole_read(
+                &side_u,
+                &pu,
+                None,
+                reach,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ),
         ) else {
             panic!("wall 1 across either axis is read")
         };
@@ -8720,9 +8936,30 @@ mod tests {
         assert!(ga > 0.0 && ga < 1e-14 && gn > 1e-14, "{ga:e} {gn:e}");
         let reach = 0.5;
         let (Some(ra), Some(rb), Some(rn)) = (
-            pole_read(&w[0], &pa, None, reach),
-            pole_read(&w[1], &pb, None, reach),
-            pole_read(&nudged, &pn, None, reach),
+            pole_read(
+                &w[0],
+                &pa,
+                None,
+                reach,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ),
+            pole_read(
+                &w[1],
+                &pb,
+                None,
+                reach,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ),
+            pole_read(
+                &nudged,
+                &pn,
+                None,
+                reach,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ),
         ) else {
             panic!("the walls are read")
         };
@@ -8839,8 +9076,22 @@ mod tests {
             panic!("the opposite wall's pole in the first's frame")
         };
         let (Some(ra), Some(rb)) = (
-            pole_read(a.surface(), &pa, None, 0.5),
-            pole_read(b.surface(), &pb, None, 0.5),
+            pole_read(
+                a.surface(),
+                &pa,
+                None,
+                0.5,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ),
+            pole_read(
+                b.surface(),
+                &pb,
+                None,
+                0.5,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            ),
         ) else {
             panic!("both walls are read")
         };
@@ -8864,6 +9115,8 @@ mod tests {
                 1e-4,
                 0.0,
                 &[],
+                &mut Budget::unlimited(),
+                &Stop::new(),
             )
         };
         assert!(

@@ -702,7 +702,8 @@ pub(crate) fn meet(
         return Ok(None);
     }
     let tol = cx.doc.resolution().approx().mm();
-    let Some(overflow) = met_ends(body, plan, tol) else {
+    let gap = cx.doc.resolution().zone().mm();
+    let Some(overflow) = met_ends(body, plan, tol, gap) else {
         return Ok(None);
     };
     let ready = prepare(body, plan, asks, overflow, Entry::Meet, budget, cx)?;
@@ -710,12 +711,13 @@ pub(crate) fn meet(
 }
 
 /// The first of two [`EndKind::RunsOut`] ends of different chains on one planar end face
-/// ([`meet`]), as the [`Overflow::End`] of the first, or `None`. `None` too where a chain's
-/// edge is neither a line (a NURBS one proved a line within `tol`) nor a circle (row
-/// PF1906): such a chain is not the crease trim's ([`RollWhy::NotLine`]), so the route is
-/// the insert's, which builds ends apart on the face as rounds of any edge. The pin's
-/// `trim_at_creases` trims any blend's sheet; this crease trim takes only those rounds.
-fn met_ends(body: &Brep, plan: &Plan, tol: f64) -> Option<Overflow> {
+/// ([`meet`]) whose regions there are not proved apart by more than `gap` ([`apart_on`], row
+/// PF3369), as the [`Overflow::End`] of the first, or `None`. `None` too where a chain's edge is neither a line (a NURBS one
+/// proved a line within `tol`) nor a circle (row PF1906): such a chain is not the crease
+/// trim's ([`RollWhy::NotLine`]), so the route is the insert's, which builds ends apart on the
+/// face as rounds of any edge. The pin's `trim_at_creases` trims any blend's sheet; this
+/// crease trim takes only those rounds.
+fn met_ends(body: &Brep, plan: &Plan, tol: f64, gap: f64) -> Option<Overflow> {
     if !plan.overflows().is_empty() {
         return None;
     }
@@ -736,7 +738,7 @@ fn met_ends(body: &Brep, plan: &Plan, tol: f64) -> Option<Overflow> {
     {
         return None;
     }
-    let mut ends: Vec<(usize, VertexId, FaceId)> = Vec::new();
+    let mut ends: Vec<(usize, VertexId, FaceId, Option<[Point3; 3]>)> = Vec::new();
     for c in plan.corners() {
         if c.kind() != CornerKind::End(EndKind::RunsOut) {
             continue;
@@ -762,17 +764,26 @@ fn met_ends(body: &Brep, plan: &Plan, tol: f64) -> Option<Overflow> {
         let Some(g) = end_face(body, *e, &es) else {
             continue;
         };
-        if !matches!(
-            body.face(g).map(scx_brep::Face::surface),
-            Some(Surface::Plane(_))
-        ) {
+        let Some(Surface::Plane(plane)) = body.face(g).map(scx_brep::Face::surface) else {
             continue;
-        }
-        if ends
-            .iter()
-            .any(|&(o, w, f)| o != chain && w != c.vertex() && f == g)
-        {
-            let (chain, vertex, face) = *ends.iter().find(|&&(o, _, f)| o != chain && f == g)?;
+        };
+        let n = Vec3::from(plane.normal(Point2::new(0.0, 0.0)));
+        // the two ends meet where the one's region on the end face reaches the other's (row
+        // PF3369): PF978's ledge round, as wide as the ledge or wider, runs on under the
+        // wall's vertex, and the edge one section runs past along is the edge the other end
+        // trims. Ends whose regions are proved apart there (a notch's two upright rounds on
+        // its floor) are each capped on its plane by the insert, as a run-out alone. Decided
+        // from the sections, not from how the face's boundary is cut into edges (a split
+        // edge, a seam vertex); a section that cannot be read is not proved apart, so it
+        // keeps the crease trim's route
+        let here = end_section(body, plan, chain, *e, c.vertex(), n);
+        let meets = |&(o, w, f, there): &(usize, VertexId, FaceId, Option<[Point3; 3]>)| {
+            o != chain
+                && w != c.vertex()
+                && f == g
+                && !matches!((&here, there), (Some(a), Some(b)) if apart_on(a, &b, n, gap))
+        };
+        if let Some(&(chain, vertex, face, _)) = ends.iter().find(|x| meets(x)) {
             return Some(Overflow::End {
                 chain,
                 vertex,
@@ -780,9 +791,74 @@ fn met_ends(body: &Brep, plan: &Plan, tol: f64) -> Option<Overflow> {
                 met: None,
             });
         }
-        ends.push((chain, c.vertex(), g));
+        ends.push((chain, c.vertex(), g, here));
     }
     None
+}
+
+/// The section of chain `chain`'s round of edge `e` at its run-out end `v` (the edge's point
+/// and its traced rails' points at the edge's parameter there), carried along the edge onto
+/// the end face's plane through `v` (normal `n`): the round's region crosses that plane
+/// inside this triangle, the round bulging towards the edge. `None` where the chain has no
+/// trace, no run of `e`, or a point is not finite (an edge along the plane).
+fn end_section(
+    body: &Brep,
+    plan: &Plan,
+    chain: usize,
+    e: EdgeId,
+    v: VertexId,
+    n: Vec3,
+) -> Option<[Point3; 3]> {
+    let edge = body.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    let (t, side) = if edge.end().id() == v && edge.start().id() != v {
+        (interval.max(), Approach::Below)
+    } else {
+        (interval.min(), Approach::Above)
+    };
+    let p = body.vertex(v)?.point();
+    let d = curve.tangent_dir(t, side)?.as_vec();
+    let run = plan
+        .chains()
+        .get(chain)?
+        .trace()?
+        .runs()
+        .iter()
+        .find(|r| r.edge() == e)?;
+    let [s0, s1] = run.blend().supports();
+    let on = |q: Point3| q - d * ((q - p).dot(n) / d.dot(n));
+    let foot = |s: &Support| on(s.surface().point(s.rail().point(t)));
+    let tri = [p, foot(s0), foot(s1)];
+    tri.iter()
+        .all(|q| q.x.is_finite() && q.y.is_finite() && q.z.is_finite())
+        .then_some(tri)
+}
+
+/// Whether two triangles on one plane (normal `n`) are proved apart by more than `gap`: on
+/// an axis in the plane square to one of their sides, their extents leave more than `gap`
+/// between them (two convex polygons that overlap or touch have no such axis). The rounding
+/// of the dot products is far under `gap`, the resolution's zone.
+fn apart_on(a: &[Point3; 3], b: &[Point3; 3], n: Vec3, gap: f64) -> bool {
+    let sides = |t: &[Point3; 3]| {
+        let [p, q, r] = *t;
+        [q - p, r - q, p - r]
+    };
+    let span = |t: &[Point3; 3], m: Vec3| {
+        t.iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), q| {
+                let h = q.to_vec().dot(m);
+                (lo.min(h), hi.max(h))
+            })
+    };
+    sides(a).into_iter().chain(sides(b)).any(|s| {
+        let Some(m) = unit(n.cross(s)) else {
+            return false;
+        };
+        let ((a0, a1), (b0, b1)) = (span(a, m), span(b, m));
+        a0 - b1 > gap || b0 - a1 > gap
+    })
 }
 
 /// The one face at a vertex of three edges `es` that is not one of edge `e`'s faces.

@@ -393,20 +393,14 @@ fn a_notch_whose_rim_meets_the_equator_beside_the_torus_vertex_is_cut() {
 }
 
 /// #25023 at d = 1e-6 and 5e-6: the wall crosses the seam meridian at z = -0.0506 at
-/// 1.3e-3 rad, the meridian 8.93e-6 off the wall between its two crossings. The cut crosses
-/// the seam and comes back beside it, leaving the torus a sliver no wider than the
-/// coincidence beside the seam: refused as thinner than the resolution (PF1115, docs/12
-/// `thin-lens-intersection-empty`), where the pin builds the sliver.
+/// 1.3e-3 rad, the meridian 8.93e-6 off the wall between its two crossings, which stage 2
+/// reads as one touch at the vertex. A seam bounds no material: the section ends where it
+/// leaves the seam (the pin's `runs_along_seam`), a point of its own on the seam with the
+/// seam's stretch to the vertex standing for the run (`edge_end`, PF3419), and the closed
+/// form builds, three faces, as the pin's test asserts. Was refused as thinner than the
+/// resolution (PF1115).
 #[test]
-fn a_notch_whose_wall_crosses_a_torus_seam_within_the_reach_is_thinner_than_the_resolution() {
-    for d in [1e-6, 5e-6] {
-        let failures = notch_beside_a_torus_seam(&[d]);
-        assert_eq!(failures.len(), 2, "d {d}: {failures:#?}");
-        for failure in failures {
-            assert!(
-                failure.contains("ThinnerThanResolution"),
-                "d {d}: {failure}"
-            );
-        }
-    }
+fn a_notch_whose_wall_crosses_a_torus_seam_within_the_reach_is_cut() {
+    let failures = notch_beside_a_torus_seam(&[1e-6, 5e-6]);
+    assert!(failures.is_empty(), "{failures:#?}");
 }

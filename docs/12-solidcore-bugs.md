@@ -70,6 +70,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`loft-leave-creases-circles`](#loft-leave-creases-circles): an end angle or strength on a loft through circles creases its walls inside one face.
 - [`loft-wall-of-no-area-on-a-shared-side`](#loft-wall-of-no-area-on-a-shared-side): a loft between sections that share a side, or part of one, fails outright or builds a face of no area that its own check fails.
 - [`edge-sweep-overlaps-its-own-face`](#edge-sweep-overlaps-its-own-face): an edge turned in place over its own face gives a body with two faces lying on each other.
+- [`ring-joined-on-its-seam-refused`](#ring-joined-on-its-seam-refused): a whole ring joined to an extrusion of its own profile circle, the extrusion's start rim on the ring's seam, is refused with an internal status.
 - [`creased-bar-turned-refused`](#creased-bar-turned-refused): a drafted (creased) bar turned 280 degrees about an axis beside it is refused with an internal status, though the pin's swept volume takes any body bounded by planes turned short of a whole turn.
 - [`kept-hole-in-rim-band-loses-void`](#kept-hole-in-rim-band-loses-void): a hole kept in a rim round's band is built with the volume of the round without the hole.
 - [`concave-band-boss-lost`](#concave-band-boss-lost): a boss standing in a concave round's band, taller than the round's fill, is lost.
@@ -599,7 +600,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - solidcore: an empty result, reported as success.
 - scx: empty too, but named: a `FeatureRemoved` warning and a removal record whose bound covers the lens (Brett 12-12, "sub-resolution geometry is gone", PF3173). The pin's fault left is only that it says nothing.
 - Evidence: `crates/scx-boolean/tests/thin_lens.rs`; research 74 §75.3 and §77; research 88, "PF3173 thin-res-2 as built".
-- Same class (PF1115, 12-05): the #25023 notch (a torus of radii 1.8 and 0.6 less an r 0.07 notch whose wall crosses the seam meridian at d = 1e-6 and 5e-6, the meridian 8.93e-6 off the wall between its crossings). solidcore builds the sliver beside the seam, no wider than the coincidence. scx refuses (`ThinnerThanResolution`). Evidence: `crates/scx-boolean/tests/seam_hair.rs`.
+- Same class (PF1115, 12-05): the #25023 notch (a torus of radii 1.8 and 0.6 less an r 0.07 notch whose wall crosses the seam meridian at d = 1e-6 and 5e-6, the meridian 8.93e-6 off the wall between its crossings). solidcore builds the closed form (three faces, its check passes). Not this class after all (PF3419, 12-12): a seam bounds no material, so the strip beside it is no sliver; scx now ends the section where it leaves the seam, a point of its own (`edge_end`), and builds the closed form too. Evidence: `crates/scx-boolean/tests/seam_hair.rs`.
 - Same class (PF2681, 12-06): a radius 3 pin through a radius 3 hole in a 5 deep plate, its axis 1e-7 to 1e-5 off the hole's. The truth is a crescent at most that wide, `5 (pi r^2 - lens)`, 3e-6 to 3e-4 mm³. solidcore returns an empty common part. scx returns it empty too, named and recorded over the crescent (PF3173), and still refuses at the zone itself. `scx_boolean::interference` answers Touch below the zone. Evidence: `crates/scx-boolean/tests/pin_in_hole.rs`.
 - Seen: earlier pin; current pin for PF2681.
 
@@ -933,6 +934,15 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx (`scx_make::sweep_solid`, the turn route, row PF1560) builds it, `Class::Solid`, volume 1609.8818635 to 1e-7 of the truth (`scx-make sweep_turn_planes::the_creased_bar_turned_is_the_slice_truth`).
 
 Evidence: a pin probe at the current pin `303f928276`.
+
+### `ring-joined-on-its-seam-refused`
+
+**A whole ring joined to a 300 extrusion of its own 30 profile circle, the extrusion's start rim on the ring's seam meridian, is refused with `Status(1001)`.** Input: SolidCraft case `booleans/3437-revolved-ring-and-extruded-profile` (tangency-labs/solidcore#3437): the circle of radius 30 about (0, 0, 200) in the plane x = 0 revolved a whole turn about y, and the same circle extruded 300 along x; their union.
+- The truth: the case's closed form (the overlap integrated over the profile, subtracted from the two analytic volumes), 4127166.2170418.
+- The current pin refuses the union with `Error::Status(1001)` after 2.32G instructions (pin probe, op alone); the pin lists the case as known failing ("curve end at the singular contact, part 2").
+- scx builds it (PF3419): one solid, three faces, volume 4127166.2170418 to the float, Full check clean (`scx-difftest t_rig::rig_3437_ring_joined_on_its_seam_builds_the_closed_form`).
+
+Evidence: a pin probe at the current pin `ba1011fe0d`; research 88 "PF3419 seam-sliver-1 as built".
 
 ### `sheet-sweep-mitre-past-line-end`
 
@@ -3276,3 +3286,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: where `intersect_curve_ranged` proves the range (not from stations), the ratio is not read and the range is a stretch (`scx_ssi` `rims::Work::one_stretch`); a range answered from stations keeps the pin's rule.
 - Evidence: research 88, "PF3006 (wedge-open-3) as built".
 - Seen: current pin.
+
+### `cone-ruling-turned-rod-loses-rod`
+
+**A pin bug: a rod lying along a cone's ruling, turned about it by 3e-5 or 1e-4, unites to the cone alone, or refuses.**
+
+- Input: the cone r 4 to 1 over height 6 about z, and a radius-1 rod along its ruling through (0, 4, 0) from 1.5 along it, length 3 (or from -2, length 10), its axis 1 off the ruling along the cone's outward normal turned about the ruling by w (scx-boolean `tests::tangent::rod_turned_on_a_cone_ruling`).
+- Truth: the rod lies outside the cone but for a lens a few 1e-9 thick at most, so the union is the cone and the rod, 42 pi + 3 pi (+ 10 pi at length 10), and each difference is the first operand within the lens's volume.
+- solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`): w 3e-5 and 1e-4, length 3: union volume 42 pi (the rod lost), `check(All)` valid. Length 10: w 3e-5 union `Status(1001)`, cone less rod `EmptyRefuted`, intersection `LoopLeftOpen`, rod less cone built invalid; w 1e-4 union volume 10 pi, invalid. w 3e-6 and 1e-5 are right (union 45 pi or 52 pi, valid).
+- scx: w 3e-6 (the rest of the crossing under the resolution off the ruling) touches along the ruling, all four right and Full clean (PF3390). w 1e-5 to 1e-4: volumes right in all four; the union and the rod less the cone carry `EdgesWithinCoincidence` findings or undecided entries (PF3390 open).
+- Evidence: research 88, "PF3390 (cone-cross-1) as built".
+- Seen: pin ba1011fe0d.
