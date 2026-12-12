@@ -116,7 +116,7 @@ pub use shape_check::{
     COSINE_TOL, EndSupport, INNER_POLE_ZONE, ShapeCheck, ShapeTest, ShapeVerdict, unsmooth_corners,
     zero_speed_stretch,
 };
-pub use sharp_ends::{SHARP_END_CUTS, sharp_end_cut, split_sharp_ends};
+pub use sharp_ends::{SHARP_END_CUTS, sharp_end_cut, split_sharp_ends, turn_near_end_cut};
 
 /// `Result` with [`CurveError`].
 pub type Result<T> = core::result::Result<T, CurveError>;
