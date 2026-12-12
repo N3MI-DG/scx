@@ -32,10 +32,11 @@ use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cone, cylinder};
 
 const R: f64 = 2.0;
 
@@ -57,7 +58,7 @@ fn top_block() -> Brep {
 /// The cylinder leaning up at slope `a` from its end circle's lowest point, which stands at
 /// `10 + lift` (`lift` 0 is the exact touch).
 fn leaning(a: f64, lift: f64) -> Brep {
-    let n = scx_num::fmath::hypot(a, 1.0);
+    let n = fmath::hypot(a, 1.0);
     cylinder(
         &Frame::new(
             Point3::new(5.0, 10.0, 10.0 + R / n + lift),
@@ -108,7 +109,7 @@ fn a_cylinder_resting_on_a_blocks_top_at_one_rim_point_unites_at_one_vertex() {
     let bx = top_block();
     for (a, lift) in CASES {
         let c = leaning(a, lift);
-        let want = 4000.0 + PI * R * R * 10.0 * scx_num::fmath::hypot(a, 1.0);
+        let want = 4000.0 + PI * R * R * 10.0 * fmath::hypot(a, 1.0);
         for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
             let tag = format!("a {a:e} lift {lift:e} {order}");
             let done = boolean(
@@ -145,11 +146,7 @@ fn a_cylinder_resting_on_a_blocks_top_at_one_rim_point_unites_at_one_vertex() {
             assert_eq!(lone.len(), 1, "{tag}");
             let at = lone[0].start().point();
             assert!(
-                at.distance(Point3::new(
-                    5.0 + R * a / scx_num::fmath::hypot(a, 1.0),
-                    10.0,
-                    10.0
-                )) < 1e-5,
+                at.distance(Point3::new(5.0 + R * a / fmath::hypot(a, 1.0), 10.0, 10.0)) < 1e-5,
                 "{tag}: {at:?}"
             );
             full_clean(b, &tag);
@@ -162,7 +159,7 @@ fn a_cylinder_resting_on_a_blocks_top_at_one_rim_point_keeps_one_side_otherwise(
     let bx = top_block();
     for (a, lift) in CASES {
         let c = leaning(a, lift);
-        let vc = PI * R * R * 10.0 * scx_num::fmath::hypot(a, 1.0);
+        let vc = PI * R * R * 10.0 * fmath::hypot(a, 1.0);
         for (x, y, op, want, order) in [
             (&bx, &c, BooleanOp::Subtract, 4000.0, "block less cylinder"),
             (&c, &bx, BooleanOp::Subtract, vc, "cylinder less block"),
@@ -222,7 +219,7 @@ fn a_leaning_cylinder_resting_a_hair_over_or_on_the_top_unites_clean() {
         (0.5, 1e-6),
     ] {
         let c = leaning(a, lift);
-        let want = 4000.0 + PI * R * R * 10.0 * scx_num::fmath::hypot(a, 1.0);
+        let want = 4000.0 + PI * R * R * 10.0 * fmath::hypot(a, 1.0);
         for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
             let tag = format!("a {a:e} lift {lift:e} {order}");
             let done = boolean(
@@ -269,7 +266,7 @@ fn a_rim_dipping_under_the_top_inside_the_coincidence_holds_the_lens_at_its_vert
         (0.5, -1e-6),
     ] {
         let c = leaning(a, lift);
-        let want = 4000.0 + PI * R * R * 10.0 * scx_num::fmath::hypot(a, 1.0);
+        let want = 4000.0 + PI * R * R * 10.0 * fmath::hypot(a, 1.0);
         let d = -lift;
         let half_chord = (2.0 * R * d).sqrt();
         for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
@@ -301,6 +298,97 @@ fn a_rim_dipping_under_the_top_inside_the_coincidence_holds_the_lens_at_its_vert
                 .collect();
             assert_eq!(lone.len(), 1, "{tag}");
             // the vertex holds the lens: at least the half-chord, within the capture distance
+            let held = lone[0]
+                .start()
+                .accuracy()
+                .map_or(0.0, |r| r.acc.length().mm());
+            assert!(
+                held >= half_chord && held <= 0.01,
+                "{tag}: {held} against the half-chord {half_chord}"
+            );
+            full_clean(b, &tag);
+        }
+    }
+}
+
+/// A cone frustum's end rim, radius `R`, its lowest point `10 + lift` at x 6, the generator
+/// there rising at slope `lean` from the top; `half` the half-angle in degrees, `widens` whether
+/// the rim is the narrow end (the cone widens into the solid) or the wide one. With the
+/// frustum's length and far radius.
+fn frustum(half: f64, widens: bool, lean: f64, lift: f64) -> (Brep, f64, f64) {
+    let (al, sg) = (half.to_radians(), if widens { 1.0 } else { -1.0 });
+    let beta = fmath::atan(lean) + sg * al;
+    let (cb, sb) = (fmath::cos(beta), fmath::sin(beta));
+    let into = Vec3::new(cb, 0.0, sb);
+    // from the rim's lowest point to its centre, in the rim's plane
+    let up = Vec3::new(-sb, 0.0, cb);
+    let g = sg * fmath::tan(al);
+    let h = if widens {
+        6.0
+    } else {
+        6.0_f64.min(0.8 * R / -g)
+    };
+    let far = R + g * h;
+    let low = Point3::new(6.0, 10.0, 10.0 + lift);
+    let body = cone(
+        &Frame::new(low + up * R, into, Vec3::new(0.0, 1.0, 0.0)).unwrap(),
+        [R, far].map(Length::from_mm),
+        Length::from_mm(h),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    (body, h, far)
+}
+
+/// PF3441: PF3411's lens record for a cone's rim. The wall's slope along the axis moves each
+/// section's lowest point (`g m` per unit in, against the axis's rise `s`), so the lens runs
+/// `d / (s - g m)` in along the axis; the record bounds it with the wall's slope
+/// (the closed form of scx-boolean's `touch_lens`). Narrow and wide ends down, half-angles 15 to 60 degrees:
+/// two solids, no warning or removal, the frustum's volume, Full clean (`ShellsTouch` at the
+/// dip's crossings before: no record for a cone's rim). The build is main's, to the counts.
+#[test]
+fn a_cone_rim_dipping_under_the_top_inside_the_coincidence_holds_the_lens_at_its_vertex() {
+    let bx = top_block();
+    for (half, widens, lean, lift) in [
+        (15.0, true, 0.1, -1e-9),
+        (15.0, false, 0.1, -1e-9),
+        (45.0, true, 0.5, -1e-6),
+        (45.0, false, 0.5, -1e-6),
+        (60.0, false, 0.1, -1e-7),
+        (30.0, true, 1.0, -1e-9),
+    ] {
+        let (c, h, far) = frustum(half, widens, lean, lift);
+        let want = 2000.0 * 2.0 + PI * h / 3.0 * (R * R + R * far + far * far);
+        let half_chord = (2.0 * R * -lift).sqrt();
+        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cone first")] {
+            let tag = format!("half {half} widens {widens} lean {lean} lift {lift:e} {order}");
+            let done = boolean(
+                x,
+                y,
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let b = &done.body;
+            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
+            assert!(done.report.warnings.is_empty(), "{tag}");
+            assert!(b.removed().is_empty(), "{tag}");
+            assert_eq!(
+                [b.faces().len(), b.edges().len(), b.vertices().count()],
+                [9, 17, 11],
+                "{tag}"
+            );
+            let v = volume(b);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
+            let lone: Vec<_> = b
+                .edges()
+                .filter(|e| e.start().id() == e.end().id() && e.fins().len() == 1)
+                .collect();
+            assert_eq!(lone.len(), 1, "{tag}");
             let held = lone[0]
                 .start()
                 .accuracy()

@@ -452,3 +452,38 @@ fn a_ledge_rail_through_the_leaning_walls_foot() {
         assert_eq!(counts(&out), [10, 24, 16], "{}", map.name);
     }
 }
+
+/// Row `PF3369`: PF978's pair with the ledge top's front edge (the one between the two run-out
+/// vertices) split by a vertex of two edges, at the middle and a fifth of the way. The ends
+/// meet because the ledge's round reaches the wall's vertex on the ledge's top, however the
+/// top's boundary is cut into edges: the same bodies as unsplit (counts and the closed form).
+#[test]
+fn two_rounds_that_run_out_on_the_ledge_with_its_front_edge_split() {
+    for ledge in [3.0, 3.5, 4.5, 5.0, 6.0, 6.5] {
+        for at in [0.5, 0.2] {
+            let given = part(WALL, BASE, 0.0);
+            let e = edge_at(&given, Point3::new(21.5, 20.0, -40.0));
+            let EdgeShape::Curve { interval, .. } = given.edge(e).unwrap().shape() else {
+                unreachable!()
+            };
+            let t = interval.min() + at * (interval.max() - interval.min());
+            let split = with_cx(|cx| scx_local::split_edge(&given, e, t, cx))
+                .unwrap()
+                .done
+                .body;
+            let [w, l] = middles(0.0).map(|m| edge_at(&split, m));
+            let want = rounded([WALL, BASE], [1.0, ledge]);
+            let plain = both([WALL, BASE, 0.0], [1.0, ledge], &Map::IDENTITY).unwrap();
+            for of in [[(w, 1.0), (l, ledge)], [(l, ledge), (w, 1.0)]] {
+                let shown = format!("{ledge} at {at}");
+                let out = with_cx(|cx| blend(&split, &rounds(&of), cx))
+                    .unwrap_or_else(|e| panic!("{shown}: {e:?}"))
+                    .done
+                    .body;
+                sound(&out);
+                assert!((vol(&out) - want).abs() <= 1e-11 * want, "{shown}");
+                assert_eq!(counts(&out), counts(&plain), "{shown}");
+            }
+        }
+    }
+}
