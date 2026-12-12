@@ -93382,3 +93382,43 @@ is named, the pin's own #27797 build). sampled: none. slow-downs: one blend more
   - empty run: 2.132M -> 2.134M.
   The pin's `loft_rails` op on the bulging case takes 233.3M (release, op only). scx's op alone was not isolated, and this slice does not change the scx/pin ratio.
 - retries: none. sampled: none. pin-shape: none.
+
+## PF3333 as built (12-06)
+
+**Cause.** Shell cavities just past the zone (slanted rod 1.05-1.5 zones, post on a plate 1.05) were left
+`LoopsCross` undecided (Exhausted) on the cavity's wall. The pair is the wall's seam line and a rim circle
+whose whole extent (diameter 2.1e-5) lies within the pair's allowance at the seam's end (`end` = allowed +
+twice the vertex's reach, 4e-5). With the seam as the pair's first edge, `Pair::search` halved seam pieces
+within 1e-6 of that end against rim pieces 120 degrees round the rim down to 2e-8 and ran out at 4096
+pieces. Every root it could have told there is dropped by `at_joint` (the first edge's point within `end`
+of a shared vertex) and every Precision stop by `by_joint`, so the cutting could only end in Exhausted.
+Bodies where the rim is the first edge (the made cylinder) were already decided, so the outcome depended
+on edge ids.
+
+**Fix (scx-check loops.rs).** `Pair::in_joint`: a piece pair is dropped when the first edge's arm from a
+shared vertex to the far end of its piece is enclosed (the existing `by_joint` arm read) within `end` of
+that vertex. Proof that it widens nothing: a finding or an open entry from such a pair can only come from
+a root (Look::Once) whose first-edge point lies in that piece, which `at_joint` drops before `settle`; a
+cut's halves stay inside the arm; Precision is already suppressed by `by_joint`, which is implied. So the
+only outcome removed is Exhausted, and the budget it spent goes to the other pairs. A piece whose box is
+wider than the ball is not read (work only). No allowance, constant or tolerance changes.
+
+Side finding (not changed, scx-ssi): the slanted rod's cavity top rim is a Circle of radius c in the
+plane, not the Ellipse (c, c/0.8): section.rs's "square to the axis within the tolerance" rule
+(r s <= tol |nz|, PF2776) holds for every tilt when r is near the zone. The circle is within r(1-|nz|) =
+2.1e-6 of the cylinder, under the zone, so the body is valid; noted only.
+
+**Tests.** scx-check `loops_cross::a_rod_just_past_the_resolution_across_is_decided_beside_its_seam_s_ends`
+(rod walls of 1.05-4 zones with the seam written first; Exhausted on main at 1.05). scx-offset
+`cavity_past_zone` (slanted rod open/closed at 1.05 and 1.5 zones with the open volume against
+pi c^2 (6.25 - w); post at 1.05 zones): Full clean. None removed.
+
+**Cost** (instructions:u, one core, test profile, best of 3; Full check alone = run less the run that
+skips the check): slanted open 1.05 29.53M -> 11.29M, closed 1.05 26.48M -> 10.90M, open 1.5 36.81M
+-> 18.94M, closed 1.5 18.87M -> 18.26M, open 2 18.27M -> 18.43M (+0.9%), closed 2 17.77M -> 17.92M
+(+0.8%), post 1.05 48.29M -> 12.98M, post with a 0.1 wall 26.79M -> 26.79M. scx-check test files:
+loops_cross 138.81M -> 138.83M, faces_cross 1563.37M -> 1563.49M, contract unchanged. Pin: no
+counterpart of scx-check's loops pass (the op is unchanged), so no pin figure.
+
+retries: none. slow-downs: the arm read per joint piece pair, +0.8-0.9% of the check on the 2-zone
+cavities, under 0.02% elsewhere measured. sampled: none. solidcore bugs: none. pin-shape: none.
