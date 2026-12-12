@@ -395,10 +395,10 @@ fn chain_sheet(
             end: Vec::new(),
             walls: vec![vec![walls]],
             corners: Vec::new(),
+            warnings: Vec::new(),
             basis: Some(Basis::Sampled {
                 owed: Owed::PathSkin,
             }),
-            warnings: Vec::new(),
         },
     })
 }
@@ -525,10 +525,10 @@ fn tubes(
             end: end.into_iter().collect(),
             walls: vec![walls],
             corners: Vec::new(),
+            warnings: Vec::new(),
             basis: Some(Basis::Sampled {
                 owed: Owed::PathSkin,
             }),
-            warnings: Vec::new(),
         },
     })
 }
