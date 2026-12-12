@@ -974,28 +974,20 @@ fn a_misplaced_profile_is_carried_or_refused_edge_on() {
     );
 }
 
-/// The part of an annulus strip of radius `r` about a centre 10 from a corner that lies
-/// behind the corner's 45 degree mitre and goes with the arc run's cut: the strip's
-/// points within `y` of the corner's ray between the circle of radius `r` and the
-/// mitre line `x = 10 - y` (inner, `r < 10`), or between the line `x = 10 + y` and the
-/// circle (outer, `r > 10`), up to where they meet. `G` is `integral sqrt(r^2 - y^2) dy`.
-fn mitre_bite(r: f64, outer: bool) -> f64 {
-    let g = |y: f64| 0.5 * y * (r * r - y * y).sqrt() + 0.5 * r * r * fmath::asin(y / r);
-    let d = (400.0 - 8.0 * (100.0 - r * r)).sqrt();
-    if outer {
-        let s = (d - 20.0) / 4.0;
-        g(s) - 10.0 * s - 0.5 * s * s
-    } else {
-        let y = (20.0 - d) / 4.0;
-        10.0 * y - 0.5 * y * y - g(y)
-    }
+/// `integral_0^y sqrt(r^2 - t^2) dt`: the area under a circle of radius `r` about the
+/// origin over `[0, y]`.
+fn under_circle(r: f64, y: f64) -> f64 {
+    0.5 * y * (r * r - y * y).sqrt() + 0.5 * r * r * fmath::asin(y / r)
 }
 
 /// KC-3 (SolidCraft's `cornered`): a 1 x 1 square up `+z` for 10, then a quarter turn of
 /// radius 10 about `+y` heading `-x` at a corner. Everything is the extrusion along `y`
-/// of a region of the `xz` plane: the arm cut back to the mitre `z - x = 10` (area 10, the
-/// mitre's wedges trade), the quarter annulus (5 pi) less the bit of its outer half behind
-/// the mitre (all inside the arm), plus the arc run's lead triangle past the mitre (1/8).
+/// of a region of the `xz` plane, the swept points and the corner's outer wedge: the arm
+/// (area 10), the quarter annulus (5 pi), the wedge filling the corner's outer side (the
+/// two leads to the mitre, 1/4), less where the arm and the annulus overlap next to the
+/// corner (`G(10.5, 0.5) - 5`, `G` the area under the circle, [`under_circle`]; an
+/// independent polygon union agrees to 1e-6). The box each run was cut by took some of the
+/// annulus there (PF3572).
 #[test]
 fn a_corner_on_an_arc_is_mitred_by_its_runs() {
     let pieces = [
@@ -1008,7 +1000,7 @@ fn a_corner_on_an_arc_is_mitred_by_its_runs() {
         },
     ];
     let (b, faces) = make(&[square(1.0)], &pieces);
-    let want = 10.0 + 5.0 * PI + 0.125 - mitre_bite(10.5, true);
+    let want = 10.0 + 5.0 * PI + 0.25 - (under_circle(10.5, 0.5) - 5.0);
     assert_volume(&b, want, "corner on an arc");
     assert_eq!(b.shells().len(), 2);
     let bad = violations(&b.edit(), Tolerance::default());
@@ -1019,10 +1011,16 @@ fn a_corner_on_an_arc_is_mitred_by_its_runs() {
 
 /// SolidCraft's `non_coplanar_arc_corner_trims_cleanly_along_corner_axis`: up `+y` to the
 /// origin, then a quarter turn of radius 10 down into `-z` (heading `+x`), an 8 x 0.2 bar
-/// across the corner's plane. The volume is the area times the path's length, `1.6 (20 + 5 pi)`,
-/// to SolidCraft's 1e-3; and nothing is left on the arm's side of the mitre below its floor.
+/// across the corner's plane. The swept points and the corner's outer wedge (PF3572): the arm
+/// (`1.6 * 20`), the arc's run (`1.6 * 5 pi`) and the wedge (the 4 x 4 square of the two
+/// leads behind the mitre, `0.2 * 16`), less where the arm and the arc's run overlap, 4 along
+/// `y` over the arm's slab `|z| <= 0.1` inside the outer circle of radius 10.1 for `x` up to
+/// 2 (`4 (G(10.1, 2) - 19.8)`, [`under_circle`]). SolidCraft's box cuts took the arc's
+/// sweep below the arm on the inner side and gave the area times the length to 1e-3
+/// (`1.6 (20 + 5 pi)`, 2.13 short); a Monte Carlo of the swept set agrees with the closed form
+/// to its 0.012.
 #[test]
-fn a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_volume() {
+fn a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_swept_points() {
     let pieces = [
         line(p3(0.0, -20.0, 0.0), Point3::ORIGIN),
         Piece::Arc {
@@ -1051,26 +1049,18 @@ fn a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_volume() {
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
-    // SolidCraft's bound: the odd cuts make it the area times the length only to 1e-3
-    // (the arc run's bit behind the mitre is not odd over the bar)
-    let want = 1.6 * (20.0 + 5.0 * PI);
-    let got = measure_to(&m.body, 1e-9).unwrap().volume;
-    assert!((got - want).abs() <= 1e-3 * want, "volume {got} vs {want}");
+    let want = 32.0 + 8.0 * PI + 3.2 - 4.0 * (under_circle(10.1, 2.0) - 19.8);
+    assert_volume(&m.body, want, "arc bending along the corner's axis");
     let bad = violations(&m.body.edit(), Tolerance::default());
     assert!(bad.is_empty(), "{bad:?}");
-    for v in m.body.vertices() {
-        let q = v.point();
-        if q.x + q.y < -0.05 {
-            assert!(q.z >= -0.1 - 1e-9, "a vertex past the entry mitre at {q:?}");
-        }
-    }
 }
 
 /// A closed "D": 20 along `+x`, then half a turn of radius 10 about `+z` back to the start,
-/// a corner at each end of the arc (the closing corner one of them). A 1 x 1 square: the
-/// bar cut back to both mitres (area 20), the half annulus (10 pi) less the bit of its inner
-/// half behind each mitre (a sliver of it past the bar), plus each arc lead's triangle past
-/// its mitre (1/8), all 1 high.
+/// a corner at each end of the arc (the closing corner one of them). A 1 x 1 square, the
+/// swept points and the corners' outer wedges, all 1 high: the bar (area 20), the half
+/// annulus (10 pi), each corner's wedge (1/4), less at each corner where the bar and the
+/// annulus overlap on the inner side (the bar's part of width 0.5 outside the circle of
+/// radius 9.5, `5 - G(9.5)`). The boxes the runs were cut by took some of both (PF3572).
 #[test]
 fn a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs() {
     let pieces = [
@@ -1096,11 +1086,64 @@ fn a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs() {
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
-    let want = 20.0 + 10.0 * PI + 2.0 * (0.125 - mitre_bite(9.5, false));
+    let want = 20.0 + 10.0 * PI + 0.5 - 2.0 * (5.0 - under_circle(9.5, 0.5));
     assert_volume(&m.body, want, "closed D");
     let bad = violations(&m.body.edit(), Tolerance::default());
     assert!(bad.is_empty(), "{bad:?}");
     assert!(m.faces.start.is_empty() && m.faces.end.is_empty());
+}
+
+/// PF3572: a circular segment, an arc of radius 3 about `+z` through `phi` closed by its
+/// chord, a corner at each end of the chord, the bar `[-w, w]` 1 high swept round it. The
+/// swept points and the corners' outer wedges, in the plane, are the segment grown by `w`
+/// less the segment shrunk by `w` (the ring's hole): grown, its area
+/// `A = R^2 (phi - sin phi) / 2`, the band `w P` outside its boundary of length
+/// `P = R phi + 2 R sin tau` (`tau` half the chord's turn, `(2 pi - phi) / 2`) and the caps
+/// round the arc's ends and the corners' wedges `w^2 (phi / 2 + 2 tan(tau / 2))`; shrunk,
+/// the disc of radius `R - w` less its part past the chord moved in by `w`. Main and the pin cut each run by a box past its mitre that
+/// took some of the arc run on the corner's inner side and built short (37.412621 for
+/// `w = 1` at 300 degrees, 74.770175 for `w = 2`, 35.487449 at 240 degrees).
+#[test]
+fn a_circular_segment_sweeps_its_points_at_its_corners() {
+    for (deg, w, pin) in [
+        (300.0, 1.0, 37.412_621),
+        (300.0, 2.0, 74.770_175),
+        (240.0, 1.0, 35.487_449),
+    ] {
+        let (radius, phi): (f64, f64) = (3.0, f64::to_radians(deg));
+        let tau = (2.0 * PI - phi) / 2.0;
+        let start = p3(radius, 0.0, 0.0);
+        let end = p3(radius * fmath::cos(phi), radius * fmath::sin(phi), 0.0);
+        let pieces = [
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, 0.0, 1.0),
+                start,
+                angle: phi,
+            },
+            line(end, start),
+        ];
+        let frame = Frame::new(start, Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let bar = polygon(&[[0.0, -w], [1.0, -w], [1.0, w], [0.0, w]]);
+        let m = sweep(
+            &region(&[bar]),
+            &frame,
+            &path(&pieces),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        let area = radius * radius * (phi - fmath::sin(phi)) / 2.0;
+        let length = radius * phi + 2.0 * radius * fmath::sin(tau);
+        let caps = w * w * (phi / 2.0 + 2.0 * fmath::tan(tau / 2.0));
+        let (r, d) = (radius - w, radius * fmath::cos(tau) - w);
+        let hole = r * r * fmath::acos(d / r) - d * (r * r - d * d).sqrt();
+        let want = area + w * length + caps - (PI * r * r - hole);
+        assert_volume(&m.body, want, "circular segment");
+        assert!(want - pin > 5e-4, "the pin's {pin} is short of {want}");
+        let bad = violations(&m.body.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "{bad:?}");
+    }
 }
 
 /// The plain sweep of the triangle with corners `(-22, 0)`, `(-18, 0)` and `(-22, 4)` in
@@ -2777,34 +2820,48 @@ fn a_bar_reaching_to_a_bends_axis_round_a_closed_path_is_refused() {
 /// the triangle and trapezium 2 each side. The arc's run is a half turn, so the
 /// lines the walls meet that edge's vertices on are parallel: the vertex was NaN, the rail to
 /// it a `Defect(Curve(NotFinite(Direction)))`. The vertex is now its place, the same point at
-/// both ends of the turn, and the sweep goes on to the cuts' typed answer, as the bars either
-/// side of the axis get (`CornerWallLost`).
+/// both ends of the turn. Cut by their leads' parts past the mitres (PF3572), the bar and the
+/// triangle build the swept set (sweep-review-5's polygon union: 7.227052 to 1.6e-7 and
+/// 17.190959 to 4.1e-4; main's boxes lost a wall, `CornerWallLost`); the trapezium's cutters
+/// would take its own sweep and it keeps main's typed answer.
 #[test]
 fn a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect() {
     let d = d_with_legs(0.0, &[]);
-    for (what, lp) in [
+    for (what, lp, want) in [
         (
             "bar [0.6, 2]",
             polygon(&[[0.6, 0.0], [2.0, 0.0], [2.0, 1.0], [0.6, 1.0]]),
+            7.227_052,
         ),
         (
             "triangle 2",
             polygon(&[[-2.0, 0.0], [2.0, 0.0], [0.6, 1.0]]),
-        ),
-        (
-            "trapezium 2",
-            polygon(&[[-1.0, 0.0], [2.0, 0.0], [1.2, 1.0], [-2.0, 1.0]]),
+            17.190_959,
         ),
     ] {
-        let e = refusal(&[lp], &at_start(&d), &d);
-        assert!(
-            matches!(
-                e,
-                MakeError::Unsupported(Unsupported::CornerWallLost { .. })
-            ),
-            "{what}: {e:?}"
-        );
+        let b = sweep(
+            &region(&[lp]),
+            &at_start(&d),
+            &path(&d),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap()
+        .body;
+        let got = measure_to(&b, 1e-9).unwrap().volume;
+        assert!((got - want).abs() <= 5e-4, "{what}: volume {got} vs {want}");
+        let bad = violations(&b.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "{what}: {bad:?}");
     }
+    let trapezium = polygon(&[[-1.0, 0.0], [2.0, 0.0], [1.2, 1.0], [-2.0, 1.0]]);
+    let e = refusal(&[trapezium], &at_start(&d), &d);
+    assert!(
+        matches!(
+            e,
+            MakeError::Unsupported(Unsupported::CornerWallLost { .. })
+        ),
+        "trapezium: {e:?}"
+    );
 }
 
 /// sweep-review-4 FIX 1 and 2: the routes that sweep a closed path past a bend's centre in

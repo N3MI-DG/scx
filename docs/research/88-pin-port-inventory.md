@@ -99419,3 +99419,76 @@ retries: none (the mirror is decided from the first plan's sign). slow-downs: a 
 oblique region builds its first plan for the sign only (`// perf:`). sampled: the
 `lawful_tilt` skin is under the existing `Owed::PathSkin`. pin-shape: none. solidcore bugs:
 none.
+
+## PF3572 (sweep-seg-1) as built (12-06): runs cut by their leads, not by boxes
+
+- **Truth.** Sweep-review-5's harness flagged segment 300 short of the truth at every reach, the holed bar too. The
+  truth there is the swept point set and the corners' outer wedges: closed forms for the segment (grown by `w` less
+  shrunk by `w`: 37.413171 at `w = 1`, 74.799338 at `w = 2`, 35.496137 at 240 degrees), an independent polygon union
+  for the bar off the path (10.230836). Main and the pin (SolidCraft's `kernel-solidcore` `sweep` at ba1011fe0d) both
+  build 37.412621, 74.770175, 35.487449 and 10.222291 (docs/12 `arc-corner-box-cut-short`).
+- **Cause.** `Section::cutter` (SolidCraft's `mitre_cutter`) cuts each run with a box past each mitre plane. Next
+  to an arc the box also takes a part of the run's own piece on the corner's inner side, and no other run holds it.
+- **Fix** (`sweep::cornered`). A solid's runs are cut by `Section::lead_cutter`, each lead's part past the plane
+  square to it at the joint and past the mitre, within the section's reach (already the by-sides route's cut). The
+  boxes stay, for every run of that sweep, wherever the lead cutters would not give the swept set. That is decided
+  from the geometry before any run is swept:
+  - A lead's cutter meets the sweep of the run's own other pieces. That covers a line's band, as before, and now an
+    arc's annulus sectors (`Section::arc_hulls`): an arc turning back past a half turn reaches its own lead's strip
+    (the 300 degree sector).
+  - A mitre between two lines of the run would leave swept points out (`mitres_keep_sweep`). A section point `l` in
+    on the inner side is swept past the mitre onto `[l cos theta, l]` in the other line's section. So the mitre
+    keeps the sweep where the section holds the rectangle from `min(0, w cos theta)` to its reach `w` in, across
+    its height (a planar Boolean; no new constant).
+  - The section is holed (the cavity semantics are PF3469's).
+  - A run swept by sides keeps its lead cutters or refuses as before.
+- **Result** (harness sr3/sr4, 11734 rows, main c8e6ffae69 vs the branch):
+
+  | change | rows |
+  |---|---|
+  | BAD -> exact | 418 |
+  | REFUSED -> exact | 261 |
+  | SEM2 -> exact (main matched the mitre-clip semantics only) | 82 |
+  | Refusal kind `Unsupported` -> `Refused` (bent tight) | 41 |
+  | refused -> wrong | 0 |
+  | built -> refused | 0 |
+  | exact -> worse | 0 |
+
+  Every other row is the same. sr6_mirror and sr6_axis are rows without a harness truth; checked against a polygon
+  union:
+  - D legs 1 `R[-1.99, 1.99]`: refused before, now built at 48.867435 (truth 48.867434).
+  - Segment 120, the half disc r3: refused before, now built at 93.087521 (a 128-point quadrature over the
+    slices gives 93.087653).
+  - The lens, the half disc: was 36.719921, now 48.368547 (quadrature 48.368577).
+- **Cost** (`instructions:u`, the sweep alone, median of 3): the lead cutters' union meets more of each lead.
+
+  | case | main | branch | change | pin |
+  |---|---|---|---|---|
+  | segment 300 `R[-1, 1]` | 38.2M | 52.9M | +39% | 982M |
+  | segment 300 `R[-2, 2]` | 43.3M | 59.4M | +37% | 768M |
+  | segment 240 `R[-1, 1]` | 39.8M | 59.0M | +48% | 640M |
+  | D legs 0 `R[-0.5, 0.5]` | 41.1M | 59.7M | +45% | |
+  | lens | 63.9M | 62.4M | -2% | |
+  | rect one r2 | 2.91M | 2.91M | 0% | |
+
+  The pin runs on the same path and section.
+- **Tests** (scx-make):
+  - New: `sweep::a_circular_segment_sweeps_its_points_at_its_corners` (closed forms, with the pin's numbers checked
+    short) and `cornered::tests::a_mitre_keeps_the_sweep_where_the_section_holds_its_inner_side`.
+  - Re-expected to the swept set:
+    - `a_corner_on_an_arc_is_mitred_by_its_runs`: 25.709948, was 25.709880.
+    - `a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs`: 51.411539, was 51.411356.
+    - `a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_swept_points`: the closed form 59.263944, was
+      SolidCraft's area times length to 1e-3, 57.13. A Monte Carlo agrees to 0.012. Its check that no vertex lies
+      below the arm's floor past the mitre is removed on purpose: the arc's own sweep lies there.
+    - `a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect`: the bar and the triangle build
+      the harness's truth; the trapezium keeps `CornerWallLost`.
+    - `sweep_corner_faces`: the square and the circle leave one corner face, the outer wedge, and none on the mitre
+      plane. The in-plane square is checked against its closed form 570.654352.
+- **Left.** BAD rows go from 1370 to 953 (segment 300: 129 to 51), every one left at main's answer (boxes). The
+  segment 300 rows left are those reaching the arc's axis from the inner side (reach 3, radius 3: `R[-3, 3]`, Tri3,
+  Trap3, `R[-3, -0.9]`), whose leads meet the arc's own sweep, or holed (Holed1-3). PF3469 decides mitre or union at an
+  inner line-line corner; scx keeps main's mitre and main's refusals. PF3571 and PF3573 are unchanged
+  (holed: the boxes; by sides: the route).
+- retries: none. slow-downs: +37-48% on cornered solids cut by lead cutters (above). sampled: none. pin-shape: none.
+  solidcore bugs: `arc-corner-box-cut-short` (added).
