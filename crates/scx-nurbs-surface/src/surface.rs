@@ -132,6 +132,10 @@ pub struct NurbsSurface<const D: usize> {
     /// The homogeneous partials at the middles of the boxes enclosed, by piece and middle
     /// ([`Middles`]), made on first use; a clone shares them.
     middles: OnceLock<Arc<Middles<D>>>,
+    /// Whether each natural side is one point to rounding
+    /// ([`NurbsSurface::boundary_collapsed`] at reach 0), by [`Boundary::ALL`]'s order, kept
+    /// at its first ask; a clone copies them.
+    pole_sides: [OnceLock<bool>; 4],
 }
 
 /// A knot line of one direction as a range reads it ([`NurbsSurface::knot_lines`]).
@@ -160,7 +164,7 @@ impl<const D: usize> PartialEq for NurbsSurface<D> {
 // it had them.
 #[expect(
     clippy::missing_fields_in_debug,
-    reason = "the patch tree, the hulls and the middles are caches, not the surface"
+    reason = "the patch tree, the hulls, the middles and the pole sides are caches, not the surface"
 )]
 impl<const D: usize> fmt::Debug for NurbsSurface<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -214,6 +218,7 @@ impl<const D: usize> NurbsSurface<D> {
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
+            pole_sides: Default::default(),
         })
     }
 
@@ -242,6 +247,7 @@ impl<const D: usize> NurbsSurface<D> {
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
+            pole_sides: Default::default(),
         })
     }
 
@@ -263,6 +269,7 @@ impl<const D: usize> NurbsSurface<D> {
             patch_tree: OnceLock::new(),
             hulls: OnceLock::new(),
             middles: OnceLock::new(),
+            pole_sides: Default::default(),
         }
     }
 
@@ -275,6 +282,12 @@ impl<const D: usize> NurbsSurface<D> {
     /// ([`Middles`]), made on first use.
     pub(crate) fn middles(&self) -> &Middles<D> {
         self.middles.get_or_init(Arc::default)
+    }
+
+    /// The cell of the kept answer of [`NurbsSurface::boundary_collapsed`] at reach 0 on `side`.
+    pub(crate) fn pole_side_cell(&self, side: Boundary) -> Option<&OnceLock<bool>> {
+        let k = Boundary::ALL.iter().position(|&b| b == side)?;
+        self.pole_sides.get(k)
     }
 
     /// The cell of the surface's hulls ([`NurbsSurface::hulls`]).
@@ -509,6 +522,7 @@ impl<const D: usize> NurbsSurface<D> {
                 patch_tree: OnceLock::new(),
                 hulls: OnceLock::new(),
                 middles: OnceLock::new(),
+                pole_sides: Default::default(),
             })
         })
     }

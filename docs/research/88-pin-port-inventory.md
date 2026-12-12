@@ -95231,3 +95231,62 @@ record), the pin 74.27M (empty), 0.54x the pin; the probe r 5.5 + 6e-6 4.27M on 
 unchanged by this branch.
 retries: none. slow-downs: none (one check that the draft holds a face, only on a result with a
 bridged gap). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3162 as built (12-06, check-cost-1): the Full check keeps per-face work across a body's pairs
+
+SolidCraft's save runs `scx_check::check` at `Scope::Full` on every body (167 bodies, about
+650 s; Fuselage, 951 faces, 395 s). Nearly all of it is `cross::run_pairs`, and in that the
+plane x NURBS pairs that share an edge. Four pieces of work were repeated for each pair, and
+each read only one face:
+
+- The crease proof's cells (`band::crease::cells`) asked `Surface::along` over each quadtree
+  cell, and that re-expanded each whole knot span it covers. The surface's `Middles` memo
+  (capped at 2^11, the pin's cap) thrashes on a dense net. Now `scx_surface::AlongKept`, one
+  per face for the whole body, keeps each whole span's `patch_form` parts and reads a cell's
+  enclosure from them (`kept_nurbs_along`). The bits are the same as `along`'s, by
+  construction: the same parts, the same `along_d`, the same hull order.
+- `side::meets_near_sides_only` worked out the exact `Expansion` height of every control point
+  over the plane, for every pair. Now a rough interval height `(q - w o) . z` is read first. The
+  exact heights are read only if some side's far rows may clear the plane. A side needs every
+  far-row control strictly above (or below) the plane, so a far-row control whose rough height
+  already rules that out ends that side. The decision is still the exact heights'.
+- `corner::hole_at` and `pole_holes` sized each hole from `band::speeds` over the face's whole
+  box (thousands of span parts on a dense net), at every corner of every pair. Now
+  `band::KeptSpeeds` keeps them by face and box bits, only where the face is read as its own
+  surface, unchanged.
+- `NurbsSurface::boundary_collapsed(side, 0.0)` (asked four times per traced call in the general
+  intersector) depends on the net alone. It is kept per side in the surface. An error is not
+  kept.
+
+Every proof and refusal is unchanged. The Full check's findings, undecided list and charged work
+are identical, main vs branch, on all four records: Fuselage 0 findings / 43 undecided,
+Canopy 0 / 1, SweepHatch 0 / 0, TvcMountC 1 (a trim shape) / 1. (The work these runs report is the check's
+own `Spent`; that the save's `Scratch` is charged nothing is row PF3426.)
+
+Harness: `scx-check` `check_record::full_check_of_record` (`#[ignore]`; `SCX_CHECK_RECORD`
+names an SCXB text record), the save's settings (`with_budget(1 << 30)`, `Proofs::Defer`).
+
+Cost (instructions:u, release, one pinned core per record, whole test):
+
+| record | faces | main | branch | change |
+|---|---|---|---|---|
+| Fuselage | 951 | 8566.8G | 3375.3G | -60.6% |
+| Canopy | 105 | 1278.4G | 737.5G | -42.3% |
+| SweepHatch | 216 | 1131.1G | 541.0G | -52.2% |
+| TvcMountC | 146 | 242.7G | 242.6G | flat (no NURBS faces) |
+
+The pin has no face-pair cross check (ruling 12-09, PF2570), and it cannot read SCXB records,
+so there is no pin number for these records.
+
+Left (rows): PF3427 `gaps::trim_bound`/`lift` per use, repeated in each pair's
+`band::laid_along`; PF3428 the general intersector's candidate box trees, rebuilt per pair;
+PF3429 the `Middles` cap. TvcMountC's time
+is one undecided OC pair (105, 106).
+
+Tests: `scx-surface` `enclose::tests::kept_spans_give_the_bits_of_along` (a dense net, a
+rational torus net and an analytic torus, asked twice per box in all directions, equal to
+`along`); `scx-check` `side::tests::rough_heights_keep_every_side_the_exact_ones_decide`.
+Removed: none.
+
+retries: none. slow-downs: none (memory: one face's whole-span parts while the body is checked).
+sampled: none. pin-shape: none. solidcore bugs: none.

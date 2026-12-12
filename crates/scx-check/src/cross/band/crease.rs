@@ -60,7 +60,9 @@
 //! decided: where it is not, the search that follows has the share it had before, so no
 //! verdict changes but undecided to decided.
 
-use scx_brep::{EdgeId, EdgeShape, Face, UseGeom, UvSide};
+use std::collections::BTreeMap;
+
+use scx_brep::{EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide};
 use scx_curve::Curve2;
 use scx_num::budget::Budget;
 use scx_num::extent2d::Extent2d;
@@ -68,7 +70,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{AlongKept, Surface};
 
 /// The most cells one pair is cut into: past it the pair is not decided here and is asked
 /// as before. A choice of method (the cells are a proof search; a cell left is never
@@ -146,12 +148,14 @@ pub(in crate::cross) fn across_the_box(
 /// Whether the plane face and the NURBS face of `faces` (either order), which share the
 /// edges `shared`, are proved to hold no crossing past `allowed` (module doc); false for any
 /// other pair of kinds and wherever a cell is left undecided. `zone` is the
-/// resolution's; `budget` is charged the work only where the pair is decided.
-pub(in crate::cross) fn plane_crease_clean(
-    faces: [Face<'_>; 2],
+/// resolution's; `kept` keeps each NURBS face's whole knot spans for its other pairs
+/// ([`AlongKept`]); `budget` is charged the work only where the pair is decided.
+pub(in crate::cross) fn plane_crease_clean<'a>(
+    faces: [Face<'a>; 2],
     shared: &[EdgeId],
     allowed: f64,
     zone: f64,
+    kept: &mut BTreeMap<FaceId, AlongKept<'a>>,
     budget: &mut Budget,
 ) -> bool {
     if shared.is_empty() || allowed.is_nan() || allowed <= 0.0 {
@@ -207,7 +211,10 @@ pub(in crate::cross) fn plane_crease_clean(
     let Some(creases) = creases.filter(|c| !c.is_empty()) else {
         return false;
     };
-    let decided = cells(face, surface, uv, n, r, &creases, allowed, &mut own);
+    let along = kept
+        .entry(face.id())
+        .or_insert_with(|| AlongKept::new(surface));
+    let decided = cells(face, surface, along, uv, n, r, &creases, allowed, &mut own);
     if decided {
         // A share is at most what is left, so this charge fits.
         let _ = budget.charge(own.used().min(budget.remaining()));
@@ -314,6 +321,7 @@ fn crease<'a>(
 fn cells(
     face: Face<'_>,
     surface: &Surface,
+    kept: &mut AlongKept<'_>,
     uv: Extent2d,
     n: Vec3,
     r: Ivl,
@@ -328,7 +336,8 @@ fn cells(
         if count > MAX_CELLS || budget.charge(1).is_err() {
             return false;
         }
-        let Some(along) = surface.along(n, cell) else {
+        // The same bits as `surface.along(n, cell)`, its whole knot spans kept.
+        let Some(along) = kept.along(n, cell) else {
             return false;
         };
         // Apart: no height of the cell is a plane's.
@@ -621,7 +630,14 @@ mod tests {
         let faces = faces.map(|f| body.face(f).unwrap());
         let zone = body.resolution().zone().mm();
         let mut budget = Budget::new(1 << 20);
-        plane_crease_clean(faces, &[edge], 1e-5, zone, &mut budget)
+        plane_crease_clean(
+            faces,
+            &[edge],
+            1e-5,
+            zone,
+            &mut BTreeMap::new(),
+            &mut budget,
+        )
     }
 
     fn crossings(body: &Brep) -> crate::Findings {
