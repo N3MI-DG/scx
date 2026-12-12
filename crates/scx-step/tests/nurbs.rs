@@ -130,7 +130,7 @@ fn write(body: &Brep) -> Written {
 /// no finding, no raise, nothing turned.
 fn round_trip(body: &Brep) -> (Written, Import) {
     let w = write(body);
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     assert_eq!(imp.built.len(), 1);
@@ -359,8 +359,16 @@ fn a_turned_ellipse_writes_its_wall_as_its_net_and_reads_back() {
     });
     assert!(owed.is_empty(), "{owed:?}");
     assert!(w.accuracies.is_empty(), "{:?}", w.accuracies);
-    parse(&w.text).unwrap();
-    assert!(w.text.contains("B_SPLINE_SURFACE_WITH_KNOTS"), "{}", w.text);
+    parse(&w.clone().into_parts().0.text).unwrap();
+    assert!(
+        w.clone()
+            .into_parts()
+            .0
+            .text
+            .contains("B_SPLINE_SURFACE_WITH_KNOTS"),
+        "{}",
+        w.clone().into_parts().0.text
+    );
     let net = Surface::Nurbs(std::sync::Arc::new(p.net().clone()));
     let d = p.net().domain();
     for i in 0..=8 {
@@ -392,7 +400,7 @@ fn a_turned_ellipse_writes_its_wall_as_its_net_and_reads_back() {
 fn one_budget_bounds_the_whole_build() {
     use scx_num::error::ErrorKind;
     let w = write(&square_to_circle());
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
     let r = scx_step::read(&ex, &ReadOptions::default().closing_gaps()).unwrap();
     let doc = Document::default();
     let mut whole = PlainCx::new();
@@ -429,7 +437,7 @@ fn a_stop_set_during_a_build_ends_it_promptly() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
     let w = write(&square_to_circle());
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
     let r = scx_step::read(&ex, &ReadOptions::default().closing_gaps()).unwrap();
     let doc = Document::default();
     let stop = Stop::new();
@@ -491,7 +499,7 @@ fn an_open_nets_pole_read_without_its_edge_gets_one() {
     )
     .unwrap();
     let w = write(&sheet);
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     let body = &imp.built[0].body;

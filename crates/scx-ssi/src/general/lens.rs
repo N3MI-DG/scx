@@ -89,6 +89,9 @@ pub(super) struct Around<'a> {
     /// The net side's periods in `u` and `v` where the extent spans one whole period (its
     /// seams: [`seams`]).
     pub(super) seams: [Option<f64>; 2],
+    /// The caller's proved crossings of the field side's face rim with the net side, in the
+    /// net side's uv (row PF3434, [`super::RimCrossing`]).
+    pub(super) crossings: &'a [Point2],
 }
 
 /// A loop of open chains joined across the net side's periodic seams ([`seam_loops`]): its
@@ -417,6 +420,18 @@ fn one(
             .iter()
             .all(|n| n.claim == Claim::Slope || !meets(&n.rect));
     if !alone {
+        return Ok(None);
+    }
+    // A proved crossing of the field side's face rim in `G` is a zero of the field there, so
+    // the loop (the only zero in `G`) runs through it: the loop crosses that rim, at two
+    // places the caller proved farther apart than the reach, and is no one point however
+    // shallow (row PF3434). It stays traced, and the face's piece of it is a curve.
+    if around.crossings.iter().any(|&c| {
+        tiling
+            .shifts
+            .iter()
+            .any(|&t| g_box.contains_point(c + t, 0.0))
+    }) {
         return Ok(None);
     }
     // The pieces (and their copies) over `G`, and whether they cover it.

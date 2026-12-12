@@ -85,6 +85,7 @@ fn a_crossing_touching_a_knot_line_at_a_knot_passes_the_corner() {
                 [se, oe],
                 found.floor(),
                 5e-6,
+                &[],
                 &mut budget,
                 &stop,
             )

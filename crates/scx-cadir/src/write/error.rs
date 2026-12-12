@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Why a body is not written: one typed cause per decision, naming the brep entity.
 
-use scx_brep::{Entity, FaceId, RegionId};
+use scx_brep::{Entity, RegionId};
 use scx_mass::MassError;
 use scx_num::error::ErrorKind;
 
@@ -19,13 +19,6 @@ pub enum WriteError {
     Surface {
         /// The face.
         at: Entity,
-    },
-    /// A procedural surface's net is not certified within any finite distance of its
-    /// definition (a blend span or fit whose search ended with no bound), so no NURBS carrier
-    /// can state how far it is from the surface it stands for.
-    Unbounded {
-        /// The face on the surface.
-        face: FaceId,
     },
     /// A solid region has no shell that bounds it from outside, or has two.
     NoOuterShell {
@@ -51,9 +44,7 @@ impl WriteError {
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Curve { .. } | Self::Surface { .. } | Self::Unbounded { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::Curve { .. } | Self::Surface { .. } => ErrorKind::Unsupported,
             Self::NoOuterShell { .. } | Self::Dangling { .. } => ErrorKind::Refused,
             Self::Sign(e) => e.kind(),
         }
@@ -65,7 +56,6 @@ impl WriteError {
         match self {
             Self::Curve { .. } => "cadir_write_curve",
             Self::Surface { .. } => "cadir_write_surface",
-            Self::Unbounded { .. } => "cadir_write_unbounded",
             Self::NoOuterShell { .. } => "cadir_write_no_outer_shell",
             Self::Sign(_) => "cadir_write_sign",
             Self::Dangling { .. } => "cadir_write_dangling",
@@ -101,10 +91,6 @@ impl core::fmt::Display for WriteError {
                     word(*at)
                 )
             }
-            Self::Unbounded { .. } => write!(
-                f,
-                "a face lies on a procedural surface whose net has no finite certified bound"
-            ),
             Self::NoOuterShell { at } => {
                 write!(
                     f,

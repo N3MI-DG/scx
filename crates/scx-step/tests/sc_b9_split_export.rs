@@ -56,7 +56,7 @@ fn vol(b: &Brep) -> f64 {
 fn round_trip(b: &Brep) -> Brep {
     let w =
         run(|cx| write_bodies("part", &[Body::new("B", b)], &WriteOptions::default(), cx)).unwrap();
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.into_parts().0.text).unwrap().exchange;
     let mut imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     assert_eq!(imp.built.len(), 1);

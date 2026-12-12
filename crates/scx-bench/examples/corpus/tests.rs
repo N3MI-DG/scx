@@ -40,6 +40,8 @@ fn written(name: &str, b: &Brep) -> String {
         &mut cx,
     )
     .unwrap()
+    .into_parts()
+    .0
     .text
 }
 
@@ -356,6 +358,8 @@ fn a_part_placed_twice_holds_its_volume_twice() {
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let text = write(&parts, 1, &WriteOptions::default(), &mut cx)
         .unwrap()
+        .into_parts()
+        .0
         .text;
     let row = measure(&input("gen/asm.stp", &text, Some(60.0)), &no_pin());
     assert_eq!(

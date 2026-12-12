@@ -17,7 +17,9 @@
 //!
 //! Taken only where it is decided whole up front ([`takes`]): an open path of lines and
 //! arcs, each such bend joined smoothly (no corner) to the pieces either side it has, which
-//! may be such bends too (PF3254); else the walls refuse the bend as before. A bend at an end of
+//! may be such bends too (PF3254), or a closed one with no corner at all, through its start
+//! too (PF3072); else the walls refuse the bend as before. A closed path with corners is cut
+//! into its smooth runs by module `cornered`, which sweeps each run reaching a bend this way. A bend at an end of
 //! the path has no stretch there: what is left of both sides' caps there is the sweep's cap
 //! ([`SweepFaces::start`], [`SweepFaces::end`]). A lone bend (PF3238) is its two sides alone;
 //! turned at most half way they meet only along the axis, so the result is two solids
@@ -44,7 +46,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{LoopId, Region, RegionBooleanError, RegionOp, Segment, Which};
 
 use super::cornered::{Part, unite};
@@ -53,7 +55,7 @@ use super::walls::{SweepFaces, reach};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::one_curve_kinds;
-use crate::frames::{Path, Piece, Station, Stop, frames};
+use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::revolve::{RevolveOptions, Turn, Wall, revolve_joined};
 use scx_num::budget::Stopped;
 
@@ -104,10 +106,61 @@ fn reached(
     path: &Path,
     zone: f64,
 ) -> Result<Vec<Option<Bend>>, MakeError> {
-    let outer = profile.outer().segments();
-    let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
     // read only for an open path (`takes`, `plain`)
     let lone = super::walls::lone_axis(path, false).is_some();
+    Ok(axes(profile, plane, path, zone, lone)?
+        .into_iter()
+        .map(|b| b.filter(|b| super::walls::past_band(b.radius - b.reach, b.near, lone)))
+        .collect())
+}
+
+/// [`Refusal::TightArc`] at the first arc piece of `path` whose axis the profile placed in
+/// `plane`, carried there by the sweep, reaches to within the walls' corner band
+/// ([`super::walls::band`]): neither short of the axis by more than the band nor past it
+/// ([`reached`]). The walls turn a vertex or an edge standing there about the axis in place
+/// (their horn bend); module `cornered`'s runs, cut and united across lines whose mitres meet
+/// or round a path swept in its smooth runs, do not (an edge on the axis sweeps a degenerate
+/// torus: sweep-review-5 FIX 1), so those routes refuse such a section up front, before
+/// building. `None` where every arc's axis is clear of the band.
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place.
+pub(super) fn on_axis(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<Option<MakeError>, MakeError> {
+    let lone = super::walls::lone_axis(path, false).is_some();
+    Ok(axes(profile, plane, path, zone, lone)?
+        .into_iter()
+        .flatten()
+        .find(|b| {
+            let gap = b.radius - b.reach;
+            gap <= b.near && !super::walls::past_band(gap, b.near, lone)
+        })
+        .map(|b| {
+            MakeError::Refused(Refusal::TightArc {
+                piece: b.piece,
+                radius: b.radius,
+                reach: b.reach,
+            })
+        }))
+}
+
+/// For each piece of `path`, its axis seen from the profile carried there by the sweep where
+/// it is an arc (its reach toward the axis and the walls' corner band, [`super::walls::band`]
+/// with `lone`), else `None`.
+fn axes(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+    lone: bool,
+) -> Result<Vec<Option<Bend>>, MakeError> {
+    let outer = profile.outer().segments();
+    let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
     let mut out = Vec::new();
     for (i, (piece, f, _)) in path.joints().enumerate() {
         let Piece::Arc {
@@ -132,16 +185,13 @@ fn reached(
         };
         let u = u.as_vec() * -1.0;
         let inward = reach(outer, (u.dot(ex), u.dot(ey)), zone);
-        let near = super::walls::band(radius, zone, lone);
-        out.push(
-            super::walls::past_band(radius - inward, near, lone).then_some(Bend {
-                piece: i,
-                radius,
-                reach: inward,
-                toward: (u.dot(ex), u.dot(ey)),
-                near,
-            }),
-        );
+        out.push(Some(Bend {
+            piece: i,
+            radius,
+            reach: inward,
+            toward: (u.dot(ex), u.dot(ey)),
+            near: super::walls::band(radius, zone, lone),
+        }));
     }
     Ok(out)
 }
@@ -159,7 +209,25 @@ pub(super) fn takes(
     closed: bool,
 ) -> Result<bool, MakeError> {
     let pieces: Vec<(Piece, bool)> = path.joints().map(|(p, _, c)| (*p, c.is_some())).collect();
-    if closed || pieces.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) {
+    if pieces.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) {
+        return Ok(false);
+    }
+    // no corner at either end of a bend: a bend at an end of an open path has no stretch on
+    // that side, its sides' caps are the sweep's (PF3238, a lone bend both); two bends in a row
+    // meet side to side (PF3254). Round a closed path (PF3072) only one with no corner at all,
+    // its closing joint smooth too (the walls' G1 rule): its stretches then meet face to face
+    // across every joint. A closed path with a corner is cut into its smooth runs first, each
+    // run swept this way where it reaches a bend (module `cornered`, SolidCraft's
+    // `sweep_from_start`: more than one smooth run goes to its `cornered`); a bend at each side
+    // of the start is left to the walls (its sides would meet across the start as two turns
+    // about one axis)
+    // and only a profile mirrored about the path with no hole (sweep-review-4 FIX 1-2: an
+    // asymmetric or holed section round a closed path comes out off the swept set; PF3469)
+    if closed
+        && (path.corners().next().is_some()
+            || !closing_smooth(path)
+            || !mirror_symmetric(profile, plane, path, zone))
+    {
         return Ok(false);
     }
     let bends = reached(profile, plane, path, zone)?;
@@ -167,14 +235,190 @@ pub(super) fn takes(
         return Ok(false);
     }
     let n = pieces.len();
-    // no corner at either end of a bend: a bend at an end of the path has no stretch on that
-    // side, its sides' caps are the sweep's (PF3238, a lone bend both); two bends in a row
-    // meet side to side (PF3254)
-    let smooth = |k: usize| pieces.get(k).is_some_and(|(_, c)| !c);
-    Ok(bends
+    let smooth = |k: usize| {
+        if closed && (k == 0 || k == n) {
+            true
+        } else {
+            pieces.get(k).is_some_and(|(_, c)| !c)
+        }
+    };
+    if closed
+        && bends.first().is_some_and(Option::is_some)
+        && bends.last().is_some_and(Option::is_some)
+    {
+        return Ok(false);
+    }
+    Ok(bends.iter().enumerate().all(|(i, b)| {
+        b.is_none()
+            || ((i == 0 && !closed || smooth(i)) && (i + 1 == n && !closed || smooth(i + 1)))
+    }))
+}
+
+/// Whether `path`, swept with `profile` placed in `plane`, has a bend the profile reaches past
+/// the axis of by more than the walls' corner band: round a closed path with corners, module
+/// `cornered` sweeps such a path run by run, each run reaching a bend this way (PF3072),
+/// with straight leads past its cut corners, so a bend next to a corner is smooth to its
+/// lead (PF3357). Each such run is cut by its leads' parts past the mitres alone
+/// (`cornered`'s lead cutters): a box there bites into the bend's sides, and the union
+/// loses what it takes (SolidCraft's `cornered` too: a semicircle of radius 2 closed by its
+/// diameter, a bar 3 each side, builds 32.684 against the swept 30 + 12.5 pi).
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place.
+pub(super) fn reaches_a_bend(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<bool, MakeError> {
+    if path
+        .joints()
+        .any(|(p, _, _)| matches!(p, Piece::Helix { .. }))
+    {
+        return Ok(false);
+    }
+    Ok(reached(profile, plane, path, zone)?
         .iter()
-        .enumerate()
-        .all(|(i, b)| b.is_none() || ((i == 0 || smooth(i)) && (i + 1 == n || smooth(i + 1)))))
+        .any(Option::is_some))
+}
+
+/// [`Refusal::TightArc`] at the first bend of `path` the profile placed in `plane` reaches
+/// past the axis of (as the walls refuse it), for a route that takes this way but cannot be
+/// cut whole (module `cornered`'s leads that would take each other's kept parts).
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place, or when no bend is reached.
+pub(super) fn tight(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<MakeError, MakeError> {
+    reached(profile, plane, path, zone)?
+        .into_iter()
+        .flatten()
+        .next()
+        .map(|b| {
+            MakeError::Refused(Refusal::TightArc {
+                piece: b.piece,
+                radius: b.radius,
+                reach: b.reach,
+            })
+        })
+        .ok_or(MakeError::Defect(Defect::Interval))
+}
+
+/// Whether `profile`, placed in `plane` at the start of planar `path`, has no hole and an
+/// outer loop mirrored about the path: the reflection of the section across the plane
+/// through the path's start spanned by its tangent and the normal of the path's plane maps
+/// the loop onto itself (each line or arc segment onto one of the loop's, within `zone`, an
+/// arc by its centre, ends and middle),
+/// so it reaches as far into each bend as out of it. Only such sections are swept round a
+/// closed path past a bend's axis or across a line whose mitres meet (PF3072, PF3073): an
+/// asymmetric or holed one there comes out off the swept set (sweep-review-4 FIX 1-2, the
+/// notch and cavity semantics open in PF3469). `false` for a path not in one plane (or of
+/// one straight line), a helix, a section tilted off the start's normal plane, or a loop
+/// with any other kind of segment.
+pub(super) fn mirror_symmetric(profile: &Region, plane: &Frame, path: &Path, zone: f64) -> bool {
+    if !profile.holes().is_empty() {
+        return false;
+    }
+    let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
+    let Some((t, start)) = pieces.first().and_then(|p| {
+        let at = match *p {
+            Piece::Line { from, .. } => from,
+            Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
+        };
+        p.tangents().map(|(t, _)| (t.as_vec(), at))
+    }) else {
+        return false;
+    };
+    // the path's plane: an arc's axis, else the turn between two lines
+    let normal = pieces
+        .iter()
+        .find_map(|p| match p {
+            Piece::Arc { axis, .. } => Some(axis.as_vec()),
+            _ => None,
+        })
+        .or_else(|| {
+            pieces.iter().find_map(|p| match *p {
+                Piece::Line { from, to } => t.cross(to - from).normalized().map(UnitVec3::as_vec),
+                _ => None,
+            })
+        });
+    let Some(normal) = normal else {
+        return false;
+    };
+    let off = |q: Point3| (q - start).dot(normal).abs() <= zone;
+    let planar = pieces.iter().all(|p| match *p {
+        Piece::Line { from, to } => off(from) && off(to),
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            ..
+        } => {
+            off(centre)
+                && off(start)
+                && axis.as_vec().cross(normal).length() * (start - centre).length() <= zone
+        }
+        Piece::Helix { .. } => false,
+    });
+    let Some(w) = normal.cross(t).normalized().map(UnitVec3::as_vec) else {
+        return false;
+    };
+    let segments = profile.outer().segments();
+    let size = segments
+        .iter()
+        .flat_map(|s| [s.start(), s.end()])
+        .map(|p| p.distance(Point2::ORIGIN))
+        .fold(0.0, f64::max);
+    // the mirror's line lies in the section's plane
+    if !planar || w.dot(plane.z().as_vec()).abs() * size > zone {
+        return false;
+    }
+    let d = (w.dot(plane.x().as_vec()), w.dot(plane.y().as_vec()));
+    let flip = |p: Point2| {
+        let k = 2.0 * (p.x * d.0 + p.y * d.1);
+        Point2::new(p.x - k * d.0, p.y - k * d.1)
+    };
+    let near = |a: Point2, b: Point2| a.distance(b) <= zone;
+    let ends = |a: Point2, b: Point2, s: &Segment| {
+        (near(a, s.start()) && near(b, s.end())) || (near(a, s.end()) && near(b, s.start()))
+    };
+    segments.iter().all(|s| match *s {
+        Segment::Line { start, end } => segments
+            .iter()
+            .any(|o| matches!(o, Segment::Line { .. }) && ends(flip(start), flip(end), o)),
+        // an arc by its centre, its ends and its middle: a half circle centred on the mirror
+        // line, its ends on it too, maps its centre and ends onto its own but its middle
+        // across (a half disc with its flat side on the path is not mirrored, sweep-review-5)
+        Segment::Arc {
+            centre, start, end, ..
+        } => segments.iter().any(|o| {
+            matches!(o, Segment::Arc { centre: c, .. } if near(flip(centre), *c))
+                && ends(flip(start), flip(end), o)
+                && near(flip(s.point_at(0.5)), o.point_at(0.5))
+        }),
+        _ => false,
+    })
+}
+
+/// Whether closed `path` goes on smoothly through its start: the tangents at its end and its
+/// start within the walls' G1 rule ([`G1_TANGENTS`], no closing corner).
+pub(super) fn closing_smooth(path: &Path) -> bool {
+    let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
+    match (
+        pieces.first().and_then(Piece::tangents),
+        pieces.last().and_then(Piece::tangents),
+    ) {
+        (Some((t_start, _)), Some((_, t_end))) => {
+            (t_end.as_vec() - t_start.as_vec()).length() <= G1_TANGENTS
+        }
+        _ => false,
+    }
 }
 
 /// Whether arc pieces `a` and `b`, one after the other, share their circle exactly and turn
@@ -442,8 +686,8 @@ fn sides(
                     // merge across the axis, one each round a lone bend turned at most half way,
                     // whose sides meet only along the axis: PF3238)
                     // (a closed fin's start cap lies in the sweep's end plane, its end cap in
-                    // the start plane)
-                    start: if bend.piece == 0 {
+                    // the start plane; round a closed path no piece is at an end)
+                    start: if bend.piece == 0 && !path.is_closed(res) {
                         if closed {
                             made.faces.end
                         } else {
@@ -454,7 +698,7 @@ fn sides(
                     } else {
                         Vec::new()
                     },
-                    end: if last {
+                    end: if last && !path.is_closed(res) {
                         if closed {
                             made.faces.start
                         } else {
@@ -886,10 +1130,12 @@ pub(super) fn plain(
     joins: &[Vec<bool>],
     plane: &Frame,
     path: &Path,
+    buried: bool,
     cx: &mut Cx<'_>,
 ) -> Result<Made<SweepFaces>, MakeError> {
     let res = cx.doc.resolution();
     let zone = res.zone().mm();
+    let closed = path.is_closed(res);
     let bends = reached(profile, plane, path, zone)?;
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let n = joints.len();
@@ -955,16 +1201,31 @@ pub(super) fn plain(
                     .enumerate()
                     .map(|(k, w)| (k + i, w))
                     .collect(),
-                start: if i == 0 { made.faces.start } else { Vec::new() },
-                end: if j == n { made.faces.end } else { Vec::new() },
+                // round a closed path the stretches at its start meet face to face there:
+                // their caps there are no faces of the sweep
+                start: if i == 0 && !closed {
+                    made.faces.start
+                } else {
+                    Vec::new()
+                },
+                end: if j == n && !closed {
+                    made.faces.end
+                } else {
+                    Vec::new()
+                },
                 loose: Vec::new(),
                 at_corners: Vec::new(),
             },
         )]);
         i = j;
     }
-    // the sides of bends the path starts with join the first stretch, or are the whole sweep
-    match groups.first_mut() {
+    // the sides of bends the path starts with join the stretch they meet: round a closed
+    // path the last (SolidCraft's `swept_run`), else the first; or they are the whole sweep
+    match if closed {
+        groups.last_mut()
+    } else {
+        groups.first_mut()
+    } {
         Some(g) => g.append(&mut lead),
         None => groups.push(lead),
     }
@@ -974,6 +1235,12 @@ pub(super) fn plain(
     // sweep's two caps lie in one plane (a half turn as two runs) the two near sides' caps,
     // which meet along the axis, are parted by the far sides first and never merge into one
     // face named as both caps (bend-review-1 V3d)
+    // a side's or a stretch's wall a union leaves no face of lies inside what it meets where
+    // `buried` (a mirrored section, [`mirror_symmetric`]): round a closed path its stretches meet face
+    // to face across every joint (PF3072), and a run swept by sides between cut corners
+    // (module `cornered`) meets its own leads. Else, as on an open path, a wall lost is
+    // [`Unsupported::CornerWallLost`] (sweep-review-4 (b))
+    let bury = |_: usize| buried;
     let mut groups = groups
         .into_iter()
         .map(|mut group| {
@@ -981,7 +1248,7 @@ pub(super) fn plain(
             let mut acc: Option<Part> = None;
             for (_, p) in group {
                 acc = Some(match acc {
-                    Some(a) => unite(a, p, cx)?,
+                    Some(a) => unite(a, p, &bury, cx)?,
                     None => p,
                 });
             }
@@ -993,7 +1260,7 @@ pub(super) fn plain(
         let mut it = groups.into_iter();
         while let Some(a) = it.next() {
             match it.next() {
-                Some(b) => next.push(unite(a, b, cx)?),
+                Some(b) => next.push(unite(a, b, &bury, cx)?),
                 None => next.push(a),
             }
         }
@@ -1179,6 +1446,79 @@ mod tests {
                 src,
             );
             assert_eq!(part[0].contains(&true), !near, "{part:?}");
+        }
+    }
+
+    /// sweep-review-5: a half disc of radius `r` with its flat side on the path (the mirror
+    /// line, the section's `x = 0`) bulging to one side is not mirrored about the path,
+    /// though its arc's centre and ends map onto its own; the full disc, two such halves, is.
+    #[test]
+    fn a_half_disc_on_the_path_is_not_mirrored_but_the_full_disc_is() {
+        let res = Document::default().resolution();
+        let zone = res.zone().mm();
+        let q = |x: f64, z: f64| Point3::new(x, 0.0, z);
+        let up = Vec3::new(0.0, -1.0, 0.0).normalized().unwrap();
+        // the stadium: (0, -2) to (10, -2), half turns of radius 2 about (10, 0) and (0, 0)
+        let pieces = [
+            Piece::Line {
+                from: q(0.0, -2.0),
+                to: q(10.0, -2.0),
+            },
+            Piece::Arc {
+                centre: q(10.0, 0.0),
+                axis: up,
+                start: q(10.0, -2.0),
+                angle: PI,
+            },
+            Piece::Line {
+                from: q(10.0, 2.0),
+                to: q(0.0, 2.0),
+            },
+            Piece::Arc {
+                centre: q(0.0, 0.0),
+                axis: up,
+                start: q(0.0, 2.0),
+                angle: PI,
+            },
+        ];
+        let path = Path::new(&pieces, res).unwrap();
+        let t = Vec3::new(1.0, 0.0, 0.0);
+        let plane = Frame::new(q(0.0, -2.0), t, Vec3::new(0.0, 1.0, 0.0).cross(t)).unwrap();
+        let o = p(0.0, 0.0);
+        for r in [1.5, 3.0] {
+            let (a, b) = (p(0.0, -r), p(0.0, r));
+            for (side, segments) in [
+                (
+                    "+x",
+                    vec![
+                        Segment::arc(o, a, b, scx_planar::Sense::Forward),
+                        Segment::line(b, a),
+                    ],
+                ),
+                (
+                    "-x",
+                    vec![
+                        Segment::arc(o, b, a, scx_planar::Sense::Forward),
+                        Segment::line(a, b),
+                    ],
+                ),
+            ] {
+                let half = Region::new(segments, Vec::new(), res).unwrap();
+                assert!(
+                    !mirror_symmetric(&half, &plane, &path, zone),
+                    "r {r}, {side}"
+                );
+            }
+            let full = Region::new(
+                vec![
+                    Segment::arc(o, a, b, scx_planar::Sense::Forward),
+                    Segment::arc(o, b, a, scx_planar::Sense::Forward),
+                ],
+                Vec::new(),
+                res,
+            )
+            .unwrap();
+            assert!(mirror_symmetric(&full, &plane, &path, zone), "full r {r}");
         }
     }
 }

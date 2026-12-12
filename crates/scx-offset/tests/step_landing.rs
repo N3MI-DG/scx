@@ -49,7 +49,7 @@ fn step(zone: f64) -> (Brep, f64) {
 /// times the riser left) and is within `area x zone`; landed exactly, no warning. From the zone
 /// up the step stands (8 faces), exact: a riser of the zone itself (`k = +-1`) is no landing
 /// and no removal. (`k = 1` builds a body Full does not pass, as on main: not checked here;
-/// `k = -1` is built by the winding route as on main, below.)
+/// `k = -1` is joined by the winding route, named and recorded, below.)
 #[test]
 fn a_step_left_under_the_zone_is_gone_with_a_warning() {
     let zone = scx_brep::Document::default().resolution().zone().mm();
@@ -67,15 +67,40 @@ fn a_step_left_under_the_zone_is_gone_with_a_warning() {
         }
         if k == -1.0 {
             // No landing at the zone itself. The face-by-face join refuses the crossed
-            // riser, and the winding route then reads the two planes one zone apart as one
-            // (`planar`'s coincidence is `<=` the zone), 6 faces, as main builds it: that is
-            // the winding route's, not the landing's, and no removal is named here.
+            // riser, and the winding route then joins the two planes one zone apart (an
+            // edge the zone long is too short for a body): 6 faces, as main builds it, but
+            // named (PF3513): a `FeatureRemoved` warning on the tread and the top it joined
+            // and one `Collapsed` record whose bound holds the volume moved (the riser left,
+            // the tread's 100 mm^2 times the zone).
+            assert_eq!(made.body.faces().len(), 6, "k {k}");
+            let top_face = face_at(&b, [5.0, top, 5.0]);
+            let mut named: Vec<_> = made
+                .report
+                .warnings
+                .iter()
+                .filter(|w| {
+                    w.kind
+                        == WarningKind::FeatureRemoved {
+                            how: Removal::Collapsed,
+                        }
+                })
+                .map(|w| w.entity)
+                .collect();
+            named.sort();
+            let mut want = vec![Entity::Face(tread), Entity::Face(top_face)];
+            want.sort();
+            assert_eq!(named, want, "k {k}: {:?}", made.report.warnings);
+            let [r] = made.body.removed() else {
+                panic!("k {k}: {:?}", made.body.removed());
+            };
+            assert_eq!(r.how, Removal::Collapsed, "k {k}");
+            let moved = (v - truth).abs();
             assert!(
-                made.report.warnings.is_empty(),
-                "k {k}: {:?}",
-                made.report.warnings
+                (moved - 100.0 * zone).abs() <= 1e-12 * truth,
+                "k {k}: {v} {truth}"
             );
-            assert!(made.body.removed().is_empty(), "k {k}");
+            assert!(r.area >= 100.0, "k {k}: {r:?}");
+            assert!(r.bound >= moved, "k {k}: {r:?} moved {moved}");
             continue;
         }
         if k.abs() >= 1.0 {

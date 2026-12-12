@@ -150,7 +150,20 @@ pub fn intersect(
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
     moved(
-        a, ae, b, be, acc, None, res, within, false, false, None, budget, stop,
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        None,
+        &[],
+        res,
+        within,
+        false,
+        false,
+        None,
+        budget,
+        stop,
     )
     .map(|(t, _)| t)
 }
@@ -184,6 +197,7 @@ pub fn intersect_kept<'s>(
         be,
         acc,
         None,
+        &[],
         res,
         within,
         false,
@@ -241,7 +255,20 @@ pub fn intersect_within(
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
     moved(
-        a, ae, b, be, acc, None, res, within, false, true, None, budget, stop,
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        None,
+        &[],
+        res,
+        within,
+        false,
+        true,
+        None,
+        budget,
+        stop,
     )
     .map(|(t, _)| t)
 }
@@ -290,7 +317,20 @@ pub fn intersect_sampled(
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
     moved(
-        a, ae, b, be, acc, None, res, within, true, false, None, budget, stop,
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        None,
+        &[],
+        res,
+        within,
+        true,
+        false,
+        None,
+        budget,
+        stop,
     )
 }
 
@@ -322,7 +362,66 @@ pub fn intersect_read(
     let gaps = gaps.map(Length::mm);
     let gaps = gaps.iter().any(|g| *g != 0.0).then_some(gaps);
     moved(
-        a, ae, b, be, acc, gaps, res, within, sampled, false, None, budget, stop,
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        gaps,
+        &[],
+        res,
+        within,
+        sampled,
+        false,
+        None,
+        budget,
+        stop,
+    )
+}
+
+/// A point where the boundary of the other side's face crosses one side's surface, proved
+/// by the caller (a Boolean's edge-face stage: an edge of one face crossing the other face's
+/// surface), at `uv` on side `side` (0 for `a`, 1 for `b`, in the order given to
+/// [`intersect_crossing`]). Such a point is a zero of both surfaces, so a closed curve of
+/// them through it crosses the other face's rim there: it is not one point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RimCrossing {
+    /// The side whose surface the crossing is on, at `uv`.
+    pub side: usize,
+    /// Where on that side's surface.
+    pub uv: Point2,
+}
+
+/// [`intersect_read`] (and so [`intersect`] or [`intersect_sampled`], with no gaps), told the
+/// caller's proved crossings of the faces' rims with the surfaces (`crossings`, row PF3434):
+/// a closed loop of the field path that holds one is traced as the curve it is, never read
+/// as a shallow lens's touch (the `lens` module), so the face's piece of it runs between the
+/// crossings. Two crossings stage 3 proved more than the reach apart are two places, and the
+/// loop that joins them is no one point, whatever the frame's rounding makes of its depth.
+/// With no crossings the same answer as [`intersect_read`]'s.
+///
+/// # Errors
+///
+/// As [`intersect_read`].
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_crossing(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    gaps: [Length; 2],
+    crossings: &[RimCrossing],
+    res: Resolution,
+    within: Length,
+    sampled: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Traced, Option<Owed>), SsiError> {
+    let gaps = gaps.map(Length::mm);
+    let gaps = gaps.iter().any(|g| *g != 0.0).then_some(gaps);
+    moved(
+        a, ae, b, be, acc, gaps, crossings, res, within, sampled, false, None, budget, stop,
     )
 }
 
@@ -334,6 +433,7 @@ fn moved(
     be: &Extent2d,
     acc: [Accuracy; 2],
     gaps: Option<[f64; 2]>,
+    crossings: &[RimCrossing],
     res: Resolution,
     within: Length,
     sampled: bool,
@@ -378,7 +478,9 @@ fn moved(
             }
         }
         let keep = keep.take();
-        match intersect_here(a, ae, b, be, acc, gaps, res, within, keep, budget, stop) {
+        match intersect_here(
+            a, ae, b, be, acc, gaps, crossings, res, within, keep, budget, stop,
+        ) {
             Ok(t) => Ok((t, None)),
             Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
             Err(e) if sampled => {
@@ -440,6 +542,7 @@ fn intersect_here(
     be: &Extent2d,
     acc: [Accuracy; 2],
     gaps: Option<[f64; 2]>,
+    crossings: &[RimCrossing],
     res: Resolution,
     within: Length,
     keep: Keep<'_>,
@@ -470,15 +573,21 @@ fn intersect_here(
     match tube::tangent(a, b, res.approx().mm(), bar) {
         Some(true) => match closed()? {
             Some(t) => Ok(t),
-            None => traced_here(a, ae, b, be, acc, gaps, res, within, keep, budget, stop),
+            None => traced_here(
+                a, ae, b, be, acc, gaps, crossings, res, within, keep, budget, stop,
+            ),
         },
         Some(false) => {
-            match traced_here(a, ae, b, be, acc, gaps, res, within, keep, budget, stop) {
+            match traced_here(
+                a, ae, b, be, acc, gaps, crossings, res, within, keep, budget, stop,
+            ) {
                 Err(e) if !matches!(e, SsiError::Stopped) => closed()?.ok_or(e),
                 other => other,
             }
         }
-        None => traced_here(a, ae, b, be, acc, gaps, res, within, keep, budget, stop),
+        None => traced_here(
+            a, ae, b, be, acc, gaps, crossings, res, within, keep, budget, stop,
+        ),
     }
 }
 
@@ -491,6 +600,7 @@ fn traced_here(
     be: &Extent2d,
     acc: [Accuracy; 2],
     gaps: Option<[f64; 2]>,
+    crossings: &[RimCrossing],
     res: Resolution,
     within: Length,
     mut keep: Keep<'_>,
@@ -513,6 +623,13 @@ fn traced_here(
         (a, ae, b, be, acc)
     };
     let gaps = gaps.map(|[ga, gb]| if swap { [gb, ga] } else { [ga, gb] });
+    let crossings: Vec<RimCrossing> = crossings
+        .iter()
+        .map(|c| RimCrossing {
+            side: if swap { 1 - c.side } else { c.side },
+            uv: c.uv,
+        })
+        .collect();
     if swap {
         keep = turned(keep);
     }
@@ -541,6 +658,7 @@ fn traced_here(
         [ae, be],
         found.floor(),
         within.mm(),
+        &crossings,
         budget,
         stop,
     ) {

@@ -38,7 +38,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::part42::geom::{self as g, Placement};
 use scx_p21::part42::write as p42;
 use scx_p21::{P21Error, Writer};
-use scx_surface::{Definition, Procedural, Surface, TorusPart};
+use scx_surface::{Definition, NetProof, Procedural, Surface, TorusPart};
 
 use super::error::{BodyCause, Unwritable};
 use super::geometry;
@@ -99,6 +99,9 @@ pub(crate) struct Out {
     /// resolution over the face, with the net's gap in mm (`None` where the face's uv box
     /// reaches past the net's domain).
     pub loose: Vec<(FaceId, Option<f64>)>,
+    /// Each procedural face written as its net and the net's proof state, once per time the
+    /// face is written (the writer's provenance reads it, PF3480).
+    pub nets: Vec<(FaceId, NetProof)>,
 }
 
 /// The state of one item (a solid or the sheets): what is written once for each entity.
@@ -402,6 +405,7 @@ impl<'a> Item<'a> {
                     if gap.is_none_or(|gap| gap > self.b.resolution().zone().mm()) {
                         self.out.loose.push((face.id(), gap));
                     }
+                    self.out.nets.push((face.id(), p.proof()));
                     let n = p.net();
                     let net = Surface::Nurbs(Arc::new(n.clone()));
                     (
