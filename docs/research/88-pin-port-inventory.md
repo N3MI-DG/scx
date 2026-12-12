@@ -96547,6 +96547,103 @@ gone; neither generation past the cap); the existing
 retries: none. slow-downs: none measured (memory: up to two generations of `1 << 14` tables
 a surface, against one of `1 << 11`). sampled: none. pin-shape: none. solidcore bugs: none.
 
+
+## PF3447 + PF3448 as built (12-06, replace-wrap-1)
+
+Rows PF3447 and PF3448 (tier S, shell-review-4's two follow-ups to PF3361).
+
+- **PF3447 (no code change: already covered).** shell-review-4 noted that scx-local `Work::edge` cannot refuse
+  crossed ends on a periodic curve (`t1` is read on from `t0` within a period), so a crossed arc 1-2 zones long
+  would build the long way round now that PF3361 lowered the ends' limit to the zone. Probe: a cylinder r 10 x 10
+  cut by the flats `x <= 8`, `y <= 8` (a short arc from 36.9 to 53.1 degrees between them), the flat `x = 8`
+  moved (`move_faces`) and offset (`offset_faces`) so the arc is `k` zones long, and the body shelled 3.17 so the
+  inner arc is. Instrumented at the line (not committed): for `k` -1.02, -1.5, -1.98, -3, -10 the call does reach
+  it with a periodic circle, ends 1.02-10 zones apart, the new run against the old (dot < 0), and returns the long
+  way (run 2 pi less the arc). The passed-ends test right after every replacement edge (`Work::passed_ends`,
+  PF1747, the pin's `Winds`) then refuses `EndsPassed` before anything is built: move, offset and open shell
+  alike. The closed shell builds the crossed cavity's corner exact (11 faces). So no second direction test
+  (one implementation per behaviour); `step_landing::a_short_arc_whose_ends_cross_is_never_built_the_long_way_round`
+  pins it. The only other caller of `Work::edge`, `delete::extend` (spokes run on as a face is deleted), does not
+  run `passed_ends` and its doc reads "None when one would run backwards": a crossed periodic spoke would run the
+  long way there. No input reaches it yet (filed as a row suggestion). Op disagreement noted, not changed: the
+  open shell refuses the crossed inner arc (`EndsPassed`) where the closed shell builds it.
+- **PF3448 (fixed).** `offset_faces` of a step's tread (riser 3 zones) by `3 - k` zones, `|k|` under the zone:
+  the route is `passes::landing` (the pin's `join_across_closed_walls`): the moved plane lands on the top within
+  the tolerance and the tread and riser are deleted, the top extended over them (6 faces). The riser left (or
+  overshot) was dropped silently: volume off by 100 mm^2 x `|k|` zones (2.5e-7 relative at 0.5). Now the landing
+  reads the gap `| |h| - |d| |` against what the inputs cannot tell apart (`Closing::told`: the far vertices'
+  recorded accuracies, their heights' rounding and `rounding_of_copies` of their coordinates, no zone floor); past
+  it, the closing face (the riser) gets `FeatureRemoved { how: Collapsed }` and the body records
+  `Removed { area: the moved face's uv-box area (rounded up), bound: area x (gap + told) }`. An exact landing
+  (`k = 0`) says nothing. A moved face whose area bound is not finite does not land (a record must bound what it
+  removes); every plane face has a uv box, so no case reaches that. The landing's warnings now also survive a
+  partial landing (`Squeezed::Closed`, `join::extend_resolved_gated`) and `passes::then`, which kept only work.
+  `move_faces` of the same tread refuses `GapDoesNotClose` at every `|k|` under 2 zones as on main (no landing
+  route there; op disagreement, pre-existing, unchanged).
+- Pin (release probe, current pin): refuses every case of the step family (k 1.5..-1.5: `OffsetRefused`
+  `Unsound` check failures; k 3 is a zero distance, `Argument`), so scx builds where the pin refuses.
+
+Costs: op alone (case run less load-only run), instructions:u, best of 3, one pinned core; scx test profile
+(debug assertions on) on one host, main = the same tree with main's passes.rs/join.rs; the pin's release probe on
+another host (P-core).
+
+| case | main | branch | pin |
+|---|---|---|---|
+| step tread offset, riser 0.5 zone left (built, now warns) | built 3.05M | built 2.73M / 2.90M (two runs) | refused 293.1M |
+| step tread offset, exact landing (k 0) | built 2.76M | built 2.72M | refused 764.8M |
+
+The load-only runs of this harness spread by about 0.3M between runs, so main and branch are the same within
+noise; the added work is one uv box and one record edit that touches no entity, only where a step is removed.
+The arc family (PF3447) has no code change.
+
+- Tests: scx-offset `step_landing` (new): `a_step_left_under_the_zone_is_gone_with_a_warning` (k 3, 1.5, 1.02,
+  0.5, 0.2, 0, -0.5, -1.5; warning, record bound vs volume moved, `area x zone` cap, exact landing silent, Full
+  clean) and `a_short_arc_whose_ends_cross_is_never_built_the_long_way_round`. No pin test (the pin refuses both
+  families). scx-offset whole test program 885/885 on the branch.
+- retries: none. slow-downs: none measured (within the harness noise above; `// perf:` at `passes::stepped`). sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses).
+
+## PF3448 fix round as built (12-06, replace-wrap-2)
+
+wrap-review-1 FIX on replace-wrap-1 (`e4900eaa2`), both items.
+
+- **The record bounds the region replaced.** `passes::landing` recorded the moved face's own uv box, which is
+  short where the staying face is extended over more than the tread: a tread whose end neighbour slopes out
+  (slope 1; the region at the top's height is `(10 + hr) x 10`, the tread 10 x 10) and a tread beside a second
+  closing face (a 3:2 slope up to the end wall, 10 x 10 filled, tread 8 x 10). Now the record is made after the
+  deletion, from both bodies: the area the plane faces facing the moved plane's way at the landing height gained
+  (`passes::replaced_area`: the upper bound of the landed body's sum less the lower bound of the input's; each
+  face line-bounded by a shoelace sum about its first vertex with its rounding and its vertices' recorded
+  accuracies, any other by `(0, uv box)`). One record per landed moved face, bound = area x (largest gap +
+  told) over its closing faces. Every closing face deleted with a height left past `told` is named by a
+  `FeatureRemoved` warning (the slope too, not only the face meeting the top). Where an area has no bound the
+  landing is not taken (as before). Probes now: slope hr 1 and 5, k 0.5 / 0.2 / -0.5, and the second closing
+  face at the same k: area equals the region (110, 150, 100), bound >= volume moved in every case.
+- **Strictly under the zone.** A landing needs `gap + told < tolerance` (was `gap <= tolerance`): a step of the
+  zone itself is no landing (12-12: at the zone it stays). `k = +1` was never a landing (8 faces, Full not
+  clean, as on main); `k = -1` is no longer one: the face-by-face join refuses `TopologyChanges` and the
+  winding route (`planar::planar_offset`) builds it with 6 faces, no warning, volume off by area x zone, as main
+  does through the landing. The winding route reads two planes one zone apart as one (`<=` the zone throughout
+  `planar.rs`): row suggestion, not this slice.
+
+Costs: op alone (case run less load-only run), instructions:u, best of 3, one pinned core, scx test profile
+(debug assertions on), one host; main and replace-wrap-1 = this tree with their `passes.rs`/`join.rs`.
+
+| case | main | replace-wrap-1 | branch | pin |
+|---|---|---|---|---|
+| step, riser 0.5 zone left (built, warns) | 2.779M | 2.795M | 2.802M (+0.8%) | refused 293.1M (replace-wrap-1's probe) |
+| step, exact landing (k 0) | 2.780M | 2.787M | 2.787M (+0.2%) | refused 764.8M (replace-wrap-1's probe) |
+| step, k -1 (built, 6 faces) | 2.780M (landing) | 2.795M | 4.083M (1.47x, winding route) | not run |
+| slope 1, hr 5, k 0.5 (built, warns) | 2.797M | 2.812M | 2.820M (+0.8%) | not run |
+| second closing face, k 0.5 (built, warns) | 2.865M | 2.878M | 2.887M (+0.8%) | not run |
+
+- Tests: `step_landing::a_landing_bounds_the_region_it_replaces` (new: both profiles, hr 1 and 5, k 0.5, 0.2,
+  -0.5; warnings on every deleted closing face, area = the region, bound >= moved, bound <= area x zone, Full
+  clean); `a_step_left_under_the_zone_is_gone_with_a_warning` gains k = +-1.0 (no landing, no removal). Removed:
+  none. scx-offset whole test program 886/886.
+- retries: none. slow-downs: k = -1 step 1.47x main (2.780M -> 4.083M: the refused face-by-face join, then the
+  winding route, where main landed); landings +0.2-0.8% (two face-area sums over the faces at the landing height,
+  only where a step is removed; `// perf:` at `passes::stepped`). Pin not run on the new profiles or k -1.
+  sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses the step family).
 ## PF3453 (face-stretch-1) as built (12-06): the face check holds every stretch a row covers twice
 
 Row PF3453 (tier S, from the PF3390 cross-review): `scx_brep::check::geometry::overlap_at` kept only the
