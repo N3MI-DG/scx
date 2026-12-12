@@ -97482,3 +97482,61 @@ the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
+## PF3407 as built (12-12, crevice-join-1): a union re-reads an operand's own crevice line
+
+crevice-review-1 (c): a four-fin crevice line already inside an operand was no pair of a later
+union, so `(p1 u p2) u block` kept the edge of four fins (one solid, Full failing, no warning)
+where `block, p1, p2` closed the crevice; the same for pin-on-block1 u pin-on-block2, then a
+bridge. The answer hung on the order the solids came in (SolidCraft's pattern-then-join, and
+`boolean_all`'s balanced fold, which unites the pins first).
+
+Fix (`rejoin`, called by `boolean_with` and `proved_with` for a union). An operand with an edge
+of four fins on a crevice pair (plane and cylinder, or two cylinders) whose fins bound two solid
+regions, where the other operand's box meets at least two such regions, is taken apart into its
+solid regions (`stop::without`; only lines and points join two solid regions of one body), and
+the union is asked a part at a time: the rest of that operand, the other operand, then the
+other parts by region id. Each line is then a pair of two operands again and PF3356's
+`sole_links` decides it on what the union has joined so far: one connectivity rule, no second
+decision. Steps are plain unions (no part is taken apart again). Lineage: the steps' changes
+composed with `Changes::then`; a part of operand 0 taken as a step's operand 1 has its entities
+read as operand 0's own (its ids are operand 0's), so a kept face of that part shows as removed
+and re-made from itself rather than kept under its id. `boolean_proved` gives an empty crossing
+proof on this route (the steps' bodies are built on the way). Warnings and raises of every step
+are carried; their entity ids are each step's body's.
+
+Not a retry: the route is chosen up front from the operand's topology and boxes, before any
+stage runs. Limits (open): of three or more solids joined only by lines, a line whose sides only a
+later part joins is read before that part comes and stays; an operand whose four-fin line lies
+inside one solid region (bodies built before this) is not taken apart.
+
+Tests (scx-boolean tests/line_join.rs): `pins_united_first_then_their_block_close_the_crevice_in_every_order`
+(g -5e-6, 0, 5e-6; blk p1 p2, (p1 u p2) u blk, blk u (p1 u p2), p2 p1 blk: one solid, Full clean,
+closed records, volume within [exact, exact + bound]; p1 u p2 alone D5),
+`a_bridge_under_two_pinned_blocks_closes_their_pins_crevice` (both orders equal the bridge-first
+body's volume to 1e-9), `a_block_on_one_of_two_pins_keeps_their_line` (the route taken, no join:
+D5 stays in both orders). The first two fail without the route. No test removed; scx-boolean's
+1190 tests pass.
+
+Costs (instructions:u, op only = the last union, run minus load, best of 3, one pinned core,
+main box; scx test binaries with debug assertions off; the pin's release probe, one call per
+process):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| (p1 u p2) u blk | 3.73M (four fins left, Full fails) | 55.60M (closed; 1.08x the pin) | 51.51M |
+| (p1 u p2) u q (q cuts p1 only) | 4.87M (D5) | 16.64M (D5, +241%; 0.38x the pin) | 44.15M |
+| (blk u p1) u p2 (route not taken) | 39.061M | 39.065M (+0.01%) | 108.98M |
+
+The pin builds the same body for `(p1 u p2) u blk` and `(blk u p1) u p2` (12 faces, check clean).
+
+Check lines: sampled: none. retries: none (route chosen up front). slow-downs: the route's extra
+unions where it is taken (3.73M to 55.60M where the crevice closes, 4.87M to 16.64M where the
+line stays; `// perf:` in `rejoin::steps`); one pass over the edges per union elsewhere (+0.01%).
+pin-shape: none. solidcore bugs: none.
+
+PF3404 (plane-cylinder crevices kept by the sole-link rule) is not in this slice: holding the
+plane-cylinder pair at its tangent answer re-expects ten PF2957 tests to D5 and makes
+`strip_plane_cylinder::a_block_face_crossing_a_cylinder_at_a_small_angle_beside_its_seam` refuse
+its seam-at-the-chord-end unions `NonManifold` (alpha 1e-3, r 12.5, seam +-1e-3), a built case
+refused. The kind of each held pair is now recorded (`FaceFace::held_crevices`), so PF3404 is a
+one-line gate once that build is fixed.

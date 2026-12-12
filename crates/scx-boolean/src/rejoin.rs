@@ -1,0 +1,248 @@
+// Written for solidcorex. Apache-2.0.
+//! A union that joins elsewhere the two sides of an operand's own line of four fins, asked
+//! again a part at a time (PF3407; Brett's Q4-A, the 12-12 connectivity ruling).
+//!
+//! A union keeps a crevice's line (a cylinder touching a parallel cylinder, or lying along a
+//! plane, within the zone) as the edge of four fins of two solids (D5) only where the line is
+//! the sole link between the two sides ([`crate::mouth::sole_links`]); everywhere else the
+//! crevice is closed. That rule reads the two operands' faces as they meet, so a line already
+//! inside one operand (two pins united first, then a block they both stand on) is no pair of
+//! the union and would be kept though the union now joins its sides: the result would hang
+//! on the order the solids came in.
+//!
+//! Here such an operand is taken apart at its lines into the solids either side of them (its
+//! solid regions: only lines and points join two solid regions of one body), and the union
+//! is asked a part at a time, the other operand first: each line is then a pair of two
+//! operands again, read by the same rule on what the union has joined so far. A line whose
+//! sides the other operand joins is closed, one it does not join stays the edge of four fins,
+//! as either order of the solids gives.
+//!
+//! - **When.** Only an operand with such a line between two solid regions, both of whose
+//!   boxes the other operand's box meets: an operand that meets one side at most cannot join
+//!   them, and the union is asked once as before. The steps are plain unions: a part is not
+//!   taken apart again.
+//! - **Order.** The operand with the lines' first part (its least region, with every solid not
+//!   beside such a line), then the other operand (its own parts in turn where it has lines),
+//!   then the rest of the parts by region. Of three or more solids joined only by lines, a
+//!   line whose sides only a later part joins is read before that part comes: it stays (open,
+//!   PF3407 as built in 88).
+//! - **Lineage.** Each step's changes are composed in turn ([`Changes::then`]); a part of
+//!   operand 0 taken as a step's operand 1 is read as operand 0's own (its ids are operand
+//!   0's), so the changes are against operand 0, operand 1's entities named as operand 1, as
+//!   one union's.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use scx_brep::op::{Cx, Done, MergeFaces, Report};
+use scx_brep::{
+    Brep, Changes, EntityChanges, FaceId, FaceSide, Operand, Origin, Origins, RegionId, Tracked,
+};
+use scx_num::extent3d::Extent3d;
+
+use crate::boolean::{BooleanOp, NoItems, combine_with};
+use crate::cells::Rule;
+use crate::error::{BooleanDefect, BooleanError};
+
+/// The solid region a face bounds; `None` for a face with solid on both sides or neither.
+fn solid_of(body: &Brep, f: FaceId) -> Option<RegionId> {
+    let face = body.face(f)?;
+    let mut solid = [FaceSide::Front, FaceSide::Back]
+        .into_iter()
+        .map(|s| face.shell(s).region())
+        .filter(|r| r.is_solid())
+        .map(scx_brep::Region::id);
+    let one = solid.next()?;
+    solid.next().is_none().then_some(one)
+}
+
+/// The solid regions of `body` beside a crevice's line between two of them: an edge of four
+/// fins on the faces of a mouthed pair (a plane and a cylinder, or two cylinders), whose
+/// fins bound two solid regions. Its work is one pass over the edges.
+fn lined(body: &Brep) -> BTreeSet<RegionId> {
+    let mut out = BTreeSet::new();
+    for e in body.edges().filter(|e| e.fins().len() == 4) {
+        let faces: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
+        let regions: BTreeSet<RegionId> = faces.iter().filter_map(|&f| solid_of(body, f)).collect();
+        if regions.len() != 2 {
+            continue;
+        }
+        let surfaces: Vec<&scx_surface::Surface> = faces
+            .iter()
+            .filter_map(|&f| body.face(f).map(scx_brep::Face::surface))
+            .collect();
+        let mouthed = surfaces.iter().enumerate().any(|(i, s)| {
+            surfaces
+                .iter()
+                .skip(i + 1)
+                .any(|t| crate::mouth::crevice_pair(s, t))
+        });
+        if mouthed {
+            out.extend(regions);
+        }
+    }
+    out
+}
+
+/// The box of each solid region of `body`, over its faces.
+fn region_boxes(body: &Brep) -> BTreeMap<RegionId, Extent3d> {
+    let mut out: BTreeMap<RegionId, Extent3d> = BTreeMap::new();
+    for face in body.faces() {
+        let (Some(r), Some(bx)) = (solid_of(body, face.id()), face.bounding_box()) else {
+            continue;
+        };
+        let merged = out.get(&r).map_or(bx, |o| o.union(bx));
+        out.insert(r, merged);
+    }
+    out
+}
+
+/// The parts `body` is taken apart into against `other` (module docs): `None` where it has no
+/// line between two solid regions that `other`'s box both meets. Else the regions to take
+/// out one at a time, in order (the least such region stays with the rest).
+fn parts_of(body: &Brep, other: &Brep) -> Option<Vec<RegionId>> {
+    let lined = lined(body);
+    if lined.len() < 2 {
+        return None;
+    }
+    let reach = other.bounding_box()?;
+    let boxes = region_boxes(body);
+    let met: Vec<RegionId> = lined
+        .iter()
+        .copied()
+        .filter(|r| boxes.get(r).is_some_and(|b| !b.are_disjoint(&reach, 0.0)))
+        .collect();
+    (met.len() >= 2).then(|| lined.into_iter().skip(1).collect())
+}
+
+/// `body` taken apart: the rest (every face not on the regions of `out`), then each region of
+/// `out` alone, each with its changes from `body` (removals only: the ids are `body`'s).
+fn split(body: &Brep, out: &[RegionId], cx: &Cx<'_>) -> Result<Vec<(Brep, Changes)>, BooleanError> {
+    let defect = || BooleanError::Defect(BooleanDefect::Build);
+    let taken: BTreeSet<RegionId> = out.iter().copied().collect();
+    let mut by: BTreeMap<Option<RegionId>, BTreeSet<FaceId>> = BTreeMap::new();
+    for face in body.faces() {
+        let r = solid_of(body, face.id()).filter(|r| taken.contains(r));
+        by.entry(r).or_default().insert(face.id());
+    }
+    let mut parts = Vec::with_capacity(out.len() + 1);
+    for key in core::iter::once(None).chain(out.iter().copied().map(Some)) {
+        let faces = by.get(&key).ok_or_else(defect)?;
+        parts.push(crate::stop::without(body, faces, *cx.doc).ok_or_else(defect)?);
+    }
+    Ok(parts)
+}
+
+/// `c` with operand `k`'s entities read as the edited body's own: a part of the edited body
+/// taken as a step's operand. A coincidence of such an entity onto itself (the line's edge
+/// and its ends, which both parts hold under one id) is no change.
+fn own(mut c: Changes, k: Operand) -> Changes {
+    fn kind<I: Tracked>(e: &mut EntityChanges<I>, k: Operand) {
+        for (_, origins) in &mut e.created {
+            let list = origins
+                .iter()
+                .map(|&o| match o {
+                    Origin::Operand(j, x) if j == k => Origin::of(x).unwrap_or(Origin::Free),
+                    o => o,
+                })
+                .collect();
+            *origins = Origins::new(list);
+        }
+        e.coincident.retain(|c| c.operand != k);
+    }
+    kind(&mut c.faces, k);
+    kind(&mut c.edges, k);
+    kind(&mut c.vertices, k);
+    c
+}
+
+/// The union of `a` and `b` asked a part at a time (module docs), or `None` where neither
+/// operand has a line the other could join.
+///
+/// # Errors
+///
+/// Any error of a step's union; [`BooleanError::Defect`] where a part does not finish.
+pub(crate) fn rejoined(
+    a: &Brep,
+    b: &Brep,
+    across: MergeFaces,
+    cx: &mut Cx<'_>,
+) -> Option<Result<Done<NoItems>, BooleanError>> {
+    let (pa, pb) = (parts_of(a, b), parts_of(b, a));
+    if pa.is_none() && pb.is_none() {
+        return None;
+    }
+    Some(steps(a, b, pa.as_deref(), pb.as_deref(), across, cx))
+}
+
+/// [`rejoined`]'s steps, `a` and `b` taken apart where `pa` and `pb` say ([`parts_of`]).
+fn steps(
+    a: &Brep,
+    b: &Brep,
+    pa: Option<&[RegionId]>,
+    pb: Option<&[RegionId]>,
+    across: MergeFaces,
+    cx: &mut Cx<'_>,
+) -> Result<Done<NoItems>, BooleanError> {
+    let rule = Rule::of(BooleanOp::Union);
+    let limit = cx.settings.budget;
+    let one = Operand::from_raw(1);
+    // perf: one union per part where the other operand could join a line's sides (PF3407):
+    // two pins united, then a block they stand on, 3.73M (four fins left) to 55.60M
+    // instructions (pin 51.51M); a block on one pin only, 4.87M to 16.64M (pin 44.15M) (88,
+    // PF3407 as built).
+    let mut a_parts = match pa {
+        Some(out) => split(a, out, cx)?,
+        None => Vec::new(),
+    };
+    let b_parts = match pb {
+        Some(out) => split(b, out, cx)?,
+        None => Vec::new(),
+    };
+    let (mut body, mut changes) = if a_parts.is_empty() {
+        (None, None)
+    } else {
+        let (first, c) = a_parts.remove(0);
+        (Some(first), Some(c))
+    };
+    let mut report = Report::empty(0);
+    let b_steps: Vec<&Brep> = if b_parts.is_empty() {
+        vec![b]
+    } else {
+        b_parts.iter().map(|(p, _)| p).collect()
+    };
+    let a_steps: Vec<(&Brep, bool)> = b_steps
+        .into_iter()
+        .map(|p| (p, false))
+        .chain(a_parts.iter().map(|(p, _)| (p, true)))
+        .collect();
+    for (tool, of_a) in a_steps {
+        let settings = cx.settings.with_budget(limit.saturating_sub(report.work));
+        let done = {
+            let left = body.as_ref().unwrap_or(a);
+            let mut step = Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
+            combine_with(left, tool, &rule, across, &mut step)
+        }
+        .map_err(|e| match e {
+            BooleanError::Exhausted { .. } => BooleanError::Exhausted { limit },
+            other => other,
+        })?;
+        let Done {
+            body: made,
+            changes: step,
+            report: r,
+        } = done;
+        let step = if of_a { own(step, one) } else { step };
+        changes = Some(match changes {
+            None => step,
+            Some(c) => c.then(step, &made, |k| k),
+        });
+        report.work = report.work.saturating_add(r.work);
+        report.warnings.extend(r.warnings);
+        report.raised.extend(r.raised);
+        body = Some(made);
+    }
+    let (Some(body), Some(changes)) = (body, changes) else {
+        return Err(BooleanError::Defect(BooleanDefect::Build));
+    };
+    Ok(Done::new(body, changes, report))
+}

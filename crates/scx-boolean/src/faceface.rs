@@ -360,6 +360,9 @@ pub(crate) struct FaceFace {
     /// The face pairs at an exact line touch whose wall the mouth would open, kept at their
     /// tangent answer for the touch to be read (PF3057, [`crate::mouth::sole_links`]).
     pub(crate) touching: BTreeSet<[FaceId; 2]>,
+    /// The pairs of [`FaceFace::touching`] whose line is a union's crevice (two cylinders,
+    /// PF3356) rather than a wall's.
+    pub(crate) held_crevices: BTreeSet<[FaceId; 2]>,
     /// The slivers thinner than the resolution a traced section along a face's side stands in
     /// for, with the face pair it was traced on (PF3006, [`general::Strip`]): the build
     /// records each it leaves out as removed.
@@ -4430,8 +4433,11 @@ fn pairs(
                 if crevice {
                     out.crevices.insert([fa, fb]);
                 }
-            } else if mouth == crate::mouth::Answer::Touching {
+            } else if let crate::mouth::Answer::Touching { crevice } = mouth {
                 out.touching.insert([fa, fb]);
+                if crevice {
+                    out.held_crevices.insert([fa, fb]);
+                }
             } else if pinch.unites()
                 && let Closed::Solved(answer) = closed
             {

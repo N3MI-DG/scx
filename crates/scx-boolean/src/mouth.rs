@@ -136,6 +136,16 @@ fn two_cylinders(a: &Surface, b: &Surface) -> bool {
     matches!((a, b), (Surface::Cylinder(_), Surface::Cylinder(_)))
 }
 
+/// Whether the two surfaces are a union's crevice pair, along a line: a plane and a cylinder
+/// (PF2957), or two cylinders (PF2995).
+pub(crate) fn crevice_pair(a: &Surface, b: &Surface) -> bool {
+    let plane_cylinder = matches!(
+        (a, b),
+        (Surface::Plane(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Plane(_))
+    );
+    plane_cylinder || two_cylinders(a, b)
+}
+
 /// Whether the two surfaces have a mouth: a plane and a cylinder or sphere, or two cylinders.
 fn mouthed(a: &Surface, b: &Surface) -> bool {
     plane_and_quadric(a, b) || two_cylinders(a, b)
@@ -447,7 +457,8 @@ pub(crate) enum Answer {
     /// Its closed form, the tangent line of an exact touch whose wall the mouth would open
     /// (`PF3057`), or of two cylinders whose crevice it would close (PF3356), kept for the
     /// line to be read ([`sole_links`]).
-    Touching,
+    /// `crevice` for a crevice's line.
+    Touching { crevice: bool },
 }
 
 /// `answer`, the closed form for `faces` (`a`'s, then `b`'s) over the windows `uv`, or the
@@ -508,20 +519,18 @@ pub(crate) fn open(
             // keeps its tangent answer until the first pass's arrangement shows whether the
             // line is the sole link between the two sides: two free cylinders touching only
             // along it stay two solids at an edge of four fins (D5, PF3056); a crevice whose
-            // sides are joined elsewhere (pins standing on one block) is closed.
-            let held = match kind {
-                Pinched::Wall => exact_line_touch(faces),
-                Pinched::Crevice => two_cylinders(fa.surface(), fb.surface()),
+            // sides are joined elsewhere (pins standing on one block) is closed. A cylinder
+            // along a plane is not held yet (PF3404: its sole link would keep the line).
+            let crevice = kind == Pinched::Crevice;
+            let held = if crevice {
+                two_cylinders(fa.surface(), fb.surface())
+            } else {
+                exact_line_touch(faces)
             };
             if held && links.is_none_or(|l| l.contains(&pair)) {
-                Ok((answer, Answer::Touching))
+                Ok((answer, Answer::Touching { crevice }))
             } else {
-                Ok((
-                    mouth,
-                    Answer::Opened {
-                        crevice: kind == Pinched::Crevice,
-                    },
-                ))
+                Ok((mouth, Answer::Opened { crevice }))
             }
         }
         _ => Ok((answer, Answer::Given)),
@@ -607,18 +616,12 @@ pub(crate) fn sole_links(
     }
     // A crevice's section that ends inside a face is no edge of the piece it lies in yet (the
     // build slits it later, BO31b): that piece stands beside the line too (PF3356: two
-    // cylinders offset along their axes, touching inside both walls, PF3056). Only a two
-    // cylinders' crevice: a wall's line is read by its material sectors (below).
+    // cylinders offset along their axes, touching inside both walls, PF3056). Only a
+    // crevice: a wall's line is read by its material sectors (below).
     // perf: a point inversion per piece of the touch's faces, only for a section of a held
     // crevice that some face does not hold as an edge.
     for (i, s) in ff.sections.iter().enumerate() {
-        if s.contact != Contact::Tangent || !ff.touching.contains(&s.faces) {
-            continue;
-        }
-        let (Some(fa), Some(fb)) = (ops.a.face(s.faces[0]), ops.b.face(s.faces[1])) else {
-            continue;
-        };
-        if !two_cylinders(fa.surface(), fb.surface()) {
+        if s.contact != Contact::Tangent || !ff.held_crevices.contains(&s.faces) {
             continue;
         }
         let Some(&e) = m.sections.get(i) else {
@@ -636,10 +639,7 @@ pub(crate) fn sole_links(
         let Some(e) = m.lying.get(i).copied().flatten() else {
             continue;
         };
-        let (Some(own), Some(face)) = (
-            ops.of(l.side).edge(l.edge),
-            ops.of(l.side.other()).face(l.face),
-        ) else {
+        let Some(own) = ops.of(l.side).edge(l.edge) else {
             continue;
         };
         let held = own.fins().any(|f| {
@@ -647,11 +647,7 @@ pub(crate) fn sole_links(
                 Side::A => [f.face, l.face],
                 Side::B => [l.face, f.face],
             };
-            ff.touching.contains(&pair)
-                && ops
-                    .of(l.side)
-                    .face(f.face)
-                    .is_some_and(|g| two_cylinders(g.surface(), face.surface()))
+            ff.held_crevices.contains(&pair)
         });
         if !held {
             continue;

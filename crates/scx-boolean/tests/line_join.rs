@@ -609,3 +609,136 @@ fn tilted_pin_below(r: f64, depth: f64, h: f64, t: f64) -> f64 {
     let moment = 2.0 / 3.0 * w * w * w;
     full - s / c * (moment - v * segment)
 }
+
+/// A block `at` of `size`.
+fn slab(at: [f64; 3], size: [f64; 3], doc: Document) -> Brep {
+    made::block(&frame(at), size.map(Length::from_mm), &doc)
+        .unwrap()
+        .body
+}
+
+/// The unions of `bodies` in turn, left to right.
+fn in_turn(bodies: &[&Brep]) -> Brep {
+    let (first, rest) = bodies.split_first().unwrap();
+    rest.iter()
+        .fold((*first).clone(), |acc, b| run_named(&acc, b, "in turn"))
+}
+
+/// Two pins of radius 0.07 standing through a block's bottom, touching side by side (walls
+/// `g` apart), united in every order (PF3407; crevice-review-1 (c)). The crevice is closed
+/// whichever comes first: the pins united first share their line (two solids, D5), and the
+/// block then joins the line's sides elsewhere, so that union closes it as the block-first
+/// order does. Main kept the four-fin edge in every order; line-join-14 closed it only where
+/// the block came before the second pin (the edge left, Full failing, after `p1 u p2`).
+#[test]
+fn pins_united_first_then_their_block_close_the_crevice_in_every_order() {
+    let doc = Document::default();
+    let r = 0.07;
+    for g in [-5e-6, 0.0, 5e-6] {
+        let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+        let pin = |y: f64| {
+            made::cylinder(
+                &frame([1.5, y, -0.14]),
+                Length::from_mm(r),
+                Length::from_mm(0.3),
+                &doc,
+            )
+            .unwrap()
+            .body
+        };
+        let (p1, p2) = (pin(-r), pin(r + g));
+        let want = 16.0 + core::f64::consts::PI * 2.0 * r * r * 0.14
+            - shared_area(r, r, 2.0 * r + g) * 0.14;
+        let pair = union(&p1, &p2);
+        assert_at_line(
+            &pair,
+            2.0 * core::f64::consts::PI * r * r * 0.3,
+            shared_area(r, r, 2.0 * r + g) * 0.3,
+            &format!("g {g:e} p1 u p2"),
+        );
+        for (what, body) in [
+            ("blk p1 p2", in_turn(&[&blk, &p1, &p2])),
+            ("(p1 u p2) u blk", union(&pair, &blk)),
+            ("blk u (p1 u p2)", union(&blk, &pair)),
+            ("p2 p1 blk", in_turn(&[&p2, &p1, &blk])),
+        ] {
+            assert_joined(&body, want, &format!("g {g:e} {what}"));
+        }
+    }
+}
+
+/// A pin on each of two blocks set apart, the pins touching side by side: their union is two
+/// solids sharing the line (D5, the line the sole link). A third block under both then joins
+/// the two sides elsewhere: the union closes the crevice (one solid, Full clean), as the
+/// bridge-first order does, at the same volume (PF3407; crevice-review-1 P4).
+#[test]
+fn a_bridge_under_two_pinned_blocks_closes_their_pins_crevice() {
+    let doc = Document::default();
+    let pin = |y: f64| {
+        made::cylinder(
+            &frame([1.5, y, 0.5]),
+            Length::from_mm(0.1),
+            Length::from_mm(1.5),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let (p1, p2) = (pin(-0.1), pin(0.1));
+    let b1 = slab([-2.0, -2.0, 0.0], [4.0, 1.85, 1.0], doc);
+    let b2 = slab([-2.0, 0.15, 0.0], [4.0, 1.85, 1.0], doc);
+    let bridge = slab([-2.0, -2.0, -0.5], [4.0, 4.0, 0.6], doc);
+    let (a, b) = (in_turn(&[&b1, &p1]), in_turn(&[&b2, &p2]));
+    let apart = union(&a, &b);
+    assert_eq!(apart.regions().filter(|r| r.is_solid()).count(), 2, "apart");
+    assert_eq!(apart.edges().filter(|e| e.fins().len() == 4).count(), 1);
+    contract(&apart, Contacts::Radial).unwrap();
+    let first = in_turn(&[&b1, &b2, &bridge, &p1, &p2]);
+    let want = volume(&first);
+    assert_joined(&first, want, "bridge first");
+    for (what, body) in [
+        ("then bridge", union(&apart, &bridge)),
+        ("bridge u", union(&bridge, &apart)),
+    ] {
+        assert_joined(&body, want, what);
+        let got = volume(&body);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "{what}: {got} against {want}"
+        );
+    }
+}
+
+/// Two pins united first share their line (D5); a block that cuts the first pin only, its
+/// box reaching the second's, joins nothing of the second: the line is still the sole link,
+/// so two solids at the edge of four fins in both orders (PF3407: asked a part at a time, the
+/// same rule decides).
+#[test]
+fn a_block_on_one_of_two_pins_keeps_their_line() {
+    let doc = Document::default();
+    let r = 0.07;
+    let pin = |y: f64| {
+        made::cylinder(
+            &frame([1.5, y, -0.14]),
+            Length::from_mm(r),
+            Length::from_mm(0.3),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let pair = union(&pin(-r), &pin(r));
+    let q = slab([1.0, -0.3, -0.1], [0.44, 0.3, 0.2], doc);
+    for (what, body) in [
+        ("pair u q", union(&pair, &q)),
+        ("q u pair", union(&q, &pair)),
+    ] {
+        assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{what}");
+        assert_eq!(
+            body.edges().filter(|e| e.fins().len() == 4).count(),
+            1,
+            "{what}"
+        );
+        contract(&body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+}
