@@ -394,14 +394,15 @@ fn a_wall_with_no_room() {
     assert_eq!(face, None);
     close(room.mm(), 10.0);
     close(asked.mm(), 15.0);
-    // A cylinder's wall names the wall face and its radius.
+    // A cylinder's wall names the wall face and its radius less two zones.
     let c = cylinder(5.0, 30.0);
     let e = shelled(&c.body, &[c.faces.top], -6.0).unwrap_err();
     let OffsetError::WallTooThin { face, room, .. } = e else {
         panic!("{e:?}")
     };
     assert_eq!(face, Some(c.faces.wall));
-    close(room.mm(), 5.0);
+    // the radius less two zones: a cavity within the zone of its axis is gone (PF3061)
+    close(room.mm(), 5.0 - 2.0 * c.body.resolution().zone().mm());
 }
 
 #[test]

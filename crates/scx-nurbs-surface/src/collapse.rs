@@ -424,6 +424,21 @@ impl<const D: usize> NurbsSurface<D> {
     ///
     /// As [`Self::collapsed`] ([`CollapseCause::Reach`], [`CollapseCause::NotCertified`]).
     pub fn boundary_collapsed(&self, side: Boundary, reach: f64) -> Result<bool> {
+        // At reach 0 the answer is the net's alone: kept at its first ask, an error not kept.
+        if reach == 0.0
+            && let Some(cell) = self.pole_side_cell(side)
+        {
+            if let Some(&kept) = cell.get() {
+                return Ok(kept);
+            }
+            let found = self.side_collapsed(side, reach)?;
+            return Ok(*cell.get_or_init(|| found));
+        }
+        self.side_collapsed(side, reach)
+    }
+
+    /// [`Self::boundary_collapsed`], worked out.
+    fn side_collapsed(&self, side: Boundary, reach: f64) -> Result<bool> {
         let (lo, hi) = (self.domain().min(), self.domain().max());
         let at = match side {
             Boundary::UMin | Boundary::VMin => [lo.x, lo.y],

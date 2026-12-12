@@ -81,7 +81,7 @@ use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::math::HALF_PI;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::sqrt;
+use scx_num::vector3d::{Point3, sqrt};
 use scx_nurbs_surface::{About, Boundary, Net, NurbsSurface, ParamAxis};
 use scx_surface::{Procedural, Surface};
 
@@ -2458,22 +2458,40 @@ impl Grid {
                 ParamAxis::V => self.hi.y - self.lo.y,
             };
             let tol = SNAP * span;
+            // The places of the points on the crease: an edge's samples at its crossings,
+            // and each moved onto it below.
+            let mut on: Vec<Point3> =
+                s.uv.iter()
+                    .zip(&s.at)
+                    .filter(|(p, _)| c.across(**p) == c.at)
+                    .map(|(_, at)| *at)
+                    .collect();
             for (((p, at), mesh), pole) in s.uv.iter_mut().zip(&s.at).zip(&s.mesh).zip(&s.pole) {
                 if c.across(*p) == c.at {
                     continue;
                 }
                 let foot = c.point(c.along(*p));
+                if (c.across(*p) - c.at).abs() <= tol {
+                    *p = foot;
+                    continue;
+                }
                 // A boundary point whose foot on the crease is its own place to the zone is
                 // that foot, one point to the body (PF3190): an edge fitted along a crease
                 // wanders across it within the zone, and left off it the slivers between
                 // the crease's stretches and the edge's samples fold whatever is added. Not
-                // a point on a pole's line, which is one place all along it.
-                let near = (c.across(*p) - c.at).abs() <= tol
-                    || (mesh.is_some()
-                        && !*pole
-                        && (surface.point(foot) - *at).length() <= self.zone);
-                if near {
+                // a point on a pole's line, which is one place all along it, nor one whose
+                // foot is a point on the crease already to the zone: an edge that crosses
+                // the crease is sampled at the crossing, and its next sample moved there too
+                // would be that point twice (PF3378).
+                if mesh.is_none() || *pole {
+                    continue;
+                }
+                let place = surface.point(foot);
+                if (place - *at).length() <= self.zone
+                    && on.iter().all(|q| (place - *q).length() > self.zone)
+                {
                     *p = foot;
+                    on.push(*at);
                 }
             }
         }

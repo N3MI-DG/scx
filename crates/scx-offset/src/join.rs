@@ -388,7 +388,8 @@ fn joined(
 /// How far past its radius a ball is offset inward, when `refused` is a face's radius
 /// collapsing and the body is a ball: every face on one sphere (the same centre and radius
 /// within the intersection tolerance), solid on one side (so inside: the outside reaches infinity), and
-/// every face asked at the same distance `d <= -r`. The regularized offset is then empty
+/// every face asked at the same distance `d` leaving a cavity whose diameter `2 (r + d)` is
+/// under the zone (row PF3362). The regularized offset is then empty at the resolution
 /// (research 80 `OF10`): at `d = -r` the erosion is the centre alone, a set of no volume, so
 /// `short` is zero, as for a block whose walls just meet; beyond it, `|d| - r`.
 fn ball_reach(body: &Brep, asks: &[(FaceId, Length)], refused: &OffsetError) -> Option<f64> {
@@ -428,7 +429,10 @@ fn ball_reach(body: &Brep, asks: &[(FaceId, Length)], refused: &OffsetError) -> 
         }
     }
     let (_, r) = ball?;
-    (-d >= r - tol).then(|| (-d - r).max(0.0))
+    // The cavity, a ball of radius `r + d` (exact on the given floats near `-d = r`, Sterbenz),
+    // is thinner than the resolution where its diameter is under the zone (the coordinator's
+    // 12-12 measure, row PF3362); at the zone it stays.
+    (2.0 * (r + d) < body.resolution().zone().mm()).then(|| (-d - r).max(0.0))
 }
 
 /// Whether the face-by-face refusal is one the meridian section may settle: any refusal
