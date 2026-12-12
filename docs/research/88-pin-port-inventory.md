@@ -90768,6 +90768,51 @@ tried again). slow-downs: none measured (pin's loft 4.5481G to 4.5475G); one sur
 boundary point and crease added in `constrain`; the built shell 7.7x the pin (pre-existing route
 cost). pin-shape: none (beyond the pin: the pin meshes differently). solidcore bugs: none.
 Ledger: no pin function.
+## PF3378 as built (12-12)
+
+SolidCraft regression 753 -> 764 (peer item 3): a variable round from a radius spline (degree 3,
+knots 0 0 0 0 .5 1 1 1 1, radii 2 2 6 3 0) on the top edge x = 10, z = 30 of the box
+10 x 20 x 30, law from (10, 0, 30). The exact body was right (`sc_variable` passes). Its mesh at
+chord 5e-4 left the round (face 6) out, `Defect(Duplicate)`, so SolidCraft's display-mesh volume
+read 5552.5 against 5957.72. First bad commit: PF3190's (`grid::Grid::constrain`, a boundary
+point whose foot on a crease is its own place to the zone is moved onto it).
+
+Cause, traced per point: the round's net has knot lines at u = 0.12499997..., 0.1874999...,
+0.4062499..., 0.0312499..., each a crease of its grid, and each 2e-8 to 3e-8 in u from a
+lattice line (u = 0.125, ...) where the rails (v = 0 and v = -1) are sampled. The rails cross
+the creases, so `crease_params` samples them at each crossing, and the sample on the lattice line
+next to it is 1.3e-7 to 6.6e-7 from the crease's foot in space, inside the zone. PF3190's rule
+moved that sample onto its foot, which is the crossing sample itself: two boundary points at one
+`uv` (eleven pairs at chord 5e-4), which the triangulation refuses as a duplicate. Chords 1e-4
+and 2e-4 failed the same way; 1e-3 and coarser sample the rails elsewhere.
+
+Fix (`grid::Grid::constrain`): the zone rule does not move a point whose foot is already a point
+on the crease to the zone (a crossing sample, or a point the rule moved there before). That
+point already pins the crease there; the sample beside it stays where it was, as before PF3190.
+PF3190's case (an edge running along the crease, its samples' feet far apart) is unchanged. The
+rounding rule (within `SNAP`) is unchanged.
+
+| case (tess op alone, instructions:u, best of 3, pinned core) | main | branch | pin |
+|---|---|---|---|
+| spline round, chord 1e-4 | refused (face 6), 0.899G | all faces, 8.244G | not run |
+| spline round, chord 5e-4 | refused (face 6), 0.212G | all faces, 1.775G | not run |
+| spline round, chord 1e-3 | 0.9401G | 0.9424G (+0.24%) | not run |
+| spline round, chord 1e-2 | 0.1617G | 0.1618G (+0.1%) | not run |
+
+scx: test profile (debug assertions on), the test with one chord less the test with none (blend
+alone, 3.0647G both sides), server lane. Pin: not run; the body is scx's blend, and the pin's own
+spline round of this box was not built within the time box.
+
+Test: `sc_764_mesh::the_spline_round_meshes_to_its_volume` (scx-blend): every chord 1e-4, 2e-4,
+5e-4, 1e-3, 2e-3, 5e-3, 1e-2 meshes (`tessellate`, no Defect) and its volume is the truth
+5957.718504743572 within the chord times the box's area. Fails on main at 1e-4, 2e-4, 5e-4.
+scx-tess's tests, the railed loft shell tests (PF3190's), and the difftests `t_mesh`,
+`t_tess_bodies`, `t_rig` pass.
+
+Check lines: sampled: none. retries: none (the rule is decided up front per point). slow-downs:
+one pass over the face's points per crease and one distance per point on the crease for each
+point the zone rule reaches; measured +0.24% (chord 1e-3) and +0.1% (1e-2) on the tess op;
+refused cases now build. pin-shape: none. solidcore bugs: none. Ledger: no pin function.
 ## PF3170 + PF3171 as built (12-06, area-elbow-1-1): the R 40 elbow, and what an Equal chamfer holds on a varying wedge
 
 **PF3170 (R 40 elbow refused `MixedOfFourEdges`): a test-helper fault, not a kernel gap.** `mitre_elbow::elbow_of` made
@@ -95343,3 +95388,92 @@ thickness is strictly under the zone; at the zone it stays.
   traced). sampled: none. pin-shape: none. solidcore bugs: none.
 - Rows to file (pre-existing, not built here): a wall past a disc's radius names room r - 2 zone, which does not
   build for a disc whose ends meet first (shell-review-3 F1 tail); N1 (two-face cylinder certificate), N3, N4.
+
+## PF3377 and PF3379 as built (12-06)
+
+Two of the SolidCraft regressions between gates 753 and 764 (peer gist, items 2 and 4), as
+scx-make tests in `tests/sc_764_join_probe.rs` (taken from the reg764-1 bisect tests).
+
+PF3377, a ribbed ring joined into a ribbed tube (Z -60 TR 3 and 3.5, Z -40 TR 3: "a section of
+f11 and f2 ends at no merged point"; first bad LJ2, PF2957 slice 1): no change needed. The
+ring's outer cylinder lies on the tube ribs' inner end planes, within rounding of six-decimal
+sketch points, a union's crevice that PF2957 closes. The join builds again from the LJ14 merge
+(12ba683987, PF3356 crevice read by connectivity): its parent b13f47b3c2 refuses all three, the
+merge builds all four, one solid, Full clean. The test is added as it stands.
+
+PF3379, the counterbore probe (an Intersect of a disc r 5 - 6e-6, top 6e-6 under the hub's
+bore-end ledge, with the hub: "the result's draft did not close"; first bad RN4, PF3002 rule
+1): stage 2 bridged the bore's end circle across the gaps where it passes the probe's top face's
+box (its normal distance from that plane, 6e-6, is under the coincidence). The exact
+intersection is empty, so the draft holds no face, and `build::record_bridged` found no draft
+edge to record the gap on and called it a defect (a100e4cb22's "never silent" rule). An empty
+result stands nowhere: the bridge moved none of it and no strip of it was dropped, so it records
+nothing there. The rule stays a defect for any result that holds a face. The probe is empty
+again, as at 753 and as the pin answers (all three probe radii empty in the pin). The RN4
+pocket tests (scx-boolean api_cases) stay green.
+
+Costs, op alone (instructions:u, best of 3, one call per process, release builds): the probe
+r 5 - 6e-6 refused at 39.84M on main, builds empty at 40.19M (the rest of the build after the
+record), the pin 74.27M (empty), 0.54x the pin; the probe r 5.5 + 6e-6 4.27M on both. PF3377 is
+unchanged by this branch.
+retries: none. slow-downs: none (one check that the draft holds a face, only on a result with a
+bridged gap). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3162 as built (12-06, check-cost-1): the Full check keeps per-face work across a body's pairs
+
+SolidCraft's save runs `scx_check::check` at `Scope::Full` on every body (167 bodies, about
+650 s; Fuselage, 951 faces, 395 s). Nearly all of it is `cross::run_pairs`, and in that the
+plane x NURBS pairs that share an edge. Four pieces of work were repeated for each pair, and
+each read only one face:
+
+- The crease proof's cells (`band::crease::cells`) asked `Surface::along` over each quadtree
+  cell, and that re-expanded each whole knot span it covers. The surface's `Middles` memo
+  (capped at 2^11, the pin's cap) thrashes on a dense net. Now `scx_surface::AlongKept`, one
+  per face for the whole body, keeps each whole span's `patch_form` parts and reads a cell's
+  enclosure from them (`kept_nurbs_along`). The bits are the same as `along`'s, by
+  construction: the same parts, the same `along_d`, the same hull order.
+- `side::meets_near_sides_only` worked out the exact `Expansion` height of every control point
+  over the plane, for every pair. Now a rough interval height `(q - w o) . z` is read first. The
+  exact heights are read only if some side's far rows may clear the plane. A side needs every
+  far-row control strictly above (or below) the plane, so a far-row control whose rough height
+  already rules that out ends that side. The decision is still the exact heights'.
+- `corner::hole_at` and `pole_holes` sized each hole from `band::speeds` over the face's whole
+  box (thousands of span parts on a dense net), at every corner of every pair. Now
+  `band::KeptSpeeds` keeps them by face and box bits, only where the face is read as its own
+  surface, unchanged.
+- `NurbsSurface::boundary_collapsed(side, 0.0)` (asked four times per traced call in the general
+  intersector) depends on the net alone. It is kept per side in the surface. An error is not
+  kept.
+
+Every proof and refusal is unchanged. The Full check's findings, undecided list and charged work
+are identical, main vs branch, on all four records: Fuselage 0 findings / 43 undecided,
+Canopy 0 / 1, SweepHatch 0 / 0, TvcMountC 1 (a trim shape) / 1. (The work these runs report is the check's
+own `Spent`; that the save's `Scratch` is charged nothing is row PF3426.)
+
+Harness: `scx-check` `check_record::full_check_of_record` (`#[ignore]`; `SCX_CHECK_RECORD`
+names an SCXB text record), the save's settings (`with_budget(1 << 30)`, `Proofs::Defer`).
+
+Cost (instructions:u, release, one pinned core per record, whole test):
+
+| record | faces | main | branch | change |
+|---|---|---|---|---|
+| Fuselage | 951 | 8566.8G | 3375.3G | -60.6% |
+| Canopy | 105 | 1278.4G | 737.5G | -42.3% |
+| SweepHatch | 216 | 1131.1G | 541.0G | -52.2% |
+| TvcMountC | 146 | 242.7G | 242.6G | flat (no NURBS faces) |
+
+The pin has no face-pair cross check (ruling 12-09, PF2570), and it cannot read SCXB records,
+so there is no pin number for these records.
+
+Left (rows): PF3427 `gaps::trim_bound`/`lift` per use, repeated in each pair's
+`band::laid_along`; PF3428 the general intersector's candidate box trees, rebuilt per pair;
+PF3429 the `Middles` cap. TvcMountC's time
+is one undecided OC pair (105, 106).
+
+Tests: `scx-surface` `enclose::tests::kept_spans_give_the_bits_of_along` (a dense net, a
+rational torus net and an analytic torus, asked twice per box in all directions, equal to
+`along`); `scx-check` `side::tests::rough_heights_keep_every_side_the_exact_ones_decide`.
+Removed: none.
+
+retries: none. slow-downs: none (memory: one face's whole-span parts while the body is checked).
+sampled: none. pin-shape: none. solidcore bugs: none.

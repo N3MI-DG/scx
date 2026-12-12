@@ -179,7 +179,7 @@ pub use cover::{COVER_SAMPLES, Cover, GrownCover, Growth};
 pub use cylinder::Cylinder;
 pub use drop_fit::{DropFitError, fit_drop};
 pub use edit::UvMap;
-pub use enclose::{Along, AlongForm, AlongPart};
+pub use enclose::{Along, AlongForm, AlongKept, AlongPart};
 pub use error::{Size, SurfaceError};
 pub use extend::{
     ACROSS_STOP, ByDistance, ContinueAs, Continuity, Extended, ExtendedSides, Joint, MARGIN_ANGLE,

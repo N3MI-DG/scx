@@ -480,8 +480,8 @@ use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Away, Branch, CurveBound, OnSurface, SharedRegion, Traced};
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{
-    Aim, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError, curve_curve_gap,
-    point_curve_gap, recognize_kinds,
+    Aim, AlongKept, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError,
+    curve_curve_gap, point_curve_gap, recognize_kinds,
 };
 
 use crate::error::CheckError;
@@ -554,6 +554,11 @@ pub(crate) fn run_pairs(
     // Each NURBS face's plane or cylinder where it is proved on one ([`read_as`]), read at its
     // first pair that asks and kept for the rest.
     let mut flats = BTreeMap::new();
+    // Each NURBS face's whole knot spans as the crease proof's cells read them
+    // ([`AlongKept`]), kept for its other pairs.
+    let mut spans = BTreeMap::new();
+    // Each face's speeds over a box as the corner holes size it, kept for its other pairs.
+    let mut kept_speeds = band::KeptSpeeds::default();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let (a, b) = (a.min(b), a.max(b));
@@ -569,6 +574,8 @@ pub(crate) fn run_pairs(
             touch,
             &mut speeds,
             &mut flats,
+            &mut spans,
+            &mut kept_speeds,
             &mut sub,
             stop,
             &mut out,
@@ -1054,15 +1061,20 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
 /// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face
 /// and by whether it is read on a procedural face's definition (the bands, module doc,
-/// "Procedural faces as their nets"), for the pairs after this one.
+/// "Procedural faces as their nets"), for the pairs after this one; `spans` keeps each NURBS
+/// face's whole knot spans as the crease proof reads them ([`AlongKept`]) and `kept_speeds`
+/// each face's speeds over a box as the corner holes size it ([`band::KeptSpeeds`]), likewise
+/// (row PF3162).
 #[allow(clippy::too_many_arguments)]
-fn pair(
-    body: &Brep,
-    a: Face<'_>,
-    b: Face<'_>,
+fn pair<'b>(
+    body: &'b Brep,
+    a: Face<'b>,
+    b: Face<'b>,
     touch: bool,
     speeds: &mut BTreeMap<(FaceId, bool), Option<band::AxisSpeeds>>,
     flats: &mut BTreeMap<(FaceId, Read), Option<Surface>>,
+    spans: &mut BTreeMap<FaceId, AlongKept<'b>>,
+    kept_speeds: &mut band::KeptSpeeds,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -1208,7 +1220,7 @@ fn pair(
     let mut creased = false;
     if band::crease::across_the_box([a, b], &shared, allowed) {
         creased = true;
-        if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, budget) {
+        if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, spans, budget) {
             return Ok(());
         }
     }
@@ -1603,8 +1615,8 @@ fn pair(
             // not found (row `PF2715`: a short edge of the other face's at the vertex lies in
             // the ball whole, and its passage is not read).
             let found = [
-                corner::hole(a, charted[0], ea, k.vertex, at, r, &towards[0]),
-                corner::hole(b, charted[1], eb, k.vertex, at, r, &towards[1]),
+                corner::hole(a, charted[0], ea, k.vertex, at, r, &towards[0], kept_speeds),
+                corner::hole(b, charted[1], eb, k.vertex, at, r, &towards[1], kept_speeds),
             ];
             if found.iter().all(Option::is_none) {
                 continue;
@@ -1639,7 +1651,7 @@ fn pair(
                     // a face that is not (11429 call 6's revolved face on its axis against a
                     // plane), the strip changed the asks and two pairs were refused.
                     if poles() {
-                        hs.extend(corner::pole_holes(f, s, uv, k.vertex, at, r));
+                        hs.extend(corner::pole_holes(f, s, uv, k.vertex, at, r, kept_speeds));
                     }
                 }
                 hs.extend(run);
@@ -1687,7 +1699,7 @@ fn pair(
             // The crease proof where it was not tried before the strips (above).
             if !creased {
                 creased = true;
-                if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, budget) {
+                if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, spans, budget) {
                     return Ok(());
                 }
             }

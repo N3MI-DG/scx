@@ -16,6 +16,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::jet::SurfaceJet;
+use std::collections::BTreeMap;
 
 use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
@@ -931,6 +932,88 @@ impl AlongForm<'_> {
             Self::Kind(..) => None,
         }
     }
+}
+
+/// [`Surface::along`] over many boxes of one surface, along any directions (a proof's cells,
+/// halved in turn, against each plane the face is paired with): each whole knot span of a
+/// NURBS surface that a box covers is kept as its [`AlongPart`]s ([`patch_form`]'s, with the
+/// direction left out), so a span two boxes share is enclosed once. A part cut by a box's
+/// side is worked out each time and not kept. [`AlongPart::along`] is [`patch_along`]'s
+/// range bit for bit and the hull over the parts is the same min and max, so every answer
+/// is [`Surface::along`]'s, bit for bit; any other kind is asked each time.
+///
+/// **Cost.** One lookup a whole span, against [`whole_and_middle`]'s expansion a span: a
+/// box covering `k` spans asks about all of them, and its halves ask the same ones again.
+/// Memory: the whole spans asked, a few hundred bytes each, at most the net's span count.
+#[derive(Debug)]
+pub struct AlongKept<'s> {
+    surface: &'s Surface,
+    spans: BTreeMap<[usize; 2], Option<Vec<AlongPart>>>,
+}
+
+impl<'s> AlongKept<'s> {
+    /// `surface`, nothing kept yet.
+    #[must_use]
+    pub const fn new(surface: &'s Surface) -> Self {
+        Self {
+            surface,
+            spans: BTreeMap::new(),
+        }
+    }
+
+    /// [`Surface::along`] along `dir` over `uv`, the same bits.
+    pub fn along(&mut self, dir: Vec3, uv: Extent2d) -> Option<Along> {
+        let d = [Ivl::from(dir.x), Ivl::from(dir.y), Ivl::from(dir.z)];
+        match self.surface {
+            Surface::Nurbs(n) => kept_nurbs_along(n, d, uv, &mut self.spans),
+            s => s.along_d(d, uv),
+        }
+    }
+}
+
+/// [`nurbs_along`] with each whole knot span read from `spans` ([`AlongKept`]).
+fn kept_nurbs_along(
+    n: &NurbsSurface<3>,
+    d: [Ivl; 3],
+    uv: Extent2d,
+    spans: &mut BTreeMap<[usize; 2], Option<Vec<AlongPart>>>,
+) -> Option<Along> {
+    if let Some(dom) = nurbs_domain(n)
+        && let Periods::Over(r) =
+            over_periods(dom, uv, |e| kept_nurbs_along(n, d, e, spans), Along::hull)
+    {
+        return r;
+    }
+    let ku = n.knot_vector(ParamAxis::U);
+    let kv = n.knot_vector(ParamAxis::V);
+    let us = knot_parts(ku, uv.min().x, uv.max().x)?;
+    let vs = knot_parts(kv, uv.min().y, uv.max().y)?;
+    // Whether `(a, b)` is the whole span `s` of `k`.
+    let whole = |k: &KnotVector, a: f64, b: f64, s: usize| {
+        let kn = k.knots();
+        kn.get(s) == Some(&a) && kn.get(s + 1) == Some(&b)
+    };
+    let mut out: Option<Along> = None;
+    for &(u0, u1, su) in &us {
+        for &(v0, v1, sv) in &vs {
+            let uv = [Ivl::new(u0, u1), Ivl::new(v0, v1)];
+            let r = if whole(ku, u0, u1, su) && whole(kv, v0, v1, sv) {
+                let parts = spans.entry([su, sv]).or_insert_with(|| {
+                    let mut parts = Vec::new();
+                    patch_form(n, [su, sv], uv, BISECT, &mut parts).map(|()| parts)
+                });
+                parts
+                    .as_ref()?
+                    .iter()
+                    .map(|p| p.along_d(d))
+                    .reduce(Along::hull)?
+            } else {
+                patch_along(n, d, [su, sv], uv, BISECT)?
+            };
+            out = Some(out.map_or(r, |o| o.hull(r)));
+        }
+    }
+    out
 }
 
 /// [`nurbs_along`]'s parts with the direction left out, in its order.
@@ -2368,6 +2451,78 @@ mod tests {
         assert!(form.single().is_none());
         for d in dirs {
             assert_eq!(form.along(d), analytic.along(d, e));
+        }
+    }
+
+    /// The kept whole spans give the bits of [`Surface::along`] over every box, asked first
+    /// and asked again from what is kept (row PF3162): a dense net's halved cells, boxes cut
+    /// across its knots and along them, a rational net within one span, an analytic kind.
+    #[test]
+    fn kept_spans_give_the_bits_of_along() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let knots =
+            |p: usize, k: &[f64]| KnotVector::new(p, k.to_vec()).unwrap_or_else(|e| panic!("{e}"));
+        let (nu, nv) = (7u32, 6u32);
+        let pts = (0..nu)
+            .flat_map(|i| {
+                (0..nv).map(move |j| {
+                    let (x, y) = (f64::from(i), f64::from(j));
+                    [x, y, 0.3 * x * y - 0.1 * y * y + 0.05 * x]
+                })
+            })
+            .collect();
+        let dense: Surface = Arc::new(
+            NurbsSurface::new(
+                knots(2, &[0.0, 0.0, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.0, 1.0]),
+                knots(3, &[0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0]),
+                Net::new(nu as usize, nv as usize, pts).unwrap_or_else(|e| panic!("{e}")),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .into();
+        let t =
+            Torus::new(frame(), mm(3.0), mm(1.0), Sense::Forward).unwrap_or_else(|e| panic!("{e}"));
+        let rational: Surface = Arc::new(
+            t.to_nurbs(&uv(0.0, 0.0, 1.0, 1.0))
+                .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .into();
+        let analytic = Surface::from(t);
+        let dirs = [
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.3, -0.5, 0.8),
+            Vec3::new(-2.0, 0.25, 0.1),
+        ];
+        // The unit box halved four times either way, then boxes off the knots.
+        let mut boxes = vec![uv(0.0, 0.0, 1.0, 1.0)];
+        for k in 0..4u32 {
+            let n = 1u32 << k;
+            let w = 1.0 / f64::from(n);
+            for i in 0..n {
+                for j in 0..n {
+                    let (a, b) = (f64::from(i) * w, f64::from(j) * w);
+                    boxes.push(uv(a, b, a + w, b + w));
+                }
+            }
+        }
+        boxes.extend([
+            uv(0.1, 0.05, 0.9, 0.95),
+            uv(0.2, 0.3, 0.6, 0.7),
+            uv(0.25, 0.0, 0.25, 1.0),
+            uv(0.41, 0.31, 0.43, 0.33),
+        ]);
+        for s in [&dense, &rational, &analytic] {
+            // One keeper for every direction, as a face is kept across its pairs.
+            let mut kept = AlongKept::new(s);
+            for d in dirs {
+                for _ in 0..2 {
+                    for &e in &boxes {
+                        assert_eq!(kept.along(d, e), s.along(d, e), "{e:?} along {d:?}");
+                    }
+                }
+            }
         }
     }
 
