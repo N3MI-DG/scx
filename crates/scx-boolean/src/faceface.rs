@@ -6395,7 +6395,10 @@ fn stretch(
     });
     // Between two crossings the edge is proved to make with the other surface, the edge is
     // inside it, not along it: the piece is dropped with no stretch (PF2234).
-    if t.is_some_and(|t| inside_between_crossings(line, t, other.face.surface(), reach)) {
+    if let Some(w) = t
+        && (inside_between_crossings(line, w, other.face.surface(), reach)
+            || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
+    {
         return Ok(None);
     }
     Ok(t.map(|t| Span {
@@ -6520,7 +6523,11 @@ fn crossing_runs(
                     // parting of one and a half zones (a shank 1.5e-5 off its hole).
                     // A window between two crossings the edge is proved to make with the
                     // surface is inside it, not on it (PF2234).
-                    if inside_between_crossings(curve, over, other.face.surface(), reach) {
+                    if inside_between_crossings(curve, over, other.face.surface(), reach)
+                        || net_inside_between_crossings(
+                            other, curve, *interval, over, reach, budget, stop,
+                        )?
+                    {
                         continue;
                     }
                     let mid = curve.point(over.mid());
@@ -7042,6 +7049,50 @@ fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> 
     between && depth_in_cylinder(o + d * mid, c, z, r).lo > reach
 }
 
+/// PF3434: [`inside_between_crossings`] for a line edge `e` (over `interval`) against a
+/// NURBS face `other`: the stretch `t` lies between the two crossings
+/// [`net_line_crossings`] proves either side of its middle, farther apart than `reach`
+/// (two places, not one point), each end of `t` between them or within `reach` of one. A
+/// plate's end edge dipping 1e-9..1e-5 into a weld tack's ellipsoid between crossings
+/// 1.8e-4..5.6e-3 apart does not lie on it. `false` for any other curve or surface.
+// perf: as [`net_line_crossings`], per small-angle window or stretch of a line on a NURBS
+// face.
+fn net_inside_between_crossings(
+    other: Of<'_>,
+    e: &Curve,
+    interval: Extent1d,
+    t: Extent1d,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Curve::Line(l), Surface::Nurbs(_)) = (e, other.face.surface()) else {
+        return Ok(false);
+    };
+    let Some([x, y]) = net_line_crossings(
+        l,
+        interval,
+        other.face.surface(),
+        t.mid(),
+        reach,
+        budget,
+        stop,
+    )
+    .map_err(|x| {
+        BooleanError::of_surface(
+            x,
+            other.side.operand(),
+            other.face.id(),
+            crate::error::NurbsSite::EdgeSurface,
+        )
+    })?
+    else {
+        return Ok(false);
+    };
+    let slack = reach / l.direction().length();
+    Ok(x.t - slack <= t.min() && t.max() <= y.t + slack)
+}
+
 /// How far `p` stands inside the cylinder of axis point `c`, axis direction `z` and radius
 /// `r` (negative outside), enclosed: `r` less its distance from the axis, taken square to the
 /// axis in intervals as [`line_cylinder_roots`] takes it.
@@ -7098,6 +7149,82 @@ pub(crate) fn proved_crossings(
     let inside = Extent1d::new(at, at).is_some_and(|x| inside_between_crossings(e, x, s, reach))
         && ts.iter().all(|&t| interval.min() < t && t < interval.max());
     inside.then_some(ts)
+}
+
+/// PF3434: the two crossings of the line `l` with the NURBS surface `s` either side of its
+/// nearest approach at `t0`, where the line dips into the net by less than `reach` and the
+/// intersector reads one tangent touch there: each crossing proved by Krawczyk's test
+/// ([`scx_surface::net_crossing`]), both inside `interval`, their places (less each one's
+/// bound) farther apart than `reach` (two places, not one point: the pin's PF2234 reading,
+/// as [`proved_crossings`] reads a sphere). A weld tack's ellipsoid tip 1e-9..1e-5 past a
+/// plate's end edge crosses that edge at two points 1.8e-4..5.6e-3 apart.
+///
+/// The solve's starts come from the net's second-order shape at the foot of `l(t0)`: the
+/// line's height off the tangent plane against the normal curvature along it, the two
+/// roots of that quadratic, each start's `uv` the foot's moved by the line's tangential
+/// step. The starts only seed the solve; each answer is the proved root. `None` where `s`
+/// is no NURBS surface, the quadratic has no two real roots, either solve does not prove
+/// its root, or the two are one place.
+// perf: one certified foot, one jet and normal curvature, and two Newton + Krawczyk solves
+// per tangent hit of a line on a NURBS face.
+pub(crate) fn net_line_crossings(
+    l: &scx_curve::Line,
+    interval: Extent1d,
+    s: &Surface,
+    t0: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[scx_surface::NetCrossing; 2]>, scx_surface::SurfaceError> {
+    let Surface::Nurbs(net) = s else {
+        return Ok(None);
+    };
+    let above = [Approach::Above; 2];
+    let p0 = l.point(t0);
+    let uv0 = s.invert(p0, None, None, budget, stop)?.into_foot().at;
+    let Some(n) = s
+        .normal(uv0, above)
+        .map(scx_num::vector3d::UnitVec3::as_vec)
+    else {
+        return Ok(None);
+    };
+    let jet = s.jet::<1>(uv0, above);
+    let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+        return Ok(None);
+    };
+    let d = l.direction();
+    let (d0, dn) = ((p0 - s.point(uv0)).dot(n), d.dot(n));
+    let flat = d - n * dn;
+    let Some(bend) = s.normal_curvature(uv0, above, flat) else {
+        return Ok(None);
+    };
+    // Height of the net off its tangent plane a tangential step `x` away, k |x|^2 / 2, met by
+    // the line's d0 + dn tau: a tau^2 - dn tau - d0 = 0.
+    let a = 0.5 * bend.along * flat.dot(flat);
+    let disc = dn * dn + 4.0 * a * d0;
+    // NaN or not positive: no two real roots
+    if a == 0.0 || disc.is_nan() || disc <= 0.0 {
+        return Ok(None);
+    }
+    let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+    let det = e * g - f * f;
+    let (fa, fb) = (su.dot(flat), sv.dot(flat));
+    let (w1, w2) = ((g * fa - f * fb) / det, (e * fb - f * fa) / det);
+    let root = disc.sqrt();
+    let curve = Curve::Line(*l);
+    let solve = |tau: f64| {
+        let uv = Point2::new(uv0.x + w1 * tau, uv0.y + w2 * tau);
+        scx_surface::net_crossing(&curve, interval, net, t0 + tau, uv)
+    };
+    let (Some(x), Some(y)) = (
+        solve((dn - root) / (2.0 * a)),
+        solve((dn + root) / (2.0 * a)),
+    ) else {
+        return Ok(None);
+    };
+    let (x, y) = if x.t <= y.t { (x, y) } else { (y, x) };
+    let apart = x.point.distance(y.point) - x.bound - y.bound;
+    Ok((x.t < y.t && apart > reach).then_some([x, y]))
 }
 
 /// The crossings of the line edge `e` over `interval` with the cylinder `k` where the edge's

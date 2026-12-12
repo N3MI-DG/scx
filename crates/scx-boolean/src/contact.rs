@@ -2546,9 +2546,48 @@ fn ef(
         }
         crate::faceface::proved_cylinder_crossings(l, *interval, k, t, reach)
     };
+    // PF3434: the same for a line on a NURBS face (not read as an analytic kind): the two
+    // crossings either side of the tangent hit, each proved by the curve-net solve
+    // ([`crate::faceface::net_line_crossings`]), farther apart than the reach.
+    let mut net_crossings: Vec<(f64, [scx_surface::NetCrossing; 2])> = Vec::new();
+    if let (Curve::Line(l), Surface::Nurbs(_), false) = (curve, fc.surface(), is_read) {
+        for h in &hits {
+            if let CurveSurfaceHit::Point {
+                t,
+                contact: HitContact::Tangent,
+                ..
+            } = *h
+                && let Some(x) = crate::faceface::net_line_crossings(
+                    l,
+                    *interval,
+                    fc.surface(),
+                    t,
+                    reach,
+                    budget,
+                    stop,
+                )
+                .map_err(|x| BooleanError::of_surface(x, operand, f, NurbsSite::EdgeSurface))?
+            {
+                net_crossings.push((t, x));
+            }
+        }
+    }
     let hits: Vec<CurveSurfaceHit> = hits
         .into_iter()
         .flat_map(|h| match h {
+            CurveSurfaceHit::Point {
+                t,
+                contact: HitContact::Tangent,
+                ..
+            } if let Some(&(_, xs)) = net_crossings.iter().find(|(at, _)| *at == t) => xs
+                .into_iter()
+                .map(|x| CurveSurfaceHit::Point {
+                    t: x.t,
+                    uv: x.uv,
+                    point: x.point,
+                    contact: HitContact::Crossing,
+                })
+                .collect(),
             CurveSurfaceHit::Point {
                 t,
                 contact: HitContact::Tangent,

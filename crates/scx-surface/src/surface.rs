@@ -649,6 +649,31 @@ impl Surface {
         Ok(licence.unproved(inv))
     }
 
+    /// [`Self::invert`] of a NURBS surface with the gap its search certified: no point of the
+    /// surface is nearer to `p` than the foot less the gap ([`crate::nurbs_invert`]'s `eps`,
+    /// `1e-12` of the control net's diagonal plus the distance, or wider where a piece closed
+    /// at its rounding). `None` for every other kind, whose foot carries no certified gap
+    /// here.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`] for a NURBS surface.
+    pub fn invert_gapped(
+        &self,
+        p: Point3,
+        near: Option<Point2>,
+        domain: Option<&Extent2d>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Inversion<Point2>, f64)>, SurfaceError> {
+        match self {
+            Self::Nurbs(n) => {
+                nurbs_invert::invert_gapped(n, p, near, domain, 0.0, budget, stop).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Enclosures of the foot's `u` and `v` that [`Self::invert`] gives for every point
     /// within `widen` of `b` on each coordinate, rounding included, on each axis where the
     /// kind's foot parameter is affine in the point: a plane's `u` and `v`, a cylinder's

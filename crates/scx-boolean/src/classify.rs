@@ -769,12 +769,82 @@ fn point_class(
     }
     match across(ops, m, side, first, budget, stop)? {
         Some(c) => Ok(Some((c, None))),
-        None => Err(BooleanError::Refused(BooleanRefusal::ThinWall {
-            operand: side.operand(),
-            face: mine,
-            against: g,
-        })),
+        None => match exact_side(ops, side, q, mine, g, budget, stop)? {
+            Some(c) => Ok(Some((c, None))),
+            None => Err(BooleanError::Refused(BooleanRefusal::ThinWall {
+                operand: side.operand(),
+                face: mine,
+                against: g,
+            })),
+        },
     }
+}
+
+/// PF3434 (ruling 12-12, Q2): the side of the other operand's NURBS face `g` that `q` (an
+/// inside point of a piece every inside point of which `classify_point` read On `g`) stands
+/// on, where its height off `g`'s surface passes what the inputs cannot tell apart: the two
+/// faces' recorded accuracies, the rounding of copies at the operands' size, and the gap
+/// the foot's search certified ([`scx_surface::Surface::invert_gapped`], `GAP_REL` of the
+/// net's diagonal plus the distance). `On` is `classify_point`'s reading within the
+/// coincidence; a height past that sum is a proved side, not a tolerance (a weld tack's
+/// end face piece, its pole 1e-8..1e-5 past the face, 5.5e-9..7e-6 off the dome, the sum
+/// 5e-11..7e-11). `None` where `g` is no NURBS face or the height is within the sum: the
+/// piece stays unplaced ([`BooleanRefusal::ThinWall`]).
+// perf: one certified foot and one normal per piece left unplaced by every other reading.
+fn exact_side(
+    ops: Operands<'_>,
+    side: Side,
+    q: Point3,
+    mine: FaceId,
+    g: FaceId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Class>, BooleanError> {
+    let other = ops.of(side.other());
+    let (Some(gf), Some(mf)) = (other.face(g), ops.of(side).face(mine)) else {
+        return Ok(None);
+    };
+    let s = gf.surface();
+    let surface_err = |e| {
+        BooleanError::of_surface(
+            e,
+            side.other().operand(),
+            g,
+            crate::error::NurbsSite::SurfaceFoot,
+        )
+    };
+    let Some((foot, gap)) = s
+        .invert_gapped(q, None, None, budget, stop)
+        .map_err(surface_err)?
+    else {
+        return Ok(None);
+    };
+    let foot = foot.into_foot();
+    let Some(n) = s.normal(foot.at, [Approach::Above; 2]) else {
+        return Ok(None);
+    };
+    let h = (q - foot.point).dot(n.as_vec());
+    let acc = |r: Option<scx_num::units::Accuracy>| r.map_or(0.0, |a| a.length().mm());
+    let bound = acc(gf.accuracy())
+        + acc(mf.accuracy())
+        + scx_num::tol::rounding_of_copies(ops.size()).mm()
+        + gap;
+    // within the sum, or not a number: no proved side
+    if h.is_nan() || h.abs() <= bound {
+        return Ok(None);
+    }
+    let region = gf
+        .shell(if h > 0.0 {
+            FaceSide::Front
+        } else {
+            FaceSide::Back
+        })
+        .region();
+    Ok(Some(if region.is_solid() {
+        Class::In(region.id())
+    } else {
+        Class::Out(region.id())
+    }))
 }
 
 /// Whether the draft face `f` of `side` is a piece of a face stage 4 opened at a pinch with
