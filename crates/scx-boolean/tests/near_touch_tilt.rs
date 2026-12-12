@@ -286,3 +286,103 @@ fn a_cap_band_intersection_under_the_resolution_is_gone() {
         }
     }
 }
+
+/// The pin of [`pin_at`], its axis tilted `t` about the horizontal axis `az` from x rather
+/// than about x, and its cap's frame turned `spin` about the axis (cap-review-3's variants):
+/// the same cap, so the same lump, read through other frames.
+fn pin_turned(d: f64, t: f64, az: f64, spin: f64) -> Brep {
+    let (sa, ca) = fmath::sin_cos(az);
+    let z = Vec3::new(-sa * fmath::sin(t), ca * fmath::sin(t), fmath::cos(t));
+    let x0 = Vec3::new(ca, sa, 0.0);
+    let x0 = x0 - z * (x0.dot(z) / z.dot(z));
+    let x0 = x0 * (1.0 / x0.dot(x0).sqrt());
+    let y0 = z.cross(x0) * (1.0 / z.dot(z).sqrt());
+    let (ss, cs) = fmath::sin_cos(spin);
+    made::cylinder(
+        &Frame::new(Point3::new(1.5, 0.07, d - H), z, x0 * cs + y0 * ss).unwrap(),
+        Length::from_mm(R),
+        Length::from_mm(H),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// cap-review-3 F1: the cap of `d` +2.9e-6, `t` 1e-4 stands at most 9.9e-6 past the face, so
+/// its intersection is gone (as unturned), whatever the frames: the cap's frame turned 0.7
+/// rad about its axis (its disc read by its uv box over-covered it by up to 2^(1/2) off its
+/// axes, 1.28e-5, and refused `ThinnerThanResolution`), and the tilt about an axis 0.6 rad
+/// from x.
+#[test]
+fn a_turned_cap_band_intersection_under_the_resolution_is_gone() {
+    let (d, t) = (2.9e-6, 1e-4);
+    let exact = cap_lump(d, t);
+    for (az, spin) in [(0.0, 0.0), (0.0, 0.7), (0.6, 0.0)] {
+        let (a, b) = (block(), pin_turned(d, t, az, spin));
+        for (x, y, order) in [(&a, &b, "block pin"), (&b, &a, "pin block")] {
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let what = format!("az {az} spin {spin} {order}");
+            let done = boolean(x, y, BooleanOp::Intersect, &mut cx)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            crate::x::gone(&done, exact, &what);
+        }
+    }
+}
+
+/// cap-review-3 F2 and PF3331: a cap whose rim stands past the resolution beyond the band's
+/// far end (`d` +3.05e-6: 1.005e-5 at its highest; +3.2e-6: 1.02e-5; +5e-6: 1.2e-5) keeps
+/// the lens of its wall between the rim, proved off the face's plane, and the face's trace:
+/// every operation builds clean in each frame, the intersection the cap's part past the band
+/// (the band's own part is one place with the face, so within the band's area times the
+/// resolution of the closed-form lump), the subtractions the operands less exactly that, the
+/// union within the same of the summed volume less it. (Main built some of these and failed
+/// the rest; the band failed them all `Defect(Trace)`: the lens's end jets read the trace as
+/// crossing back out of its rim.)
+#[test]
+fn a_cap_band_lens_past_the_resolution_builds() {
+    let pin_volume = PI * R * R * H;
+    let slack = PI * R * R * 1e-5;
+    for d in [3.05e-6, 3.2e-6, 5e-6] {
+        let t = 1e-4;
+        let lump = cap_lump(d, t);
+        for (az, spin) in [(0.0, 0.0), (0.0, 0.7), (0.6, 0.0)] {
+            let (a, b) = (block(), pin_turned(d, t, az, spin));
+            let at = |what: &str| format!("d {d:e} az {az} spin {spin} {what}");
+            let i = built(&a, &b, BooleanOp::Intersect, &at("block and pin"));
+            let i2 = built(&b, &a, BooleanOp::Intersect, &at("pin and block"));
+            assert!(
+                i > 0.0 && (i - lump).abs() <= slack,
+                "{}: {i} against {lump}",
+                at("I")
+            );
+            assert!(
+                (i - i2).abs() <= 1e-18,
+                "{}: {i} against {i2}",
+                at("I orders")
+            );
+            let s = built(&a, &b, BooleanOp::Subtract, &at("block less pin"));
+            assert!(
+                (s + i - 16.0).abs() <= 1e-12,
+                "{}: {s}",
+                at("block less pin")
+            );
+            let s = built(&b, &a, BooleanOp::Subtract, &at("pin less block"));
+            assert!(
+                (s + i - pin_volume).abs() <= 1e-15,
+                "{}: {s}",
+                at("pin less block")
+            );
+            for (x, y, order) in [(&a, &b, "block and pin"), (&b, &a, "pin and block")] {
+                let u = built(x, y, BooleanOp::Union, &at(order));
+                let want = 16.0 + pin_volume - i;
+                assert!(
+                    (u - want).abs() <= slack,
+                    "{}: {u} against {want}",
+                    at(order)
+                );
+            }
+        }
+    }
+}

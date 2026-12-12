@@ -674,9 +674,11 @@ fn pinched_corner(
 /// lies where the two faces overlap, so inside each face: the bound of `b`'s face off `a`'s
 /// surface and that of `a`'s face off `b`'s both hold, and the smaller is taken (a plane a
 /// millionth steep under a small cube's top stands far off it at its own far corners, but
-/// not over the top, research 88 `BB1`). A planar face is bounded over the image of its uv
-/// box, a parallelogram in its plane holding the face (an affine map); any other over its
-/// box, which its records grow (a plane's heights over that would count the growth as film).
+/// not over the top, research 88 `BB1`). Two planes: the face's boundary heights
+/// ([`plane_heights`]), exact for lines and arcs; failing that a planar face is bounded over
+/// the image of its uv box, a parallelogram in its plane holding the face (an affine map); any
+/// other over its box, which its records grow (a plane's heights over that would count the
+/// growth as film).
 ///
 /// `side`, for two planes: the direction from `a`'s surface toward `b`'s where the solid lies,
 /// where it lies on one side of their crossing only. Between two planes the cell between them
@@ -699,6 +701,18 @@ fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<Vec3>) -> f
         _ => face.bounding_box(),
     };
     let off = |on: scx_brep::Face<'_>, of: scx_brep::Face<'_>, toward: Option<Vec3>| {
+        // Two planes: `of`'s face read by its boundary (an affine height is largest on it),
+        // not by its uv box, whose image over-covers a disc by up to 2^(1/2) off its axes
+        // (cap-review-3: a cap turned 0.7 rad about its axis read 1.28e-5 deep for a lump
+        // 9.9e-6 deep). Any other boundary falls back to the box.
+        // perf: one boundary walk per planar face of a coincident plane pair.
+        if let (Surface::Plane(p), Surface::Plane(_)) = (on.surface(), of.surface())
+            && let Some(h) =
+                plane_heights(p.frame().origin(), p.frame().z().as_vec(), face_edges(of))
+        {
+            let n = p.frame().z().as_vec();
+            return one_side(h.lo, h.hi, toward.map(|u| u.dot(n))) + 4.0 * h.rounding();
+        }
         within(of)
             .and_then(|x| film_bound(on.surface(), of.surface(), &x, toward))
             .map_or(f64::INFINITY, |f| f.bound)
@@ -1148,6 +1162,24 @@ fn line_bend(
     bend * half * half / 8.0 * (1.0 + 4.0 * EPS_REL)
 }
 
+/// The edges bounding the face `f`, each `None` where it has no shape.
+fn face_edges(f: scx_brep::Face<'_>) -> impl Iterator<Item = Option<&EdgeShape>> {
+    f.loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(|u| Some(u.edge().shape()))
+}
+
+/// The most of the heights `[lo, hi]` over a plane on the side `w` (the sign of a direction's
+/// component along its normal), none where they lie wholly on the other; without a side, the
+/// largest either way ([`pair_depth`], [`film_bound`]).
+fn one_side(lo: f64, hi: f64, w: Option<f64>) -> f64 {
+    match w {
+        Some(w) if w > 0.0 => hi.max(0.0),
+        Some(w) if w < 0.0 => (-lo).max(0.0),
+        _ => lo.abs().max(hi.abs()),
+    }
+}
+
 /// The refusal of a wall pinched to an edge of four fins, or of a solid not proved thinner
 /// than the resolution, at `faces` (`a`'s face, then `b`'s).
 fn thinner(faces: [FaceId; 2]) -> BooleanError {
@@ -1333,11 +1365,7 @@ fn dipped_corner(
 /// past the zone (nothing at or above the resolution is removed, Brett's sub-resolution
 /// ruling (e)), and for any other surface or edge.
 fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
-    let edges = f
-        .loops()
-        .flat_map(scx_brep::Loop::uses)
-        .map(|u| Some(u.edge().shape()));
-    plane_off(of, f.surface(), edges, zone, false)
+    plane_off(of, f.surface(), face_edges(f), zone)
 }
 
 /// [`within_plane`] for a face of the Boolean's draft (a piece the selection drops,
@@ -1379,16 +1407,45 @@ fn plane_off<'e>(
     let Surface::Plane(p) = of else {
         return None;
     };
-    match surface {
-        Surface::Plane(_) => {}
-        Surface::Cylinder(_) | Surface::Cone(_) if wide => {}
-        _ => return None,
+    let h = plane_heights(p.frame().origin(), p.frame().z().as_vec(), edges)?;
+    // The corners' heights are each a few roundings at the coordinates' magnitude.
+    let bound = one_side(h.lo, h.hi, None) + h.rounding();
+    (bound < zone).then_some(bound)
+}
+
+/// The heights over a plane of a planar region's boundary ([`plane_heights`]), and the
+/// coordinates' largest magnitude there (what their rounding scales with).
+pub(crate) struct Heights {
+    pub(crate) lo: f64,
+    pub(crate) hi: f64,
+    reach: f64,
+}
+
+impl Heights {
+    /// The heights' rounding: a few units in the last place at the coordinates' magnitude.
+    pub(crate) fn rounding(&self) -> f64 {
+        COORD_ROUNDINGS * f64::EPSILON * self.reach
     }
-    let (n, o) = (p.frame().z().as_vec(), p.frame().origin());
-    let (mut far, mut reach) = (0.0_f64, 0.0_f64);
-    let mut read = |q: Point3| {
-        far = far.max((q - o).dot(n).abs());
-        reach = reach.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
+}
+
+/// The lowest and highest heights over the plane through `o` square to the unit `n` of the
+/// boundary `edges` of a planar region (or of any one edge's piece), read exactly: a line's at its ends (a straight NURBS curve too,
+/// [`scx_curve::Curve::as_line`]), a circle's arc at its ends and at the circle's highest and
+/// lowest points where they lie on it. A height over a plane is affine on a planar region, so
+/// these bound it over the whole region. `None` for any other edge, or none.
+pub(crate) fn plane_heights<'e>(
+    o: Point3,
+    n: Vec3,
+    edges: impl Iterator<Item = Option<&'e EdgeShape>>,
+) -> Option<Heights> {
+    let mut h = Heights {
+        lo: f64::INFINITY,
+        hi: f64::NEG_INFINITY,
+        reach: 0.0,
+    };
+    let at = |h: &mut Heights, q: f64| {
+        h.lo = h.lo.min(q);
+        h.hi = h.hi.max(q);
     };
     for shape in edges {
         let Some(EdgeShape::Curve { curve, interval }) = shape else {
@@ -1396,10 +1453,10 @@ fn plane_off<'e>(
         };
         let ends = [interval.min(), interval.max()];
         // An arc (a cap's rim, PF3261/PF3262): its height over the plane is `h(t) = A +
-        // B cos t + C sin t`, so its largest over the arc is at an end or at the circle's
+        // B cos t + C sin t`, so its extremes over the arc are at an end or at the circle's
         // highest or lowest point, `A +- (B^2 + C^2)^(1/2)` at `atan2(C, B)` and half a turn
         // on, where that angle lies on the arc (with its rounding).
-        // perf: one atan2 per arc of a dropped plane piece.
+        // perf: one atan2 per arc.
         if let scx_curve::Curve::Circle(k) = curve {
             let f = k.frame();
             let r = k.radius().mm();
@@ -1412,31 +1469,31 @@ fn plane_off<'e>(
             let top = scx_num::fmath::atan2(c, b);
             let turn = core::f64::consts::TAU;
             let slack = 4.0 * f64::EPSILON * ends[0].abs().max(ends[1].abs()).max(turn);
-            for (t, h) in [(top, a + swing), (top + core::f64::consts::PI, a - swing)] {
+            for (t, y) in [(top, a + swing), (top + core::f64::consts::PI, a - swing)] {
                 let k = ((ends[0] - slack - t) / turn).ceil();
                 if t + turn * k <= ends[1] + slack {
-                    far = far.max(h.abs());
+                    at(&mut h, y);
                 }
             }
             let mid = f.origin();
-            reach = reach.max(mid.x.abs().max(mid.y.abs()).max(mid.z.abs()) + r);
+            h.reach = h
+                .reach
+                .max(mid.x.abs().max(mid.y.abs()).max(mid.z.abs()) + r);
             for t in ends {
                 let q = k.point(t);
-                far = far.max((q - o).dot(n).abs());
-                reach = reach.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
+                at(&mut h, (q - o).dot(n));
+                h.reach = h.reach.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
             }
             continue;
         }
         let line = curve.as_line()?;
         for t in ends {
             let q = line.point(t);
-            far = far.max((q - o).dot(n).abs());
-            reach = reach.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
+            at(&mut h, (q - o).dot(n));
+            h.reach = h.reach.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
         }
     }
-    // The corners' heights are each a few roundings at the coordinates' magnitude.
-    let bound = far + COORD_ROUNDINGS * f64::EPSILON * reach;
-    (bound < zone).then_some(bound)
+    (h.lo <= h.hi).then_some(h)
 }
 
 /// Below this offset of two feet along a normal is their rounding: a few units in the last
@@ -2356,11 +2413,7 @@ fn film_bound(
             let (lo, hi) = height(o, n);
             // One side only (`toward`, [`pair_depth`]): the heights on that side of `a`'s
             // plane, none where `within` lies wholly on the other.
-            let far = match toward.map(|u| u.dot(n)) {
-                Some(w) if w > 0.0 => hi.max(0.0),
-                Some(w) if w < 0.0 => (-lo).max(0.0),
-                _ => lo.abs().max(hi.abs()),
-            };
+            let far = one_side(lo, hi, toward.map(|u| u.dot(n)));
             Some(FilmBound {
                 bound: far + rounding,
                 rounding,

@@ -2326,6 +2326,7 @@ impl Build<'_> {
                         zone,
                         &|x, out, d, within| self.chord_at(x, out, d, within),
                         &|p, q| self.crevice_walls(p, q),
+                        &|x, r| self.lens_apart(x, r, zone),
                     ),
                     (None, Some(fan)) => fan_next(halves, h, cand, &lead, &trail, fan),
                     (None, None) => None,
@@ -2391,6 +2392,58 @@ impl Build<'_> {
                 _ => false,
             })
         })
+    }
+
+    /// Where the half-edges `x` and `r` join the same two vertices along two edges (the two
+    /// bound a lens) and one of the two is proved wholly off the plane the other lies in,
+    /// reaching past the zone there, so that they cannot meet between their ends (a rim past
+    /// a plane band, PF3331: its ends on the band's end lines, within rounding of the zone off
+    /// the other face's plane, its middle past it):
+    /// `x`'s point and `r`'s at their middles, from `x`'s start, where [`next`] reads the lens's
+    /// side. The plane is a circle's or an ellipse's own (exact); the height a line's or an
+    /// arc's ([`crate::guard::plane_heights`], exact, with its rounding). `None` otherwise.
+    // perf: two closed-form height reads per lens tie at a vertex.
+    fn lens_apart(&self, x: &Half, r: &Half, zone: f64) -> Middles {
+        let ends = |h: &Half| (h.from.min(h.to), h.from.max(h.to));
+        if x.from == x.to || ends(x) != ends(r) || x.edge == r.edge {
+            return None;
+        }
+        let (gx, gr) = (self.geometry(x.edge)?, self.geometry(r.edge)?);
+        let plane = |g: &EdgeGeom| match &g.shape {
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            } => Some(*c.frame()),
+            EdgeShape::Curve {
+                curve: Curve::Ellipse(e),
+                ..
+            } => Some(*e.frame()),
+            _ => None,
+        };
+        let past = |on: &EdgeGeom, g: &EdgeGeom| {
+            plane(on).and_then(|f| {
+                let h = crate::guard::plane_heights(
+                    f.origin(),
+                    f.z().as_vec(),
+                    core::iter::once(Some(&g.shape)),
+                )?;
+                let rounding = h.rounding();
+                // Wholly on one side, past rounding (it cannot meet the plane, so neither
+                // the curve in it), and reaching past the zone: past the band.
+                Some((h.lo > rounding && h.hi >= zone) || (h.hi < -rounding && h.lo <= -zone))
+            }) == Some(true)
+        };
+        if !past(gx, gr) && !past(gr, gx) {
+            return None;
+        }
+        let middle = |g: &EdgeGeom| match &g.shape {
+            EdgeShape::Curve { curve, interval } => {
+                Some(curve.point(0.5 * (interval.min() + interval.max())))
+            }
+            EdgeShape::Collapsed => None,
+        };
+        let end = self.draft.vertex(x.from)?.point();
+        Some((middle(gx)? - end, middle(gr)? - end))
     }
 
     /// The end of half-edge `h` (its `from` when `out`, else its `to`), and from it to the
@@ -2847,6 +2900,10 @@ fn pinched_cycles(halves: &[Half], pinches: &BTreeSet<VertexId>) -> Option<Vec<V
     path.is_empty().then_some(cycles)
 }
 
+/// Two half-edges' middles, from the first's start, where [`Build::lens_apart`] proves their
+/// lens's side is read there.
+type Middles = Option<(Vec3, Vec3)>;
+
 /// The best candidate so far in [`next`]: its index, angle, curvature (if defined), chord
 /// angle (once a tie has asked for it) and slack.
 type Best = (usize, f64, Option<f64>, Option<f64>, f64);
@@ -2892,6 +2949,7 @@ fn next(
     zone: f64,
     chord_at: &dyn Fn(&Half, bool, f64, f64) -> Chord,
     crevice_walls: &dyn Fn(EdgeId, EdgeId) -> bool,
+    lens_apart: &dyn Fn(&Half, &Half) -> Middles,
 ) -> Option<usize> {
     let at = halves.get(h)?;
     // Whether `x` (leaving here) stands counter-clockwise of the curve `r_edge` (its own
@@ -2969,10 +3027,16 @@ fn next(
         let tie = TIE + at.back_slack + x.out_slack;
         // Along the way back, the tangent decides nothing: the sign of `k_back - k_out`
         // (else the chord) says on which side of it the candidate leaves.
-        let tan = if tan < tie
+        let tied = tan < tie
             || tan > TAU - tie
-            || lens_touch(tan.min(TAU - tan), back_turn, out_turn, zone)
-        {
+            || lens_touch(tan.min(TAU - tan), back_turn, out_turn, zone);
+        // A lens whose curves are proved apart between its ends (PF3331): its side is the
+        // one its middles stand on, not the end jets' (whose curvatures read it as a touch
+        // that crosses back, putting the trace outside its rim).
+        let apart = if tied { lens_apart(x, at) } else { None };
+        let tan = if let Some((xs, rs)) = apart {
+            clockwise(n, rs, xs).unwrap_or(TAU)
+        } else if tied {
             match back_turn.zip(out_turn) {
                 Some((b, o)) if !turn_tie(b, o) && b > o => 0.0,
                 Some((b, o)) if !turn_tie(b, o) => TAU,
@@ -3003,22 +3067,29 @@ fn next(
                 if (tan - bt).abs() < TIE + x.out_slack + bs
                     || lens_touch(tan - bt, out_turn, bo, zone) =>
             {
-                match (out_turn, bo) {
-                    (Some(o), Some(bo)) if !turn_tie(o, bo) => o > bo,
-                    _ => {
-                        let b = halves.get(bi)?;
-                        if let Some((xs, bs)) = parted((x, true), (b, true)) {
-                            let r = way_back();
-                            clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
-                        } else {
-                            let bc = match bc {
-                                Some(v) => v,
-                                None => chord_of(b),
-                            };
-                            if let Some((_, _, _, slot, _)) = best.as_mut() {
-                                *slot = Some(bc);
+                let b = halves.get(bi)?;
+                // Two candidates bounding a lens proved apart (PF3331): by their middles.
+                if let Some((xs, bs)) = lens_apart(x, b) {
+                    let r = way_back();
+                    clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
+                } else {
+                    match (out_turn, bo) {
+                        (Some(o), Some(bo)) if !turn_tie(o, bo) => o > bo,
+                        _ => {
+                            if let Some((xs, bs)) = parted((x, true), (b, true)) {
+                                let r = way_back();
+                                clockwise(n, r, xs).unwrap_or(TAU)
+                                    < clockwise(n, r, bs).unwrap_or(TAU)
+                            } else {
+                                let bc = match bc {
+                                    Some(v) => v,
+                                    None => chord_of(b),
+                                };
+                                if let Some((_, _, _, slot, _)) = best.as_mut() {
+                                    *slot = Some(bc);
+                                }
+                                *chord.get_or_insert_with(|| chord_of(x)) < bc
                             }
-                            *chord.get_or_insert_with(|| chord_of(x)) < bc
                         }
                     }
                 }
