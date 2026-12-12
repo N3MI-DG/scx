@@ -97540,3 +97540,72 @@ plane-cylinder pair at its tangent answer re-expects ten PF2957 tests to D5 and 
 its seam-at-the-chord-end unions `NonManifold` (alpha 1e-3, r 12.5, seam +-1e-3), a built case
 refused. The kind of each held pair is now recorded (`FaceFace::held_crevices`), so PF3404 is a
 one-line gate once that build is fixed.
+
+## PF3404 as built (12-12, crevice-join-2): a free cylinder's crevice along a plane keeps its line
+
+PF3356's sole-link rule now reads plane-cylinder crevices as well as two cylinders'.
+`mouth::open` holds every crevice pair at its tangent answer (`held = crevice ||
+exact_line_touch`). `sole_links` then decides on the first pass's arrangement. A free cylinder
+lying on or beside a block face, the touch line the only link between the two, builds two solids
+sharing an edge of four fins (D5, valid under `Contacts::Radial`, nothing removed). A cylinder
+also joined to the block elsewhere still has its crevice closed (Q4-A; new test below). An
+overlap inside the coincidence is a line touch by the 12-12 depth ruling (6.25e-6 at alpha 1e-3
+on r 12.5; the 1e-5 sinks and the -1e-5 gaps here sit within the coincidence too), so the same
+rule applies to it. This is the two-cylinder precedent (`line_join::two_free_cylinders_*`, g -1e-5
+to 9e-6).
+
+The seam on the chord end (`strip_plane_cylinder`, alpha 1e-3, r 12.5, seam +-1e-3). With the
+pair held, these unions refused `NonManifold` at the chord-end edge. The refusal came from
+`sole_links`'s radial order, not the build. At that edge the cylinder's and the block face's strip
+pieces (one place, PF2751, never kept) tie with each other. Only two kept fins remain, and two
+fins bound the same two sectors in either order. So `sole_links` now reads the radial order only
+where three or more of a line's fins are kept. That is less work than before (no order read for
+two fins), and the order is still refused where three or more kept fins tie. These unions now
+build one valid manifold solid. They are not D5: `classify::strips` reads the cap as one place,
+so the walls join along both chords, as on main. At seam 0, 3 alpha and pi the same union is D5.
+The D5 form at a chord-end seam needs the seam's lying edge not to split the touch into two chord
+lines and a strip. That is a classify/imprint change, owed as PF3445 (S). A trial that made
+`sole_links` treat a strip's sector as no material (radial order without the strip's second piece)
+named the lines, but the build still made one solid through the strip, so it was dropped. The test
+now asserts the shape of every thin union: D5 off the chord ends, one solid on them.
+
+Tests re-expected from one solid (crevice closed) to D5 (each a free solid whose line is the sole
+link, checked by connectivity: nothing else joins the two operands): `line_join`
+`a_free_cylinder_within_the_resolution_of_a_face_shares_its_line` (was
+`a_cylinder_within_the_resolution_of_a_face_joins_it_into_one_solid`),
+`a_cylinder_overhanging_a_face_within_the_resolution_shares_its_line` (was `..._joins_it_into_one_solid`),
+`a_free_cylinder_a_hair_under_the_resolution_off_a_face_keeps_its_line` (was
+`a_cylinder_a_hair_under_the_resolution_off_a_face_joins_it_or_keeps_its_line`); `ops_cases`
+`a_cylinder_sunk_a_hair_into_a_flat_face_joins_it` (d 1e-6, 5e-6, 1e-5; 2e-5 still one solid),
+`a_large_cylinder_resting_on_a_block_edge_unites_to_one_solid` and `_whole` (names kept: the
+81 inventory and pin-case data cite them); `drum`
+`a_boss_whose_flat_end_touches_the_drum_along_a_line_shares_it_wherever_the_seam_lies` and
+`a_block_touching_a_cylinder_along_its_whole_seam_shares_its_line` (renamed from `..._joins_it...`);
+`radial_tie` `a_block_tangent_to_a_cylinder_within_the_resolution_keeps_its_order_round_their_line_edge`
+(was `..._joins_it`; it now also asserts the check finds the four-fin order kept, as before
+PF2957); `tests::tangent::a_cylinder_lying_on_a_box_touches_its_top_along_a_ruling_inside_it`.
+New: `line_join::a_cylinder_beside_a_face_joined_elsewhere_closes_its_crevice`. A post through
+the block and the cylinder's side means the line is no sole link. The result is one solid with the
+crevice closed and recorded, for g -5e-6, 0 and 5e-6, in both orders. No test removed. The pin
+builds two solids sharing nothing on these (docs/12 near-touch-union-two-lumps).
+
+Costs (instructions:u, op only = one union, run minus load, best of 3, one pinned core, one host;
+scx test binaries with debug assertions off; base = PF3407's tip ab96671b70; the pin's release
+probe, one call per process):
+
+| case | base | branch | pin |
+|---|---|---|---|
+| cylinder r 5 beside a block face, g 0 | 15.12M (1 solid, closed) | 3.31M (D5; 0.03x the pin) | 99.49M |
+| the same, g -5e-6 | 15.53M (closed) | 3.48M (D5; 0.04x) | 99.29M |
+| strip alpha 1e-3 r 12.5, seam 0 | 11.45M (closed) | 3.79M (D5; 0.17x) | 22.24M |
+| strip alpha 1e-3 r 12.5, seam alpha | 17.74M (1 solid) | 29.36M (1 solid, +65%) | pin cannot place its seam there; 1.32x its seam-0 figure |
+
+slow-downs: the seam-at-chord-end union, 17.74M to 29.36M (+65%): the pair is now held, so
+stage 4 asks again with the named lines before the strip route builds the one solid (`// perf:` at
+the gate in `mouth::open`; gone with PF3445). Every other measured case is cheaper (no mouth cut).
+
+Checks: scx-boolean whole test program (1192, only the four files then unsynced failed, rerun
+green), clippy -p scx-boolean --all-targets, fmt; difftest t_rig (10/10), pin_tests_booleans and
+booleans_corpus progress pass (no count-file row moves). sampled: none. retries: none.
+pin-shape: none. solidcore bugs: none (the pin builds two solids sharing nothing:
+near-touch-union-two-lumps, already catalogued).

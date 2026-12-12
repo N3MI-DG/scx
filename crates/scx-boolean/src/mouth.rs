@@ -523,6 +523,9 @@ pub(crate) fn open(
             // crevice along a plane is held the same way (PF3404: a free cylinder lying on a
             // block's top, the line its sole link, keeps the four-fin edge).
             let crevice = kind == Pinched::Crevice;
+            // perf: a held pair costs stage 4's second ask; where the build then reads the
+            // touch as a strip (a seam on a chord end, PF3445) the union is 17.7M to 29.4M
+            // instructions, where a free cylinder's D5 is 15.1M to 3.3M (88, PF3404).
             let held = crevice || exact_line_touch(faces);
             if held && links.is_none_or(|l| l.contains(&pair)) {
                 Ok((answer, Answer::Touching { crevice }))
