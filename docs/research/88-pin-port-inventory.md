@@ -96594,3 +96594,36 @@ booleans and their setup, scx test profile, debug assertions on; base `9787db4ef
 change on it, same host): main 254.5865G, branch 254.5822G (-0.002%, inside the run-to-run
 spread of 3M on main and 29M on the branch). The pin refuses both walls (#23768), so it has no
 op to compare. No other row reads differently: the rod readings keep their records.
+
+## PF3439 as built (12-06, area-thin-res-7-1): a straight contact's wall bounded by its bend
+
+PF3439 (thin-review-5): the corpus's `booleans/3012-filleted-boxes-1e-4-apart-cut` (both ways round) lays a box's straight
+edge 1e-4 from the other box's fillet, square to the fillet's axis. The wall between them is read at the piece's start,
+middle and end as 0, a quarter and all of its depth (4e-13, 6.25e-8, 2.5e-7 on the 1e-3 pieces; 2.5e-9 and 2.5e-5 on
+others): a height that curves along the contact. `Along::bound`'s slope bound reads only the lean (`more` 5e-4 on the 1e-3
+pieces, over the zone), so these walls, under the resolution, were built with no warning and no record.
+
+- **Fix (`guard::line_bend`, `Along::bound`).** On a half of length `h`, a height whose second derivative along the line
+  is at most `K` in size stands at most `K h^2 / 8` off the chord through its readings at the half's ends. The wall's
+  height is the difference of the point's distances from its two surfaces, so `K` is the sum of theirs, each a closed
+  form: a plane's distance is affine along a line (0); a cylinder's is `rho - r`, `rho'' = (|w|^2 - rho'^2) / rho` with
+  `w` the line's unit direction less its part along the axis, between 0 and `|w|^2 / rho`, largest where the piece passes
+  nearest the axis (read exactly from the piece's ends); a sphere's `rho'' <= 1 / rho` the same way. A curve that is not
+  a line, a piece through an axis or centre, and any other surface give no bend (infinite). Read at all three places, the
+  bound is also the largest reading plus that bend; the lean's bounds stand beside it (the smallest is taken). The
+  readings are upper bounds on the signed height where taken, so the chord bound holds for them as they are. Computed
+  once per straight contact (`contact_bend`, from the contact's key).
+- **What moves.** Only walls read at all three places: the 3012 pieces under the zone (2.5e-7, 2.5e-9 at the far end)
+  are now pinched as at a tangent section (`FeatureRemoved { Opened }`, area x zone record, PF3319); the 2.5e-5 ones
+  stay as built (at or past the resolution, ruling (e)). The pinch names and records only; the body is unchanged.
+- **Census** (every `Along` decision logged, as thin-res-6): scx-boolean's whole program 15 pinch, 55 refuse, the same
+  as thin-res-6's; difftest `t_booleans` (10 pass): 29 pinch, 8 none (thin-res-6: 5 pinch, 32 none); the 24 that moved are the 3012
+  pieces with far-end walls of 2.5e-7 (bound 2.66e-7) and 2.5e-9 (bound 2.66e-9), each with every slot filled; the 8 left
+  are the 2.5e-5 ones (at or past the resolution). No refusal added, no built case refused, no other decision changed.
+- **Tests.** `guard::tests::a_wall_curving_along_a_straight_contact_is_bounded_by_its_bend`: a line tangent to a radius-2
+  cylinder square to its axis, lengths 1e-3, 1e-2, 0.5: the height (either sign) stays within `line_bend` of the chords
+  through its readings (201 samples per half) and the bend is within twice the true largest rise; the 3012 readings with
+  the lean's 5e-4 are bounded under the zone, and stay over it read at the middle alone or with no bend; a piece through
+  the axis has no bend. No test removed. The pin has no test of this (it has no guard).
+- retries: none. slow-downs: one `contact_bend` per straight contact with a wall reading (a few dozen flops, closed
+  forms; not measured as an op count). sampled: none. solidcore bugs: none. pin-shape: none.
