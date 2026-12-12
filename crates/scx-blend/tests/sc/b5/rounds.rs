@@ -703,3 +703,71 @@ fn a_notch_side_shorter_than_the_rims_reach_is_mitred_by_auto() {
     assert_eq!(auto.faces().count(), 14);
     assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits());
 }
+
+/// An oval pin 10 tall, its section the ellipse of semi-axes 0.6 along x and 0.5 along y,
+/// held as four exact quarter conics (an ellipse rim, its wall an elliptic extrusion) or as
+/// four cubic Beziers, the usual quarter-circle fit stretched (a spline rim), with a notch
+/// 0.12 wide cut 0.5 deep into its top from the rim at +y back to `y = back`; and the picks of
+/// its four rim edges, the notch's back edge and its two side edges on the top.
+fn notched_oval(spline: bool, back: f64) -> (Brep, Vec<Point3>) {
+    let (a, b, h) = (0.6, 0.5, 10.0);
+    let ends = [(a, 0.0), (0.0, b), (-a, 0.0), (0.0, -b)];
+    let quarters = (0..4)
+        .map(|i| {
+            let (p, q) = (ends[i], ends[(i + 1) % 4]);
+            // the quarter's apex, its bounding box's corner
+            let apex = if p.1 == 0.0 { (p.0, q.1) } else { (q.0, p.1) };
+            if spline {
+                let k = 0.552_284_749_8;
+                let c1 = p2(p.0 + k * (apex.0 - p.0), p.1 + k * (apex.1 - p.1));
+                let c2 = p2(q.0 + k * (apex.0 - q.0), q.1 + k * (apex.1 - q.1));
+                Segment::cubic(p2(p.0, p.1), c1, c2, p2(q.0, q.1))
+            } else {
+                Segment::conic(
+                    p2(p.0, p.1),
+                    p2(apex.0, apex.1),
+                    p2(q.0, q.1),
+                    core::f64::consts::FRAC_1_SQRT_2,
+                )
+                .unwrap()
+            }
+        })
+        .collect();
+    let pin = extrude_on(&super::plane_xy(), quarters, vec![], 0.0, h);
+    let p = cut(&pin, &block([-0.06, back, h - 0.5], [0.06, 0.6, h]));
+    let rim = b * (1.0 - (0.06 / a) * (0.06 / a)).sqrt();
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let picks = vec![
+        p3(a * s, b * s, h),
+        p3(-a * s, b * s, h),
+        p3(-a * s, -b * s, h),
+        p3(a * s, -b * s, h),
+        p3(0.0, back, h),
+        p3(-0.06, (back + rim) / 2.0, h),
+        p3(0.06, (back + rim) / 2.0, h),
+    ];
+    (p, picks)
+}
+
+/// [`a_notch_side_shorter_than_the_rims_reach_is_mitred_by_auto`] on an oval pin whose rim is
+/// an ellipse or a spline (row `PF3352`): the notch's side edges are 0.0525 long, more than the
+/// radius 0.05, but the rim round's rail on the top lies 0.0459 from the rim at the swept
+/// turn's section through the notch's inner corner, within its 0.05 band, so the rim's mitre
+/// crosses the side round's rail before that section. Auto refuses the swept turn up front
+/// (`SweptRefusal::ShortRound`) and mitres every corner: the same body as every turn mitred,
+/// 17 faces and Full-clean, as the pin builds it (its Auto falls back to the mitre after the
+/// swept turn fails). Main refused `CornerSolve { Trim }`.
+#[test]
+fn a_notch_side_short_of_an_oval_rims_reach_is_mitred_by_auto() {
+    // the pin's removed volume: the ellipse's, the spline's
+    for (spline, pin) in [(false, 0.001_875_157_131), (true, 0.001_875_476_450)] {
+        let what = if spline { "spline rim" } else { "ellipse rim" };
+        let (p, picks) = notched_oval(spline, 0.445);
+        let auto = fillet(&p, &picks, 0.05).unwrap();
+        let mitred = crate::sc::b4::fillet_turn(&p, &picks, 0.05, TurnChoice::Mitre).unwrap();
+        full_clean(&auto, what);
+        assert_eq!(auto.faces().count(), 17, "{what}");
+        assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits(), "{what}");
+        super::close(vol(&p) - vol(&auto), pin, 1e-6, what);
+    }
+}

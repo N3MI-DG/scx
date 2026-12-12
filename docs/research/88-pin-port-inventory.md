@@ -94902,3 +94902,61 @@ enclosure at the surface's joints (a length-weighted hull of the mean tangent) g
 7.6e-6 there (computed from the logged enclosures, not built).
 retries: none. slow-downs: none (test only). sampled: none. pin-shape: none. solidcore bugs:
 none (the pin's refusal of the horn torus is the recorded difference above).
+
+
+
+## PF3352 as built (12-06, blend-pick-3): the far mitre's reach past a swept turn, any rim
+
+**Case.** blend-pick-1's `corner::swept::mitred_past` (PF3030) read the far corner's crossing in
+closed form only where the far round was a line or a circle and the round itself a line. A
+notched oval pin (section the ellipse 0.6 x 0.5, as four exact conics or four cubic Beziers;
+notch 0.12 wide cut back to y 0.445, its side edges 0.0525 long; rim, notch back and sides
+rounded 0.05) went the swept turn at the notch's inner corners and failed
+`CornerSolve { Trim }`. The pin builds both (its Auto falls back to the mitre after the swept
+turn fails, `blend_impl_in`): 17 faces, valid, removed 0.001875157131 (ellipse) and
+0.001875476450 (spline).
+
+**Change.** `mitred_past` now reads the crossing by the far round's band: its rail bounds the
+points within its width `w = r tan(beta / 2)` of its edge on the shared plane, so the mitre
+(the two rails' crossing) lies at or before the section exactly where `e`'s rail point at the
+section, moved the approximation tolerance on toward the far end, is within `w` of the far
+round's edge (its foot on the edge's own piece: `Curve::invert_within` and `foot_within`,
+closed form for the analytic kinds, the certified Bezier search for a spline). The far round
+must be one a swept section cuts (`swept_round`: line between planes, circle against a cylinder
+about its axis, any curve against a wall extruded along the plane's normal), so its width is
+the same all along it. `e` may be any round the turn takes (a line, an arc, a net curve): its
+rail point is its edge's point at `v` moved its own width square to it. The line and circle
+closed forms are gone (one reading); a collinear split far round reads its end, so the old
+`k * length > tol` guard is not needed. No new constant.
+
+**Remainder, by name.** A non-planar shared face never reaches this read: `turn` refuses it
+`NotSquare` first (Auto then mitres), so nothing is left there. Two other rounds at the far
+end (the notch's outer upright edges rounded too) form a ball corner, not a mitre, and the
+read returns `None` as before. On those the pin refuses the straight-notch pins (`TooLarge`)
+and scx refuses (`Unrolled`). The disk-notch pin with its uprights rounded, which the pin
+builds and scx refuses `Unrolled { End }` under Auto and Mitre alike, is PF3369. Auto sweeping
+at notch back 0.43, where the pin's volume is the mitre's, is PF3370 (on main as well).
+
+**Tests.** New `sc::b5::rounds::a_notch_side_short_of_an_oval_rims_reach_is_mitred_by_auto`
+(ellipse and spline rims: 17 faces, Full-clean, bit-identical to every turn mitred, removed
+within 1e-6 of the pin's). The PF3030 tests (`a_notch_side_shorter_than_the_rims_reach_is_mitred_by_auto`,
+`a_small_round_on_a_long_pin_is_not_refused_as_crossed`) pass unchanged. Nothing removed.
+Probes, main vs branch (not committed): the round pin (y0 0.43 to 0.465), the disk-notch pin
+(y0 0.43 to 0.47) and the oval at y0 0.43 to 0.47 build bit-identically on both.
+
+**Cost** (instructions:u, op alone = op run minus load-only run, best of 3 on one core, scx
+test profile with debug assertions off, the pin's probe release, one host):
+| case | main | branch | pin |
+|---|---|---|---|
+| oval, ellipse rim | 9676.0 M (refused Trim) | 10883.2 M (built) | 7143.0 M |
+| oval, spline rim | 6576.2 M (refused Trim) | 7166.3 M (built) | 7500.8 M |
+| round pin, conic rim (built both) | 959.57 M | 959.57 M (+4.9 k) | 2350.4 M |
+| disk-notch pin (swept, built both) | 734.36 M | 734.39 M (+25.6 k) | 5125.7 M |
+The ellipse rim is 1.52x the pin: that is the cost of the mitred build of its net rounds (the
+read itself costs a few thousand instructions), not measured further.
+
+Check lines: sampled: none. retries: none of the pin's or scx's; `mitred_past` returns `None`
+(main's swept route, no second attempt) where the far curve's inversion refuses (a spline whose
+weights are not all positive), declared here. slow-downs: one curve inversion per
+swept-classified round whose far end is a mitre (+4.9 k / +25.6 k on the built cases); the
+ellipse rim's build 1.52x the pin. pin-shape: none. solidcore bugs: none.
