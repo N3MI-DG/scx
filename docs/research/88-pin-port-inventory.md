@@ -97625,6 +97625,13 @@ seam, accuracy 5e-6), d -1e-6 8 edges; volumes at the closed form (177.010908641
 177.010909308157, within 1e-12). Side -1: 8 edges at the closed form, as before; its crossings
 are vertices with no recorded accuracy, the dip's point a vertex of 5e-6 (|d| / 2).
 
+Still open (reviewer seam-review-1, 12-06): the Measured 1.004e-5 seam pieces remain on both
+sides. Side -1 edges 2 and 3 carry Measured accuracy 1.0039e-5 (just over a zone), and side +1
+now carries the same pair (edges 2 and 3, 1.0039e-5 each). This fix does not change them, so it
+does not close the second clause of PF3521: that is split into PF3550. Also open, low: `place`
+and `Rim::near` give a seam the edge's recorded accuracy in its reach (the pin gives a seam only
+the curve's own reach), which matters once a seam carries a record, as these pieces now do.
+
 Costs (op alone, instructions:u, best of 3, one core, test profile with debug assertions, one
 call minus the operands-only run), d -1e-5 side +1: main 262.4M, branch 291.5M (+11%: the two
 crossings are made as points of their own, `edge_end`, where main joined them into the dip's
