@@ -557,7 +557,7 @@ impl Fin {
     ) -> Result<Self, MakeError> {
         // the far side's box: x from the axis outward, y along it
         let (mut e, mut lo, mut hi) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
-        // the reach of its own points (each segment's ends), under the box's
+        // the reach of its own points (nine along each segment), under the box's
         let mut at = 0.0_f64;
         for piece in cut {
             let segs = core::iter::once(piece.region.outer())
@@ -566,7 +566,7 @@ impl Fin {
             for g in segs {
                 let b = g.bounds().ok_or(MakeError::Defect(Defect::Interval))?;
                 e = e.max(b.max().x);
-                at = at.max(g.start().x).max(g.end().x);
+                at = (0..=8).fold(at, |m, k| m.max(g.point_at(f64::from(k) / 8.0).x));
                 lo = lo.min(b.min().y);
                 hi = hi.max(b.max().y);
             }
