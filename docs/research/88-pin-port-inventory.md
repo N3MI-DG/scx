@@ -90768,6 +90768,51 @@ tried again). slow-downs: none measured (pin's loft 4.5481G to 4.5475G); one sur
 boundary point and crease added in `constrain`; the built shell 7.7x the pin (pre-existing route
 cost). pin-shape: none (beyond the pin: the pin meshes differently). solidcore bugs: none.
 Ledger: no pin function.
+## PF3378 as built (12-12)
+
+SolidCraft regression 753 -> 764 (peer item 3): a variable round from a radius spline (degree 3,
+knots 0 0 0 0 .5 1 1 1 1, radii 2 2 6 3 0) on the top edge x = 10, z = 30 of the box
+10 x 20 x 30, law from (10, 0, 30). The exact body was right (`sc_variable` passes). Its mesh at
+chord 5e-4 left the round (face 6) out, `Defect(Duplicate)`, so SolidCraft's display-mesh volume
+read 5552.5 against 5957.72. First bad commit: PF3190's (`grid::Grid::constrain`, a boundary
+point whose foot on a crease is its own place to the zone is moved onto it).
+
+Cause, traced per point: the round's net has knot lines at u = 0.12499997..., 0.1874999...,
+0.4062499..., 0.0312499..., each a crease of its grid, and each 2e-8 to 3e-8 in u from a
+lattice line (u = 0.125, ...) where the rails (v = 0 and v = -1) are sampled. The rails cross
+the creases, so `crease_params` samples them at each crossing, and the sample on the lattice line
+next to it is 1.3e-7 to 6.6e-7 from the crease's foot in space, inside the zone. PF3190's rule
+moved that sample onto its foot, which is the crossing sample itself: two boundary points at one
+`uv` (eleven pairs at chord 5e-4), which the triangulation refuses as a duplicate. Chords 1e-4
+and 2e-4 failed the same way; 1e-3 and coarser sample the rails elsewhere.
+
+Fix (`grid::Grid::constrain`): the zone rule does not move a point whose foot is already a point
+on the crease to the zone (a crossing sample, or a point the rule moved there before). That
+point already pins the crease there; the sample beside it stays where it was, as before PF3190.
+PF3190's case (an edge running along the crease, its samples' feet far apart) is unchanged. The
+rounding rule (within `SNAP`) is unchanged.
+
+| case (tess op alone, instructions:u, best of 3, pinned core) | main | branch | pin |
+|---|---|---|---|
+| spline round, chord 1e-4 | refused (face 6), 0.899G | all faces, 8.244G | not run |
+| spline round, chord 5e-4 | refused (face 6), 0.212G | all faces, 1.775G | not run |
+| spline round, chord 1e-3 | 0.9401G | 0.9424G (+0.24%) | not run |
+| spline round, chord 1e-2 | 0.1617G | 0.1618G (+0.1%) | not run |
+
+scx: test profile (debug assertions on), the test with one chord less the test with none (blend
+alone, 3.0647G both sides), server lane. Pin: not run; the body is scx's blend, and the pin's own
+spline round of this box was not built within the time box.
+
+Test: `sc_764_mesh::the_spline_round_meshes_to_its_volume` (scx-blend): every chord 1e-4, 2e-4,
+5e-4, 1e-3, 2e-3, 5e-3, 1e-2 meshes (`tessellate`, no Defect) and its volume is the truth
+5957.718504743572 within the chord times the box's area. Fails on main at 1e-4, 2e-4, 5e-4.
+scx-tess's tests, the railed loft shell tests (PF3190's), and the difftests `t_mesh`,
+`t_tess_bodies`, `t_rig` pass.
+
+Check lines: sampled: none. retries: none (the rule is decided up front per point). slow-downs:
+one pass over the face's points per crease and one distance per point on the crease for each
+point the zone rule reaches; measured +0.24% (chord 1e-3) and +0.1% (1e-2) on the tess op;
+refused cases now build. pin-shape: none. solidcore bugs: none. Ledger: no pin function.
 ## PF3170 + PF3171 as built (12-06, area-elbow-1-1): the R 40 elbow, and what an Equal chamfer holds on a varying wedge
 
 **PF3170 (R 40 elbow refused `MixedOfFourEdges`): a test-helper fault, not a kernel gap.** `mitre_elbow::elbow_of` made
