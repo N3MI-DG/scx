@@ -617,6 +617,7 @@ impl Pair<'_> {
                 curve: &s.curve,
                 over: s.over,
                 pcurves: &s.pcurves,
+                strip: (s.kind == Kind::Crossing).then_some(s.on),
             })
             .collect();
         let m = march(
@@ -891,45 +892,10 @@ impl Pair<'_> {
     fn in_strip(&self, p: &RimPoint, stretches: &[Stretch]) -> bool {
         stretches.iter().any(|s| {
             let (own, side) = s.on;
-            let other = 1 - own;
-            if s.kind != Kind::Crossing {
-                return false;
-            }
-            let (Some(so), Some(sx), Some(po), Some(px), Some(at)) = (
-                self.s.get(own),
-                self.s.get(other),
-                s.pcurves.get(own),
-                s.pcurves.get(other),
-                p.uv.get(own),
-            ) else {
-                return false;
-            };
-            let (t, across) = match side {
-                Side::ULow | Side::UHigh => (at.y, (1, 0)),
-                Side::VLow | Side::VHigh => (at.x, (0, 1)),
-            };
-            if !s.over.contains_value(t, 0.0) {
-                return false;
-            }
-            let foot = po.point(t);
-            let Some(n) = normal(sx, px.point(t)) else {
-                return false;
-            };
-            let Some(dir) = so
-                .jet::<1>(foot, [Approach::Above; 2])
-                .get(across.0, across.1)
-            else {
-                return false;
-            };
-            let (q, ux) = (so.point(foot), px.point(t));
-            let d = (q - sx.point(ux)).dot(n).abs();
-            let off = (so.point(*at) - q).length();
-            let rate = dir.dot(n).abs() / dir.length();
-            // The walls' slopes part by at most `bend` per unit across, read at the feet.
-            let Some(bend) = across_bend([so, sx], [foot, ux], dir, n, off.max(d)) else {
-                return false;
-            };
-            d + rate * off + bend * off * off / 2.0 <= self.tol
+            s.kind == Kind::Crossing
+                && p.uv.get(own).is_some_and(|&at| {
+                    strip_foot(self.s, self.tol, own, side, &s.over, &s.pcurves, at).is_some()
+                })
         })
     }
 
@@ -1031,6 +997,51 @@ fn relative_bend(
     let ho = height_hessian(so, uo, ro, frame)?;
     let hx = height_hessian(sx, ux, rx, frame)?;
     Some(ho[0] - hx[0])
+}
+
+/// The parameter of the foot of `at` (a point of surface `own`'s patch) on the crossing
+/// stretch along `own`'s `side` over `over`, with pcurves `pcurves` (caller's order), where
+/// `at` lies in the stretch's coincidence strip (row PF3006): the foot (the side's parameter
+/// held at `at`) is inside the stretch, and `at` stands across the side from it by `off` with
+/// `d + rate off + bend off^2 / 2 <= tol`, `d` the walls' gap at the foot, `rate` the rate
+/// they close at going across the side and `bend` the most their slopes part per unit across
+/// ([`across_bend`], enclosed over balls about the feet): the walls stand within the
+/// coincidence all the way from the side to `at`. `None` otherwise.
+///
+/// Read at the foot only (`d` and `rate` not enclosed): sampled, as the strip's width
+/// (`Owed::RimStripWidth`).
+pub(super) fn strip_foot(
+    [sa, sb]: [&Surface; 2],
+    tol: f64,
+    own: usize,
+    side: Side,
+    over: &Extent1d,
+    [pa, pb]: &[Curve2; 2],
+    at: Point2,
+) -> Option<f64> {
+    let (so, sx, po, px) = if own == 0 {
+        (sa, sb, pa, pb)
+    } else {
+        (sb, sa, pb, pa)
+    };
+    let (t, across) = match side {
+        Side::ULow | Side::UHigh => (at.y, (1, 0)),
+        Side::VLow | Side::VHigh => (at.x, (0, 1)),
+    };
+    if !over.contains_value(t, 0.0) {
+        return None;
+    }
+    let (foot, ux) = (po.point(t), px.point(t));
+    let n = normal(sx, ux)?;
+    let dir = so
+        .jet::<1>(foot, [Approach::Above; 2])
+        .get(across.0, across.1)?;
+    let q = so.point(foot);
+    let d = (q - sx.point(ux)).dot(n).abs();
+    let off = (so.point(at) - q).length();
+    let rate = dir.dot(n).abs() / dir.length();
+    let bend = across_bend([so, sx], [foot, ux], dir, n, off.max(d))?;
+    (d + rate * off + bend * off * off / 2.0 <= tol).then_some(t)
 }
 
 /// How fast the walls' slopes part going `into` the own patch across a side, `|h_o - h_x|`

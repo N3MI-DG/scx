@@ -171,8 +171,9 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use super::loops::{Critical, Seed};
+use super::loops::{Critical, Seed, Side as RimSide};
 use super::net::up;
+use super::rim_curves::strip_foot;
 use super::touch_end::{self, Arm, Clear, Corner, Hairpin, TouchEnd};
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
 use crate::error::SsiError;
@@ -716,6 +717,10 @@ pub(super) struct Along<'c> {
     pub(super) curve: &'c Curve,
     pub(super) over: Extent1d,
     pub(super) pcurves: &'c [Curve2; 2],
+    /// Where the walls cross along it (a crossing stretch, row PF3006): the surface whose side
+    /// it is (0 or 1) and the side. A walk whose section enters the curve's coincidence strip
+    /// there ends on the curve ([`March::strip_end`]).
+    pub(super) strip: Option<(usize, RimSide)>,
 }
 
 /// A seed as the march uses it.
@@ -2035,6 +2040,59 @@ impl March<'_, '_> {
         Ok(Some((v, n)))
     }
 
+    /// The last vertex of an arc whose step lands at `e` inside the coincidence strip of a
+    /// crossing curve of [`Self::along`] ([`strip_foot`], row PF3006), arriving along the unit
+    /// `d`, with its node: the vertex is the curve's point at `e`'s foot on the side, a
+    /// [`NodeKind::Stretch`] node whose distance to the intersection is `e`'s distance to it
+    /// (the section stands within the coincidence all the way from the side to `e`), or the
+    /// coincidence. `None` where `e` is in no such strip.
+    fn strip_end(&mut self, e: &State, d: Vec3, h: f64) -> Result<Option<(Vert, usize)>, SsiError> {
+        let (mut found, mut i) = (None, 0);
+        while found.is_none() {
+            let Some(a) = self.along.get(i) else {
+                return Ok(None);
+            };
+            i += 1;
+            let Some((own, side)) = a.strip else { continue };
+            let surfaces = [self.side(0).s, self.side(1).s];
+            let Some(t) = e
+                .uv
+                .get(own)
+                .and_then(|&at| strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at))
+            else {
+                continue;
+            };
+            // Where the surfaces touch within the step, the node is the touch, as
+            // [`Self::along_node`] takes it.
+            found = if let Some((touch, _)) = self.stretch_touch(a, t, h)? {
+                Some(touch)
+            } else {
+                let [pa, pb] = a.pcurves;
+                self.state([pa.point(t), pb.point(t)])
+            };
+        }
+        let Some(at) = found else {
+            return Ok(None);
+        };
+        let off = (at.p - e.p).length();
+        let [ja, jb] = &at.j;
+        let (Some(va), Some(vb)) = (ja.velocity(d), jb.velocity(d)) else {
+            return Ok(None);
+        };
+        let n = self.made_node(&at, NodeKind::Stretch);
+        let v = Vert {
+            p: at.p,
+            uv: at.uv,
+            t: d,
+            vel: [va, vb],
+            node: Some(self.tol.max(off)),
+            arrive: None,
+            sided: false,
+            limited: None,
+        };
+        Ok(Some((v, n)))
+    }
+
     /// The node where the exit `e` lands on a curve of [`Self::along`] (see
     /// [`Self::along_end`]), made if new, with the exit's distance to the curve, the node's
     /// state and, at a touch, the curve's tangent ([`AlongNode`]). Two curves of the
@@ -2704,7 +2762,10 @@ impl March<'_, '_> {
                 // A curve that runs into a stretch meets it where the normals agree (two curves
                 // of the intersection meet): no tangent there, and the arc ends at the node.
                 if exit.is_some()
-                    && let Some((v, n)) = self.along_end(&next, fr.t * sign, h)?
+                    && let Some((v, n)) = match self.along_end(&next, fr.t * sign, h)? {
+                        Some(e) => Some(e),
+                        None => self.strip_end(&next, fr.t * sign, h)?,
+                    }
                 {
                     verts.push(v);
                     runs.push(Run {
@@ -2800,7 +2861,11 @@ impl March<'_, '_> {
                     let (next, nfr, i) = if let Some(i) = self.seed_at(&next) {
                         (next, nfr, i)
                     } else {
-                        if let Some((v, n)) = self.along_end(&next, nfr.t * sign, h)? {
+                        let ended = match self.along_end(&next, nfr.t * sign, h)? {
+                            Some(e) => Some(e),
+                            None => self.strip_end(&next, nfr.t * sign, h)?,
+                        };
+                        if let Some((v, n)) = ended {
                             verts.push(v);
                             runs.push(Run {
                                 verts,
