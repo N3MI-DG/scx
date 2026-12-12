@@ -112,6 +112,7 @@ mod revolve_runs;
 mod revolve_sheet_tp;
 mod rod_into_thread;
 mod round;
+mod sc_764_join_probe;
 mod sc_b10_make;
 mod sc_b12_make;
 mod sc_b13;
