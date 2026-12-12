@@ -192,5 +192,9 @@ fn a_round_keeps_the_strip_it_resolves_and_refuses_the_one_it_does_not() {
             fit.is_some_and(|f| (f - (r - 0.01)).abs() <= 1e-12),
             "under {under}: fit {fit:?}"
         );
+        // the named size builds (row PF3394: a fit is named only where it builds)
+        let at = fit.unwrap_or_default();
+        let out = blended(at, Section::Circle).unwrap_or_else(|e| panic!("fit {at}: {e:?}"));
+        assert_solid(&out, &format!("fit {at}"));
     }
 }

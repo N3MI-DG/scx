@@ -94871,6 +94871,58 @@ Cost (instructions:u, cpu_core, one pinned core, best of 3, test profile, whole 
   7.186G -> 7.192G (+0.09%); `..._listed_unchecked_by_a_defer_check` 11.145G -> 11.148G (+0.02%). sampled: none.
 pin-shape: none. solidcore bugs: none (the pin's refusal is PF3139's capability limit).
 
+
+
+## PF3394 as built (12-06, fit-gap-1): Grazes and StripBelowResolution name a fit only where it builds
+
+**Row.** PF3343 left two blend refusals naming a size without building it:
+`GeomError::Grazes` (a run-out crest's cap with no thickness, "a radius below `fits` reaches
+it") and `RollWhy::StripBelowResolution` (the blend leaves a strip below the resolution;
+`fits` the least asked size less the pin's margin, `note_fit_of_the_strip`). In the pin both
+are `TooLarge` with a fit (`describe_end_edge_grazing_rail`; `note_fit_radius`), so
+`blend_impl` (#27797) builds each once and names it only where it builds.
+
+**Change.** No second path: `insert::named_fit` reads both and `insert::unnamed` clears both,
+so `fit_named_if_built` builds them as it builds the others.
+- `Grazes`: a radius, so only for a radius ask. `blend_turned` already turns a `Grazes` with a
+  fit into `TooLarge` (built since PF3038); the new arm covers a `Grazes` that leaves the blend
+  as itself (no corpus row does today: no `geom_grazes` in any count file).
+- `StripBelowResolution`: its fit is the ask's own size (`crease::strip_fit` reads the asks'
+  `Size::scale`, and `fit_named_if_built` only runs for asks of one size), so for every
+  `FitIn`. Unnamed, `fits` is `None`.
+- Display: `Grazes` with fit 0 and `StripBelowResolution` with `None` say "no size shown to
+  build is named" (were "a radius below 0 mm reaches it" / "a smaller blend keeps it").
+
+**Fits that change.** None in the tests or count files: the bridged block's strip fits (round
+`5 + 2 sqrt 2` less 1e-5 and 1e-6, chamfer 5 less 1e-5 to 1e-7) all build, so they stay named;
+the lobed disc's grazing fit (bulge 48.13) builds. No count row changes (no count row names
+either refusal).
+
+**Tests.** `insert::fit_named::every_sized_refusal_names_its_fit_and_none_once_unnamed` gains
+`Grazes` (radius) and `StripBelowResolution` (distance and chord width);
+`a_fit_in_another_size_is_not_read` gains `Grazes` on a chord width and a chamfer.
+`strip_below_resolution::a_round_keeps_the_strip_it_resolves_and_refuses_the_one_it_does_not`
+now builds the named round (one solid, check clean); the chamfer test already built its fit.
+`t_blend_replay::the_lobed_disc_adds_its_caps_and_names_its_fit_where_the_cap_grazes` now
+builds the named radius. No pin test to port (#27797's is PF3038's; #2404's strip tests are
+ported in `strip_below_resolution.rs`). No test removed.
+
+**Costs** (instructions:u, best of 3, one core, op = blend less body only; scx test profile,
+debug assertions on; the pin release through `solidcore_ops::blend_with`, one call per
+process; one host):
+- `StripBelowResolution`, bridged block round 7.82841712474619 (1e-5 under; named, builds):
+  main 46.8M, branch 85.6M (1.83x: the build at the fit); the pin 376.9M (refuses
+  `BlendFailed` "a body edge moved onto a blend's crease ...", its outline fix on, no fit).
+- `StripBelowResolution`, chamfer 4.99999: main 33.8M, branch 65.3M; the pin 224.3M (same
+  refusal).
+- `Grazes`: unchanged (the lobed disc reaches it as `TooLarge`, built on main already).
+- Built cases untouched (the code runs only on a refusal naming a fit).
+
+Check lines: sampled: none. retries: none (the one build decides only whether the size is
+named; the pin's own #27797 build). slow-downs: one blend more on a strip-below-resolution
+refusal of one size (above; the site's `// perf:` comment). pin-shape: none. solidcore bugs:
+none (the pin's ops route refuses the bridged block without a fit where its session route,
+#2404's tests, names one: both refuse, not a wrong result).
 ## PF3079 as built (12-06, b15-gaps-1): a horn torus builds with its pole named
 
 `torus(5, 5)` (minor = major) is scx's horn torus (`MK4b`): one face, one pole vertex. The pin

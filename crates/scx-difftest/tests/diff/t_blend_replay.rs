@@ -3464,6 +3464,10 @@ fn the_lobed_disc_adds_its_caps_and_names_its_fit_where_the_cap_grazes() {
     match blend_body(&b, &[round(&[e], r)], &BlendOptions::default()) {
         Err(Ok(InsertError::TooLarge { fits, .. })) => {
             assert!(fits < r && fits > r - 0.01, "fit {fits}");
+            // the named radius builds (rows PF3343, PF3394)
+            if let Err(e) = blend_body(&b, &[round(&[e], fits)], &BlendOptions::default()) {
+                panic!("fit {fits}: {e:?}");
+            }
         }
         Err(Ok(e)) => panic!("{e:?}"),
         _ => panic!("bulge 48.13 built"),
