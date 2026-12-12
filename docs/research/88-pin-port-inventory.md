@@ -98521,3 +98521,56 @@ once (Pappus plus `2 theta` times the lens's moment about the axis). At a quarte
 union stops with `Unsupported(CornerJoin(SsiPair))` on the axis, which stays a refusal (PF3544). Main's own
 behaviour, the same with or without bend-touch-7: the TAU-0.01 bend is VerticesWithinCoincidence at -1.4e-5 and
 NeedsFit at -1e-5 (PF3540), and the half turn in the moved frame leaves one cap LoopsCross undecided (PF3541).
+
+### PF3526 as built (12-06)
+
+**What was wrong.** A wall that `turns` snaps to the horn torus (a circle short of a lone bend's axis by less than
+the zone, PF3346) keeps its rims: the profile circle in each section. That circle stands off the horn tube by up
+to `d = cr - r` (the same-angle points of the two circles are `(d / 2) |x - dir(phi)|` apart). The rim edges
+recorded no accuracy, so the pcurve writer's exact check on the torus found the rim off the surface by more than
+the resolution allows, and at 5e-6 it gave `Defect(Pcurve(NeedsFit))`.
+
+**As built.** The accuracy is derived, not raised. `horn_sliver` returns, along with the sliver's `Removed`, the
+gap `d + gamma_8 (|centre| + |foot| + r)`. `Plan::rim_gaps` keeps it for the wall's two sections, and `Build::rim`
+records it on the rim edge as `Recorded { acc, basis: Measured }`. On the wall, each rim's use is given
+(`Build::horn_rim`): the pcurve of the horn tube's own circle in the rim's plane, in the rim's frame, so each
+parameter lifts to the tube point at the rim's angle. `Assembly::face_given_between` hands these to
+`Draft::fitted_loops` (Prove, no fit budget), and the writer certifies the gap against the recorded accuracy. A
+rim with no such circle meets the writer as before.
+
+**Results.** Half turn, R2 r1, frame 0, short by 5e-6 and 9.99e-6: Full clean, with |V - Pappus| (2.5e-5, 4.9e-5)
+inside the recorded bound (9.9e-4, 2.0e-3). R100 r5 in the far frame at 1e-10 .. 5e-6: Full clean. R2 r1 short by
+5e-6 in the far and moved frames: no finding, but cap LoopsCross is left undecided for precision (PF3541's family;
+the allowed 2e-5 is twice the resolution and does not come from the new accuracy). Main gives NeedsFit on all of
+these.
+
+**Costs** (op-only instructions:u, debug assertions as in the test profile, harness subtracted). Main is the same
+as the merge on these cases.
+
+| case | main | branch |
+|---|---|---|
+| R2 r1 pi, -5e-6 | 0.10M (Defect NeedsFit) | 6.34M (Full clean) |
+| R2 r1 pi, -9.99e-6 | 0.10M (Defect NeedsFit) | 6.28M (Full clean) |
+| R100 r5 pi far, -5e-6 | 0.11M (Defect NeedsFit) | 5.62M (Full clean) |
+| R100 r5 pi far, -1e-6 | 5.02M | 4.27M |
+| R2 r1 pi, -1.4e-5 (ring torus) | 2.90M | 2.90M |
+
+The pin cannot run these: it refuses a profile that reaches a lone bend's axis. retries: none. slow-downs: none
+on cases that built before (-1e-6 is 15% faster; the cause is not traced). sampled: none.
+pin-shape: none. solidcore bugs: none.
+
+### PF3539 as built (12-06)
+
+**(3) One snap decision.** `wall` now takes `Turning` (`No`, `InPlace(piece)`, `Snapped`) in place of
+`Option<usize>`. A segment `turns` snapped is the horn torus by that decision alone: `wall` no longer reads it
+again from `|cr - r| <= zone`, which could fall on the other side of the zone through rounding where `e < zone` did
+not. No test: the two readings straddle only at the rounding of one distance, and no case found reaches it.
+
+**(1) Warnings through the unions.** `cornered::Part` carries `warnings`. They are mapped through each run's mitre
+cuts (faces by `kept_all`, vertices by `vertex_kept_in` along the edits), through `unite` (`kept_all` / `taken_all`,
+vertices by operand), and through `sewn` (by stitch operand). A warning whose entity is buried goes with it.
+`cornered::swept` returns them, and `bent::plain` returns its sub-sweeps' warnings ahead of its own fin warnings.
+No test can reach these paths yet. The cornered horn-snap path (a half turn short by 5e-6 or 1e-6, then a corner)
+stops before any union, on main and on the branch alike: `Defect(Pcurve(Winds))` for R2 r1. For R100 r5 the merge
+gives NeedsFit on edge 0 and the branch gives NeedsFit on edge 9. At -1e-9 both stop at
+`CornerJoin(Nurbs CurveSearch)`. bent's sub-sweeps (stretches) hold no snap.

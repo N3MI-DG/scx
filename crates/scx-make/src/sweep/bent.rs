@@ -711,6 +711,8 @@ fn sides(
                     },
                     loose: (bend.piece..=through).map(|k| (k, walls.clone())).collect(),
                     at_corners: Vec::new(),
+                    // a revolution leaves nothing out
+                    warnings: Vec::new(),
                 },
             ));
         }
@@ -1215,6 +1217,7 @@ pub(super) fn plain(
                 },
                 loose: Vec::new(),
                 at_corners: Vec::new(),
+                warnings: made.faces.warnings,
             },
         )]);
         i = j;
@@ -1294,9 +1297,11 @@ pub(super) fn plain(
         .map(|(piece, w)| w.ok_or_else(|| lost(piece)))
         .collect::<Result<Vec<_>, MakeError>>()?;
     // what a lone bend's fin left out (`Fin`): recorded on the body, warned on its caps
-    // (both caps' planes hold the axis the fin stood on)
-    let (body, warnings) = if removed.is_empty() {
-        (whole.body, Vec::new())
+    // (both caps' planes hold the axis the fin stood on); after what the sub-sweeps warned,
+    // carried through the unions (PF3539)
+    let mut warnings = whole.warnings;
+    let body = if removed.is_empty() {
+        whole.body
     } else {
         let mut draft = whole.body.edit();
         for &r in &removed {
@@ -1305,16 +1310,13 @@ pub(super) fn plain(
         let (body, _) = draft
             .finish(cx.doc)
             .map_err(|e| MakeError::Defect(Defect::Finish(e.cause)))?;
-        let warnings = removed
-            .iter()
-            .flat_map(|r| {
-                whole.start.iter().chain(&whole.end).map(|&f| Warning {
-                    entity: scx_brep::Entity::Face(f),
-                    kind: WarningKind::FeatureRemoved { how: r.how },
-                })
+        warnings.extend(removed.iter().flat_map(|r| {
+            whole.start.iter().chain(&whole.end).map(|&f| Warning {
+                entity: scx_brep::Entity::Face(f),
+                kind: WarningKind::FeatureRemoved { how: r.how },
             })
-            .collect();
-        (body, warnings)
+        }));
+        body
     };
     Ok(Made {
         body,
