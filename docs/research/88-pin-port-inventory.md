@@ -97599,3 +97599,47 @@ the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
+
+## PF3455 as built (12-06, rod-seam-2): net_shift takes the contact form where the walls are proved within the coincidence
+
+- Ruling: "PF3455 NetGap widening at near-tangent ends" (a), then "PF3455 net_shift alone". `imprint::net_shift`
+  now checks every sample: are the two walls proved within the coincidence there? The test is certified:
+  the farthest distance between the two faces' `Surface::box_over` point boxes at the sample's uv, in
+  outward-rounded intervals, is no more than `Operands::coincidence` of the faces' accuracies
+  (`imprint::walls_within`). Where they are, the sample's shift is the larger gap (the contact form).
+  Elsewhere it is `gap / sin(theta)` as before. The record is the edge's distance to each face, and a
+  point within its bound of a net is within that bound plus the gap of the net's face, so the record
+  stays a true bound. The contact form is never wider than the angle form, so no record widens.
+- What it does: the turned frame (z `(0.3,-0.5,0.8)`), SEAMS[0], dx `-1e-10` recorded its near-tangent
+  rim sections as crossings, widened to 0.59 mm. They now record the gaps, 4.5e-6 mm. main's u-t, u-r
+  and rt bodies there were Full-unclean (WideEdge 0.593/0.597 x2 and CurveShape Radius). All four ops now
+  refuse `Nurbs AfterFoot`, from a `Seeds` defect on the thread wall. These 3 rows go built -> refused,
+  and the ruling accepts that: the widening only hid the defect. tr refused ThinnerThanResolution on
+  main and now refuses AfterFoot.
+- Cause left open (S row): stage-1 arc assembly. In the turned frame the thread-wall x rod-wall pair
+  traces 8 arcs, against 6 in the plain frame. The long arc ends at the seam crossing M (uv
+  `(5.95e-6, 0)`, `3.5e-5` from the corner), and 5 rim fragments `1.1e-3..1.35e-2` long run along the
+  shared rim `u = 0`. In the plain frame the arcs run to the rim corners. Dropping those fragments in a
+  probe gives u-t/u-r/rt with no WideEdge, but CurveShape Radius remains, and tr refuses
+  ThinnerThanResolution at `guard.rs` (the along-wall loop, `mid_wall`).
+- tr / PF3514 ThinnerThanResolution, traced: the plain frame at dx `-1e-9` (rt, tr), and the turned
+  frame at `-1e-10` tr with the fragments dropped, refuse at the same site: a lying (curved) piece on
+  thread wall x rod wall whose middle reads the wall at depth `1.01e-9` (`8.5e-11` turned). Its `more`
+  is unbounded because `line_spread` bounds straight pieces only, so `Along::bound` is infinite and
+  `mid_wall` refuses. Proposed row: bound a curved lying piece's wall along it, for example by the
+  piece's certified curve-surface gap. Then the sub-resolution wall is removed with a warning, never
+  refused. PF3514's SEAMS[1] `SsiPair Unresolved` (both frames, dx `-1e-9`) was not traced.
+- Rod matrix (both frames, SEAMS 0/1, dx `-1e-9`, `-1e-10`, `-1e-11`, 4 ops; 48 rows), main vs branch:
+  44 identical (the same answers and volumes, bit for bit), 3 Full-unclean -> refused, and tr's refusal
+  changed kind (ThinnerThanResolution -> AfterFoot). The 44 were measured on the census build, with
+  rod-seam-1's main run as the base. Census of `net_shift` calls (side-channel probe) over the scx-boolean and scx-make
+  test programs: 470 calls; 137 unchanged, 209 narrower by under 1.1x, 96 by 1.1-10x, 28 by over 10x,
+  none wider. The calls over 1.1x come from 9 tests (thread_tip_ease 54, rod_into_thread 30,
+  twisted_cut 12, thread_in_bore 12, pin_move_2b 6, screw_boolean 6, sweep_turn_planes 4), and every one
+  passes. t_rig: 1 call, unchanged, and `rig_corpus_progress` passes.
+- Tests: `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`. Each of
+  the four answers either refuses or is Full clean at the moved volume (main fails it with the WideEdge
+  bodies). No test removed. No pin function is mapped (net_shift is scx's), so no ledger keys move.
+- retries: none. slow-downs: two certified point boxes per net_shift sample (`// perf:` at the site);
+  op costs below. sampled: no new site (net_shift stays `Owed::NetGap`, pending; the contact decision is
+  certified). solidcore bugs: none. pin-shape: none.
