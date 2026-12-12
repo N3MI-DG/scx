@@ -861,6 +861,10 @@ pub enum NotHonoured {
         /// The asked edge whose round took the pick away.
         by: Option<EdgeId>,
     },
+    /// The pick (a round asked alone to move) would go back at a radius under the resolution,
+    /// zero or less included: no round is left, the edge it rounded is left sharp (row
+    /// `PF3512`, the owner's 12-12 sub-resolution ruling; the pin refuses it, `Collapses`).
+    RoundCollapses,
 }
 
 /// How a feature thinner than the resolution left a result ([`Removed`]).

@@ -240,7 +240,7 @@ pub(super) fn isolate(
             }
             // The run's one sign change, where the end stood for it but lies farther than
             // `tol` from it: a grazing crossing of its own (PF1085).
-            if let Some(r) = passed_crossing(run).filter(|&r| r != t) {
+            if let Some(r) = passed_crossing(c, target, run).filter(|&r| r != t) {
                 let at = c.point(r);
                 if (at - point).length() > tol
                     && let Some(uv) = target.uv_near(at, se, tol)
@@ -278,8 +278,21 @@ pub(super) fn isolate(
 /// a circle meets it at its start); where the root lies farther than the tolerance from
 /// that end, the curve crosses the surface there too, and the caller keeps both (PF1085: a
 /// rim edge that starts within reach of a face it grazes and crosses it 3.5e-3 on).
-fn passed_crossing(run: &[Event]) -> Option<f64> {
-    if run.iter().any(|e| e.kind == Kind::Turn) || !run.iter().any(|e| e.kind == Kind::End) {
+///
+/// The sign change is the curve's only where the end's distance from the surface is beyond
+/// the rounding of an event's distance ([`distance_rounding`]): with no turn in the run, `g`
+/// is monotone from the end to the root, so the curve between them lies no farther from the
+/// surface than the end does. An end on the surface to rounding is where the curve meets it,
+/// and a root farther on is that rounding, not a crossing (PF3516: a round's rim tangent to a
+/// plane at its start vertex, 1e5 from the origin, read a root 1.17e-5 on, a hair past the
+/// reach, where the rim's height above the plane, 1.1e-11, meets the rounding of its
+/// coordinates).
+fn passed_crossing(c: &Curve, target: &Target, run: &[Event]) -> Option<f64> {
+    if run.iter().any(|e| e.kind == Kind::Turn) {
+        return None;
+    }
+    let end = run.iter().find(|e| e.kind == Kind::End)?;
+    if end.distance <= distance_rounding(c, target, end.t) {
         return None;
     }
     let mut roots = run.iter().filter(|e| e.kind == Kind::Root);
@@ -315,9 +328,22 @@ pub(super) fn plane_height(
         }
     }
     big = big.max(height);
+    Some((height, rounding_of(target, big)))
+}
+
+/// The rounding of an event's distance from the surface at a point whose largest coordinate
+/// in the target's axes is `big`: `64 eps` of it and of the axes' origin's largest coordinate
+/// (the point is rounded in world coordinates before the change of axes).
+fn rounding_of(target: &Target, big: f64) -> f64 {
     let o = target.axes.o;
     let o = o.x.abs().max(o.y.abs()).max(o.z.abs());
-    Some((height, 64.0 * EPS * (big + o)))
+    64.0 * EPS * (big + o)
+}
+
+/// [`rounding_of`] at the curve's point at `t`.
+fn distance_rounding(c: &Curve, target: &Target, t: f64) -> f64 {
+    let (x, y, z) = target.axes.local(c.point(t));
+    rounding_of(target, x.abs().max(y.abs()).max(z.abs()))
 }
 
 /// The clip of the whole of `ce` by `se`, as an overlap over every span reads it.

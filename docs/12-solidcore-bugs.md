@@ -3297,3 +3297,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: w 3e-6 (the rest of the crossing under the resolution off the ruling) touches along the ruling, all four right and Full clean (PF3390). w 1e-5 to 1e-4: volumes right in all four; the union and the rod less the cone carry `EdgesWithinCoincidence` findings or undecided entries (PF3390 open).
 - Evidence: research 88, "PF3390 (cone-cross-1) as built".
 - Seen: pin ba1011fe0d.
+
+### `sweep-bend-at-corner-cut-short`
+
+**A pin bug (SolidCraft's sweep in the pin): a closed sweep whose profile reaches past the centre of a bend that meets a corner loses material at the corners' mitre cuts.**
+
+- Input: a bar 6 wide (3 each side of the path) and 1 thick swept round a closed D: a semicircle of radius 2 about (2, 0, 0) in the `xz` plane from the origin, closed by its diameter (two sharp corners, both next to the bend). Started at the arc or the line, either way round (scx-make `sweep::a_closed_path_whose_bend_run_ends_at_both_corners_of_a_short_piece_is_filled`, rows `PF3072`, `PF3357`, sweep-review-2). The same loss on the D standing on legs of length L (sweep-review-2 F3): 20.276 short at bar 3 for any L, and the D with a V base.
+- Truth: the mitred sweep is the half disc of radius 5 over the diameter, the 10 x 3 band under it out to the mitred outer corners and the part of the inner band left between the line's mitres: 30 + 12.5 pi = 69.270 (the swept point set alone, no mitre fill, is already 51.270).
+- solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `sweep`, release): 32.684. `cornered` cuts the arc's run and the line's run back with mitre boxes at both corners; the boxes take what lies past each mitre plane, the line's two mitres meet inside the section, and the union does not put back what both cuts took.
+- solidcore on the D on legs, bar 3: 58.994 (L 1) and 108.994 (L 6) against 79.270 and 129.270; bar 2.1, L 6: 88.449 against 92.825; the V base (legs 6, base through (2, 0, -8)): 134.321 against 136.696; bar 4.5, L 6: 143.602 against 202.866.
+- scx: builds the truth (69.270 for the D; every case above exact, Full clean, one solid, every start both ways). The run through the bend is swept by sides with straight leads past its two corners and cut by each lead's part past its mitre alone (`sweep::cornered`, `Section::lead_cutter`), never a box that reaches the run's own sweep by the other corner. Where the two leads of that run would cut each other's kept outer corners (a bar wider than the base, 4.1 and 4.5 on the 4-wide D on legs), refused `Refusal::TightArc` at the bend, decided before anything is swept.
+- Evidence: research 88, "PF3072 review fixes (sweep-reach-2) as built" and "sweep-review-2 F3 and PF3357 (sweep-reach-3) as built".
+- Seen: pin ba1011fe0d.

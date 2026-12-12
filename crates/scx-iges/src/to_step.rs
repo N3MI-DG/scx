@@ -7,6 +7,9 @@
 //!   lists) keep their topology: each face's loops become edge loops on its surface, edges
 //!   shared through an edge list are one edge, and a face whose sense or shell sense says so is
 //!   turned. Faces are then oriented so every shared edge is used once each way.
+//! - **Free shells** (514 no 186 holds, as [`crate::write_bodies`] writes a sheet, form 2) are
+//!   read the same way, as a surface model, or a solid where the shell closes (PF3088; the pin
+//!   reads only 186).
 //! - **Trimmed surfaces** (144 over 142 curves on a surface, 143 over 141 boundaries, and bare
 //!   128 B-spline surfaces nothing else refers to) are sewn: piece ends within the file's
 //!   tolerance are one vertex, near misses up to [`MAX_TRIM_GAP`] close onto the vertex most
@@ -29,7 +32,7 @@
 //!   [`scx_step::write::style`]); [`scx_step::presentation::presentation`] reads them back by
 //!   entity, and [`scx_step::Built::faces`] maps a face entity to its face.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
@@ -1424,6 +1427,46 @@ fn brep(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
     Ok(Item::Solid(id))
 }
 
+/// The shells (514) the manifold solid B-reps (186) of the file hold, as their outer shell or
+/// a void: every other shell stands alone ([`free_shell`]).
+fn held_shells(t: &Tr<'_>) -> BTreeSet<usize> {
+    let mut held = BTreeSet::new();
+    for e in t.f.entities().filter(|e| e.typ == 186) {
+        let seq = e.de as i64;
+        let nv = t.i(seq, 3).map_or(0, |n| n.clamp(0, 10_000) as usize);
+        for field in std::iter::once(1).chain((0..nv).map(|k| 4 + 2 * k)) {
+            if let Some(s) = t.i(seq, field).ok().and_then(|s| usize::try_from(s).ok()) {
+                held.insert(s);
+            }
+        }
+    }
+    held
+}
+
+/// A shell (514) no solid (186) holds, as `write_bodies` writes a sheet (514 form 2): an
+/// open shell read as a surface model, a shell that closes as a solid (as sewn surfaces
+/// are, [`sew_surfaces`]). Its name and colour are the entity's, as a solid's are.
+fn free_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, name: &str) -> R<Item> {
+    let xf = t.own_xf(seq)?;
+    let (shell, closed) = brep_shell(t, w, seq, true, &xf)?;
+    let item = if closed {
+        Item::Solid(w.add_distinct(Instance::simple(
+            "MANIFOLD_SOLID_BREP",
+            vec![s(name), r(shell)],
+        ))?)
+    } else {
+        Item::Sheet(w.add_distinct(Instance::simple(
+            "SHELL_BASED_SURFACE_MODEL",
+            vec![s(name), refs(&[shell])],
+        ))?)
+    };
+    if let Some(c) = colour_of(t, seq) {
+        let (Item::Solid(id) | Item::Sheet(id)) = item;
+        t.styles.push((id, c));
+    }
+    Ok(item)
+}
+
 /// A B-rep shell (514) of vertex lists (502), edge lists (504), loops (508) and faces (510).
 fn brep_shell(t: &mut Tr<'_>, w: &mut Writer, seq: i64, outward: bool, xf: &Xf) -> R<(u64, bool)> {
     if t.de(seq)?.typ != 514 {
@@ -1929,13 +1972,22 @@ pub fn to_step(f: &File) -> Result<Translated, IgesError> {
     let ctx = context(&mut w, tol)?;
     // The product structure is read (and checked) before any geometry, as the pin does.
     let assembly = assembly::Assembly::read(&t)?;
+    let held = held_shells(&t);
     let mut solids = BTreeMap::new();
-    for (k, e) in f.entities().filter(|e| e.typ == 186).enumerate() {
+    let bodies = f
+        .entities()
+        .filter(|e| e.typ == 186 || (e.typ == 514 && !held.contains(&e.de)));
+    for (k, e) in bodies.enumerate() {
         let n = k + 1;
         let name = assembly::entity_name(f, e).unwrap_or_else(|| format!("Body{n}"));
-        match brep(&mut t, &mut w, e.de as i64, &name) {
-            Ok(Item::Solid(id) | Item::Sheet(id)) => {
-                solids.insert(e.de, id);
+        let read = if e.typ == 186 {
+            brep(&mut t, &mut w, e.de as i64, &name)
+        } else {
+            free_shell(&mut t, &mut w, e.de as i64, &name)
+        };
+        match read {
+            Ok(item) => {
+                solids.insert(e.de, item);
             }
             Err(IgesError::Exchange(x)) => return Err(IgesError::Exchange(x)),
             Err(err) => t.skip(err),

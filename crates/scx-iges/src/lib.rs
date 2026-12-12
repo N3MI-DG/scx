@@ -10,7 +10,8 @@
 //! - **Import** ([`read`], [`to_step`], [`import`]): the file is parsed into its directory and
 //!   parameter data ([`File`]), restated as an equivalent STEP exchange, and read by
 //!   [`scx_step::import`], so both formats share one geometry and topology path. B-rep solids
-//!   (186/514) keep their topology; trimmed surfaces (144, 143, bare 128) are sewn into shells.
+//!   (186/514) and shells no solid holds (514 form 2, read as sheets) keep their topology;
+//!   trimmed surfaces (144, 143, bare 128) are sewn into shells.
 //!
 //! Every malformed input is a typed [`IgesError`] naming its directory entry or line; nothing
 //! panics on bad input, and the output depends on nothing but the input.

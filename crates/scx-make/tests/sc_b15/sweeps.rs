@@ -674,12 +674,10 @@ fn triangle() -> scx_planar::Region {
 
 /// `a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it`, the cases
 /// `sweep.rs` does not hold (it holds the triangle half way up the line): drawn half way round
-/// the arc it sweeps the body drawn at the start sweeps (the 12-06 ruling: SolidCraft's body).
-/// The profile whose plane never meets the path (5 past the arc's end, on x = -10, turned as
-/// the path is there) travels 5 ahead of the path all along: its box runs from y = -10 to
-/// `15 + sqrt(7^2 + 5^2)` and out to x = -10.
+/// the arc it sweeps the body drawn at the start sweeps (the 12-06 ruling: SolidCraft's body),
+/// both Full-clean (row PF3082: the check's beside bound, PF3423). The profile beside the path
+/// is `a_sweep_from_a_profile_beside_the_path_travels_ahead_of_it`.
 #[test]
-#[ignore = "PF3082: Full leaves FacesCross 0/1, 1/3, 1/4 AtAllowance: the beside bound adds 3c not c, and the band proof reads the line leg past the joint"]
 fn a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it() {
     let pieces = [
         line(p3(-20.0, -15.0, 0.0), p3(-20.0, 15.0, 0.0)),
@@ -720,6 +718,37 @@ fn a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it() {
         gb.0.distance(wb.0) < 1e-6 && gb.1.distance(wb.1) < 1e-6,
         "{gb:?} vs {wb:?}"
     );
+}
+
+/// The beside-the-path case of
+/// `a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it`: the profile on
+/// x = -10, whose plane never meets the path (5 past the arc's end, turned as the path is
+/// there), travels 5 ahead of the path all along: its box runs from y = -10 to
+/// `15 + sqrt(7^2 + 5^2)` and out to x = -10.
+#[test]
+#[ignore = "PF3443: the sweep refuses Law(Crossing { stop: At(0.0) }) (sweep/along.rs crosses_one_way): the path's first leg runs along the profile's plane"]
+fn a_sweep_from_a_profile_beside_the_path_travels_ahead_of_it() {
+    let pieces = [
+        line(p3(-20.0, -15.0, 0.0), p3(-20.0, 15.0, 0.0)),
+        arc(
+            p3(-20.0, 15.0, 0.0),
+            p3(-15.0, 15.0, 0.0),
+            -Vec3::Z,
+            FRAC_PI_2,
+        ),
+    ];
+    let made = |f: &Frame| {
+        let m = sweep(
+            &triangle(),
+            f,
+            &path(&pieces),
+            &plain(),
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        solid(&m.body);
+        m.body
+    };
     let beside = plane(p3(-10.0, 0.0, 0.0), -Vec3::Y, Vec3::Z);
     let b = bounds(&made(&beside));
     let (lo, hi) = (

@@ -43,6 +43,7 @@ mod offset_mitred_groups;
 mod offset_nurbs;
 mod offset_nurbs_round;
 mod offset_passes;
+mod offset_picked_round;
 mod offset_plain_holes;
 mod offset_reach;
 mod offset_reshaped;

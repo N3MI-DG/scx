@@ -383,7 +383,9 @@ enum Reach {
     Radial(f64),
     /// Any other surface: the crossing is on the end face (else no End is on it), so within
     /// this distance of the strip's end along the edge, the face's own extent along it
-    /// ([`span_along`]).
+    /// ([`span_along`]). It only says how far to sweep: the cut's faces on the surface are
+    /// proved to be the end's crossing ([`on_end_faces`]), so a reach read too far (still
+    /// sound) cannot keep a crossing elsewhere as the strip's end (row `PF3524`).
     Within(f64),
 }
 
@@ -1338,43 +1340,7 @@ fn region(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Built>, InsertError> {
-    // the section region P F (arc) Q, counter-clockwise
-    let ccw = cross2(sub(t.f, t.p), sub(t.q, t.p)) > 0.0;
-    let short = |a: Point2, b: Point2| {
-        if cross2(sub(a, t.c), sub(b, t.c)) > 0.0 {
-            Sense::Forward
-        } else {
-            Sense::Reversed
-        }
-    };
-    // P F along the kept face: a line, or a kept cylinder's short arc (row `PF1953`)
-    let kept = |a: Point2, b: Point2| match t.kept_centre {
-        None => Segment::line(a, b),
-        Some(o) => Segment::arc(
-            o,
-            a,
-            b,
-            if cross2(sub(a, o), sub(b, o)) > 0.0 {
-                Sense::Forward
-            } else {
-                Sense::Reversed
-            },
-        ),
-    };
-    let segs = if ccw {
-        vec![
-            kept(t.p, t.f),
-            Segment::arc(t.c, t.f, t.q, short(t.f, t.q)),
-            Segment::line(t.q, t.p),
-        ]
-    } else {
-        vec![
-            Segment::line(t.p, t.q),
-            Segment::arc(t.c, t.q, t.f, short(t.q, t.f)),
-            kept(t.f, t.p),
-        ]
-    };
-    let Ok(section) = Region::new(segs, Vec::new(), res) else {
+    let Some(section) = section_of(t, res) else {
         return Ok(None);
     };
     budget.charge(1)?;
@@ -1439,6 +1405,47 @@ fn region(
     Ok(Some((done.body, changes, rounds, exact)))
 }
 
+/// Touch `t`'s section region `P F (arc) Q`, counter-clockwise; `None` where it is refused.
+fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
+    // the section region P F (arc) Q, counter-clockwise
+    let ccw = cross2(sub(t.f, t.p), sub(t.q, t.p)) > 0.0;
+    let short = |a: Point2, b: Point2| {
+        if cross2(sub(a, t.c), sub(b, t.c)) > 0.0 {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        }
+    };
+    // P F along the kept face: a line, or a kept cylinder's short arc (row `PF1953`)
+    let kept = |a: Point2, b: Point2| match t.kept_centre {
+        None => Segment::line(a, b),
+        Some(o) => Segment::arc(
+            o,
+            a,
+            b,
+            if cross2(sub(a, o), sub(b, o)) > 0.0 {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            },
+        ),
+    };
+    let segs = if ccw {
+        vec![
+            kept(t.p, t.f),
+            Segment::arc(t.c, t.f, t.q, short(t.f, t.q)),
+            Segment::line(t.q, t.p),
+        ]
+    } else {
+        vec![
+            Segment::line(t.p, t.q),
+            Segment::arc(t.c, t.q, t.f, short(t.q, t.f)),
+            kept(t.f, t.p),
+        ]
+    };
+    Region::new(segs, Vec::new(), res).ok()
+}
+
 /// The strip's region `section` swept along a line edge whose ends are not both planes square
 /// to it (module docs: **Ends**): swept `t.past` past each end (as far as an end's surface may
 /// cross the region, [`EndCut::reach`]), then cut by each end ([`cut_ends`]), the strip's own
@@ -1452,14 +1459,43 @@ fn region(
 /// the strip: an end's surface cuts only the strip's part within the end's reach. Where the
 /// two ends' reaches leave room between them, such an end cuts its own part of the strip,
 /// swept from past its end to just past its reach, and the rest is a part of its own
-/// ([`own_parts`]); the parts are joined by Boolean unions. A join that is not one lump, or a
-/// part whose end's surface the cut kept past that end's reach (a crossing off the face in
-/// the margin), is left to the routed path.
+/// ([`own_parts`]); the parts are joined by Boolean unions. A join that is not one lump is left
+/// to the routed path.
+///
+/// Row `PF3524`: whatever the parts, the strip kept is left to the routed path unless each of
+/// its faces on such an end's surface is that end's crossing, at the edge's end
+/// ([`on_end_faces`]). The reach is a bound read from the face's box, so it may read too far
+/// and still be sound; read far enough that no room is left, the whole strip was cut by such
+/// a surface and kept its second crossing, off the face, as the strip's end (a Full-clean body
+/// short of the round by the stretch past it). The test does not read the reach: a reach
+/// that over-reads sends the strip to the routed path, never to a wrong body. It also stands
+/// for the parts' old margin test (a face kept on the end's surface past its reach).
 ///
 /// # Errors
 ///
 /// A spent budget or a stop.
 fn cut_strip(
+    section: &Region,
+    t: &Touch,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, InsertError> {
+    let Some(strip) = cut_strip_parts(section, t, budget, cx)? else {
+        return Ok(None);
+    };
+    let o = t.sect.frame.origin();
+    let du: Vec3 = t.sect.frame.z().into();
+    let ends = [o, o + du * t.length];
+    let res = cx.doc.resolution();
+    Ok(on_end_faces(&strip, ends, t.cuts.iter().map(|(c, _)| c), res).then_some(strip))
+}
+
+/// [`cut_strip`]'s strip before its end faces are proved: whole, or in parts.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn cut_strip_parts(
     section: &Region,
     t: &Touch,
     budget: &mut Budget,
@@ -1500,19 +1536,6 @@ fn cut_strip(
             else {
                 return Ok(None);
             };
-            // the margin past such an end's reach is the region's width, not a proof: a face
-            // the cut kept on the end's surface past its reach is an off-face crossing cut
-            // in the margin (a sliver the one-lump test misses), left to the routed path
-            if let Some((c, [b0, b1])) = part.within {
-                let over = piece.bounding_box();
-                let past = piece.faces().any(|f| {
-                    over.is_none_or(|over| same_surface(f.surface(), &c.by, &over, res))
-                        && span_along(f, du, o).is_none_or(|[l, h]| l < b0 - tol || h > b1 + tol)
-                });
-                if past {
-                    return Ok(None);
-                }
-            }
             joined = Some(match joined {
                 None => piece,
                 Some(sofar) => {
@@ -1558,17 +1581,50 @@ fn cut_strip(
     )
 }
 
+/// Whether every face of `strip` on the surface of an end `cuts` reaches by its face's extent
+/// ([`Reach::Within`]) is that end's own crossing: the cut of the strip's corner along the edge
+/// (`P`'s line, the edge itself) by the surface at the edge's end, so a vertex of the face is
+/// at one of `ends`, the edge's end points, within the resolution's accuracy. A face on the
+/// surface with no such vertex is a crossing elsewhere along the strip (row `PF3344`'s second
+/// crossing, behind the round, off the face; row `PF3524`'s too far reach), and leaves the
+/// strip to the routed path (`false`). Ends whose reach is closed in form (a plane, a radial
+/// cylinder) are not read. The crossing's face itself may leave the end face's trim (on its
+/// surface continued, where the strip stands proud of the face), so the test is the vertex,
+/// not the trim.
+fn on_end_faces<'c>(
+    strip: &Brep,
+    ends: [Point3; 2],
+    cuts: impl Iterator<Item = &'c EndCut>,
+    res: Resolution,
+) -> bool {
+    let tol = res.approx().mm();
+    let Some(over) = strip.bounding_box() else {
+        return false;
+    };
+    let at_end = |q: Point3| ends.iter().any(|e| (q - *e).length() <= tol);
+    cuts.filter(|c| matches!(c.reach, Reach::Within(_)))
+        .all(|c| {
+            strip
+                .faces()
+                .filter(|f| same_surface(f.surface(), &c.by, &over, res))
+                .all(|f| {
+                    face_edges(strip, f.id()).into_iter().any(|e| {
+                        strip
+                            .edge(e)
+                            .is_some_and(|x| at_end(x.start().point()) || at_end(x.end().point()))
+                    })
+                })
+        })
+}
+
 /// A part of the strip ([`cut_strip`], row `PF3344`): the ends that cut it, the span swept
 /// along the edge from the strip's start, the place of the part's own point along it (on an
-/// uncut stretch), the places of the sweep's caps it reaches, and for an end's own part
-/// ([`Reach::Within`]) that end with the span its crossing may take (its place, give or take
-/// its reach).
+/// uncut stretch) and the places of the sweep's caps it reaches.
 struct Part<'a> {
     cuts: Vec<&'a EndCut>,
     span: [f64; 2],
     at: f64,
     caps: Vec<f64>,
-    within: Option<(&'a EndCut, [f64; 2])>,
 }
 
 /// The strip's parts, each cut by its own ends only ([`cut_strip`]), where the strip's two
@@ -1626,7 +1682,6 @@ fn own_parts(t: &Touch, du: Vec3) -> Option<Vec<Part<'_>>> {
             span: [-t.past, ja],
             at: lo + 0.5 * g,
             caps: vec![-t.past],
-            within: Some((a, [sa - ra, lo])),
         });
     }
     let (mut cuts, mut caps) = (Vec::new(), Vec::new());
@@ -1645,7 +1700,6 @@ fn own_parts(t: &Touch, du: Vec3) -> Option<Vec<Part<'_>>> {
             span: [from, to],
             at: 0.5 * (ja + jb),
             caps,
-            within: None,
         });
     }
     if wb {
@@ -1654,7 +1708,6 @@ fn own_parts(t: &Touch, du: Vec3) -> Option<Vec<Part<'_>>> {
             span: [jb, t.length + t.past],
             at: hi - 0.5 * g,
             caps: vec![t.length + t.past],
-            within: Some((b, [hi, sb + rb])),
         });
     }
     Some(parts)
@@ -1789,6 +1842,180 @@ fn cut_ends<'c>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_brep::op::Proofs;
+    use scx_mass::{RelAccuracy, volume};
+    use scx_testkit::bodies::made;
+
+    /// The edge of `b` nearest `q`.
+    fn edge_near(b: &Brep, q: Point3) -> EdgeId {
+        let near = |e: &scx_brep::Edge<'_>| {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return f64::INFINITY;
+            };
+            (0..=64)
+                .map(|i| {
+                    (curve.point(interval.min() + interval.length() * f64::from(i) / 64.0) - q)
+                        .length()
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        b.edges()
+            .map(|e| (near(&e), e.id()))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|x| x.1)
+            .unwrap()
+    }
+
+    fn ask(b: &Brep, q: Point3, r: f64) -> BlendAsk {
+        BlendAsk {
+            edges: vec![edge_near(b, q)],
+            size: crate::Size::Radius(Length::from_mm(r)),
+            section: Section::Circle,
+        }
+    }
+
+    fn vol(b: &Brep) -> f64 {
+        let (mut scratch, mut budget) = (scx_brep::op::Scratch::new(), Budget::unlimited());
+        volume(
+            b,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut scratch,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
+        .value
+    }
+
+    #[test]
+    fn a_strip_ending_on_a_nurbs_face_is_never_cut_wrong_by_a_reach_read_too_far() {
+        // row PF3524 (order-review-4): a 50 x 50 x 20 block notched x < 10, z > 15, its front
+        // bottom edge rounded 20 and that round's cylinder written as its NURBS image over the
+        // whole turn, so the notch round's strip (5.1) ends at the front on a NURBS face
+        // (`Reach::Within`) whose surface crosses the strip again behind the round, at
+        // y = 20 + sqrt(375), off the face. The reach is a bound read from the face's box:
+        // read too far (still sound) it left no room for the end's own part, the whole strip
+        // was cut by the surface and kept that second crossing as its back end, a Full-clean
+        // body 43437.088476 short of the round's 43495.089917 (or4_nurbs_sweep, turned 37
+        // degrees about z, with the frame of row PF3472 off). Every looser reach gives the
+        // strip of the true reach or none, never another
+        let doc = Document::default();
+        let block = |lo: [f64; 3], size: [f64; 3]| {
+            let frame = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
+            made::block(&frame, size.map(Length::from_mm), &doc)
+                .unwrap()
+                .body
+        };
+        let d = 50.0;
+        let notched = boolean(
+            &block([0.0; 3], [50.0, d, 20.0]),
+            &block([-1.0, -1.0, 15.0], [11.0, d + 2.0, 6.0]),
+            BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let floor = crate::blend(
+            &notched,
+            &[ask(&notched, Point3::new(25.0, 0.0, 0.0), 20.0)],
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .done
+        .body;
+        let cyl: Vec<_> = floor
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 20.0).abs() < 1e-9))
+            .map(|f| (f.id(), f.uv_box().unwrap()))
+            .collect();
+        assert_eq!(cyl.len(), 1);
+        let mut draft = floor.into_draft();
+        for (id, uv) in &cyl {
+            let tau = 20.0 * core::f64::consts::TAU;
+            let whole = Extent2d::from_corners(
+                Point2::new(uv.min().x - 0.125 * tau, uv.min().y),
+                Point2::new(uv.max().x + 0.625 * tau, uv.max().y),
+            )
+            .unwrap();
+            let face = draft.face_mut(*id).unwrap();
+            let image = face.surface.to_nurbs(&whole).unwrap();
+            face.surface = Surface::Nurbs(Arc::new(image));
+            draft
+                .write_pcurves_fitting(
+                    *id,
+                    &doc,
+                    Proofs::Prove,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+        }
+        let body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let a = ask(&body, Point3::new(10.0, 0.5 * d, 15.0), 5.1);
+        let e = a.edges[0];
+        let res = doc.resolution();
+        let tol = res.approx().mm();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let t = faces_of(&body, e)
+            .into_iter()
+            .find_map(|f| gates(&body, e, f, &a, tol, &mut budget, &stop))
+            .unwrap();
+        let section = section_of(&t, res).unwrap();
+        let du: Vec3 = t.sect.frame.z().into();
+        let v = [t.sect.lift(t.f), t.sect.lift(t.q)].map(|x| x - t.sect.frame.origin());
+        let true_reach = t
+            .cuts
+            .iter()
+            .find_map(|(c, _)| matches!(c.reach, Reach::Within(_)).then(|| c.reach(du, v)))
+            .flatten()
+            .unwrap();
+        // the reach of each such end read as `d`, the sweep as far as the farthest end's
+        let loosen = |t: &mut Touch, d: f64| {
+            for (c, _) in &mut t.cuts {
+                if let Reach::Within(_) = c.reach {
+                    c.reach = Reach::Within(d);
+                }
+            }
+            t.past = t
+                .cuts
+                .iter()
+                .map(|(c, _)| c.reach(du, v).unwrap())
+                .fold(0.0, f64::max);
+        };
+        let mut t = t;
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let strip = |t: &Touch, checked: bool, cx: &mut Cx<'_>| {
+            let mut budget = Budget::unlimited();
+            if checked {
+                cut_strip(&section, t, &mut budget, cx).unwrap()
+            } else {
+                cut_strip_parts(&section, t, &mut budget, cx).unwrap()
+            }
+        };
+        let right = vol(&strip(&t, true, &mut cx).expect("the true reach cuts the strip"));
+        // read far enough to leave no room for the end's own part, the unproved strip is cut
+        // at the second crossing (the wrong body's route); proved, it is refused
+        loosen(&mut t, 2.0 * d);
+        let wrong = strip(&t, false, &mut cx).map(|b| vol(&b));
+        assert!(
+            wrong.is_some_and(|w| (w - right).abs() > 1.0),
+            "{wrong:?} vs {right}"
+        );
+        assert!(strip(&t, true, &mut cx).is_none());
+        // every looser reach: the true strip or none
+        for k in [1.25, 1.5, 1.75, 1.9, 2.0, 2.1, 2.5, 3.0, 5.0] {
+            loosen(&mut t, k * true_reach);
+            let got = strip(&t, true, &mut cx).map(|b| vol(&b));
+            assert!(
+                got.is_none_or(|g| (g - right).abs() <= 1e-9 * right),
+                "reach {k} x {true_reach}: {got:?} vs {right}"
+            );
+        }
+    }
 
     fn v(x: f64, y: f64, z: f64) -> Vec3 {
         Vec3::new(x, y, z)

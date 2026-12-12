@@ -7827,6 +7827,7 @@ fn once_routed(
         splits: Vec::new(),
         gone: Vec::new(),
         collapsed: Vec::new(),
+        kept: Vec::new(),
         bared: Vec::new(),
         rings: Vec::new(),
         handed: Vec::new(),
@@ -8669,6 +8670,10 @@ struct Insert<'a> {
     /// Each edge whose two ends re-ended at one point (row `BL33`): the face between a rail
     /// and the edge across is consumed.
     collapsed: Vec<EdgeId>,
+    /// Each edge [`Insert::reend`] trimmed instead of collapsing because its far end, a
+    /// corner of the plan, was to re-end it too (row PF3451), with that corner: settled at
+    /// [`Insert::consume`] (row PF3533).
+    kept: Vec<(EdgeId, VertexId)>,
     /// Each support a cap's whole spoke took an edge from ([`SpokeKind::Whole`]): it may be
     /// left between its rail and the edge across, as high as the round (row `PF1855`), and
     /// is consumed as a collapse's face is (row `BL33`).
@@ -13898,12 +13903,18 @@ impl Insert<'_> {
         let here = self.draft.vertex(id).map(scx_brep::Vertex::point);
         if let (Some(o), Some(h)) = (other, here)
             && (o - h).length() <= self.reach
-            && !(reended_there && new.is_some())
         {
-            let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
-            *g.ends.get_mut(k).ok_or(trim)? = id;
-            self.collapsed.push(x);
-            return Ok(());
+            if reended_there && new.is_some() {
+                // checked at consume: the corner may not re-end it after all (row PF3533)
+                if let Some(o) = far {
+                    self.kept.push((x, o));
+                }
+            } else {
+                let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
+                *g.ends.get_mut(k).ok_or(trim)? = id;
+                self.collapsed.push(x);
+                return Ok(());
+            }
         }
         let new = new.ok_or_else(|| trim.clone())?;
         let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
@@ -15880,6 +15891,15 @@ impl Insert<'_> {
         new_edges: &mut Vec<EdgeId>,
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
+        // row PF3533: an edge trimmed because its far corner was to re-end it (row PF3451)
+        // and still ending there within the reach of its trimmed end was not re-ended by
+        // that corner (a crowded end's edges across, PT15g, or a cap's whole spoke): it
+        // collapses as [`Insert::reend`] would have collapsed it
+        for (x, o) in core::mem::take(&mut self.kept) {
+            if left_short(self.draft, x, o, self.reach) {
+                self.collapsed.push(x);
+            }
+        }
         if self.collapsed.is_empty() && self.bared.is_empty() {
             return Ok(());
         }
@@ -17839,10 +17859,73 @@ fn loop_order(
     Ok(Some(order))
 }
 
+/// Whether edge `x` of `draft` still ends at corner `o` with its other end, another vertex,
+/// within `reach` of it: a piece [`Insert::reend`] trimmed for `o` to re-end (row PF3451)
+/// that `o` never re-ended, as short as a collapse (row PF3533).
+fn left_short(draft: &Draft, x: EdgeId, o: VertexId, reach: f64) -> bool {
+    let Some(e) = draft.edge(x) else {
+        return false;
+    };
+    let at = |v: VertexId| draft.vertex(v).map(scx_brep::Vertex::point);
+    match e.ends() {
+        [a, b] if a != b && (a == o || b == o) => {
+            let w = if a == o { b } else { a };
+            at(o)
+                .zip(at(w))
+                .is_some_and(|(p, q)| (p - q).length() <= reach)
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use core::f64::consts::PI;
+
+    /// Row PF3533: an edge the PF3451 rule trimmed for its far corner to re-end, still ending
+    /// at that corner within the reach of its trimmed end, is as short as a collapse; one
+    /// that corner re-ended since, one as long as a block's side, or one closed on one vertex
+    /// is not.
+    #[test]
+    fn a_kept_piece_still_ending_at_its_corner_within_the_reach_collapses() {
+        use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+        use scx_num::budget::Stop;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        let doc = scx_brep::Document::default();
+        let (settings, mut scratch) = (Settings::new(), Scratch::new());
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let body = scx_make::block(&Frame::WORLD, [Length::from_mm(1.0); 3], &mut cx)
+            .unwrap()
+            .body;
+        // a reach of the resolution's zone (the insert's own is made from the tolerances)
+        let reach = doc.resolution().zone().mm();
+        let mut draft = body.edit();
+        let e = body.edges().next().unwrap();
+        let (x, a, b) = (e.id(), e.start().id(), e.end().id());
+        let c = body
+            .vertices()
+            .map(scx_brep::Vertex::id)
+            .find(|&v| v != a && v != b)
+            .unwrap();
+        // the whole side: not short at either end
+        assert!(!super::left_short(&draft, x, b, reach));
+        assert!(!super::left_short(&draft, x, a, reach));
+        // its start trimmed to half the reach short of its end
+        let pb = draft.vertex(b).unwrap().point();
+        let side = pb - draft.vertex(a).unwrap().point();
+        let along = side / side.length();
+        draft.vertex_mut(a).unwrap().point = pb - along * (0.5 * reach);
+        assert!(super::left_short(&draft, x, b, reach));
+        assert!(super::left_short(&draft, x, a, reach));
+        // re-ended at the corner since: it no longer ends there
+        assert!(!super::left_short(&draft, x, c, reach));
+        // just past the reach
+        draft.vertex_mut(a).unwrap().point = pb - along * (2.0 * reach);
+        assert!(!super::left_short(&draft, x, b, reach));
+    }
 
     /// pickwarn-review-2 FIX 1 (row PF3132): an ask left out renumbers the asks kept, and a
     /// refusal carried inside another (an end-faces pass's cause, a corner's Roll-over

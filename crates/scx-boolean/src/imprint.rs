@@ -977,14 +977,33 @@ impl Build<'_> {
             .collect();
         let k = scx_ssi::general::SPAN_SAMPLES;
         let [ga, gb] = g;
+        // PF3455: where the two walls are proved within the coincidence at a sample, the
+        // section there is a contact, whatever the sampled span test found: the edge's record
+        // is its distance from each face, and a point within its bound of one net is within
+        // that bound plus the net's gap of its face, so the contact form (the larger gap) holds
+        // there, and the angle form, dividing by a sine the near-tangent walls drive to zero,
+        // does not apply. Decided here from a certified distance, once, so the record does not
+        // depend on the frame the sampled test met the touch in.
+        let reach = self.ops.coincidence(
+            self.ops.a.face(fa).and_then(scx_brep::Face::accuracy),
+            self.ops.b.face(fb).and_then(scx_brep::Face::accuracy),
+        );
         let mut worst: Option<f64> = None;
         for (&t0, &t1) in cuts.iter().zip(cuts.iter().skip(1)) {
             for i in 0..=k + 1 {
                 let t = t0 + (t1 - t0) * f64::from(i) / f64::from(k + 1);
-                let [Some(na), Some(nb)] = [0, 1].map(|k| {
-                    let at = uv(k, t)?;
-                    surf.get(k)?.normal(at, [Approach::Below; 2])
-                }) else {
+                let [Some(pa), Some(pb)] = [0, 1].map(|k| uv(k, t)) else {
+                    continue;
+                };
+                // perf: two certified point boxes per sample (PF3455).
+                if walls_within(surf, [pa, pb], reach) {
+                    let q = ga.max(gb);
+                    worst = Some(worst.map_or(q, |x| x.max(q)));
+                    continue;
+                }
+                let [Some(na), Some(nb)] =
+                    [(0, pa), (1, pb)].map(|(k, at)| surf.get(k)?.normal(at, [Approach::Below; 2]))
+                else {
                     continue;
                 };
                 let (na, nb) = (na.as_vec(), nb.as_vec());
@@ -2447,6 +2466,27 @@ pub(crate) fn record_plane_run(
     };
     record_gap(draft, edge, gap)?;
     Ok(true)
+}
+
+/// Whether the surfaces `surf` at `uv` (each side's own) are proved within `reach` of each
+/// other: the two points' certified boxes ([`Surface::box_over`] of each uv) are no farther
+/// apart, at their farthest, than `reach`, enclosed in intervals rounded outward (PF3455).
+/// `false` where a box cannot be enclosed.
+fn walls_within(surf: [&Surface; 2], uv: [Point2; 2], reach: f64) -> bool {
+    let boxed = |s: &Surface, p: Point2| Extent2d::from_point(p).and_then(|e| s.box_over(e));
+    let ([sa, sb], [ua, ub]) = (surf, uv);
+    let (Some(a), Some(b)) = (boxed(sa, ua), boxed(sb, ub)) else {
+        return false;
+    };
+    let (a0, a1, b0, b1) = (a.min(), a.max(), b.min(), b.max());
+    let d = |p0: f64, p1: f64, q0: f64, q1: f64| {
+        let d = Ivl::new(p0, p1).sub_ulp(Ivl::new(q0, q1));
+        d.mul_ulp(d)
+    };
+    let sq = d(a0.x, a1.x, b0.x, b1.x)
+        .add_ulp(d(a0.y, a1.y, b0.y, b1.y))
+        .add_ulp(d(a0.z, a1.z, b0.z, b1.z));
+    sq.is_finite() && sq.hi <= scx_num::interval::round_down(reach * reach)
 }
 
 /// The coincidence of the draft's `edge` with `operand`'s face `f`, widened by the gap its

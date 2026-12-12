@@ -90,8 +90,9 @@ impl<'a> Operands<'a> {
 
     /// The capture distance, in mm: the farthest a merged point holds a place off its own
     /// reach (the pin's `intersect_insert_relate` capture distance, upstream's [B669] note,
-    /// read by `proto_vertex_contains_point` before every proto vertex lookup). Upstream's
-    /// 0.01 mm, at least 2000 times the approximation tolerance (half the zone), and below
+    /// read by `proto_vertex_contains_point` before every proto vertex lookup).
+    /// [`Resolution::capture`](scx_num::units::Resolution::capture) (upstream's 0.01 mm, at
+    /// least 2000 times the approximation tolerance, half the zone), and below
     /// half the smallest distance between two vertices of either operand, but never below the
     /// approximation tolerance: two vertices `d` apart are never both closer than `d / 2` to
     /// one point, so one point never holds two vertices of an operand. The vertices are swept
@@ -101,10 +102,8 @@ impl<'a> Operands<'a> {
     /// perf: a sort and sweep of both operands' vertices; read once per stage-4 pass, and
     /// only where a place off a point's reach is asked about.
     pub(crate) fn capture(self) -> f64 {
-        // upstream's [B669] constants: 0.01 mm, and 2000 approximation tolerances
-        const CAPTURE: f64 = 0.01;
-        const PER_APPROX: f64 = 2000.0;
-        let approx = self.a.resolution().approx().mm();
+        let res = self.a.resolution();
+        let approx = res.approx().mm();
         let mut nearest = f64::INFINITY;
         for b in [self.a, self.b] {
             let mut points: Vec<Point3> = b.vertices().map(scx_brep::Vertex::point).collect();
@@ -118,7 +117,7 @@ impl<'a> Operands<'a> {
                 }
             }
         }
-        let capture = CAPTURE.max(PER_APPROX * approx);
+        let capture = res.capture().mm();
         if nearest.is_finite() {
             capture.min((0.5 * nearest).max(approx))
         } else {

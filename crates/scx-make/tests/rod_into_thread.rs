@@ -799,3 +799,54 @@ fn a_turned_rod_moved_back_reads_the_seams_crossing_as_the_corner() {
         gone_named(&done.report.warnings, &got);
     }
 }
+
+/// PF3455: the turned rod moved back `1e-10`. The near-tangent ends of the touching sections
+/// were recorded as crossings there, widened by the gaps over the vanishing sine (`0.59` mm,
+/// a body with two `WideEdge` findings and a `CurveShape`), which the plain frame records as
+/// contacts. Where the walls are proved within the coincidence the record now takes the
+/// contact form in either frame. Each answer is then a Full-clean body at the moved rod's
+/// volume or a refusal, never a body whose edges stand off their faces: the turned frame's
+/// trace still leaves fragments along the shared rim past the seam's crossing (the stage-1
+/// arc join, its own row), which the build refuses.
+#[test]
+fn a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    let dx = -1e-10;
+    let g = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
+    let common = overlap_at([dx, 0.0]);
+    for (op, a_is_thread, truth) in [
+        (BooleanOp::Union, true, thread + rod - common),
+        (BooleanOp::Union, false, thread + rod - common),
+        (BooleanOp::Subtract, false, rod - common),
+        (BooleanOp::Subtract, true, thread - common),
+    ] {
+        let doc = Document::default();
+        let (seam, rod_x) = SEAMS[0];
+        let (wound, rodb) = bodies_in(doc, seam, rod_x, [dx, 0.0], &g);
+        let (a, b) = if a_is_thread {
+            (&wound, &rodb)
+        } else {
+            (&rodb, &wound)
+        };
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let settings = Settings::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let Ok(done) = boolean(a, b, op, &mut cx) else {
+            continue;
+        };
+        let mut pcx = PlainCx::new();
+        let full = scx_check::check(&done.body, &mut pcx.cx(&doc), scx_check::Scope::Full)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(
+            full.list.is_empty(),
+            "{op:?} thread first {a_is_thread}: {:?}",
+            full.list
+        );
+        let v = volume(&done.body);
+        assert!(
+            (v - truth).abs() <= 1e-9,
+            "{op:?} thread first {a_is_thread}: {v} vs {truth}"
+        );
+    }
+}
