@@ -97483,6 +97483,106 @@ retries: none. slow-downs: none (no code); the new tests add about 30 s of test 
 sweep 17 s). sampled: none. pin-shape: none. solidcore bugs: the pin refuses or is invalid on the six
 calls above, where truth is the closed form; not catalogued (scx builds them).
 
+## PF3512 as built (12-06, round-pick-1): a picked round changes its radius and stays tangent
+
+The pin's #25638 (`OffsetFacesExecutive::picked_rounds`, `recognised`, `follow_with_picked`,
+`with_rounds_at_their_ends`): Offset Face on a clean round asked without both faces it rolls on
+takes the round off and puts it back at `r - d` on a convex edge, `r + d` in a concave one, tangent
+to its faces again, its axis moved along the bisector. scx moved such a round onto its offset
+surface (the cylinder at `r + d` about the old axis: a concave fillet built the pin's old body,
+the step walls closing the gaps; the convex block round refused TopologyChanges; a stored blend
+refused `BlendWhy::Distance`).
+
+- **Route (`scx_offset::blends::picked`, from `found`).** Decided up front, only where faces of a
+  body are offset and the rest kept (`Offsetting::Faces`, `Picks::Read`; a shell or a turn reads
+  no picks). An asked cylinder or torus round (`analytic`, the LO6 chain, its other rounds unasked)
+  or stored constant circle (`stored`), two supports at an angle (the pin's `at_an_angle` through
+  `rail_normal`, `PIN_TANGENCY_DEG`), not both supports asked and each asked one at the round's
+  distance: carried `Route::Exact` at the new radius `r - s along` (the offset identity `r + s along`
+  reversed; a stored round's `r + s_0 along`). Its chain's other rounds are linked and come off and
+  go back with it at their own sizes (`with_rounds_at_their_ends`). A read that refuses is no clean
+  round (the pin's `recognised(..).ok()`): the face goes the routes as on main.
+- **Collapse.** A new radius under the resolution (zero or less included) leaves the edge sharp
+  (`Route::Exact(None)`) and warns `PickNotHonoured { RoundCollapses }` (new `NotHonoured` kind).
+  The pin refuses `OffsetFailure::Collapses`; the owner's 12-12 sub-resolution ruling.
+- **Holes.** The #24675 move without holes (`holes::without_holes`, RD70) declines with a picked
+  round, as the pin skips it (`offset_faces_editing`).
+- **Pin answers** (probe at ba1011fe0d, the pin's test bodies): block round 28 by -2 192545.07199921
+  [10, 22, 14], by +2 196450.62947545; L-prism fillet 10 by +2 183090.26644708 [9, 21, 14], by -2
+  181373.45175426. scx matches each closed form to 1e-9 (the pin's tests' bar).
+- **Tests** (`scx-offset/tests/offset_picked_round.rs`), ported from the pin's offset/tests.rs:
+  `a_picked_round_changes_its_radius_with_the_move_and_stays_tangent`,
+  `a_picked_round_on_a_body_read_from_its_record_changes_its_radius_the_same` (scx-record round
+  trip), `a_picked_concave_fillet_changes_its_radius_with_the_move_and_stays_tangent`,
+  `a_picked_fillet_and_the_end_it_ends_on_move_together`,
+  `a_picked_fillet_moves_with_both_faces_it_rolls_on_about_its_own_axis`,
+  `a_picked_fillet_moves_with_a_top_a_pad_stands_on_over_its_round`; the pin's
+  `a_picked_fillet_moved_by_its_radius_is_refused` as
+  `a_picked_fillet_moved_by_its_radius_leaves_the_edge_sharp` (-10 and -12: the sharp L, the
+  warning); `a_picked_blend_that_cannot_be_put_back_moves_as_a_face` ported but ignored (PF3527): the face
+  move of a fillet on a split step refuses TopologyChanges on main too (the pin builds 13 faces),
+  not this row's route. The engine test (press-pull on a shell's inner wall) is SolidCraft's.
+- **Results moved on main's tests** (each now at the pin's probed answer, renamed on purpose):
+  `shell_open_smooth::a_rounded_block_moved_in_but_its_top_steps_up_or_drops_the_round` (the
+  step-up or collapse, 1296 at r 0.5) is now
+  `a_rounded_block_moved_in_but_its_top_grows_its_round` (the round at r + 1: 1292.137166941 at r
+  0.5, the pin's [7, 15, 10]); `a_cylinder_rounded_at_its_bottom_moved_in_but_its_bottom_steps_down_round_the_torus`
+  (425.306) is now `a_cylinder_rounded_at_its_bottom_moved_in_but_its_bottom_grows_its_round`
+  (411.979560275, [4, 5, 3]). Both asked a round with one of its faces: a pick. The step and
+  collapse they proved stay proved by the shell tests they name (a shell reads no picks).
+- **Left (ledger `picked_rounds` partial):** a NURBS round the pin reads at samples
+  (`identify_fillet`) is moved as a face, as on main.
+- retries: none (the read's refusal is a classification, the pin's). slow-downs: an asked cylinder,
+  torus or stored blend under Offset Face is now read (`identify`'s tangency proofs, two rail
+  normals); measured below. sampled: none. solidcore bugs: none. pin-shape: none.
+- **Cost** (instructions:u, release without debug assertions, one call a process, op less load,
+  best of 3, one pinned core): block round by -2: pin 5276.7M, main 5304.6M (refuses), branch
+  196.1M; L-prism fillet by +2: pin 261.4M, main 6.8M (the old moved-face body), branch 4.7M.
+
+## PF3512 fix round as built (12-06, round-pick-2): picks under the blend's floor, the pre-read
+
+Review pick-review-1 (second header) found two things on round-pick-1 (ce22291792); both fixed on
+top of it.
+
+- **F1, the collapse threshold.** A pick whose new radius was above the zone but under scx-blend's
+  own floor on its new edge (`too_small`, the pin's `round_too_small`: the round lies
+  `r (sec(turn/2) - 1)` inside the edge, under the edge's accuracy, or its chord is under 8 zones)
+  refused `Reblend(TooSmall)`, so answers were not monotone in `d` (177 degree wedge r' 0.02 .. 2e-5,
+  160 degree r' 1e-4 and 2e-5, the L prism's square edge r' 2e-5). Now `follow` reads the floor on
+  the moved edge before it asks the blend (`scx_blend::least_round`, the same `smallest_radius` the
+  blend refuses with, made public; no second derivation): a picked round under it is gone, its edge
+  left sharp, and the pick warned `PickNotHonoured { RoundCollapses }`, as one under the resolution
+  is (the 12-12 sub-resolution ruling). Decided from the geometry before the ask: not a retry. The
+  pin refuses these (Unsupported, too small to put back). The zone test in `picked` stays for zero
+  and below.
+- **F2, the pre-read.** `picked` ran `identify` on every asked cylinder or torus round before the
+  support test. It now collects the faces across the rulings first (as `analytic` and `in_place`
+  read them) and returns `None`, before any read, where every one is asked or one is at another
+  distance: only a round with an unasked support pays `identify`. A stored blend asked with its
+  supports is still read in `picked` and again by the routes (its supports are known only from the
+  read, which compares surfaces and proves nothing).
+- **Tests** (`offset_picked_round`): `a_picked_round_under_the_blends_floor_on_its_edge_leaves_the_edge_sharp`
+  (the reviewer's `pr1_shallow_small`: 177 degree wedge r' 0.05 built at the closed form, 0.02,
+  0.01, 0.001, 1e-4, 2e-5 sharp + warning at the sharp prism's volume; 160 degree r' 0.01 built,
+  1e-4 and 2e-5 sharp) and `a_picked_fillet_under_the_blends_floor_on_a_square_edge_leaves_the_edge_sharp`
+  (L prism r' 2e-5). scx-offset `all`: 898 passed.
+- **Cost** (instructions:u, test profile (debug assertions on), one call a process, op less load,
+  best of 3, one pinned core; main = 66d53be126's blends.rs, pre = ce22291792, fix = this tip; the
+  pin release, op less load):
+
+| case | main | pre | fix | pin |
+|---|---|---|---|---|
+| four-round block, all faces +2 | 24.57M | 29.65M | 24.58M | 328.2M (refuses ReachUncertified) |
+| same, all but bottom -1 | 24.45M | 29.47M | 24.46M | 352.9M (refuses ReachUncertified) |
+| block with 4 vertical rounds, all but top -1 | 17.97M | 19.23M | 17.98M | 21083.0M |
+| same, all faces +1 | 18.51M | 19.78M | 18.52M | 21288.0M |
+| four-round block, the pick by +2 | 0.51M (refuses) | 338.12M | 338.12M | - |
+
+  fix vs main +0.03..0.05 %. The pick path adds `least_round`'s five edge readings per picked edge
+  (inside the 338.12M; pre and fix equal to the noise).
+- retries: none. slow-downs: none over main on the four rows (+0.05 % at most); `least_round` adds
+  five normal readings per edge of a picked round (measured above). sampled: none. solidcore bugs:
+  none. pin-shape: none.
 
 
 ## PF3072 and PF3073 as built (12-06, area-sweep-reach-1): sweeps whose profile reaches past a bend's centre round a closed path, and lines whose mitres meet

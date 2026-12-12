@@ -12,9 +12,11 @@
 //! test). An edge whose faces turn by no more than [`TANGENT`] there is left to the blend,
 //! as is one the edge reading does not read.
 
+use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::math::EFF_ZERO_SQRT;
+use scx_num::units::Length;
 use scx_surface::blend::Section;
 
 use crate::insert::InsertError;
@@ -71,6 +73,26 @@ pub(crate) fn rounds_too_small(
         }
     }
     Ok(None)
+}
+
+/// The least radius a constant circular round of `radius` on `e` changes the part and builds
+/// at, where `radius` is below it; `None` where it is not, or the edge is left to the blend.
+/// It is the floor [`crate::blend`] refuses under as [`InsertError::TooSmall`] (module docs),
+/// read for a caller that decides before it asks: an offset's picked round whose new radius is
+/// below it is gone, its edge left sharp.
+///
+/// **Cost.** Five readings of the edge's faces' normals.
+///
+/// # Errors
+///
+/// [`InsertError::Exhausted`] or [`InsertError::Stopped`] from the readings.
+pub fn least_round(
+    body: &Brep,
+    e: EdgeId,
+    radius: Length,
+    cx: &Cx<'_>,
+) -> Result<Option<Length>, InsertError> {
+    Ok(smallest_radius(body, e, radius.mm(), &mut cx.budget(), cx.stop)?.map(Length::from_mm))
 }
 
 /// The least radius a round of `radius` on `e` changes the part and builds at, where
