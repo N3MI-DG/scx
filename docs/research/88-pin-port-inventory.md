@@ -102401,3 +102401,77 @@ pin-shape: none. solidcore bugs: none new.
   `crevice_walls` only for an opened pair (none in the band cases).
 - retries: none. sampled: none. slow-downs: none (test only). solidcore bugs: none new (the pin
   answers I empty past the band). pin-shape: none.
+
+## PF3261/PF3262 cap-band-8 as built (12-06): review fixes (cap-review-4)
+
+- **FIX 3, the band read by the face's rim.** `planes::Band::of` bounded the gap over each face's
+  uv-box polygon, whose image over-covers a turned disc past its rim. A cap tilted 6e-5 sunk wholly
+  into the face (d 5.300252003e-6: 1.1e-6 to 9.5e-6 deep, no crossing on the disc) read a crossing
+  in the frames turned 0.7 rad and (pi/4, 1.9), built a band, and the union named and recorded a
+  closed gap where none is. The closed form now takes each planar face's rim (`analytic::Rims`,
+  `geom::rims`: the face's heights over the other's plane by `guard::plane_heights`, exact for lines
+  and arcs, and which side of it is material), and the band's gap range is clipped to it. Those
+  frames now refuse `ThinWall` in every operation, as main does; unturned and az 0.6 are unchanged
+  (built, named nothing, exact).
+- **FIX 1, nothing at or above the resolution is folded.** Ruling 4's fold joined a piece past the
+  band narrower than the tolerance in the plane to the band. At t 1.42e-4, d 6.151151341e-8 and
+  6.241151341e-8 (frames unturned and az 0.6, both orders) that piece is the lump's own end, reaching
+  1.0e-5 and 1.0001e-5 off the face: folding it made the whole lump one place with the face, and the
+  intersection refused `ThinnerThanResolution` where main builds it. The fold now runs only where
+  the piece is a gap (void in both operands, read from the rims' material sides); where either
+  operand's material stands there, it is at or above the resolution and there is no band. The
+  intersection builds the closed-form lump Full clean in both orders (3.2935e-8, 3.2942e-8, error
+  2.4e-16), names nothing, as main. t 1e-4 d 3.001e-6 now answers as main in every frame.
+- **FIX 2, a piece read off a plane on its own plane.** At t 6e-5, d 5.810252003e-6 and
+  5.801252003e-6 (unturned), the block-first intersection came out empty and named two `Opened`
+  removals; pin-first refused `ThinnerThanResolution`. The path was not `pair_depth`: stage 6 dropped
+  the block top's piece bounded by the cap's rim as a sheet under the resolution, its offset from
+  the cap's plane proved by `guard::piece_within_plane` over the piece's edges. Those edges are the
+  rim, on the cap's plane, so the piece read 5.6e-15 off it, while the piece itself (on the top's
+  plane, the rim lying on it within its tolerance) stands 1.6e-6 to 1.001e-5 off it.
+  `plane_heights` now reads each boundary point at its foot on the region's own plane (the foot is
+  affine, so the arcs' extremes stay where they are read); `plane_off`, `pair_depth` and the rims
+  pass it. Both orders now refuse `ThinnerThanResolution` alike, as main; nothing is removed.
+- **Sweeps** (the reviewer's: 5 frames, I/U/S both orders; t 1e-4 over d 2.95e-6..1.4e-5, and t
+  6e-5 / 1.3e-4 / 1.42e-4; 48 cases, 1440 results) against main 48c9627406: no case built on main
+  errors on the branch; no I or U answer depends on the operand order; every removal is named,
+  recorded and bounded, and none is past the band's part at or under the resolution (a rounding of
+  2.3e-13 on the 1.9e-5 cap of t 1.42e-4). Against cap-band-7: the turned frames of a cap with no
+  disc crossing now answer as their unturned frame (d 8e-6 spin 0.7: names nothing; t 1.42e-4 d
+  9.061e-6 spin 0.7: the band opened and recorded, as unturned, where cap-band-7 built the lump
+  with no band and the union failed `Defect(Build)`). The subtractions that leave the band's slack
+  unrecorded are cap-band-7's design (the face moves within the band) and main's too.
+- **Tests.** `near_touch_tilt::a_cap_lump_reaching_the_resolution_past_the_band_builds` (FIX 1, two
+  depths, two frames, both orders, exact lump, no removal),
+  `a_cap_sunk_wholly_into_the_face_is_no_band_in_any_frame` (FIX 3, four frames, both orders: built
+  frames exact, name nothing, Full clean; turned frames may refuse),
+  `a_cap_past_a_face_to_the_resolution_refuses_in_both_orders` (FIX 2, two depths, both orders
+  refuse `ThinnerThanResolution` on the same pair). `band::planes`:
+  `a_disc_read_by_its_rim_crosses_where_its_box_would_not` and
+  `a_narrow_piece_past_the_band_folds_only_where_it_is_a_gap`. Removed: none. Whole scx-boolean
+  program passes (883); scx-ssi passes.
+- **Costs** (op-only instructions:u, best of 3, taskset one core, release test binaries, one host;
+  main 5b4e3395a8 / branch 48e99150dd / pin ba1011fe0d; outcomes the same on main and branch
+  unless noted):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | d +2.9e-6 spin 0.7 I bp | 21,007,875 (built) | 10,443,564 (empty) | n/a (no turned frame) |
+  | d +2.9e-6 I bp | 9,335,660 | 9,344,204 | 64,480,072 |
+  | d +3.2e-6 I bp | 15,071,077 | 13,907,374 | 73,241,583 |
+  | d +3.2e-6 S bp | 15,214,128 | 14,062,697 | 78,351,555 |
+  | d +5e-6 U bp | 14,713,470 | 13,720,155 | 75,088,855 |
+  | t 1.4286e-4 I bp | 11,965,668 | 13,402,956 | 28,898,207 |
+  | d +8e-6 spin 0.7 U bp | 4,597,199 | 4,622,070 | n/a |
+  | t 1.42e-4 d 6.151e-8 I bp (FIX 1) | 18,228,741 | 18,255,021 | 41,968,524 (empty) |
+  | t 1.42e-4 d 6.151e-8 I pb | 24,824,530 | 24,852,493 | 54,216,710 (Status 1001) |
+  | t 6e-5 d 5.300e-6 U bp (FIX 3) | 7,990,020 | 7,996,653 | 45,396,646 |
+  | t 6e-5 d 5.300e-6 spin 0.7 U bp | 10,459,279 (ThinWall) | 10,469,594 (ThinWall) | n/a |
+  | t 6e-5 d 5.810e-6 I bp (FIX 2) | 8,220,427 (refused) | 8,236,587 (refused) | 43,646,792 (empty) |
+  | t 6e-5 d 5.810e-6 I pb | 8,235,889 (refused) | 8,250,598 (refused) | 53,238,773 (empty) |
+
+  The rims cost about 0.1-0.3% where the answer is main's; every case under 0.5x the pin.
+- retries: none. sampled: none. slow-downs: one boundary walk per planar face of a plane pair
+  asked for its closed form (`// perf:` at `geom::rims`); one foot per boundary point in
+  `plane_heights`; costs above. solidcore bugs: none new (the pin answers the t 1.42e-4 lump empty or
+  `Status(1001)` and the t 6e-5 d 5.81e-6 intersection empty). pin-shape: none.
