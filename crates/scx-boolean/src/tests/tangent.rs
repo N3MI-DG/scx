@@ -251,6 +251,12 @@ fn a_torus_lying_on_a_box_touches_its_top_along_a_whole_circle_at_one_edge() {
 /// stands 1 off the ruling along the cone's outward normal there, so the two are tangent
 /// along a piece of the ruling that ends inside both walls (both seams are off it).
 fn cylinder_on_a_cone_ruling(doc: Document) -> (Brep, Brep) {
+    cylinder_by_a_cone_ruling(1.0, doc)
+}
+
+/// [`cylinder_on_a_cone_ruling`] with the cylinder's axis `off` along the cone's outward
+/// normal from the ruling: `1` outside, `-1` inside the cone, both tangent along it.
+fn cylinder_by_a_cone_ruling(off: f64, doc: Document) -> (Brep, Brep) {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
@@ -267,7 +273,7 @@ fn cylinder_on_a_cone_ruling(doc: Document) -> (Brep, Brep) {
         .body;
     // the ruling's direction and the cone's outward normal along it
     let (d, n) = ([0.0, -1.0 / s5, 2.0 / s5], [0.0, 2.0 / s5, 1.0 / s5]);
-    let o = [0.0, 4.0 + 1.5 * d[1] + n[1], 1.5 * d[2] + n[2]];
+    let o = [0.0, 4.0 + 1.5 * d[1] + off * n[1], 1.5 * d[2] + off * n[2]];
     (cone, cyl(o, d, X, 1.0, 3.0, doc))
 }
 
@@ -303,21 +309,42 @@ fn a_cylinder_lying_on_a_cone_ruling_unites_at_one_edge() {
         let mut cx =
             scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
         let found = scx_check::check(&joined, &mut cx, scx_check::Scope::Full).unwrap();
-        // No finding (before: FacesCross on the ruling, the two shells meeting inside both
-        // faces). The four-fin edge's radial order stays undecided: the full check reads a
-        // tie past the tangent band only where every face is a plane, a cylinder or an
-        // extrusion along the edge (`radial::sections`, the pin's `tangent_sections`), and a
-        // cone's section square to its ruling changes along it (follow-up row).
+        // Full clean (before PF3335: FacesCross on the ruling, the two shells meeting
+        // inside both faces). The four-fin edge's radial order is decided by the faces'
+        // sides of their shared tangent plane (`radial::sides`, PF3355): the cone lies on
+        // its axis's side, the cylinder on the other, so each tied pair parts in order.
         assert!(found.list.is_empty(), "{found:?}");
-        let four = joined.edges().find(|e| e.fins().len() == 4).unwrap().id();
-        assert!(
-            matches!(
-                found.undecided.as_slice(),
-                [scx_check::Undecided::RadialOrder { edge, why: scx_check::Why::Tangent, .. }]
-                    if *edge == four
-            ),
-            "{found:?}"
-        );
+        assert!(found.undecided.is_empty(), "{found:?}");
+        assert!(joined.edges().any(|e| e.fins().len() == 4));
         assert_eq!(joined.regions().filter(|r| r.is_solid()).count(), 2);
+    }
+}
+
+#[test]
+fn a_cylinder_inside_a_cone_ruling_is_never_ordered_wrongly() {
+    // PF3355: the cylinder lies inside the cone along a ruling, so both faces are on the
+    // axis's side of their shared tangent plane, which cannot order them: whatever each
+    // operation builds, the full check finds no radial order wrong along the ruling (it is
+    // decided correctly or left undecided).
+    let doc = Document::default();
+    let (cone, c) = cylinder_by_a_cone_ruling(-1.0, doc);
+    for (x, y) in [(&cone, &c), (&c, &cone)] {
+        for which in [UNION, SUBTRACT, INTERSECT] {
+            let Ok(done) = super::whole::op(x, y, which, doc) else {
+                continue;
+            };
+            let mut scratch = scx_brep::op::Scratch::new();
+            let (stop, settings) = (scx_num::budget::Stop::new(), scx_brep::op::Settings::new());
+            let mut cx =
+                scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+            let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(
+                !found
+                    .list
+                    .iter()
+                    .any(|f| matches!(f, scx_check::Finding::RadialOrder { .. })),
+                "{which:?}: {found:?}"
+            );
+        }
     }
 }

@@ -94035,6 +94035,45 @@ kronrod call hits its 100 000 pieces. 1e-9 builds 6654.856662062528 at 202 turns
 
 Tests: `scx-make` `long_coil.rs` (40.3 and 202.3 turns: testkit invariants and the Full check
 clean, a solid). The 202.3 case takes about 40 s in the test profile.
+
+## PF3355 as built (12-06)
+
+**Row.** The union of a cone and a cylinder lying on its ruling (PF3335) builds two solids sharing
+one four-fin edge, Full clean except that edge's `RadialOrder` (`Why::Tangent`): the tie reading
+past the tangent band (`radial::sections`, the pin's `tangent_sections`) takes only planes,
+cylinders and extrusions along the edge, whose sections square to it are the same all along it.
+
+**Built (scx-only, not the pin's).** `scx-check` `radial::sides`: where the sections reading
+fails, a tied pair is ordered by its faces' sides of their shared tangent plane (the coordinator's
+12-12 PF3355 ruling). The plane goes through the edge's middle point with the first fin's normal
+there, made square to the line. A cylinder or cone face is the union of its circles about its axis;
+on the circle through a ruling point at radius `rho` and turn `psi` from the ruling the signed
+distance is exactly `h0 + A (1 - cos psi) + B sin psi` (`A = -rho n.e`, `B = rho n.f`), each term
+linear in the height, so bounded over the edge at its two ends with the rounding allowance. Past
+`psi*` (root of `2 |A| psi^2 / pi^2 = |h0| + |B| psi`, under a quarter turn) the face is strictly on
+the side of `A`; inside it within its band of the plane. The pair is decided when the sides differ
+and both bands together are within the contact tolerance (the faces meet only within it near the
+edge, as the sections reading allows); the angle is the pair's spread with the sign the sides give.
+Faces on one side (a cylinder inside the cone's ruling), other surfaces, an edge through the apex,
+or three or more fins in one direction stay `Tangent`. Non-tied pairs keep their middle angles and
+are certified over the edge as before. Closed form, no sampling, no new constant.
+
+**Tests.** `scx-check` `radial::sides::tests` (cone and cylinder on its ruling on opposite sides,
+bands under 1e-12; a cylinder inside the ruling on the cone's side; a plane turned 1e-3 about the
+ruling leaves a band far past the contact tolerance; a plane face has no side). `scx-boolean`
+`tests::tangent::a_cylinder_lying_on_a_cone_ruling_unites_at_one_edge` now asserts the union's
+full check empty, no undecided (was the one `RadialOrder` Tangent). No pin test. None removed.
+`tests::tangent::a_cylinder_inside_a_cone_ruling_is_never_ordered_wrongly` (the cylinder inside
+the ruling: U, S, I both orders, whatever builds has no `RadialOrder` finding).
+
+**Cost** (instructions:u, test profile, one P-core, best of 3, whole test incl. ops and checks):
+cone-ruling union test 437,816,659 main vs 437,827,487 branch (+10.8k, +0.002%: the side reading
+and the certificate of the two untied pairs, where main stopped undecided); parallel cylinders inside
+both walls 163,023,851 vs 163,021,189 and cylinder on a box 188,476,067 vs 188,471,744 (unchanged,
+the sections reading decides them first). Pin: no comparable op (the pin's check has no such read;
+the pin builds the union, 7 faces, valid).
+
+retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF3343 as built (12-06, fit-name-3): every sized blend refusal names its fit only where it builds
 
 **Row.** After PF3038 (`TooLarge`) and PF3315 (`TooTight`), the other blend refusals that name a
