@@ -16,6 +16,7 @@ use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::bezier::bezier_spans;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::Surface;
@@ -41,22 +42,53 @@ pub fn refit(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
+    refit_keeping(curve, pcurves, contact, &[], surfaces, tol, budget, stop)
+}
+
+/// [`refit`], keeping the spans `walls` names as traced (ruling 12-12 "PF3006 slice 2 refit
+/// of a loose branch through a crossing strip", option (A)): spans proved against the walls
+/// inside a crossing stretch's coincidence strip ([`Certificate::walls`]: each span's end
+/// points, which are points of `curve` at its knots, and its proved bound). Their bound is
+/// an enclosure, within the coincidence of both surfaces over the whole span, so they are
+/// neither re-traced nor sampled; the rest of the branch is re-traced between them, each
+/// piece ending exactly at a kept span's end (its point and derivative as traced, not
+/// solved: inside the strip the crossing the solve seeks is ill-conditioned, no finer than
+/// `tol / rate`). The deviation taken is the larger of the re-traced pieces' sampled one and
+/// the kept spans' bounds. A named span not found at a knot of `curve` is not kept (its part
+/// is re-traced as before).
+///
+/// [`Certificate::walls`]: super::traced::Certificate::walls
+#[allow(clippy::too_many_arguments)]
+pub fn refit_keeping(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    contact: Contact,
+    walls: &[([Point3; 2], f64)],
+    surfaces: [&Surface; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
     // The refit spends at most a share of what the call has left, charged to it after: a
     // branch too costly to refit stays refused, and the call keeps the rest to build with.
     // A refit that runs out records the batch it was charging past its share; the call is
     // charged the share at most.
     let share = budget.remaining() / REFIT_BUDGET_SHARE;
     let mut own = Budget::new(share);
-    let out = refit_within(curve, pcurves, contact, surfaces, tol, &mut own, stop);
+    let out = refit_within(
+        curve, pcurves, contact, walls, surfaces, tol, &mut own, stop,
+    );
     budget.charge(own.used().min(share))?;
     out
 }
 
-/// [`refit`] within the budget it is given.
+/// [`refit_keeping`] within the budget it is given.
+#[allow(clippy::too_many_arguments)]
 fn refit_within(
     curve: &NurbsCurve<3>,
     pcurves: &[Curve2; 2],
     contact: Contact,
+    walls: &[([Point3; 2], f64)],
     surfaces: [&Surface; 2],
     tol: f64,
     budget: &mut Budget,
@@ -66,10 +98,39 @@ fn refit_within(
         return Ok(None);
     };
     let uv: [&NurbsCurve<2>; 2] = [na, nb];
-    let Some((spans, tangent)) = hermite_spans(curve, uv, contact, surfaces, tol, budget, stop)?
-    else {
-        return Ok(None);
-    };
+    let d = curve.domain();
+    let (kept, held) = kept_spans(curve, uv, walls, tol).unwrap_or_default();
+    // The pieces between the kept spans, each re-traced; a piece's end at a kept span is
+    // fixed there.
+    let mut spans: Vec<Span3> = Vec::new();
+    let mut tangent = false;
+    let mut from = (d.min(), false);
+    let pieces = kept.iter().map(|k| Some(*k)).chain([None]);
+    for k in pieces {
+        let to = k.map_or_else(|| (d.max(), false), |k| (k.from, true));
+        if to.0 > from.0 {
+            let Some((got, touched)) = hermite_spans(
+                curve,
+                uv,
+                contact,
+                surfaces,
+                tol,
+                [from.0, to.0],
+                [from.1, to.1],
+                budget,
+                stop,
+            )?
+            else {
+                return Ok(None);
+            };
+            spans.extend(got);
+            tangent |= touched;
+        }
+        if let Some(k) = k {
+            spans.push(k);
+            from = (k.to, true);
+        }
+    }
     let (Some(c3), Some(pa), Some(pb)) = (
         chain(&spans, |s| s.space),
         chain(&spans, |s| s.uv.0),
@@ -78,18 +139,85 @@ fn refit_within(
         return Ok(None);
     };
     let pcurves = [pa, pb].map(|p| Curve2::Nurbs(Arc::new(p)));
-    Ok(sampled_deviation(&c3, &pcurves, surfaces, tol).map(|t| {
-        // An end placed where the surfaces touch owes the tangent proof too.
-        let taken = if tangent {
-            Taken {
-                owed: Owed::TangentContact,
-                ..t
-            }
-        } else {
-            t
+    let skip: Vec<[f64; 2]> = kept.iter().map(|k| [k.from, k.to]).collect();
+    Ok(
+        deviation_except(&c3, &pcurves, surfaces, tol, &skip).map(|t| {
+            // An end placed where the surfaces touch owes the tangent proof too.
+            let taken = Taken {
+                dev: t.dev.max(held),
+                owed: if tangent {
+                    Owed::TangentContact
+                } else {
+                    t.owed
+                },
+            };
+            (c3, pcurves, taken)
+        }),
+    )
+}
+
+/// The spans of `curve` (and its pcurves `uv`, on its knots) that `walls` names with a
+/// bound within the caller's bar `tol`, as traced: each knot span whose two ends are the
+/// points of one entry, its Bezier points, in order; and the largest bound of those kept. A
+/// span proved only looser than the bar is re-traced as any other (decided from its proved
+/// bound, before any re-trace). A point is at a knot where it is the curve's point there to
+/// the rounding of the points' size. `None` where the curve's spans cannot be read (none
+/// kept: the whole is re-traced).
+fn kept_spans(
+    curve: &NurbsCurve<3>,
+    uv: [&NurbsCurve<2>; 2],
+    walls: &[([Point3; 2], f64)],
+    tol: f64,
+) -> Option<(Vec<Span3>, f64)> {
+    if walls.is_empty() {
+        return None;
+    }
+    let breaks: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
+    let (b3, ba, bb) = (
+        bezier_spans(curve)?,
+        bezier_spans(uv[0])?,
+        bezier_spans(uv[1])?,
+    );
+    if b3.len() + 1 != breaks.len() || ba.len() != b3.len() || bb.len() != b3.len() {
+        return None;
+    }
+    let p3 = |p: &([f64; 3], f64)| Point3::new(p.0[0], p.0[1], p.0[2]);
+    let polys = |s: &[([f64; 2], f64)]| -> Option<[[f64; 2]; 4]> {
+        let [a, b, c, d] = s else { return None };
+        Some([a.0, b.0, c.0, d.0])
+    };
+    let mut kept = Vec::new();
+    let mut held = 0.0_f64;
+    for (i, w) in breaks.windows(2).enumerate() {
+        let (&[from, to], Some(s), Some(a), Some(b)) = (w, b3.get(i), ba.get(i), bb.get(i)) else {
+            continue;
         };
-        (c3, pcurves, taken)
-    }))
+        let [q0, q1, q2, q3] = s.as_slice() else {
+            continue;
+        };
+        let (start, end) = (p3(q0), p3(q3));
+        let same = |x: Point3, y: Point3| {
+            x.distance(y) <= 16.0 * f64::EPSILON * x.max_dimension().max(y.max_dimension())
+        };
+        let Some(bound) = walls.iter().find_map(|([p, q], d)| {
+            (*d <= tol
+                && ((same(*p, start) && same(*q, end)) || (same(*q, start) && same(*p, end))))
+            .then_some(*d)
+        }) else {
+            continue;
+        };
+        let (Some(ua), Some(ub)) = (polys(a), polys(b)) else {
+            continue;
+        };
+        held = held.max(bound);
+        kept.push(Span3 {
+            from,
+            to,
+            space: [q0.0, q1.0, q2.0, q3.0],
+            uv: (ua, ub),
+        });
+    }
+    Some((kept, held))
 }
 
 /// What the pin's sampled span test took: the branch's sampled deviation, in mm, and the
@@ -651,17 +779,18 @@ fn bezier3<const D: usize>(p: &[[f64; D]; 4], s: f64) -> [f64; D] {
 /// refit's budget share runs out. The pin passes a span shorter than `1/1500` of the
 /// interval untested; here every span is tested, and the span count and budget bound the
 /// work instead.
+#[allow(clippy::too_many_arguments)]
 fn hermite_spans(
     curve: &NurbsCurve<3>,
     uv: [&NurbsCurve<2>; 2],
     contact: Contact,
     surfaces: [&Surface; 2],
     tol: f64,
+    [lo, hi]: [f64; 2],
+    fixed: [bool; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Vec<Span3>, bool)>, SsiError> {
-    let d = curve.domain();
-    let (lo, hi) = (d.min(), d.max());
     let solved = |t: f64, side: Approach| {
         ends_at(curve, uv, t, side).and_then(|e| onto(e, contact, surfaces, tol, None, side))
     };
@@ -678,6 +807,14 @@ fn hermite_spans(
         }
         onto(e, contact, surfaces, tol, None, side)
     };
+    // An end at a kept span ([`refit_keeping`]) is the traced point, not solved.
+    let end_at = |t: f64, side: Approach, fixed: bool| {
+        if fixed {
+            ends_at(curve, uv, t, side)
+        } else {
+            solved_end(t, side)
+        }
+    };
     // An end of the branch at a tangent node (an end placed where the surfaces touch or
     // nearly do, or one whose span is within the tolerance, a piece inside the node's
     // group) takes its
@@ -690,10 +827,10 @@ fn hermite_spans(
         let c = v(to.space.at) - v(from.space.at);
         ends_at(curve, uv, e.t, side).and_then(|f| onto(f, contact, surfaces, tol, Some(c), side))
     };
-    let Some(mut last) = solved_end(lo, Approach::Above) else {
+    let Some(mut last) = end_at(lo, Approach::Above, fixed[0]) else {
         return Ok(None);
     };
-    let Some(end) = solved_end(hi, Approach::Below) else {
+    let Some(end) = end_at(hi, Approach::Below, fixed[1]) else {
         return Ok(None);
     };
     // The span ends still ahead, the nearest last (the pin's stack).
@@ -719,13 +856,17 @@ fn hermite_spans(
         // A chord across the surfaces' common normal (a span of a contact line too long
         // for its chord to lie in the tangent plane) gives no direction: the span is halved.
         let mut chordless = false;
-        if last.t == lo && (last.near || last.tangent || short(&last, &next)) {
+        if last.t == lo && !fixed[0] && (last.near || last.tangent || short(&last, &next)) {
             match at_chord(&last, Approach::Above, &last, &next) {
                 Some(e) => last = e,
                 None => chordless = true,
             }
         }
-        if !chordless && next.t == hi && (next.near || next.tangent || short(&next, &last)) {
+        if !chordless
+            && next.t == hi
+            && !fixed[1]
+            && (next.near || next.tangent || short(&next, &last))
+        {
             match at_chord(&next, Approach::Below, &last, &next) {
                 Some(e) => {
                     if let Some(top) = ahead.last_mut() {
@@ -898,6 +1039,18 @@ pub fn sampled_deviation(
     surfaces: [&Surface; 2],
     tol: f64,
 ) -> Option<Taken> {
+    deviation_except(curve, pcurves, surfaces, tol, &[])
+}
+
+/// [`sampled_deviation`] on every knot span but those `skip` names (each its two knots):
+/// the spans [`refit_keeping`] keeps, whose bound is proved.
+fn deviation_except(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    surfaces: [&Surface; 2],
+    tol: f64,
+    skip: &[[f64; 2]],
+) -> Option<Taken> {
     let d = curve.domain();
     if pcurves
         .iter()
@@ -916,6 +1069,9 @@ pub fn sampled_deviation(
     let mut tangent = false;
     for w in breaks.windows(2) {
         let &[k0, k1] = w else { continue };
+        if skip.contains(&[k0, k1]) {
+            continue;
+        }
         for i in 1..=SPAN_SAMPLES {
             let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
             let [x, y, z] = curve.point(t, Approach::Above).ok()?;

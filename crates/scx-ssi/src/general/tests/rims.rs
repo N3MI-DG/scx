@@ -764,6 +764,7 @@ fn a_crossing_stretch_s_strip_is_as_wide_as_the_walls_stand_within_the_coinciden
                     &s.pcurves,
                     Point2::new(x, v),
                 )
+                .map(|(t, _)| t)
             };
             let foot = at(5.0, 0.98 * width).unwrap();
             assert!((foot - 5.0).abs() < 1e-9, "{foot}");

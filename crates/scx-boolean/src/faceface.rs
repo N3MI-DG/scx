@@ -69,7 +69,7 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
 use scx_ssi::general::{
     self, Certificate, CurveBound, Definitions, End, Ends, NodeKind, OnSurface, SharedRegion,
-    Taken, Traced, refit,
+    Taken, Traced, refit_keeping,
 };
 use scx_surface::{
     Aim, Closed, GapError, Short, Surface, SurfaceKind, curve_surface_gap, one_period, read_as,
@@ -3118,10 +3118,14 @@ impl Found {
             });
             let speck = loose && pcurves_hold && is_speck(&b.curve, tol.mm());
             let sampled = if loose && !speck {
-                let Some((curve, pcurves, dev)) = refit(
+                // Spans proved against the walls in a crossing strip stay as traced (PF3006,
+                // ruling 12-12 option (A)); the rest is re-traced between them.
+                let walls = c.walls.clone();
+                let Some((curve, pcurves, dev)) = refit_keeping(
                     &b.curve,
                     &b.pcurves,
                     b.contact(),
+                    walls.as_deref().unwrap_or(&[]),
                     surfaces,
                     tol.mm(),
                     budget,

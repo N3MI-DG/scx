@@ -765,6 +765,7 @@ impl Pair<'_> {
                 on_surface: self.turned(reach.map(OnSurface::Within)),
                 away: None,
                 definitions: None,
+                walls: None,
             },
         })
     }
@@ -894,7 +895,8 @@ impl Pair<'_> {
             let (own, side) = s.on;
             s.kind == Kind::Crossing
                 && p.uv.get(own).is_some_and(|&at| {
-                    strip_foot(self.s, self.tol, own, side, &s.over, &s.pcurves, at).is_some()
+                    strip_foot(self.s, self.tol, own, side, &s.over, &s.pcurves, at)
+                        .is_some_and(|(_, off)| stands_for(self.s, self.tol, p.uv, off))
                 })
         })
     }
@@ -1009,7 +1011,7 @@ fn relative_bend(
 /// coincidence all the way from the side to `at`. `None` otherwise.
 ///
 /// Read at the foot only (`d` and `rate` not enclosed): sampled, as the strip's width
-/// (`Owed::RimStripWidth`).
+/// (`Owed::RimStripWidth`). With the foot's parameter, `off`.
 pub(super) fn strip_foot(
     [sa, sb]: [&Surface; 2],
     tol: f64,
@@ -1018,7 +1020,7 @@ pub(super) fn strip_foot(
     over: &Extent1d,
     [pa, pb]: &[Curve2; 2],
     at: Point2,
-) -> Option<f64> {
+) -> Option<(f64, f64)> {
     let (so, sx, po, px) = if own == 0 {
         (sa, sb, pa, pb)
     } else {
@@ -1041,7 +1043,29 @@ pub(super) fn strip_foot(
     let off = (so.point(at) - q).length();
     let rate = dir.dot(n).abs() / dir.length();
     let bend = across_bend([so, sx], [foot, ux], dir, n, off.max(d))?;
-    (d + rate * off + bend * off * off / 2.0 <= tol).then_some(t)
+    (d + rate * off + bend * off * off / 2.0 <= tol).then_some((t, off))
+}
+
+/// Whether a point of the walls' crossing at `uv` (caller's order), in a crossing stretch's
+/// strip `off` from its foot on the side ([`strip_foot`]), is one the stretch stands for
+/// (row PF3006, slice 2): the foot lies within the crossing's own band there, `off` times
+/// the sine of the walls' angle at the point within the coincidence, so the crossing cannot
+/// be told from the stretch's point. [`strip_foot`] reads the walls across the side at the
+/// foot only; a crossing that leaves the side steeply along it (the walls' zero-rate line
+/// through a touch on the side, which [`strip_foot`] reads within the coincidence all the
+/// way across) is a crossing of its own, standing off the stretch by more than its band.
+/// Read at the point (the normals not enclosed): sampled, as the strip (`Owed::RimStripWidth`).
+pub(super) fn stands_for(
+    [sa, sb]: [&Surface; 2],
+    tol: f64,
+    [ua, ub]: [Point2; 2],
+    off: f64,
+) -> bool {
+    let (Some(na), Some(nb)) = (normal(sa, ua), normal(sb, ub)) else {
+        return false;
+    };
+    let sine = na.cross(nb).length() / (na.length() * nb.length());
+    off * sine <= tol
 }
 
 /// How fast the walls' slopes part going `into` the own patch across a side, `|h_o - h_x|`

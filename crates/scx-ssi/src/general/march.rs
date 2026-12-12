@@ -173,7 +173,7 @@ use scx_surface::Surface;
 
 use super::loops::{Critical, Seed, Side as RimSide};
 use super::net::up;
-use super::rim_curves::strip_foot;
+use super::rim_curves::{stands_for, strip_foot};
 use super::touch_end::{self, Arm, Clear, Corner, Hairpin, TouchEnd};
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
 use crate::error::SsiError;
@@ -2069,10 +2069,13 @@ impl March<'_, '_> {
             i += 1;
             let Some((own, side)) = a.strip else { continue };
             let surfaces = [self.side(0).s, self.side(1).s];
+            // A crossing the stretch stands for there, not one of its own ([`stands_for`]).
             let Some(t) = e
                 .uv
                 .get(own)
                 .and_then(|&at| strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at))
+                .filter(|&(_, off)| stands_for(surfaces, self.tol, e.uv, off))
+                .map(|(t, _)| t)
             else {
                 continue;
             };

@@ -743,6 +743,21 @@ impl March<'_, '_> {
         let [oa, ob] = on;
         let away = away(&vs, &spans, round).filter(|a| a.within.mm() < up(dist + round));
         let definitions = self.gaps.and_then(|_| definitions(&vs, &spans, round));
+        // The spans proved against the walls, as the refit of a loose branch keeps them
+        // (ruling 12-12, option (A)): the same choice from where the ends lie as their proof.
+        let walls: Vec<([Point3; 2], f64)> = spans
+            .iter()
+            .zip(vs.windows(2))
+            .filter_map(|(s, w)| {
+                let ([a, b], Some(p)) = (w, s.proved) else {
+                    return None;
+                };
+                let b_in = b.arriving();
+                self.walls_span(a, &b_in)?;
+                Some(([a.p, b.p], up(p.dist + round)))
+            })
+            .collect();
+        let walls = (!walls.is_empty()).then(|| walls.into());
         Ok((
             vs,
             Certificate {
@@ -753,6 +768,7 @@ impl March<'_, '_> {
                 ],
                 away,
                 definitions,
+                walls,
             },
         ))
     }

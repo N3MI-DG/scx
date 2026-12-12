@@ -409,7 +409,20 @@ pub struct Certificate {
     /// corner's bracket, which holds of the reads only) has an infinite one. `None` where no
     /// gap was stated, or no piece has a bound.
     pub definitions: Option<Definitions>,
+    /// The spans proved against the walls inside a crossing stretch's coincidence strip (row
+    /// PF3006, ruling 12-12 "march into a crossing strip"): each span's two end points, in
+    /// space, as the march placed them (points of the curve at its knots). Each such span lies
+    /// within the coincidence of both surfaces over its whole length, enclosed, so a caller
+    /// that re-traces a loose branch keeps them as traced and re-traces only the rest, its
+    /// pieces ending at these points (ruling 12-12 "refit of a loose branch through a crossing
+    /// strip", option (A)), with the span's proved bound in mm (its residuals on both
+    /// surfaces, rounding included). Points, not parameters, so they hold through a reversal.
+    /// `None` where the branch has no such span, or a step that remade its curve dropped them.
+    pub walls: Option<WallSpans>,
 }
+
+/// The spans of [`Certificate::walls`]: each span's two end points and its proved bound, in mm.
+pub type WallSpans = Arc<[([Point3; 2], f64)]>;
 
 /// How far a crossing of the surfaces two reads stand for lies from a traced curve (row
 /// PF2656, [`Certificate::definitions`]): on the plane across the curve, at every point, a
