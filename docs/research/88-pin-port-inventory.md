@@ -93449,3 +93449,43 @@ slow-downs: the built case 28x the pin (above); refused case none (no refused ca
 in the stitch). sampled: none. pin-shape: none. solidcore bugs: none (the pin's 41 stations leave its rims past the zone;
 it sews within its sampled gap, which scx's check would not take as Full clean). Ledger: no pin function (the bridge is
 SolidCraft's `kernel-solidcore`, outside the ledger).
+
+## PF3068 review fixes as built (12-06, area-tube-bridge-3): the boundary gap read both ways, no padding, a named refusal
+
+Fixes from the adversarial review of area-tube-bridge-2 (verdict FIX), and the coordinator's 12-12 ruling on the
+corner cases ((b) plus an up-front corner skip). All in `scx-surfacing` `bridge.rs`.
+
+- `boundary_gap(a, b, &NurbsSurface, cx)` now reads the blend surface's two boundary rows (`iso` at the `u` ends: row 0
+  against chain `a`, row 1 against `b`) before any sheet is made, so each refinement round fits a surface and reads its
+  gap; the sheet is made once, at the end. Both ways: each chain edge to its row (sound, one target), and the row to
+  its chain: to the chain's one edge, or for a chain of several edges each knot span of the row to the nearest of the
+  edges (the least upper bound over the edges is a sound upper bound of the distance to their union; the lower bound
+  of that direction is then 0). The old read was one-sided for chains of 2+ edges and took the nearest of all open
+  edges, not the row of its own side.
+- `blend_between`: the step's root is `1 / (p + 1)` from the fitted surface's degree along the chains, not a
+  hard-coded `1/4`. The `.max(2.0)` is kept, as a `clamp(2, most)`, with its reason: for a gap within an ulp or so of
+  the zone the root rounds to 1, and without it the loop would not move. The nesting comment now says the stations
+  stay nested for an open chain only below the cap.
+- Corners: where either chain turns a corner between two of its edges (their tangents at their nearest ends, enclosed
+  by `Curve::jet_over` in intervals, proved not parallel; no angle constant), the blend is not refined: a fit through
+  stations overshoots a corner by about their spacing, so no count reaches the zone. Corners inside one edge's curve
+  are not read (such a chain refines to 401 and reports its gap). Corner-aware knots are PF3349 (P).
+- `Between` is `#[non_exhaustive]`; `gap: Bracket` (no longer `Option`) is the honest certified bracket: within the
+  zone, or past it (at 401 stations or at a corner), or undecided at it. The blend is given back in all three, as the
+  pin gives its blend at its count.
+- `stitch_blend` refuses `BridgeError::GapPastZone { gap, stations }` unless the gap is decided within the zone, and
+  sews within `gap.upper()` with no padding. The pin's `gap * 1.05 + 1e-9` was a padding over a sampled gap (257
+  samples may miss its sup); over a certified two-sided bound it has no reason, and the 1e-9 mm ignored the resolution.
+  pin-shape: the padding was pin-shaped (the area-tube-bridge-2 hand-back's "none" was wrong); redone here.
+- New `BridgeError::Row` for a boundary row that cannot be read.
+
+**Tests.** New `bridge.rs::a_blend_row_past_its_chains_end_is_read_from_the_row_too` (a row on every edge of a 3-edge
+chain going on 2 past its end reads a gap of 2, which the one-sided read missed; the same row stopped at the end is
+within the zone). `two_closed_rims_pair_corner_to_corner_whichever_way_they_run` and
+`a_blend_between_chains_along_several_faces_builds` keep the pin's build at the caller's stations and now assert the gap
+is reported past the zone; the first also asserts `stitch_blend` refuses `GapPastZone`. With items 1-4 alone (refusing
+in `blend_between`) both refused `GapPastZone { [0.0124, 2.5], 401 }`: the ruling keeps them built. `sc_b11_surfaces`
+reads `gap` as a `Bracket`. No test removed.
+
+retries: none (each refinement step is decided by the certified gap, ruling 12-12 (a); the corner skip is decided up
+front from the chain). sampled: none. solidcore bugs: none.
