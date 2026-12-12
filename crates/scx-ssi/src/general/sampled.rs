@@ -108,10 +108,10 @@ fn refit_within(
     // fixed there.
     let mut spans: Vec<Span3> = Vec::new();
     let mut tangent = false;
-    let mut from = (d.min(), false);
+    let mut from = (d.min(), None);
     let pieces = kept.iter().map(|k| Some(*k)).chain([None]);
     for k in pieces {
-        let to = k.map_or_else(|| (d.max(), false), |k| (k.from, true));
+        let to = k.map_or_else(|| (d.max(), None), |k| (k.from, k.residual[0]));
         if to.0 > from.0 {
             let Some((got, touched)) = hermite_spans(
                 curve,
@@ -133,7 +133,7 @@ fn refit_within(
         }
         if let Some(k) = k {
             spans.push(k);
-            from = (k.to, true);
+            from = (k.to, k.residual[1]);
         }
     }
     let (Some(c3), Some(pa), Some(pb)) = (
@@ -145,10 +145,10 @@ fn refit_within(
     };
     let pcurves = [pa, pb].map(|p| Curve2::Nurbs(Arc::new(p)));
     let skip: Vec<[f64; 2]> = kept.iter().map(|k| [k.from, k.to]).collect();
-    let walled: Vec<[f64; 2]> = spans
+    let walled: Vec<([f64; 2], [Option<f64>; 2])> = spans
         .iter()
         .filter(|s| s.strip)
-        .map(|s| [s.from, s.to])
+        .map(|s| ([s.from, s.to], s.residual))
         .collect();
     Ok(
         deviation_except(&c3, &pcurves, surfaces, tol, &skip, &walled).map(|t| {
@@ -227,6 +227,7 @@ fn kept_spans(
                 space: [q0.0, q1.0, q2.0, q3.0],
                 uv: (ua, ub),
                 strip: false,
+                residual: [Some(bound); 2],
             },
             bound,
         ));
@@ -320,6 +321,10 @@ struct Ends3 {
     /// In a crossing strip ([`hermite_spans`]'s `strip`): a kept strip span's end, or a point
     /// where the walls' strip at the tolerance is wider than it ([`onto`]).
     strip: bool,
+    /// The point's recorded distance to each wall: its residual as [`onto`] solved it, or
+    /// a kept span's proved bound (its residuals on both surfaces, [`kept_spans`]); `None`
+    /// where it is the guide's point, not solved.
+    residual: Option<f64>,
 }
 
 /// Normals closer to parallel than this (the squared sine of their angle) are beside a
@@ -337,6 +342,8 @@ struct Span3 {
     /// Re-traced in a crossing strip, its samples judged by [`strip_sample`] (both ends in
     /// the strip, [`hermite_spans`]).
     strip: bool,
+    /// Each end's recorded distance to the walls ([`Ends3::residual`]).
+    residual: [Option<f64>; 2],
 }
 
 /// The jet of `c` at `t`, on the side `side` picks.
@@ -360,6 +367,7 @@ fn ends_at(
         tangent: false,
         near: false,
         strip: false,
+        residual: None,
     })
 }
 
@@ -435,7 +443,9 @@ fn onto(
     };
     if let Some(t) = &touch {
         uv = t.uv;
-        settled = Some((t.at, t.d1));
+        // The contact's residual: the middle's distance to either surface point.
+        let r = surfaces[0].point(uv[0]).distance(t.at);
+        settled = Some((t.at, t.d1, r.max(surfaces[1].point(uv[1]).distance(t.at))));
     }
     let steps = if touch.is_some() { 0 } else { ONTO_STEPS };
     for step in 0..steps {
@@ -445,7 +455,7 @@ fn onto(
         let m = pa + (pb - pa) * 0.5;
         let plane = (m - x0).dot(n);
         if d.length() <= tol / 16.0 && plane.abs() <= tol / 16.0 {
-            settled = Some((m, [(au, av), (bu, bv)]));
+            settled = Some((m, [(au, av), (bu, bv)], m.distance(pa).max(m.distance(pb))));
         }
         let a = [
             [au.x, av.x, -bu.x, -bv.x],
@@ -482,7 +492,7 @@ fn onto(
         ];
         settled = None;
     }
-    let (m, [(au, av), (bu, bv)]) = settled?;
+    let (m, [(au, av), (bu, bv)], residual) = settled?;
     // PF1280: an end on a surface's pole (a sphere's, a NURBS surface's collapsed side)
     // takes that surface's singular parameter, normal and uv velocity in the limit along
     // the branch (the pin's `StepBackFromSingularity` with `pole_singular_parameter`):
@@ -570,6 +580,7 @@ fn onto(
         tangent,
         near,
         strip: in_strip,
+        residual: Some(residual),
     })
 }
 
@@ -883,7 +894,7 @@ fn hermite_spans(
     surfaces: [&Surface; 2],
     tol: f64,
     [lo, hi]: [f64; 2],
-    fixed: [bool; 2],
+    fixed: [Option<f64>; 2],
     strip: bool,
     budget: &mut Budget,
     stop: &Stop,
@@ -904,12 +915,17 @@ fn hermite_spans(
             e.uv.0.d1 = d.uv.0.d1;
             e.uv.1.d1 = d.uv.1.d1;
         }
-        onto(e, contact, surfaces, tol, None, side)
+        onto(e, contact, surfaces, tol, None, side, strip)
     };
-    // An end at a kept span ([`refit_keeping`]) is the traced point, not solved.
-    let end_at = |t: f64, side: Approach, fixed: bool| {
-        if fixed {
-            ends_at(curve, uv, t, side).map(|e| Ends3 { strip, ..e })
+    // An end at a kept span ([`refit_keeping`]) is the traced point, not solved, with the
+    // kept span's proved bound as its residual.
+    let end_at = |t: f64, side: Approach, fixed: Option<f64>| {
+        if fixed.is_some() {
+            ends_at(curve, uv, t, side).map(|e| Ends3 {
+                strip,
+                residual: fixed,
+                ..e
+            })
         } else {
             solved_end(t, side)
         }
@@ -956,7 +972,8 @@ fn hermite_spans(
         // A chord across the surfaces' common normal (a span of a contact line too long
         // for its chord to lie in the tangent plane) gives no direction: the span is halved.
         let mut chordless = false;
-        if last.t == lo && !fixed[0] && (last.near || last.tangent || short(&last, &next)) {
+        if last.t == lo && fixed[0].is_none() && (last.near || last.tangent || short(&last, &next))
+        {
             match at_chord(&last, Approach::Above, &last, &next) {
                 Some(e) => last = e,
                 None => chordless = true,
@@ -964,7 +981,7 @@ fn hermite_spans(
         }
         if !chordless
             && next.t == hi
-            && !fixed[1]
+            && fixed[1].is_none()
             && (next.near || next.tangent || short(&next, &last))
         {
             match at_chord(&next, Approach::Below, &last, &next) {
@@ -987,6 +1004,7 @@ fn hermite_spans(
                 hermite(&last.uv.1, &next.uv.1, h),
             ),
             strip: last.strip && next.strip,
+            residual: [last.residual, next.residual],
         };
         // The pin's test (the surface points within `tol` of each other and of the curve's
         // point) and the first-order solve [`sampled_deviation`] judges the whole by: a span
@@ -1003,7 +1021,11 @@ fn hermite_spans(
             let p = Point3::new(x, y, z);
             if span.strip {
                 let [dx, dy, dz] = bezier3_d1(&span.space, s);
-                let ends = [last.space.at, next.space.at].map(|[x, y, z]| Point3::new(x, y, z));
+                let ends = [
+                    (last.space.at, last.residual),
+                    (next.space.at, next.residual),
+                ]
+                .map(|([x, y, z], r)| (Point3::new(x, y, z), r));
                 return strip_sample(p, uv, Vec3::new(dx, dy, dz), surfaces, tol, ends)
                     .is_some_and(|d| {
                         tangent |= d.tangent;
@@ -1165,7 +1187,7 @@ fn deviation_except(
     surfaces: [&Surface; 2],
     tol: f64,
     skip: &[[f64; 2]],
-    walled: &[[f64; 2]],
+    walled: &[([f64; 2], [Option<f64>; 2])],
 ) -> Option<Taken> {
     let d = curve.domain();
     if pcurves
@@ -1197,15 +1219,19 @@ fn deviation_except(
             }
             continue;
         }
-        let in_strip = walled.contains(&[k0, k1]);
-        let ends = if in_strip {
+        let walls = walled.iter().find(|(k, _)| *k == [k0, k1]);
+        let in_strip = walls.is_some();
+        let ends = if let Some((_, [ra, rb])) = walls {
             let [a, b] = [k0, k1].map(|k| curve.point(k, Approach::Above));
             let (Ok([ax, ay, az]), Ok([bx, by, bz])) = (a, b) else {
                 return None;
             };
-            [Point3::new(ax, ay, az), Point3::new(bx, by, bz)]
+            [
+                (Point3::new(ax, ay, az), *ra),
+                (Point3::new(bx, by, bz), *rb),
+            ]
         } else {
-            [Point3::ORIGIN; 2]
+            [(Point3::ORIGIN, None); 2]
         };
         for i in 1..=SPAN_SAMPLES {
             let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
@@ -1279,24 +1305,33 @@ fn strip_gap(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> (f64, f64) 
 /// node, where the walls' slope across the branch falls to zero and the bend turns them
 /// apart before they cross, or where the bend is not enclosed with one sign), the crossing
 /// is no farther than the nearer of the span's ends `ends`, each a point of the branch on
-/// both walls (solved within a sixteenth of `tol`, [`onto`], or a kept span's traced end):
-/// that distance and the sixteenth are taken. Sampled: at the samples, read at `p`'s feet
-/// ([`branch_reach`], `Owed::NetGap`), and the ends as solved. Marked `tangent` where the
-/// normals are parallel, as [`sample_deviation`] marks it.
+/// both walls to its recorded residual ([`Ends3::residual`]: as [`onto`] solved it, or a
+/// kept span's proved bound): the sample's distance to that end plus the end's residual is
+/// taken (ruling 12-12 "PF3006 slice 2 strip samples where `branch_reach` proves nothing"),
+/// over the ends with a residual recorded; `None` where neither has one. Sampled: at the
+/// samples, read at `p`'s feet ([`branch_reach`], `Owed::NetGap`). Marked `tangent` where
+/// the normals are parallel, as [`sample_deviation`] marks it.
 pub(super) fn strip_sample(
     p: Point3,
     uv: [Point2; 2],
     along: Vec3,
     surfaces: [&Surface; 2],
     tol: f64,
-    ends: [Point3; 2],
+    ends: [(Point3, Option<f64>); 2],
 ) -> Option<Sample> {
     let (on, gap) = strip_gap(p, uv, surfaces);
     if on.is_nan() || on > tol {
         return None;
     }
-    let reach = branch_reach(surfaces, uv, along, gap)
-        .unwrap_or_else(|| p.distance(ends[0]).min(p.distance(ends[1])) + tol / 16.0);
+    // Not a fallback: branch_reach proves no crossing on this side, and the bound is then
+    // read from the ends, each a crossing to its residual.
+    let reach = match branch_reach(surfaces, uv, along, gap) {
+        Some(r) => r,
+        None => ends
+            .iter()
+            .filter_map(|&(q, r)| Some(p.distance(q) + r?))
+            .reduce(f64::min)?,
+    };
     Some(Sample {
         dev: on.max(reach),
         tangent: touches(uv, surfaces)?,

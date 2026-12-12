@@ -816,7 +816,8 @@ fn a_touch_bounds_the_crossing_s_reach_by_the_walls_bend() {
 /// sample records at least its true distance `e` to its own crossing, within the bend's
 /// enclosure over the ball (a few percent), never more than the strip's half-width. On
 /// the tangent plane (`delta = 0`) the walls only touch: the bend turns them apart before
-/// they cross, and the sample records its distance to the nearer span end.
+/// they cross, and the sample records its distance to the nearer span end plus that end's
+/// recorded residual (an end with none bounds nothing: with neither recorded, refused).
 /// A point farther off than the tolerance from a wall is no sample of the strip.
 #[test]
 fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_crossing() {
@@ -833,7 +834,7 @@ fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_cross
     let tol = 5e-6;
     let along = Vec3::new(0.0, 0.0, 1.0);
     // Span ends too far to bound anything.
-    let far = [Point3::new(9.0, 9.0, 9.0); 2];
+    let far = [(Point3::new(9.0, 9.0, 9.0), Some(0.0)); 2];
     // The plane's point at `y`, its foot on the cylinder, and both parameters.
     let feet = |p: &Surface, x: f64, y: f64| {
         let at = Point3::new(x, y, 0.0);
@@ -891,10 +892,17 @@ fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_cross
         [0.0, 1.0, 0.0],
     )));
     let (at, uc, up) = feet(&p, 1.0, 1e-3);
-    let ends = [Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.01, 0.0)];
+    let [touch, beyond] = [Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.01, 0.0)];
+    let r = 3e-8;
     for (s, uv) in [([&c, &p], [uc, up]), ([&p, &c], [up, uc])] {
+        let ends = [(touch, Some(r)), (beyond, Some(r))];
         let got = strip_sample(at, uv, along, s, tol, ends).unwrap();
-        assert!((got.dev - (1e-3 + tol / 16.0)).abs() < 1e-12, "{}", got.dev);
+        assert!((got.dev - (1e-3 + r)).abs() < 1e-12, "{}", got.dev);
+        // The nearer end with no residual recorded bounds nothing: the farther one does.
+        let ends = [(touch, None), (beyond, Some(r))];
+        let got = strip_sample(at, uv, along, s, tol, ends).unwrap();
+        assert!((got.dev - (9e-3 + r)).abs() < 1e-12, "{}", got.dev);
+        assert!(strip_sample(at, uv, along, s, tol, [(touch, None), (beyond, None)]).is_none());
     }
     // Far off a wall: no sample of the strip.
     let p = Surface::Plane(Plane::new(frame(
