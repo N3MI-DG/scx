@@ -2381,13 +2381,21 @@ fn spliced(
                     }
                 }
             }
+            // Each loop fitted alone, then the outer loop put first and the others placed
+            // from it, as the exact writer below orders them (PF3609: a fitted face whose
+            // walk met its hole first was written hole first, the draft did not close).
             got = match m
                 .draft
-                .fitted_loops(&surface, &seqs, &given, &doc, m.proofs, budget, stop)
+                .fitted_loops_alone(&surface, &seqs, &given, &doc, m.proofs, budget, stop)
             {
-                Ok((loops, fit)) => {
+                Ok((mut alone, fit)) => {
                     crate::imprint::certified(&fit, operand, survivor)?;
-                    Ok(loops)
+                    if let Some(k) = outer_to_front(&alone, |lp| lp.record().is_outer(&surface))
+                        && let Some(head) = alone.get_mut(..=k)
+                    {
+                        head.rotate_right(1);
+                    }
+                    scx_brep::pcurve::placed(&surface, alone)
                 }
                 Err(e) => Err(e),
             };
@@ -2417,11 +2425,7 @@ fn spliced(
     // runs counter-clockwise in uv and goes first: where the first loop is proved a hole,
     // the first loop proved counter-clockwise (EC2: not by a sampled polygon's area),
     // written again with the others after it so their periods are placed from it.
-    let outer = |lp: &LoopRecord| lp.is_outer(&surface);
-    if loops.len() < 2 || loops.first().is_none_or(|lp| outer(lp) != Some(false)) {
-        return Ok(Ok(loops));
-    }
-    let Some(k) = (1..loops.len()).find(|&k| loops.get(k).and_then(outer) == Some(true)) else {
+    let Some(k) = outer_to_front(&loops, |lp| lp.is_outer(&surface)) else {
         return Ok(Ok(loops));
     };
     let Some(head) = seqs.get_mut(..=k) else {
@@ -2429,6 +2433,17 @@ fn spliced(
     };
     head.rotate_right(1);
     Ok(m.draft.exact_loops(&surface, &seqs, &doc))
+}
+
+/// Where the first of a face's `loops` is proved a hole (`outer` gives its turn in uv:
+/// `Some(true)` counter-clockwise, from its certified signed area, never a sampled
+/// polygon's, EC2), the first loop after it proved counter-clockwise: the one to move to
+/// the front, the others keeping their order. `None` where the order stands.
+fn outer_to_front<T>(loops: &[T], outer: impl Fn(&T) -> Option<bool>) -> Option<usize> {
+    if loops.len() < 2 || loops.first().is_none_or(|lp| outer(lp) != Some(false)) {
+        return None;
+    }
+    (1..loops.len()).find(|&k| loops.get(k).is_some_and(|lp| outer(lp) == Some(true)))
 }
 
 /// The seam pieces of a merged group that its faces' kept seam runs on through (PF763).

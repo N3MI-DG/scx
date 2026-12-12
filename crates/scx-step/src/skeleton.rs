@@ -280,6 +280,35 @@ pub(crate) fn body(
     }
 }
 
+/// The bodies a body's plan is read as, each one body: the plan itself, but for a surface
+/// model with both closed and open shells (a part with a sheet beside a solid: Poppy
+/// Humanoid's thighs, row PF3095) each closed shell is a solid of its own, read as a solid's
+/// outer shell is, and the open shells are a sheet: one body of all of them where there is one,
+/// else each open shell a sheet of its own (the pin's `items`, solidcore-step's topology). A
+/// model of open shells only, or of closed shells only, stays one body. The closed shells come
+/// first, in the file's order, then the open ones.
+pub(crate) fn pieces(plan: (SolidOrSheet, Vec<ShellPlan>)) -> Vec<(SolidOrSheet, Vec<ShellPlan>)> {
+    let (kind, shells) = plan;
+    let model = kind == SolidOrSheet::Sheet && shells.iter().all(|s| s.role == ShellRole::Sheet);
+    if !model || shells.iter().all(|s| s.closed) || !shells.iter().any(|s| s.closed) {
+        return vec![(kind, shells)];
+    }
+    let (closed, open): (Vec<ShellPlan>, Vec<ShellPlan>) =
+        shells.into_iter().partition(|s| s.closed);
+    let solids = closed.into_iter().map(|mut s| {
+        s.role = ShellRole::Outer;
+        (SolidOrSheet::Solid, vec![s])
+    });
+    let sheets: Vec<_> = if open.len() == 1 {
+        vec![(SolidOrSheet::Sheet, open)]
+    } else {
+        open.into_iter()
+            .map(|s| (SolidOrSheet::Sheet, vec![s]))
+            .collect()
+    };
+    solids.chain(sheets).collect()
+}
+
 /// What an item of the file's unlisted topology is read as ([`unlisted`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Unlisted {

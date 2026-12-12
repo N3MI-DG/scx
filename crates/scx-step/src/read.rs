@@ -125,7 +125,8 @@ pub enum SolidOrSheet {
 /// One body of the file: what SP2 to SP4 turn into a `Brep`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportedBody {
-    /// The body's entity id.
+    /// The body's entity id. The bodies of one surface model read as several (its closed
+    /// shells beside open ones, row PF3095) all carry the model's.
     pub entity: u64,
     /// Its name.
     pub name: String,
@@ -213,19 +214,25 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
         }
         Ok::<_, StepError>(context)
     };
-    // One body's plan into `bodies`, or its fault into `skipped`.
+    // One body's plan into `bodies` (a surface model's closed shells beside open ones each a
+    // body of its own, [`skeleton::pieces`], every piece under the model's entity, name and
+    // place), or its fault into `skipped`.
     let mut plan =
         |entity: u64, name: &str, representation: Option<u64>, context: Resolved, planned| {
             match planned {
-                Ok((kind, shells)) => bodies.push(ImportedBody {
-                    entity,
-                    name: name.to_owned(),
-                    kind,
-                    representation,
-                    context,
-                    shells,
-                    proved_to: opts.proved_to,
-                }),
+                Ok(p) => {
+                    for (kind, shells) in skeleton::pieces(p) {
+                        bodies.push(ImportedBody {
+                            entity,
+                            name: name.to_owned(),
+                            kind,
+                            representation,
+                            context,
+                            shells,
+                            proved_to: opts.proved_to,
+                        });
+                    }
+                }
                 Err(e) => skipped.push(Skipped {
                     entity,
                     why: SkipReason::Malformed(Box::new(e)),

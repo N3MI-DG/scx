@@ -99291,6 +99291,15 @@ gives NeedsFit on edge 0 and the branch gives NeedsFit on edge 9. At -1e-9 both 
 
 SolidCraft moves a line-line profile corner within 1e-4 mm of the revolve axis onto it in its own adapter (`AXIS_SNAP`, kernel-solidcore `build.rs` `revolved`), not in solidcore: app-side sketch intent. Ruled 12-12 (rulings.md "PF3092 revolve axis snap - option (B)"): scx keeps the resolution rule, a point within the resolution of the axis is on it, nothing at or above it is moved. `revolve` already does that (`pieces_of` snaps radii within the zone, `reach_x` lets a region reach the zone across). The three ported tests are re-expected and each also proves the within-resolution side: a corner 1.19e-5 off keeps the thin cone (5 faces, Full clean, volume by Pappus to 1e-9) and at 9e-6 off is on the axis (4 faces); a corner 1.19e-5 past the axis is CrossesAxis and at 9e-6 past builds the cylinder (3 faces, `pi 5^2 5`); the sliver 9e-5 past is CrossesAxis and at 9e-6 past turns where the on-axis triangle does (box to 1e-9). No warning is returned for a within-resolution snap: nothing at or above the resolution is removed. sampled: none. solidcore bugs: none.
 
+## PF3094 + PF3095 as built (12-06, step-shell-1): surface models with a non-manifold sheet edge or a solid beside a sheet
+
+Two SolidCraft `step_in` tests ported by PF3018 B19 (crates/scx-step/tests/sc_b19/sheets.rs), ignored until now.
+
+- **PF3094, an edge of three sheets.** A `SHELL_BASED_SURFACE_MODEL` whose `EDGE_CURVE` three faces use (a "T" of 10 x 10 sheets) waited (`Pending { waits: NonManifold }`). The pin keeps such an edge with all its uses in its kernel body and, where only sheet faces use it, gives the first two uses the edge and every further use a copy of its own in its record (`solidcore_convert::brep::record::split_touching`), so SolidCraft holds one open body of three faces and 11 edges. scx makes the split at the read: `Assembler::sheet_copies` (scx-step `assemble.rs`), the first step of a sheet's finish, gives each use past the second its own edge, the same curve over the same interval between the same vertices, and the use's given pcurve goes with it; the edge is noted `Note::SheetEdgeCopied { edge, uses }` and both edges are listed for the file's entity in `Built::edges`. Uses are taken in face order, as the pin's record takes them: where only sheet faces use the edge, the pin walks `records_of`, filled face by face, and uses its radial cycle only for a solid's edge. An edge the file wrote copies of (PF1070, joined by `add_edge`, ordered by `wedges`) keeps that reading, and a solid's edge of three uses still waits. The body is what the file holds, non-manifold where the sheets meet: the import's check finds `VertexNotManifold` at the axis's two vertices (pieces 2 for three sheets, 3 for four) and `EdgesWithinCoincidence` for the edge and each copy, and the body is given with those findings (the note is its warning). Area 300 mm^2 (exact).
+- **PF3095, a closed shell beside a sheet** (Poppy Humanoid's thighs). A model listing a `CLOSED_SHELL` and an `OPEN_SHELL` read as one sheet of all seven faces. The pin's `items` / `model_shells` (solidcore-step `topology.rs`) read each closed shell of a model that also has open shells as a body of its own and the open shells as one more (each its own where there are several); a model of only open or only closed shells stays one body. Ported as `skeleton::pieces`, applied to every planned body in `read`: each closed shell becomes a solid's outer shell (read as a `MANIFOLD_SOLID_BREP`'s is, so a shell the file calls closed that is not refuses as such a solid does, where the pin's general model reading would fall back to a sheet), then the open shells. Every piece keeps the model's entity, name and representation, so its placement (`placements_of`) and colour are the model's; the pin names a closed piece by its shell entity and copies the model's context and product to it. The ledger's `model_shells` / `items` were marked ported to `skeleton::body`, which did not split.
+- **Tests.** Un-ignored: `a_surface_model_with_an_edge_of_three_faces_imports_as_one_open_body` (now also the note and the exact findings) and `a_surface_models_closed_shell_beside_a_sheet_is_a_solid_of_its_own` (now also the model's entity and name on both). Added: `a_surface_model_with_an_edge_of_four_faces_gives_each_further_use_a_copy` (axis fins 2, 1, 1) and `a_surface_models_closed_shell_beside_two_sheets_is_three_bodies` (the pin's several-open-shells branch). Re-expected on purpose: scx-step `analytic.rs` `an_edge_of_three_faces_waits` (it proved the three-use sheet edge waited) is now `an_edge_of_three_faces_of_a_sheet_gives_the_third_a_copy` (11 edges, the note, both edges listed for the entity). The pin's convert tests of `split_touching` are record-side (SolidCraft's export) and not portable as such; the SolidCraft tests are their scx form.
+- **Files on hand.** Every STEP file on the main box and both servers (272 distinct files on the main box, 54 with surface models; servers scanned the same way) was scanned for a model with both closed and open shells or a model edge of more than two uses: none has either, so no file main reads is read differently.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
 ## face-move-3 slice 1 as built (12-12): PF3527, a step mitre that runs on
 
 The pin's #25638 `a_picked_blend_that_cannot_be_put_back_moves_as_a_face`: the L prism's
@@ -99397,6 +99406,117 @@ solidcore bugs: none.
   None removed.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: the pin's D on no legs with a bar to the axis
   (above), not yet in docs/12.
+
+## PF3561 / PF3562 as built (12-06, crevice-split-1): a split face closes the crevice like an unsplit one
+
+A plane face the user split along a plane-cylinder touch line (or across it) now closes the crevice as the unsplit face does. An edge between two faces on one surface with the same material either side (`mouth::split_of`, a seam included) is no wall: `at_edge` no longer reads the tangent point on such an edge as "at an edge" (no pinch), `mouth_on_faces` accepts a mouth line whose middle lies past the split, inside another face of the same stretch of surface (`sheet`, walked only when a line leaves the face), and `sole_links` names every touching pair that holds a line edge (the two split pieces each pair with the cylinder). Classification takes a point on such an edge as on the face whose pair was opened (`classify::point_class`, as on a seam), and `mouth_walls` takes a point on the other's seam or split as on its face (PF3562: far off, the strip piece's inside point lies on the cylinder's seam on the touch line; it was left unmarked and kept, a one-fin edge, `Defect(Build)`).
+Census on the crevice probes (crevice-review-4 and crevice-join-6 rows, 848 cases) vs main: 33 unclean -> clean (SP B4 par lh 2 in-turn orders, lh 1.5 every order, SP C1 qy five orders, F0/Fgen/Ffar), 8 refused -> built (SP Ffar B4 perp, all four bridged orders), volumes the unsplit cases' to 1e-11; 0 built -> refused, 0 clean -> unclean. Rod and side block alone, and pin plus split post alone, stay the D5 two solids (sole link). 116 other rows change only by fewer FeatureRemoved warnings and closed-strip bounds smaller in the fourth digit: on main the closed crevice was also caught as a film, which named the pin-side strip pieces as well as the block-side ones; on the branch the piece on the pin's seam lies on its face, so no film forms and the crevice-closing path names the flat side's pieces only. Removal records, face counts and volumes are unchanged, and every removal still warns (crevice-review-1; whether a closed crevice should name both sides is PF3621). The split's pieces off the closed strip are kept.
+Tests: `line_join::a_crevice_along_a_face_the_user_split_closes_in_every_order` (rod on a side block split along / across the line, lh 2 and 1.5, axis frame and far off, four orders, one solid Full clean, volume, splits kept, same face count every order) and `line_join::a_post_split_along_a_pins_crevice_closes_it_in_every_order` (C1 qy, five orders, two frames). retries: none. slow-downs: about +0.5% instructions on bridged plane-cylinder crevice unions (seam and split points now read in `mouth_walls`); the sheet walk runs only where a mouth line leaves its face. sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3090 as built (12-06, ball-cap-1): two sphere faces on tilted frames read as one sphere
+
+Row PF3090 (B17, PF3018): a ball read from STEP as a cap beyond x = 3 and the rest round it (#15046) left `scx_check` Full with `SsiRefused { cause: Unresolved }` on the cap x rest pair, in all three of the test's writings, the issue's own one included. Cause: the import charts the rest on a sphere of its own frame (axis near +x, so its seam is off the face), tilted from the cap's (+z). `scx_ssi::analytic` charts two spheres as one only where their frames share an axis within the tolerance (`coaxial::spheres`: the map between tilted latitude and longitude charts is a rotation, no rectangle of either), so the pair went to the general intersector, which cannot trace two copies of one sphere.
+
+Built (scx-check `cross.rs`, module doc "One sphere on two frames"): `on_one_sphere`, decided from the two spheres before anything is asked. Where both faces are spheres one within the pair's reach (centre distance plus radius difference at most `allowed`) and their axes are tilted by more than the reach at the radius (the closed forms' own test, so a pair they already take is unchanged), the second face is asked of the closed forms as the first's frame placed at its own centre, with its own radius and sense (the same points), over that sphere's whole domain (a box that holds every point of it). The closed forms then answer one surface over the first face's box, and the existing coincident rule decides the pair on the faces' own surfaces: boundaries not shared are scored against the other face's `sd`; a pair whose boundaries are all shared is clean only where the fold reads the faces leaving the shared edge apart. This is the same route planes and cylinders take ("Flat faces as their planes", "A net on its partner's cylinder": read as the partner's surface over a box that holds the face, then the coincident rule). It is no sphere special case in the verdict, and no tolerance moved.
+
+Tests: `sc_b17_step::a_ball_written_as_a_cap_and_the_rest_passes_a_full_check` un-ignored (3 writings, Full clean, class Solid). New `sc_b17_step::overlapping_faces_of_one_sphere_on_tilted_frames_are_not_clean`: the probe Brett's brief asks for. The cap beyond x = 3 (frame about +z) and the sphere short of x = 4 (frame about +y), joined rim to rim by a cone, overlap on 3 < x < 4. Full finds FacesCross between the two sphere faces (witness (4, -3, 0), depth [1.414, 8.12]) and leaves nothing undecided. New unit test `cross::tests::a_sphere_on_a_tilted_frame_is_read_on_its_partners`: frame, centre, radius, sense and points of the reading, and None for the same frame, a tilt under the reach, or a centre past the reach. No tests removed. No pin tests (the row is from SolidCraft's tests, PF3018).
+
+Costs (instructions:u, one test alone, best of 3 on one pinned core, test profile, same host): `a_ball_written_as_a_cap_and_the_rest_passes_a_full_check` (import of three balls plus Full) main 1,863,737,041 (refused Unresolved, the general intersector's failed trace) -> branch 1,156,964,572 (clean), 0.62x. A Full-heavy case the reading does not take, `scx-check faces_cross::valid_bodies_have_no_crossings` (40 testkit bodies, spheres among them, Full), main 648,219,464 -> branch 648,285,217, +65,753 (+0.010%): the two-sphere test on each sphere x sphere pair. Pin: cannot read the case (below), no figure. Census: with a side-channel probe on the reading, the scx-check, scx-step, scx-boolean, scx-make and scx-bodyq tests (4662 tests, all pass) reach it only in the three tests above; no other verdict can move.
+
+slow-downs: +0.010% on valid_bodies_have_no_crossings (a frame-and-centre test per sphere pair); none over 1.2x. sampled: none. retries: none (the reading is chosen from the geometry before the closed forms are asked; there is no fallback after an answer). solidcore bugs: none (the pin has no STEP-to-body entry, so it cannot read the case: solidcore-step gives solid descriptions and SolidCraft's adapter builds them). pin-shape: none.
+## PF3559, PF3560 (pole-imprint-1) as built (12-06)
+
+- **Case.** Two r5 balls, A at (0, 0, 5) and B offset d along y, at resolution 1e-5. The brief's closed forms
+  "U 523.6003464, I 523.5972048 at 1.2e-5" are the 2e-5 values. The 1.2e-5 values are U 523.5997180761,
+  I 523.5978331205 and S 0.000942455.
+- **Cause.** The crossing circle lies in the plane `y = d / 2` and passes d/2 from each of the four poles. The
+  two north poles are d apart, past the reach of each other, so stage 3 kept them as two merged points. Both
+  cut the circle at the same parameter, so each half ran from A's pole to B's pole. The fans at the poles did
+  not close (`imprint_loops`, `build`, `non_manifold`), or the cells were read across them, which built a whole
+  ball for I and one ball for U.
+- **Fix** (`scx_boolean::pole_join`, called from `faceface::sections` and `faceface::stage`). Take two adjacent
+  cuts of a section whose points are anchored at vertices of opposite operands. If each point lies within
+  reach plus its gap of the curve's point at the other's cut, the curve's point there holds both. That makes
+  them one place, as two contacts within reach of a third are one merged point. This is the pin's proto vertex
+  holding both classifications (`find_or_create_proto_vertex_crossing`, `find_proto_vertex_holding`).
+  - The pair is joined into one merged point at the vertices' midpoint, its gap the members' spread from it,
+    and stage 4 runs again from the start, as it does for seeds.
+  - `imprint::Build::vertices` moves A's vertex there and records the spread as `Measured`. Recording it
+    alone left B's collapsed pole edge at its allowance: `PcurveOffEdge`, undecided at 2e-5.
+  - The spread is capped at twice the reach (clause (f)), else `SpreadPastCoincidence`. A point in two pairs,
+    or a join found again after the join, is `Defect(LooseSection)`.
+  - No new tolerance or constant.
+- **Census** (8 seam frames: 1:0:0, 0:+-1:0, 1:+-1:0, and the mixed pairs 1:0:0/0:1:0, 0:-1:0/1:0:0 and
+  0:1:0/0:-1:0; d 1e-6, 5e-6, 1e-5, 1.1e-5, 1.6e-5, 3e-5, 5e-5, 1e-4 and 1e-3; U, I and S in both orders;
+  432 runs).
+
+  | | Full clean | dirty | refused | wrong |
+  |---|---|---|---|---|
+  | main | 170 | 44 | 196 | 22 (at 1.1e-5 and 1.6e-5) |
+  | branch | 232 | 36 | 164 | 0 |
+
+  - Fixed: 36 `imprint_loops`, 20 wrong bodies, 4 `non_manifold` and 2 `build` refusals now build Full-clean
+    at the closed form.
+  - 2 wrong bodies (mixed frame, S) are now refused `ThinnerThanResolution`.
+  - In the default frame at 1.1e-5 and 1.6e-5, 8 bodies that were right but Full-dirty on main (EdgesOverlap)
+    are now `Defect(Trace)`, and 4 `ThinnerThanResolution` refusals are now `Defect(Trace)`. There both seams
+    run along the circle's x>0 half, d/2 from it. B's seam lies on A's face and leaves the joined pole in the
+    same direction as A's, so the trace cannot order them. The pin uses A's seam as that half of the circle
+    (2 vertices, 2 edges): PF3599.
+  - Still refused at 1.1e-5 in the 1:+-1:0 frames (`imprint_trace`, `ThinWall`), and in some mixed frames
+    (`Build`, `ThinnerThanResolution`, 3 bodies undecided on `PcurveOffEdge` at 2e-5): PF3600.
+  - From 3e-5 to 1e-3, the default and mixed frames refuse on main and branch alike. That is not this cause.
+- **Pin** (ba1011fe0d, default frame): wrong at 1.2e-5 (I), at 1.6e-5 and at 3e-5 (all three ops), and invalid
+  at 5e-5 and 1e-4 (`hair-apart-balls-whole-ball` in docs/12).
+- **Cost.** A section that joins pays one more pass of stage 4. Elsewhere the only cost is the adjacent-cut scan
+  (two curve points per adjacent pair of opposite-vertex cuts).
+- **Test.** `crates/scx-boolean/tests/close_balls.rs`:
+  `balls_a_hair_past_the_resolution_join_their_poles_on_the_circle` (5 frames, 1.2e-5 and 2e-5, U, I and S in
+  both orders, Full-clean at the closed form). None removed.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: `hair-apart-balls-whole-ball`.
+## PF3111 + PF3555 as built (12-06, span-turn-1): the pin's span turn on every refit span; the ball-on-torus sliver measured
+
+**PF3111.** `scx_ssi::general::sampled::hermite_spans` tested the pin's tangent turn (`test_span_accuracy`'s `this_ang_tol_rad`, 20 degrees, `PIN_SPAN_TURN`) only on a span with an end or a sample where the surfaces touch. The pin tests it first on every span (for a step over `100 * SM_EFF_ZERO`). Now every span whose chord is longer than `tol` is halved when its ends' tangents turn more than 20 degrees, as in the pin. Test `tests::sampled_span::every_span_of_a_refit_turns_no_more_than_the_pins_bound` (scx-boolean lib): a crossing circle of radius 0.01 (a plane and a cylinder, 4096 chords). On main the samples alone pass 16 spans of 22.5 degrees and the test fails; on the branch each is halved, 32 spans, each within 20 degrees.
+
+The path is confirmed. A probe print in `faceface::traced` and `hermite_spans` (not committed) shows each of the ball-on-torus case's four branches (d 1.2e-5) going traced (loose, certificate 1.66e-2 to the surfaces, 30656 knots) -> `refit` -> `hermite_spans`, with 34 spans each. Every branch was already `touched`, so main applied the turn test there too. **The case does not change**: union, intersect and subtract, both orders, give bit-identical volumes and findings on main and the branch.
+
+**Why the case stays Full-dirty (CurveShape Radius), d 1.2e-5 and 2e-5.** The crossing of the ball and the torus is a closed loop with two tips at z = +-5, where the two surfaces are within about `d / r` radians of tangent. Near a tip the loop is a parabola in the z = +-5 plane, x - 20 = d/2 + y^2 / (2 rho). Its true radius of curvature is about 1.35e-5 at the tip for d 1.2e-5 (independent quadrature, `tiprad.py`; near-ball-1's `tip.py` gives 1.08e-5 for the least radius). It grows as rho (1 + (y/rho)^2)^1.5, so it stays below the check's test-14 tolerance for |y| up to about 1.8e-5. That tolerance is the pin's `bounded_scale`: 1e-4 of the control box diagonal over the parameter length, about 6.4e-5 for these quarter-loop edges (box about 5, parameter length 7.854). So the **true** curve fails test 14 there, and no fit can pass it. The knee pass (`scx_check::knee`, PF2147) cannot take it either. Its condition 3, `8 a k < 1`, gives 8 x 5e-6 / 1.35e-5 = 3 at the refit's accuracy. Its condition 1 needs a Certified basis, and the refit is Sampled (TracedSpan). The fitted edge does lie within the bar: dumped points are about 2e-6 from the parabola, with readings 2.4e-5 to 7e-5 over its first span. The pin's own body that keeps the sliver (ba union, 5 faces) also fails its check (`valid=false`). Passing it needs an edge accuracy far under the tip radius, about 1.7e-6 for `8 a k < 1`, and a certified one. That is a new design, beyond the pin, so it goes to the coordinator as an open item. No code change was made for it.
+
+**PF3555, exact volume.** The ball's protrusion outside the torus is the ball (r 5, centre (R + d, 0, 0)) less the solid torus (R 20, r 5). Its volume is V = int dz int dphi (hi^2 - T^2)/2 over hi > T, where hi = A cos phi + sqrt(w - A^2 sin^2 phi), T = R + sqrt(w), w = r^2 - z^2 and A = R + d. The difference hi - T is written without cancellation as d - 2A sin^2(phi/2) - A^2 sin^2 phi / (sqrt(w - A^2 sin^2 phi) + sqrt(w)). Gauss-Legendre, with z = r sin t (`protrusion.py`), gives V = 40.4553 d^1.5:
+
+| d | exact V | scx ba Subtract | pin ba Subtract | scx ab Union - torus | pin ba Union - torus |
+|---|---|---|---|---|---|
+| 1.2e-5 | 1.68169e-6 | refused `Defect(Build)` | none (empty) | 1.68117e-6 | 1.68177e-6 |
+| 2e-5 | 3.61843e-6 | 3.59033e-6 (-0.78%) | none (empty) | 3.61968e-6 | 3.61842e-6 |
+
+The pin's kept-sliver unions match the formula to 5e-10, which checks it independently. The scx volume at 2e-5 is therefore not an oddity. It is 2.8e-8 low, which over the sliver's two faces (area about 0.4 mm^2) is a mean offset of about 7e-8 mm, far within the resolution. The "~1e-6" estimate in the row was wrong. The 1.2e-5 Subtract ba stays refused `Defect(Build)`, the same on main and the branch. The pin's answer there (empty) is wrong by the sliver, a sliver thicker than the resolution at its widest (d = 1.2 x res). The Defect is left open under PF3555. The pin is wrong in the same way at 2e-5 (empty). This is a solidcore-bug candidate (slug `ball-on-torus-sliver-subtract-empty`) for docs/12.
+
+**Sweep** (main vs branch, same host, test profile): ball on torus offset along x and y, and two balls offset along x and y, d in {1e-6, 2e-6, 5e-6, 8e-6, 1e-5, 1.2e-5, 1.5e-5, 2e-5, 3e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3}, union, intersect and subtract in both orders: 331 of 336 lines. Five were not measured: for the ball on the torus at d 5e-6 only Union ab finished, refused `ssi_pair` on both. Both binaries were still in Union ba after 26 minutes and were stopped. Every verdict is identical: 0 built->refused, 0 clean->unclean, the same findings and undecided items. Volumes are bit-identical up to d 5e-5. For the ball on the torus at d 1e-4 and above, the branch's refits have more spans: there the turn test now halves spans the samples had passed. The volumes move within 1e-9 mm^3. Subtract ba against the exact V:
+
+| d | exact | main | branch |
+|---|---|---|---|
+| 1e-4 | 4.0455049e-5 | 4.0454029e-5 (-2.5e-5 rel) | 4.0454970e-5 (-2.0e-6) |
+| 2e-4 | 1.14423507e-4 | 1.14423671e-4 (+1.4e-6) | 1.14422816e-4 (-6.0e-6) |
+| 5e-4 | 4.52290892e-4 | 4.52291028e-4 (+3.0e-7) | 4.52290741e-4 (-3.3e-7) |
+| 1e-3 | 1.27923537e-3 | 1.27923524e-3 (-1.0e-7) | 1.27923525e-3 (-9.5e-8) |
+
+**Costs** (instructions:u, one core, test profile with debug assertions on, one host; the pin is the release probe on ba1011fe0d on another host, op-only = op run minus load-only run):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| torus x 1.2e-5, U ab | 52.491G | 52.493G | 45.006G |
+| U ba | 52.458G | 52.457G | 18.672G |
+| I ab | 52.405G | 52.400G | 3.771G (refuses 1001) |
+| I ba | 52.371G | 52.389G | 17.809G |
+| S ab | 52.381G | 52.404G | 3.721G (refuses 1001) |
+| S ba (refused on both) | 52.390G | 52.395G | 3.730G (none) |
+| whole probe, 6 ops with Full checks and volumes | 2817.60G | 2817.72G | - |
+| ops_cases::a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut (whole test) | 223.8550G | 223.8551G | - |
+| sc_sheet_cuts::a_ball_stepped_through_a_rolls_face_is_cut_alike_either_side | 131.1757G | 131.1758G | - |
+| sc_sheet_cuts::a_ball_just_inside_a_rolls_face_is_cut_alike | 60.5402G | 60.5402G | - |
+
+Branch minus main is within +-0.05% everywhere (noise). On these cases the refit's spans already turn under 20 degrees. The added spans show only where the samples pass a span that turns more than 20 degrees (the unit test's circle: 16 -> 32 spans), and the code says so in a `// perf:` comment. The scx op is about 2.8x the pin on ba U and I (test profile; a release build would lower it). That was already so on main and is not changed here.
+
+retries: none (the diff adds a halving test to the pin's own adaptive subdivision, which refines by a stated bound). slow-downs: more Hermite spans where a refit branch bends more than 20 degrees per span (16 -> 32 on the test's circle). The measured cases above show none (+-0.05%). The corpora were not measured: case-cost is the coordinator's, per gate batch. sampled: no new site; the refit stays the existing Sample arm (`Owed::TracedSpan` / `Owed::TangentContact`, `pending`). pin-shape: none. solidcore bugs: `ball-on-torus-sliver-subtract-empty`. The pin's ball - torus (ball on the tube circle, offset d 1.2e-5 and 2e-5 out along x) returns no body. The truth is a sliver of V = 40.455 d^1.5 (1.68e-6, 3.62e-6), checked by quadrature and by the pin's own torus - ball union difference. scx builds it at 2e-5 (Full-dirty test 14, true geometry) and refuses it with `Defect(Build)` at 1.2e-5.
 ## PF3076 as built (12-06, area-loft-line-1): a straight section takes the plane the rails meet it in
 - **What moved.** `scx_make::loft::loft_rails_space` refused a sheet whose one-line section was
   drawn on a plane holding a rail (`RailCrossing { rail 0, at Section(1), fault InPlane }`,
@@ -99621,3 +99741,36 @@ new Owed kind.
   body's record bytes) is the same for slice 1 and base: 1005 bodies, equal as a multiset
   (order varies run to run). No SD row: the scan does not show. The pin has no such scan (no
   decided records), so there is no pin figure for this op.
+## PF3609 as built (12-06): BattHatchCut, a fitted merged face written hole first (batt-hatch-1 slice 1)
+
+- **Case.** SolidCraft aircraft row D #478 `BattHatchCut`: `boolean(a, b, Intersect)`, `a` a 230 x 96 x 13.5 box, `b`
+  the 616-face body (a fuselage skin whose NURBS wall records a period round the fuselage, its seam along the
+  bottom). Main: `Err(Defect(Build))`, "the result's draft did not close".
+- **Cause.** The box keeps the skin's bottom piece across the seam, and the piece holds a notch that the skin's
+  boundary reaches through the seam (two seam stretches, nose to notch and notch to the next notch). Imprint leaves
+  the piece as two faces, one each side of the seam; `build::merge` joins them across it (a period apart, so no
+  seam is needed), and the notch becomes a hole. The cut's edges have no exact pcurve on the net, so `spliced`
+  wrote the joined face through the fitter, and that branch returned the loops in the walk's order: here the hole
+  first. `Draft::finish` then refused `LoopOrientation { lp: 0 }`. The exact branch already put a proved outer loop
+  first (EC2, the loop's certified signed area); the fitted branch did not.
+- **Fix** (`build::spliced`). The fitted branch fits each loop alone (`fitted_loops_alone`), moves the first loop
+  proved counter-clockwise to the front where the first is proved a hole, and places the others from it
+  (`pcurve::placed`), as `fitted_loops` places them. One rule for both branches: `outer_to_front`. Nothing else
+  changes: where the first loop is not a proved hole the loops are exactly as before.
+- **Result.** #478 builds, 19 faces, no warnings, Full check clean (0 findings, 0 undecided).
+- **Census.** `t_booleans` blessed (`SCX_BLESS_BOOLEANS=1`): `booleans_count.txt` and
+  `booleans_pin_tests_count.txt` unchanged (0 built->refused, 0 clean->unclean, 0 moves).
+- **Cost** (#478 op alone, instructions:u, one core, best of 3, test profile with debug assertions; run minus
+  load-only run): main 20,076.5M (refused) -> branch 20,158.5M (built, +0.41%: the finish and guard past the old
+  refusal). Pin: cannot run this case (the operands exist only as scx records; the pin reads no scx record).
+  Added work on cases that built before: one certified signed area of the first loop for each fitted joined face
+  of two or more loops (as the exact branch already pays).
+- **Pin.** The pin's faces hold their loops as a list with no first-loop rule (`insert_loop` links a loop use into
+  the face use's list), so it has no counterpart to this refusal; parity is the build.
+- **Test.** scx-boolean `tests/seam_hole.rs`: `a_hatch_cut_across_a_nets_seam_keeps_its_hole`, a rod whose wall is a
+  NURBS net with a period, drilled through on its seam, cut by a box (upright and tilted) across the seam: built
+  Full clean, volume equal to the analytic rod's cut to 1e-7. It refuses `Defect(Build)` on main. None removed.
+- **Left.** None found: drills straddling the seam off centre (0.5 and 1 mm either side) build on the net with a
+  period as on the analytic rod.
+- retries: none. slow-downs: #478 +0.41% op (refused -> built); one certified area per fitted multi-loop joined face.
+  sampled: none. pin-shape: none. solidcore bugs: none.
