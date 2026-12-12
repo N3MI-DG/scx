@@ -99969,3 +99969,61 @@ removed.
 
 retries: none. slow-downs: none (measured cases cheaper, or newly built). sampled: none. pin-shape: none.
 solidcore bugs: none (the pin refuses past the axis from 1e-7; scx builds, the removal warned and recorded).
+
+## PF3566 + PF3086 as built (12-06, stitch-orient-1): stitched sheets face one way, thicken refuses faces facing apart
+
+Ruling (A) (rulings.md 12-12). The pin's `stitch_with` ends with `orient_trimmed_surfaces(.., just_unify_normals =
+lamina != 0)`: a sewn body with lamina edges has each connected set of faces voted one way, the seed (its first
+unmarked face) collecting its neighbours through `faceuse_collect_adjacent`; the faces whose collected use is the
+opposite one are turned when they are no more than the rest, else the rest are (`n_reverse > n_same`), so the
+larger set wins and a tie keeps the seed's side. scx: `scx_stitch::orient::Build::face_one_way`, run in `stitched`
+on every result left as sheets (`Want::Sheets`, and `Want::Closed` when it does not close; `gathered` unchanged,
+as the pin's gather): each connected set of sheet faces (sides alike, shell of no solid region) is labelled by
+parity from its least face (two fins of an edge in opposite senses face one way), and the smaller differing set
+is turned over (`Draft::turn_over`, the pin's SwapUV), a tie keeping the least face's side. The ruling's "agree
+with its lowest face" is the pin's tie; the larger set wins otherwise (parity with the pin, flagged to the
+coordinator). Left as they are, not ported: a set with a seam run one way, an edge of more than two fins, or
+labels that contradict (one-sided): the pin re-collects such a set with a 165-degree angle limit and refuses one
+gathered on both sides (`GatheredBothSides`). A turned face whose pcurve cannot follow is refused
+`StitchUnsupported::Turn { operand, face }` (new). `Draft::transform`'s exact carry gains a NURBS pcurve under a
+map that keeps or negates each coordinate (the turned NURBS face's `v -> -v`), which the law extension's sew
+needed (`a_law_extension_of_a_trimmed_curved_edge`: an ellipse edge's NURBS pcurve, `pcurve_of` has no closed
+form for it).
+
+PF3086: `scx_offset::thicken::one_way` (the pin's `record_check::faces_facing_apart`, which the app's thicken
+calls) refuses a sheet whose two faces run along a shared edge the same way, the first such edge in record order:
+`SheetWhy::FacingApart { faces }`; a seam run one way stays `NotOrientable`, pieces `Pieces`. Thicken no longer
+turns faces (the sigma map and `thick_section::revolved`'s sense map are gone): each face's natural normal is up.
+`crease_meet` now puts each hint's foot in the period of the face's uv box (`chart_parameters` near its middle):
+the plate creased into a torus has its torus face turned over by the stitch, and the inversion's foot lay a
+period off its box.
+
+Bar: the 9 offset tests build as before (offset_thicken bent flange, v bracket, open box; thicken_creases x2;
+thicken_past_bend x4; their stitched sheets turn 1 of 2-5 faces); `sc_b12::a_sheet_turned_in_part_is_not_thickened`
+refuses FacingApart for Out, In and Both, the unturned control builds. Tests:
+`scx-stitch/tests/orient.rs` `stitched_sheets_face_one_way_as_most_of_their_faces` (open box, none / one / two /
+four of five turned, Sheets and Closed) and `a_tie_faces_as_the_least_face_and_lone_sheets_keep_their_sides`;
+`scx-brep/tests/transform.rs` `a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven` (the remade use
+is now an on-chart pcurve; a NURBS line pcurve is carried exactly and stays certified).
+
+Census (a side-channel log of each orientation, not committed; scx-stitch, scx-offset, scx-surfacing,
+scx-repair, scx-sheetmetal, scx-rig, scx-paths, scx-step, scx-local, scx-make, scx-import-sc, scx-brep,
+scx-boolean, scx-blend, scx-cadir tests, 8860 run, and the full t_rig): 567 sewn results left as sheets, 49 of
+them with faces turned, in 29 tests: the 9 thicken tests above, 3 stitch tests, 11 law extensions
+(scx-surfacing: the extension sheet sewn to its source's face, 1 of 2 turned), STEP sheet imports (scx-step
+`tp_kernel` refused solids coming in as sheets of their faces, 4 tests, and `sc_b18_step` a part whose solid
+came in open: 1 of 2-4 faces each), and the sheet-metal fold sewn to its plate (`body_fold`). Every one passes
+with its volume, class and counts as before: only those faces' normals change. t_rig: 26 sheet results, 6
+with one face turned, every line as blessed (11 passed). One failure, `rod_into_thread::
+a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`, fails the same on main here (no
+stitch in it).
+
+Cost (instructions:u, one pinned core, best of 5, release; scx the stitch of the five open-box sheets less
+building them, the pin `sew` of the same five planar faces less building them, best of 3): no face turned, main
+1.770M, this 1.781M (+0.6%), pin 0.618M; face 2 turned, main 1.771M, this 1.786M (+0.8%, one face turned over),
+pin 0.563M. scx's sew on this case is 2.9-3.2x the pin's before and after; the slice adds under 1%. Thicken:
+the orient pass and the sense map are gone, one pass over the edges takes their place (not measured).
+
+retries: none (the pin's 165-degree re-collection is not ported: such sets are left as they are). slow-downs:
+the orientation pass, under 1% of the stitch on the open box. sampled: none. pin-shape: none (a parity labelling over the draft's adjacency, one turn call).
+solidcore bugs: none.

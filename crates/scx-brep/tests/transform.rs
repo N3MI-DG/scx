@@ -11,10 +11,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use scx_brep::{
-    Brep, Carry, Changes, Document, Edge, EdgeShape, Face, FaceRecord, FaceSide, Touch,
+    Brep, Carry, Changes, Document, Edge, EdgeId, EdgeShape, Face, FaceRecord, FaceSide, Touch,
     TransformError, UseGeom, Vertex, carry,
 };
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent3d::Extent3d;
@@ -555,19 +555,45 @@ fn a_kept_certificate_covers_the_maps_rounding_far_from_the_origin() {
 }
 
 /// Row PF1662 (b): a reversed sheet keeps a use's certificate only where its pcurve was carried
-/// exactly. A quad sheet, every use certified, one use's line pcurve given as the same line in
-/// NURBS form: the reversal maps the lines by its uv map but makes that one again
-/// (`pcurve_of` on the reversed plane), so its certificate, which read the old pcurve, is
-/// kept as `Unproven` with its bound; every other use stays certified.
+/// exactly. A quad sheet, every use certified, one use's line pcurve given as the same line on
+/// the plane's chart and another's as the same line in NURBS form: the reversal maps the lines
+/// by its uv map and the NURBS line by its control points (row PF3566), but makes the chart's
+/// one again (`pcurve_of` on the reversed plane), so its certificate, which read the old
+/// pcurve, is kept as `Unproven` with its bound; every other use stays certified.
 #[test]
 fn a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven() {
     let bound = 1.0e-9;
     let b = all_certified(&body(Kind::QuadSheet, 1, 1), bound);
-    let mut d = b.edit();
     let face = b.faces().next().unwrap().id();
-    let picked = {
+    let chart = b.faces().next().unwrap().surface().chart().unwrap();
+    let curves: BTreeMap<EdgeId, (Curve, scx_num::extent1d::Extent1d)> = b
+        .edges()
+        .filter_map(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => Some((e.id(), (curve.clone(), *interval))),
+            EdgeShape::Collapsed => None,
+        })
+        .collect();
+    let mut d = b.edit();
+    let (on_chart, as_nurbs) = {
         let f = d.face_mut(face).unwrap();
-        let u = f.loops.iter_mut().flat_map(|l| &mut l.uses).next().unwrap();
+        let mut uses = f.loops.iter_mut().flat_map(|l| &mut l.uses);
+        let u = uses.next().unwrap();
+        let UseGeom::Pcurve { curve, interval } = &u.geom else {
+            panic!("a point use on a quad sheet");
+        };
+        let (curve3, over) = curves[&u.edge].clone();
+        assert_eq!(
+            over, *interval,
+            "the generator's pcurves run on their edges' parameter"
+        );
+        let ends = [curve.point(interval.min()), curve.point(interval.max())];
+        let on = scx_curve::OnChart::new(curve3, chart, over, ends).unwrap();
+        u.geom = UseGeom::Pcurve {
+            curve: Curve2::OnChart(Arc::new(on)),
+            interval: over,
+        };
+        let on_chart = u.edge;
+        let u = uses.next().unwrap();
         let UseGeom::Pcurve { curve, interval } = &u.geom else {
             panic!("a point use on a quad sheet");
         };
@@ -579,18 +605,28 @@ fn a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven() {
             curve: Curve2::Nurbs(Arc::new(line)),
             interval: *interval,
         };
-        u.edge
+        (on_chart, u.edge)
     };
     let b = d.finish(&doc()).unwrap().0;
     let mut d = b.edit();
     d.reverse_sheet(&doc()).unwrap();
     let r = d.finish(&doc()).unwrap().0;
-    let (mut remade, mut kept) = (0, 0);
+    let (mut remade, mut kept, mut nurbs) = (0, 0, 0);
     for f in r.faces() {
         for u in f.loops().flat_map(|l| l.uses().collect::<Vec<_>>()) {
             let rec = u.bound().copied().expect("a use's record dropped");
             assert_eq!(rec.acc.length().mm(), bound);
-            let is_picked = f.id() == face && u.edge().id() == picked;
+            let is_picked = f.id() == face && u.edge().id() == on_chart;
+            if f.id() == face && u.edge().id() == as_nurbs {
+                assert!(matches!(
+                    u.geom(),
+                    UseGeom::Pcurve {
+                        curve: Curve2::Nurbs(_),
+                        ..
+                    }
+                ));
+                nurbs += 1;
+            }
             match rec.basis {
                 Basis::Unproven(c) if is_picked => {
                     assert_eq!(c.bound.mm(), bound);
@@ -601,8 +637,8 @@ fn a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven() {
             }
         }
     }
-    assert_eq!(remade, 1);
-    assert!(kept > 0);
+    assert_eq!((remade, nurbs), (1, 1));
+    assert!(kept > 1);
 }
 
 /// A body mapped there and back keeps no more than the first trip gave it: a use's record is
