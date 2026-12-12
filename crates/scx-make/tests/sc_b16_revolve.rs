@@ -351,54 +351,90 @@ fn revolve_a_spline_dome_ending_a_hair_past_the_axis() {
 
 const OFF: f64 = 1.19e-5;
 
-/// SolidCraft's `revolve_puts_a_corner_next_to_the_axis_on_it` (#17528): a profile corner
-/// 1.19e-5 mm from the axis, as a sketch leaves it when nothing holds the corner on the axis
-/// line, goes onto the axis: the top and bottom discs, the cylinder and the cone, no hair-thin
-/// cone face beside the axis.
+/// SolidCraft's `revolve_puts_a_corner_next_to_the_axis_on_it` (#17528), re-expected by the
+/// coordinator's 12-12 ruling "PF3092 revolve axis snap - option (B)" (rulings.md): SolidCraft
+/// moves a line-line corner within 1e-4 mm of the axis onto it in its own adapter (sketch
+/// intent, `AXIS_SNAP`), not in the kernel. scx puts on the axis only what lies within the
+/// resolution of it; a corner 1.19e-5 off (above the 1e-5 resolution) is kept where it is,
+/// so the peg has the hair-thin cone beside the axis as a fifth face and checks clean, with
+/// the volume of the profile as drawn (Pappus, exact). A corner within
+/// the resolution (9e-6 off) is on the axis: the top and bottom discs, the cylinder and the
+/// cone.
 #[test]
-#[ignore = "PF3092: a corner 1.19e-5 from the axis is not put on it"]
-fn revolve_puts_a_corner_next_to_the_axis_on_it() {
-    let peg = polygon(&[
-        (0.0, -9.0),
-        (2.1, -9.0),
-        (4.25, -6.85),
-        (4.25, 6.5),
-        (OFF, 6.5),
-    ]);
-    let body = revolved(XZ, &peg, (0.0, 0.0), (0.0, 1.0), TAU).unwrap();
+fn revolve_keeps_a_corner_off_the_axis_by_more_than_the_resolution() {
+    let corners = |off: f64| {
+        [
+            (0.0, -9.0),
+            (2.1, -9.0),
+            (4.25, -6.85),
+            (4.25, 6.5),
+            (off, 6.5),
+        ]
+    };
+    let peg = |off: f64| polygon(&corners(off));
+    let body = revolved(XZ, &peg(OFF), (0.0, 0.0), (0.0, 1.0), TAU).unwrap();
     checked("peg", &body, Class::Solid);
     assert_eq!(
         body.faces().count(),
+        5,
+        "the discs, the cylinder, the cone and the thin cone"
+    );
+    // Pappus: 2 pi times the profile's first moment about the axis, the sum over the
+    // polygon's edges of (x_i^2 + x_i x_j + x_j^2)(y_j - y_i) / 6, taken positive.
+    let pts = corners(OFF);
+    let moment: f64 = (0..pts.len())
+        .map(|i| {
+            let ((xi, yi), (xj, yj)) = (pts[i], pts[(i + 1) % pts.len()]);
+            (xi * xi + xi * xj + xj * xj) * (yj - yi) / 6.0
+        })
+        .sum();
+    near(volume(&body), TAU * moment.abs(), 1e-9, "peg");
+    let on = revolved(XZ, &peg(9e-6), (0.0, 0.0), (0.0, 1.0), TAU).unwrap();
+    checked("peg on the axis", &on, Class::Solid);
+    assert_eq!(
+        on.faces().count(),
         4,
         "two discs, the cylinder and the cone"
     );
 }
 
-/// The rest of `revolve_puts_a_corner_next_to_the_axis_on_it`: a corner as near on the far side
-/// of the axis does not count as crossing it: the rectangle turns into a cylinder `pi 5^2 5`,
-/// two discs and its side.
+/// The rest of `revolve_puts_a_corner_next_to_the_axis_on_it`, re-expected by the 12-12
+/// ruling "PF3092 revolve axis snap - option (B)" (rulings.md): a corner 1.19e-5 past the
+/// axis (above the resolution) crosses it and is refused; within the resolution (9e-6 past)
+/// it is on the axis and the rectangle turns into a cylinder `pi 5^2 5`, two discs and its
+/// side.
 #[test]
-#[ignore = "PF3092: a corner 1.19e-5 past the axis is refused CrossesAxis, not put on it"]
-fn a_corner_a_hair_past_the_axis_does_not_cross_it() {
-    let across = polygon(&[(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (-OFF, 5.0)]);
-    let c = revolved(XZ, &across, (0.0, 0.0), (0.0, 1.0), TAU).unwrap();
+fn a_corner_past_the_axis_by_more_than_the_resolution_crosses_it() {
+    let across = |off: f64| polygon(&[(0.0, 0.0), (5.0, 0.0), (5.0, 5.0), (-off, 5.0)]);
+    let e = revolved(XZ, &across(OFF), (0.0, 0.0), (0.0, 1.0), TAU).unwrap_err();
+    assert!(
+        matches!(e, MakeError::Refused(Refusal::CrossesAxis { .. })),
+        "{e:?}"
+    );
+    let c = revolved(XZ, &across(9e-6), (0.0, 0.0), (0.0, 1.0), TAU).unwrap();
     checked("cylinder", &c, Class::Solid);
     near(volume(&c), PI * 25.0 * 5.0, 1e-6, "cylinder");
     assert_eq!(c.faces().count(), 3);
 }
 
-/// The rest of `revolve_puts_a_corner_next_to_the_axis_on_it`: a partial turn of a sliver whose
-/// corners go onto the axis goes where the profile is once they are on it, not where its
-/// centroid was before (the other side): the quarter turns of the sliver and of the same
-/// triangle drawn on the axis have the same box.
+/// The rest of `revolve_puts_a_corner_next_to_the_axis_on_it`, re-expected by the 12-12
+/// ruling "PF3092 revolve axis snap - option (B)" (rulings.md): a sliver whose corners stand
+/// 9e-5 past the axis (nine times the resolution) crosses it and is refused. Its corners
+/// within the resolution (9e-6 past), the sliver is on the axis and a quarter turn of it goes
+/// where the profile is, not where its centroid was (the other side): its box is that of the
+/// same triangle drawn on the axis, to the 9e-6 the corners stood off it.
 #[test]
-#[ignore = "PF3092: corners 9e-5 past the axis are refused CrossesAxis, not put on it"]
-fn a_sliver_put_on_the_axis_turns_where_it_lies_then() {
-    let sliver = polygon(&[(-9e-5, 0.0), (1.1e-4, 1.0), (-9e-5, 2.0)]);
+fn a_sliver_past_the_axis_by_more_than_the_resolution_crosses_it() {
+    let sliver = |off: f64| polygon(&[(-off, 0.0), (1.1e-4, 1.0), (-off, 2.0)]);
+    let e = revolved(XY, &sliver(9e-5), (0.0, 0.0), (0.0, 1.0), FRAC_PI_2).unwrap_err();
+    assert!(
+        matches!(e, MakeError::Refused(Refusal::CrossesAxis { .. })),
+        "{e:?}"
+    );
     let on_axis = polygon(&[(0.0, 0.0), (1.1e-4, 1.0), (0.0, 2.0)]);
     let quarter =
         |r: &[S]| outline_box(&revolved(XY, r, (0.0, 0.0), (0.0, 1.0), FRAC_PI_2).unwrap());
-    let (a, b) = (quarter(&sliver), quarter(&on_axis));
+    let (a, b) = (quarter(&sliver(9e-6)), quarter(&on_axis));
     assert!(
         a.0.distance(b.0) < 1e-9 && a.1.distance(b.1) < 1e-9,
         "{a:?} vs {b:?}"

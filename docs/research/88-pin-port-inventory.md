@@ -98317,3 +98317,7 @@ union, `Unsupported(Nurbs { site: AfterFoot })`.
   holds an end and one root and no turn.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's I-F refusals
   are refusals, not wrong results).
+
+## PF3092 as built (12-06, sweep-corner-1 slice 1): tests re-expected, no kernel change
+
+SolidCraft moves a line-line profile corner within 1e-4 mm of the revolve axis onto it in its own adapter (`AXIS_SNAP`, kernel-solidcore `build.rs` `revolved`), not in solidcore: app-side sketch intent. Ruled 12-12 (rulings.md "PF3092 revolve axis snap - option (B)"): scx keeps the resolution rule, a point within the resolution of the axis is on it, nothing at or above it is moved. `revolve` already does that (`pieces_of` snaps radii within the zone, `reach_x` lets a region reach the zone across). The three ported tests are re-expected and each also proves the within-resolution side: a corner 1.19e-5 off keeps the thin cone (5 faces, Full clean, volume by Pappus to 1e-9) and at 9e-6 off is on the axis (4 faces); a corner 1.19e-5 past the axis is CrossesAxis and at 9e-6 past builds the cylinder (3 faces, `pi 5^2 5`); the sliver 9e-5 past is CrossesAxis and at 9e-6 past turns where the on-axis triangle does (box to 1e-9). No warning is returned for a within-resolution snap: nothing at or above the resolution is removed. sampled: none. solidcore bugs: none.
