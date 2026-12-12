@@ -50,7 +50,10 @@
 //!   and the near one's run in place of its own; a ring keeps one rail, which the other
 //!   neighbour takes in place of its own, its seam run on to the kept vertex. The fused faces
 //!   take one stored surface and the heal merges them across the kept edges. Surfaces meant
-//!   to be one but rounded apart are not one, and the gap stays refused.
+//!   to be one but rounded apart are not one, and the gap stays refused. A face paired with
+//!   itself fuses the short way round its turn, or past half a turn where it closes round
+//!   over the gap, bounded by the new edges' circles alone (a shaft's flat past the axis,
+//!   PF3099, the pin's `wraps_loops`).
 //! - **Continued neighbours.** A collapse's NURBS neighbour is continued past its domain
 //!   before its meets are sought, as the pin's fillet removal grows a face
 //!   (`blend/fillet_removal.rs`, `grow_face`, `intersect_tangent_surfaces`): its domain grows
@@ -6288,6 +6291,7 @@ fn fuse_pair(
         return Ok(None);
     }
     let body = work.body;
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut found = Vec::new();
     for t in 0..2 {
         let (a, b, c, d) = (
@@ -6309,7 +6313,15 @@ fn fuse_pair(
             // its other walls (a slot wall deleted between two arcs of the slot's own
             // cylinder), so that self-pair is not a fuse and the cycle falls to the gap's own
             // refusal.
-            if a.face == c.face && [&eb, &ed].iter().any(|e| past_half_turn(&e.0, e.1)) {
+            // A cylinder or cone face that closes round over the gap ([`closes_round`]: a
+            // shaft's flat past the axis, PF3099) is bounded by the two new edges' circles
+            // alone, so its turn round the far side meets none of its own walls.
+            // perf: a refused self fuse past half a turn walks the face's loop first (a slot
+            // wall, +1.65K instructions, 2.4% of its op; PF3099).
+            if a.face == c.face
+                && [&eb, &ed].iter().any(|e| past_half_turn(&e.0, e.1))
+                && !closes_round(work, &gone, a.face, [&eb.0, &ed.0])?
+            {
                 continue;
             }
             // Carried seams stand on the side runs only.
@@ -6524,6 +6536,124 @@ fn side_cuts(
         out.reverse();
     }
     Some(out)
+}
+
+/// Whether cylinder or cone face `f` closes round over the gap (the pin's `wraps_loops`,
+/// `kernel-solidcore/src/delete_face.rs`, whose `Gap::new` heals such a cylinder round its
+/// whole turn; the pin's `heal_extending_curved` builds the cone's the same): one loop meets
+/// the gap along two edges, apart in the loop, that one deleted plane borders; every other
+/// edge of that loop lies on one of the circles `rims` (the fuse's new edges' curves, read by
+/// [`same_circle`](scx_curve::circle_gap::same_circle)) or is the face's own seam, a line
+/// met twice; and every vertex of the face lies between the two circles' heights (a pocketed
+/// flat's end walls stand inside the solid, past them). Then the face grown round to the new
+/// edges covers only the part of the turn it leaves free, so a fuse past half a turn meets
+/// none of its own walls. The pin asks its cylinder's two gap edges to be rulings; the cone's
+/// are a plane's section (a hyperbola), so the form is not asked of either. `false` for any
+/// other surface, or circles that are not two square to the axis, centred on it and on the
+/// surface.
+fn closes_round(
+    work: &Work<'_, '_>,
+    gone: &BTreeSet<FaceId>,
+    f: FaceId,
+    rims: [&Curve; 2],
+) -> Result<bool, LocalError> {
+    let body = work.body;
+    let tol = work.tol;
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let surface = face.surface();
+    let frame = match surface {
+        Surface::Cylinder(s) => s.frame(),
+        Surface::Cone(s) => s.frame(),
+        _ => return Ok(false),
+    };
+    // The loops' topology first, in one walk that stops at the first edge that is neither
+    // on the gap, on a circle nor the face's seam (a slot's other wall), before any geometry
+    // is read; the circles met are held to the rims after.
+    let mut arcs = Vec::new();
+    let mut met = false;
+    for lp in &face.record().loops {
+        let mut on: Vec<(usize, FaceId)> = Vec::with_capacity(2);
+        for (i, u) in lp.uses.iter().enumerate() {
+            if let Some(g) = work.fins(u.edge)?.into_iter().find(|g| gone.contains(g)) {
+                // At most two gap edges, of one loop, across one deleted face.
+                if met || on.len() == 2 || on.first().is_some_and(|&(_, h)| h != g) {
+                    return Ok(false);
+                }
+                on.push((i, g));
+                continue;
+            }
+            let edge = body.edge(u.edge).ok_or_else(|| absent(u.edge.into()))?;
+            match &edge.geometry().shape {
+                EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } => arcs.push(c),
+                EdgeShape::Curve {
+                    curve: Curve::Line(_),
+                    ..
+                } if lp.uses.iter().filter(|x| x.edge == u.edge).count() == 2 => {}
+                _ => return Ok(false),
+            }
+        }
+        match on[..] {
+            [] => continue,
+            // Apart in the loop, across a plane.
+            [(i, g), (j, _)]
+                if j - i != 1
+                    && !(i == 0 && j + 1 == lp.uses.len())
+                    && matches!(work.surface_of(g)?, Surface::Plane(_)) => {}
+            _ => return Ok(false),
+        }
+        met = true;
+    }
+    if !met {
+        return Ok(false);
+    }
+    // A point's distance from the face's surface.
+    let off_surface = |p: Point3| match surface {
+        Surface::Cylinder(s) => s.invert(p, None).foot().distance,
+        Surface::Cone(s) => s.invert(p, None).foot().distance,
+        _ => f64::INFINITY,
+    };
+    let (o, z) = (frame.origin(), frame.z().as_vec());
+    let height = |p: Point3| (p - o).dot(z);
+    let mut circles = Vec::with_capacity(2);
+    for rim in rims {
+        let Curve::Circle(c) = rim else {
+            return Ok(false);
+        };
+        // Square to the axis, centred on it, on the surface.
+        let off = c.frame().origin() - o;
+        let n = c.frame().z().as_vec();
+        if n.cross(z).length() > tol / c.radius().mm()
+            || (off - z * off.dot(z)).length() > tol
+            || off_surface(c.point(0.0)) > tol
+        {
+            return Ok(false);
+        }
+        circles.push((c, height(c.frame().origin())));
+    }
+    let [(c0, h0), (c1, h1)] = circles[..] else {
+        return Ok(false);
+    };
+    let (lo, hi) = (h0.min(h1), h0.max(h1));
+    if hi - lo <= tol
+        || !arcs.iter().all(|e| {
+            [c0, c1]
+                .iter()
+                .any(|c| scx_curve::circle_gap::same_circle(e, c, tol))
+        })
+    {
+        return Ok(false);
+    }
+    for v in face_vertex_ids(body, f)? {
+        let p = body.vertex(v).ok_or_else(|| absent(v.into()))?.point();
+        let h = height(p);
+        if h < lo - tol || h > hi + tol {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether `ivl` of `c` runs over more than half of `c`'s turn (never for a curve that does

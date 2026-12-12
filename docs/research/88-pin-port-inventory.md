@@ -99969,3 +99969,62 @@ removed.
 
 retries: none. slow-downs: none (measured cases cheaper, or newly built). sampled: none. pin-shape: none.
 solidcore bugs: none (the pin refuses past the axis from 1e-7; scx builds, the removal warned and recorded).
+
+## PF3099 as built (12-06, area-flat-axis-1): a flat past the axis gives the round shaft back
+
+SolidCraft's kernel test `deleting_a_flat_past_the_axis_gives_the_round_shaft` (shaft radius
+10, 40 high, less the box -3 <= x <= 11) was refused `GapDoesNotClose { NoMeet }`: the flat's
+cycle runs over the side, the top, the side again and the bottom, so the collapse fuses the
+side with itself (`fuse_pair`), and PF1247 had barred a self fuse whose new edges run past half
+a turn (a slot wall between two arcs of one cylinder, `flathead_screw_top_4/6`, which the pin
+refuses too). Past the axis the side must grow back more than half a turn, so the bar refused it.
+
+The pin's route: `delete_faces` -> `heal_selection` -> `Gap::new`, where a cylinder neighbour
+"wraps" (`wraps_loops`) when its loop meets the gap along two rulings one deleted plane
+borders, apart in the loop, every other edge of that loop lies on the two circles the rulings
+end on or is the face's own seam, and every vertex of the face lies between the circles'
+heights (a pocketed flat's end walls stand past them). Such a face closes round over the gap
+whatever its turn. Ported as `scx_local::delete::closes_round`: a self fuse past half a turn
+is taken where the face closes round, the circles being the fuse's new edges' curves
+(read by `scx_curve::circle_gap::same_circle`, the kernel's one test of one circle). The
+loops' topology is walked first and stops at the first edge that is not a gap edge, a circle
+or the seam, so a slot's side (its other wall's rulings) is turned away before any geometry
+is read. The pin's cone heal (`heal_extending_curved` -> `solidcore_ops::trim::
+remove_extending_neighbours`) builds the frustum's flats the same, so the test takes a cone
+face too: its gap edges are a plane's section of the cone (hyperbolas), so the gap edges'
+form is not asked of either surface (the pin asks its cylinder's to be rulings, which a plane
+parallel to the axis always cuts). A ring torus's flat is refused by the pin (planar
+neighbours required) and by scx (a ring cycle, not a fuse); not added.
+
+Truth: the round shaft, `pi 10^2 40` = 4000 pi, area 1000 pi, 3 faces, for flats at x = -3,
+-1, -5 and -9.99 (the pin builds all, 12566.370614 / 3141.592654 / 3 faces, through
+`delete_faces` on kernel-solidcore at the pin); the frustum r 10 -> 6 over 40,
+`pi 40 (100 + 60 + 36) / 3` = 8210.028801, area `pi (16 sqrt(1616) + 136)` = 2447.903988,
+3 faces, flats at x = 5 and -3 (pin: the same). The slot across the shaft's top (y from -1
+to 1, z from 30), its wall deleted, stays refused (pin: refused, planar neighbours required).
+
+Tests: un-ignored `sc_b21_delete::a_flat_past_the_axis_deleted_gives_the_round_shaft`; new
+`flats_further_past_the_axis_deleted_give_the_round_shaft` (x = -1, -5, -9.99),
+`a_flat_on_a_frustum_deleted_gives_the_round_frustum` (x = 5, which main built already, and
+x = -3), `a_slot_wall_across_a_shaft_stays_refused`. Removed: none. scx-local's whole test
+program and the difftest `defeature_replay`, `t_local` and `offset_replay` counts pass
+unchanged (no row moves; `flathead_screw_top_4/6` stay NoMeet).
+
+Cost (instructions:u, the op alone: the run less the run that skips the delete, best of 3,
+one pinned core; scx in the dev/test profile (opt 2, debug assertions on); the pin's
+kernel-solidcore `delete_faces` in release, its run less the load-only run, which includes
+meshing for the pick in both):
+
+| case | main | branch | pin |
+| --- | --- | --- | --- |
+| shaft flat x = -3 | refused NoMeet, 0.068M | built, 0.852M | built, 27.9M |
+| shaft flat x = -9.99 | refused NoMeet, 0.069M | built, 0.860M | built (not timed alone) |
+| shaft flat x = 8 | built, 0.8186M | built, 0.8193M (+0.09%, not reached) | built, 27.2M |
+| frustum flat x = -3 | refused, 0.074M | built, 2.035M | built, 9727M |
+| frustum flat x = 5 | built, 1.9928M | built, 1.9935M (not reached) | built, 5072M |
+| slot wall (refused) | refused, 0.0700M | refused, 0.0717M (+2.4%) | refused |
+
+retries: none (a decided topological and circle test before the fuse; no fallback).
+slow-downs: the refused slot wall +1,650 instructions (+2.4% of its 70K op), the topology
+walk of the side's loop before it refuses (`// perf:` at the call in `fuse_pair`); the fuse paths that built before do not reach the new test. sampled: none.
+pin-shape: none. solidcore bugs: none.
