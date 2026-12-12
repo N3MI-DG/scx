@@ -497,6 +497,20 @@ pub(crate) fn face_touch_of_vertex(
             if !within_crossing_uncertainty(gc, tg, face, uv, length, approx) {
                 continue;
             }
+            // The vertex's own gap to the surface, measured: the distance to a found
+            // surface point bounds it from above, so a small one is certain. Where the edge
+            // leaves the face tangent at the vertex the gap there is half the crossing's
+            // linear reach, so the crossing's uncertainty alone reads a vertex standing
+            // `approx / 2` off as the crossing (the rod moved back `2.5e-6`, which builds
+            // through the march). Reading only a gap within a quarter of `approx` keeps
+            // the vertex well inside that uncertainty.
+            let Some(at_v) = ops.of(side).vertex(v).map(scx_brep::Vertex::point) else {
+                continue;
+            };
+            let gap_v = surface_foot(face, other, at_v, budget, stop)?.2;
+            if gap_v.is_nan() || gap_v * 4.0 * (1.0 + 4.0 * f64::EPSILON) > approx {
+                continue;
+            }
             let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
                 Ok(surface_foot(face, other, p, budget, stop)?.2)
             };
