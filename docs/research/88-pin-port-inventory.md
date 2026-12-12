@@ -97054,6 +97054,7 @@ retries: none. slow-downs: none expected (closed-form reads per face before any 
 dropped route's delete is shared, not repeated); cases that now refuse or go up front skip the
 offset. sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses every case here
 with its 5 tol margin; scx builds the room).
+
 ## PF3467 as built (12-06, seam-drill-1): seam drills locked by a sweep; the Defect was already fixed
 
 A radial r 0.5 drill whose wall crossed a seam by one zone (d = -1e-5) returned
