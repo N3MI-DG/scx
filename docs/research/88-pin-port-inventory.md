@@ -98204,6 +98204,42 @@ of the written ones (the same sets but for pole edges). The pin's writers count 
 the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
+
+## PF3006 (wedge-open-14/15) slice 2 strip samples as built (12-06): an end-distance bound takes the end's own residual
+
+**Change.** `scx_ssi` `general::sampled::strip_sample`: where `branch_reach` proves no crossing on the sample's own
+side (beside a tangent node, where the walls turn apart before they cross, or where the bend is not enclosed with one
+sign), the sample records its distance to a span end plus that end's recorded residual (coordinator 12-12 "PF3006
+slice 2 strip samples where `branch_reach` proves nothing", amending ruling (b)). wedge-open-14 padded the distance by
+`tol / 16` (an arbitrary constant); that pad is gone. Each span end now carries its residual (`Ends3::residual`,
+`Span3::residual`): for a point `onto` solved, the middle's distance to either surface point at the settled step (the
+Newton step's or the contact solve's); for a kept span's end, the span's proved bound from `Certificate::walls` (its
+residuals on both surfaces, rounding included). Read the same way by `hermite_spans` and by `deviation_except`'s walled
+spans. The bound is the least over the ends with a residual recorded; with neither recorded the sample is refused.
+Every end the refit makes records one, so the refusal is not reached on the band.
+
+**Rows** (band 144 = seams 0-3 x {x, y} x {+-1e-7, +-1e-6, +-3e-6} x {u, rt, tr}; scx-make test profile):
+this tip = wedge-open-14 rebased on main `33ba29e5b6` (`3dc18873d6`), row for row (0 moved). Against wedge-open-14's
+old run (on main `408ee771b4`), 4 rows moved, all from main's PF3279 commits, not this change: seam 0 x -1e-6 u/rt
+`B[F:EdgesOverlap+WideEdge]`/`B[F:WideEdge]` -> `R:Nurbs/AfterFoot`; seam 3 x -1e-6 u/tr likewise ->
+`R:Nurbs/Imprint` (rt `AfterFoot` -> `Imprint`). Main refuses all six (`R:SsiPair`), and the wo14 bodies were
+Full-unclean. Band B/Bd/R: x 1e-6..3e-6 3/13/32, x 1e-7 12/3/9, y 1e-6..3e-6 2/7/39, y 1e-7 24/0/0 (main 1/15/32,
+0/3/21, 4/5/39, 24/0/0). vs main, 0 built -> refused; seam 1 y -1e-6 u/tr/rt gain `F:WideEdge` (the wo12 rows, as
+wedge-open-14 reported). `rod_into_thread::` 12/12 (the micron test, ignored, still refuses Uncertified at
+`(5.1, 0.5000007, 0)`: slice 3). `scx-ssi rims::` 20/20.
+
+**Cost** (instructions:u, op only = mode 1 - mode 0, best of 3, one pinned core, test profile, debug assertions
+on; pin figures are wedge-open-14's release probe of the same pin, another host), u / rt / tr, G:
+seam 0 x +1e-7 main refuses 2.66/2.66/2.66, branch builds 12.13/11.83/12.13, pin 9.61/17.66/9.64 (1.26/0.67/1.26x);
+seam 3 x -1e-7 main refuses 2.89/2.89/2.89, branch builds 12.49/12.33/12.48, pin 10.62/16.33/10.67 (1.18/0.75/1.17x);
+seam 1 y -1e-6 main 11.36/9.62/10.45 -> branch 14.73/12.79/13.82 (+29.7/+32.9/+32.3%, all of slice 2), pin
+4.95/2.77/4.98 (2.98/4.62/2.78x), SD407. This change's own work: one distance per settled `onto` step and two surface
+points per contact solve; not separately measured.
+
+Tests: `rims::a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_crossing` now asserts distance +
+the end's residual (was `1e-3 + tol / 16`), that an end without a residual bounds nothing (the farther end's bound is
+taken), and that with neither recorded the sample is refused. None removed. retries: none. slow-downs: as above (SD407).
+sampled: `strip_sample` (`branch_reach` at the feet) stays `Owed::NetGap`; the end-distance bound itself is not sampled.
 pin-shape: none. solidcore bugs: none.
 
 
