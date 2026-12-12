@@ -1070,7 +1070,7 @@ fn a_held_fit_is_refined_only_where_it_misses() {
     let a = flat(0.0, 10.0, 0.0);
     let ea = held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
     // x = 20, z = 5, y from 0 to 6, pushed to x = 23 by the middle control point
-    let knots = scx_nurbs::KnotVector::new(
+    let knots = KnotVector::new(
         3,
         vec![0.0, 0.0, 0.0, 0.0, 0.2, 0.25, 0.3, 1.0, 1.0, 1.0, 1.0],
     )
@@ -1195,7 +1195,7 @@ fn curve_side(curve: scx_curve::Curve, lo: f64, hi: f64) -> BoundaryCurve {
 /// The cubic from `(10, y, 0)` to `(20, y, 5)` level at both ends: `x` linear, `z` five
 /// times the smoothstep.
 fn s_curve(y: f64) -> BoundaryCurve {
-    let knots = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
     let third = 10.0 / 3.0;
     let c = scx_nurbs::NurbsCurve::new(
         knots.unwrap(),
@@ -1322,8 +1322,8 @@ fn s_sheet(y0: f64, y1: f64, edge: f64, lean: f64, ends: bool) -> Brep {
     use scx_num::extent1d::Extent1d;
     use scx_num::extent2d::Extent2d;
     use scx_nurbs_surface::{Net, NurbsSurface};
-    let cubic = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
-    let linear = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
+    let cubic = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let linear = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
     let third = 10.0 / 3.0;
     let mut points = Vec::new();
     for (i, (x, z)) in [
@@ -1521,7 +1521,7 @@ fn bilinear(p00: [f64; 3], p01: [f64; 3], p10: [f64; 3], p11: [f64; 3]) -> Brep 
     use scx_num::extent1d::Extent1d;
     use scx_num::extent2d::Extent2d;
     use scx_nurbs_surface::{Net, NurbsSurface};
-    let linear = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let linear = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let s = NurbsSurface::new(
         linear(),
         linear(),
@@ -1544,7 +1544,7 @@ fn bilinear(p00: [f64; 3], p01: [f64; 3], p10: [f64; 3], p11: [f64; 3]) -> Brep 
 
 /// The polynomial quadratic through the control points `a`, `b`, `c`.
 fn quadratic(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> BoundaryCurve {
-    let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
     let q = scx_nurbs::NurbsCurve::new(knots, vec![a, b, c], None).unwrap();
     curve_side(scx_curve::Curve::Nurbs(std::sync::Arc::new(q)), 0.0, 1.0)
 }
@@ -2224,7 +2224,7 @@ fn a_single_held_curve_takes_the_curves_across_it() {
 
 /// [`s_curve`] given from its far end.
 fn s_back(y: f64) -> BoundaryCurve {
-    let knots = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
     let third = 10.0 / 3.0;
     let c = scx_nurbs::NurbsCurve::new(
         knots.unwrap(),
