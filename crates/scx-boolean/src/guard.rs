@@ -99,12 +99,25 @@ pub(crate) fn thin_at_contacts(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Thin, BooleanError> {
-    let touches = ff.touches.iter().map(|t| (t.faces, t.at, Asked::Point));
+    // Each asked place carries how much more than where asked the wall there may be thick
+    // along its contact (PF3319): a lying piece's [`line_spread`]; a tangent section's is read
+    // per pair below (`spread`); a point has none to read.
+    let touches = ff
+        .touches
+        .iter()
+        .map(|t| (t.faces, t.at, Asked::Point, f64::INFINITY));
     let tangents = ff
         .sections
         .iter()
         .filter(|s| s.contact == Contact::Tangent)
-        .map(|s| (s.faces, s.curve.point(s.t.mid()), Asked::Section));
+        .map(|s| {
+            (
+                s.faces,
+                s.curve.point(s.t.mid()),
+                Asked::Section,
+                f64::INFINITY,
+            )
+        });
     // An edge lying on a face of the other side (a cylinder's seam on the ruling where a
     // bore touches the wall) is a tangent line where a face beside it is tangent to that
     // face there, which `lost_sliver` reads off their normals. An edge running along a
@@ -122,10 +135,12 @@ pub(crate) fn thin_at_contacts(
                 Some((
                     curve.point(t),
                     curve.tangent_dir(t, Approach::Above)?.as_vec(),
+                    curve,
                 ))
             }
             EdgeShape::Collapsed => None,
         });
+        let face_of = |side: Side, f: FaceId| ops.of(side).face(f).map(scx_brep::Face::surface);
         // Each face beside the edge with its use's sense; a face using it twice (a seam) lies
         // on both sides of it and has none.
         let mut beside: BTreeMap<FaceId, Option<Sense>> = BTreeMap::new();
@@ -166,7 +181,7 @@ pub(crate) fn thin_at_contacts(
             .collect();
         let paired = &paired;
         beside.into_iter().filter_map(move |(own, own_sense)| {
-            let (at, tangent) = line?;
+            let (at, tangent, curve) = line?;
             let faces = match l.side {
                 Side::A => [own, l.face],
                 Side::B => [l.face, own],
@@ -187,7 +202,12 @@ pub(crate) fn thin_at_contacts(
                 None => !(inside_pair && opens.contains(&own)),
                 Some(_) => !inside_pair,
             };
-            asked.then_some((faces, at, Asked::Lying(tangent, beside)))
+            // perf: the piece's two ends and two leans, per lying piece asked (PF3319).
+            let more = match (face_of(l.side, own), face_of(l.side.other(), l.face)) {
+                (Some(o), Some(f)) => line_spread(curve, l.t, at, &[o, f]),
+                _ => f64::INFINITY,
+            };
+            asked.then_some((faces, at, Asked::Lying(tangent, beside), more))
         })
     });
     // A coincident pair is asked at its first polygon's centroid and halfway from it to each
@@ -206,7 +226,7 @@ pub(crate) fn thin_at_contacts(
             None => Vec::new(),
         };
         at.into_iter()
-            .filter_map(move |uv| Some((c.faces, surface?.point(uv), Asked::Point)))
+            .filter_map(move |uv| Some((c.faces, surface?.point(uv), Asked::Point, f64::INFINITY)))
     });
     let films: BTreeMap<[FaceId; 2], f64> =
         ff.coincident.iter().map(|c| (c.faces, c.film)).collect();
@@ -234,12 +254,17 @@ pub(crate) fn thin_at_contacts(
                     .distance(sec.curve.point(sec.t.max()));
                 length * (sine + NORMAL_ROUNDING)
             }
+            // PF3347: any other straight section (a cylinder beside a cone along its
+            // generator) by its surfaces' leans along it.
+            (_, Some((sa, sb))) => {
+                line_spread(&sec.curve, sec.t, sec.curve.point(sec.t.mid()), &[sa, sb])
+            }
             _ => f64::INFINITY,
         };
         let e = spread.entry(sec.faces).or_insert(0.0);
         *e = e.max(more);
     }
-    for (faces, at, asked) in touches.chain(tangents).chain(lying).chain(coincident) {
+    for (faces, at, asked, more) in touches.chain(tangents).chain(lying).chain(coincident) {
         stop.check()?;
         let film = films.get(&faces).copied().unwrap_or(0.0);
         let kept = |m| matches!(asked, Asked::Point) && solid_kept(m);
@@ -261,23 +286,24 @@ pub(crate) fn thin_at_contacts(
                 // only where asked: its depth is the pair's proved film bound (none proved:
                 // not shown under the resolution, refused).
                 // An edge lying inside its coincident partner (`pair`) reads the same film.
-                let depth = if (matches!(asked, Asked::Point) || pair) && paired.contains(&faces) {
-                    pair_depth(ops, faces)
-                } else {
-                    depth
-                };
+                let whole = (matches!(asked, Asked::Point) || pair) && paired.contains(&faces);
+                let depth = if whole { pair_depth(ops, faces) } else { depth };
                 if depth >= zone {
                     return Err(thinner(faces));
                 }
                 // PF3319 (Brett 12-12, ruling (b): build valid, warn): a wall kept elsewhere,
-                // pinched at a tangent section and proved under the resolution all along it, is
-                // built as the four-fin edge D5 builds for surfaces tangent within rounding
-                // (the pin's answer to the parallel holes a hair apart), named and recorded.
-                // A lying edge's wall, or a section whose wall is not bounded along it, stays
-                // refused.
+                // pinched at a tangent section or a lying edge and proved under the resolution
+                // all along it, is built as the four-fin edge D5 builds for surfaces tangent
+                // within rounding (the pin's answer to the parallel holes a hair apart), named
+                // and recorded. A wall not bounded along its contact stays refused; one read
+                // as a coincident pair's film is bounded over the whole pair already.
                 if !matches!(asked, Asked::Point) && solid_kept(kind) {
-                    let along = spread.get(&faces).copied().unwrap_or(f64::INFINITY);
-                    if !matches!(asked, Asked::Section) || depth + along >= zone {
+                    let along = match asked {
+                        _ if whole => 0.0,
+                        Asked::Section => spread.get(&faces).copied().unwrap_or(f64::INFINITY),
+                        _ => more,
+                    };
+                    if depth + along >= zone {
                         return Err(thinner(faces));
                     }
                     thin.pinch(faces);
@@ -285,7 +311,7 @@ pub(crate) fn thin_at_contacts(
                 }
                 thin.lose(faces);
             }
-            Reading::Pinched => return Err(thinner(faces)),
+            Reading::Pinched { .. } => return Err(thinner(faces)),
             Reading::Film { owner, bound } => thin.film(faces, owner, bound),
         }
     }
@@ -301,6 +327,10 @@ pub(crate) fn thin_at_contacts(
         match pinched_corner(ops, ff, l, rule, labels, budget, stop)? {
             None => {}
             Some((faces, Reading::Film { owner, bound })) => thin.film(faces, owner, bound),
+            // PF3319 (Brett 12-12, ruling (b)): the wall between the edge and the face, proved
+            // under the resolution all along the lying piece, is built pinched to the edge of
+            // four fins the build closes it into, named and recorded as at a tangent section.
+            Some((faces, Reading::Pinched { depth })) if depth < zone => thin.pinch(faces),
             Some((faces, _)) => return Err(thinner(faces)),
         }
         // The lump's depth is proved at the edge's ends (a line on a plane): gone only under
@@ -498,7 +528,13 @@ fn pinched_corner(
         .iter()
         .max_by(|p, q| p.0.total_cmp(&q.0))
         .map_or(f0, |&(_, f)| f);
-    Ok(Some((pair(nearest), Reading::Pinched)))
+    // The wall's depth at the edge, all along the lying piece (PF3319): the edge's height
+    // over the face at its middle with the feet's rounding, and what a line's height may
+    // grow by toward its ends ([`line_spread`]); unbounded for any other edge or face.
+    let depth = s.abs()
+        + feet_rounding([face, own.face(f0).ok_or_else(defect)?], at)
+        + line_spread(curve, l.t, at, &[face.surface()]);
+    Ok(Some((pair(nearest), Reading::Pinched { depth })))
 }
 
 /// The most a solid between the coincident pair `faces` (`a`'s face, then `b`'s) can be
@@ -529,6 +565,69 @@ fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2]) -> f64 {
             .map_or(f64::INFINITY, |f| f.bound)
     };
     off(face_a, face_b).min(off(face_b, face_a))
+}
+
+/// How much more than at `at`, its middle, a straight piece `curve` over `t` (a lying edge,
+/// or a tangent section) may stand off its surfaces `of` (PF3319, PF3347): a point's distance
+/// from a plane changes along a line by at most the distance moved times the cosine of the
+/// line to the plane's normal, and from a cylinder (its distance from the axis) by at most
+/// that times the line's sine to the axis; so by the farther end's distance from `at` times
+/// each surface's lean, with the normal's rounding. A cone's distance is at most a point's
+/// distance from the generator in its half-plane, `cos a |rho - (r + k v)|` (`rho` from the
+/// axis, `v` along it, `k = tan a`), whose rate along the line `d` is `cos a (d . e - k d . z)`
+/// with `e` the radial direction: `d . e` is the cosine of the radial position's angle to the
+/// radial part of `d`, which moving along `d` only closes, so the rate is monotone along the
+/// piece and largest in size at an end (read there), where the line keeps off the axis.
+/// Infinite for a curve that is not a line (a straight NURBS curve is one,
+/// [`scx_curve::Curve::as_line`]), a cone point on its axis or any other surface: the wall
+/// along it is not bounded.
+fn line_spread(
+    curve: &scx_curve::Curve,
+    t: scx_num::extent1d::Extent1d,
+    at: Point3,
+    of: &[&Surface],
+) -> f64 {
+    let Some(line) = curve.as_line() else {
+        return f64::INFINITY;
+    };
+    let (p, q) = (line.point(t.min()), line.point(t.max()));
+    let reach = at.distance(p).max(at.distance(q));
+    let length = p.distance(q);
+    if length == 0.0 {
+        return reach * (of.iter().map(|_| 1.0).sum::<f64>() + NORMAL_ROUNDING);
+    }
+    let d = (q - p) / length;
+    let mut lean = NORMAL_ROUNDING;
+    for s in of {
+        lean += match s {
+            Surface::Plane(k) => d.dot(k.frame().z().as_vec()).abs(),
+            Surface::Cylinder(k) => d.cross(k.frame().z().as_vec()).length(),
+            Surface::Cone(k) => {
+                let z = k.frame().z().as_vec() * k.sense().sign();
+                let radial = |x: Point3| {
+                    let rel = x - k.frame().origin();
+                    rel - z * rel.dot(z)
+                };
+                // The line must stay off the axis between the ends, where `e` is undefined.
+                let (rp, rq) = (radial(p), radial(q));
+                let w = rq - rp;
+                let off = if w.length() == 0.0 {
+                    rp.length()
+                } else {
+                    let s = (-rp.dot(w) / w.dot(w)).clamp(0.0, 1.0);
+                    (rp + w * s).length()
+                };
+                if off == 0.0 {
+                    return f64::INFINITY;
+                }
+                let (slope, cos) = (k.slope(), 1.0 / scx_num::fmath::hypot(k.slope(), 1.0));
+                let rate = |r: Vec3| cos * (d.dot(r / r.length()) - slope * d.dot(z)).abs();
+                rate(rp).max(rate(rq))
+            }
+            _ => return f64::INFINITY,
+        };
+    }
+    reach * lean
 }
 
 /// The refusal of a wall pinched to an edge of four fins, or of a solid not proved thinner
@@ -1069,8 +1168,9 @@ enum Reading {
     /// wall pinched to an edge (PF3173).
     Lost { kind: Membership, depth: f64 },
     /// A wall pinched to an edge of four fins at a convex edge lying on a face
-    /// ([`pinched_corner`]).
-    Pinched,
+    /// ([`pinched_corner`]), at most `depth` thick at the edge along the whole lying piece
+    /// (infinite where not proved): built pinched under the resolution (PF3319), else refused.
+    Pinched { depth: f64 },
     /// The film between a coincident pair, or between a planar face and the plane a convex
     /// edge of its operand lies on ([`pinched_corner`]), of one operand's material alone
     /// (`owner`'s), proved no thicker than `bound` over the whole of the pair: built as the

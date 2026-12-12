@@ -379,6 +379,16 @@ fn cut_at_a_rim(
     ray: [f64; 2],
     z: [f64; 2],
 ) -> Result<Result<f64, BooleanError>, String> {
+    cut_at_a_rim_named(body, corner, ray, z).map(|got| got.map(|(v, _)| v))
+}
+
+/// [`cut_at_a_rim`], with the sum of the bounds of the cut's removal records (0 for none).
+fn cut_at_a_rim_named(
+    body: &Brep,
+    corner: [f64; 2],
+    ray: [f64; 2],
+    z: [f64; 2],
+) -> Result<Result<(f64, f64), BooleanError>, String> {
     let doc = Document::default();
     let tool = scx_testkit::bodies::made::block(
         &Frame::new(
@@ -400,7 +410,10 @@ fn cut_at_a_rim(
         Ok(cut) => {
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
             match scx_check::contract(&cut.body, &mut cx, Contacts::Radial) {
-                Ok(_) | Err(ContractError::Mass(_)) => Ok(Ok(vol(&cut.body))),
+                Ok(_) | Err(ContractError::Mass(_)) => Ok(Ok((
+                    vol(&cut.body),
+                    cut.body.removed().iter().map(|r| r.bound).sum(),
+                ))),
                 Err(e) => Err(format!("{e:?}")),
             }
         }
@@ -450,8 +463,10 @@ fn rays_at_45() -> [[f64; 2]; 2] {
 /// resolution outside the rim is one valid body. A corner 1e-12 to 1e-6 outside the rim
 /// leaves, along the tool's side, a wall that thin between the tool and the wall's inside
 /// (the cylinder r = 4): a wall between two voids thinner than the resolution along a
-/// tangent line, refused `ThinnerThanResolution` by scx's ruling (`PF506`), where the pin's
-/// contact tolerance closes it into an edge of four fins
+/// tangent line. It is gone (Brett 12-12 ruling (b), PF3319): pinched to an edge of four fins
+/// along the tangent line, valid under `Contacts::Radial`, named and recorded, the volume
+/// within the record of 128 pi - 9 (refused `ThinnerThanResolution` by `PF506` until then).
+/// The pin's contact tolerance closes it into the same edge, unrecorded
 /// (`bug:sub-resolution-wall-pinched-to-four-fins`). At 1e-12 the wall was read as an exact
 /// touch while the guard took `EPS_REL` of the faces' size (2e-11 here) as its feet's
 /// rounding; the feet are closed forms, exact to about 5e-14 (PF2924), so it is the same
@@ -503,9 +518,9 @@ fn a_cut_whose_tool_corner_lies_on_a_cone_walls_rim_leaves_its_volume() {
             4.0 + 1e-6,
         ]
         .contains(&corner_r);
-        match cut_at_a_rim(&wall, corner, along, [-5.0, 15.0]) {
-            Ok(Err(e)) if sliver && thinner(&e) => {}
-            Ok(Ok(v)) if !sliver && (v - want).abs() <= 1e-6 => {}
+        match cut_at_a_rim_named(&wall, corner, along, [-5.0, 15.0]) {
+            Ok(Ok((v, bound))) if sliver && bound > 0.0 && (v - want).abs() <= 1e-6 + bound => {}
+            Ok(Ok((v, _))) if !sliver && (v - want).abs() <= 1e-6 => {}
             got => failed.push(format!("corner at r = {corner_r}: {got:?} against {want}")),
         }
     }
