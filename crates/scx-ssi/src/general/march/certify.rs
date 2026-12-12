@@ -694,8 +694,12 @@ impl March<'_, '_> {
                             ..s.fresh()
                         };
                         let short = (b.p - a.p).length() <= self.res || s.depth >= MAX_DEPTH;
+                        // A span proved against the walls splits at a wall point
+                        // (`wall_vert`), chosen from where its ends lie, as its proof is.
                         let m = if short {
                             None
+                        } else if let Some(own) = self.walls_span(&a, &b_in) {
+                            self.wall_vert(&a, &b_in, own)?
                         } else {
                             self.mid_vert(&a, &b_in)?
                         };
@@ -1201,10 +1205,11 @@ impl March<'_, '_> {
         // the span's residuals `on` enclose it over its whole length within the coincidence
         // of both surfaces, the invariant the edge must hold, and the stretch stands for the
         // section there (the wedge beside it is recorded removed, `Pair::strip`). Chosen up
-        // front from where the ends lie, not after a failed test. A span ending at a node
-        // keeps the node's bound (below), as everywhere.
-        if a.node.is_none() && b.node.is_none() && self.in_strip(&a.uv) && self.in_strip(&b.uv)
-        {
+        // front from where the ends lie, not after a failed test. A span ending at a node in
+        // the strip (the touch the section runs up into) is proved so too: the node's bound
+        // (its error, the coincidence, plus the span's reach) holds no tighter there, and
+        // the walls proof is the same enclosure of the span as away from it.
+        if self.walls_span(a, b).is_some() {
             let [oa, ob] = on;
             let proved = Proved {
                 on,
@@ -1560,6 +1565,145 @@ impl March<'_, '_> {
         point(&uv)
             .zip(point(&v.uv))
             .map(|(moved, own)| (moved - own).length())
+    }
+
+    /// Whether the span from `a` to `b` is proved against the walls (row PF3006, rulings 12-12
+    /// "march into a crossing strip" and "PF3006 slice 2 (wedge-open-7 question)"): both ends
+    /// lie in a crossing curve's coincidence strip ([`March::strip_of`]), a node end (the
+    /// touch the section runs up into) included. The own wall of `a`'s strip.
+    fn walls_span(&self, a: &Vert, b: &Vert) -> Option<usize> {
+        let own = self.strip_of(&a.uv)?;
+        self.strip_of(&b.uv).map(|_| own)
+    }
+
+    /// The vertex a span proved against the walls ([`Self::walls_span`], own wall `own`) is
+    /// split at (ruling 12-12 "PF3006 slice 2 (wedge-open-7 question)"): the middle of a point
+    /// of the own wall on the plane across the middle of the span's chord and its foot on the
+    /// other wall, found from the middle of the ends' uv. The chord's plane, not the plane
+    /// across the cubic's middle: at a touch node the span leaves along the node's null
+    /// direction, which the section bends off within the strip, so the cubic's middle can lie
+    /// past the own patch's side (the micron-moved rod: its plane met the wall only outside
+    /// the patch); the chord's middle lies between the ends, which are in the strip.
+    /// Inside the strip the walls stand within the coincidence across its width, so their
+    /// crossing, the corrector's root, is ill-conditioned there (no finer than `tol / rate`)
+    /// and the corrector may find none; a point within the coincidence of both walls is what
+    /// the tolerance model asks of a vertex, and the span's walls proof asks no more. The
+    /// distance between the two points (the state's gap) bounds the own point's distance to
+    /// the other wall from above whatever the foot's accuracy, and is proved within the
+    /// coincidence, rounding included; the vertex lies within half of it of each wall. The
+    /// route is chosen up front from where the span's ends lie, never after the corrector
+    /// fails. `None` where the plane meets the own wall nowhere near the guess, the foot is
+    /// not found, the vertex leaves an extent or the strip, the gap is past the coincidence
+    /// or the vertex is not strictly between `a` and `b`.
+    fn wall_vert(&mut self, a: &Vert, b: &Vert, own: usize) -> Result<Option<Vert>, SsiError> {
+        self.budget.charge(1)?;
+        self.stop.check()?;
+        let x0 = a.p.midpoint(b.p);
+        let Some(n) = (b.p - a.p).normalized().map(Vec3::from) else {
+            return Ok(None);
+        };
+        let [ua, ub] = a.uv;
+        let [wa, wb] = b.uv;
+        let mut uv = [ua.midpoint(wa), ub.midpoint(wb)];
+        let other = usize::from(own == 0);
+        let (Some(&u0), Some(&w0)) = (uv.get(own), uv.get(other)) else {
+            return Ok(None);
+        };
+        let Some((u, p)) = self.onto_plane(own, u0, x0, n) else {
+            return Ok(None);
+        };
+        let Some(w) = self.foot_from(other, w0, p) else {
+            return Ok(None);
+        };
+        if let Some(x) = uv.get_mut(own) {
+            *x = u;
+        }
+        if let Some(x) = uv.get_mut(other) {
+            *x = w;
+        }
+        if self.left(&uv).is_some() || self.strip_of(&uv).is_none() {
+            return Ok(None);
+        }
+        let Some(st) = self.state(uv) else {
+            return Ok(None);
+        };
+        let [ja, jb] = &st.j;
+        let reach = ja.p.max_dimension().max(jb.p.max_dimension());
+        if up(st.gap + up(gamma(64) * reach)) > self.tol {
+            return Ok(None);
+        }
+        let Some(fr) = frame(&st) else {
+            return Ok(None);
+        };
+        let chord = b.p - a.p;
+        let along = (st.p - a.p).dot(chord);
+        if !(along > 0.0 && along < chord.dot(chord)) {
+            return Ok(None);
+        }
+        let sign = if fr.t.dot(a.t + b.t) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        Ok(Some(Self::vert(&st, &fr, sign)))
+    }
+
+    /// The point of surface `k` on the plane through `x0` across the unit `n`, by Newton from
+    /// `u` on `(S(u) - x0) . n`, each step the least one in uv; met to a quarter of the
+    /// coincidence as the corrector's plane is, and stopping as the corrector does (a step at
+    /// the rounding of the parameters, or one past half the last). Its parameter and point.
+    fn onto_plane(&self, k: usize, mut u: Point2, x0: Point3, n: Vec3) -> Option<(Point2, Point3)> {
+        let side = self.side(k);
+        let mut last = f64::INFINITY;
+        let mut iter = 0_usize;
+        loop {
+            let e = side.eval(u)?;
+            let f = (e.p - x0).dot(n);
+            if f.abs() <= 0.25 * self.tol {
+                return Some((u, e.p));
+            }
+            let (gu, gv) = (e.su.dot(n), e.sv.dot(n));
+            let gg = gu * gu + gv * gv;
+            if !(gg > 0.0 && gg.is_finite()) {
+                return None;
+            }
+            let (du, dv) = (-f * gu / gg, -f * gv / gg);
+            let size = du.abs().max(dv.abs());
+            let scale = u.x.abs().max(u.y.abs()) + 1.0;
+            if (iter >= 2 && size > 0.5 * last) || size <= 4.0 * f64::EPSILON * scale {
+                return None;
+            }
+            u = Point2::new(u.x + du, u.y + dv);
+            last = size;
+            iter += 1;
+        }
+    }
+
+    /// A foot of `p` on surface `k`, by Gauss-Newton from `w` (each step the least squares
+    /// move of `[S_u S_v]` towards `p`, [`super::Eval::velocity`]), stopping as
+    /// [`Self::onto_plane`] does, done at a step at the rounding of the parameters or of the
+    /// points' size. Not the nearest point: any point of the surface bounds `p`'s distance to
+    /// it from above, which is all [`Self::wall_vert`] reads.
+    fn foot_from(&self, k: usize, mut w: Point2, p: Point3) -> Option<Point2> {
+        let side = self.side(k);
+        let mut last = f64::INFINITY;
+        let mut iter = 0_usize;
+        loop {
+            let e = side.eval(w)?;
+            let d = e.velocity(p - e.p)?;
+            let size = d.x.abs().max(d.y.abs());
+            let scale = w.x.abs().max(w.y.abs()) + 1.0;
+            let floor = 16.0 * f64::EPSILON * p.max_dimension().max(e.p.max_dimension());
+            if size <= 4.0 * f64::EPSILON * scale || (e.su * d.x + e.sv * d.y).length() <= floor {
+                return Some(w);
+            }
+            if iter >= 2 && size > 0.5 * last {
+                return None;
+            }
+            w = Point2::new(w.x + d.x, w.y + d.y);
+            last = size;
+            iter += 1;
+        }
     }
 
     /// The vertex the corrector finds on the plane across the span's middle; `None` when

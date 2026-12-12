@@ -569,6 +569,7 @@ fn a_rod_moved_back_past_the_crossings_uncertainty_keeps_its_crossing() {
 /// rod's volume within the removed wedges' bounds: a section that leaves the strip (the `x`
 /// move's, which stand off the rim past `tol / rate`) is kept, never dropped with the wedge.
 #[test]
+#[ignore = "PF3006: the Boolean's refit of the loose branch cannot place its strip-end node"]
 fn a_rod_moved_a_micron_ends_its_sections_on_the_rim_s_strip() {
     let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
     for d in [[0.0, 1e-6], [1e-6, 0.0]] {

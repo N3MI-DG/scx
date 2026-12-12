@@ -2040,18 +2040,17 @@ impl March<'_, '_> {
         Ok(Some((v, n)))
     }
 
-    /// Whether the point at `uv` (in the march's operand order) lies in the coincidence strip
-    /// of a crossing curve of [`Self::along`] ([`strip_foot`], row PF3006): there the walls
-    /// stand within the coincidence all the way across from the curve's side, and the curve
-    /// stands for the section. Sampled as the strip is (`Owed::RimStripWidth`).
-    pub(super) fn in_strip(&self, uv: &[Point2; 2]) -> bool {
+    /// The surface (0 or 1) whose side carries the first crossing curve of [`Self::along`]
+    /// in whose coincidence strip the point at `uv` (in the march's operand order) lies
+    /// ([`strip_foot`], row PF3006): the strip's own wall. There the walls stand within the
+    /// coincidence all the way across from the curve's side, and the curve stands for the
+    /// section. Sampled as the strip is (`Owed::RimStripWidth`).
+    pub(super) fn strip_of(&self, uv: &[Point2; 2]) -> Option<usize> {
         let surfaces = [self.side(0).s, self.side(1).s];
-        self.along.iter().any(|a| {
-            a.strip.is_some_and(|(own, side)| {
-                uv.get(own).is_some_and(|&at| {
-                    strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at).is_some()
-                })
-            })
+        self.along.iter().find_map(|a| {
+            let (own, side) = a.strip?;
+            let at = *uv.get(own)?;
+            strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at).map(|_| own)
         })
     }
 
