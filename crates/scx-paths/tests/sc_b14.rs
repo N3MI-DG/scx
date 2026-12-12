@@ -778,7 +778,6 @@ fn rounded_square_area(side: f64, r: f64) -> f64 {
 /// 4 x 20 box; the bend adds a quarter turn of the 3.5 mm the square reaches beyond the axis
 /// on the path's side (4 high); what it reaches past the axis turns back inside the box.
 #[test]
-#[ignore = "PF3072: sweep_point_path refuses a profile past a bend's centre (TightArc)"]
 fn a_profile_past_the_centre_of_a_bend_sweeps_round_it() {
     let pl = plane(Point3::ORIGIN, v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0));
     let sq = region(
@@ -815,7 +814,6 @@ fn a_sweep_clear_of_its_bends_is_swept_whole() {
 /// from 3 mm corners, past their centres; a 30 mm square hole stays (the inward offset of the
 /// path has sharp corners).
 #[test]
-#[ignore = "PF3072: sweep_point_path refuses a profile past a bend's centre (TightArc)"]
 fn a_sweep_round_a_closed_path_past_its_corners_keeps_its_hole() {
     let (pl, bar) = bar_across(40.0, 5.0);
     let b = swept(&bar, &pl, rounded_square(40.0, 3.0)).unwrap();
@@ -846,7 +844,6 @@ fn flats_at(b: &Brep, z: f64) -> usize {
 /// the result is the solid inside the path's 1 mm outward offset, `2 A(42, 4)`, with one flat
 /// face on top and one underneath. (SolidCraft's face-origin strings are the app's history.)
 #[test]
-#[ignore = "PF3072: sweep_point_path refuses a profile past a bend's centre (TightArc)"]
 fn a_sweep_round_a_closed_path_whose_sides_meet_comes_out_filled() {
     let (pl, bar) = bar_across(40.0, 25.0);
     let b = swept(&bar, &pl, rounded_square(40.0, 3.0)).unwrap();
@@ -865,7 +862,6 @@ fn a_sweep_round_a_closed_path_whose_sides_meet_comes_out_filled() {
 /// `issue_12126_tests.rs::a_sweep_round_a_sharp_closed_path_whose_sides_meet_comes_out_filled`:
 /// the same round a sharp-cornered square: the filled 42 mm square, 2 high.
 #[test]
-#[ignore = "PF3073: sweep_point_path refuses a sharp closed path whose sides meet (MitresMeet)"]
 fn a_sweep_round_a_sharp_closed_path_whose_sides_meet_comes_out_filled() {
     let (pl, bar) = bar_across(40.0, 25.0);
     let b = swept(&bar, &pl, rounded_square(40.0, 0.0)).unwrap();

@@ -24,8 +24,7 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_make::{
-    LawFault, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall,
-    sweep,
+    LawFault, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Wall, sweep,
 };
 
 /// The plain sweep: no law.
@@ -753,7 +752,8 @@ fn a_profile_past_the_axis_of_a_bend_at_an_end_of_the_path_sweeps_by_sides() {
 ///
 /// Each is clean, with both caps named; the bends' walls are named on each piece. A U, a
 /// stretch of 10 on each side of the half turn, overlaps itself: the second stretch buries a
-/// wall of the first whole, which no face can name, so it is refused by name.
+/// wall of the first whole, named [`Wall::Buried`], and the solid is the 10 x 10 block and
+/// the half disc of radius 5 on it, `6 (100 + 25 pi / 2)`.
 #[test]
 fn two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides() {
     let quarter = |centre: Point3, axis: UnitVec3, start: Point3| Piece::Arc {
@@ -822,13 +822,18 @@ fn two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides() {
     }
     let mut u = after.to_vec();
     u.push(line(p3(4.0, 0.0, 10.0), p3(4.0, 0.0, 0.0)));
-    let e = refusal(&[square(6.0)], &plain(), &u);
+    let (b, faces) = make(&[square(6.0)], &u);
+    assert_full(&b, "U");
+    assert_volume(&b, 6.0 * (100.0 + 12.5 * PI), "U");
     assert!(
-        matches!(
-            e,
-            MakeError::Unsupported(Unsupported::CornerWallLost { piece: 0 })
-        ),
-        "{e:?}"
+        faces
+            .walls
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|w| *w == Wall::Buried),
+        "U: {:?}",
+        faces.walls
     );
 }
 
@@ -887,8 +892,11 @@ fn refuses_a_tight_arc() {
 }
 
 #[test]
-fn refuses_mitres_that_meet() {
+fn mitres_that_meet_unite_the_runs() {
     // A U: the middle piece's mitres lean towards each other, 1 each for a 2-wide square.
+    // At 1.5 wide they meet inside the section: the runs are cut at the corners and united
+    // (PF3073, SolidCraft's `cornered`), the U's legs overlapping into the 3.5 x 11 block 2
+    // deep.
     let u = |w: f64| {
         polyline(&[
             Point3::ORIGIN,
@@ -897,11 +905,10 @@ fn refuses_mitres_that_meet() {
             p3(w, 0.0, 0.0),
         ])
     };
-    let e = refusal(&[square(2.0)], &plain(), &u(1.5));
-    assert!(
-        matches!(e, MakeError::Refused(Refusal::MitresMeet { piece: 1 })),
-        "{e:?}"
-    );
+    let (b, faces) = make(&[square(2.0)], &u(1.5));
+    assert_full(&b, "U 1.5");
+    assert_volume(&b, 3.5 * 11.0 * 2.0, "U 1.5");
+    assert_eq!(faces.walls.len(), 3, "U 1.5");
     let (b, _) = make(&[square(2.0)], &u(2.5));
     assert_closed(&b, 2, 2);
     assert_mass(&b, tube(4.0, 8.0, 22.5, true), "U");
@@ -1562,9 +1569,11 @@ fn a_closed_sweep_whose_inner_edge_lies_on_the_corner_centres_is_a_solid() {
 }
 
 /// Narrower bars keep clear of the centres and build as before; a wider one passes them and
-/// is refused by name.
+/// is swept by sides at each corner (PF3072, SolidCraft's `swept_run`, #12126): the frame
+/// between the outward offset, corners of radius `2 + w`, and the inward one, sharp
+/// (solidcore's own `sweep_placed` refuses it, #25232; SolidCraft builds it).
 #[test]
-fn a_bar_short_of_the_corner_centres_builds_and_one_past_them_is_refused() {
+fn a_bar_short_of_the_corner_centres_builds_and_one_past_them_is_swept_by_sides() {
     let pieces = rounded_rectangle(40.0, 20.0, 2.0);
     let length = rounded_rectangle_length(40.0, 20.0, 2.0);
     let (b, _) = make(&[across(1.9, 1.0)], &pieces);
@@ -1574,11 +1583,11 @@ fn a_bar_short_of_the_corner_centres_builds_and_one_past_them_is_refused() {
     let (b, _) = make(&[across(w, 1.0)], &pieces);
     assert_closed(&b, 0, 2);
     assert_volume(&b, 2.0 * w * length, "w 2 - 1e-6");
-    let e = refusal(&[across(2.1, 1.0)], &plain(), &pieces);
-    assert!(
-        matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
-        "{e:?}"
-    );
+    let w = 2.1;
+    let (b, _) = make(&[across(w, 1.0)], &pieces);
+    assert_full(&b, "w 2.1");
+    let outer = (40.0 + 2.0 * w) * (20.0 + 2.0 * w) - (4.0 - PI) * (2.0 + w) * (2.0 + w);
+    assert_volume(&b, outer - (40.0 - 2.0 * w) * (20.0 - 2.0 * w), "w 2.1");
 }
 
 /// The bar's half width equal to the corner radius, for radii 0.5, 1, 3 and 5: Pappus's

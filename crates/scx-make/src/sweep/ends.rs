@@ -45,7 +45,7 @@ pub(super) fn plain(
     if super::bent::takes(profile, plane, path, res.zone().mm(), path.is_closed(res))? {
         return super::bent::plain(profile, joins, plane, path, cx);
     }
-    if super::cornered::takes(path, res) {
+    if super::cornered::takes_region(profile, plane, path, res)? {
         return super::cornered::plain(profile, joins, plane, path, cx);
     }
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();

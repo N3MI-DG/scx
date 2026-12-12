@@ -28,7 +28,17 @@
 //! The walls are named through the cuts and the union ([`SweepFaces::walls`], by given
 //! piece); a lead's walls are not a piece's: what is left of them is named by corner
 //! ([`SweepFaces::corners`], PF1706), as are an open chain's gap fills. A wall the cuts take whole is
-//! [`Unsupported::CornerWallLost`].
+//! [`Unsupported::CornerWallLost`], but on a line whose mitres meet inside the section, where
+//! it lies past both mitre planes, inside the neighbouring runs: there, as for a wall the
+//! union leaves no face of, it is [`Wall::Buried`].
+//!
+//! **Mitres that meet** (PF3073). The walls build a corner between two lines in closed form
+//! but refuse a line too short for its two mitres ([`Refusal::MitresMeet`]: the mitre planes
+//! meet inside the section). SolidCraft's `cornered` sweeps such a path as any other: each
+//! run on past its corners, cut back and united, so round a closed path whose sides meet the
+//! union fills what they meet round. Such a path is decided up front from the section's reach
+//! ([`walls::mitres_meet`], the walls' own test) and the corners of each such line are cut
+//! ([`takes_region`]).
 //!
 //! **Sheets** (an open chain's walls, [`sweep_open`](crate::sweep_open), KC-18; SolidCraft's
 //! `sweep_sheet` through its `cornered`). The runs, leads and cutter boxes are the solid's.
@@ -147,7 +157,9 @@ fn ends(p: &Piece) -> (Point3, Point3) {
     }
 }
 
-fn cuts(path: &Path, res: Resolution) -> Option<Cuts> {
+/// `meet`: by piece, a line whose two mitres meet inside the section
+/// ([`walls::mitres_meet`]); its corners are cut too (PF3073). Empty for none.
+fn cuts(path: &Path, res: Resolution, meet: &[bool]) -> Option<Cuts> {
     let joints: Vec<(Piece, Option<crate::frames::Corner>)> =
         path.joints().map(|(p, _, c)| (*p, c.copied())).collect();
     if joints.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) {
@@ -155,6 +167,8 @@ fn cuts(path: &Path, res: Resolution) -> Option<Cuts> {
         return None;
     }
     let is_arc = |i: usize| matches!(joints.get(i), Some((Piece::Arc { .. }, _)));
+    let meets = |i: usize| meet.get(i).copied().unwrap_or(false);
+    let cut = |i: usize| is_arc(i) || meets(i);
     let mut corners = 0;
     let before: Vec<Option<Mitre>> = joints
         .iter()
@@ -162,7 +176,7 @@ fn cuts(path: &Path, res: Resolution) -> Option<Cuts> {
         .map(|(i, (_, c))| {
             let corner = corners;
             corners += usize::from(c.is_some());
-            c.filter(|_| i > 0 && (is_arc(i - 1) || is_arc(i)))
+            c.filter(|_| i > 0 && (cut(i - 1) || cut(i)))
                 .map(|c| Mitre {
                     at: c.at,
                     from: c.from,
@@ -176,7 +190,7 @@ fn cuts(path: &Path, res: Resolution) -> Option<Cuts> {
     // the closing corner as the walls read it: the tangents at the end and the start apart
     // by more than the G1 rule
     let closing = match (joints.first(), joints.last()) {
-        (Some((first, _)), Some((last, _))) if closed && (is_arc(0) || is_arc(n - 1)) => {
+        (Some((first, _)), Some((last, _))) if closed && (cut(0) || cut(n - 1)) => {
             let (t_start, t_end) = (first.tangents()?.0, last.tangents()?.1);
             ((t_end.as_vec() - t_start.as_vec()).length() > G1_TANGENTS).then(|| Mitre {
                 at: ends(first).0,
@@ -197,7 +211,32 @@ fn cuts(path: &Path, res: Resolution) -> Option<Cuts> {
 /// Whether the plain sweep along `path` goes this way: a corner next to an arc piece, decided
 /// from the path alone.
 pub(super) fn takes(path: &Path, res: Resolution) -> bool {
-    cuts(path, res).is_some()
+    cuts(path, res, &[]).is_some()
+}
+
+/// Whether the plain sweep of `profile` placed in `plane` along `path` goes this way: a
+/// corner next to an arc piece, or a corner of a line piece whose mitres meet inside the
+/// section (the walls' [`Refusal::MitresMeet`], SolidCraft's `cornered` mitres and unites
+/// such runs, the sides of a closed path filling what they meet round: PF3073). Decided up
+/// front from the path and the section's reach.
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place.
+pub(super) fn takes_region(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    res: Resolution,
+) -> Result<bool, MakeError> {
+    if takes(path, res) {
+        return Ok(true);
+    }
+    if path.corners().next().is_none() {
+        return Ok(false);
+    }
+    let meet = walls::mitres_meet(profile, plane, path, res.zone().mm())?;
+    Ok(cuts(path, res, &meet).is_some())
 }
 
 /// The section: the profile's outer loop placed at `origin` with axes `x`, `y`.
@@ -527,6 +566,33 @@ fn carried(
         .collect()
 }
 
+/// `walls` carried through a union by `map`: a face the union leaves none of lies inside the
+/// other operand (or face to face with it) and is [`Wall::Buried`], as round a closed path
+/// whose sides meet the profile's inner walls are (PF3072, PF3073; SolidCraft's history
+/// names only the faces left); a split wall with one part left is that part's face.
+fn united(walls: Vec<PieceWalls>, map: &impl Fn(FaceId) -> Option<FaceId>) -> Vec<PieceWalls> {
+    let one = |w: Wall| match w {
+        Wall::OnAxis => Wall::OnAxis,
+        Wall::Buried => Wall::Buried,
+        Wall::Face(f) => map(f).map_or(Wall::Buried, Wall::Face),
+        Wall::Split { before, after } => match (map(before), map(after)) {
+            (Some(before), Some(after)) => Wall::Split { before, after },
+            (Some(f), None) | (None, Some(f)) => Wall::Face(f),
+            (None, None) => Wall::Buried,
+        },
+    };
+    walls
+        .into_iter()
+        .map(|(piece, loops)| {
+            let loops = loops
+                .into_iter()
+                .map(|l| l.into_iter().map(one).collect())
+                .collect();
+            (piece, loops)
+        })
+        .collect()
+}
+
 fn joined(e: BooleanError) -> MakeError {
     match e {
         BooleanError::Cancelled => MakeError::Stopped(Stopped),
@@ -650,7 +716,13 @@ fn swept(
     let doc = *cx.doc;
     let res = doc.resolution();
     let zone = res.zone().mm();
-    let Some(c) = cuts(path, res) else {
+    let meet = match profile {
+        Profile::Region(r) if path.corners().next().is_some() => {
+            walls::mitres_meet(r, plane, path, zone)?
+        }
+        _ => Vec::new(),
+    };
+    let Some(c) = cuts(path, res, &meet) else {
         return walls::built(profile, joins, plane, path, doc);
     };
     let pieces: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
@@ -1019,7 +1091,17 @@ fn swept(
         parts.push(Part {
             loose: Vec::new(),
             at_corners,
-            walls: carried(walls, &map)?,
+            // a line whose mitres meet inside the section may lose a wall to its cuts whole:
+            // it lies past both mitre planes, inside the neighbouring runs (PF3073)
+            walls: {
+                let (gone, kept_walls): (Vec<PieceWalls>, Vec<PieceWalls>) = walls
+                    .into_iter()
+                    .partition(|(piece, _)| meet.get(*piece).copied().unwrap_or(false));
+                let mut w = carried(kept_walls, &map)?;
+                w.extend(united(gone, &map));
+                w.sort_by_key(|(piece, _)| *piece);
+                w
+            },
             start: if run.entry.is_none() {
                 made.faces.start.iter().filter_map(|&f| map(f)).collect()
             } else {
@@ -1375,8 +1457,8 @@ pub(super) fn unite(a: Part, b: Part, cx: &mut Cx<'_>) -> Result<Part, MakeError
     let (body, changes): (&Brep, &Changes) = (&done.body, &done.changes);
     let left = |f: FaceId| kept(body, changes, f);
     let right = |g: FaceId| taken(changes, g);
-    let mut walls = carried(a.walls, &left)?;
-    walls.extend(carried(b.walls, &right)?);
+    let mut walls = united(a.walls, &left);
+    walls.extend(united(b.walls, &right));
     let mut loose = loosely(a.loose, &left);
     loose.extend(loosely(b.loose, &right));
     let mut at_corners = descended(a.at_corners, &|f| kept_all(changes, f));

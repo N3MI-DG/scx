@@ -53,7 +53,7 @@ use super::walls::{SweepFaces, reach};
 use crate::Made;
 use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::one_curve_kinds;
-use crate::frames::{Path, Piece, Station, Stop, frames};
+use crate::frames::{G1_TANGENTS, Path, Piece, Station, Stop, frames};
 use crate::revolve::{RevolveOptions, Turn, Wall, revolve_joined};
 use scx_num::budget::Stopped;
 
@@ -159,7 +159,7 @@ pub(super) fn takes(
     closed: bool,
 ) -> Result<bool, MakeError> {
     let pieces: Vec<(Piece, bool)> = path.joints().map(|(p, _, c)| (*p, c.is_some())).collect();
-    if closed || pieces.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) {
+    if pieces.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) {
         return Ok(false);
     }
     let bends = reached(profile, plane, path, zone)?;
@@ -167,14 +167,45 @@ pub(super) fn takes(
         return Ok(false);
     }
     let n = pieces.len();
-    // no corner at either end of a bend: a bend at an end of the path has no stretch on that
-    // side, its sides' caps are the sweep's (PF3238, a lone bend both); two bends in a row
-    // meet side to side (PF3254)
-    let smooth = |k: usize| pieces.get(k).is_some_and(|(_, c)| !c);
-    Ok(bends
-        .iter()
-        .enumerate()
-        .all(|(i, b)| b.is_none() || ((i == 0 || smooth(i)) && (i + 1 == n || smooth(i + 1)))))
+    // no corner at either end of a bend: a bend at an end of an open path has no stretch on
+    // that side, its sides' caps are the sweep's (PF3238, a lone bend both); two bends in a row
+    // meet side to side (PF3254). Round a closed path (PF3072) the start is a joint like any
+    // other: a bend there needs the path to close smoothly (the walls' G1 rule), and a bend
+    // at each side of the start is left to the walls (its sides would meet across the start
+    // as two turns about one axis)
+    let closes_smoothly = closed && closing_smooth(path);
+    let smooth = |k: usize| {
+        if closed && (k == 0 || k == n) {
+            closes_smoothly
+        } else {
+            pieces.get(k).is_some_and(|(_, c)| !c)
+        }
+    };
+    if closed
+        && bends.first().is_some_and(Option::is_some)
+        && bends.last().is_some_and(Option::is_some)
+    {
+        return Ok(false);
+    }
+    Ok(bends.iter().enumerate().all(|(i, b)| {
+        b.is_none()
+            || ((i == 0 && !closed || smooth(i)) && (i + 1 == n && !closed || smooth(i + 1)))
+    }))
+}
+
+/// Whether closed `path` goes on smoothly through its start: the tangents at its end and its
+/// start within the walls' G1 rule ([`G1_TANGENTS`], no closing corner).
+fn closing_smooth(path: &Path) -> bool {
+    let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
+    match (
+        pieces.first().and_then(Piece::tangents),
+        pieces.last().and_then(Piece::tangents),
+    ) {
+        (Some((t_start, _)), Some((_, t_end))) => {
+            (t_end.as_vec() - t_start.as_vec()).length() <= G1_TANGENTS
+        }
+        _ => false,
+    }
 }
 
 /// Whether arc pieces `a` and `b`, one after the other, share their circle exactly and turn
@@ -442,8 +473,8 @@ fn sides(
                     // merge across the axis, one each round a lone bend turned at most half way,
                     // whose sides meet only along the axis: PF3238)
                     // (a closed fin's start cap lies in the sweep's end plane, its end cap in
-                    // the start plane)
-                    start: if bend.piece == 0 {
+                    // the start plane; round a closed path no piece is at an end)
+                    start: if bend.piece == 0 && !path.is_closed(res) {
                         if closed {
                             made.faces.end
                         } else {
@@ -454,7 +485,7 @@ fn sides(
                     } else {
                         Vec::new()
                     },
-                    end: if last {
+                    end: if last && !path.is_closed(res) {
                         if closed {
                             made.faces.start
                         } else {
@@ -890,6 +921,7 @@ pub(super) fn plain(
 ) -> Result<Made<SweepFaces>, MakeError> {
     let res = cx.doc.resolution();
     let zone = res.zone().mm();
+    let closed = path.is_closed(res);
     let bends = reached(profile, plane, path, zone)?;
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
     let n = joints.len();
@@ -955,16 +987,31 @@ pub(super) fn plain(
                     .enumerate()
                     .map(|(k, w)| (k + i, w))
                     .collect(),
-                start: if i == 0 { made.faces.start } else { Vec::new() },
-                end: if j == n { made.faces.end } else { Vec::new() },
+                // round a closed path the stretches at its start meet face to face there:
+                // their caps there are no faces of the sweep
+                start: if i == 0 && !closed {
+                    made.faces.start
+                } else {
+                    Vec::new()
+                },
+                end: if j == n && !closed {
+                    made.faces.end
+                } else {
+                    Vec::new()
+                },
                 loose: Vec::new(),
                 at_corners: Vec::new(),
             },
         )]);
         i = j;
     }
-    // the sides of bends the path starts with join the first stretch, or are the whole sweep
-    match groups.first_mut() {
+    // the sides of bends the path starts with join the stretch they meet: round a closed
+    // path the last (SolidCraft's `swept_run`), else the first; or they are the whole sweep
+    match if closed {
+        groups.last_mut()
+    } else {
+        groups.first_mut()
+    } {
         Some(g) => g.append(&mut lead),
         None => groups.push(lead),
     }
