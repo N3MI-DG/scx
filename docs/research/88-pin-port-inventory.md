@@ -96547,6 +96547,42 @@ gone; neither generation past the cap); the existing
 retries: none. slow-downs: none measured (memory: up to two generations of `1 << 14` tables
 a surface, against one of `1 << 11`). sampled: none. pin-shape: none. solidcore bugs: none.
 
+## PF3453 (face-stretch-1) as built (12-06): the face check holds every stretch a row covers twice
+
+Row PF3453 (tier S, from the PF3390 cross-review): `scx_brep::check::geometry::overlap_at` kept only the
+longest covered-twice stretch of each row read, so `one_place` held only that one. A folded face covering a
+row twice in two stretches, on a surface whose step along the closed direction varies along the row, could
+hide a real double cover behind a longer-in-`u` stretch that is within the zone on the wall.
+
+- **Change.** `overlap_at` returns every stretch over the slack (the one open at the period's start still
+  joins the one open at its end); `overlaps` records each as a read, so `one_place` holds each stretch of a
+  row to its own width. Docs on `one_place`, `Overlaps::reads` and `overlaps` now say "every stretch"; the
+  PF3390 wording ("each row keeps its own longest stretch") is superseded.
+- **Failing input** (the reviewer's, now a test): an ellipse 3 x 0.1 extruded 3 along z, a serpentine face
+  of four legs covering its rows twice in two stretches: A at the slowest `u`, 0.5 zones on the wall and the
+  longer in `u`; B at the fastest `u`, narrower in `u` and `zones` on the wall. Main passes B at 3.0 and
+  1.01 zones; the branch reads `FaceWraps` (direction 0) there and passes 0.99 and 0.5.
+- **Census** (side-channel build, never committed: at every `one_place` call, the main rule (longest stretch
+  per row) on the same rings, and a dense truth: every stretch at 64 fractions of each row gap plus its
+  crossings, its end chord and the back chord at 17 points; nextest over scx-brep, scx-boolean, scx-make,
+  scx-blend and scx-difftest, 6289 passed, none failed). 170 checks reached `one_place` (cone 44, cylinder
+  102, sphere 12, NURBS 8, procedural 4); 57 of them hold more than one stretch in some row. Main vs branch
+  verdicts differ in 2, both from the new test (B 3.0 and 1.01 zones: main passed, truth and branch
+  refuse). Branch = truth in all 170. No verdict outside the new test changed; nothing went from refused to
+  passing. (The main-rule replay keeps one stretch per distinct row value, so a row two gaps share is read
+  once: the same set main reads, since both gaps' sides meet at that row.)
+- **Tests.** New `check::geometry::tests::every_stretch_a_folded_face_covers_twice_in_a_row_is_held`
+  (fails on main at 3.0 and 1.01 zones). `two_stretches_meeting_where_their_sides_cross_are_one` now checks
+  the parted case returns both stretches (0.2 and 0.3) instead of the longest alone. No pin test (the check
+  has no pin counterpart). None removed.
+- retries: none. sampled: unchanged (same samples, more stretches held at them). pin-shape: none. solidcore
+  bugs: none.
+- slow-downs: work added, measured as surface-point evaluations in `one_place` (side-channel count over the
+  170 checks): 1680 -> 2666 in all (+59%), at most 102 -> 202 on one face (`seam_band`
+  `a_seam_touching_the_opening_turns_off_it`, 21 rows with a second stretch); faces with one stretch per row
+  are unchanged. Plus one small Vec per row read in `overlap_at`. Only faces past a period reach this. Op
+  instruction counts not measured: the check alone has no pin counterpart, and the added evaluations are
+  the count above.
 ## PF3409, PF3456 as built (12-12, rod-frame-1): the corner sliver's record and names
 
 Follows "PF3279 as built, review fixes (12-12, rod-stage4-4)" above; rod-review-5 (d) and its
