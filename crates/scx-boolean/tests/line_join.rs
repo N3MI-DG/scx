@@ -861,3 +861,102 @@ fn an_operand_taken_apart_carries_its_records_once() {
         );
     }
 }
+
+/// Three pins of radius 0.07 in a row through a block's bottom, walls 5e-6 apart, the outer
+/// two united first (apart), then the middle pin (touching both: one union holds both
+/// lines), then the block: the step that closes both crevices records each with its own
+/// bound, two records as in turn, and the summed bound covers the volume the closing adds
+/// (crevice-review-3 FIX 2: one record, its bound under the added volume, when both
+/// crevices' pieces were read as the first pair's).
+#[test]
+fn one_step_closing_two_crevices_records_each() {
+    let doc = Document::default();
+    let (pi, r, g) = (core::f64::consts::PI, 0.07, 5e-6);
+    let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+    let p1 = pin_at(-2.0 * r - g, -0.14, 0.3, doc);
+    let p2 = pin_at(0.0, -0.14, 0.3, doc);
+    let p3 = pin_at(2.0 * r + g, -0.14, 0.3, doc);
+    let want = 16.0 + 0.14 * (3.0 * pi * r * r - 2.0 * shared_area(r, r, 2.0 * r + g));
+    let turn = in_turn(&[&blk, &p1, &p2, &p3]);
+    for (what, body) in [
+        ("blk p1 p2 p3", turn.clone()),
+        (
+            "((p1 u p3) u p2) u blk",
+            union(&union(&union(&p1, &p3), &p2), &blk),
+        ),
+    ] {
+        assert_joined(&body, want, what);
+        assert_eq!(body.removed().len(), 2, "{what}: {:?}", body.removed());
+        let bound: f64 = body.removed().iter().map(|r| r.bound).sum();
+        assert!(volume(&body) - want <= bound, "{what}: bound {bound}");
+    }
+}
+
+/// A pin of radius 0.07 united first with a small block it touches along a line (walls
+/// 5e-6 apart, free: two solids, D5), then a block both stand in, then two more pins in a
+/// row: every step builds (crevice-review-3 FIX 1: the block's face beside the pin, split
+/// along the line and merged again in its part, made `blk u (p3 u q)` refuse,
+/// Defect(Build)). The pin's two-cylinder crevices close as in turn; the plane-cylinder
+/// line inside the taken-apart operand is kept as an edge of four fins, as before PF3407's
+/// merge (Radial-valid; closing it there is PF3407's open limit, 88).
+#[test]
+fn a_pin_and_a_block_beside_it_united_first_then_their_block_builds() {
+    let doc = Document::default();
+    let (r, g) = (0.07, 5e-6);
+    let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+    let p1 = pin_at(-2.0 * r - g, -0.14, 0.3, doc);
+    let p2 = pin_at(0.0, -0.14, 0.3, doc);
+    let p3 = pin_at(2.0 * r + g, -0.14, 0.3, doc);
+    let q = slab(
+        [1.5 + r + 5e-6, 2.0 * r + g - 0.05, -0.14],
+        [0.1, 0.1, 0.3],
+        doc,
+    );
+    let p3q = union(&p3, &q);
+    assert_eq!(p3q.regions().filter(|r| r.is_solid()).count(), 2);
+    for (what, body) in [
+        ("blk u p3q", union(&blk, &p3q)),
+        ("p3q u blk", union(&p3q, &blk)),
+        ("blk p3q p2 p1", in_turn(&[&blk, &p3q, &p2, &p1])),
+    ] {
+        assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+        contract(&body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+}
+
+/// Three pins united in a row first (two lines, three solids), then a block over them, the
+/// pins second: each pin face the union keeps (every one reaching below the block) is named
+/// by an origin in the result, the middle pin's wall face that its part's merge absorbed
+/// too (crevice-review-3 FIX 3: the merge's `took` reached only the first operand's parts).
+#[test]
+fn a_second_operand_taken_apart_names_every_face_it_keeps() {
+    use scx_brep::{Entity, Operand, Origin};
+    let doc = Document::default();
+    let r = 0.07;
+    let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+    let pins = union(
+        &union(
+            &pin_at(-2.0 * r, -0.14, 0.3, doc),
+            &pin_at(0.0, -0.14, 0.3, doc),
+        ),
+        &pin_at(2.0 * r, -0.14, 0.3, doc),
+    );
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(&blk, &pins, BooleanOp::Union, &mut cx).unwrap();
+    let named: std::collections::BTreeSet<scx_brep::FaceId> = done
+        .changes
+        .faces
+        .created
+        .iter()
+        .flat_map(|(_, o)| o.iter().copied())
+        .filter_map(|o| match o {
+            Origin::Operand(k, Entity::Face(f)) if k == Operand::from_raw(1) => Some(f),
+            _ => None,
+        })
+        .collect();
+    for f in pins.faces() {
+        let below = f.bounding_box().is_some_and(|b| b.min().z < -1e-3);
+        assert!(!below || named.contains(&f.id()), "{:?} unnamed", f.id());
+    }
+}

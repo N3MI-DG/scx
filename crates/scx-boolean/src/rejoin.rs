@@ -28,7 +28,8 @@
 //!   PF3407 as built in 88).
 //! - **Parts.** Each part is the operand's faces on its regions, the faces either side of a
 //!   line on one surface (a middle pin's wall, split along both its lines) merged again, so
-//!   each line lies inside a face or on its seam, as on a solid of its own. The operand's
+//!   each line lies inside a face or on its seam, as on a solid of its own (a cylinder's
+//!   wall only: a plane's faces beside a plane-cylinder line stay two). The operand's
 //!   records of what it left out go with the first part only, so the result lists them once.
 //!   An operand's own line inside a step's operand joins nothing either
 //!   ([`crate::mouth::sole_links`]): a solid that only lines join to the rest stays apart in
@@ -151,7 +152,8 @@ fn took<I: Tracked + Into<Entity>>(
 /// `out` alone, each with its changes from `body`. In each part the faces either side of a
 /// line on one surface (a pin's wall, split along the lines it touched its neighbours by)
 /// merge again, as one face: a line is a pair of the union's two operands again only where
-/// it lies inside a face or on its seam (crevice-review-2 FIX 2: three pins in a row). The
+/// it lies inside a face or on its seam (crevice-review-2 FIX 2: three pins in a row); a
+/// plane's faces either side of a plane-cylinder line stay apart (crevice-review-3 FIX 1). The
 /// features `body` left out are carried by the rest alone (FIX 3: once in the result).
 fn split(body: &Brep, out: &[RegionId], cx: &Cx<'_>) -> Result<Vec<Part>, BooleanError> {
     let defect = || BooleanError::Defect(BooleanDefect::Build);
@@ -172,13 +174,29 @@ fn split(body: &Brep, out: &[RegionId], cx: &Cx<'_>) -> Result<Vec<Part>, Boolea
         if i > 0 {
             draft.forget_removed();
         }
-        let protected: BTreeSet<EdgeId> = draft
+        // Only a cylinder's wall split along a line is merged again: a plane split along a
+        // plane-cylinder line keeps its two faces (crevice-review-3 FIX 1: merged, the
+        // block's face beside a pin made the next step's build refuse, Defect(Build), in
+        // `blk u (p u q)` and the D3/B4/C1 scenes; kept, those build as before the merge).
+        let walls: BTreeSet<EdgeId> = draft
             .edges()
+            .filter(|e| {
+                lines.contains(&e.id())
+                    && e.fins().all(|f| {
+                        draft.face(f.face).is_some_and(|g| {
+                            matches!(g.surface(), scx_surface::Surface::Cylinder(_))
+                        })
+                    })
+            })
             .map(scx_brep::Edge::id)
-            .filter(|e| !lines.contains(e))
             .collect();
-        // perf: one merge walk per part holding a line's two faces (88, PF3407 FIX 2).
-        if draft.edges().any(|e| lines.contains(&e.id())) {
+        // perf: one merge walk per part holding a line's two wall faces (88, PF3407 FIX 2).
+        if !walls.is_empty() {
+            let protected: BTreeSet<EdgeId> = draft
+                .edges()
+                .map(scx_brep::Edge::id)
+                .filter(|e| !walls.contains(e))
+                .collect();
             draft
                 .merge_faces(&protected, cx.doc)
                 .map_err(|_| defect())?;
@@ -194,13 +212,16 @@ fn split(body: &Brep, out: &[RegionId], cx: &Cx<'_>) -> Result<Vec<Part>, Boolea
     Ok(parts)
 }
 
-/// `c` with operand `k`'s entities read as the edited body's own: a part of the edited body
-/// taken as a step's operand. A coincidence of such an entity onto itself (the line's edge
-/// and its ends, which both parts hold under one id) is no change.
+/// `c` with operand `k`'s entities read as the edited body's own where `as_own` (a part of
+/// the edited body taken as a step's operand), else kept as operand `k`'s (a part of the
+/// other operand). A coincidence of an own entity onto itself (the line's edge and its ends,
+/// which both parts hold under one id) is no change.
 ///
-/// A survivor of the part's own merges ([`Took`]) stands for what it took in too.
-fn own(mut c: Changes, k: Operand, took: &Took) -> Changes {
-    fn kind<I: Tracked>(e: &mut EntityChanges<I>, k: Operand, took: &Took) {
+/// A survivor of the part's own merges ([`Took`]) stands for what it took in too, so every
+/// face a part's merge absorbed is named in the result, for either operand
+/// (crevice-review-3 FIX 3).
+fn own(mut c: Changes, k: Operand, took: &Took, as_own: bool) -> Changes {
+    fn kind<I: Tracked>(e: &mut EntityChanges<I>, k: Operand, took: &Took, as_own: bool) {
         for (_, origins) in &mut e.created {
             let list = origins
                 .iter()
@@ -209,7 +230,13 @@ fn own(mut c: Changes, k: Operand, took: &Took) -> Changes {
                         let more = took.get(&x).into_iter().flatten().copied();
                         core::iter::once(x)
                             .chain(more)
-                            .map(|y| Origin::of(y).unwrap_or(Origin::Free))
+                            .map(|y| {
+                                if as_own {
+                                    Origin::of(y).unwrap_or(Origin::Free)
+                                } else {
+                                    Origin::Operand(k, y)
+                                }
+                            })
                             .collect::<Vec<_>>()
                     }
                     o => vec![o],
@@ -217,11 +244,13 @@ fn own(mut c: Changes, k: Operand, took: &Took) -> Changes {
                 .collect();
             *origins = Origins::new(list);
         }
-        e.coincident.retain(|c| c.operand != k);
+        if as_own {
+            e.coincident.retain(|c| c.operand != k);
+        }
     }
-    kind(&mut c.faces, k, took);
-    kind(&mut c.edges, k, took);
-    kind(&mut c.vertices, k, took);
+    kind(&mut c.faces, k, took, as_own);
+    kind(&mut c.edges, k, took, as_own);
+    kind(&mut c.vertices, k, took, as_own);
     c
 }
 
@@ -275,17 +304,20 @@ fn steps(
         (Some(first.body), Some(first.changes))
     };
     let mut report = Report::empty(0);
-    let b_steps: Vec<&Brep> = if b_parts.is_empty() {
-        vec![b]
+    // Each step's tool, with the merges its part made and whether it is a part of `a`.
+    let b_steps: Vec<(&Brep, Option<&Took>, bool)> = if b_parts.is_empty() {
+        vec![(b, None, false)]
     } else {
-        b_parts.iter().map(|p| &p.body).collect()
+        b_parts
+            .iter()
+            .map(|p| (&p.body, Some(&p.took), false))
+            .collect()
     };
-    let a_steps: Vec<(&Brep, Option<&Took>)> = b_steps
+    let a_steps: Vec<(&Brep, Option<&Took>, bool)> = b_steps
         .into_iter()
-        .map(|p| (p, None))
-        .chain(a_parts.iter().map(|p| (&p.body, Some(&p.took))))
+        .chain(a_parts.iter().map(|p| (&p.body, Some(&p.took), true)))
         .collect();
-    for (tool, of_a) in a_steps {
+    for (tool, took, of_a) in a_steps {
         let settings = cx.settings.with_budget(limit.saturating_sub(report.work));
         let done = {
             let left = body.as_ref().unwrap_or(a);
@@ -301,8 +333,8 @@ fn steps(
             changes: step,
             report: r,
         } = done;
-        let step = match of_a {
-            Some(took) => own(step, one, took),
+        let step = match took {
+            Some(took) => own(step, one, took, of_a),
             None => step,
         };
         changes = Some(match changes {

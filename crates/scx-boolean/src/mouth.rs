@@ -856,29 +856,37 @@ pub(crate) fn opened_piece(
         return None;
     }
     let face = m.draft.face(f)?;
-    let pair = *ff.opened.iter().find(|p| match side {
-        Side::A => p[0] == of,
-        Side::B => p[1] == of,
-    })?;
-    let (Some(pa), Some(pb)) = (ops.a.face(pair[0]), ops.b.face(pair[1])) else {
-        return None;
-    };
-    if flat_side(pa.surface(), pb.surface()) != Some(side) {
-        return None;
-    }
-    let edges: Vec<scx_brep::EdgeId> = ff
-        .sections
+    // A face may stand in two opened pairs (a middle pin's wall closing the crevices to the
+    // pins either side in one step, crevice-review-3 FIX 2): the piece is the pair's whose
+    // mouth edges it runs along, so each crevice keeps its own pieces and record.
+    let pair = ff
+        .opened
         .iter()
-        .zip(&m.sections)
-        .filter(|(s, _)| s.faces == pair)
-        .map(|(_, &e)| e)
-        .collect();
-    let along = face
-        .loops()
-        .flat_map(scx_brep::Loop::uses)
-        .any(|u| edges.contains(&u.record().edge));
+        .filter(|p| match side {
+            Side::A => p[0] == of,
+            Side::B => p[1] == of,
+        })
+        .copied()
+        .find(|&pair| {
+            let (Some(pa), Some(pb)) = (ops.a.face(pair[0]), ops.b.face(pair[1])) else {
+                return false;
+            };
+            if flat_side(pa.surface(), pb.surface()) != Some(side) {
+                return false;
+            }
+            let edges: Vec<scx_brep::EdgeId> = ff
+                .sections
+                .iter()
+                .zip(&m.sections)
+                .filter(|(s, _)| s.faces == pair)
+                .map(|(_, &e)| e)
+                .collect();
+            face.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .any(|u| edges.contains(&u.record().edge))
+        })?;
     let area = face.uv_box().map_or(f64::INFINITY, |b| {
         crate::removed::area_over(face.surface(), b)
     });
-    along.then_some((pair, area))
+    Some((pair, area))
 }
