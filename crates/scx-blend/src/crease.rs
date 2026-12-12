@@ -829,7 +829,7 @@ fn end_section(
         .find(|r| r.edge() == e)?;
     let [s0, s1] = run.blend().supports();
     let on = |q: Point3| q - d * ((q - p).dot(n) / d.dot(n));
-    let foot = |s: &scx_surface::blend::Support| on(s.surface().point(s.rail().point(t)));
+    let foot = |s: &Support| on(s.surface().point(s.rail().point(t)));
     let tri = [p, foot(s0), foot(s1)];
     tri.iter()
         .all(|q| q.x.is_finite() && q.y.is_finite() && q.z.is_finite())
