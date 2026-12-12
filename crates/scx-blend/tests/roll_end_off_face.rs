@@ -28,11 +28,20 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
-fn block(lo: [f64; 3], size: [f64; 3]) -> Brep {
+/// `q` turned by `t` degrees about z.
+fn turn(q: [f64; 3], t: f64) -> [f64; 3] {
+    let (s, c) = scx_num::fmath::sin_cos(t.to_radians());
+    [q[0] * c - q[1] * s, q[0] * s + q[1] * c, q[2]]
+}
+
+/// The block from `lo` of `size`, turned by `t` degrees about z.
+fn block_turned(lo: [f64; 3], size: [f64; 3], t: f64) -> Brep {
+    let o = turn(lo, t);
+    let x = turn([1.0, 0.0, 0.0], t);
     let frame = Frame::new(
-        Point3::new(lo[0], lo[1], lo[2]),
+        Point3::new(o[0], o[1], o[2]),
         Vec3::new(0.0, 0.0, 1.0),
-        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(x[0], x[1], x[2]),
     )
     .unwrap();
     made::block(&frame, size.map(Length::from_mm), &Document::default())
@@ -47,12 +56,17 @@ fn notched() -> Brep {
 
 /// A `50 x d x 20` block notched `x < 10, z > 15` through its depth `d`.
 fn notched_at(d: f64) -> Brep {
+    notched_turned(d, 0.0)
+}
+
+/// [`notched_at`] turned by `t` degrees about z.
+fn notched_turned(d: f64, t: f64) -> Brep {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let cut = block([-1.0, -1.0, 15.0], [11.0, d + 2.0, 6.0]);
+    let cut = block_turned([-1.0, -1.0, 15.0], [11.0, d + 2.0, 6.0], t);
     boolean(
-        &block([0.0; 3], [50.0, d, 20.0]),
+        &block_turned([0.0; 3], [50.0, d, 20.0], t),
         &cut,
         BooleanOp::Subtract,
         &mut cx,
@@ -189,6 +203,29 @@ fn a_notch_round_between_a_front_and_a_back_floor_round_builds_in_any_order() {
                 (v - truth).abs() <= 1e-3,
                 "depth {d}: {v} != the closed form's {truth}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_turned_deep_block_s_notch_round_beside_a_floor_round_builds_as_unturned() {
+    // the deep block above turned about z: the floor round's reach along the notch edge is
+    // its face's own extent (20), whatever the turn. Read from the world box's corners it
+    // grew with the turn (20 + 25 sin 2t less 0.64): at 18 degrees the strip's joint fell
+    // past the cylinder's second crossing (y 40.0 to 40.64), and floor first cut a sliver
+    // there (72161.238695, 11 faces, Full clean); at 45 degrees it refused. The unturned
+    // body's volume either way
+    let (d, r, pin) = (80.0, 5.1, 72162.395677);
+    for t in [18.0, 45.0] {
+        let inner = turn([10.0, 0.5 * d, 15.0], t);
+        let front = turn(FLOOR_FRONT, t);
+        let n = notched_turned(d, t);
+        for seq in [[(front, 20.0), (inner, r)], [(inner, r), (front, 20.0)]] {
+            let b = rounds(&n, &seq);
+            full_clean(&b);
+            assert_eq!(b.faces().count(), 8, "turn {t}");
+            let v = vol(&b);
+            assert!((v - pin).abs() <= 1e-6, "turn {t}: {v} != the pin's {pin}");
         }
     }
 }

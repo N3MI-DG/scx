@@ -95501,6 +95501,7 @@ Removed: none.
 
 retries: none. slow-downs: none (memory: one face's whole-span parts while the body is checked).
 sampled: none. pin-shape: none. solidcore bugs: none.
+
 ## PF3344 as built (12-06, order-fix-1): the edge roll's strip cut by an end only within its reach
 
 - **Case.** The 50 x 50 x 20 block notched `x < 10, z > 15`; floor front edge (FF) rounded at 20 (the height),
@@ -95564,3 +95565,37 @@ sampled: none. pin-shape: none. solidcore bugs: none.
 - retries: none. slow-downs: per part one extrude, per joint one Boolean union (three parts and two unions with both
   ends `Within` and room), `// perf:` at the site; costs in the slice report. sampled: none. solidcore bugs: none.
   pin-shape: none.
+
+## PF3344 fix as built (12-06, order-fix-3): the Within reach turns with the face; the margin guarded
+
+- **Review** (order-review-2, FIX): turned about z, the same deep block went wrong. `end_cut`'s `Reach::Within` was
+  the world box's corners read along the edge, which grows with the turn (20 + 25 sin 2t less 0.64; 44.4 at 45
+  degrees for a face 20 deep). At 18 degrees the joint (reach plus margin) passed the floor cylinder's second
+  crossing (`y` 40.0..40.64), the cut kept a sliver there and the join was still one lump: depth 80 FF20 IN 5.1 floor
+  first built 72161.238695, 11 faces, Full clean (truth 72162.395677); both floor rounds 67876.328698 /
+  67877.485680 (truth 67878.642662). From 19 degrees the reach itself passed the crossing and floor first refused
+  `Unrolled`/`Concave`.
+- **Fix 1** (`on_edge::end_cut`, new `span_along`): the `Within` reach is the face's own extent along the edge, its
+  surface's certified range along the edge over the face's uv box (`Surface::range_along`). An analytic kind is read
+  in its own frame (moved there by its frame's inverse, the edge's direction in its axes): read on world coordinates
+  the interval form wraps a turned surface (the quarter cylinder read 34.06 at 18 degrees, against 19.36 unturned and
+  19.36 true). Now 19.36 at every turn.
+- **Fix 2** (`cut_strip`, `Part::within`): after a `Within` end's own part is cut, a kept face on that end's surface
+  (`scx_surface::same_surface`, the split's faces carry the tool solid's frame) whose span along the edge leaves the
+  end's place give or take its reach is an off-face crossing cut in the margin: `None`, the routed path. It never
+  fires on the sweeps below or the tests (each such face spans 0.64 inside the reach).
+- **Results** (reviewer's or2 probe and truth3, rotation-invariant; turns 0, 5, 10, 15, 17, 18, 19, 20, 25, 30, 45, 60,
+  75, 90, 105, 120, 135 degrees about z, each with: one floor round depth 20.01..110 (14 depths); depth 90 IN 5.0 /
+  5.2 / 5.7 / 6.5; depth 80 FF 16 / 19.5 / 21; wall z0 12 / 14 / 16 / 17; both floor rounds depth 40.01..110 (8
+  depths, 5 orders) and depth 60 / 90 IN 6.5): 1700 runs, 1666 built, every one = truth3 to 1e-6, one lump, Full
+  clean; 34 refused, all depth 80 FF 16 and 19.5 floor first at every turn (as unturned: the pin refuses `TooLarge`).
+  Turn 18 depth 80: 72162.395677 both orders; turn 45: 72162.395677 both orders (refused before).
+- **Cost** (one build host, instructions:u op only, best of 3, one core; scx test profile with debug assertions; main and the
+  pin from order-review-2, same host and probe): D50 IN5.1 one end main 742 M, branch 652 M, pin 321 M (2.03x); D80
+  751 / 675 / 321 (2.10x); D50 IN6 734 / 654 / 328 (1.99x); D90 both ends main refuses (217 M), branch 1296 M, pin
+  434 M (2.99x). The reviewed tip was 652 / 672 / 652 / 1294: the frame move and the guard add under 0.5%.
+- **Tests** (`tests/roll_end_off_face.rs`): new
+  `a_turned_deep_block_s_notch_round_beside_a_floor_round_builds_as_unturned` (depth 80, turns 18 and 45, both orders,
+  the pin's volume to 1e-6, 8 faces, Full clean). None removed. The guard has no reaching case (test gap).
+- retries: none. slow-downs: a surface move and a range per `Within` end, and per such part a range per face on the
+  end's surface (under 0.5% above). sampled: none. solidcore bugs: none. pin-shape: none.
