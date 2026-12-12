@@ -7,9 +7,9 @@
 //! both sides is an edge of four fins, built and ordered by bend ([`crate::pinch`]). A
 //! ruling that ends inside a face (short of its rims) where both sides of it are kept is
 //! the same edge of four fins, the face slit along it (`BO31b`), except where a union's
-//! crevice beside a cylinder lying along a plane is thinner than the resolution: it is
-//! closed instead (PF2957), as beside a parallel cylinder where the two sides are joined
-//! elsewhere (PF2995; two free cylinders keep the edge, its line their sole link, PF3356);
+//! crevice beside a cylinder lying along a plane or a parallel cylinder is thinner than the
+//! resolution and the two sides are joined elsewhere: it is closed instead (PF2957, PF2995;
+//! free solids keep the edge, its line their sole link, PF3356, PF3404);
 //! a whole circle inside a
 //! face cuts it in two and is a circular edge of four fins with no slit. A point touch
 //! inside a face is a point loop (BO25). Where the wall between a cavity and the outside is
@@ -74,37 +74,23 @@ fn box_and_cylinder_volumes() -> (f64, f64) {
 #[test]
 fn a_cylinder_lying_on_a_box_touches_its_top_along_a_ruling_inside_it() {
     // The ruling runs from y = 2 to 8 on the top face z = 10: its ends are on the
-    // cylinder's cap rims but inside the top face. Beside it the crevice between the two
-    // solids is thinner than the resolution, so the union closes it (PF2957; Brett's Q4-A
-    // and sub-resolution ruling (a)): one manifold solid joined along the mouth's lines, the
-    // crevice recorded `Closed`, its volume the summed one plus at most the bound. Before
-    // PF2957 the top face was slit along the ruling, an edge of four fins (BO31b; the pin
-    // builds two solids sharing nothing, docs/12 near-touch-union-two-lumps). The other
-    // operations keep one side.
+    // cylinder's cap rims but inside the top face. The cylinder lies free on the box, the
+    // ruling the sole link between the two, so the union slits the top face along it: one
+    // edge of four fins between two solids (D5, BO31b; PF3404 by PF3356's rule, where
+    // PF2957 to PF3407 closed the crevice beside it into one solid). The pin builds two
+    // solids sharing nothing, docs/12 near-touch-union-two-lumps. The other operations keep
+    // one side.
     let doc = Document::default();
     let (vb, vc) = box_and_cylinder_volumes();
     let bx = cuboid([0.0; 3], [10.0; 3], doc);
     let c = cyl([2.0, 5.0, 12.0], X, Y, 2.0, 6.0, doc);
-    let want = [built(vb + vc, 0), built(vb, 0), built(0.0, 0), built(vc, 0)];
+    let want = [built(vb + vc, 1), built(vb, 0), built(0.0, 0), built(vc, 0)];
     case("cylinder on top", &bx, &c, want, doc);
     for (x, y) in [(&bx, &c), (&c, &bx)] {
         let joined = result(x, y, UNION, doc);
-        assert_eq!(joined.regions().filter(|r| r.is_solid()).count(), 1);
-        let removed = joined.removed();
-        assert!(!removed.is_empty());
-        assert!(
-            removed
-                .iter()
-                .all(|r| r.how == scx_brep::op::Removal::Closed),
-            "{removed:?}"
-        );
-        let bound: f64 = removed.iter().map(|r| r.bound).sum();
-        // the volume is read to 1e-10 of itself, so 1e-9 of it either way
-        let (got, v) = (volume(&joined), vb + vc);
-        assert!(
-            got >= v - 1e-9 * v && got <= v + bound + 1e-9 * v,
-            "{got} against {v}, bound {bound}"
-        );
+        assert_eq!(joined.regions().filter(|r| r.is_solid()).count(), 2);
+        assert_eq!(joined.edges().filter(|e| e.fins().len() == 4).count(), 1);
+        assert!(joined.removed().is_empty(), "{:?}", joined.removed());
     }
 }
 

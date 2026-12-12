@@ -782,6 +782,9 @@ fn selected(
     // and its bound on the volume.
     let mut warnings: Vec<Warning> = Vec::new();
     let left_out = crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)?;
+    // The pairs whose film is recorded here: a wall opened at a pinch of the same pair is
+    // that film (below).
+    let mut filmed: BTreeSet<[FaceId; 2]> = BTreeSet::new();
     for film in &left_out {
         let on: Vec<FaceId> = [(Side::A, film.faces[0]), (Side::B, film.faces[1])]
             .iter()
@@ -800,6 +803,7 @@ fn selected(
             area: film.area,
             bound: film.area * ops.a.resolution().zone().mm(),
         });
+        filmed.insert(film.faces);
     }
     // PF2786: each wall opened at a pinch ([`crate::mouth`]): the plane's pieces between its
     // mouth's edges the selection leaves out are named, and the result records their area
@@ -813,13 +817,19 @@ fn selected(
     for pair in &ff.opened {
         let pieces: Vec<&([FaceId; 2], Side, FaceId, f64)> =
             mouth_pieces.iter().filter(|x| x.0 == *pair).collect();
-        let named = |p: FaceId| warnings.iter().any(|w| w.entity == Entity::Face(p));
-        if pieces.is_empty() || pieces.iter().any(|x| named(x.2)) {
+        // A pair whose film is recorded is recorded once. A film names every piece of its
+        // faces that lies on the other side, so a face in two opened pairs (a middle pin's
+        // wall closing the crevices to the pins either side in one step) has the second
+        // crevice's pieces named by the first's film, though that film's area is its own
+        // pair's: the second pair still records its pieces (crevice-review-3 FIX 2).
+        if pieces.is_empty() || filmed.contains(pair) {
             continue;
         }
+        let named = |p: FaceId| warnings.iter().any(|w| w.entity == Entity::Face(p));
+        let fresh: Vec<FaceId> = pieces.iter().map(|x| x.2).filter(|&p| !named(p)).collect();
         let area: f64 = pieces.iter().map(|x| x.3).sum();
-        warnings.extend(pieces.iter().map(|x| Warning {
-            entity: Entity::Face(x.2),
+        warnings.extend(fresh.into_iter().map(|p| Warning {
+            entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved { how },
         }));
         m.draft.note_removed(Removed {

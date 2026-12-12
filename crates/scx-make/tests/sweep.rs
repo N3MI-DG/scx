@@ -3110,10 +3110,13 @@ fn a_turning_vertex_records_its_reach_over_the_inner_circle() {
 /// than the zone would need the ring tori's vertex past the capture distance, but the gap is
 /// under the resolution, so it is removed, never refused: the walls at the turning vertex
 /// snap to the horn torus (main's route), each named `FeatureRemoved` (collapsed), and the
-/// body records the sliver with a bound that covers the volume it moved from Pappus'. Far
-/// frame R100 r5 at 1e-10, 1e-9 and 5e-6 (Full clean there, as main), R2 r1 in frames 0 and
-/// the far one (Full clean, or main's `Defect` in frame 0); 1.4e-5 (at the zone or more)
-/// stays refused.
+/// body records the sliver with a bound that covers the volume it moved from Pappus'. The
+/// profile's rim edges there record an accuracy covering the gap `d` between the profile
+/// circle and the horn tube at the same angle (PF3526: main's exact pcurve check gave
+/// `Defect(NeedsFit)` at 5e-6), so every case builds with Pappus' volume within the record:
+/// far frame R100 r5 at 1e-10 to 5e-6, R2 r1 in frame 0 at 5e-6 and 9.99e-6 (Full clean),
+/// and R2 r1 in the far frame at 5e-6 (no finding; a cap `LoopsCross` left undecided for
+/// precision, PF3541). At the zone or more short of the axis, the exact ring torus.
 #[test]
 fn a_half_turn_short_of_the_axis_under_the_zone_snaps_to_the_horn_torus() {
     let far = Frame::new(
@@ -3126,20 +3129,21 @@ fn a_half_turn_short_of_the_axis_under_the_zone_snaps_to_the_horn_torus() {
         (far, [100.0, 5.0], -1e-10, true),
         (far, [100.0, 5.0], -1e-9, true),
         (far, [100.0, 5.0], -1e-6, true),
-        (far, [100.0, 5.0], -5e-6, false),
+        (far, [100.0, 5.0], -5e-6, true),
         (far, [2.0, 1.0], -5e-6, false),
-        (plain(), [2.0, 1.0], -5e-6, false),
-        (plain(), [2.0, 1.0], -9.99e-6, false),
+        (plain(), [2.0, 1.0], -5e-6, true),
+        (plain(), [2.0, 1.0], -9.99e-6, true),
     ];
     for (frame, [big, r], e, clean) in cases {
         let what = format!("half turn R{big} r{r} short by {e:e}");
-        let made = match touching_made_in(&frame, [big, r], e, PI) {
-            Ok(made) => made,
-            Err(MakeError::Defect(_)) if !clean => continue,
-            Err(x) => panic!("{what}: {x:?}"),
-        };
+        let made =
+            touching_made_in(&frame, [big, r], e, PI).unwrap_or_else(|x| panic!("{what}: {x:?}"));
         let b = &made.body;
-        assert_full(b, &what);
+        if clean {
+            assert_full(b, &what);
+        } else {
+            assert_no_findings(b, &what);
+        }
         let removed = b.removed();
         assert!(!removed.is_empty(), "{what}: no record");
         assert!(

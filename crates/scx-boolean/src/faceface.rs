@@ -360,6 +360,9 @@ pub(crate) struct FaceFace {
     /// The face pairs at an exact line touch whose wall the mouth would open, kept at their
     /// tangent answer for the touch to be read (PF3057, [`crate::mouth::sole_links`]).
     pub(crate) touching: BTreeSet<[FaceId; 2]>,
+    /// The pairs of [`FaceFace::touching`] whose line is a union's crevice (two cylinders,
+    /// PF3356) rather than a wall's.
+    pub(crate) held_crevices: BTreeSet<[FaceId; 2]>,
     /// The slivers thinner than the resolution a traced section along a face's side stands in
     /// for, with the face pair it was traced on (PF3006, [`general::Strip`]): the build
     /// records each it leaves out as removed.
@@ -4465,8 +4468,11 @@ fn pairs(
                 if crevice {
                     out.crevices.insert([fa, fb]);
                 }
-            } else if mouth == crate::mouth::Answer::Touching {
+            } else if let crate::mouth::Answer::Touching { crevice } = mouth {
                 out.touching.insert([fa, fb]);
+                if crevice {
+                    out.held_crevices.insert([fa, fb]);
+                }
             } else if pinch.unites()
                 && let Closed::Solved(answer) = closed
             {
@@ -6239,6 +6245,16 @@ fn spread_end(
                 let Some(ed) = ops.of(side).edge(edge) else {
                     continue;
                 };
+                // A seam of the face bounds no material (the pin's docs/booleans.md, "Seams
+                // and poles"): its dip across the other face is no touch, and a section
+                // crossing it there crosses it at a point of its own, as the pin makes a
+                // vertex at each crossing (`edge_solutions`: a seam's tolerance adds nothing
+                // to a contact). PF3521: a drill's wall 1e-5 across a torus's meridian
+                // crosses it twice 6.9e-3 apart; read as the dip's spread, both crossings
+                // were joined into the seam's tangent point, a vertex 3.45e-3 wide.
+                if ed.fins().filter(|f| f.face == mine.face.id()).count() >= 2 {
+                    continue;
+                }
                 let EdgeShape::Curve { curve: e, .. } = ed.shape() else {
                     continue;
                 };

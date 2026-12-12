@@ -81,9 +81,9 @@
 use std::collections::BTreeMap;
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_all, boolean_with, trim};
-use scx_brep::op::Cx;
 use scx_brep::op::MergeFaces;
-use scx_brep::{Absent, Brep, Changes, Entity, FaceId, Operand, Origin};
+use scx_brep::op::{Cx, Warning};
+use scx_brep::{Absent, Brep, Changes, Entity, FaceId, Operand, Origin, VertexId};
 use scx_num::budget::Stopped;
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
@@ -647,6 +647,73 @@ pub(super) struct Part {
     /// The faces at the cut corners that are no piece's wall ([`SweepFaces::corners`]), each
     /// with every face a cut or a union made of it.
     pub(super) at_corners: Vec<AtCorner>,
+    /// What the part's sweeps left out ([`SweepFaces::warnings`]), on the part's own faces
+    /// and vertices: carried through each cut and union (PF3539), a warning whose entity a
+    /// union buries going with it.
+    pub(super) warnings: Vec<Warning>,
+}
+
+/// `warnings` with their faces taken by `face` and their vertices by `vertex`, one warning
+/// per entity they map to; a warning on an entity they lose, or on another kind, goes (an
+/// edge's: no sweep warns on one).
+pub(super) fn warned(
+    warnings: Vec<Warning>,
+    face: &dyn Fn(FaceId) -> Vec<FaceId>,
+    vertex: &dyn Fn(VertexId) -> Option<VertexId>,
+) -> Vec<Warning> {
+    warnings
+        .into_iter()
+        .flat_map(|w| {
+            let to: Vec<Entity> = match w.entity {
+                Entity::Face(f) => face(f).into_iter().map(Entity::Face).collect(),
+                Entity::Vertex(v) => vertex(v).map(Entity::Vertex).into_iter().collect(),
+                _ => Vec::new(),
+            };
+            to.into_iter().map(move |entity| Warning { entity, ..w })
+        })
+        .collect()
+}
+
+/// Where vertex `v` of the one body an edit changed went: the vertex it merged into, else
+/// one made from it, else itself unless removed (the vertex analogue of `kept_in`).
+fn vertex_kept_in(changes: &Changes, v: VertexId) -> Option<VertexId> {
+    let vs = &changes.vertices;
+    if let Some(m) = vs.merged.iter().find(|m| m.absorbed.contains(&v)) {
+        return Some(m.survivor);
+    }
+    if let Some((id, _)) = vs
+        .created
+        .iter()
+        .find(|(_, os)| os.contains(Origin::Vertex(v)))
+    {
+        return Some(*id);
+    }
+    (!vs.removed.contains(&v)).then_some(v)
+}
+
+/// Where vertex `v` of operand `k` of a Boolean or a stitch went: the vertex made from it,
+/// else the one it merged into; operand 0's keeps its id where the result holds it.
+fn vertex_taken(body: &Brep, changes: &Changes, k: usize, v: VertexId) -> Option<VertexId> {
+    let o = Origin::Operand(Operand::from_raw(u32::try_from(k).ok()?), Entity::Vertex(v));
+    let vs = &changes.vertices;
+    vs.created
+        .iter()
+        .find(|(_, os)| os.contains(o))
+        .map(|(id, _)| *id)
+        .or_else(|| {
+            vs.merged
+                .iter()
+                .find(|m| m.taken.contains(&o))
+                .map(|m| m.survivor)
+        })
+        .or_else(|| {
+            (k == 0).then_some(())?;
+            vs.merged
+                .iter()
+                .find(|m| m.absorbed.contains(&v))
+                .map(|m| m.survivor)
+                .or_else(|| body.vertex(v).map(|_| v))
+        })
 }
 
 /// A face at a cut corner ([`SweepFaces::corners`]).
@@ -1456,9 +1523,18 @@ fn swept(
         };
         let mut at_corners = descended(leads, &map_all);
         at_corners.extend(mitres);
+        let vertex = |v: VertexId| {
+            let mut at = Some(v);
+            for ch in &map_changes {
+                at = at.and_then(|w| vertex_kept_in(ch, w));
+            }
+            at.filter(|&w| body.vertex(w).is_some())
+        };
+        let warnings = warned(made.faces.warnings, &map_all, &vertex);
         parts.push(Part {
             loose: Vec::new(),
             at_corners,
+            warnings,
             // a line whose mitres meet inside the section may lose a wall to its cuts whole:
             // it lies past both mitre planes, inside the neighbouring runs (PF3073)
             walls: {
@@ -1567,6 +1643,7 @@ fn swept(
                     walls: Vec::new(),
                     start: Vec::new(),
                     end: Vec::new(),
+                    warnings: Vec::new(),
                     loose: Vec::new(),
                 }
             }));
@@ -1618,7 +1695,8 @@ fn swept(
             walls,
             corners,
             basis,
-            warnings: Vec::new(),
+            // what the runs' sweeps left out, carried through the unions (PF3539)
+            warnings: whole.warnings,
         },
     })
 }
@@ -1801,6 +1879,7 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
     let body = &done.done.body;
     let mut walls = Vec::new();
     let mut at_corners = Vec::new();
+    let mut warnings = Vec::new();
     for (k, p) in parts.into_iter().enumerate() {
         let map = |f: FaceId| {
             if k == 0 {
@@ -1811,6 +1890,11 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
         };
         walls.extend(carried(p.walls, &map)?);
         at_corners.extend(descended(p.at_corners, &|f| map(f).into_iter().collect()));
+        warnings.extend(warned(
+            p.warnings,
+            &|f| map(f).into_iter().collect(),
+            &|v| vertex_taken(body, changes, k, v),
+        ));
     }
     Ok(Part {
         body: done.done.body,
@@ -1819,6 +1903,7 @@ fn sewn(parts: Vec<Part>, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
         end: Vec::new(),
         loose: Vec::new(),
         at_corners,
+        warnings,
     })
 }
 
@@ -1878,10 +1963,17 @@ pub(super) fn unite(
     loose.extend(loosely(b.loose, &right));
     let mut at_corners = descended(a.at_corners, &|f| kept_all(changes, f));
     at_corners.extend(descended(b.at_corners, &|g| taken_all(changes, g)));
+    let mut warnings = warned(a.warnings, &|f| kept_all(changes, f), &|v| {
+        vertex_taken(body, changes, 0, v)
+    });
+    warnings.extend(warned(b.warnings, &|g| taken_all(changes, g), &|v| {
+        vertex_taken(body, changes, 1, v)
+    }));
     Ok(Part {
         walls,
         loose,
         at_corners,
+        warnings,
         // every face of each cap either holds, once (a bend's two sides' caps may merge
         // into one face across the axis)
         start: capped(&a.start, &b.start, changes),

@@ -72,6 +72,7 @@ mod points;
 mod proof;
 mod quadric;
 mod reading;
+mod rejoin;
 mod removed;
 mod seam_strip;
 mod section;
