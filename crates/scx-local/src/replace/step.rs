@@ -39,6 +39,11 @@
 //!   one new edge between the two runs between the two walls. The pin's step walls are
 //!   closed so (`step_gaps::close_loop_gap` over both walls at the corner). Each step's
 //!   corners must be its partner's, else neither is a step.
+//!   A mitre runs on where the two second faces are pieces of one plane and the two walls one
+//!   plane (a fillet moved alone, its contact line on a step split across it, the pin's
+//!   #25638 moved-as-a-face blend, row `PF3527`): the walls, each ruled along the normal, meet
+//!   along the normal line through the old vertex, and the edge up the end runs there between
+//!   the two coplanar walls, the pin's two wall faces with their edge at the split.
 //!
 //! - Or an end is a corner: the end vertex joins only the step edge and one other straight
 //!   step edge between the same two faces (a notch corner of a piece imprinted on a plane, or
@@ -865,7 +870,9 @@ impl Work<'_, '_> {
                 _ => continue,
             };
             let k = if faces[0] == g { faces[1] } else { faces[0] };
-            if !(fy.contains(&h) && fy.contains(&k)) || plane(self.surface_of(h)?).is_some() {
+            if !(fy.contains(&h) && fy.contains(&k))
+                || plane(self.surface_of(h)?).is_some() && !self.runs_on(e, x, [h, k])?
+            {
                 continue;
             }
             if self.straight(x)?.is_some_and(|s| s.faces.contains(&g))
@@ -875,6 +882,32 @@ impl Work<'_, '_> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the steps across `e` and `x` run on into each other at their shared end
+    /// (module docs, a run-on mitre): their walls are one plane and their second faces
+    /// `seconds` pieces of one plane (a fillet's contact line on a step split across it, the
+    /// pin's #25638 `a_picked_blend_that_cannot_be_put_back_moves_as_a_face`, row `PF3527`).
+    fn runs_on(&self, e: EdgeId, x: EdgeId, seconds: [FaceId; 2]) -> Result<bool, LocalError> {
+        // (the second faces read first, before the two steps: parallel planes, the one's
+        // origin on the other)
+        let old = |f: FaceId| self.body.face(f).and_then(|x| plane(x.surface()));
+        let (Some(h), Some(k)) = (old(seconds[0]), old(seconds[1])) else {
+            return Ok(false);
+        };
+        if !self.one_plane(h, k, [h.0, h.0]) {
+            return Ok(false);
+        }
+        let Some(a) = self.straight(e)? else {
+            return Ok(false);
+        };
+        let Some(b) = self.straight(x)? else {
+            return Ok(false);
+        };
+        let (Some(Wall::Plane(wa)), Some(Wall::Plane(wb))) = (a.wall(), b.wall()) else {
+            return Ok(false);
+        };
+        Ok(a.arc.is_none() && b.arc.is_none() && self.one_plane(wa, wb, a.at))
     }
 
     /// The step across the closed circle `circle` over `interval` of edge `e` (module
@@ -1485,7 +1518,15 @@ impl Work<'_, '_> {
                 }
                 None => None,
             };
-            let Some(line) = self.up_line(&across, Wall::Plane(wall), at, vx.point()) else {
+            // Walls in one plane (a run-on mitre, [`Self::runs_on`]) meet along the normal
+            // line through the old vertex: each wall is ruled along the normal there.
+            let line = match &across {
+                Across::Plane(_, w) if self.one_plane(*w, wall, at) => {
+                    p0.1.normalized().map(|n| (vx.point(), *n))
+                }
+                _ => self.up_line(&across, Wall::Plane(wall), at, vx.point()),
+            };
+            let Some(line) = line else {
                 return Ok(None);
             };
             let (Some(high), Some(low)) = (meet(line, p0, self.tol), meet(line, p1, self.tol))
