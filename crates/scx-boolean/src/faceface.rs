@@ -6556,16 +6556,17 @@ fn crossing_runs(
                     if !touches(other, &n.on) {
                         continue;
                     }
-                    // The ends' slack is the gap each end's vertex will record, which the
-                    // loop writer holds the piece to ([`crate::imprint::ends_gap`]): a point
-                    // at an operand vertex keeps that vertex's own record, not its gap
-                    // (PF2749: a bore's seam vertex 6e-6 off its hole stretched a window
+                    // The ends' slack is the gap each end's vertex will record ([`held_gap`]):
+                    // a point at an operand vertex keeps that vertex's own record, not its
+                    // gap (PF2749: a bore's seam vertex 6e-6 off its hole stretched a window
                     // round the far side of its rim, 1.2e-5 off the hole, and the writer
-                    // refused the lying piece).
-                    let within = reach + held_gap(ops, q).max(held_gap(ops, n));
+                    // refused the lying piece). Each end's slack is given only to the
+                    // stretch that end's vertex answers for ([`window_within`]).
                     let Some(over) = Extent1d::new(tq.min(tn), tq.max(tn)) else {
                         continue;
                     };
+                    let (gq, gn) = (held_gap(ops, q), held_gap(ops, n));
+                    let ends = if tq <= tn { [gq, gn] } else { [gn, gq] };
                     // the window's middle first: one foot turns away an edge that leaves the
                     // surface between two crossings. The middle is within the reach itself,
                     // the one allowance (PF1179), with no slack for the ends' gaps, as a band's
@@ -6581,15 +6582,16 @@ fn crossing_runs(
                     if face_foot(other.face, other.side, mid, budget, stop)?.distance > reach {
                         continue;
                     }
-                    let proved = match curve_surface_gap(
+                    let proved = match window_within(
                         curve,
-                        &over,
+                        over,
+                        ends,
                         other.face.surface(),
-                        Aim::Against(within),
+                        reach,
                         budget,
                         stop,
                     ) {
-                        Ok(gap) => gap.exceeds(within) == Some(false),
+                        Ok(proved) => proved,
                         Err(GapError::Undecided {
                             why: Short::Stopped,
                             ..
@@ -6624,6 +6626,75 @@ fn crossing_runs(
         }
     }
     Ok(())
+}
+
+/// Whether `curve` over the window `over` is proved within `reach` of `surface`, each end's
+/// held gap (`ends`, at `over`'s min and max: [`held_gap`]) given only to the stretch next to
+/// that end ([`end_stretch`]: the curve within that gap of its point at the end, which the
+/// end's vertex answers for). The rest of the window, its interior, is held to the reach
+/// alone: one end's gap read over the whole window let a cap's rim, standing 1.02e-5 off a
+/// base's bottom over most of a turn, lie on it between two crossings whose vertices hold
+/// 4.1e-6 and 1e-5 (PF3261: an extra lens and a four-fin edge). The interior is asked first:
+/// it is where a window that does not lie on the surface leaves it.
+///
+/// # Errors
+///
+/// The first [`GapError`] of a piece's search.
+fn window_within(
+    curve: &Curve,
+    over: Extent1d,
+    ends: [f64; 2],
+    surface: &Surface,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GapError> {
+    let (lo, hi) = (over.min(), over.max());
+    let a = end_stretch(curve, over, ends[0]);
+    let b = end_stretch(curve, over, ends[1]).min(over.length() - a);
+    let lo_end = (lo + a).min(hi);
+    let hi_start = (hi - b).max(lo_end);
+    // the interior: present unless the two ends' stretches cover the window (a window with
+    // no stretch at either end is all interior, even a point)
+    let middle = (hi_start > lo_end || (a <= 0.0 && b <= 0.0)).then_some((lo_end, hi_start, 0.0));
+    let pieces = middle
+        .into_iter()
+        .chain((a > 0.0).then_some((lo, lo_end, ends[0])))
+        .chain((b > 0.0).then_some((hi_start, hi, ends[1])));
+    for (from, to, slack) in pieces {
+        let Some(piece) = Extent1d::new(from, to) else {
+            continue;
+        };
+        let within = reach + slack;
+        let gap = curve_surface_gap(curve, &piece, surface, Aim::Against(within), budget, stop)?;
+        if gap.exceeds(within) != Some(false) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The length of parameter from either end of `over` over which `curve` stays within `gap` of
+/// its point at that end: `gap` over the largest speed the curve's first derivative enclosure
+/// over the window allows (an arc of that length is no longer than `gap`, nor is its chord),
+/// less the division's rounding; at most the window. Zero for no gap, or a speed with no
+/// finite bound.
+fn end_stretch(curve: &Curve, over: Extent1d, gap: f64) -> f64 {
+    if gap <= 0.0 || over.length() <= 0.0 {
+        return 0.0;
+    }
+    let d = curve.enclose_jet_over(over.min(), over.max()).d[0];
+    let (x, y, z) = (d.x.mag(), d.y.mag(), d.z.mag());
+    let speed = (x * x + y * y + z * z).sqrt() * (1.0 + gamma(4));
+    if speed == 0.0 {
+        return over.length();
+    }
+    let s = gap / speed * (1.0 - gamma(1));
+    if s.is_finite() {
+        s.min(over.length())
+    } else {
+        0.0
+    }
 }
 
 /// The gap the vertex made at merged point `p` records: an operand vertex's own record where
