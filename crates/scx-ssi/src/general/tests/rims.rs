@@ -814,8 +814,9 @@ fn a_touch_bounds_the_crossing_s_reach_by_the_walls_bend() {
 /// `y = +-yc`: a point of the plane `e` beyond or short of `yc` is about `yc e` off the
 /// cylinder, the first-order solve reads it past the tolerance where `e` is large, and the
 /// sample records at least its true distance `e` to its own crossing, within the bend's
-/// enclosure over the ball (a few percent), never more than the strip's half-width. On the tangent plane (`delta = 0`) the walls only touch: the
-/// bend turns them apart before they cross, no crossing is proved, and the sample is refused.
+/// enclosure over the ball (a few percent), never more than the strip's half-width. On
+/// the tangent plane (`delta = 0`) the walls only touch: the bend turns them apart before
+/// they cross, and the sample records its distance to the nearer span end.
 /// A point farther off than the tolerance from a wall is no sample of the strip.
 #[test]
 fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_crossing() {
@@ -831,6 +832,8 @@ fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_cross
     let c = Surface::Cylinder(c);
     let tol = 5e-6;
     let along = Vec3::new(0.0, 0.0, 1.0);
+    // Span ends too far to bound anything.
+    let far = [Point3::new(9.0, 9.0, 9.0); 2];
     // The plane's point at `y`, its foot on the cylinder, and both parameters.
     let feet = |p: &Surface, x: f64, y: f64| {
         let at = Point3::new(x, y, 0.0);
@@ -859,7 +862,7 @@ fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_cross
         let (at, uc, up) = feet(&p, x, yc + e);
         let gap = at.distance(c.point(uc));
         for (s, uv) in [([&c, &p], [uc, up]), ([&p, &c], [up, uc])] {
-            let got = strip_sample(at, uv, along, s, tol);
+            let got = strip_sample(at, uv, along, s, tol, far);
             if gap <= tol {
                 if e.abs() >= 1e-3 {
                     assert!(sample_deviation(at, uv, s).unwrap().dev > tol, "e {e}");
@@ -880,15 +883,18 @@ fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_cross
             }
         }
     }
-    // On the tangent plane the walls touch and do not cross: refused.
+    // On the tangent plane the walls touch and turn apart before they cross: the crossing is
+    // no farther than the nearer span end, here the touch.
     let p = Surface::Plane(Plane::new(frame(
         [1.0, 0.0, 0.0],
         [1.0, 0.0, 0.0],
         [0.0, 1.0, 0.0],
     )));
     let (at, uc, up) = feet(&p, 1.0, 1e-3);
+    let ends = [Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.01, 0.0)];
     for (s, uv) in [([&c, &p], [uc, up]), ([&p, &c], [up, uc])] {
-        assert!(strip_sample(at, uv, along, s, tol).is_none());
+        let got = strip_sample(at, uv, along, s, tol, ends).unwrap();
+        assert!((got.dev - (1e-3 + tol / 16.0)).abs() < 1e-12, "{}", got.dev);
     }
     // Far off a wall: no sample of the strip.
     let p = Surface::Plane(Plane::new(frame(
@@ -897,5 +903,5 @@ fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_cross
         [0.0, 1.0, 0.0],
     )));
     let (at, uc, up) = feet(&p, x, 0.1);
-    assert!(strip_sample(at, [uc, up], along, [&c, &p], tol).is_none());
+    assert!(strip_sample(at, [uc, up], along, [&c, &p], tol, far).is_none());
 }

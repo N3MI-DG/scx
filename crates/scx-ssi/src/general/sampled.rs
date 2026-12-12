@@ -1003,12 +1003,12 @@ fn hermite_spans(
             let p = Point3::new(x, y, z);
             if span.strip {
                 let [dx, dy, dz] = bezier3_d1(&span.space, s);
-                return strip_sample(p, uv, Vec3::new(dx, dy, dz), surfaces, tol).is_some_and(
-                    |d| {
+                let ends = [last.space.at, next.space.at].map(|[x, y, z]| Point3::new(x, y, z));
+                return strip_sample(p, uv, Vec3::new(dx, dy, dz), surfaces, tol, ends)
+                    .is_some_and(|d| {
                         tangent |= d.tangent;
                         true
-                    },
-                );
+                    });
             }
             apart <= tol
                 && sample_deviation(p, uv, surfaces).is_some_and(|d| {
@@ -1198,6 +1198,15 @@ fn deviation_except(
             continue;
         }
         let in_strip = walled.contains(&[k0, k1]);
+        let ends = if in_strip {
+            let [a, b] = [k0, k1].map(|k| curve.point(k, Approach::Above));
+            let (Ok([ax, ay, az]), Ok([bx, by, bz])) = (a, b) else {
+                return None;
+            };
+            [Point3::new(ax, ay, az), Point3::new(bx, by, bz)]
+        } else {
+            [Point3::ORIGIN; 2]
+        };
         for i in 1..=SPAN_SAMPLES {
             let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
             let uv = [pcurves[0].point(t), pcurves[1].point(t)];
@@ -1209,6 +1218,7 @@ fn deviation_except(
                     Vec3::new(dx, dy, dz),
                     surfaces,
                     tol,
+                    ends,
                 )?
             } else {
                 let [x, y, z] = curve.point(t, Approach::Above).ok()?;
@@ -1265,23 +1275,30 @@ fn strip_gap(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> (f64, f64) 
 /// pin's measure within `tol`; `None` otherwise. The deviation recorded is at least the
 /// distance to the nearest crossing on the sample's own side of the walls ([`branch_reach`],
 /// ruling 12-12 "PF3006 strip samples", (a)): the branch is fixed, so the other side's
-/// crossing is not where this edge can lie. `None` where that is not proved (the bend not
-/// enclosed with one sign, or the walls turned apart before they cross, (b)). Sampled: at
-/// the samples, read at `p`'s feet ([`branch_reach`], `Owed::NetGap`). Marked `tangent`
-/// where the normals are parallel, as [`sample_deviation`] marks it.
+/// crossing is not where this edge can lie. Where that is not proved (beside a tangent
+/// node, where the walls' slope across the branch falls to zero and the bend turns them
+/// apart before they cross, or where the bend is not enclosed with one sign), the crossing
+/// is no farther than the nearer of the span's ends `ends`, each a point of the branch on
+/// both walls (solved within a sixteenth of `tol`, [`onto`], or a kept span's traced end):
+/// that distance and the sixteenth are taken. Sampled: at the samples, read at `p`'s feet
+/// ([`branch_reach`], `Owed::NetGap`), and the ends as solved. Marked `tangent` where the
+/// normals are parallel, as [`sample_deviation`] marks it.
 pub(super) fn strip_sample(
     p: Point3,
     uv: [Point2; 2],
     along: Vec3,
     surfaces: [&Surface; 2],
     tol: f64,
+    ends: [Point3; 2],
 ) -> Option<Sample> {
     let (on, gap) = strip_gap(p, uv, surfaces);
     if on.is_nan() || on > tol {
         return None;
     }
+    let reach = branch_reach(surfaces, uv, along, gap)
+        .unwrap_or_else(|| p.distance(ends[0]).min(p.distance(ends[1])) + tol / 16.0);
     Some(Sample {
-        dev: on.max(branch_reach(surfaces, uv, along, gap)?),
+        dev: on.max(reach),
         tangent: touches(uv, surfaces)?,
     })
 }
