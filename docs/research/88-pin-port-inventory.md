@@ -95156,3 +95156,28 @@ does not give (`tangent_dir` None) return `None` (main's swept route, no second 
 the reviewed tip did for the inversion. slow-downs: two tangent evaluations of `o`'s curve per
 read (+20 k on the line case, within noise); no new search. pin-shape: none. solidcore bugs:
 none.
+## PF3061 as built (12-06)
+
+`scx_offset::shell`'s `WallTooThin` room for a face that collapses (`shell::wall`) named the
+distance `at` where the face's size reaches zero (a rod's radius, a post's), a wall that itself
+leaves no cavity (SolidCraft #20781). Measured on a rod of radius 1 (zone 1e-5): a cavity radius
+up to half the zone closes its section to a point (`ClosesBand`); between half a zone and about
+a zone the shell returns the rod whole with no warning (the cavity dropped, decided by rounding:
+radius 1 at the origin drops it at one zone, radius 0.3 keeps it); past that it builds. A wall
+one ulp under the half-zone limit refuses at (1000, -700, 300). The room is now `|at| - 2 zone`
+(the cavity's radius left at two zones, a zone clear of the limit), and builds clean at every
+place and tilt tried. The pin (`solidcore_ops::shell`) refuses every wall from `R - 5 tol` up
+(`WallLeavesNoRoom`, needs `wall + 5 tol`: a cavity kept only when more than ten tolerances
+across), so it refuses the room scx names (rod r1: `needs 1.00003` at 0.99998); the pin's
+caller (SolidCraft) names 0.95 of its bound after trying it.
+- Tests: `sc_b11_shells::a_shell_hint_on_a_thin_rod_builds_when_used` and
+  `a_shell_wall_named_under_a_radius_limit_builds_when_used` un-ignored (room exact, volume to
+  1e-12); new `a_thin_rod_s_shell_room_builds_wherever_the_rod_stands` (5 rods, two radii, off
+  the origin, tilted); `offset_shell::a_wall_with_no_room` and
+  `folding_form_wall::twelve_millimetres_in_is_too_thin_a_wall` re-expected to the radius less
+  two zones. No test removed.
+- retries: none. slow-downs: none (one subtraction on a refusal). sampled: none new (a fold's
+  room still reads the sampled `FoldWall` radius). pin-shape: none. solidcore bugs: none.
+- Open: the silent drop of a cavity between half a zone and a zone (a pick not honoured with no
+  warning) and a ball shelled closed past its radius naming room 1.0 while no wall near it
+  builds (`TopologyChanges`) are separate rows.

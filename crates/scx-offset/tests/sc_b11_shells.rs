@@ -533,30 +533,68 @@ fn a_closed_shell_whose_crest_closes_says_an_edge_closes_to_nothing() {
 
 /// SolidCraft `kernel-solidcore/src/modify_history_tests.rs::a_shell_hint_on_a_thin_rod_builds_when_used`
 /// (#20781): a rod of radius 1 shelled 2 open at the top cannot fit; the room the refusal
-/// names builds when used.
+/// names builds when used. The room is the radius less two zones (row PF3061): the cavity it
+/// leaves is a hole of radius two zones over the rod less its floor.
 #[test]
-#[ignore = "PF3061: the room named is the rod's radius and does not build"]
 fn a_shell_hint_on_a_thin_rod_builds_when_used() {
     let rod = cylinder([0.0; 3], [0.0, 0.0, 1.0], 1.0, 10.0);
+    let zone = rod.resolution().zone().mm();
     let top = [0.2, 0.2, 10.0];
     match shelled(&rod, &[top], 2.0) {
         Err(OffsetError::WallTooThin { room, .. }) => {
             let w = room.mm();
-            assert!(w > 0.0 && w < 2.0, "{w}");
+            assert_eq!(w, 1.0 - 2.0 * zone, "the radius less two zones");
             let s =
                 shelled(&rod, &[top], w).unwrap_or_else(|e| panic!("the room named, {w}: {e:?}"));
             sound("room", &s);
+            let want = PI * 10.0 - PI * 4.0 * zone * zone * (10.0 - w);
+            assert!(rel(vol(&s), want) < 1e-12, "{} vs {want}", vol(&s));
         }
         other => panic!("{:?}", other.map(|s| vol(&s))),
+    }
+}
+
+/// Row PF3061: the room a thin rod's shell names builds wherever the rod stands, its cavity
+/// whole. Near a cavity radius of one zone the cavity is kept or dropped by the rounding of
+/// the moved surface's points (radius 1 at the origin drops it, 0.3 keeps it), and half a zone
+/// less a few ulps refuses off the origin, so the room leaves the radius at two zones: rods of
+/// radius 1 and 0.3 at the origin, at (1000, -700, 300) and at (12.345, 6.789, -3.21), and
+/// one tilted.
+#[test]
+fn a_thin_rod_s_shell_room_builds_wherever_the_rod_stands() {
+    let cases = [
+        ([0.0; 3], [0.0, 0.0, 1.0], 1.0),
+        ([1000.0, -700.0, 300.0], [0.0, 0.0, 1.0], 1.0),
+        ([1000.0, -700.0, 300.0], [0.0, 0.0, 1.0], 0.3),
+        ([12.345, 6.789, -3.21], [0.0, 0.0, 1.0], 0.3),
+        ([0.0; 3], [0.6, 0.0, 0.8], 1.0),
+    ];
+    for (o, axis, r) in cases {
+        let rod = cylinder(o, axis, r, 10.0);
+        let zone = rod.resolution().zone().mm();
+        // on the top face: its centre moved 0.1 along y, square to every axis here
+        let top = [o[0] + 10.0 * axis[0], o[1] + 0.1, o[2] + 10.0 * axis[2]];
+        let case = format!("r {r} at {o:?} along {axis:?}");
+        match shelled(&rod, &[top], 2.0 * r) {
+            Err(OffsetError::WallTooThin { room, .. }) => {
+                let w = room.mm();
+                assert_eq!(w, r - 2.0 * zone, "{case}");
+                let s = shelled(&rod, &[top], w).unwrap_or_else(|e| panic!("{case}, {w}: {e:?}"));
+                sound(&case, &s);
+                let want = PI * r * r * 10.0 - PI * 4.0 * zone * zone * (10.0 - w);
+                assert!(rel(vol(&s), want) < 1e-11, "{case}: {} vs {want}", vol(&s));
+            }
+            other => panic!("{case}: {:?}", other.map(|s| vol(&s))),
+        }
     }
 }
 
 /// SolidCraft `kernel-solidcore/src/modify_history_tests.rs::a_shell_wall_named_under_a_radius_limit_builds_when_used`
 /// (#20781): a post of radius R = 0.8276550758693992 standing on a plate whose rim is 96 flat
 /// faces, shelled 2 open at the post's top. A wall of R itself collapses the post and is
-/// refused; the wall of 2 is refused naming room strictly under R, which builds when used.
+/// refused; the wall of 2 is refused naming room strictly under R (R less two zones, row
+/// PF3061), which builds when used.
 #[test]
-#[ignore = "PF3061: the room named is the post's radius, not under it"]
 fn a_shell_wall_named_under_a_radius_limit_builds_when_used() {
     const R: f64 = 0.827_655_075_869_399_2;
     let rim: Vec<[f64; 2]> = (0..96)
@@ -578,6 +616,11 @@ fn a_shell_wall_named_under_a_radius_limit_builds_when_used() {
             assert!(
                 w > 0.0 && w < R,
                 "the wall named is not under the radius: {w}"
+            );
+            assert_eq!(
+                w,
+                R - 2.0 * body.resolution().zone().mm(),
+                "the radius less two zones"
             );
             let s =
                 shelled(&body, &[top], w).unwrap_or_else(|e| panic!("the room named, {w}: {e:?}"));

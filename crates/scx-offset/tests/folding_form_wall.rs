@@ -35,12 +35,14 @@ fn shelled(by: f64) -> Result<Brep, OffsetError> {
 }
 
 /// SolidCraft's first ask: 12 mm inward is more than the wall's room, the least radius of
-/// curvature on the inward side of face 0 (the pin's room, 7.184398, too).
+/// curvature on the inward side of face 0 (the pin's room, 7.184398, too), less two zones
+/// (row PF3061: a wall at the radius itself leaves no cavity).
 #[test]
 fn twelve_millimetres_in_is_too_thin_a_wall() {
     let e = shelled(-12.0).unwrap_err();
+    let zone = Document::default().resolution().zone().mm();
     assert!(
-        matches!(e, OffsetError::WallTooThin { room, .. } if (room.mm() - 7.184_398).abs() < 1e-5),
+        matches!(e, OffsetError::WallTooThin { room, .. } if (room.mm() + 2.0 * zone - 7.184_398).abs() < 1e-5),
         "{e:?}"
     );
 }

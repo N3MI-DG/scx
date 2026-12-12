@@ -59,13 +59,15 @@
 //! `TopologyChanges`, never a self-crossing body. Two of the input's faces the wall keeps
 //! as they were are not asked again (row `PF1445`): they crossed nowhere before the shell.
 //!
-//! **Wall room.** A wall that does not fit is [`OffsetError::WallTooThin`] with the wall at or
-//! past which it folds or collapses, an upper bound on any wall that builds (not the largest
-//! one that does): a face's surface collapsing (a cylinder's radius) names that face and its
-//! radius; a fold's is the pin's sampled search (`Owed::FoldWall`); a convex body of planes
-//! whose offsets miss each other gives the reach's overshoot. A wall under a fold's room can
-//! still be refused where the face's continuation the meets need is undefined at it:
-//! [`OffsetError::ContinuationUndefined`], naming the face and the wall.
+//! **Wall room.** A wall that does not fit is [`OffsetError::WallTooThin`] with the wall the
+//! body has room for: a face's surface collapsing (a cylinder's radius) names that face and its
+//! radius less two zones, a wall that builds (a cavity within the zone of its axis is gone, so
+//! the radius itself and anything within a zone of it do not build; row PF3061); a fold's is
+//! the wall at or past which it folds, an upper bound on any wall that builds (the pin's sampled
+//! search, `Owed::FoldWall`); a convex body of planes whose offsets miss each other gives the
+//! reach's overshoot. A wall under a fold's room can still be refused where the face's
+//! continuation the meets need is undefined at it: [`OffsetError::ContinuationUndefined`],
+//! naming the face and the wall.
 //!
 //! **Not built** (listed in research 80 `OF5 as built`): thin features (a pin thinner than
 //! the wall taken off, shelled round and put back), a body already hollow, and everything
@@ -437,7 +439,7 @@ pub(crate) fn hollow(
         // room test refuses it (`NoRoom`, `shell_wall_room` shows no cavity; PF1439).
         Err(OffsetError::Collapses { short }) if short <= body.resolution().zone().mm() => {
             if opened.is_empty() {
-                return Err(wall(OffsetError::Collapses { short }, thickness));
+                return Err(wall(OffsetError::Collapses { short }, thickness, body));
             }
             // each face asked open is named: no geometry opens it (row `PF3129`)
             let mut report = Report::empty(0);
@@ -523,9 +525,9 @@ pub(crate) fn hollow(
                     None => shell_without_consumed(body, &opened, thickness, cx)?,
                 },
             };
-            return fell_back(done.ok_or_else(|| wall(e, thickness)), cx);
+            return fell_back(done.ok_or_else(|| wall(e, thickness, body)), cx);
         }
-        Err(e) => return Err(wall(e, thickness)),
+        Err(e) => return Err(wall(e, thickness, body)),
     };
     // A cone's apex the wall moves away from its axis is capped by the ball about it (the
     // pin's extended offset's vertex caps, WR-531, `crate::apex`).
@@ -541,7 +543,7 @@ pub(crate) fn hollow(
         passed
     };
     let other =
-        crate::apex::capped(body, &asks, join, other, cx).map_err(|e| wall(e, thickness))?;
+        crate::apex::capped(body, &asks, join, other, cx).map_err(|e| wall(e, thickness, body))?;
     let work = other.report.work;
     // A rounded wall adds faces the direct writer does not copy: the Boolean takes it.
     if join == Join::Round {
@@ -1019,10 +1021,10 @@ fn by_features(
         e,
         OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
     ) {
-        return Err(wall(e, thickness));
+        return Err(wall(e, thickness, body));
     }
     crate::features::shell_by_features(body, opened, thickness, join, cx)?
-        .ok_or_else(|| wall(e, thickness))
+        .ok_or_else(|| wall(e, thickness, body))
 }
 
 /// Whether the offset's refusal is a change of topology the plane reading may settle.
@@ -1049,8 +1051,20 @@ pub(crate) const fn collapses(e: &OffsetError) -> bool {
     )
 }
 
-/// The offset's refusal as the shell's: a collapse is the wall's room.
-pub(crate) fn wall(e: OffsetError, thickness: Length) -> OffsetError {
+/// The offset's refusal as the shell's, for a shell of `body`: a collapse is the wall's room.
+///
+/// A face's collapse names the distance `at` where its collapsing size (a radius, a tube's,
+/// a round's, a radius of curvature) reaches zero, but no wall near `at` builds: a cavity
+/// whose collapsing size is within the zone is within the zone of its axis, one line by the
+/// resolution, and is gone (the pin's own collapse test, `Cone::offset_collapses`, refuses a
+/// moved radius under `approx_tol3d`'s default `zone_tol_3d / 2`; here the section closes to a
+/// point, `ClosesBand`, under half the zone, and the shell's Boolean leaves no cavity up to
+/// about the zone). The limit is `|at| - zone`, and which side of it a wall lands on is decided
+/// by the rounding of the moved surface's points (a rod of radius 1 at the origin drops its
+/// cavity at the limit, one of 0.3 keeps it). The room named leaves the collapsing size at
+/// two zones, a whole zone clear of the limit, so the wall named builds wherever the face
+/// stands (row PF3061, SolidCraft #20781).
+pub(crate) fn wall(e: OffsetError, thickness: Length, body: &Brep) -> OffsetError {
     let asked = Length::from_mm(thickness.mm().abs());
     match e {
         OffsetError::Collapses { short } => OffsetError::WallTooThin {
@@ -1063,7 +1077,7 @@ pub(crate) fn wall(e: OffsetError, thickness: Length) -> OffsetError {
             cause: OffsetSurfaceError::Collapses { at, .. },
         }) => OffsetError::WallTooThin {
             face: Some(face),
-            room: Length::from_mm(at.abs()),
+            room: Length::from_mm((at.abs() - 2.0 * body.resolution().zone().mm()).max(0.0)),
             asked,
         },
         OffsetError::Faces(OffsetFacesError::Face {
