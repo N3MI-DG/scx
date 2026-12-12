@@ -230,15 +230,25 @@ fn a_range_of_spans_is_enclosed_as_its_spans_are() {
 /// end edge beside the certified edge it leaves tangent, 4.96e-6 and 2.9e-7). Each edge
 /// reaches the zone 1e-5; the accuracies sum to 5.25e-6.
 fn departure(depth: f64, slack: Option<f64>) -> Told {
-    const X0: f64 = 2.5e-3;
+    departing(|x| bump(depth, x), slack)
+}
+
+/// The height of the bump: `k x^2 (x - X0)`, `depth` below zero at its deepest.
+fn bump(depth: f64, x: f64) -> f64 {
+    27.0 * depth / (4.0 * X0 * X0 * X0) * x * x * (x - X0)
+}
+
+const X0: f64 = 2.5e-3;
+
+/// [`departure`] for any height `y(x)` of the polyline over the line.
+fn departing(y: impl Fn(f64) -> f64, slack: Option<f64>) -> Told {
     const LONG: f64 = 2e-2;
     const SPANS: u32 = 200;
-    let k = 27.0 * depth / (4.0 * X0 * X0 * X0);
     let along = |i: u32| LONG * f64::from(i) / f64::from(SPANS);
     let xy: Vec<[f64; 2]> = (0..=SPANS)
         .map(|i| {
             let x = along(i);
-            [x, k * x * x * (x - X0)]
+            [x, y(x)]
         })
         .collect();
     let knots: Vec<f64> = core::iter::once(0.0)
@@ -340,5 +350,30 @@ fn a_bump_past_the_accuracies_from_a_shared_vertex_is_not() {
     for depth in [6e-5, -6e-5] {
         let (found, _) = departure(depth, SLACK);
         assert_eq!(found.len(), 1, "{depth:e}: {found:?}");
+    }
+}
+
+/// A shallow bump inside the accuracies, then clear, then a deep crossing past the departure's
+/// window (a dip to -6e-5 over 4e-3..1.2e-2): the window is read only to the far end of its
+/// arms, so the crossing past it is still found with the rule on, as without it (review
+/// `loops-review-1`, probe `past_window`).
+#[test]
+fn a_deep_crossing_past_the_departure_window_is_still_found() {
+    let past_window = |x: f64| {
+        const FROM: f64 = 4e-3;
+        if x < FROM {
+            return bump(7e-7, x);
+        }
+        let base = bump(7e-7, FROM);
+        let s = (x - FROM) / 8e-3;
+        if s <= 1.0 {
+            base - (base + 6e-5) * (core::f64::consts::PI * s).sin()
+        } else {
+            base + 5e-4 * (s - 1.0)
+        }
+    };
+    for slack in [None, SLACK] {
+        let (found, _) = departing(past_window, slack);
+        assert_eq!(found.len(), 1, "{slack:?}: {found:?}");
     }
 }

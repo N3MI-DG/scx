@@ -883,6 +883,10 @@ impl Pair<'_, '_> {
                         return false;
                     }
                     last = Some(arms);
+                    // One unit for each of the two enclosures.
+                    if budget.charge(2).is_err() {
+                        return false;
+                    }
                     let (Some(ga), Some(gb)) = (piece(self.a, arms.0, f), piece(self.b, arms.1, f))
                     else {
                         return false;
@@ -944,6 +948,10 @@ impl Pair<'_, '_> {
             let (u, v) = (param(gb, l), param(gb, r));
             let (mut s, mut t) = (u.min(v), u.max(v));
             let sub = loop {
+                // One unit for each enclosure.
+                if budget.charge(1).is_err() {
+                    return false;
+                }
                 let g = piece(b, [s, t], f);
                 if g.as_ref()
                     .is_some_and(|g| g.left.0.lo <= l && g.right.0.hi >= r)
@@ -1069,8 +1077,14 @@ impl Pair<'_, '_> {
                                 continue;
                             }
                             // A crossing left open may be a tangent departure (no crossing
-                            // settled deeper than the allowance is one: `Pair::departs`).
-                            Settled::Open(_) if self.departs(f, &pa, &pb, budget) => continue,
+                            // settled deeper than the allowance is one: `Pair::departs`). Asked
+                            // only while the pair holds no undecided entry: the first is kept,
+                            // so a later answer could not change the result.
+                            Settled::Open(_)
+                                if open.is_none() && self.departs(f, &pa, &pb, budget) =>
+                            {
+                                continue;
+                            }
                             Settled::Open(why @ (Why::AtAllowance | Why::Exhausted)) => {
                                 open = open.or_else(|| Some((a.curve.point(s), why)));
                                 continue;
@@ -1089,7 +1103,7 @@ impl Pair<'_, '_> {
                     Frame::new(self.surface, a, s, b, t)
                         .is_some_and(|f| self.departs(f, &pa, &pb, budget))
                 };
-                if shared.is_none() && !self.by_joint(&pa, &pb) && !departs() {
+                if shared.is_none() && !self.by_joint(&pa, &pb) && (open.is_some() || !departs()) {
                     open = open.or_else(|| Some((a.curve.point(s), Why::Precision)));
                 }
                 continue;
