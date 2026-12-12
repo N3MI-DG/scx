@@ -233,3 +233,51 @@ fn a_wafer_past_the_plate_end_is_closed_by_the_top_plane() {
     }
     assert!(failed.is_empty(), "{failed:?}");
 }
+
+/// PF3434 step 2 (the coordinator's 12-12 ruling on the tack-pole-8 trace, option (A); Brett's
+/// 12-12 sub-resolution rule): the last tack's pole 1e-9 past the plate's end face, its path
+/// running -x, in both frames. Once the plate has cut the dome (its wafer closed), the stem's
+/// end face x = 50 leaves a sliver of the tip 1e-9 thick past it, and the stem's corner edge
+/// lies on the tip within 1e-9 from the plate's top up to where it leaves the tip, 8.9e-5 up:
+/// the one crossing of that edge with the tip inside the edge, its other past the edge's end
+/// (`LineDip::Past`), and the wall between the edge and the tip proved under the resolution
+/// all along it (`net_line_depth`). The sliver is gone with a warning and a record, never
+/// refused: the stem's cut records one more removal than the plate's, and the four
+/// operations leave the dome's quarter, (1/3) pi (L/2) r^2, Full clean (main builds the moved
+/// frame so by a wider touch at op 0; the pin refuses op 1).
+#[test]
+fn a_sliver_past_the_stem_end_is_gone_with_a_record() {
+    let (l, r) = (10.0_f64, 10.0 / 2.25);
+    let quarter = core::f64::consts::PI * (l / 2.0) * r * r / 3.0;
+    let e = 1e-9;
+    for there in [false, true] {
+        let opened = |b: &Brep| {
+            b.removed()
+                .iter()
+                .filter(|x| x.how == scx_brep::op::Removal::Opened)
+                .count()
+        };
+        let plate = tack_upto(45.0 + e, -1.0, there, 0, 1).unwrap();
+        let stem = tack_upto(45.0 + e, -1.0, there, 0, 2).unwrap();
+        is_clean(&stem);
+        assert!(opened(&stem) > opened(&plate), "moved {there}");
+        let b = tack_upto(45.0 + e, -1.0, there, 0, 4).unwrap();
+        is_clean(&b);
+        assert_eq!(b.faces().count(), 3, "moved {there}");
+        let removed: f64 = b.removed().iter().map(|x| x.bound).sum();
+        let spec = scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-12).unwrap());
+        let v = scx_mass::mass(
+            &b,
+            &spec,
+            &mut Scratch::new(),
+            &mut scx_num::budget::Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .volume;
+        assert!(
+            (v - quarter).abs() <= removed + 1e-9 * quarter,
+            "moved {there}: {v} vs {quarter}"
+        );
+    }
+}

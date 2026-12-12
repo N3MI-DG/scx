@@ -7069,7 +7069,7 @@ fn net_inside_between_crossings(
     let (Curve::Line(l), Surface::Nurbs(_)) = (e, other.face.surface()) else {
         return Ok(false);
     };
-    let Some([x, y]) = net_line_crossings(
+    let Some(dip) = net_line_crossings(
         l,
         interval,
         other.face.surface(),
@@ -7089,8 +7089,9 @@ fn net_inside_between_crossings(
     else {
         return Ok(false);
     };
+    let [x, y] = dip.stretch();
     let slack = reach / l.direction().length();
-    Ok(x.t - slack <= t.min() && t.max() <= y.t + slack)
+    Ok(x - slack <= t.min() && t.max() <= y + slack)
 }
 
 /// How far `p` stands inside the cylinder of axis point `c`, axis direction `z` and radius
@@ -7151,6 +7152,38 @@ pub(crate) fn proved_crossings(
     inside.then_some(ts)
 }
 
+/// How a line edge dips into a NURBS surface past one tangent touch ([`net_line_crossings`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum LineDip {
+    /// Both crossings inside the edge's interval, in the order of the line.
+    Two([scx_surface::NetCrossing; 2]),
+    /// One crossing inside the interval; the line's other crossing lies past the interval's
+    /// end at `end` (the edge's end vertex stands in the dip).
+    Past {
+        crossing: scx_surface::NetCrossing,
+        end: f64,
+    },
+}
+
+impl LineDip {
+    /// The crossings inside the edge's interval.
+    pub(crate) fn crossings(self) -> Vec<scx_surface::NetCrossing> {
+        match self {
+            Self::Two(xs) => xs.to_vec(),
+            Self::Past { crossing, .. } => vec![crossing],
+        }
+    }
+
+    /// The stretch of the line in the dip, inside the interval: between the two crossings,
+    /// or between the crossing and the end the dip runs past.
+    fn stretch(self) -> [f64; 2] {
+        match self {
+            Self::Two([x, y]) => [x.t, y.t],
+            Self::Past { crossing, end } => [crossing.t.min(end), crossing.t.max(end)],
+        }
+    }
+}
+
 /// PF3434: the two crossings of the line `l` with the NURBS surface `s` either side of its
 /// nearest approach at `t0`, where the line dips into the net by less than `reach` and the
 /// intersector reads one tangent touch there: each crossing proved by Krawczyk's test
@@ -7158,6 +7191,11 @@ pub(crate) fn proved_crossings(
 /// bound) farther apart than `reach` (two places, not one point: the pin's PF2234 reading,
 /// as [`proved_crossings`] reads a sphere). A weld tack's ellipsoid tip 1e-9..1e-5 past a
 /// plate's end edge crosses that edge at two points 1.8e-4..5.6e-3 apart.
+///
+/// Where one root's start lies past `interval` (the solve there proves nothing inside it)
+/// and the other is proved inside, the dip runs past the edge's end: [`LineDip::Past`], the
+/// one crossing farther than `reach` from that end (a stem's corner edge ending 1e-9 inside
+/// a weld tack's tip, which it leaves 8.9e-5 up the edge).
 ///
 /// The solve's starts come from the net's second-order shape at the foot of `l(t0)`: the
 /// line's height off the tangent plane against the normal curvature along it, the two
@@ -7175,7 +7213,7 @@ pub(crate) fn net_line_crossings(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[scx_surface::NetCrossing; 2]>, scx_surface::SurfaceError> {
+) -> Result<Option<LineDip>, scx_surface::SurfaceError> {
     let Surface::Nurbs(net) = s else {
         return Ok(None);
     };
@@ -7216,15 +7254,30 @@ pub(crate) fn net_line_crossings(
         let uv = Point2::new(uv0.x + w1 * tau, uv0.y + w2 * tau);
         scx_surface::net_crossing(&curve, interval, net, t0 + tau, uv)
     };
-    let (Some(x), Some(y)) = (
-        solve((dn - root) / (2.0 * a)),
-        solve((dn + root) / (2.0 * a)),
-    ) else {
-        return Ok(None);
+    let taus = [(dn - root) / (2.0 * a), (dn + root) / (2.0 * a)];
+    let past = |tau: f64| {
+        let t = t0 + tau;
+        if t < interval.min() {
+            Some(interval.min())
+        } else if t > interval.max() {
+            Some(interval.max())
+        } else {
+            None
+        }
     };
-    let (x, y) = if x.t <= y.t { (x, y) } else { (y, x) };
-    let apart = x.point.distance(y.point) - x.bound - y.bound;
-    Ok((x.t < y.t && apart > reach).then_some([x, y]))
+    let xs = taus.map(|tau| (solve(tau), past(tau)));
+    match xs {
+        [(Some(x), _), (Some(y), _)] => {
+            let (x, y) = if x.t <= y.t { (x, y) } else { (y, x) };
+            let apart = x.point.distance(y.point) - x.bound - y.bound;
+            Ok((x.t < y.t && apart > reach).then_some(LineDip::Two([x, y])))
+        }
+        [(Some(x), None), (None, Some(end))] | [(None, Some(end)), (Some(x), None)] => {
+            let apart = x.point.distance(l.point(end)) - x.bound;
+            Ok((apart > reach).then_some(LineDip::Past { crossing: x, end }))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The crossings of the line edge `e` over `interval` with the cylinder `k` where the edge's

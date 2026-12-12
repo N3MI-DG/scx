@@ -102568,7 +102568,7 @@ rule (thinner than the resolution is gone with a warning, never refused). Built 
   A, B on the stem's end plane. The pin refuses it (op 1 Status(1001)). Open for the coordinator (op 1 is slice 2).
 - **Tests.** scx-make `sc_weld_tack::a_wafer_past_the_plate_end_is_closed_by_the_top_plane` (e 1e-9, 1e-8, 1e-7,
   1e-6, both frames: 2 faces, Full clean, Opened recorded, volume within the recorded bound of the closed form);
-  `tack_upto` helper. No test removed. The WIP probe `zz_probe_poke` is not committed.
+  `tack_upto` helper. No test removed. The probe `zz_probe_poke` (local only) is not committed.
 - **Cost** (instructions:u, one pinned core, best of 3; scx test profile (debug assertions on), pin release;
   op 0 alone = run with op 0 minus run stopping before it):
 
@@ -102590,3 +102590,64 @@ rule (thinner than the resolution is gone with a warning, never refused). Built 
   lid under the zone (`// perf:` at the trace); `exact_side` one foot + normal per piece left unplaced by every other
   reading (`// perf:` there); measured above (plain +0.0006%, record test +0.031%). sampled: none (the lid pick reads
   one point's height but decides nothing; both closure claims are certified). solidcore bugs: none. pin-shape: none.
+
+## PF3434 step 2 slice 1, op 1 as built (12-06, tack-pole-8 and tack-pole-9): the sliver past the stem's end face
+
+Ruling (12-12, coordinator, tack-pole-8 trace): option (A), the 4-op 1e-9 sign -1 moved case stays a must-build; its
+op-1 sliver (the dome's tip 1e-9 past the stem's end face x = 50, under the resolution) is removed with a warning and a
+record (Brett's 12-12 sub-resolution rule), never refused. Same branch as op 0 (the two commits above), one more commit.
+
+- **One-sided line dip (faceface, contact; tack-pole-8).** `net_line_crossings` returns `LineDip`: `Two` as before, or
+  `Past { crossing, end }` where one root is proved inside the edge's interval and the other root's start lies past
+  the interval's end (the edge's end vertex stands in the dip), the one crossing farther than reach from that end.
+  contact `ef` keeps that one crossing in place of the tangent hit; `net_inside_between_crossings` reads the dip's
+  stretch. The stem's corner edge (x = 50, y = -4) ends at P = (50, -4, 0), within 1e-9 of the tip, and leaves the
+  tip at Q, 8.9e-5 up: op 1's TouchSpread (main and the op-0 branch) is gone; Q is a merged point of its own.
+- **The wall's depth (guard, tack-pole-9).** Op 1 then refused `ThinnerThanResolution f1/f3` in `pinched_corner`:
+  stage 4 reads the corner edge's piece P..Q as lying on the dome D, the selection makes the sliver between it and D
+  solid between two voids, and a straight piece on a NURBS face had no depth bound (`line_spread` is infinite there).
+  `net_line_depth` bounds it, certified: no point of the piece is farther from D than from `S(g(s))`, `g` the uv
+  segment between its ends' feet, and `p(s) - S(g(s))` is the chord of the ends' offsets but for S's bend along g,
+  at most `1/8 |du^2 S_uu + 2 du dv S_uv + dv^2 S_vv|` with the second partials enclosed over the feet's uv box
+  (`Surface::jet_over`); plus the feet's rounding. Proved under the zone, `pinched_corner`'s own reading is
+  `Pinched { depth < zone }`: `thin.pinch` (PF3319), the build drops the sliver with its piece of the end face, names
+  the kept pieces `FeatureRemoved{Opened}` and records `Removed{Opened}` (smaller face's area x zone). One classifier:
+  the same reading that refused it now bounds it; no second judge, no closure needed.
+- **Not built: the 3-run lid closure** (tack-pole-8 handoff step 2). Once the guard proves the wall, the build already
+  leaves the body the quarter dome (3 faces, Full clean, volume at the closed form), so `wafer::close` is unchanged.
+- **Matrix** (`zz_probe_poke`, local only; e 1e-9..1e-5 past, sign +-1, both frames, plus 12 e < 0), main 58345a8171
+  vs branch, every built body Full clean on both: op 0 alone 13 -> 22 built; ops 0-1 13 -> 16; all four ops 13 -> 16
+  (refused -> built: 1e-9 -1 plain, 1e-5 -1 both frames; 1e-9 -1 moved built on both, volume 103.42691863670082 main,
+  103.42691863670125 branch, closed form 103.4269186367). 0 built -> refused, 0 clean -> unclean. Positive-e rows still
+  refused on both change their reasons (op 1 now reaches `e19 NURBS not intersected`, ThinWall f1/f3, the draft not
+  closing; next slices).
+- **Tests.** scx-make `sc_weld_tack::a_sliver_past_the_stem_end_is_gone_with_a_record` (e 1e-9, sign -1, both frames:
+  the stem's cut records one more Opened removal than the plate's; 4 ops give 3 faces, Full clean, volume within the
+  recorded bound of (1/3) pi (L/2) r^2). scx-boolean `tests::face_face::a_line_dipping_into_a_net_past_its_end_crosses_once`
+  (a NURBS ellipsoid's tip, a line 1e-9 inside it: `Two` over both crossings, `Past` with the edge ending at the
+  nearest approach). No test removed.
+- **Cost** (instructions:u, one pinned core, best of 3, scx test profile (debug assertions on) on one host, pin release
+  on another; op 1 = run to op 1 minus run to op 0; the pin refuses op 1 moved (Status 1001), builds plain):
+
+  | case (e, sign, frame) | main | branch | pin |
+  |---|---|---|---|
+  | 1e-9 -1 moved, op 1 (built both) | 1,443,470,346 | 1,797,403,266 (+24.5%) | refuses; 3,632,197,500 to its refusal |
+  | 1e-9 -1 moved, all 4 ops | 2,118,241,074 | 2,770,960,106 (+30.8%) | refuses at op 1 |
+  | 1e-9 -1 plain, op 1 (refused -> built) | refused at op 1 (798,888,432 in all) | 1,611,155,078 | 14,680,339,194 (0.11x) |
+  | 1e-9 -1 plain, all 4 ops | 798,888,432 (refused) | 2,436,782,187 | 18,864,479,053 |
+  | 1e-5 -1 plain, all 4 ops (refused -> built) | 694,894,256 (refused) | 2,610,916,876 | not run |
+  | 1e-7 -1 moved, all 4 ops (refused both) | 991,483,291 (op 0) | 2,546,713,753 (op 0 builds, op 1 refuses) | not run |
+  | 1e-5 +1 plain, all 4 ops (refused both) | 846,585,212 | 781,940,985 | not run |
+  | -1e-7 -1 plain, all 4 ops (unchanged route) | 2,984,467,680 | 2,984,836,677 (+0.012%) | not run |
+  | `tacks_build_from_their_record` (48 Booleans) | 59,354,087,379 | 59,372,755,837 (+0.031%) | not run |
+
+  The moved 1e-9 op 1 meets a different op-0 body on each side (main's carries a 1.1e-4 touch spread; the branch's the
+  closed wafer), so its +24.5% is the whole op, not the new code alone. The new work: per tangent line-on-NURBS hit,
+  as before, two solves (`Past` only changes which result is kept); per straight lying piece on a NURBS face where the
+  selection could lose its wall, two feet and one second-order jet enclosure (`net_line_depth`; before, such a piece
+  was always refused).
+- retries: none. slow-downs: the table's (moved 1e-9 op 1 +24.5%, 4 ops +30.8% vs main; 1e-7 -1 moved refuses at op 1
+  where main refused at op 0, 2.57x main's cost, op 0 now built); `// perf:` at `net_line_depth` (work per
+  piece) and at `net_line_crossings`. sampled: none (`net_line_depth` is an enclosure; the crossings are Krawczyk
+  proofs). solidcore bugs: none new (the pin's op-1 refusal of the moved frame is a pin gap, ruled must-build).
+  pin-shape: none.

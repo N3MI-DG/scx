@@ -840,3 +840,75 @@ fn a_corner_sliver_is_dropped_only_within_its_spread() {
     ]);
     assert!(!sliver_within(&looped, t, at, 3.5e-5));
 }
+
+/// PF3434: a line 1e-9 inside the tip of a NURBS ellipsoid (semi-axes 5 along x, 4.44 across;
+/// the unit ball's net mapped there) and square to its axis crosses it 8.888e-5 either side of
+/// its nearest approach. An edge over both crossings dips in between two crossings
+/// (`LineDip::Two`); an edge that ends at the nearest approach crosses once, the dip running
+/// past its end (`LineDip::Past`: a stem's corner edge ending inside a weld tack's tip).
+#[test]
+fn a_line_dipping_into_a_net_past_its_end_crosses_once() {
+    use crate::faceface::{LineDip, net_line_crossings};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Point3;
+    use scx_surface::Surface;
+    let doc = Document::default();
+    let (h, r) = (5.0, 10.0 / 2.25);
+    let ball = sphere(
+        &Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap(),
+        Length::from_mm(1.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let map = Affine::from_axes(
+        Vec3::new(h, 0.0, 0.0),
+        Vec3::new(0.0, r, 0.0),
+        Vec3::new(0.0, 0.0, r),
+        Point3::new(0.0, 0.0, 0.0),
+    );
+    let mut d = ball.edit();
+    d.transform(&map, &doc).unwrap();
+    let tip = d.finish(&doc).unwrap().0;
+    let s = tip.faces().next().unwrap().surface().clone();
+    assert!(matches!(s, Surface::Nurbs(_)));
+    let line =
+        scx_curve::Line::new(Point3::new(h - 1e-9, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    // where the line leaves the tip: r sqrt(1 - (1 - 1e-9 / h)^2)
+    let x = r * (1.0 - (1.0 - 1e-9 / h) * (1.0 - 1e-9 / h)).sqrt();
+    let reach = doc.resolution().zone().mm();
+    let dip = |lo: f64, hi: f64| {
+        net_line_crossings(
+            &line,
+            Extent1d::new(lo, hi).unwrap(),
+            &s,
+            0.0,
+            reach,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    match dip(-1.0, 1.0) {
+        Some(LineDip::Two([a, b])) => {
+            assert!(
+                (a.t + x).abs() < 1e-8 && (b.t - x).abs() < 1e-8,
+                "{a:?} {b:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    match dip(-1.0, 0.0) {
+        Some(LineDip::Past { crossing, end }) => {
+            assert_eq!(end, 0.0);
+            assert!((crossing.t + x).abs() < 1e-8, "{crossing:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
