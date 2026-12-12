@@ -99202,3 +99202,38 @@ gives NeedsFit on edge 0 and the branch gives NeedsFit on edge 9. At -1e-9 both 
 ## PF3092 as built (12-06, sweep-corner-1 slice 1): tests re-expected, no kernel change
 
 SolidCraft moves a line-line profile corner within 1e-4 mm of the revolve axis onto it in its own adapter (`AXIS_SNAP`, kernel-solidcore `build.rs` `revolved`), not in solidcore: app-side sketch intent. Ruled 12-12 (rulings.md "PF3092 revolve axis snap - option (B)"): scx keeps the resolution rule, a point within the resolution of the axis is on it, nothing at or above it is moved. `revolve` already does that (`pieces_of` snaps radii within the zone, `reach_x` lets a region reach the zone across). The three ported tests are re-expected and each also proves the within-resolution side: a corner 1.19e-5 off keeps the thin cone (5 faces, Full clean, volume by Pappus to 1e-9) and at 9e-6 off is on the axis (4 faces); a corner 1.19e-5 past the axis is CrossesAxis and at 9e-6 past builds the cylinder (3 faces, `pi 5^2 5`); the sliver 9e-5 past is CrossesAxis and at 9e-6 past turns where the on-axis triangle does (box to 1e-9). No warning is returned for a within-resolution snap: nothing at or above the resolution is removed. sampled: none. solidcore bugs: none.
+
+## sweep-reach-7 (PF3537) as built (12-06)
+- **Where the Defect came from.** Not the cut runs. On main, the D on no legs (semicircle of radius 2 about
+  (2, 0), closed by its diameter, which runs through the arc's axis) under a section with an edge or vertex on that
+  axis (bar [0.6, 2], [-0.8, 2] and their mirrors from the reversed starts, Tri2, Trap2, Holed2: 24 inputs) is not
+  mirrored, so it takes main's corner-next-to-arc route, and the arc's run (lead, arc, lead) goes to the walls. Its
+  turned vertex (`walls::turns`) is put where the lines through its places at the run's two ends, along the
+  sections' normals, meet. Over a half turn those lines are parallel: `den` is exactly 0, the closest points are
+  0/0 and the vertex was NaN. The guard `spread.is_nan()` never fired, because `f64::max` drops a NaN (spread read
+  0), and the rail from the lead's vertex to it failed: `Defect(Curve(NotFinite(Direction)))`. The symmetric
+  R[-2,2] already refuses `TightArc` on main (sweep-reach-6's `on_axis`, on the mitres-meet route).
+- **Fix** (`walls::turns`). Over a half turn a place on the axis is the same point at both ends of the run; the
+  vertex is the places' midpoint (the pin grows the vertex over the turn's chord, #23517), so it is that place.
+  Places apart there are a turn whose reach the capture test already refuses (`e / |cos(theta/2)|` is infinite).
+  The tight-arc test reads `point.is_finite()` instead of the spread. No new constant, no new refusal kind.
+- **Result.** Those 24 inputs now go on to the cuts' typed `Unsupported(CornerWallLost)`, as the bars either side
+  of the axis on main (R[-1.99, 1.99], bars 1.5 and 2.5). Not built: the cut runs lose a wall there on main's route
+  at every nearby reach, so building them is the CornerWallLost family's work, not this slice's.
+- **Harness** (sweep-review-5's sr6, 11734 rows, main 0280ae3bd4 vs branch): 24 `Defect` ->
+  `CornerWallLost`, every other row the same (status and volume). The lens (R[-3,3], R[-1.2,3], R[-3,1.2], Tri3)
+  is not a half turn and builds exact as on main; segments 240/300 unchanged (main short of truth there at every
+  reach, Holed1 too, so not this cause).
+- **Left.** Segment 300 Holed3 from the reversed starts (3 inputs): `Unsupported(CornerJoin(Defect(Seeds)))`, a
+  Boolean seeds disagreement in the union of the runs; also at Holed 2.999 (outside the band), so not the on-axis
+  cause. Stadium full disc r3, all 10 starts: `Unsupported(CornerJoin(Unsupported(Nurbs { site: EdgeSurface })))`,
+  typed, from the Boolean on the by-sides route's union (main refuses it the same way now; sweep-reach-5 built it
+  before main's PF3274 fin changes). Both suggested as rows.
+- **Pin** (SolidCraft kernel at the pin, `sweep_point_path_with`, same path and section plane): bar [0.6, 2]
+  `Failed("SMLib sweep mitre: nothing is left")`, R[-2,2] "SMLib's result is not a closed solid"; Tri2 and Trap2
+  build 8.113 and 14.186 against the union truths 17.191 and 30.040 (half or less; R[-2.01, 2.01] gives 19.607
+  where scx builds the closed form 41.378762). The pin fails or is wrong on every input here.
+- **Test.** scx-make `tests/sweep.rs`: `a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect`.
+  None removed.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: the pin's D on no legs with a bar to the axis
+  (above), not yet in docs/12.

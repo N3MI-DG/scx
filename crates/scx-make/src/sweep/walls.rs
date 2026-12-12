@@ -2260,14 +2260,20 @@ fn turns(
                 let (pa, pb) = (place(a)?, place(b)?);
                 let to = pb.point(q);
                 let (u, v) = (pa.ex.cross(pa.ey), pb.ex.cross(pb.ey));
-                // The closest points of `at + s u` and `to + r v`, their midpoint.
+                // The closest points of `at + s u` and `to + r v`, their midpoint. Over a half
+                // turn the lines are parallel and have no closest points (`den` zero): a place
+                // on the axis there is the same point at both sections (the D on no legs, its
+                // semicircle closed by the diameter through its axis, PF3537), and the vertex
+                // is the places midpoint, as the pin grows the vertex over the turns chord
+                // (#23517); places apart are a turn the capture test below refuses.
                 let w = at - to;
                 let (uu, uv, vv, uw, vw) = (u.dot(u), u.dot(v), v.dot(v), u.dot(w), v.dot(w));
                 let den = uu * vv - uv * uv;
                 let s = (uv * vw - vv * uw) / den;
                 let r = (uu * vw - uv * uw) / den;
                 let (m1, m2) = (at + u * s, to + v * r);
-                m1 + (m2 - m1) * 0.5
+                let met = m1 + (m2 - m1) * 0.5;
+                if met.is_finite() { met } else { to + w * 0.5 }
             };
             let mut spread = 0.0_f64;
             let mut size = 0.0_f64;
@@ -2276,7 +2282,8 @@ fn turns(
                 spread = spread.max((point - p).length());
                 size = size.max((at - p).length());
             }
-            if spread.is_nan() || spread > 2.0 * size + zone {
+            // `max` drops a NaN: the point itself is read (no finite vertex is a tight arc)
+            if !point.is_finite() || spread > 2.0 * size + zone {
                 let run = runs.get(a).copied().unwrap_or(Run::Line);
                 let radius = match run {
                     Run::Arc { foot, u, .. } => (place(a)?.at - foot).dot(u),
