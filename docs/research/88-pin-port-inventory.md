@@ -96915,5 +96915,8 @@ pieces, over the zone), so these walls, under the resolution, were built with no
 - **Tests.** scx-make `sweep.rs`: `a_square_within_the_band_about_a_lone_bends_axis_is_full_clean` (20 offsets from
   1e-3 past to 1e-3 short: Full clean with nothing undecided, kit clean, both caps named, volume within
   `pi e^2 36` of Pappus). No pin test (the pin refuses a lone bend past its axis, 1025). No test removed.
-- sampled: none. retries: none. slow-downs: none expected (one projection replaces a closest-points solve per
-  turning vertex; see the hand-back for counts). solidcore bugs: none. pin-shape: none.
+- **Cost** (instructions:u, op only, best of 3, one core, test profile, one host): `e = 1e-6`: main 1.514 M,
+  branch 1.083 M (-28%); `e = 1e-5`: main 0.260 M (the Defect), branch 1.102 M (built). Pin not measured (time
+  box; the pin refuses a lone bend reaching past its axis, 1025, lone-bend-1).
+- sampled: none. retries: none. slow-downs: none (one projection replaces a closest-points solve per turning
+  vertex). solidcore bugs: none. pin-shape: none.
