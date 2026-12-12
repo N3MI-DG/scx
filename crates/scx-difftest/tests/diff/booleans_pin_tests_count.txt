@@ -120,7 +120,7 @@ pin_tests/pt-153d562d83404034#0 built pin=built -
 pin_tests/pt-1545c194f74da618#0 built pin=built -
 pin_tests/pt-1573f7597613ec5e#0 built pin=built -
 pin_tests/pt-158fa7efeb680827#0 built pin=built -
-pin_tests/pt-15d8cd4eacc51e09#0 refused pin=built thinner_than_resolution
+pin_tests/pt-15d8cd4eacc51e09#0 built pin=built -
 pin_tests/pt-15f3e8b5c9b7073b#0 built pin=built -
 pin_tests/pt-1651622ef15b70cc#0 built pin=built owed=CoincidentRange
 pin_tests/pt-165fc38a11c8c1cd#0 built pin=built owed=ScxRetry
@@ -182,7 +182,7 @@ pin_tests/pt-223fc278b71045b7#0 built pin=built -
 pin_tests/pt-2256523a92a9294b#0 built pin=built -
 pin_tests/pt-22b6c54426851c00#0 built pin=built -
 pin_tests/pt-22cb206bfa5783d3#0 built pin=built -
-pin_tests/pt-233acf00e6262fa7#0 refused pin=built thinner_than_resolution
+pin_tests/pt-233acf00e6262fa7#0 built pin=built -
 pin_tests/pt-2383b7f80c49a605#0 built pin=built -
 pin_tests/pt-238cabd56b24abe4#0 built pin=built -
 pin_tests/pt-23d4fee38825b37f#0 built pin=built -
@@ -508,7 +508,7 @@ pin_tests/pt-5da7659bf1ee9337#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-5e618d697ae1cdb7#0 built pin=built -
 pin_tests/pt-5ecab82d006b8475#0 built pin=built -
 pin_tests/pt-5ecb974d3a648e9f#0 built pin=built -
-pin_tests/pt-5edef9bf415905eb#0 refused pin=built thinner_than_resolution
+pin_tests/pt-5edef9bf415905eb#0 built pin=built -
 pin_tests/pt-5f0089fcb140e544#0 built pin=built -
 pin_tests/pt-5f0e83d2c49fdeab#0 built pin=built -
 pin_tests/pt-5f32ba4be469ea4a#0 built pin=built -
@@ -519,9 +519,9 @@ pin_tests/pt-5f7ea10beacbd1a5#0 built pin=built -
 pin_tests/pt-5fa371e5c2f61082#0 built pin=built owed=CoincidentRange
 pin_tests/pt-5fe5dd5742be4403#0 built pin=built -
 pin_tests/pt-6001050c9a32746c#0 built pin=built -
-pin_tests/pt-601b3b675eb7b435#0 refused pin=built thinner_than_resolution
+pin_tests/pt-601b3b675eb7b435#0 built pin=built -
 pin_tests/pt-60c278d72fa2d5c4#0 built pin=built owed=CoincidentRange
-pin_tests/pt-60e1c85ba84d55cb#0 refused pin=built thinner_than_resolution
+pin_tests/pt-60e1c85ba84d55cb#0 built pin=built -
 pin_tests/pt-60e4fee211562e8a#0 built pin=built -
 pin_tests/pt-6119a4e7556387f2#0 built pin=built -
 pin_tests/pt-613001cb1c36a840#0 built pin=built -
@@ -908,7 +908,7 @@ pin_tests/pt-ac8626141075ac98#0 built pin=built owed=TracedSpan
 pin_tests/pt-ad4f602a53c82725#0 built pin=built -
 pin_tests/pt-ad69de3f1b52da54#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-ada03ababadf5d6e#0 built pin=built -
-pin_tests/pt-ade27c58689e848a#0 refused pin=built thinner_than_resolution
+pin_tests/pt-ade27c58689e848a#0 built pin=built -
 pin_tests/pt-adf16f242e026f09#0 built pin=built -
 pin_tests/pt-ae03c7164faf224f#0 built pin=built -
 pin_tests/pt-ae1aa2213971605e#0 built pin=built -
@@ -1110,7 +1110,7 @@ pin_tests/pt-d2fd4f1cbcb6f153#0 built pin=built -
 pin_tests/pt-d32c481f53af7b2d#0 built pin=built -
 pin_tests/pt-d354658137419d3f#0 built pin=built -
 pin_tests/pt-d383221505e7a59b#0 built pin=built owed=ScxRetry
-pin_tests/pt-d3bc42d0d60831e3#0 refused pin=built thinner_than_resolution
+pin_tests/pt-d3bc42d0d60831e3#0 built pin=built -
 pin_tests/pt-d41e21e7e4f4ddfc#0 built pin=built -
 pin_tests/pt-d4579db1ded6b09a#0 built pin=built -
 pin_tests/pt-d47e0671e1b91fe1#0 built pin=built -
@@ -1203,7 +1203,7 @@ pin_tests/pt-e6f60fbbf5fed093#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-e734f14c221903ea#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-e74d4e1b74f8977a#0 built pin=built -
 pin_tests/pt-e751d810366c7e39#0 built pin=built -
-pin_tests/pt-e761295312c5a9d7#0 refused pin=built thinner_than_resolution
+pin_tests/pt-e761295312c5a9d7#0 built pin=built -
 pin_tests/pt-e80d7f84c3cf5141#0 built pin=built owed=CoincidentRange
 pin_tests/pt-e838a79e5bb883bd#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-e85832aa8c667d6c#0 built pin=built owed=NurbsEdgeFoot
