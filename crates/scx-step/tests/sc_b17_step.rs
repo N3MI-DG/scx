@@ -810,7 +810,6 @@ impl PoleLoopBall {
 /// floor's 16. (SolidCraft also checks the wording of its import note; scx's build has no
 /// such note, and a clean build with nothing unbuilt stands for it.)
 #[test]
-#[ignore = "PF3089: a sphere face bounded by its pole's vertex loop and hole rims is left pending (VertexLoop)"]
 fn a_ball_with_holes_clear_of_its_seam_written_with_a_pole_vertex_loop_imports_whole() {
     let (radius, r) = (10.5_f64, 3.0_f64);
     let h = (radius * radius - r * r).sqrt();
