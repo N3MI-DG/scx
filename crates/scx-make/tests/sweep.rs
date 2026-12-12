@@ -2741,6 +2741,31 @@ fn filleted(v: &[[f64; 2]], r: &[f64]) -> Vec<Piece> {
     out
 }
 
+/// sweep-review-5 FIX 1: a bar reaching to within the corner band of a bend's axis (2 each
+/// side, and 1e-6 either way, under the D's half turn of radius 2), round the D on legs 1 run
+/// forward and the V base run back from its second piece, whose legs' mitres meet: the runs
+/// that cut and unite the path do not turn an edge on the axis in place (the walls' horn
+/// bend), and built it as a degenerate torus (a `Defect`, where main refused `MitresMeet`).
+/// Refused [`Refusal::TightArc`] at the bend, up front. (The D on no legs, cut only at its
+/// corners next to the arc, is PF3537's, still main's `Defect`.)
+#[test]
+fn a_bar_reaching_to_a_bends_axis_round_a_closed_path_is_refused() {
+    let v = reversed(&d_with_legs(6.0, &[p3(2.0, 0.0, -8.0)]));
+    let v = [&v[1..], &v[..1]].concat();
+    for (what, pieces) in [
+        ("D legs 1, forward", d_with_legs(1.0, &[])),
+        ("V base, reversed from piece 1", v),
+    ] {
+        for w in [2.0 - 1e-6, 2.0, 2.0 + 1e-6] {
+            let e = refusal(&[across(w, 1.0)], &at_start(&pieces), &pieces);
+            assert!(
+                matches!(e, MakeError::Refused(Refusal::TightArc { radius, .. }) if (radius - 2.0).abs() < 1e-12),
+                "{what}, bar {w}: {e:?}"
+            );
+        }
+    }
+}
+
 /// sweep-review-4 FIX 1 and 2: the routes that sweep a closed path past a bend's centre in
 /// smooth runs (PF3072) or cut a line whose mitres meet (PF3073) take only a section mirrored
 /// about the path with no hole (the notch and cavity semantics are PF3469's). Each of these

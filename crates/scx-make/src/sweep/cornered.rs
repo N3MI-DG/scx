@@ -44,6 +44,14 @@
 //! ([`walls::mitres_meet`], the walls' own test) and the corners of each such line are cut
 //! ([`takes_region`]).
 //!
+//! **On an axis.** On the routes above (lines whose mitres meet, a path swept in its smooth
+//! runs) a section reaching to within the corner band of an arc piece's axis (neither short
+//! of it nor past it by more than the band) is refused [`Refusal::TightArc`] before any run
+//! is built ([`bent::on_axis`]): the walls turn a vertex or edge there about the axis in
+//! place, these cut runs do not (sweep-review-5 FIX 1). A path cut only at its corners next
+//! to an arc piece keeps main's answers there (PF3537 open: the D on no legs fails, the lens
+//! of two arcs builds exact, a circular segment builds short).
+//!
 //! **Sheets** (an open chain's walls, [`sweep_open`](crate::sweep_open), KC-18; SolidCraft's
 //! `sweep_sheet` through its `cornered`). The runs, leads and cutter boxes are the solid's.
 //! Each run's sheet is trimmed by each box's face on its mitre plane
@@ -229,7 +237,7 @@ pub(super) fn takes(path: &Path, res: Resolution) -> bool {
 /// alone ([`Section::lead_cutter`]). Round a closed path without a corner the bends are
 /// module `bent`'s alone. A path with one corner only would be one run meeting itself at that
 /// corner: left to the walls, which refuse the bend ([`Refusal::TightArc`]). Only a section
-/// mirrored about the path with no hole ([`bent::mirrored`], sweep-review-4 FIX 1-2); any
+/// mirrored about the path with no hole ([`bent::mirror_symmetric`], sweep-review-4 FIX 1-2); any
 /// other is refused as before.
 /// `mirror`: whether the section is so, decided once by the caller.
 fn bent_runs(
@@ -250,7 +258,7 @@ fn bent_runs(
 /// corner next to an arc piece, or a corner of a line piece whose mitres meet inside the
 /// section (the walls' [`Refusal::MitresMeet`], SolidCraft's `cornered` mitres and unites
 /// such runs, the sides of a closed path filling what they meet round: PF3073), for a
-/// section mirrored about the path with no hole only ([`bent::mirrored`]: any other is
+/// section mirrored about the path with no hole only ([`bent::mirror_symmetric`]: any other is
 /// refused [`Refusal::MitresMeet`] as before, sweep-review-4 FIX 2). Decided up front from the
 /// path and the section's reach.
 ///
@@ -268,7 +276,7 @@ pub(super) fn takes_region(
     if arcs || (path.corners().next().is_none() && !path.is_closed(res)) {
         return Ok(arcs);
     }
-    let mirror = bent::mirrored(profile, plane, path, res.zone().mm());
+    let mirror = bent::mirror_symmetric(profile, plane, path, res.zone().mm());
     if bent_runs(profile, plane, path, res, mirror)? {
         return Ok(true);
     }
@@ -930,10 +938,10 @@ fn swept(
     let doc = *cx.doc;
     let res = doc.resolution();
     let zone = res.zone().mm();
-    // the section mirrored about the path ([`bent::mirrored`]), decided once: only then a
+    // the section mirrored about the path ([`bent::mirror_symmetric`]), decided once: only then a
     // line whose mitres meet is cut, or the path swept in its smooth runs
     let mirror = match profile {
-        Profile::Region(r) => bent::mirrored(r, plane, path, zone),
+        Profile::Region(r) => bent::mirror_symmetric(r, plane, path, zone),
         Profile::Chain(_) => false,
     };
     let meet = match profile {
@@ -965,6 +973,16 @@ fn swept(
         && walls::tilted(plane.z().as_vec(), first.tangent.as_vec());
     if !(offset <= zone && (tilt <= G1_TANGENTS || tilted)) {
         return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
+    }
+    // on the routes of lines whose mitres meet or smooth runs, a section reaching to within
+    // the corner band of an arc piece's axis: their runs do not turn its edge or vertex there
+    // in place as the walls do (sweep-review-5 FIX 1), so it is refused before any run is
+    // built ([`bent::on_axis`])
+    if let Profile::Region(r) = profile
+        && (every || meet.contains(&true))
+        && let Some(e) = bent::on_axis(r, plane, path, zone)?
+    {
+        return Err(e);
     }
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
     let outer = match profile {
