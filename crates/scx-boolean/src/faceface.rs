@@ -360,6 +360,9 @@ pub(crate) struct FaceFace {
     /// The face pairs at an exact line touch whose wall the mouth would open, kept at their
     /// tangent answer for the touch to be read (PF3057, [`crate::mouth::sole_links`]).
     pub(crate) touching: BTreeSet<[FaceId; 2]>,
+    /// The pairs of [`FaceFace::touching`] whose line is a union's crevice (two cylinders,
+    /// PF3356) rather than a wall's.
+    pub(crate) held_crevices: BTreeSet<[FaceId; 2]>,
     /// The slivers thinner than the resolution a traced section along a face's side stands in
     /// for, with the face pair it was traced on (PF3006, [`general::Strip`]): the build
     /// records each it leaves out as removed.
@@ -4157,6 +4160,9 @@ struct Ask {
     res: Resolution,
     within: Length,
     sampled: bool,
+    /// Stage 3's proved crossings of one face's rim with the other's surface
+    /// ([`rim_crossings`]).
+    crossings: Vec<general::RimCrossing>,
 }
 
 /// Which general intersection a pair is asked.
@@ -4195,6 +4201,38 @@ impl Asked {
             .push((ask, budget.used().saturating_sub(before), answer.clone()));
         Ok(answer)
     }
+}
+
+/// Stage 3's crossings of a rim of the face pair `faces` (`a`'s, `b`'s) with the other face's
+/// surface, for the general intersector (row PF3434, [`general::intersect_crossing`]): each
+/// of stage 3's merged points (`found`; not the points this stage adds) through both faces,
+/// not tangent, inside one face (at its `uv` there) and on an edge of the other. Such a point
+/// is proved where it is: stage 2 placed it on the edge as a crossing, and two of them
+/// farther apart than the reach are two places. A pair asked again with seeds added asks
+/// with the same crossings, so the stage's kept answer serves it.
+fn rim_crossings(ix: &Index, found: &[Point], faces: [FaceId; 2]) -> Vec<general::RimCrossing> {
+    let [fa, fb] = faces;
+    let mut out = Vec::new();
+    for i in ix.through(fa, fb) {
+        let Some(p) = found.get(i) else {
+            continue;
+        };
+        if p.tangent {
+            continue;
+        }
+        let [on_a, on_b] = &p.on;
+        for (side, face, own, other) in [(0, fa, on_a, on_b), (1, fb, on_b, on_a)] {
+            let inside = own.iter().find_map(|o| match *o {
+                On::Face { face: f, uv } if f == face => Some(uv),
+                _ => None,
+            });
+            let on_rim = other.iter().any(|o| matches!(o, On::Edge { .. }));
+            if let (Some(uv), true) = (inside, on_rim) {
+                out.push(general::RimCrossing { side, uv });
+            }
+        }
+    }
+    out
 }
 
 /// What the general intersector reads for `o` over its uv box `uv`, and the gap that adds
@@ -4430,8 +4468,11 @@ fn pairs(
                 if crevice {
                     out.crevices.insert([fa, fb]);
                 }
-            } else if mouth == crate::mouth::Answer::Touching {
+            } else if let crate::mouth::Answer::Touching { crevice } = mouth {
                 out.touching.insert([fa, fb]);
+                if crevice {
+                    out.held_crevices.insert([fa, fb]);
+                }
             } else if pinch.unites()
                 && let Closed::Solved(answer) = closed
             {
@@ -4516,6 +4557,7 @@ fn pairs(
                     _ if sampled => Route::Sampled,
                     _ => Route::Proved,
                 };
+                let crossings = rim_crossings(&ix, &found.points, [fa, fb]);
                 let ask = Ask {
                     faces: [fa, fb],
                     surfaces: [na.clone(), nb.clone()],
@@ -4525,19 +4567,19 @@ fn pairs(
                     res,
                     within,
                     sampled,
+                    crossings: crossings.clone(),
                 };
                 let (traced, owed) = asked
-                    .answer(ask, budget, stop, |budget| match route {
-                        Route::Read(gaps) => general::intersect_read(
-                            na, &wa, nb, &wb, acc, gaps, res, within, sampled, budget, stop,
-                        ),
-                        Route::Sampled => general::intersect_sampled(
-                            na, &wa, nb, &wb, acc, res, within, budget, stop,
-                        ),
-                        Route::Proved => {
-                            general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
-                                .map(|t| (t, None))
-                        }
+                    .answer(ask, budget, stop, |budget| {
+                        let (gaps, sampled) = match route {
+                            Route::Read(gaps) => (gaps, sampled),
+                            Route::Sampled => ([Length::ZERO; 2], true),
+                            Route::Proved => ([Length::ZERO; 2], false),
+                        };
+                        general::intersect_crossing(
+                            na, &wa, nb, &wb, acc, gaps, &crossings, res, within, sampled, budget,
+                            stop,
+                        )
                     })
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
                 out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
@@ -6203,6 +6245,16 @@ fn spread_end(
                 let Some(ed) = ops.of(side).edge(edge) else {
                     continue;
                 };
+                // A seam of the face bounds no material (the pin's docs/booleans.md, "Seams
+                // and poles"): its dip across the other face is no touch, and a section
+                // crossing it there crosses it at a point of its own, as the pin makes a
+                // vertex at each crossing (`edge_solutions`: a seam's tolerance adds nothing
+                // to a contact). PF3521: a drill's wall 1e-5 across a torus's meridian
+                // crosses it twice 6.9e-3 apart; read as the dip's spread, both crossings
+                // were joined into the seam's tangent point, a vertex 3.45e-3 wide.
+                if ed.fins().filter(|f| f.face == mine.face.id()).count() >= 2 {
+                    continue;
+                }
                 let EdgeShape::Curve { curve: e, .. } = ed.shape() else {
                     continue;
                 };
@@ -8801,6 +8853,7 @@ mod asked_tests {
             res: Resolution::new(Length::from_mm(1e-5)).unwrap(),
             within: Length::from_mm(within),
             sampled: false,
+            crossings: Vec::new(),
         }
     }
 

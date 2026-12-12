@@ -16,10 +16,10 @@
 //! closed-form volume to 1e-9. A hole's flat end on the bore is opened instead (PF2887,
 //! Brett's sub-resolution ruling 12-10 (b); before, an edge of four fins, as the pin builds
 //! it): a manifold solid, one `Opened` record, the volume within its bound. The boss joined to
-//! the drum closes the crevice beside the line instead (PF2957, Brett's Q4-A; before, two
-//! solids meeting at an edge of four fins, where the pin builds two sharing nothing): a
-//! manifold solid, one `Closed` record, the volume the truth plus at most its bound. So does
-//! the column, on both walls (PF2995): two `Closed` records, no edge of four fins. The pin's outcome on the same scenes was reported beside
+//! the drum shares the line: the line is the boss's sole link, so two solids meet at an edge
+//! of four fins (PF3404, the 12-12 depth ruling; PF2957 closed the crevice beside it, where
+//! the pin builds two sharing nothing). The column, joined to the housing elsewhere, closes
+//! the crevices on both walls (PF2995, Q4-A): two `Closed` records, no edge of four fins. The pin's outcome on the same scenes was reported beside
 //! scx's (never judged) until QK14; the gate is truth alone. `difftest t_line_touch: ...`
 //! gives the count.
 
@@ -74,8 +74,8 @@ struct Scene {
     truth: f64,
     /// The touching lines: edges of four fins the result has.
     lines: usize,
-    /// Solid regions: one in every scene (a boss touching the drum along a line was a second
-    /// solid before PF2957).
+    /// Solid regions: one, but two for a boss whose line is its sole link to the drum
+    /// (PF3404).
     solids: usize,
     /// Walls opened at the line (PF2887): each an `Opened` record, the volume within their
     /// bounds.
@@ -224,10 +224,12 @@ fn scenes() -> Vec<Scene> {
                 }),
             ),
             truth: annulus() + PI * HOLE * HOLE * 5.0,
-            lines: 0,
-            solids: 1,
+            // The line is the boss's sole link to the drum: two solids at its edge of four
+            // fins (PF3404; PF2957 closed the crevice beside it before).
+            lines: 1,
+            solids: 2,
             opened: 0,
-            closed: 1,
+            closed: 0,
         });
         // 3665's shape: the channel's walls have their seams at +x.
         let wall = |radius: f64| {

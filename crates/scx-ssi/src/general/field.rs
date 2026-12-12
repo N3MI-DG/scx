@@ -4454,6 +4454,7 @@ pub(crate) fn trace(
     extents: [&Extent2d; 2],
     floor: f64,
     bar: f64,
+    crossings: &[super::RimCrossing],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
@@ -4484,6 +4485,7 @@ pub(crate) fn trace(
         floor,
         bar,
         (f, form),
+        crossings,
         budget,
         stop,
     )
@@ -4816,10 +4818,18 @@ pub(super) fn traced(
     floor: f64,
     bar: f64,
     (f, form): (usize, Implicit),
+    crossings: &[super::RimCrossing],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
     let nside = 1 - f;
+    // The caller's proved rim crossings on the net side (row PF3434): a loop holding one is
+    // no shallow lens's touch (`lens`).
+    let rim_crossings: Vec<Point2> = crossings
+        .iter()
+        .filter(|c| c.side == nside)
+        .map(|c| c.uv)
+        .collect();
     let ([sa, sb], [ea, eb]) = (surfaces, extents);
     let (ns, fs, ne, fe) = if nside == 0 {
         (sa, sb, ea, eb)
@@ -5158,6 +5168,7 @@ pub(super) fn traced(
             overlaps: !overlaps.is_empty(),
             tol,
             seams,
+            crossings: &rim_crossings,
         };
         shallow(&chains, &loops, &around, budget, stop)?
     } else {
@@ -5491,6 +5502,7 @@ pub(super) fn traced(
             overlaps: false,
             tol,
             seams,
+            crossings: &rim_crossings,
         };
         while let Some(n) = lens_node(&traced) {
             if !merge_lens(&mut traced, &mut hulls, n, &around, budget, stop)? {

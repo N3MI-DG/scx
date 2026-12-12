@@ -1227,6 +1227,7 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
             &[],
             None,
             gaps::DeferredRecords::Prove,
+            gaps::OpenGaps::Undecided,
             budget,
             cx.stop,
         )?;
@@ -1602,12 +1603,19 @@ fn checked(
         } else {
             gaps::DeferredRecords::TakeStated
         };
+        // The edge/face gap site (row PF3509): its Sample arm under Proofs::Sample.
+        let open = if cx.samples() {
+            gaps::OpenGaps::PinSample
+        } else {
+            gaps::OpenGaps::Undecided
+        };
         let found = gaps::run(
             body,
             scope,
             proved,
             only.as_deref(),
             deferred,
+            open,
             budget,
             cx.stop,
         )?;

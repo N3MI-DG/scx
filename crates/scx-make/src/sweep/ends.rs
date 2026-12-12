@@ -17,7 +17,7 @@
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_with};
 use scx_brep::op::Cx;
-use scx_brep::op::MergeFaces;
+use scx_brep::op::{MergeFaces, Warning};
 use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin};
 use scx_num::budget::Stopped;
 use scx_num::frame::Frame;
@@ -43,9 +43,11 @@ pub(super) fn plain(
     let doc = *cx.doc;
     let res = doc.resolution();
     if super::bent::takes(profile, plane, path, res.zone().mm(), path.is_closed(res))? {
-        return super::bent::plain(profile, joins, plane, path, cx);
+        // round a closed path only a mirrored section is taken ([`super::bent::mirror_symmetric`]):
+        // there its stretches' walls may be buried; on an open path the unions are strict
+        return super::bent::plain(profile, joins, plane, path, path.is_closed(res), cx);
     }
-    if super::cornered::takes(path, res) {
+    if super::cornered::takes_region(profile, plane, path, res)? {
         return super::cornered::plain(profile, joins, plane, path, cx);
     }
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
@@ -232,7 +234,23 @@ fn carried(
         walls,
         corners: Vec::new(),
         basis: None,
-        warnings: Vec::new(),
+        warnings: head
+            .warnings
+            .iter()
+            .map(|w| (w, &first as &dyn Fn(FaceId) -> Option<FaceId>))
+            .chain(
+                tail.warnings
+                    .iter()
+                    .map(|w| (w, &second as &dyn Fn(FaceId) -> Option<FaceId>)),
+            )
+            .filter_map(|(w, map)| match w.entity {
+                Entity::Face(f) => map(f).map(|f| Warning {
+                    entity: Entity::Face(f),
+                    kind: w.kind,
+                }),
+                _ => Some(*w),
+            })
+            .collect(),
     })
 }
 

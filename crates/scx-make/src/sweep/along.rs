@@ -373,8 +373,8 @@ pub(super) fn build(
                 end: Vec::new(),
                 walls,
                 corners: Vec::new(),
-                basis: None,
                 warnings: Vec::new(),
+                basis: None,
             },
         });
     }
@@ -409,8 +409,8 @@ pub(super) fn build(
             end: vec![end_cap],
             walls,
             corners: Vec::new(),
-            basis: None,
             warnings: Vec::new(),
+            basis: None,
         },
     })
 }
@@ -577,8 +577,8 @@ pub(super) fn build_runs(
             end: vec![end_cap],
             walls,
             corners: Vec::new(),
-            basis: None,
             warnings: Vec::new(),
+            basis: None,
         },
     })
 }
