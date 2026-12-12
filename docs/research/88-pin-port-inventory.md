@@ -94752,3 +94752,44 @@ closing pass (about 2.4M a closed crevice here); a sole link builds on the first
 Check lines: sampled: none. retries: none (the second pass is PF3057's ruled two-pass reading, not a
 retry: the first pass's form is kept where the line is a sole link). slow-downs: +0.87% to +7.7% on the tilt
 rows over line-join-13, +2.9% on main for the free pair, declared. pin-shape: none. solidcore bugs: none.
+
+## PF3395 as built (12-06, seam-fit-1): the boss root round builds and refuses at the pin's radii
+
+**Row.** `open_round_seam` r 30 `BallFolds`: scx's estimate 19.6459 fails its build, 0.01 above
+the 19.6359 the test's doc gave as the pin's fit; does scx refuse radii the pin builds?
+
+**The pin's answer, re-probed.** The 19.6359 (and r 12's 8.3674) were older pin estimates named
+without building them. The current pin (ba1011fe0d), run on the corpus case
+`cov-junction-boss-tilt-40-root-round`'s own body `b12` (seam at 125 degrees, the body scx's
+`part(125.0)` makes; volume 38565.285960664), its root edge picked as the case picks it and
+rounded with `blend_with` (`Turn::Mitre`, every fix on), builds since #27797 each estimate
+before naming it and names no size at r 12 or r 30. fit-cost-1's `RailLeavesFace` naming 0 is
+the pin's answer at r 8.5 to r 19.645, not a different part.
+
+**Sweep, pin vs scx (`part(125.0)`), r 3 to 30.** Identical split at every radius probed:
+- r 3, 5, 6, 6.5, 6.507705955322056: both build, 10/21/14, Full valid/clean; volumes agree to
+  under 1e-12 relative (r 6.5: pin 39300.11418931988, scx 39300.1141893197).
+- r 6.6, 7, 8, 8.2, 8.36, 8.37: both refuse naming 6.5077059553 (pin `TooLarge` builds: true,
+  scx `OverflowsSideEdge`), agreeing to 1e-11.
+- r 8.5 to 19.645: both refuse naming no size (pin `TooLarge` 0 `RailLeavesFace`, scx
+  `Unrolled` `NotLine`).
+- r 19.6459 to 30: both refuse naming no size (pin `BallsFold`, scx `BallFolds` fits None).
+No radius the pin builds is refused by scx; the BL16 overflow refusal is the pin's too (it
+refuses the same radii). No code change.
+
+**Tests.** New `open_round_seam::the_root_round_builds_and_refuses_at_the_pin_s_radii` (r 6.5
+builds Full clean to the pin's volume; 6.6 and 8.37 name the pin's fit; 8.5, 19.645 and 19.6459
+name none, by kind); the doc of `a_round_too_large_for_the_boss_is_refused_with_the_seam_turned_or_not`
+now gives the current pin's answers. 22 s in the test profile. No test removed. No pin test to port.
+
+**Costs** (instructions:u, best of 3 on one core; op = run less a run whose blend refuses at the
+size check; scx test profile with debug assertions on, pin release; no code change, so main =
+branch):
+- r 6.507705955322056 (built): pin 0.656G, scx 20.70G (31.5x; test profile; already on main,
+  the r 8 fit build PF3343 measured).
+- r 19.6459 (refused): pin 3.45G, scx 0.13G.
+- r 30 (refused): pin 7.28G, scx 3.17G.
+
+Check lines: sampled: none. retries: none (no code). slow-downs: none added; the built round's
+31.5x the pin (test profile) is on main, not measured with debug assertions off. pin-shape:
+none. solidcore bugs: none (the old 19.6359 / 8.3674 were unbuilt names, gone with #27797).
