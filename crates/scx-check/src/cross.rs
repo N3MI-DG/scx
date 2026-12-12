@@ -480,8 +480,8 @@ use scx_ssi::analytic::{self, Contact, Intersection};
 use scx_ssi::general::{self, Away, Branch, CurveBound, OnSurface, SharedRegion, Traced};
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{
-    Aim, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError, curve_curve_gap,
-    point_curve_gap, recognize_kinds,
+    Aim, AlongKept, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError,
+    curve_curve_gap, point_curve_gap, recognize_kinds,
 };
 
 use crate::error::CheckError;
@@ -554,6 +554,11 @@ pub(crate) fn run_pairs(
     // Each NURBS face's plane or cylinder where it is proved on one ([`read_as`]), read at its
     // first pair that asks and kept for the rest.
     let mut flats = BTreeMap::new();
+    // Each NURBS face's whole knot spans as the crease proof's cells read them
+    // ([`AlongKept`]), kept for its other pairs.
+    let mut spans = BTreeMap::new();
+    // Each face's speeds over a box as the corner holes size it, kept for its other pairs.
+    let mut kept_speeds = band::KeptSpeeds::default();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let (a, b) = (a.min(b), a.max(b));
@@ -569,6 +574,8 @@ pub(crate) fn run_pairs(
             touch,
             &mut speeds,
             &mut flats,
+            &mut spans,
+            &mut kept_speeds,
             &mut sub,
             stop,
             &mut out,
@@ -1054,15 +1061,20 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
 /// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face
 /// and by whether it is read on a procedural face's definition (the bands, module doc,
-/// "Procedural faces as their nets"), for the pairs after this one.
+/// "Procedural faces as their nets"), for the pairs after this one; `spans` keeps each NURBS
+/// face's whole knot spans as the crease proof reads them ([`AlongKept`]) and `kept_speeds`
+/// each face's speeds over a box as the corner holes size it ([`band::KeptSpeeds`]), likewise
+/// (row PF3162).
 #[allow(clippy::too_many_arguments)]
-fn pair(
-    body: &Brep,
-    a: Face<'_>,
-    b: Face<'_>,
+fn pair<'b>(
+    body: &'b Brep,
+    a: Face<'b>,
+    b: Face<'b>,
     touch: bool,
     speeds: &mut BTreeMap<(FaceId, bool), Option<band::AxisSpeeds>>,
     flats: &mut BTreeMap<(FaceId, Read), Option<Surface>>,
+    spans: &mut BTreeMap<FaceId, AlongKept<'b>>,
+    kept_speeds: &mut band::KeptSpeeds,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -1208,7 +1220,7 @@ fn pair(
     let mut creased = false;
     if band::crease::across_the_box([a, b], &shared, allowed) {
         creased = true;
-        if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, budget) {
+        if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, spans, budget) {
             return Ok(());
         }
     }
@@ -1603,8 +1615,8 @@ fn pair(
             // not found (row `PF2715`: a short edge of the other face's at the vertex lies in
             // the ball whole, and its passage is not read).
             let found = [
-                corner::hole(a, charted[0], ea, k.vertex, at, r, &towards[0]),
-                corner::hole(b, charted[1], eb, k.vertex, at, r, &towards[1]),
+                corner::hole(a, charted[0], ea, k.vertex, at, r, &towards[0], kept_speeds),
+                corner::hole(b, charted[1], eb, k.vertex, at, r, &towards[1], kept_speeds),
             ];
             if found.iter().all(Option::is_none) {
                 continue;
@@ -1639,7 +1651,7 @@ fn pair(
                     // a face that is not (11429 call 6's revolved face on its axis against a
                     // plane), the strip changed the asks and two pairs were refused.
                     if poles() {
-                        hs.extend(corner::pole_holes(f, s, uv, k.vertex, at, r));
+                        hs.extend(corner::pole_holes(f, s, uv, k.vertex, at, r, kept_speeds));
                     }
                 }
                 hs.extend(run);
@@ -1687,7 +1699,7 @@ fn pair(
             // The crease proof where it was not tried before the strips (above).
             if !creased {
                 creased = true;
-                if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, budget) {
+                if band::crease::plane_crease_clean([a, b], &shared, allowed, zone, spans, budget) {
                     return Ok(());
                 }
             }
@@ -4595,6 +4607,13 @@ impl Pair<'_> {
     /// ([`EllipseAt::grows_from`]), so no second contact of the item lies within the hold.
     /// Past the hold the search scores the item as any other.
     ///
+    /// Row PF3366: likewise an ellipse tangent at the vertex to a circle bounding a
+    /// cylinder's wall, the circle the wall's section (a leaning cylinder's end rim resting
+    /// on a plane at one point: the plane's section of the wall passes outside the rim by
+    /// about `s^2 / (2 R')` along the plane, `1 / R'` the ellipse's curvature's share along
+    /// the rim's normal). There the ellipse is proved to stay on the far side of the rim's
+    /// plane over the hold ([`EllipseAt::rises_from`]), off the wall's face.
+    ///
     /// Held only where that face, near the vertex, is the disc: every boundary edge of it
     /// ending at the vertex is an arc of that circle, every other one lies past the hold's
     /// radius (its box), and the item's points at that radius either side are outside the
@@ -4638,9 +4657,13 @@ impl Pair<'_> {
                 continue;
             }
             for (k, bounds) in self.bounds.iter().enumerate() {
-                if bend.is_some() && !self.faces.get(k).is_some_and(plane) {
-                    continue;
-                }
+                // An ellipse's rim face is a disc, or a cylinder's wall (PF3366).
+                let wall = match self.faces.get(k).map(|f| f.surface()) {
+                    Some(Surface::Plane(_)) => None,
+                    Some(Surface::Cylinder(w)) if bend.is_some() => Some(w),
+                    _ if bend.is_none() => None,
+                    _ => continue,
+                };
                 let ends_at = |b: &Bound<'_>| {
                     [b.over.min(), b.over.max()]
                         .iter()
@@ -4666,9 +4689,18 @@ impl Pair<'_> {
                     (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm());
                 // The relative curvature's radius: an ellipse bending towards the centre less
                 // than the circle, or away from it.
-                let rel = match &bend {
-                    None => big_r,
-                    Some(at) => {
+                let rel = match (&bend, wall) {
+                    (None, _) => big_r,
+                    // On the wall the ellipse leaves the rim's plane at the vertex as its
+                    // curvature's share along the plane's normal bends it (PF3366).
+                    (Some(at), Some(_)) => {
+                        let gap = at.kappa * at.normal.dot(n).abs();
+                        if gap.is_nan() || gap <= 0.0 {
+                            continue;
+                        }
+                        1.0 / gap
+                    }
+                    (Some(at), None) => {
                         let k = if at.normal.dot(centre - foot) > 0.0 {
                             at.kappa
                         } else {
@@ -4693,11 +4725,27 @@ impl Pair<'_> {
                     continue;
                 }
                 // An ellipse lies in that plane, and its distance from the centre grows away
-                // from the vertex over the whole hold.
-                if let Some(at) = &bend
-                    && !(at.in_plane(centre, n, rv)
-                        && at.grows_from(centre, rv, r + 2.0 * self.allowed))
-                {
+                // from the vertex over the whole hold. Beside a cylinder's wall whose rim's
+                // section the circle is (axis along its normal through its centre, the same
+                // radius), the ellipse stays on one side of the rim's plane over the whole
+                // hold, the side its ends lie outside the face (below): an ellipse on the wall
+                // past the rim's plane is off the face (PF3366).
+                let held = match (&bend, wall) {
+                    (None, _) => true,
+                    (Some(at), None) => {
+                        at.in_plane(centre, n, rv)
+                            && at.grows_from(centre, rv, r + 2.0 * self.allowed)
+                    }
+                    (Some(at), Some(w)) => {
+                        let (wc, wz) = (w.frame().origin(), w.frame().z().as_vec());
+                        let off = centre - wc;
+                        wz.cross(n).length() * r <= rv
+                            && (off - wz * off.dot(wz)).length() <= rv
+                            && (w.radius().mm() - big_r).abs() <= rv
+                            && at.rises_from(centre, n, rv, r + 2.0 * self.allowed)
+                    }
+                };
+                if !held {
                     continue;
                 }
                 // Nothing else of the face within the hold.
@@ -4949,6 +4997,8 @@ struct EllipseAt {
     normal: Vec3,
     /// The curvature at `t`.
     kappa: f64,
+    /// An upper bound on `|E(t) - q|`, `q` the vertex.
+    off: f64,
 }
 
 impl EllipseAt {
@@ -4973,6 +5023,9 @@ impl EllipseAt {
         if !kappa.is_finite() {
             return None;
         }
+        // Rounded up by a few ulps of the distance and of the coordinates.
+        let off = (p - q).length() * (1.0 + 4.0 * f64::EPSILON)
+            + 8.0 * f64::EPSILON * (p - o).length().max((q - o).length());
         Some(Self {
             o,
             a,
@@ -4982,6 +5035,7 @@ impl EllipseAt {
             u,
             normal,
             kappa,
+            off,
         })
     }
 
@@ -5000,6 +5054,67 @@ impl EllipseAt {
         off <= rv
     }
 
+    /// Whether the ellipse's height over the plane through `centre` with unit normal `n`
+    /// moves away from its value at the vertex, on one side of that plane, at every point
+    /// of the ellipse within `hold` of the vertex and at least `rv` from it (row PF3366: a
+    /// cylinder's rim circle at the vertex, the ellipse on that cylinder, so a point of it on
+    /// the far side of the rim's plane is outside the wall's face).
+    ///
+    /// The height `h(t) = (o - c) . n + (A . n) cos t + (B . n) sin t` is a sinusoid
+    /// `h_c + M cos(t - phi)`: monotone between its two extremes, `pi` apart. A point at least
+    /// `rv` from the vertex `q` has `|tau|` at least the `lo` below (the speed bounded about
+    /// `E(t)`, which is `self.off` from `q`, so such a point is `rv - off` or more from
+    /// `E(t)`) and one within `hold` of `q` has
+    /// `|tau| <= pi (hold + off) / (2 b)` ([`Self::grows_from`]). So where the vertex's parameter lies
+    /// within `lo` of an extreme and `hold`'s bound plus that offset is short of `pi`,
+    /// `h` is monotone over the asked parameters on each side, and where it is on the same
+    /// side of the plane, past the rounding, at both ends of both sides it is there over all
+    /// of them.
+    fn rises_from(&self, c: Point3, n: Vec3, rv: f64, hold: f64) -> bool {
+        let (la, lb) = (self.a.length(), self.b.length());
+        let (m, least) = (la.max(lb), la.min(lb));
+        if least.is_nan() || least <= 0.0 {
+            return false;
+        }
+        let (an, bn) = (self.a.dot(n), self.b.dot(n));
+        let big_m = fmath::hypot(an, bn);
+        let reach = (self.o - c).length() + m;
+        let slack = 64.0 * f64::EPSILON * reach;
+        if big_m.is_nan() || big_m <= slack {
+            return false;
+        }
+        let phi = fmath::atan2(bn, an);
+        // The vertex's offset from the nearer extreme.
+        let wrap = |x: f64| x - 2.0 * PI * (x / (2.0 * PI)).round();
+        let d0 = wrap(self.t - phi);
+        let off = if d0.abs() <= FRAC_PI_2 {
+            d0.abs()
+        } else {
+            wrap(d0 - PI).abs()
+        };
+        // The least `|tau|` of a point `rv` or more from the vertex: the speed is at most
+        // `s0 + m |tau|` there (`|E''| <= m`), so the chord at most `s0 tau + m tau^2 / 2`.
+        let (st, ct) = fmath::sin_cos(self.t);
+        let s0 = (self.b * ct - self.a * st).length() * (1.0 + 1e-12);
+        // The hold ball is about the vertex `q`, `self.off` from `E(t)`: a point `rv` or more
+        // from `q` is `rv - off` or more from `E(t)`, one within `hold` of `q` is within
+        // `hold + off` of it.
+        let near = rv - self.off;
+        let lo = 2.0 * near / (s0 + (s0 * s0 + 2.0 * m * near).sqrt()) * (1.0 - 1e-12);
+        let hi = FRAC_PI_2 * (hold + self.off) / least;
+        // The angles' own rounding, about the vertex's parameter.
+        let turn = 64.0 * f64::EPSILON * (1.0 + self.t.abs());
+        if lo.is_nan() || hi.is_nan() || lo >= hi || off + turn >= lo || hi + off + turn >= PI {
+            return false;
+        }
+        let h = |tau: f64| {
+            let (st, ct) = fmath::sin_cos(self.t + tau);
+            (self.o - c).dot(n) + an * ct + bn * st
+        };
+        let ends = [h(lo), h(hi), h(-lo), h(-hi)];
+        ends.iter().all(|&x| x > slack) || ends.iter().all(|&x| x < -slack)
+    }
+
     /// Whether `|E - c|` grows away from the vertex at every point of the ellipse within
     /// `hold` of it and at least `rv` from it (row `PF2062`, widened 12-08).
     ///
@@ -5009,8 +5124,9 @@ impl EllipseAt {
     /// `|E - c| <= |o - c| + m`, so `|g''| = |3 E' . E'' + (E - c) . E'''|` is at most
     /// `G = 3 m^2 + (|o - c| + m) m`, and `g(tau) >= g(0) + g1 tau - G tau^2 / 2` for
     /// `tau > 0`, `g1 = g'(0)` (and `-g(-tau)` likewise with `-g(0)`): a concave bound, least
-    /// at an end of any interval. A point at least `rv` from the vertex has `|tau| >= rv / m`;
-    /// one within `hold` has `|tau| <= pi hold / (2 b)`, `b` the lesser semi-axis (a chord
+    /// at an end of any interval. The hold ball is about the vertex `q`, `self.off` from `E(t)`:
+    /// a point at least `rv` from `q` has `|tau| >= (rv - off) / m` (refused if that is not
+    /// positive); one within `hold` of `q` has `|tau| <= pi (hold + off) / (2 b)`, `b` the lesser semi-axis (a chord
     /// over `tau` is at least `2 b sin(|tau| / 2)`, at least `2 b |tau| / pi` for
     /// `|tau| <= pi`). The bound is asked at both ends on both sides, less a slack for the
     /// rounding of `g(0)`, `g1` and `t`.
@@ -5029,9 +5145,10 @@ impl EllipseAt {
         let reach = (self.o - c).length() + m;
         let big_g = (3.0 * m * m + reach * m) * (1.0 + 1e-12);
         let slack = 64.0 * f64::EPSILON * (reach * m + m * m);
-        let lo = rv / m;
-        let hi = FRAC_PI_2 * hold / least;
-        if lo.is_nan() || hi.is_nan() || lo >= hi || hi > PI {
+        // The hold ball is about the vertex, `self.off` from `E(t)` (see `rises_from`).
+        let lo = (rv - self.off) / m;
+        let hi = FRAC_PI_2 * (hold + self.off) / least;
+        if lo.is_nan() || hi.is_nan() || lo <= 0.0 || lo >= hi || hi > PI {
             return false;
         }
         let bound = |sign: f64, tau: f64| sign * g0 + g1 * tau - 0.5 * big_g * tau * tau - slack;
@@ -7362,5 +7479,115 @@ mod tests {
             &stop,
         );
         assert!(matches!(got, Ok(false)), "{got:?}");
+    }
+
+    /// Row PF3433 (probes of PF3366 / PF3432): an ellipse on a cylinder's wall, about the
+    /// vertex on the rim shared with the cap, is held there only where it leaves the rim's
+    /// plane away from the wall's face and nowhere crosses back over the face within the
+    /// hold. The ellipse is the wall's section by a plane through the rim's tangent at the
+    /// vertex, tilted by `tilt` (positive towards the face), its height over the rim's plane
+    /// `h = tilt R (1 - cos s) + lift` at the angle `s` from the vertex: tilted away from
+    /// the face, it is held; tilted into it, it is not; tilted away but dipping `lift` (on
+    /// the face's side) so that it crosses the rim's plane `k` vertex radii from the vertex,
+    /// it is held for `k` under 1 and refused for `k` over it, since the dip's points past
+    /// the radius lie over the face.
+    #[test]
+    fn an_ellipse_on_a_wall_is_held_at_a_rim_only_if_it_stays_off_the_face() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let Some(cap) = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(_)))
+        else {
+            panic!("a cylinder has a cap")
+        };
+        let Some(side) = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        else {
+            panic!("a cylinder has a wall")
+        };
+        let (Some(bc), Some(bs)) = (bounds(cap), bounds(side)) else {
+            panic!("the faces have edges")
+        };
+        let Some((Curve::Circle(rim), at)) = bc.first().map(|b| (b.curve, b.over.min())) else {
+            panic!("the cap's rim is a circle")
+        };
+        let (centre, n, big_r) = (
+            rim.frame().origin(),
+            rim.frame().z().as_vec(),
+            rim.radius().mm(),
+        );
+        let v = rim.point(at);
+        // Towards the wall's face: along `n` from the cap's plane, whichever way it lies.
+        let Some(mid) = side.bounding_box().map(|b| b.mid()) else {
+            panic!("a box")
+        };
+        let face_way = if (mid - centre).dot(n) >= 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let Some(radial) = (v - centre).normalized() else {
+            panic!("a radial")
+        };
+        let radial = radial.as_vec();
+        let allowed = 1e-5;
+        let rv = body.resolution().zone().mm() + 2.0 * allowed;
+        let pair = Pair {
+            body: &body,
+            faces: [cap, side],
+            bounds: [bc, bs],
+            caps: [cap, side].map(span_of),
+            width: NEAR * allowed * 0.25,
+            allowed,
+            settles: settles(allowed, 0.0),
+            offset: 2.0 * allowed,
+            kept: vec![(v, rv)],
+            corners: Vec::new(),
+            runs: Vec::new(),
+            trims: Vec::new(),
+            claim: 0.0,
+            locals: OnceCell::new(),
+            flat: [None, None],
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        // The wall's section by the plane `z = face_way (tilt (R - x) + lift)` (in the axes
+        // radial, tangent, `n`), through the vertex's height `lift`.
+        let mut held = |tilt: f64, lift: f64| {
+            let t = face_way * tilt;
+            let norm = (1.0 + t * t).sqrt();
+            let z = (n + radial * t) * (1.0 / norm);
+            let x = (radial - n * t) * (1.0 / norm);
+            let o = centre + n * (face_way * (tilt * big_r + lift));
+            let frame = Frame::new(o, z, x).unwrap_or_else(|| panic!("a frame"));
+            let e = scx_curve::Ellipse::new(
+                frame,
+                Length::from_mm(big_r * norm),
+                Length::from_mm(big_r),
+                scx_num::frame::Sense::Forward,
+            )
+            .unwrap_or_else(|_| panic!("an ellipse"));
+            let curve = Curve::Ellipse(e);
+            let span = 0.25;
+            let item = Item::on(&curve, -span, span);
+            matches!(pair.tangent_hold(&item, &mut budget, &stop), Ok(Some(_)))
+        };
+        for a in [0.1, 1e-4] {
+            // Tilted away from the face: it leaves the rim's plane to the far side.
+            assert!(held(-a, 0.0), "away at {a}");
+            // Into the face: its points past the radius lie over it.
+            assert!(!held(a, 0.0), "into at {a}");
+            // Away, dipping to cross the rim's plane `k` vertex radii out: `h = 0` where
+            // `a R s^2 / 2 = lift`, `s = k rv / R`.
+            let lift = |k: f64| a * (k * rv) * (k * rv) / (2.0 * big_r);
+            for k in [1.5, 3.0, 10.0] {
+                assert!(!held(-a, lift(k)), "dip at {k} rv, tilt {a}");
+            }
+            assert!(held(-a, lift(0.5)), "dip at 0.5 rv, tilt {a}");
+        }
     }
 }

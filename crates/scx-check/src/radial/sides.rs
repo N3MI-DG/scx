@@ -20,7 +20,8 @@
 //!
 //! with `h0` the ruling point's own distance. `A`, `B` and `h0` are linear in the height
 //! along the axis, so their bounds over the edge are taken at its two ends, widened by the
-//! rounding allowance. Since `1 - cos ψ >= 2 ψ^2 / π^2` for `|ψ| <= π`, `h` has the sign of
+//! rounding allowance (PF3412: of the terms of the radius `r + k v`, not only of the
+//! coordinates). Since `1 - cos ψ >= 2 ψ^2 / π^2` for `|ψ| <= π`, `h` has the sign of
 //! `A` wherever `|ψ|` is past `ψ*`, the larger root of `2 |A| ψ^2 / π^2 = |h0| + |B| ψ`;
 //! inside `ψ*` it is within `|h0| + |B| ψ* + |A| ψ*^2 / 2` of the plane (the face's band).
 //! The pair is decided when the faces' sides differ, `ψ*` is under a quarter turn for both,
@@ -77,6 +78,28 @@ impl Revolved {
     }
 }
 
+/// The rounding allowance of one end's `[h0, A, B]` (PF3412), given `size`, the largest
+/// coordinate met so far. Every one of the three carries the coordinates' share
+/// `gamma(32) size` (what the allowance was before PF3412, so none is narrower than it was),
+/// plus the share of the radius' own terms: `rho = r + k along` cancels where `r` and
+/// `k along` are large against the coordinates, so its error is that of its terms. `along` is
+/// off by the coordinates' allowance, which `k` multiplies, and the sum and product add their
+/// own share of `|r|` and `|k along|`. A radius error moves the point along `e`, which `n.e`
+/// (the distance `h0` and `A`) and `n.f` (`B`) project; the direction `e` itself is off by a
+/// relative share of `rho`, unprojected. The coordinate share is added unprojected to all
+/// three: `A` and `B` are read off the same points as `h0`, so their coordinates carry the
+/// same rounding.
+fn end_slack(rev: &Revolved, along: f64, rho: f64, size: f64, ne: f64, nf: f64) -> [f64; 3] {
+    let coord = gamma(32) * size;
+    let rho_err = rev.k.abs() * coord + gamma(8) * (rev.r.abs() + (rev.k * along).abs());
+    let dir_err = gamma(16) * rho;
+    [
+        coord + ne.abs() * rho_err + dir_err,
+        coord + ne.abs() * rho_err + dir_err,
+        coord + nf.abs() * rho_err + dir_err,
+    ]
+}
+
 /// One face's side of the plane through `p` with unit normal `n` (containing the line), over
 /// the edge's piece from `ends[0]` to `ends[1]`: `+1.0` or `-1.0`, with the face's band (how
 /// far within the plane it may stand inside `ψ*`, see the module doc). `None` where the face
@@ -90,8 +113,9 @@ fn side(surface: &Surface, p: Point3, n: Vec3, ends: [Point3; 2]) -> Option<(f64
     let e = radial.normalized()?.as_vec();
     let f = rev.z.cross(e);
     let (ne, nf) = (n.dot(e), n.dot(f));
-    let mut size = max_dimension(p).max(max_dimension(rev.o));
+    let coords = max_dimension(p).max(max_dimension(rev.o));
     let (mut h0, mut b, mut a_lo, mut a_hi) = (0.0_f64, 0.0_f64, f64::INFINITY, 0.0_f64);
+    let (mut size, mut slack_h, mut slack_a, mut slack_b) = (coords, 0.0_f64, 0.0_f64, 0.0_f64);
     let mut sign = 0.0;
     for x in ends {
         let along = rev.z.dot(x - rev.o);
@@ -107,9 +131,12 @@ fn side(surface: &Surface, p: Point3, n: Vec3, ends: [Point3; 2]) -> Option<(f64
         sign = a.signum();
         a_lo = a_lo.min(a.abs());
         a_hi = a_hi.max(a.abs());
+        let [sh, sa, sb] = end_slack(&rev, along, rho, size, ne, nf);
+        slack_h = slack_h.max(sh);
+        slack_a = slack_a.max(sa);
+        slack_b = slack_b.max(sb);
     }
-    let slack = gamma(32) * size;
-    let (h0, b, a_lo, a_hi) = (h0 + slack, b + slack, a_lo - slack, a_hi + slack);
+    let (h0, b, a_lo, a_hi) = (h0 + slack_h, b + slack_b, a_lo - slack_a, a_hi + slack_a);
     if a_lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
         return None;
     }
@@ -245,5 +272,78 @@ mod tests {
         let f = Frame::new(p, n, Vec3::new(1.0, 0.0, 0.0)).unwrap();
         let plane = Surface::Plane(scx_surface::Plane::new(f));
         assert!(side(&plane, p, n, ends).is_none());
+    }
+
+    /// PF3412: a steep cone (radius 1000, slope -1000) read near its apex, where the radius law
+    /// `r + k v` cancels two terms of size 1000 against each other while every coordinate is
+    /// about 1 (the plane's normal is nearly square to the radial direction there, so the radius
+    /// error shows little in the distance). The band must cover the rounding of the ruling's
+    /// points, checked against the exact distance of the same points (an expansion sum) from the plane.
+    #[test]
+    fn the_band_covers_the_rounding_of_a_radius_that_cancels() {
+        use scx_num::expansion::Expansion;
+
+        let f = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let cone = Cone::new(
+            f,
+            Length::from_mm(1000.0),
+            -scx_num::fmath::atan(1000.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let (r, k) = (cone.radius().mm(), cone.slope());
+        let surface = Surface::Cone(cone);
+        let rho = |v: f64| r + k * v;
+        let mut worst: f64 = 0.0;
+        let mut checked = 0;
+        for i in 0..400 {
+            let (v0, v1) = (0.999 + 1e-7 * f64::from(i), 0.9992 + 1e-7 * f64::from(i));
+            let ends = [Point3::new(rho(v0), 0.0, v0), Point3::new(rho(v1), 0.0, v1)];
+            let p = Point3::new(0.5 * (ends[0].x + ends[1].x), 0.0, 0.5 * (v0 + v1));
+            let d = (ends[1] - ends[0]).normalized().unwrap().as_vec();
+            let n = Vec3::new(d.z, 0.0, -d.x);
+            let Some((_, band)) = side(&surface, p, n, ends) else {
+                continue;
+            };
+            checked += 1;
+            // The exact distance of the ruling's true points `(r + k v, 0, v)` from the plane.
+            let exact = |v: f64| {
+                let radius = Expansion::of(r).add(&Expansion::of(k).mul(&Expansion::of(v)));
+                let x = radius.sub(&Expansion::of(p.x)).mul(&Expansion::of(n.x));
+                let z = Expansion::difference(v, p.z).mul(&Expansion::of(n.z));
+                x.add(&z).enclosure().mag()
+            };
+            let truth = exact(v0).max(exact(v1));
+            worst = worst.max(truth);
+            assert!(
+                band >= truth,
+                "{i}: band {band} under the exact distance {truth}"
+            );
+        }
+        assert!(checked > 100 && worst > 1e-17, "{checked} {worst}");
+    }
+
+    /// PF3412 review: each of the `h0`, `A` and `B` allowances is at least the coordinates'
+    /// share `gamma(32) size` they had before the radius terms were added, on a cylinder
+    /// (`k = 0`, small `r`, where the radius share is nearly nil) and on the cone.
+    #[test]
+    fn every_slack_keeps_the_coordinate_share() {
+        for surface in [cylinder(1.0), cone().0] {
+            let rev = Revolved::of(&surface).unwrap();
+            for size in [1.0, 6.0, 1e3] {
+                for (ne, nf) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.6, 0.8)] {
+                    let old = gamma(32) * size;
+                    let got = end_slack(&rev, 1.5, 2.0, size, ne, nf);
+                    for (i, g) in got.into_iter().enumerate() {
+                        assert!(g >= old, "{i}: {g} under the old {old} ({size} {ne} {nf})");
+                    }
+                }
+            }
+        }
     }
 }

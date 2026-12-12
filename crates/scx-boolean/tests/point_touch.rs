@@ -200,3 +200,116 @@ fn a_cylinder_resting_on_a_blocks_top_at_one_rim_point_keeps_one_side_otherwise(
         }
     }
 }
+
+/// PF3366 / PF3382 (touch-review-1): steeper leans, and lifts a hair over the top or within
+/// the coincidence under it. The top's section of the wall is an ellipse tangent to the rim at
+/// the vertex, passing outside the rim by about `s^2 / (2 a R)` along the top, so within the
+/// allowance for up to `1.4e-3` from the vertex (a = 0.1): the Full check found the shells
+/// touching there (`ShellsTouch`), though the ellipse on the wall lies past the rim's plane,
+/// off the wall's face, the whole way. The pin's check passes these. Now Full clean.
+#[test]
+fn a_leaning_cylinder_resting_a_hair_over_or_on_the_top_unites_clean() {
+    let bx = top_block();
+    for (a, lift) in [
+        (1e-1, 1e-12),
+        (1e-1, 1e-9),
+        (1e-1, -1e-12),
+        (1e-3, 0.0),
+        (1e-3, 1e-12),
+        (1e-3, 1e-9),
+        (1e-5, 1e-12),
+        (0.5, 1e-9),
+        (0.5, 1e-6),
+    ] {
+        let c = leaning(a, lift);
+        let want = 4000.0 + PI * R * R * 10.0 * scx_num::fmath::hypot(a, 1.0);
+        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
+            let tag = format!("a {a:e} lift {lift:e} {order}");
+            let done = boolean(
+                x,
+                y,
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let b = &done.body;
+            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
+            assert!(done.report.warnings.is_empty(), "{tag}");
+            assert!(b.removed().is_empty(), "{tag}");
+            assert_eq!(
+                [b.faces().len(), b.edges().len(), b.vertices().count()],
+                [9, 17, 11],
+                "{tag}"
+            );
+            let v = volume(b);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
+            full_clean(b, &tag);
+        }
+    }
+}
+
+/// PF3411 (12-12 point-touch ruling): the rim dipping under the top by less than the
+/// coincidence (`1e-9`, `1e-6`) is an exact touch, built as the touch at one vertex, but it
+/// touches over a lens: the rim crosses the top `sqrt(2 r d)` either side of the point
+/// (`6.3e-5` at `1e-9`, `2e-3` at `1e-6`) and the wall runs past it `d / a` along. The lone
+/// vertex held only its own zone, and the Full check found the shells touching (or the faces
+/// crossing) at the dip's crossings, outside it. The vertex now records the lens's extent:
+/// two solids, the pin's counts, no warning or removal, Full clean.
+#[test]
+fn a_rim_dipping_under_the_top_inside_the_coincidence_holds_the_lens_at_its_vertex() {
+    let bx = top_block();
+    for (a, lift) in [
+        (1e-1, -1e-9),
+        (1e-3, -1e-9),
+        (0.5, -1e-9),
+        (1e-1, -1e-6),
+        (0.5, -1e-6),
+    ] {
+        let c = leaning(a, lift);
+        let want = 4000.0 + PI * R * R * 10.0 * scx_num::fmath::hypot(a, 1.0);
+        let d = -lift;
+        let half_chord = (2.0 * R * d).sqrt();
+        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
+            let tag = format!("a {a:e} lift {lift:e} {order}");
+            let done = boolean(
+                x,
+                y,
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let b = &done.body;
+            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
+            assert!(done.report.warnings.is_empty(), "{tag}");
+            assert!(b.removed().is_empty(), "{tag}");
+            assert_eq!(
+                [b.faces().len(), b.edges().len(), b.vertices().count()],
+                [9, 17, 11],
+                "{tag}"
+            );
+            let v = volume(b);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
+            let lone: Vec<_> = b
+                .edges()
+                .filter(|e| e.start().id() == e.end().id() && e.fins().len() == 1)
+                .collect();
+            assert_eq!(lone.len(), 1, "{tag}");
+            // the vertex holds the lens: at least the half-chord, within the capture distance
+            let held = lone[0]
+                .start()
+                .accuracy()
+                .map_or(0.0, |r| r.acc.length().mm());
+            assert!(
+                held >= half_chord && held <= 0.01,
+                "{tag}: {held} against the half-chord {half_chord}"
+            );
+            full_clean(b, &tag);
+        }
+    }
+}

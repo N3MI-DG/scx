@@ -1300,6 +1300,13 @@ fn record_bridged(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
+    // An empty result stands nowhere: a bridge moved none of it, and no strip of it was
+    // dropped (PF3379: an Intersect of a probe whose top stands 6e-6 under a bore's end
+    // ledge, the bore's end circle bridged across the probe's top face's box; the exact
+    // intersection is empty, the probe parted from the hub by less than the resolution).
+    if m.draft.faces().next().is_none() {
+        return Ok(());
+    }
     let zone = doc.resolution().zone().mm();
     let mut at: BTreeMap<EdgeId, f64> = BTreeMap::new();
     for (pieces, gap, point) in &m.bridged {

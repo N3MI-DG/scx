@@ -347,8 +347,8 @@ pub(crate) fn hollow_dropped(
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
-    let (_, other) =
-        source_offset(body, opened, dropped, thickness, cx).map_err(|e| wall(e, thickness))?;
+    let (_, other) = source_offset(body, opened, dropped, thickness, cx)
+        .map_err(|e| wall(e, thickness, body))?;
     let work = other.report.work;
     by_boolean(body, &other, opened, thickness.mm(), work, cx)
 }

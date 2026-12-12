@@ -195,14 +195,25 @@ fn a_ball_offset_to_its_centre_leaves_no_solid() {
 }
 
 #[test]
-fn a_ball_shelled_by_its_radius_is_refused() {
+fn a_ball_shelled_by_its_radius_is_the_ball_with_a_warning() {
     // A wall as thick as the radius leaves a cavity of no volume, with no face open: the
-    // wall is refused, as the pin's room test refuses it (PF1439).
+    // cavity is thinner than the resolution and gone (the owner's 12-12 ruling, row PF3289),
+    // the ball returned as it was with a `CavityGone` warning on its solid region. The pin
+    // refuses it (`NoRoom`, PF1439), as scx did before.
     let b = ball();
-    let got = with_cx(|cx| shell(&b, &[], mm(-10.0), Join::Extend, cx));
-    assert!(
-        matches!(got, Err(OffsetError::WallTooThin { .. })),
-        "{:?}",
-        got.map(|d| d.body.faces().count())
+    let done = with_cx(|cx| shell(&b, &[], mm(-10.0), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let region = b
+        .regions()
+        .find(|r| r.is_solid())
+        .map(scx_brep::Region::id)
+        .unwrap();
+    assert_eq!(
+        done.report.warnings,
+        [scx_brep::op::Warning {
+            entity: scx_brep::Entity::Region(region),
+            kind: scx_brep::op::WarningKind::CavityGone,
+        }]
     );
+    assert_eq!(done.body.faces().count(), 1);
 }

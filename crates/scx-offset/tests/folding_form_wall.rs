@@ -35,7 +35,9 @@ fn shelled(by: f64) -> Result<Brep, OffsetError> {
 }
 
 /// SolidCraft's first ask: 12 mm inward is more than the wall's room, the least radius of
-/// curvature on the inward side of face 0 (the pin's room, 7.184398, too).
+/// curvature on the inward side of face 0 (the pin's room, 7.184398, too). A fold's room is
+/// the wall at which it folds, an upper bound on any wall that builds (PF3342), unshifted: only
+/// a collapsing face's room is shifted by two zones (PF3061).
 #[test]
 fn twelve_millimetres_in_is_too_thin_a_wall() {
     let e = shelled(-12.0).unwrap_err();
@@ -70,7 +72,8 @@ fn ninety_five_hundredths_of_the_room_is_refused_where_the_continuation_turns_ba
 
 /// Walls between the fold's room and 2.7: the same cause at 5.0 (the wall is under the room,
 /// so not `WallTooThin`, which names a wall at or past it), the room's own upper bound at
-/// 7.3, and a wall that builds at 2.0, a solid of volume 6531.271.
+/// 7.3 (face 0's fold, 7.184398, unshifted: PF3342), and a wall that builds at
+/// 2.0, a solid of volume 6531.271.
 #[test]
 fn the_room_bounds_the_walls_that_build_and_the_cause_past_it_is_named() {
     let e = shelled(-7.3).unwrap_err();
