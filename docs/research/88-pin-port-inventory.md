@@ -94477,3 +94477,60 @@ and 266.6M; the gap to the pin is SD383's, not chased here.
 
 Check lines: sampled: none. retries: none. pin-shape: none. solidcore bugs: none (the pin builds
 every tilt exactly).
+
+## PF2995 mirrored tilt band as built (12-12, line-join-13): -0.7 to -0.86 built
+
+line-join-12 left the mirrored band refused: two pins tilted about x by -0.7 to -0.86 and
+unioned in turn into the block were `Defect(Seeds)` in the second union (18 of the 104 sweep
+runs), where main (four fins) and the pin (exact, Full-clean) build.
+
+Cause (a dump of the second union's components and seeds at -0.7). Mirrored, the second pin
+is the one whose crevice side faces down, and the two crevice walls end on different curves at
+the block's bottom: pin 1's wall at its own rim, pin 2's wall at its own section of the bottom
+(1.3 zones apart; pin 1's rim lies on pin 2's wall above that section, so it cuts pin 2's
+wall outside the crevice). At +t the order is the other way and both walls end at pin 1's rim.
+The walls are therefore no strip (`strips` wants both pieces bounded by the same edges) and
+were classified by seeds: pin 2's section of the bottom read pin 2's wall out of the first
+operand (its points lie in the crevice's void, within the zone of pin 1's wall) and the mouth
+line read it in. The lens ordering and the crevice roof were not involved (the roof runs after
+classify; the lens rule fired only on the block's face, rightly).
+
+Fix (`classify::mouth_walls`, `FaceFace::crevices`). Stage 4 now records which opened pairs
+close a union's crevice (the mouth's `Pinched::Crevice`, carried on `Answer::Opened`), apart
+from a subtraction's wall. Before the seeds, each piece of a crevice's pair that one of the
+pair's mouth lines bounds is read by its inside point: where the point lies on the pair's
+other face, it is one place with it (`lies_on`, `Class::On`), as the fallback already reads a
+piece inside a mouth (PF2787). Pin 2's wall and pin 1's wall become the crevice's walls; the
+slivers of pin 2's wall between its section and pin 1's rim (above the bottom) seed In, and the
+block's face between the feet and the touch goes as the roof (line-join-12's rule, unchanged).
+A first cut that read every opened pair (walls too) broke three subtraction tests of the
+scx-boolean program (`Defect(Build)`: a hole's flat end touching a bore, a ball within the zone
+of a block's face, a wall thinned to the resolution at a touch), whose pieces between the lines
+are the wall the selection leaves out by their seeds; so only crevices are read.
+
+Sweep 0.5-1.0 step 0.02, mirrored and operand-swapped (104 runs, scx-boolean test binary):
+- all 104 one solid, two fins, Full-clean; volume against the closed form
+  (`tilted_pin_below`) +4.6e-10 to +7.4e-10, each within its recorded closed-crevice bound
+  (2.05e-9 to 2.26e-9).
+- the 86 runs line-join-12 built give bit-identical volumes; -0.7 to -0.86 (18) now build
+  (+6.9e-10 to +7.4e-10, as their +t twins).
+The test runs -0.5, -0.7, -0.76, -0.8 and -0.86 as well.
+
+Costs (instructions:u, op only: the second union, run minus load, best of 3, one pinned core,
+one host; scx test binaries with debug assertions off; the pin's release probe, one call per
+process, volume and check skipped):
+
+| case | main | line-join-12 | branch | pin |
+|---|---|---|---|---|
+| tilt-x -0.8 | 4.57M (four fins) | 25.45M (Defect(Seeds)) | 31.93M (0.27x the pin) | 118.7M |
+| tilt-x -0.7 | 4.59M (four fins) | 24.62M (Defect(Seeds)) | 31.12M (0.27x the pin) | 115.7M |
+| tilt-x 0.5 | 4.29M (four fins) | 263.89M | 264.84M (+0.36%; 2.21x the pin) | 120.1M |
+| tilt-x 0.8 | 4.32M (four fins) | 265.31M | 266.30M (+0.37%; 2.20x the pin) | 121.0M |
+| tilt-x 0.9 | 5.10M (two fins, no crevice) | 266.44M | 267.89M (+0.54%; 2.30x the pin) | 116.6M |
+
+The added work is `mouth_walls`' inside point and point query per mouth-bounded piece of a
+crevice's pair (about 1M a union here; `// perf:` at the site). The +t band's gap to the pin is
+SD383's, not chased; the mirrored band costs a quarter of the +t band.
+
+Check lines: sampled: none. retries: none. slow-downs: +0.36% to +0.54% on the +t band (above),
+declared. pin-shape: none. solidcore bugs: none (the pin builds every tilt exactly).
