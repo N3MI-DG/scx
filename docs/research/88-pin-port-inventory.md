@@ -98511,3 +98511,13 @@ clean or main's Defect; -1.4e-5 TightArc); `a_turning_vertex_records_its_reach_o
 block now -1.2e-5 / -1.4e-5 (under the zone snaps). retries: none (the route is chosen from both reaches, read before
 any wall). slow-downs: one extra comparison per turning place; snapped cases run main's route; not measured with
 perf (time box). sampled: none. pin-shape: none. solidcore bugs: none.
+
+**Superseded after rebasing onto main (12-06).** Main's PF3274/PF3345 make a lone bend's band the zone, so a
+circle short of the axis by the zone or more keeps off it. The 12-12 TightArc acceptance at -1.4e-5 (the ruled
+far-frame R100 r5 case) and the TightArc block at -1.2e-5 / -1.4e-5 are superseded: these cases build as the exact
+ring torus, Full clean, with Pappus' volume `theta pi r^2 (r - e)` to 1e-12 (tests re-expected). A circle past a
+lone bend's axis by 1.2e-5 / 1.4e-5 at a bend of 0.3 builds Full clean (one solid), and its volume counts the lens
+once (Pappus plus `2 theta` times the lens's moment about the axis). At a quarter and three quarters, main's sides
+union stops with `Unsupported(CornerJoin(SsiPair))` on the axis, which stays a refusal (PF3544). Main's own
+behaviour, the same with or without bend-touch-7: the TAU-0.01 bend is VerticesWithinCoincidence at -1.4e-5 and
+NeedsFit at -1e-5 (PF3540), and the half turn in the moved frame leaves one cap LoopsCross undecided (PF3541).
