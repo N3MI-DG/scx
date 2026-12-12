@@ -1030,11 +1030,17 @@ impl fmt::Display for GeomError {
                 "the rail along the edge that runs out does not cross its support's edge \
                  on the end face (row BL35)"
             ),
-            Self::Grazes { gap, fits, .. } => write!(
+            Self::Grazes { gap, fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the end face's edge comes within {gap:e} mm of the rail along the edge \
                  without reaching it, too close for the round's end cap to have any \
                  thickness: a radius below {fits:e} mm reaches it"
+            ),
+            Self::Grazes { gap, .. } => write!(
+                f,
+                "the end face's edge comes within {gap:e} mm of the rail along the edge \
+                 without reaching it, too close for the round's end cap to have any \
+                 thickness; no size shown to build is named"
             ),
             Self::RailPastEndFace { .. } => f.write_str(
                 "a rail of the round reaches the end face from its far side: the round runs \
