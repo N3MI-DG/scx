@@ -99,7 +99,7 @@ fn refit_within(
     };
     let uv: [&NurbsCurve<2>; 2] = [na, nb];
     let d = curve.domain();
-    let (kept, held) = kept_spans(curve, uv, walls, tol).unwrap_or_default();
+    let (kept, held) = kept_spans(curve, uv, walls, surfaces, tol).unwrap_or_default();
     // The pieces between the kept spans, each re-traced; a piece's end at a kept span is
     // fixed there.
     let mut spans: Vec<Span3> = Vec::new();
@@ -161,12 +161,14 @@ fn refit_within(
 /// points of one entry, its Bezier points, in order; and the largest bound of those kept. A
 /// span proved only looser than the bar is re-traced as any other (decided from its proved
 /// bound, before any re-trace). A point is at a knot where it is the curve's point there to
-/// the rounding of the points' size. `None` where the curve's spans cannot be read (none
-/// kept: the whole is re-traced).
+/// the rounding of the points' size. A span whose end borders a re-traced piece is kept only
+/// where that end is within the bar by the samples' measure ([`sample_deviation`]). `None`
+/// where the curve's spans cannot be read (none kept: the whole is re-traced).
 fn kept_spans(
     curve: &NurbsCurve<3>,
     uv: [&NurbsCurve<2>; 2],
     walls: &[([Point3; 2], f64)],
+    surfaces: [&Surface; 2],
     tol: f64,
 ) -> Option<(Vec<Span3>, f64)> {
     if walls.is_empty() {
@@ -187,7 +189,6 @@ fn kept_spans(
         Some([a.0, b.0, c.0, d.0])
     };
     let mut kept = Vec::new();
-    let mut held = 0.0_f64;
     for (i, w) in breaks.windows(2).enumerate() {
         let (&[from, to], Some(s), Some(a), Some(b)) = (w, b3.get(i), ba.get(i), bb.get(i)) else {
             continue;
@@ -209,15 +210,52 @@ fn kept_spans(
         let (Some(ua), Some(ub)) = (polys(a), polys(b)) else {
             continue;
         };
-        held = held.max(bound);
-        kept.push(Span3 {
-            from,
-            to,
-            space: [q0.0, q1.0, q2.0, q3.0],
-            uv: (ua, ub),
-        });
+        kept.push((
+            Span3 {
+                from,
+                to,
+                space: [q0.0, q1.0, q2.0, q3.0],
+                uv: (ua, ub),
+            },
+            bound,
+        ));
     }
-    Some((kept, held))
+    // A re-traced piece ends exactly at a kept span's end, so that end must pass the measure
+    // the piece is judged by: a strip span split at wall points ends at points within the
+    // coincidence of both walls, which may stand past the bar from the crossing the samples
+    // solve for, and a piece ending there never passes however it is halved (ruling 12-12
+    // after wedge-open-10 (c)). A kept span whose end borders a re-traced piece and is past
+    // the bar there is not kept (decided from its end, before any re-trace); the next span
+    // in is then read the same way.
+    let d = curve.domain();
+    let past = |k: &Span3, at_start: bool| {
+        let ([p0, .., p3], [a0, .., a3], [b0, .., b3]) = (k.space, k.uv.0, k.uv.1);
+        let (p, a, b) = if at_start { (p0, a0, b0) } else { (p3, a3, b3) };
+        let uv = [Point2::new(a[0], a[1]), Point2::new(b[0], b[1])];
+        sample_deviation(Point3::new(p[0], p[1], p[2]), uv, surfaces).is_none_or(|x| x.dev > tol)
+    };
+    loop {
+        let n = kept.len();
+        let mut drop = None;
+        for (i, (k, _)) in kept.iter().enumerate() {
+            let before = i.checked_sub(1).and_then(|j| kept.get(j));
+            let starts = k.from > d.min() && before.is_none_or(|(b, _)| b.to != k.from);
+            let after = kept.get(i + 1);
+            let ends = k.to < d.max() && after.is_none_or(|(a, _)| a.from != k.to);
+            if (starts && past(k, true)) || (ends && past(k, false)) {
+                drop = Some(i);
+                break;
+            }
+        }
+        match drop {
+            Some(i) if i < n => {
+                kept.remove(i);
+            }
+            _ => break,
+        }
+    }
+    let held = kept.iter().fold(0.0_f64, |h, (_, b)| h.max(*b));
+    Some((kept.into_iter().map(|(k, _)| k).collect(), held))
 }
 
 /// What the pin's sampled span test took: the branch's sampled deviation, in mm, and the
@@ -1043,7 +1081,9 @@ pub fn sampled_deviation(
 }
 
 /// [`sampled_deviation`] on every knot span but those `skip` names (each its two knots):
-/// the spans [`refit_keeping`] keeps, whose bound is proved.
+/// the spans [`refit_keeping`] keeps, whose bound is proved. A skipped span is read only for
+/// whether the surfaces touch on it ([`touches`], at its samples and its ends): the result
+/// then owes `Owed::TangentContact` as a sampled span's would.
 fn deviation_except(
     curve: &NurbsCurve<3>,
     pcurves: &[Curve2; 2],
@@ -1070,6 +1110,15 @@ fn deviation_except(
     for w in breaks.windows(2) {
         let &[k0, k1] = w else { continue };
         if skip.contains(&[k0, k1]) {
+            // A kept span's bound is proved and its samples are not judged; but where the
+            // surfaces touch on it (its ends included: a strip span runs up to the touch
+            // node) its record owes the tangent proof all the same, as a sampled span's
+            // does. Read by the caller's net shift, which divides by the faces' angle
+            // except at a contact (ruling 12-12 after wedge-open-10 (a)).
+            for i in 0..=SPAN_SAMPLES + 1 {
+                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+                tangent |= touches([pcurves[0].point(t), pcurves[1].point(t)], surfaces)?;
+            }
             continue;
         }
         for i in 1..=SPAN_SAMPLES {
@@ -1098,6 +1147,17 @@ fn deviation_except(
             owed: Owed::TracedSpan,
         }
     })
+}
+
+/// Whether the surfaces touch at `uv` (their normals parallel, [`SAMPLED_PARALLEL`], as
+/// [`sample_deviation`] reads it). `None` where a normal is undefined.
+fn touches(uv: [Point2; 2], surfaces: [&Surface; 2]) -> Option<bool> {
+    let [sa, sb] = surfaces;
+    let [ua, ub] = uv;
+    let na = Vec3::from(sa.normal(ua, [Approach::Above; 2])?);
+    let nb = Vec3::from(sb.normal(ub, [Approach::Above; 2])?);
+    let along = na.cross(nb);
+    Some(along.dot(along) <= SAMPLED_PARALLEL)
 }
 
 /// One sample's deviation, and whether the surfaces touch there (the pin's measure alone).
