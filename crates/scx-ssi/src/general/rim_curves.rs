@@ -618,6 +618,10 @@ impl Pair<'_> {
                 over: s.over,
                 pcurves: &s.pcurves,
                 strip: (s.kind == Kind::Crossing).then_some(s.on),
+                // Inside a crossing strip the march aims at the bar its caller's refit keeps
+                // strip spans within (`Resolution::approx`, ruling 12-12 "PF3006 slice 2 strip
+                // spans above the refit bar", option (i)); outside it, its own bar (no aim).
+                aim: (s.kind == Kind::Crossing).then(|| self.res.approx().mm()),
             })
             .collect();
         let m = march(

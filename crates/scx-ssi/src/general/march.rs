@@ -721,6 +721,12 @@ pub(super) struct Along<'c> {
     /// it is (0 or 1) and the side. A walk whose section enters the curve's coincidence strip
     /// there ends on the curve ([`March::strip_end`]).
     pub(super) strip: Option<(usize, RimSide)>,
+    /// The bound the caller needs of a span proved against the walls inside that strip (in
+    /// mm; ruling 12-12 "PF3006 slice 2 strip spans above the refit bar", option (i)): such a
+    /// span proved looser is split at wall points until it is within it, as a Krawczyk bound
+    /// looser than [`March::aim`] is. Inside the strip only; the march's `aim` elsewhere.
+    /// `None`: the march's own bar there too.
+    pub(super) aim: Option<f64>,
 }
 
 /// A seed as the march uses it.
@@ -2046,11 +2052,16 @@ impl March<'_, '_> {
     /// coincidence all the way across from the curve's side, and the curve stands for the
     /// section. Sampled as the strip is (`Owed::RimStripWidth`).
     pub(super) fn strip_of(&self, uv: &[Point2; 2]) -> Option<usize> {
+        self.strip_at(uv).map(|a| a.0)
+    }
+
+    /// [`Self::strip_of`], with that curve's [`Along::aim`].
+    pub(super) fn strip_at(&self, uv: &[Point2; 2]) -> Option<(usize, Option<f64>)> {
         let surfaces = [self.side(0).s, self.side(1).s];
         self.along.iter().find_map(|a| {
             let (own, side) = a.strip?;
             let at = *uv.get(own)?;
-            strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at).map(|_| own)
+            strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at).map(|_| (own, a.aim))
         })
     }
 

@@ -698,7 +698,7 @@ impl March<'_, '_> {
                         // (`wall_vert`), chosen from where its ends lie, as its proof is.
                         let m = if short {
                             None
-                        } else if let Some(own) = self.walls_span(&a, &b_in) {
+                        } else if let Some((own, _)) = self.walls_span(&a, &b_in) {
                             self.wall_vert(&a, &b_in, own)?
                         } else {
                             self.mid_vert(&a, &b_in)?
@@ -1225,15 +1225,26 @@ impl March<'_, '_> {
         // the strip (the touch the section runs up into) is proved so too: the node's bound
         // (its error, the coincidence, plus the span's reach) holds no tighter there, and
         // the walls proof is the same enclosure of the span as away from it.
-        if self.walls_span(a, b).is_some() {
+        if let Some((_, aim)) = self.walls_span(a, b) {
             let [oa, ob] = on;
             let proved = Proved {
                 on,
                 dist: oa.max(ob),
                 def: None,
             };
-            // Looser than the caller's aim: split as a Krawczyk bound is (below).
-            if self.aim.is_some_and(|aim| proved.dist > aim) && s.depth < NODE_DEPTH {
+            // Looser than the caller's aim, or the strip's (ruling 12-12 option (i)): split
+            // as a Krawczyk bound is (below), at wall points; but only a span ending at no
+            // node (ruling 12-12 after wedge-open-10 (b)). At the touch node the span's bound
+            // is floored by the node's tangent term, which no split shrinks: such a span is
+            // left above the aim, not kept by the refit, and refitted with the rest of its
+            // branch.
+            // perf: the strip's aim adds wall-point splits to the strip spans of a rim
+            // curves' march (PF3006; counts in docs/research/88 PF3006 slice 2).
+            if s.depth < NODE_DEPTH
+                && a.node.is_none()
+                && b.node.is_none()
+                && aim.is_some_and(|aim| proved.dist > aim)
+            {
                 return Verdict::Split {
                     conceded: Some(proved),
                     stuck: false,
@@ -1587,9 +1598,16 @@ impl March<'_, '_> {
     /// "march into a crossing strip" and "PF3006 slice 2 (wedge-open-7 question)"): both ends
     /// lie in a crossing curve's coincidence strip ([`March::strip_of`]), a node end (the
     /// touch the section runs up into) included. The own wall of `a`'s strip.
-    fn walls_span(&self, a: &Vert, b: &Vert) -> Option<usize> {
-        let own = self.strip_of(&a.uv)?;
-        self.strip_of(&b.uv).map(|_| own)
+    /// With the bound the caller needs of the span there: the tighter of the march's aim and
+    /// the strips' ([`super::Along::aim`]).
+    fn walls_span(&self, a: &Vert, b: &Vert) -> Option<(usize, Option<f64>)> {
+        let (own, at_a) = self.strip_at(&a.uv)?;
+        let (_, at_b) = self.strip_at(&b.uv)?;
+        let aim = [self.aim, at_a, at_b]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min);
+        Some((own, aim))
     }
 
     /// The vertex a span proved against the walls ([`Self::walls_span`], own wall `own`) is
