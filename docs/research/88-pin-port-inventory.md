@@ -96929,3 +96929,83 @@ pieces, over the zone), so these walls, under the resolution, were built with no
   the axis has no bend. No test removed. The pin has no test of this (it has no guard).
 - retries: none. slow-downs: one `contact_bend` per straight contact with a wall reading (a few dozen flops, closed
   forms; not measured as an op count). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3415 to PF3418 as built (12-06, shell-gone-1): the shell's up-front cavity certificates widened
+
+`scx_offset::shell::cavity_gone` decides a rod's cavity before any offset (PF3289). It now reads:
+
+- **a cylinder in several faces** (PF3416): every non-plane face on one cylinder (radii equal and
+  one axis, decided exactly with `cross_is_zero`), each holding the material inside, every edge on
+  one of them. An extrude of two arcs is a rod: under the zone gone with the warning, the band
+  refused naming the room. Before, open came back whole with no warning (a silent drop up to two
+  zones across), closed was `NoSolid`, and far off r 0.3 at one zone it built a body Full could not
+  decide (`LoopsCross`).
+- **a ball** (PF3417): every face on one sphere, material inside, closed. The cavity is the ball
+  of radius r - |t|: a diameter under the zone is gone (`CavityGone` on the solid region, as
+  main already names it at a wall of the radius); at or above the zone across it is left to the
+  offset, which builds it as main does (no band for the ball: shell-review-1 FIX 1). Before:
+  `TopologyChanges` under half a zone of radius.
+- **a rod with rounded ends** (PF3417): where the wall drops rounds from the cavity's source
+  (`crate::drop`), `hollow_dropped` decides on the source (the sharp rod), answering for the body.
+  The deletion is shared with the source's offset (no second delete). Before: `ClosesBand` under
+  half a zone, `TopologyChanges` to one zone.
+- **square ends** (PF3415, PF3418): with every plane face square to the axis the cavity is a
+  cylinder of radius r - |t| and length `len` between the ends (closed ends moved in by |t|).
+  A wall leaving no such cylinder (past the radius or past where the end walls meet) is refused
+  `WallTooThin` naming the room of the lesser of the radius and the walls' meeting (face `None`
+  where the meeting sets it, as for a convex body of planes); `len` under the zone is gone as
+  where walls meet (`ShellWallsMeet` / `CavityGone` on the region). `len` is read in floats
+  (within rounding, as the convex reach's thickness), the radial test stays exact.
+
+Disc r 1, h 0.5 (truth and pin):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| closed, w 2 | WallTooThin room 0.99998 (does not build) | WallTooThin room 0.24998, face None | WallLeavesNoRoom deepest 0.25 |
+| closed, w 0.3 / 1 - 0.7 zone | NoSolid | WallTooThin room 0.24998 | WallLeavesNoRoom deepest 0.25 |
+| closed, room 0.24998 | - | builds, exact (pi (1-w)^2 (0.5-2w)) | refused (needs 0.25003, the pin's 5 tol) |
+| open, w 0.6 / 0.999985 | the disc back, no warning | WallTooThin room 0.49998 | WallLeavesNoRoom deepest 0.4999998 |
+| open, room 0.49998 | - | builds, exact (pi (1-w)^2 (0.5-w)) | refused (needs 0.50003) |
+| open, w 0.5 - 0.4 zone | not probed | gone, ShellWallsMeet on the top | refused (WallLeavesNoRoom) |
+
+Ball r 10 at the origin and r 0.37 at (400, 3, -77) and (1000, -700, 300), closed: pin refuses
+`WallLeavesNoRoom` for every wall from r - 2 zone to r - 0.3 zone (its 5 tol margin). scx: under
+the zone gone; at 0.51 / 0.75 / 0.99 / 2 zone of radius built, Extend and Round, as on main (two
+faces, two shells, Full clean, the closed form 4/3 pi (r^3 - (r-w)^3)). A first cut refused
+0.51-0.99 zone naming the room r - 2 zone; shell-review-1 FIX 1 found main builds those, so the
+ball's band arm was removed.
+
+FIX 1 costs (instructions:u, one pinned core, best of 3, op minus a load-only run, test profile with
+debug assertions on, one host; the pin release, op only, refused so no check):
+
+| ball, closed, cavity 0.75 zone | main | branch | pin |
+|---|---|---|---|
+| r 10 at origin, Extend | 4M built | 4M built | 513M refused |
+| r 10 at origin, Round | 6M built | 6M built | - |
+| r 0.37 at (400, 3, -77) | 4M built | 4M built | 419M refused |
+| r 0.37 at (1000, -700, 300) | 4M built | 4M built | 420M refused |
+| r 10, cavity 0.3 zone (gone) | 14M refused | 0M gone | - |
+
+Tests: `scx-offset` `shell_cavity_certs::{a_cylinder_in_two_faces_is_read_as_one_rod,
+a_ball_s_cavity_under_the_zone_is_gone, a_rounded_rod_s_cavity_under_the_zone_is_gone,
+a_disc_names_the_room_its_end_walls_leave}`. Removed:
+`sc_b11_shells::a_disc_whose_end_walls_meet_is_not_refused_as_a_rod_too_thin` (it pinned main's
+`NoSolid` closed and the disc back unchanged with no warning open, at w 1 - 0.7 zone; both are
+now the named room, on purpose; the case is in `a_disc_names_the_room_its_end_walls_leave`).
+Re-expected: `offset_shell::a_round_ending_on_the_opening_drops_out_past_the_wall`'s closed wall
+2.5 on the rounded puck (r 6, h 4): `TopologyChanges` -> `WallTooThin { face: None, room 2 - 2 zone }`,
+the room asserted to build to the closed form pi 36 4 - 2 cut - pi (6-w)^2 (4-2w).
+
+Knife edges: exactly half a zone and one zone of cavity radius are decided by the float of
+r - w; at one zone a hair over, far off (two-face rod r 0.3 at (500, -300)), the cavity is
+dropped silently on main and branch alike (the band's upper edge; PF3398's band).
+
+Not done: PF3417's slanted rod open Round under half a zone (`ClosesBand`): the rounded cavity
+beside a slanted open face is not within r - |t| of the axis (beside the face it reaches about
+sqrt(r zone) out), so the rod certificate does not hold there and its thickness needs its own
+bound; left open.
+
+retries: none. slow-downs: none expected (closed-form reads per face before any offset; the
+dropped route's delete is shared, not repeated); cases that now refuse or go up front skip the
+offset. sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses every case here
+with its 5 tol margin; scx builds the room).
