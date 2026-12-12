@@ -97413,3 +97413,15 @@ present; `a_callers_not_certified_line_does_not_hide_the_writers`;
 vertices, 3+ lines, each at most 256, both writers read back); `scx-iges/tests/iges.rs`
 `a_sampled_body_is_written_and_marked_in_the_start_section` (block and sphere, pole included;
 certified block start section unchanged). Removed: none.
+
+Cost (a 60 x 60 x 5 plate cut by a 5 x 5 grid of holes, written whole; instructions:u, one
+pinned core, best of 3, 20 writes less 0 writes, test profile, main aa8a0151 vs this
+branch): IGES write 17.481M -> 17.526M per write (+0.26%, the `mark_body` walk over the
+body's edges and vertices, which main's IGES writer did not do); STEP write 193.345M ->
+193.386M (+0.02%; this branch also carries area-export-prov-1). scx-cadir not re-measured: its
+walk is the one area-export-prov-1 measured (+0.6%), now over all edges and vertices instead
+of the written ones (the same sets but for pole edges). The pin's writers count no provenance;
+the pin's own IGES/STEP export was not measured on this case.
+
+retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
+pin-shape: none. solidcore bugs: none.
