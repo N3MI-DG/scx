@@ -97599,3 +97599,47 @@ the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
+## PF3524 as built (12-06)
+
+order-review-4 follow-up 2: a NURBS end face whose reach (`Reach::Within`, the face's own extent
+along the edge, read from its box) reads too far no longer builds a wrong body. The route was in
+`on_edge::cut_strip`: a reach far enough to leave no room for the end's own part (`own_parts`
+`None`) sent the whole strip to be cut by the end's surface, which on the floor round's
+whole-turn NURBS image crosses the strip a second time behind the round; the kept lump ended
+there, a Full-clean body 43437.088476 (10 faces) against the pin's and the analytic twin's
+43495.089917 (8 faces).
+
+Built: `cut_strip` now keeps a strip only when every face on such an end's surface is that end's
+own crossing (`on_end_faces`): one of its vertices is at one of the edge's end points, within the
+resolution's accuracy (the cut of the strip's corner line, the edge itself, at the end). A
+crossing elsewhere along the strip has no such vertex and the strip goes to the routed path. The
+test does not read the reach, so any sound reach, however loose, gives the right strip or none.
+It replaces the parts' margin test (a kept face's span along the edge against the reach window,
+itself read from the same reach). It is not a trim test: the true crossing's face may lie on the
+end's surface continued past the face's trim (where the strip stands proud of it), as the analytic
+twin's does (`curve_lies_on_face` read `OutsideTrim` there, so that test was dropped).
+`section_of` is the region's section, split out of `region` for the unit test.
+
+Sweep (order-review-4's `or4_nurbs_sweep`, 168 runs, probe only, not merged): frame on, branch
+identical to main line for line (141 pin volume Full clean, 2 refused, 25 floor round refused).
+Frame off (span_along's NURBS frame switched off, main 78 right, 19 wrong, 45 refused): branch 78
+right, 0 wrong, the 19 refused; 0 right -> refused.
+
+Tests: `on_edge::tests::a_strip_ending_on_a_nurbs_face_is_never_cut_wrong_by_a_reach_read_too_far`
+(the unturned depth-50 body: the true reach's strip, then the reach loosened to 2 x the depth,
+where the unchecked strip is shown to be the wrong one and the checked one is refused, and to
+1.25..5 x the true reach, each the true strip's volume or none). Re-commented:
+`roll_end_off_face::a_notch_round_past_a_low_floor_round_reaching_into_its_face_is_refused_floor_first`
+(the guard is now `on_end_faces`). None removed.
+
+Not done, PF3525 (the 2 far-offset t=120 refusals): the strip is cut right (both parts, one lump);
+the refusal is the final union in `region`, `scx_boolean::boolean` refusing
+`Unsupported(Nurbs { operand: Operand(1), at: Edge(30), site: AfterFoot })` (a stage-4 defect
+after a foot on the strip's curved NURBS edge; raised at faceface.rs's `AfterFoot` site, not
+`Interference::after_feet`). It is a scx-boolean NURBS-support gap, not a reach.
+
+retries: none new (the strip refused here goes to the existing RD72 routed path, `Owed::ScxRetry`,
+as every other `cut_strip` `None` does). slow-downs: not measured as op counts; the added work is
+one scan over the strip's faces on a `Within` end's surface and their edges' end points (no
+geometry calls), and it replaces a `range_along` read per part. sampled: none. pin-shape: none.
+solidcore bugs: none.
