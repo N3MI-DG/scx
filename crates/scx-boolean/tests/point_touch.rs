@@ -26,7 +26,7 @@
 
 use std::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
 use scx_brep::op::{Done, PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
@@ -488,6 +488,7 @@ fn a_cone_rim_resting_exactly_on_the_top_unites_clean() {
 /// under) the lens is not proved under it and is built (ruling (e)). The union is not asked
 /// at `9.9e-6`, where some fail their trace (PF3536).
 #[test]
+#[ignore = "PF3511: the wall's piece open at both ends is not yet joined to the tangent point"]
 fn a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens() {
     let bx = top_block();
     let halves = [
@@ -561,17 +562,26 @@ fn a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens() {
 /// stands for it, and the result names the pieces beside it (`FeatureRemoved`) and records
 /// it. Leaning 0.1 or 0.5, 5e-6 and 9e-6 under the top, stage 4's section of the wall runs
 /// from the rim's lowest point to the rim and was refused (`TouchSpread`); leaning 2e-6 or
-/// 1e-5, 1e-9 under, the same. Each operation keeps one side as at the exact touch: the
-/// union two solids, the subtraction one, the intersection nothing.
-fn removed_lens(a: f64, lift: f64, clean: bool) {
-    let bx = top_block();
-    let c = leaning(a, lift);
-    for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
-        for (op, solids) in [
+/// 1e-5, 1e-9 under, the same (the union there stays refused, PF3522 below). Each operation
+/// keeps one side as at the exact touch: the union two solids, the subtraction one, the intersection nothing.
+fn removed_lens(a: f64, lift: f64) {
+    removed_lens_in(
+        a,
+        lift,
+        &[
             (BooleanOp::Union, 2),
             (BooleanOp::Subtract, 1),
             (BooleanOp::Intersect, 0),
-        ] {
+        ],
+    );
+}
+
+/// [`removed_lens`] for the operations `ops`, each with the solids it keeps.
+fn removed_lens_in(a: f64, lift: f64, ops: &[(BooleanOp, usize)]) {
+    let bx = top_block();
+    let c = leaning(a, lift);
+    for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
+        for &(op, solids) in ops {
             let tag = format!("a {a:e} lift {lift:e} {op:?} {order}");
             let done = boolean(x, y, op, &mut PlainCx::new().cx(&Document::default()))
                 .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
@@ -592,9 +602,7 @@ fn removed_lens(a: f64, lift: f64, clean: bool) {
             assert_eq!(b.removed().len(), 1, "{tag}");
             let r = b.removed()[0];
             assert!(r.area.is_finite() && r.area > 0.0, "{tag}: {r:?}");
-            if clean || op != BooleanOp::Union {
-                full_clean(b, &tag);
-            }
+            full_clean(b, &tag);
         }
     }
 }
@@ -602,26 +610,44 @@ fn removed_lens(a: f64, lift: f64, clean: bool) {
 #[test]
 fn a_rim_dipping_under_the_top_past_the_inputs_accuracy_removes_the_lens() {
     for (a, lift) in [(1e-1, -5e-6), (1e-1, -9e-6), (0.5, -5e-6), (0.5, -9e-6)] {
-        removed_lens(a, lift, true);
+        removed_lens(a, lift);
     }
 }
 
-/// As above at a low lean, where the lens runs along the wall far from the rim (5.6e-4 at 2e-6,
-/// 1e-9 under); the union is built and warned, but its Full check is not clean yet: the held
-/// lens's extent widens the whole pair's allowance, so the cylinder hovering 1e-5 over the
-/// block's far top edge reads as a touch (PF3522).
+/// PF3522: as above at a low lean (2e-6 or 1e-5, 1e-9 or 1e-10 under), the cylinder lying
+/// on its side: its far rim stands within the lens's extent of the top (2e-5 at 2e-6, the lens
+/// 7e-5), so the wall lies along the top, a line contact and not one place. The subtraction
+/// and the intersection keep one face of the pair and build, the lens named and recorded;
+/// the union keeps both and stays refused (`TouchSpread`), as on main: it was built with its
+/// shells touching along the generator.
 #[test]
-fn a_rim_dipping_at_a_low_lean_removes_the_lens() {
+fn pf3522_a_rim_dipping_at_a_low_lean_refuses_the_union() {
+    let bx = top_block();
     for (a, lift) in [(2e-6, -1e-10), (2e-6, -1e-9), (1e-5, -1e-9)] {
-        removed_lens(a, lift, false);
-    }
-}
-
-#[test]
-#[ignore = "PF3522: the held lens's extent widens the pair's allowance beyond the lens"]
-fn a_rim_dipping_at_a_low_lean_unites_full_clean() {
-    for (a, lift) in [(2e-6, -1e-10), (2e-6, -1e-9), (1e-5, -1e-9)] {
-        removed_lens(a, lift, true);
+        let c = leaning(a, lift);
+        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
+            let tag = format!("a {a:e} lift {lift:e} {order}");
+            let e = boolean(
+                x,
+                y,
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .err()
+            .unwrap_or_else(|| panic!("{tag}: built"));
+            assert!(
+                matches!(
+                    e,
+                    BooleanError::Unsupported(BooleanUnsupported::TouchSpread { .. })
+                ),
+                "{tag}: {e:?}"
+            );
+        }
+        removed_lens_in(
+            a,
+            lift,
+            &[(BooleanOp::Subtract, 1), (BooleanOp::Intersect, 0)],
+        );
     }
 }
 

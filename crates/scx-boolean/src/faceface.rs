@@ -4044,6 +4044,50 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) -> Vec<Dip
     dips
 }
 
+/// Whether the curved face of the pair `faces` (side A's first) dips a circle edge under the
+/// pair's plane ([`touch_lens`]) and has another circle edge, not dipping, whose nearest point
+/// stands clear of the plane within the dip lens's recorded `gap` (PF3522): the vertex standing for
+/// the lens, its accuracy raised to the gap, would hold the wall along the plane, a line
+/// contact and not one place ([`crate::build`] refuses a result keeping both faces).
+/// perf: per dip lens in a result keeping both its faces, one pass over the wall's edges and a
+/// lens read per circle.
+pub(crate) fn lies_along(ops: Operands<'_>, faces: [FaceId; 2], gap: f64) -> bool {
+    let [a, b] = faces;
+    let (Some(fa), Some(fb)) = (ops.a.face(a), ops.b.face(b)) else {
+        return false;
+    };
+    let (p, plane, wall, side) = match (fa.surface(), fb.surface()) {
+        (Surface::Plane(p), _) => (p, fa, fb, Side::B),
+        (_, Surface::Plane(p)) => (p, fb, fa, Side::A),
+        _ => return false,
+    };
+    let (q, n) = (p.frame().origin(), p.frame().z().as_vec());
+    let mut clear = Vec::new();
+    for u in wall.uses() {
+        let Some(ed) = ops.of(side).edge(u.record().edge) else {
+            continue;
+        };
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = ed.shape()
+        else {
+            continue;
+        };
+        let reach = ops.coincidence(recorded(ed.accuracy()), plane.accuracy());
+        if touch_lens(ops, side, ed, c, p, reach).is_some() {
+            continue;
+        }
+        let h = |t: f64| (c.point(t) - q).dot(n);
+        let (h0, h1, h2) = (h(0.0), h(0.5 * PI), h(PI));
+        let hc = 0.5 * (h0 + h2);
+        clear.push(hc.abs() - fmath::hypot(h0 - hc, h1 - hc));
+    }
+    // Only a circle standing clear of the plane: one under it is a dip or a cut of its own
+    // (a cone wall's rims either side of a tool's side plane), not the wall lying along it.
+    clear.into_iter().any(|near| (0.0..=gap).contains(&near))
+}
+
 /// The extent of the touch the end circle `c` of a cylinder or cone wall makes with the plane
 /// `p` at its lowest point, dipping past it inside the coincidence `reach` ([`lone_lens`]),
 /// and the dip's depth less the rounding (a lower bound on it, PF3435):
@@ -6384,12 +6428,11 @@ fn crossings_depth(
                     stop,
                 ) {
                     Ok(gap) if gap.exceeds(within) == Some(false) => gap,
-                    Ok(_) => return Ok(None),
                     Err(GapError::Undecided {
                         why: Short::Stopped,
                         ..
                     }) => return Err(BooleanError::Cancelled),
-                    Err(_) => return Ok(None),
+                    Ok(_) | Err(_) => return Ok(None),
                 };
                 let d = dip_depth(
                     ops,
@@ -6579,12 +6622,11 @@ fn spread_end(
                             budget,
                             stop,
                         )?),
-                        Ok(_) => None,
                         Err(GapError::Undecided {
                             why: Short::Stopped,
                             ..
                         }) => return Err(BooleanError::Cancelled),
-                        Err(_) => None,
+                        Ok(_) | Err(_) => None,
                     },
                     None => None,
                 };

@@ -99419,3 +99419,22 @@ retries: none (the mirror is decided from the first plan's sign). slow-downs: a 
 oblique region builds its first plan for the sign only (`// perf:`). sampled: the
 `lawful_tilt` skin is under the existing `Owed::PathSkin`. pin-shape: none. solidcore bugs:
 none.
+## PF3435 + PF3522 as built (12-06, area-thin-res-11): one dip classifier, the low-lean unions held
+
+- Stage 4 classes every proved dip once (`Dip {Exact, Under, AtZone}`, `dip_depth`):
+  Exact and Under collapse onto the tangent point on lines and circles and an Under dip is
+  recorded (`DipLens`: `FeatureRemoved` warning plus a removed record); only an AtZone dip
+  takes PF3458's crossings route. The guard's sheet bounds read cylinder and cone pieces and
+  arcs, with a facing bound (slice 2).
+- PF3522: a cylinder lying on its side, its rim leaning 2e-6 or 1e-5 and 1e-9 or 1e-10 under
+  a block's top, has its far rim within the lens's extent of the top (2e-5 against a 7e-5
+  lens at 2e-6). That is a line contact, not one place. A result keeping both faces of the
+  pair (the union) would hold the wall along the top within the raised accuracy, and its
+  shells touch, so it stays refused (`TouchSpread`), as on main (`faceface::lies_along`,
+  read in `build`). The subtraction and the intersection keep one face and build, with the
+  lens named and recorded. The strip's own removal is PF3006's path and is not built here.
+- PF3511 (joining the wall's piece open at both ends to the tangent point, for a cone's rim
+  leaning 3e-4 to 1e-3) is not in this slice: built at the merge, its unions were Full-unclean
+  where main builds clean. The cone test is ignored with that reason.
+- Probe over 720 operations against main: 0 built->refused, 0 clean->unclean, 0
+  refused->built-with-findings; 24 refused->clean, each warned with a removed record.
