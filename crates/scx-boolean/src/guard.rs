@@ -2133,7 +2133,7 @@ mod tests {
         a.bend = super::line_bend(&line, t, line.point(t.mid()), &[&plane, &cyl]);
         a.depth = [Some(4e-13), Some(6.25e-8), Some(2.5e-7)];
         let bound = a.bound(5e-4);
-        assert!(bound < ZONE && bound >= 2.5e-7, "{bound:e}");
+        assert!((2.5e-7..ZONE).contains(&bound), "{bound:e}");
         // Read at its middle alone, or without a bend, it stays over the zone, as before.
         a.depth = [None, Some(6.25e-8), None];
         assert!(a.bound(5e-4) >= ZONE);
