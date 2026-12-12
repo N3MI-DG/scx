@@ -28,6 +28,8 @@
 //! loses that the new pieces came partly from the absorbed entity (`then` reads one edit
 //! as splitting before it merges); the walk keeps it.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod alive;
 mod error;
 mod fate;

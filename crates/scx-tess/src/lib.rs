@@ -33,6 +33,8 @@
 //! [`cdt::triangulate`]: points and segments in, the triangles of the region the segments
 //! bound out, with no point added (research 78 ME5, for the mesh caps of a cut).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub use scx_algo::cdt;
 pub use scx_tess_model::{
     AveragedPole, ChartFault, DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, DisplayGuide, DisplayGuidePoint,

@@ -20,6 +20,8 @@
 //! and the reads in `query`; pcurves (BR5) and `transform` (BR6) build records through
 //! [`Draft`].
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod body;
 mod boundary;
 mod brep;

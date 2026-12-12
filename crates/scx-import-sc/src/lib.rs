@@ -16,6 +16,8 @@
 //!
 //! The standard library only (86 R20): no serde, no JSON crate.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod build;
 pub mod native;
 pub mod open;

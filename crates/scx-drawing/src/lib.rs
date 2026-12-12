@@ -8,5 +8,7 @@
 //!   crossed through a circle's centre, the geometry under a drawing's breaks and centre marks
 //!   (research 86 IN1).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod line_family;
 pub mod paper_gaps;

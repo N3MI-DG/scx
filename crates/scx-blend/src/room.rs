@@ -461,7 +461,7 @@ pub(crate) fn breaks(
         let (more, _undecided) =
             scx_check::faces_cross_pairs(out, &partners, &mut share, stop).map_err(lift)?;
         // the share is at most what was left, so this charge fits
-        let _ = budget.charge(share.used());
+        budget.record(share.used());
         found.extend(more);
     }
     if !near.is_empty() {
@@ -473,7 +473,7 @@ pub(crate) fn breaks(
         let (more, _undecided) =
             scx_check::faces_cross_pairs(out, &near, &mut share, stop).map_err(lift)?;
         // the share is at most what was left, so this charge fits
-        let _ = budget.charge(share.used());
+        budget.record(share.used());
         debug_assert!(
             !more.iter().any(|f| matches!(f, Finding::FacesCross { .. })),
             "row BL28: a blend face cuts a neighbour that is not its support: {more:?}"

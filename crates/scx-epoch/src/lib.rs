@@ -35,6 +35,8 @@
 //! No kernel crate depends on this one, so the digest, which follows every kernel crate's
 //! source, rebuilds only this crate and its own dependents when one changes.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 #[cfg(test)]
 #[path = "source.rs"]
 #[allow(dead_code)] // the build script's half (`watched`) is not tested here

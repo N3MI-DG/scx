@@ -9,6 +9,8 @@
 //! the exchange readers above it can both use it. Every outcome is independent of hash order;
 //! sums run in a fixed order.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 /// A hash map with a fixed hasher: the same layout on every run and platform.
 pub(crate) type Map<K, V> = std::collections::HashMap<K, V, scx_num::hash::FixedState>;
 /// A hash set with a fixed hasher.

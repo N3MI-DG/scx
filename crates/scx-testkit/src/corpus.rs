@@ -562,11 +562,12 @@ pub fn references_tsv(
             continue;
         };
         if let Some(v) = truth_volume(&read(t)?)? {
-            let _ = writeln!(
+            writeln!(
                 out,
                 "{}\t{v}\t{} (closed form from its .truth.json)",
                 r.sha256, r.name
-            );
+            )
+            .ok();
         }
     }
     Ok(out)

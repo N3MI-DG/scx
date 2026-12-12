@@ -32,6 +32,8 @@
 //! wants a thread's numbers takes no geometry with them. A thread spec's record header `SCXT` is
 //! reserved; its record is not declared here (open in research 88, LP2-A6).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod acme;
 pub mod buttress;
 pub mod camera_filter;

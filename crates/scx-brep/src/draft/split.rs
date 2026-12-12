@@ -182,8 +182,8 @@ impl Draft {
             adj.fins = fins;
         }
         // both pieces of `edge`; the draft holds them, so neither refuses
-        let _ = self.derive(v, Origin::Edge(edge));
-        let _ = self.derive(new, Origin::Edge(edge));
+        self.derive(v, Origin::Edge(edge)).ok();
+        self.derive(new, Origin::Edge(edge)).ok();
         Ok((v, new))
     }
 }

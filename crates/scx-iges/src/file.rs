@@ -397,7 +397,7 @@ pub fn read(text: &str, max_bytes: usize) -> Result<File, IgesError> {
             // Columns 1 to 64 run on (a long string may continue on the next line).
             match p_lines.get(&l) {
                 Some(x) => {
-                    let _ = write!(s, "{x:<64}");
+                    write!(s, "{x:<64}").ok();
                 }
                 None => break,
             }

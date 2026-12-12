@@ -592,7 +592,7 @@ pub(crate) fn run_pairs(
             &mut out,
         )?;
         // A share is at most what is left, so this charge fits.
-        let _ = budget.charge(sub.used().min(share));
+        budget.record(sub.used().min(share));
     }
     Ok(out)
 }
@@ -776,7 +776,7 @@ fn read_as(
     let mut own = Budget::new(budget.remaining());
     let found = recognize_kinds(face.surface(), &over, accuracy, kinds, &mut own, stop);
     // A share is at most what is left, so this charge fits.
-    let _ = budget.charge(own.used().min(budget.remaining()));
+    budget.record(own.used().min(budget.remaining()));
     // None proved (none within the bound, or the recognition refused): not of the kind.
     match found {
         Ok(Some(r)) if r.owed.is_empty() && r.deviation.mm() <= bound => Some(r.surface),
@@ -826,7 +826,7 @@ fn on_partner(
     let mut own = Budget::new(budget.remaining());
     let proof = on_analytic(&net, &kind, tol, &mut own, stop);
     // A share is at most what is left, so this charge fits.
-    let _ = budget.charge(own.used().min(budget.remaining()));
+    budget.record(own.used().min(budget.remaining()));
     matches!(proof, Ok(Proof::Proved { bound: b }) if b.mm() <= bound)
 }
 
@@ -4069,7 +4069,7 @@ impl Pair<'_> {
         } else {
             let whole = matches!(lean, Lean::Plane(_)).then_some(n);
             let x = self.flat_bounds(*face, whole, uv, budget, stop)?;
-            let _ = cell.set(x);
+            cell.set(x).ok();
             x
         };
         let Some((sin, lift)) = found else {

@@ -543,13 +543,14 @@ fn write_ascii(facets: &[[Point3; 3]]) -> Result<Vec<u8>, StlError> {
             return Err(StlError::NotFinite { facet: i });
         }
         let n = unit_normal(t);
-        let _ = write!(
+        write!(
             s,
             "  facet normal {:e} {:e} {:e}\n    outer loop\n",
             n[0], n[1], n[2]
-        );
+        )
+        .ok();
         for p in t {
-            let _ = writeln!(s, "      vertex {:e} {:e} {:e}", p.x, p.y, p.z);
+            writeln!(s, "      vertex {:e} {:e} {:e}", p.x, p.y, p.z).ok();
         }
         s.push_str("    endloop\n  endfacet\n");
     }

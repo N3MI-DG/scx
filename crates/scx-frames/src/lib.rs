@@ -25,6 +25,8 @@
 //! path through its origin).
 
 // Comparisons written `!(x >= limit)` are meant to refuse a NaN too.
+
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 pub mod cope;

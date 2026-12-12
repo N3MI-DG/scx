@@ -31,6 +31,8 @@
 //!   motion (what make's solid sweep calls). [`View::along`] is a view fixed by its
 //!   direction alone.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod along;
 mod clip;
 mod contour;
