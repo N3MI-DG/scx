@@ -97559,3 +97559,52 @@ the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
+
+
+## PF3301 as built (12-06, sample-forks-1): sample-site fork plumbing, slice 1
+
+Research 105 rev 2 (sites-review-1 R1-R13, the 12-12 rulings). The plumbing every sample site
+forks through; one bound site converted (FitWithin), no real decision site converted (PF3302
+wires the march).
+
+- **Registry.** Every `cert/owed.rs` line carries a class: `pending` (a debt, `Basis::Sampled`;
+  110 kinds), `bound(in_place)` (BlendNet, PcurveEdgeGap), `bound(rerun)` (FitWithin,
+  OffsetFit), `decision` (MarchCert, code 194, new: PF3302's kind, pin method
+  `SurfaceIntersector::trace_curve`, `Unused:` until PF3302). The table generates
+  `Owed::pending()`, `Owed::site()`, and the `BoundSite`/`DecisionSite` enums (`ALL`,
+  `owed()`, `in_place()`); scx-num's recursion limit is 512 for the table's muncher.
+- **Basis::Decided** (record code 6, `decided`, binary and text round trip). Join order
+  Decided > Sampled > Deferred > the rest; `owes()` counts it, `decided()` / `proof()` read it.
+  `Brep::owe` places a Decided note whatever the entity owes; content, pcurve, deform and
+  `free()` treat it as owing.
+- **Forks** (scx-num `cert/fork.rs`): `Proofs::fork_decision`/`fork_bound` (+ `_when`,
+  `_noting`), the sampled arm given a `Licence<'f>` only the fork makes (HRTB brand), its value
+  `Unproved<T>` only the licence makes; results `Decision<T>`/`Estimate<T>` with private
+  `{value, sampled: Option<Mark>}`, `Decision::certain` the only public unmarked maker;
+  `Estimate::into_parts -> (T, Stamp)`, `Stamp` must_use. `MarkSampled` wraps a Cx-less sampled
+  refusal (R3). `Proofs::accepts`.
+- **Cx** (scx-brep `op.rs`): `fork_decision(_when)`, `fork_bound(_when)` note the site at body
+  level before the sampled arm runs (note on run, R1); exits `settle`, `settle_pending`/`place`,
+  `settle_err`, `settle_bound`. Memo slots carry a tag (plain / deferred / decided(owed)): a
+  decided entry is read only under Sample, and its hit notes the reader's result.
+  `WarningKind::Decided`, `op::decided`, `op::decided_warnings`, `settle` warns of them;
+  `Findings::unchecked` lists Decided under every mode.
+- **Worked example: FitWithin.** `fit_within_under` forks `BoundSite::FitWithin` gated up front
+  on a non-polynomial source; the sampled search is `within.rs`'s `mod sampled`, taking the
+  licence. `FitError` is Copy, so its `MarkSampled` is the identity, with no wrapping variant
+  (coordinator ruling): an error is not a result, and a bound site refuses as Prove, so a
+  sampled refusal carries nothing a Prove refusal does not. The deferred fit is bit for bit main's under every mode.
+- **Ledger.** `xtask sampled-ledger` parses the class (refuses a line without one), counts
+  `BoundSite::X`/`DecisionSite::X` as the kind's site, lists only `pending` kinds in the
+  Sampled tier, faults a pending kind given as a site and a site kind given as Sampled debt.
+- **Tests.** scx-num: fork tests (6) and `decided_joins_above_sampled`; scx-record
+  `decided_records_round_trip_with_their_site`; scx-brep `tests/sample_sites.rs` (constructed
+  `DecisionSite::MarchCert` twin, test code only): `a_decision_fork_marks_its_result`,
+  `a_sampled_arm_marks_the_result_whatever_its_value_does` (H1 map capture, H2 context write,
+  H3 caught refusal, placed pending), `a_cx_less_sampled_refusal_is_noted_where_it_reaches_a_context`
+  (R3), `a_decided_memo_entry_is_read_only_under_sample_and_marks_its_reader`,
+  `a_transform_keeps_the_mark`; xtask ledger tests updated for the class column. No test
+  removed.
+- **Left for slice 2** (its own branch, after this one merges): lints L1-L9,
+  `deny(clippy::let_underscore_must_use)` in library code, the main gate test (Prove makes no
+  Deferred/Decided, Sampled only of pending kinds). Export's Provenance is on main (EP2).
