@@ -117,7 +117,7 @@ pub(crate) fn straightened(
     }
     for (f, k) in &mut kept {
         for (e, _, _) in &lines {
-            let _ = k.take(*e);
+            drop(k.take(*e));
         }
         let Some(view) = draft.face(*f) else {
             return Ok(None);

@@ -99679,6 +99679,68 @@ oblique region builds its first plan for the sign only (`// perf:`). sampled: th
 `lawful_tilt` skin is under the existing `Owed::PathSkin`. pin-shape: none. solidcore bugs:
 none.
 
+## PF3301 slice 2 as built (12-06, sample-forks-2 / sample-forks-3): site lints, dropped-value deny, Prove gate
+
+Research 105 rev 2 §4 and the main gate of row PF3301. Follows slice 1 (above). No new site, no
+new Owed kind.
+
+- **Site lints** (xtask `site_lint.rs`, run by `cargo xtask lint`): syn scans of library code
+  (test code drops out as in the sampled ledger; scx-num `cert` is not scanned).
+  - L1: each `BoundSite::X` / `DecisionSite::X` is the literal site argument of exactly one
+    `fork_bound(_when)` / `fork_decision(_when)`, or of a `Proofs::accepts` (or `Sampled { site }`
+    pattern) in the function its doc's `Accepts:` line names; no `use` of a site's variants; a
+    kind with no fork says `Unused:` or is one of the landed bound kinds not converted yet
+    (`UNCONVERTED`: BlendNet, PcurveEdgeGap, OffsetFit; PF3479).
+  - L3: `samples()` asked only in scx-num `cert`, scx-brep `op.rs` and the readers of
+    `MODE_READERS` (one: scx-check `findings.rs` `checked`, the EdgeFaceGap Sample arm, to
+    become a DecisionSite fork by PF3592).
+  - L4: `Basis::Decided` built only in scx-brep `op.rs` and scx-record.
+  - L5: no wildcard arm in a library `match` over `Basis`.
+  - L6: a forked site's doc names a `Twin:` test that exists as a `#[test]` of that crate.
+  - L7: a fork's sampled arm is a closure whose body is one call into a `sampled` module.
+  - L8: every function of a `sampled` module takes `&Licence<'_>` (or is a `Sampled<'_>`
+    method); the older debt modules of that name are listed in `DEBT_MODULES`.
+  - L9: no `Proofs::Sample` / `Proofs::Defer` expression in library code outside `cert`/`op`.
+  - Dropped values: every library crate root carries
+    `#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]` (`DENY_DROP`), so a
+    `Decision` or `Stamp` is not dropped by `let _ =`.
+  - What it cannot see: a `Proofs` reached through an untyped `let`; a `match` over `Basis` is
+    one whose arms name `Basis::` variants. ledger.rs and pin_ledger.rs now share `mod_file`.
+- **L5 found an scx bug (not a pin bug).** scx-brep `op::Marks` had no `decided` field, so
+  scx-step's writer provenance never counted a `Basis::Decided` record and a body carrying one
+  exported as certified. Marks now reads `decided`, `op::decided` reads Marks (one reading,
+  PF3480), `Provenance::mark` counts it. Test scx-cadir `tests/provenance.rs`
+  `a_decided_body_exports_and_says_so` (STEP and cadir: not certified, `decided march_cert`
+  line, round trip). The other 10 wildcard `Basis` arms (op.rs x2, brep.rs, draft heal/reverse,
+  pcurve.rs, scx-blend own_splits, scx-offset thicken) name every variant; behaviour unchanged.
+- **let_underscore_must_use.** 57 library roots deny it. `Budget::record(work)` (scx-num, test
+  `a_record_counts_as_a_charge_and_the_next_charge_refuses_past_the_limit`) replaces 19
+  `let _ = budget.charge(..)` carry-backs whose refusal the next charge raises (same arithmetic:
+  saturating add of `used`). Infallible `write!`/`writeln!` into a `String` and `OnceCell::set`
+  end in `.ok()`, dropping exactly what the old `let _ =` dropped (no behaviour change, not a
+  retry: nothing is tried again); `drop(k.take(e))`;
+  the box_tree `ControlFlow` is matched on both arms; scx-surface close.rs's `fail` arm is `_`.
+- **Prove gate** (scx-difftest `tests/diff/checks.rs`): `unproved_marks` + `gated`. Under Prove,
+  `checked`/`checked_from` fail a body with a Deferred or Decided record, or a Sampled record of
+  a non-`pending` kind (`prove_made_<basis>:<record word>`); Defer and Sample are unchanged. Test
+  `a_prove_result_fails_by_a_deferred_decided_or_site_sampled_record`. This is a test gate on
+  what Prove builds, not a consumer refusing sampled results.
+- No test removed.
+- retries: none (diff checked for the shapes; each new `.ok()` replaces a `let _ =` on the
+  same call; the close.rs `_ if depth < CUTS` arm is the existing adaptive subdivision, renamed
+  only).
+- slow-downs: none added in library code (the lints and the gate run in xtask and the test
+  harness only). PF3576 (slice 1's decided scan) measured below.
+- sampled: none. pin-shape: none. solidcore bugs: none (the Decided export bug was scx's own).
+- PF3576 (slice 1's `op::decided` scan in `settle` and the check): instructions:u, P-core
+  pinned, best of 3, debug test profile, main box. scx-check `all` test program: 1075.913e9
+  with the scan vs 1075.611e9 with both scans removed (best +0.028%, median 1075.917e9 vs
+  1075.887e9 +0.003%; the three runs of one tree spread by up to 0.026%); scx-check lib tests 349.1220e9 vs 349.1192e9 (+0.0008%); scx-nurbs `fit::`
+  106.3731e9 vs 106.3731e9. Base c8e6ffae69 (before slice 1), same build: all 1075.944e9,
+  lib 349.1169e9, fit 106.3719e9. Under Defer the rig_corpus_progress digest (each checked
+  body's record bytes) is the same for slice 1 and base: 1005 bodies, equal as a multiset
+  (order varies run to run). No SD row: the scan does not show. The pin has no such scan (no
+  decided records), so there is no pin figure for this op.
 ## PF3609 as built (12-06): BattHatchCut, a fitted merged face written hole first (batt-hatch-1 slice 1)
 
 - **Case.** SolidCraft aircraft row D #478 `BattHatchCut`: `boolean(a, b, Intersect)`, `a` a 230 x 96 x 13.5 box, `b`

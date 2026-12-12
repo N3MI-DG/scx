@@ -32,8 +32,8 @@ pub struct Provenance {
     /// Bound (B) kinds: the written bodies' edges and vertices with a [`Basis::Deferred`]
     /// record, and the faces on a [`NetProof::Deferred`] net, per skipped proof.
     pub deferred: BTreeMap<Owed, usize>,
-    /// Decision (C) kinds: records decided on a sample. None is counted until scx records such
-    /// a basis (PF3301); the field is here so the API and the file lines do not change then.
+    /// Decision (C) kinds: the written bodies' edges and vertices with a [`Basis::Decided`]
+    /// record, and the nets whose estimate is Decided, per site kind.
     pub decided: BTreeMap<Owed, usize>,
     /// Export-time approximations past the resolution: a STEP face written as its net where
     /// the net's gap over it is past the file's accuracy or not known ([`Owed::ExportNetGap`],
@@ -82,11 +82,15 @@ impl Provenance {
         if let Some(o) = m.deferred {
             *self.deferred.entry(o).or_default() += 1;
         }
+        if let Some(o) = m.decided {
+            *self.decided.entry(o).or_default() += 1;
+        }
     }
 
     /// Counts the marks of every edge and vertex of `body`, written or not: a collapsed (pole)
     /// edge has no form in the file, but its record and its uses' bounds are the body's, so the
-    /// counts are [`scx_brep::op::sampled_warnings`]' and [`scx_brep::op::deferred`]'s exactly.
+    /// counts are [`scx_brep::op::sampled_warnings`]', [`scx_brep::op::deferred`]'s and
+    /// [`scx_brep::op::decided`]'s exactly.
     pub fn mark_body(&mut self, body: &scx_brep::Brep) {
         for e in body.edges() {
             self.mark(Marks::of_edge(e));
@@ -106,7 +110,8 @@ impl Provenance {
                 match basis {
                     Basis::Sampled { owed } => *self.sampled.entry(owed).or_default() += 1,
                     Basis::Deferred { owed } => *self.deferred.entry(owed).or_default() += 1,
-                    _ => {}
+                    Basis::Decided { owed } => *self.decided.entry(owed).or_default() += 1,
+                    Basis::Measured | Basis::Certified(_) | Basis::Unproven(_) | Basis::Stated => {}
                 }
                 estimate
             }
@@ -234,6 +239,7 @@ mod tests {
         p.mark(Marks {
             sampled: Some(Owed::RibTrace),
             deferred: Some(Owed::PcurveEdgeGap),
+            decided: None,
         });
         p.net(NetProof::Deferred {
             estimate: f64::INFINITY,

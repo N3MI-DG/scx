@@ -2638,7 +2638,7 @@ pub fn sew_on(
         })
         .map_err(BuildError::Stitch)?;
     // Past the limit, the next step's first charge refuses the build.
-    let _ = work.charge(sewn.done.report.work);
+    work.record(sewn.done.report.work);
     // The sewn body's faces are the sheets' faces: kept under their ids or derived from them.
     let sheet_face: BTreeMap<FaceId, u64> = parts.faces.iter().map(|&(e, f)| (f, e)).collect();
     parts.faces = sewn

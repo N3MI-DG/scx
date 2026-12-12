@@ -48,6 +48,8 @@
 //!
 //! Every per-piece evaluation is charged to the budget, the stop flag checked first.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod bands;
 mod body;
 mod breaks;

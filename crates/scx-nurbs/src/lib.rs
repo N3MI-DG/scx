@@ -51,6 +51,8 @@
 //! Fit certificates, deviation, enclosures and IGES 126 build on these types later (01
 //! §10.2 step 5); nothing here is a long-lived object with setters.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod arc_length;
 mod basis;
 pub mod bezier;

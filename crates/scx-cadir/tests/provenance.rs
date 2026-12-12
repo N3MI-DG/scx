@@ -19,7 +19,7 @@
 //! - a body with more proofs than one 256-character line holds gets one line per group, split
 //!   (FIX 3).
 //!
-//! There is no Decided basis yet (PF3301 adds it), so `decided` stays empty here.
+//! - Decided records: the counts are `op::decided`'s.
 
 #![allow(
     missing_docs,
@@ -34,7 +34,8 @@ use std::sync::Arc;
 
 use scx_blend::{BlendAsk, BlendOptions, Size, TurnChoice, blend_with};
 use scx_brep::op::{
-    Cx, NoTrace, Outcome, Proofs, Scratch, Settings, WarningKind, deferred, sampled_warnings,
+    Cx, NoTrace, Outcome, Proofs, Scratch, Settings, WarningKind, decided, deferred,
+    sampled_warnings,
 };
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_cadir::write::Provenance;
@@ -206,6 +207,33 @@ fn a_deferred_body_exports_and_says_so() {
     assert!(p.sampled.is_empty() && p.decided.is_empty() && p.export.is_empty());
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("not certified: deferred pcurve_edge_gap "));
+    assert_eq!(Provenance::read(&lines), Ok(Some(p.clone())));
+    let (lines, q, _) = cadir(&b);
+    assert_eq!(q, p);
+    assert_eq!(Provenance::read(&lines), Ok(Some(q)));
+}
+
+/// A body a decision site's sampled arm marked exports, counted per site kind, and is not
+/// certified (site-lint L5 found the writers dropped `Basis::Decided` as certified).
+#[test]
+fn a_decided_body_exports_and_says_so() {
+    let b = marked(
+        &block(),
+        Basis::Decided {
+            owed: Owed::MarchCert,
+        },
+    );
+    let want = count(decided(&b).into_iter().map(|(_, o)| o));
+    assert!(!want.is_empty());
+    let (lines, p, _) = step(&b, &[]);
+    assert!(!p.is_certified());
+    assert_eq!(p.decided, want);
+    assert!(p.sampled.is_empty() && p.deferred.is_empty() && p.export.is_empty());
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("not certified: decided march_cert "),
+        "{lines:?}"
+    );
     assert_eq!(Provenance::read(&lines), Ok(Some(p.clone())));
     let (lines, q, _) = cadir(&b);
     assert_eq!(q, p);

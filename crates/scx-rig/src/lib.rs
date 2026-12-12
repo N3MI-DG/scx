@@ -19,6 +19,8 @@
 //! The rig's replay (`scx-difftest`'s `t_rig`) runs whole cases through it; SolidCraft's swap
 //! to scx needs the same mapping.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod blend;
 pub mod check;
 pub mod json;

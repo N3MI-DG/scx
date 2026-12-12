@@ -7,3 +7,5 @@
 //! suites (every suite when none is named). By default only the cases a record lacks, or
 //! whose inputs changed, run; a record made against another pin commit or driver source, or
 //! `--all`, is rewritten in full.
+
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]

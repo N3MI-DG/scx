@@ -107,6 +107,8 @@
 //! face (its surface's interval range met with its box), for proofs that a face, a lump or a
 //! body lies on one side of a plane.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod along;
 mod betti;
 mod cap;

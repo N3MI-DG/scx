@@ -52,6 +52,8 @@
 //!   less search on files that state a coarse one. Both record a proved bound of every gap
 //!   past the zone as the edge's accuracy; only how tight that bound is changes.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod assemble;
 mod build;
 pub mod carriers;

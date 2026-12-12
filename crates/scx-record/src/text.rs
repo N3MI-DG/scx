@@ -64,7 +64,7 @@ impl TextWriter {
     fn display(&mut self, v: impl fmt::Display) {
         self.start();
         // Writing to a `String` never fails.
-        let _ = write!(self.out, "{v}");
+        write!(self.out, "{v}").ok();
     }
 }
 

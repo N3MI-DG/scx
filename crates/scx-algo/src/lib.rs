@@ -5,6 +5,8 @@
 //! surface, body or the kernel: the solvers are generic over their evaluator's error
 //! ([`error::EvalError`]).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod bernstein;
 pub mod box_tree;
 pub mod cdt;

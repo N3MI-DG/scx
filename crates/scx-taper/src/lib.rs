@@ -23,6 +23,8 @@
 //! | draft 0 routed to the linear sweep (`extrude`'s `draft != 0.0`) | the same: angle 0 is [`scx_make::extrude`] |
 //! | the surface-intersection fallback for corners the exact walls cannot close | none: refused by name |
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod error;
 mod extrude;
 mod footed;

@@ -16,6 +16,8 @@
 //! Every malformed input is a typed [`IgesError`] naming its directory entry or line; nothing
 //! panics on bad input, and the output depends on nothing but the input.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod error;
 mod file;
 mod text;

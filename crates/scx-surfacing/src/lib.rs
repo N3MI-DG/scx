@@ -12,6 +12,8 @@
 //!
 //! The crate depends on core crates only, never on another feature crate (research 89).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod bridge;
 mod error;
 mod exit;

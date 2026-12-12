@@ -985,16 +985,16 @@ impl Sweep {
             self.not_judged.len(),
         );
         for (l, w) in &self.broken {
-            let _ = write!(s, "\n  BROKEN {l}: {w}");
+            write!(s, "\n  BROKEN {l}: {w}").ok();
         }
         for l in &self.stale {
-            let _ = write!(s, "\n  STALE known entry, now holds: {l}");
+            write!(s, "\n  STALE known entry, now holds: {l}").ok();
         }
         for (l, r) in &self.known {
-            let _ = write!(s, "\n  known {l} ({r})");
+            write!(s, "\n  known {l} ({r})").ok();
         }
         for (l, w) in &self.not_judged {
-            let _ = write!(s, "\n  not judged {l}: {w}");
+            write!(s, "\n  not judged {l}: {w}").ok();
         }
         s
     }

@@ -47,6 +47,8 @@
 //! | `ramp_sagitta`: a zone's scaled arc past its station's bound refused, no size | [`BeadRefusal::EndCutsFace`] at the station's root; nothing read straight between planes |
 //! | `sagitta_fit`: the least station bound, `arc_unproved` on planes and quadrics | the same at the same 32 check stations, refused as [`BeadRefusal::BeadCutsFace`] or [`BeadUnsupported::ArcOnSupport`] |
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod bead;
 mod beads;
 mod carry;

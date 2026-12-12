@@ -40,6 +40,8 @@
 //! are the pin's (63 D13), angles in radians (X11). A conic's orientation is a
 //! [`Sense`](scx_num::frame::Sense): reversed runs it clockwise about its frame's z (D14).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod angle_line;
 pub mod arc_def;
 pub mod arcs;

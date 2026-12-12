@@ -52,6 +52,8 @@
 //!   split then stitch, jitter), judged by measure and checker within the bodies' recorded
 //!   accuracy (research 74 MR1).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod analytic;
 pub mod ball_sweep;
 #[cfg(feature = "bodies")]

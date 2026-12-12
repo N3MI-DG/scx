@@ -323,7 +323,7 @@ fn each_edge(
             edge, res, scope, proofs, deferred, open, &mut sub, stop, out,
         )?;
         // A share is at most what is left, so this charge fits.
-        let _ = budget.charge(sub.used().min(share));
+        budget.record(sub.used().min(share));
     }
     Ok(())
 }
@@ -526,7 +526,7 @@ fn edge_gaps(
     // The ends against their vertices.
     for (v, at) in [(edge.start(), interval.min()), (edge.end(), interval.max())] {
         let allowed = re + reach(v.accuracy(), res);
-        let _ = budget.charge(1);
+        budget.record(1);
         match scx_surface::vertex_curve_gap(v.point(), curve, at) {
             Ok(gap) => match gap.exceeds(allowed) {
                 Some(true) => out.list.push(Finding::VertexOffEdge {
@@ -955,7 +955,7 @@ fn degenerate(
     let samples: Vec<[Ivl; 3]> = (0..DIAMETER_SAMPLES)
         .map(|k| point(Ivl::from(at(k, DIAMETER_SAMPLES - 1))))
         .collect();
-    let _ = budget.charge(DIAMETER_SAMPLES as u64);
+    budget.record(DIAMETER_SAMPLES as u64);
     let mut lower = 0.0_f64;
     for p in [samples.first(), samples.get(DIAMETER_SAMPLES / 2)]
         .into_iter()

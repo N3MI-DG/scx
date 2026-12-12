@@ -24,6 +24,8 @@
 //! is an angle), called by whoever needs it; nothing here builds one. A traced branch
 //! carries its pcurves (73 §4.7b).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod analytic;
 mod error;
 pub mod general;

@@ -142,7 +142,7 @@ pub(crate) fn run_on(
                     open: ShapeOpen::Refused(cause),
                 }),
             }
-            let _ = budget.charge(sub.used().min(share));
+            budget.record(sub.used().min(share));
             continue;
         }
         // a test 14 failure the edge's certificate and its faces' closed forms prove to be the
@@ -181,7 +181,7 @@ pub(crate) fn run_on(
             }),
         }
         // A share is at most what is left, so this charge fits.
-        let _ = budget.charge(sub.used().min(share));
+        budget.record(sub.used().min(share));
     }
     Ok(out)
 }

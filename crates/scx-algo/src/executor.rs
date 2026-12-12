@@ -98,7 +98,7 @@ pub fn map<T: Send + Sync>(
     let slots: Vec<OnceLock<T>> = (0..n).map(|_| OnceLock::new()).collect();
     executor.scope(n, &|i| {
         if let Some(slot) = slots.get(i) {
-            let _ = slot.set(f(i));
+            slot.set(f(i)).ok();
         }
     });
     slots.into_iter().map(OnceLock::into_inner).collect()

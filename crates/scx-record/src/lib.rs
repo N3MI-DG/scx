@@ -63,6 +63,8 @@
 //! compatibility beyond that. The key lives in a crate of its own, which no kernel crate
 //! depends on, so a change to one kernel crate rebuilds no other.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod binary;
 mod blend;
 mod body;

@@ -342,7 +342,14 @@ pub fn thicken(
         .flat_map(|l| l.records.values())
         .filter_map(|r| match r.basis {
             Basis::Sampled { owed } => Some(owed),
-            _ => None,
+            // a Deferred or Decided layer record was made by a fork or deferral of this op,
+            // whose note is already in the scratch (research 105 §3.2.1)
+            Basis::Measured
+            | Basis::Certified(_)
+            | Basis::Unproven(_)
+            | Basis::Stated
+            | Basis::Deferred { .. }
+            | Basis::Decided { .. } => None,
         })
         .collect();
     for o in owed.into_iter().chain(swept_owed) {

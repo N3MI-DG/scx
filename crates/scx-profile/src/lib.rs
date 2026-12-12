@@ -23,6 +23,8 @@
 //! | `Plane::named` | none: naming planes is the app's |
 //! | serde derives | none (docs/07 §11) |
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod loose;
 mod seg;
 

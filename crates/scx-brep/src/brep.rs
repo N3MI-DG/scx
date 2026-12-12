@@ -461,7 +461,11 @@ impl Brep {
         let free = |r: Option<&Arc<Recorded>>| match note {
             Basis::Deferred { .. } => r.is_none_or(|r| r.basis.owes().is_none()),
             Basis::Decided { .. } => true,
-            _ => free(r),
+            Basis::Measured
+            | Basis::Certified(_)
+            | Basis::Unproven(_)
+            | Basis::Stated
+            | Basis::Sampled { .. } => free(r),
         };
         let edges: Vec<EdgeId> = match at {
             Some(Entity::Vertex(id)) if self.t.vertices.get(id).is_some() => {
@@ -619,7 +623,7 @@ fn rebuilt<I: Id, T: Clone>(table: &Table<I, T>, f: impl Fn(&T) -> T) -> Table<I
     let mut out = Table::default();
     for (_, record) in table.iter() {
         // Fewer slots than the source, which fit in a `u32`.
-        let _ = out.push(f(record));
+        out.push(f(record)).ok();
     }
     out
 }

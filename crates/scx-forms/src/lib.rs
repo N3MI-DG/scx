@@ -30,6 +30,8 @@
 //! An application builds a Forms body from ordinary kernel operations; that body and its
 //! editor are application code, deferred (research 92 §2).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod cage;
 pub mod curves;
 mod error;

@@ -163,6 +163,24 @@ pub(crate) fn child_dir(file: &Path) -> PathBuf {
     }
 }
 
+/// The file of the out-of-line module `m` declared in `file`, whose children live in `dir`
+/// ([`child_dir`]): its `#[path]` beside `file`, else `dir/<name>.rs`, else `dir/<name>/mod.rs`.
+pub(crate) fn mod_file(file: &Path, dir: &Path, m: &syn::ItemMod) -> PathBuf {
+    let name = m.ident.unraw().to_string();
+    if let Some(at) = path_attr(&m.attrs) {
+        return file
+            .parent()
+            .map_or_else(PathBuf::new, Path::to_path_buf)
+            .join(at);
+    }
+    let flat = dir.join(format!("{name}.rs"));
+    if flat.exists() {
+        flat
+    } else {
+        dir.join(name).join("mod.rs")
+    }
+}
+
 fn type_name(ty: &syn::Type) -> String {
     match ty {
         syn::Type::Path(p) => p
@@ -355,17 +373,7 @@ impl Walk {
                         owner,
                     )?;
                 } else {
-                    let here = file.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-                    let target = if let Some(pa) = path_attr(&m.attrs) {
-                        here.join(pa)
-                    } else {
-                        let a = dir.join(format!("{}.rs", m.ident.unraw()));
-                        if a.exists() {
-                            a
-                        } else {
-                            dir.join(m.ident.unraw().to_string()).join("mod.rs")
-                        }
-                    };
+                    let target = mod_file(file, dir, m);
                     if target.exists() {
                         self.file(&target, &p)?;
                     } else {

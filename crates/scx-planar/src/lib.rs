@@ -50,6 +50,8 @@
 //! intervals rounded outward over the band of radii an arc's two ends allow. There is no
 //! fixed epsilon: the one length is the caller's resolution.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod arc_conversion;
 mod boolean;
 mod bounds;

@@ -26,6 +26,8 @@
 //! Everything is deterministic: the same sheets give the same bits, and the merged points
 //! and kept curves do not depend on the sheets' order.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod alongside;
 mod edges;
 mod error;

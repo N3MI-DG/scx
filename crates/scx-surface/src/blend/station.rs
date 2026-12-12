@@ -358,7 +358,7 @@ fn proved_from(
     let over = |y: [Ivl; 4]| -> Option<Value<Ivl>> {
         let [u1, v1, u2, v2] = y;
         if read_over && !(in_piece(surfaces[0], h1, u1, v1) && in_piece(surfaces[1], h2, u2, v2)) {
-            let _ = out_of_piece.set(());
+            out_of_piece.set(()).ok();
         }
         let a = foot(&p1.jet(u1, v1)?, signs[0]);
         let b = foot(&p2.jet(u2, v2)?, signs[1]);
