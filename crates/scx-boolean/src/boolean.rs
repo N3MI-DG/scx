@@ -152,7 +152,17 @@ pub fn boolean_with(
     if core::ptr::eq(a, b) {
         return same_body(a, op, cx);
     }
-    let done = combine_with(a, b, &Rule::of(op), across, cx)?;
+    // PF3407: a union that could join the sides of an operand's own crevice line is asked a
+    // part at a time ([`crate::rejoin`]).
+    let rejoined = if op == BooleanOp::Union {
+        crate::rejoin::rejoined(a, b, across, cx)
+    } else {
+        None
+    };
+    let done = match rejoined {
+        Some(done) => done?,
+        None => combine_with(a, b, &Rule::of(op), across, cx)?,
+    };
     if done.body.faces().next().is_none() {
         refute_empty(a, b, op, &mut cx.budget(), cx.stop)?;
     }
@@ -189,6 +199,15 @@ pub(crate) fn proved_with(
 ) -> Result<(Done<NoItems>, CrossProof), BooleanError> {
     if core::ptr::eq(a, b) {
         let done = same_body(a, op, cx)?;
+        let proof = CrossProof::new(&done.body, []);
+        return Ok((done, proof));
+    }
+    // PF3407 ([`crate::rejoin`]): the steps' bodies are built on the way, so no pair of the
+    // result is held.
+    if op == BooleanOp::Union
+        && let Some(done) = crate::rejoin::rejoined(a, b, MergeFaces::KeepOperandEdges, cx)
+    {
+        let done = done?;
         let proof = CrossProof::new(&done.body, []);
         return Ok((done, proof));
     }

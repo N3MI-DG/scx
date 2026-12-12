@@ -136,6 +136,16 @@ fn two_cylinders(a: &Surface, b: &Surface) -> bool {
     matches!((a, b), (Surface::Cylinder(_), Surface::Cylinder(_)))
 }
 
+/// Whether the two surfaces are a union's crevice pair, along a line: a plane and a cylinder
+/// (PF2957), or two cylinders (PF2995).
+pub(crate) fn crevice_pair(a: &Surface, b: &Surface) -> bool {
+    let plane_cylinder = matches!(
+        (a, b),
+        (Surface::Plane(_), Surface::Cylinder(_)) | (Surface::Cylinder(_), Surface::Plane(_))
+    );
+    plane_cylinder || two_cylinders(a, b)
+}
+
 /// Whether the two surfaces have a mouth: a plane and a cylinder or sphere, or two cylinders.
 fn mouthed(a: &Surface, b: &Surface) -> bool {
     plane_and_quadric(a, b) || two_cylinders(a, b)
@@ -445,20 +455,21 @@ pub(crate) enum Answer {
     /// between two solids, not a wall of one operand's material between two voids.
     Opened { crevice: bool },
     /// Its closed form, the tangent line of an exact touch whose wall the mouth would open
-    /// (`PF3057`), or of two cylinders whose crevice it would close (PF3356), kept for the
+    /// (`PF3057`), or of a crevice it would close (PF3356, PF3404), kept for the
     /// line to be read ([`sole_links`]).
-    Touching,
+    /// `crevice` for a crevice's line.
+    Touching { crevice: bool },
 }
 
 /// `answer`, the closed form for `faces` (`a`'s, then `b`'s) over the windows `uv`, or the
 /// pair's opened mouth where its tangent contact pinches a wall between two voids under
 /// `pinch` (module docs), with how it was answered.
 ///
-/// A wall at an exact line touch ([`exact_line_touch`]), or a union's crevice between two
-/// cylinders (PF3356), keeps its tangent answer, as [`Answer::Touching`], where `links` is
-/// `None` (stage 4's first ask) or names the pair (its line the sole link between the
-/// material either side, [`sole_links`]); it is opened (the crevice closed) where `links`
-/// does not name it.
+/// A wall at an exact line touch ([`exact_line_touch`]), or a union's crevice (two cylinders,
+/// PF3356, or a cylinder along a plane, PF3404), keeps its tangent answer, as
+/// [`Answer::Touching`], where `links` is `None` (stage 4's first ask) or names the pair (its
+/// line the sole link between the material either side, [`sole_links`]); it is opened (the
+/// crevice closed) where `links` does not name it.
 ///
 /// Its work is nothing for an answer with no tangent contact or a pair of other kinds; else a
 /// foot on each surface, and the mouth's closed form where the wall is pinched.
@@ -508,20 +519,18 @@ pub(crate) fn open(
             // keeps its tangent answer until the first pass's arrangement shows whether the
             // line is the sole link between the two sides: two free cylinders touching only
             // along it stay two solids at an edge of four fins (D5, PF3056); a crevice whose
-            // sides are joined elsewhere (pins standing on one block) is closed.
-            let held = match kind {
-                Pinched::Wall => exact_line_touch(faces),
-                Pinched::Crevice => two_cylinders(fa.surface(), fb.surface()),
-            };
+            // sides are joined elsewhere (pins standing on one block) is closed. A cylinder's
+            // crevice along a plane is held the same way (PF3404: a free cylinder lying on a
+            // block's top, the line its sole link, keeps the four-fin edge).
+            let crevice = kind == Pinched::Crevice;
+            // perf: a held pair costs stage 4's second ask; where the build then reads the
+            // touch as a strip (a seam on a chord end, PF3445) the union is 17.7M to 29.4M
+            // instructions, where a free cylinder's D5 is 15.1M to 3.3M (88, PF3404).
+            let held = crevice || exact_line_touch(faces);
             if held && links.is_none_or(|l| l.contains(&pair)) {
-                Ok((answer, Answer::Touching))
+                Ok((answer, Answer::Touching { crevice }))
             } else {
-                Ok((
-                    mouth,
-                    Answer::Opened {
-                        crevice: kind == Pinched::Crevice,
-                    },
-                ))
+                Ok((mouth, Answer::Opened { crevice }))
             }
         }
         _ => Ok((answer, Answer::Given)),
@@ -607,18 +616,12 @@ pub(crate) fn sole_links(
     }
     // A crevice's section that ends inside a face is no edge of the piece it lies in yet (the
     // build slits it later, BO31b): that piece stands beside the line too (PF3356: two
-    // cylinders offset along their axes, touching inside both walls, PF3056). Only a two
-    // cylinders' crevice: a wall's line is read by its material sectors (below).
+    // cylinders offset along their axes, touching inside both walls, PF3056). Only a
+    // crevice: a wall's line is read by its material sectors (below).
     // perf: a point inversion per piece of the touch's faces, only for a section of a held
     // crevice that some face does not hold as an edge.
     for (i, s) in ff.sections.iter().enumerate() {
-        if s.contact != Contact::Tangent || !ff.touching.contains(&s.faces) {
-            continue;
-        }
-        let (Some(fa), Some(fb)) = (ops.a.face(s.faces[0]), ops.b.face(s.faces[1])) else {
-            continue;
-        };
-        if !two_cylinders(fa.surface(), fb.surface()) {
+        if s.contact != Contact::Tangent || !ff.held_crevices.contains(&s.faces) {
             continue;
         }
         let Some(&e) = m.sections.get(i) else {
@@ -636,10 +639,7 @@ pub(crate) fn sole_links(
         let Some(e) = m.lying.get(i).copied().flatten() else {
             continue;
         };
-        let (Some(own), Some(face)) = (
-            ops.of(l.side).edge(l.edge),
-            ops.of(l.side.other()).face(l.face),
-        ) else {
+        let Some(own) = ops.of(l.side).edge(l.edge) else {
             continue;
         };
         let held = own.fins().any(|f| {
@@ -647,11 +647,7 @@ pub(crate) fn sole_links(
                 Side::A => [f.face, l.face],
                 Side::B => [l.face, f.face],
             };
-            ff.touching.contains(&pair)
-                && ops
-                    .of(l.side)
-                    .face(f.face)
-                    .is_some_and(|g| two_cylinders(g.surface(), face.surface()))
+            ff.held_crevices.contains(&pair)
         });
         if !held {
             continue;
@@ -694,9 +690,19 @@ pub(crate) fn sole_links(
             (e, mine.collect())
         })
         .collect();
+    // An operand's own line between two of its solids (an edge of four fins left by an
+    // earlier union, D5) joins no material either: its pieces are joined only by the
+    // material sectors about it (below), as a touch's line's are (PF3407, crevice-review-2
+    // FIX 1: a pin hanging below a block, touching two pins that stand in it, keeps both
+    // lines in every order).
+    let own_lines: BTreeSet<scx_brep::EdgeId> = at
+        .keys()
+        .copied()
+        .filter(|e| !lines.contains_key(e) && own_line(ops, &cls.owner, m, *e))
+        .collect();
     let mut parts = crate::classify::Joins::new(kept.keys().copied());
     for (e, faces) in &at {
-        if lines.contains_key(e) {
+        if lines.contains_key(e) || own_lines.contains(e) {
             continue;
         }
         if let Some((&first, rest)) = faces.split_first() {
@@ -731,18 +737,31 @@ pub(crate) fn sole_links(
     // the two faces bound one material, so join them (`PF3057` F1, linemeet-review-1).
     // A line between two solids leaves a material sector on each side of it, each between
     // the fins of one solid, and still parts them.
+    // Only the kept fins' order matters: two kept fins bound the same two sectors in either
+    // order, so the radial order is read only where three or more are kept. The pieces a
+    // strip pair stands for (one place, PF2751) are never kept, and their fins may tie with
+    // each other (a cylinder's seam on the chord end of a block face crossing it at a small
+    // angle, PF3404): they bound no sector of the result.
     // perf: the radial order of each touch line's fins, only where a line parts the
-    // pieces.
+    // pieces and three or more of its fins are kept.
     let zone = ops.a.resolution().zone().mm();
-    for &e in lines.keys() {
+    for &e in lines.keys().chain(&own_lines) {
         // A crevice's line inside both walls has no fins yet: no sector to join.
-        if m.draft.edge(e).is_none_or(|x| x.fins().len() == 0) {
+        let Some(edge) = m.draft.edge(e).filter(|x| x.fins().len() > 0) else {
             continue;
-        }
-        let mine: Vec<scx_brep::Fin> = crate::pinch::radial_order(&m.draft, e, zone)?
-            .into_iter()
+        };
+        let on: Vec<scx_brep::Fin> = edge
+            .fins()
             .filter(|fin| kept.contains_key(&fin.face))
             .collect();
+        let mine: Vec<scx_brep::Fin> = if on.len() < 3 {
+            on
+        } else {
+            crate::pinch::radial_order(&m.draft, e, zone)?
+                .into_iter()
+                .filter(|fin| kept.contains_key(&fin.face))
+                .collect()
+        };
         for (i, fin) in mine.iter().enumerate() {
             let Some(next) = mine.get((i + 1) % mine.len()) else {
                 continue;
@@ -756,6 +775,35 @@ pub(crate) fn sole_links(
         }
     }
     Ok(parted(&mut parts))
+}
+
+/// Whether the draft edge `e` is one operand's own line between two of its solid regions:
+/// its fins are pieces of faces of one operand that bound two of its solid regions (only
+/// lines and points join two solid regions of one body). Its work is one look at the edge's
+/// fins.
+fn own_line(
+    ops: Operands<'_>,
+    owner: &BTreeMap<FaceId, Owner>,
+    m: &crate::imprint::Imprint,
+    e: scx_brep::EdgeId,
+) -> bool {
+    let Some(edge) = m.draft.edge(e) else {
+        return false;
+    };
+    let mut regions: BTreeSet<(bool, scx_brep::RegionId)> = BTreeSet::new();
+    for fin in edge.fins() {
+        let Some(&(side, of)) = owner.get(&fin.face) else {
+            return false;
+        };
+        let Some(r) = crate::rejoin::solid_of(ops.of(side), of) else {
+            return false;
+        };
+        regions.insert((side == Side::B, r));
+    }
+    let one_side = regions
+        .iter()
+        .all(|&(b, _)| Some(b) == regions.first().map(|x| x.0));
+    one_side && regions.len() == 2
 }
 
 /// Drops from `ff` each edge stage 4 read as lying on a face of the other side where that
@@ -808,29 +856,37 @@ pub(crate) fn opened_piece(
         return None;
     }
     let face = m.draft.face(f)?;
-    let pair = *ff.opened.iter().find(|p| match side {
-        Side::A => p[0] == of,
-        Side::B => p[1] == of,
-    })?;
-    let (Some(pa), Some(pb)) = (ops.a.face(pair[0]), ops.b.face(pair[1])) else {
-        return None;
-    };
-    if flat_side(pa.surface(), pb.surface()) != Some(side) {
-        return None;
-    }
-    let edges: Vec<scx_brep::EdgeId> = ff
-        .sections
+    // A face may stand in two opened pairs (a middle pin's wall closing the crevices to the
+    // pins either side in one step, crevice-review-3 FIX 2): the piece is the pair's whose
+    // mouth edges it runs along, so each crevice keeps its own pieces and record.
+    let pair = ff
+        .opened
         .iter()
-        .zip(&m.sections)
-        .filter(|(s, _)| s.faces == pair)
-        .map(|(_, &e)| e)
-        .collect();
-    let along = face
-        .loops()
-        .flat_map(scx_brep::Loop::uses)
-        .any(|u| edges.contains(&u.record().edge));
+        .filter(|p| match side {
+            Side::A => p[0] == of,
+            Side::B => p[1] == of,
+        })
+        .copied()
+        .find(|&pair| {
+            let (Some(pa), Some(pb)) = (ops.a.face(pair[0]), ops.b.face(pair[1])) else {
+                return false;
+            };
+            if flat_side(pa.surface(), pb.surface()) != Some(side) {
+                return false;
+            }
+            let edges: Vec<scx_brep::EdgeId> = ff
+                .sections
+                .iter()
+                .zip(&m.sections)
+                .filter(|(s, _)| s.faces == pair)
+                .map(|(_, &e)| e)
+                .collect();
+            face.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .any(|u| edges.contains(&u.record().edge))
+        })?;
     let area = face.uv_box().map_or(f64::INFINITY, |b| {
         crate::removed::area_over(face.surface(), b)
     });
-    along.then_some((pair, area))
+    Some((pair, area))
 }

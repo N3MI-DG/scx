@@ -4,13 +4,15 @@
 //! A cylinder of radius 5 and height 10 standing beside a block's face, its wall `g` off the
 //! face. For an overlap up to the resolution, an exact touch, or a gap strictly under it, the
 //! cell between the wall and the face beside the contact line is a void thinner than the
-//! resolution between two solids, which the sub-resolution ruling (a) closes: the union is one
-//! manifold solid, joined along the mouth's two lines (where the surfaces part by the zone),
-//! its ends closed along the cylinder's rims. Its volume is the exact union's (the block and
-//! the cylinder less the lens they share) plus the closed crevice, which the result records as
-//! closed with a bound on the volume. Main built two lumps sharing an edge of four fins (valid
-//! only under `Contacts::Radial`); the pin builds two solids sharing nothing. A gap of exactly
-//! the resolution is not closed (clause (e)): the four-fin body as before.
+//! resolution between two solids. Where the solids are joined elsewhere, the sub-resolution
+//! ruling (a) closes it: the union is one manifold solid, joined along the mouth's two lines
+//! (where the surfaces part by the zone), its ends closed along the cylinder's rims, its volume
+//! the exact union's (the block and the cylinder less the lens they share) plus the closed
+//! crevice, which the result records as closed with a bound on the volume. Where the line is
+//! the sole link between the two (a free cylinder beside the face), the union is two solids
+//! sharing the line's edge of four fins (D5, PF3404 by PF3356's rule; valid only under
+//! `Contacts::Radial`; one solid, the crevice closed, on PF2957 to PF3407); the pin builds two
+//! solids sharing nothing. A gap of exactly the resolution is not closed (clause (e)).
 //!
 //! Two cylinders on parallel axes touching along a line (PF2995, PF2957 slice 2) are the same:
 //! side by side, or a rod lying in a block's bore against its wall, the crevice about the line
@@ -122,32 +124,48 @@ fn exact(g: f64) -> f64 {
     6000.0 + core::f64::consts::PI * R * R * H - segment * H
 }
 
-/// Overlaps up to the resolution, exact touches and gaps under it: one manifold solid, the
-/// exact union's volume plus no more than the recorded closed crevice, in both orders.
+/// Overlaps up to the resolution (inside the coincidence, a line touch by the 12-12 depth
+/// ruling), exact touches and gaps under it, the cylinder free beside the face: the line is
+/// the sole link between the two, so two solids sharing its edge of four fins (D5, PF3404),
+/// nothing removed, the summed volume within the shared lens, in both orders.
 #[test]
-fn a_cylinder_within_the_resolution_of_a_face_joins_it_into_one_solid() {
+fn a_free_cylinder_within_the_resolution_of_a_face_shares_its_line() {
     let doc = Document::default();
     for g in [-1e-5, -5e-6, -1e-6, -1e-9, 0.0, 1e-9, 1e-6, 5e-6, 9e-6] {
         let (a, b) = cylplane(g, doc);
         for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
             let what = format!("g {g:e} {order}");
-            let body = union(x, y);
-            assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
-            contract(&body, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e}"));
-            assert!(body.edges().all(|e| e.fins().len() <= 2), "{what}");
-            let removed = body.removed();
-            assert!(!removed.is_empty(), "{what}: nothing recorded");
-            assert!(
-                removed.iter().all(|r| r.how == Removal::Closed),
-                "{what}: {removed:?}"
-            );
-            let bound: f64 = removed.iter().map(|r| r.bound).sum();
-            let (got, want) = (volume(&body), exact(g));
-            // The crevice is closed, never opened: the volume rises by no more than the bound.
-            assert!(
-                got >= want - 1e-9 && got <= want + bound + 1e-9,
-                "{what}: volume {got} against {want}, bound {bound}"
-            );
+            assert_at_line(&union(x, y), exact(0.0), exact(0.0) - exact(g), &what);
+        }
+    }
+}
+
+/// The same cylinder beside the face, but joined to the block elsewhere: a post standing out
+/// of the block's face (`[-2, 12] x [-10, -3]`, the block's height) runs through the
+/// cylinder's side, so the line is no sole link and the crevice beside it is closed (Q4-A,
+/// PF2957): one manifold solid, closed records, the exact union's volume plus no more than
+/// the bound, in both orders.
+#[test]
+fn a_cylinder_beside_a_face_joined_elsewhere_closes_its_crevice() {
+    let doc = Document::default();
+    let post = made::block(
+        &frame([-2.0, -10.0, -10.0]),
+        [14.0, 7.0, 30.0].map(Length::from_mm),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    // the block and the post overlap over [-2, 0] x [-10, -3] x [-10, 20]
+    let held = 6000.0 + 14.0 * 7.0 * 30.0 - 2.0 * 7.0 * 30.0;
+    // the post holds the cylinder's circular segment past y = -3 over its height
+    let in_post = (R * R * scx_num::fmath::acos(3.0 / R) - 3.0 * (R * R - 9.0).sqrt()) * H;
+    for g in [-5e-6, 0.0, 5e-6] {
+        let (block, c) = cylplane(g, doc);
+        let a = union(&block, &post);
+        let want = exact(g) - 6000.0 + held - in_post;
+        for (x, y, order) in [(&a, &c, "a b"), (&c, &a, "b a")] {
+            let what = format!("g {g:e} {order}");
+            assert_joined(&union(x, y), want, &what);
         }
     }
 }
@@ -167,10 +185,11 @@ fn a_cylinder_the_resolution_off_a_face_is_not_joined() {
 }
 
 /// The cylinder past the block's ends (over both, its foot below, its top above): the mouth's
-/// lines end on the block's edges, not the cylinder's rims, and the union is one solid as
-/// above, the lens shared only over the block's height.
+/// lines would end on the block's edges, not the cylinder's rims; the line is still the sole
+/// link, so two solids sharing its edge of four fins as above (PF3404), the lens shared only
+/// over the block's height.
 #[test]
-fn a_cylinder_overhanging_a_face_within_the_resolution_joins_it_into_one_solid() {
+fn a_cylinder_overhanging_a_face_within_the_resolution_shares_its_line() {
     let doc = Document::default();
     for (z, h) in [(-15.0, 40.0), (-15.0, 20.0), (5.0, 20.0)] {
         // the block spans z in [-10, 20]
@@ -192,26 +211,11 @@ fn a_cylinder_overhanging_a_face_within_the_resolution_joins_it_into_one_solid()
             .unwrap()
             .body;
             let what = format!("z {z} h {h} g {g:e}");
-            let body = union(&block, &c);
-            assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
-            contract(&body, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e}"));
-            assert!(body.edges().all(|e| e.fins().len() <= 2), "{what}");
-            let removed = body.removed();
-            assert!(!removed.is_empty(), "{what}: nothing recorded");
-            assert!(
-                removed.iter().all(|r| r.how == Removal::Closed),
-                "{what}: {removed:?}"
-            );
-            let bound: f64 = removed.iter().map(|r| r.bound).sum();
             let o = (-g).max(0.0);
             let segment =
                 R * R * scx_num::fmath::acos((R - o) / R) - (R - o) * (2.0 * R * o - o * o).sqrt();
-            let want = 6000.0 + core::f64::consts::PI * R * R * h - segment * shared;
-            let got = volume(&body);
-            assert!(
-                got >= want - 1e-9 && got <= want + bound + 1e-9,
-                "{what}: volume {got} against {want}, bound {bound}"
-            );
+            let sum = 6000.0 + core::f64::consts::PI * R * R * h;
+            assert_at_line(&union(&block, &c), sum, segment * shared, &what);
         }
     }
 }
@@ -238,15 +242,13 @@ fn cylplane_r(r: f64, x: f64, h: f64, doc: Document) -> (Brep, Brep) {
     )
 }
 
-/// Gaps just under the resolution (linejoin-review-1): the mouth narrows as the gap nears the
-/// resolution (its half-width `sqrt(2 r (res - g))`). Wider than the coincidence and the zone
-/// together it builds one solid, the crevice closed, in both orders; narrower, its lines would
-/// be one place with the contact, so it is no mouth and the union keeps the four-fin edge of
-/// two solids as before PF2957 (valid under `Contacts::Radial`), decided from the width. So
-/// at radii 0.1 to 100, and radius 100 at an exact touch, where the lines' ends stand
-/// exactly the zone off the face.
+/// Gaps just under the resolution (linejoin-review-1), the cylinder free: whatever the
+/// mouth's half-width `sqrt(2 r (res - g))`, the line is the sole link between the two, so
+/// the four-fin edge of two solids stays (valid under `Contacts::Radial`; PF3404, where
+/// PF2957 closed the crevice wherever the mouth was wider than the coincidence and the zone
+/// together). At radii 0.1 to 100, and radius 100 at an exact touch.
 #[test]
-fn a_cylinder_a_hair_under_the_resolution_off_a_face_joins_it_or_keeps_its_line() {
+fn a_free_cylinder_a_hair_under_the_resolution_off_a_face_keeps_its_line() {
     let doc = Document::default();
     let res = 1e-5;
     let pi = core::f64::consts::PI;
@@ -266,17 +268,9 @@ fn a_cylinder_a_hair_under_the_resolution_off_a_face_joins_it_or_keeps_its_line(
             let segment =
                 r * r * scx_num::fmath::acos((r - o) / r) - (r - o) * (2.0 * r * o - o * o).sqrt();
             let want = 12000.0 + pi * r * r * 10.0 - segment * 10.0;
-            let half = (2.0 * r * (res - g)).sqrt();
             for (p, q, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
                 let what = format!("r {r} {label} {order}");
-                let body = union(p, q);
-                if half > 2.0 * res {
-                    assert_joined(&body, want, &what);
-                } else {
-                    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{what}");
-                    contract(&body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
-                    assert!(body.removed().is_empty(), "{what}");
-                }
+                assert_at_line(&union(p, q), want, 0.0, &what);
             }
         }
     }
@@ -608,4 +602,400 @@ fn tilted_pin_below(r: f64, depth: f64, h: f64, t: f64) -> f64 {
     let segment = r * r * scx_num::fmath::acos(v / r) - v * w;
     let moment = 2.0 / 3.0 * w * w * w;
     full - s / c * (moment - v * segment)
+}
+
+/// A block `at` of `size`.
+fn slab(at: [f64; 3], size: [f64; 3], doc: Document) -> Brep {
+    made::block(&frame(at), size.map(Length::from_mm), &doc)
+        .unwrap()
+        .body
+}
+
+/// The unions of `bodies` in turn, left to right.
+fn in_turn(bodies: &[&Brep]) -> Brep {
+    let (first, rest) = bodies.split_first().unwrap();
+    rest.iter()
+        .fold((*first).clone(), |acc, b| run_named(&acc, b, "in turn"))
+}
+
+/// Two pins of radius 0.07 standing through a block's bottom, touching side by side (walls
+/// `g` apart), united in every order (PF3407; crevice-review-1 (c)). The crevice is closed
+/// whichever comes first: the pins united first share their line (two solids, D5), and the
+/// block then joins the line's sides elsewhere, so that union closes it as the block-first
+/// order does. Main kept the four-fin edge in every order; line-join-14 closed it only where
+/// the block came before the second pin (the edge left, Full failing, after `p1 u p2`).
+#[test]
+fn pins_united_first_then_their_block_close_the_crevice_in_every_order() {
+    let doc = Document::default();
+    let r = 0.07;
+    for g in [-5e-6, 0.0, 5e-6] {
+        let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+        let pin = |y: f64| {
+            made::cylinder(
+                &frame([1.5, y, -0.14]),
+                Length::from_mm(r),
+                Length::from_mm(0.3),
+                &doc,
+            )
+            .unwrap()
+            .body
+        };
+        let (p1, p2) = (pin(-r), pin(r + g));
+        let want = 16.0 + core::f64::consts::PI * 2.0 * r * r * 0.14
+            - shared_area(r, r, 2.0 * r + g) * 0.14;
+        let pair = union(&p1, &p2);
+        assert_at_line(
+            &pair,
+            2.0 * core::f64::consts::PI * r * r * 0.3,
+            shared_area(r, r, 2.0 * r + g) * 0.3,
+            &format!("g {g:e} p1 u p2"),
+        );
+        for (what, body) in [
+            ("blk p1 p2", in_turn(&[&blk, &p1, &p2])),
+            ("(p1 u p2) u blk", union(&pair, &blk)),
+            ("blk u (p1 u p2)", union(&blk, &pair)),
+            ("p2 p1 blk", in_turn(&[&p2, &p1, &blk])),
+        ] {
+            assert_joined(&body, want, &format!("g {g:e} {what}"));
+        }
+    }
+}
+
+/// A pin on each of two blocks set apart, the pins touching side by side: their union is two
+/// solids sharing the line (D5, the line the sole link). A third block under both then joins
+/// the two sides elsewhere: the union closes the crevice (one solid, Full clean), as the
+/// bridge-first order does, at the same volume (PF3407; crevice-review-1 P4).
+#[test]
+fn a_bridge_under_two_pinned_blocks_closes_their_pins_crevice() {
+    let doc = Document::default();
+    let pin = |y: f64| {
+        made::cylinder(
+            &frame([1.5, y, 0.5]),
+            Length::from_mm(0.1),
+            Length::from_mm(1.5),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let (p1, p2) = (pin(-0.1), pin(0.1));
+    let b1 = slab([-2.0, -2.0, 0.0], [4.0, 1.85, 1.0], doc);
+    let b2 = slab([-2.0, 0.15, 0.0], [4.0, 1.85, 1.0], doc);
+    let bridge = slab([-2.0, -2.0, -0.5], [4.0, 4.0, 0.6], doc);
+    let (a, b) = (in_turn(&[&b1, &p1]), in_turn(&[&b2, &p2]));
+    let apart = union(&a, &b);
+    assert_eq!(apart.regions().filter(|r| r.is_solid()).count(), 2, "apart");
+    assert_eq!(apart.edges().filter(|e| e.fins().len() == 4).count(), 1);
+    contract(&apart, Contacts::Radial).unwrap();
+    let first = in_turn(&[&b1, &b2, &bridge, &p1, &p2]);
+    let want = volume(&first);
+    assert_joined(&first, want, "bridge first");
+    for (what, body) in [
+        ("then bridge", union(&apart, &bridge)),
+        ("bridge u", union(&bridge, &apart)),
+    ] {
+        assert_joined(&body, want, what);
+        let got = volume(&body);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "{what}: {got} against {want}"
+        );
+    }
+}
+
+/// Two pins united first share their line (D5); a block that cuts the first pin only, its
+/// box reaching the second's, joins nothing of the second: the line is still the sole link,
+/// so two solids at the edge of four fins in both orders (PF3407: asked a part at a time, the
+/// same rule decides).
+#[test]
+fn a_block_on_one_of_two_pins_keeps_their_line() {
+    let doc = Document::default();
+    let r = 0.07;
+    let pin = |y: f64| {
+        made::cylinder(
+            &frame([1.5, y, -0.14]),
+            Length::from_mm(r),
+            Length::from_mm(0.3),
+            &doc,
+        )
+        .unwrap()
+        .body
+    };
+    let pair = union(&pin(-r), &pin(r));
+    let q = slab([1.0, -0.3, -0.1], [0.44, 0.3, 0.2], doc);
+    for (what, body) in [
+        ("pair u q", union(&pair, &q)),
+        ("q u pair", union(&q, &pair)),
+    ] {
+        assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{what}");
+        assert_eq!(
+            body.edges().filter(|e| e.fins().len() == 4).count(),
+            1,
+            "{what}"
+        );
+        contract(&body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+}
+
+/// A pin of radius 0.07 standing in a block's bottom at `[1.5, y]`, from `z` up by `h`.
+fn pin_at(y: f64, z: f64, h: f64, doc: Document) -> Brep {
+    made::cylinder(
+        &frame([1.5, y, z]),
+        Length::from_mm(0.07),
+        Length::from_mm(h),
+        &doc,
+    )
+    .unwrap()
+    .body
+}
+
+/// Two pins standing through a block's bottom, apart, and a third hanging below the block
+/// between them, touching each along a line (walls `g` apart): the block joins the two
+/// standing pins, but nothing joins the hanging one to them but the lines, so the union keeps
+/// both as edges of four fins (two solids, D5) in every order (crevice-review-2 FIX 1). On
+/// PF3407 as first built, the pins united first and then the block closed one line and kept
+/// the other (one solid, Full failing): the first part's own four-fin edge was read as
+/// joining the hanging pin to the rest.
+#[test]
+fn a_pin_below_a_block_touching_two_pins_in_it_keeps_both_lines_in_every_order() {
+    let doc = Document::default();
+    let (pi, r) = (core::f64::consts::PI, 0.07);
+    for g in [0.0, 5e-6] {
+        let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+        let p1 = pin_at(-2.0 * r - g, -0.14, 0.3, doc);
+        let p3 = pin_at(2.0 * r + g, -0.14, 0.3, doc);
+        let q2 = pin_at(0.0, -0.5, 0.4, doc);
+        let lens = shared_area(r, r, 2.0 * r + g);
+        let want = 16.0 + 0.14 * 2.0 * pi * r * r + 0.4 * pi * r * r - 2.0 * 0.04 * lens;
+        let hung = union(&union(&p1, &q2), &p3);
+        for (what, body) in [
+            ("blk p1 p3 q2", in_turn(&[&blk, &p1, &p3, &q2])),
+            ("blk p1 q2 p3", in_turn(&[&blk, &p1, &q2, &p3])),
+            ("((p1 u q2) u p3) u blk", union(&hung, &blk)),
+            ("blk u ((p1 u q2) u p3)", union(&blk, &hung)),
+        ] {
+            let what = format!("g {g:e} {what}");
+            assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{what}");
+            assert_eq!(
+                body.edges().filter(|e| e.fins().len() == 4).count(),
+                2,
+                "{what}"
+            );
+            assert!(body.removed().is_empty(), "{what}: {:?}", body.removed());
+            contract(&body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let got = volume(&body);
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "{what}: volume {got} against {want}"
+            );
+        }
+    }
+}
+
+/// Three pins in a row standing through a block's bottom, each touching the next (walls `g`
+/// apart), united first (two lines, three solids) and then with the block: both crevices
+/// close, one solid, Full clean, as the block-first order (crevice-review-2 FIX 2). The middle
+/// pin's wall, split along both lines, is one face again in its part, so each line lies
+/// inside a face or on its seam, as a pin's own; split, neither mouth lay on one face and the
+/// union kept both four-fin edges.
+#[test]
+fn three_pins_in_a_row_united_first_then_their_block_close_both_crevices() {
+    let doc = Document::default();
+    let (pi, r) = (core::f64::consts::PI, 0.07);
+    for g in [0.0, 5e-6] {
+        let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+        let p1 = pin_at(-2.0 * r - g, -0.14, 0.3, doc);
+        let p2 = pin_at(0.0, -0.14, 0.3, doc);
+        let p3 = pin_at(2.0 * r + g, -0.14, 0.3, doc);
+        let want = 16.0 + 0.14 * (3.0 * pi * r * r - 2.0 * shared_area(r, r, 2.0 * r + g));
+        let p13 = union(&p1, &p3);
+        for (what, body) in [
+            ("blk p1 p2 p3", in_turn(&[&blk, &p1, &p2, &p3])),
+            (
+                "((p1 u p2) u p3) u blk",
+                union(&union(&union(&p1, &p2), &p3), &blk),
+            ),
+            (
+                "blk u ((p1 u p2) u p3)",
+                union(&blk, &union(&union(&p1, &p2), &p3)),
+            ),
+            (
+                "(p1 u (p2 u p3)) u blk",
+                union(&union(&p1, &union(&p2, &p3)), &blk),
+            ),
+            ("((p1 u p3) u p2) u blk", union(&union(&p13, &p2), &blk)),
+        ] {
+            assert_joined(&body, want, &format!("g {g:e} {what}"));
+        }
+    }
+}
+
+/// An operand that carries closed crevices of its own (two pins in a small block, a third
+/// pin touching the second, free: D5) taken apart for a union with a block over all three
+/// pins: its records come once in the result, as when its first part and the block come in
+/// turn (crevice-review-2 FIX 3; PF3407 as first built listed them again with every part).
+#[test]
+fn an_operand_taken_apart_carries_its_records_once() {
+    let doc = Document::default();
+    let r = 0.07;
+    let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+    let s = slab([1.0, -0.5, -0.5], [1.0, 1.0, 0.1], doc);
+    let x = in_turn(&[
+        &s,
+        &pin_at(-r, -0.6, 0.76, doc),
+        &pin_at(r, -0.6, 0.76, doc),
+    ]);
+    let p3 = pin_at(3.0 * r, -0.14, 0.3, doc);
+    let a = union(&x, &p3);
+    assert_eq!(a.regions().filter(|r| r.is_solid()).count(), 2);
+    let turn = in_turn(&[&x, &blk, &p3]);
+    let bound = |b: &Brep| b.removed().iter().map(|r| r.bound).sum::<f64>();
+    for (what, body) in [("A u blk", union(&a, &blk)), ("blk u A", union(&blk, &a))] {
+        assert_joined(&body, volume(&turn), what);
+        assert_eq!(body.removed().len(), turn.removed().len(), "{what}");
+        assert!(
+            (bound(&body) - bound(&turn)).abs() <= 1e-3 * bound(&turn),
+            "{what}: bound {} against {}",
+            bound(&body),
+            bound(&turn)
+        );
+    }
+}
+
+/// Three pins of radius 0.07 in a row through a block's bottom, walls 5e-6 apart, the outer
+/// two united first (apart), then the middle pin (touching both: one union holds both
+/// lines), then the block: the step that closes both crevices records each with its own
+/// bound, two records as in turn, and the summed bound covers the volume the closing adds
+/// (crevice-review-3 FIX 2: one record, its bound under the added volume, when both
+/// crevices' pieces were read as the first pair's).
+#[test]
+fn one_step_closing_two_crevices_records_each() {
+    let doc = Document::default();
+    let (pi, r, g) = (core::f64::consts::PI, 0.07, 5e-6);
+    let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+    let p1 = pin_at(-2.0 * r - g, -0.14, 0.3, doc);
+    let p2 = pin_at(0.0, -0.14, 0.3, doc);
+    let p3 = pin_at(2.0 * r + g, -0.14, 0.3, doc);
+    let want = 16.0 + 0.14 * (3.0 * pi * r * r - 2.0 * shared_area(r, r, 2.0 * r + g));
+    let turn = in_turn(&[&blk, &p1, &p2, &p3]);
+    for (what, body) in [
+        ("blk p1 p2 p3", turn.clone()),
+        (
+            "((p1 u p3) u p2) u blk",
+            union(&union(&union(&p1, &p3), &p2), &blk),
+        ),
+    ] {
+        assert_joined(&body, want, what);
+        assert_eq!(body.removed().len(), 2, "{what}: {:?}", body.removed());
+        let bound: f64 = body.removed().iter().map(|r| r.bound).sum();
+        assert!(volume(&body) - want <= bound, "{what}: bound {bound}");
+    }
+}
+
+/// A pin of radius 0.07 united first with a small block it touches along a line (walls
+/// 5e-6 apart, free: two solids, D5), then a block both stand in, then two more pins in a
+/// row: every step builds (crevice-review-3 FIX 1: the block's face beside the pin, split
+/// along the line and merged again in its part, made `blk u (p3 u q)` refuse,
+/// Defect(Build)). The pin's two-cylinder crevices close as in turn; the plane-cylinder
+/// line inside the taken-apart operand is kept as an edge of four fins, as before PF3407's
+/// merge (Radial-valid; closing it there is PF3407's open limit, 88).
+#[test]
+fn a_pin_and_a_block_beside_it_united_first_then_their_block_builds() {
+    let doc = Document::default();
+    let (r, g) = (0.07, 5e-6);
+    let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+    let p1 = pin_at(-2.0 * r - g, -0.14, 0.3, doc);
+    let p2 = pin_at(0.0, -0.14, 0.3, doc);
+    let p3 = pin_at(2.0 * r + g, -0.14, 0.3, doc);
+    let q = slab(
+        [1.5 + r + 5e-6, 2.0 * r + g - 0.05, -0.14],
+        [0.1, 0.1, 0.3],
+        doc,
+    );
+    let p3q = union(&p3, &q);
+    assert_eq!(p3q.regions().filter(|r| r.is_solid()).count(), 2);
+    for (what, body) in [
+        ("blk u p3q", union(&blk, &p3q)),
+        ("p3q u blk", union(&p3q, &blk)),
+        ("blk p3q p2 p1", in_turn(&[&blk, &p3q, &p2, &p1])),
+    ] {
+        assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+        contract(&body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+}
+
+/// Three pins united in a row first (two lines, three solids), then a block over them, the
+/// pins second: each pin face the union keeps (every one reaching below the block) is named
+/// by an origin in the result, the middle pin's wall face that its part's merge absorbed
+/// too (crevice-review-3 FIX 3: the merge's `took` reached only the first operand's parts).
+#[test]
+fn a_second_operand_taken_apart_names_every_face_it_keeps() {
+    use scx_brep::{Entity, Operand, Origin};
+    let doc = Document::default();
+    let r = 0.07;
+    let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+    let pins = union(
+        &union(
+            &pin_at(-2.0 * r, -0.14, 0.3, doc),
+            &pin_at(0.0, -0.14, 0.3, doc),
+        ),
+        &pin_at(2.0 * r, -0.14, 0.3, doc),
+    );
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(&blk, &pins, BooleanOp::Union, &mut cx).unwrap();
+    let named: std::collections::BTreeSet<scx_brep::FaceId> = done
+        .changes
+        .faces
+        .created
+        .iter()
+        .flat_map(|(_, o)| o.iter().copied())
+        .filter_map(|o| match o {
+            Origin::Operand(k, Entity::Face(f)) if k == Operand::from_raw(1) => Some(f),
+            _ => None,
+        })
+        .collect();
+    for f in pins.faces() {
+        let below = f.bounding_box().is_some_and(|b| b.min().z < -1e-3);
+        assert!(!below || named.contains(&f.id()), "{:?} unnamed", f.id());
+    }
+}
+
+/// A block beside one of two touching pins, touching it along a plane-cylinder line, the
+/// three united first (`(W u p1) u p2`: three solids, two lines), then a block they all stand
+/// in: every origin the result's faces name is a face of its operand, the block's faces as
+/// operand 1 and the pins' and the side block's as the edited body's own (PF3531,
+/// crevice-review-3 D3: a part of the first operand taken as a step's tool named its faces
+/// by its own ids, read against the step's body, so one face came out as the block's
+/// `FaceId(17)`, which the block does not have).
+#[test]
+fn a_first_operand_taken_apart_names_only_its_operands_faces() {
+    use scx_brep::{Entity, Operand, Origin};
+    let doc = Document::default();
+    let r = 0.07;
+    let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+    let w = slab([1.3, -1.0, -0.14], [0.4, 1.0 - 2.0 * r, 0.3], doc);
+    let a = union(
+        &union(&w, &pin_at(-r, -0.14, 0.3, doc)),
+        &pin_at(r, -0.14, 0.3, doc),
+    );
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(&a, &blk, BooleanOp::Union, &mut cx).unwrap();
+    let mut seen = 0;
+    for (id, origins) in &done.changes.faces.created {
+        for o in origins {
+            let ok = match *o {
+                Origin::Operand(k, Entity::Face(f)) => {
+                    k == Operand::from_raw(1) && blk.face(f).is_some()
+                }
+                Origin::Face(f) => a.face(f).is_some(),
+                Origin::Free => true,
+                _ => false,
+            };
+            assert!(ok, "{id:?}: {o:?} names no face of its operand");
+            seen += 1;
+        }
+    }
+    assert!(seen > 0);
 }

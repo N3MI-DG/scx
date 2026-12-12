@@ -322,8 +322,9 @@ fn a_notch_round_past_a_low_floor_round_reaching_into_its_face_is_refused_floor_
     // row PF3472 (order-review-3 (c)): the notch's floor at 7 and the floor round at 8, so
     // the notch round (13.1, past the wall's height 13) has its strip's front end on the
     // floor round's cylinder, and the strip's part on that end keeps a face on the cylinder
-    // spanning y 44..60 against the end's window 52..67.87 at depth 80: the margin guard
-    // (`Part::within`) sends it to the routed path, which refuses as the pin does
+    // spanning y 44..60 against the end's window 52..67.87 at depth 80, a crossing with no
+    // vertex at the edge's end: the end guard (`on_end_faces`, row PF3524) sends it to the
+    // routed path, which refuses as the pin does
     // (`TooLarge` 0.99999). Without the guard it built 51989.090767 / 69389.090767, 10
     // faces, Full clean, short of the notch-first body. Notch first builds the pin's
     // (53476.778016 / 71531.273461, 9 faces, valid)

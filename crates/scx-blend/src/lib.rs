@@ -214,6 +214,7 @@ pub use setback::{
 pub use size::{AtWedge, Chamfer, EdgeLaw, LAW_VALUES_MAX, Size, SizeError, law_at_wedge};
 pub use split_back::BackError;
 pub use tangent_roll::ROLL_BASIS;
+pub use too_small::least_round;
 pub use touching_faces::TouchingError;
 pub use trace::{Run, Trace, TraceEnd, trace, trace_across_seams, trace_past};
 pub use turn::SectionMiss;
