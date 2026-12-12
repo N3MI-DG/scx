@@ -246,8 +246,8 @@ impl Assembly {
         Ok(height)
     }
 
-    /// Writes one product per definition and the root `Import` (each listing its solids from
-    /// `solids` and its surfaces sewn), then each placement of a definition in its parent.
+    /// Writes one product per definition and the root `Import` (each listing its solids and
+    /// free shells from `solids` and its surfaces sewn), then each placement of a definition in its parent.
     /// Returns how many solids and surface models the products list (a solid listed by two
     /// products counts twice, as the pin counts them).
     ///
@@ -260,7 +260,7 @@ impl Assembly {
         &self,
         t: &mut Tr<'_>,
         w: &mut Writer,
-        solids: &BTreeMap<usize, u64>,
+        solids: &BTreeMap<usize, Item>,
         cxs: &Contexts,
     ) -> R<usize> {
         let f = t.f;
@@ -293,7 +293,7 @@ impl Assembly {
                 .collect();
             let mut items: Vec<Item> = roots
                 .iter()
-                .filter_map(|s| solids.get(s).map(|id| Item::Solid(*id)))
+                .filter_map(|s| solids.get(s).copied())
                 .collect();
             let mut surfaces = Vec::new();
             for &s in &roots {

@@ -737,7 +737,6 @@ fn patch_grid_sheet(n: usize) -> Brep {
 /// body is written as a shell (514) no solid (186) holds, and comes back as one open body with
 /// its area, name and colour, with nothing skipped.
 #[test]
-#[ignore = "PF3088: a free sheet shell (514 form 2) written by scx reads back as NoGeometry"]
 fn a_surface_body_round_trips_through_iges_as_an_open_body() {
     let sheet = patch_grid_sheet(3);
     let blue = Colour::opaque([0.2, 0.4, 0.8]).unwrap();
