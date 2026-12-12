@@ -96546,3 +96546,40 @@ gone; neither generation past the cap); the existing
 
 retries: none. slow-downs: none measured (memory: up to two generations of `1 << 14` tables
 a surface, against one of `1 << 11`). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3300 as built (12-06)
+
+Row PF3300 (research 104, proof-later-design-1 §1 and §10, proof-later-review-1 R1, R7, R9):
+three proof modes, asked by predicate. No sampled decision site is added (PF3301; the 12-12
+PF3310 ruling's structure is sample-sites-design-1's): Sample is Defer to the bit here.
+
+- `scx_num::cert::Proofs` gains `Sample` beside `Prove` and `Defer` (Defer kept as named:
+  "proof available"). `Proofs::proves()` (Prove), `defers()` (Defer | Sample), `samples()`
+  (Sample); `Cx::defers()` / `Cx::samples()` beside `Cx::proves()`. The `Proofs` doc states
+  the R3 contract (a decision reads a deferred estimate only where it lands on a record the
+  body carries), the per-document mode (R7) and the stop rule (R9: a set stop refuses
+  `Cancelled` under every mode, never a partial or unproved answer).
+- Every site that tested the Defer variant now asks `defers()`: `scx-blend` geom.rs
+  (`Blend::to_nurbs_deferred` choice), `scx-offset` meets.rs (deferred net taken),
+  `scx-surface` procedural/offset.rs (`OffsetProof::of`, `approximate_deferred` choice),
+  fit_pcurve.rs (`Gap::defer`), `scx-brep` pcurve.rs (`given_bound` stated gap), op.rs
+  (`memo_under`'s deferred read), `scx-nurbs` fit/within.rs (`fit_within_under`), `scx-tess`
+  plan.rs (Quality::Sampled). Each is a two-way choice whose Prove arm and Defer arm are
+  unchanged; Sample takes the Defer arm. `cx.proves()` sites (the rest of the ~158 uses are
+  docs, values passed in, or `Proofs::Prove` arguments) already sent Sample to the skip.
+- Lint (`cargo xtask lint`, via the sampled-ledger scan of library code): a `Proofs::Defer`
+  pattern (match arm, `if let`, `matches!`) or `==`/`!=`/assert operand is an error outside
+  `scx-num` cert.rs and test code; building the value (`with_proofs(Proofs::Defer)`) passes.
+- `SCX_DIFFTEST_PROOFS` takes `prove | defer | sample` (anything else panics); DEFER_KNOWN
+  applies under any deferring mode. No new CI job (the Sample job is PF3301's).
+- `Basis::Deferred` doc fixed (R1): the construction need not be Prove's (blend net, offset
+  net and meridian fits are the pin's sampled fits, other knots); some kinds are provable on
+  the body, others (OffsetFit, FitWithin) only by re-running the feature.
+- Tests: `cert::tests::each_mode_answers_its_predicates`;
+  `fit::within_tests::a_fit_under_sample_is_the_deferred_fit_and_a_stop_stops_every_mode`
+  (Sample = Defer to the bit and same work on circle and an opaque pin source; a set stop
+  refuses `Stopped` under all three modes); `op::tests::a_deferred_memo_entry_is_never_read_by_a_prover`
+  (a Sample lookup reads a deferred entry); the two `meets` tests loop over all three modes;
+  `ledger::tests::a_mode_tested_by_the_defer_variant_is_an_error` (7 caught, 5 passing forms).
+  Lint checked by hand: reverting plan.rs to main's match gives the error at plan.rs:61.
+  No test removed.
