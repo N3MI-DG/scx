@@ -364,6 +364,17 @@ fn sides(
             Fin::Closed(r) => removed.push(r),
             Fin::Stands => {}
         }
+        // a closed fin the near side does not cover across the axis at every height
+        // (bendband-review-1 FIX 1): only where both caps stand opposite is the gap the
+        // crevice; past the near side's reach the far side's caps face the outside, and the
+        // whole far side turned round to the near side's caps would add material there. Not
+        // built: refused by name (main's union there was testkit-unclean)
+        if let Fin::Closed(_) = fin
+            && !covered(&mapped, &cut, res, cx)?
+        {
+            return Err(tight());
+        }
+        let closed = matches!(fin, Fin::Closed(_));
         for piece in cut {
             let Some(src) = piece.sources else {
                 return Err(MakeError::Defect(Defect::Interval));
@@ -374,12 +385,11 @@ fn sides(
                 *basis = piece.basis;
             }
             let piece_joins = side_joins(profile, joins, &piece.region, &src);
-            let closed = matches!(fin, Fin::Closed(_));
             let made = revolve_joined(
                 &piece.region,
                 &piece_joins,
                 &frame,
-                if let Fin::Closed(_) = fin {
+                if closed {
                     // from the near side's end cap round to its start cap
                     Turn::Partial {
                         from: turn - PI,
@@ -464,6 +474,92 @@ fn sides(
     Ok(out)
 }
 
+/// Whether a closed fin's side past the axis, `far` (the cut's pieces), lies within the near
+/// side mirrored across the axis (`x` to `-x` in the side's frame): at each height the near
+/// side reaches across the axis at least as far as the far side does, so every point of the
+/// far side's caps stands opposite the near side's and the gap between them is the crevice
+/// [`Fin::Closed`] closes (bendband-review-1 FIX 1: an L whose near side is narrower than its
+/// far side is not covered). Decided exactly by the planar difference being empty.
+fn covered(
+    mapped: &Region,
+    far: &[scx_planar::RegionPiece],
+    res: scx_num::units::Resolution,
+    cx: &mut Cx<'_>,
+) -> Result<bool, MakeError> {
+    let mirror = mirrored(mapped, res)?;
+    let regions: Vec<&Region> = far.iter().map(|p| &p.region).collect();
+    let mut budget = cx.budget();
+    // perf: one planar difference per closed fin
+    let left = scx_planar::boolean_chorded(
+        &regions,
+        &[&mirror],
+        RegionOp::Subtract,
+        res,
+        &mut budget,
+        cx.stop,
+    )
+    .map_err(|e| match e {
+        RegionBooleanError::Stopped => MakeError::Stopped(Stopped),
+        e => MakeError::Unsupported(Unsupported::BendCut(e)),
+    })?;
+    Ok(left.is_empty())
+}
+
+/// `region` mirrored across the line `x = 0` of its plane, exactly (each coordinate's sign):
+/// lines, arcs and whole circles in closed form (an arc's sense reversed), any other curve
+/// as the mirror's image (`skin::mapped`); its loops reoriented by [`Region::new`].
+fn mirrored(region: &Region, res: scx_num::units::Resolution) -> Result<Region, MakeError> {
+    let m = |q: Point2| Point2::new(-q.x, q.y);
+    let flip = Affine::from_axes(
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Point3::ORIGIN,
+    );
+    let undecided = || MakeError::Unsupported(Unsupported::BendCut(RegionBooleanError::Undecided));
+    let segs = |l: &scx_planar::Loop| -> Result<Vec<Segment>, MakeError> {
+        l.segments()
+            .iter()
+            .map(|g| match *g {
+                Segment::Line { start, end } => Ok(Segment::line(m(start), m(end))),
+                Segment::Arc {
+                    centre,
+                    start,
+                    end,
+                    sense,
+                } => Ok(Segment::arc(m(centre), m(start), m(end), sense.reversed())),
+                Segment::Circle {
+                    centre,
+                    radius,
+                    seam,
+                    sense,
+                } => {
+                    let v = seam.as_vec();
+                    let seam = scx_num::vector2d::Vec2::new(-v.x, v.y)
+                        .normalized()
+                        .ok_or_else(undecided)?;
+                    Ok(Segment::circle_from(
+                        m(centre),
+                        radius,
+                        seam,
+                        sense.reversed(),
+                    ))
+                }
+                _ => super::skin::mapped(core::slice::from_ref(g), &flip)
+                    .ok()
+                    .and_then(|mut v| v.pop())
+                    .ok_or_else(undecided),
+            })
+            .collect()
+    };
+    let holes = region
+        .holes()
+        .iter()
+        .map(segs)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Region::new(segs(region.outer())?, holes, res)?)
+}
+
 /// What the cut leaves out where it keeps nothing of the profile past the axis (bend-review-3
 /// F3: a tip whose edges run almost along the axis's normal, `1.2e-5` past it, its two
 /// crossings `2e-7` apart, one place at the resolution): the profile as if each vertex
@@ -545,6 +641,8 @@ enum Fin {
     /// the resolution between the two, closed ([`Removal::Closed`]): the side past the axis
     /// turns from the near side's end cap round to its start cap, the two then one solid
     /// meeting face to face in those planes. Area `2 e h`, bound that times `e sin(pi - turn)`.
+    /// Only where the near side mirrored across the axis covers the far side ([`covered`]);
+    /// else [`Refusal::TightArc`].
     Closed(Removed),
 }
 

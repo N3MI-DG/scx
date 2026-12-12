@@ -97062,3 +97062,30 @@ bend-review-3 FIX (notes/bend-review-3), on the by-sides route the zone-wide lon
   the built figures. `rail_width` is one sine per arc piece on every path.
 - slow-downs: none (Defect -> built or named refusal). sampled: none. retries: none. solidcore bugs: none (the
   pin refuses these squares and collapses the tip unrecorded, the sub-resolution ruling's answer). pin-shape: none.
+
+## PF3274, PF3345 bendband-review-1 FIX 1 as built (12-06)
+
+A closed fin (`Fin::Closed`, a lone bend turned past a right angle whose crevice across the axis is under the
+zone) now closes only where the near side, mirrored across the axis, covers the far side
+(`sweep::bent::covered`: one planar `Subtract` of the mirrored mapped profile from the cut's far pieces, empty
+or not; `mirrored` flips lines, arcs and circles in closed form and maps any other curve through
+`skin::mapped`). Where it does not cover (an L whose near side is narrower than its far side over part of its
+height), turning the whole far side round to the near side's caps added material outside the crevice (review
+FIX 1: `(pi - theta)(e^2 - w^2) 3`), so the sweep now refuses by name, `Refusal::TightArc` (or the cut's own
+`BendCut(Undecided)` first at 3pi/4 e 1.3e-5 w 2e-6). Main built those inputs testkit-dirty (`UvGap`,
+`VertexOffEdge`) or gave a Defect.
+
+Tried first and not kept: fill only the covered part (far ∩ mirrored near) through the two sectors. Each sector
+alone is no revolve (its far point turns less than the resolution: `Refusal::Turn`); revolving that part over
+`[theta - pi, pi]` and uniting it with the far side over `[0, theta]` gives exactly the crevice-only volume
+(to 3e-13) and Full clean, but the union of the coincident revolves is testkit-dirty (`UvGap`,
+`PcurveOffEdge`, `VertexOffEdge`). Building that cleanly is a follow-up row (suggested in the hand-back).
+
+Test: `sweep::a_crevice_the_near_side_does_not_cover_across_the_axis_is_refused` (the reviewer's four L inputs
+plus w = 0). The squares' Closed test is unchanged and passes (covered, one revolve as before).
+
+Probe (the reviewer's 85 cases x 3 frames, rerun on this tip): vs main 38 clean -> clean, 126 Defect -> clean,
+39 dirty -> clean, 14 Refused -> clean, 17 Defect -> Refused, 13 dirty -> Refused, 2 Defect -> dirty (far
+frame Full undecided, as before), 3 dirty -> dirty, 3 Refused -> Refused; zero clean -> dirty, zero
+built-clean -> refused. Vs area-bend-band-3 only the 15 C-L rows move (9 over-filled "clean" and 6 dirty ->
+Refused); every other built volume is bit-identical (222 rows). No closed build adds volume outside the crevice.

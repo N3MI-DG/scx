@@ -2235,6 +2235,47 @@ fn a_crevice_past_a_lone_bends_axis_thinner_than_the_resolution_is_closed() {
     }
 }
 
+/// bendband-review-1 FIX 1: an L whose near side reaches only `w` short of a lone bend's axis
+/// over its top half (`0 < y < 3`) and `6` over its bottom half, its far side `e` past the
+/// axis all along, turned so its crevice is under the zone. Only where both caps stand
+/// opposite across the axis is the gap the crevice; past the near side's reach (`w < e` on
+/// the top half) the far side's caps face the outside. The near side mirrored across the
+/// axis does not cover the far side, so the crevice is not closed by turning the far side
+/// round to the near side's caps (that added `(pi - theta)(e^2 - w^2) 3` outside the crevice,
+/// and at `3 pi / 4`, `e 1.3e-5`, `w 2e-6` built testkit-dirty): refused by name,
+/// `TightArc`, or `BendCut` where the cut itself is undecided. Main built these testkit-dirty
+/// (`UvGap`, `VertexOffEdge`) or failed.
+#[test]
+fn a_crevice_the_near_side_does_not_cover_across_the_axis_is_refused() {
+    let rho = 2.0;
+    for (theta, e, w) in [
+        (0.99 * PI, 2e-4, 1e-4),
+        (0.99 * PI, 3e-4, 5e-5),
+        (PI - 1e-3, 5e-3, 1e-3),
+        (0.75 * PI, 1.3e-5, 2e-6),
+        (0.99 * PI, 2e-4, 0.0),
+    ] {
+        let a = rho + e;
+        let p = [
+            [rho - 6.0, -3.0],
+            [a, -3.0],
+            [a, 3.0],
+            [rho - w, 3.0],
+            [rho - w, 0.0],
+            [rho - 6.0, 0.0],
+        ];
+        let err = refusal(&[polygon(&p)], &plain(), &lone_arc(rho, theta));
+        // the 3 pi / 4 fin's own points stand within the zone of a cap's plane: the cut
+        // leaves it undecided before the crevice is read (`Fin::of`)
+        let ok = if e < 1e-4 {
+            matches!(err, MakeError::Unsupported(Unsupported::BendCut(_)))
+        } else {
+            matches!(err, MakeError::Refused(Refusal::TightArc { .. }))
+        };
+        assert!(ok, "theta {theta} e {e:e} w {w:e}: {err:?}");
+    }
+}
+
 /// `theta` times the integral of the distance from the line `x = rho` over the polygon `p`
 /// (Pappus, each side of the line clipped on its own: the volume `p` sweeps turning
 /// `theta` about that line, each side its own way round).
