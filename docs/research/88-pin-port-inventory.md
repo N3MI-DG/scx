@@ -95501,3 +95501,63 @@ Removed: none.
 
 retries: none. slow-downs: none (memory: one face's whole-span parts while the body is checked).
 sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3369 as built (12-06, disk-notch-1): two run-outs apart on one floor are not PF978's meeting ends
+
+**Case.** blend-pick-3's disk-notch pin (radius 0.5, 10 tall, its section four exact quarter
+conics; the notch 0.5 deep, the disk of radius `rho` about (0, 0.6) cut at `y >= back`, its back a
+chord 0.12 wide) with its rim's four quarters, its back, its two arc sides and its two outer
+upright edges rounded 0.05. The pin builds it (21 faces, valid; removed 0.001800278278,
+0.001767520215 and 0.001715871508 at backs 0.43, 0.445, 0.47). Main refused
+`Unrolled { End { chain 4, floor }, Corner }` under Auto and the mitre alike.
+
+**Why.** Each upright round runs out on the notch's floor (its rail on the pin's wall is still
+on that face at the floor's height, `EndKind::RunsOut`). `crease::met_ends` read any two
+run-out ends of different chains on one planar end face as row PF978's meeting ends (a wall's
+round and a ledge's running out on the ledge's top from either side) and sent the whole plan
+to the crease trim through `crease::meet`, whose corner check takes turns and end faces only:
+the three rounds meeting where each arc side reaches the rim refused `Corner`.
+
+**Change.** PF978's ends meet because one edge of the end face runs from the one's vertex to
+the other's: the edge one section runs past along is the edge the other end trims, which the
+insert does not build (`PastFace`). `met_ends` now asks exactly that (`crease::joined`: an
+edge of the end face whose two ends are the two vertices). The notch's two run-outs lie apart
+on its floor (the floor's boundary runs between them through the pin's seam vertex one way and
+the back the other), so the plan goes the insert's route: each run-out is capped on the
+floor's plane as a lone run-out (PF984), the inner corners turn as before, and each three-round
+corner is closed by a sphere. Decided from the body's topology, no new constant, no retry.
+
+**Results** (removed volume; the pin's MitreFirst build):
+| back | pin (21 faces) | scx mitre (19 faces) | scx Auto |
+|---|---|---|---|
+| 0.43 | 0.001800278278 | 0.001800278117 | 0.001800241678 (21 faces, swept inner turns) |
+| 0.445 | 0.001767520215 | 0.001767520040 | 0.001767473196 (21, swept) |
+| 0.47 | 0.001715871508 | 0.001715871302 | 0.001715871302 (19, mitred: sides too short to sweep) |
+All Full-clean. The mitred body is the pin's to 1e-7 relative. Its 19 faces against the pin's
+21: the pin keeps the wall's four quarter faces, which scx joins across their smooth seams
+(without the uprights it is 15 against the pin's 17, as on main). Auto's swept inner turns
+differ from the pin's mitred body by 2e-5 relative, as main's Auto does on the same pin without
+the uprights: which is right is row PF3370's question.
+
+**Reach.** An instrumented run of the whole scx-blend test program (counting every call where
+main's rule and the new one disagree, not committed) found none: only this case differs, and
+PF978's ledge cases (`over_ledge`) keep the crease route.
+
+**Tests.** New `sc::b5::rounds::a_disk_notch_with_its_upright_edges_rounded_builds_as_the_pin`
+(the three backs; mitre: 19 faces, Full-clean, the pin's volume to 1e-6; Auto: Full-clean, 21 or
+19 faces, the pin's volume to 3e-5). The PF978/PF983/PF989 tests in `over_ledge` pass unchanged.
+Nothing removed. No pin test to port: the pin case is blend-pick-3's probe.
+
+**Cost** (instructions:u, op alone = op run minus load-only run, best of 3 on one core; scx
+test profile with debug assertions off, the pin's probe release; one host):
+| case | main | branch | pin |
+|---|---|---|---|
+| back 0.445, Auto | 874.46 M (refused) | 952.18 M (built, swept) | 3381.86 M |
+| back 0.445, mitre | 874.46 M (refused) | 990.38 M (built) | (the pin's default, above) |
+| back 0.47, Auto | 881.76 M (refused) | 1029.11 M (built, mitred) | 3457.32 M |
+| back 0.47, mitre | 881.74 M (refused) | 1029.09 M (built) | (as above) |
+Every built case is under a third of the pin. The new test is one edge scan of the end face,
+only where two run-outs share a planar end face.
+
+Check lines: sampled: none. retries: none. slow-downs: none (refused to built; `joined` scans the end face's edges once per pair of run-outs on one face). pin-shape: none.
+solidcore bugs: none.

@@ -710,11 +710,12 @@ pub(crate) fn meet(
 }
 
 /// The first of two [`EndKind::RunsOut`] ends of different chains on one planar end face
-/// ([`meet`]), as the [`Overflow::End`] of the first, or `None`. `None` too where a chain's
-/// edge is neither a line (a NURBS one proved a line within `tol`) nor a circle (row
-/// PF1906): such a chain is not the crease trim's ([`RollWhy::NotLine`]), so the route is
-/// the insert's, which builds ends apart on the face as rounds of any edge. The pin's
-/// `trim_at_creases` trims any blend's sheet; this crease trim takes only those rounds.
+/// ([`meet`]), joined by one of its edges ([`joined`], row PF3369), as the [`Overflow::End`]
+/// of the first, or `None`. `None` too where a chain's edge is neither a line (a NURBS one
+/// proved a line within `tol`) nor a circle (row PF1906): such a chain is not the crease
+/// trim's ([`RollWhy::NotLine`]), so the route is the insert's, which builds ends apart on the
+/// face as rounds of any edge. The pin's `trim_at_creases` trims any blend's sheet; this
+/// crease trim takes only those rounds.
 fn met_ends(body: &Brep, plan: &Plan, tol: f64) -> Option<Overflow> {
     if !plan.overflows().is_empty() {
         return None;
@@ -768,11 +769,14 @@ fn met_ends(body: &Brep, plan: &Plan, tol: f64) -> Option<Overflow> {
         ) {
             continue;
         }
-        if ends
-            .iter()
-            .any(|&(o, w, f)| o != chain && w != c.vertex() && f == g)
-        {
-            let (chain, vertex, face) = *ends.iter().find(|&&(o, _, f)| o != chain && f == g)?;
+        // the two ends meet where one edge of the end face runs from the one's vertex to the
+        // other's: the edge one section runs past along is the edge the other end trims. Ends
+        // apart on the face (a notch's two upright rounds on its floor, row PF3369) are each
+        // capped on its plane by the insert, as a run-out alone
+        let meets = |&(o, w, f): &(usize, VertexId, FaceId)| {
+            o != chain && w != c.vertex() && f == g && joined(body, g, w, c.vertex())
+        };
+        if let Some(&(chain, vertex, face)) = ends.iter().find(|x| meets(x)) {
             return Some(Overflow::End {
                 chain,
                 vertex,
@@ -783,6 +787,16 @@ fn met_ends(body: &Brep, plan: &Plan, tol: f64) -> Option<Overflow> {
         ends.push((chain, c.vertex(), g));
     }
     None
+}
+
+/// Whether an edge of face `g` runs from vertex `a` to vertex `b`.
+fn joined(body: &Brep, g: FaceId, a: VertexId, b: VertexId) -> bool {
+    body.face(g).is_some_and(|f| {
+        f.uses().map(scx_brep::Use::edge).any(|e| {
+            let [s, t] = e.ends();
+            (s == a && t == b) || (s == b && t == a)
+        })
+    })
 }
 
 /// The one face at a vertex of three edges `es` that is not one of edge `e`'s faces.
