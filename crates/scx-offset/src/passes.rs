@@ -185,6 +185,8 @@ fn stepped(
     if steps.is_empty() {
         return Ok(cut);
     }
+    // perf: only where a landing joined across a step under the resolution: one edit that
+    // touches no entity (a record noted, the body finished again), PF3448.
     let mut draft = cut.body.edit();
     for &(face, removed) in steps {
         draft.note_removed(removed);
