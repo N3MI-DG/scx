@@ -99252,6 +99252,32 @@ gives NeedsFit on edge 0 and the branch gives NeedsFit on edge 9. At -1e-9 both 
 
 SolidCraft moves a line-line profile corner within 1e-4 mm of the revolve axis onto it in its own adapter (`AXIS_SNAP`, kernel-solidcore `build.rs` `revolved`), not in solidcore: app-side sketch intent. Ruled 12-12 (rulings.md "PF3092 revolve axis snap - option (B)"): scx keeps the resolution rule, a point within the resolution of the axis is on it, nothing at or above it is moved. `revolve` already does that (`pieces_of` snaps radii within the zone, `reach_x` lets a region reach the zone across). The three ported tests are re-expected and each also proves the within-resolution side: a corner 1.19e-5 off keeps the thin cone (5 faces, Full clean, volume by Pappus to 1e-9) and at 9e-6 off is on the axis (4 faces); a corner 1.19e-5 past the axis is CrossesAxis and at 9e-6 past builds the cylinder (3 faces, `pi 5^2 5`); the sliver 9e-5 past is CrossesAxis and at 9e-6 past turns where the on-axis triangle does (box to 1e-9). No warning is returned for a within-resolution snap: nothing at or above the resolution is removed. sampled: none. solidcore bugs: none.
 
+## PF3547 as built (12-06, nurbs-foot-1): already fixed on main by PF3516; test only
+
+PF3547 (carries PF3525): the two far-offset t=120 rounds of reach-safe-1's `or4_nurbs_sweep` (depth
+50, the floor round's cylinder written as its exact NURBS image, turned 120 degrees about (1, 2, 3)
+and (0.6, 0, 0.8), moved to (1e5, -3e4, 7e4)) refused `Unrolled`/`Off`/`Concave` from the notch
+round's region union, `Unsupported(Nurbs { operand: Operand(1), at: Edge(30), site: AfterFoot })`.
+
+- **Cause.** The defect behind `AfterFoot` (stage 4's `FaceFace::after_feet`) is imprint's `Piece`
+  on operand 0's edge 46, with feet on operand 1's edges 30 and 31. That is the far-offset rounding
+  root PF3516 fixed (a root past a curve's end on a plane to rounding is the end's;
+  `intersect/nurbs_curve.rs`). reach-safe-1's sweep ran on a base without PF3516.
+- **Shown.** On current main both build at the pin's (analytic twin's) volume 43495.089917, 8
+  faces, Full clean. With only PF3516's `nurbs_curve.rs` change reverted, both refuse again with
+  the same `AfterFoot` at Edge(30), behind it the same `Piece` defect.
+- **Sweep** (168 runs, reach-safe-1's, probe only, not merged), main against reach-safe-1's
+  branch output: the 2 refused -> pin volume, Full clean; one analytic twin (depth 80, far, (0.6,
+  0, 0.8), 18 degrees) refused -> pin volume; the other 165 runs are identical, line for line.
+- **No scx-boolean change.** The faceface stage-4 site needs no change for this shape. Not the
+  same cause as PF3545 (stage-1 arc assembly).
+- **Test.** `roll_end_off_face::a_notch_round_beside_a_nurbs_floor_round_far_from_the_origin_builds_as_at_the_origin`
+  (both shapes, pin volume to 1e-6, 8 faces, Full clean). The NURBS rewrite of the floor round is
+  now a helper, `written_as_nurbs`, shared with
+  `a_notch_round_beside_a_floor_round_written_as_nurbs_builds_turned_as_unturned`. None removed.
+
+retries: none. slow-downs: none (no kernel code changed). sampled: none. pin-shape: none.
+solidcore bugs: none.
 ## sweep-reach-7 (PF3537) as built (12-06)
 - **Where the Defect came from.** Not the cut runs. On main, the D on no legs (semicircle of radius 2 about
   (2, 0), closed by its diameter, which runs through the arc's axis) under a section with an edge or vertex on that
