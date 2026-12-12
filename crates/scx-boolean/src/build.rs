@@ -784,6 +784,17 @@ fn selected(
                         })
                         .collect()
                 });
+                // perf: one more boundary walk per planar face across a dropped piece, for
+                // its heights on one side (read only where a sheet is not proved otherwise).
+                let heights = m.draft.face(f).map_or_default(|piece| {
+                    across
+                        .iter()
+                        .filter_map(|&g| {
+                            let face = ops.of(side.other()).face(g)?;
+                            Some((g, crate::guard::piece_heights(face.surface(), piece)?))
+                        })
+                        .collect()
+                });
                 dropped.push(crate::guard::Dropped {
                     side,
                     of,
@@ -791,6 +802,7 @@ fn selected(
                     solid,
                     edges,
                     off,
+                    heights,
                 });
             }
             if let Some((pair, area)) = mouth {
@@ -920,11 +932,20 @@ fn selected(
         if !held.contains(&film.faces) {
             thin.lone.insert(film.faces);
         }
-        match film.how {
-            Removal::Opened => thin.walls.insert(film.faces),
-            Removal::Closed => thin.gaps.insert(film.faces),
-            _ => false,
+        let wall = match film.how {
+            Removal::Opened => true,
+            Removal::Closed => false,
+            _ => continue,
         };
+        if wall {
+            thin.walls.insert(film.faces);
+        } else {
+            thin.gaps.insert(film.faces);
+        }
+        // The side its film lies on, where on one only (PF3261, PF3262).
+        if let Some(t) = film.toward {
+            thin.toward.insert((film.faces, wall), t);
+        }
     }
     // PF2785: each weld's kept pieces, held to one solid once built.
     let welds: Vec<(Vec<FaceId>, [FaceId; 2])> = ff

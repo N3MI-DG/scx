@@ -41,6 +41,11 @@ pub(crate) struct Film {
     pub(crate) how: Removal,
     /// An upper bound on its area, in mm²: of the pair's shared region on `a`'s surface.
     pub(crate) area: f64,
+    /// Where `a`'s face is planar and the film is left out this way on one side of the
+    /// surfaces' crossing only (read at the points asked, by the sign of `b`'s offset along
+    /// `a`'s normal): the direction from `a`'s plane toward `b`'s on that side. The film lies
+    /// there alone (PF3261, PF3262: a cap's band about its shallow crossing with a face).
+    pub(crate) toward: Option<Vec3>,
 }
 
 /// A pair stage 4 did not find coincident whose faces classification still read as one
@@ -167,14 +172,25 @@ pub(crate) fn films(
             Area::Shared(c) => area(c, face_a),
             Area::Bound(a) => a,
         };
+        let normal = match face_a.surface() {
+            Surface::Plane(pl) => Some(pl.frame().z().as_vec()),
+            _ => None,
+        };
         let mut seen: Vec<Removal> = Vec::new();
         for how in found {
             if !seen.contains(&how) {
                 seen.push(how);
+                // `ways[0]` was read where `b` stands above `a` (`s >= 0`), `ways[1]` below.
+                let toward = match ways.map(|w| w == Some(how)) {
+                    [true, false] => normal,
+                    [false, true] => normal.map(|n| -n),
+                    _ => None,
+                };
                 out.push(Film {
                     faces: ask.faces,
                     how,
                     area,
+                    toward,
                 });
             }
         }

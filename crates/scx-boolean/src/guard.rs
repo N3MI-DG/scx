@@ -1383,11 +1383,32 @@ pub(crate) fn piece_within_plane(
     f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
     zone: f64,
 ) -> Option<f64> {
-    let edges = f
-        .loops()
+    plane_off(of, f.surface(), drafted_edges(f), zone)
+}
+
+/// The edges bounding the draft face `f`, each `None` where it has no shape.
+fn drafted_edges<'e>(
+    f: scx_brep::Face<'e, scx_brep::Drafting<'e>>,
+) -> impl Iterator<Item = Option<&'e EdgeShape>> {
+    f.loops()
         .flat_map(scx_brep::Loop::uses)
-        .map(|u| u.edge().and_then(scx_brep::Edge::shape));
-    plane_off(of, f.surface(), edges, zone, true)
+        .map(|u| u.edge().and_then(scx_brep::Edge::shape))
+}
+
+/// The heights of the planar draft face `f` (a piece the selection drops) over the plane `of`
+/// ([`plane_heights`], read at its feet on its own plane), with that plane's unit normal: read
+/// on one side of `of` where the film it bounds lies on one side only ([`Dropped::depth`]).
+/// `None` for any other surface or edge.
+pub(crate) fn piece_heights(
+    of: &Surface,
+    f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
+) -> Option<(Heights, Vec3)> {
+    let (Surface::Plane(p), Surface::Plane(own)) = (of, f.surface()) else {
+        return None;
+    };
+    let n = p.frame().z().as_vec();
+    let h = plane_heights(p.frame().origin(), n, Some(own), drafted_edges(f))?;
+    Some((h, n))
 }
 
 /// The most the planar `surface`, bounded by `edges`, stands off the plane `of`, read at the
@@ -1419,6 +1440,7 @@ fn plane_off<'e>(
 
 /// The heights over a plane of a planar region's boundary ([`plane_heights`]), and the
 /// coordinates' largest magnitude there (what their rounding scales with).
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Heights {
     pub(crate) lo: f64,
     pub(crate) hi: f64,
@@ -1955,6 +1977,11 @@ pub(crate) struct Thin {
     pub(crate) gaps: BTreeSet<[FaceId; 2]>,
     pub(crate) lone: BTreeSet<[FaceId; 2]>,
     pub(crate) lost: Vec<[FaceId; 2]>,
+    /// For each pair whose film [`crate::removed::films`] read left out on one side of the
+    /// planes' crossing only (`true` for a wall opened, `false` for a gap closed), the
+    /// direction from `a`'s plane toward `b`'s on that side ([`crate::removed::Film::toward`]):
+    /// a dropped piece's sheet removes only what lies there ([`Dropped::depth`]).
+    pub(crate) toward: BTreeMap<([FaceId; 2], bool), Vec3>,
     /// Each coincident plane pair's proved depth of the solid read lost between it on one
     /// side of the planes' crossing ([`pair_depth`] with a side), the largest read: a sheet
     /// dropped on that pair is proved under the zone by it (PF3261/PF3262).
@@ -2029,9 +2056,34 @@ pub(crate) struct Dropped {
     /// For each face of `across` (the other side's) whose plane the piece is proved to lie
     /// under the zone of, that offset ([`piece_within_plane`]; thin-review-2).
     pub(crate) off: BTreeMap<FaceId, f64>,
+    /// For each planar face of `across`, the piece's heights over its plane and its normal
+    /// ([`piece_heights`]): read on the side its film lies ([`Self::depth`]).
+    pub(crate) heights: BTreeMap<FaceId, (Heights, Vec3)>,
 }
 
 impl Dropped {
+    /// The depth of the film between the piece and the other side's face `other` where the
+    /// film lies on one side of the planes' crossing only, `toward` (from `a`'s plane toward
+    /// `b`'s there, [`Thin::toward`]): the piece's heights over `other`'s plane on that side,
+    /// with their rounding. Between two planes crossing at a shallow angle the cell between
+    /// them on the other side is the complement of this one in both operands, so the film's
+    /// solid (a wall) or void (a gap) is not there (cap-review-5 FIX 3: a cap's band piece
+    /// spans both sides; the lump it bounds is 2e-6 deep on its solid side, while its other
+    /// side reaches the band's end, `tol (1 + (n_a . n_b)^2) / 2`, past the zone by the
+    /// coincidence reach's rounding of copies where the scene stands 5000 off the origin).
+    /// `None` without a side, or where the piece or `other` is not planar.
+    fn depth(&self, other: FaceId, toward: Option<Vec3>) -> Option<f64> {
+        let toward = toward?;
+        let (h, n) = self.heights.get(&other)?;
+        // `toward` points from `a`'s plane toward `b`'s: from `other`'s plane toward this
+        // piece's it is `-toward` for `a`'s piece, `toward` for `b`'s.
+        let w = match self.side {
+            Side::A => -toward.dot(*n),
+            Side::B => toward.dot(*n),
+        };
+        (w != 0.0).then(|| one_side(h.lo, h.hi, Some(w)) + h.rounding())
+    }
+
     /// Whether the piece is one of `pair`'s (`a`'s face, then `b`'s).
     fn on(&self, pair: [FaceId; 2]) -> bool {
         let (own, other) = match self.side {
@@ -2210,6 +2262,7 @@ pub(crate) fn sheets(
                     .find(|f| f.faces == p)
                     .map(|f| f.bound)
                     .or_else(|| d.off.get(&other).copied())
+                    .or_else(|| d.depth(other, thin.toward.get(&(p, !d.solid)).copied()))
                     .or_else(|| thin.depths.get(&p).copied())
                     .unwrap_or_else(|| pair_depth(ops, p, None));
                 bound < zone
@@ -2586,7 +2639,11 @@ mod tests {
     #[test]
     fn only_readings_that_use_the_feet_distance_bound_the_height() {
         let kept = |m: Membership| m == Membership::A;
-        let lost = |kind| Reading::Lost { kind, depth: 3e-6, side: None };
+        let lost = |kind| Reading::Lost {
+            kind,
+            depth: 3e-6,
+            side: None,
+        };
         assert_eq!(Along::height(lost(Membership::A), kept), Some(3e-6));
         assert_eq!(
             Along::height(Reading::Beyond { by: 2e-6 }, kept),

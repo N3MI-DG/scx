@@ -621,3 +621,91 @@ fn a_cap_across_a_disc_faces_rim_is_no_band() {
         assert!((v - exact).abs() <= 1e-6 * exact, "{order}: {v:e}");
     }
 }
+
+/// A rigid motion of the scene: turned `angle` about the unit axis `axis` through the
+/// origin, then moved by `by`.
+struct Motion {
+    m: [[f64; 3]; 3],
+    by: Vec3,
+}
+
+impl Motion {
+    fn new(axis: [f64; 3], angle: f64, by: [f64; 3]) -> Self {
+        let n = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+        let [x, y, z] = axis.map(|c| c / n);
+        let (s, c) = fmath::sin_cos(angle);
+        let k = 1.0 - c;
+        Self {
+            m: [
+                [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+                [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+                [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+            ],
+            by: Vec3::new(by[0], by[1], by[2]),
+        }
+    }
+
+    fn v(&self, v: Vec3) -> Vec3 {
+        let m = &self.m;
+        Vec3::new(
+            m[0][0] * v.x + m[0][1] * v.y + m[0][2] * v.z,
+            m[1][0] * v.x + m[1][1] * v.y + m[1][2] * v.z,
+            m[2][0] * v.x + m[2][1] * v.y + m[2][2] * v.z,
+        )
+    }
+
+    fn frame(&self, o: Point3, z: Vec3, x: Vec3) -> Frame {
+        let p = self.v(Vec3::new(o.x, o.y, o.z)) + self.by;
+        Frame::new(Point3::new(p.x, p.y, p.z), self.v(z), self.v(x)).unwrap()
+    }
+}
+
+/// cap-review-5 FIX 3: the cap of `d` -5e-6, `t` 1e-4 (its frame turned 0.7 rad about its
+/// axis) leaves a lump 2e-6 deep on its solid side of the crossing, so its intersection is
+/// gone wherever the scene stands: as built, moved 5000 off the origin, and turned and moved.
+/// Moved, the band's tolerance (the coincidence reach, with the rounding of copies at the
+/// coordinates' magnitude) put its end 1.8e-11 past the zone, and the band piece, read on
+/// both sides of the crossing, refused `ThinnerThanResolution`; the lump lies on one side.
+#[test]
+fn a_cap_band_intersection_is_gone_wherever_the_scene_stands() {
+    let (d, t, spin) = (-5e-6, 1e-4, 0.7);
+    let exact = cap_lump(d, t);
+    let z = Vec3::new(0.0, fmath::sin(t), fmath::cos(t));
+    let x0 = Vec3::new(1.0, 0.0, 0.0);
+    let y0 = z.cross(x0);
+    let (ss, cs) = fmath::sin_cos(spin);
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    for (name, motion) in [
+        ("as built", Motion::new([0.0, 0.0, 1.0], 0.0, [0.0; 3])),
+        ("moved", Motion::new([0.0, 0.0, 1.0], 0.0, [5000.0, 5000.0, -3000.0])),
+        (
+            "turned and moved",
+            Motion::new([1.0, 2.0, 3.0], 0.9, [1000.0, -2000.0, 500.0]),
+        ),
+    ] {
+        let doc = Document::default();
+        let a = made::block(
+            &motion.frame(Point3::new(-2.0, -2.0, 0.0), up, x0),
+            [4.0, 4.0, 1.0].map(Length::from_mm),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let b = made::cylinder(
+            &motion.frame(Point3::new(1.5, 0.07, d - H), z, x0 * cs + y0 * ss),
+            Length::from_mm(R),
+            Length::from_mm(H),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        for (x, y, order) in [(&a, &b, "block pin"), (&b, &a, "pin block")] {
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let what = format!("{name} {order}");
+            let done = boolean(x, y, BooleanOp::Intersect, &mut cx)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            crate::x::gone(&done, exact, &what);
+        }
+    }
+}
