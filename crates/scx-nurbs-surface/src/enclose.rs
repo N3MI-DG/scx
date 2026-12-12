@@ -897,9 +897,13 @@ impl<const D: usize, const N: usize> Expansion<'_, D, N> {
 /// middle and the box's bits alone, so a box asked again (a solve's box enclosed again by a
 /// later pass, about the same middle) reads the jet it gave before, bit for bit ([`BoxKey`]).
 ///
-/// Past [`MIDDLES_CAP`] tables, or [`BOXES_CAP`] enclosures, that half of the memo is emptied
-/// and starts again (the pin's policy, and its bound for the middles); nothing iterates the
-/// maps, so their order reaches no result (and their hash is the fixed one, `FixedState`).
+/// Past [`BOXES_CAP`] enclosures that half of the memo is emptied and starts again (the pin's
+/// policy). The tables are evicted by use instead (row PF3429): past [`MIDDLES_CAP`] the
+/// tables kept become the previous generation, and a table read from it is kept again in the
+/// new one, so a table asked within the last two generations survives where the pin's
+/// emptying dropped every one (a dense net's survey asks more middles than the cap between
+/// two asks of one). Nothing iterates the maps, so their order reaches no result (and their
+/// hash is the fixed one, `FixedState`).
 /// The maps sit behind an uncontended lock so the surface stays `Sync`; a held lock sums
 /// afresh and keeps nothing.
 #[derive(Debug, Default)]
@@ -915,6 +919,9 @@ pub(crate) struct Middles<const D: usize> {
 struct Held<const D: usize> {
     at: HashMap<MiddleKey, usize, FixedState>,
     tables: Vec<Ivl>,
+    /// The generation of tables before `at`'s ([`Middles::read`]).
+    old_at: HashMap<MiddleKey, usize, FixedState>,
+    old_tables: Vec<Ivl>,
     boxes: HashMap<BoxKey<D>, usize, FixedState>,
     jets: Vec<Ivl>,
 }
@@ -986,9 +993,14 @@ struct MiddleKey {
     weight: bool,
 }
 
-/// The most tables a [`Middles`] holds: the pin's `MIDDLE_MEMO_CAP`, `1 << 11` (a
-/// biquadratic piece's table in three dimensions is 576 bytes, a bicubic one's 1 KiB).
-const MIDDLES_CAP: usize = 1 << 11;
+/// The most tables one generation of a [`Middles`] holds (two are kept, [`Held::put`]): a
+/// bound on memory, not a tolerance, beyond the pin's `MIDDLE_MEMO_CAP`, `1 << 11` (row
+/// PF3429). A biquadratic piece's table in three dimensions is 576 bytes, a bicubic one's
+/// 1 KiB, so at most 32 MiB per surface. Measured on an app's dense nets (the Full check of
+/// the aircraft records `Canopy` and `SweepHatch`): at the pin's cap 46% and 71% of the tables
+/// summed were sums of a table emptied before (most of them asked again 2^11 to 2^14 tables
+/// later); figures in docs/research/88 "check-cache-1".
+const MIDDLES_CAP: usize = 1 << 14;
 
 /// The most enclosures a [`Middles`] holds (SD361 slice 2, beyond the pin, so not the pin's
 /// cap): a bound on memory, not a tolerance. Measured on `rod_into_thread`: a box is asked
@@ -1002,32 +1014,31 @@ impl<const D: usize> Middles<D> {
     /// Copies the table kept for `key` into `hm`; `false` when none is kept (or the lock is
     /// held), and `hm` is untouched.
     fn read(&self, key: &MiddleKey, hm: &mut [Ivl]) -> bool {
-        let Ok(held) = self.held.try_lock() else {
+        let Ok(mut held) = self.held.try_lock() else {
             return false;
         };
-        let table = held
-            .at
-            .get(key)
-            .and_then(|&at| held.tables.get(at..at + hm.len()));
-        match table {
-            Some(t) => {
-                hm.copy_from_slice(t);
-                true
-            }
-            None => false,
+        let n = hm.len();
+        if let Some(t) = held.at.get(key).and_then(|&at| held.tables.get(at..at + n)) {
+            hm.copy_from_slice(t);
+            return true;
         }
+        // A table of the previous generation, asked again: kept in the current one.
+        let Some(t) = held
+            .old_at
+            .get(key)
+            .and_then(|&at| held.old_tables.get(at..at + n))
+        else {
+            return false;
+        };
+        hm.copy_from_slice(t);
+        held.put(*key, hm);
+        true
     }
 
-    /// Keeps `hm` for `key`, the memo emptied first when it holds [`MIDDLES_CAP`].
+    /// Keeps `hm` for `key` ([`Held::put`]).
     fn keep(&self, key: MiddleKey, hm: &[Ivl]) {
         if let Ok(mut held) = self.held.try_lock() {
-            if held.at.len() >= MIDDLES_CAP {
-                held.at.clear();
-                held.tables.clear();
-            }
-            let at = held.tables.len();
-            held.tables.extend_from_slice(hm);
-            held.at.insert(key, at);
+            held.put(key, hm);
         }
     }
 
@@ -1069,6 +1080,22 @@ impl<const D: usize> Middles<D> {
             }
             held.boxes.insert(key, at);
         }
+    }
+}
+
+impl<const D: usize> Held<D> {
+    /// Keeps `hm` for `key` in the current generation; one that holds [`MIDDLES_CAP`] tables
+    /// becomes the previous generation first, and the one before it is dropped.
+    fn put(&mut self, key: MiddleKey, hm: &[Ivl]) {
+        if self.at.len() >= MIDDLES_CAP {
+            core::mem::swap(&mut self.at, &mut self.old_at);
+            core::mem::swap(&mut self.tables, &mut self.old_tables);
+            self.at.clear();
+            self.tables.clear();
+        }
+        let at = self.tables.len();
+        self.tables.extend_from_slice(hm);
+        self.at.insert(key, at);
     }
 }
 
