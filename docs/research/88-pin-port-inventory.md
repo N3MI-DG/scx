@@ -94164,3 +94164,40 @@ ruling the mouth's own record is not changed here. Open: the same under-statemen
 `f64` point of a mouth line of two unequal pins at an angle is 5.1e-16 past its `near` of the zone); a certified
 record at construction (interval bounds of each curve's distance from both surfaces, the plane mouth's lines and circle
 too) is drafted and held for a ruling.
+
+## PF3101 as built (12-06, line-join-6): replace/offset parts a union's closed crevice
+
+PF2995 closes the union's crevice beside two parallel cylinders touching within the zone (Brett's Q4-A); a later move
+that parts the pins then met two mouth lines whose faces no longer meet (`MissesWall`) instead of main's edge of four
+fins. Per the 12-12 ruling the union keeps Q4-A and the replacement parts the closed crevice.
+
+`scx_local::crevice::reopen` runs at the head of `replace_open`. For each replaced cylinder face whose cylinder meets
+another along two line edges (found on the face and the faces across it, so a side cut in two at a touch, the middle
+of three pins, is read too), with parallel axes touching within the zone (side by side, or one in the other's bore),
+it asks whether the replacement parts the pair: one side moved alone, a side's faces moved apart, or both moved to
+cylinders whose radii or gap differ (gap compared within the coincidence reach). If so, it rewrites the crevice into
+the four-fin touch the pin builds: the two mouth lines become one edge on the touch line (the middle of the two feet),
+each pair of ends one vertex on it, the arcs at the ends run on to it (only arcs of circles square to the axis, within
+the zone of the new point; any other shape leaves the body as it is), fins ordered radially, pcurves rewritten (a face
+whose other edge has no exact pcurve takes the fitting writer, every fitted use proved with no raise), and a face
+whose loop now passes a vertex twice is split into its two outer lobes. The existing parting (`part::part`) then takes
+the touch apart as on main. A pair moved together rigidly keeps its closed crevice. The body's `Removed{Closed}`
+record is carried unchanged (its bound still holds).
+
+Results: `pin_move_pm1_8c` 25/25 (the five PF2995 regressions pass); `t_offset_replay` issue25285
+touching-pins-bottom-and-side-in, touching-pins-side-in, three-touching-pins-middle-in back to `scx=truth` (the
+recorded lines, including the existing `owed=ScxRetry` parting path); touching-pins-side-out still refused by name
+(`NonManifold`, as recorded). Re-expected: `a_bottom_moved_where_a_third_feature_meets_a_touching_pin_is_refused`
+(the offset with `Join::Extend` now builds where the bottom's outline is one loop: Solid, volume the closed form
+(spike-pin lens by Simpson's rule) to 1e-12 plus at most the closed bound; the face move still refuses `LoopsCross`);
+`the_middle_of_three_touching_pins_moved_in_parts_from_both` (an end moved keeps the other crevice closed: volume up to
+its bound). 3665#6 (`t_line_touch`): 0 edges of four fins, 2 `Closed` records, truth plus at most the bound;
+`booleans_count.txt` 3665#6 `built truth+pin` -> `built truth` (off the pin's four-fin volume by the filled sliver,
+within the recorded bound).
+
+Check lines: sampled: none. retries: none new (the parting's existing `Owed::ScxRetry`, PF1652, is still the route
+for the three replay cases). slow-downs: whole tests, instructions:u (main merge base /
+branch, two runs each): side moved in past the zone 1.81-1.83G / 2.63-3.09G, bottom and side 54M / 114-249M, middle of
+three 1.82-2.43G / 1.87-1.89G; these include PF2995's closed union (5.1-8.4x main's four-fin union, recorded above)
+as well as the re-open; the pin refuses the replay cases (`Argument`), so has no number for them. pin-shape: none. solidcore bugs: none (the pin
+refuses the replay cases with `Argument`).

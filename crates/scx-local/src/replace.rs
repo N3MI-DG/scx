@@ -776,14 +776,36 @@ pub(crate) fn replace_open(
     if replaced.is_empty() || body.resolution() != cx.doc.resolution() {
         return replace_core(body, with, &mut known, cx);
     }
+    // A union's closed crevice that the replacement parts is opened into its touch first
+    // (PF3101, [`crate::crevice`]), decided from the geometry; the opening is kept.
+    // perf: one look at each replaced cylinder face's line edges; an opened crevice is one
+    // draft more.
+    let opened = crate::crevice::reopen(body, with, &replaced, cx);
+    let body = opened.as_ref().map_or(body, |(b, _)| b);
+    let (done, touched) = replace_placed(body, with, &replaced, &mut known, cx)?;
+    let Some((_, first)) = opened else {
+        return Ok((done, touched));
+    };
+    let changes = first.then(done.changes, &done.body, |o| o);
+    Ok((Done::new(done.body, changes, done.report), touched))
+}
+
+/// [`replace_open`] past its crevice step.
+fn replace_placed(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    replaced: &BTreeSet<FaceId>,
+    known: &mut Known,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     // A sphere cap whose pole a moved plane leaves is placed about its rim's axis first
     // (the pin's `clear_sphere_poles`); the placement is kept.
-    let placed = crate::seams::poles::clear(body, with, &replaced, cx);
+    let placed = crate::seams::poles::clear(body, with, replaced, cx);
     let body = placed.as_ref().map_or(body, |(b, _)| b);
-    let (done, touched) = match crate::seams::clear(body, with, &replaced, cx) {
-        None => replace_parting(body, with, &mut known, cx)?,
+    let (done, touched) = match crate::seams::clear(body, with, replaced, cx) {
+        None => replace_parting(body, with, known, cx)?,
         Some(cleared) => {
-            let (done, touched) = replace_parting(&cleared.body, with, &mut known, cx)?;
+            let (done, touched) = replace_parting(&cleared.body, with, known, cx)?;
             (crate::seams::back(cleared, done, cx), touched)
         }
     };

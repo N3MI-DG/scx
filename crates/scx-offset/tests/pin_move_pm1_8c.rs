@@ -903,7 +903,8 @@ fn a_bottom_moves_past_two_pins_overlapping_by_the_zone() {
 
 /// Touching pins do not hide the rest of the moved bottom from the loop check: a spike beside
 /// them, 0.05 wide at the bottom and 0.0607 wide 0.05 further in, stands 0.005 clear of the
-/// first pin where the bottom is, and 0.0057 inside it where the bottom would move to.
+/// first pin where the bottom is, and 0.0057 inside it where the bottom would move to: the
+/// face move refuses the crossing loops, the offset meets them (PF2995).
 #[test]
 fn a_bottom_moved_where_a_third_feature_meets_a_touching_pin_is_refused() {
     for y in [0.07, 0.069_997] {
@@ -940,11 +941,59 @@ fn a_bottom_moved_where_a_third_feature_meets_a_touching_pin_is_refused() {
             ),
             "y {y}: {refused:?}"
         );
+        // The offset meets the crossing loops (the pin's `resolve_crossing_loops`): the
+        // spike's frustum cuts into the first pin below the moved bottom. Refused before
+        // PF2995 (the bottom's outline touched itself between the pins); with the union's
+        // crevice closed (Brett's Q4-A) the outline is one loop and the crossing is met, to
+        // the closed form plus at most the closed crevice's recorded bound.
+        let done = with_cx(|cx| offset_faces(&b, &[(bottom, mm(-0.05))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("y {y}: {e:?}"));
+        assert_eq!(class(&done.body), Class::Solid, "y {y}");
+        let r1 = 0.02 + 0.03 * 0.19 / 0.14;
+        let want = 16.0 * 0.95
+            + 0.19 * (2.0 * PI * 0.07 * 0.07 - lens(0.07, y))
+            + PI * 0.19 * (0.02 * 0.02 + 0.02 * r1 + r1 * r1) / 3.0
+            - spike_in_pin();
+        let bound: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+        let got = vol(&done.body);
         assert!(
-            with_cx(|cx| offset_faces(&b, &[(bottom, mm(-0.05))], Join::Extend, cx)).is_err(),
-            "y {y}"
+            got >= want * (1.0 - 1e-12) && got <= want * (1.0 + 1e-12) + bound,
+            "y {y}: {got} want {want}, bound {bound}"
         );
     }
+}
+
+/// The volume the spike (radius `0.02 + 0.03 (z + 0.14) / 0.14` about `(1.5, -y - 0.125)`)
+/// shares with the first pin (radius 0.07 about `(1.5, -y)`) below the bottom moved in to
+/// z 0.05: the circles' lens at each height (0.125 apart), by Simpson's rule from where they
+/// first meet. A few 1e-13 here.
+fn spike_in_pin() -> f64 {
+    let dist = 0.125;
+    let area = |z: f64| {
+        let (a, b) = (0.02 + 0.03 * (z + 0.14) / 0.14, 0.07_f64);
+        if a + b <= dist {
+            return 0.0;
+        }
+        let x = (dist * dist + a * a - b * b) / (2.0 * dist);
+        a * a * acos(x / a) - x * (a * a - x * x).sqrt() + b * b * acos((dist - x) / b)
+            - (dist - x) * (b * b - (dist - x) * (dist - x)).sqrt()
+    };
+    let (lo, hi) = (0.035 / 0.03 * 0.14 - 0.14, 0.05);
+    let n = 2000;
+    let step = (hi - lo) / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|i| {
+            let w = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            w * area(lo + f64::from(i) * step)
+        })
+        .sum();
+    sum * step / 3.0
 }
 
 /// #25285's review: the bottom and the first pin's side moved in 0.01 part touching pins:
@@ -984,6 +1033,14 @@ const fn is_a_touch(made: &Result<Brep, LocalError>) -> bool {
             ReplaceUnsupported::NonManifold { .. }
         )))
     )
+}
+
+/// Whether `b`'s volume is `want`, or more by at most its closed crevices' recorded bounds
+/// (PF2995): each within 1e-12 of it.
+fn up_to_closed(b: &Brep, want: f64) -> bool {
+    let bound: f64 = b.removed().iter().map(|r| r.bound).sum();
+    let got = vol(b);
+    got >= want * (1.0 - 1e-12) && got <= want * (1.0 + 1e-12) + bound
 }
 
 /// A disc's area.
@@ -1092,19 +1149,25 @@ fn the_middle_of_three_touching_pins_moved_in_parts_from_both() {
             "{order:?}"
         );
         assert!(is_a_touch(&moved_both_ways(&b, &faces, 0.01)), "{order:?}");
-        // An end one moved in parts from the middle one, which touches the other still.
+        // An end one moved in parts from the middle one, which touches the other still: that
+        // crevice stays closed (PF2995), its sliver within its recorded bound.
         let end = first_side(&b);
         let made = moved_both_ways(&b, &[end], -0.01).unwrap();
         assert_eq!(class(&made), Class::Solid, "{order:?}, an end");
         assert!(
-            rel(vol(&made), 16.0 + 0.14 * pins(-0.01)) < 1e-12,
-            "{order:?}, an end"
+            up_to_closed(&made, 16.0 + 0.14 * pins(-0.01)),
+            "{order:?}, an end: {}",
+            vol(&made)
         );
         faces.push(plane_face(&b, [0.0; 3], [0.0, 0.0, 1.0]).unwrap());
         let made = moved_both_ways(&b, &faces, -0.01).unwrap();
         assert_eq!(class(&made), Class::Solid, "{order:?}, the bottom");
         let want = 16.0 * 0.99 + 0.15 * pins(-0.01);
-        assert!(rel(vol(&made), want) < 1e-12, "{order:?}, the bottom");
+        assert!(
+            up_to_closed(&made, want),
+            "{order:?}, the bottom: {}",
+            vol(&made)
+        );
     }
 }
 
