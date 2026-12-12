@@ -26,6 +26,8 @@
 //! vertex corners, the [`Assembly`](crate::assembly) that writes them, and a record struct
 //! of [`FaceId`](scx_brep::FaceId)s by role.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod arc_runs;
 mod assembly;
 mod blend;

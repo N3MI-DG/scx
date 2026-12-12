@@ -554,7 +554,18 @@ fn mouth_walls(
                 let q = inside(ops, m, side, p)?;
                 let other = ops.of(side.other());
                 let pc = classify_point(other, q, budget, stop).map_err(|e| bodyq(e, side, p))?;
-                if pc != PointClass::On(Entity::Face(theirs)) {
+                // On the other face, or on its seam or an edge that only splits its surface
+                // (a cylinder's seam on the touch line, PF3562: a plane split across the line
+                // lets a third face's section seed the wall before the fallback reads it).
+                let on_theirs = match pc {
+                    PointClass::On(Entity::Face(g)) => g == theirs,
+                    PointClass::On(Entity::Edge(e)) => {
+                        seam_face(other, e) == Some(theirs)
+                            || split_face(other, e, |g| g == theirs)?.is_some()
+                    }
+                    _ => false,
+                };
+                if !on_theirs {
                     continue;
                 }
                 if let Some(c) = lies_on(ops, m, side, mine, p, theirs, budget, stop)? {
@@ -671,6 +682,14 @@ fn point_class(
         {
             g
         }
+        // On an edge that only splits the other's surface (a user's split along a crevice's
+        // line, PF3561), of a face whose pair stage 4 opened at a pinch: on that face, as on
+        // a seam (the middle of a crevice's strip on the cylinder lies on the split).
+        PointClass::On(Entity::Edge(e))
+            if let Some(g) = split_face(other, e, |g| opened_with(m, side, first, g))? =>
+        {
+            g
+        }
         // On an edge or vertex of the other, a point says nothing of the side the piece lies
         // on (the pin's classify_remaining takes its next point, #6472): the piece's other
         // inside points place it, as after a face below (PF902: a chamfer plane touched along
@@ -738,6 +757,29 @@ fn seam_face(body: &Brep, e: EdgeId) -> Option<FaceId> {
     let mut faces = body.edge(e)?.fins().map(|f| f.face);
     let first = faces.next()?;
     faces.all(|f| f == first).then_some(first)
+}
+
+/// A face of the edge `e` of `body` that `pick` takes, where `e` only splits one surface
+/// ([`crate::mouth::split_of`]): `None` for any other edge, or where `pick` takes none.
+///
+/// # Errors
+///
+/// As [`crate::mouth::split_of`].
+fn split_face(
+    body: &Brep,
+    e: EdgeId,
+    pick: impl Fn(FaceId) -> bool,
+) -> Result<Option<FaceId>, BooleanError> {
+    let Some(edge) = body.edge(e) else {
+        return Ok(None);
+    };
+    let Some(face) = edge.fins().next().and_then(|f| body.face(f.face)) else {
+        return Ok(None);
+    };
+    if !crate::mouth::split_of(body, edge, face)? {
+        return Ok(None);
+    }
+    Ok(edge.fins().map(|f| f.face).find(|&g| pick(g)))
 }
 
 /// [`Class::On`] for the lone plane draft face `f` of `side` by [`lies_on`] against the plane

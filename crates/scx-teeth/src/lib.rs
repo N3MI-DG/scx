@@ -20,6 +20,8 @@
 //!   or sizes beyond the doubles' range.
 //! - The result depends only on the numbers.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod chords;
 mod error;
 pub mod gear;

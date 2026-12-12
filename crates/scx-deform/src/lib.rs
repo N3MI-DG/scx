@@ -39,6 +39,8 @@
 //! fit proved within the aim, [`DeformUnsupported`] names it: the in-volume procedural kind
 //! (PK4) is its answer, not built here.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod morph;
 
 pub use morph::{
@@ -383,7 +385,11 @@ fn scaled_use(
     };
     let basis = match rec.basis {
         Basis::Certified(c) | Basis::Unproven(c) => Basis::Unproven(up(c)),
-        b => b,
+        b @ (Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }) => b,
     };
     let acc = Accuracy::new(acc).ok_or(())?;
     Ok(Some(Arc::new(Recorded { acc, basis })))

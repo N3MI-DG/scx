@@ -3,7 +3,7 @@
 //! shell beside a sheet, sheets on one edge, and a cube written without its top.
 
 use super::*;
-use scx_step::Note;
+use scx_step::{Built, Note};
 
 /// The unit square sheet at z = 5 (one face, #866) as the entities of a surface model's open
 /// shell #130, the corners at #800.
@@ -56,7 +56,6 @@ const MM: &str = "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))";
 /// open one beside it comes in as two bodies, the closed shell a solid of its own (volume 1), the
 /// open one a one-face sheet.
 #[test]
-#[ignore = "PF3095: scx reads a surface model's closed shell and its open shell as one sheet body, not a solid and a sheet"]
 fn a_surface_models_closed_shell_beside_a_sheet_is_a_solid_of_its_own() {
     let mut t = String::from(HEAD);
     t += &cube_entities();
@@ -91,6 +90,45 @@ fn a_surface_models_closed_shell_beside_a_sheet_is_a_solid_of_its_own() {
     sound_solid("the closed shell", &solid.body);
     assert_eq!(sheet.body.faces().count(), 1);
     assert!(rel(surface_area(&sheet.body), 1.0) < 1e-9);
+    // Both are the model's: its entity and name (its colour and place go with them).
+    for b in &imp.built {
+        assert_eq!((b.entity, b.name.as_str()), (110, "Thigh"));
+    }
+}
+
+/// A surface model of a closed shell and two open ones: the closed shell is a solid of its
+/// own and each open shell a sheet of its own, three bodies (the pin's `items`, row PF3095).
+#[test]
+fn a_surface_models_closed_shell_beside_two_sheets_is_three_bodies() {
+    let mut t = String::from(HEAD);
+    t += &cube_entities();
+    t += &unit_sheet();
+    // The second sheet: the first one's entities renumbered, at z = 7.
+    let second = unit_sheet()
+        .replace(",5.));", ",7.));")
+        .replace("#13", "#14")
+        .replace("#8", "#9");
+    t += &second;
+    t += "#110=SHELL_BASED_SURFACE_MODEL('Thigh',(#100,#130,#140));\n";
+    t += &context(20, MM);
+    t += "#60=MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',(#110),#20);\n";
+    t += TAIL;
+    let imp = read_text(&t);
+    assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
+    let kinds: Vec<(SolidOrSheet, usize)> = imp
+        .built
+        .iter()
+        .map(|b| (b.kind, b.body.faces().count()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (SolidOrSheet::Solid, 6),
+            (SolidOrSheet::Sheet, 1),
+            (SolidOrSheet::Sheet, 1)
+        ]
+    );
+    assert!(rel(vol(&imp.built[0].body), 1.0) < 1e-9);
 }
 
 /// SolidCraft `a_surface_model_of_open_shells_one_closed_beside_a_turned_sheet_imports`: a surface
@@ -221,7 +259,6 @@ fn a_surface_model_with_an_edge_of_two_faces_still_imports_as_one_open_body() {
 /// is kept for two of the uses and the third has a copy of its own, with the same curve and the
 /// same vertices: nine outer edges, the shared one and the copy, eleven in all.
 #[test]
-#[ignore = "PF3094: scx-step refuses an edge of three faces (NonManifold)"]
 fn a_surface_model_with_an_edge_of_three_faces_imports_as_one_open_body() {
     let imp = read_text(&sheets_on_one_edge(&[[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0]]));
     let b = the_body(&imp, SolidOrSheet::Sheet, "three sheets");
@@ -243,6 +280,71 @@ fn a_surface_model_with_an_edge_of_three_faces_imports_as_one_open_body() {
     let mut counts = axial.clone();
     counts.sort_unstable();
     assert_eq!(counts, [1, 2], "{axial:?}");
+    // The copy is said, with the edge's three uses. The body is what the file holds: the
+    // check finds it non-manifold where the sheets meet (each end of the axis, where two
+    // pieces of the sheet touch) and the copy within coincidence of the edge, and the
+    // body is still given with them.
+    assert_eq!(
+        b.notes
+            .iter()
+            .filter(|n| matches!(n, Note::SheetEdgeCopied { uses: 3, .. }))
+            .count(),
+        1,
+        "{:?}",
+        b.notes
+    );
+    non_manifold_at_the_axis("three sheets", b, 2, 1);
+}
+
+/// The import's findings on sheets standing on the axis: each of the axis's two vertices
+/// non-manifold in `pieces`, and `coincident` pairs of the axis's edges within coincidence.
+#[track_caller]
+fn non_manifold_at_the_axis(what: &str, b: &Built, pieces: usize, coincident: usize) {
+    use scx_check::Finding;
+    let l = &b.findings.list;
+    let at_vertex = l
+        .iter()
+        .filter(|f| matches!(f, Finding::VertexNotManifold { pieces: p, .. } if *p == pieces))
+        .count();
+    let within = l
+        .iter()
+        .filter(|f| matches!(f, Finding::EdgesWithinCoincidence { .. }))
+        .count();
+    assert_eq!(
+        (at_vertex, within, l.len()),
+        (2, coincident, 2 + coincident),
+        "{what}: {l:?}"
+    );
+}
+
+/// Four sheets on one edge (a cross): the first two uses keep the edge and the third and
+/// fourth each run on a copy of their own, so the axis has three edges, of 2, 1 and 1 fins
+/// (row PF3094, the pin's every further use its own copy).
+#[test]
+fn a_surface_model_with_an_edge_of_four_faces_gives_each_further_use_a_copy() {
+    let imp = read_text(&sheets_on_one_edge(&[
+        [1.0, 0.0],
+        [0.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, -1.0],
+    ]));
+    let b = the_body(&imp, SolidOrSheet::Sheet, "four sheets");
+    assert_eq!(b.body.faces().count(), 4);
+    assert!(rel(surface_area(&b.body), 400.0) < 1e-9);
+    let mut axial: Vec<usize> = b
+        .body
+        .edges()
+        .filter(|e| {
+            [e.start(), e.end()].iter().all(|v| {
+                let p = v.point();
+                p.x.abs() < 1e-9 && p.y.abs() < 1e-9
+            })
+        })
+        .map(|e| e.fins().len())
+        .collect();
+    axial.sort_unstable();
+    assert_eq!(axial, [1, 1, 2]);
+    non_manifold_at_the_axis("four sheets", b, 3, 3);
 }
 
 /// SolidCraft `an_open_shell_the_sewing_leaves_open_is_read_as_a_sheet_with_all_its_faces`: a

@@ -18,6 +18,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`ball-on-torus-sliver-subtract-empty`](#ball-on-torus-sliver-subtract-empty): a ball standing a hair out of a torus's tube, less the torus, gives no body, though the ball's protrusion is a sliver thicker than the resolution.
 - [`hole-round-beside-sphere-or-cone-seam-invalid`](#hole-round-beside-sphere-or-cone-seam-invalid): a round on a hole's opening through a ball or a cone pin, with the seam turned near the opening, fails solidcore's own check or is refused, though the same part with the seam elsewhere rounds.
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
 - [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
@@ -47,6 +48,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`crossed-cylinders-near-miss-seam-check-fails`](#crossed-cylinders-near-miss-seam-check-fails): two equal cylinders whose axes cross 1.2e-5 apart give an intersection and differences that fail solidcore's own check.
 - [`thin-lens-intersection-empty`](#thin-lens-intersection-empty): the intersection of two balls that barely overlap comes back empty.
 - [`near-touch-union-two-lumps`](#near-touch-union-two-lumps): the union of two balls that barely overlap comes back as two separate balls.
+- [`hair-apart-balls-whole-ball`](#hair-apart-balls-whole-ball): two balls whose centres are a hair past the resolution apart come back as one whole ball, or refused, or invalid.
 - [`step-operator-axis1-without-axis2`](#step-operator-axis1-without-axis2): a STEP transformation operator with `axis1` along +Y and no `axis2` is indeterminate in the standard; scx takes the pin's `axis3` x `axis1` so the item is placed.
 - [`shelf-gap-merged-past-tolerance`](#shelf-gap-merged-past-tolerance): a union closes a gap up to 2e-5, twice the coincidence tolerance.
 - [`round-just-past-a-split-leaves-gaps`](#round-just-past-a-split-leaves-gaps): a round whose contact is just past a split of its cylinder gives a body that fails solidcore's own check.
@@ -268,6 +270,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 
 ## Wrong solids
+
+### `ball-on-torus-sliver-subtract-empty`
+
+**A ball standing a hair out of a torus's tube, less the torus, gives no body, though what is left is a sliver thicker than the resolution.**
+
+- Input: a torus (R 20, r 5) and a ball of radius 5 centred at (R + d, 0, 0), d = 1.2e-5 and 2e-5 (on the tube circle, moved out along x; span-turn-1, row `PF3555`); ball less torus.
+- Truth: the ball's protrusion outside the torus, V = 40.4553 d^1.5 (1.68169e-6 at d 1.2e-5, 3.61843e-6 at 2e-5), by Gauss-Legendre quadrature of the cancellation-free difference; the pin's own torus-ball union less the torus matches it to 5e-10. At its widest the sliver is d thick, more than the resolution (1e-5).
+- solidcore (ba1011fe0d, probe through solidcore_ops): ball less torus returns no body at both offsets; torus less ball and the unions build.
+- scx: at d 2e-5 builds the sliver, 3.59033e-6 (-0.78%, a mean offset about 7e-8 mm over its faces), Full not clean (test 14 radius at the loop's tips, which the true curve also fails); at d 1.2e-5 refused `Defect(Build)`, held open under `PF3555`.
+- Evidence: research 88, "PF3111 + PF3555 as built".
+- Seen: current pin.
 
 ### `tilted-touch-cut-fails-check`
 
@@ -603,6 +616,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Same class (PF1115, 12-05): the #25023 notch (a torus of radii 1.8 and 0.6 less an r 0.07 notch whose wall crosses the seam meridian at d = 1e-6 and 5e-6, the meridian 8.93e-6 off the wall between its crossings). solidcore builds the closed form (three faces, its check passes). Not this class after all (PF3419, 12-12): a seam bounds no material, so the strip beside it is no sliver; scx now ends the section where it leaves the seam, a point of its own (`edge_end`), and builds the closed form too. Evidence: `crates/scx-boolean/tests/seam_hair.rs`.
 - Same class (PF2681, 12-06): a radius 3 pin through a radius 3 hole in a 5 deep plate, its axis 1e-7 to 1e-5 off the hole's. The truth is a crescent at most that wide, `5 (pi r^2 - lens)`, 3e-6 to 3e-4 mm³. solidcore returns an empty common part. scx returns it empty too, named and recorded over the crescent (PF3173), and still refuses at the zone itself. `scx_boolean::interference` answers Touch below the zone. Evidence: `crates/scx-boolean/tests/pin_in_hole.rs`.
 - Seen: earlier pin; current pin for PF2681.
+
+### `hair-apart-balls-whole-ball`
+
+**Two balls whose centres are a hair past the resolution apart come back as one whole ball, or refused, or invalid.**
+
+- Input: two balls of radius 5, A centred at (0, 0, 5), B at (0, d, 5), both with axis z and seam towards +x, at resolution 1e-5; d from 1e-6 to 1e-3, both operand orders.
+- Truth: the lens `pi (4r + d) (2r - d)^2 / 12`, with union `2V - lens` and difference `V - lens`, `V = 523.5987755983`. At d 1.2e-5 that is U 523.5997180761 and I 523.5978331205; at 2e-5, U 523.6003463946 and I 523.5972048020.
+- solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`, one call per process): at d up to 1e-5, U and I are the whole ball and S is empty (under the resolution, right). At 1.2e-5, U is right (2 faces, valid), I is the whole ball (wrong) and S fails with `Status(1001)`. At 1.6e-5 and 3e-5, all three are the whole ball (wrong, S included). At 2e-5 and 1e-3, all are right and valid. At 5e-5 and 1e-4, the volumes are right but `check` finds the bodies invalid.
+- scx: no wrong body over the same sweep in eight seam frames (PF3559, PF3560: a section that holds a vertex of each operand at one place makes one merged point there, `pole_join`). In the seam frames whose seams cross the circle, U, I and S are built Full-clean at the closed form at 1.2e-5, 1.6e-5 and 2e-5. Where both seams run along the circle (the frame above), the op is refused `Defect(Trace)` (PF3599). Some mixed and aslant frames are refused by name (PF3600).
+- Evidence: `crates/scx-boolean/tests/close_balls.rs` `balls_a_hair_past_the_resolution_join_their_poles_on_the_circle`; research 88, "PF3559, PF3560 (pole-imprint-1) as built".
+- Seen: pin ba1011fe0d.
 
 ### `near-touch-union-two-lumps`
 

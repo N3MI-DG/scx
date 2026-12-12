@@ -43,6 +43,8 @@
 //! **Deterministic.** Faces, edges and vertices are visited in id order and every list is
 //! sorted by ids before it is used, so the same operands give the same answer and work.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod boolean;
 mod build;
 mod cells;
@@ -69,6 +71,7 @@ mod pinch;
 mod planar;
 mod planes;
 mod points;
+mod pole_join;
 mod proof;
 mod quadric;
 mod reading;

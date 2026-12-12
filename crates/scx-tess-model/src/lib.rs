@@ -17,6 +17,8 @@
 //! body: a plan is complete on its own. scx-tess re-exports everything, so `scx_tess::` paths
 //! are unchanged.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod error;
 pub mod form;
 pub mod guided;

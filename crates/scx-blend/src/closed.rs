@@ -224,7 +224,7 @@ impl<'a> Rims<'a> {
     /// none is kept for the edge yet.
     pub(crate) fn keep_still(&self, e: EdgeId, read: still::Shared) {
         if let Some(slot) = self.still.get(&e) {
-            let _ = slot.set(read);
+            slot.set(read).ok();
         }
     }
 

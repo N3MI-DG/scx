@@ -713,7 +713,7 @@ fn stamp(t: &str) -> String {
 fn file_text(w: &W, header: &FileName, start: &[String]) -> String {
     let mut out = String::new();
     let line = |out: &mut String, data: &str, sect: char, seq: usize| {
-        let _ = writeln!(out, "{data:<72}{sect}{seq:>7}");
+        writeln!(out, "{data:<72}{sect}{seq:>7}").ok();
     };
     line(&mut out, "solidcorex IGES export", 'S', 1);
     for (k, l) in start.iter().enumerate() {

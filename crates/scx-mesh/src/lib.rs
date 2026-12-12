@@ -44,6 +44,8 @@
 //! Exact orientation in space, which the later mesh tasks decide by, is
 //! `scx_num::predicates::orient3d`; a faceted body's volume is `scx_mass::faceted_volume`.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod closed;
 mod crossed;
 mod distance;

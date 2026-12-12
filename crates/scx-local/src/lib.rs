@@ -33,6 +33,8 @@
 //! Every operation takes `&Brep`, builds one [`Draft`](scx_brep::Draft), does not run the
 //! result contract (research 78 R11) and fails with the crate's one [`LocalError`].
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod beyond;
 pub mod blend;
 mod crevice;

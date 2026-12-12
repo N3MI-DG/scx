@@ -497,7 +497,12 @@ fn larger(a: Option<&Arc<Recorded>>, b: Option<&Arc<Recorded>>) -> Option<Arc<Re
 fn unproved(r: &Recorded) -> Recorded {
     let basis = match r.basis {
         Basis::Certified(c) => Basis::Unproven(c),
-        other => other,
+        other @ (Basis::Unproven(_)
+        | Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }) => other,
     };
     Recorded { acc: r.acc, basis }
 }

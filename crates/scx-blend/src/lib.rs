@@ -75,6 +75,8 @@
 //! of the normals' angle along every side and inside ([`SetbackFill::is_g1`]), and
 //! [`g1_scale`] is the scale search with that as its predicate, not proved monotone.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod apart;
 pub(crate) mod band_cut;
 mod blended_fans;

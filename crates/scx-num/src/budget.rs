@@ -94,6 +94,13 @@ impl Budget {
         }
         Ok(())
     }
+
+    /// Records `work` units already done, as [`charge`](Budget::charge) does, without asking
+    /// whether they fit: a caller carrying a sub-budget's spend back, whose next charge
+    /// refuses if this one ran out.
+    pub const fn record(&mut self, work: u64) {
+        self.used = self.used.saturating_add(work);
+    }
 }
 
 /// A budget ran out.
@@ -217,6 +224,16 @@ mod tests {
         assert_eq!(u.used(), u64::MAX);
         assert_eq!(Budget::new(0).charge(0), Ok(()));
         assert_eq!(Budget::new(0).charge(1), Err(Exhausted { limit: 0 }));
+    }
+
+    #[test]
+    fn a_record_counts_as_a_charge_and_the_next_charge_refuses_past_the_limit() {
+        let mut b = Budget::new(10);
+        b.record(12);
+        assert_eq!((b.used(), b.remaining()), (12, 0));
+        assert_eq!(b.charge(0), Err(Exhausted { limit: 10 }));
+        b.record(u64::MAX);
+        assert_eq!(b.used(), u64::MAX);
     }
 
     #[test]

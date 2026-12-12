@@ -1154,7 +1154,7 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
         let mut sub = Budget::new(share);
         one(edge, zone, contact, &mut sub, &mut out);
         // A share is at most what is left, so this charge fits.
-        let _ = budget.charge(sub.used().min(share));
+        budget.record(sub.used().min(share));
     }
     Ok(out)
 }

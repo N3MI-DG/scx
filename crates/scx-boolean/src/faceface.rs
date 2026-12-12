@@ -83,6 +83,7 @@ use crate::geom::{
 };
 use crate::imprint::unbounded;
 use crate::points::Point;
+use crate::pole_join;
 use crate::reading::{Answer, Touching};
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
@@ -3879,18 +3880,36 @@ fn stage(
     let mut seeds: Vec<EdgeEnd> = Vec::new();
     // The second pass asks the general intersector what the first asked (SD361 slice 3).
     let mut asked = Asked::default();
+    // Vertices of the two operands a section holds at one place ([`pole_join`], PF3559) are
+    // joined into one merged point, and the stage read again from the start with it, as the
+    // seeds are: only cases with such a pair pay the second pass.
+    // perf: one more pass of the stage where a section joins two vertices (two balls a hair
+    // apart: 2 passes in place of 1).
+    let mut joined = false;
     let (mut out, added, spreads) = loop {
-        let (mut added, mut spreads) = (Vec::new(), Vec::new());
+        let (mut added, mut spreads, mut joins) = (Vec::new(), Vec::new(), Vec::new());
         let (out, made) = pairs(
             ops,
             found,
-            (&mut added, &mut spreads),
+            (&mut added, &mut spreads, &mut joins),
             &seeds,
             sampled,
             &mut asked,
             budget,
             stop,
         )?;
+        if let Some(first) = joins.first() {
+            // A pass after the join finds none: the joined point is one cut.
+            if joined {
+                return Err(BooleanError::Defect(BooleanDefect::LooseSection {
+                    faces: first.faces,
+                }));
+            }
+            pole_join::apply(&mut found.points, &joins)?;
+            joined = true;
+            seeds.clear();
+            continue;
+        }
         let Some(first) = made.first() else {
             break (out, added, spreads);
         };
@@ -4533,7 +4552,11 @@ pub(crate) fn widened(acc: Option<Accuracy>, bound: f64) -> Result<Option<Accura
 fn pairs(
     ops: Operands<'_>,
     found: &Interference,
-    (added, spreads): (&mut Vec<Point>, &mut Vec<Spreading>),
+    (added, spreads, joins): (
+        &mut Vec<Point>,
+        &mut Vec<Spreading>,
+        &mut Vec<pole_join::Join>,
+    ),
     seeds: &[EdgeEnd],
     sampled: bool,
     asked: &mut Asked,
@@ -4921,6 +4944,7 @@ fn pairs(
                 stop,
                 (&mut out.sections, &mut off),
                 (&found.spans, &mut beside, spreads),
+                joins,
                 (&mut fresh, &rulings, out.opened.contains(&[fa, fb]), welded),
             )?;
             // The open ends made points (`PF1124`): merged points from here on, for this
@@ -5526,6 +5550,7 @@ fn sections(
     stop: &Stop,
     (out, off): (&mut Vec<Section>, &mut Vec<OffEdge>),
     (spans, beside, spreads): (&[Span], &mut Vec<Span>, &mut Vec<Spreading>),
+    joins: &mut Vec<pole_join::Join>,
     (fresh, rulings, opened, welded): (&mut Vec<EdgeEnd>, &[Point3], bool, bool),
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
@@ -5770,6 +5795,8 @@ fn sections(
         }
     }
     cuts.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)));
+    // Two vertices of the operands the curve holds at one place (PF3559).
+    pole_join::find(points[0], &c.curve, &cuts, closed, reach, faces, joins);
     // No dedup: `near` lists each point once (a face's points are pushed once per point), and
     // a point gives one cut, so two cuts at one point cannot arise here (§14.43).
     // A closed B-spline is turned to start at its first cut, so the piece across its

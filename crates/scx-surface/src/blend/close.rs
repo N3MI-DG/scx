@@ -140,8 +140,7 @@ impl Blend {
             let steps = s - Ivl::from(sm);
             match station::gap_along(self, ts, y.map(Ivl::mid), mid, y, d, steps) {
                 Ok(g) if g <= tol => worst = worst.max(g),
-                fail if depth < CUTS => {
-                    let _ = fail;
+                _ if depth < CUTS => {
                     let m = 0.5 * (s0 + s1);
                     cells.push((m, s1, depth + 1));
                     cells.push((s0, m, depth + 1));

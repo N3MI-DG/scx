@@ -95,6 +95,8 @@
 //! The pin's other layouts (swapped or reversed directions, part turns, reparameterised
 //! knots) are not kinds here; reading them is the reader's map, as STEP's is.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod about_axis;
 mod any_curve;
 mod approximate;

@@ -22,6 +22,8 @@
 //! | `solidcore::dogbone`, `solidcore_ops::dogbone` | [`dogbone`] (module `dogbone`) |
 //! | `solidcore::finger_joint`, `solidcore_ops::finger_joint` | [`finger_joint`] (module `finger_joint`) |
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 use core::fmt;
 
 use scx_brep::op::{Cx, Done, Report};

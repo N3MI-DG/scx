@@ -60,6 +60,8 @@
 //! The by-value edits (insertion, elevation, splitting, reversal, swapping, transformation)
 //! and the enclosures build on these types (research 63 §2.5 and §2.6, NS3 and NS4).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod across;
 #[cfg(test)]
 mod across_tests;

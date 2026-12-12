@@ -33,6 +33,8 @@
 //! The group-code types are those of Autodesk's published DXF reference (the "Group Code
 //! Value Types" table); the binary layout is the reference's "Binary DXF" section.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod convert;
 mod error;
 mod file;

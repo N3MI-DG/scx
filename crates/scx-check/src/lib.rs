@@ -99,6 +99,8 @@
 //! a body whose shells were proved before, in a rebuild that left them as they were, charges
 //! their recorded work and skips the enclosure; the verdict is the same warm or cold.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod clearance;
 mod cross;
 mod curves;

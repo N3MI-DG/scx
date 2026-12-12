@@ -16,6 +16,8 @@
 //! re-exports everything here, so its paths (`scx_cadir::Model`, `scx_cadir::key::key`) are
 //! unchanged.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod geometry;
 pub mod key;
 pub mod model;

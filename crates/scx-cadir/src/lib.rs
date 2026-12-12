@@ -21,6 +21,8 @@
 //! [`assemble`], shared with the STEP build so that a body read from either source is finished
 //! the same way (86 §9 Q7).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod carrier;
 pub mod cause;
 mod index;

@@ -43,7 +43,7 @@ const NORMAL_STYLE: u64 = 0x1E;
 const PLOT_STYLES: u64 = 0x19;
 
 fn g(t: &mut String, code: i32, v: &str) {
-    let _ = write!(t, "{code:>3}\n{v}\n");
+    write!(t, "{code:>3}\n{v}\n").ok();
 }
 
 fn real(t: &mut String, code: i32, x: f64) {
@@ -68,7 +68,7 @@ fn measurement(units: &Units) -> Option<&'static str> {
 }
 
 fn gh(t: &mut String, code: i32, h: u64) {
-    let _ = write!(t, "{code:>3}\n{h:X}\n");
+    write!(t, "{code:>3}\n{h:X}\n").ok();
 }
 
 fn section(t: &mut String, name: &str) {

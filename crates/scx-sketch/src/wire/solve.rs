@@ -205,7 +205,7 @@ pub fn solve_wires(
     let limit = budget.remaining() as f64;
     let mut work = 0.0;
     let out = solve_in(sys, hold, count, limit, &mut work, stop);
-    let _ = budget.charge(work.min(u64::MAX as f64) as u64);
+    budget.record(work.min(u64::MAX as f64) as u64);
     out
 }
 

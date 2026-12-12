@@ -54,14 +54,14 @@ use syn::ext::IdentExt as _;
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
 
-use crate::pin_ledger::{child_dir, is_test, path_attr};
+use crate::pin_ledger::{child_dir, is_test, mod_file, path_attr};
 use crate::{Role, layer_roles, read};
 
 const BEGIN: &str = "<!-- sampled-ledger:begin -->";
 const END: &str = "<!-- sampled-ledger:end -->";
 /// The table of kinds, one line each, and the directory of their docs (`<Name>.md`).
-const TABLE: &str = "crates/scx-num/src/cert/owed.rs";
-const DOCS: &str = "crates/scx-num/src/cert/owed";
+pub(crate) const TABLE: &str = "crates/scx-num/src/cert/owed.rs";
+pub(crate) const DOCS: &str = "crates/scx-num/src/cert/owed";
 /// Files that name every kind without giving one: the definition and the wire mappings.
 const NOT_SITES: &[&str] = &[
     "scx-num/src/cert.rs",
@@ -75,22 +75,22 @@ const NO_PIN: &str = "none";
 
 /// One kind as the table declares it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Kind {
-    name: String,
+pub(crate) struct Kind {
+    pub(crate) name: String,
     /// The text after `Owed: ` in its doc, on one line.
     proof: String,
     /// The text after `Unused: `, on one line; empty where the doc has none.
-    unused: String,
+    pub(crate) unused: String,
     /// Its arm of `pin_method`.
     pin: String,
     /// Its class (research 105 §2.1): `pending` (a debt, `Basis::Sampled`), `bound(..)` or
     /// `decision` (a site, given through its fork).
-    class: String,
+    pub(crate) class: String,
 }
 
 impl Kind {
     /// Whether the kind is a debt with no certified path yet: the Sampled tier.
-    fn pending(&self) -> bool {
+    pub(crate) fn pending(&self) -> bool {
         self.class == "pending"
     }
 }
@@ -106,7 +106,10 @@ fn plain(doc: &str) -> String {
 
 /// The kinds the table `text` (`cert/owed.rs`) declares, in order, each doc read by `doc`
 /// from its name (`cert/owed/<Name>.md`).
-fn kinds(text: &str, doc: impl Fn(&str) -> Result<String, String>) -> Result<Vec<Kind>, String> {
+pub(crate) fn kinds(
+    text: &str,
+    doc: impl Fn(&str) -> Result<String, String>,
+) -> Result<Vec<Kind>, String> {
     let ast = syn::parse_file(text).map_err(|e| format!("{TABLE}: {e}"))?;
     let table = ast
         .items
@@ -360,16 +363,7 @@ impl<'a> Visit<'a> for Scan {
             self.dir = dir;
             return;
         }
-        let target = if let Some(at) = at {
-            self.file.parent().unwrap_or(&self.dir).join(at)
-        } else {
-            let flat = self.dir.join(format!("{name}.rs"));
-            if flat.exists() {
-                flat
-            } else {
-                self.dir.join(&name).join("mod.rs")
-            }
-        };
+        let target = mod_file(&self.file, &self.dir, m);
         if let Err(e) = self.module(target) {
             self.errors.push(e);
         }

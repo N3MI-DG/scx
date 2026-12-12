@@ -18,6 +18,8 @@
 //! - [`pin_spatial`]: the pin's `SpatialIndex` (`topology/brep/validation/spatial.rs`),
 //!   likewise.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 use core::convert::Infallible;
 use core::fmt;
 
