@@ -345,6 +345,41 @@ fn a_notch_round_past_a_low_floor_round_reaching_into_its_face_is_refused_floor_
     }
 }
 
+/// `floor` with its radius-20 round's cylinder written as its exact NURBS image over the
+/// whole turn, the face's pcurves refitted.
+fn written_as_nurbs(floor: Brep) -> Brep {
+    let cyl: Vec<_> = floor
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 20.0).abs() < 1e-9))
+        .map(|f| (f.id(), f.uv_box().unwrap()))
+        .collect();
+    assert_eq!(cyl.len(), 1);
+    let mut draft = floor.into_draft();
+    let doc = Document::default();
+    for (id, uv) in &cyl {
+        // the face's quarter turn (u is the arc length, radius 20) widened to the whole
+        let tau = 20.0 * std::f64::consts::TAU;
+        let whole = Extent2d::from_corners(
+            Point2::new(uv.min().x - 0.125 * tau, uv.min().y),
+            Point2::new(uv.max().x + 0.625 * tau, uv.max().y),
+        )
+        .unwrap();
+        let face = draft.face_mut(*id).unwrap();
+        let image = face.surface.to_nurbs(&whole).unwrap();
+        face.surface = Surface::Nurbs(Arc::new(image));
+        draft
+            .write_pcurves_fitting(
+                *id,
+                &doc,
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+    }
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
 #[test]
 fn a_notch_round_beside_a_floor_round_written_as_nurbs_builds_turned_as_unturned() {
     // row PF3472: the floor round's cylinder written as its exact NURBS image over the
@@ -362,37 +397,7 @@ fn a_notch_round_beside_a_floor_round_written_as_nurbs_builds_turned_as_unturned
         ([0.6, 0.0, 0.8], 37.0),
     ] {
         let m = Moved { k, t, o: [0.0; 3] };
-        let floor = round(&m.notched(d, 15.0), m.at(FLOOR_FRONT), 20.0);
-        let cyl: Vec<_> = floor
-            .faces()
-            .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 20.0).abs() < 1e-9))
-            .map(|f| (f.id(), f.uv_box().unwrap()))
-            .collect();
-        assert_eq!(cyl.len(), 1);
-        let mut draft = floor.into_draft();
-        let doc = Document::default();
-        for (id, uv) in &cyl {
-            // the face's quarter turn (u is the arc length, radius 20) widened to the whole
-            let tau = 20.0 * std::f64::consts::TAU;
-            let whole = Extent2d::from_corners(
-                Point2::new(uv.min().x - 0.125 * tau, uv.min().y),
-                Point2::new(uv.max().x + 0.625 * tau, uv.max().y),
-            )
-            .unwrap();
-            let face = draft.face_mut(*id).unwrap();
-            let image = face.surface.to_nurbs(&whole).unwrap();
-            face.surface = Surface::Nurbs(Arc::new(image));
-            draft
-                .write_pcurves_fitting(
-                    *id,
-                    &doc,
-                    Proofs::Prove,
-                    &mut Budget::unlimited(),
-                    &Stop::new(),
-                )
-                .unwrap();
-        }
-        let floor = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let floor = written_as_nurbs(round(&m.notched(d, 15.0), m.at(FLOOR_FRONT), 20.0));
         let b = round(&floor, m.at([10.0, 0.5 * d, 15.0]), r);
         full_clean(&b);
         assert_eq!(b.faces().count(), 8, "turn {t} about {k:?}");
@@ -520,5 +525,34 @@ fn a_notch_round_after_a_floor_round_far_from_the_origin_builds_as_at_the_origin
         assert_eq!(b.faces().count(), 8);
         let v = vol(&b);
         assert!((v - want).abs() <= 2e-6, "{name} {t}: {v} != {want}");
+    }
+}
+
+#[test]
+fn a_notch_round_beside_a_nurbs_floor_round_far_from_the_origin_builds_as_at_the_origin() {
+    // row PF3547 (reach-safe-1's PF3525): the depth-50 block, its floor round's cylinder
+    // written as its exact NURBS image, turned 120 degrees about (1, 2, 3) or (0.6, 0, 0.8)
+    // and moved to (1e5, -3e4, 7e4). The notch round's strip is cut right (two parts, one
+    // lump); its region's union refused `Unsupported(Nurbs { operand: Operand(1), at:
+    // Edge(30), site: AfterFoot })`, behind it imprint's `Piece` defect on operand 0's edge
+    // 46: the far-offset rounding root of PF3516 (a root past a curve's end on a plane to
+    // rounding is the end's), which this shape reaches too. The analytic twin's body, the
+    // pin's (43495.089917), 8 faces, Full clean, as at the origin
+    let (d, r, pin) = (50.0, 5.1, 43495.089917);
+    for k in [[1.0, 2.0, 3.0], [0.6, 0.0, 0.8]] {
+        let m = Moved {
+            k: unit(k),
+            t: 120.0,
+            o: [1e5, -3e4, 7e4],
+        };
+        let floor = written_as_nurbs(round(&m.notched(d, 15.0), m.at(FLOOR_FRONT), 20.0));
+        let b = round(&floor, m.at([10.0, 0.5 * d, 15.0]), r);
+        full_clean(&b);
+        assert_eq!(b.faces().count(), 8, "about {k:?}");
+        let v = vol(&b);
+        assert!(
+            (v - pin).abs() <= 1e-6,
+            "about {k:?}: {v} != the pin's {pin}"
+        );
     }
 }

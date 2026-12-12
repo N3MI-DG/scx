@@ -2772,6 +2772,41 @@ fn a_bar_reaching_to_a_bends_axis_round_a_closed_path_is_refused() {
     }
 }
 
+/// PF3537: the D on no legs (a semicircle of radius 2 closed by its diameter, through the
+/// arc's axis) under a section with an edge or a vertex on that axis: the bar `[0.6, 2]`,
+/// the triangle and trapezium 2 each side. The arc's run is a half turn, so the
+/// lines the walls meet that edge's vertices on are parallel: the vertex was NaN, the rail to
+/// it a `Defect(Curve(NotFinite(Direction)))`. The vertex is now its place, the same point at
+/// both ends of the turn, and the sweep goes on to the cuts' typed answer, as the bars either
+/// side of the axis get (`CornerWallLost`).
+#[test]
+fn a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect() {
+    let d = d_with_legs(0.0, &[]);
+    for (what, lp) in [
+        (
+            "bar [0.6, 2]",
+            polygon(&[[0.6, 0.0], [2.0, 0.0], [2.0, 1.0], [0.6, 1.0]]),
+        ),
+        (
+            "triangle 2",
+            polygon(&[[-2.0, 0.0], [2.0, 0.0], [0.6, 1.0]]),
+        ),
+        (
+            "trapezium 2",
+            polygon(&[[-1.0, 0.0], [2.0, 0.0], [1.2, 1.0], [-2.0, 1.0]]),
+        ),
+    ] {
+        let e = refusal(&[lp], &at_start(&d), &d);
+        assert!(
+            matches!(
+                e,
+                MakeError::Unsupported(Unsupported::CornerWallLost { .. })
+            ),
+            "{what}: {e:?}"
+        );
+    }
+}
+
 /// sweep-review-4 FIX 1 and 2: the routes that sweep a closed path past a bend's centre in
 /// smooth runs (PF3072) or cut a line whose mitres meet (PF3073) take only a section mirrored
 /// about the path with no hole (the notch and cavity semantics are PF3469's). Each of these

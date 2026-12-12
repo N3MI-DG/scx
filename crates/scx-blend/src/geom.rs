@@ -1497,6 +1497,12 @@ fn turn_stations(
             let (Some(other), Some(oe)) = (other, body.edge(o)) else {
                 continue;
             };
+            // two marched runs only: [`crate::trace::rails_cross`] reads a closed-form run's
+            // rails too (row PF3422), and a net turning with a closed-form round takes no
+            // exact station here, as before
+            if run.closed_form() || other.closed_form() {
+                continue;
+            }
             // the other edge's end at `v` (both, for an edge closed there)
             for (oend, w) in [oe.start().id(), oe.end().id()].into_iter().enumerate() {
                 if w != v {

@@ -17,7 +17,10 @@ use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 pub use scx_num::cert::Proofs;
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{
+    Basis, BoundSite, Decision, DecisionSite, Estimate, Licence, Mark, MarkSampled, NoteId, Owed,
+    Recorded, Site, Stamp, Unproved,
+};
 use scx_num::hash::{Rng, mix};
 use scx_num::units::Accuracy;
 
@@ -134,6 +137,147 @@ impl<'a> Cx<'a> {
         let basis = self.defer(owed);
         self.scratch.owed.push(Owing { owed, at, basis });
         basis
+    }
+
+    /// Decision site `site` (research 105 §3.2.1): under [`Proofs::Sample`] the sampled arm
+    /// `sample` (the pin's route) with a licence, otherwise `prove`, each lent this context.
+    /// Note on run (R1): before the sampled arm starts, a [`Basis::Decided`] note of the site
+    /// is written at body level and the memo's decision count moves, so every result of the
+    /// operation is marked whatever the arm's value, side effects or refusal then do; the
+    /// exits ([`Cx::settle`], [`Cx::settle_pending`]) only move the note to its entity. Under
+    /// [`Proofs::Prove`] nothing is written. A refusal of either arm comes back as it is.
+    ///
+    /// # Errors
+    ///
+    /// The arm's that ran.
+    pub fn fork_decision<I, T, E>(
+        &mut self,
+        site: DecisionSite,
+        input: I,
+        prove: impl FnOnce(&mut Self, I) -> Result<T, E>,
+        sample: impl for<'f> FnOnce(&mut Self, &Licence<'f>, I) -> Result<Unproved<T>, E>,
+    ) -> Result<Decision<T>, E> {
+        self.fork_decision_when(site, input, |_, _| Ok(true), prove, sample)
+    }
+
+    /// [`Cx::fork_decision`] where the sampled arm runs only where `when` allows it, asked
+    /// before either arm and only where the mode takes the site: a route chosen up front.
+    ///
+    /// # Errors
+    ///
+    /// `when`'s, or the arm's that ran.
+    pub fn fork_decision_when<I, T, E>(
+        &mut self,
+        site: DecisionSite,
+        input: I,
+        when: impl FnOnce(&mut Self, &I) -> Result<bool, E>,
+        prove: impl FnOnce(&mut Self, I) -> Result<T, E>,
+        sample: impl for<'f> FnOnce(&mut Self, &Licence<'f>, I) -> Result<Unproved<T>, E>,
+    ) -> Result<Decision<T>, E> {
+        let proofs = self.settings.proofs;
+        let note = |cx: &mut Self, s| cx.scratch.note_on_run(s);
+        proofs.fork_decision_noting(site, self, input, when, note, prove, sample)
+    }
+
+    /// Bound site `site`: under [`Proofs::Defer`] and [`Proofs::Sample`] the sampled arm (the
+    /// pin's estimate), otherwise `prove`; as [`Cx::fork_decision`], the note a
+    /// [`Basis::Deferred`] one ([`Cx::settle_bound`] moves it to its entity).
+    ///
+    /// # Errors
+    ///
+    /// The arm's that ran.
+    pub fn fork_bound<I, T, E>(
+        &mut self,
+        site: BoundSite,
+        input: I,
+        prove: impl FnOnce(&mut Self, I) -> Result<T, E>,
+        sample: impl for<'f> FnOnce(&mut Self, &Licence<'f>, I) -> Result<Unproved<T>, E>,
+    ) -> Result<Estimate<T>, E> {
+        self.fork_bound_when(site, input, |_, _| Ok(true), prove, sample)
+    }
+
+    /// [`Cx::fork_bound`] gated by `when`, as [`Cx::fork_decision_when`].
+    ///
+    /// # Errors
+    ///
+    /// `when`'s, or the arm's that ran.
+    pub fn fork_bound_when<I, T, E>(
+        &mut self,
+        site: BoundSite,
+        input: I,
+        when: impl FnOnce(&mut Self, &I) -> Result<bool, E>,
+        prove: impl FnOnce(&mut Self, I) -> Result<T, E>,
+        sample: impl for<'f> FnOnce(&mut Self, &Licence<'f>, I) -> Result<Unproved<T>, E>,
+    ) -> Result<Estimate<T>, E> {
+        let proofs = self.settings.proofs;
+        let note = |cx: &mut Self, s| cx.scratch.note_on_run(s);
+        proofs.fork_bound_noting(site, self, input, when, note, prove, sample)
+    }
+
+    /// The decision's value, its mark (if a sampled arm ran) placed on `at`, the entity of the
+    /// result it decided (`None`: the whole body's). A Cx fork's note moves there; a Cx-less
+    /// fork's ([`Decision`] from a layer with no context) is written now. Under Prove, with
+    /// no mark, nothing is written.
+    pub fn settle<T>(&mut self, d: Decision<T>, at: Option<Entity>) -> T {
+        d.settle_with(|m| self.scratch.place_mark(m, at))
+    }
+
+    /// The decision's value where its entity is made only after the value is used (an edge
+    /// built from a sampled branch): the mark stays (or is written) at body level, and
+    /// [`Cx::place`] moves it onto each entity made. A pending never placed stays on the body
+    /// (over-marking is safe: it means "re-run this feature").
+    pub fn settle_pending<T>(&mut self, d: Decision<T>) -> (T, Pending) {
+        let mut pending = Pending { mark: None };
+        let value = d.settle_with(|m| {
+            pending.mark = Some(match m.note() {
+                Some(id) => (m.site(), id),
+                None => (m.site(), self.scratch.note_on_run(m.site())),
+            });
+        });
+        (value, pending)
+    }
+
+    /// Places a pending decision's mark ([`Cx::settle_pending`]) on `entity`: the body-level
+    /// note moves there the first time, and each later entity gets a note of its own.
+    pub fn place(&mut self, pending: &Pending, entity: Entity) {
+        if let Some((site, id)) = pending.mark {
+            self.scratch.place_note(site, Some(id), Some(entity));
+        }
+    }
+
+    /// A Cx-less layer's refusal reaching this context: a sampled arm's
+    /// ([`MarkSampled::unmark`]) leaves its site's note at body level, and the inner refusal
+    /// goes on; any other is returned as it is.
+    pub fn settle_err<E: MarkSampled>(&mut self, e: E) -> E {
+        match e.unmark() {
+            Ok((site, inner)) => {
+                self.scratch.note_on_run(site);
+                inner
+            }
+            Err(e) => e,
+        }
+    }
+
+    /// A bound's value and stamp where no record of the result carries its estimate (what
+    /// [`Cx::defer_at`] did): the mark, if the sampled arm ran, placed on `at`.
+    pub fn settle_bound<T>(&mut self, e: Estimate<T>, at: Option<Entity>) -> (T, Stamp) {
+        e.settle_with(|m| self.scratch.place_mark(m, at))
+    }
+}
+
+/// A decision settled before its entity was made ([`Cx::settle_pending`]): the note to place
+/// on it ([`Cx::place`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "place it on the entities the decision made (Cx::place)"]
+pub struct Pending {
+    mark: Option<(Site, NoteId)>,
+}
+
+impl Pending {
+    /// Whether a sampled arm made the decision.
+    #[must_use]
+    pub const fn is_sampled(&self) -> bool {
+        self.mark.is_some()
     }
 }
 
@@ -300,6 +444,9 @@ pub struct Scratch {
     /// Refinement-only proofs deferred so far ([`Scratch::note_deferred`]): a fill during
     /// which this moved is kept as deferred.
     deferrals: u64,
+    /// The kinds of the sampled decisions noted so far ([`Scratch::note_on_run`]), in order:
+    /// a fill during which this grew is kept as decided.
+    decided: Vec<Owed>,
 }
 
 impl Default for Scratch {
@@ -318,6 +465,7 @@ impl core::fmt::Debug for Scratch {
             .field("charged", &self.charged)
             .field("owed", &self.owed.len())
             .field("deferrals", &self.deferrals)
+            .field("decided", &self.decided.len())
             .finish()
     }
 }
@@ -410,9 +558,21 @@ struct Slot {
     /// The entry's type name: the tie-break after the key word, stable across builds (a
     /// `TypeId`'s order is not).
     name: &'static str,
-    /// Whether a refinement-only proof was deferred during its fill: only a
-    /// [`Proofs::Defer`] lookup reads it ([`Scratch::memo_under`]).
-    deferred: bool,
+    /// What its fill skipped or sampled: only a lookup whose mode takes that reads it
+    /// ([`Scratch::memo_under`]).
+    tag: MemoTag,
+}
+
+/// The strongest mark a memo entry was filled under (research 105 §5.0): a marked entry is
+/// reused with its mark carried, never handed out as unmarked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MemoTag {
+    /// Nothing skipped or sampled: every mode reads it.
+    Plain,
+    /// A refinement-only proof was deferred: read under Defer and Sample.
+    Deferred,
+    /// A sampled decision of the kind was taken (the least, if several): read under Sample.
+    Decided(Owed),
 }
 
 /// One kept answer: the full input it was computed from, the answer and the work it charged.
@@ -468,6 +628,8 @@ pub struct Miss<K, V> {
     input: K,
     /// The scratch's deferral count at the lookup ([`Scratch::note_deferred`]).
     deferrals: u64,
+    /// The scratch's count of sampled decisions at the lookup ([`Scratch::note_on_run`]).
+    decided: usize,
     value: core::marker::PhantomData<fn() -> V>,
 }
 
@@ -483,9 +645,10 @@ where
     }
 
     /// Keeps `value`, computed from the input with `work` units charged, replacing any entry
-    /// of the same type under the same key (a collision). The entry is deferred where a proof
-    /// was deferred in `scratch` since the lookup ([`Scratch::note_deferred`]), so only a
-    /// [`Proofs::Defer`] lookup reads it.
+    /// of the same type under the same key (a collision). The entry is decided where a sampled
+    /// decision was noted in `scratch` since the lookup ([`Scratch::note_on_run`]), so only a
+    /// [`Proofs::Sample`] lookup reads it; else deferred where a proof was deferred
+    /// ([`Scratch::note_deferred`]), so only a lookup that defers reads it.
     pub fn keep(self, scratch: &mut Scratch, value: V, work: u64) {
         let bytes = size_of::<Entry<K, V>>() + self.input.heap_bytes() + value.heap_bytes();
         let slot = Slot {
@@ -497,7 +660,15 @@ where
             last: scratch.pass,
             bytes,
             name: core::any::type_name::<Entry<K, V>>(),
-            deferred: scratch.deferrals != self.deferrals,
+            tag: match scratch
+                .decided
+                .get(self.decided..)
+                .and_then(|d| d.iter().min())
+            {
+                Some(&owed) => MemoTag::Decided(owed),
+                None if scratch.deferrals != self.deferrals => MemoTag::Deferred,
+                None => MemoTag::Plain,
+            },
         };
         scratch.bytes += bytes;
         if let Some(old) = scratch
@@ -539,6 +710,7 @@ impl Scratch {
             charged: 0,
             owed: Vec::new(),
             deferrals: 0,
+            decided: Vec::new(),
         }
     }
 
@@ -575,6 +747,47 @@ impl Scratch {
         self.deferrals += 1;
     }
 
+    /// Note on run (research 105 §3.2.1, R1): the note of `site` at body level, written before
+    /// its sampled arm starts ([`Cx::fork_decision`], [`Cx::fork_bound`]) or where a Cx-less
+    /// mark reaches the context, and the memo's count moved, so a fill spanning it is kept
+    /// marked. Its id is where [`Scratch::place_note`] finds it.
+    pub(crate) fn note_on_run(&mut self, site: Site) -> NoteId {
+        let id = NoteId(self.owed.len());
+        let basis = site.basis();
+        self.owed.push(Owing {
+            owed: site.owed(),
+            at: None,
+            basis,
+        });
+        match basis {
+            Basis::Decided { owed } => self.decided.push(owed),
+            _ => self.note_deferred(),
+        }
+        id
+    }
+
+    /// Moves the note `id` of `site` to `at` where it is still the body's; otherwise (a later
+    /// entity of a pending decision, or a note gone) writes a new one there.
+    fn place_note(&mut self, site: Site, id: Option<NoteId>, at: Option<Entity>) {
+        if let Some(n) = id.and_then(|NoteId(i)| self.owed.get_mut(i))
+            && n.at.is_none()
+            && n.owed == site.owed()
+            && n.basis == site.basis()
+        {
+            n.at = at;
+            return;
+        }
+        let new = self.note_on_run(site);
+        if let Some(n) = self.owed.get_mut(new.0) {
+            n.at = at;
+        }
+    }
+
+    /// [`Scratch::place_note`] for a fork's mark.
+    fn place_mark(&mut self, m: Mark, at: Option<Entity>) {
+        self.place_note(m.site(), m.note(), at);
+    }
+
     /// The answer kept for `input` under `key`, or a [`Miss`] to keep one, for a caller that
     /// proves ([`Proofs::Prove`]): an entry whose fill deferred a proof is not read
     /// ([`Scratch::memo_under`]). `key` need only spread inputs (a hash of some of their bits);
@@ -588,32 +801,49 @@ impl Scratch {
         self.memo_under(key, input, Proofs::Prove)
     }
 
-    /// [`Scratch::memo`] for a caller under `proofs`: a [`Proofs::Defer`] caller also reads
-    /// an entry whose fill deferred a proof; a [`Proofs::Prove`] caller never does, and misses
-    /// there (its fill then replaces the entry with a proved one).
+    /// [`Scratch::memo`] for a caller under `proofs`, by the three-level tag (none, deferred,
+    /// decided; research 105 §5.0): a caller that defers also reads an entry whose fill
+    /// deferred a proof, a [`Proofs::Sample`] caller also one whose fill took a sampled
+    /// decision; a [`Proofs::Prove`] caller reads neither, and misses there (its fill then
+    /// replaces the entry with a proved one). A decided hit notes its decision on the
+    /// operation's result, at body level.
     pub fn memo_under<K, V>(&mut self, key: u64, input: K, proofs: Proofs) -> Memo<K, V>
     where
         K: PartialEq + Weigh + Any + Send + Sync,
         V: Clone + Weigh + Any + Send + Sync,
     {
         let pass = self.pass;
-        let takes_deferred = proofs.defers();
+        let takes = |tag: MemoTag| match tag {
+            MemoTag::Plain => true,
+            MemoTag::Deferred => proofs.defers(),
+            MemoTag::Decided(_) => proofs.samples(),
+        };
         let found = self
             .memo
             .get_mut(&(TypeId::of::<Entry<K, V>>(), key))
-            .filter(|slot| takes_deferred || !slot.deferred)
+            .filter(|slot| takes(slot.tag))
             .and_then(|slot| {
                 let e = slot.entry.downcast_ref::<Entry<K, V>>()?;
                 (e.input == input).then(|| {
                     slot.last = pass;
-                    (e.value.clone(), e.work, slot.deferred)
+                    (e.value.clone(), e.work, slot.tag)
                 })
             });
         match found {
-            Some((value, work, deferred)) => {
-                // a deferred answer read inside an outer fill makes that fill deferred too
-                if deferred {
-                    self.note_deferred();
+            Some((value, work, tag)) => {
+                // a marked answer read inside an outer fill makes that fill marked too, and a
+                // decided one marks the operation's result as the decision itself did
+                match tag {
+                    MemoTag::Plain => {}
+                    MemoTag::Deferred => self.note_deferred(),
+                    MemoTag::Decided(owed) => {
+                        self.owed.push(Owing {
+                            owed,
+                            at: None,
+                            basis: Basis::Decided { owed },
+                        });
+                        self.decided.push(owed);
+                    }
                 }
                 Memo::Hit(Hit { value, work })
             }
@@ -621,6 +851,7 @@ impl Scratch {
                 key,
                 input,
                 deferrals: self.deferrals,
+                decided: self.decided.len(),
                 value: core::marker::PhantomData,
             }),
         }
@@ -662,6 +893,7 @@ impl Scratch {
         self.pass += 1;
         // notes of an operation that refused are never settled; a rebuild's end drops them
         self.owed.clear();
+        self.decided.clear();
         out
     }
 
@@ -755,6 +987,14 @@ pub enum WarningKind {
     /// entity whose record is [`Basis::Deferred`] is listed by [`deferred`] instead.
     Deferred {
         /// The skipped proof.
+        owed: Owed,
+    },
+    /// The entity's record is [`Basis::Decided`]: the sampled arm of a decision site took a
+    /// branch the pin's samples picked under [`Proofs::Sample`] (research 105, row PF3301), so
+    /// it is not proved; a re-run of the feature under [`Proofs::Prove`] settles it. `owed`
+    /// names the site's kind. On the outside region where the body has no edge to carry it.
+    Decided {
+        /// The site's kind.
         owed: Owed,
     },
     /// The face was a lens: bounded by two edges alone, between the same two vertices,
@@ -986,6 +1226,50 @@ pub fn deferred(body: &Brep) -> Vec<(Entity, Owed)> {
     out
 }
 
+/// Each edge or vertex of `body` whose record is [`Basis::Decided`] (an edge's own, or a bound
+/// of one of its uses), with the least site kind among them, in entity order: what the sampled
+/// arms of decision sites made or touched under [`Proofs::Sample`] (research 105 §5.2). Empty
+/// for a body built under [`Proofs::Prove`] or [`Proofs::Defer`].
+#[must_use]
+pub fn decided(body: &Brep) -> Vec<(Entity, Owed)> {
+    let least = |a: Option<Owed>, b: Option<Owed>| match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    let mut out = Vec::new();
+    for e in body.edges() {
+        let own = e.accuracy().and_then(|r| r.basis.decided());
+        let owed = e
+            .uses()
+            .filter_map(|u| u.bound().and_then(|r| r.basis.decided()))
+            .fold(own, |a, o| least(a, Some(o)));
+        if let Some(owed) = owed {
+            out.push((Entity::Edge(e.id()), owed));
+        }
+    }
+    for v in body.vertices() {
+        if let Some(owed) = v.accuracy().and_then(|r| r.basis.decided()) {
+            out.push((Entity::Vertex(v.id()), owed));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// One [`WarningKind::Decided`] warning per entity [`decided`] lists: a result a sampled
+/// decision made is returned, never refused, and says so (the owner, 12-12: indicate, never
+/// reject).
+#[must_use]
+pub fn decided_warnings(body: &Brep) -> Vec<Warning> {
+    decided(body)
+        .into_iter()
+        .map(|(entity, owed)| Warning {
+            entity,
+            kind: WarningKind::Decided { owed },
+        })
+        .collect()
+}
+
 /// The record `r` with `sampled` joined to its basis ([`Basis::join`]) and its accuracy kept
 /// (none is zero, the same reach): the record of an entity a ported pin method built or a retry
 /// decided.
@@ -1003,8 +1287,9 @@ pub fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
     })
 }
 
-/// A proof an operation owes for a retry it took ([`Scratch::owe`]), or one it deferred
-/// under [`Proofs::Defer`] where no record of the result would carry it ([`Cx::defer_at`]).
+/// A proof an operation owes for a retry it took ([`Scratch::owe`]), one it deferred under
+/// [`Proofs::Defer`] where no record of the result would carry it ([`Cx::defer_at`]), or the
+/// mark of a site whose sampled arm ran ([`Cx::fork_decision`], [`Cx::fork_bound`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Owing {
     /// The proof owed: [`Owed::PinRetry`] or [`Owed::ScxRetry`] for a retry; the skipped
@@ -1013,7 +1298,7 @@ pub struct Owing {
     /// The entity of the result the retry made or decided, or whose proof was deferred, if one.
     pub at: Option<Entity>,
     /// What the note records: [`Basis::Sampled`] for a retry, [`Basis::Deferred`] for a
-    /// deferral.
+    /// deferral or a bound site's sampled arm, [`Basis::Decided`] for a decision site's.
     pub basis: Basis,
 }
 
@@ -1022,7 +1307,8 @@ pub struct Owing {
 pub struct OwedMark(usize);
 
 /// Settles the notes made since `mark` ([`Scratch::owe`]) on `body`, the operation's result,
-/// and gives its Sampled warnings ([`sampled_warnings`] of the body after). A note on an edge or
+/// and gives its Sampled and Decided warnings ([`sampled_warnings`], [`decided_warnings`] of the
+/// body after). A note on an edge or
 /// vertex the body holds records it [`Basis::Sampled`](scx_num::cert::Basis::Sampled) owing the
 /// note's proof, its accuracy kept (none is zero), where it owes nothing yet; one that owes a
 /// proof already keeps it, as it owes more than the retry (one owed proof per entity, as the
@@ -1037,6 +1323,7 @@ pub struct OwedMark(usize);
 pub fn settle(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Vec<Warning> {
     let mut out = record_owed(body, scratch, mark).unwrap_or_default();
     out.extend(sampled_warnings(body));
+    out.extend(decided_warnings(body));
     out.sort();
     out.dedup();
     out
@@ -1058,6 +1345,7 @@ pub fn record_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Op
                 entity: Entity::Region(crate::RegionId::OUTSIDE),
                 kind: match n.basis {
                     Basis::Deferred { owed } => WarningKind::Deferred { owed },
+                    Basis::Decided { owed } => WarningKind::Decided { owed },
                     _ => WarningKind::Sampled { owed: n.owed },
                 },
             });
