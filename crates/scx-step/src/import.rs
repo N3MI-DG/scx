@@ -481,6 +481,17 @@ pub enum Note {
         /// The `EDGE_CURVE` kept, then the copy joined into it.
         edges: [u64; 2],
     },
+    /// An `EDGE_CURVE` of a sheet that more than two face uses share (sheets standing on one
+    /// edge, a non-manifold edge of an open body): the first two uses keep it and each
+    /// further use runs on a copy of its own, the same curve between the same vertices, a
+    /// boundary edge of the sheet (row PF3094, the pin's `split_touching`). The copies are
+    /// listed in [`Built::edges`] under the same entity.
+    SheetEdgeCopied {
+        /// The `EDGE_CURVE`.
+        edge: u64,
+        /// How many face uses it had.
+        uses: usize,
+    },
     /// The face's spline patch ended a little short of its edges: it is continued past its
     /// knot range by its end pieces' own polynomials (the same surface on the old range) to
     /// put them on it.
