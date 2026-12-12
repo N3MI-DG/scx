@@ -534,3 +534,88 @@ fn a_picked_fillet_under_the_blends_floor_on_a_square_edge_leaves_the_edge_sharp
     assert_eq!(counts(&m), [8, 18, 12]);
     assert!(collapsed(&warnings), "{warnings:?}");
 }
+
+/// The top faces (plane z = 40) of `b` whose edge middles all satisfy `keep`.
+fn top_pieces(b: &Brep, keep: &dyn Fn(Point3) -> bool) -> Vec<FaceId> {
+    let on_top = plane_ids(b, 2, 40.0);
+    on_top
+        .into_iter()
+        .filter(|&f| {
+            b.edges()
+                .filter(|e| e.fins().any(|x| x.face == f))
+                .filter_map(|e| match e.shape() {
+                    EdgeShape::Curve { curve, interval } => Some(curve.point(interval.mid())),
+                    EdgeShape::Collapsed => None,
+                })
+                .all(keep)
+        })
+        .collect()
+}
+
+fn plane_ids(b: &Brep, axis: usize, at: f64) -> Vec<FaceId> {
+    b.faces()
+        .filter(|f| match f.surface() {
+            Surface::Plane(s) => {
+                let (n, o) = (s.frame().z().as_vec(), s.frame().origin());
+                [n.x, n.y, n.z][axis].abs() > 1.0 - 1e-12
+                    && ([o.x, o.y, o.z][axis] - at).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// A block 100 x 60 x 40 whose top is split by y = 30, the y < 30 piece again by x = 50, so
+/// the top has a T vertex at (50, 30, 40): g (y > 30), h (x > 50) and k (x < 50). Moving g,
+/// or h and k together, by +2 moves a step wall along the T (move-review-1, PF3527): the
+/// two coplanar walls meet at the split as a run-on step mitre, and the split stays. Main
+/// (before PF3527) built this body 8 faces / 18 edges / 12 vertices, with h and k silently
+/// merged and the split edge dropped; it now builds 10 / 23 / 15 with h and k still two
+/// faces (the user's split is kept, as the pin's 13-face case keeps its split).
+#[test]
+fn a_t_split_top_moved_keeps_its_split() {
+    let b = block([0.0; 3], [100.0, 60.0, 40.0]);
+    let cut = |b: &Brep, faces: &[FaceId], o: Point3, n: Vec3, x: Vec3| {
+        let c = Surface::Plane(scx_surface::Plane::new(Frame::new(o, n, x).unwrap()));
+        with_cx(|cx| scx_boolean::split_faces(b, faces, &[scx_boolean::Tool::Surface(&c)], cx))
+            .unwrap()
+            .body
+    };
+    let b = cut(
+        &b,
+        &top_pieces(&b, &|_| true),
+        Point3::new(0.0, 30.0, 0.0),
+        Vec3::Y,
+        Vec3::X,
+    );
+    let b = cut(
+        &b,
+        &top_pieces(&b, &|p| p.y <= 30.0 + 1e-6),
+        Point3::new(50.0, 0.0, 0.0),
+        Vec3::X,
+        Vec3::Y,
+    );
+    assert_eq!(counts(&b), [8, 18, 12]);
+    let one = |keep: &dyn Fn(Point3) -> bool| {
+        let f = top_pieces(&b, keep);
+        assert_eq!(f.len(), 1);
+        f[0]
+    };
+    let g = one(&|p| p.y >= 30.0 - 1e-6);
+    let h = one(&|p| p.y <= 30.0 + 1e-6 && p.x >= 50.0 - 1e-6);
+    let k = one(&|p| p.y <= 30.0 + 1e-6 && p.x <= 50.0 + 1e-6);
+    for (what, faces) in [("g", vec![g]), ("h and k", vec![h, k])] {
+        let (m, _) = moved(&b, &faces, 2.0);
+        close(vol(&m), 100.0 * 60.0 * 40.0 + 3000.0 * 2.0, what);
+        assert_eq!(counts(&m), [10, 23, 15], "{what}");
+        // h and k are still two faces: at z = 42 when moved, at z = 40 beside the moved g
+        let (hk, g_at) = if what == "g" {
+            (40.0, 42.0)
+        } else {
+            (42.0, 40.0)
+        };
+        assert_eq!(plane_ids(&m, 2, hk).len(), 2, "{what}: h and k");
+        assert_eq!(plane_ids(&m, 2, g_at).len(), 1, "{what}: g");
+    }
+}

@@ -98817,7 +98817,7 @@ NeedsFit at -1e-5 (PF3540), and the half turn in the moved frame leaves one cap 
 
 SolidCraft moves a line-line profile corner within 1e-4 mm of the revolve axis onto it in its own adapter (`AXIS_SNAP`, kernel-solidcore `build.rs` `revolved`), not in solidcore: app-side sketch intent. Ruled 12-12 (rulings.md "PF3092 revolve axis snap - option (B)"): scx keeps the resolution rule, a point within the resolution of the axis is on it, nothing at or above it is moved. `revolve` already does that (`pieces_of` snaps radii within the zone, `reach_x` lets a region reach the zone across). The three ported tests are re-expected and each also proves the within-resolution side: a corner 1.19e-5 off keeps the thin cone (5 faces, Full clean, volume by Pappus to 1e-9) and at 9e-6 off is on the axis (4 faces); a corner 1.19e-5 past the axis is CrossesAxis and at 9e-6 past builds the cylinder (3 faces, `pi 5^2 5`); the sliver 9e-5 past is CrossesAxis and at 9e-6 past turns where the on-axis triangle does (box to 1e-9). No warning is returned for a within-resolution snap: nothing at or above the resolution is removed. sampled: none. solidcore bugs: none.
 
-## face-move-3 slice 1 as built (12-06): PF3527, a step mitre that runs on
+## face-move-3 slice 1 as built (12-12): PF3527, a step mitre that runs on
 
 The pin's #25638 `a_picked_blend_that_cannot_be_put_back_moves_as_a_face`: the L prism's
 concave fillet (r 10) with the step z = 20 split by the plane x = 50, the fillet picked alone
@@ -98834,8 +98834,17 @@ a mitre (whose mitre faces are no plane).
   whose second faces are pieces of one plane and whose walls are one plane are a mitre; the
   walls, each ruled along the normal, meet along the normal line through the old vertex, the
   edge up the end runs there, and the split edge ends at the new vertex. Decided from the
-  geometry up front (no retry); the side arm is degenerate whenever this holds, so no body that
-  built before changes route.
+  geometry up front (no retry); the side arm is degenerate whenever this holds.
+- **A built body changes route (move-review-1, 12-12; the earlier claim that none does was
+  false).** A block 100 x 60 x 40 whose top is split by y = 30, the y < 30 piece again by
+  x = 50 (a T vertex at (50, 30, 40)), with g (y > 30) moved by +-2 or 1e-4, or h and k
+  together: main built 8 faces / 18 edges / 12 vertices, h and k silently merged into one
+  face and the split edge dropped; this branch builds 10 / 23 / 15, keeping h, k and the
+  split (two coplanar walls, an edge at the T). Volumes are exact on both, Full clean. Accepted
+  as better: it keeps the faces the user split, as the pin's 13-face case does. In a far
+  rotated frame main refused some of these (TopologyChanges); they now build. Test:
+  `a_t_split_top_moved_keeps_its_split` (g +2 and h + k +2: 10/23/15, volume 246000, Full, h
+  and k still two faces).
 - Result: the pin's 13 faces, 32 edges, 21 vertices, volume 100 (1800 + 100 - 16 pi), Full
   clean (pin and scx both 184973.45175425).
 - Mapping: pin `step_gaps::close_loop_gap` (the gap between the two coplanar walls at the
@@ -98843,8 +98852,8 @@ a mitre (whose mitre faces are no plane).
   `OffsetGeometryCreation::is_step_across_edge` -> `step::Work::steps` / `runs_on` (ported, as
   before; note extended).
 - Tests: the pin test un-ignored in `offset_picked_round.rs` with the pin's counts (10/24/16
-  before, 13/32/21 after). Gap: no test of a run-on mitre between two plane steps (a block top
-  split in three, the middle moved): coord/test-gaps.md.
+  before, 13/32/21 after). The run-on mitre between two plane steps is tested by
+  `a_t_split_top_moved_keeps_its_split` (above); the test-gaps entry for it is closed.
 - Cost (instructions:u, one P-core, main box; scx from the test profile, debug assertions on;
   op alone = op run minus load-only run): split case, pin op 4 456.6M (release probe, 13
   faces), main 0.73M (refused TopologyChanges), branch 10.15M (0.0023x the pin). The unsplit
