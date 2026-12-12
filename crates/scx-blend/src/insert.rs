@@ -1608,7 +1608,13 @@ fn named_fit(refused: &InsertError, fit_in: FitIn, asked: f64) -> Option<f64> {
     let not_chord = fit_in != FitIn::ChordWidth;
     match refused {
         InsertError::TooLarge { fits, .. }
-        | InsertError::Plan(PlanError::IntoThePart { fits, .. }) => Some(*fits),
+        | InsertError::Plan(PlanError::IntoThePart { fits, .. })
+        | InsertError::Unrolled {
+            why: RollWhy::StripBelowResolution {
+                fits: Some(fits), ..
+            },
+            ..
+        } => Some(*fits),
         InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
             match *cause {
                 crate::TraceError::TooTight { offset, fits, .. } => by_offset(offset, fits),
@@ -1635,12 +1641,6 @@ fn named_fit(refused: &InsertError, fit_in: FitIn, asked: f64) -> Option<f64> {
         InsertError::Geom { cause, .. } => radius_fit(cause)
             .filter(|_| not_chord)
             .map(|(_, fits)| fits),
-        InsertError::Unrolled {
-            why: RollWhy::StripBelowResolution {
-                fits: Some(fits), ..
-            },
-            ..
-        } => Some(*fits),
         _ => None,
     }
 }
