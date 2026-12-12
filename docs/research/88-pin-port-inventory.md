@@ -96878,3 +96878,42 @@ pieces, over the zone), so these walls, under the resolution, were built with no
   the axis has no bend. No test removed. The pin has no test of this (it has no guard).
 - retries: none. slow-downs: one `contact_bend` per straight contact with a wall reading (a few dozen flops, closed
   forms; not measured as an op count). sampled: none. solidcore bugs: none. pin-shape: none.
+## PF3274 as built (12-06): a lone bend's turning vertex on the axis (bend-band-1)
+
+- **The case** (bend-review-1 V4): the 6 x 6 square reaching `e` past a lone quarter bend's axis (radius 2 about
+  `+y`), inside the corner band `near = zone_for_size(2) sqrt 2 = 1.41e-5`, takes the walls route: the two corners
+  there turn in place and merge into one vertex each. The review's PcurveOffEdge was the testkit oracle (fixed
+  1e-7), not Full: on main, Full is clean for `|e| < zone` (the cap pcurves miss their edges by `|e|`, inside the
+  zone), but for `zone <= |e| < near`, past or short, main refuses `Defect(Pcurve(OffSurface))` (miss = `|e|`).
+- **Cause.** `turns` put the merged vertex where the path's tangent lines through its two places meet: for a
+  lone bend `(2 + e, y, -e)`, off the start cap's plane by `|e|`; the cap's rim (a line between vertices) then
+  leaves the cap's plane by `|e|`.
+- **Fix.** A run that is the whole of an open path about one axis (every piece an arc about the same recorded
+  foot and axis: a lone bend) has a cap at each end and no walls beyond; both caps lie in planes through the axis,
+  so the vertex is its places' common foot on the axis, at the same spread (`|e|`; accuracy 1.1 x spread recorded
+  beyond the zone as before). Every rim ends on it exactly. Exact geometric choice, no new constant.
+- **Sweep of the band** (lone quarter bend; Full = `scx_check` Full; kit = testkit oracle):
+
+  | e (past +, short -) | main | branch |
+  |---|---|---|
+  | 1e-3 .. 1.5e-5 | by sides, Full + kit clean | same |
+  | 1.4e-5, 1e-5 | Defect Pcurve OffSurface | walls, Full + kit clean |
+  | 5e-6 .. 5e-7 | walls, Full clean, kit PcurveOffEdge | Full + kit clean |
+  | 1e-7 .. -1e-8, 0 | Full + kit clean | same |
+  | -1e-7, -1e-6 | Full clean, kit PcurveOffEdge (-1e-7 at radius 2 only) | Full + kit clean |
+  | -1e-5 | Defect Pcurve OffSurface | Full + kit clean |
+  | -1e-4, -1e-3 | outside the band, clean | same |
+
+  Volumes: Pappus side by side; walls-route error at most 5.4e-12 relative (the vertex moved by `|e|`).
+- **Not fixed (follow-up row asked of the coordinator):** the same band with the bend at one end of the path and a
+  stretch at the other (bend then 10 along `+x`, or 10 along `+z` then the bend). There the stretch's wall beside
+  the merged vertex is parallel to the cap's plane, `|e|` apart, so no vertex lies on both; main and branch alike
+  refuse `Defect(Pcurve(OffSurface))` at `|e|` in `[zone, near)` (and `NeedsFit` at -1e-5 stretch-first) and are
+  Full clean below the zone (kit PcurveOffEdge). Tried and dropped: a cap rim between the section's own places
+  (the merged vertex off its end within its accuracy): still the Defect at the zone, and kit UvGap/VertexOffEdge
+  below it. A bend between two stretches is clean across the band.
+- **Tests.** scx-make `sweep.rs`: `a_square_within_the_band_about_a_lone_bends_axis_is_full_clean` (20 offsets from
+  1e-3 past to 1e-3 short: Full clean with nothing undecided, kit clean, both caps named, volume within
+  `pi e^2 36` of Pappus). No pin test (the pin refuses a lone bend past its axis, 1025). No test removed.
+- sampled: none. retries: none. slow-downs: none expected (one projection replaces a closest-points solve per
+  turning vertex; see the hand-back for counts). solidcore bugs: none. pin-shape: none.

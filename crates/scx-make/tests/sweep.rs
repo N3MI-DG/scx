@@ -2037,11 +2037,12 @@ fn a_square_within_the_band_about_a_lone_bends_axis_is_full_clean() {
         let (r0, r1) = (2.0 - a, 8.0 - a);
         let want = FRAC_PI_2 * 3.0 * (r1 * r1 - r0 * r0.abs());
         let m = measure_to(&b, 1e-9).unwrap();
-        assert_within(
+        let off = (m.volume - want).abs();
+        assert!(
+            off <= m.error.volume + PI * e * e * 36.0,
+            "e = {e:e}: volume {} vs {want} (off {off:e}, measured to {:e})",
             m.volume,
-            m.error.volume + PI * e * e * 36.0,
-            want,
-            &format!("e = {e:e}: volume"),
+            m.error.volume
         );
         let found =
             scx_check::check(&b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
