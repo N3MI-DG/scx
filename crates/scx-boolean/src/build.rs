@@ -117,7 +117,7 @@ pub(crate) struct Built {
 /// too near its boundary to tell). Where the pieces of `of` round `e` are all dropped (a
 /// cell's wall, or a face coincident with a kept face of the other side, in a walls
 /// build), the result has no face of `of` there to lose the contact in.
-fn loses(
+pub(crate) fn loses(
     m: &Imprint,
     e: EdgeId,
     side: Side,

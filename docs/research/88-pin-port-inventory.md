@@ -94534,3 +94534,67 @@ SD383's, not chased; the mirrored band costs a quarter of the +t band.
 
 Check lines: sampled: none. retries: none. slow-downs: +0.36% to +0.54% on the +t band (above),
 declared. pin-shape: none. solidcore bugs: none (the pin builds every tilt exactly).
+
+## PF3356 as built (12-12, line-join-14): a crevice of two free cylinders keeps its line
+
+line-join-13's CI run failed two main tests: `tests::tangent::parallel_cylinders_touching_inside_both_walls_unite_at_one_edge`
+(PF3056) and `sc_b10_props::cylinders_touching_along_a_line_are_sound`. PF2995 closed the crevice of every
+two-cylinder line touch in a union, including two free cylinders touching only along the line, where main
+builds two solids sharing the line's edge of four fins (D5); the sc_b10 pair's closed body was also left
+undecided by the full check (four mouth edges at tolerance 1e-5 = the zone, gap up to 1.00097e-5).
+
+Ruling (coordinator 12-12, amended): split by connectivity, not by gap. The sweep pins are exact touches
+too (perpendicular axis gap 0.0 in floats), so a proved-gap gate cannot tell them from PF3056. A union
+closes a crevice between two cylinders unless the touch line is the sole link between the two sides
+(Brett's Q4-A and the line-meet (B) ruling).
+
+Fix (`mouth::open`, `mouth::sole_links`). A two cylinders' crevice keeps its tangent answer on stage 4's
+first pass (`Answer::Touching`), as PF3057's exact plane-cylinder wall touch does. `sole_links` reads the
+line on that arrangement; where it does not part the kept pieces, stage 4 runs again and the pair's mouth
+closes the crevice; where it does, the first pass's D5 body stands. A touch ending inside both walls is no
+edge of any piece yet (the build slits it later, BO31b), so `sole_links` also counts the piece a two
+cylinders' tangent section or seam lies inside (`build::loses`). Plane-cylinder crevices (PF2957) are
+unchanged.
+
+Re-expectations, each with its connectivity reason:
+- back to main's expectations (two solids at one four-fin edge; two free cylinders, the line their sole link):
+  `tests::tangent::parallel_cylinders_touching_along_a_whole_ruling_unite_at_one_edge`,
+  `..._along_part_of_a_ruling_unite_at_one_edge`, and in `ops_cases`
+  `two_large_cylinders_touching_along_a_line_unite_to_two_solids`,
+  `two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching`,
+  `cylinders_overlapping_by_about_the_tolerance_unite_in_closed_form_or_are_refused` and the union rows of
+  `parallel_holes_a_hair_less_than_tangent_cut_as_touching` (3d00402e5's re-expectations undone).
+- `line_join`, re-expected to the shared line (two free cylinders, or a free rod in a bore): renamed
+  `two_free_cylinders_side_by_side_within_the_resolution_share_their_line`,
+  `two_free_cylinders_a_hair_under_the_resolution_apart_keep_their_line`,
+  `acid_4_s_two_cylinders_overlapping_by_the_resolution_share_their_line` (main refused it `NonManifold`; two
+  solids now), `a_free_rod_in_a_bore_within_the_resolution_of_its_wall_shares_its_line`. `joined_or_line` is
+  replaced by `assert_at_line` (two solids, one four-fin edge, Radial-valid, nothing removed, the sum within
+  the sliver an overlap shares).
+- unchanged, still closed (the sides joined elsewhere): the tilt sweeps (both pins stand on the block), the
+  drum's column (it stands on the channel floor), `given`, `zone_apart`, `t_line_touch`, scx-local replace and
+  scx-offset crevice parting.
+
+Sweep 0.5-1.0 step 0.02, mirrored and operand-swapped (104 runs): all one solid, two fins, Full-clean, and
+bit-identical to line-join-13's (volume, bound and removal count).
+
+Costs (instructions:u, op only: the second union of the tilt rows, the one union of the free pair; run minus
+load, best of 3, one pinned core, server-class host; scx test binaries with debug assertions off; the pin's
+release probe, one call per process):
+
+| case | main | line-join-13 | branch | pin |
+|---|---|---|---|---|
+| tilt-x -0.8 | 4.57M (four fins) | 32.28M | 34.69M (+7.5%; 0.29x the pin) | 118.8M |
+| tilt-x -0.7 | 4.59M (four fins) | 31.46M | 33.90M (+7.7%; 0.29x the pin) | 115.7M |
+| tilt-x 0.5 | 4.30M (four fins) | 265.19M | 267.50M (+0.87%; 2.23x the pin) | 120.1M |
+| tilt-x 0.8 | 4.32M (four fins) | 266.65M | 269.04M (+0.90%; 2.22x the pin) | 121.0M |
+| tilt-x 0.9 | 5.42M | 267.89M | 270.95M (+1.1%; 2.32x the pin) | 116.6M |
+| free r 2 pair, offset 2.5 (PF3056) | 2.99M (four fins) | 20.27M (closed) | 3.08M (four fins; +2.9% on main; 0.04x the pin) | 72.6M |
+
+The added work is the first pass of stages 4 to 6 with the tangent answer and `sole_links`, before the
+closing pass (about 2.4M a closed crevice here); a sole link builds on the first pass (`// perf:` in
+`boolean::meet`). The +t band's gap to the pin is SD383's.
+
+Check lines: sampled: none. retries: none (the second pass is PF3057's ruled two-pass reading, not a
+retry: the first pass's form is kept where the line is a sole link). slow-downs: +0.87% to +7.7% on the tilt
+rows over line-join-13, +2.9% on main for the free pair, declared. pin-shape: none. solidcore bugs: none.

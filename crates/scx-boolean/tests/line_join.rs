@@ -330,13 +330,14 @@ fn assert_joined(body: &Brep, want: f64, what: &str) {
     );
 }
 
-/// Two cylinders side by side on parallel axes, their walls `g` apart (an overlap up to the
-/// resolution, a touch, a gap under it), radii 1:1 and 1:100 (PF2995): the crevice about the
-/// line is closed along the mouth on the smaller, one solid in both orders. The smaller is the
-/// shorter, standing inside the larger's heights, and the other way round: the mouth's lines
-/// end on the smaller's rims, or on the larger's.
+/// Two free cylinders side by side on parallel axes, their walls `g` apart (an overlap up to
+/// the resolution, a touch, a gap under it), radii 1:1 and 1:100: the line is the sole link
+/// between the two, so the union is two solids sharing its edge of four fins (D5, PF3356,
+/// as PF3056; one solid, the crevice closed, on line-join-3 to 13), valid under
+/// `Contacts::Radial`, in both orders. The smaller is the shorter, standing inside the
+/// larger's heights, and the other way round.
 #[test]
-fn two_cylinders_side_by_side_within_the_resolution_join_into_one_solid() {
+fn two_free_cylinders_side_by_side_within_the_resolution_share_their_line() {
     let doc = Document::default();
     for (r1, r2) in [(5.0, 5.0), (0.1, 10.0), (10.0, 0.1)] {
         for ((z1, h1), (z2, h2)) in [((0.0, 10.0), (-5.0, 20.0)), ((-5.0, 20.0), (0.0, 10.0))] {
@@ -347,23 +348,24 @@ fn two_cylinders_side_by_side_within_the_resolution_join_into_one_solid() {
                 let shared = f64::min(z1 + h1, z2 + h2) - f64::max(z1, z2);
                 let pi = core::f64::consts::PI;
                 let want = pi * (r1 * r1 * h1 + r2 * r2 * h2) - shared_area(r1, r2, d) * shared;
+                let lens = shared_area(r1, r2, d) * shared;
                 for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
                     let what = format!("r {r1}:{r2} h {h1}:{h2} g {g:e} {order}");
-                    assert_joined(&union(x, y), want, &what);
+                    assert_at_line(&union(x, y), want + lens, lens, &what);
                 }
             }
         }
     }
 }
 
-/// Gaps just under the resolution between two cylinders, beside each other and one inside the
-/// other (linejoin-review-1, as for a cylinder on a face): the mouth's half-width is
-/// `sqrt(2 k (res - g))`, `k` the radii's product over their sum (outside) or difference
-/// (inside). Wider than the coincidence and the zone together the crevice is closed, one
-/// solid; narrower it is no mouth and the four-fin edge of two solids stays (valid under
-/// `Contacts::Radial`), decided from the width. Radius 100 pairs also at an exact touch.
+/// Gaps just under the resolution between two free cylinders, beside each other and one
+/// inside the other (linejoin-review-1, as for a cylinder on a face): whatever the mouth's
+/// half-width `sqrt(2 k (res - g))`, the line is the sole link between the two, so the
+/// four-fin edge of two solids stays (valid under `Contacts::Radial`; PF3356, where
+/// line-join-3 to 13 closed the crevice wherever the mouth was wider than the coincidence
+/// and the zone together). Radius 100 pairs also at an exact touch.
 #[test]
-fn two_cylinders_a_hair_under_the_resolution_apart_join_or_keep_their_line() {
+fn two_free_cylinders_a_hair_under_the_resolution_apart_keep_their_line() {
     let doc = Document::default();
     let res = 1e-5;
     let pi = core::f64::consts::PI;
@@ -391,14 +393,9 @@ fn two_cylinders_a_hair_under_the_resolution_apart_join_or_keep_their_line() {
             let d = r1 + r2 + g;
             let (a, b) = (rod(0.0, r1, 0.0, 10.0, doc), rod(d, r2, -5.0, 20.0, doc));
             let want = pi * (r1 * r1 * 10.0 + r2 * r2 * 20.0) - shared_area(r1, r2, d) * 10.0;
-            let half = (2.0 * r1 * r2 / (r1 + r2) * (res - g)).sqrt();
             for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
-                joined_or_line(
-                    &union(x, y),
-                    want,
-                    half > 2.0 * res,
-                    &format!("r {r1}:{r2} {label} {order}"),
-                );
+                let what = format!("r {r1}:{r2} {label} {order}");
+                assert_at_line(&union(x, y), want, 0.0, &what);
             }
         }
     }
@@ -407,43 +404,49 @@ fn two_cylinders_a_hair_under_the_resolution_apart_join_or_keep_their_line() {
         let d = 3.0 - g;
         let inner = rod(d, 2.0, 5.0, 10.0, doc);
         let want = 8000.0 - pi * 25.0 * 20.0 + shared_area(5.0, 2.0, d) * 10.0;
-        let half = (2.0 * 10.0 / 3.0 * s).sqrt();
         for (x, y, order) in [(&bored, &inner, "a b"), (&inner, &bored, "b a")] {
-            joined_or_line(
-                &union(x, y),
-                want,
-                half > 2.0 * res,
-                &format!("bore res - {s:e} {order}"),
-            );
+            let what = format!("bore res - {s:e} {order}");
+            assert_at_line(&union(x, y), want, 0.0, &what);
         }
     }
 }
 
-/// [`assert_joined`] where `joined`, else two solids at the line's four-fin edge, valid under
-/// `Contacts::Radial`, nothing removed.
-fn joined_or_line(body: &Brep, want: f64, joined: bool, what: &str) {
-    if joined {
-        assert_joined(body, want, what);
-    } else {
-        assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{what}");
-        contract(body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
-        assert!(body.removed().is_empty(), "{what}");
-    }
+/// Checks a union `body` of two free solids touching along a line (PF3356): two solids
+/// sharing the line's edge of four fins, valid under `Contacts::Radial`, nothing removed,
+/// their volumes' sum `sum` within `lens` (the sliver an overlap under the tolerance shares,
+/// read as a touch).
+fn assert_at_line(body: &Brep, sum: f64, lens: f64, what: &str) {
+    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{what}");
+    assert_eq!(
+        body.edges().filter(|e| e.fins().len() == 4).count(),
+        1,
+        "{what}: edges of four fins"
+    );
+    contract(body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(body.removed().is_empty(), "{what}");
+    let got = volume(body);
+    assert!(
+        (got - sum).abs() <= lens + 1e-9 * sum,
+        "{what}: volume {got} against {sum}, lens {lens}"
+    );
 }
 
 /// Acid-4 stage 4's pair: two cylinders of radius 5 at x 26 and 35.99999, both z -30 to 30,
 /// overlapping by the resolution as written (1.0000000003e-5 in floats). Main refused the
-/// union (`Unsupported(NonManifold)`); one solid now, in both orders.
+/// union (`Unsupported(NonManifold)`); the line is the sole link between the two, so two
+/// solids sharing its edge of four fins now (PF3356; one solid on line-join-3 to 13), in
+/// both orders.
 #[test]
-fn acid_4_s_two_cylinders_overlapping_by_the_resolution_join_into_one_solid() {
+fn acid_4_s_two_cylinders_overlapping_by_the_resolution_share_their_line() {
     let doc = Document::default();
     let (a, b) = (
         rod(26.0, 5.0, -30.0, 60.0, doc),
         rod(35.99999, 5.0, -30.0, 60.0, doc),
     );
-    let want = core::f64::consts::PI * 25.0 * 120.0 - shared_area(5.0, 5.0, 35.99999 - 26.0) * 60.0;
+    let sum = core::f64::consts::PI * 25.0 * 120.0;
+    let lens = shared_area(5.0, 5.0, 35.99999 - 26.0) * 60.0;
     for (x, y, order) in [(&a, &b, "a b"), (&b, &a, "b a")] {
-        assert_joined(&union(x, y), want, order);
+        assert_at_line(&union(x, y), sum, lens, order);
     }
 }
 
@@ -465,11 +468,12 @@ fn two_cylinders_the_resolution_apart_are_not_joined() {
     assert!((got - want).abs() <= 1e-9 * want, "{got} against {want}");
 }
 
-/// A rod of radius 2 lying in a block's bore of radius 5 against its wall, `g` in from it
-/// (PF2995, one cylinder inside the other): the crevice between the rod and the bore's wall
-/// about the line is closed, one solid in both orders.
+/// A free rod of radius 2 lying in a block's bore of radius 5 against its wall, `g` in from it
+/// (PF2995, one cylinder inside the other): the line is the sole link between the rod and the
+/// block, so two solids sharing its edge of four fins (PF3356; one solid, the crevice closed,
+/// on line-join-3 to 13), in both orders.
 #[test]
-fn a_rod_in_a_bore_within_the_resolution_of_its_wall_joins_it_into_one_solid() {
+fn a_free_rod_in_a_bore_within_the_resolution_of_its_wall_shares_its_line() {
     let doc = Document::default();
     let block = made::block(
         &frame([-10.0, -10.0, 0.0]),
@@ -484,10 +488,15 @@ fn a_rod_in_a_bore_within_the_resolution_of_its_wall_joins_it_into_one_solid() {
         let d = 3.0 - g;
         let inner = rod(d, 2.0, 5.0, 10.0, doc);
         // The rod's part in the bore, and the block less the bore.
-        let want = 8000.0 - pi * 25.0 * 20.0 + shared_area(5.0, 2.0, d) * 10.0;
+        let (sum, part) = (
+            8000.0 - pi * 25.0 * 20.0 + pi * 4.0 * 10.0,
+            shared_area(5.0, 2.0, d),
+        );
+        // An overlap reads as a touch: the rod's sliver past the bore's wall, at most.
+        let lens = (pi * 4.0 - part) * 10.0;
         for (x, y, order) in [(&bored, &inner, "a b"), (&inner, &bored, "b a")] {
             let what = format!("g {g:e} {order}");
-            assert_joined(&union(x, y), want, &what);
+            assert_at_line(&union(x, y), sum, lens, &what);
         }
     }
 }

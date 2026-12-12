@@ -444,8 +444,9 @@ pub(crate) enum Answer {
     /// Its opened mouth; `crevice` where the cell the contact pinches is a union's void
     /// between two solids, not a wall of one operand's material between two voids.
     Opened { crevice: bool },
-    /// Its closed form, the tangent line of an exact touch whose wall the mouth would open,
-    /// kept for the line to be read ([`sole_links`], `PF3057`).
+    /// Its closed form, the tangent line of an exact touch whose wall the mouth would open
+    /// (`PF3057`), or of two cylinders whose crevice it would close (PF3356), kept for the
+    /// line to be read ([`sole_links`]).
     Touching,
 }
 
@@ -453,10 +454,11 @@ pub(crate) enum Answer {
 /// pair's opened mouth where its tangent contact pinches a wall between two voids under
 /// `pinch` (module docs), with how it was answered.
 ///
-/// A wall at an exact line touch ([`exact_line_touch`]) keeps its tangent answer, as
-/// [`Answer::Touching`], where `links` is `None` (stage 4's first ask) or names the pair (its
-/// line the sole link between the material either side, [`sole_links`]); it is opened where
-/// `links` does not name it.
+/// A wall at an exact line touch ([`exact_line_touch`]), or a union's crevice between two
+/// cylinders (PF3356), keeps its tangent answer, as [`Answer::Touching`], where `links` is
+/// `None` (stage 4's first ask) or names the pair (its line the sole link between the
+/// material either side, [`sole_links`]); it is opened (the crevice closed) where `links`
+/// does not name it.
 ///
 /// Its work is nothing for an answer with no tangent contact or a pair of other kinds; else a
 /// foot on each surface, and the mouth's closed form where the wall is pinched.
@@ -502,10 +504,16 @@ pub(crate) fn open(
                 && mouth_on_faces(faces, &mouth, reach.length().mm(), budget, stop)? =>
         {
             let pair = [fa.id(), fb.id()];
-            if kind == Pinched::Wall
-                && links.is_none_or(|l| l.contains(&pair))
-                && exact_line_touch(faces)
-            {
+            // A wall at an exact line touch (PF3057), or a crevice of two cylinders (PF3356),
+            // keeps its tangent answer until the first pass's arrangement shows whether the
+            // line is the sole link between the two sides: two free cylinders touching only
+            // along it stay two solids at an edge of four fins (D5, PF3056); a crevice whose
+            // sides are joined elsewhere (pins standing on one block) is closed.
+            let held = match kind {
+                Pinched::Wall => exact_line_touch(faces),
+                Pinched::Crevice => two_cylinders(fa.surface(), fb.surface()),
+            };
+            if held && links.is_none_or(|l| l.contains(&pair)) {
                 Ok((answer, Answer::Touching))
             } else {
                 Ok((
@@ -585,6 +593,8 @@ pub(crate) fn sole_links(
     m: &crate::imprint::Imprint,
     cls: &Classes,
     pinch: Pinch,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<BTreeSet<[FaceId; 2]>, BooleanError> {
     // Each draft edge's pieces, with their operand faces; a touch's line is the edges between
     // a piece of its `a` face and one of its `b` face (a section's edge, or the cylinder's
@@ -593,6 +603,62 @@ pub(crate) fn sole_links(
     for (&f, &owner) in &cls.owner {
         for u in m.draft.face(f).into_iter().flat_map(Face::uses) {
             fins.entry(u.record().edge).or_default().push((f, owner));
+        }
+    }
+    // A crevice's section that ends inside a face is no edge of the piece it lies in yet (the
+    // build slits it later, BO31b): that piece stands beside the line too (PF3356: two
+    // cylinders offset along their axes, touching inside both walls, PF3056). Only a two
+    // cylinders' crevice: a wall's line is read by its material sectors (below).
+    // perf: a point inversion per piece of the touch's faces, only for a section of a held
+    // crevice that some face does not hold as an edge.
+    for (i, s) in ff.sections.iter().enumerate() {
+        if s.contact != Contact::Tangent || !ff.touching.contains(&s.faces) {
+            continue;
+        }
+        let (Some(fa), Some(fb)) = (ops.a.face(s.faces[0]), ops.b.face(s.faces[1])) else {
+            continue;
+        };
+        if !two_cylinders(fa.surface(), fb.surface()) {
+            continue;
+        }
+        let Some(&e) = m.sections.get(i) else {
+            continue;
+        };
+        for (side, of) in [(Side::A, s.faces[0]), (Side::B, s.faces[1])] {
+            if let Some(p) = crate::build::loses(m, e, side, of, budget, stop)? {
+                fins.entry(e).or_default().push((p, (side, of)));
+            }
+        }
+    }
+    // The same for a crevice's line that is one cylinder's edge (its seam on the ruling)
+    // lying inside the other's wall: the piece it lies in stands beside it.
+    for (i, l) in ff.lying.iter().enumerate() {
+        let Some(e) = m.lying.get(i).copied().flatten() else {
+            continue;
+        };
+        let (Some(own), Some(face)) = (
+            ops.of(l.side).edge(l.edge),
+            ops.of(l.side.other()).face(l.face),
+        ) else {
+            continue;
+        };
+        let held = own.fins().any(|f| {
+            let pair = match l.side {
+                Side::A => [f.face, l.face],
+                Side::B => [l.face, f.face],
+            };
+            ff.touching.contains(&pair)
+                && ops
+                    .of(l.side)
+                    .face(f.face)
+                    .is_some_and(|g| two_cylinders(g.surface(), face.surface()))
+        });
+        if !held {
+            continue;
+        }
+        let other = l.side.other();
+        if let Some(p) = crate::build::loses(m, e, other, l.face, budget, stop)? {
+            fins.entry(e).or_default().push((p, (other, l.face)));
         }
     }
     let lines: BTreeMap<scx_brep::EdgeId, [FaceId; 2]> = fins
@@ -669,6 +735,10 @@ pub(crate) fn sole_links(
     // pieces.
     let zone = ops.a.resolution().zone().mm();
     for &e in lines.keys() {
+        // A crevice's line inside both walls has no fins yet: no sector to join.
+        if m.draft.edge(e).is_none_or(|x| x.fins().len() == 0) {
+            continue;
+        }
         let mine: Vec<scx_brep::Fin> = crate::pinch::radial_order(&m.draft, e, zone)?
             .into_iter()
             .filter(|fin| kept.contains_key(&fin.face))
