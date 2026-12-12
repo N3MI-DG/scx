@@ -108098,3 +108098,66 @@ builds only the body and picks; scx test profile with debug assertions on, one t
   (where an upright stays carried, that scan is added to the carry's blend and Boolean).
 - sampled: none. pin-shape: none. solidcore bugs: none new (the pin's joint drop is docs/12
   `overflowed-round-drops-an-asked-edge`).
+
+## PF3324 + PF3325 as built (12-06, r20-band-3): the edge the lead leaves along a pick, by its spine, and only where the ball fits
+
+On r20-band-2's PF3186 (rule B extended, 12-12 coordinator ruling, pending Brett), from
+pf3186-review-1's findings F1 and F2. One function, `along_of` (scx-blend `insert.rs`), with
+two helpers (`span_on`, `room_holds`, plus `ball_of`, `ends_and_middle`).
+
+**F2 / PF3325 (successor of any shape).** r20-band-2's test wanted the successor straight and
+at one offset from the pick's line, so a law floor round (20.1..20.2) or a curved plan fell
+back to A-and-B. Now the successor is a rail of one face the lead made (a rolled round on a
+spine of one curve): an edge between that face and a kept face of the pick, each read by its
+feet on the spine (the station plane through each end and the middle), that together cover
+the pick's span along the spine. An upright, which runs across the lead (its span along the
+spine is one station), keeps the carry, as before. Law FF 20.1..20.2 + TF5: 45199.841954
+(main and r20-band-2 45400.476576 = A-and-B), between the constant 20.1 and 20.2 bodies one
+after the other (45223.787847, 45175.861840), within 0.009 of the 2-D section at the mean
+20.15 (45199.850557; a law round is no prism, so only the bracket is a truth). Disc of radius
+50 x 20, floor rim R + top rim 5: 129594.871766 at 20.1 and 115961.499451 at 25, equal to the
+revolved 2-D sections (Pappus) to 1e-6.
+
+**F1 / PF3324 (room up front).** The round one after the other exists only while its ball,
+on the kept face and inside the lead's face, has not reached the lead's rail on its far
+support: radius `d / (1 - f.k)`, `d` the depth of that rail under the kept face (H/2 for the
+block). Read from the lead's body before the second pass (planes only; the depth's least at a
+straight rail's ends, or a constant depth along any other); past it, or for asks that are not
+a round of one radius (a law is placed from its own vertex, which the successor lacks:
+`LawNotOnEdge` if sent), the pick is carried as on main. FF20.1 + TF10.5 / TF12: built again,
+44651.716125 / 44359.074527 = A-and-B (r20-band-2 refused `Plan(Trace Station Undecided)`).
+FF20.1 + TF9.9 stays one after the other (39607.543399, the pin's one after the other too; the
+pin's one after the other at 10.5 fails, `Fillet Surface Computation Failure`, as no such body
+exists). FF20.1 + TF law 5..6: carried, 45371.332522 (= main; r20-band-2 refused `LawNotOnEdge`).
+
+**Probe (scx, Full check, volume 1e-11 rel) against the exact 2-D sections** (pf3186-review-1's
+`sec.py` model, tanh-sinh per smooth piece; every built row Full clean): FF20.1 / 25 / 30 / 36 /
+39 / 40 + TF5 = seq 45223.787847 / 42671.458676 / 39748.078302 / 35956.081100 / 33972.976526 /
+33301.147947; FF20.1 + TF8 / 9.9 = seq 43819.677484 / 39607.543399; FF20.1 + TF10.5 / 12 and
+FF25 + TF10.5 = A-and-B 44651.716125 / 44359.074527 / 42584.020734; FF25 + TF9.9 = seq
+35144.415642; ask order swapped: same; FF20.1 + TF5 + UP5 45208.491370 and FF40 + TF5 + UP5
+33301.147947 as r20-band-2. All match to 1e-6. Unchanged refusals (PF3326, not built here):
+FF15.5 / 17 / 19.9 + TF5 and FF12 + TF9 `BandsCross`, FF11 + TF11 `TooLarge`, FF21 + TF21
+`Unrolled`.
+
+**Costs** (op only, instructions:u, best of 3, one pinned core; scx: the test profile, debug
+assertions on; the pin: its release probe; the pin's joint drops TF, its "seq" is the two
+rounds one after the other in one process):
+
+| case | main | branch | pin joint | pin seq |
+|---|---|---|---|---|
+| FF20.1 + TF5 | 68.13M | 52.35M (0.77x) | 101.28M | 160.71M |
+| FF20.1 + TF9.9 | 68.00M | 54.30M | 103.34M | 205.65M |
+| FF20.1 + TF10.5 | 68.04M | 68.04M (carried, = main) | 103.41M | fails |
+| FF20.1 + TF5 + UP5 | 125.38M | 254.28M (2.03x; SD395) | 133.65M (drops TF, UP) | no pick for UP |
+
+retries: none (decided from the lead's body before the second pass; no refusal is caught).
+slow-downs: FF20.1 + TF5 + UP5 2.03x main (1.90x the pin's joint, which drops two picks): the
+TF round one after the other plus the UP carry, r20-band-2's, row SD395; `along_of` adds one
+scan of the lead's edges per made face per swallowed pick (not measurable on these cases).
+sampled: none. solidcore bugs: none (the pin's joint drops TF past 20, already PF3045's).
+pin-shape: none.
+Tests: short_edge_mitre a_top_front_round_past_the_room_the_floor_round_leaves_is_carried,
+a_floor_round_by_a_law_rounds_the_top_front_edge_it_leaves,
+a_disc_floor_rim_round_past_the_height_rounds_the_top_rim_it_leaves. No pin tests (no pin
+PR: the pin's joint drops the pick).
