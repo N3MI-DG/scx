@@ -24,7 +24,8 @@ use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document, EdgeShape, FaceId, FaceSide};
 use scx_curve::Curve;
 use scx_make::{
-    LawFault, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Wall, sweep,
+    LawFault, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Unsupported, Wall,
+    sweep,
 };
 
 /// The plain sweep: no law.
@@ -2601,6 +2602,100 @@ fn a_sector_with_a_bend_past_its_centre_between_corners_is_filled() {
                 assert_full(&m.body, &what);
                 assert_eq!(m.body.shells().len(), 2, "{what}");
             }
+        }
+    }
+}
+
+/// sweep-review-3 F2: a closed path started in the middle of a line is split there with no
+/// corner, and the split is no end of the line: the slab 10 x 4 with its two top corners
+/// rounded to radius 1.5, a bar 1.5 each side, from the middle of its left side either way
+/// round. Its left side (2.5 long, its mitre at the sharp corner 1.5 along it) keeps room
+/// between its mitres, so no corner of it is cut, and the walls refuse the half next to the
+/// sharp corner (1.25 long) [`Refusal::MitresMeet`], as before. Before, that half was counted
+/// a line whose mitres meet (PF3073), and the cut runs came out 16.0 short of the 80.137.
+#[test]
+fn a_closed_path_split_mid_line_has_no_corner_at_the_split() {
+    let slab = vec![
+        line(p3(0.0, 0.0, 1.25), p3(0.0, 0.0, 2.5)),
+        corner(p3(1.5, 0.0, 2.5), p3(0.0, 0.0, 2.5)),
+        line(p3(1.5, 0.0, 4.0), p3(8.5, 0.0, 4.0)),
+        corner(p3(8.5, 0.0, 2.5), p3(8.5, 0.0, 4.0)),
+        line(p3(10.0, 0.0, 2.5), p3(10.0, 0.0, 0.0)),
+        line(p3(10.0, 0.0, 0.0), Point3::ORIGIN),
+        line(Point3::ORIGIN, p3(0.0, 0.0, 1.25)),
+    ];
+    for (pieces, way) in [(slab.clone(), "forward"), (reversed(&slab), "reversed")] {
+        let e = refusal(&[across(1.5, 1.0)], &at_start(&pieces), &pieces);
+        assert!(
+            matches!(e, MakeError::Refused(Refusal::MitresMeet { .. })),
+            "{way}: {e:?}"
+        );
+    }
+}
+
+/// sweep-review-3 F1: the D on unequal legs, 1 and 5, closed by the slanted base from
+/// `(4, -5)` to `(0, -1)` (corners turning 135 and 45 degrees), a bar past the bend's centre
+/// (2.5, 3, 4 each side). The short leg's lead, cut back to its mitre, would reach across the
+/// long leg's foot, which only the bend's run holds: refused [`Refusal::TightArc`] at the
+/// bend, decided before anything is cut, from every start both ways. Before, the body came
+/// out short (110.743 against 111.696 at bar 3).
+#[test]
+fn a_bend_run_whose_lead_would_cut_its_own_other_leg_is_refused() {
+    let mut d = d_with_legs(1.0, &[]);
+    // the right leg 5 long, the base slanted back to the left leg's foot
+    d[2] = line(p3(4.0, 0.0, 0.0), p3(4.0, 0.0, -5.0));
+    d[3] = line(p3(4.0, 0.0, -5.0), p3(0.0, 0.0, -1.0));
+    for w in [2.5, 3.0, 4.0] {
+        for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+            for k in 0..round.len() {
+                let mut pieces = round.clone();
+                pieces.rotate_left(k);
+                let e = refusal(&[across(w, 1.0)], &at_start(&pieces), &pieces);
+                assert!(
+                    matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
+                    "bar {w}, {way}, from piece {k}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
+/// sweep-review-3 F3: the circular segment, an arc of radius 3 turning 120 degrees closed by
+/// its chord, a bar 3 each side (its inner edge on the arc's axis). The chord's mitres meet
+/// inside the section (PF3073), and the corner boxes take most of the arc's run, which the
+/// chord's run does not hold: the union comes apart in two solids, so it is refused
+/// [`Unsupported::CornerWallLost`] at the chord, as before, from every start both ways.
+/// Before, two solids 46.497 against the filled 80.567.
+#[test]
+fn a_segment_whose_runs_unite_in_two_solids_is_refused() {
+    let r = 3.0_f64;
+    let phi = 2.0 * PI / 3.0;
+    // about +y: (x, z) turned by -phi from (r, 0)
+    let end = p3(r * fmath::cos(phi), 0.0, r * fmath::sin(phi));
+    let segment = vec![
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, -1.0, 0.0),
+            start: p3(r, 0.0, 0.0),
+            angle: phi,
+        },
+        line(end, p3(r, 0.0, 0.0)),
+    ];
+    for (round, way) in [
+        (segment.clone(), "forward"),
+        (reversed(&segment), "reversed"),
+    ] {
+        for k in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(k);
+            let e = refusal(&[across(3.0, 1.0)], &at_start(&pieces), &pieces);
+            assert!(
+                matches!(
+                    e,
+                    MakeError::Unsupported(Unsupported::CornerWallLost { .. })
+                ),
+                "{way}, from piece {k}: {e:?}"
+            );
         }
     }
 }

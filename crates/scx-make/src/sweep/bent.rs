@@ -1084,6 +1084,10 @@ pub(super) fn plain(
     // sweep's two caps lie in one plane (a half turn as two runs) the two near sides' caps,
     // which meet along the axis, are parted by the far sides first and never merge into one
     // face named as both caps (bend-review-1 V3d)
+    // a side's or a stretch's wall a union leaves no face of lies inside what it meets: round
+    // a closed path its stretches meet face to face across every joint (PF3072), and a run
+    // swept by sides between cut corners (module `cornered`) meets its own leads
+    let bury = |_: usize| true;
     let mut groups = groups
         .into_iter()
         .map(|mut group| {
@@ -1091,7 +1095,7 @@ pub(super) fn plain(
             let mut acc: Option<Part> = None;
             for (_, p) in group {
                 acc = Some(match acc {
-                    Some(a) => unite(a, p, cx)?,
+                    Some(a) => unite(a, p, &bury, cx)?,
                     None => p,
                 });
             }
@@ -1103,7 +1107,7 @@ pub(super) fn plain(
         let mut it = groups.into_iter();
         while let Some(a) = it.next() {
             match it.next() {
-                Some(b) => next.push(unite(a, b, cx)?),
+                Some(b) => next.push(unite(a, b, &bury, cx)?),
                 None => next.push(a),
             }
         }

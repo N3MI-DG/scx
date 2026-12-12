@@ -805,8 +805,10 @@ fn line_room(
 /// For each piece of `path`, whether it is a line whose two mitres meet inside the section
 /// of `profile` (the outer loop placed by `plane`, as the plain sweep carries it), the test
 /// [`build`] refuses by ([`Refusal::MitresMeet`]); a closed path's closing corner counts
-/// where it has one (the walls' G1 rule). Decided before anything is swept, for the routes
-/// that cut such a path at its corners and unite the runs (module `cornered`, PF3073).
+/// where it has one (the walls' G1 rule). Lines joined with no corner are one line, their
+/// mitres its two ends' (a closed path started mid-line: its split is no corner). Decided
+/// before anything is swept, for the routes that cut such a path at its corners and unite
+/// the runs (module `cornered`, PF3073).
 ///
 /// # Errors
 ///
@@ -848,21 +850,48 @@ pub(super) fn mitres_meet(
         .collect::<Result<Vec<_>, MakeError>>()?;
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
     let outer = profile.outer().segments();
+    let closed = path.is_closed(profile.resolution());
+    let line = |k: usize| match joints.get(k) {
+        Some((Piece::Line { from, to }, ..)) => Some(from.distance(*to)),
+        _ => None,
+    };
+    // joint `k` (piece `k`'s start) joins two lines with no corner: one straight line goes on
+    // through it, as a closed path started mid-line does through its start (sweep-review-3
+    // F2): a split is not a joint, its square end no end of the line
+    let straight_through = |k: usize| {
+        (k > 0 || closed)
+            && normals.get(k).copied().flatten().is_none()
+            && line(k).is_some()
+            && line((k + n - 1) % n).is_some()
+    };
     let mut out = Vec::with_capacity(n);
-    for (i, (piece, ..)) in joints.iter().enumerate() {
-        let Piece::Line { from, to } = *piece else {
+    for i in 0..n {
+        let Some(mut length) = line(i) else {
             out.push(false);
             continue;
         };
+        // the whole straight line piece `i` is part of: back to its first piece, on to its last
+        let (mut first, mut last) = (i, i);
+        let mut steps = 1;
+        while steps < n && straight_through(first) {
+            first = (first + n - 1) % n;
+            length += line(first).unwrap_or(0.0);
+            steps += 1;
+        }
+        while steps < n && straight_through((last + 1) % n) {
+            last = (last + 1) % n;
+            length += line(last).unwrap_or(0.0);
+            steps += 1;
+        }
         let s = station(i)?;
-        let into = normals.get(i).copied().flatten();
-        let out_of = if i + 1 == n {
+        let into = normals.get(first).copied().flatten();
+        let out_of = if last + 1 == n {
             closing
         } else {
-            normals.get(i + 1).copied().flatten()
+            normals.get(last + 1).copied().flatten()
         };
         let room = line_room(
-            from.distance(to),
+            length,
             &Place::station(&s, x, y),
             s.tangent.as_vec(),
             [into, out_of],

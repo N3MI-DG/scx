@@ -97536,3 +97536,48 @@ calls above, where truth is the closed form; not catalogued (scx builds them).
   base 1acb9ebc and the pin's 485.8 / 468.5. solidcore bugs:
   `sweep-bend-at-corner-cut-short` (extended). pin-shape: none (the cut differs from SolidCraft's boxes on purpose,
   for the right body).
+
+## sweep-review-3 F1-F3 (sweep-reach-4) as built (12-06): three wrong bodies refused as main refused them
+
+- **F2, a closed path started mid-line** (`walls::mitres_meet`). The split of a line at the path's start has no
+  corner, but each half was judged as a line on its own, its square end at the split: a half shorter than the mitre
+  at its far end counted as a line whose mitres meet (PF3073), and its corners were cut (slab 10 x 4 with two
+  corners r 1.5, bar 1.5, mid left side: 64.132 against 80.137; V base and D slant reversed mid-leg, D legs 1 bar
+  0.5 mid-leg). Lines joined with no corner are now one line for the test, its mitres its two ends'. No corner of
+  such a line is cut, and the walls refuse the half `Refusal::MitresMeet`, as main does.
+- **F1, a lead reaching across its own run** (`cornered::swept`, `Section::band`). Round the D on unequal legs
+  (1 and 5, slanted base; bars 2.5-4.5) the short leg's lead, past its mitre, reaches across the long leg's foot,
+  which only the bend's own run holds, and its cutter took it from the one body (110.743 against 111.696 at bar 3).
+  The lead-against-lead test (sweep-reach-3) did not fire: the other lead is not beside it. Each lead's cutter is now
+  also tested against the band of every line piece of its run but the one it goes on from (the section's convex
+  prism along the line; separating axes, an overlap within the zone counted apart, so a band ending on the lead's
+  square plane is apart), up front: `Refusal::TightArc` at the run's bend, as main. A body there needs the leads
+  swept apart from the run and cut alone (noted in sweep-reach-3's section), not done here.
+- **F3, a union in two solids** (`cornered::swept`, `cornered::unite`). The 120 degree segment r 3 closed by its
+  chord, bar 3: the corner boxes take most of the arc's run (a limit main has too: main refuses this segment at
+  bars 1-3 CornerWallLost), and once the chord's walls could be buried (PF3073) the union came apart, 46.497 in two
+  solids against 80.567. The sweep of one region along one path is one solid, so a cornered union with a second
+  lump is refused `Unsupported::CornerWallLost` at the line whose mitres meet (main's answer here). The lump count
+  is read after the union: a guard on a proved invariant, not a retry (nothing is tried again). With it, a union
+  buries a wall it leaves no face of only where the route is built to (every piece round a closed path swept in
+  its smooth runs, PF3072; a line whose mitres meet and the pieces either side of it, which overlap past it,
+  PF3073; module `bent`'s own unions as on the branch); any
+  other wall lost is `Unsupported::CornerWallLost` as on main.
+- **Left as on the branch:** bar equal to the bend's radius (D family bar 2) gives `Defect(Curve(NotFinite(Direction)))`,
+  as main does for the D without legs; on the branch the meeting-mitre route reaches it for the legged Ds too (main:
+  MitresMeet). Not a wrong body; filed with the hand-back.
+- **Harness** (sweep-review-3's: 23 closed paths x bars x 9 profiles x every start and the middle of a line, both
+  ways, 6900 sweeps; truth the union of the slice's convex pieces). Against main: no change on the 2191 cases main
+  builds exactly; no main-refused case on a symmetric bar builds wrong (was 54: D slant 46, segment 120 6, slab mid
+  1, D legs 1 mid 1, V base mid 1); 1762 main-refused cases build exact (branch before: 1766); 25 cases main built
+  wrong are refused. The 1194 main-refused cases still off the union truth are all offset, one-sided, tri, trap or
+  holed profiles, the semantics class sweep-review-3 set aside (mitred offset against union of
+  placements; holed sweeps' cavity). Against the branch before: 55 exact cases refused again as main refuses them
+  (lens, 8, CornerWallLost: its arc walls lost in a union no longer buried; slab bar 4.5, 47, TightArc: the
+  new band test is conservative there), 11 refused -> exact and 15 refused -> the same volume as their other starts
+  (mid starts now agree with every other start), D legs 1/6 bars 3.5-3.6 still exact (sr3_tight: 60 exact, 450
+  refused, none wrong).
+- **Tests** (scx-make `tests/sweep.rs`): `a_closed_path_split_mid_line_has_no_corner_at_the_split` (slab mid-side
+  bar 1.5 both ways: MitresMeet); `a_bend_run_whose_lead_would_cut_its_own_other_leg_is_refused` (D legs 1/5, bars
+  2.5, 3, 4, every start both ways: TightArc); `a_segment_whose_runs_unite_in_two_solids_is_refused` (segment 120
+  bar 3, every start both ways: CornerWallLost). None removed.

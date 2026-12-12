@@ -395,6 +395,25 @@ impl Section<'_> {
         Ok((frame, size))
     }
 
+    /// The convex prism the section sweeps along the line from `from` to `to` (placed as this
+    /// section is at `from`), its height along the unit `u` square to the line: its corners and
+    /// its face normals ([`prisms_apart`]). `None` for a line of no direction.
+    fn band(&self, from: Point3, to: Point3, u: Vec3) -> Option<(Vec<Point3>, Vec<Vec3>)> {
+        let t = to - from;
+        let w = t.cross(u).normalized()?.as_vec();
+        let (w_lo, w_hi) = (-self.reach(from, -w), self.reach(from, w));
+        let (u_lo, u_hi) = (-self.reach(from, -u), self.reach(from, u));
+        let mut corners = Vec::with_capacity(8);
+        for a in [from, to] {
+            for p in [w_lo, w_hi] {
+                for q in [u_lo, u_hi] {
+                    corners.push(a + w * p + u * q);
+                }
+            }
+        }
+        Some((corners, vec![t, w, u]))
+    }
+
     /// The part of the cutter box `boxed` ([`Section::cutter`], at the mitre `m` of a run leaving
     /// along `dir` past it) that the run's lead can reach: what lies past the plane through the
     /// joint square to `dir` (the lead starts there) and within the section's reach across `dir`
@@ -523,7 +542,8 @@ fn prism(frame: &Frame, outline: &[Point2], height: f64) -> (Vec<Point3>, Vec<Ve
 
 /// Whether the two convex prisms share no volume: some axis (a face normal of either, or the
 /// cross of an edge of each) on which their corners' spans are apart by more than `zone`
-/// (separating axes; exact for convex bodies, a gap within the zone counted as shared).
+/// (separating axes; exact for convex bodies, a gap within the zone counted as shared; a
+/// negative `zone` counts an overlap within it apart).
 fn prisms_apart(a: (Vec<Point3>, Vec<Vec3>), b: (Vec<Point3>, Vec<Vec3>), zone: f64) -> bool {
     let (ca, da) = a;
     let (cb, db) = b;
@@ -1140,6 +1160,8 @@ fn swept(
         };
         let mut boxes = Vec::with_capacity(2);
         let mut leads_past = Vec::with_capacity(2);
+        // by lead, the given piece it goes on from
+        let mut lead_of = Vec::with_capacity(2);
         if let (Some(head), Some(tail)) = (p.given.first(), p.given.last()) {
             for (m, exit, at, dir, lead, piece) in [
                 (p.entry, false, p.start, -t0.as_vec(), pre, head),
@@ -1149,6 +1171,11 @@ fn swept(
                 let boxed = section(at).cutter(&m, exit, dir, lead, arc(piece))?;
                 if by_sides {
                     leads_past.push(section(at).lead_cutter(&m, exit, dir, lead, &boxed)?);
+                    lead_of.push(if exit {
+                        p.given.len().saturating_sub(1)
+                    } else {
+                        0
+                    });
                 }
                 boxes.push(boxed);
             }
@@ -1167,6 +1194,30 @@ fn swept(
             };
             if shares(a, b) || shares(b, a) {
                 return Err(renamed(bent::tight(r, &frame, &route, zone)?, index));
+            }
+        }
+        // nor may it take a part of the run's own line pieces beyond the one it goes on from:
+        // their sweep is the sweep's, and a lead of the run reaching across them (a section
+        // reaching across more than the piece between, sweep-review-3 F1: the D on unequal
+        // legs, the short leg's lead taking the long leg's foot) would cut it from the one
+        // body; sharing less than the zone (a band ending on the lead's square plane) is apart
+        if let Profile::Region(r) = profile {
+            for (c, k_own) in leads_past.iter().zip(&lead_of) {
+                let cut = prism(&c.frame, &c.cut, c.height);
+                for (k, piece) in p.given.iter().enumerate() {
+                    let (Piece::Line { from, to }, false) = (*piece, k == *k_own) else {
+                        continue;
+                    };
+                    let i = p.run.pieces.get(k).copied().unwrap_or(s);
+                    let st = stations.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
+                    let sec = section((st.at, st.turn.apply(x), st.turn.apply(y)));
+                    let Some(band) = sec.band(from, to, c.frame.z().as_vec()) else {
+                        continue;
+                    };
+                    if !prisms_apart(cut.clone(), band, -zone) {
+                        return Err(renamed(bent::tight(r, &frame, &route, zone)?, index));
+                    }
+                }
             }
         }
         Ok(Routed {
@@ -1385,6 +1436,24 @@ fn swept(
             body,
         });
     }
+    // the pieces whose walls a union may bury: every piece round a closed path swept in its
+    // smooth runs (PF3072), a line whose mitres meet and the pieces either side of it, which
+    // overlap past it (PF3073: the U whose legs overlap)
+    let closed = path.is_closed(res);
+    let meets = |i: usize| meet.get(i).copied().unwrap_or(false);
+    let bury = |i: usize| {
+        let before = if i > 0 {
+            Some(i - 1)
+        } else {
+            closed.then(|| n - 1)
+        };
+        let after = if i + 1 < n {
+            Some(i + 1)
+        } else {
+            closed.then_some(0)
+        };
+        every || meets(i) || before.is_some_and(meets) || after.is_some_and(meets)
+    };
     let whole = match profile {
         Profile::Region(_) => {
             // neighbours first, in a balanced tree
@@ -1393,7 +1462,7 @@ fn swept(
                 let mut it = parts.into_iter();
                 while let Some(a) = it.next() {
                     match it.next() {
-                        Some(b) => next.push(unite(a, b, cx)?),
+                        Some(b) => next.push(unite(a, b, &bury, cx)?),
                         None => next.push(a),
                     }
                 }
@@ -1457,6 +1526,15 @@ fn swept(
             sewn(parts, cx)?
         }
     };
+    // the sweep of one region along one path is one solid: a union in more than one has lost
+    // what a cut took from one run and no other run holds, round a line whose mitres meet
+    // (sweep-review-3 F3: the 120 degree segment closed by its chord, its arc run cut by the
+    // boxes, the chord's walls buried) as the walls lost whole are elsewhere
+    if matches!(profile, Profile::Region(_)) && whole.body.lumps().nth(1).is_some() {
+        return Err(MakeError::Unsupported(Unsupported::CornerWallLost {
+            piece: meet.iter().position(|&m| m).unwrap_or(0),
+        }));
+    }
     let mut walls: Vec<Option<Vec<Vec<Wall>>>> = vec![None; n];
     for (i, w) in whole.walls {
         if let Some(slot) = walls.get_mut(i) {
@@ -1713,8 +1791,21 @@ fn capped(a: &[FaceId], b: &[FaceId], changes: &Changes) -> Vec<FaceId> {
     out
 }
 
-/// `a` and `b` united, their walls and caps carried.
-pub(super) fn unite(a: Part, b: Part, cx: &mut Cx<'_>) -> Result<Part, MakeError> {
+/// `a` and `b` united, their walls and caps carried. A wall of a piece `bury` holds that the
+/// union leaves no face of is [`Wall::Buried`] ([`united`]: round a closed path whose sides
+/// meet, PF3072, and a line whose mitres meet and its neighbours, PF3073); of any other piece it is
+/// [`Unsupported::CornerWallLost`], as a cut that takes a wall whole is: no other route
+/// buries a wall by design, so a wall lost there is the sign of a part lost.
+///
+/// # Errors
+///
+/// [`Unsupported::CornerWallLost`] as above; the union's own.
+pub(super) fn unite(
+    a: Part,
+    b: Part,
+    bury: &dyn Fn(usize) -> bool,
+    cx: &mut Cx<'_>,
+) -> Result<Part, MakeError> {
     // both pieces are the sweep's own: merge across their construction edges
     let done = boolean_with(
         &a.body,
@@ -1727,8 +1818,15 @@ pub(super) fn unite(a: Part, b: Part, cx: &mut Cx<'_>) -> Result<Part, MakeError
     let (body, changes): (&Brep, &Changes) = (&done.body, &done.changes);
     let left = |f: FaceId| kept(body, changes, f);
     let right = |g: FaceId| taken(changes, g);
-    let mut walls = united(a.walls, &left);
-    walls.extend(united(b.walls, &right));
+    let carry = |walls: Vec<PieceWalls>, map: &dyn Fn(FaceId) -> Option<FaceId>| {
+        let (loose, strict): (Vec<PieceWalls>, Vec<PieceWalls>) =
+            walls.into_iter().partition(|(piece, _)| bury(*piece));
+        let mut w = carried(strict, &map)?;
+        w.extend(united(loose, &map));
+        Ok::<_, MakeError>(w)
+    };
+    let mut walls = carry(a.walls, &left)?;
+    walls.extend(carry(b.walls, &right)?);
     let mut loose = loosely(a.loose, &left);
     loose.extend(loosely(b.loose, &right));
     let mut at_corners = descended(a.at_corners, &|f| kept_all(changes, f));
