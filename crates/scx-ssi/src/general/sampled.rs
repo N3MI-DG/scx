@@ -323,7 +323,9 @@ struct Ends3 {
     strip: bool,
     /// The point's recorded distance to each wall: its residual as [`onto`] solved it, or
     /// a kept span's proved bound (its residuals on both surfaces, [`kept_spans`]); `None`
-    /// where it is the guide's point, not solved.
+    /// where it is the guide's point, not solved. On a branch through a crossing strip, its
+    /// distance to the crossing: at least that, and the strip's half-width at the point
+    /// ([`crossing_reach`]); `None` where that is not proved.
     residual: Option<f64>,
 }
 
@@ -522,8 +524,15 @@ fn onto(
     let near = cross.dot(cross) < NEAR_PARALLEL;
     // Inside a crossing strip the normals' line is no finer a guide than the strip's width:
     // the end takes the branch's own derivative, as where the normals are parallel.
-    let in_strip = strip
-        && crossing_reach(surfaces, uv, n, strip_gap(m, uv, surfaces).1).is_some_and(|w| w > tol);
+    // The end's reach to the crossing on a branch through a crossing strip: the strip's
+    // half-width at its own distances to the walls ([`crossing_reach`]), read once for both
+    // the test and the end's residual.
+    let reach = if strip {
+        crossing_reach(surfaces, uv, n, strip_gap(m, uv, surfaces).1)
+    } else {
+        None
+    };
+    let in_strip = reach.is_some_and(|w| w > tol);
     // The normals' line, where it has a direction and keeps to the branch within the pin's
     // span turn; beside a tangent node it is rounding and turns off the branch.
     let normals = (cross.dot(cross) > SAMPLED_PARALLEL)
@@ -580,7 +589,14 @@ fn onto(
         tangent,
         near,
         strip: in_strip,
-        residual: Some(residual),
+        // On a branch through a crossing strip the end stands from the crossing by up to
+        // its reach, not by its distance to the walls (wedge-review-1 item 2): its residual
+        // is the larger, and none where the reach is not proved.
+        residual: if strip {
+            reach.map(|w| w.max(residual))
+        } else {
+            Some(residual)
+        },
     })
 }
 
@@ -917,14 +933,21 @@ fn hermite_spans(
         }
         onto(e, contact, surfaces, tol, None, side, strip)
     };
-    // An end at a kept span ([`refit_keeping`]) is the traced point, not solved, with the
-    // kept span's proved bound as its residual.
+    // An end at a kept span ([`refit_keeping`]) is the traced point, not solved. Its residual
+    // is its reach to the crossing: the strip's half-width there at twice the kept span's
+    // proved bound (its distance to each wall), at least that bound; none where the reach is
+    // not proved (wedge-review-1 item 2).
     let end_at = |t: f64, side: Approach, fixed: Option<f64>| {
-        if fixed.is_some() {
-            ends_at(curve, uv, t, side).map(|e| Ends3 {
-                strip,
-                residual: fixed,
-                ..e
+        if let Some(bound) = fixed {
+            ends_at(curve, uv, t, side).map(|e| {
+                let [a, b] = [e.uv.0.at, e.uv.1.at].map(|[u, v]| Point2::new(u, v));
+                let along = Vec3::new(e.space.d1[0], e.space.d1[1], e.space.d1[2]);
+                Ends3 {
+                    strip,
+                    residual: crossing_reach(surfaces, [a, b], along, 2.0 * bound)
+                        .map(|w| w.max(bound)),
+                    ..e
+                }
             })
         } else {
             solved_end(t, side)
@@ -1304,9 +1327,9 @@ fn strip_gap(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> (f64, f64) 
 /// crossing is not where this edge can lie. Where that is not proved (beside a tangent
 /// node, where the walls' slope across the branch falls to zero and the bend turns them
 /// apart before they cross, or where the bend is not enclosed with one sign), the crossing
-/// is no farther than the nearer of the span's ends `ends`, each a point of the branch on
-/// both walls to its recorded residual ([`Ends3::residual`]: as [`onto`] solved it, or a
-/// kept span's proved bound): the sample's distance to that end plus the end's residual is
+/// is no farther than the nearer of the span's ends `ends`, each a point within its recorded
+/// residual of the crossing ([`Ends3::residual`]: the larger of its distance to the walls and
+/// the strip's half-width there): the sample's distance to that end plus the end's residual is
 /// taken (ruling 12-12 "PF3006 slice 2 strip samples where `branch_reach` proves nothing"),
 /// over the ends with a residual recorded; `None` where neither has one. Sampled: at the
 /// samples, read at `p`'s feet ([`branch_reach`], `Owed::NetGap`). Marked `tangent` where
