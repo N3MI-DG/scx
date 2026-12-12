@@ -386,6 +386,221 @@ pub(crate) fn touch_of_vertex(
     Ok(false)
 }
 
+/// A crossing of an edge with a face that is the touch an end vertex of the edge already
+/// makes on that face ([`face_touch_of_vertex`]): the contact left out, and what it read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct VertexTouch {
+    /// The side of the edge and its vertex.
+    pub(crate) side: Side,
+    /// The edge.
+    pub(crate) edge: EdgeId,
+    /// The vertex the crossing is read as.
+    pub(crate) vertex: VertexId,
+    /// The other side's face.
+    pub(crate) face: FaceId,
+    /// The crossing's point, as found.
+    pub(crate) at: Point3,
+}
+
+/// PF3279, route (A) of the coordinator's 12-12 ruling: the vertex of `side` that the crossing
+/// `c` of `side`'s edge with the other side's face is the touch of, if any. `c` holds an edge
+/// `g` of `side` at `tg` (inside it, not read as an end by [`own_end`]) and a face `f` of the
+/// other side; it is that vertex's touch when an end `v` of `g` is a corner where the two
+/// operands' rims meet (another contact holds `v` on an edge or vertex of `f`'s boundary), and
+/// the piece of `g` from `tg` to `v` is proved within `c`'s reach of `f`'s surface the whole
+/// way ([`piece_near`], an enclosure, not samples). The edge then lies in the face from the
+/// corner through the point within their coincidence, and the section of the two faces ends at
+/// that corner, so the point is no crossing of theirs, only a place along that stretch, as
+/// [`touch_of_vertex`] reads for two edges: a second point there would cut a sliver no body
+/// holds (12-12 sub-resolution ruling). A vertex held on `f`'s inside only is no corner of the
+/// section: the section crosses the rim at the crossing itself, wherever the vertex lies (a
+/// screw a few zones off its hole: the hole's rim crosses the shank's wall `1.5e-5` from the
+/// rim's seam vertex, which lies within the wall's coincidence, and the crescent ends at the
+/// crossing). That reading, not the edge's angle to the face, separates the two (the
+/// coordinator's 12-12 route A criterion (2)). The rod moved `-1e-10` across the
+/// thread's rim with the thread seamed at the touch: the seam helix stands `1e-10 - 2.82
+/// theta^2` from the moved rod wall, so it crosses the wall `3.5e-5` from the corner, the
+/// crescent between the seam and the section narrower than the zone. The reach is the
+/// contact's own (recorded accuracies); nothing is widened. `held_vertices` holds each
+/// vertex some contact has as a member. The piece must also lie certainly within the
+/// crossing's own uncertainty along the edge ([`within_crossing_uncertainty`], rod-review-4
+/// item 1): a crossing the section resolves apart from the vertex is a real one, however
+/// long a piece is proved within reach (the rod moved `-3e-6`, its seam crossing `6.09e-3`
+/// from the corner, which main builds through), and a piece whose length bracket is not
+/// found is never read.
+///
+/// perf: per crossing of an edge inside it with a face, a set lookup per end; where an end
+/// is held, a scan of the contacts, a length bound, a surface foot and two derivative and
+/// normal enclosures, then the piece's proof (a surface foot per end, more per halving).
+pub(crate) fn face_touch_of_vertex(
+    ops: Operands<'_>,
+    touched: &Touched,
+    contacts: &[Contact],
+    held_vertices: &BTreeSet<(Side, VertexId)>,
+    c: &Contact,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<VertexTouch>, BooleanError> {
+    if c.tangent {
+        return Ok(None);
+    }
+    for side in Side::BOTH {
+        let other = side.other();
+        let (On::Edge { edge: g, t: tg }, On::Face { face: f, .. }) =
+            (member(c, side).on, member(c, other).on)
+        else {
+            continue;
+        };
+        if own_end(ops, side, c).is_some() {
+            continue;
+        }
+        let (Some(ge), Some(face), Some(parts)) = (
+            ops.of(side).edge(g),
+            ops.of(other).face(f),
+            touched.parts(other, f),
+        ) else {
+            continue;
+        };
+        let EdgeShape::Curve {
+            curve: gc,
+            interval: gi,
+        } = ge.shape()
+        else {
+            continue;
+        };
+        let approx = ops.a.resolution().approx().mm();
+        for (v, tv) in ge.ends().into_iter().zip([gi.min(), gi.max()]) {
+            let held = held_vertices.contains(&(side, v))
+                && contacts.iter().any(|k| {
+                    !core::ptr::eq(k, c)
+                        && matches!(member(k, side).on, On::Vertex(w) if w == v)
+                        && match member(k, other).on {
+                            // on the face's inside only: no corner of the section
+                            On::Face { .. } => false,
+                            On::Edge { edge, .. } => parts.edges.contains(&edge),
+                            On::Vertex(u) => parts.vertices.contains(&u),
+                        }
+                });
+            if !held {
+                continue;
+            }
+            // rod-review-4 item 1 (the coordinator's "PF3279 item 1" ruling, option (a)): the
+            // piece's proved length within the section's along-edge uncertainty at the
+            // crossing, before any piece proof
+            let Some(length) = Extent1d::new(tg.min(tv), tg.max(tv))
+                .and_then(|r| gc.length_bracket(r, c.reach).ok())
+                .map(|b| b.upper)
+            else {
+                continue;
+            };
+            let (uv, _, _) = surface_foot(face, other, member(c, side).point, budget, stop)?;
+            if !within_crossing_uncertainty(gc, tg, face, uv, length, approx) {
+                continue;
+            }
+            // The vertex's own gap to the surface, measured: the distance to a found
+            // surface point bounds it from above, so a small one is certain. Where the edge
+            // leaves the face tangent at the vertex the gap there is half the crossing's
+            // linear reach, so the crossing's uncertainty alone reads a vertex standing
+            // `approx / 2` off as the crossing (the rod moved back `2.5e-6`, which builds
+            // through the march). Reading only a gap within a quarter of `approx` keeps
+            // the vertex well inside that uncertainty.
+            let Some(at_v) = ops.of(side).vertex(v).map(scx_brep::Vertex::point) else {
+                continue;
+            };
+            let gap_v = surface_foot(face, other, at_v, budget, stop)?.2;
+            if gap_v.is_nan() || gap_v * 4.0 * (1.0 + 4.0 * f64::EPSILON) > approx {
+                continue;
+            }
+            let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
+                Ok(surface_foot(face, other, p, budget, stop)?.2)
+            };
+            if piece_near(gc, (tg, tv), c.reach, &near, budget).map_err(|x| match x {
+                PieceError::Boolean(b) => b,
+                PieceError::Curve(x) => curve_error(x, g, side),
+            })? {
+                return Ok(Some(VertexTouch {
+                    side,
+                    edge: g,
+                    vertex: v,
+                    face: f,
+                    at: member(c, side).point,
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether a piece of the curve `gc` of length at most `length` from its crossing at `tg`
+/// with `face` (the crossing's foot at `uv`) lies certainly within the crossing's own
+/// uncertainty along the curve (rod-review-4 item 1, the coordinator's "PF3279 item 1"
+/// ruling): a section of the face with another, placed within `approx` of the true one (the
+/// approximation tolerance, how far a fitted entity may stand from what it approximates),
+/// meets the curve anywhere within `approx / sin(beta)` of the crossing along it, `beta` the
+/// curve's angle to the face there. `sin(beta)` is bounded from above by an enclosure (the
+/// curve's derivative at `tg` and the surface's normal at the foot, both enclosed), so the
+/// piece is claimed within only where it certainly is; an enclosure not taken claims nothing.
+/// A crossing standing farther from the vertex than that is one the section resolves (the
+/// rod moved `-3e-6` across the thread's rim: the seam crosses `6.09e-3` from the corner at
+/// `sin(beta) ~ 9.9e-4`, against `5.05e-3`), and main's march route stands.
+fn within_crossing_uncertainty(
+    gc: &Curve,
+    tg: f64,
+    face: scx_brep::Face<'_>,
+    uv: scx_num::vector2d::Point2,
+    length: f64,
+    approx: f64,
+) -> bool {
+    let Some(n) = scx_num::extent2d::Extent2d::from_corners(uv, uv)
+        .and_then(|b| face.surface().normal_over(b))
+    else {
+        return false;
+    };
+    [scx_nurbs::Approach::Below, scx_nurbs::Approach::Above]
+        .into_iter()
+        .all(|approach| {
+            let dg = gc.jet_over::<Ivl, 1>(Ivl::new(tg, tg), approach).d[0];
+            let x = dg.dot(n);
+            let sine = (x * x / (dg.dot(dg) * n.dot(n))).sqrt().mag();
+            // the product rounded up: the claim holds for the exact product
+            sine.is_finite() && length * sine * (1.0 + 4.0 * f64::EPSILON) <= approx
+        })
+}
+
+/// Which of `touches` (a contact's index in `contacts`, and the vertex its crossing was read
+/// as) stage 3 already merges into its vertex: the contact falls in one component
+/// ([`components`]) with a contact on that vertex, so the point is the vertex's with or
+/// without the reading, nothing is cut and nothing is removed (rod-review-4 item 3: the
+/// screwed disc touching a groove, whose body is main's with or without the reading).
+///
+/// perf: one components pass over the contacts, only where some crossing was read.
+pub(crate) fn absorbed_by_vertex(
+    ops: Operands<'_>,
+    contacts: &[Contact],
+    touches: &[(usize, VertexTouch)],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<bool>, BooleanError> {
+    let groups = components(ops, contacts, budget, stop)?;
+    let mut of = vec![usize::MAX; contacts.len()];
+    for (g, members) in groups.iter().enumerate() {
+        for &i in members {
+            if let Some(slot) = of.get_mut(i) {
+                *slot = g;
+            }
+        }
+    }
+    Ok(touches
+        .iter()
+        .map(|&(i, t)| {
+            let gi = of.get(i).copied();
+            contacts.iter().enumerate().any(|(j, k)| {
+                j != i && of.get(j).copied() == gi && as_vertex(ops, t.side, k) == Some(t.vertex)
+            })
+        })
+        .collect())
+}
+
 /// An enclosure of the squared sine of the angle between `g`'s direction at `tg` (from
 /// `approach` at a knot) and `e`'s over every parameter of `e` within `reach` of `te` along it
 /// (by `e`'s speed at `te`: the stretch a foot on `e` is placed within many times over).

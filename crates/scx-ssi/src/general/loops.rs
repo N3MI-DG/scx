@@ -241,7 +241,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::patch::{ByBox, Expansions, Jet, Jet1, Near, Patch, dot, lift, mid};
-use super::pieces::{Candidates, OFF_MIDDLE, PiecePair};
+use super::pieces::{Candidates, Keep, OFF_MIDDLE, PiecePair};
 use super::solve::{self, Enclosed, Solving, System, meets};
 use crate::error::{SingularKind, SsiError};
 
@@ -453,8 +453,29 @@ impl<'s> Survey<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, SsiError> {
+        Self::new_kept(a, ae, b, be, acc, res, None, budget, stop)
+    }
+
+    /// [`Survey::new`] on [`Candidates::new_kept`]: each side's cells from `keep` where an
+    /// earlier pair worked them out (row PF3428).
+    ///
+    /// # Errors
+    ///
+    /// As [`Candidates::new`].
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_kept(
+        a: &'s Surface,
+        ae: &Extent2d,
+        b: &'s Surface,
+        be: &Extent2d,
+        acc: [Accuracy; 2],
+        res: Resolution,
+        keep: Keep<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, SsiError> {
         Ok(Self {
-            found: Candidates::new(a, ae, b, be, acc, res, budget, stop)?,
+            found: Candidates::new_kept(a, ae, b, be, acc, res, keep, budget, stop)?,
             surfaces: [a, b],
             jets: ByBox::default(),
         })
