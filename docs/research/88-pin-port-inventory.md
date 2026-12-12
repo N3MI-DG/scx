@@ -97599,3 +97599,47 @@ the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
+
+## PF3516 as built (12-06, after-foot-1)
+
+Far-offset roll-end rounds: order-far-1's sweep left 10 shapes refused at (1e5, -3e4, 7e4)
+whose offset-0 twins build, every one `Unrolled`/`Off`/`Concave` from the round's region
+union, `Unsupported(Nurbs { site: AfterFoot })`.
+
+- **Cause.** The defect behind `AfterFoot` was imprint's `Piece` (no piece of the notch
+  region's edge matches the floor body's edge piece it lies along). The notch round's rim, a
+  cubic NURBS edge, starts on the notch's floor plane tangent to it. At the origin the
+  NURBS curve-plane search (`intersect/nurbs_curve.rs`) reads one tangent hit at the start.
+  Far out, the rim's height above the plane 1.17e-5 on is 1.1e-11, the rounding of its
+  coordinates at 1e5: the search found no turn and one root there. That root lay 1.17e-5
+  from the start, a hair past the reach (1.00004e-5), so `passed_crossing` (PF1085) kept it
+  as a grazing crossing of its own. Stage 2 made an edge-edge contact of it with the floor
+  body's line edge, which split that edge 1.17e-5 from the start vertex, while the region's
+  coincident edge was not split there.
+- **Fix.** With no turn in the run, `g` is monotone between the end and the root, so the
+  curve there is no farther from the surface than the end. A grazing crossing is now kept
+  only where the end's distance is beyond the rounding of an event's distance (`64 eps` of
+  the point's and the axes' largest coordinate, the bound `plane_height` already states,
+  now one helper `rounding_of`). An end on the surface to rounding is where the curve meets
+  it. No tolerance or constant was added. PF1085's case (start 1.3e-5 off the plane) is
+  unchanged.
+- **The pin.** It builds all 10 in the refused orders (F-I, and B-F-I / F-B-I), valid, at the
+  truth's volume (truth3 closed form); it refuses several I-F orders at the far offset
+  (`CalcFilletIntSideFace`), which scx builds.
+- **Sweep** (2496 runs, order-far-1's, against order-far-1's tip): 19 refused -> right, all at
+  the far offset (the 10 shapes and 9 more far runs of the same refusal whose twins also
+  refused); 0 built -> refused, 0 wrong. Far-only refusals (twin builds) 245 -> 235: no
+  `Off`/`Concave` left; `Leaves` 144, `RibNeedsGeneral` 84, `PassesOverEndFace` 5, `Crossing` 2.
+- **Tests.** scx-surface `intersect_nurbs`: the case's first rim span against its plane, one
+  hit at the start (fails without the change). scx-blend `roll_end_off_face`: three of the
+  cases (axes y, (-2,1,5), (1,2,3)), Full clean at the truth's volume.
+- **Costs** (instructions:u, best of 3, one pinned core; scx a test build with debug
+  assertions off; op = notch round after the floor round, minus the floor round alone; the
+  pin's release probe the same way). Far offset, pin -> branch: (1,2,3) 120 deg depth 45
+  389.5M -> 335.7M (0.86x); depth 90 r 5.2 374.3M -> 438.4M (1.17x); y 18 deg depth 80 z0 14
+  r 6.1 388.3M -> 410.6M (1.06x); main refused these. Their offset-0 twins, built on both,
+  main -> branch: 295127339 -> 295128521, 316534314 -> 316535507, 277577448 -> 277577843
+  (+0.0004% at most). The new work: one curve point and its change of axes per near run that
+  holds an end and one root and no turn.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's I-F refusals
+  are refusals, not wrong results).
