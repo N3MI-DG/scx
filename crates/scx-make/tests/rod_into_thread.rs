@@ -804,10 +804,14 @@ fn a_turned_rod_moved_back_reads_the_seams_crossing_as_the_corner() {
 /// were recorded as crossings there, widened by the gaps over the vanishing sine (`0.59` mm,
 /// a body with two `WideEdge` findings and a `CurveShape`), which the plain frame records as
 /// contacts. Where the walls are proved within the coincidence the record now takes the
-/// contact form in either frame. Each answer is then a Full-clean body at the moved rod's
-/// volume or a refusal, never a body whose edges stand off their faces: the turned frame's
-/// trace still leaves fragments along the shared rim past the seam's crossing (the stage-1
-/// arc join, its own row), which the build refuses.
+/// contact form in either frame, so no edge stands off its faces.
+///
+/// PF3545: each of the four answers builds, Full clean at the moved rod's volume, with the
+/// corner's sliver recorded. The turned frame's trace ends the long section at the seam's
+/// crossing, which stage 2 reads as the corner's touch, and runs along the shared rim past it
+/// and past the far rim touch: the section's end there is the corner's point, the piece from
+/// the crossing back to the corner is the sliver, and the far end is cut past the march's
+/// turn from the rim onto the section (main refuses all four, `Nurbs AfterFoot`).
 #[test]
 fn a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record() {
     let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
@@ -832,9 +836,8 @@ fn a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record() {
         let stop = Stop::new();
         let settings = Settings::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let Ok(done) = boolean(a, b, op, &mut cx) else {
-            continue;
-        };
+        let done = boolean(a, b, op, &mut cx)
+            .unwrap_or_else(|e| panic!("{op:?} thread first {a_is_thread}: {e:?}"));
         let mut pcx = PlainCx::new();
         let full = scx_check::check(&done.body, &mut pcx.cx(&doc), scx_check::Scope::Full)
             .unwrap_or_else(|e| panic!("{e:?}"));
@@ -842,6 +845,14 @@ fn a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record() {
             full.list.is_empty(),
             "{op:?} thread first {a_is_thread}: {:?}",
             full.list
+        );
+        assert!(
+            done.body
+                .removed()
+                .iter()
+                .any(|r| r.how == Removal::Collapsed),
+            "{op:?} thread first {a_is_thread}: {:?}",
+            done.body.removed()
         );
         let v = volume(&done.body);
         assert!(
