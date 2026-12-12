@@ -850,3 +850,69 @@ fn a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record() {
         );
     }
 }
+
+/// PF3546: the rod moved back `1e-9` across the rim, seamed as [`SEAMS`]' first, in the plain
+/// frame and turned off the axes (z `(0.3, -0.5, 0.8)`). The subtractions read the wall
+/// between the thread's rim and the rod's wall (and the rod's rim and the screw wall) as a
+/// wall `1.01e-9` deep at each lying piece's middle; the pieces are arcs, which no lean bounds
+/// along, so the wall was not proved under the resolution all along and the answers were
+/// refused `ThinnerThanResolution`. Each piece is now bounded all along by its certified
+/// distance from the other face (its surface, or a rim edge of it): the sub-resolution wall is
+/// gone, named `FeatureRemoved` (opened) and recorded, and each answer builds Full clean at
+/// the moved rod's volume (the pin builds both in the plain frame).
+#[test]
+fn a_rod_moved_back_a_nanometre_leaves_its_lying_walls_out() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    let dx = -1e-9;
+    let common = overlap_at([dx, 0.0]);
+    let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let turned = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
+    for g in [plain, turned] {
+        for (a_is_thread, truth) in [(false, rod - common), (true, thread - common)] {
+            let doc = Document::default();
+            let (seam, rod_x) = SEAMS[0];
+            let (wound, rodb) = bodies_in(doc, seam, rod_x, [dx, 0.0], &g);
+            let (a, b) = if a_is_thread {
+                (&wound, &rodb)
+            } else {
+                (&rodb, &wound)
+            };
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let settings = Settings::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(a, b, BooleanOp::Subtract, &mut cx)
+                .unwrap_or_else(|e| panic!("thread first {a_is_thread}: {e:?}"));
+            let got = done.body;
+            let mut pcx = PlainCx::new();
+            let full = scx_check::check(&got, &mut pcx.cx(&doc), scx_check::Scope::Full)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            assert!(
+                full.list.is_empty(),
+                "thread first {a_is_thread}: {:?}",
+                full.list
+            );
+            let v = volume(&got);
+            assert!(
+                (v - truth).abs() <= 1e-9,
+                "thread first {a_is_thread}: {v} vs {truth}"
+            );
+            let how = Removal::Opened;
+            assert!(
+                done.report
+                    .warnings
+                    .iter()
+                    .any(|w| w.kind == WarningKind::FeatureRemoved { how }),
+                "thread first {a_is_thread}: {:?}",
+                done.report.warnings
+            );
+            let removed = got.removed();
+            assert!(
+                removed
+                    .iter()
+                    .any(|r| r.how == how && r.bound <= r.area * 1e-5 * (1.0 + 1e-12)),
+                "thread first {a_is_thread}: {removed:?}"
+            );
+        }
+    }
+}

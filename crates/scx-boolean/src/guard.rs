@@ -404,7 +404,11 @@ pub(crate) fn thin_at_contacts(
     // four fins; one whose middle reads the wall and not so proved is refused. A wall read
     // only at an end and not so proved is left as before the ends were asked: the middle
     // reads nothing lost there (the corpus's filleted boxes 1e-4 apart build so).
-    for a in along.values().filter(|a| a.wall) {
+    // PF3546: a curved lying piece (no lean bounds its wall along it) whose middle reads the
+    // wall is bounded all along by its certified distance from the face where it lies at the
+    // face's rim, which the pinch builds ([`lying_cap`]); read only there, where it would
+    // otherwise be refused.
+    for (&key, a) in along.iter().filter(|(_, a)| a.wall) {
         let more = if a.section {
             spread.get(&a.faces).copied().unwrap_or(f64::INFINITY)
         } else {
@@ -413,7 +417,18 @@ pub(crate) fn thin_at_contacts(
         if a.bound(more) < zone {
             thin.pinch(a.faces);
         } else if a.mid_wall {
-            return Err(thinner(a.faces));
+            let piece = match key {
+                (1, i, own) if !a.section && more.is_infinite() => ff.lying.get(i).zip(Some(own)),
+                _ => None,
+            };
+            let cap = piece.map_or(f64::INFINITY, |(l, own)| {
+                lying_cap(ops, l, own, zone, budget, stop)
+            });
+            if cap < zone {
+                thin.pinch(a.faces);
+            } else {
+                return Err(thinner(a.faces));
+            }
         }
     }
     // A lying piece that bounds a strip (`classify::strips`) stands off its face by no wall:
@@ -632,9 +647,15 @@ fn pinched_corner(
     // The wall's depth at the edge, all along the lying piece (PF3319): the edge's height
     // over the face at its middle with the feet's rounding, and what a line's height may
     // grow by toward its ends ([`line_spread`]); unbounded for any other edge or face.
-    let depth = s.abs()
-        + feet_rounding([face, own.face(f0).ok_or_else(defect)?], at)
-        + line_spread(curve, l.t, at, &[face.surface()]);
+    // PF3546: a piece no lean bounds (an arc) by its certified distance from the face all
+    // along it where it lies at the face's rim ([`lying_cap`]), read only where the lean
+    // bounds nothing.
+    let spread = line_spread(curve, l.t, at, &[face.surface()]);
+    let depth = if spread.is_finite() {
+        s.abs() + feet_rounding([face, own.face(f0).ok_or_else(defect)?], at) + spread
+    } else {
+        lying_cap(ops, l, f0, zone, budget, stop)
+    };
     Ok(Some((pair(nearest), Reading::Pinched { depth })))
 }
 
@@ -729,6 +750,120 @@ fn line_spread(
         };
     }
     reach * lean
+}
+
+/// A bound on the wall's depth all along the lying piece `l` (with `own`, a face beside its
+/// edge) of [`thin_at_contacts`] or [`pinched_corner`], for a piece no lean bounds (a curve
+/// that is not a line, PF3546: a rod's rim circle lying on a thread's wall moved a hair
+/// across it), where the pinch route (PF3319) can build it; infinite elsewhere (the wall
+/// stays refused).
+///
+/// The pinch builds the edge closed onto the face, an edge of four fins. That is the body
+/// only where the wall ends at the piece: where the piece runs along a boundary edge of the
+/// face (stage 4's `along`) or lies within the zone of one, so that the wall between is the
+/// sliver between the edge and the face's own rim. A piece that lies inside the face away
+/// from its boundary stands a wall up across the face that runs on past the piece: where
+/// the edge leaves the zone of the face (a counterbore's bore `6e-6` off its pilot hole's
+/// axis: the bore's rim lies within the zone of the hole's wall over a window only, and the
+/// walls stand `1.2e-5` apart beyond it) or up the face beside it (a tilted bore's floor
+/// rim on its hole's wall, the crescent above growing past the zone). The pinch cannot
+/// build either (the faces left crossing, or not manifold): refused, as before.
+///
+/// At a point of the piece the wall's depth is the offset `|s|` between the two surfaces'
+/// feet plus their rounding ([`lost_sliver`]); the feet stand within the point's distance
+/// from each surface of it, so `|s|` is at most the sum of the two: from its own face's
+/// surface the edge's record (none recorded: on it), from the other face's surface the
+/// piece's one-sided distance from a rim edge of the face ([`scx_surface::curve_curve_gap`],
+/// from each point of the piece to the nearest of the edge) with that edge's record (a point
+/// of a boundary edge is a point of the face's surface within its record), asked against
+/// what the zone leaves of the record and the rounding. A piece stage 4 proved running along
+/// a boundary edge is at the rim by that proof, and its distance from the surface
+/// ([`scx_surface::curve_surface_gap`]) bounds it too. The rounding is read at the corner of
+/// the edge's box farthest from the origin in each coordinate, which bounds it at every
+/// point of the piece. Exact closed forms and certified enclosures only: no sampled step.
+///
+/// perf: per curved lying piece whose middle reads a wall that would otherwise be refused,
+/// one certified curve-to-surface gap where it runs along a boundary edge, and one
+/// curve-to-curve gap per rim edge of the face whose box comes within the allowance of the
+/// piece's ends and middle, until one is under it, where that is not proved; nothing
+/// elsewhere.
+fn lying_cap(
+    ops: Operands<'_>,
+    l: &Lying,
+    own: FaceId,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> f64 {
+    let other = ops.of(l.side.other());
+    let (Some(edge), Some(own_face), Some(face)) = (
+        ops.of(l.side).edge(l.edge),
+        ops.of(l.side).face(own),
+        other.face(l.face),
+    ) else {
+        return f64::INFINITY;
+    };
+    let (EdgeShape::Curve { curve, .. }, Some(bx)) = (edge.shape(), edge.bounding_box()) else {
+        return f64::INFINITY;
+    };
+    let far = |lo: f64, hi: f64| lo.abs().max(hi.abs());
+    let (lo, hi) = (bx.min(), bx.max());
+    let corner = Point3::new(far(lo.x, hi.x), far(lo.y, hi.y), far(lo.z, hi.z));
+    let faces = match l.side {
+        Side::A => [own_face, face],
+        Side::B => [face, own_face],
+    };
+    let own_gap = crate::geom::recorded(edge.accuracy()).map_or(0.0, |a| a.length().mm());
+    let rounding = feet_rounding(faces, corner);
+    let allowance = zone - own_gap - rounding;
+    if allowance <= 0.0 {
+        return f64::INFINITY;
+    }
+    let aim = scx_surface::Aim::Against(allowance);
+    let onto = if l.along.is_some() {
+        scx_surface::curve_surface_gap(curve, &l.t, face.surface(), aim, budget, stop)
+            .map_or(f64::INFINITY, |g| g.upper())
+    } else {
+        f64::INFINITY
+    };
+    // The piece's distance from a rim edge of the face: the one it runs along first, then
+    // the face's boundary, rim edge by rim edge until one is under the allowance (a rod's
+    // rim just past a thread wall's seam, whose net's search near its start rim stops short
+    // of the surface's own gap).
+    let mut rim = f64::INFINITY;
+    if onto > allowance {
+        let probes = [l.t.min(), l.t.mid(), l.t.max()].map(|t| curve.point(t));
+        let mut seen = BTreeSet::new();
+        let edges = l.along.and_then(|e| other.edge(e)).into_iter().chain(
+            face.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .map(scx_brep::Use::edge),
+        );
+        for e in edges {
+            // A rim edge whose box stands farther than the allowance from the piece's middle
+            // or either end is farther than that from the piece somewhere (the one-sided
+            // distance is the largest over the piece): not asked (a bore's floor rim across
+            // its hole's wall, a quarter turn from the hole's seam).
+            let apart = e.bounding_box().is_some_and(|b| {
+                probes.iter().any(|p| {
+                    scx_num::extent3d::Extent3d::spanning(*p, *p)
+                        .is_some_and(|q| b.min_distance(&q) > allowance)
+                })
+            });
+            if rim <= allowance || apart || !seen.insert(e.id()) {
+                continue;
+            }
+            let EdgeShape::Curve { curve: c, interval } = e.shape() else {
+                continue;
+            };
+            let record = crate::geom::recorded(e.accuracy()).map_or(0.0, |a| a.length().mm());
+            if let Ok(g) = scx_surface::curve_curve_gap(curve, &l.t, c, interval, aim, budget, stop)
+            {
+                rim = rim.min(g.upper() + record);
+            }
+        }
+    }
+    onto.min(rim) + own_gap + rounding
 }
 
 /// The straight contact `key` names in [`thin_at_contacts`] (a tangent section `(0, i, _)`, or
