@@ -163,9 +163,15 @@ fn first(len_arc: f64, len_nurbs: f64, c: f64, reversed: bool, nurbs_first: bool
     let halves = [way_back, arc_half, nurbs_half];
     let cand: &[usize] = if nurbs_first { &[2, 1] } else { &[1, 2] };
     let zone = doc.resolution().zone().mm();
-    let got = next(&halves, 0, cand, N, zone, &|x, out, d, within| {
-        b.chord_at(x, out, d, within)
-    });
+    let got = next(
+        &halves,
+        0,
+        cand,
+        N,
+        zone,
+        &|x, out, d, within| b.chord_at(x, out, d, within),
+        &|_, _| false,
+    );
     match got {
         Some(1) => Winner::Arc,
         Some(2) => Winner::Nurbs,

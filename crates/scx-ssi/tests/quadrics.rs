@@ -1783,3 +1783,110 @@ fn a_cone_and_a_cylinder_sharing_a_generator_whose_rest_reaches_both_are_general
         }
     }
 }
+
+/// The distance of `q` from `s` in plain `f64`, as a writer reading the curve finds it: a
+/// plane's, a cylinder's off its axis less its radius, a sphere's off its centre less its
+/// radius.
+fn miss(s: &Surface, q: Point3) -> f64 {
+    match s {
+        Surface::Plane(k) => (q - k.frame().origin()).dot(*k.frame().z()).abs(),
+        Surface::Cylinder(k) => {
+            let (o, z) = (k.frame().origin(), *k.frame().z());
+            let w = q - o;
+            (w - z * w.dot(z)).length() - k.radius().mm()
+        }
+        Surface::Sphere(k) => (q - k.frame().origin()).length() - k.radius().mm(),
+        _ => panic!("no plain distance for {s:?}"),
+    }
+    .abs()
+}
+
+/// PF2995: every curve of an opened mouth (two parallel cylinders touching, side by side or
+/// one inside the other, a plane along a cylinder, a plane on a sphere) records a bound on
+/// its distance from both surfaces that no point of it, evaluated in plain `f64`, passes
+/// (a line placed exactly the zone off a pin evaluated a hair past a record of the zone),
+/// and the bound is the zone within its rounding.
+#[test]
+fn an_opened_mouths_records_hold_every_point_of_its_curves() {
+    let zone = 1e-5;
+    let acc = Accuracy::new(Length::from_mm(zone)).unwrap();
+    let res = Resolution::new(Length::from_mm(zone)).unwrap();
+    let around = [0.0, TAU];
+    let rod = |x: f64, y: f64, r: f64, h: [f64; 2]| {
+        cylinder(
+            frame(p(x, y, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+            r,
+            Sense::Forward,
+            around,
+            h,
+        )
+    };
+    let flat = plane_side(world(), [-20.0, 20.0], [-20.0, 20.0]);
+    let pairs = [
+        (
+            "two pins side by side",
+            rod(0.3, 0.7, 5.0, [0.0, 10.0]),
+            rod(10.3, 0.7, 5.0, [-5.0, 15.0]),
+        ),
+        (
+            "unequal pins at an angle",
+            rod(-1.1, 2.9, 2.5, [0.0, 7.0]),
+            rod(-1.1 + 6.0 * 0.6, 2.9 + 6.0 * 0.8, 3.5, [0.0, 7.0]),
+        ),
+        (
+            "a pin inside a bore",
+            rod(0.7, 0.0, 4.0, [0.0, 10.0]),
+            rod(0.7 + 1.3, 0.0, 5.3, [0.0, 10.0]),
+        ),
+        (
+            "a plane along a pin",
+            cylinder(
+                frame(p(0.0, 0.0, 3.7), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)),
+                3.7,
+                Sense::Forward,
+                around,
+                [-9.0, 9.0],
+            ),
+            plane_side(world(), [-20.0, 20.0], [-20.0, 20.0]),
+        ),
+        (
+            "a ball on a plane",
+            sphere(
+                frame(p(0.3, -0.2, 2.9), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0)),
+                2.9,
+                Sense::Forward,
+                around,
+                [-FRAC_PI_2, FRAC_PI_2],
+            ),
+            flat,
+        ),
+    ];
+    for (name, a, b) in &pairs {
+        let ans = analytic::opened(
+            &a.surface,
+            &a.extent,
+            &b.surface,
+            &b.extent,
+            [acc, acc],
+            res,
+        )
+        .unwrap_or_else(|| panic!("{name}: no mouth"));
+        let (curves, _) = pieces(name, ans);
+        assert!(!curves.is_empty(), "{name}: no curve");
+        for c in &curves {
+            let near = c.near.mm();
+            assert!(
+                near <= zone * (1.0 + 1e-9),
+                "{name}: record {near} past the zone"
+            );
+            let (t0, t1) = (c.span.min(), c.span.max());
+            for i in 0..=400 {
+                let q = c.curve.point(t0 + (t1 - t0) * f64::from(i) / 400.0);
+                for s in [&a.surface, &b.surface] {
+                    let d = miss(s, q);
+                    assert!(d <= near, "{name}: a point {d} off past the record {near}");
+                }
+            }
+        }
+    }
+}

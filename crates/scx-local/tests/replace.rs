@@ -1249,17 +1249,39 @@ fn bottom_moved_over_touching_feet(pins: &[([f64; 2], f64)], ribs: &[[f64; 4]], 
 }
 
 /// PF111 (the pin's #25285): three pins in a row, each touching the next along a vertical edge
-/// (r 0.07, centres 0.14 apart), under a block. The bottom's loop passes the two touch
-/// vertices twice: moved out 0.07 or in 0.05 the block is `4 x 4 x (1 + d)` and the pins' union
-/// stands `0.14 - d` below it, three disks.
+/// (r 0.07, centres 0.14 apart), under a block. The unions close the crevices between the
+/// pins into one foot (PF2995, Brett's Q4-A: a line contact within the resolution joins), so
+/// the bottom's loops no longer touch; moved out 0.07 or in 0.05 the block is
+/// `4 x 4 x (1 + d)` and the foot stands `0.14 - d` below it, three disks (the closed crevices
+/// add about 1e-9, inside the check). Before PF2995 the bottom's loop passed the two touch
+/// vertices twice (`Some(true)`); the touching loops stay covered by
+/// [`a_bottom_moved_past_two_ribs_touching_at_a_corner_builds_to_its_closed_form`].
 #[test]
 fn a_bottom_moved_past_three_pins_touching_in_a_row_builds_to_its_closed_form() {
     let r = 0.07;
-    bottom_moved_over_touching_feet(
+    let a = 3.0 * PI * r * r;
+    let b = block_on_pins(
         &[([0.0, -2.0 * r], r), ([0.0, 0.0], r), ([0.0, 2.0 * r], r)],
         &[],
-        3.0 * PI * r * r,
     );
+    close(vol(&b), 16.0 + 0.14 * a);
+    let bottom = bottom_of(&b);
+    assert_eq!(scx_local::touching_loops_hold(&b, bottom), None);
+    for d in [0.07, -0.05] {
+        let done =
+            replace(&b, &[(bottom, plane(-d, -1.0))]).unwrap_or_else(|e| panic!("d {d}: {e:?}"));
+        close(vol(&done.body), 16.0 * (1.0 + d) + (0.14 - d) * a);
+        assert_eq!(class(&done.body), Class::Solid, "d {d}");
+    }
+}
+
+/// PF111's touching loops (as the pin's #25285 had them): two ribs `[0, 0.5]^2` and
+/// `[0.5, 1]^2` under the block, touching along the vertical edge over `(0.5, 0.5)` only.
+/// The bottom's loops pass that corner twice and still bound a region; moved out 0.07 or in
+/// 0.05 the block is `4 x 4 x (1 + d)` and the ribs stand `0.14 - d` below it, footprint 0.5.
+#[test]
+fn a_bottom_moved_past_two_ribs_touching_at_a_corner_builds_to_its_closed_form() {
+    bottom_moved_over_touching_feet(&[], &[[0.0, 0.5, 0.0, 0.5], [0.5, 1.0, 0.5, 1.0]], 0.5);
 }
 
 /// PF111: a pin touching a flat side (a line wall against an arc): a rib `[1, 1.4] x [-1, 1]`

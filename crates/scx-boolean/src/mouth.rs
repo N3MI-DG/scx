@@ -40,6 +40,12 @@
 //! Gaps strictly under the zone, exact touches and overlaps up to the tolerance alike, as the
 //! mouth reads them. A ball's touch is the point weld's ([`crate::weld`]), not this.
 //!
+//! Two cylinders on parallel axes touching along a line within the zone (side by side, or a
+//! rod in a bore) leave the same crevice in a union (PF2995): their mouth is two lines on the
+//! smaller where the larger stands the zone off ([`scx_ssi::analytic::opened`]), the larger
+//! standing for the plane. Only the crevice is read for them: a wall between two parallel
+//! bores within the zone of each other is not opened here.
+//!
 //! The wall is read for both ways the surfaces could lie (the quadric short of the plane or
 //! past it), as the cells either side of the contact ([`crate::guard::slab`]): a wall in one
 //! of them is what the depth rule's one answer stands for. A cell of both operands' material
@@ -125,6 +131,32 @@ fn plane_and_quadric(a: &Surface, b: &Surface) -> bool {
     matches!((a, b), (Surface::Plane(_), q) | (q, Surface::Plane(_)) if quadric(q))
 }
 
+/// Whether the two surfaces are two cylinders (PF2995: their mouth closes a union's crevice).
+fn two_cylinders(a: &Surface, b: &Surface) -> bool {
+    matches!((a, b), (Surface::Cylinder(_), Surface::Cylinder(_)))
+}
+
+/// Whether the two surfaces have a mouth: a plane and a cylinder or sphere, or two cylinders.
+fn mouthed(a: &Surface, b: &Surface) -> bool {
+    plane_and_quadric(a, b) || two_cylinders(a, b)
+}
+
+/// The side whose surface stands for the plane of a mouth's pair, the one its lines stand the
+/// zone off: the plane, or of two cylinders the larger (`b`'s for equal radii, the lines lying
+/// on `a`'s, as [`scx_ssi::analytic::opened`] places them). `None` for any other pair.
+fn flat_side(a: &Surface, b: &Surface) -> Option<Side> {
+    match (a, b) {
+        (Surface::Plane(_), _) => Some(Side::A),
+        (_, Surface::Plane(_)) => Some(Side::B),
+        (Surface::Cylinder(ka), Surface::Cylinder(kb)) => Some(if kb.radius() < ka.radius() {
+            Side::A
+        } else {
+            Side::B
+        }),
+        _ => None,
+    }
+}
+
 /// What the contact of `faces` (`a`'s, then `b`'s) at `at`, a plane and a cylinder or sphere
 /// tangent there, pinches under `pinch` (module docs): a wall between two voids, a union's
 /// crevice, or nothing (`None`).
@@ -144,20 +176,24 @@ fn pinched_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Pinched>, BooleanError> {
-    if !plane_and_quadric(fa.surface(), fb.surface()) {
+    if !mouthed(fa.surface(), fb.surface()) {
         return Ok(None);
     }
+    let cyls = two_cylinders(fa.surface(), fb.surface());
     let cells = Labels::PLAIN.face_cells(ops.a, fa.id())?;
     let b_back = material_back(ops.b, fb.id())?;
     // PF2957: a union's crevice along a cylinder's line on a plane (a void between two solids,
     // thinner than the resolution) is the wall's twin: closed along the same mouth.
     // perf: a closed crevice pays the mouth's meet as an opened wall does: the line-join union
-    // is 4.4-4.6x main's four-fin answer, 0.5x the pin's (88, PF2957 slice 1).
+    // is 4.4-4.6x main's four-fin answer, 0.5x the pin's (88, PF2957 slice 1); two r 5
+    // cylinders side by side 2.8-5.0x main's, 0.42-0.72x the pin's per union in steady state
+    // (88, PF2995, linejoin review 2).
     let line = matches!(fa.surface(), Surface::Cylinder(_))
         || matches!(fb.surface(), Surface::Cylinder(_));
     let walled = |s: f64, toward: bool| {
         let [below, between, above] = slab(Labels::PLAIN, cells, b_back, s, toward);
-        let wall = pinch.solid(between)
+        let wall = !cyls
+            && pinch.solid(between)
             && between.bits().is_power_of_two()
             && !pinch.solid(below)
             && !pinch.solid(above);
@@ -194,9 +230,11 @@ fn pinched_at(
     let toward = na.dot(nb) > 0.0;
     // The cell between lies outside the quadric, where the surfaces part both ways from the
     // contact (a wall); inside it, it is the quadric's cap past the plane, a lump of its own.
-    // `a`'s surface stands at 0 along `na`, `b`'s at `s`.
+    // Of two cylinders the smaller is the quadric (the cell is outside both side by side,
+    // inside the larger's bore). `a`'s surface stands at 0 along `na`, `b`'s at `s`.
+    let quadric_a = flat_side(fa.surface(), fb.surface()) != Some(Side::A);
     let outside = |s: f64| match (outward(fa.surface(), at), outward(fb.surface(), at)) {
-        (Some(out), _) => s * na.dot(out) > 0.0,
+        (Some(out), _) if quadric_a => s * na.dot(out) > 0.0,
         (_, Some(out)) => s * na.dot(out) < 0.0,
         _ => false,
     };
@@ -343,7 +381,8 @@ fn mouth_on_faces(
 /// between two voids under `pinch`: the stages are then asked again with it, so that pair is
 /// answered by its mouth ([`open`]).
 ///
-/// Its work is two feet per tangent contact of a plane and a cylinder or sphere.
+/// Its work is two feet per tangent contact of a plane and a cylinder or sphere, or of two
+/// cylinders.
 ///
 /// # Errors
 ///
@@ -402,10 +441,12 @@ type Owner = (Side, FaceId);
 pub(crate) enum Answer {
     /// Its closed form, as given.
     Given,
-    /// Its opened mouth.
-    Opened,
-    /// Its closed form, the tangent line of an exact touch whose wall the mouth would open,
-    /// kept for the line to be read ([`sole_links`], `PF3057`).
+    /// Its opened mouth; `crevice` where the cell the contact pinches is a union's void
+    /// between two solids, not a wall of one operand's material between two voids.
+    Opened { crevice: bool },
+    /// Its closed form, the tangent line of an exact touch whose wall the mouth would open
+    /// (`PF3057`), or of two cylinders whose crevice it would close (PF3356), kept for the
+    /// line to be read ([`sole_links`]).
     Touching,
 }
 
@@ -413,10 +454,11 @@ pub(crate) enum Answer {
 /// pair's opened mouth where its tangent contact pinches a wall between two voids under
 /// `pinch` (module docs), with how it was answered.
 ///
-/// A wall at an exact line touch ([`exact_line_touch`]) keeps its tangent answer, as
-/// [`Answer::Touching`], where `links` is `None` (stage 4's first ask) or names the pair (its
-/// line the sole link between the material either side, [`sole_links`]); it is opened where
-/// `links` does not name it.
+/// A wall at an exact line touch ([`exact_line_touch`]), or a union's crevice between two
+/// cylinders (PF3356), keeps its tangent answer, as [`Answer::Touching`], where `links` is
+/// `None` (stage 4's first ask) or names the pair (its line the sole link between the
+/// material either side, [`sole_links`]); it is opened (the crevice closed) where `links`
+/// does not name it.
 ///
 /// Its work is nothing for an answer with no tangent contact or a pair of other kinds; else a
 /// foot on each surface, and the mouth's closed form where the wall is pinched.
@@ -436,7 +478,7 @@ pub(crate) fn open(
     stop: &Stop,
 ) -> Result<(Closed<Intersection>, Answer), BooleanError> {
     let [fa, fb] = faces;
-    if !plane_and_quadric(fa.surface(), fb.surface()) {
+    if !mouthed(fa.surface(), fb.surface()) {
         return Ok((answer, Answer::Given));
     }
     let Some(at) = tangent_at(&answer) else {
@@ -462,13 +504,24 @@ pub(crate) fn open(
                 && mouth_on_faces(faces, &mouth, reach.length().mm(), budget, stop)? =>
         {
             let pair = [fa.id(), fb.id()];
-            if kind == Pinched::Wall
-                && links.is_none_or(|l| l.contains(&pair))
-                && exact_line_touch(faces)
-            {
+            // A wall at an exact line touch (PF3057), or a crevice of two cylinders (PF3356),
+            // keeps its tangent answer until the first pass's arrangement shows whether the
+            // line is the sole link between the two sides: two free cylinders touching only
+            // along it stay two solids at an edge of four fins (D5, PF3056); a crevice whose
+            // sides are joined elsewhere (pins standing on one block) is closed.
+            let held = match kind {
+                Pinched::Wall => exact_line_touch(faces),
+                Pinched::Crevice => two_cylinders(fa.surface(), fb.surface()),
+            };
+            if held && links.is_none_or(|l| l.contains(&pair)) {
                 Ok((answer, Answer::Touching))
             } else {
-                Ok((mouth, Answer::Opened))
+                Ok((
+                    mouth,
+                    Answer::Opened {
+                        crevice: kind == Pinched::Crevice,
+                    },
+                ))
             }
         }
         _ => Ok((answer, Answer::Given)),
@@ -540,6 +593,8 @@ pub(crate) fn sole_links(
     m: &crate::imprint::Imprint,
     cls: &Classes,
     pinch: Pinch,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<BTreeSet<[FaceId; 2]>, BooleanError> {
     // Each draft edge's pieces, with their operand faces; a touch's line is the edges between
     // a piece of its `a` face and one of its `b` face (a section's edge, or the cylinder's
@@ -548,6 +603,62 @@ pub(crate) fn sole_links(
     for (&f, &owner) in &cls.owner {
         for u in m.draft.face(f).into_iter().flat_map(Face::uses) {
             fins.entry(u.record().edge).or_default().push((f, owner));
+        }
+    }
+    // A crevice's section that ends inside a face is no edge of the piece it lies in yet (the
+    // build slits it later, BO31b): that piece stands beside the line too (PF3356: two
+    // cylinders offset along their axes, touching inside both walls, PF3056). Only a two
+    // cylinders' crevice: a wall's line is read by its material sectors (below).
+    // perf: a point inversion per piece of the touch's faces, only for a section of a held
+    // crevice that some face does not hold as an edge.
+    for (i, s) in ff.sections.iter().enumerate() {
+        if s.contact != Contact::Tangent || !ff.touching.contains(&s.faces) {
+            continue;
+        }
+        let (Some(fa), Some(fb)) = (ops.a.face(s.faces[0]), ops.b.face(s.faces[1])) else {
+            continue;
+        };
+        if !two_cylinders(fa.surface(), fb.surface()) {
+            continue;
+        }
+        let Some(&e) = m.sections.get(i) else {
+            continue;
+        };
+        for (side, of) in [(Side::A, s.faces[0]), (Side::B, s.faces[1])] {
+            if let Some(p) = crate::build::loses(m, e, side, of, budget, stop)? {
+                fins.entry(e).or_default().push((p, (side, of)));
+            }
+        }
+    }
+    // The same for a crevice's line that is one cylinder's edge (its seam on the ruling)
+    // lying inside the other's wall: the piece it lies in stands beside it.
+    for (i, l) in ff.lying.iter().enumerate() {
+        let Some(e) = m.lying.get(i).copied().flatten() else {
+            continue;
+        };
+        let (Some(own), Some(face)) = (
+            ops.of(l.side).edge(l.edge),
+            ops.of(l.side.other()).face(l.face),
+        ) else {
+            continue;
+        };
+        let held = own.fins().any(|f| {
+            let pair = match l.side {
+                Side::A => [f.face, l.face],
+                Side::B => [l.face, f.face],
+            };
+            ff.touching.contains(&pair)
+                && ops
+                    .of(l.side)
+                    .face(f.face)
+                    .is_some_and(|g| two_cylinders(g.surface(), face.surface()))
+        });
+        if !held {
+            continue;
+        }
+        let other = l.side.other();
+        if let Some(p) = crate::build::loses(m, e, other, l.face, budget, stop)? {
+            fins.entry(e).or_default().push((p, (other, l.face)));
         }
     }
     let lines: BTreeMap<scx_brep::EdgeId, [FaceId; 2]> = fins
@@ -624,6 +735,10 @@ pub(crate) fn sole_links(
     // pieces.
     let zone = ops.a.resolution().zone().mm();
     for &e in lines.keys() {
+        // A crevice's line inside both walls has no fins yet: no sector to join.
+        if m.draft.edge(e).is_none_or(|x| x.fins().len() == 0) {
+            continue;
+        }
         let mine: Vec<scx_brep::Fin> = crate::pinch::radial_order(&m.draft, e, zone)?
             .into_iter()
             .filter(|fin| kept.contains_key(&fin.face))
@@ -673,7 +788,8 @@ pub(crate) fn drop_lying(ops: Operands<'_>, ff: &mut FaceFace) {
     });
 }
 
-/// The pair `ff` opened ([`FaceFace::opened`]) whose plane `side`'s face `of` is, where its
+/// The pair `ff` opened ([`FaceFace::opened`]) whose plane (or larger of two cylinders,
+/// PF2995) `side`'s face `of` is, where its
 /// piece `f` (one the selection leaves out) runs along one of that pair's mouth edges, with an
 /// upper bound on the piece's area ([`crate::removed::area_over`] its uv box): the plane's
 /// side of the wall the mouth opened (PF2786), which the mouth's edges alone cut there (the
@@ -681,6 +797,7 @@ pub(crate) fn drop_lying(ops: Operands<'_>, ff: &mut FaceFace) {
 ///
 /// Its work is nothing where `ff` opened no pair; else a walk over the piece's boundary uses.
 pub(crate) fn opened_piece(
+    ops: Operands<'_>,
     ff: &FaceFace,
     m: &crate::imprint::Imprint,
     side: Side,
@@ -695,7 +812,10 @@ pub(crate) fn opened_piece(
         Side::A => p[0] == of,
         Side::B => p[1] == of,
     })?;
-    if !matches!(face.surface(), Surface::Plane(_)) {
+    let (Some(pa), Some(pb)) = (ops.a.face(pair[0]), ops.b.face(pair[1])) else {
+        return None;
+    };
+    if flat_side(pa.surface(), pb.surface()) != Some(side) {
         return None;
     }
     let edges: Vec<scx_brep::EdgeId> = ff

@@ -18,7 +18,8 @@
 //! it): a manifold solid, one `Opened` record, the volume within its bound. The boss joined to
 //! the drum closes the crevice beside the line instead (PF2957, Brett's Q4-A; before, two
 //! solids meeting at an edge of four fins, where the pin builds two sharing nothing): a
-//! manifold solid, one `Closed` record, the volume the truth plus at most its bound. The pin's outcome on the same scenes was reported beside
+//! manifold solid, one `Closed` record, the volume the truth plus at most its bound. So does
+//! the column, on both walls (PF2995): two `Closed` records, no edge of four fins. The pin's outcome on the same scenes was reported beside
 //! scx's (never judged) until QK14; the gate is truth alone. `difftest t_line_touch: ...`
 //! gives the count.
 
@@ -270,10 +271,13 @@ fn scenes() -> Vec<Scene> {
                 }),
             ),
             truth: 72000.0 - 3104.0 * PI,
-            lines: 2,
+            // The column touches the channel's inner wall side by side and its outer wall
+            // from inside: the union closes both crevices (PF2995, Brett's Q4-A; before, two
+            // edges of four fins, as the pin builds it).
+            lines: 0,
             solids: 1,
             opened: 0,
-            closed: 0,
+            closed: 2,
         });
     }
     out

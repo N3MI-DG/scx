@@ -74,11 +74,26 @@ pub(crate) fn plane_use_pieces(
     face: Face<'_>,
     arcs: Option<f64>,
 ) -> Option<Vec<Vec<Vec<Segment>>>> {
+    held_pieces(face, arcs, arcs.is_some())
+}
+
+/// [`plane_loops`] for a region check ([`crate::replace::judge_loops`]): each use's ends read
+/// to their records as [`plane_region_loops`] reads them, so an arc whose end vertex stands
+/// off its circle within that vertex's (or the edge's) record is read on one circle through
+/// both its ends ([`Segment::held_on_circle`]; ruling A, 12-12), not by the region's fixed comparison of the
+/// two radii, which rounds either way where the end stands just the zone off (a closed
+/// crevice's mouth foot, 100 from the origin).
+pub(crate) fn plane_held_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
+    one_segment_a_use(held_pieces(face, None, true)?)
+}
+
+/// [`plane_use_pieces`], each use's ends read to their records (`held`) or exactly.
+fn held_pieces(face: Face<'_>, arcs: Option<f64>, held: bool) -> Option<Vec<Vec<Vec<Segment>>>> {
     pieces_with(face, arcs, |u| {
         let (a, b) = (u.start(), u.end());
         let acc = |r: Option<&scx_num::Recorded>| r.map_or(0.0_f64, |r| r.acc.length().mm());
-        // Only the region check reads a fitted edge to its accuracy.
-        let held = |v: f64| if arcs.is_some() { v } else { 0.0 };
+        // Only a region check reads an edge's ends to their accuracy.
+        let held = |v: f64| if held { v } else { 0.0 };
         let edge = acc(u.edge().accuracy());
         Some((
             u.edge().shape(),
@@ -117,7 +132,8 @@ fn pieces_with<'a, S: Stage>(
                     Some(tol) if n.is_rational() => {
                         let (circle, _) = curve.as_arc(*interval, tol)?;
                         let arc = Curve::Circle(circle);
-                        vec![use_segment(&arc, u.sense(), points, closed, fr)?]
+                        let seg = use_segment(&arc, u.sense(), points, closed, fr)?;
+                        vec![seg.held_on_circle(allow[0].max(allow[1]))]
                     }
                     _ => {
                         let mut spans = nurbs_spans(n, *interval, u.sense(), fr)?;
@@ -141,7 +157,9 @@ fn pieces_with<'a, S: Stage>(
                     use_segment(curve, u.sense(), [half, e], false, fr)?,
                 ]
             } else {
-                vec![use_segment(curve, u.sense(), points, closed, fr)?]
+                // An arc read through its ends where they carry a record (ruling A).
+                let seg = use_segment(curve, u.sense(), points, closed, fr)?;
+                vec![seg.held_on_circle(allow[0].max(allow[1]))]
             };
             uses.push(piece);
         }

@@ -82,7 +82,7 @@ booleans/3526-intersect-keeps-every-lump#6 built truth+pin pin=built
 booleans/3604-cut-with-g2-swept-tool-along-projected-edge#6 built sampled owed=NurbsEdgeFoot pin=built
 booleans/3633-sphere-intersect-pyramid-apex-at-centre#6 built truth+pin pin=built
 booleans/3652-mirror-of-a-mirror-feature#6 built truth+pin pin=built
-booleans/3665-join-extrude-column-on-floor-and-curved-walls#6 built truth+pin pin=built
+booleans/3665-join-extrude-column-on-floor-and-curved-walls#6 built truth pin=built
 booleans/3671-intersect-tool-in-top-face-beside-rib#6 built truth+pin pin=built
 booleans/3702-board-in-cavity-of-filleted-rim-case#7 built pin pin=built
 booleans/3703-two-face-extrudes-join-keep-the-step#6 built truth+pin pin=built

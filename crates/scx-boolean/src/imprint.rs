@@ -261,6 +261,7 @@ pub(crate) fn imprint(
     stop: &Stop,
 ) -> Result<Imprint, BooleanError> {
     let mut b = Build::new(ops, doc, proofs);
+    b.opened.clone_from(&ff.opened);
     b.at.reserve(found.points.len());
     b.vertices(found)?;
     b.split(found)?;
@@ -444,6 +445,9 @@ struct Build<'a> {
     given: BTreeMap<(Side, FaceId), Vec<Given>>,
     /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481).
     proofs: Proofs,
+    /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]), `a`'s
+    /// face first: [`Build::crevice_walls`] reads them.
+    opened: BTreeSet<[FaceId; 2]>,
 }
 
 impl<'a> Build<'a> {
@@ -465,6 +469,7 @@ impl<'a> Build<'a> {
             pieces: BTreeMap::new(),
             given: BTreeMap::new(),
             proofs,
+            opened: BTreeSet::new(),
         }
     }
 }
@@ -2168,9 +2173,15 @@ impl Build<'_> {
                     return Ok(None);
                 };
                 let nh = match (normals.get(&at.to), fans.get(&at.to)) {
-                    (Some(&n), _) => next(halves, h, cand, n, zone, &|x, out, d, within| {
-                        self.chord_at(x, out, d, within)
-                    }),
+                    (Some(&n), _) => next(
+                        halves,
+                        h,
+                        cand,
+                        n,
+                        zone,
+                        &|x, out, d, within| self.chord_at(x, out, d, within),
+                        &|p, q| self.crevice_walls(p, q),
+                    ),
                     (None, Some(fan)) => fan_next(halves, h, cand, &lead, &trail, fan),
                     (None, None) => None,
                 };
@@ -2185,6 +2196,56 @@ impl Build<'_> {
             cycles.push(cycle);
         }
         Ok(Some(cycles))
+    }
+
+    /// The operand faces the draft edge `e` lies on: the faces a section or lying cut was
+    /// made on, and the faces either side of the operand edges it is a piece of.
+    fn lies_on(&self, e: EdgeId) -> Vec<(Side, FaceId)> {
+        let mut on: Vec<(Side, FaceId)> = self
+            .cut
+            .iter()
+            .filter(|(_, es)| es.contains(&e))
+            .map(|(&k, _)| k)
+            .collect();
+        for (&(side, oe), ps) in &self.edges {
+            if ps.iter().any(|p| p.edge == e)
+                && let Some(edge) = self.ops.of(side).edge(oe)
+            {
+                on.extend(edge.fins().map(|x| (side, x.face)));
+            }
+        }
+        on
+    }
+
+    /// Whether draft edges `p` and `q` are proved not to cross between two vertices they
+    /// share ([`next`]'s lens rule, the 12-12 ruling on PF2995's tilt band): one lies on a
+    /// face of one operand and the other on a face of the other operand, and stage 4
+    /// answered that pair of faces by its opened mouth ([`FaceFace::opened`], [`crate::mouth`]).
+    ///
+    /// The proof. An opened pair is a tangent contact within the depth `(-zone, tol]`: the
+    /// two surfaces meet only along their contact (a line, or a point) or, where they overlap,
+    /// along the crossings either side of it, which `scx_ssi::analytic::opened` and the
+    /// closed form behind it state. A point where `p` and `q` meet lies on both surfaces, so
+    /// on one of those; there `p`, an edge of one face of the pair (or a section on it),
+    /// meets the other face, which stage 3's interference finds as a merged point and the
+    /// split cuts every piece at (`Build::split`, and stage 4's sections end at such points).
+    /// So two pieces running between the same two vertices with no cut between them, one on
+    /// each face of the pair, have no point in common between those vertices: they bound a
+    /// lens, and either stays on one side of the other all along it.
+    // perf: a scan of the face cuts and operand pieces per edge, only where `next` meets a
+    // lens whose ends' offset and directions disagree (none in the corpora seen).
+    fn crevice_walls(&self, p: EdgeId, q: EdgeId) -> bool {
+        if self.opened.is_empty() {
+            return false;
+        }
+        let (on_p, on_q) = (self.lies_on(p), self.lies_on(q));
+        on_p.iter().any(|&(s, f)| {
+            on_q.iter().any(|&(t, g)| match (s, t) {
+                (Side::A, Side::B) => self.opened.contains(&[f, g]),
+                (Side::B, Side::A) => self.opened.contains(&[g, f]),
+                _ => false,
+            })
+        })
     }
 
     /// The end of half-edge `h` (its `from` when `out`, else its `to`), and from it to the
@@ -2268,6 +2329,8 @@ impl Build<'_> {
                 back_chord: c1,
                 back_jet: k1,
                 back_slack: l1,
+                start: p0,
+                end: p1,
             },
             Sense::Reversed => Half {
                 edge: e,
@@ -2282,6 +2345,8 @@ impl Build<'_> {
                 back_chord: c0,
                 back_jet: k0,
                 back_slack: l0,
+                start: p1,
+                end: p0,
             },
         })
     }
@@ -2523,6 +2588,10 @@ struct Half {
     out_slack: f64,
     /// How far `back` may stand from the true direction: [`Curve::direction_slack`].
     back_slack: f64,
+    /// The curve's own point at `from` (a merge may have put `from` a little off it).
+    start: Point3,
+    /// The curve's own point at `to`.
+    end: Point3,
 }
 
 /// The clockwise angle about `n` from `r` to `x`, in `(0, 2 pi]`; `None` when either has
@@ -2634,6 +2703,21 @@ type Best = (usize, f64, Option<f64>, Option<f64>, f64);
 /// leaving its body's rim) part by their third-order terms at a common distance, while
 /// chords over each half-edge's own fraction differ by the curvature times the difference
 /// of the lengths, and so would order them by length.
+///
+/// A lens (the 12-12 ruling on PF2995's tilt band): two half-edges that leave the vertex and
+/// meet again at one far vertex, whose own end points here a merge left more than the zone
+/// apart across their direction. Where their directions put them on the sides their end
+/// points stand on, they are ordered as above. Where the directions cross (two walls of a
+/// closed crevice converging to its touch, leaving a mouth's foot at +-0.0156 rad, 1.3 zones
+/// apart), they are ordered by where they stand only where `crevice_walls` proves they do
+/// not cross between the two vertices ([`Build::crevice_walls`]): then either keeps to one
+/// side of the other all along the lens, so the side their end points stand on here is the
+/// side they lie on beyond the vertex, whatever their directions. No reading of the gap
+/// decides it without that proof (it closes to a double root at the touch: a knife edge,
+/// ruled out). An unproved pair keeps the directions' order: refusing it by name would
+/// refuse built cases whose two curves cross close to the vertex, where the directions are
+/// right (a box face beside a sphere's poles, a hole's rim a hair inside a top rim, a drill
+/// grazing a cut ball's seam vertex: six tests of the scx-boolean program).
 fn next(
     halves: &[Half],
     h: usize,
@@ -2641,8 +2725,20 @@ fn next(
     n: Vec3,
     zone: f64,
     chord_at: &dyn Fn(&Half, bool, f64, f64) -> Chord,
+    crevice_walls: &dyn Fn(EdgeId, EdgeId) -> bool,
 ) -> Option<usize> {
     let at = halves.get(h)?;
+    // Whether `x` (leaving here) stands counter-clockwise of the curve `r_edge` (its own
+    // point here `r_at`, leaving along `dir`, its far end `r_far`), where the two are a lens
+    // parted here by more than the zone across `dir`.
+    let lens_ccw = |x: &Half, r_edge: EdgeId, r_far: VertexId, r_at: Point3, dir: Vec3| {
+        if x.edge == r_edge || x.to != r_far {
+            return None;
+        }
+        let across = n.cross(dir).normalized()?.as_vec();
+        let g = (x.start - r_at).dot(across);
+        (g.abs() > zone).then_some(g > 0.0)
+    };
     let twin = |c: &Half| c.edge == at.edge && c.sense != at.sense;
     let d = cand
         .iter()
@@ -2722,6 +2818,17 @@ fn next(
         } else {
             tan
         };
+        // A lens with the way back whose directions cross: by where they stand, if proved.
+        let tan = match lens_ccw(x, at.edge, at.from, at.end, at.back) {
+            Some(ccw) if (tan < core::f64::consts::PI) == ccw && crevice_walls(x.edge, at.edge) => {
+                if ccw {
+                    TAU
+                } else {
+                    0.0
+                }
+            }
+            _ => tan,
+        };
         // Among tied directions, the more a candidate turns counter-clockwise, the smaller
         // its clockwise angle.
         let better = match best {
@@ -2751,6 +2858,17 @@ fn next(
                 }
             }
             Some((_, bt, _, _, _)) => tan < bt,
+        };
+        // A lens with the best so far, both on one side of the way back, whose directions
+        // cross: the one counter-clockwise of the other comes first clockwise, if proved.
+        let better = match best.and_then(|(bi, bt, ..)| Some((halves.get(bi)?, bt))) {
+            Some((b, bt)) if (tan - bt).abs() < core::f64::consts::PI => {
+                match lens_ccw(x, b.edge, b.to, b.start, b.out) {
+                    Some(ccw) if ccw != better && crevice_walls(x.edge, b.edge) => ccw,
+                    _ => better,
+                }
+            }
+            _ => better,
         };
         if better {
             best = Some((c, tan, out_turn, chord, x.out_slack));
