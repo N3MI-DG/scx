@@ -1149,15 +1149,23 @@ fn a_round_ending_on_the_opening_drops_out_past_the_wall() {
         );
     }
     // A wall past the whole puck has no cavity: refused, not the body. Both rounds drop
-    // (the `drop` module), and the sharp puck's offset by 2.5 loses its side between the
-    // passing caps: the change of topology is the refusal.
+    // (the `drop` module), and the sharp puck (radius 6, height 4) is a rod with square ends
+    // whose end walls meet at 2: the wall is refused naming that room less two zones, no face
+    // (rows PF3415, PF3417; until 12-12 the sharp puck's offset refused `TopologyChanges`).
+    // The room builds: a cavity of radius 4 + 2 zones and height 4 zones.
+    let zone = b.resolution().zone().mm();
     let e = with_cx(|cx| shell(&b, &[], mm(-2.5), Join::Extend, cx)).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
-        ),
-        "{e:?}"
+    let OffsetError::WallTooThin {
+        face: None, room, ..
+    } = e
+    else {
+        panic!("{e:?}")
+    };
+    let w = room.mm();
+    assert_eq!(w, 2.0 - 2.0 * zone);
+    held(
+        || shelled(&b, &[], -w).unwrap().body,
+        PI * 36.0 * 4.0 - 2.0 * round_cut() - PI * (6.0 - w) * (6.0 - w) * (4.0 - 2.0 * w),
     );
 }
 
