@@ -97367,3 +97367,49 @@ removed fields (scx-step, scx-cadir, scx-difftest replays, scx-bench corpus exam
 retries: none. slow-downs: cadir write +0.6% on the large export (above). sampled: none new
 (`Owed::ExportNetGap` site unchanged in place, now counted in `Provenance::export`).
 pin-shape: none. solidcore bugs: none.
+
+## PF3480 + PF3474 export-review-1 fixes and IGES as built (12-06, area-export-prov-2)
+
+export-review-1 FIX 1-3 on area-export-prov-1, and the review's IGES follow-up (the owner 12-12:
+export indicates, never rejects).
+
+- **FIX 1, counts over the whole body.** Both writers counted `Marks` only over the edges and
+  vertices they wrote; a collapsed (pole) edge is written by neither (scx-step's topology skips
+  it, scx-cadir's `edge()` gives none), so a Sampled record on it reached the file unmarked.
+  `Provenance::mark_body(&Brep)` counts every edge and vertex of each written body, so the
+  counts are `sampled_warnings`' and `deferred`'s exactly; nets stay counted once per face
+  written. The STEP writer's per-sector `seen` set now holds faces only.
+- **FIX 2, a three-way read.** `Provenance::read(lines) -> Result<Option<Provenance>,
+  Unreadable>`: it reads the trailing run of `not certified: ` lines (the writer's, always
+  last), merged. `Ok(None)` when the last line is not one (certified). Going back from the end,
+  a prefixed line naming no group ends the run once one of the writer's lines is read (a
+  caller's `not certified: see the review notes`); a writer's line naming a proof or group this
+  build does not know, a bad count or a repeated proof is `Err(Unreadable { line })`, never
+  certified. A caller's prefixed line as a certified file's last line reads unreadable
+  (overstates, harmless, as the review allows).
+- **FIX 3, STEP's STRING(256).** `Provenance::lines()` gives one line per group (sampled,
+  deferred, decided, export, unbounded), each starting with the prefix and split between proofs
+  at `STEP_LINE` = 256 characters (ISO 10303-21 header `file_description.description : LIST
+  [1:?] OF STRING (256)`); `lines_within(width)` for other widths. `line()` is gone. scx-cadir's
+  `Model::description` takes the same lines.
+- **IGES.** `scx_iges::write_bodies` returns a `#[must_use]` `scx_iges::Written` (text and
+  `Provenance`, through `into_parts` / `provenance`), counted by `mark_body` per body (IGES
+  writes no nets: a procedural surface has no form there). Where not certified, the start
+  section ends with the lines at 72 columns (`lines_within(72)`), and the terminator counts
+  them; `scx_iges::File::start` (new) gives the start section's lines back for `read`.
+
+Byte checks: certified output unchanged by construction (no lines are added when
+`is_certified()`; the counting writes nothing); the existing IGES/STEP/cadir tests of certified
+bodies pass on their old expected text, and every IGES test of a certified body now also
+asserts an empty provenance.
+
+Tests: `scx-step` `write::provenance::tests` (`the_lines_read_back`,
+`a_callers_prefixed_line_does_not_hide_the_writers`, `a_line_from_a_newer_build_is_unreadable`,
+`a_long_group_is_split_at_256_characters`); `scx-cadir/tests/provenance.rs`
+(`a_sampled_pole_edge_is_counted_though_not_written`: `scx_make::sphere`, the pole edge's record
+`Basis::Sampled{RibTrace}`, both writers not certified, counts = `sampled_warnings`, the line
+present; `a_callers_not_certified_line_does_not_hide_the_writers`;
+`a_body_with_many_kinds_gets_lines_of_at_most_256_characters`: 20 proofs over a block's edges and
+vertices, 3+ lines, each at most 256, both writers read back); `scx-iges/tests/iges.rs`
+`a_sampled_body_is_written_and_marked_in_the_start_section` (block and sphere, pole included;
+certified block start section unchanged). Removed: none.

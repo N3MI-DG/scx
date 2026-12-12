@@ -13,6 +13,12 @@
 //!   `NetProof::Deferred`, which the model writes with the estimate (`basis` set, never within
 //!   aim) where it used to refuse `Unbounded`; each such face counts once beside its edges.
 //!
+//! - a sampled record on an edge no writer writes (a sphere's collapsed pole edge) is counted
+//!   all the same (export-review-1 FIX 1);
+//! - a caller's own `not certified: ..` description line does not hide the writer's (FIX 2);
+//! - a body with more proofs than one 256-character line holds gets one line per group, split
+//!   (FIX 3).
+//!
 //! There is no Decided basis yet (PF3301 adds it), so `decided` stays empty here.
 
 #![allow(
@@ -30,7 +36,7 @@ use scx_blend::{BlendAsk, BlendOptions, Size, TurnChoice, blend_with};
 use scx_brep::op::{
     Cx, NoTrace, Outcome, Proofs, Scratch, Settings, WarningKind, deferred, sampled_warnings,
 };
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_cadir::write::Provenance;
 use scx_cadir::{Gaps, write};
 use scx_num::budget::Stop;
@@ -152,7 +158,7 @@ fn a_certified_body_exports_with_no_provenance_and_no_line() {
     assert!(p.is_certified(), "{p:?}");
     assert_eq!(p, Provenance::default());
     assert_eq!(lines, ["a caller's line"]);
-    assert_eq!(Provenance::read(&lines), None);
+    assert_eq!(Provenance::read(&lines), Ok(None));
     let (lines, p, w) = cadir(&b);
     assert!(p.is_certified(), "{p:?}");
     assert!(lines.is_empty(), "{lines:?}");
@@ -179,10 +185,10 @@ fn a_sampled_body_exports_and_says_so() {
         lines[1].starts_with("not certified: sampled rib_trace "),
         "{lines:?}"
     );
-    assert_eq!(Provenance::read(&lines), Some(p.clone()));
+    assert_eq!(Provenance::read(&lines), Ok(Some(p.clone())));
     let (lines, q, _) = cadir(&b);
     assert_eq!(q, p);
-    assert_eq!(Provenance::read(&lines), Some(q));
+    assert_eq!(Provenance::read(&lines), Ok(Some(q)));
 }
 
 #[test]
@@ -200,10 +206,10 @@ fn a_deferred_body_exports_and_says_so() {
     assert!(p.sampled.is_empty() && p.decided.is_empty() && p.export.is_empty());
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].starts_with("not certified: deferred pcurve_edge_gap "));
-    assert_eq!(Provenance::read(&lines), Some(p.clone()));
+    assert_eq!(Provenance::read(&lines), Ok(Some(p.clone())));
     let (lines, q, _) = cadir(&b);
     assert_eq!(q, p);
-    assert_eq!(Provenance::read(&lines), Some(q));
+    assert_eq!(Provenance::read(&lines), Ok(Some(q)));
 }
 
 /// SolidCraft's slab (scx-blend's `round_on_earlier_round` data) rounded under `Proofs::Defer`.
@@ -260,9 +266,105 @@ fn a_deferred_net_is_written_with_its_estimate() {
                 .any(|(e, basis)| *e == a.bound && Some(*basis) == a.basis)
         );
     }
-    assert_eq!(Provenance::read(&lines), Some(p.clone()));
+    assert_eq!(Provenance::read(&lines), Ok(Some(p.clone())));
     // the file: the same counts
     let (lines, q, _) = step(&b, &[]);
     assert_eq!(q.deferred, p.deferred);
-    assert_eq!(Provenance::read(&lines), Some(q));
+    assert_eq!(Provenance::read(&lines), Ok(Some(q)));
+}
+
+fn sphere() -> Brep {
+    let at = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    with_cx(Proofs::Prove, |cx| {
+        scx_make::sphere(&at, Length::from_mm(3.0), cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// export-review-1 FIX 1: a sphere's collapsed pole edge is never written (no form in either
+/// file), but a Sampled record on it is the body's: both writers count it, so the counts are
+/// `sampled_warnings`' and the file says so.
+#[test]
+fn a_sampled_pole_edge_is_counted_though_not_written() {
+    let b = sphere();
+    let pole = b
+        .edges()
+        .find(|e| matches!(e.geometry().shape, EdgeShape::Collapsed))
+        .expect("a sphere has a collapsed pole edge")
+        .id();
+    let mut d = b.edit();
+    d.edge_mut(pole).unwrap().accuracy = Some(rec(Basis::Sampled {
+        owed: Owed::RibTrace,
+    }));
+    let b = d.finish(&Document::default()).unwrap().0;
+    let want = sampled_counts(&b);
+    assert_eq!(want, count([Owed::RibTrace]));
+    let (lines, p, _) = step(&b, &[]);
+    assert!(!p.is_certified(), "{p:?}");
+    assert_eq!(p.sampled, want);
+    assert_eq!(lines, ["not certified: sampled rib_trace 1"]);
+    assert_eq!(Provenance::read(&lines), Ok(Some(p.clone())));
+    let (lines, q, _) = cadir(&b);
+    assert_eq!(q, p);
+    assert_eq!(Provenance::read(&lines), Ok(Some(q)));
+}
+
+/// export-review-1 FIX 2: the caller's own description line `not certified: see the review
+/// notes` comes before the writer's, and the read takes the writer's (the trailing run).
+#[test]
+fn a_callers_not_certified_line_does_not_hide_the_writers() {
+    let b = marked(
+        &block(),
+        Basis::Sampled {
+            owed: Owed::RibTrace,
+        },
+    );
+    let caller = "not certified: see the review notes";
+    let (lines, p, _) = step(&b, &[caller]);
+    assert_eq!(lines[0], caller);
+    assert!(!p.is_certified());
+    assert_eq!(Provenance::read(&lines), Ok(Some(p)));
+}
+
+/// export-review-1 FIX 3: a block whose twenty edges and vertices each owe a different proof
+/// needs more than one 256-character line (ISO 10303-21's `STRING (256)`); both writers split
+/// the group, and the reads merge the lines back.
+#[test]
+fn a_body_with_many_kinds_gets_lines_of_at_most_256_characters() {
+    let b = block();
+    let mut kinds = Owed::ALL.into_iter();
+    let mut d = b.edit();
+    for e in b.edges().map(|e| e.id()).collect::<Vec<_>>() {
+        let owed = kinds.next().unwrap();
+        d.edge_mut(e).unwrap().accuracy = Some(rec(Basis::Sampled { owed }));
+    }
+    for v in b.vertices().map(|v| v.id()).collect::<Vec<_>>() {
+        let owed = kinds.next().unwrap();
+        d.vertex_mut(v).unwrap().accuracy = Some(rec(Basis::Sampled { owed }));
+    }
+    let b = d.finish(&Document::default()).unwrap().0;
+    let want = sampled_counts(&b);
+    assert_eq!(want.len(), 20);
+    let (lines, p, text) = step(&b, &["mine"]);
+    assert_eq!(p.sampled, want);
+    assert!(lines.len() > 2, "{lines:?}");
+    for l in &lines {
+        assert!(l.len() <= scx_step::write::STEP_LINE, "{}: {l}", l.len());
+    }
+    assert!(
+        lines[1..]
+            .iter()
+            .all(|l| l.starts_with("not certified: sampled "))
+    );
+    assert!(text.contains("not certified: sampled "));
+    assert_eq!(Provenance::read(&lines), Ok(Some(p.clone())));
+    let (lines, q, _) = cadir(&b);
+    assert_eq!(q, p);
+    assert_eq!(Provenance::read(&lines), Ok(Some(q)));
 }

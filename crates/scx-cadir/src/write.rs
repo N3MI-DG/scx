@@ -32,7 +32,7 @@
 //!   [`NetProof::Deferred`] net with its estimate ([`Approximation::basis`] says so), one with
 //!   no finite bound at all with an infinite [`Approximation::bound`]. The write says so:
 //!   [`Written::into_parts`] hands back the model with its [`Provenance`] (counted as scx-step's
-//!   writer counts), and the model's description gains a `not certified: ..` line that
+//!   writer counts), and the model's description ends with `not certified: ..` lines that
 //!   [`Provenance::read`] gives back. A certified body's model has no such line.
 //!
 //! The model is in millimetres. Ids are `b`, `r`, `sh`, `f`, `l`, `ce`, `e`, `v`, `c` and `s`
@@ -45,7 +45,7 @@ mod pcurve;
 
 use std::collections::BTreeMap;
 
-use scx_brep::op::{Cx, Marks, Scratch};
+use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
     Brep, Edge as BrepEdge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId,
     Shell as BrepShell, UseGeom, VertexId,
@@ -57,7 +57,7 @@ use scx_num::frame::Sense as Way;
 use scx_surface::{Definition, NetProof, Procedural, Surface};
 
 pub use error::WriteError;
-pub use scx_step::write::Provenance;
+pub use scx_step::write::{Provenance, Unreadable};
 
 use crate::geometry::{Curve, Surface as ModelSurface, SurfaceCarrier};
 use crate::keys::KeyMap;
@@ -174,18 +174,10 @@ pub fn write(b: &Brep, cx: &mut Cx<'_>) -> Result<Written, WriteError> {
     let mut w = Writer::new(b);
     w.body(&mut budget, cx.stop)?;
     let mut out = w.out;
-    // What the written edges and vertices owe (each once: the writer writes each once).
-    for &(e, _) in &out.edges {
-        if let Some(edge) = b.edge(e) {
-            out.provenance.mark(Marks::of_edge(edge));
-        }
-    }
-    for &(v, _) in &out.vertices {
-        if let Some(vertex) = b.vertex(v) {
-            out.provenance.mark(Marks::of_vertex(vertex));
-        }
-    }
-    out.model.description.extend(out.provenance.line());
+    // What the body's edges and vertices owe, written or not (a collapsed pole edge is not
+    // written, but its records are the body's: export-review-1 FIX 1).
+    out.provenance.mark_body(b);
+    out.model.description.extend(out.provenance.lines());
     Ok(out)
 }
 

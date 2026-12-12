@@ -19,6 +19,12 @@
 //!   components as percentages, then the colour's name when it has one), one per distinct
 //!   colour, an independent definition (entity use flag 02, IGES 5.3 §4.76). IGES has no
 //!   transparency, so a colour's opacity is not written.
+//! - **Provenance** (research 105 §5.3, the owner 12-12: export indicates, never rejects). A body
+//!   carrying sampled, deferred or decided records is written as a certified one is, and says
+//!   so: [`Written::into_parts`] hands back the text with its [`Provenance`] (counted as
+//!   scx-step's writer counts), and the start section ends with `not certified: ..` lines of
+//!   at most 72 columns ([`Provenance::lines_within`]) that [`Provenance::read`] gives back
+//!   from [`crate::File::start`]. A certified body's file is unchanged.
 //! - **Deterministic**: the text depends only on the bodies and the options (the time stamp is
 //!   an option, never the clock).
 
@@ -33,7 +39,7 @@ use scx_num::frame::Sense;
 use scx_p21::exchange::FileName;
 use scx_p21::part42::geom::{BSplineCurve, Curve as GCurve, Placement, Surface as GSurface};
 use scx_step::write::geometry;
-use scx_step::write::{BodyCause, Colour, Unwritable, layout, sheet};
+use scx_step::write::{BodyCause, Colour, Provenance, Unwritable, layout, sheet};
 
 use crate::error::IgesError;
 use crate::text::{holl, real, wrap};
@@ -82,6 +88,33 @@ impl WriteOptions {
     pub fn with_file_name(mut self, file_name: FileName) -> Self {
         self.file_name = file_name;
         self
+    }
+}
+
+/// What a write gives. The text comes out only with what in it is not certified
+/// ([`Written::into_parts`], research 105 §5.3): a sampled, deferred or decided body is
+/// written, and says so.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[must_use = "a written body says whether it is certified: take its provenance with into_parts"]
+pub struct Written {
+    /// The IGES text.
+    text: String,
+    /// What in the text is not certified; empty for a certified body, whose start section has
+    /// no `not certified` line.
+    provenance: Provenance,
+}
+
+impl Written {
+    /// The text and what in it is not certified: the only way to the text.
+    pub fn into_parts(self) -> (String, Provenance) {
+        (self.text, self.provenance)
+    }
+
+    /// What in the text is not certified.
+    #[must_use]
+    pub const fn provenance(&self) -> &Provenance {
+        &self.provenance
     }
 }
 
@@ -611,12 +644,12 @@ fn top_level(
 /// [`IgesError::Nothing`] when no body has a face; [`IgesError::Body`] for a body that does not
 /// write: a shell of wires or lone vertices, a surface or curve with no form (a procedural
 /// surface, a parabola), a value that is not finite, or a region whose outer shell is not
-/// certified.
+/// certified. A body that is not certified is written, and [`Written::provenance`] says so.
 pub fn write_bodies(
     bodies: &[Body<'_>],
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
-) -> Result<String, IgesError> {
+) -> Result<Written, IgesError> {
     let mut w = W {
         ents: Vec::new(),
         max_coord: 1.0,
@@ -624,6 +657,7 @@ pub fn write_bodies(
         colours: BTreeMap::new(),
     };
     let mut budget = cx.budget();
+    let mut provenance = Provenance::default();
     for (i, eb) in bodies.iter().enumerate() {
         let fail = |cause| IgesError::Body { body: i, cause };
         let b = eb.body;
@@ -650,11 +684,19 @@ pub fn write_bodies(
         if w.not_finite {
             return Err(fail(BodyCause::NotFinite));
         }
+        // What the body owes: every edge and vertex, written or not (a collapsed pole edge has
+        // no IGES form, but its records are the body's). No net is written: a procedural
+        // surface has no form here.
+        provenance.mark_body(b);
     }
     if w.ents.is_empty() {
         return Err(IgesError::Nothing);
     }
-    Ok(file_text(&w, &opts.file_name))
+    let start = provenance.lines_within(72);
+    Ok(Written {
+        text: file_text(&w, &opts.file_name, &start),
+        provenance,
+    })
 }
 
 /// The global section's time stamp, `YYYYMMDD.HHNNSS`, from an ISO 8601 one.
@@ -666,13 +708,17 @@ fn stamp(t: &str) -> String {
     }
 }
 
-/// The file: start, global, directory and parameter sections and terminator.
-fn file_text(w: &W, header: &FileName) -> String {
+/// The file: start (its first line, then `start`'s), global, directory and parameter sections
+/// and terminator.
+fn file_text(w: &W, header: &FileName, start: &[String]) -> String {
     let mut out = String::new();
     let line = |out: &mut String, data: &str, sect: char, seq: usize| {
         let _ = writeln!(out, "{data:<72}{sect}{seq:>7}");
     };
     line(&mut out, "solidcorex IGES export", 'S', 1);
+    for (k, l) in start.iter().enumerate() {
+        line(&mut out, l, 'S', k + 2);
+    }
     let stamp = stamp(&header.time_stamp);
     let system = if header.originating_system.is_empty() {
         "solidcorex"
@@ -768,7 +814,13 @@ fn file_text(w: &W, header: &FileName) -> String {
     }
     line(
         &mut out,
-        &format!("S{:>7}G{:>7}D{:>7}P{:>7}", 1, gseq, 2 * w.ents.len(), pseq),
+        &format!(
+            "S{:>7}G{:>7}D{:>7}P{:>7}",
+            1 + start.len(),
+            gseq,
+            2 * w.ents.len(),
+            pseq
+        ),
         'T',
         1,
     );

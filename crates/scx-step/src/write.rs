@@ -24,8 +24,9 @@
 //! - **Provenance** (research 105 §5.3, PF3480). A body carrying sampled, deferred or decided
 //!   records, or nets with no proved bound, is written as any other, and the write says so:
 //!   [`Written::into_parts`] hands back the file with its [`Provenance`], and the file's
-//!   `FILE_DESCRIPTION` gains a `not certified: ..` line ([`Provenance::line`]) that a reader
-//!   gives back ([`Provenance::read`]). A certified body's file is unchanged.
+//!   `FILE_DESCRIPTION` ends with `not certified: ..` lines, one per group and at most 256
+//!   characters each ([`Provenance::lines`]), that a reader gives back ([`Provenance::read`]).
+//!   A certified body's file is unchanged.
 //!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
@@ -40,7 +41,7 @@ mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Marks};
+use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, Entity, FaceId, VertexId};
 use scx_mass::{MassError, RelAccuracy};
 use scx_num::cert::Owed;
@@ -53,7 +54,7 @@ use scx_p21::{P21Error, Writer};
 use crate::pmi::{On, Pmi};
 
 pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
-pub use provenance::Provenance;
+pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, layout, sheet};
 pub use validation::Validation;
@@ -651,25 +652,13 @@ pub fn write(
                 }
                 out.provenance.export(Owed::ExportNetGap);
             }
-            // What the body's written entities and nets owe, each entity once (an edge may be
-            // written once per sector, a face once per solid): research 105 §5.3.
+            // What the body owes: every edge and vertex, written or not (a collapsed pole edge
+            // has no form in the file, but its records are the body's: export-review-1 FIX 1),
+            // and each net once (a face is written once per solid): research 105 §5.3.
+            out.provenance.mark_body(b.body);
             let mut seen = BTreeSet::new();
-            for &(e, _, _) in &written.edges {
-                if seen.insert(Entity::Edge(e))
-                    && let Some(edge) = b.body.edge(e)
-                {
-                    out.provenance.mark(Marks::of_edge(edge));
-                }
-            }
-            for &(v, _, _) in &written.vertices {
-                if seen.insert(Entity::Vertex(v))
-                    && let Some(vertex) = b.body.vertex(v)
-                {
-                    out.provenance.mark(Marks::of_vertex(vertex));
-                }
-            }
             for &(f, proof) in &written.nets {
-                if seen.insert(Entity::Face(f)) {
+                if seen.insert(f) {
                     out.provenance.net(proof);
                 }
             }
@@ -845,10 +834,10 @@ pub fn write(
             vec![s(name), s(""), refs(assigned)],
         ))?;
     }
-    // A body not certified says so in the file, beside the caller's own lines (research 105
-    // §5.3); a certified body's file is unchanged.
+    // A body not certified says so in the file, after the caller's own lines (research 105
+    // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
     let mut lines = opts.description.clone();
-    lines.extend(out.provenance.line());
+    lines.extend(out.provenance.lines());
     let description = FileDescription {
         description: lines,
         implementation_level: "2;1".to_owned(),
