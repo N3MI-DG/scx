@@ -99969,3 +99969,25 @@ removed.
 
 retries: none. slow-downs: none (measured cases cheaper, or newly built). sampled: none. pin-shape: none.
 solidcore bugs: none (the pin refuses past the axis from 1e-7; scx builds, the removal warned and recorded).
+
+## PF3617 (pole-seam-1) as built (12-06): the joined pole's record, and the pin's answers re-probed
+
+- **Record.** `imprint::Build::vertices` moves `a`'s vertex to the point joining it with `b`'s
+  (`pole_join`, PF3559). Each vertex stood within its own recorded accuracy of its place and moves
+  to the midpoint, so the record is now `max(gap, acc_a + |p_a - mid|, acc_b + |p_b - mid|)` (`b`'s
+  vertices are the point's `On::Vertex` entries). Before, the record kept the vertex's own accuracy
+  where that was at least the gap, without the move, and neither vertex's accuracy was carried.
+  No census case reaches it: ball poles carry no record.
+- **Test.** `close_balls::poles_joined_on_the_circle_record_their_own_accuracies_and_moves`: the
+  1.2e-5 pair with the poles recorded `Measured` 1e-6 (`a`) and 2e-6 (`b`). U, I and S in both
+  orders build Full-clean at the closed form, and each joined vertex records at least
+  `2e-6 + 6e-6`.
+- **Pin re-probed** (ba1011fe0d, release probe of `solidcore_ops::boolean`, one call per process,
+  default frame, both orders): at 1.2e-5 with A first, U, I and S are right and valid; with B
+  first, U is right, I is the whole ball and S fails `Status(1001)`. At 1.1e-5 all three are the
+  whole ball in both orders (S 523.6 where the truth is about 8.6e-4). docs/12
+  `hair-apart-balls-whole-ball` and the close_balls test comment said I wrong and S 1001 at 1.2e-5
+  without the order, and missed 1.1e-5; both corrected.
+- retries: none. slow-downs: none (the record reads the joined `b` vertices' records, only at a
+  moved vertex). sampled: none. pin-shape: none. solidcore bugs: `hair-apart-balls-whole-ball`
+  (corrected).
