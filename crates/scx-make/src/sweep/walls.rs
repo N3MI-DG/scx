@@ -65,7 +65,7 @@
 //! checks that (PF2805, module `clear`); a square one and a framed chain stay unchecked, as
 //! in the pin.
 
-use core::f64::consts::{SQRT_2, TAU};
+use core::f64::consts::{PI, SQRT_2, TAU};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -1210,6 +1210,15 @@ impl Plan {
                             length: length.value,
                         }));
                     }
+                    // an arc's edge as wide as the check reads it (bend-review-3 F1)
+                    if let Some(width) = rail_width(run, from.point(q))
+                        && width.above(zone) != Verdict::Yes
+                    {
+                        return Err(MakeError::Refused(Refusal::ShortPiece {
+                            piece: p,
+                            length: width.value,
+                        }));
+                    }
                 }
             }
         }
@@ -1312,6 +1321,33 @@ pub(super) fn rail_length(run: Run, a: Point3, b: Point3) -> Bounded {
             }
         }
     }
+}
+
+/// The width the body's check reads across the edge an arc piece sweeps from `a`, certified:
+/// the check finds an edge no wider than its reach degenerate (scx-check's `degenerate`, the
+/// edge's diameter), and an arc of radius `r` (the distance of `a` from the axis) over the
+/// piece's `angle` is `2 r sin(angle / 2)` wide (its chord), `2 r` past a half turn. A vertex
+/// near enough the axis for that to be under the zone while its arc is longer
+/// ([`rail_length`]) sweeps an edge the resolution reads as a point: a turn of 1 rad at
+/// `1.01e-5` (bend-review-3 F1, `9.68e-6` across). The chord's rounding is that of the arc's
+/// samples (`rail_length`'s `gamma_20` of the value and `32 gamma_32 (|c| + r)`). `None`
+/// for a line piece: its edge's width is its length.
+pub(super) fn rail_width(run: Run, a: Point3) -> Option<Bounded> {
+    let Run::Arc {
+        foot, axis, angle, ..
+    } = run
+    else {
+        return None;
+    };
+    let centre = foot + axis * (a - foot).dot(axis);
+    let r = (a - centre).length();
+    let value = 2.0 * r * fmath::sin(0.5 * angle.abs().min(PI));
+    Some(Bounded {
+        value,
+        bound: gamma(20) * value
+            + 32.0 * gamma(32) * ((centre - Point3::ORIGIN).length() + r)
+            + UNDERFLOW_ROOT,
+    })
 }
 
 /// The wall surface of profile segment `s` on a piece of `run` from the rigid `place`

@@ -2044,13 +2044,16 @@ fn a_square_within_the_band_about_a_lone_bends_axis_is_full_clean() {
             &mut PlainCx::new().cx(&doc()),
         );
         // exactly at the zone past the axis the side past it is a strip of the resolution's
-        // width: kept (ruling (e)), its corners within coincidence of each other, so the
-        // sides' union refuses by name rather than collapse it
+        // width: kept (ruling (e)), its own edges not provably longer than the zone, so the
+        // cut refuses by name before anything is swept, rather than collapse it
+        // (bend-review-3; the sides' union refused it, `CornerJoin`, before)
         if e == zone {
             assert!(
                 matches!(
                     made,
-                    Err(MakeError::Unsupported(Unsupported::CornerJoin(_)))
+                    Err(MakeError::Unsupported(Unsupported::BendCut(
+                        scx_planar::RegionBooleanError::Undecided
+                    )))
                 ),
                 "e = {e:e}: {made:?}"
             );
@@ -2100,6 +2103,202 @@ fn a_square_within_the_band_about_a_lone_bends_axis_is_full_clean() {
         assert!(
             !faces.start.is_empty() && !faces.end.is_empty(),
             "e = {e:e}"
+        );
+    }
+}
+
+/// A lone arc of `theta` about `+y` through the centre `(rho, 0, 0)`, from the origin.
+fn lone_arc(rho: f64, theta: f64) -> Vec<Piece> {
+    vec![Piece::Arc {
+        centre: p3(rho, 0.0, 0.0),
+        axis: unit(0.0, 1.0, 0.0),
+        start: Point3::ORIGIN,
+        angle: theta,
+    }]
+}
+
+/// The swept body is Full clean, testkit clean, and within its records' bound of `truth`;
+/// each record is `how`, and the sweep warns.
+fn assert_recorded(
+    b: &Brep,
+    faces: &SweepFaces,
+    truth: f64,
+    how: scx_brep::op::Removal,
+    what: &str,
+) {
+    assert_full(b, what);
+    let bad = violations(&b.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{what}: {bad:?}");
+    assert!(!b.removed().is_empty(), "{what}: no record");
+    assert!(
+        b.removed().iter().all(|r| r.how == how),
+        "{what}: {:?}",
+        b.removed()
+    );
+    assert!(!faces.warnings.is_empty(), "{what}: no warning");
+    let bound: f64 = b.removed().iter().map(|r| r.bound).sum();
+    let mass = measure_to(b, 1e-13).unwrap();
+    let off = (mass.volume - truth).abs();
+    assert!(
+        off <= bound + mass.error.volume,
+        "{what}: volume {} vs truth {truth} (off {off:e}, bound {bound:e})",
+        mass.volume
+    );
+}
+
+/// bend-review-3 F1: the 6 x 6 square reaching `e` past the axis of a lone bend turning
+/// 1 rad, `e` from the zone to `zone / sin 1`: the side past the axis is a fin of radius `e`
+/// that lies within `e sin 1` of either cap's plane, thinner than the resolution at every
+/// point, so it is gone (`Removal::Opened`, warned), the body the near side exactly
+/// (`theta x 3 (6 - e)^2`), its record's bound covering the fin `theta x 6 e^2 / 2` (Pappus).
+/// Before, the fin built and Full found its edges within the zone (`EdgeAlongChain`,
+/// `DegenerateEdge`). At `zone / sin 1` on it stands, exactly the truth. Short of the axis by
+/// `1.01e-5` the inner wall's edges are `9.68e-6` across (an arc of 1 rad at that radius):
+/// refused by name, `ShortPiece`, as at the zone.
+#[test]
+fn a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone() {
+    for rho in [0.5, 2.0] {
+        for e in [1.01e-5, 1.05e-5, 1.1e-5, 1.2e-5] {
+            let a = rho + e;
+            let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+            let (b, faces) = make(&[sq], &lone_arc(rho, 1.0));
+            let r1 = 6.0 - e;
+            let truth = 3.0 * (r1 * r1 + e * e);
+            let what = format!("rho {rho} e {e:e}");
+            if e * fmath::sin(1.0) < 1e-5 {
+                assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Opened, &what);
+                let mass = measure_to(&b, 1e-13).unwrap();
+                let near = 3.0 * r1 * r1;
+                assert!(
+                    (mass.volume - near).abs() <= mass.error.volume + 1e-12,
+                    "{what}: {} vs {near}",
+                    mass.volume
+                );
+            } else {
+                assert_full(&b, &what);
+                assert!(b.removed().is_empty(), "{what}");
+                let mass = measure_to(&b, 1e-13).unwrap();
+                assert!(
+                    (mass.volume - truth).abs() <= mass.error.volume + 1e-12,
+                    "{what}"
+                );
+            }
+        }
+        let a = rho - 1.01e-5;
+        let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+        let err = refusal(&[sq], &plain(), &lone_arc(rho, 1.0));
+        assert!(
+            matches!(err, MakeError::Refused(Refusal::ShortPiece { .. })),
+            "rho {rho}: {err:?}"
+        );
+    }
+}
+
+/// bend-review-3 F2: the square reaching `e` past the axis of a lone bend turning `3 pi / 4`:
+/// the fin past the axis stands (it is `e` across), but each of its caps comes within
+/// `e sin(pi / 4)` of the near side's cap across the axis. Under the zone that crevice is
+/// a gap thinner than the resolution, closed (`Removal::Closed`, warned): the side past the
+/// axis turns from the near side's end cap round to its start cap, so the body is the near
+/// side and the whole turn of the strip, `theta x 3 r1^2 + (2 pi - theta) x 3 e^2`, within
+/// its record of the truth `theta x 3 (r1^2 + e^2)`. Before, the sides' union closed it
+/// with no warning, and testkit found `UvGap`, `PcurveOffEdge` and `VertexOffEdge`.
+#[test]
+fn a_crevice_past_a_lone_bends_axis_thinner_than_the_resolution_is_closed() {
+    let theta = 0.75 * PI;
+    for rho in [0.5, 2.0] {
+        for e in [1.01e-5, 1.2e-5, 1.4e-5, 2e-5] {
+            let a = rho + e;
+            let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+            let (b, faces) = make(&[sq], &lone_arc(rho, theta));
+            let r1 = 6.0 - e;
+            let truth = theta * 3.0 * (r1 * r1 + e * e);
+            let what = format!("rho {rho} e {e:e}");
+            let mass = measure_to(&b, 1e-13).unwrap();
+            if e * fmath::sin(0.25 * PI) < 1e-5 {
+                assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Closed, &what);
+                let closed = theta * 3.0 * r1 * r1 + (TAU - theta) * 3.0 * e * e;
+                assert!(
+                    (mass.volume - closed).abs() <= mass.error.volume + 1e-12,
+                    "{what}: {} vs {closed}",
+                    mass.volume
+                );
+            } else {
+                assert_full(&b, &what);
+                assert!(b.removed().is_empty(), "{what}");
+                assert!(
+                    (mass.volume - truth).abs() <= mass.error.volume + 1e-12,
+                    "{what}"
+                );
+            }
+            assert!(!faces.start.is_empty() && !faces.end.is_empty(), "{what}");
+        }
+    }
+}
+
+/// `theta` times the integral of the distance from the line `x = rho` over the polygon `p`
+/// (Pappus, each side of the line clipped on its own: the volume `p` sweeps turning
+/// `theta` about that line, each side its own way round).
+fn pappus(p: &[[f64; 2]], rho: f64, theta: f64) -> f64 {
+    let clip = |left: bool| -> Vec<[f64; 2]> {
+        let inside = |q: [f64; 2]| if left { q[0] <= rho } else { q[0] >= rho };
+        let mut out = Vec::new();
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            if inside(a) {
+                out.push(a);
+            }
+            if inside(a) != inside(b) {
+                let t = (rho - a[0]) / (b[0] - a[0]);
+                out.push([rho, a[1] + t * (b[1] - a[1])]);
+            }
+        }
+        out
+    };
+    // the polygon's area and first moment about `x = rho`
+    let moment = |q: &[[f64; 2]]| -> f64 {
+        let mut m = 0.0;
+        for i in 0..q.len() {
+            let (a, b) = (q[i], q[(i + 1) % q.len()]);
+            let c = a[0] * b[1] - b[0] * a[1];
+            m += ((a[0] + b[0]) / 6.0 - rho / 2.0) * c;
+        }
+        m
+    };
+    let (l, r) = (clip(true), clip(false));
+    theta * (moment(&r) - moment(&l))
+}
+
+/// bend-review-3 F3: a tip whose edges run almost along the axis's normal (6 long, 0.05 or
+/// 0.005 off it at their far ends) reaching `1.2e-5` past a lone quarter bend's axis: its two
+/// crossings of the axis are `2e-7` (or `2e-8`) apart, one place at the resolution, so the
+/// cut keeps nothing past it and its crossing stands on the axis, as if the tip were moved
+/// square onto it. The slivers that leaves out, under `1e-7` thick, are recorded
+/// (`Removal::Collapsed`, bound `theta R l x |sin a|` for each edge, covering the truth's
+/// loss) and warned. Before, the body lost `1.9e-6` (`1.9e-7`) with no record.
+#[test]
+fn a_tip_past_a_lone_bends_axis_its_crossings_one_place_is_recorded() {
+    let (rho, e, l) = (2.0, 1.2e-5, 6.0);
+    for w in [0.05, 0.005] {
+        let a = rho + e;
+        let p = [
+            [a - l, -w],
+            [a, 0.0],
+            [a - l, w],
+            [a - l - 4.0, w],
+            [a - l - 4.0, -w],
+        ];
+        let (b, faces) = make(&[polygon(&p)], &lone_arc(rho, FRAC_PI_2));
+        let what = format!("w {w}");
+        let truth = pappus(&p, rho, FRAC_PI_2);
+        assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Collapsed, &what);
+        let mut moved = p;
+        moved[1][0] = rho;
+        let want = pappus(&moved, rho, FRAC_PI_2);
+        let mass = measure_to(&b, 1e-13).unwrap();
+        assert!(
+            (mass.volume - want).abs() <= mass.error.volume + 1e-12,
+            "{what}: {} vs {want}",
+            mass.volume
         );
     }
 }
