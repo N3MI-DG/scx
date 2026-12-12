@@ -96997,3 +96997,68 @@ zone up to `near` it removed geometry at or above the resolution, with no record
   refused on main changes its refusal cost (main's Defects there now build).
 - slow-downs: none (Defect -> built only). - sampled: none. retries: none. solidcore bugs: none (the pin's sub-zone collapse is the sub-resolution ruling's
   answer, unrecorded). pin-shape: none.
+
+## PF3274, PF3345 review fixes as built (12-06): a lone bend's fin past the axis (bend-band-3)
+
+bend-review-3 FIX (notes/bend-review-3), on the by-sides route the zone-wide lone-bend band reaches for
+`zone <= e < 1.41e-5`. Every case was a Defect on main. In `scx-make` `sweep/bent.rs` (`Fin`, `dropped`) and
+`sweep/walls.rs` (`rail_width`):
+
+- **F1 (fin thinner than the resolution).** The side past the axis of a lone bend turned less than half
+  way is a fin of the part past the axis, within its reach `e` of the axis (its cut's segment boxes, never
+  smaller than the curves). Turned `theta <= pi/2` it lies within `e sin theta` of either cap's plane; under the
+  zone it is thinner than the resolution at every point and is gone (12-12 ruling): not revolved,
+  `Removal::Opened` recorded (area `e h`, its projection on a cap, `h` its extent along the axis; bound that
+  times `e sin theta`), `FeatureRemoved` warned on the caps. Square, 1 rad, `e` 1.01e-5 .. 1.1e-5, radius 0.5,
+  2, 1000: was Full `EdgeAlongChain` / `DegenerateEdge`; now Full + testkit clean, exactly the near side
+  (`theta 3 (6 - e)^2`), the bound covering the fin. From `zone / sin theta` (1.19e-5) it stands, exact.
+- **F1 (short of the axis).** An arc piece's edge is as wide as its chord, `2 r sin(theta/2)`
+  (`2r` past a half turn), which is what the check's `DegenerateEdge` reads; `rail_width` certifies it beside
+  `rail_length`, and an edge not provably wider than the zone refuses `ShortPiece` by name, as a short one did.
+  Square 1.01e-5 short at 1 rad (9.68e-6 across): was built with Full `DegenerateEdge`; now refused. Every
+  path's arc pieces see this check; it fires only where Full finds the edge degenerate.
+- **F2 (crevice under the zone).** Turned `pi/2 < theta < pi`, the fin's caps stand `e sin(pi - theta)` from
+  the near side's caps across the axis. Under the zone that crevice is a gap thinner than the resolution,
+  closed (clause (a), 12-12): the side past the axis turns from the near side's end cap round to its start cap
+  (`from theta - pi`, `to pi`), meeting it face to face in both cap planes, so the union is one solid
+  (`Removal::Closed`, area `2 e h`, bound that times `e sin(pi - theta)`, warned). Square, 3pi/4, `e` 1.01e-5
+  .. 1.4e-5: was Full clean, testkit `UvGap`/`PcurveOffEdge`/`VertexOffEdge`, two unwarned records from the
+  sides' Boolean join, volume +3e-10..5.9e-10; now Full + testkit clean, exactly near side + the strip's whole
+  turn, one record, warned. The removal is proved under the zone (the crevice's slab) before it is made.
+- **Fin at the zone.** Where the fin's own points (nine per segment) stand within the placement's rounding of the
+  zone though its box is past it, its edges are not provably longer: `Unsupported(BendCut(Undecided))` up front
+  (square at `+zone`, radius 2, quarter and 3pi/4: was `CornerJoin` / a new `Finish(EdgeTooShort)` Defect).
+  `a_square_within_the_band_about_a_lone_bends_axis_is_full_clean` re-expects `+zone` from `CornerJoin` to
+  `BendCut(Undecided)` (named either way).
+- **F3 (cut keeps nothing past the axis).** Where the cut along the axis returns no piece past it (the tip's
+  two crossings 2e-7 apart, one place), the near piece's crossing stands on the axis as if each vertex past it
+  moved square onto it. `dropped` records that (`Removal::Collapsed`, as `walls::collapsed`): each segment
+  ending at such a vertex (`x` past) moves by a sliver at most `x |sin a|` thick, area `turn R l |sin a|`,
+  bound that times `x`; a sliver not under the zone is `BendCut(Undecided)` by name. Tips l 6, w 0.05 / 0.005,
+  1.2e-5 past a quarter bend: was -1.9e-6 / -1.9e-7 with no record; now recorded (bound 1.13e-5 / 1.13e-6),
+  warned, Full clean.
+- **Tests (scx-make `sweep.rs`):** `a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone`,
+  `a_crevice_past_a_lone_bends_axis_thinner_than_the_resolution_is_closed`,
+  `a_tip_past_a_lone_bends_axis_its_crossings_one_place_is_recorded` (Pappus truths, Full + testkit oracle,
+  record kind, warning, bound covers the truth). No pin test (the pin collapses or refuses these, below). No
+  test removed. scx-make's whole program passes.
+- **The pin** (`sweep_placed`, Follow, release `ba1011fe0d`): refuses `NotSolidBecause(NotManifold)` on every square case below; builds the tip (volume 6.9114906432084, its cut collapsed, unrecorded).
+- **Open:** a fin past the axis that touches neither condition but whose far piece is several pieces is read
+  by one box (sound, coarse); PF3388 (lone_axis tolerance) left; the warnings still name the caps, not an
+  entity of the removed fin (it is gone).
+- **Cost** (instructions:u, op only: op run less load-only run, best of 3, one core, scx test profile with
+  debug assertions off; pin release, `sweep_placed` less a skip run; same host). Main `526e4219e2`:
+
+  | case (radius 2, square 6x6 unless tip) | main | branch | pin |
+  |---|---|---|---|
+  | 1 rad, e 1.1e-5 (fin gone) | 0.204 M Defect | 2.129 M built + record | 122.8 M refused |
+  | 1 rad, e 1.01e-5 (fin gone) | 0.201 M Defect | 2.124 M built + record | 123.6 M refused |
+  | 1 rad, e -1.01e-5 (chord short) | 0.201 M Defect | 0.036 M refused ShortPiece | 108.6 M refused |
+  | 3pi/4, e 1.2e-5 (crevice closed) | 0.201 M Defect | 16.37 M built + record | 621.3 M refused |
+  | quarter, tip w 0.05, e 1.2e-5 | 0.069 M Defect | 4.715 M built + record | 328.6 M built |
+  | quarter, e 1.2e-5 (stands, exact) | 0.201 M Defect | 16.43 M built | 180.9 M refused |
+
+  Every main row was a Defect; the branch builds or names the refusal. The records' `edit`/`finish` is inside
+  the built figures. `rail_width` is one sine per arc piece on every path.
+- slow-downs: none (Defect -> built or named refusal). sampled: none. retries: none. solidcore bugs: none (the
+  pin refuses these squares and collapses the tip unrecorded, the sub-resolution ruling's answer). pin-shape: none.
