@@ -294,10 +294,10 @@ impl OffsetProof {
     /// What a fit that stopped as `ended`, under `proofs`, with the fold check's answer
     /// `fold`, proved.
     const fn of(ended: Ended, fold: Fold, proofs: Proofs) -> Self {
-        match (proofs, ended, fold) {
-            (Proofs::Defer, ..) => Self::Deferred { ended, fold },
-            (Proofs::Prove, Ended::Within, Fold::Clear) => Self::Certified,
-            (Proofs::Prove, ..) => Self::Unproven { ended, fold },
+        match (proofs.defers(), ended, fold) {
+            (true, ..) => Self::Deferred { ended, fold },
+            (false, Ended::Within, Fold::Clear) => Self::Certified,
+            (false, ..) => Self::Unproven { ended, fold },
         }
     }
 }
@@ -477,9 +477,10 @@ impl Offset {
             within: aim,
             degrees: (3, 3),
         };
-        let fit = match proofs {
-            Proofs::Prove => source.fit(&aimed, budget, stop),
-            Proofs::Defer => approximate_deferred(&source, &aimed, budget, stop),
+        let fit = if proofs.defers() {
+            approximate_deferred(&source, &aimed, budget, stop)
+        } else {
+            source.fit(&aimed, budget, stop)
         }
         .map_err(ProceduralError::Fit)?;
         let bound = fit.bound.value();

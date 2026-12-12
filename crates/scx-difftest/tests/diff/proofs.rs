@@ -1,8 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! The proofs the corpus drivers run their operations under (row PF2484, fast mode's dual-mode
 //! gate, research 99). `SCX_DIFFTEST_PROOFS=defer` runs every progress test's operations under
-//! [`Proofs::Defer`]; unset (or `prove`) they run under [`Proofs::Prove`], as an app's default
-//! call does. The progress tests compare against the same count files either way, so a run
+//! [`Proofs::Defer`], `sample` under [`Proofs::Sample`] (row PF3300: the same as Defer until a
+//! site samples, PF3301); unset (or `prove`) they run under [`Proofs::Prove`], as an app's
+//! default call does. The progress tests compare against the same count files either way, so a run
 //! under `defer` that passes has the same outcome, topology, verdicts and refusals as under
 //! Prove, each value within its closed form's tolerance: refinement-only proofs, never a
 //! decision. CI's `fast` job runs them so. The checks the drivers judge a result by run under Prove
@@ -22,19 +23,20 @@ pub const VAR: &str = "SCX_DIFFTEST_PROOFS";
 ///
 /// # Panics
 ///
-/// For a value other than `prove` or `defer`, so a misspelt CI step cannot pass as Prove.
+/// For a value other than `prove`, `defer` or `sample`, so a misspelt CI step cannot pass as
+/// Prove.
 #[must_use]
 pub fn proofs() -> Proofs {
     let v = std::env::var_os(VAR);
     let v = v.as_ref().map(|v| v.to_str());
     assert!(
-        matches!(v, None | Some(Some("prove" | "defer"))),
-        "{VAR} must be `prove` or `defer`, not {v:?}"
+        matches!(v, None | Some(Some("prove" | "defer" | "sample"))),
+        "{VAR} must be `prove`, `defer` or `sample`, not {v:?}"
     );
-    if v == Some(Some("defer")) {
-        Proofs::Defer
-    } else {
-        Proofs::Prove
+    match v {
+        Some(Some("defer")) => Proofs::Defer,
+        Some(Some("sample")) => Proofs::Sample,
+        _ => Proofs::Prove,
     }
 }
 
@@ -53,10 +55,11 @@ pub const DEFER_KNOWN: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// The open row of a case in [`DEFER_KNOWN`], under [`Proofs::Defer`] only.
+/// The open row of a case in [`DEFER_KNOWN`], under a mode that defers only
+/// ([`Proofs::defers`]: Defer and Sample).
 #[must_use]
 pub fn known_worse(case: &str) -> Option<&'static str> {
-    if proofs() != Proofs::Defer {
+    if !proofs().defers() {
         return None;
     }
     DEFER_KNOWN
