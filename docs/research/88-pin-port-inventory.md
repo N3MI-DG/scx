@@ -96112,6 +96112,113 @@ slope `a`, its end rim's lowest point `d` under the top (PF3336's probe).
   45,892,934. Branch within noise of main (the record is one pass over the edge touches); no refused case
   reaches the new code.
 
+## PF3385 thin-res-5 as built (12-12): a straight contact's wall read at its ends too
+
+PF3385 (thin-res-4's suggested row): a block 20 x 20 x 10 less a rod r 2, 10 long, tilted so its top ruling runs
+from 5e-6 under the block's top to 1e-5 over it (`thin_at_the_zone::tilted_rod(-5e-6, 1.5e-5)`), built on main
+and on thin-res-4 one solid with a four-fin edge along the ruling and no warning and no record. The cause:
+stage 4 reads the rod's seam (its top ruling) as an edge lying on the top, and the guard asked the lying piece only
+at its middle, where the ruling stands 2.5e-6 over the top: the cell there is the rod's cap past the plane, no
+wall, so the reading was clear, and the wall under the top toward the near cap (up to 5e-6 deep) was pinched
+silently.
+
+- **Fix (`guard::thin_at_contacts`, `Along`).** A straight contact (a tangent section that is a line, or a lying
+  piece whose spread along it is bounded, [`line_spread`]) is asked at its two ends as well as its middle, and the
+  wall decided over the three readings. On each half of length `h` the wall's height off the face changes by at
+  most `L` per mm (`L h <= more`, the contact's spread from its middle), so at a point `x` from the end it is at
+  most `min(w_end + L x, w_mid + L (h - x))`, at most `(w_end + w_mid + L h) / 2` wherever the two lines meet;
+  a reading that is no wall counts as the film plus the feet's rounding. The bound is the smaller of that (the
+  larger end) and the old `w_mid + more`, so a wall pinched before is pinched still. Under the zone: pinched to
+  the edge of four fins, named (`FeatureRemoved { Opened }`) and recorded as at a tangent section (PF3319);
+  else refused `ThinnerThanResolution`. A curved contact is read at its middle alone, as before (its spread is
+  not bounded). A coincident pair's film (read over the whole pair) is decided as before.
+- **thin-review-4 R1 (same family).** A lying piece whose middle stands on the side where nothing is lost now
+  reads there as `Reading::Beyond { by }` (the surfaces past each other by `by`), counted as the signed height
+  `-by` in the bound, so a steep lean is not charged twice (L10 (-9e-6, 1e-3): the wall only over the first
+  0.09 mm, bound 9.5e-6 through the middle's 4.9e-4 over the top). And where the piece's spread bounds it
+  (`leans`), the plane-cylinder lean pre-check (`may_be_tangent`) and the feet's normal test read only the
+  normals' turn about the line: a turn about a direction square to it is the surfaces leaning apart along the
+  line, which the spread holds (that case was cleared there as "crossing at an angle"). Two planes keep the
+  pre-check. Probed (release, op alone): L100 r2 and r50 (-9e-6, 1.8e-5), L10 (-9e-6, 1e-3), L10 (-9e-6,
+  1.8e-5): each one solid, one four-fin edge, 2 `FeatureRemoved { Opened }` warnings, recorded (were silent on
+  main except the last, recorded by rounding luck). (-5e-6, 0) at L10 and L100 r50: unchanged (opened mouths).
+- **The ends and the leans only bound (CI, first run).** Asked at the ends and read with the leans, the corpus's
+  `booleans/3012-filleted-boxes-1e-4-apart-cut` (both ways round) and six pin Boolean tests (`pt-08fb8142a21506e8`,
+  `pt-39e634ef87e139e6`, `pt-668ff33adcd65c6f`, `pt-877d4a29c6630400`, `pt-b786bad083503a33`,
+  `pt-fb56e3191a6a4d72`) refused `ThinnerThanResolution` where main builds (the pin builds them too). So an end
+  reading, and a middle read with the leans, feed only the bound along the contact: a wall proved under the zone
+  by it is pinched; anything else (a refusal, a lost sliver of a kind not kept) is decided by the middle read as
+  main reads it. All eight build again.
+- **Tests.** `thin_at_the_zone::a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_within_the_zone`:
+  (-5e-6, 1.5e-5) and (-9e-6, 1e-3) added to the pinched rods (one solid, `Contacts::Radial` clean, one four-fin
+  edge, named and recorded, the volume lost within the record of the rod's 40 pi). No test removed. The pin has
+  no test of these. (-3e-6, 1.5e-5) answers `Defect(Trace { operand 1, face 0 })` on this branch, not yet
+  checked against main (the guard's pinch only names and records, so likely pre-existing): left for a row.
+- **Costs** (instructions:u, one build host, core 3, best of 3, op alone = run minus load-only; scx release probe, debug
+  assertions off; the pin a release probe of `solidcore_ops::boolean`, one op per process):
+
+  | case | base (thin-res-4 on main) | branch | pin |
+  |---|---|---|---|
+  | rod tilted (-5e-6, 1.5e-5) (PF3385) | 2.108M built silently | 2.214M (+5.0%) built, named, recorded | 727.6M built |
+  | rod tilted (-9e-6, 1.5e-5) | 2.211M built, named | 2.220M (+0.4%) the same | 279.5M built |
+
+- retries: none. slow-downs: the two end readings per straight contact (`// perf:` in `thin_at_contacts`): two cell
+  readings each, and two foot pairs where the cells could make a wall; +5.0% and +0.4% on the cases above.
+  sampled: none. solidcore bugs: none. pin-shape: none.
+- **Rig `booleans/3437-revolved-ring-and-extruded-profile` #2: not a weld.** Probed on this branch (every
+  `ThinnerThanResolution` site instrumented, rig run alone): the refusal is `faceface`'s `seam_sliver` (PF1115,
+  the torus's seam sliver), not `weld.rs` or `classify.rs` as thin-res-3 recorded. A ring and the cylinder
+  extruded from its own section touch along the section circle, the torus's seam among it; the pin builds the
+  union (analytic 4127166.2170418). Left for a successor with the weld refusals (`weld.rs` span / `apart`,
+  `classify::welded`, `weld_seams`) and lens collapse (`build/lens.rs`), none of which this slice changes.
+
+## PF3385 thin-res-6 as built (12-12): thin-review-5's fixes
+
+thin-review-5 (verdict FIX) on thin-res-5: two items, both in `guard::thin_at_contacts`'s `Along`.
+
+- **Fix 1: only readings that use the feet's distance bound the height.** `Along::bound` is a Lipschitz bound only if
+  each slot is an upper bound on the wall's signed height there. thin-res-5 filled a slot with the film plus the
+  feet's rounding for every reading that was not a kept wall or `Beyond`, including readings decided before the feet's
+  distance is used (the cells, the lying piece's turn test, an abut, no bend, a cone's apex, the final `None => Clear`)
+  and readings of something else (a lost sliver of a kind kept nowhere, a film, a pinch). The near-clear branch
+  (`|s| <= film + rounding`) now returns its own `Reading::Within { height }`, and `Along::height` fills a slot only
+  from a kept wall (its depth), `Beyond` (`-by`) or `Within` (`height`); every other reading leaves it `None`, so the
+  bound falls back to the middle plus `more` (or to nothing without a middle). The reviewer's worst shape (a plane edge
+  face, a cylinder the other face, yaw 1.01 zone over the half length, pitch 0.6 zone, middle 0.42 zone: its start
+  cleared by the turn test though it is the deepest place, ~1.02 zone) was bounded 0.80 zone and pinched above the
+  resolution; now 1.60 zone, not pinched. No body reaches it (the reviewer's 105 Along entries all had every slot from a
+  real height), so the test is a unit test.
+- **Fix 2: the "d0 0" rods are real dips, not exact touches (coordinator ruling, 12-12).** `Frame::new` normalises
+  the tilted rod's up axis `(-t, 0, 1)`, so its top ruling stands `r (1 - 1 / sqrt(1 + t^2))` under the top at the
+  near cap: 1e-8 at L10 rise 1e-3, 1e-10 at L10 rise 1e-4 and L100 rise 1e-3. The guard reads exactly that (the seam
+  lying on the top, walls 1e-8 / 5e-9 / within rounding at start / middle / end, bound 1.0e-8). These are real walls
+  under the resolution, so they keep the branch's `FeatureRemoved` warning and the area x zone record (main pinched them
+  silently). "Inside the coincidence" in the 12-12 point-touch ruling means within what the inputs cannot tell apart:
+  the feet's rounding plus the faces' proved distance from their surfaces (`film`; ~1e-13 here), not
+  `coincidence_reach_3d` (the resolution plus rounding). That is the measure `Reading::Within` applies, the one place
+  this branch decides a touch from a sub-resolution wall. The rod raised by that dip, so its ruling is exactly at the
+  top at the near cap, already builds silent (no warning, no record, no four-fin edge, `Contacts::Radial` clean).
+- **Tests.** `guard::tests::only_readings_that_use_the_feet_distance_bound_the_height`, `guard::tests::
+  a_start_cleared_before_its_feet_distance_is_read_bounds_no_wall` (the worst shape),
+  `thin_at_the_zone::a_rod_touching_a_blocks_top_exactly_at_its_near_cap_and_rising_is_built_silent` (rises 1e-4 and
+  1e-3); (0, 1e-4) and (0, 1e-3) added to the pinched rods of
+  `a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_within_the_zone`. No test removed.
+- **Probe and census.** thin-review-5's probe (322 rods and cones) on this tip: every line identical to its
+  thin-res-5 run. Census (every Along decision logged): scx-boolean's whole program (876 pass) 55 refuse (middle only)
+  and 15 pinch (thin-review-5's 13 plus the two (0, 1e-4) / (0, 1e-3) rods added here), every three-reading contact
+  with all slots filled; difftest `t_booleans` (10 pass) 5 pinch, 32 none, all slots filled. No decision changed.
+- **Costs** (instructions:u, op minus load-only, best of 6, core 2, test profile (debug assertions on), one build host):
+
+  | case | main | thin-res-5 | this tip | pin |
+  |---|---|---|---|---|
+  | rod tilted (-5e-6, 1.5e-5) | 2.576M built silently | 2.682M | 2.680M built, named, recorded | 727.6M (release, thin-res-5's figure, not rerun) |
+  | rod tilted (-9e-6, 1.5e-5) | 2.675M | 2.690M | 2.690M | 279.5M (the same) |
+  | rod tilted (0, 1e-3) (a 1e-8 dip) | 4.224M built silently | 4.334M | 4.333M built, named, recorded | not run |
+
+  Fix 1 adds no work (it drops the feet's rounding read for slots it no longer fills); against main the +4.0%, +0.6%,
+  +2.6% are thin-res-5's end readings.
+- retries: none. slow-downs: none added by this slice; the end readings' cost against main is above. sampled: none.
+  solidcore bugs: none. pin-shape: none.
 ## PF3428 as built (12-06, area-ssi-keep-1): the general intersector keeps each face's cells across a check's pairs
 
 After PF3162, `Candidates::new` was most of what was left of the general intersector's own set-up
