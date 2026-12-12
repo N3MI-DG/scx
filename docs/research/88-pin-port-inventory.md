@@ -95302,17 +95302,21 @@ census. Difftests `t_booleans` grooved-target wedge (4) and `pin_tests_booleans_
 on the rebased tip, no row worse.
 
 **Costs** (instructions:u, best of 3, one pinned core, op = run minus load-only; scx test
-profile, debug assertions on, on the host and base of the 88 section above, whose main and pin
-figures are reused; pin release probe, one call per process):
-- built, main / branch / pin: seam 1 `-1e-10` u refused 6.401G / 9.123G / 3.878G (2.35x); rod
-  less thread 6.347G / 8.969G / 2.696G (3.33x); thread less rod 6.400G / 9.112G / 7.601G
-  (1.20x); seam 1 `-1e-11` u 6.302G / 8.987G; seam 0 `-1e-11` u 5.136G / 7.789G. Over 1.5x the
-  pin: the existing pipeline's cost (seam 1 `+1e-10` u costs 9.849G built on both), not this
-  read's.
-- refused, main / branch: seam 0 `-1e-10` u 4.786G / 2.139G; seam 3 `-1e-10` 3.368G / 2.092G;
-  seam 0 `-1e-9` 3.139G / 2.287G; seam 3 `-1e-9` 4.001G / 2.169G.
-- built before and after, main / branch: seam 1 `+1e-10` u 9.850G / 9.849G; `-1e-12` 8.168G /
-  8.168G; `+1e-9` 9.846G / 9.845G; seam 0 unmoved 7.765G / 7.766G.
+profile, debug assertions on; main `26dee7973c` vs this tip, both measured on one host; pin:
+the release probe, one call per process, from the section above (same host), seam 1 only):
+- built, main (refused) / branch / pin: seam 1 `-1e-10` u 6.396G / 9.120G / 3.878G (2.35x);
+  rod less thread 6.343G / 8.965G / 2.696G (3.33x); thread less rod 6.397G / 9.110G / 7.601G
+  (1.20x); seam 1 `-1e-11` u 6.298G / 8.984G; seam 0 `-1e-11` u 5.133G / 7.787G; seam 0
+  `-1e-10` u 5.172G / 7.827G, rt 5.135G / 7.685G; seam 3 `-1e-10` u 8.336G / 8.503G, rt
+  5.415G / 8.491G; seam 0 `-1e-9` u 5.212G / 9.527G. Pin not measured for seams 0 and 3 (not
+  run in this slice's time box). Over 1.5x the pin: the
+  existing pipeline's cost (seam 1 `+1e-10` u costs 9.848G built on both), not this read's.
+- refused on both, main / branch: seam 0 `-1e-9` rt 5.302G (`AfterFoot`) / 8.287G
+  (`ThinnerThanResolution`): **over main** (1.56x), the case now runs to the later named
+  refusal; no early exact test separates it yet (SD row asked). seam 3 `-1e-9` u 3.004G /
+  3.005G.
+- built on both, main / branch: seam 1 `+1e-10` u 9.847G / 9.848G; `-1e-12` 8.165G / 8.165G;
+  `+1e-9` 9.843G / 9.841G; seam 0 unmoved 7.763G / 7.762G.
 - The screw tests: the held test now fails before any piece proof (not measured).
 
 **Tests.** No new test: the three screw tests are the regression tests for criterion (2), the
