@@ -95597,3 +95597,55 @@ slope `a`, its end rim's lowest point `d` under the top (PF3336's probe).
   45,837,165; a 0.1 at -1e-6 2,729,406 / 2,727,491 / 18,246,277; a 0.5 at -1e-6 2,556,593 / 2,551,601 /
   45,892,934. Branch within noise of main (the record is one pass over the edge touches); no refused case
   reaches the new code.
+
+## PF3441 as built (12-06, rim-cone-1): a cone rim dipping under a plane inside the coincidence holds the lens
+
+Row PF3441 (tier S, from touch-review-3): PF3411's `faceface::touch_lens` took only a coaxial cylinder wall, so a
+cone frustum's end rim dipping under a block's top inside the coincidence got no record, and Full found the
+shells touching (`ShellsTouch`) at the dip's crossings, outside the lone vertex. Record-only: the build is
+unchanged on every case run.
+
+- **Fix.** `touch_lens` now takes a cone wall too (coaxial within the reach, its radius `r_k + k v` at the
+  circle's height matching the circle's). Along the wall's axis `z` into the face the section `t` in is a disc
+  of radius `r + g t` (`g` the cone's slope along `z`), its centre rising `s t` (`s = z . n`) and its lowest
+  point falling `g m t` (`m = M / r`, the sine of the plane normal's angle to the axis). The section's lowest
+  point stands at `(s - g m) t - d`, so no section past `T = d / (s - g m)` meets the plane (`s - g m <= 0`:
+  the wall runs on past the plane, `None`). Each section's part past the plane is a segment at most `d / m`
+  deep, its farthest point from the section's lowest point a chord end, at most the rim's chord times
+  `sqrt(1 + max(g, 0) T / r)`; the section's lowest point lies `t sqrt(1 + g^2)` along the generator. So the
+  lens lies within `T sqrt(1 + g^2) + chord sqrt(1 + max(g, 0) T / r) + d` of the point, an upper bound in
+  exact arithmetic (the `+ d` covers the merged point standing off the lowest point, as in PF3411). `g = 0`
+  gives PF3411's cylinder form `T + chord + d` unchanged. Closed form; nothing sampled.
+- **Also fixed:** the wall's axis is now the surface's own (`frame.z * sense`), the direction its `v` runs; the
+  cylinder code read `frame.z`, which for a reversed-sense wall picks the wrong side of the circle (a wall
+  running on past the plane could have been recorded). No probe case moved on it.
+- **Independent checks.** A pure-Python sample (3000 random frusta: r 0.1..50, half-angle 5..60 degrees, both
+  ends down, lean 1e-3..10, d 1e-12..5e-6; the sampled axial range taken from the generator's own rise, not
+  the code's slope term): true / extent at most 0.9907, never past. In the probe every one of the 294 runs that
+  moved holds the sampled lens measured from the built vertex: held / lens 1.0038 to 1.0201.
+- **Probe** (`zz_cone_probe`, not merged; block 20 x 20 x 10, frustum rim radius 2 with its lowest point at
+  x 6, half-angles 5 / 15 / 30 / 45 / 60, narrow and wide end down, leans 1e-3 / 0.1 / 0.5 / 1, lifts 0, -1e-12,
+  -1e-9, -1e-7, -1e-6; flip (the rim at the wall's far end), a rotated + translated frame, radii 0.5 / 8;
+  U / S / I both orders; 1446 runs, main c43c8809b1's faceface vs branch, test profile): geometry (solids,
+  f / e / v, volume, warnings, removals, errors) identical in all 1446. Full: NOT -> clean 294, clean -> clean
+  1060, NOT -> NOT 32 (same class), clean -> NOT 0; refusals 60, the same on both.
+- **Left** (as main; rows to file): (a) the exact touch, lift 0, unions at several half-angles and leans
+  (32 runs): `ShellsTouch` about 6e-6 from the vertex on main and branch (the vertex holds 4.4e-7..6e-7; the
+  computed dip is under the rounding, so no record), the pin 9 / 15 / 10 valid; the cylinder's lift-0 cases are
+  clean. (b) lean 1e-3 at -1e-7 refuses `TouchSpread` at every half-angle and op (60 runs), the pin builds the
+  union 9 / 19 / 13 valid. (c) the 134 runs where the vertex holds less than the sampled lens are all Full clean
+  on main and branch: -1e-12 (the lens under the zone the vertex reach holds) and lean 1e-3 at -1e-6 (the
+  sections build the dip, one solid), as PF3411.
+- **Tests:** `scx-boolean` `tests/point_touch.rs`
+  `a_cone_rim_dipping_under_the_top_inside_the_coincidence_holds_the_lens_at_its_vertex` (six frusta, 15..60
+  degrees, both ends down, leans 0.1..1, dips -1e-9..-1e-6, both orders: two solids, 9 / 17 / 11, the closed-form
+  volume, no warning or removal, the vertex's accuracy at least the half-chord and within the capture distance,
+  Full clean; fails on main at the held check). No pin test (the pin builds 9 / 15 / 10, valid). None removed.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
+- slow-downs: the record adds two square roots per circle-on-plane lone touch. Costs (op alone, instructions:u,
+  best of 3, one core, release build of the test program (debug assertions off), union block first; pin
+  release probe, one call per process): 15 deg narrow down lean 0.1 -1e-9 main 3,388,251 / branch 3,390,887 /
+  pin 20,538,832; 15 wide 0.1 -1e-9 3,388,857 / 3,391,193 / 38,119,286; 45 narrow 0.5 -1e-6 3,416,605 /
+  3,420,225 / 24,074,714; 45 wide 0.5 -1e-6 3,387,692 / 3,389,563 / 34,780,108; 60 wide 0.1 -1e-7 4,511,536 /
+  4,513,484 / 35,565,274; 30 narrow 1.0 -1e-9 3,434,982 / 3,437,597 / 20,535,335 (branch +0.04..+0.11% of
+  main). Refused (15 narrow lean 1e-3 -1e-7, `TouchSpread`): main 894,445 / branch 894,334; the pin builds it.
