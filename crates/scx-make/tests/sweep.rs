@@ -2016,34 +2016,77 @@ fn a_disc_three_quarters_round_and_two_quarters_a_step_apart_are_clean() {
     assert_caps(&b, &faces, "two quarters a step apart");
 }
 
-/// PF3274 (bend-review-1 V4): the 6 x 6 square reaching `e` past (or, `e < 0`, short of) the
-/// axis of a lone quarter bend of radius 2 about `+y`. Within the corner band (`near`, about
-/// `1.41e-5` here) the outer corners there turn in place on the walls route: the two caps
-/// lie in planes through the axis, so the merged vertex is on the axis, on both caps; main
-/// put it off the start cap by `|e|` (Full clean, the pcurves off their edges by `|e|`
-/// below the zone, a Pcurve defect from the zone to `near`). Past the band the bend sweeps
-/// by sides (PF3238). Truth: Pappus side by side, `pi / 2 x 6 x int |r| dr` over the square's
-/// distances `r` from the axis; on the walls route the vertex moves by at most `|e|`, so the
-/// volume by at most the wedge it leaves, `pi |e|^2 x 36`. Every sweep is Full clean.
+/// PF3274 and PF3345 (bend-review-1): the 6 x 6 square reaching `e` past (or, `e < 0`, short
+/// of) the axis of a lone quarter bend of radius 2 about `+y`. Truth: Pappus side by side,
+/// `theta x 3 (r1^2 + sign(r0) r0^2)` over the square's distances from the axis, `r0 = -e`
+/// to `r1 = 6 - e`. Under the zone (`1e-5`) the corners there turn in place, on the axis
+/// (both caps' planes hold it): the strip past the axis (a wedge `theta x 6 e^2 / 2`) is
+/// left out, or the crease short of it filled by the same, so the body is exactly
+/// `theta x 3 r1^2`; the sweep warns on each turned vertex and the body records the
+/// collapse, its bound covering the wedge. From the zone on nothing is left out (12-10
+/// ruling (e)): past the axis by sides (PF3238), short of it as it lies, exactly the
+/// truth, with no warning and no record; exactly at the zone past it, refused by name.
+/// Every sweep built is Full clean.
 #[test]
 fn a_square_within_the_band_about_a_lone_bends_axis_is_full_clean() {
+    let zone = doc().resolution().zone().mm();
     for e in [
         1e-3, 1e-4, 2e-5, 1.4e-5, 1e-5, 5e-6, 1e-6, 1e-7, 1e-8, 1e-9, 0.0, -1e-9, -1e-8, -1e-7,
         -1e-6, -5e-6, -1e-5, -1.4e-5, -1e-4, -1e-3,
     ] {
         let a = 2.0 + e;
         let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
-        let (b, faces) = make(&[sq], &bent(0.0, 2.0, 0.0)[1..]);
-        let (r0, r1) = (2.0 - a, 8.0 - a);
-        let want = FRAC_PI_2 * 3.0 * (r1 * r1 - r0 * r0.abs());
-        let m = measure_to(&b, 1e-9).unwrap();
-        let off = (m.volume - want).abs();
-        assert!(
-            off <= m.error.volume + PI * e * e * 36.0,
-            "e = {e:e}: volume {} vs {want} (off {off:e}, measured to {:e})",
-            m.volume,
-            m.error.volume
+        let made = sweep(
+            &region(&[sq]),
+            &plain(),
+            &path(&bent(0.0, 2.0, 0.0)[1..]),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
         );
+        // exactly at the zone past the axis the side past it is a strip of the resolution's
+        // width: kept (ruling (e)), its corners within coincidence of each other, so the
+        // sides' union refuses by name rather than collapse it
+        if e == zone {
+            assert!(
+                matches!(
+                    made,
+                    Err(MakeError::Unsupported(Unsupported::CornerJoin(_)))
+                ),
+                "e = {e:e}: {made:?}"
+            );
+            continue;
+        }
+        let m = made.unwrap_or_else(|err| panic!("e = {e:e}: {err:?}"));
+        let (b, faces) = (m.body, m.faces);
+        let (r0, r1) = (-e, 6.0 - e);
+        let truth = FRAC_PI_2 * 3.0 * (r1 * r1 - r0 * r0.abs());
+        let wedge = FRAC_PI_2 * 6.0 * e * e / 2.0;
+        let collapsed = e.abs() < zone && e != 0.0;
+        let want = if collapsed {
+            FRAC_PI_2 * 3.0 * r1 * r1
+        } else {
+            truth
+        };
+        let mass = measure_to(&b, 1e-12).unwrap();
+        let off = (mass.volume - want).abs();
+        assert!(
+            off <= mass.error.volume,
+            "e = {e:e}: volume {} vs {want} (off {off:e}, measured to {:e})",
+            mass.volume,
+            mass.error.volume
+        );
+        let bound: f64 = b.removed().iter().map(|r| r.bound).sum();
+        if collapsed {
+            assert_eq!(faces.warnings.len(), 2, "e = {e:e}: {:?}", faces.warnings);
+            assert_eq!(b.removed().len(), 2, "e = {e:e}");
+            assert!(
+                wedge <= bound && bound <= 5.0 * wedge,
+                "e = {e:e}: {wedge:e} vs {bound:e}"
+            );
+        } else {
+            assert!(faces.warnings.is_empty(), "e = {e:e}: {:?}", faces.warnings);
+            assert!(b.removed().is_empty(), "e = {e:e}: {:?}", b.removed());
+        }
         let found =
             scx_check::check(&b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
         assert!(found.list.is_empty(), "e = {e:e}: {found:?}");

@@ -1141,6 +1141,7 @@ fn swept(
             walls,
             corners,
             basis: None,
+            warnings: Vec::new(),
         },
     })
 }

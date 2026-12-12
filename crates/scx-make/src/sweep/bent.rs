@@ -33,14 +33,11 @@
 //! walls are surfaces of revolution; a run of segments the sweep joins (PF2617) revolves as
 //! one wall on each side of the cut, its parts there found by the cut's sources.
 
-use core::f64::consts::SQRT_2;
-
 use scx_brep::FaceId;
 use scx_brep::op::Cx;
 use scx_num::cert::Basis;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
-use scx_num::tol::zone_for_size;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, RegionBooleanError, RegionOp, Segment, Which};
@@ -104,6 +101,8 @@ fn reached(
 ) -> Result<Vec<Option<Bend>>, MakeError> {
     let outer = profile.outer().segments();
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
+    // read only for an open path (`takes`, `plain`)
+    let lone = super::walls::lone_axis(path, false).is_some();
     let mut out = Vec::new();
     for (i, (piece, f, _)) in path.joints().enumerate() {
         let Piece::Arc {
@@ -128,14 +127,16 @@ fn reached(
         };
         let u = u.as_vec() * -1.0;
         let inward = reach(outer, (u.dot(ex), u.dot(ey)), zone);
-        let near = zone.max(zone_for_size(radius).mm() * SQRT_2);
-        out.push((radius - inward < -near).then_some(Bend {
-            piece: i,
-            radius,
-            reach: inward,
-            toward: (u.dot(ex), u.dot(ey)),
-            near,
-        }));
+        let near = super::walls::band(radius, zone, lone);
+        out.push(
+            super::walls::past_band(radius - inward, near, lone).then_some(Bend {
+                piece: i,
+                radius,
+                reach: inward,
+                toward: (u.dot(ex), u.dot(ey)),
+                near,
+            }),
+        );
     }
     Ok(out)
 }
@@ -727,6 +728,7 @@ pub(super) fn plain(
             walls,
             corners: Vec::new(),
             basis,
+            warnings: Vec::new(),
         },
     })
 }
