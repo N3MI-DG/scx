@@ -534,15 +534,19 @@ fn touching_pins_tilted_through_a_blocks_face_join_into_one_solid() {
 /// runs up the block's bottom's slope, and the crevice is closed up to that face, one solid.
 /// From about 0.87 each pin's top cap dips below the block's bottom too, so the pin's part
 /// outside the block is clipped by both caps ([`tilted_pin_below`]); the pin builds the same
-/// volumes. 0.7 to 0.86 are still `Defect(Trace)` in the second union (main and the pin build
-/// them): pin 2's section of the block's face is cut at the touch vertex between the mouth's
-/// feet, and the walk orders its pieces and the rim's by their directions at the feet, where
-/// the two stand 1.3 zones apart (docs/88, PF2995 line-join-11), so they are left out here.
+/// volumes. From 0.7 to 0.86 pin 2's section of the block's face is cut at the touch vertex
+/// between the mouth's feet, the two walls' curves stand 1.3 zones apart there with their
+/// directions crossed, and the walk orders them by where they stand, proved a lens by the
+/// opened pair (line-join-12); the block's face between the feet and the touch, and pin 2's
+/// wall sliver it bounds, go with the closed crevice, their area in its removal. Mirrored
+/// (-0.7 to -0.86) the second union is still `Defect(Seeds)` (docs/88), so left out here.
 #[test]
 fn touching_pins_tilted_across_their_touch_through_a_blocks_face_join_into_one_solid() {
     let doc = Document::default();
     let r = 0.07;
-    for t in [0.3_f64, 0.5, 0.68, 0.88, 0.9, -0.9, 1.0] {
+    for t in [
+        0.3_f64, 0.5, 0.68, 0.7, 0.76, 0.8, 0.86, 0.88, 0.9, -0.9, 1.0,
+    ] {
         let (s, c) = (scx_num::fmath::sin(t), scx_num::fmath::cos(t));
         let axis = Vec3::new(0.0, s, c);
         let mut body = made::block(
@@ -564,6 +568,14 @@ fn touching_pins_tilted_across_their_touch_through_a_blocks_face_join_into_one_s
             &body,
             16.0 + 2.0 * tilted_pin_below(r, 0.14, 0.3, t),
             &format!("tilt {t}"),
+        );
+        // The closed crevice's area, roof and all, is reported.
+        assert!(
+            body.removed()
+                .iter()
+                .all(|x| x.area > 0.0 && x.area.is_finite()),
+            "tilt {t}: {:?}",
+            body.removed()
         );
     }
 }

@@ -94416,3 +94416,48 @@ line-join-3 to -10; this slice changes no kernel code), where two side-by-side r
 Check lines: sampled: none. retries: none. slow-downs: the closed tilt-x union 2.10x / 2.18x the
 pin and 51-60x main's open answer (table), not new in this slice. pin-shape: none. solidcore bugs: none (the pin is right
 at every tilt).
+
+## PF2995 tilt band as built (12-12, line-join-12): 0.7-0.86 built; mirrored still refused
+
+The 12-12 rulings on line-join-11's question: (b) a pair of half-edges with both ends shared, proved
+by the arrangement not to cross between them, is ordered by that, not by its leaving directions;
+and the crevice's roof goes with the closed crevice.
+- The lens rule (`imprint.rs`, `next` and `Build::crevice_walls`). Two half-edges leaving a vertex
+  for one far vertex, whose own end points here a merge left more than the zone apart across
+  their direction, are ordered by the side those points stand on where their directions say the
+  other side, but only where one lies on a face of each operand and stage 4 answered that pair
+  of faces by its opened mouth (`FaceFace::opened`). The proof (in the code doc): an opened pair's
+  surfaces meet only along the contact or its crossings; a point the two pieces share would lie
+  on both faces, which stage 3 finds as an interference point and the split cuts every piece
+  at, so two uncut pieces between the same two vertices form a lens and keep to their sides.
+  Unproved pairs keep the directions' order: a first cut refused them by name
+  (`LensUnproved`) and refused six built tests of the scx-boolean program (a box face beside a
+  sphere's poles, a hole's rim a hair inside a top rim, a drill grazing a cut ball's seam
+  vertex, a notch past a ball's seam corner, equal holes a hair off their axes, a drill a zone
+  past a seam vertex), whose curves cross close to the vertex and whose directions are right;
+  that variant was dropped.
+- The roof (`build.rs`, `crevice_roof`). With the walk closed, the second union at 0.7-0.86 was
+  `Defect(Build)`: the block's bottom between each mouth foot and the touch (a plane sliver
+  bounded by pin 1's rim and pin 2's section) and pin 2's wall sliver between the same two
+  curves were kept, a pillow of volume -1.2e-11. Decided from topology, never a width: the
+  walls are the opened pair's pieces the selection dropped as one place (`Class::On`); a kept
+  face every vertex of which is a wall vertex, and every edge of which is a wall's or another
+  such face's, is dropped, its uv-box area added to the pair's Closed removal and its
+  `FeatureRemoved` warning. Any edge elsewhere keeps the face.
+
+Sweep 0.5-1.0 step 0.02, mirrored and operand-swapped (104 runs):
+- +0.7 to +0.86, both orders: one solid, Full-clean, two fins, the closed form
+  (`tilted_pin_below`) +6.9e-10 to +7.2e-10, within the recorded bound (2.1-2.2e-9). Main
+  builds them with a four-fin edge (Full `NonManifoldEdge`), the pin exactly.
+- 0.5-0.68 and 0.88-1.0, all four orders: unchanged from line-join-11.
+- -0.7 to -0.86, both orders: still refused in the second union, now `Defect(Seeds)` (was
+  `Defect(Trace)`): two section seeds give pin 2's wall component (operand 1 face 0, or the
+  block's when swapped) both In and Out. The lens rule fires on the block's face as at +t; the
+  seeds disagree on a face where it did not fire. Not a wrong result; not built (time box).
+  Built -> refused at 18 of 104 runs, so it still blocks the merge.
+
+The test runs 0.7, 0.76, 0.8 and 0.86 against the closed form and checks each removal reports a
+finite, positive area.
+
+Check lines: sampled: none. retries: none. pin-shape: none. solidcore bugs: none (the pin builds
+every tilt exactly).
