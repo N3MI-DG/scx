@@ -94871,6 +94871,55 @@ Cost (instructions:u, cpu_core, one pinned core, best of 3, test profile, whole 
   7.186G -> 7.192G (+0.09%); `..._listed_unchecked_by_a_defer_check` 11.145G -> 11.148G (+0.02%). sampled: none.
 pin-shape: none. solidcore bugs: none (the pin's refusal is PF3139's capability limit).
 
+## PF3396 as built (12-06, rail-limit-1): the RailBelowResolution limit is the insert's vertex reach
+
+**Cause.** `meridian::rail_below_resolution` refused a closed-form arc rail whose ends come
+within two zones (`2e-5`) and named the size where they are exactly that far apart. The insert
+holds two new vertices as one within `vertex_reach(tol, bound)`, four plan tolerances (`2e-5`
+at the default) plus the run's bound (`2.1e-11` on the rounded cube). So for chords in
+`(2e-5, 2e-5 + bound]` the rail passed the refusal but the insert's PF2120 rule ("a new
+vertex made for another old vertex within reach is the same point") made each corner arc's two
+ends one vertex. On the rounded cube chamfer that is about `1.5e-11` below the named
+`5 - 2e-5 / sqrt(2)`: the draft was no body ("edge ends 2.0000000034e-5 mm from vertex,
+more than 2e-5") or, at the named size, the 4 corner vertices were not manifold.
+
+**Change.** The resolution is now the larger of two zones and
+`insert::vertex_reach(tol, closed::SHARE * tol)`. `SHARE * tol` is the largest bound a
+closed-form run keeps (`closed::run` hands any larger one to the general trace), so a rail the
+check passes keeps two ends. At the default that is `2e-5 + 5e-9`, and the named limit moves
+to `5 - (2e-5 + 5e-9) / sqrt(2)` = 4.99998585432884, which builds Full clean at the closed
+form. `closed::SHARE` is now `pub(crate)`. No new constant, no retry, no added work (one `max`
+per check).
+
+**Sweep** (scx, rounded cube, bottom loop chamfered `d`; Full check and closed-form volume):
+two zones + 1e-12, the old limit, old limit - 1e-11 and old limit - 1e-9 (the old band) are
+now refused `RailBelowResolution` naming 4.99998585432884; the new limit + 1e-12 is refused
+the same way; the new limit - 1e-12, - 1e-10, - 3e-9, the named size and 4.999985 build Full
+clean at the closed form. Before (main): old limit - 1e-9 and below built clean, old limit -
+1e-11 and the old limit itself refused "not a body", the named size built not manifold.
+
+**Pin** (ba1011fe0d, release probe): the pin's limit is `5 - 8e-5 / sqrt(2)` (two of its
+approximation tolerances). Asked 4.99999 it refuses naming 4.999943431457506. At that size it
+refuses again naming one ulp less, and at that ulp-less size it fails `stage_failed` (the
+stitched body open or non-manifold). It builds valid and manifold from about 6e-12 under its
+limit (4.99994343145: 25094.422172569, the closed form). So the pin names a size that does not
+build at the same open bound (solidcore bug, docs/12 slug asked below). scx's limit lies above
+the pin's (it resolves finer), so the pin refuses every size in scx's swept band.
+
+**Tests.** `chamfer_on_arc`: `RESOLUTION` is now `4 * 5e-6 + 1e-3 * 5e-6`, and the refusal
+test's named sizes now have to build Full clean at the closed form (they only had to build
+before). New test `issue_2546_about_the_limit_the_chamfer_builds_clean_or_is_refused_naming_it`
+covers the sweep above. `meridian::tests` asserts the resolution at tolerance 1e-4 as the
+vertex reach. No pin test to port (the pin's #2546 tests are already ported). No test removed.
+Closes the test gap `#2546 | PF3343 | chamfer_on_arc.rs ..._naming_the_limit` in
+coord/test-gaps.md.
+
+**Open.** The insert merges a vertex against another's reach too (`a.max(b)`, or the whole
+reach). A neighbour run with a bound above `SHARE * tol` (a marched link next to a closed-form
+arc) could still merge ends just past this limit. That case was not found and is not tested.
+
+Check lines: sampled: none. retries: none. slow-downs: none (one `max` per rail check).
+pin-shape: none.
 
 
 ## PF3394 as built (12-06, fit-gap-1): Grazes and StripBelowResolution name a fit only where it builds
