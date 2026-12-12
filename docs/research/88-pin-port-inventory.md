@@ -102475,3 +102475,85 @@ pin-shape: none. solidcore bugs: none new.
   asked for its closed form (`// perf:` at `geom::rims`); one foot per boundary point in
   `plane_heights`; costs above. solidcore bugs: none new (the pin answers the t 1.42e-4 lump empty or
   `Status(1001)` and the t 6e-5 d 5.81e-6 intersection empty). pin-shape: none.
+
+## PF3261/PF3262 cap-band-9/10 as built (12-06): review fixes (cap-review-5)
+
+- **FIX 1, 2, a band only where one face is held in the other.** The band about two planes'
+  shallow crossing is one place of both faces, so it must lie in both. Where the caller has the
+  faces (stage 4, the edge-level band test, the coincidence reads), each face's whole region is
+  carried onto the other's plane (affine: circles go to ellipses, read exactly) and tested against
+  the other's region, holes included, by the certified planar subtraction (`geom::rims`,
+  `held_in`); the band is built only where one face is held in the other. A plate hole under or
+  around a cap, and a disc face's rim across a cap inside its uv box, keep the plain crossing as
+  main does, and the intersections main builds exact build again.
+- **FIX 3, a band piece's film read on its own side of the crossing.** Moved 5000 off the origin,
+  the band's tolerance (the coincidence reach with the rounding of copies at that magnitude,
+  PF1179) put the band's end 1.8e-11 past the zone. The dropped piece, read on both sides of the
+  crossing, was not proved under the resolution, and the intersection refused
+  `ThinnerThanResolution` where it is empty and recorded at the origin. This departs from the
+  reviewer's route (b): bounding |g| by the cut cannot prove the piece under the zone at S2,
+  because the cut exceeds the zone by that same rounding reach. The film the selection leaves out
+  between two planes crossing at a shallow angle lies on one side of the crossing only (the cell
+  on the other side is the complement in both operands). The films' reading now keeps that side,
+  and a dropped piece's sheet is proved by its heights on that side (2e-6 deep there). No new
+  constant.
+- **FIX 4, a cap band taking the whole cap places its rims.** On the triangle prism (G7, d
+  -3e-6), the folded sliver past the band (its apex 7e-10 past the tolerance) makes the band take
+  the whole cap. Stage 2 skipped the rims crossing the face inside the band ("the band's pieces
+  place it") and the apex, 1.00007e-5 off, met the face nowhere. The union slit the face along the
+  near rim alone and refused `NonManifold { Face }`. Three changes follow. A straight rim whose
+  crossing and both ends lie in one face's band now lies on that face over its whole length (the
+  band is convex in the rim plane). A vertex past the reach inside a plane face's band is on the
+  face at its measured distance, and the own-wall apart test is skipped there. The merge records
+  that distance on the anchored vertex when it is past the vertex's coincidence, so the loops are
+  written to it. It does this only where a contact of the point was held in the band
+  (`Contact::banded`, carried to `Point::banded`). Elsewhere an anchored point keeps its vertex's
+  record: recording it everywhere left a second vertex 3.4e-7 from the revolve cut's touch
+  (difftest `a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid`, first CI run). Every frame and scene (S0-S3 x 5 frames) now builds the union Full clean: 10
+  faces, named and recorded `Closed`, error within the band bound.
+- **Rims read once.** Stage 2's band tests, stage 4's closed form and the coincident corners each
+  read the same pair's rims, up to 11 held-in tests (two planar subtractions each) per pair on G7.
+  The stage-wide face record (`Touched`) now keeps each pair's rims by (A face, B face). `build`'s
+  coincidence and `planes::parted` have no `Touched` and still read directly.
+- **Probe** (the reviewer's zz_cr5, 8604 results) against out-main 5b4e3395: no result built on
+  main errors on the branch. 300 `Defect(Build)`, 204 `ThinnerThanResolution`, 135 `Trace`, 74
+  `SignUndecided`, 42 `Loops` and 10 G7 FULLFAIL now build. The remaining changes are one failure
+  becoming another. Order dependence of I/U: 40 pairs on the branch against 39 on main. Every new
+  pair fails in both orders (G2/G6/G10 d 3.2e-6: FULLFAIL bp, `Defect(Build)` pb; G5 one pair
+  `SignUndecided`/`Seeds`), and none has a built side. Against cap-band-9's tip (before FIX 3, 4):
+  18 results fail there and build here (10 G7 `NonManifold` unions, 8 G0/G7 `ThinnerThanResolution`
+  intersections), none goes the other way, and the order dependence is the same (40/40). Real flags
+  are main's apart from `UNRECORDED` on S at t 1.42e-4 d 9.06e-6 and t 1e-4 d 5e-6 (scenes S1-S3),
+  up to the band's slack of 6.3e-8. Main builds these without a band. This is cap-band-7's design
+  (the face moves within the band).
+- **Tests.** `near_touch_tilt::a_cap_over_a_plate_hole_is_no_band_where_the_plate_is_not`,
+  `a_cap_across_a_disc_faces_rim_is_no_band` (FIX 1, 2),
+  `a_cap_band_intersection_is_gone_wherever_the_scene_stands` (FIX 3: four scenes, frames, both
+  orders), `a_triangle_cap_band_taking_the_whole_cap_unites` (FIX 4: two frames, both orders,
+  exact volume, `Closed` named and recorded). `band::planes`: `a_band_only_where_one_face_is_held_in_the_other`,
+  `a_rim_crossing_inside_the_band_is_in_it_and_a_square_one_is_not`. Removed: none. The whole
+  scx-boolean program passes (899) and scx-ssi passes (467).
+- **Costs** (op-only instructions:u, best of 3, one core, release test binaries, one host; main
+  9787db4ef6 / branch / branch without the rims memo / pin ba1011fe0d; scene S0):
+
+  | case | main | branch | no memo | pin |
+  |---|---|---|---|---|
+  | G7 d -3e-6 U bp (FIX 4) | 2,961,939 (no band, 11 faces) | 3,732,923 (band, 10 faces) | 14,069,121 | n/a (no prism) |
+  | G7 d -3e-6 I bp | 2,429,455 | 3,304,102 | 13,640,135 | n/a |
+  | G7 d -3e-6 az 0.6 U pb | 3,252,625 | 3,998,589 | 15,177,709 | n/a |
+  | G0 d -5e-6 spin 0.7 I bp | 13,402,832 (`Defect(Build)`) | 10,629,282 (empty) | 12,579,923 | n/a (no turned frame) |
+  | G0 d -5e-6 I bp | 13,332,059 (`Defect(Build)`) | 9,017,386 (empty) | 10,654,332 | 27,566,321 |
+  | G0 d +2.9e-6 I bp | 9,342,328 | 10,163,294 | 10,982,318 | 64,479,579 |
+  | G0 d +3.2e-6 I bp | 15,082,765 | 14,722,670 | 16,362,417 | 73,207,158 |
+  | G0 d +5e-6 U bp | 14,727,242 | 14,537,838 | 16,173,972 | 75,034,211 |
+  | G0 t 1.42e-4 d 6.151e-8 I bp | 18,244,492 | 19,073,131 | 20,706,664 | 41,967,241 |
+  | G0 t 6e-5 d 5.300e-6 U bp | 7,997,885 | 7,999,246 | 7,999,085 | 45,404,319 |
+  | G0 t 6e-5 d 5.810e-6 I bp | 8,236,245 | 8,235,793 | 8,237,257 | 43,649,139 |
+
+  The held-in test costs up to 8.8% on the G0 cap where main's answer stands (2.9e-6). The memo
+  takes the G7 band from 4.6x main to 1.23-1.36x, where main builds no band. Every case is under
+  0.5x the pin.
+- retries: none. sampled: none. slow-downs: two certified planar subtractions per plane pair
+  asked for its band (read once per operation through `Touched`); one closed-form in-band test per
+  stage-2 crossing or vertex past the reach of a plane face in a band; the film's heights per
+  dropped piece on its side; costs above. solidcore bugs: none new. pin-shape: none.
