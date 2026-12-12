@@ -27,7 +27,11 @@
 //! distance within which two places are one (row `PF744`). The raw offset's corners are
 //! meets of three planes, good to rounding, so they need no more; two planes further apart
 //! than the zone are two faces, and joining them would make the wall over one of them
-//! thinner by the distance between them.
+//! thinner by the distance between them. Two planes joined that the inputs tell apart (their
+//! gap past the rounding of the raw offset's copies) moved the body: the join is named by a
+//! `FeatureRemoved` warning on the faces it joined and noted as a [`Removed`] record bounding
+//! the volume moved (row `PF3513`: a step left one zone tall, `k = -1` of the step tests, was
+//! joined silently, the volume off by its area times the zone).
 //!
 //! **Sources.** The fill rule for raw offsets: Chen and `McMains`, *Polygon Offsetting by
 //! Computing Winding Numbers* (ASME IDETC 2005); the same reading for solids: Zhou,
@@ -44,27 +48,31 @@
 
 use std::collections::BTreeMap;
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Removal, Removed, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, LoopRecord,
-    Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
+    Brep, Changes, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, FaceSide,
+    LoopRecord, Origin, RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface};
 
-use crate::error::{OffsetError, OffsetUnsupported};
+use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
 
 /// What the winding path built.
 #[derive(Debug)]
 pub(crate) enum Planar {
-    /// The offset body and its lineage.
-    Solid(Box<(Brep, Changes)>),
+    /// The offset body and its lineage, and a `FeatureRemoved` warning on each face (or step
+    /// edge) whose plane was joined to another a told-apart distance away (each such join
+    /// is noted on the body as a [`Removed`] record).
+    Solid(Box<(Brep, Changes, Vec<Warning>)>),
     /// The raw offset winds nowhere: no solid is left.
     Empty,
 }
@@ -150,19 +158,79 @@ pub(crate) fn planar_offset(
     let Some(ins) = inputs(body, asks) else {
         return Ok(None);
     };
-    let Some(soup) = Soup::raw(body, &ins, tol, asks, budget)? else {
+    let told = told(body, &ins);
+    let Some(soup) = Soup::raw(body, &ins, tol, told, asks, budget)? else {
         return Ok(None);
     };
     let mut outs = Vec::new();
+    let mut joins = Vec::new();
     for g in soup.groups(tol) {
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
-        outs.extend(soup.faces_on(&g, tol, asks, budget, cx.stop)?);
+        let made = soup.faces_on(&g, tol, asks, budget, cx.stop)?;
+        if !made.is_empty() {
+            joins.extend(soup.joined(&g, told));
+        }
+        outs.extend(made);
     }
     if outs.is_empty() {
         return Ok(Some(Planar::Empty));
     }
     let slabs = Slabs::of(body, &ins, asks);
-    assemble(body, &outs, tol, asks, slabs.as_ref(), budget, cx).map(Some)
+    let built = assemble(body, &outs, tol, asks, slabs.as_ref(), budget, cx)?;
+    noted(built, &joins, cx).map(Some)
+}
+
+/// `built` with each join recorded on its body and named in its warnings.
+fn noted(built: Planar, joins: &[Join], cx: &mut Cx<'_>) -> Result<Planar, OffsetError> {
+    let Planar::Solid(solid) = built else {
+        return Ok(built);
+    };
+    if joins.is_empty() {
+        return Ok(Planar::Solid(solid));
+    }
+    // perf: only where planes the inputs tell apart were joined: one edit that touches no
+    // entity (the records noted, the body finished again), PF3513.
+    let (brep, changes, mut warnings) = *solid;
+    let mut draft = brep.edit();
+    for j in joins {
+        draft.note_removed(j.removed);
+        warnings.extend(j.on.iter().map(|&entity| Warning {
+            entity,
+            kind: WarningKind::FeatureRemoved { how: j.removed.how },
+        }));
+    }
+    warnings.sort();
+    warnings.dedup();
+    // Only the records change: no entity is touched, so the changes stand as they are.
+    let brep = draft
+        .finish(cx.doc)
+        .map_err(|un| OffsetError::Defect(OffsetDefect::Finish(un.cause)))?
+        .0;
+    Ok(Planar::Solid(Box::new((brep, changes, warnings))))
+}
+
+/// How far a distance read off the raw offset's rounded copies may stand from the true one:
+/// the rounding of copies of the largest coordinate the raw offset can reach (the body's,
+/// moved by at most the largest distance asked). A join within it moves nothing the inputs
+/// tell apart.
+fn told(body: &Brep, ins: &[In]) -> f64 {
+    let far = body
+        .vertices()
+        .map(|v| {
+            let p = v.point();
+            p.x.abs().max(p.y.abs()).max(p.z.abs())
+        })
+        .fold(0.0, f64::max);
+    let d = ins.iter().map(|i| i.d.abs()).fold(0.0, f64::max);
+    rounding_of_copies(far + d).mm()
+}
+
+/// A join of planes a told-apart distance apart, under the zone ([`Soup::joined`]): the
+/// faces and step edges whose polygons lie on the joined plane, and the record bounding it.
+#[derive(Debug, Clone)]
+struct Join {
+    on: Vec<Entity>,
+    removed: Removed,
 }
 
 /// How far a point stands from a slab's bounds, in zones, to count as inside it. It must
@@ -320,6 +388,9 @@ struct Soup {
     polys: Vec<Poly>,
     /// The key of each polygon's plane.
     on: Vec<Key>,
+    /// The keys whose plane another plane a told-apart distance away was joined to
+    /// ([`Builder::plane`]), with the largest such distance.
+    joined: BTreeMap<Key, f64>,
 }
 
 impl Soup {
@@ -328,6 +399,7 @@ impl Soup {
         body: &Brep,
         ins: &[In],
         tol: f64,
+        told: f64,
         asks: &[(FaceId, Length)],
         budget: &mut Budget,
     ) -> Result<Option<Self>, OffsetError> {
@@ -336,6 +408,8 @@ impl Soup {
             points: Vec::new(),
             corners: BTreeMap::new(),
             tol,
+            told,
+            joined: BTreeMap::new(),
         };
         let face_in = |f: FaceId| ins.iter().find(|i| i.id == f).copied();
         let coplanar =
@@ -496,6 +570,7 @@ impl Soup {
             points: b.points,
             polys,
             on,
+            joined: b.joined,
         };
         soup.weld(tol);
         if !soup.closed() {
@@ -578,20 +653,68 @@ impl Soup {
         for (p, &key) in self.on.iter().enumerate() {
             let pl = get(&self.planes, key, Pl { n: ZERO, c: 0.0 });
             let (m, c) = canonical(pl);
+            let joined = self.joined.get(&key).copied().unwrap_or(0.0);
             if let Some(g) = groups
                 .iter_mut()
                 .find(|g| (g.m - m).max_dimension() <= SAME_DIR && (g.c - c).abs() <= tol)
             {
                 g.polys.push(p);
+                g.gap = g.gap.max((g.c - c).abs()).max(joined);
             } else {
                 groups.push(Group {
                     m,
                     c,
                     polys: vec![p],
+                    gap: joined,
                 });
             }
         }
         groups
+    }
+
+    /// The join `g` stands for, where it joined planes the inputs tell apart (`gap` past
+    /// `told`, under the zone): the faces and step edges on it, and a record whose area
+    /// bounds the result's faces on it (each lies inside the group's polygons, as the
+    /// winding below the plane less that above is theirs: the sum of their fan triangles'
+    /// areas, rounded up) and whose bound is that area times the gap read up by `told`.
+    fn joined(&self, g: &Group, told: f64) -> Option<Join> {
+        if g.gap <= told {
+            return None;
+        }
+        let mut on = Vec::new();
+        let mut area = 0.0;
+        for &i in &g.polys {
+            let Some(poly) = self.polys.get(i) else {
+                continue;
+            };
+            let e = match poly.src {
+                Src::Face(f) => Entity::Face(f),
+                Src::Step(e) => Entity::Edge(e),
+            };
+            if !on.contains(&e) {
+                on.push(e);
+            }
+            let k = poly.pts.len();
+            let o = self.point(get(&poly.pts, 0, 0));
+            for j in 1..k.saturating_sub(1) {
+                let (a, b) = (
+                    self.point(get(&poly.pts, j, 0)),
+                    self.point(get(&poly.pts, j + 1, 0)),
+                );
+                area += 0.5 * (a - o).cross(b - o).length();
+            }
+        }
+        on.sort_unstable();
+        // each triangle's area good to a few roundings, their sum to `gamma(k)` of itself
+        let area = area * (1.0 + gamma(8 + g.polys.len()));
+        Some(Join {
+            on,
+            removed: Removed {
+                how: Removal::Collapsed,
+                area,
+                bound: area * (g.gap + told) * (1.0 + gamma(1)),
+            },
+        })
     }
 
     /// The result's faces on the plane of `g`.
@@ -731,6 +854,8 @@ struct Group {
     m: Vec3,
     c: f64,
     polys: Vec<usize>,
+    /// The largest distance between two planes joined into this one, 0 for none.
+    gap: f64,
 }
 
 /// The plane with its normal turned so its largest component is positive (ties to the
@@ -990,6 +1115,9 @@ struct Builder {
     points: Vec<Vec3>,
     corners: BTreeMap<[Key; 3], Option<usize>>,
     tol: f64,
+    told: f64,
+    /// Each key another plane past `told` of it was joined to, with the largest gap.
+    joined: BTreeMap<Key, f64>,
 }
 
 impl Builder {
@@ -1000,6 +1128,11 @@ impl Builder {
             let (qm, qc) = canonical(*q);
             (qm - m).max_dimension() <= SAME_DIR && (qc - c).abs() <= self.tol
         }) {
+            let gap = (canonical(get(&self.planes, k, pl)).1 - c).abs();
+            if gap > self.told {
+                let at = self.joined.entry(k).or_insert(0.0);
+                *at = at.max(gap);
+            }
             return k;
         }
         self.planes.push(Pl { n: m, c });
@@ -1711,7 +1844,7 @@ fn assemble(
         }
     }
     match draft.finish(cx.doc) {
-        Ok((brep, changes)) => Ok(Planar::Solid(Box::new((brep, changes)))),
+        Ok((brep, changes)) => Ok(Planar::Solid(Box::new((brep, changes, Vec::new())))),
         Err(_) => Err(refuse()),
     }
 }
