@@ -26,6 +26,13 @@
 //!   then the rest of the parts by region. Of three or more solids joined only by lines, a
 //!   line whose sides only a later part joins is read before that part comes: it stays (open,
 //!   PF3407 as built in 88).
+//! - **Parts.** Each part is the operand's faces on its regions, the faces either side of a
+//!   line on one surface (a middle pin's wall, split along both its lines) merged again, so
+//!   each line lies inside a face or on its seam, as on a solid of its own. The operand's
+//!   records of what it left out go with the first part only, so the result lists them once.
+//!   An operand's own line inside a step's operand joins nothing either
+//!   ([`crate::mouth::sole_links`]): a solid that only lines join to the rest stays apart in
+//!   every order.
 //! - **Lineage.** Each step's changes are composed in turn ([`Changes::then`]); a part of
 //!   operand 0 taken as a step's operand 1 is read as operand 0's own (its ids are operand
 //!   0's), so the changes are against operand 0, operand 1's entities named as operand 1, as
@@ -35,7 +42,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Cx, Done, MergeFaces, Report};
 use scx_brep::{
-    Brep, Changes, EntityChanges, FaceId, FaceSide, Operand, Origin, Origins, RegionId, Tracked,
+    Brep, Changes, EdgeId, Entity, EntityChanges, FaceId, FaceSide, Operand, Origin, Origins,
+    RegionId, Tracked,
 };
 use scx_num::extent3d::Extent3d;
 
@@ -44,7 +52,7 @@ use crate::cells::Rule;
 use crate::error::{BooleanDefect, BooleanError};
 
 /// The solid region a face bounds; `None` for a face with solid on both sides or neither.
-fn solid_of(body: &Brep, f: FaceId) -> Option<RegionId> {
+pub(crate) fn solid_of(body: &Brep, f: FaceId) -> Option<RegionId> {
     let face = body.face(f)?;
     let mut solid = [FaceSide::Front, FaceSide::Back]
         .into_iter()
@@ -55,11 +63,12 @@ fn solid_of(body: &Brep, f: FaceId) -> Option<RegionId> {
     solid.next().is_none().then_some(one)
 }
 
-/// The solid regions of `body` beside a crevice's line between two of them: an edge of four
-/// fins on the faces of a mouthed pair (a plane and a cylinder, or two cylinders), whose
-/// fins bound two solid regions. Its work is one pass over the edges.
-fn lined(body: &Brep) -> BTreeSet<RegionId> {
+/// The solid regions of `body` beside a crevice's line between two of them, and the lines:
+/// edges of four fins on the faces of a mouthed pair (a plane and a cylinder, or two
+/// cylinders), whose fins bound two solid regions. Its work is one pass over the edges.
+fn lined(body: &Brep) -> (BTreeSet<RegionId>, BTreeSet<EdgeId>) {
     let mut out = BTreeSet::new();
+    let mut lines = BTreeSet::new();
     for e in body.edges().filter(|e| e.fins().len() == 4) {
         let faces: BTreeSet<FaceId> = e.fins().map(|f| f.face).collect();
         let regions: BTreeSet<RegionId> = faces.iter().filter_map(|&f| solid_of(body, f)).collect();
@@ -78,9 +87,10 @@ fn lined(body: &Brep) -> BTreeSet<RegionId> {
         });
         if mouthed {
             out.extend(regions);
+            lines.insert(e.id());
         }
     }
-    out
+    (out, lines)
 }
 
 /// The box of each solid region of `body`, over its faces.
@@ -100,7 +110,7 @@ fn region_boxes(body: &Brep) -> BTreeMap<RegionId, Extent3d> {
 /// line between two solid regions that `other`'s box both meets. Else the regions to take
 /// out one at a time, in order (the least such region stays with the rest).
 fn parts_of(body: &Brep, other: &Brep) -> Option<Vec<RegionId>> {
-    let lined = lined(body);
+    let (lined, _) = lined(body);
     if lined.len() < 2 {
         return None;
     }
@@ -114,20 +124,72 @@ fn parts_of(body: &Brep, other: &Brep) -> Option<Vec<RegionId>> {
     (met.len() >= 2).then(|| lined.into_iter().skip(1).collect())
 }
 
+/// A part of a body taken apart ([`split`]): its body, its changes from the whole, and the
+/// whole's faces and edges each of its own stands for where the part merged them.
+struct Part {
+    body: Brep,
+    changes: Changes,
+    took: Took,
+}
+
+/// The whole's entities each survivor of a part's merges (a face or an edge) took in.
+type Took = BTreeMap<Entity, Vec<Entity>>;
+
+/// The merges of one kind of `c`: each survivor with what it took in.
+fn took<I: Tracked + Into<Entity>>(
+    c: &EntityChanges<I>,
+) -> impl Iterator<Item = (Entity, Vec<Entity>)> + '_ {
+    c.merged.iter().map(|m| {
+        (
+            m.survivor.into(),
+            m.absorbed.iter().map(|&x| x.into()).collect(),
+        )
+    })
+}
+
 /// `body` taken apart: the rest (every face not on the regions of `out`), then each region of
-/// `out` alone, each with its changes from `body` (removals only: the ids are `body`'s).
-fn split(body: &Brep, out: &[RegionId], cx: &Cx<'_>) -> Result<Vec<(Brep, Changes)>, BooleanError> {
+/// `out` alone, each with its changes from `body`. In each part the faces either side of a
+/// line on one surface (a pin's wall, split along the lines it touched its neighbours by)
+/// merge again, as one face: a line is a pair of the union's two operands again only where
+/// it lies inside a face or on its seam (crevice-review-2 FIX 2: three pins in a row). The
+/// features `body` left out are carried by the rest alone (FIX 3: once in the result).
+fn split(body: &Brep, out: &[RegionId], cx: &Cx<'_>) -> Result<Vec<Part>, BooleanError> {
     let defect = || BooleanError::Defect(BooleanDefect::Build);
     let taken: BTreeSet<RegionId> = out.iter().copied().collect();
+    let (_, lines) = lined(body);
     let mut by: BTreeMap<Option<RegionId>, BTreeSet<FaceId>> = BTreeMap::new();
     for face in body.faces() {
         let r = solid_of(body, face.id()).filter(|r| taken.contains(r));
         by.entry(r).or_default().insert(face.id());
     }
     let mut parts = Vec::with_capacity(out.len() + 1);
-    for key in core::iter::once(None).chain(out.iter().copied().map(Some)) {
+    for (i, key) in core::iter::once(None)
+        .chain(out.iter().copied().map(Some))
+        .enumerate()
+    {
         let faces = by.get(&key).ok_or_else(defect)?;
-        parts.push(crate::stop::without(body, faces, *cx.doc).ok_or_else(defect)?);
+        let mut draft = crate::stop::without_draft(body, faces);
+        if i > 0 {
+            draft.forget_removed();
+        }
+        let protected: BTreeSet<EdgeId> = draft
+            .edges()
+            .map(scx_brep::Edge::id)
+            .filter(|e| !lines.contains(e))
+            .collect();
+        // perf: one merge walk per part holding a line's two faces (88, PF3407 FIX 2).
+        if draft.edges().any(|e| lines.contains(&e.id())) {
+            draft
+                .merge_faces(&protected, cx.doc)
+                .map_err(|_| defect())?;
+        }
+        let (part, changes) = draft.finish(cx.doc).map_err(|_| defect())?;
+        let took: Took = took(&changes.faces).chain(took(&changes.edges)).collect();
+        parts.push(Part {
+            body: part,
+            changes,
+            took,
+        });
     }
     Ok(parts)
 }
@@ -135,23 +197,31 @@ fn split(body: &Brep, out: &[RegionId], cx: &Cx<'_>) -> Result<Vec<(Brep, Change
 /// `c` with operand `k`'s entities read as the edited body's own: a part of the edited body
 /// taken as a step's operand. A coincidence of such an entity onto itself (the line's edge
 /// and its ends, which both parts hold under one id) is no change.
-fn own(mut c: Changes, k: Operand) -> Changes {
-    fn kind<I: Tracked>(e: &mut EntityChanges<I>, k: Operand) {
+///
+/// A survivor of the part's own merges ([`Took`]) stands for what it took in too.
+fn own(mut c: Changes, k: Operand, took: &Took) -> Changes {
+    fn kind<I: Tracked>(e: &mut EntityChanges<I>, k: Operand, took: &Took) {
         for (_, origins) in &mut e.created {
             let list = origins
                 .iter()
-                .map(|&o| match o {
-                    Origin::Operand(j, x) if j == k => Origin::of(x).unwrap_or(Origin::Free),
-                    o => o,
+                .flat_map(|&o| match o {
+                    Origin::Operand(j, x) if j == k => {
+                        let more = took.get(&x).into_iter().flatten().copied();
+                        core::iter::once(x)
+                            .chain(more)
+                            .map(|y| Origin::of(y).unwrap_or(Origin::Free))
+                            .collect::<Vec<_>>()
+                    }
+                    o => vec![o],
                 })
                 .collect();
             *origins = Origins::new(list);
         }
         e.coincident.retain(|c| c.operand != k);
     }
-    kind(&mut c.faces, k);
-    kind(&mut c.edges, k);
-    kind(&mut c.vertices, k);
+    kind(&mut c.faces, k, took);
+    kind(&mut c.edges, k, took);
+    kind(&mut c.vertices, k, took);
     c
 }
 
@@ -201,19 +271,19 @@ fn steps(
     let (mut body, mut changes) = if a_parts.is_empty() {
         (None, None)
     } else {
-        let (first, c) = a_parts.remove(0);
-        (Some(first), Some(c))
+        let first = a_parts.remove(0);
+        (Some(first.body), Some(first.changes))
     };
     let mut report = Report::empty(0);
     let b_steps: Vec<&Brep> = if b_parts.is_empty() {
         vec![b]
     } else {
-        b_parts.iter().map(|(p, _)| p).collect()
+        b_parts.iter().map(|p| &p.body).collect()
     };
-    let a_steps: Vec<(&Brep, bool)> = b_steps
+    let a_steps: Vec<(&Brep, Option<&Took>)> = b_steps
         .into_iter()
-        .map(|p| (p, false))
-        .chain(a_parts.iter().map(|(p, _)| (p, true)))
+        .map(|p| (p, None))
+        .chain(a_parts.iter().map(|p| (&p.body, Some(&p.took))))
         .collect();
     for (tool, of_a) in a_steps {
         let settings = cx.settings.with_budget(limit.saturating_sub(report.work));
@@ -231,7 +301,10 @@ fn steps(
             changes: step,
             report: r,
         } = done;
-        let step = if of_a { own(step, one) } else { step };
+        let step = match of_a {
+            Some(took) => own(step, one, took),
+            None => step,
+        };
         changes = Some(match changes {
             None => step,
             Some(c) => c.then(step, &made, |k| k),

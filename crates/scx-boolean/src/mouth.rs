@@ -690,9 +690,19 @@ pub(crate) fn sole_links(
             (e, mine.collect())
         })
         .collect();
+    // An operand's own line between two of its solids (an edge of four fins left by an
+    // earlier union, D5) joins no material either: its pieces are joined only by the
+    // material sectors about it (below), as a touch's line's are (PF3407, crevice-review-2
+    // FIX 1: a pin hanging below a block, touching two pins that stand in it, keeps both
+    // lines in every order).
+    let own_lines: BTreeSet<scx_brep::EdgeId> = at
+        .keys()
+        .copied()
+        .filter(|e| !lines.contains_key(e) && own_line(ops, &cls.owner, m, *e))
+        .collect();
     let mut parts = crate::classify::Joins::new(kept.keys().copied());
     for (e, faces) in &at {
-        if lines.contains_key(e) {
+        if lines.contains_key(e) || own_lines.contains(e) {
             continue;
         }
         if let Some((&first, rest)) = faces.split_first() {
@@ -735,7 +745,7 @@ pub(crate) fn sole_links(
     // perf: the radial order of each touch line's fins, only where a line parts the
     // pieces and three or more of its fins are kept.
     let zone = ops.a.resolution().zone().mm();
-    for &e in lines.keys() {
+    for &e in lines.keys().chain(&own_lines) {
         // A crevice's line inside both walls has no fins yet: no sector to join.
         let Some(edge) = m.draft.edge(e).filter(|x| x.fins().len() > 0) else {
             continue;
@@ -765,6 +775,35 @@ pub(crate) fn sole_links(
         }
     }
     Ok(parted(&mut parts))
+}
+
+/// Whether the draft edge `e` is one operand's own line between two of its solid regions:
+/// its fins are pieces of faces of one operand that bound two of its solid regions (only
+/// lines and points join two solid regions of one body). Its work is one look at the edge's
+/// fins.
+fn own_line(
+    ops: Operands<'_>,
+    owner: &BTreeMap<FaceId, Owner>,
+    m: &crate::imprint::Imprint,
+    e: scx_brep::EdgeId,
+) -> bool {
+    let Some(edge) = m.draft.edge(e) else {
+        return false;
+    };
+    let mut regions: BTreeSet<(bool, scx_brep::RegionId)> = BTreeSet::new();
+    for fin in edge.fins() {
+        let Some(&(side, of)) = owner.get(&fin.face) else {
+            return false;
+        };
+        let Some(r) = crate::rejoin::solid_of(ops.of(side), of) else {
+            return false;
+        };
+        regions.insert((side == Side::B, r));
+    }
+    let one_side = regions
+        .iter()
+        .all(|&(b, _)| Some(b) == regions.first().map(|x| x.0));
+    one_side && regions.len() == 2
 }
 
 /// Drops from `ff` each edge stage 4 read as lying on a face of the other side where that

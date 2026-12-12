@@ -736,3 +736,128 @@ fn a_block_on_one_of_two_pins_keeps_their_line() {
         contract(&body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
     }
 }
+
+/// A pin of radius 0.07 standing in a block's bottom at `[1.5, y]`, from `z` up by `h`.
+fn pin_at(y: f64, z: f64, h: f64, doc: Document) -> Brep {
+    made::cylinder(
+        &frame([1.5, y, z]),
+        Length::from_mm(0.07),
+        Length::from_mm(h),
+        &doc,
+    )
+    .unwrap()
+    .body
+}
+
+/// Two pins standing through a block's bottom, apart, and a third hanging below the block
+/// between them, touching each along a line (walls `g` apart): the block joins the two
+/// standing pins, but nothing joins the hanging one to them but the lines, so the union keeps
+/// both as edges of four fins (two solids, D5) in every order (crevice-review-2 FIX 1). On
+/// PF3407 as first built, the pins united first and then the block closed one line and kept
+/// the other (one solid, Full failing): the first part's own four-fin edge was read as
+/// joining the hanging pin to the rest.
+#[test]
+fn a_pin_below_a_block_touching_two_pins_in_it_keeps_both_lines_in_every_order() {
+    let doc = Document::default();
+    let (pi, r) = (core::f64::consts::PI, 0.07);
+    for g in [0.0, 5e-6] {
+        let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+        let p1 = pin_at(-2.0 * r - g, -0.14, 0.3, doc);
+        let p3 = pin_at(2.0 * r + g, -0.14, 0.3, doc);
+        let q2 = pin_at(0.0, -0.5, 0.4, doc);
+        let lens = shared_area(r, r, 2.0 * r + g);
+        let want = 16.0 + 0.14 * 2.0 * pi * r * r + 0.4 * pi * r * r - 2.0 * 0.04 * lens;
+        let hung = union(&union(&p1, &q2), &p3);
+        for (what, body) in [
+            ("blk p1 p3 q2", in_turn(&[&blk, &p1, &p3, &q2])),
+            ("blk p1 q2 p3", in_turn(&[&blk, &p1, &q2, &p3])),
+            ("((p1 u q2) u p3) u blk", union(&hung, &blk)),
+            ("blk u ((p1 u q2) u p3)", union(&blk, &hung)),
+        ] {
+            let what = format!("g {g:e} {what}");
+            assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{what}");
+            assert_eq!(
+                body.edges().filter(|e| e.fins().len() == 4).count(),
+                2,
+                "{what}"
+            );
+            assert!(body.removed().is_empty(), "{what}: {:?}", body.removed());
+            contract(&body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let got = volume(&body);
+            assert!(
+                (got - want).abs() <= 1e-9 * want,
+                "{what}: volume {got} against {want}"
+            );
+        }
+    }
+}
+
+/// Three pins in a row standing through a block's bottom, each touching the next (walls `g`
+/// apart), united first (two lines, three solids) and then with the block: both crevices
+/// close, one solid, Full clean, as the block-first order (crevice-review-2 FIX 2). The middle
+/// pin's wall, split along both lines, is one face again in its part, so each line lies
+/// inside a face or on its seam, as a pin's own; split, neither mouth lay on one face and the
+/// union kept both four-fin edges.
+#[test]
+fn three_pins_in_a_row_united_first_then_their_block_close_both_crevices() {
+    let doc = Document::default();
+    let (pi, r) = (core::f64::consts::PI, 0.07);
+    for g in [0.0, 5e-6] {
+        let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+        let p1 = pin_at(-2.0 * r - g, -0.14, 0.3, doc);
+        let p2 = pin_at(0.0, -0.14, 0.3, doc);
+        let p3 = pin_at(2.0 * r + g, -0.14, 0.3, doc);
+        let want = 16.0 + 0.14 * (3.0 * pi * r * r - 2.0 * shared_area(r, r, 2.0 * r + g));
+        let p13 = union(&p1, &p3);
+        for (what, body) in [
+            ("blk p1 p2 p3", in_turn(&[&blk, &p1, &p2, &p3])),
+            (
+                "((p1 u p2) u p3) u blk",
+                union(&union(&union(&p1, &p2), &p3), &blk),
+            ),
+            (
+                "blk u ((p1 u p2) u p3)",
+                union(&blk, &union(&union(&p1, &p2), &p3)),
+            ),
+            (
+                "(p1 u (p2 u p3)) u blk",
+                union(&union(&p1, &union(&p2, &p3)), &blk),
+            ),
+            ("((p1 u p3) u p2) u blk", union(&union(&p13, &p2), &blk)),
+        ] {
+            assert_joined(&body, want, &format!("g {g:e} {what}"));
+        }
+    }
+}
+
+/// An operand that carries closed crevices of its own (two pins in a small block, a third
+/// pin touching the second, free: D5) taken apart for a union with a block over all three
+/// pins: its records come once in the result, as when its first part and the block come in
+/// turn (crevice-review-2 FIX 3; PF3407 as first built listed them again with every part).
+#[test]
+fn an_operand_taken_apart_carries_its_records_once() {
+    let doc = Document::default();
+    let r = 0.07;
+    let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+    let s = slab([1.0, -0.5, -0.5], [1.0, 1.0, 0.1], doc);
+    let x = in_turn(&[
+        &s,
+        &pin_at(-r, -0.6, 0.76, doc),
+        &pin_at(r, -0.6, 0.76, doc),
+    ]);
+    let p3 = pin_at(3.0 * r, -0.14, 0.3, doc);
+    let a = union(&x, &p3);
+    assert_eq!(a.regions().filter(|r| r.is_solid()).count(), 2);
+    let turn = in_turn(&[&x, &blk, &p3]);
+    let bound = |b: &Brep| b.removed().iter().map(|r| r.bound).sum::<f64>();
+    for (what, body) in [("A u blk", union(&a, &blk)), ("blk u A", union(&blk, &a))] {
+        assert_joined(&body, volume(&turn), what);
+        assert_eq!(body.removed().len(), turn.removed().len(), "{what}");
+        assert!(
+            (bound(&body) - bound(&turn)).abs() <= 1e-3 * bound(&turn),
+            "{what}: bound {} against {}",
+            bound(&body),
+            bound(&turn)
+        );
+    }
+}
