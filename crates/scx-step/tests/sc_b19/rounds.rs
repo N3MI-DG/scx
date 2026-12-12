@@ -254,6 +254,30 @@ fn a_tube_with_a_fitted_edge_across_its_closed_splines_start_full_check_decides(
     }
 }
 
+/// The same tubes under `Proofs::Sample` (row `PF3509`): the pin's sampled edge/face gap
+/// decides what the certified search leaves at its allowance, each such edge listed owing
+/// `EdgeFaceGap`; the tube whose faces lie across the knots' start (first 6) is decided by the
+/// search alone and owes nothing.
+#[test]
+fn a_tube_with_a_fitted_edge_across_its_closed_splines_start_sampled_full_check_decides() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::cert::{Owed, Proofs};
+    for first in [6, 0] {
+        let what = format!("first {first}");
+        let (text, _) = tube_with_fitted_edge_step(first);
+        let imp = read_text(&text);
+        let b = the_body(&imp, SolidOrSheet::Solid, &what);
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let r = scx_check::check(&b.body, &mut cx, Scope::Full).unwrap();
+        assert!(r.is_clean() && r.class == Class::Solid, "{what}: {r:?}");
+        let sampled = r.unchecked.iter().any(|(_, o)| *o == Owed::EdgeFaceGap);
+        assert_eq!(sampled, first == 0, "{what}: {:?}", r.unchecked);
+    }
+}
+
 /// SolidCraft `an_edge_over_a_spheres_pole_is_split_there`: a spherical triangle (radius 0.5)
 /// whose edge runs from the equator over the sphere's pole to a vertex 1.8 degrees past it, as a
 /// corner ball meets its rounds. On the sphere's parameters the pole is a line where that edge's
