@@ -97791,3 +97791,43 @@ union, `Unsupported(Nurbs { site: AfterFoot })`.
   holds an end and one root and no turn.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's I-F refusals
   are refusals, not wrong results).
+
+## PF3422 notch-back-2 as built (12-12): a mitre's leave past the other edge's far end is no overflow
+
+**Cause.** The disk-notched pin with its uprights rounded: each arc side's closed-form torus round runs on past the
+back's vertex by the reach past an open end, follows the arc's circle under the back, past the whole back, and leaves
+the top across the rim on the notch's far side. The plan read that as a rail leaving partway, the crease trim was
+entered with it and refused `Corner` at the rim's three-round vertex. Main refused 17 of the notch sweep's 180 cases
+this way (widths 0.04 and 0.06, backs 0.43 to 0.48); the pin builds them.
+
+**The pin's decision.** `RailsFitTheirFaces` (`fillet_solver/p5/rails_fit.rs`) never takes a rail leaving past an end
+of its edge for an overflow (`leaves_past_an_end`: across the side edge there, or beyond the end's cross section by
+`beyond_end_section`): the corner there trims it. scx reads the leaves past a join on purpose (the crease trim builds
+rounds that meet from them: #871's window corners, a tip both rounds cross), so the pin's rule is not taken whole.
+Ported for the mitre turn only, beside PF2594's swept turn (`insert::swept_short`): a leave of a rail is dropped where
+(1) it lies past the vertex section (`past_the_section`), (2) wholly past the crossing of the two rounds' rails on
+their shared support (`trace::rails_cross`, which now reads a closed-form run by its rail's run; `geom::turn_stations`
+keeps taking net stations from two marched runs only), (3) past the section through the *other* edge's far end
+(the corner there is not this rail's), and (4) not across the edge of a round whose own rail leaves across this
+round's edge (two rounds meeting at a tip: pt-35517a2c, pt-a71d110a, the crease trim's). Without (3), #871's R1
+mitre and pt-9ef9bb24 refused `TooLarge`; without (4) pt-35517a2c and pt-a71d110a landed worse. No distance cut.
+
+**Tried and dropped.** The pin's `beyond_end_section` read on the other edge (its foot test) answers `None` for a foot
+outside the interval in scx's port (`plan::beyond_end_section`'s inversion is not clamped as the pin's drop is);
+clamping it there failed at least 14 scx-blend tests (hell_chamfer, basin_walls, #871): left as is (test-gaps line).
+
+**Moved.** Notch sweep (w 0.04/0.06/0.09, backs 0.40-0.48, r 0.03/0.05/0.07, mitre and auto): 148 built on main,
+165 here, 0 built->refused; all 17 new builds Full-clean (19 or 21 faces). Back 0.46 w 0.06 r 0.07 removes
+0.003360431712 (pin 0.003360437930), 0.465 0.003341671967 (pin 0.003341678390), 0.47 0.003323385171 (pin
+0.003323391812). Still refused (as main): w 0.09 at 0.445 r 0.05, 0.465 r 0.03, 0.475/0.48 r 0.07 (`Leaves` on the
+back's chain, end 0), and 0.47-0.48 `Off`/`Corner` at the upright: not this cause.
+
+**Costs** (instructions:u, best of 3, one core, test profile with debug assertions on, op = run minus load-only):
+back 0.46 mitre 2.048e9, auto 2.049e9; back 0.47 mitre 2.058e9, auto 2.121e9. Pin op 4.857e9 and 5.196e9: 0.42x.
+Main refuses these cases. Added work: one `rails_cross` Newton solve and a few dot products per leave past a mitre
+turn's vertex section (not measured over the corpora; per gate batch by the coordinator).
+
+**Tests.** New: `a_disk_notch_rounded_past_its_arc_sides_reach_builds_as_the_pin` (backs 0.46, 0.465, 0.47, mitre and
+auto, Full-clean, 19 faces, within 3e-6 of the pin's removed volume). No test removed. scx-blend whole program 2362
+passed; difftest t_fillets pin_tests_fillets_progress passes.
+- retries: none. slow-downs: as above (not measured over corpora). sampled: none. solidcore bugs: none. pin-shape: none.
