@@ -98,7 +98,21 @@ impl<'a> Cx<'a> {
     /// ([`Proofs::Prove`], the default) rather than deferring them (research 99).
     #[must_use]
     pub const fn proves(&self) -> bool {
-        matches!(self.settings.proofs, Proofs::Prove)
+        self.settings.proofs.proves()
+    }
+
+    /// Whether this operation skips refinement-only proofs ([`Proofs::defers`]: under
+    /// [`Proofs::Defer`] and [`Proofs::Sample`]); the test a deferring site asks.
+    #[must_use]
+    pub const fn defers(&self) -> bool {
+        self.settings.proofs.defers()
+    }
+
+    /// Whether this operation takes the pin's sampled decisions at named sites
+    /// ([`Proofs::samples`]: under [`Proofs::Sample`] only).
+    #[must_use]
+    pub const fn samples(&self) -> bool {
+        self.settings.proofs.samples()
     }
 
     /// The basis of a bound whose refinement-only proof `owed` this operation skipped under
@@ -583,7 +597,7 @@ impl Scratch {
         V: Clone + Weigh + Any + Send + Sync,
     {
         let pass = self.pass;
-        let takes_deferred = matches!(proofs, Proofs::Defer);
+        let takes_deferred = proofs.defers();
         let found = self
             .memo
             .get_mut(&(TypeId::of::<Entry<K, V>>(), key))
@@ -1229,6 +1243,7 @@ mod tests {
         let mut scratch = Scratch::new();
         let mut cx = Cx::new(&doc, &fast, &mut scratch, &stop, &NoTrace);
         assert!(!cx.proves());
+        assert!(cx.defers() && !cx.samples());
         let Memo::Miss(m) = cx.scratch.memo_under::<u8, u64>(1, 1, Proofs::Defer) else {
             panic!("an empty scratch misses");
         };
@@ -1250,6 +1265,11 @@ mod tests {
         };
         assert!(matches!(
             cx.scratch.memo_under::<u8, u64>(1, 1, Proofs::Defer),
+            Memo::Hit(_)
+        ));
+        // A Sample caller defers too (PF3300), so it reads the entry as a Defer caller does.
+        assert!(matches!(
+            cx.scratch.memo_under::<u8, u64>(1, 1, Proofs::Sample),
             Memo::Hit(_)
         ));
         outer.keep(cx.scratch, 6, 1);

@@ -1289,6 +1289,41 @@ fn a_deferred_fit_below_the_floor_stops_after_one_fit() {
     }
 }
 
+/// Row PF3300: until a site samples (PF3301), [`Proofs::Sample`] defers as [`Proofs::Defer`]
+/// does, to the bit and for the same work; and a set stop refuses `Stopped` under every mode
+/// (proof-later-review-1 R9), never a partial or unproved fit.
+#[test]
+fn a_fit_under_sample_is_the_deferred_fit_and_a_stop_stops_every_mode() {
+    use scx_num::cert::Proofs;
+    fn run(src: &impl CurveFn<3>, aim: &FitAim<3>, proofs: Proofs) -> (String, u64) {
+        let mut b = Budget::unlimited();
+        let f = fit_within_under(src, aim, proofs, &mut b, &Stop::new()).unwrap();
+        (format!("{f:?}"), b.used())
+    }
+    let aim = FitAim {
+        within: 1e-6,
+        degree: 3,
+        start: None,
+        end: None,
+    };
+    let circle = analytic(Circle, 0.0, 2.0);
+    let opaque = Opaque(pin_sources().remove(0));
+    assert_eq!(
+        run(&circle, &aim, Proofs::Sample),
+        run(&circle, &aim, Proofs::Defer)
+    );
+    assert_eq!(
+        run(&opaque, &aim, Proofs::Sample),
+        run(&opaque, &aim, Proofs::Defer)
+    );
+    let stop = Stop::new();
+    stop.set();
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let r = fit_within_under(&circle, &aim, proofs, &mut Budget::unlimited(), &stop);
+        assert!(matches!(r, Err(FitError::Stopped(_))), "{proofs:?}: {r:?}");
+    }
+}
+
 /// A source that keeps every parameter it is sampled at (`f64` only).
 struct Taken<'a, S> {
     source: &'a S,

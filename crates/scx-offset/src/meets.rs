@@ -366,9 +366,10 @@ pub(crate) fn meet_surface(
     };
     // Under `Proofs::Defer` the net's bound is the pin's sampled estimate (row PF2827), taken
     // where a certified one would be; under Prove only a certified net is.
-    let taken = match proofs {
-        Proofs::Prove => o.proof().is_certified(),
-        Proofs::Defer => o.proof().is_deferred_within(),
+    let taken = if proofs.defers() {
+        o.proof().is_deferred_within()
+    } else {
+        o.proof().is_certified()
     };
     if !(taken && o.bound() <= aim) {
         return Ok(Meet::No(NetWhy::Uncertified));
@@ -505,7 +506,7 @@ mod tests {
         let zone = body.resolution().zone().mm();
         let distances = BTreeMap::from([(face.id(), d)]);
         let fb = face.uv_box().unwrap();
-        for proofs in [Proofs::Prove, Proofs::Defer] {
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
             let meet = meet_revolved(
                 face,
                 Length::from_mm(d),
@@ -525,7 +526,7 @@ mod tests {
             else {
                 panic!("not the revolved route under {proofs:?}");
             };
-            assert_eq!(*deferred, proofs == Proofs::Defer);
+            assert_eq!(*deferred, proofs.defers());
             if proofs == Proofs::Prove {
                 assert_eq!(meet.fit().unwrap().length().mm(), *bound);
             } else {
@@ -613,7 +614,7 @@ mod tests {
         let zone = body.resolution().zone().mm();
         let d = 0.5;
         let distances = BTreeMap::from([(wall, d)]);
-        for proofs in [Proofs::Prove, Proofs::Defer] {
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
             let meet = meet_surface(
                 face,
                 Length::from_mm(d),
@@ -630,11 +631,12 @@ mod tests {
             else {
                 panic!("not a net under {proofs:?}");
             };
-            assert_eq!(*deferred, proofs == Proofs::Defer);
+            assert_eq!(*deferred, proofs.defers());
             assert!(*bound > 0.0 && *bound <= aim, "{bound:e} against {aim:e}");
-            match proofs {
-                Proofs::Prove => assert_eq!(meet.fit().unwrap().length().mm(), *bound),
-                Proofs::Defer => assert!(meet.fit().is_none(), "a deferred fit is recorded"),
+            if proofs.defers() {
+                assert!(meet.fit().is_none(), "a deferred fit is recorded");
+            } else {
+                assert_eq!(meet.fit().unwrap().length().mm(), *bound);
             }
         }
     }
