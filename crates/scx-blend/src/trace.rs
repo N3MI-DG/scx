@@ -3666,8 +3666,11 @@ fn run<R: Reach>(
             law_held(l, tb, lims[1], 0.5 * low),
         ];
     }
+    // the trace's run past each end, as far as `lims` take it: how far the round, cut by an
+    // end face, may take a face past the edge's vertex there (row `PF3272`, [`rest::rests`])
+    let runs_to = lims.map(|t| spine.jet::<0>(t, Approach::Above).point);
     if law.is_none()
-        && let Some(k) = rest::rests(&tracer, &reading, nears, rims, budget, stop)?
+        && let Some(k) = rest::rests(&tracer, &reading, nears, rims, runs_to, budget, stop)?
         && let Some(face) = reading.faces.get(k)
     {
         return Err(TraceError::StartsOutside {

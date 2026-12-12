@@ -93889,6 +93889,88 @@ kronrod call hits its 100 000 pieces. 1e-9 builds 6654.856662062528 at 202 turns
 Tests: `scx-make` `long_coil.rs` (40.3 and 202.3 turns: testkit invariants and the Full check
 clean, a solid). The 202.3 case takes about 40 s in the test profile.
 
+
+## PF3272 as built, PF3271 checked (12-06, r20-order-1): a notch round as wide as its wall, in every order
+
+- **PF3272.** The 50 x 50 x 20 block notched `x < 10, z > 15`; its floor front edge (FF) rounded at 15.5..20 and
+  the notch's inner edge (IN, concave) at 5, the wall's height. IN alone on the notched body takes the wall whole
+  (`trace::rest`, the wall used up, PF835). With FF first (the joint ask goes so since PF3187, and FF then IN as
+  two calls), FF's rail cuts into the notch's floor (to `y` 0.008 at 15.5), so IN's edge now starts there while the
+  wall runs on to `y` 0 above the FF round's arc: main read the wall as not used up (an arc edge, and vertices
+  past the edge's span), so the round as off it, and the crease trim's concave fill refused (`Unrolled`,
+  `Concave`). IN first built. The fix is in `rest::used_up`: a vertex past the edge's span counts as within it
+  where it lies on the edge's side (within the zone) of the tangent plane, at the edge's vertex there, of every
+  end face at that vertex; an edge that is not a line counts where it is an end face's edge and its enclosure
+  lies within the strip across. A face that runs on behind an end face (PF989's L-shaped face, the stepped
+  front) still is not used up. No retry, no new constant (the zone).
+- **Results** (scx; the pin): joint in either ask order, FF then IN, and IN then FF all build Full-clean
+  45190.355818 (15.5), 44483.234368 (17.5), 43526.902227 (19.9), 43484.566261 (20): the pin's one after the other
+  in either order (45190.355817630, 44483.234367792, 43526.902226623, 43484.566260818). The pin's joint ask
+  refuses `TooLarge` 14.99 at every size. The review's 30-case notch sweep (N10x10, N10x5, N10x15, N20x10; FF at
+  nz + 0.5, the middle, 19.9, 20; IN 2 and 5) is identical to main elsewhere, and so is the PF3271 sweep below.
+  IN above the wall (5.001, 5.1) still refuses the joint (as the pin does at 5.001, `TooLarge` 4.99); there the
+  two one-after-the-other orders differ on both kernels at FF20 + IN5.1 in scx (43437.088 vs 43495.090), not
+  touched here.
+- **PF3271** (no code change). N10 FF 20 + 1e-6 + TFhi8 and N15 FF 20 + 1e-6 + TFhi5 / TFhi8 refuse
+  `PastSideEdge` (fits 6.67 / 4.0) on main and the branch; FF then TFhi as two calls refuses the same way at 20,
+  20 + 1e-6 and 20.1. The pin refuses all of these `NoRoom` (joint and one after the other, at 20 and 20 + 1e-6;
+  at 20.1 its joint builds the floor round alone with TFhi dropped, 40753.936594 / 43176.043926, and NoRoom for
+  N15 TFhi8). So the refusal is parity, and the one-after-the-other body does not exist: TFhi's round, on the FF
+  round's crease with the top, would end on the notch's wall below the wall's floor edge. scx's joint builds
+  `A ∩ B` at 20 (40310.347065 / 43022.554195 / 42734.086592, PF3185's narrowing) and at 20.1 (PF2798's carry of
+  an edge taken whole: 40271.824547 / 42981.201127 / 42693.931879), and refuses in between, where FF's crease with
+  the top lies within the zone of TFhi (R - H below about sqrt(2 R zone)) so TFhi is not taken whole but kept.
+  `A ∩ B` there is 40310.346681 / 43022.553782 / 42734.086191, continuous with both sides. Whether that band
+  should build `A ∩ B` (TFhi read as taken whole) or the one-after-the-other body (refused) is exactly PF3186's
+  held question (the AND of single rounds vs the sequential body): left for that ruling, not built here.
+- **Tests.** New in `tests/short_edge_mitre.rs`:
+  `a_notch_round_as_wide_as_its_wall_builds_in_every_order_beside_the_floor_round` (FF 15.5 and 20 + IN5, four
+  orders, Full-clean, the pin's volume to 1e-6). No test removed. The scx-blend `short_edge_mitre` and
+  `over_ledge` files pass.
+- **Cost** (instructions:u, op only, best of 3, one core, test profile; the pin release, one call per process,
+  op minus load). Built: FF15.5 + IN5 branch 966 M, pin (one after the other, its joint refuses) 877 M; FF20 +
+  IN5 branch 2444 M, pin 153 M. The FF20 cost is the existing route's: FF20 + IN4.999, built the same on main
+  and the branch, is 2328 M against the pin's 162 M (FF15.5 + IN4.999: 859 M, pin 852 M). Main refused the two
+  PF3272 cases at 91 M / 161 M. Refused (PF3271, main / branch / the pin's NoRoom): N10 FF20+1e-6 + TFhi8 73 / 73 /
+  367 M, N15 + TFhi5 143 / 143 / 379 M, N15 + TFhi8 73 / 73 / 90 M. Unchanged built case N10 FF19.9 + IN2: 1307 M
+  on both.
+- sampled: none. retries: none (the reading is decided before the trace from the body). slow-downs: the
+  used-up reading now reads the end faces at the edge's vertices (and one inversion per curved end face) only
+  where a face edge is not a line or a vertex lies past the span; FF20 + notch round is 14-15x the pin on main
+  already (not this change). solidcore bugs: none (the pin's joint refusal is a refusal, not a wrong body).
+  pin-shape: none. Ledger: no pin function (scx's PF835 reading).
+
+## PF3272 review fixes (12-06, r20-order-2): a face past the span is the round's only as far as the trace runs on
+
+- **The regression** (order-review-1). A prism along `x` (0..40) over the profile (16,0), (23,0), (23,10), (16,52)
+  ("spans") or (16,0), (23,0), (23,10), (20,29), (16.2,52), (16,52) ("short") in (`y`, `z`), its front edge
+  (`x` 0, `y` 23, `z` 0..10) rounded at 7, the front face's width there. The front face runs 42 past the edge's
+  span, and its far vertices lie on the slanted end face's plane or on the edge's side of it, so PF3272's first
+  reading took the face as used up; the round's end there is square to the edge (the region does not run on
+  through the slanted face), the face above `z` 10 stays, and Full failed `EdgesOverlap` on it at (0,16,0)-(0,16,10).
+- **The fix** (`trace::rest::used_up`). The trace runs on past each end only as far as its limits (`lims`: the
+  WR-609 reach `2 d + r`, a join's or an arc's closing limit), which `run` now passes to `rests`. A vertex past the
+  span counts only within that run (within the zone), and an end face's edge that is not a line only where its
+  enclosure along `d` lies within it too; beyond that the face is read as main reads it (the round off it, PF835).
+  Derived from the trace's own limits: no new constant, no retry.
+- **Results** (scx; the pin, valid). spans and short at 7 build Full-clean 8574.845100 / 8806.845100, as main and
+  the pin (8 faces [8,16,10] / 10 faces [10,22,14]); 6.999 and 7.001 unchanged. The review's whole probe set
+  (ledge square/steep, lip, lean, nz12/nz18 widenings, R2P/R2S/RV1) is identical to the reviewed branch except the
+  two cases, which now match main. A sweep of the slanted top vertex (16, Z), Z 12..52 at 6.999 / 7 / 7.001, is
+  identical to main on every case. There the pin differs from main (not this change, not touched): Z 12..20 the
+  same volumes; Z 25 and 30 the pin fails (`CalcFilletIntSideFace`); Z 30.9..40 the pin builds 8 faces with less
+  taken (Z 35: 6143.004526 against scx's 6136.124517, 6 faces) and refuses 7.001; Z 52 the same.
+  PF3272's own test and the scx-blend `short_edge_mitre` file pass; t_rig fillets (`SCX_RIG_ONLY=fillets/`) passes.
+- **Tests.** New in `tests/short_edge_mitre.rs`:
+  `a_ledge_round_as_wide_as_its_face_beside_a_slanted_end_face_leaves_the_face_above` (spans and short at 7,
+  Full-clean, the pin's volume to 1e-6: the prism less the round's corner, 10 long). No test removed.
+- **Cost** (instructions:u, op only, best of 3, one core, test profile with debug assertions off; the pin release,
+  one call per process, op minus load): spans main 20.38 M, reviewed branch 64.37 M, fix 20.39 M, pin 135.3 M;
+  short main 20.53 M, branch 64.73 M, fix 20.54 M, pin 150.9 M (fix vs main +0.03%, noise). The PF3272 notch cases were not re-measured (the
+  change adds two comparisons per face vertex and two box spreads per curved face edge, on the used-up reading only).
+- sampled: none. retries: none. slow-downs: none measured (above); the added work is the arithmetic named above.
+  solidcore bugs: none (the pin's failures at Z 25/30 are refusals; its Z 30.9..40 bodies differ from scx's, both
+  valid, pre-existing on main, not judged here). pin-shape: none. Ledger: no pin function (scx's PF835 reading).
 ## PF3341 as built (12-12, area-defer-shell-1): a Defer check lists a face's skipped fit proof
 
 SolidCraft's shell of its moved Form (box form 160 x 40 x 40, segments [4, 1, 1], committed
