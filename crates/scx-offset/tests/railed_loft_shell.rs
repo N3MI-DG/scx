@@ -51,8 +51,11 @@ fn pin_loft(doc: Document) -> Brep {
 
 /// Every face of `b` meshes under its proved bounds: at a hundredth of its size (1 mm here,
 /// SolidCraft's check that every face meshes), chord alone and under a smallest angle of
-/// 0.35 rad, and at a hundredth of a millimetre under that angle (row PF3190).
-fn meshes_whole(b: &Brep) {
+/// 0.35 rad, and at a hundredth of a millimetre under that angle (row PF3190). A face whose
+/// shaping searched a grid of starts for a point (row PF3493) is marked sampled. The stats of
+/// the three plans.
+fn meshes_whole(b: &Brep) -> Vec<scx_tess::PlanStats> {
+    let mut all = Vec::new();
     let size = scx_tess::extent(b);
     for (chord, least) in [(1.0, None), (1.0, Some(0.35)), (0.01, Some(0.35))] {
         let mut spec = MeshTolerance::chord(chord)
@@ -61,7 +64,7 @@ fn meshes_whole(b: &Brep) {
         if let Some(a) = least {
             spec = spec.with_min_angle(a).unwrap();
         }
-        let (plan, _) = scx_tess::display_plan(
+        let (plan, stats) = scx_tess::display_plan(
             b,
             &spec,
             Proofs::Prove,
@@ -74,7 +77,14 @@ fn meshes_whole(b: &Brep) {
             "chord {chord}, angle {least:?}: {:?}",
             plan.unmeshed
         );
+        assert!(
+            stats.searched.is_empty() || stats.owed.is_some(),
+            "chord {chord}, angle {least:?}: {:?} searched, not marked",
+            stats.searched
+        );
+        all.push(stats);
     }
+    all
 }
 
 fn vol(b: &Brep) -> Estimate {
@@ -121,7 +131,14 @@ fn a_railed_loft_shells_two_millimetres_with_its_top_open() {
     assert_eq!(made.faces().count(), 19);
     let found = scx_check::check(&made, &mut PlainCx::new().cx(&doc), Scope::Import).unwrap();
     assert!(found.is_clean(), "{found:?}");
-    meshes_whole(&made);
+    // At a hundredth of a millimetre the shaping's circumcentres on two wall faces are not
+    // found from their triangles' guesses: the grid search finds them (row PF3493, the pin's
+    // `project_with`), and those faces are shaped to the angle (main left them at 0.196 rad),
+    // marked sampled.
+    let fine = meshes_whole(&made).pop().unwrap();
+    assert!(fine.unshaped.is_empty(), "{:?}", fine.unshaped);
+    assert!(!fine.searched.is_empty());
+    assert_eq!(fine.owed, Some(scx_num::cert::Owed::UvGridStart));
     let shell_area = area(
         &made,
         RelAccuracy::new(1e-4).unwrap(),
