@@ -83,8 +83,8 @@ use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::fit::{
-    CLOSE, Certified, CurveFn, Ended, FitAim, FitError, Fitted, MAX_CONTROL_POINTS, SpanBound,
-    SpanCertificate, fit_within_by, fit_within_most_by,
+    CLOSE, Certified, CurveFn, Ended, FitAim, FitError, Fitted, SpanBound, SpanCertificate,
+    fit_within_by, fit_within_most_by,
 };
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
@@ -599,8 +599,14 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
 ///
 /// Kinks within [`KINK_ROOM`] of the interval's width of an end or of the last one kept are
 /// dropped. Where a piece's end points differ (a source whose point at a parameter is not the
-/// same bits twice), or the pieces would need more control points than one fit may have, the
-/// whole interval is fitted at once instead.
+/// same bits twice), the whole interval is fitted at once instead.
+///
+/// [`MAX_CONTROL_POINTS`](scx_nurbs::fit::MAX_CONTROL_POINTS) caps each piece's search (the pin's `most`), not the joined curve:
+/// an edge of more kinks than that cap's spans (a rational spline of 1,728 cubic spans, each
+/// joint a kink, row PF3096) takes one piece a span, as SMLib's trim takes one Bezier piece
+/// a span of the edge, where one search over the whole interval would halve towards a knot
+/// at every kink and stop at the cap. The pieces are joined pairwise, neighbours first, so
+/// the join copies each control point about `log2(pieces)` times, not once per piece.
 fn fit_by_pieces<S: CurveFn<2>>(
     source: &S,
     may: bool,
@@ -631,10 +637,10 @@ fn fit_by_pieces<S: CurveFn<2>>(
         }
     }
     ends.push(hi);
-    if ends.len() == 2 || (ends.len() - 1) * (aim.degree + 1) > MAX_CONTROL_POINTS {
+    if ends.len() == 2 {
         return fit_within_by(source, aim, gap, budget, stop);
     }
-    let mut whole: Option<Fitted<2>> = None;
+    let mut fits: Vec<Fitted<2>> = Vec::with_capacity(ends.len() - 1);
     for w in ends.windows(2) {
         let &[a, b] = w else {
             continue;
@@ -654,37 +660,50 @@ fn fit_by_pieces<S: CurveFn<2>>(
                 .filter(|&t| a < t && t < b)
                 .collect(),
         };
-        let fit = fit_within_by(&piece, aim, gap, budget, stop)?;
-        whole = Some(match whole {
-            None => fit,
-            Some(last) => {
-                let Ok(curve) = last.curve.joined(&fit.curve, 0.0) else {
-                    return fit_within_by(source, aim, gap, budget, stop);
-                };
-                let ended = if last.ended != Ended::Within {
-                    last.ended
-                } else if curve.points().len() > MAX_CONTROL_POINTS {
-                    Ended::Cap
-                } else {
-                    fit.ended
-                };
-                let mut spans = last.spans;
-                spans.extend(fit.spans);
-                Fitted {
-                    curve,
-                    spans,
-                    bound: last.bound.max(fit.bound),
-                    fits: last.fits + fit.fits,
-                    start: None,
-                    end: None,
-                    ended,
-                    deferred: last.deferred.or(fit.deferred),
-                }
-            }
-        });
+        fits.push(fit_within_by(&piece, aim, gap, budget, stop)?);
     }
-    whole.ok_or(PcurveFitError::Defect {
+    // Neighbours joined pairwise, round after round, until one curve is left.
+    while fits.len() > 1 {
+        let mut next = Vec::with_capacity(fits.len().div_ceil(2));
+        let mut rest = fits.into_iter();
+        while let Some(first) = rest.next() {
+            let Some(second) = rest.next() else {
+                next.push(first);
+                break;
+            };
+            let Some(both) = joined(first, second) else {
+                return fit_within_by(source, aim, gap, budget, stop);
+            };
+            next.push(both);
+        }
+        fits = next;
+    }
+    fits.pop().ok_or(PcurveFitError::Defect {
         reason: "an interval has at least one piece",
+    })
+}
+
+/// The fit of two neighbouring pieces, `first` then `second`, joined end to end (C0 at the
+/// joint): `None` where their end points differ. It ends as the first piece that does not
+/// end [`Ended::Within`] does, else as `second`.
+fn joined(first: Fitted<2>, second: Fitted<2>) -> Option<Fitted<2>> {
+    let curve = first.curve.joined(&second.curve, 0.0).ok()?;
+    let ended = if first.ended == Ended::Within {
+        second.ended
+    } else {
+        first.ended
+    };
+    let mut spans = first.spans;
+    spans.extend(second.spans);
+    Some(Fitted {
+        curve,
+        spans,
+        bound: first.bound.max(second.bound),
+        fits: first.fits + second.fits,
+        start: None,
+        end: None,
+        ended,
+        deferred: first.deferred.or(second.deferred),
     })
 }
 

@@ -356,6 +356,19 @@
 //! spheres before anything is asked; a pair of one frame, or of two spheres apart by more than
 //! the reach, is asked as before.
 //!
+//! **One NURBS surface** (row `PF3097`). Two faces whose surfaces are equal, a pair the
+//! closed forms do not answer (two faces of one NURBS lid split by a spline edge), lie on one
+//! surface in one parameterization: every point of one face's uv box is the same point of
+//! the other surface at the same uv. The general intersector, asked such a pair, finds a
+//! contact of every order along it and refuses (`DegenerateForm`). So the pair is read by the
+//! coincident rule above with the faces' common uv box as the shared piece (on both faces,
+//! the same polygon), and nothing is traced: each face's boundary that the pair does not
+//! share is scored against the other face's `sd`, so a face reaching into the other crosses
+//! it, and two faces that only share an edge are clean. Decided from the surfaces before
+//! anything is asked. Where the surface crosses itself between the two faces' regions, the
+//! pair is as clean as one face over both regions would be: a face's self-intersection is
+//! not asked here (crate doc).
+//!
 //! **Tied folds on one surface** (row `PF2464`). A shared edge whose fold ties says only
 //! that the classifier cannot tell which face lies where near it. Where the closed forms
 //! prove the two surfaces one surface with width at the pair's reach (two planes closer
@@ -1114,6 +1127,23 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
     }
 }
 
+/// The piece two faces of one surface in one parameterization share (module doc, "One NURBS
+/// surface"): their uv boxes' common box, the same polygon on both; none where the boxes do
+/// not meet.
+fn one_surface_overlap(ea: Extent2d, eb: Extent2d) -> Vec<analytic::Overlap> {
+    ea.intersect(eb)
+        .map(|e| {
+            let (lo, hi) = (e.min(), e.max());
+            let poly = vec![lo, Point2::new(hi.x, lo.y), hi, Point2::new(lo.x, hi.y)];
+            analytic::Overlap {
+                on_a: poly.clone(),
+                on_b: poly,
+            }
+        })
+        .into_iter()
+        .collect()
+}
+
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
 /// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face
 /// and by whether it is read on a procedural face's definition (the bands, module doc,
@@ -1330,6 +1360,10 @@ fn pair<'b>(
             Closed::Solved(x) => Some(x),
             _ => None,
         }
+    } else if a.surface() == b.surface() {
+        // One surface in one parameterization (module doc, "One NURBS surface"): the faces
+        // share every point of both their uv boxes, and nothing else is asked.
+        Some(Intersection::Coincident(one_surface_overlap(ea, eb)))
     } else {
         None
     };
