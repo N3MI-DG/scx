@@ -200,46 +200,60 @@ pub(super) fn takes(
     }))
 }
 
-/// Whether closed `path`, swept with `profile` placed in `plane`, has a bend the profile
-/// reaches past the axis of by more than the walls' corner band, and every such bend joins its
-/// neighbours on both sides with no corner (the closing joint counted, the walls' G1 rule): the
-/// bends module `cornered` sweeps this way run by run round a closed path with corners
-/// (PF3072). A bend next to a corner is left to the walls, which refuse it
-/// ([`Refusal::TightArc`]): there the corner's mitre cutters bite into its sides, and the
-/// union loses what they take (SolidCraft's `cornered` too: a semicircle of radius 2 closed by
-/// its diameter, a bar 3 each side, builds 32.684 against the swept 30 + 12.5 pi).
+/// Whether `path`, swept with `profile` placed in `plane`, has a bend the profile reaches past
+/// the axis of by more than the walls' corner band: round a closed path with corners, module
+/// `cornered` sweeps such a path run by run, each run reaching a bend this way (PF3072),
+/// with straight leads past its cut corners, so a bend next to a corner is smooth to its
+/// lead (PF3357). Each such run is cut by its leads' parts past the mitres alone
+/// (`cornered`'s lead cutters): a box there bites into the bend's sides, and the union
+/// loses what it takes (SolidCraft's `cornered` too: a semicircle of radius 2 closed by its
+/// diameter, a bar 3 each side, builds 32.684 against the swept 30 + 12.5 pi).
 ///
 /// # Errors
 ///
 /// A [`Defect`] when a station does not place.
-pub(super) fn reaches_between_smooth_joints(
+pub(super) fn reaches_a_bend(
     profile: &Region,
     plane: &Frame,
     path: &Path,
     zone: f64,
 ) -> Result<bool, MakeError> {
-    let corners: Vec<bool> = path.joints().map(|(_, _, c)| c.is_some()).collect();
     if path
         .joints()
         .any(|(p, _, _)| matches!(p, Piece::Helix { .. }))
     {
         return Ok(false);
     }
-    let bends = reached(profile, plane, path, zone)?;
-    let n = corners.len();
-    let closes_smoothly = closing_smooth(path);
-    let smooth = |k: usize| {
-        if k == 0 || k == n {
-            closes_smoothly
-        } else {
-            corners.get(k).is_some_and(|c| !c)
-        }
-    };
-    Ok(bends.iter().any(Option::is_some)
-        && bends
-            .iter()
-            .enumerate()
-            .all(|(i, b)| b.is_none() || (smooth(i) && smooth(i + 1))))
+    Ok(reached(profile, plane, path, zone)?
+        .iter()
+        .any(Option::is_some))
+}
+
+/// [`Refusal::TightArc`] at the first bend of `path` the profile placed in `plane` reaches
+/// past the axis of (as the walls refuse it), for a route that takes this way but cannot be
+/// cut whole (module `cornered`'s leads that would take each other's kept parts).
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place, or when no bend is reached.
+pub(super) fn tight(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<MakeError, MakeError> {
+    reached(profile, plane, path, zone)?
+        .into_iter()
+        .flatten()
+        .next()
+        .map(|b| {
+            MakeError::Refused(Refusal::TightArc {
+                piece: b.piece,
+                radius: b.radius,
+                reach: b.reach,
+            })
+        })
+        .ok_or(MakeError::Defect(Defect::Interval))
 }
 
 /// Whether closed `path` goes on smoothly through its start: the tangents at its end and its

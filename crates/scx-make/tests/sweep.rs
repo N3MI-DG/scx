@@ -2447,29 +2447,160 @@ fn a_closed_path_with_corners_and_a_bend_past_its_centre_is_swept_in_smooth_runs
     }
 }
 
-/// The same rule's other side: a bend next to a corner is left to the walls. The semicircle
-/// of radius 2 closed by its diameter, a bar 3 each side, from either start and both ways
-/// round, is refused [`Refusal::TightArc`] as before: cut at its corners, the mitre cutters
-/// bite into the bend's sides and the union loses what they take (SolidCraft builds 32.684
-/// against the swept 30 + 12.5 pi; docs/12 `sweep-bend-at-corner-cut-short`).
-#[test]
-fn a_closed_path_with_a_bend_past_its_centre_next_to_a_corner_is_refused() {
+/// The semicircle of radius 2 about `(2, 0, 0)` from the origin to `(4, 0, 0)` on legs of
+/// `legs` down, closed by `base` (the points after `(4, 0, -legs)` back to `(0, 0, -legs)`):
+/// the D with legs (sweep-review-2 F3). No legs and the straight base: the D (PF3357).
+fn d_with_legs(legs: f64, base: &[Point3]) -> Vec<Piece> {
     let semi = Piece::Arc {
         centre: p3(2.0, 0.0, 0.0),
         axis: unit(0.0, 1.0, 0.0),
         start: Point3::ORIGIN,
         angle: PI,
     };
-    let d = vec![semi, line(p3(4.0, 0.0, 0.0), Point3::ORIGIN)];
-    for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
-        for k in 0..round.len() {
-            let mut pieces = round.clone();
-            pieces.rotate_left(k);
-            let e = refusal(&[across(3.0, 1.0)], &at_start(&pieces), &pieces);
-            assert!(
-                matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
-                "{way}, from piece {k}: {e:?}"
-            );
+    let (foot_l, foot_r) = (p3(0.0, 0.0, -legs), p3(4.0, 0.0, -legs));
+    let mut pieces = Vec::new();
+    if legs > 0.0 {
+        pieces.push(line(foot_l, Point3::ORIGIN));
+    }
+    pieces.push(semi);
+    if legs > 0.0 {
+        pieces.push(line(p3(4.0, 0.0, 0.0), foot_r));
+    }
+    let mut at = foot_r;
+    for &b in base.iter().chain(core::iter::once(&foot_l)) {
+        pieces.push(line(at, b));
+        at = b;
+    }
+    pieces
+}
+
+/// sweep-review-2 F3 and PF3357: a bar `w` each side (past the bend's centre, `w > 2`) round
+/// a closed path whose smooth run holding the bend starts and ends at the two corners of
+/// one short piece whose mitres meet inside the section (the base, 4 long, PF3073). The
+/// body is the path's convex outline offset `w` with mitred corners, filled: `A + w P + w^2
+/// (pi / 2 + sum tan(turn / 2))` over the corners (`A`, `P` the outline's area and
+/// perimeter, the bend turning half way). Exact, one shell and Full-clean from every start
+/// and both ways round. Before, each run's mitre cutter at one corner took what the run
+/// sweeps by the other corner (20.276 short at w 3 for any legs; SolidCraft builds the D
+/// 32.684 against 69.270, docs/12 `sweep-bend-at-corner-cut-short`).
+#[test]
+fn a_closed_path_whose_bend_run_ends_at_both_corners_of_a_short_piece_is_filled() {
+    /// (name, path, sum of tan(turn / 2) at the corners, area, perimeter, bars)
+    type Case = (String, Vec<Piece>, f64, f64, f64, Vec<f64>);
+    let root2 = (2.0_f64).sqrt();
+    let cases: Vec<Case> = {
+        let mut v = Vec::new();
+        for legs in [0.0_f64, 1.0, 6.0] {
+            v.push((
+                format!("legs {legs}"),
+                d_with_legs(legs, &[]),
+                2.0,
+                2.0 * PI + 4.0 * legs,
+                2.0 * PI + 2.0 * legs + 4.0,
+                if legs == 0.0 {
+                    vec![3.0]
+                } else {
+                    vec![2.1, 3.0]
+                },
+            ));
+        }
+        // the V base: (4, -6) to (2, -8) to (0, -6), corners turning 45, 90 and 45 degrees
+        v.push((
+            "V base".into(),
+            d_with_legs(6.0, &[p3(2.0, 0.0, -8.0)]),
+            // tan(pi / 8) = sqrt 2 - 1
+            2.0 * (root2 - 1.0) + 1.0,
+            2.0 * PI + 24.0 + 4.0,
+            2.0 * PI + 12.0 + 4.0 * root2,
+            vec![3.0],
+        ));
+        v
+    };
+    for (name, d, tans, area, perimeter, ws) in cases {
+        for w in ws {
+            let want = area + w * perimeter + w * w * (PI / 2.0 + tans);
+            for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+                for k in 0..round.len() {
+                    let mut pieces = round.clone();
+                    pieces.rotate_left(k);
+                    let what = format!("{name}, bar {w}, {way}, from piece {k}");
+                    let m = sweep(
+                        &region(&[across(w, 1.0)]),
+                        &at_start(&pieces),
+                        &path(&pieces),
+                        &PLAIN,
+                        &mut PlainCx::new().cx(&doc()),
+                    )
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_volume(&m.body, want, &what);
+                    assert_full(&m.body, &what);
+                    // one solid: its shell and the outside's
+                    assert_eq!(m.body.shells().len(), 2, "{what}");
+                    assert!(m.faces.start.is_empty() && m.faces.end.is_empty(), "{what}");
+                    assert_eq!(m.faces.walls.len(), pieces.len(), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// The same D on legs 6 with a bar wider than its base each side (4.1, 4.5): the two leads
+/// of the bend's run come side by side under the base, each cutter reaching the other's
+/// outer corner, which no other run holds. Refused [`Refusal::TightArc`] at the bend, decided
+/// before anything is cut (a body would come out short).
+#[test]
+fn a_bend_run_whose_leads_would_cut_each_others_corners_is_refused() {
+    let d = d_with_legs(6.0, &[]);
+    for w in [4.1, 4.5] {
+        for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+            for k in 0..round.len() {
+                let mut pieces = round.clone();
+                pieces.rotate_left(k);
+                let e = refusal(&[across(w, 1.0)], &at_start(&pieces), &pieces);
+                assert!(
+                    matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
+                    "bar {w}, {way}, from piece {k}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
+/// PF3357's rule on a quarter-circle sector (radius 5, three right corners, every side short
+/// for its mitres), a bar past the arc's centre each side (5.5, 6): the sector's outline
+/// offset with mitred corners, filled, exact and Full-clean from every start both ways.
+#[test]
+fn a_sector_with_a_bend_past_its_centre_between_corners_is_filled() {
+    let quarter = Piece::Arc {
+        centre: Point3::ORIGIN,
+        axis: unit(0.0, -1.0, 0.0),
+        start: p3(5.0, 0.0, 0.0),
+        angle: FRAC_PI_2,
+    };
+    let d = vec![
+        line(Point3::ORIGIN, p3(5.0, 0.0, 0.0)),
+        quarter,
+        line(p3(0.0, 0.0, 5.0), Point3::ORIGIN),
+    ];
+    for w in [5.5_f64, 6.0] {
+        let want = 25.0 * PI / 4.0 + w * (10.0 + 2.5 * PI) + w * w * (3.0 + PI / 4.0);
+        for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+            for k in 0..round.len() {
+                let mut pieces = round.clone();
+                pieces.rotate_left(k);
+                let what = format!("bar {w}, {way}, from piece {k}");
+                let m = sweep(
+                    &region(&[across(w, 1.0)]),
+                    &at_start(&pieces),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_volume(&m.body, want, &what);
+                assert_full(&m.body, &what);
+                assert_eq!(m.body.shells().len(), 2, "{what}");
+            }
         }
     }
 }

@@ -223,9 +223,10 @@ pub(super) fn takes(path: &Path, res: Resolution) -> bool {
 /// Whether closed `path` is swept in its smooth runs, the runs that reach past a bend's axis
 /// swept by module `bent` (PF3072; SolidCraft's `sweep_from_start`, whose `cornered` cuts a
 /// path at every corner and sweeps each run by `swept_run`): the profile placed in `plane`
-/// reaches past an arc piece's axis, each such bend with no corner either side
-/// ([`bent::reaches_between_smooth_joints`]), and the path has a corner, its closing joint
-/// counted ([`bent::closing_smooth`]). Round a closed path without a corner the bends are
+/// reaches past an arc piece's axis ([`bent::reaches_a_bend`]; a bend next to a corner too,
+/// smooth to its lead there, PF3357) and the path has more than one corner, its closing joint
+/// counted ([`bent::closing_smooth`]). Such a run is cut by its leads' parts past the mitres
+/// alone ([`Section::lead_cutter`]). Round a closed path without a corner the bends are
 /// module `bent`'s alone. A path with one corner only would be one run meeting itself at that
 /// corner: left to the walls, which refuse the bend ([`Refusal::TightArc`]).
 fn bent_runs(
@@ -238,7 +239,7 @@ fn bent_runs(
         return Ok(false);
     }
     let corners = path.corners().count() + usize::from(!bent::closing_smooth(path));
-    Ok(corners > 1 && bent::reaches_between_smooth_joints(profile, plane, path, res.zone().mm())?)
+    Ok(corners > 1 && bent::reaches_a_bend(profile, plane, path, res.zone().mm())?)
 }
 
 /// Whether the plain sweep of `profile` placed in `plane` along `path` goes this way: a
@@ -393,6 +394,160 @@ impl Section<'_> {
         ];
         Ok((frame, size))
     }
+
+    /// The part of the cutter box `boxed` ([`Section::cutter`], at the mitre `m` of a run leaving
+    /// along `dir` past it) that the run's lead can reach: what lies past the plane through the
+    /// joint square to `dir` (the lead starts there) and within the section's reach across `dir`
+    /// in the corner's plane, padded as the box is (a twentieth of the span and 1e-3 mm). Its
+    /// frame (`z` the corner's axis, `x` the box's `cut x axis`), its outline in that frame's
+    /// `x, y` plane and its height along `z`.
+    ///
+    /// A run swept by sides (module `bent`) is cut by these, not by the boxes: past its bend's
+    /// axis it sweeps back round near its own corners, and a box at one corner takes what it
+    /// sweeps there (sweep-review-2 F3: the semicircle on legs closed by a base whose mitres
+    /// meet, each box taking the foot of the other leg). The lead's part past the mitre plane
+    /// is all a cut owes: every point of the run itself is a point of the sweep.
+    fn lead_cutter(
+        &self,
+        m: &Mitre,
+        exit: bool,
+        dir: Vec3,
+        lead: f64,
+        boxed: &(Frame, [Length; 3]),
+    ) -> Result<LeadCut, MakeError> {
+        let (normal, axis, _, _) = m.frame()?;
+        let n = if exit { normal } else { -normal };
+        let u = axis;
+        let v = n.cross(u);
+        let (frame, size) = boxed;
+        let rel = frame.origin() - m.at;
+        let (u0, v0) = (rel.dot(u), rel.dot(v));
+        let [du, dv, dn] = size.map(Length::mm);
+        let w = dir
+            .cross(u)
+            .normalized()
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))?
+            .as_vec();
+        let a_lo = -self.reach(m.at, -w);
+        let a_hi = self.reach(m.at, w);
+        let pad = 0.05 * (a_hi - a_lo).max(0.0) + 1e-3;
+        let along = |e: Vec3| (v.dot(e), n.dot(e));
+        let (tv, tn) = along(dir);
+        let (wv, wn) = along(w);
+        let strip = [(wv, wn, -(a_lo - pad)), (-wv, -wn, a_hi + pad)];
+        // the box's face in (v, n), past the square plane and within the strip
+        let mut cut = vec![
+            Point2::new(v0, 0.0),
+            Point2::new(v0 + dv, 0.0),
+            Point2::new(v0 + dv, dn),
+            Point2::new(v0, dn),
+        ];
+        for (a, b, c) in core::iter::once((tv, tn, 0.0)).chain(strip) {
+            cut = clipped(&cut, a, b, c);
+        }
+        // the lead's own bound, `0 <= t <= lead` across the strip, on the mitre's near side
+        let at = |t: f64, a: f64| Point2::new(t * tv + a * wv, t * tn + a * wn);
+        let (lo, hi) = (a_lo - pad, a_hi + pad);
+        let mut kept = vec![
+            at(0.0, lo),
+            at(lead + pad, lo),
+            at(lead + pad, hi),
+            at(0.0, hi),
+        ];
+        kept = clipped(&kept, 0.0, -1.0, 0.0);
+        let frame = Frame::new(m.at + u * u0, u, v).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        Ok(LeadCut {
+            frame,
+            cut,
+            kept,
+            height: du,
+        })
+    }
+}
+
+/// A run's route, frame, way and cutters, decided before any run is swept.
+struct Routed {
+    route: Path,
+    frame: Frame,
+    /// Whether the run is swept by sides (module `bent`) and cut by its leads' cutters.
+    by_sides: bool,
+    boxes: Vec<(Frame, [Length; 3])>,
+    leads_past: Vec<LeadCut>,
+}
+
+/// A lead's cutter ([`Section::lead_cutter`]): in `frame` (`z` the corner's axis), the outline
+/// `cut` takes from the run and the outline `kept` bounding what the lead keeps, each
+/// extruded `height` along `z`.
+struct LeadCut {
+    frame: Frame,
+    cut: Vec<Point2>,
+    kept: Vec<Point2>,
+    height: f64,
+}
+
+/// The convex outline `poly` where `a x + b y + c >= 0` (one Sutherland-Hodgman pass).
+fn clipped(poly: &[Point2], a: f64, b: f64, c: f64) -> Vec<Point2> {
+    let f = |p: &Point2| a * p.x + b * p.y + c;
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for (k, p) in poly.iter().enumerate() {
+        let q = poly.get((k + 1) % poly.len()).copied().unwrap_or(*p);
+        let (fp, fq) = (f(p), f(&q));
+        if fp >= 0.0 {
+            out.push(*p);
+        }
+        if (fp >= 0.0) != (fq >= 0.0) {
+            let t = fp / (fp - fq);
+            out.push(Point2::new(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t));
+        }
+    }
+    out
+}
+
+/// The corners of the prism `outline` (in `frame`'s `x, y` plane) extruded `height` along `z`,
+/// with its face normals and edge directions.
+fn prism(frame: &Frame, outline: &[Point2], height: f64) -> (Vec<Point3>, Vec<Vec3>) {
+    let (x, y, z) = (frame.x().as_vec(), frame.y().as_vec(), frame.z().as_vec());
+    let o = frame.origin();
+    let mut corners = Vec::with_capacity(2 * outline.len());
+    let mut dirs = vec![z];
+    for (k, p) in outline.iter().enumerate() {
+        let q = outline.get((k + 1) % outline.len()).copied().unwrap_or(*p);
+        let e = x * (q.x - p.x) + y * (q.y - p.y);
+        dirs.push(e);
+        dirs.push(e.cross(z));
+        let at = o + x * p.x + y * p.y;
+        corners.extend([at, at + z * height]);
+    }
+    (corners, dirs)
+}
+
+/// Whether the two convex prisms share no volume: some axis (a face normal of either, or the
+/// cross of an edge of each) on which their corners' spans are apart by more than `zone`
+/// (separating axes; exact for convex bodies, a gap within the zone counted as shared).
+fn prisms_apart(a: (Vec<Point3>, Vec<Vec3>), b: (Vec<Point3>, Vec<Vec3>), zone: f64) -> bool {
+    let (ca, da) = a;
+    let (cb, db) = b;
+    if ca.is_empty() || cb.is_empty() {
+        return true;
+    }
+    let mut axes: Vec<Vec3> = da.iter().chain(&db).copied().collect();
+    for e in &da {
+        for f in &db {
+            axes.push(e.cross(*f));
+        }
+    }
+    let span = |cs: &[Point3], k: Vec3| {
+        cs.iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                let d = (*p - Point3::ORIGIN).dot(k);
+                (lo.min(d), hi.max(d))
+            })
+    };
+    axes.into_iter().filter_map(Vec3::normalized).any(|k| {
+        let k = k.as_vec();
+        let ((alo, ahi), (blo, bhi)) = (span(&ca, k), span(&cb, k));
+        ahi < blo - zone || bhi < alo - zone
+    })
 }
 
 /// One run: its given pieces in order, the corner it leaves and the one it arrives at.
@@ -939,46 +1094,31 @@ fn swept(
         }
     }
 
-    let mut parts = Vec::new();
-    let mut basis = None;
-    for p in planned {
-        let Planned {
-            entry,
-            exit,
-            parted: _,
-            run,
-            given,
-            core,
-            start,
-            end,
-            pre,
-            post,
-            t0,
-            t1,
-            rims,
-        } = p;
-        let Some(&s) = run.pieces.first() else {
-            continue;
-        };
-        let (a0, px, py) = start;
-        let b1 = end.0;
-        let mut route = Vec::with_capacity(given.len() + 2);
-        let lead_in = usize::from(entry.is_some());
-        if entry.is_some() {
+    // each run's route (its leads and given pieces), frame, whether it sweeps by sides, and its
+    // cutters, for every run before any is swept: a run refused for its cutters
+    // ([`bent::tight`]) costs no sweep
+    let routed = |p: &Planned| -> Result<Routed, MakeError> {
+        let (a0, px, py) = p.start;
+        let b1 = p.end.0;
+        let (t0, t1, pre, post) = (p.t0, p.t1, p.pre, p.post);
+        let s = p.run.pieces.first().copied().unwrap_or(0);
+        let mut route = Vec::with_capacity(p.given.len() + 2);
+        let lead_in = usize::from(p.entry.is_some());
+        if p.entry.is_some() {
             route.push(Piece::Line {
                 from: a0 - t0.as_vec() * pre,
                 to: a0,
             });
         }
-        route.extend_from_slice(&given);
-        if exit.is_some() {
+        route.extend_from_slice(&p.given);
+        if p.exit.is_some() {
             route.push(Piece::Line {
                 from: b1,
                 to: b1 + t1.as_vec() * post,
             });
         }
         let route = path.alike(&route, res)?;
-        let frame = if s == 0 && entry.is_none() {
+        let frame = if s == 0 && p.entry.is_none() {
             *plane
         } else {
             // a tilted run's frame is its carried section's (kc-make7)
@@ -988,16 +1128,95 @@ fn swept(
         };
         let index = |k: usize| {
             k.checked_sub(lead_in)
-                .and_then(|k| run.pieces.get(k).copied())
+                .and_then(|k| p.run.pieces.get(k).copied())
                 .unwrap_or(s)
         };
         // a smooth run reaching past a bend's axis is swept apart there (module `bent`, as
         // SolidCraft's `cornered` sweeps each run by `swept_run`); its leads are lines on
         // its tangents, so the bend is smooth to them
-        let made = match profile {
-            Profile::Region(r) if every && bent::takes(r, &frame, &route, zone, false)? => {
-                bent::plain(r, joins, &frame, &route, cx)
+        let by_sides = match profile {
+            Profile::Region(r) => every && bent::takes(r, &frame, &route, zone, false)?,
+            Profile::Chain(_) => false,
+        };
+        let mut boxes = Vec::with_capacity(2);
+        let mut leads_past = Vec::with_capacity(2);
+        if let (Some(head), Some(tail)) = (p.given.first(), p.given.last()) {
+            for (m, exit, at, dir, lead, piece) in [
+                (p.entry, false, p.start, -t0.as_vec(), pre, head),
+                (p.exit, true, p.end, t1.as_vec(), post, tail),
+            ] {
+                let Some(m) = m else { continue };
+                let boxed = section(at).cutter(&m, exit, dir, lead, arc(piece))?;
+                if by_sides {
+                    leads_past.push(section(at).lead_cutter(&m, exit, dir, lead, &boxed)?);
+                }
+                boxes.push(boxed);
             }
+        }
+        // each lead's cutter must leave the other's kept part whole: two leads of one run
+        // side by side, a cutter reaching the other's kept outer corner (a section reaching
+        // across more than the piece between them: sweep-review-2 F3, the D on legs with a
+        // bar wider than its base) would take a part of the sweep no other run holds
+        if let ([a, b], Profile::Region(r)) = (&leads_past[..], profile) {
+            let shares = |c: &LeadCut, k: &LeadCut| {
+                !prisms_apart(
+                    prism(&c.frame, &c.cut, c.height),
+                    prism(&k.frame, &k.kept, k.height),
+                    zone,
+                )
+            };
+            if shares(a, b) || shares(b, a) {
+                return Err(renamed(bent::tight(r, &frame, &route, zone)?, index));
+            }
+        }
+        Ok(Routed {
+            route,
+            frame,
+            by_sides,
+            boxes,
+            leads_past,
+        })
+    };
+    let prepared = planned
+        .iter()
+        .map(routed)
+        .collect::<Result<Vec<Routed>, MakeError>>()?;
+    let mut parts = Vec::new();
+    let mut basis = None;
+    for (p, routed) in planned.into_iter().zip(prepared) {
+        let Planned {
+            entry,
+            exit,
+            parted: _,
+            run,
+            given,
+            core,
+            start,
+            end: _,
+            pre: _,
+            post: _,
+            t0: _,
+            t1: _,
+            rims,
+        } = p;
+        let Some(&s) = run.pieces.first() else {
+            continue;
+        };
+        let Routed {
+            route,
+            frame,
+            by_sides,
+            boxes,
+            leads_past,
+        } = routed;
+        let lead_in = usize::from(entry.is_some());
+        let index = |k: usize| {
+            k.checked_sub(lead_in)
+                .and_then(|k| run.pieces.get(k).copied())
+                .unwrap_or(s)
+        };
+        let made = match profile {
+            Profile::Region(r) if by_sides => bent::plain(r, joins, &frame, &route, cx),
             _ => walls::built(profile, joins, &frame, &route, doc),
         }
         .map_err(|e| renamed(e, index))?;
@@ -1031,23 +1250,32 @@ fn swept(
                 run.pieces.get(k).map(|&i| (i, w))
             })
             .collect();
-        let (Some(head), Some(tail)) = (given.first(), given.last()) else {
+        if given.is_empty() {
             continue;
-        };
-        let mut boxes = Vec::with_capacity(2);
+        }
         let cut_corners: Vec<Mitre> = entry.into_iter().chain(exit).collect();
-        if let Some(m) = entry {
-            boxes.push(section(start).cutter(&m, false, -t0.as_vec(), pre, arc(head))?);
-        }
-        if let Some(m) = exit {
-            boxes.push(section(end).cutter(&m, true, t1.as_vec(), post, arc(tail))?);
-        }
         let mut mitres = Vec::new();
         let (body, map_changes) = match profile {
             Profile::Region(_) => {
                 let mut blocks = Vec::with_capacity(boxes.len());
-                for (frame, size) in &boxes {
-                    blocks.push(block(frame, *size, cx)?.body);
+                if by_sides {
+                    // the lead's outline extruded along the corner's axis in place of each box
+                    for c in &leads_past {
+                        let (frame, outline, height) = (&c.frame, &c.cut, &c.height);
+                        let segs: Vec<Segment> = outline
+                            .iter()
+                            .zip(outline.iter().cycle().skip(1))
+                            .map(|(&a, &b)| Segment::line(a, b))
+                            .collect();
+                        let face = Region::new(segs, Vec::new(), res)?;
+                        let span =
+                            crate::extrude::Span::new(Length::ZERO, Length::from_mm(*height));
+                        blocks.push(crate::extrude::extrude(&face, frame, span, cx)?.body);
+                    }
+                } else {
+                    for (frame, size) in &boxes {
+                        blocks.push(block(frame, *size, cx)?.body);
+                    }
                 }
                 let rest: Vec<&Brep> = blocks.iter().collect();
                 let done =
