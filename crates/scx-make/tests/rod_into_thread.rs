@@ -560,6 +560,41 @@ fn a_rod_moved_back_past_the_crossings_uncertainty_keeps_its_crossing() {
     }
 }
 
+/// PF3006 slice 2: the rod moved `1e-6` along `y` or across along `x` ([`SEAMS`]' first). The
+/// walls' sections run up into the rims' touches through the crossing stretch's coincidence
+/// strip, where a point within the coincidence of both walls can lie `tol / rate` from their
+/// crossing, so no span there proves to the intersection; those spans are proved against the
+/// walls instead (within the coincidence of both, the edge's own invariant), and the march's
+/// sections end on the stretch. Each answer builds clean with no Full finding, at the moved
+/// rod's volume within the removed wedges' bounds: a section that leaves the strip (the `x`
+/// move's, which stand off the rim past `tol / rate`) is kept, never dropped with the wedge.
+#[test]
+fn a_rod_moved_a_micron_ends_its_sections_on_the_rim_s_strip() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    for d in [[0.0, 1e-6], [1e-6, 0.0]] {
+        let common = overlap_at(d);
+        for (op, a_is_thread, truth) in [
+            (BooleanOp::Union, true, thread + rod - common),
+            (BooleanOp::Subtract, false, rod - common),
+            (BooleanOp::Subtract, true, thread - common),
+        ] {
+            let got = run_nudged(op, a_is_thread, SEAMS[0], d);
+            clean(&got);
+            let doc = Document::default();
+            let mut cx = PlainCx::new();
+            let full = scx_check::check(&got, &mut cx.cx(&doc), scx_check::Scope::Full)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            assert!(full.list.is_empty(), "{d:?} {op:?}: {:?}", full.list);
+            let removed: f64 = got.removed().iter().map(|r| r.bound).sum();
+            let v = volume(&got);
+            assert!(
+                (v - truth).abs() <= 1e-9 + removed,
+                "{d:?} {op:?} thread first {a_is_thread}: {v} vs {truth} (removed {removed})"
+            );
+        }
+    }
+}
+
 /// The rod's and the thread's common volume by quadrature, apart from the kernel: for each
 /// `(x, z)` the rod holds `y` within `sqrt(0.16 - (x - 5.5)^2)` of `0.5`, the thread (the
 /// point turned back by its angle `t = atan2(-z, x)` about the y axis, risen `t / pi` at

@@ -2040,6 +2040,21 @@ impl March<'_, '_> {
         Ok(Some((v, n)))
     }
 
+    /// Whether the point at `uv` (in the march's operand order) lies in the coincidence strip
+    /// of a crossing curve of [`Self::along`] ([`strip_foot`], row PF3006): there the walls
+    /// stand within the coincidence all the way across from the curve's side, and the curve
+    /// stands for the section. Sampled as the strip is (`Owed::RimStripWidth`).
+    pub(super) fn in_strip(&self, uv: &[Point2; 2]) -> bool {
+        let surfaces = [self.side(0).s, self.side(1).s];
+        self.along.iter().any(|a| {
+            a.strip.is_some_and(|(own, side)| {
+                uv.get(own).is_some_and(|&at| {
+                    strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at).is_some()
+                })
+            })
+        })
+    }
+
     /// The last vertex of an arc whose step lands at `e` inside the coincidence strip of a
     /// crossing curve of [`Self::along`] ([`strip_foot`], row PF3006), arriving along the unit
     /// `d`, with its node: the vertex is the curve's point at `e`'s foot on the side, a

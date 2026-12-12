@@ -20,6 +20,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Contact, Surface};
 
 use super::super::loops::Side;
+use super::super::rim_curves::strip_foot;
 use super::super::rims::{
     Bends, Kind, Rims, Stretch, are_parallel, is_long, is_near, normal, rims, sides_touch,
 };
@@ -726,4 +727,51 @@ fn bilinear(f: &Frame, x: [f64; 2], y: [f64; 2]) -> Patch {
         Surface::Nurbs(Arc::new(n)),
         Extent2d::from_bounds(x[0], y[0], x[1], y[1]).unwrap(),
     )
+}
+
+/// The upright patch over `x` and `0..len` leaning from the floor at `ang`: its `v` side at
+/// `0` is its foot along `y = z = 0`, and its point at `v` stands `v` from the foot.
+fn leaning(f: &Frame, x: [f64; 2], len: f64, ang: f64) -> Patch {
+    let (s, c) = fmath::sin_cos(ang);
+    patch(f, x, [0.0, len], |i, j| {
+        [line(x, i), line([0.0, len * c], j), line([0.0, len * s], j)]
+    })
+}
+
+/// Row PF3006: a point of a wall leaning at `0.05` rad from a floor is in the crossing
+/// stretch's coincidence strip up to `tol / sin 0.05` from the foot, where the walls stand
+/// the coincidence apart, and not past it; a point beyond the stretch's ends is in no strip.
+#[test]
+fn a_crossing_stretch_s_strip_is_as_wide_as_the_walls_stand_within_the_coincidence() {
+    let ang = 0.05;
+    let width = TOL / fmath::sin(ang);
+    for f in frames() {
+        let a = leaning(&f, [2.0, 8.0], 1.0, ang);
+        let b = floor(&f, [0.0, 10.0], [-5.0, 5.0], 0.0);
+        for (pair, first) in [([&a, &b], 0), ([&b, &a], 1)] {
+            let r = ask(pair[0], pair[1]);
+            let [s] = &r.stretches[..] else {
+                panic!("{r:?}");
+            };
+            assert_eq!((s.on, s.kind), ((first, Side::VLow), Kind::Crossing));
+            let at = |x: f64, v: f64| {
+                strip_foot(
+                    [&pair[0].0, &pair[1].0],
+                    TOL,
+                    first,
+                    Side::VLow,
+                    &s.over,
+                    &s.pcurves,
+                    Point2::new(x, v),
+                )
+            };
+            let foot = at(5.0, 0.98 * width).unwrap();
+            assert!((foot - 5.0).abs() < 1e-9, "{foot}");
+            assert!(at(5.0, 0.0).is_some());
+            assert_eq!(at(5.0, 1.02 * width), None);
+            assert_eq!(at(5.0, 0.5), None);
+            // Past the stretch's end the foot is on no stretch.
+            assert_eq!(at(1.0, 0.0), None);
+        }
+    }
 }

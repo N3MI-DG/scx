@@ -1193,6 +1193,33 @@ impl March<'_, '_> {
         };
         let reach = c.b.iter().fold(0.0_f64, |r, q| r.max(q.max_dimension()));
         let (near, cap) = node_reach(self.tol, reach);
+        // A span both of whose ends lie in a crossing stretch's coincidence strip (row
+        // PF3006, ruling 12-12 "march into a crossing strip") is proved against the walls,
+        // not by the Krawczyk test: there the walls stand within the coincidence across the
+        // strip, so a point within it of both lies up to `tol / rate` from their crossing and
+        // the test's bound is about the strip's width by nature, never within its bar; but
+        // the span's residuals `on` enclose it over its whole length within the coincidence
+        // of both surfaces, the invariant the edge must hold, and the stretch stands for the
+        // section there (the wedge beside it is recorded removed, `Pair::strip`). Chosen up
+        // front from where the ends lie, not after a failed test. A span ending at a node
+        // keeps the node's bound (below), as everywhere.
+        if a.node.is_none() && b.node.is_none() && self.in_strip(&a.uv) && self.in_strip(&b.uv)
+        {
+            let [oa, ob] = on;
+            let proved = Proved {
+                on,
+                dist: oa.max(ob),
+                def: None,
+            };
+            // Looser than the caller's aim: split as a Krawczyk bound is (below).
+            if self.aim.is_some_and(|aim| proved.dist > aim) && s.depth < NODE_DEPTH {
+                return Verdict::Split {
+                    conceded: Some(proved),
+                    stuck: false,
+                };
+            }
+            return Verdict::Proved(proved);
+        }
         let k = if a.node.is_some() || b.node.is_some() {
             None
         } else {
