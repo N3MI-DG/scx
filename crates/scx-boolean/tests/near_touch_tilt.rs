@@ -20,8 +20,8 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_boolean::{BooleanOp, NoItems, boolean};
+use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
 use scx_num::budget::{Budget, Stop};
@@ -160,16 +160,6 @@ fn two_touching_pins_one_tilted_under_the_resolution_unite_with_a_block() {
     }
 }
 
-/// `op` of `a` and `b`: the body, or the error's name.
-fn op_of(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, String> {
-    let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    boolean(a, b, op, &mut cx)
-        .map(|o| o.body)
-        .map_err(|e| format!("{e:?}"))
-}
-
 /// The pin of [`pin`] at `y = 0.07`, its foot moved `d` along z: the cap's middle stands
 /// about `d` off the face, its rim `d -+ R sin t`.
 fn pin_at(d: f64, t: f64) -> Brep {
@@ -185,10 +175,19 @@ fn pin_at(d: f64, t: f64) -> Brep {
 
 /// `op` of `a` and `b`, built clean as one solid; its volume.
 fn built(a: &Brep, b: &Brep, op: BooleanOp, what: &str) -> f64 {
-    let body = op_of(a, b, op).unwrap_or_else(|e| panic!("{what}: {e}"));
+    volume(&built_done(a, b, op, what).body)
+}
+
+/// `op` of `a` and `b`, built clean as one solid: the whole answer, with its report.
+fn built_done(a: &Brep, b: &Brep, op: BooleanOp, what: &str) -> Done<NoItems> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let body = &done.body;
     assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
-    contract(&body, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e}"));
-    volume(&body)
+    contract(body, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e}"));
+    done
 }
 
 /// PF3261, PF3262: a cap tilted 1e-4 whose rim runs from within the resolution of the face to
@@ -382,6 +381,72 @@ fn a_cap_band_lens_past_the_resolution_builds() {
                     "{}: {u} against {want}",
                     at(order)
                 );
+            }
+        }
+    }
+}
+
+/// How the removals `d` names and records were made: each warning's way of leaving out and
+/// each record's, in turn.
+fn removals<I>(d: &Done<I>) -> (Vec<Removal>, Vec<Removal>) {
+    let named = d
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::FeatureRemoved { how } => Some(how),
+            _ => None,
+        })
+        .collect();
+    (named, d.body.removed().iter().map(|r| r.how).collect())
+}
+
+/// The 12-12 ruling "PF3261 band intersection": where the band makes a cap's intersection
+/// build only its part past the band (`d` +3.2e-6: 4.455e-10 against the closed-form lump
+/// 5.4529e-8, which main built), the band's own part, one place with the face, is gone as
+/// thinner than the resolution: the band's coincident pair's film is opened
+/// ([`Removal::Opened`]), named, and recorded with the band's area times the resolution,
+/// which with the built volume covers the closed-form lump. The union closes the gap the band
+/// spans on the cap's other side ([`Removal::Closed`]), recorded so its volume and the bound
+/// cover the exact union. The subtractions leave nothing out (the face moves within the
+/// band, solid on one side of it and void on the other): no warning, no record.
+#[test]
+fn a_cap_band_intersection_records_the_band_it_leaves_out() {
+    let pin_volume = PI * R * R * H;
+    for d in [3.05e-6, 3.2e-6, 5e-6] {
+        let t = 1e-4;
+        let lump = cap_lump(d, t);
+        for (az, spin) in [(0.0, 0.0), (0.0, 0.7), (0.6, 0.0)] {
+            let (a, b) = (block(), pin_turned(d, t, az, spin));
+            for (x, y, order) in [(&a, &b, "block and pin"), (&b, &a, "pin and block")] {
+                let at = |op: &str| format!("d {d:e} az {az} spin {spin} {op} {order}");
+                let what = at("I");
+                let i = built_done(x, y, BooleanOp::Intersect, &what);
+                let (named, recorded) = removals(&i);
+                assert!(
+                    !named.is_empty() && named.iter().all(|&h| h == Removal::Opened),
+                    "{what}: {named:?}"
+                );
+                assert_eq!(recorded, [Removal::Opened], "{what}");
+                let v = volume(&i.body);
+                assert!(v < lump, "{what}: {v} against {lump}");
+                crate::x::removal_recorded(&i, lump - v, &what);
+
+                let what = at("U");
+                let u = built_done(x, y, BooleanOp::Union, &what);
+                let (named, recorded) = removals(&u);
+                assert!(
+                    !named.is_empty() && named.iter().all(|&h| h == Removal::Closed),
+                    "{what}: {named:?}"
+                );
+                assert_eq!(recorded, [Removal::Closed], "{what}");
+                let exact = 16.0 + pin_volume - lump;
+                let v = volume(&u.body);
+                crate::x::removal_recorded(&u, (v - exact).abs(), &what);
+
+                let what = at("S");
+                let s = built_done(x, y, BooleanOp::Subtract, &what);
+                assert_eq!(removals(&s), (vec![], vec![]), "{what}");
             }
         }
     }

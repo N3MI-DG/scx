@@ -102367,3 +102367,37 @@ pin-shape: none. solidcore bugs: none new.
   pair (`// perf:` at `pair_depth`), two closed-form height reads per tied lens at a vertex (`// perf:`
   at `lens_apart`); costs above. solidcore bugs: none new (the pin answers I empty and S block 16
   past the band, its pin-first `Status(1001)` a refusal). pin-shape: none.
+
+## PF3261/PF3262 cap-band-7 as built (12-06): the band's part of an intersection is recorded
+
+- **Ruling 12-12 "PF3261 band intersection".** Where the band (option C) makes the cap's
+  intersection build only its part past the band (d +3.2e-6: 4.455e-10 against the closed-form
+  lump 5.4529e-8, which main built), the band's part is gone as under the resolution and must be
+  named and recorded with a proved bound. Probed on the rebased tip: it already is, by the one
+  path every coincident pair takes, `removed::films` (PF2783). The band is a coincident pair of
+  stage 4; read at its polygon's corners and centroid, the cells either side of its film are void
+  and the film solid in the intersection, so the film is opened (`Removal::Opened`), each piece
+  named `FeatureRemoved`, and one `Removed` recorded with the band polygon's area (its uv box
+  clipped to the band, an upper bound on the disc's part) times the zone: 1.93e-7 at d +3.2e-6,
+  against the 5.41e-8 left out. The union closes the gap the band spans on the cap's other side
+  (`Removal::Closed`, the same area and bound). The subtractions leave nothing out (solid on one
+  side of the film, void on the other: the face moves within the band) and say nothing. No code
+  change: no second path.
+- **Measured** (block-first, unturned; the turned and tilted frames and pin-first agree):
+
+  | d | I built | lump | I bound | U record | S |
+  |---|---|---|---|---|---|
+  | +3.05e-6 | 5.466e-11 | 5.2741e-8 | 1.953e-7 Opened | 1.953e-7 Closed | none |
+  | +3.2e-6 | 4.455e-10 | 5.4529e-8 | 1.932e-7 Opened | 1.932e-7 Closed | none |
+  | +5e-6 | 1.4575e-8 | 7.8053e-8 | 1.680e-7 Opened | 1.680e-7 Closed | none |
+
+- **Test.** `near_touch_tilt::a_cap_band_intersection_records_the_band_it_leaves_out` (d +3.05e-6,
+  +3.2e-6, +5e-6; three frames; both orders): I names only `Opened` removals, records one, and its
+  volume plus the bound covers the closed-form lump; U names only `Closed`, records one, and the
+  bound covers its distance from the exact union; S names and records nothing. The file's
+  `built` now reads through `built_done` (same checks); its unused `op_of` went. Removed: none.
+- **Rebase.** The cap-band branch is rebased on main past line-join-13's lens rule: `imprint::next`
+  takes both `crevice_walls` (main) and `lens_apart` (PF3331); `lens_apart` decides first at a tie,
+  `crevice_walls` only for an opened pair (none in the band cases).
+- retries: none. sampled: none. slow-downs: none (test only). solidcore bugs: none new (the pin
+  answers I empty past the band). pin-shape: none.
