@@ -95597,3 +95597,53 @@ slope `a`, its end rim's lowest point `d` under the top (PF3336's probe).
   45,837,165; a 0.1 at -1e-6 2,729,406 / 2,727,491 / 18,246,277; a 0.5 at -1e-6 2,556,593 / 2,551,601 /
   45,892,934. Branch within noise of main (the record is one pass over the edge touches); no refused case
   reaches the new code.
+
+## PF3428 as built (12-06, area-ssi-keep-1): the general intersector keeps each face's cells across a check's pairs
+
+After PF3162, `Candidates::new` was most of what was left of the general intersector's own set-up
+in the Full check: for every ask it worked out each surface's cells over the asked extent (a
+knot-span grid, each cell's certified box: a whole span's from its kept hull, a part span's
+enclosed by the surface, an analytic face's from its NURBS image), and built the box tree over
+them. These depend on the surface and the extent alone, not on the other face, the accuracies
+or the resolution, and a face is asked over the same extent in most of its pairs.
+
+- `scx_ssi::general::intersect_kept` is `intersect` with a `KeptCells<'s>` store the caller
+  holds for a set of pairs. Each side's `SideCells` (its hulls over the extent, its cells with
+  their boxes, their box tree, the boxes' largest coordinate, and the units the cells charged)
+  is kept by the surface (its address, borrowed for the store's lifetime, so it cannot be
+  reused while the store lives), the frame the pair is moved into (`Local`'s origin bits: the
+  moved copy is the same bits for the same move) and the extent's bits (after `onto_knots`).
+  The march's second survey in the other order (`traced_here`, the field path's refusal) finds
+  the first's cells too.
+- A kept side charges its cells' units one by one and polls the stop after each, as working
+  them out does, so the work charged and where a budget cut falls are unchanged.
+- `scx_check::cross::run_pairs` holds one store per body and asks `intersect_kept` where both
+  asked surfaces are the body's own (a face's surface, or a blend's shared net); a net made for
+  the pair is asked through `intersect` as before. Every other caller (booleans, blends, the
+  sampled routes) is unchanged.
+
+The Full check's findings, undecided list and charged work are identical, main vs branch, on all
+four records (whole test output compared). Cost (instructions:u, release with line tables, one
+P-core per record, whole test):
+
+| record | main | branch | change |
+|---|---|---|---|
+| Fuselage | 3364.2G | 3049.5G | -9.4% |
+| Canopy | 740.2G | 720.5G | -2.7% |
+| SweepHatch | 543.5G | 497.4G | -8.5% |
+| TvcMountC | 242.53G | 242.53G | flat |
+| scx-boolean `nurbs::nurbs_faces_reach_their_stage` | 13.13G | 13.14G | +0.04% (noise; best of 2 each) |
+
+On SweepHatch (LBR profile) `Candidates::new` fell from 13.5% of the samples to 3.4%; what is left
+there is the cells of extents asked once (a face's box less its bands or corner holes) and the
+pieces' slabs (`piece_of_cell`), which read the pair's coincidence. The pin has no face-pair
+cross check (ruling 12-09, PF2570) and cannot read SCXB records, so there is no pin number for
+the records; the boolean test is scx's own, with no pin probe.
+
+Tests: `scx-ssi` `general::tests::kept_cells_give_the_same_answer_work_and_cut` (the marched
+NURBS pairs, also moved far off into a local frame, asked through one store in both orders
+against `intersect`: same bits, same work, the same cut one unit short; one entry a surface).
+Removed: none.
+
+retries: none. slow-downs: none (memory: each face's cells and box tree per asked extent while
+the body is checked). sampled: none. pin-shape: none. solidcore bugs: none.
