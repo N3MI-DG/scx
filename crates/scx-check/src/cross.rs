@@ -108,7 +108,8 @@
 //! cylinder, whose piece beside a vertex claims 1.9e-6 and was settled at 4.6e-4, twice
 //! another branch's claim and 46 times the allowance). A crossing piece whose claim, less
 //! its farthest distance from either face's boundary, is past the allowance is set aside
-//! uncut (row `PF2747`, `Pair::futile`): no cut of it scores at or under the allowance, nor
+//! uncut (row `PF2747`, `Pair::futile`): no cut of it scores at or under the allowance (but
+//! by its edge distance, which is not tried, row `PF3423`), nor
 //! its lower end past it, so it holds the pair open at the allowance.
 //!
 //! **Depth.** The intersection's points are scored by `f(p) = min(sd_a(p), sd_b(p))`, `sd`
@@ -122,7 +123,11 @@
 //! cut is also bounded by its one-sided Hausdorff distance to the boundary edge found
 //! nearest its middle on either face (`scx_surface::curve_curve_gap`): no point lies
 //! further from a face's boundary than from one of its edges, so a crossing that runs
-//! beside an edge at the allowance is decided whole, not cut to the allowance's length. A
+//! beside an edge at the allowance is decided whole, not cut to the allowance's length. On a
+//! traced branch the distance is widened by the curve's own bound `c`, not its claim `3 c`
+//! (row `PF3423`): a true crossing point `q` lies within `c` of a point `p` of the piece, so
+//! its distance from the edge is at most `p`'s plus `c`, and its score at most that, as the
+//! shared-corner bound below reads. A
 //! middle farther from every edge of a face than the width left to [`Why::AtAllowance`]
 //! reaches past the allowance asks none of them, where its side of that face is decided and
 //! its foot lies within half the allowance: the distance would settle nothing, and cutting
@@ -3866,24 +3871,30 @@ impl Pair<'_> {
     /// Hausdorff distance from the piece to that edge bounds `sd_k` over the piece. Where the
     /// piece runs beside an edge (a crossing at the allowance) this is the distance to the
     /// edge, not the piece's length; `INFINITY` where it cannot be had. The distance is asked
-    /// against the allowance less the item's `claim`, which the caller adds to it, and once
-    /// where both faces' nearest is one edge.
+    /// against the allowance less `c`, the curve's own bound (a third of the item's claim),
+    /// which the caller adds to it (module doc, row `PF3423`), and once where both faces'
+    /// nearest is one edge.
     fn beside(
         &self,
         curve: &Curve,
         (s0, s1): (f64, f64),
         near: [Option<usize>; 2],
-        claim: f64,
+        c: f64,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<(f64, Option<f64>), Halt> {
         let Some(over) = Extent1d::new(s0, s1) else {
             return Ok((f64::INFINITY, None));
         };
-        // Rounded down, so that the claim added back stays within the allowance. A claim past
-        // the allowance settles nothing at any distance.
-        let left = (self.allowed - claim) * (1.0 - 4.0 * f64::EPSILON);
-        let allowance = if claim > 0.0 && left > 0.0 {
+        // Rounded down, so that a distance decided at or under `left`, with `c` added back and
+        // rounded up by the caller (`up_sum`), stays within the allowance: `left + c` is at
+        // most `allowed (1 - 8 eps)` to its own rounding, the caller's sum and product round
+        // it up by at most 5 eps more, and `(1 - 8 eps)(1 + 5 eps) < 1`. Without that margin
+        // the sum lands a few ulps past the allowance, at every cut of the piece alike, and
+        // the search cuts it to the budget (row `PF3423`). A bound past the allowance settles
+        // nothing at any distance.
+        let left = (self.allowed * (1.0 - 8.0 * f64::EPSILON) - c) * (1.0 - 4.0 * f64::EPSILON);
+        let allowance = if c > 0.0 && left > 0.0 {
             left
         } else {
             self.allowed
@@ -4376,7 +4387,8 @@ impl Pair<'_> {
     /// Whether no cut of piece `pc` can score its upper end at or under the allowance, nor
     /// its lower end past it (row PF2747), so cutting it can decide nothing: a crossing piece
     /// whose claim is past the allowance by more than the piece's distance from both faces'
-    /// boundaries, away from every shared corner's reach. The search sets such a piece aside
+    /// boundaries, away from every shared corner's reach (but for the edge distance's bound,
+    /// below). The search sets such a piece aside
     /// uncut ([`Self::search`]); it holds the pair open, as a piece settled at the allowance.
     ///
     /// The argument. Let `H` be `pc`'s [`Piece::edges`]: every point of the piece's curve lies
@@ -4386,7 +4398,14 @@ impl Pair<'_> {
     /// where it has one ([`Item::claim_over`]), whichever is less. Each bound
     /// [`Self::piece`] takes on a cut is then past the allowance where `C - H` is:
     /// - the score's `v.hi + far + slack + claim`, `v.hi >= -H`, `far`, `slack >= 0`;
-    /// - [`Self::beside`]'s distance plus the claim;
+    /// - [`Self::beside`]'s distance plus `C / 3` (row `PF3423`) is the one bound not held
+    ///   past the allowance by `C - H`: a cut lying within the allowance less `C / 3` of an
+    ///   edge would settle by it. It is not read here. No lower bound on a cut's distance
+    ///   from the edges is had before it is cut (a piece's box against an edge's is zero
+    ///   wherever the boxes overlap, as a tilted rim's do), and cutting every such piece ran
+    ///   the screws of `scx-boolean` `interference` to the budget. So a set-aside piece is
+    ///   held open as before, where cutting it might settle it: a decision not taken, never
+    ///   a wrong one;
     /// - [`Self::outside_plane`]'s `-L + claim`, `L` a lower bound on the cut's distance
     ///   from the plane face's boundary, at most `H`;
     /// - a shared corner's `box_far + gap + c` (`c` a third of the claim), at least `pc`'s
@@ -4564,9 +4583,13 @@ impl Pair<'_> {
         }
         // Only a piece that would be cut asks the finer bound, and only below a finding.
         let mut edges = None;
+        // The distance bounds the true points' scores within the curve's own bound `c` (a
+        // third of the claim, rounded up by `claim_of`), not the claim (module doc, row
+        // `PF3423`).
         if self.offset == 0.0 && upper > self.allowed && lower <= self.allowed {
-            let (beside, each) = self.beside(it.curve, (s0, s1), near, claim, budget, stop)?;
-            upper = upper.min(beside + claim);
+            let c = claim / 3.0;
+            let (beside, each) = self.beside(it.curve, (s0, s1), near, c, budget, stop)?;
+            upper = upper.min(up_sum(beside, c));
             edges = each;
         }
         // A piece wholly outside a plane face, apart from its boundary (row PF1931).
@@ -5127,6 +5150,17 @@ fn box_far(p: Point3, bx: &[Ivl; 3]) -> f64 {
     d * (1.0 + 4.0 * f64::EPSILON)
 }
 
+/// `d + c` rounded up, for [`Pair::piece`]'s bound beside an edge: `d` itself where `c` is
+/// zero (an exact curve), so the distance [`Pair::beside`] decides at the allowance is not
+/// lifted past it by a rounding no sum made.
+fn up_sum(d: f64, c: f64) -> f64 {
+    if c > 0.0 {
+        (d + c) * (1.0 + 4.0 * f64::EPSILON)
+    } else {
+        d
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use scx_brep::Document;
@@ -5672,9 +5706,10 @@ mod tests {
         let bound = 1e-6 * len + gap + c;
         let with = upper(&pair(corners.clone()), s0);
         assert!(with <= bound * (1.0 + 1e-9), "{with:e} against {bound:e}");
-        // Without the corner the claim, three times `c`, holds the bound past it.
+        // Without the corner the edge distance's bound holds it: the distance plus `c` (row
+        // PF3423; three times `c` before), past the allowance either way.
         let without = upper(&pair(Vec::new()), s0);
-        assert!(without >= 3.0 * c, "{without:e}");
+        assert!(without >= c, "{without:e}");
     }
 
     /// Row PF2491: a traced crossing whose spans beside its node are loose (`c`, ten
@@ -7032,6 +7067,104 @@ mod tests {
                 matches!(got, Ok(Outcome::Over { depth, .. }) if depth.lower() > a),
                 "{n} items: {got:?}"
             );
+        }
+    }
+
+    /// Row PF3423: a traced branch's piece beside an edge is bounded by its distance from the
+    /// edge plus the curve's own bound `c`, not its claim `3 c` (module doc). On a cylinder's
+    /// side face, an arc a tenth of the allowance outside its rim claiming `2.5 a` (so
+    /// `c = 0.83 a`): the old bound `0.1 a + 2.5 a` was past the allowance at any cut and the
+    /// piece set aside ([`Pair::futile`]), its new one `0.93 a` settles it whole; an arc
+    /// `0.7 a` outside is still set aside (`1.53 a`), as in
+    /// `a_piece_set_aside_does_not_hide_a_deep_crossing`.
+    #[test]
+    fn a_piece_beside_an_edge_takes_its_curve_bound_not_its_claim() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder")
+        };
+        let Some(side) = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        else {
+            panic!("its side")
+        };
+        let Some(ba) = bounds(side) else {
+            panic!("the side's edges")
+        };
+        let rims: Vec<(scx_curve::Circle, Extent1d)> = ba
+            .iter()
+            .filter_map(|b| match b.curve {
+                Curve::Circle(c) => Some((*c, b.over)),
+                _ => None,
+            })
+            .collect();
+        let [(rim, over), (other, _)] = rims[..] else {
+            panic!("two rims")
+        };
+        let f = rim.frame();
+        let Some(inward) = (other.frame().origin() - f.origin()).normalized() else {
+            panic!("the axis")
+        };
+        let a = 1e-5;
+        let claim = 2.5 * a;
+        let pair = Pair {
+            body: &body,
+            faces: [side, side],
+            bounds: [ba.clone(), ba],
+            caps: [side, side].map(span_of),
+            width: NEAR * a * 0.25,
+            allowed: a,
+            settles: settles(a, claim),
+            offset: 0.0,
+            kept: Vec::new(),
+            corners: Vec::new(),
+            runs: Vec::new(),
+            trims: Vec::new(),
+            claim,
+            locals: OnceCell::new(),
+            flat: [None, None],
+        };
+        let tp = over.min() + 0.625 * (over.max() - over.min());
+        let tp1 = tp + 3.0 * a / rim.radius().mm();
+        for (off, settled) in [(0.1, true), (0.7, false)] {
+            let frame = Frame::new(
+                f.origin() + inward.as_vec() * (-off * a),
+                f.z().as_vec(),
+                f.x().as_vec(),
+            );
+            let Some(arc) =
+                frame.and_then(|g| scx_curve::Circle::new(g, rim.radius(), rim.sense()).ok())
+            else {
+                panic!("the arc outside the rim")
+            };
+            let p_arc = Curve::Circle(arc);
+            let items = [Item {
+                claim,
+                ..Item::on(&p_arc, tp, tp1)
+            }];
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let Ok((_, _, pp)) = pair.piece(&items, 0, tp, tp1, &mut budget, &stop) else {
+                panic!("the arc's piece")
+            };
+            // Its distance from the rim plus the curve's bound, a hair over for the rounding.
+            let bound = (off + claim / (3.0 * a)) * a;
+            if settled {
+                assert!(
+                    pp.upper <= a && pp.upper <= bound * (1.0 + 1e-6),
+                    "{off} a off: upper {} against {bound}",
+                    pp.upper
+                );
+                let got = pair.search(&items, a, &mut budget, &stop);
+                assert!(matches!(got, Ok(Outcome::Clean)), "{off} a off: {got:?}");
+            } else {
+                assert!(pp.upper > a, "{off} a off: upper {}", pp.upper);
+                assert!(
+                    pair.futile(&items, &pp, &mut budget, &stop),
+                    "{off} a off: set aside"
+                );
+            }
         }
     }
     /// Two rectangles of the plane `z = 0` side by side, sharing the edge `x = 5` (an open
