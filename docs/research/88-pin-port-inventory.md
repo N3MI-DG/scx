@@ -97610,3 +97610,73 @@ green), clippy -p scx-boolean --all-targets, fmt; difftest t_rig (10/10), pin_te
 booleans_corpus progress pass (no count-file row moves). sampled: none. retries: none.
 pin-shape: none. solidcore bugs: none (the pin builds two solids sharing nothing:
 near-touch-union-two-lumps, already catalogued).
+
+## PF3407 crevice-review-2 FIX 1-3 as built (12-12, crevice-join-3)
+
+On top of PF3404 (crevice-join-2). crevice-review-2 found three faults in PF3407's part-at-a-time
+union (`rejoin`); each is fixed in the same `sole_links` / `rejoin` code, keeping PF3404's D5
+re-expectations and strip unions.
+
+FIX 1 (regression, correct -> wrong). Pins p1, p3 through a block's bottom, q2 below the block
+touching both (joined to them only by lines). `((p1 u q2) u p3) u blk` and `blk u (...)` gave one
+solid, one line closed, one four-fin edge left (Full failing): the rest part's own four-fin edge
+(p1-q2, from the earlier D5 union) was an ordinary edge to `sole_links`, so its pieces were joined
+across it and q2-p3 read as no sole link. `sole_links` now treats an operand's own line between
+two of its solid regions (a draft edge whose fins are all faces of one operand bounding two of its
+solid regions) as it treats a touch's line: no join across it, only by the material sectors about
+it (the same radial-sector rule, F1 of linemeet-review-1). Every order now gives two solids and two
+four-fin edges, nothing removed, Radial-valid, at the exact volume, as main's `blk, p1, p3, q2`;
+the two `boolean_all` orders that were wrong on main and on PF3407 are right too.
+
+FIX 2 (three pins in a row, A2). The middle pin's wall in `(p1 u p2) u p3` is two faces, split
+along both lines. Taken apart, that part met the rest with each line on its face boundary, where
+neither mouth lies on one face (`mouth_on_faces`), so both four-fin edges stayed. `rejoin::split`
+now merges, in each part, the faces either side of a line on one surface (`Draft::merge_faces`
+with every other edge protected): the wall is one face again with its seam on one line, as a pin
+of its own. All five orders close both crevices (one solid, Full clean, volume within the bound).
+Lineage: a part's merge survivor stands for what it took in (`own` adds the absorbed faces and
+edges to the created entity's origins); the rest part's merges come with its own changes.
+
+FIX 3 (records). Every part kept the split operand's `removed()` list and the build added each
+tool's again. Only the first part keeps them now (`Draft::forget_removed`, new in scx-brep, on
+parts 2..n; `stop::without_draft` is `without` before its finish). New case (two pins in a small
+block, a third free pin touching one, then a block over all three): 3 records, as `X, blk, p3` in
+turn, where PF3407 gave 5.
+
+Tests (scx-boolean tests/line_join.rs, new):
+`a_pin_below_a_block_touching_two_pins_in_it_keeps_both_lines_in_every_order` (FIX 1, g 0 and
+5e-6, four orders), `three_pins_in_a_row_united_first_then_their_block_close_both_crevices`
+(FIX 2, g 0 and 5e-6, five orders), `an_operand_taken_apart_carries_its_records_once` (FIX 3; fails
+5 against 3 without the fix). No test removed or re-expected. scx-boolean 1201/1201 pass.
+
+Review probe (crevice-review-2's, all three frames, against main 48c9627406): A1, A2, A3 and C1
+all now one order-independent answer; every A2 order closed (main and PF3407 left 2 four-fin
+edges), every A3 order D5 (main wrong in 3 orders). B1, B4 and C1's p1 u q change from main to D5
+(two solids, the plane-cylinder line the sole link): PF3404's, not this slice's (no operand there
+has a four-fin line, so neither fix is reached). Pre-existing, not changed: one union that closes
+two crevices at once records one Closed entry covering both (e.g. `((p1 u p3) u p2) u blk`,
+`boolean_all(p1; p2, p3, blk)` on main too).
+
+Costs (instructions:u, op only = the last union, run minus load, best of 3, one pinned core;
+scx test binaries with debug assertions off; main 8999ffbf3c, base = PF3404's tip, branch this
+slice; the pin's release probe, one call per process, same scenes):
+
+| case | main | base (PF3404) | branch | pin |
+|---|---|---|---|---|
+| (p1 u p2) u blk | 3.81M (four fins left) | 55.82M | 55.86M (+0.08%; 1.03x pin) | 54.30M |
+| (p1 u p2) u q, q on p1 only | 5.02M | 16.85M | 16.87M (+0.13%) | 46.28M |
+| (blk u p1) u p2, route not taken | 39.29M | 39.29M | 39.31M (+0.05%) | 114.38M |
+| ((p1 u p2) u p3) u blk (FIX 2) | 6.73M (2 four-fin edges) | 27.18M (2 four-fin edges) | 88.16M (closed; 1.02x pin) | 86.39M |
+| ((p1 u q2) u p3) u blk (FIX 1) | 5.84M (wrong: 1 solid) | 33.00M (wrong) | 16.39M (D5 right; 0.32x pin) | 51.40M |
+| records case (FIX 3) | 8.92M | 34.67M | 34.74M (+0.23%) | 96.32M |
+| free cylinder r 5 beside a face, g 0 | 15.24M | 3.42M | 3.43M (+0.38%) | 104.17M |
+| strip alpha 1e-3 r 12.5, seam 0 | 11.63M | 3.90M | 3.92M (+0.33%) | pin: seam not placeable |
+| strip alpha 1e-3 r 12.5, seam alpha | 18.18M | 29.84M | 29.85M (+0.04% on base; +64% on main, PF3404's SD) | pin: seam not placeable |
+
+The three-pin case's rise (27.18M to 88.16M) is the work of closing both crevices (three steps
+that now each close a line), at the pin's cost. The pin builds the same shapes (three: one solid,
+16 faces; hang: 13 faces, check clean).
+
+Check lines: retries: none (FIX 2's merge is chosen up front from the part's topology; its only
+error, a protected id not live, cannot occur and maps to Defect). slow-downs: `sole_links` looks at each draft edge's fins once for own lines (+0.04..0.38% on every measured union that reaches it); a part holding a line pays one merge walk; three pins in a row 27.18M to 88.16M (the closing it now does, 1.02x the pin). Not measured: case-cost (coordinator, per gate batch). sampled: none.
+pin-shape: none. solidcore bugs: none.
