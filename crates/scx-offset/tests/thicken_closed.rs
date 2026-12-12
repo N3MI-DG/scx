@@ -10,8 +10,10 @@
 //! Not ported: the inside-out cube (an scx body has no inward-facing closed shell to start
 //! from: the record reader orients a closed shell), and the pin's error names (`NoRoom`,
 //! `Argument`): scx refuses by its own typed causes, asserted here as refusals. A wall
-//! exactly as thick as the room inside (a ball or a cube, `-10`, symmetric `20`) is refused
-//! as the pin refuses it (PF1439): scx names the wall's room, [`OffsetError::WallTooThin`].
+//! exactly as thick as the room inside (a ball or a cube, `-10`, symmetric `20`) leaves a
+//! cavity of no volume, thinner than the resolution and so gone (the owner's 12-12 ruling,
+//! row PF3289): scx returns the body with a `CavityGone` warning, where the pin refuses it
+//! (`NoRoom`, PF1439) and scx refused [`OffsetError::WallTooThin`] before.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -193,26 +195,65 @@ fn a_closed_thicken_past_the_room_inside_is_refused() {
     }
 }
 
-/// PF1439: a wall exactly as thick as the room inside leaves a cavity of no volume; the pin's
-/// room test shows no cavity there (`NoRoom`), and scx refuses it as the wall's room. The
-/// torus's exact case is refused in both already (above).
+/// Row PF3289 (the owner's 12-12 ruling: geometry under the resolution is gone, never
+/// refused): a wall exactly as thick as the room inside a ball or a cube makes the walls just
+/// meet, the cavity a point or flat, so it is gone. The body comes back as it was (or the
+/// grown body of the symmetric thicken) with one `CavityGone` warning naming its solid
+/// region, where the pin refuses (`NoRoom`, PF1439) and scx refused `WallTooThin` before.
+/// The torus's exact case is refused in both already (above).
 #[test]
-fn a_closed_thicken_of_exactly_the_room_inside_is_refused() {
-    for (b, t, sym, label) in [
-        (ball(), -10.0, false, "sphere -10"),
-        (ball(), 20.0, true, "sphere sym 20"),
-        (cube(), -10.0, false, "cube -10"),
-        (cube(), 20.0, true, "cube sym 20"),
+fn a_closed_thicken_of_exactly_the_room_inside_is_the_body_with_a_warning() {
+    let ball_v = |r: f64| 4.0 / 3.0 * PI * r * r * r;
+    for (shape, t, sym, want, faces, label) in [
+        (
+            ball as fn() -> Brep,
+            -10.0,
+            false,
+            ball_v(10.0),
+            1,
+            "sphere -10",
+        ),
+        (ball, 20.0, true, ball_v(20.0), 1, "sphere sym 20"),
+        (cube, -10.0, false, 8000.0, 6, "cube -10"),
+        (cube, 20.0, true, 64000.0, 6, "cube sym 20"),
     ] {
-        match thicken_closed(&b, t, sym) {
-            Err(OffsetError::WallTooThin { asked, .. }) => {
-                assert!(
-                    (asked.mm() - t.abs()).abs() < 1e-12,
-                    "{label}: asked {asked:?}"
-                );
-            }
-            other => panic!("{label}: {:?}", other.map(|b| b.faces().count())),
-        }
+        let done = with_cx(|cx| {
+            let b = if sym {
+                offset_sheet(&shape(), mm(t / 2.0), Join::Extend, cx)
+                    .unwrap()
+                    .body
+            } else {
+                shape()
+            };
+            shell(&b, &[], mm(-t.abs()), Join::Extend, cx).map(|d| (b, d))
+        });
+        let (before, done) = done.unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        let region = before
+            .regions()
+            .find(|r| r.is_solid())
+            .map(scx_brep::Region::id)
+            .unwrap();
+        assert_eq!(
+            done.report.warnings,
+            [scx_brep::op::Warning {
+                entity: scx_brep::Entity::Region(region),
+                kind: scx_brep::op::WarningKind::CavityGone,
+            }],
+            "{label}"
+        );
+        assert_eq!(done.body.faces().count(), faces, "{label}");
+        let v = volume(
+            &done.body,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!(rel(v, want) < 1e-9, "{label}: {v} vs {want}");
+        let full = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full)).unwrap();
+        assert!(full.is_clean(), "{label}: {full:?}");
     }
 }
 

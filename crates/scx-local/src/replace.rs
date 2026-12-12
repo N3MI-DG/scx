@@ -4488,8 +4488,12 @@ impl Work<'_, '_> {
                 end
             }
         };
-        // An edge whose ends meet or cross has flipped: the gap does not close.
-        if !closed && p0.distance(p1) <= self.tol {
+        // An edge whose ends meet or cross has flipped: the gap does not close. Its ends
+        // meet where they are one place, within the zone (the distance within which two
+        // places are one; the Full check's vertex coincidence, `VerticesWithinCoincidence`),
+        // not the section tolerance: an edge from one to two zones long has two ends, and
+        // refusing it dropped an open shell's cavity column that wide (row PF3361).
+        if !closed && p0.distance(p1) <= self.res.zone().mm() {
             return Err(gap(faces).into());
         }
         match Extent1d::new(t0, t1) {

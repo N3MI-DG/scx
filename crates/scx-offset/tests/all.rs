@@ -62,6 +62,7 @@ mod offset_topology;
 mod offset_tube_flare;
 mod offset_wall_closes;
 mod offset_wall_past_notch;
+mod open_cube_column;
 mod open_lens;
 mod overhang;
 mod pf87_shells;

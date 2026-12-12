@@ -18,7 +18,9 @@ use super::{
 /// `a_block_shelled_closed_keeps_a_cavity_of_two_hundredths`: a 60 x 40 x 25 block shelled
 /// closed with a wall of 12.49 keeps a sealed cavity 35.02 x 15.02 x 0.02, a void shell of its
 /// own: 60000 - 35.02 15.02 0.02 = 59989.479992. A wall of 12.5, half the height, closes the
-/// cavity: refused. (The refusal's words are the app's.)
+/// cavity: SolidCraft (on the pin) refuses it; scx returns the block as it was with one
+/// `CavityGone` warning on its solid region, the flat cavity being thinner than the resolution
+/// (the owner's 12-12 ruling, row PF3289).
 #[test]
 fn a_block_shelled_closed_keeps_a_cavity_of_two_hundredths() {
     let b = block([0.0; 3], [60.0, 40.0, 25.0]);
@@ -27,8 +29,30 @@ fn a_block_shelled_closed_keeps_a_cavity_of_two_hundredths() {
     assert!((vol(&s) - want).abs() < 1e-6, "{} vs {want}", vol(&s));
     assert_eq!(solid_shells(&s), 2);
     sound("thin cavity", &s);
-    let e = shelled(&b, &[], 12.5);
-    assert!(e.is_err(), "{:?}", e.map(|r| vol(&r)));
+    let done = with_cx(|cx| {
+        scx_offset::shell(
+            &b,
+            &[],
+            scx_num::units::Length::from_mm(-12.5),
+            scx_offset::Join::Extend,
+            cx,
+        )
+    })
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let region = b
+        .regions()
+        .find(|r| r.is_solid())
+        .map(scx_brep::Region::id)
+        .unwrap();
+    assert_eq!(
+        done.report.warnings,
+        [scx_brep::op::Warning {
+            entity: scx_brep::Entity::Region(region),
+            kind: scx_brep::op::WarningKind::CavityGone,
+        }]
+    );
+    assert!(rel(vol(&done.body), 60000.0) < 1e-12, "{}", vol(&done.body));
+    assert_eq!(solid_shells(&done.body), 1);
 }
 
 /// `fillet_all_outer_edges_of_hollow_block_far_from_origin_keeps_cavity`: a 0.6 x 0.4 x 0.25

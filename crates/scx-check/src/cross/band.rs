@@ -364,8 +364,10 @@
 //! and nothing is asked; otherwise it is asked as before, with its whole share of the budget.
 
 use core::cell::OnceCell;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, UseGeom, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, VertexId};
 use scx_curve::plane_of::{PlaneOf, plane_of};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
@@ -815,6 +817,30 @@ struct Piece {
     slack: f64,
     /// Its uv box.
     uv: Extent2d,
+}
+
+/// [`speeds`] of a face on its own surface over a box, kept by face and box for the face's
+/// other pairs (row PF3162): the corner holes size each by the speeds over the face's whole
+/// box, a dense net's thousands of knot-span parts, at every corner of every pair. A face
+/// read on another surface (its net, a plane it is proved on) is worked out each time.
+#[derive(Default)]
+pub(super) struct KeptSpeeds(BTreeMap<(FaceId, [u64; 4]), Option<[f64; 2]>>);
+
+impl KeptSpeeds {
+    /// [`speeds`] of `s` (as the general intersector is asked it, [`super::as_asked`]) over
+    /// `uv`, the same bits; kept where `s` is `f`'s own surface asked as itself.
+    pub(super) fn of(&mut self, f: Face<'_>, s: &Surface, uv: Extent2d) -> Option<[f64; 2]> {
+        let asked = super::as_asked(s).0;
+        let own = core::ptr::eq(s, f.surface()) && matches!(asked, Cow::Borrowed(_));
+        if !own {
+            return speeds(&asked, uv);
+        }
+        let key = (
+            f.id(),
+            [uv.x_min(), uv.y_min(), uv.x_max(), uv.y_max()].map(f64::to_bits),
+        );
+        *self.0.entry(key).or_insert_with(|| speeds(s, uv))
+    }
 }
 
 /// Upper bounds of `|S_u|` and `|S_v|` over `uv`: certified, from [`Surface::along`] on the
