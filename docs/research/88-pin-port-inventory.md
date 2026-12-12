@@ -97054,3 +97054,45 @@ retries: none. slow-downs: none expected (closed-form reads per face before any 
 dropped route's delete is shared, not repeated); cases that now refuse or go up front skip the
 offset. sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses every case here
 with its 5 tol margin; scx builds the room).
+
+## PF3467 as built (12-06, seam-drill-1): seam drills locked by a sweep; the Defect was already fixed
+
+A radial r 0.5 drill whose wall crossed a seam by one zone (d = -1e-5) returned
+`Defect(Build)` at e8f030609d: the ball on one side and the cone frustum on both. Found by
+seam-review-1. Bisected: the parent ddb4564d8f still fails and 2f89e49ca5 builds (PF3390, merged as
+CC2: the draft's face check holds each row to its own stretch, not to the widest stretch's
+width). That fix reads as the cause: a face cut by a section that dips a hair past its seam
+covers a sub-zone sliver past the seam, and the old check held every row to that width. This is
+inferred from the bisect and the commit; the error was not traced in these cases. Main
+(33ba29e5) builds every case, so this slice adds tests and no code.
+
+Sweep on main: d at -3, -1, -0.5, -0.1, -0.01 and 0 zones and the same past the seam, both sides.
+It covers a cylinder (r 5), a ball (r 5, drill at z 1), a frustum (r 5 to 4) and a torus
+(R 4, r 1.5). The torus is drilled beside its meridian (z 0.6) and beside its outer equator
+(y 1.2). 190 calls in all. There is no Defect and no refusal; every result is one solid and
+contract-clean (`Contacts::Refused`), at the polar-Simpson closed form within 1e-12. The one
+exception is PF3521, below.
+
+PF3521 (filed for this, S): beside the torus meridian on the +y side, with the wall crossing
+into y < 0 by 1e-7 to 1e-5, scx builds 7 edges for the crossing's 8. No warning or removal is
+named, and the volume is high by up to 1.1e-8 (3.9e-9 at -5e-6, 3.5e-10 at -1e-6). The pin builds
+8 edges at the closed form within 1.4e-12. On the -y side the volume is exact, but two edges
+carry Measured accuracy 1.004e-5 (just over a zone). The fault is older than PF3419 (it is the same
+at e8562db857).
+
+Pin (ba1011fe0d), same sweep: it refuses Status(1001) on cyl -1e-6 / -1e-7 side -1, cone -1e-6
+side -1 and tmer -1e-7 side -1. It is invalid (check failures 1) on tmer -1e-7 side +1 and tequ
++1e-5 side -1. The other 104 calls build valid at the closed form. scx builds all of them.
+
+Tests (scx-boolean `tests/seam_drill.rs`): `a_drill_beside_a_cylinder_seam_builds_at_the_closed_form`,
+`a_drill_beside_a_ball_seam_...`, `a_drill_beside_a_cone_seam_...` and
+`a_drill_beside_either_torus_seam_...`. The torus test holds PF3521's sub-case to build and contract
+only. `a_drill_crossing_a_torus_meridian_by_under_three_zones_is_at_the_closed_form` is
+`#[ignore]`d on PF3521. Removed: none. Costs: no code change, so main = branch. Pin op alone,
+instructions:u, one P-core, best of 3, release, one call minus load-only: ball -1e-5 side -1 0.80G,
+cone -1e-5 side -1 2.03G, cone -1e-5 side +1 1.81G, tmer -1e-5 side +1 0.51G. scx's op was not
+measured alone (a test-only slice).
+
+retries: none. slow-downs: none (no code); the new tests add about 30 s of test time (the torus
+sweep 17 s). sampled: none. pin-shape: none. solidcore bugs: the pin refuses or is invalid on the six
+calls above, where truth is the closed form; not catalogued (scx builds them).
