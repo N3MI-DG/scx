@@ -3834,10 +3834,152 @@ fn stage(
     }
     crate::seam_strip::seam_strips(ops, &mut found.points, &mut out, budget, stop)?;
     out.edge_touches = edge_touches(ops, &found.points, &out.touches);
+    lone_lens(ops, &mut found.points, &out);
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
     out.feet.extend(found.ranged.iter().copied());
     Ok(out)
+}
+
+/// PF3411 (the 12-12 point-touch ruling): a circle edge touching a plane face at a merged
+/// point alone ([`FaceFace::edge_touches`]), its lowest point dipping past the plane inside
+/// the coincidence, is an exact touch over a lens wider than the point's members: a
+/// cylinder's end rim `1e-9` into a block's top crosses the top `6.3e-5` either side of the
+/// point. The point records the lens's extent ([`touch_lens`]) as its gap, so
+/// the lone vertex made there holds the lens (the Full check found the shells touching at the
+/// dip's crossings, outside the zone the vertex held). Only where no section or lying piece
+/// of this stage ends within the lens beside the point: there the dip is built as the
+/// sections place it (a rim leaning `1e-3` and `1e-6` under the top: the wall's section
+/// runs `1e-3` along the wall, cut at the rim), and the vertex holds only its own place.
+// perf: one pass over the edge touches; per circle-on-plane touch three circle points, an
+// arc cosine and one pass over the section and lying ends.
+fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) {
+    for t in &out.edge_touches {
+        let Some(i) = t.point else {
+            continue;
+        };
+        let Some(q) = points.get(i) else {
+            continue;
+        };
+        let mut lens: Option<f64> = None;
+        for side in Side::BOTH {
+            let (mine, theirs) = match side {
+                Side::A => (&q.on[0], &q.on[1]),
+                Side::B => (&q.on[1], &q.on[0]),
+            };
+            let [On::Face { face, .. }] = mine.as_slice() else {
+                continue;
+            };
+            let Some(fc) = ops.of(side).face(*face) else {
+                continue;
+            };
+            let Surface::Plane(p) = fc.surface() else {
+                continue;
+            };
+            for o in theirs {
+                let On::Edge { edge, .. } = *o else {
+                    continue;
+                };
+                let Some(ed) = ops.of(side.other()).edge(edge) else {
+                    continue;
+                };
+                let EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    ..
+                } = ed.shape()
+                else {
+                    continue;
+                };
+                let reach = ops.coincidence(recorded(ed.accuracy()), fc.accuracy());
+                if let Some(by) = touch_lens(ops, side.other(), ed, c, p, reach) {
+                    lens = Some(lens.map_or(by, |l| l.max(by)));
+                }
+            }
+        }
+        // A lens past the capture distance is no one place a vertex holds (a rim leaning
+        // 2e-6, 1e-5 under the top: 5 mm along the wall): it is left as it was.
+        let Some(by) = lens.filter(|&by| by > q.gap && by <= ops.capture()) else {
+            continue;
+        };
+        let at = q.at;
+        let ends = out
+            .sections
+            .iter()
+            .filter_map(|x| x.ends)
+            .chain(out.lying.iter().map(|x| x.ends))
+            .flatten();
+        let clear = ends
+            .filter(|&j| j != i)
+            .filter_map(|j| points.get(j))
+            .all(|x| x.at.distance(at) > by);
+        if clear && let Some(q) = points.get_mut(i) {
+            q.gap = by;
+        }
+    }
+}
+
+/// The extent of the touch the end circle `c` of a cylinder wall makes with the plane `p` at
+/// its lowest point, dipping past it inside the coincidence `reach` ([`lone_lens`]): the
+/// farthest any point of the lens (the part of the cylinder past the plane) lies from the
+/// circle's lowest point, bounded above; `0` where the circle does not pass the plane. `None`
+/// where it dips past `reach` (a crossing, not a touch), where no wall of the edge `ed` is the
+/// cylinder the circle ends, or where the wall runs on past the plane from the circle (the
+/// rim does not close the lens).
+///
+/// The height of the circle over the plane is the sinusoid `h_c + M cos(t - phi)`, read from
+/// the circle at `0`, `pi / 2` and `pi`; the dip is `d = M - |h_c|`, raised by the rounding of
+/// the copies at the circle's size. The rim passes the plane only within the half-angle
+/// `w = acos(1 - d / M)` of its lowest point, a chord `2 r sin(w / 2)` from it; the cap's
+/// part past the plane is the segment under that chord. Along the wall each generator rises
+/// from the rim at the rate `s = z . n` (`z` the wall's axis into the face, `n` the plane's
+/// normal toward the circle's centre), so no point of the wall past the plane lies farther
+/// along than `d / s`: the lens lies within `chord + d / s + d` of the point.
+// perf: three circle points, an arc cosine and a sine per circle-on-plane lone touch.
+fn touch_lens(
+    ops: Operands<'_>,
+    side: Side,
+    ed: Edge<'_>,
+    c: &scx_curve::Circle,
+    p: &scx_surface::Plane,
+    reach: f64,
+) -> Option<f64> {
+    let (q, n) = (p.frame().origin(), p.frame().z().as_vec());
+    let h = |t: f64| (c.point(t) - q).dot(n);
+    let (h0, h1, h2) = (h(0.0), h(0.5 * PI), h(PI));
+    let hc = 0.5 * (h0 + h2);
+    let big_m = fmath::hypot(h0 - hc, h1 - hc);
+    let r = c.radius().mm();
+    let centre = c.frame().origin();
+    let size = (centre - q).length() + r;
+    let rounding = scx_num::tol::rounding_of_copies(size).mm();
+    let d = big_m - hc.abs() + rounding;
+    if !d.is_finite() || big_m <= 0.0 || d - 2.0 * rounding > reach {
+        return None;
+    }
+    let w = fmath::acos((1.0 - d / big_m).clamp(-1.0, 1.0));
+    let chord = 2.0 * r * fmath::sin(0.5 * w);
+    let axis = c.frame().z().as_vec();
+    let (z, uv) = ed.fins().find_map(|fin| {
+        let g = ops.of(side).face(fin.face)?;
+        let Surface::Cylinder(k) = g.surface() else {
+            return None;
+        };
+        let z = k.frame().z().as_vec();
+        let off = centre - k.frame().origin();
+        let coaxial = (k.radius().mm() - r).abs() <= reach
+            && z.cross(axis).length() * size <= reach
+            && (off - z * off.dot(z)).length() <= reach;
+        // the wall's side of the circle along the axis, from its uv box's heights
+        let v = g.uv_box()?.y_interval().mid();
+        coaxial.then(|| (z, v - off.dot(z)))
+    })?;
+    let into = if uv >= 0.0 { z } else { -z };
+    let rise = into.dot(n) * hc.signum();
+    if rise.is_nan() || rise <= 0.0 {
+        return None;
+    }
+    let extent = chord + d / rise + d;
+    extent.is_finite().then_some(extent.max(0.0))
 }
 
 /// The tangent merged points where an edge or a vertex of one side touches the other side inside a
