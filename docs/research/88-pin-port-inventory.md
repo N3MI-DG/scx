@@ -97365,6 +97365,83 @@ retries: none. slow-downs: none (no code); the new tests add about 30 s of test 
 sweep 17 s). sampled: none. pin-shape: none. solidcore bugs: the pin refuses or is invalid on the six
 calls above, where truth is the closed form; not catalogued (scx builds them).
 
+## uv-grid port slice 1 as built (12-12, area-uv-grid-1, PF3493): the pin's grid of starts after a missed guess
+
+**What was ported.** The pin's `eval::plan::uv::project_with` (with `Starts::of`, `starts_along`
+and `unwrap`) after its hint Gauss-Newton: where scx-tess's `shape::foot` (the shaping's
+circumcentre put on the surface, min-angle-3) ends beyond the reach from the triangle's affine
+guess, it no longer gives the triangle up at once. It searches a grid over the surface's
+parameter box (`shape::grid`: 16 even starts per direction plus each knot span's start and two
+points inside it, a NURBS net's knots or a procedural surface's net's; the longer list thinned
+to at most 16384 points; made once a face, the pin makes it on every miss), runs Gauss-Newton
+(`shape::newton`, the old `foot` loop) from the 32 starts nearest the centre, nearest first,
+keeps the best (the guess's own result included) and stops at the first within the reach. A
+result is moved by whole periods to the guess's period (`shape::unwrap`). The pin's constants
+(EVEN_STARTS, SPAN_STARTS, MAX_STARTS, NEWTON_STARTS) are ported with their names. A direction
+without both ends (an scx cylinder's or cone's axis) has no grid: the pin's `None` for an
+unbounded range (the pin's analytic faces are revolutions of a bounded profile, so it grids
+them; scx does not, left in the ledger as `partial`). scx's `off_centre` still puts its point
+on the surface without projecting it, where the pin's projects (left, ledger `project`).
+
+**Sample site.** `uv_grid_start`, `Owed::UvGridStart` (193), class pending: no Prove arm (a
+certified foot needs a subdivided distance bound over the net, more than an hour), so Prove mode
+runs it too. The mark is the grid itself, made before the first start (`Starts::searched`), so a
+search that finds nothing is marked too (research 105 R1). Each face it ran on, in any round of
+the plan or meshing again (a point so found may ask an edge cut the final round meshes on), is
+named in the new `PlanStats::searched`, and `PlanStats::owed` carries `UvGridStart` where no
+other kind (LenientFill) is set. The result is never refused for it.
+
+**Cases.** No scx-tess test body, no fillet deviation body (t_fillets::deviation) and no
+boolean tess case misses its guess. The railed-loft shells (scx-offset `railed_loft_shell`)
+do, shaped at 0.35 rad, display plans (main afcb731c3d vs branch, same host, test profile):
+
+| shell | chord | mode | main: tris / under 0.35 / unshaped faces | branch: tris / under / unshaped | searched faces |
+|---|---|---|---|---|---|
+| scx loft | 0.01 | Prove | 262240 / 2 / faces 0, 4 at 0.196 rad | 262260 / 0 / none | 0, 4 |
+| scx loft | 0.1 | Defer | 15512 / 0 / none | identical mesh | 1, 5 |
+| scx loft | 0.01 | Defer | 100116 / 0 / none | identical mesh | 1, 3, 5, 7 |
+| pin loft | 1 | Prove | 10336 / 66 / 8 faces | identical mesh | 1, 3, 5, 7 |
+| pin loft | 0.1 | Defer | 16044 / 0 / none | identical mesh | 1, 3, 5, 7 |
+| pin loft | 0.01 | Prove | 202802 / 0 / none | identical mesh | 2, 4, 6, 8 |
+| pin loft | 0.01 | Defer | 120496 / 384 / 4 faces | identical mesh | 1, 3, 5, 7 |
+
+Every other run (both shells at chords 1, 0.1, 0.01, both modes; the 64 scx-tess data-body
+runs at 0.02 and 0.005 of the diagonal and the fuselages at 2, 0.5, 0.1) is bit-identical to
+main (mesh hash), with nothing searched: zero change where the guess holds. Where the search
+runs and the mesh is unchanged, the point found is crowded or lands past a segment, as on main.
+The one face family that changes is the case the row was for: two wall faces of the scx loft's
+shell at chord 0.01 that main left unshaped at 0.196 rad are shaped to the angle. Pinned by
+`railed_loft_shell::a_railed_loft_shells_two_millimetres_with_its_top_open` (the 0.01 plan has
+no unshaped face, is searched and owes UvGridStart) and `meshes_whole` (a searched plan is marked).
+
+**Tests.** Pin tests: `projects_points_back_to_their_parameters` ported as
+`shape::tests::a_guess_on_the_wrong_sheet_is_searched_from_the_grid` (a hairpin net, two sheets
+a unit apart: from the wrong sheet the grid finds the point, marked; from the right sheet nothing
+is searched; off the surface by more than the reach, none, marked; the grid made once);
+`unwraps_across_the_period` and the starts of `starts_along` as
+`shape::tests::starts_lie_on_every_span_and_unwrap_moves_by_periods`; the pin's closed/periodic
+tests cover functions already replaced (WGJ-2/3). Gap filed in coord/test-gaps.md (periodic and
+procedural grids not tested end to end). No test removed.
+
+**Cost** (instructions:u, one pinned core, best of 3, test profile with debug assertions on; op =
+the probe run less the run that builds the shells and meshes nothing; same host):
+| plan | searched | main op | branch op | change |
+|---|---|---|---|---|
+| scx loft, 0.01, Prove | yes (shaped 2 more faces) | 184.67e9 | 184.69e9 | +0.01% |
+| scx loft, 0.1, Prove | no | 58.18e9 | 58.17e9 | -0.03% (noise) |
+| pin loft, 1, Prove | yes (mesh unchanged) | 13.35e9 | 13.33e9 | -0.15% (noise) |
+| pin loft, 0.01, Prove | yes (mesh unchanged) | 107.01e9 | 107.10e9 | +0.09% |
+
+The load-only run is 432.66e9 (main) and 432.64e9 (branch). The pin was not measured: these
+shells are made by scx-offset, and a recorded copy loaded into the pin does not reproduce the
+missed guesses, so the pin has no run of the same case.
+
+retries: the pin's own fallback after the guess misses (hint Gauss-Newton, then grid starts),
+tagged Owed::UvGridStart at shape::foot, RD89. slow-downs: up to 16384 surface points once per
+face where a guess missed, plus up to 32 Gauss-Newton runs per miss (`// perf:` at shape::grid);
+measured above. pin-shape: the grid fallback is the pin's route (search after a miss); the scx
+idiom would be a certified global foot deciding up front (would remove the Sample arm); deferred
+as the site's Prove arm. solidcore bugs: none.
 ## PF3480 + PF3474 as built (12-06, area-export-prov-1): sampled bodies export, and say so
 
 Research 105 rev 2 §5.3, export part only (the owner 12-12: "exporting sampled results",

@@ -1271,6 +1271,12 @@ pub(crate) struct Points {
     pub(crate) across: Vec<([u32; 2], Vec3)>,
     /// The face's sharpest triangle where it is left sharper than [`Points::shape`].
     pub(crate) unshaped: Option<f64>,
+    /// Each face whose shaping searched a grid of starts for a point it adds
+    /// ([`crate::shape`]'s `foot`, [`scx_num::cert::Owed::UvGridStart`], a sampled search),
+    /// in any round of the run or meshing again, each as often as it did: kept across faces
+    /// and rounds (not cleared with a face's points), as a point so found may have asked an
+    /// edge cut the final mesh is made on.
+    pub(crate) searched: Vec<crate::FaceIndex>,
     /// What limited the face's shaping, each once, in the order met ([`crate::ShapeLimit`]).
     pub(crate) limits: Vec<crate::ShapeLimit>,
     /// The pole points of the face [`refine`] last meshed whose net refused its limit normal,
@@ -2380,11 +2386,17 @@ pub(crate) fn refine(
                 zone,
                 chord: s.tol,
                 surface,
+                starts: crate::shape::Starts::default(),
             };
             // perf: a copy of the face's sides and fans once a shaped face, to put back
             // where shaping falls short.
             let mark = s.mark();
-            match crate::shape::shape(s, &tris, &sh, &reader, budget, stop) {
+            let shaped = crate::shape::shape(s, &tris, &sh, &reader, budget, stop);
+            if sh.starts.searched() {
+                // The sampled search ran (site pending: under any mode), found or not.
+                s.searched.push(face_index(id));
+            }
+            match shaped {
                 Ok(crate::shape::Shaped::Done {
                     tris: t,
                     worst: w,
