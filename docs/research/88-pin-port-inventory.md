@@ -96546,3 +96546,61 @@ gone; neither generation past the cap); the existing
 
 retries: none. slow-downs: none measured (memory: up to two generations of `1 << 14` tables
 a surface, against one of `1 << 11`). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3451 + PF3452 as built (12-06, area-ledge-trim-1): a ledge a zone short of the wall; bounded end sections
+
+**PF3451.** PF978's wall and ledge (wall round 1, ledge round `l`) refused `Trim` for `l` from
+about 2.999995 to 2.99998 (the ledge's rail on the ledge top 5e-6 to 2e-5 short of the wall's
+foot), in every split, map, order and kind (rounds and equal chamfers); the pin builds the
+unsplit case at the closed form (2.99999: 9491.672686329, 10/24/16; 2.99998: 9491.672815090).
+Both ends of the ledge top's front edge are re-ended: the ledge's round trims it back at the
+far end to its rail's end, the wall's round runs it on past the wall's corner to its own rail.
+`Insert::reend` read the first re-ending as a collapse (the new vertex within the vertex
+reach, 2e-5, of the edge's other end, still the old corner), and `consume`'s PF3151 backstop
+then refused it once the second re-ending moved that end a whole round away. Now an end whose
+other end is a corner of the plan that re-ends the same edge (`plan.corner(o).others()` holds
+it) is trimmed, not collapsed, when the trim leaves a piece; whether the edge collapses is
+decided at the second re-ending against the first's new vertex, so the answer no longer
+depends on which end comes first. An edge whose other end stays, or whose trim leaves nothing,
+collapses as before (BL33). Sweep (ledges 2.9 .. 3.00001, splits none/0.5/0.2/0.8/0.3+0.7,
+maps identity/turned/mirrored/far, both orders, rounds and chamfers; 880 cases): all built,
+Full-clean, closed form (worst 6.0e-12 relative). Main refused all 80 at 2.99999 (notch-review-2's
+sweep, its only refusals there) and the identity cases at 2.99998 and 2.999995 (probed here). No other scx-blend test moves (1971 passed).
+
+**PF3452.** `crease::apart_on`'s "proved apart by more than the zone" now adds each end
+section's `slack`, a bound on how far the round's region crosses the end plane outside the
+section triangle (`section_slack`): the bulge of a support's own section past the triangle's
+straight side (zero on a plane containing the edge; on a cylinder about a line edge the
+minor-arc sagitta of the side's chord, over `|d.n|` for an aslant plane), and the carry along
+a circle edge (supports of revolution about its axis whose meridians are lines: plane square
+to the axis, coaxial cylinder or cone; `s^2 / (2 rho)` over the sine `|d.n| - s / rho`, plus
+the rails' offset off the meridian times `s / rho`), plus sixteen units of rounding of the
+points, rounded up. Any other edge or support kind has no bounded slack: its section is not
+proved apart, so the pair keeps main's crease route. Census (instrumented, old rule against
+new): no decision differs in the whole scx-blend program (1971 passed) or the PF3451 sweep.
+Slack seen: the disk notch's uprights 3.3e-4 .. 4.9e-4 (the notch wall's bulge; the triangles
+about 0.30 apart), the pocket-rim and chamfer pairs 1e-13 .. 2e-12.
+
+Tests: `over_ledge::a_ledge_round_a_zone_short_of_the_wall_keeps_the_piece_between_the_rails`
+(2.99998, 2.99999, 2.999995, 2.999999 x identity/turned/mirrored/far x both orders: closed
+form, 10/24/16, sound; the pin's 2.99999 volume). PF3452 has no new test: no input reaches a
+decision the slack changes (it is a soundness margin; the notch tests hold the curved-support
+route). Pin tests: none (the pin builds by `trim_at_creases` for every section end; no pin PR).
+Removed: none.
+
+retries: none. slow-downs: see the costs below. sampled: none. pin-shape: none. solidcore bugs: none.
+
+Costs (instructions:u, the op alone = op minus a load-only run, best of 3, one core). scx: test
+profile (debug assertions on), main and branch on the same host. The pin: release, every fix on,
+one call per process, another host.
+| case | main | branch | pin |
+|---|---|---|---|
+| ledge 2.99999 | 71.11 M (refused) | 67.67 M (built) | 141.55 M (built) |
+| ledge 2.99998 | 27.31 M (refused) | 23.86 M (built) | 141.47 M (built) |
+| ledge 3 | 110.27 M | 110.32 M (+0.05%) | 138.65 M |
+| ledge 5 | 64.88 M | 64.87 M | 187.9 M (notch-review-2) |
+| notch 0 deg 0.445 Auto | 1409.60 M | 1409.59 M | 3543.4 M (notch-review-2) |
+| notch 45 deg 0.47 Auto | 1178.54 M | 1178.50 M | 5668.9 M (notch-review-2) |
+
+The bounded slack costs nothing measurable (ledge 3 +0.05%, within noise of the extra reads);
+the newly built cases cost less than main took to refuse them, and under half the pin.

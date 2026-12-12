@@ -13867,22 +13867,6 @@ impl Insert<'_> {
         if !(d <= reach) {
             return Err(trim);
         }
-        // the edge's other end at the same point: the edge collapses, and the face it
-        // crossed between a rail and the edge across is consumed (row BL33)
-        let other = geom
-            .ends
-            .get(1 - k)
-            .and_then(|&o| self.draft.vertex(o))
-            .map(scx_brep::Vertex::point);
-        let here = self.draft.vertex(id).map(scx_brep::Vertex::point);
-        if let (Some(o), Some(h)) = (other, here)
-            && (o - h).length() <= self.reach
-        {
-            let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
-            *g.ends.get_mut(k).ok_or(trim)? = id;
-            self.collapsed.push(x);
-            return Ok(());
-        }
         let old = if k == 0 {
             interval.min()
         } else {
@@ -13896,8 +13880,32 @@ impl Insert<'_> {
         } else {
             Extent1d::new(interval.min(), s)
         }
-        .filter(|n| n.length() > 0.0)
-        .ok_or_else(|| trim.clone())?;
+        .filter(|n| n.length() > 0.0);
+        // the edge's other end at the same point: the edge collapses, and the face it
+        // crossed between a rail and the edge across is consumed (row BL33). Not where that
+        // end is a corner of the plan that re-ends this edge too (row PF3451: the wall's and
+        // the ledge's rounds of PF978 at a ledge one zone short of the wall re-end the
+        // ledge's front edge at either end, one zone apart, and the wall's runs on past its
+        // corner): the edge is trimmed here, and whether it collapses is decided when that
+        // end is re-ended, against this end's new vertex, the same in either order
+        let far = geom.ends.get(1 - k).copied();
+        let reended_there = far.is_some_and(|o| {
+            o != v && self.plan.corner(o).is_some_and(|c| c.others().contains(&x))
+        });
+        let other = far
+            .and_then(|o| self.draft.vertex(o))
+            .map(scx_brep::Vertex::point);
+        let here = self.draft.vertex(id).map(scx_brep::Vertex::point);
+        if let (Some(o), Some(h)) = (other, here)
+            && (o - h).length() <= self.reach
+            && !(reended_there && new.is_some())
+        {
+            let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
+            *g.ends.get_mut(k).ok_or(trim)? = id;
+            self.collapsed.push(x);
+            return Ok(());
+        }
+        let new = new.ok_or_else(|| trim.clone())?;
         let g = self.draft.edge_mut(x).ok_or_else(|| trim.clone())?;
         *g.ends.get_mut(k).ok_or(trim)? = id;
         if let EdgeShape::Curve { interval, .. } = &mut g.shape {
