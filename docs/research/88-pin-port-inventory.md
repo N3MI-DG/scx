@@ -93504,6 +93504,101 @@ is named, the pin's own #27797 build). sampled: none. slow-downs: one blend more
   The pin's `loft_rails` op on the bulging case takes 233.3M (release, op only). scx's op alone was not isolated, and this slice does not change the scx/pin ratio.
 - retries: none. sampled: none. pin-shape: none.
 
+## PF3068 as built (12-06, area-tube-bridge-2): the blend between two cylinders stitches into one solid
+
+SolidCraft's `bridge_tests.rs::the_solid_of_two_cylinders_joined_by_a_blend_shells` (PF3018 B11, solidcore#3458's
+script): an R15 cylinder (z 40..60) whose bottom rim is blended G1, crown (3, 2.43), 41 stations, to an R25 one's top
+rim (z -20..0). On main `scx_stitch::stitch` of the two cylinders (less their facing caps) and the blend sheet refused
+`NotSolid { at: Edge(0), why: Open }`: the blend passes through its stations only, and between the pin's 41 stations
+its rims stray 2 to 5 zones from the circles (tube-bridge-1).
+
+**Fix (coordinator ruling 12-12 "PF3068 blend_between station count by certified gap", option (a)).**
+- `bridge::boundary_gap` (the pin's `boundary_gap`, there 257 samples a row): for each chain edge the certified
+  one-sided distance to the nearest open edge of the sheet (`scx_surface::curve_curve_gap`, both ways for a chain of one
+  edge), each searched until decided against the zone (`Aim::near`); the largest, as a `Bracket`.
+- `blend_between` reads it after building the blend; while the gap is decided past the zone, the station spacing is
+  divided by the fourth root of the gap's lower bound over the zone (a cubic through even stations strays as the fourth
+  power of their spacing), at least halved, up to 401 stations. Each step is decided by the certified gap of the blend
+  it read: a refinement to a stated bound, not a retry after a failure. On the case 41 -> 81 stations, gap
+  [2.48e-6, 9.95e-6] within the zone (1e-5). `Between` now carries `stations` and `gap`.
+- `stitch_blend(a, b, &Between, want, cx)` gathers the three bodies and sews within the blend's gap (the pin's
+  `gap * 1.05 + 1e-9`), `Want::Solid` closing them. The scx-brep pcurve `PastReach` change of tube-bridge-1's wip is
+  dropped: with the gap within the zone the pcurve writer's projecting mode joins the rims as they are.
+- The shell (scx-offset `PastReach` on the same rim edge in tube-bridge-1's wip) had the same cause: with the rims
+  within the zone the shell builds as the pin does. No scx-offset change.
+
+**Results** (all Full clean): the solid 5/7/4, volume within 1e-6 of the pin's 104346.289514, at G1 crown, G2 crown
+and G1 without crown; shelled closed by 3 (10/14/8, 34180.347247 to 1e-5), open at the top (9/14/8, `3 pi 12^2` less),
+G2 and uncrowned shelled closed (10/14/8), grown 3 outward (5/7/4). The offset-tube blend
+(`a_blend_between_offset_tubes_reads_stations_on_the_walls_seams`) now refines too and asserts the gap within the zone.
+
+**Tests.** `sc_b11_blend_shell.rs`: the one 46 s test is split one setting a test, so none builds more than one solid:
+`two_cylinders_joined_by_a_blend_stitch_to_one_solid`, `..._g2_blend_...`, `..._uncrowned_blend_...`, and the
+un-ignored shell test as `the_solid_of_two_cylinders_joined_by_a_blend_shells` (closed), `..._shells_open_at_the_top`,
+`..._g2_blend_shells`, `..._uncrowned_blend_shells`, `..._blend_grows_outward`. Whole scx-surfacing program on the
+lane: 149 passed in 33 s wall (slowest two 30-31 s, test profile). No test removed.
+
+**Costs** (instructions:u, one core, best of 3, test profile with `-C debug-assertions=off`, the op = blend +
+stitch run minus the run building only the two cylinders): main 0.151G (refuses `NotSolid`); branch 376.7G (builds); the
+pin's blend+stitch 13.43G (builds). The branch is about 28x the pin. Split by wall clock in the test profile: the blend
+and its gap reads (two builds, 41 and 81 stations) about 20%; the stitch's join tests about 15%; scx-stitch's
+`edges::tightened` (the joined curved pair's reported gap searched to `GAP_WIDTH` 1e-9) about 60%, 10.3 s of the
+stitch's 13 s. That last is scx-stitch's own cost on any curved pair, not this slice's code: SD row asked of the
+coordinator.
+
+Check lines: retries: none (the station refinement is decided by the certified gap, declared `// perf:` at the site).
+slow-downs: the built case 28x the pin (above); refused case none (no refused case reaches the new code: main refused
+in the stitch). sampled: none. pin-shape: none. solidcore bugs: none (the pin's 41 stations leave its rims past the zone;
+it sews within its sampled gap, which scx's check would not take as Full clean). Ledger: no pin function (the bridge is
+SolidCraft's `kernel-solidcore`, outside the ledger).
+
+## PF3068 review fixes as built (12-06, area-tube-bridge-3): the boundary gap read both ways, no padding, a named refusal
+
+Fixes from the adversarial review of area-tube-bridge-2 (verdict FIX), and the coordinator's 12-12 ruling on the
+corner cases ((b) plus an up-front corner skip). All in `scx-surfacing` `bridge.rs`.
+
+- `boundary_gap(a, b, &NurbsSurface, cx)` now reads the blend surface's two boundary rows (`iso` at the `u` ends: row 0
+  against chain `a`, row 1 against `b`) before any sheet is made, so each refinement round fits a surface and reads its
+  gap; the sheet is made once, at the end. Both ways: each chain edge to its row (sound, one target), and the row to
+  its chain: to the chain's one edge, or for a chain of several edges each knot span of the row to the nearest of the
+  edges (the least upper bound over the edges is a sound upper bound of the distance to their union; the lower bound
+  of that direction is then 0). The old read was one-sided for chains of 2+ edges and took the nearest of all open
+  edges, not the row of its own side.
+- `blend_between`: the step's root is `1 / (p + 1)` from the fitted surface's degree along the chains, not a
+  hard-coded `1/4`. The `.max(2.0)` is kept, as a `clamp(2, most)`, with its reason: for a gap within an ulp or so of
+  the zone the root rounds to 1, and without it the loop would not move. The nesting comment now says the stations
+  stay nested for an open chain only below the cap.
+- Corners: where either chain turns a corner between two of its edges (their tangents at their nearest ends, enclosed
+  by `Curve::jet_over` in intervals, proved not parallel; no angle constant), the blend is not refined: a fit through
+  stations overshoots a corner by about their spacing, so no count reaches the zone. Corners inside one edge's curve
+  are not read (such a chain refines to 401 and reports its gap). Corner-aware knots are PF3349 (P).
+- `Between` is `#[non_exhaustive]`; `gap: Bracket` (no longer `Option`) is the honest certified bracket: within the
+  zone, or past it (at 401 stations or at a corner), or undecided at it. The blend is given back in all three, as the
+  pin gives its blend at its count.
+- `stitch_blend` refuses `BridgeError::GapPastZone { gap, stations }` unless the gap is decided within the zone, and
+  sews within `gap.upper()` with no padding. The pin's `gap * 1.05 + 1e-9` was a padding over a sampled gap (257
+  samples may miss its sup); over a certified two-sided bound it has no reason, and the 1e-9 mm ignored the resolution.
+  pin-shape: the padding was pin-shaped (the area-tube-bridge-2 hand-back's "none" was wrong); redone here.
+- New `BridgeError::Row` for a boundary row that cannot be read.
+
+**Tests.** New `bridge.rs::a_blend_row_past_its_chains_end_is_read_from_the_row_too` (a row on every edge of a 3-edge
+chain going on 2 past its end reads a gap of 2, which the one-sided read missed; the same row stopped at the end is
+within the zone). `two_closed_rims_pair_corner_to_corner_whichever_way_they_run` and
+`a_blend_between_chains_along_several_faces_builds` keep the pin's build at the caller's stations and now assert the gap
+is reported past the zone; the first also asserts `stitch_blend` refuses `GapPastZone`. With items 1-4 alone (refusing
+in `blend_between`) both refused `GapPastZone { [0.0124, 2.5], 401 }`: the ruling keeps them built. `sc_b11_surfaces`
+reads `gap` as a `Bracket`. No test removed.
+
+retries: none (each refinement step is decided by the certified gap, ruling 12-12 (a); the corner skip is decided up
+front from the chain). sampled: none. solidcore bugs: none.
+
+**Costs** (instructions:u, one core, best of 3, test profile with debug assertions on, the whole test
+`two_cylinders_joined_by_a_blend_stitch_to_one_solid`: two cylinders, the blend, the stitch and the checks): base
+(area-tube-bridge-2's scx-surfacing) 394.90G, this branch 394.33G (-0.14%). The rounds no longer build a sheet each, the
+read is now two-sided (more gap searches); together a wash. The pin's blend+stitch op stays 13.43G (from the
+area-tube-bridge-2 measure, the pin unchanged): still about 28x, SD393, most of it scx-stitch `edges::tightened`.
+Corner chains (the two bridge.rs tests) no longer refine to 401 stations (they stop at the caller's count).
+slow-downs: none measured over the base; SD393 stands.
 ## PF3333 as built (12-06)
 
 **Cause.** Shell cavities just past the zone (slanted rod 1.05-1.5 zones, post on a plate 1.05) were left

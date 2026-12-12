@@ -27,8 +27,8 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, offset_faces, shell};
-use scx_stitch::{Want, stitch};
-use scx_surfacing::bridge::{ChainSide, blend_between};
+use scx_stitch::Want;
+use scx_surfacing::bridge::{ChainSide, blend_between, stitch_blend};
 
 /// The crown solidcore#3458's script asks for.
 const SCRIPT_CROWN: [f64; 2] = [3.0, 2.43];
@@ -106,11 +106,8 @@ fn blended_cylinders(order: EndOrder, crown: [f64; 2]) -> Brep {
     with_cx(|cx| {
         let out = blend_between(&side(&high, &rh), &side(&low, &rl), crown, 41, cx)
             .unwrap_or_else(|e| panic!("{order:?} {crown:?}: {e:?}"));
-        let sheet = out.blend.made.unwrap().body;
-        stitch(&[&high, &sheet, &low], Want::Solid, cx)
+        stitch_blend(&side(&high, &rh), &side(&low, &rl), &out, Want::Solid, cx)
             .unwrap_or_else(|e| panic!("{order:?} {crown:?}: {e:?}"))
-            .done
-            .body
     })
 }
 
@@ -128,48 +125,100 @@ fn face_at(b: &Brep, p: Point3) -> FaceId {
     }
 }
 
+/// The blend sewn to the two cylinders within its boundary gap closes them into one solid of
+/// 5 faces, 7 edges and 4 vertices, of the pin's volume (row PF3068), at the script's G1 blend
+/// with its crown.
 #[test]
-#[ignore = "PF3068: the blend sheet and the cylinders do not stitch closed"]
-fn the_solid_of_two_cylinders_joined_by_a_blend_shells() {
+fn two_cylinders_joined_by_a_blend_stitch_to_one_solid() {
     let solid = blended_cylinders(EndOrder::G1, SCRIPT_CROWN);
     sound(&solid, "solid");
     assert_eq!(counts(&solid), (5, 7, 4));
     let v = vol(&solid);
     assert!((v - 104_346.289_514).abs() < 1e-6 * v, "solid {v}");
-    let mut shelled = Vec::new();
-    for (open, want) in [
-        (None, (10, 14, 8)),
-        (Some(Point3::new(0.0, 0.0, 60.0)), (9, 14, 8)),
-    ] {
-        let faces: Vec<FaceId> = open.iter().map(|&p| face_at(&solid, p)).collect();
-        let b = with_cx(|cx| shell(&solid, &faces, Length::from_mm(-3.0), Join::Extend, cx))
-            .unwrap_or_else(|e| panic!("open at {open:?}: {e:?}"))
-            .body;
-        sound(&b, &format!("open at {open:?}"));
-        assert_eq!(counts(&b), want, "open at {open:?}");
-        shelled.push(vol(&b));
-    }
-    let (closed, open) = (shelled[0], shelled[1]);
+}
+
+/// The script's G2 blend stitches to the same solid's faces, edges and vertices (one test a
+/// setting: each builds and checks its own solid).
+#[test]
+fn two_cylinders_joined_by_a_g2_blend_stitch_to_one_solid() {
+    let s = blended_cylinders(EndOrder::G2, SCRIPT_CROWN);
+    sound(&s, "G2");
+    assert_eq!(counts(&s), (5, 7, 4));
+}
+
+/// The script's blend without crown stitches to the same solid's faces, edges and vertices.
+#[test]
+fn two_cylinders_joined_by_an_uncrowned_blend_stitch_to_one_solid() {
+    let s = blended_cylinders(EndOrder::G1, [0.0, 0.0]);
+    sound(&s, "no crown");
+    assert_eq!(counts(&s), (5, 7, 4));
+}
+
+/// The solid at `order` and `crown` shelled by 3 inward, open at `open` (a point on the face
+/// left open), checked sound with `want` faces, edges and vertices; its volume.
+fn shelled(
+    order: EndOrder,
+    crown: [f64; 2],
+    open: Option<Point3>,
+    want: (usize, usize, usize),
+) -> f64 {
+    let solid = blended_cylinders(order, crown);
+    let faces: Vec<FaceId> = open.iter().map(|&p| face_at(&solid, p)).collect();
+    let b = with_cx(|cx| shell(&solid, &faces, Length::from_mm(-3.0), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("{order:?} {crown:?} open at {open:?}: {e:?}"))
+        .body;
+    sound(&b, &format!("{order:?} {crown:?} open at {open:?}"));
+    assert_eq!(counts(&b), want, "{order:?} {crown:?} open at {open:?}");
+    vol(&b)
+}
+
+/// The pin's closed shell's volume (SolidCraft's reading of the pin's blend shelled by 3).
+const CLOSED_SHELL: f64 = 34_180.347_247;
+
+/// Shelled closed by 3, the cavity repeats the solid's faces, edges and vertices, of the
+/// pin's volume (the offset of the blend is a fitted surface: 1e-5).
+#[test]
+fn the_solid_of_two_cylinders_joined_by_a_blend_shells() {
+    let closed = shelled(EndOrder::G1, SCRIPT_CROWN, None, (10, 14, 8));
     assert!(
-        (closed - 34_180.347_247).abs() < 1e-5 * closed,
+        (closed - CLOSED_SHELL).abs() < 1e-5 * closed,
         "closed {closed}"
+    );
+}
+
+/// Shelled open at the top, the top face is a ring from radius 12 to 15, and the shell holds
+/// the cavity's top cap's disc swept 3 down (`3 pi 12^2`) less than the pin's closed shell.
+#[test]
+fn the_solid_of_two_cylinders_joined_by_a_blend_shells_open_at_the_top() {
+    let open = shelled(
+        EndOrder::G1,
+        SCRIPT_CROWN,
+        Some(Point3::new(0.0, 0.0, 60.0)),
+        (9, 14, 8),
     );
     let cap = 3.0 * PI * 12.0 * 12.0;
     assert!(
-        (closed - open - cap).abs() < 1e-5 * closed,
-        "{closed} - {open} vs {cap}"
+        (CLOSED_SHELL - open - cap).abs() < 1e-5 * CLOSED_SHELL,
+        "{CLOSED_SHELL} - {open} vs {cap}"
     );
+}
 
-    for (order, crown) in [(EndOrder::G2, SCRIPT_CROWN), (EndOrder::G1, [0.0, 0.0])] {
-        let s = blended_cylinders(order, crown);
-        sound(&s, &format!("{order:?} {crown:?}"));
-        assert_eq!(counts(&s), (5, 7, 4), "{order:?} {crown:?}");
-        let b = with_cx(|cx| shell(&s, &[], Length::from_mm(-3.0), Join::Extend, cx))
-            .unwrap_or_else(|e| panic!("{order:?} {crown:?}: {e:?}"))
-            .body;
-        sound(&b, &format!("{order:?} {crown:?} shelled"));
-        assert_eq!(counts(&b), (10, 14, 8), "{order:?} {crown:?}");
-    }
+/// The script's G2 blend shells closed to the same counts.
+#[test]
+fn the_solid_of_two_cylinders_joined_by_a_g2_blend_shells() {
+    shelled(EndOrder::G2, SCRIPT_CROWN, None, (10, 14, 8));
+}
+
+/// The script's blend without crown shells closed to the same counts.
+#[test]
+fn the_solid_of_two_cylinders_joined_by_an_uncrowned_blend_shells() {
+    shelled(EndOrder::G1, [0.0, 0.0], None, (10, 14, 8));
+}
+
+/// The solid grown 3 outward keeps its 5 faces, 7 edges and 4 vertices.
+#[test]
+fn the_solid_of_two_cylinders_joined_by_a_blend_grows_outward() {
+    let solid = blended_cylinders(EndOrder::G1, SCRIPT_CROWN);
     let asks: Vec<(FaceId, Length)> = solid
         .faces()
         .map(|f| (f.id(), Length::from_mm(3.0)))
