@@ -354,10 +354,15 @@ impl fmt::Display for RollWhy {
             Self::Loose { .. } => {
                 write!(f, "the part cut off leaves a piece of the body loose")
             }
-            Self::StripBelowResolution { .. } => write!(
+            Self::StripBelowResolution { fits: Some(_), .. } => write!(
                 f,
                 "the blend would leave a strip of the body along an edge thinner than the part \
                  resolves: a smaller blend keeps it"
+            ),
+            Self::StripBelowResolution { fits: None, .. } => write!(
+                f,
+                "the blend would leave a strip of the body along an edge thinner than the part \
+                 resolves; no size shown to build is named"
             ),
             Self::KeepsNothing { .. } => write!(f, "the blend keeps nothing of the body"),
             Self::OffFace { .. } => {
