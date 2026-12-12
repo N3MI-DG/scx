@@ -95156,3 +95156,33 @@ does not give (`tangent_dir` None) return `None` (main's swept route, no second 
 the reviewed tip did for the inversion. slow-downs: two tangent evaluations of `o`'s curve per
 read (+20 k on the line case, within noise); no new search. pin-shape: none. solidcore bugs:
 none.
+
+## PF3377 and PF3379 as built (12-06)
+
+Two of the SolidCraft regressions between gates 753 and 764 (peer gist, items 2 and 4), as
+scx-make tests in `tests/sc_764_join_probe.rs` (taken from the reg764-1 bisect tests).
+
+PF3377, a ribbed ring joined into a ribbed tube (Z -60 TR 3 and 3.5, Z -40 TR 3: "a section of
+f11 and f2 ends at no merged point"; first bad LJ2, PF2957 slice 1): no change needed. The
+ring's outer cylinder lies on the tube ribs' inner end planes, within rounding of six-decimal
+sketch points, a union's crevice that PF2957 closes. The join builds again from the LJ14 merge
+(12ba683987, PF3356 crevice read by connectivity): its parent b13f47b3c2 refuses all three, the
+merge builds all four, one solid, Full clean. The test is added as it stands.
+
+PF3379, the counterbore probe (an Intersect of a disc r 5 - 6e-6, top 6e-6 under the hub's
+bore-end ledge, with the hub: "the result's draft did not close"; first bad RN4, PF3002 rule
+1): stage 2 bridged the bore's end circle across the gaps where it passes the probe's top face's
+box (its normal distance from that plane, 6e-6, is under the coincidence). The exact
+intersection is empty, so the draft holds no face, and `build::record_bridged` found no draft
+edge to record the gap on and called it a defect (a100e4cb22's "never silent" rule). An empty
+result stands nowhere: the bridge moved none of it and no strip of it was dropped, so it records
+nothing there. The rule stays a defect for any result that holds a face. The probe is empty
+again, as at 753 and as the pin answers (all three probe radii empty in the pin). The RN4
+pocket tests (scx-boolean api_cases) stay green.
+
+Costs, op alone (instructions:u, best of 3, one call per process, release builds): the probe
+r 5 - 6e-6 refused at 39.84M on main, builds empty at 40.19M (the rest of the build after the
+record), the pin 74.27M (empty), 0.54x the pin; the probe r 5.5 + 6e-6 4.27M on both. PF3377 is
+unchanged by this branch.
+retries: none. slow-downs: none (one check that the draft holds a face, only on a result with a
+bridged gap). sampled: none. pin-shape: none. solidcore bugs: none.
