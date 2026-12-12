@@ -223,7 +223,7 @@ fn healing_leaves_a_clean_body_as_built() {
         &mut cx,
     )
     .unwrap();
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.into_parts().0.text).unwrap().exchange;
     let plain = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
     let healed = import(&ex, &ReadOptions::default().healing(), &mut cx).unwrap();
     let (p, h) = (&plain.built[0], &healed.built[0]);

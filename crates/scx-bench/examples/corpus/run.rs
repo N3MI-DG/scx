@@ -411,7 +411,9 @@ fn round_trip(
     let mut cx = Cx::new(doc, settings, &mut scratch, stop, &NoTrace);
     let written = write_bodies("corpus", &bodies, &WriteOptions::default(), &mut cx)
         .map_err(|e| format!("write_{}", e.name()))?;
-    let ex = scx_p21::parse(&written.text)
+    // the round trip reads the file back; a re-read keeps what the file says of its provenance
+    let (file, _provenance) = written.into_parts();
+    let ex = scx_p21::parse(&file.text)
         .map_err(|e| format!("reparse_{}", e.name()))?
         .exchange;
     let second = imports(&ex, doc, settings, stop).map_err(|e| format!("reread_{}", e.name()))?;

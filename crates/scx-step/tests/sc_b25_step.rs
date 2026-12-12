@@ -98,6 +98,8 @@ fn curved_internal_void_and_disconnected_material_keep_analytic_volume_through_s
         )
     })
     .unwrap()
+    .into_parts()
+    .0
     .text;
     let ex = parse(&text)
         .unwrap_or_else(|e| panic!("{}", e.one_line()))

@@ -104,7 +104,7 @@ fn step_round_trip(b: &Brep) -> Brep {
         )
     })
     .unwrap();
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.into_parts().0.text).unwrap().exchange;
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     assert_eq!(imp.built.len(), 1);

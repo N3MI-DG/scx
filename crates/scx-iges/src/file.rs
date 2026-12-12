@@ -125,6 +125,10 @@ impl Entity {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct File {
+    /// The start section's lines, in order, with their trailing blanks removed: free text, which
+    /// for a body not certified ends with scx's `not certified: ..` lines
+    /// (`scx_step::write::Provenance::read`).
+    pub start: Vec<String>,
     /// The global section.
     pub global: Global,
     entities: BTreeMap<usize, Entity>,
@@ -291,6 +295,7 @@ pub fn read(text: &str, max_bytes: usize) -> Result<File, IgesError> {
             limit,
         });
     }
+    let mut start = Vec::new();
     let mut g = String::new();
     // Each directory line with its line number.
     let mut d_lines: Vec<(usize, Vec<char>)> = Vec::new();
@@ -313,7 +318,7 @@ pub fn read(text: &str, max_bytes: usize) -> Result<File, IgesError> {
                 .collect()
         };
         match sect {
-            'S' => {}
+            'S' => start.push(body(0, 72).trim_end().to_owned()),
             'G' => g.push_str(&body(0, 72)),
             'D' => d_lines.push((line_no, chars.get(..72).unwrap_or(&[]).to_vec())),
             'P' => {
@@ -403,7 +408,11 @@ pub fn read(text: &str, max_bytes: usize) -> Result<File, IgesError> {
     if entities.is_empty() {
         return Err(IgesError::NoGeometry);
     }
-    Ok(File { global, entities })
+    Ok(File {
+        start,
+        global,
+        entities,
+    })
 }
 
 #[cfg(test)]

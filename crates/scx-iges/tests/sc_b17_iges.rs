@@ -20,7 +20,7 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_iges::{Body, Translated, WriteOptions, import, write_bodies};
+use scx_iges::{Body, Translated, WriteOptions, Written, import, write_bodies};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::Stop;
 use scx_num::fmath;
@@ -32,6 +32,13 @@ use scx_planar::{Region, Segment};
 use scx_step::write::Colour;
 use scx_step::{Import, ReadOptions, SolidOrSheet};
 use scx_surface::blend::Section;
+
+/// The text of a certified body's write: its provenance is empty (research 105 §5.3).
+fn certified(w: Written) -> String {
+    let (text, p) = w.into_parts();
+    assert!(p.is_certified(), "{p:?}");
+    text
+}
 
 type V = [f64; 3];
 
@@ -174,17 +181,19 @@ fn colour_of(tr: &Translated, entity: u64) -> Option<[f64; 3]> {
 /// 80-column lines, one solid with the same volume and area, its name and colour.
 fn round_trip(b: &Brep) -> (Import, Translated) {
     let orange = Colour::opaque([1.0, 0.5, 0.0]).unwrap();
-    let text = run(|cx| {
-        write_bodies(
-            &[Body {
-                colour: Some(&orange),
-                ..Body::new("Bracket left 1", b)
-            }],
-            &WriteOptions::default(),
-            cx,
-        )
-    })
-    .unwrap();
+    let text = certified(
+        run(|cx| {
+            write_bodies(
+                &[Body {
+                    colour: Some(&orange),
+                    ..Body::new("Bracket left 1", b)
+                }],
+                &WriteOptions::default(),
+                cx,
+            )
+        })
+        .unwrap(),
+    );
     for l in text.lines() {
         assert_eq!(l.chars().count(), 80, "{l}");
     }
@@ -732,17 +741,19 @@ fn patch_grid_sheet(n: usize) -> Brep {
 fn a_surface_body_round_trips_through_iges_as_an_open_body() {
     let sheet = patch_grid_sheet(3);
     let blue = Colour::opaque([0.2, 0.4, 0.8]).unwrap();
-    let text = run(|cx| {
-        write_bodies(
-            &[Body {
-                colour: Some(&blue),
-                ..Body::new("Hull skin", &sheet)
-            }],
-            &WriteOptions::default(),
-            cx,
-        )
-    })
-    .unwrap();
+    let text = certified(
+        run(|cx| {
+            write_bodies(
+                &[Body {
+                    colour: Some(&blue),
+                    ..Body::new("Hull skin", &sheet)
+                }],
+                &WriteOptions::default(),
+                cx,
+            )
+        })
+        .unwrap(),
+    );
     let (imp, tr) = import_all(&text);
     clean(&imp, &tr);
     assert_eq!(imp.built.len(), 1);
@@ -760,14 +771,16 @@ fn a_surface_body_round_trips_through_iges_as_an_open_body() {
 /// or refused, never a panic.
 #[test]
 fn hostile_iges_never_panics() {
-    let good = run(|cx| {
-        write_bodies(
-            &[Body::new("B", &box_solid([0.0; 3], [1.0, 2.0, 3.0]))],
-            &WriteOptions::default(),
-            cx,
-        )
-    })
-    .unwrap();
+    let good = certified(
+        run(|cx| {
+            write_bodies(
+                &[Body::new("B", &box_solid([0.0; 3], [1.0, 2.0, 3.0]))],
+                &WriteOptions::default(),
+                cx,
+            )
+        })
+        .unwrap(),
+    );
     let mut cases: Vec<String> = vec![
         String::new(),
         "garbage".into(),

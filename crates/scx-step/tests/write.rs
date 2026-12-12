@@ -117,8 +117,12 @@ fn read_back(text: &str) -> (Exchange, Import) {
 /// the document's resolution. Returns the file and the built body.
 fn round_trip(body: &Brep, name: &str) -> (Exchange, Brep) {
     let w = written(body, name);
-    let (ex, imp) = read_back(&w.text);
-    assert_eq!(ex, w.exchange, "parse(write(x)) == x");
+    let (ex, imp) = read_back(&w.clone().into_parts().0.text);
+    assert_eq!(
+        ex,
+        w.clone().into_parts().0.exchange,
+        "parse(write(x)) == x"
+    );
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     assert_eq!(imp.built.len(), 1);
     let built = &imp.built[0];
@@ -596,7 +600,7 @@ fn the_context_states_the_resolution_and_a_worse_entity_is_listed_by_its_entity(
     let id = w.vertices[0][0].iter().find(|(x, _)| *x == v).unwrap().1;
     assert_eq!(w.accuracies[0].entity, id);
     // The file's context says the resolution; Loosest says the worst.
-    let (_, imp) = read_back(&w.text);
+    let (_, imp) = read_back(&w.clone().into_parts().0.text);
     assert_eq!(
         imp.read.bodies[0].context.uncertainty,
         Uncertainty::Stated(zone)
@@ -612,7 +616,7 @@ fn the_context_states_the_resolution_and_a_worse_entity_is_listed_by_its_entity(
     .unwrap();
     assert_eq!(loose.uncertainty, bad);
     let imp = read(
-        &parse(&loose.text).unwrap().exchange,
+        &parse(&loose.clone().into_parts().0.text).unwrap().exchange,
         &ReadOptions::default(),
     )
     .unwrap();
@@ -640,12 +644,15 @@ fn one_context_serves_every_body_of_the_document() {
     })
     .unwrap();
     let contexts = w
+        .clone()
+        .into_parts()
+        .0
         .exchange
         .instances()
         .filter(|(_, e)| e.has("GEOMETRIC_REPRESENTATION_CONTEXT"))
         .count();
     assert_eq!(contexts, 1);
-    let (_, imp) = read_back(&w.text);
+    let (_, imp) = read_back(&w.clone().into_parts().0.text);
     assert_eq!(imp.built.len(), 2);
 }
 
@@ -655,7 +662,7 @@ fn validation_properties_are_the_bodys_volume_area_and_centroid() {
     let w = written(&b, "Box");
     assert_eq!(w.validation.len(), 1);
     assert!(w.omitted.is_empty(), "{:?}", w.omitted);
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
     let props = validation::read(&ex);
     let figures: Vec<Quantity> = props.iter().map(|s| s.quantity).collect();
     let [
@@ -687,7 +694,7 @@ fn validation_properties_are_the_bodys_volume_area_and_centroid() {
         )
     })
     .unwrap();
-    assert!(validation::read(&w.exchange).is_empty());
+    assert!(validation::read(&w.clone().into_parts().0.exchange).is_empty());
 }
 
 #[test]
@@ -698,7 +705,7 @@ fn a_cavity_body_has_the_volume_of_its_material_in_its_validation_properties() {
         .unwrap()
         .body;
     let w = written(&body, "Hollow");
-    let figures: Vec<Quantity> = validation::read(&w.exchange)
+    let figures: Vec<Quantity> = validation::read(&w.clone().into_parts().0.exchange)
         .iter()
         .map(|s| s.quantity)
         .collect();
@@ -747,7 +754,7 @@ fn an_assembly_places_each_child_where_its_frame_says() {
         },
     ];
     let w = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
     // The body is built once and placed twice.
     assert_eq!(imp.built.len(), 1);
@@ -823,7 +830,7 @@ fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
         }));
     let named = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
     assert_eq!(named.faces, plain.faces);
-    let mut expected = plain.text.clone();
+    let mut expected = plain.clone().into_parts().0.text.clone();
     for (id, encoded) in [
         (root[2].1, "outer"),
         (root[4].1, "outer"),
@@ -833,9 +840,9 @@ fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
         assert!(expected.contains(&prefix), "{prefix}");
         expected = expected.replace(&prefix, &format!("#{id}=ADVANCED_FACE('{encoded}'"));
     }
-    assert_eq!(named.text, expected);
+    assert_eq!(named.clone().into_parts().0.text, expected);
     // The reader gets the faces back by name.
-    let ex = parse(&named.text).unwrap().exchange;
+    let ex = parse(&named.clone().into_parts().0.text).unwrap().exchange;
     let face_name = |id: u64| ex.get(id).unwrap().params()[0].as_str().unwrap().to_owned();
     assert_eq!(face_name(insert[1].1), "probe's face");
 }
@@ -898,7 +905,10 @@ fn the_same_body_written_twice_is_the_same_bits() {
     )
     .unwrap()
     .body;
-    assert_eq!(written(&b, "T").text, written(&b, "T").text);
+    assert_eq!(
+        written(&b, "T").into_parts().0.text,
+        written(&b, "T").into_parts().0.text
+    );
 }
 
 /// A mirror image turns every quadric's sense ([`scx_num::frame::Sense::Reversed`]) and its
@@ -984,10 +994,20 @@ fn a_horn_torus_written_and_read_back_keeps_its_closed_form_volume_and_area() {
     .unwrap()
     .body;
     let w = written(&b, "horn");
-    assert!(w.text.contains("DEGENERATE_TOROIDAL_SURFACE"));
-    assert!(!w.text.contains("=TOROIDAL_SURFACE"));
-    let (ex, imp) = read_back(&w.text);
-    assert_eq!(ex, w.exchange, "parse(write(x)) == x");
+    assert!(
+        w.clone()
+            .into_parts()
+            .0
+            .text
+            .contains("DEGENERATE_TOROIDAL_SURFACE")
+    );
+    assert!(!w.clone().into_parts().0.text.contains("=TOROIDAL_SURFACE"));
+    let (ex, imp) = read_back(&w.clone().into_parts().0.text);
+    assert_eq!(
+        ex,
+        w.clone().into_parts().0.exchange,
+        "parse(write(x)) == x"
+    );
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     assert_eq!(imp.built.len(), 1);
     let built = &imp.built[0].body;
@@ -1024,7 +1044,7 @@ fn four_uses_written(body: &Brep, name: &str) -> Written {
     assert_eq!(body.edges().filter(|e| e.fins().len() == 4).count(), 1);
     let w = written(body, name);
     assert_eq!(w.edges[0][0].len(), body.edges().count() + 1);
-    edges_have_two_uses(&w.exchange);
+    edges_have_two_uses(&w.clone().into_parts().0.exchange);
     w
 }
 
@@ -1043,7 +1063,7 @@ fn a_solid_with_an_edge_of_four_uses_is_written_as_two_manifold_edges() {
     let w = four_uses_written(&body, "touch");
     // The wedges meet only along the line, whose two edges the file does not join: the two
     // blocks read back as two solids, of the faces and the volume the body has.
-    let (_, imp) = read_back(&w.text);
+    let (_, imp) = read_back(&w.clone().into_parts().0.text);
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     assert_eq!(imp.built.len(), 2);
     assert!(imp.built.iter().all(|b| b.findings.list.is_empty()));
@@ -1057,7 +1077,7 @@ fn a_solid_with_an_edge_of_four_uses_is_written_as_two_manifold_edges() {
     let two = run(|cx| boolean(&a, &apart, BooleanOp::Union, cx))
         .unwrap()
         .body;
-    let (ex, _) = read_back(&written(&two, "apart").text);
+    let (ex, _) = read_back(&written(&two, "apart").into_parts().0.text);
     assert_eq!(solids(&ex).len(), 2);
 }
 
@@ -1095,15 +1115,15 @@ fn a_hole_tangent_to_the_outline_is_written_as_a_manifold_boundary() {
         panic!("removed {:?}", body.removed());
     };
     let w = written(&body, "tangent");
-    edges_have_two_uses(&w.exchange);
-    let (_, imp) = read_back(&w.text);
+    edges_have_two_uses(&w.clone().into_parts().0.exchange);
+    let (_, imp) = read_back(&w.clone().into_parts().0.text);
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     let [read] = &imp.built[..] else {
         panic!("{} bodies", imp.built.len());
     };
     // The mouth's edges stand where the surfaces part by the zone, Measured, so the reader
     // projects them onto the plane; nothing is fitted or turned.
-    assert!(mouth_projected(&w.exchange, &read.notes) > 0);
+    assert!(mouth_projected(&w.clone().into_parts().0.exchange, &read.notes) > 0);
     let built = &read.body;
     assert_eq!(built.faces().len(), body.faces().len());
     assert_eq!(built.edges().count(), body.edges().count());
@@ -1133,8 +1153,8 @@ fn a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary() {
         panic!("removed {:?}", body.removed());
     };
     let w = written(&body, "blind");
-    edges_have_two_uses(&w.exchange);
-    let (_, imp) = read_back(&w.text);
+    edges_have_two_uses(&w.clone().into_parts().0.exchange);
+    let (_, imp) = read_back(&w.clone().into_parts().0.text);
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     let [read] = &imp.built[..] else {
         panic!("{} bodies", imp.built.len());
@@ -1142,7 +1162,10 @@ fn a_blind_hole_tangent_to_a_side_is_written_as_a_manifold_boundary() {
     // The mouth's lines stand the zone off the side, and the end rim's arcs between them come
     // within the zone of it: the reader projects all four onto the side's plane, nothing fitted
     // (ruling 12-11 on opened-mouth edges at the zone).
-    assert_eq!(mouth_projected(&w.exchange, &read.notes), 4);
+    assert_eq!(
+        mouth_projected(&w.clone().into_parts().0.exchange, &read.notes),
+        4
+    );
     let built = &read.body;
     assert_eq!(built.faces().len(), body.faces().len());
     assert_eq!(built.edges().count(), body.edges().count());
@@ -1194,7 +1217,7 @@ fn a_prism_of_a_pinched_profile_is_written_as_a_manifold_boundary() {
         let body = scx_make::extrude(region, &at([0.0; 3]), span, &mut PlainCx::new().cx(&doc()))
             .unwrap()
             .body;
-        four_uses_written(&body, "pinched");
+        let _ = four_uses_written(&body, "pinched");
         let (_, built) = round_trip(&body, "pinched");
         assert_eq!(built.faces().len(), body.faces().len(), "{sense:?}");
         assert_eq!(built.edges().count(), body.edges().count(), "{sense:?}");
@@ -1302,19 +1325,26 @@ fn a_spindle_torus_part_is_written_as_its_degenerate_torus() {
     for (name, body, flag) in cases {
         let w = written(&body, name);
         assert!(
-            w.text
+            w.clone()
+                .into_parts()
+                .0
+                .text
                 .lines()
                 .any(|l| l.contains("DEGENERATE_TOROIDAL_SURFACE") && l.contains(flag)),
             "{name}: no DEGENERATE_TOROIDAL_SURFACE with select_outer {flag}"
         );
         assert!(
-            !w.text.contains("B_SPLINE_SURFACE"),
+            !w.clone().into_parts().0.text.contains("B_SPLINE_SURFACE"),
             "{name}: a net written"
         );
         // The reader makes the part as its exact NURBS form and fits the pcurves of edges that
         // are no iso line of it (proved, noted `Fitted`); nothing is turned or recognised.
-        let (ex, imp) = read_back(&w.text);
-        assert_eq!(ex, w.exchange, "{name}: parse(write(x)) == x");
+        let (ex, imp) = read_back(&w.clone().into_parts().0.text);
+        assert_eq!(
+            ex,
+            w.clone().into_parts().0.exchange,
+            "{name}: parse(write(x)) == x"
+        );
         assert!(imp.unbuilt.is_empty(), "{name}: {:?}", imp.unbuilt);
         assert_eq!(imp.built.len(), 1, "{name}");
         let built = &imp.built[0];
@@ -1373,10 +1403,20 @@ fn a_far_from_origin_cylindrical_cavity_keeps_its_void_orientation() {
             .unwrap()
             .body;
         let w = written(&body, "far_cavity");
-        assert!(w.text.contains("ORIENTED_CLOSED_SHELL"), "tilted={tilted}");
+        assert!(
+            w.clone()
+                .into_parts()
+                .0
+                .text
+                .contains("ORIENTED_CLOSED_SHELL"),
+            "tilted={tilted}"
+        );
         for flip in [false, true] {
             let text = if flip {
-                w.text
+                w.clone()
+                    .into_parts()
+                    .0
+                    .text
                     .lines()
                     .map(|l| {
                         if !l.contains("ORIENTED_CLOSED_SHELL") {
@@ -1391,7 +1431,7 @@ fn a_far_from_origin_cylindrical_cavity_keeps_its_void_orientation() {
                     .collect::<Vec<_>>()
                     .join("\n")
             } else {
-                w.text.clone()
+                w.clone().into_parts().0.text.clone()
             };
             let (_, imp) = read_back(&text);
             let case = format!("tilted={tilted} flip={flip}");
@@ -1410,7 +1450,7 @@ fn a_far_from_origin_cylindrical_cavity_keeps_its_void_orientation() {
 /// `RECTANGULAR_TRIMMED_SURFACE` of senses `(us, vs)`, the face's `same_sense` turned when the
 /// senses differ (the trimmed surface's normal is then the basis's reversed).
 fn trimmed_face(b: &Brep, us: bool, vs: bool) -> String {
-    let text = written(b, "trimmed").text;
+    let text = written(b, "trimmed").into_parts().0.text;
     let next = text
         .split('#')
         .filter_map(|s| s.split('=').next()?.trim().parse::<u64>().ok())
@@ -1503,7 +1543,7 @@ fn colours_and_layers_round_trip_through_the_reader() {
         },
     ];
     let w = run(|cx| write_bodies("p", &bodies, &WriteOptions::default(), cx)).unwrap();
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
     let look = presentation(&ex);
     let (sa, sb) = (solid_named(&ex, "A"), solid_named(&ex, "B"));
     let body = &look.styles[&sa];
@@ -1521,7 +1561,7 @@ fn colours_and_layers_round_trip_through_the_reader() {
     assert_eq!(look.layers.len(), 1);
     assert_eq!(look.layers[0].name, "Frame/Rails");
     assert_eq!(look.layers[0].items, vec![sa, sb]);
-    let (_, imp) = read_back(&w.text);
+    let (_, imp) = read_back(&w.clone().into_parts().0.text);
     assert_eq!(imp.built.len(), 2);
 }
 
@@ -1641,7 +1681,7 @@ fn edge_ends(ex: &Exchange, edge: u64) -> [V; 2] {
 /// it meets them. Returns the file and the sheet shell.
 fn solids_and_a_sheet(body: &Brep, name: &str, each: Option<&[f64]>) -> (Exchange, u64) {
     let w = written(body, name);
-    let ex = w.exchange;
+    let ex = w.clone().into_parts().0.exchange;
     let ids = solids(&ex);
     if let Some(each) = each {
         // Planar solids: the file's own signed volumes.
@@ -1749,7 +1789,7 @@ fn a_sheet_through_a_tangent_hole_is_written_beside_the_manifold_solid() {
         assert!(body.edges().all(|e| e.fins().len() <= 3));
         let (ex, shell) = solids_and_a_sheet(&body, "tangent", None);
         // The bore is curved: the volume is read back, the solid whole beside its sheet.
-        let (_, imp) = read_back(&written(&body, "tangent").text);
+        let (_, imp) = read_back(&written(&body, "tangent").into_parts().0.text);
         assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
         let volume: f64 = imp.built.iter().map(|b| measure(&b.body).0).sum();
         let want = 31.0 * 29.0 * 10.0 - PI * 25.0 * 10.0;

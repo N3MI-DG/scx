@@ -8,6 +8,7 @@
 //! - NURBS lines lying in a plane, wholly and over one span (an overlap from knot to knot);
 //! - polylines crossing and touching a plane at a knot: one hit, never two or none;
 //! - a cubic starting within reach of a plane keeps its crossing farther on (PF1085);
+//! - a cubic starting tangent to a plane far out meets it at its start alone (PF3516);
 //! - a line through a torus (the degree-4 equation);
 //! - the budget, the stop, and a NURBS surface (still not built).
 
@@ -868,4 +869,37 @@ fn nurbs_budget_stop_and_surface_are_typed() {
     let y = 15.0f64.sqrt() / 2.0;
     let want = [[0.5, y, 0.0], [0.5, -y, 0.0]];
     points_are(&c, &nurbs_s, &got, &want, Contact::Crossing, 1e-6);
+}
+
+/// PF3516 (order-far-1's sweep, a notch round after a floor round at (1e5, -3e4, 7e4)): the
+/// first span of the round's rim, which starts on the notch's floor plane tangent to it, and
+/// that plane, as the case has them. The rim's height above the plane is 1.1e-11 at 1.17e-5
+/// on, the rounding of its coordinates there, and the search read a root there, a hair past
+/// the reach from the start, as a grazing crossing of its own (PF1085). The start lies on the
+/// plane to rounding, so the root is the start's: one hit, at the start.
+#[test]
+fn a_curve_starting_tangent_to_a_plane_far_from_the_origin_meets_it_only_at_its_start() {
+    let s: Surface = Plane::new(frame(
+        [100003.37518140496, -30001.0, 70013.6238082225],
+        [-0.30901699437494745, 0.0, -0.9510565162951536],
+        [0.0, 1.0, 0.0],
+    ))
+    .into();
+    let k = 0.09177580160679696;
+    let c = nurbs(
+        3,
+        vec![0.0, 0.0, 0.0, 0.0, k, k, k, k],
+        vec![
+            [100008.03613794172, -29999.078784028334, 70012.10937164041],
+            [100008.06523259977, -29999.078784028334, 70012.09991821296],
+            [100008.09439837403, -29999.078856407694, 70012.09068365896],
+            [100008.15286489781, -29999.079145847372, 70012.07265457946],
+        ],
+        None,
+    );
+    let got = hits_tol(&c, &s, 1e-5).unwrap();
+    assert!(
+        matches!(got[..], [CurveSurfaceHit::Point { t: 0.0, .. }]),
+        "{got:?}"
+    );
 }

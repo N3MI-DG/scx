@@ -97031,6 +97031,124 @@ pieces, over the zone), so these walls, under the resolution, were built with no
   the axis has no bend. No test removed. The pin has no test of this (it has no guard).
 - retries: none. slow-downs: one `contact_bend` per straight contact with a wall reading (a few dozen flops, closed
   forms; not measured as an op count). sampled: none. solidcore bugs: none. pin-shape: none.
+## round-clean-2 slice 1 as built (12-06): PF3041 cause 1, a tangent departure from a shared vertex
+
+PF3041 cause 1 (round-clean-1's handoff): on SolidCraft's wall-on-tiles round (sc_size, chain
+from (25,3,9.6)), face f29 holds e100 (f46 ^ E, certified 2.9e-7) and e108 (the round's end edge,
+a degree-1 sampled polyline, 4.96e-6). They leave their shared vertex tangent (f52 is tangent to
+f46 along e105), and e108's recorded polyline lies +7e-7 to the wrong side of e100 within 2e-3 of
+the vertex before the two part. The loop check had no rule for a crossing next to a shared vertex
+that the vertex itself pairs with, so it halved the pieces down to `Why::Precision`.
+
+Rule (scx-check loops.rs, `Pair::departs`, per the 12-12 PF3041 ruling): where two edges share a
+vertex, a window from the vertex past the two pieces (doubled until `D`'s far end is clear of
+zero) is read. If `D` is enclosed within the sum of the two edges' recorded accuracies on one side
+of zero over the whole window and is clear on the other side at its far end, the pieces hold no
+crossing the records prove: moving one edge by at most that sum (each within its own accuracy)
+leaves `D` on one side, touching at the vertex only. `D` is enclosed piece by piece
+(`Pair::one_side`: pieces of the first arm against pieces of the second proved to cover their x,
+halved where loose; no is answered where `D` at a middle is past the sum, at CUTS cuts, at PIECES
+pieces, or when the budget is spent). A far end on the bump's side is not read (the crossing may
+lie just past the window), and a bump past the sum is read as before (a crossing once proved
+deeper than the allowance, else undecided). The rule is asked only where a crossing is left open
+(after `settle` returns Open, and at the bottom of the halving, where Precision was recorded), so
+no proved crossing is skipped and pieces cleared before are not read again. The sum is of the
+stated accuracies (`gaps::stated`, the zone where none is recorded), not the reaches. No new
+constant. The two halves of one NURBS edge (`own`) do not use it.
+
+Results (scx test profile, sweep of sizes on main 6b75804ab9 vs this branch): 0.35, 0.4, 0.45,
+0.48 and 0.49 lose LoopsCross f29 (e100/e108) Precision; their Full check is left with SSI
+f46/f52 Unresolved only (PF3438, cause 2). 0.3 and 0.25 unchanged (SSI only), 0.2 unchanged
+(FacesCross AtAllowance, PF3438), 0.15 and 0.1 clean as before. Volumes and face counts
+unchanged at every size. The ignored test
+`sc_size::a_round_just_under_the_radius_named_over_the_face_it_ends_on_checks_clean` stays
+ignored (SSI remains); no size newly passes Full, so no size test is added.
+
+Tests: loops::tests `a_bump_within_the_accuracies_from_a_shared_vertex_is_a_tangent_departure`
+(a line and a degree-1 polyline through y = k x^2 (x - 2.5e-3) leaving one vertex tangent, bump
+7e-7: clean; without the rule: Precision) and
+`a_bump_past_the_accuracies_from_a_shared_vertex_is_not` (bump 1e-5, between the accuracies and
+the allowance: undecided; 6e-5 either side: the crossing, found). None removed. Census:
+scx-check, scx-blend and scx-boolean test programs all pass on the branch (3926 run, 3926
+passed); difftest through CI.
+
+Costs (instructions:u, best of 3, one call per process, the Full check alone = run with the check
+minus run without; scx in the test profile, debug assertions on; pin release probe, check All):
+r 0.4: main 44.44G, branch 44.40G, pin 0.336G; r 0.2: main 21.53G, branch 21.12G, pin 0.660G.
+Main vs branch is within the run-to-run spread of these programs (about 4% on the main box).
+The scx check is about 130x (0.4) and 33x (0.2) the pin's on these bodies before and after this
+change: it is spent on the SSI pair f46/f52 (PF3438) and not on loops.
+retries: none. slow-downs: none measured (the rule adds a window read only where a crossing was
+left open). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## round-clean-3 slice 1 as built (12-12): PF3041 cause 1, review fixes (loops-review-1 FIX 1-2)
+
+`Pair::departs` is asked only while the pair holds no undecided entry (`open.is_none()` at the
+`Settled::Open` guard; `open.is_some() || !departs()` at the pieces-as-fine-as-they-get arm): the
+pair keeps its first undecided entry, so a later answer cannot change the result. Each departs
+window try (two enclosures) and each widening step in `one_side` now spends one budget unit, as the
+module doc says. New test: `a_deep_crossing_past_the_departure_window_is_still_found` (the
+reviewer's `past_window` probe: a 7e-7 bump, then a -6e-5 crossing past the window; one crossing
+with the slack set and without it). None removed.
+
+Budget units on the 10 pairs that asked `departs` (scx-check + scx-blend + scx-boolean test programs,
+3947 + new tests pass, no DIFF outside the loops departure test): main 42996, round-clean-2
+153796, now 56339 (1.31x main). rails_off_faces e10/e16: 11340 -> 69374 -> 12985; e13/e14:
+14308 -> 64117 -> 19855 (7 and 4 `departs` calls instead of 637 and 1239). Of the remaining
+extra, the departs charges are 1645 and 5547 units (the reviewer measured 11834 and 16925 with FIX 1 alone, where the
+window tries and widening steps were not charged); counting every enclosure is what takes them to 12985 / 19855. bands_cross pairs: 422 -> 3825, 408 -> 2112, 210 ->
+1254 (units, the same charging; the pairs end as on main).
+sc_size wall-on-tiles sweep 0.1-0.49: output identical to round-clean-2 (only LoopsCross f29
+e100/e108 Precision gone at 0.35-0.49 against main's departs-off run; SSI f46/f52 and 0.2
+FacesCross unchanged).
+Costs (instructions:u, best of 3, taskset one core; scx test profile, debug assertions
+on, departs off via an env toggle = main; pin release probe, check All; Full check = with minus
+without): r 0.4: main 44.35G, branch 44.31G, pin 0.72G; r 0.2: main 21.03G, branch 21.02G,
+pin 0.50G. (The round-clean-2 section's pin figures, 0.336G and 0.660G, were not reproduced.) The
+remaining scx check cost is the SSI pair, not loops.
+retries: none. slow-downs: the departs charges raise the budget units on the 10 pairs 1.31x
+over main (budget units, not instructions; whole-test instructions not re-measured for
+rails_off_faces). sampled: none (unchanged). pin-shape: none. solidcore bugs: none.
+
+## PF3434 step 1 as built (12-06): stage 4 told stage 3's proved rim crossings
+
+Ruling (12-12, PF3434 stage 2 vs stage 4 dip reading): one reading of the dip. A weld tack's ellipsoid tip past a plate's
+end face by e dips into the end face's plane along a closed loop about sqrt(2 e R) across (2e-4 at e = 1e-9). Stage 2
+(PF3434's two-crossing reading of the plate's end edge) proves the two places A, B where the edge crosses the dome; stage 4
+traced the dome against the end face by the field path, whose lens proof (the `lens` module, SS4 thin lens) read the
+loop as one touch when it proved the lens no deeper than the coincidence, and as a curve when the proof did not close.
+Which one depended on the frame's rounding: e = 1e-9 in the moved frame was a touch, 1e-8 a curve. Read as a touch,
+piece AB of the end edge joined the top face's inside piece to the end face's outside one (Defect Seeds).
+
+- **Entry point (`scx_ssi::general::intersect_crossing`, `RimCrossing`).** The general intersection told the caller's
+  proved crossings of a face's rim with the other surface, each at its uv on the surface it crosses inside. In the
+  lens proof (`lens::one`), a crossing on the net side inside the loop's region `G` is a zero of the field there; the
+  loop is the only zero in `G`, so it runs through the crossing, crosses the face's rim, and is no one point: the loop
+  stays traced. With no crossings the answer is the same bits as `intersect_read` / `intersect_sampled` / `intersect`.
+  The crossings ride `moved` -> `intersect_here` -> `traced_here` (their side turned with the operands) -> `field::trace`.
+  TouchEnd stays crate-internal.
+- **Boolean (`faceface::rim_crossings`).** Each traced pair passes stage 3's merged points through both faces that are
+  not tangent, inside one face (its `uv` there) and on an edge of the other. One call, `intersect_crossing`, serves the
+  three routes (read gaps, sampled, proved); the stage's answer cache keys on the crossings. Only stage 3's points, not
+  the seeds stage 4 adds: with the seeds a pair asked again after seeding missed the cache and was traced twice
+  (SolidCraft `tacks_build_from_their_record` 58.918G -> 61.554G instructions, +4.5%); without, 58.926G (+0.013%).
+- **What moves.** On main alone nothing in the tack matrix (stage 2 reads the tip as one tangent point, no crossings
+  pass). On the PF3434 WIP branch (two-crossing reading, net_inside_between_crossings, exact_side): e = 1e-9, sign -1,
+  moved now builds op 0 as the exact 3-face wafer, Full clean, volume 206.8538372734022 (e = 1e-8 gives the same body
+  class): the regression of tack-pole-3/4 is gone, no frame dependence. Op-0 matrix there: 8 of 20 build (main 1);
+  all four ops 0 of 20 (main 1): the unclosed wafer refuses at op 1, step 2's work (close it by the dome's cut with the
+  plate's plane over the strip).
+- **Tests.** `general::tests::field::a_shallow_loop_through_a_proved_rim_crossing_is_traced`: a sphere against a NURBS
+  plane cutting a cap 1.6e-9 deep (the SS4 thin-lens case): with a crossing on the loop it is one branch holding the
+  truth (certificate 1.3e-6, a grazing angle of about 3e-5 rad), with a crossing off the loop's region it stays the
+  touch. No test removed.
+- **Cost** (main box, instructions:u, one pinned core, best of 3, test profile): scx-make
+  `sc_weld_tack::tacks_build_from_their_record` (48 Booleans, the SolidCraft tacks) main a03acce047 58,917,889,970,
+  branch 58,925,621,756 (+0.013%; the crossings pass in 10 asks there and the lens rule never fires). The pin was not
+  run on it (time box; the tack matrix's pin figures are owed with step 2).
+- retries: none. slow-downs: one scan of stage 3's points through each traced pair (`rim_crossings`) and a point-in-box
+  test per crossing per lens the proof reaches; a loop kept traced costs its trace (built cases only); +0.013% measured
+  above. sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF3274 as built (12-06): a lone bend's turning vertex on the axis (bend-band-1)
 
 - **The case** (bend-review-1 V4): the 6 x 6 square reaching `e` past a lone quarter bend's axis (radius 2 about
@@ -97676,3 +97794,430 @@ calls above, where truth is the closed form; not catalogued (scx builds them).
 - slow-downs: the two refusals above (+22.5k and +30.9k instructions per op, declared, not fixed: the route has to
   be decided before the band test can run); `bent::on_axis` adds one station per arc piece to every sweep on those
   two routes (not measured alone; under 0.1% of the 97M built op by the refusal figures).
+## uv-grid port slice 1 as built (12-12, area-uv-grid-1, PF3493): the pin's grid of starts after a missed guess
+
+**What was ported.** The pin's `eval::plan::uv::project_with` (with `Starts::of`, `starts_along`
+and `unwrap`) after its hint Gauss-Newton: where scx-tess's `shape::foot` (the shaping's
+circumcentre put on the surface, min-angle-3) ends beyond the reach from the triangle's affine
+guess, it no longer gives the triangle up at once. It searches a grid over the surface's
+parameter box (`shape::grid`: 16 even starts per direction plus each knot span's start and two
+points inside it, a NURBS net's knots or a procedural surface's net's; the longer list thinned
+to at most 16384 points; made once a face, the pin makes it on every miss), runs Gauss-Newton
+(`shape::newton`, the old `foot` loop) from the 32 starts nearest the centre, nearest first,
+keeps the best (the guess's own result included) and stops at the first within the reach. A
+result is moved by whole periods to the guess's period (`shape::unwrap`). The pin's constants
+(EVEN_STARTS, SPAN_STARTS, MAX_STARTS, NEWTON_STARTS) are ported with their names. A direction
+without both ends (an scx cylinder's or cone's axis) has no grid: the pin's `None` for an
+unbounded range (the pin's analytic faces are revolutions of a bounded profile, so it grids
+them; scx does not, left in the ledger as `partial`). scx's `off_centre` still puts its point
+on the surface without projecting it, where the pin's projects (left, ledger `project`).
+
+**Sample site.** `uv_grid_start`, `Owed::UvGridStart` (193), class pending: no Prove arm (a
+certified foot needs a subdivided distance bound over the net, more than an hour), so Prove mode
+runs it too. The mark is the grid itself, made before the first start (`Starts::searched`), so a
+search that finds nothing is marked too (research 105 R1). Each face it ran on, in any round of
+the plan or meshing again (a point so found may ask an edge cut the final round meshes on), is
+named in the new `PlanStats::searched`, and `PlanStats::owed` carries `UvGridStart` where no
+other kind (LenientFill) is set. The result is never refused for it.
+
+**Cases.** No scx-tess test body, no fillet deviation body (t_fillets::deviation) and no
+boolean tess case misses its guess. The railed-loft shells (scx-offset `railed_loft_shell`)
+do, shaped at 0.35 rad, display plans (main afcb731c3d vs branch, same host, test profile):
+
+| shell | chord | mode | main: tris / under 0.35 / unshaped faces | branch: tris / under / unshaped | searched faces |
+|---|---|---|---|---|---|
+| scx loft | 0.01 | Prove | 262240 / 2 / faces 0, 4 at 0.196 rad | 262260 / 0 / none | 0, 4 |
+| scx loft | 0.1 | Defer | 15512 / 0 / none | identical mesh | 1, 5 |
+| scx loft | 0.01 | Defer | 100116 / 0 / none | identical mesh | 1, 3, 5, 7 |
+| pin loft | 1 | Prove | 10336 / 66 / 8 faces | identical mesh | 1, 3, 5, 7 |
+| pin loft | 0.1 | Defer | 16044 / 0 / none | identical mesh | 1, 3, 5, 7 |
+| pin loft | 0.01 | Prove | 202802 / 0 / none | identical mesh | 2, 4, 6, 8 |
+| pin loft | 0.01 | Defer | 120496 / 384 / 4 faces | identical mesh | 1, 3, 5, 7 |
+
+Every other run (both shells at chords 1, 0.1, 0.01, both modes; the 64 scx-tess data-body
+runs at 0.02 and 0.005 of the diagonal and the fuselages at 2, 0.5, 0.1) is bit-identical to
+main (mesh hash), with nothing searched: zero change where the guess holds. Where the search
+runs and the mesh is unchanged, the point found is crowded or lands past a segment, as on main.
+The one face family that changes is the case the row was for: two wall faces of the scx loft's
+shell at chord 0.01 that main left unshaped at 0.196 rad are shaped to the angle. Pinned by
+`railed_loft_shell::a_railed_loft_shells_two_millimetres_with_its_top_open` (the 0.01 plan has
+no unshaped face, is searched and owes UvGridStart) and `meshes_whole` (a searched plan is marked).
+
+**Tests.** Pin tests: `projects_points_back_to_their_parameters` ported as
+`shape::tests::a_guess_on_the_wrong_sheet_is_searched_from_the_grid` (a hairpin net, two sheets
+a unit apart: from the wrong sheet the grid finds the point, marked; from the right sheet nothing
+is searched; off the surface by more than the reach, none, marked; the grid made once);
+`unwraps_across_the_period` and the starts of `starts_along` as
+`shape::tests::starts_lie_on_every_span_and_unwrap_moves_by_periods`; the pin's closed/periodic
+tests cover functions already replaced (WGJ-2/3). Gap filed in coord/test-gaps.md (periodic and
+procedural grids not tested end to end). No test removed.
+
+**Cost** (instructions:u, one pinned core, best of 3, test profile with debug assertions on; op =
+the probe run less the run that builds the shells and meshes nothing; same host):
+| plan | searched | main op | branch op | change |
+|---|---|---|---|---|
+| scx loft, 0.01, Prove | yes (shaped 2 more faces) | 184.67e9 | 184.69e9 | +0.01% |
+| scx loft, 0.1, Prove | no | 58.18e9 | 58.17e9 | -0.03% (noise) |
+| pin loft, 1, Prove | yes (mesh unchanged) | 13.35e9 | 13.33e9 | -0.15% (noise) |
+| pin loft, 0.01, Prove | yes (mesh unchanged) | 107.01e9 | 107.10e9 | +0.09% |
+
+The load-only run is 432.66e9 (main) and 432.64e9 (branch). The pin was not measured: these
+shells are made by scx-offset, and a recorded copy loaded into the pin does not reproduce the
+missed guesses, so the pin has no run of the same case.
+
+retries: the pin's own fallback after the guess misses (hint Gauss-Newton, then grid starts),
+tagged Owed::UvGridStart at shape::foot, RD89. slow-downs: up to 16384 surface points once per
+face where a guess missed, plus up to 32 Gauss-Newton runs per miss (`// perf:` at shape::grid);
+measured above. pin-shape: the grid fallback is the pin's route (search after a miss); the scx
+idiom would be a certified global foot deciding up front (would remove the Sample arm); deferred
+as the site's Prove arm. solidcore bugs: none.
+## PF3480 + PF3474 as built (12-06, area-export-prov-1): sampled bodies export, and say so
+
+Research 105 rev 2 §5.3, export part only (the owner 12-12: "exporting sampled results",
+"indicate, never reject"). Not built here: `Proved` / `write_certified` (PF3481) and the fork
+plumbing (PF3301).
+
+- **Both writers write what the body carries.** `scx_cadir::write` writes a
+  `NetProof::Deferred` net with its estimate: `Approximation { bound: estimate, within_aim:
+  false, basis: Some(basis) }` (`basis` is new, `None` where the bound is the net's
+  certificate). A net with no finite bound (Unproven at infinity, or a Deferred estimate that
+  is not finite) is written with `bound: INFINITY`, widens no face's tolerance, and is counted
+  `Provenance::unbounded`. `WriteError::Unbounded` is removed (`cadir_write_unbounded` gone).
+  `scx_step::write` already wrote every net (PF1477).
+- **`Provenance`** (`scx_step::write::Provenance`, re-exported as `scx_cadir::Provenance`):
+  `sampled`, `deferred`, `decided`, `export` (`BTreeMap<Owed, usize>`) and `unbounded`,
+  `is_certified()`. Counted from the written entities: each written edge and vertex once by
+  `scx_brep::op::Marks` (new: the least Sampled and least Deferred proof among an edge's own
+  record and its uses' bounds, or a vertex's record), the one reading `sampled_warnings` and
+  `deferred` now share, so the counts are theirs; each face written on a net once by its
+  `NetProof` (Deferred by its basis; not finite -> unbounded). `decided` stays empty until
+  `Basis::Decided` exists (PF3301); the field is there so the API and the file line do not
+  change then.
+- **PF3474.** scx-step's `cx.scratch.owe(Owed::ExportNetGap, ..)` for a STEP face written on
+  its net past the file's accuracy is gone: the write counts it in `Provenance::export`.
+  Nothing in either writer writes to the scratch now (the STEP writer's mass integrals still
+  use it as their memo).
+- **`Written`** (both) is `#[must_use]`; the output comes out only through `into_parts()`:
+  `(scx_step::write::File { exchange, text }, Provenance)` and `(Model, Provenance)`.
+  `provenance()` reads it; ids, approximations, accuracies, validation stay public fields.
+- **In the file.** Where not certified the STEP writer adds one `FILE_DESCRIPTION` line after
+  the caller's, `not certified: sampled rib_trace 3; deferred blend_net 12; unbounded 1` (the
+  kinds' record words); scx-cadir puts the same line in the new `Model::description`
+  (`Vec<String>`, the model's free-text lines, which an application carries as STEP carries
+  its header). `Provenance::read(lines)` gives the provenance back from either (the
+  re-read). A certified body's output is unchanged.
+
+Byte checks, main vs branch (test profile): STEP text of a block, a cylinder, the
+screw, SolidCraft's slab and the slab rounded under Prove identical byte for byte; the cadir
+models identical but for the new empty `description: []` field.
+
+Cost (a large export: the slab rounded under Prove, 621 kB of STEP; instructions:u, one
+pinned core, best of 3, 10 writes less 0 writes, test profile): STEP write 943.26M -> 943.09M
+per write (flat, noise); cadir write 4.42M -> 4.45M per write (+0.6%, the Marks walk over
+written edges and vertices; run-to-run spread about 0.1M on the 10-write sum). The pin has no
+equivalent (its writers count no provenance), so no pin number.
+
+Tests (`scx-cadir/tests/provenance.rs`, both writers): a certified block (empty provenance, no
+line, the caller's lines only); Sampled records (counts = `sampled_warnings` per proof, line,
+re-read equal); Deferred records (counts = `op::deferred`); SolidCraft's slab rounded under
+`Proofs::Defer` (its deferred blend nets written with their estimates, `basis` set, never within
+aim, counts = `op::deferred` plus one per deferred-net face; on main the model writer refused
+it `Unbounded`). `scx-step` `write::provenance::tests::the_line_reads_back` (line format,
+unbounded, unknown word refused). No Decided test: no such basis yet (PF3301). Callers of the
+removed fields (scx-step, scx-cadir, scx-difftest replays, scx-bench corpus example) take
+`into_parts`. Removed: none.
+
+retries: none. slow-downs: cadir write +0.6% on the large export (above). sampled: none new
+(`Owed::ExportNetGap` site unchanged in place, now counted in `Provenance::export`).
+pin-shape: none. solidcore bugs: none.
+
+## PF3480 + PF3474 export-review-1 fixes and IGES as built (12-06, area-export-prov-2)
+
+export-review-1 FIX 1-3 on area-export-prov-1, and the review's IGES follow-up (the owner 12-12:
+export indicates, never rejects).
+
+- **FIX 1, counts over the whole body.** Both writers counted `Marks` only over the edges and
+  vertices they wrote; a collapsed (pole) edge is written by neither (scx-step's topology skips
+  it, scx-cadir's `edge()` gives none), so a Sampled record on it reached the file unmarked.
+  `Provenance::mark_body(&Brep)` counts every edge and vertex of each written body, so the
+  counts are `sampled_warnings`' and `deferred`'s exactly; nets stay counted once per face
+  written. The STEP writer's per-sector `seen` set now holds faces only.
+- **FIX 2, a three-way read.** `Provenance::read(lines) -> Result<Option<Provenance>,
+  Unreadable>`: it reads the trailing run of `not certified: ` lines (the writer's, always
+  last), merged. `Ok(None)` when the last line is not one (certified). Going back from the end,
+  a prefixed line naming no group ends the run once one of the writer's lines is read (a
+  caller's `not certified: see the review notes`); a writer's line naming a proof or group this
+  build does not know, a bad count or a repeated proof is `Err(Unreadable { line })`, never
+  certified. A caller's prefixed line as a certified file's last line reads unreadable
+  (overstates, harmless, as the review allows).
+- **FIX 3, STEP's STRING(256).** `Provenance::lines()` gives one line per group (sampled,
+  deferred, decided, export, unbounded), each starting with the prefix and split between proofs
+  at `STEP_LINE` = 256 characters (ISO 10303-21 header `file_description.description : LIST
+  [1:?] OF STRING (256)`); `lines_within(width)` for other widths. `line()` is gone. scx-cadir's
+  `Model::description` takes the same lines.
+- **IGES.** `scx_iges::write_bodies` returns a `#[must_use]` `scx_iges::Written` (text and
+  `Provenance`, through `into_parts` / `provenance`), counted by `mark_body` per body (IGES
+  writes no nets: a procedural surface has no form there). Where not certified, the start
+  section ends with the lines at 72 columns (`lines_within(72)`), and the terminator counts
+  them; `scx_iges::File::start` (new) gives the start section's lines back for `read`.
+
+Byte checks: certified output unchanged by construction (no lines are added when
+`is_certified()`; the counting writes nothing); the existing IGES/STEP/cadir tests of certified
+bodies pass on their old expected text, and every IGES test of a certified body now also
+asserts an empty provenance.
+
+Tests: `scx-step` `write::provenance::tests` (`the_lines_read_back`,
+`a_callers_prefixed_line_does_not_hide_the_writers`, `a_line_from_a_newer_build_is_unreadable`,
+`a_long_group_is_split_at_256_characters`); `scx-cadir/tests/provenance.rs`
+(`a_sampled_pole_edge_is_counted_though_not_written`: `scx_make::sphere`, the pole edge's record
+`Basis::Sampled{RibTrace}`, both writers not certified, counts = `sampled_warnings`, the line
+present; `a_callers_not_certified_line_does_not_hide_the_writers`;
+`a_body_with_many_kinds_gets_lines_of_at_most_256_characters`: 20 proofs over a block's edges and
+vertices, 3+ lines, each at most 256, both writers read back); `scx-iges/tests/iges.rs`
+`a_sampled_body_is_written_and_marked_in_the_start_section` (block and sphere, pole included;
+certified block start section unchanged). Removed: none.
+
+Cost (a 60 x 60 x 5 plate cut by a 5 x 5 grid of holes, written whole; instructions:u, one
+pinned core, best of 3, 20 writes less 0 writes, test profile, main aa8a0151 vs this
+branch): IGES write 17.481M -> 17.526M per write (+0.26%, the `mark_body` walk over the
+body's edges and vertices, which main's IGES writer did not do); STEP write 193.345M ->
+193.386M (+0.02%; this branch also carries area-export-prov-1). scx-cadir not re-measured: its
+walk is the one area-export-prov-1 measured (+0.6%), now over all edges and vertices instead
+of the written ones (the same sets but for pole edges). The pin's writers count no provenance;
+the pin's own IGES/STEP export was not measured on this case.
+
+retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
+pin-shape: none. solidcore bugs: none.
+
+## PF3509 as built (12-12, area-gap-sample-1-1): the pin's sampled edge/face gap as the Sample arm of the check's gap site
+
+Port: the pin's `topology::edgeuse::p1::calc_max_edge_face_gap` (`SmEdgeuse::CalcMaxEdgeFaceGap`,
+its gap function `heal::gap::GapFunction::max_gap_sample` for a curve against a surface, 20
+samples) as `scx_surface::sampled_curve_surface_gap` with its parameters
+`scx_surface::edge_face_sample_params` (20 even samples, both ends exact; on a NURBS curve the
+ends and centre of every knot span, the pin's `samples_per_interval` and `trimmed_span_values`);
+each foot by Newton from the last sample's (`Surface::distances_along`), as the pin seeds each
+drop from the previous one. Not ported: the pin's rail special case (`blend_rail_gap`; scx-check
+proves rails by their certificate), the fit-gap memo, the `own_surface` seed, surface grids, and
+the parameter-tolerance coalescing of knots (no caller).
+
+Site (scx-check `gaps.rs`, `OpenGaps`, `pin_sampled`): one fork at the edge/face gap questions.
+Prove arm: the certified searches, unchanged (`OpenGaps::Undecided` under Prove and Defer; also
+`scx_check::gaps` and `run_on`). Sample arm (`OpenGaps::PinSample`, `Cx::samples()`): a use's
+pcurve gap or a face's curve gap that the certified search leaves open (`Verdict::Open`, any
+`Why`) is decided clean where the pin's sample is within the question's allowance (the pin holds
+the same sample to the edge's tolerance, its test 4); past it, not finite or failing, it stays
+undecided (a sample past the allowance is not a proved finding). The edge is listed in
+`Findings::unchecked` owing `Owed::EdgeFaceGap` (195) as the arm starts (sites-review-1 R1), so
+`is_proved()` is false. Arms: prove+sample.
+
+Cases (before = main / Prove, after = Sample):
+- PF3205 (`tube_fitted_edge_seam_vertex.step`): Prove undecided PcurveOffEdge AtAllowance on
+  edges 1 and 4 (bracket [5.0915861330e-5, 5.0915861382e-5] against 5.0915861377e-5), unchanged;
+  Sample Full-clean, Solid, unchecked lists EdgeFaceGap.
+- PF3098 (`tube_with_fitted_edge_step(0)`): same; Sample Full-clean with EdgeFaceGap; first 6
+  clean under both, owing nothing.
+- PF3159 (opened mouths, psi 0/90, d 5e-6, 1e-9, 0, -1e-9, -5e-6): Prove leaves 9 of 10 bodies
+  undecided, PcurveOffEdge AtAllowance only (gap 1e-5 +- 2e-14 against 1e-5); Sample all 10
+  Full-clean, each undecided edge listed EdgeFaceGap.
+- Not served by this site: PF3413 (its tests read `scx_testkit` violations at `approx`, not
+  scx-check), PF3449 (test 7 edge length, its own Decided site and Owed kind), PF3306
+  (OtherTrimsGap, its own site). Left for their rows.
+
+Tests: `scx-surface` `gap::sampled::tests::{per_span_is_the_pins,
+a_line_is_sampled_twenty_times_ends_exact}`; `scx-step` sc_b18
+`a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_sampled_full_check`
+(also asserts Prove still undecided), sc_b19 rounds
+`a_tube_with_a_fitted_edge_across_its_closed_splines_start_sampled_full_check_decides`;
+`scx-boolean` thin_at_the_zone `an_opened_mouth_passes_the_sampled_full_check` (Sample clean;
+Prove's undecided are only AtAllowance pcurve gaps, each sampled). The Prove tests of PF3205 and
+PF3098 stay ignored (their Prove route is the rows' own fixes). The pin's own tests of
+`calc_max_edge_face_gap` (p1.rs, a kernel B-rep's cached gap) are not portable: they test its
+cache on the edge use and mate, which scx does not have. Removed: none.
+
+Cost (instructions:u, one pinned core, best of 3, test profile): the PF3205 Prove test
+(import + Prove check) 3488.98M on the branch; the Sample test (import + Sample check + Prove
+check) 5051.74M, so the Sample check is 1562.76M. Prove is unchanged by construction (the fork
+is a match on a mode chosen before the questions run; no work is added under Prove or Defer).
+The pin's check of this case was not measured: no pin probe imports STEP into the kernel's
+B-rep and runs `check_brep` within the time box.
+
+retries: none (the Sample arm is chosen up front by the mode, then only when the certified
+search left the question open; not a retry of it). slow-downs: Sample mode only: one sampled gap
+(20 feet, more on a NURBS curve of many spans) per open question; Prove/Defer none.
+sampled: crates/scx-check/src/gaps.rs `pin_sampled`, Owed::EdgeFaceGap, prove+sample; cases
+PF3205, PF3098, PF3159. pin-shape: none. solidcore bugs: none.
+## PF3513 as built (12-06, area-wind-zone-1): the winding route names the planes it joins
+
+The winding route (`scx-offset` `planar::planar_offset`) joins planes, corners and loop points
+within the zone (`<=`). A step's tread raised one zone past its top (`step_landing`
+`a_step_left_under_the_zone_is_gone_with_a_warning`, `k = -1`; also `ec3_matrix`
+`past_an_edges_end_shell_offset_sweep`, `end 0.00001 offset`) went to it after the face-by-face
+join refused the crossed riser, and its plane dedup (`Builder::plane`) read the tread's moved
+plane and the top one zone apart as one: 6 faces, the riser left gone, the volume off by its
+area times the zone, with no warning and no record.
+
+Strict coincidence (`gap + told < zone`, as the landing in `passes` reads it) was built first
+and dropped. It kept the two planes apart and assembled the right 8 faces, but `Draft::finish`
+refuses the riser's edges (`EdgeTooShort`: the computed length is 9.99999999962e-6 and a body
+holds no edge at or under its zone reach, `scx-brep` `check::geometry::edge_check`, the pin's
+Edge 7). So a step exactly one zone tall cannot be held by a body at all, and the strict rule
+turned both cells from built to refused (`TopologyChanges`) with no other change in any test.
+
+Built instead: the join stays (`<=` the zone, unchanged), and the route says so. A plane
+joined to another farther apart than the rounding of the raw offset's copies (`told`, the
+`rounding_of_copies` of the largest coordinate it can reach: the body's, moved by the largest
+distance asked) is a join the inputs tell apart. `Builder::plane` and `Soup::groups` keep the
+largest such gap per plane. For each joined plane that has result faces, the route returns:
+- a `FeatureRemoved { Collapsed }` warning on every face and step edge whose polygons lie on
+  it;
+- one `Removed { Collapsed }` record on the body. Its area is the sum of the fan-triangle
+  areas of the plane's polygons, rounded up. That bounds the result's faces on the plane,
+  because the winding just below the plane, less the winding just above it, is theirs. Its
+  bound is that area times (gap + told).
+
+`noted` makes one extra edit that touches no entity, as `passes::stepped` does. `resolve` puts
+the warnings in the report. No tolerance or decision changed.
+
+Census (side channel, not committed: every winding-route entry and every join of planes past
+`told`, over `scx-offset`, `scx-make` and `t_rig`): `scx-offset` 306 entries, 2 joins past
+`told` (the two cells above, gap 9.99999999962e-6 each), none silent between 0 and `told`;
+`scx-make` never enters the route; `t_rig` 6 entries, no join. All 886 `scx-offset`, 1717
+`scx-make` and 11 `t_rig` tests pass. No case moves from built to refused: the two cells keep
+their 6-face bodies, now named and recorded.
+
+Pin: the pin refuses `k = -1` and `k = -1.5` (`OffsetRefused Unsound { Check failures 2 }`,
+probe `offset_faces` on the same L-section).
+
+Cost (instructions:u, one pinned core, best of 3, the op less a load-only run; scx in the
+test profile, debug assertions on, main a03acce04 vs branch; the pin in release):
+| case | main | branch | pin |
+|---|---|---|---|
+| `k = -1` (joined, recorded) | 3.957M | 3.966M (+0.22%) | refuses at 826.3M |
+| `k = -1.5` (8 faces, no join) | 5.358M | 5.341M (-0.3%, noise) | refuses |
+
+Tests: `step_landing::a_step_left_under_the_zone_is_gone_with_a_warning` re-expected at
+`k = -1`: 6 faces as before, now `FeatureRemoved` on the tread and the top, one `Collapsed`
+record whose bound holds the volume moved (100 mm^2 x zone). Removed: none. No pin test (the
+route is scx's own; the pin refuses the case).
+
+retries: none. slow-downs: `k = -1` +0.22% (the extra record edit, `// perf:` at `noted`);
+elsewhere one scan of the body's vertices per route entry (`told`), not measurable on
+`k = -1.5`. sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses).
+Open (for review): a step exactly the zone tall is removed here, against the letter of 12-10
+(e), because `scx-brep` holds no edge at or under the zone. Whether a body should hold an edge
+exactly the zone long (edge_check's `<=`) is a kernel-wide question, not this route's.
+## PF3423 + PF3424 as built (12-06, check-gaps-1): PF3082's sweep settles Full-clean
+
+**PF3423.** `scx-check` `Pair::piece`: a traced branch's piece is also bounded by its one-sided
+Hausdorff distance to the edge found nearest it (`Pair::beside`). That bound added the
+branch's claim `3 c`. A true crossing point `q` lies within `c` of a point `p` of the piece,
+so `q`'s distance from the edge is at most `p`'s plus `c`. The score is at most that
+distance (no point lies further from a face's boundary than from one of its edges). So the
+bound is now `beside + c` (`c` is `claim / 3`, which `claim_of` rounds up), as the
+shared-corner bound already read. The distance is asked against `allowed - c`.
+`Pair::futile` (PF2747) argued that no cut of a set-aside piece could settle by `beside + 3c`.
+With `beside + c`, a cut that lies within `allowed - c` of an edge could settle. There is no
+lower bound on a cut's edge distance before the cut is made. The first try took `D`, the
+least distance from the piece's box to an edge's box, and set aside only where `D + c` was
+past the allowance. `D` is zero wherever the boxes overlap (a tilted rim), so the pieces were
+cut instead, and CI ran five `scx-boolean` screw/cylinder checks to the budget (`Exhausted`).
+So futile is kept as it was. Its doc now says that a set-aside piece is held open where
+cutting might settle it: a decision not taken, never a wrong one.
+
+**PF3424.** `band::proved`, on images linked directly (`via`): `tau` is the enclosure of
+side `b`'s image tangent over the stretch. Where that does not settle a pair, it is now
+split at the surface's breaks (`image_tangent_split`). The breaks are `Surface::piece_breaks`,
+plus, for a procedural surface, the definition's kinks (new
+`scx_surface::Procedural::kinks_inside`: a path sweep's joints, a screw's stepping stations;
+`path::motion_joints` is now the one reading that `Source` uses too). Along an axis where the
+pcurve's speed keeps its sign, each slab between breaks takes at most `width / least speed`
+of the parameter. `tau` is the hull of the kept slabs' tangents. An end slab is left out (the
+narrower of two, or both ends of three or more), and its length times its tangent's reach
+out of `tau` is added to `e`. This is read only for a linked pair that the whole tangent does
+not settle.
+
+**PF3082.** Both bodies of the test (the triangle drawn at the path's start, and drawn half
+way round the arc) are now Full-clean. The test is un-ignored. Its third body (the profile on
+x = -10, beside the path) is refused by the sweep itself, `Law(Crossing { stop: At(0.0) })`
+(sweep/along.rs). That was hidden behind the ignore. It is split out into
+`a_sweep_from_a_profile_beside_the_path_travels_ahead_of_it`, ignored for PF3443.
+
+Tests:
+- New `cross::tests::a_piece_beside_an_edge_takes_its_curve_bound_not_its_claim` and
+  `band::tests::a_pcurve_a_hair_before_a_kink_takes_the_far_legs_tangent_once_split`.
+- `a_piece_set_aside_does_not_hide_a_deep_crossing` is unchanged and still passes.
+- Removed: none.
+
+retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
+
+**Finish (check-gaps-3, rebased on main).** `boss_pin_tangent` case A leaves one pair
+undecided, faces 10 and 20 held open at `AtAllowance`, as on main (main held 10/19 open as
+well); case B leaves none. The test now asserts exactly that set, not 10/19 alone.
+
+Census (a local logger on `scx_check::check`'s results, not committed; base main, head the
+branch) over the `scx-check`, `scx-boolean` and `scx-blend` test programs: 3950 tests on
+main and 3952 on the branch, all pass. No new undecided entry. Three are gone:
+`boss_pin_tangent` A (10/19) and B (10/19), and one `FacesCross/AtAllowance` in
+`round_end_wall_in_two_faces::a_round_ends_on_a_taller_wall_held_as_two_faces`. No
+finding or error changed.
+
+Costs, `instructions:u` (test profile, one core each, cpu_core counter; main vs branch):
+- `a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it`: 15.56e9 (main,
+  fails its Full check) vs 26.13e9 (branch, both bodies Full-clean).
+- `sc_b15::sweeps` (not ignored): 20.21e9 vs 46.33e9, which now includes the test above;
+  20.20e9 without it.
+- `boss_pin_tangent` (both cases): 549.2e9 vs 618.7e9, **+12.6%**. Settling 10/19 costs
+  more than holding it open (slow-down, SD row requested).
+- `scx-boolean` `interference` screws and `sc_b10_props` cylinders: unchanged to 1e-5
+  (`cut_across` 6635.30e9 vs 6635.33e9; `drilled_under` 1748.31e9 vs 1748.32e9; `seam_runs_up`
+  1548.79e9 vs 1548.80e9; cylinders 698.61e9 both).
+- The pin was not run: these are scx check tests; the pin has no Full check on these
+  bodies.
+
+retries: none. slow-downs: boss_pin +12.6% (above). sampled: none. pin-shape: none.
+solidcore bugs: none.
+
+## PF3516 as built (12-06, after-foot-1)
+
+Far-offset roll-end rounds: order-far-1's sweep left 10 shapes refused at (1e5, -3e4, 7e4)
+whose offset-0 twins build, every one `Unrolled`/`Off`/`Concave` from the round's region
+union, `Unsupported(Nurbs { site: AfterFoot })`.
+
+- **Cause.** The defect behind `AfterFoot` was imprint's `Piece` (no piece of the notch
+  region's edge matches the floor body's edge piece it lies along). The notch round's rim, a
+  cubic NURBS edge, starts on the notch's floor plane tangent to it. At the origin the
+  NURBS curve-plane search (`intersect/nurbs_curve.rs`) reads one tangent hit at the start.
+  Far out, the rim's height above the plane 1.17e-5 on is 1.1e-11, the rounding of its
+  coordinates at 1e5: the search found no turn and one root there. That root lay 1.17e-5
+  from the start, a hair past the reach (1.00004e-5), so `passed_crossing` (PF1085) kept it
+  as a grazing crossing of its own. Stage 2 made an edge-edge contact of it with the floor
+  body's line edge, which split that edge 1.17e-5 from the start vertex, while the region's
+  coincident edge was not split there.
+- **Fix.** With no turn in the run, `g` is monotone between the end and the root, so the
+  curve there is no farther from the surface than the end. A grazing crossing is now kept
+  only where the end's distance is beyond the rounding of an event's distance (`64 eps` of
+  the point's and the axes' largest coordinate, the bound `plane_height` already states,
+  now one helper `rounding_of`). An end on the surface to rounding is where the curve meets
+  it. No tolerance or constant was added. PF1085's case (start 1.3e-5 off the plane) is
+  unchanged.
+- **The pin.** It builds all 10 in the refused orders (F-I, and B-F-I / F-B-I), valid, at the
+  truth's volume (truth3 closed form); it refuses several I-F orders at the far offset
+  (`CalcFilletIntSideFace`), which scx builds.
+- **Sweep** (2496 runs, order-far-1's, against order-far-1's tip): 19 refused -> right, all at
+  the far offset (the 10 shapes and 9 more far runs of the same refusal whose twins also
+  refused); 0 built -> refused, 0 wrong. Far-only refusals (twin builds) 245 -> 235: no
+  `Off`/`Concave` left; `Leaves` 144, `RibNeedsGeneral` 84, `PassesOverEndFace` 5, `Crossing` 2.
+- **Tests.** scx-surface `intersect_nurbs`: the case's first rim span against its plane, one
+  hit at the start (fails without the change). scx-blend `roll_end_off_face`: three of the
+  cases (axes y, (-2,1,5), (1,2,3)), Full clean at the truth's volume.
+- **Costs** (instructions:u, best of 3, one pinned core; scx a test build with debug
+  assertions off; op = notch round after the floor round, minus the floor round alone; the
+  pin's release probe the same way). Far offset, pin -> branch: (1,2,3) 120 deg depth 45
+  389.5M -> 335.7M (0.86x); depth 90 r 5.2 374.3M -> 438.4M (1.17x); y 18 deg depth 80 z0 14
+  r 6.1 388.3M -> 410.6M (1.06x); main refused these. Their offset-0 twins, built on both,
+  main -> branch: 295127339 -> 295128521, 316534314 -> 316535507, 277577448 -> 277577843
+  (+0.0004% at most). The new work: one curve point and its change of axes per near run that
+  holds an end and one root and no turn.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's I-F refusals
+  are refusals, not wrong results).
