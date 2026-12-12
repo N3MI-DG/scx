@@ -1458,6 +1458,8 @@ fn a_round_whose_edges_the_stated_tolerance_cannot_tell_apart_joins_after_import
         )
     })
     .unwrap()
+    .into_parts()
+    .0
     .text;
     let line = text
         .lines()

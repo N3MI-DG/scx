@@ -738,7 +738,7 @@ fn met_ends(body: &Brep, plan: &Plan, tol: f64, gap: f64) -> Option<Overflow> {
     {
         return None;
     }
-    let mut ends: Vec<(usize, VertexId, FaceId, Option<[Point3; 3]>)> = Vec::new();
+    let mut ends: Vec<(usize, VertexId, FaceId, Option<EndSection>)> = Vec::new();
     for c in plan.corners() {
         if c.kind() != CornerKind::End(EndKind::RunsOut) {
             continue;
@@ -776,8 +776,8 @@ fn met_ends(body: &Brep, plan: &Plan, tol: f64, gap: f64) -> Option<Overflow> {
         // from the sections, not from how the face's boundary is cut into edges (a split
         // edge, a seam vertex); a section that cannot be read is not proved apart, so it
         // keeps the crease trim's route
-        let here = end_section(body, plan, chain, *e, c.vertex(), n);
-        let meets = |&(o, w, f, there): &(usize, VertexId, FaceId, Option<[Point3; 3]>)| {
+        let here = end_section(body, plan, chain, *e, c.vertex(), n, tol);
+        let meets = |&(o, w, f, there): &(usize, VertexId, FaceId, Option<EndSection>)| {
             o != chain
                 && w != c.vertex()
                 && f == g
@@ -796,11 +796,22 @@ fn met_ends(body: &Brep, plan: &Plan, tol: f64, gap: f64) -> Option<Overflow> {
     None
 }
 
+/// A run-out end's section on its end face's plane ([`end_section`]): the triangle of the
+/// edge's point and its rails' points carried onto the plane, and `slack`, a bound on how far
+/// the round's region crosses the plane outside the triangle (row PF3452).
+#[derive(Debug, Clone, Copy)]
+struct EndSection {
+    tri: [Point3; 3],
+    slack: f64,
+}
+
 /// The section of chain `chain`'s round of edge `e` at its run-out end `v` (the edge's point
 /// and its traced rails' points at the edge's parameter there), carried along the edge onto
 /// the end face's plane through `v` (normal `n`): the round's region crosses that plane
-/// inside this triangle, the round bulging towards the edge. `None` where the chain has no
-/// trace, no run of `e`, or a point is not finite (an edge along the plane).
+/// inside this triangle widened by its [`EndSection::slack`], the round bulging towards the
+/// edge. `None` where the chain has no trace, no run of `e`, a point is not finite (an edge
+/// along the plane), or the slack is not bounded ([`section_slack`]): such a section is not
+/// proved apart from any other.
 fn end_section(
     body: &Brep,
     plan: &Plan,
@@ -808,7 +819,8 @@ fn end_section(
     e: EdgeId,
     v: VertexId,
     n: Vec3,
-) -> Option<[Point3; 3]> {
+    tol: f64,
+) -> Option<EndSection> {
     let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
@@ -828,19 +840,133 @@ fn end_section(
         .iter()
         .find(|r| r.edge() == e)?;
     let [s0, s1] = run.blend().supports();
+    let rails = [s0, s1].map(|s| s.surface().point(s.rail().point(t)));
     let on = |q: Point3| q - d * ((q - p).dot(n) / d.dot(n));
-    let foot = |s: &Support| on(s.surface().point(s.rail().point(t)));
-    let tri = [p, foot(s0), foot(s1)];
-    tri.iter()
+    let tri = [p, on(rails[0]), on(rails[1])];
+    if !tri
+        .iter()
         .all(|q| q.x.is_finite() && q.y.is_finite() && q.z.is_finite())
-        .then_some(tri)
+    {
+        return None;
+    }
+    let slack = section_slack(curve, *interval, tol, [s0, s1], p, d, n, rails)?;
+    Some(EndSection { tri, slack })
 }
 
-/// Whether two triangles on one plane (normal `n`) are proved apart by more than `gap`: on
-/// an axis in the plane square to one of their sides, their extents leave more than `gap`
-/// between them (two convex polygons that overlap or touch have no such axis). The rounding
-/// of the dot products is far under `gap`, the resolution's zone.
-fn apart_on(a: &[Point3; 3], b: &[Point3; 3], n: Vec3, gap: f64) -> bool {
+/// How the region of a round about a straight edge or a circle sweeps past its section at
+/// the edge's end ([`section_slack`]).
+#[derive(Debug, Clone, Copy)]
+enum Sweep {
+    /// Along the line's direction: a prism, every section a translate of the one at the end.
+    Prism,
+    /// About the circle's axis (its centre and unit normal): a solid of revolution.
+    Revolution(Point3, Vec3),
+}
+
+/// A bound on how far the region of the round with supports `supports` (rails' points
+/// `rails` at the end), about edge curve `curve` ending at `p` with unit direction `d`,
+/// crosses the end plane (normal `n`) outside the section triangle [`end_section`] carries
+/// onto it (row PF3452). Two terms, both proved for the kinds taken, `None` for any other:
+/// - the bulge of a support's own section between the edge and its rail past the triangle's
+///   straight side: zero on a plane, and on a cylinder about the line the sagitta of the
+///   side's chord on the circle of its radius (the side spans the minor arc: a round's
+///   contact runs less than a half turn round a cylinder), widened by `1 / |d.n|` where the
+///   plane cuts the prism aslant. A round of revolution takes only supports whose meridians
+///   are lines (planes square to the axis, coaxial cylinders and cones): no bulge;
+/// - the carry along the edge: none along a line (the rails are lines along it); about a
+///   circle, a point carried a distance `s` along the tangent stands off its circle of
+///   radius `rho` by at most `s^2 / (2 rho)`, which the plane, met at a sine of at least
+///   `|d.n| - s / rho` along that turn, moves by at most that over the sine; plus the rails'
+///   points' distance off the end's meridian half-plane, times `s / rho`.
+///
+/// Rounded up: sixteen units of rounding of the points ([`rounding`]) on top.
+#[allow(clippy::too_many_arguments)]
+fn section_slack(
+    curve: &Curve,
+    interval: Extent1d,
+    tol: f64,
+    supports: [&Support; 2],
+    p: Point3,
+    d: Vec3,
+    n: Vec3,
+    rails: [Point3; 2],
+) -> Option<f64> {
+    let sine = d.dot(n).abs();
+    let par =
+        |a: Vec3, b: Vec3| a.cross(b).length() <= 16.0 * f64::EPSILON * a.length() * b.length();
+    let sweep = match curve {
+        Curve::Line(_) => Sweep::Prism,
+        Curve::Nurbs(_) if line_of(curve, interval, tol).is_some() => Sweep::Prism,
+        Curve::Circle(c) => Sweep::Revolution(c.frame().origin(), c.frame().z().as_vec()),
+        _ => return None,
+    };
+    // whether a frame's z axis is the revolution's axis, within the rounding of its origin
+    let coaxial = |f: &Frame, o: Point3, z: Vec3| {
+        let off = f.origin() - o;
+        par(f.z().as_vec(), z) && off.cross(z).length() <= rounding(f.origin()) + rounding(o)
+    };
+    let mut bulge = 0.0_f64;
+    for (s, r) in supports.into_iter().zip(rails) {
+        let side = (r - p) - d * (r - p).dot(d);
+        let b = match (sweep, s.surface()) {
+            (Sweep::Prism, Surface::Plane(pl)) => {
+                let m = pl.normal(Point2::new(0.0, 0.0)).as_vec();
+                (m.dot(d).abs() <= 16.0 * f64::EPSILON).then_some(0.0)?
+            }
+            (Sweep::Prism, Surface::Cylinder(cy)) if par(cy.frame().z().as_vec(), d) => {
+                let (rad, l) = (cy.radius().mm(), side.length());
+                (l < 2.0 * rad).then(|| rad - (rad * rad - 0.25 * l * l).sqrt())?
+            }
+            (Sweep::Revolution(_, z), Surface::Plane(pl)) => {
+                par(pl.normal(Point2::new(0.0, 0.0)).as_vec(), z).then_some(0.0)?
+            }
+            (Sweep::Revolution(o, z), Surface::Cylinder(cy)) => {
+                coaxial(cy.frame(), o, z).then_some(0.0)?
+            }
+            (Sweep::Revolution(o, z), Surface::Cone(co)) => {
+                coaxial(co.frame(), o, z).then_some(0.0)?
+            }
+            _ => return None,
+        };
+        bulge = bulge.max(b);
+    }
+    let mut slack = bulge / sine;
+    if let Sweep::Revolution(o, z) = sweep {
+        // distance off the axis, and off the end's meridian half-plane through `p`
+        let radial = |q: Point3| {
+            let w = q - o;
+            (w - z * w.dot(z)).length()
+        };
+        let meridian = z.cross(d);
+        let rho = [p, rails[0], rails[1]]
+            .into_iter()
+            .map(radial)
+            .fold(f64::INFINITY, f64::min);
+        let s = rails
+            .iter()
+            .map(|&r| ((r - p).dot(n) / d.dot(n)).abs())
+            .fold(0.0_f64, f64::max);
+        let off = rails
+            .iter()
+            .map(|&r| (r - p).dot(meridian).abs())
+            .fold(0.0_f64, f64::max);
+        let turn = sine - s / rho;
+        if !(rho > 0.0 && turn > 0.0) {
+            return None;
+        }
+        slack += s * s / (2.0 * rho) / turn + off * s / rho / sine;
+    }
+    let round = rounding(p) + rails.iter().map(|&r| rounding(r)).fold(0.0, f64::max);
+    let slack = (slack + round) * (1.0 + 16.0 * f64::EPSILON);
+    slack.is_finite().then_some(slack)
+}
+
+/// Whether two end sections on one plane (normal `n`) are proved apart by more than `gap`:
+/// on an axis in the plane square to one of their triangles' sides, their extents leave more
+/// than `gap` and both sections' slack ([`EndSection::slack`], row PF3452) between them (two
+/// convex polygons that overlap or touch have no such axis). The rounding of the dot
+/// products is in the slack.
+fn apart_on(a: &EndSection, b: &EndSection, n: Vec3, gap: f64) -> bool {
     let sides = |t: &[Point3; 3]| {
         let [p, q, r] = *t;
         [q - p, r - q, p - r]
@@ -852,12 +978,13 @@ fn apart_on(a: &[Point3; 3], b: &[Point3; 3], n: Vec3, gap: f64) -> bool {
                 (lo.min(h), hi.max(h))
             })
     };
-    sides(a).into_iter().chain(sides(b)).any(|s| {
+    let margin = gap + a.slack + b.slack;
+    sides(&a.tri).into_iter().chain(sides(&b.tri)).any(|s| {
         let Some(m) = unit(n.cross(s)) else {
             return false;
         };
-        let ((a0, a1), (b0, b1)) = (span(a, m), span(b, m));
-        a0 - b1 > gap || b0 - a1 > gap
+        let ((a0, a1), (b0, b1)) = (span(&a.tri, m), span(&b.tri, m));
+        a0 - b1 > margin || b0 - a1 > margin
     })
 }
 

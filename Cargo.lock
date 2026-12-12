@@ -283,6 +283,7 @@ dependencies = [
 name = "scx-cadir"
 version = "0.1.0"
 dependencies = [
+ "scx-blend",
  "scx-boolean",
  "scx-brep",
  "scx-cadir-model",
@@ -295,6 +296,7 @@ dependencies = [
  "scx-nurbs-surface",
  "scx-p21",
  "scx-planar",
+ "scx-record",
  "scx-step",
  "scx-stitch",
  "scx-surface",

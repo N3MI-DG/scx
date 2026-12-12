@@ -378,6 +378,8 @@ fn half_tube_a_hair_off_its_torus_imports_as_a_solid() {
         )
     })
     .unwrap()
+    .into_parts()
+    .0
     .text;
     // The torus's placement moved to a point of its own, 5 nm along the axis, off the face's side.
     let torus = text
@@ -452,6 +454,8 @@ fn countersink_exports_one_cone() {
     assert!(rel(vol(&part), want) < 1e-9, "{} vs {want}", vol(&part));
     let text = run(|cx| write_bodies("t", &[Body::new("t", &part)], &WriteOptions::default(), cx))
         .unwrap()
+        .into_parts()
+        .0
         .text;
     assert!(!text.contains("B_SPLINE_SURFACE"), "{text}");
     assert_eq!(text.matches("CONICAL_SURFACE(").count(), 1, "{text}");

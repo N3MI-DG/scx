@@ -99,7 +99,7 @@ fn a_block_pressed_into_a_read_cones_side_matches_the_built_cone() {
         )
     })
     .unwrap();
-    let ex = parse(&written.text).unwrap().exchange;
+    let ex = parse(&written.into_parts().0.text).unwrap().exchange;
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     assert_eq!(imp.built.len(), 1);

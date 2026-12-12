@@ -129,8 +129,9 @@ fn near(a: f64, b: f64) -> bool {
 fn round_trip(b: &Brep, want: &Want) -> Out {
     let go = |b: &Brep| -> Result<(Model, Brep), String> {
         let w = with_cx(|cx| write(b, cx)).map_err(|e| format!("write_{e:?}"))?;
+        let (model, _provenance) = w.into_parts();
         let r =
-            with_cx(|cx| read(&w.model, Gaps::AsWritten, cx)).map_err(|e| format!("read_{e:?}"))?;
+            with_cx(|cx| read(&model, Gaps::AsWritten, cx)).map_err(|e| format!("read_{e:?}"))?;
         if r.bodies.len() != 1 {
             return Err(format!("bodies{}", r.bodies.len()));
         }
@@ -144,7 +145,7 @@ fn round_trip(b: &Brep, want: &Want) -> Out {
             return Err(format!("faces_refused{}", g.refused.len()));
         }
         let l = g.outcome.map_err(|c| format!("region_{c:?}"))?;
-        Ok((w.model, l.body))
+        Ok((model, l.body))
     };
     let fail = |s: String| Out::Differs(s.chars().take(60).collect::<String>().replace(' ', "_"));
     let (m1, b1) = match go(b) {
@@ -752,7 +753,7 @@ fn carriers() -> Out {
     let model = |b: Rs<Brep>| -> Result<Model, Out> {
         let b = b?;
         with_cx(|cx| write(&b, cx))
-            .map(|w| w.model)
+            .map(|w| w.into_parts().0)
             .map_err(|e| Out::Differs(format!("write_{e:?}")))
     };
     let bad = |s: &str| Out::Differs(s.to_owned());

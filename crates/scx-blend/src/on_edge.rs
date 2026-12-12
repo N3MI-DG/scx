@@ -447,16 +447,22 @@ fn end_cut(body: &Brep, g: FaceId, at: Point3, line: &Line, tol: f64) -> Option<
 /// `du` over the face's uv box ([`Surface::range_along`]), less `du . at`. An analytic kind
 /// is read in its own frame (moved there, `du` in its axes), so the span turns with the face:
 /// read on world coordinates, interval arithmetic wraps a turned surface (a quarter cylinder
-/// 20 deep along a notch edge read 34.1 at 18 degrees about z). `None` for a face with no
-/// bounded uv box or a surface that cannot be ranged or moved.
+/// 20 deep along a notch edge read 34.1 at 18 degrees about z). A NURBS surface, with no
+/// frame of its own, is read in a frame at `at` whose axis is `du` (row `PF3472`): its range
+/// is then that of `du . S` alone, its control points' components along the edge, the same
+/// whatever the turn; read on world coordinates its boxes wrapped the turn as the analytic
+/// kinds' did (the floor round's cylinder written as its NURBS image over the whole turn,
+/// 18 degrees about z, read too far and the notch round refused `Unrolled`/`Concave`). `None`
+/// for a face with no bounded uv box or a surface that cannot be ranged or moved.
 fn span_along(face: scx_brep::Face<'_>, du: Vec3, at: Point3) -> Option<[f64; 2]> {
     let s = face.surface();
     let uv = face.uv_box()?;
     let frame = match s {
-        Surface::Cylinder(c) => Some(c.frame()),
-        Surface::Cone(c) => Some(c.frame()),
-        Surface::Sphere(c) => Some(c.frame()),
-        Surface::Torus(c) => Some(c.frame()),
+        Surface::Cylinder(c) => Some(*c.frame()),
+        Surface::Cone(c) => Some(*c.frame()),
+        Surface::Sphere(c) => Some(*c.frame()),
+        Surface::Torus(c) => Some(*c.frame()),
+        Surface::Nurbs(_) => Some(Frame::toward_first(at, du, &[Vec3::X, Vec3::Y, Vec3::Z])?),
         _ => None,
     };
     let a = (at - Point3::ORIGIN).dot(du);
