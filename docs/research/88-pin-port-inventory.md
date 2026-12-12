@@ -93382,3 +93382,49 @@ is named, the pin's own #27797 build). sampled: none. slow-downs: one blend more
   - empty run: 2.132M -> 2.134M.
   The pin's `loft_rails` op on the bulging case takes 233.3M (release, op only). scx's op alone was not isolated, and this slice does not change the scx/pin ratio.
 - retries: none. sampled: none. pin-shape: none.
+
+## PF3335 as built (12-06, area-cone-ruling-1): a cylinder lying on a cone's ruling is tangent there
+
+Row PF3335 (tier S), from touch-review-1's probe p5: a cone r 4 to 1 over 6 about z and an r 1
+cylinder of length 3 lying on the ruling through (0, 4, 0), from 1.5 along it (its axis 1 off the
+ruling along the cone's outward normal), so the two touch along a piece of the ruling that ends
+inside both walls.
+
+**Truth.** The cone lies on its side of its tangent plane along the ruling and the cylinder on the
+other, so they meet in the ruling's piece alone: union 45 pi, cone less cylinder 42 pi, cylinder
+less cone 3 pi, intersection empty. The pin (ba1011fe0d, release probe) builds exactly these: the
+union 7 faces, 9 edges, 6 vertices, `check(All)` valid; both differences the operand unchanged;
+the intersection `None`; both orders.
+
+**Main was wrong, not the check.** Main's volumes were right, but the union was the two operands'
+shells meeting inside both faces along the ruling with no edge there: the full check's
+`FacesCross` (witness on the ruling) names that invalid touch, though it is a touch, not a cross.
+The cause is upstream of the slit pass: the cone/cylinder pair takes PF1996's shared-generator
+closed form (`scx_ssi::analytic::generator`), which answered every shared generator
+`Transversal`, so the slit pass (BO31b, PF3056), which reads only `Tangent` sections, never saw it.
+
+**Built.** `generator::class` reads the angle between the two surfaces' normals along the
+generator (constant along it on each: the cone's `m'`, the moved cylinder's `m`; `sin = |mu_1|`).
+Turning the cylinder through it about the generator moves no point of its extent by more than the
+angle times (axis distance + reach); where that, with the tilt and offset moves the class already
+allows, stays within the tolerance less the rounding, the generator is `Tangent` and the rest is
+the turned pair's (`mu_1 = 0`) conic. Derived from the class's own move rule, no new constant.
+With the line tangent, the union slits both walls: two solids sharing one edge of four fins (the
+D5 form, as PF3056's cylinders), summed volume, both orders; S and I unchanged.
+
+**Left (follow-up row asked).** The full check leaves that edge's radial order undecided
+(`RadialOrder`, `Why::Tangent`): `radial::sections::tie_angles` (the pin's `tangent_sections`)
+reads a tie past the tangent band only where every face is a plane, a cylinder or an extrusion
+along the edge, whose section square to the edge is the same all along it. A cone's section square
+to its ruling is a conic that changes along it. The order there is still decided by which side of
+the shared tangent plane each face lies (each face strictly on one side away from the ruling), but
+that is a new certified rule for the check, not built here.
+
+**Tests.** `scx-ssi` `generator::tests::a_rod_along_the_normal_is_tangent_along_the_generator`
+(outside and inside along the normal tangent; along the tangent plane crossing; turns of 1e-11
+and 1e-7 either side of the 1e-8 tolerance). `scx-boolean` `tests::tangent::a_cylinder_lying_on_a_cone_ruling_unites_at_one_edge`
+(U, S, I and the swapped S, both operand orders, volumes to 1e-9; the union's full check has no
+finding and only the four-fin edge's `RadialOrder` Tangent undecided). No pin test (the pin has no
+such case). None removed.
+
+retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
