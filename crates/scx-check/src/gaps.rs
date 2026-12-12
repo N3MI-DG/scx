@@ -106,6 +106,19 @@ pub(crate) enum DeferredRecords {
     TakeStated,
 }
 
+/// How [`run`] answers a use's or a face's gap its certified search leaves open (row
+/// `PF3509`, the edge/face gap site).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OpenGaps {
+    /// Left undecided ([`Undecided::PcurveOffEdge`], [`Undecided::EdgeOffFace`]): the Prove arm,
+    /// under [`Proofs::Prove`](scx_num::cert::Proofs) and [`Proofs::Defer`](scx_num::cert::Proofs::Defer).
+    Undecided,
+    /// Decided by the pin's sampled edge/face gap ([`pin_sampled`]), the Sample arm, under
+    /// [`Proofs::Sample`](scx_num::cert::Proofs::Sample): the edge is listed in
+    /// [`Found::unchecked`] owing [`Owed::EdgeFaceGap`].
+    PinSample,
+}
+
 /// What a record states, in mm: its accuracy as given, and the zone where there is none
 /// (row `PF2744`). The one reading of an entity's record in the check: an edge, a vertex or
 /// a use with no record lies within the body's resolution (`scx_brep::Edge::accuracy`), not
@@ -231,6 +244,7 @@ pub(crate) fn run(
     proved: &[UseProof],
     only: Option<&[EdgeId]>,
     deferred: DeferredRecords,
+    open: OpenGaps,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
@@ -256,7 +270,7 @@ pub(crate) fn run(
         DeferredRecords::Prove
     };
     each_edge(
-        edges, res, scope, &by_edge, deferred, budget, stop, &mut out,
+        edges, res, scope, &by_edge, deferred, open, budget, stop, &mut out,
     )?;
     Ok(out)
 }
@@ -278,6 +292,7 @@ pub(crate) fn run_on(
         Scope::Full,
         &none,
         DeferredRecords::Prove,
+        OpenGaps::Undecided,
         budget,
         stop,
         &mut out,
@@ -293,6 +308,7 @@ fn each_edge(
     scope: Scope,
     by_edge: &BTreeMap<EdgeId, Vec<&UseProof>>,
     deferred: DeferredRecords,
+    open: OpenGaps,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -303,7 +319,9 @@ fn each_edge(
         let share = budget.remaining() / (n - i) as u64;
         let mut sub = Budget::new(share);
         let proofs = by_edge.get(&edge.id()).map_or(&[][..], Vec::as_slice);
-        edge_gaps(edge, res, scope, proofs, deferred, &mut sub, stop, out)?;
+        edge_gaps(
+            edge, res, scope, proofs, deferred, open, &mut sub, stop, out,
+        )?;
         // A share is at most what is left, so this charge fits.
         let _ = budget.charge(sub.used().min(share));
     }
@@ -479,6 +497,7 @@ fn edge_gaps(
     scope: Scope,
     proofs: &[&UseProof],
     deferred: DeferredRecords,
+    open: OpenGaps,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -553,6 +572,12 @@ fn edge_gaps(
                 None => use_gap(surface, u, curve, interval, rb, re, budget, stop)?,
             }
         };
+        let p = match (p, open) {
+            (Verdict::Open(..), OpenGaps::PinSample) => {
+                pin_sampled(id, curve, interval, surface, rb, budget, stop, out)?.unwrap_or(p)
+            }
+            _ => p,
+        };
         use_verdict(id, u.fin(), rb, p, out);
         let face = u.face().id();
         let best = p.upper();
@@ -575,7 +600,13 @@ fn edge_gaps(
         };
         let r = scx_surface::curve_surface_gap(curve, interval, surface, decide(re), budget, stop);
         let allowed = Length::from_mm(re);
-        match verdict(r, re)? {
+        let v = match (verdict(r, re)?, open) {
+            (v @ Verdict::Open(..), OpenGaps::PinSample) => {
+                pin_sampled(id, curve, interval, surface, re, budget, stop, out)?.unwrap_or(v)
+            }
+            (v, _) => v,
+        };
+        match v {
             Verdict::Clean(_) => {}
             Verdict::Over(gap) => out.list.push(Finding::EdgeOffFace {
                 edge: id,
@@ -599,6 +630,40 @@ fn edge_gaps(
     }
     degenerate(id, curve, interval, re, budget, out);
     Ok(())
+}
+
+/// The Sample arm of the edge/face gap site (row `PF3509`, [`OpenGaps::PinSample`]): a
+/// question its certified search left open, decided by the pin's sampled edge/face gap
+/// ([`scx_surface::sampled_curve_surface_gap`], the pin's `calc_max_edge_face_gap`, which its
+/// model check holds to the edge's tolerance, test 4). The edge is listed in [`Found::unchecked`]
+/// owing [`Owed::EdgeFaceGap`] as the arm starts (sites-review-1 R1), whatever it decides. Clean,
+/// `[0, sample]`, where the sample is within `allowed`; `None` (the question stays open) where
+/// it is past it, not finite, or its foot search fails: a sample past the allowance is not a
+/// proved finding.
+// perf: one sample of 20 feet (more on a NURBS curve with many spans) per open question under
+// Proofs::Sample only; Prove and Defer never run it.
+#[allow(clippy::too_many_arguments)]
+fn pin_sampled(
+    id: EdgeId,
+    curve: &Curve,
+    interval: &Extent1d,
+    surface: &Surface,
+    allowed: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+    out: &mut Found,
+) -> Result<Option<Verdict>, CheckError> {
+    out.unchecked.push((id, Owed::EdgeFaceGap));
+    let gap = match scx_surface::sampled_curve_surface_gap(curve, interval, surface, budget, stop) {
+        Ok(gap) => gap,
+        Err(scx_surface::SurfaceError::Stopped) => return Err(CheckError::Cancelled),
+        Err(_) => return Ok(None),
+    };
+    Ok(gap
+        .map(Length::mm)
+        .filter(|&g| g <= allowed)
+        .and_then(|g| Bracket::new(0.0, g))
+        .map(Verdict::Clean))
 }
 
 /// The bracket `[0, acc]` of use `u`'s record where it is [`Basis::Deferred`] with its accuracy
@@ -1287,6 +1352,7 @@ mod trim_tests {
             &[],
             None,
             DeferredRecords::Prove,
+            OpenGaps::Undecided,
             &mut Budget::unlimited(),
             &Stop::new(),
         )

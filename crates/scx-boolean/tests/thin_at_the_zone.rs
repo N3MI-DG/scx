@@ -258,6 +258,50 @@ fn a_hole_at_a_walls_end_within_the_zone_opens_its_mouth() {
     }
 }
 
+/// The opened mouths of [`a_hole_at_a_walls_end_within_the_zone_opens_its_mouth`] held to the
+/// Full check under `Proofs::Sample` (rows `PF3159`, `PF3509`): clean, the pin's sampled
+/// edge/face gap deciding what the certified search leaves at its allowance at the mouth
+/// corners (each such edge listed owing `EdgeFaceGap`). Under Prove those stay undecided
+/// (PF3159's own fix, certified corner records, is the Prove route).
+#[test]
+fn an_opened_mouth_passes_the_sampled_full_check() {
+    use scx_num::cert::{Owed, Proofs};
+    let wall = boxed([0.0, 0.0, -1.0], [20.0, 40.0, 2.0]);
+    let doc = Document::default();
+    let stop = Stop::new();
+    for psi in [0.0, 90.0] {
+        for d in [5e-6, 1e-9, 0.0, -1e-9, -5e-6] {
+            let tag = format!("psi {psi} d {d}");
+            let hole = cyl_turned([16.0 + d, 20.0, -3.0], 4.0, 6.0, psi);
+            let got = done(&wall, &hole, BooleanOp::Subtract);
+            let settings = Settings::new().with_proofs(Proofs::Sample);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let found = scx_check::check(&got.body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(
+                found.is_clean(),
+                "{tag}: {:?} {:?}",
+                found.list,
+                found.undecided
+            );
+            // Prove leaves only those gaps undecided at their allowance, each one sampled.
+            let settings = Settings::new();
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let proved = scx_check::check(&got.body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(proved.list.is_empty(), "{tag}: {:?}", proved.list);
+            for u in &proved.undecided {
+                let scx_check::Undecided::PcurveOffEdge { edge, why, .. } = u else {
+                    panic!("{tag}: {u:?}");
+                };
+                assert_eq!(*why, scx_check::Why::AtAllowance, "{tag}");
+                let owed = (scx_brep::Entity::Edge(*edge), Owed::EdgeFaceGap);
+                assert!(found.unchecked.contains(&owed), "{tag}: {edge:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_ball_within_the_zone_of_a_blocks_face_opens_a_pocket() {
     // A block x -6 to 5 + g less a radius 5 ball at the origin: the ball comes within `g` of

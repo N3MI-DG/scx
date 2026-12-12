@@ -4036,9 +4036,12 @@ pub fn seam_angle(
     ))
 }
 
+pub use sampled::{EDGE_FACE_SAMPLES, edge_face_sample_params, sampled_curve_surface_gap};
+
 mod chart;
 mod compose;
 mod nurbs;
+mod sampled;
 mod seam;
 
 #[cfg(test)]

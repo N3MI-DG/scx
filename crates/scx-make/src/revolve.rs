@@ -106,7 +106,9 @@ pub enum Wall {
     OnAxis,
     /// The segment's faces lie inside the rest of the body and are not faces of it: a
     /// sweep's bend side past the bend's axis buried by the stretches either side (module
-    /// `sweep::bent`). A revolve itself never names one.
+    /// `sweep::bent`), or a wall the union of a sweep's parts leaves no face of (the inner
+    /// walls round a closed path whose sides meet, module `sweep::cornered`). A revolve
+    /// itself never names one.
     Buried,
     /// The segment's one face.
     Face(FaceId),
