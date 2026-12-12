@@ -952,3 +952,76 @@ fn a_rod_moved_back_a_nanometre_leaves_its_lying_walls_out() {
         }
     }
 }
+
+/// PF3006 slice 2: the rod moved `1e-7` across along `x` ([`SEAMS`]' first), both bodies
+/// turned `0.7` rad about `(1, 2, 3)` and moved by `(3, -2, 1)`. The march's spans proved
+/// against the walls inside the rim's crossing strip enclose the crossing's points but not
+/// its direction: in this frame the first span of a section leaving the touch hooked back
+/// against its own chord (a `CurveShape` and a `Sharp` trim on the body), and the refit
+/// kept it as traced. A kept span that folds back at an end is re-traced as any other. Each
+/// answer builds Full clean at the moved rod's volume, within the removed wedges' bounds.
+#[test]
+fn a_turned_and_moved_rod_a_tenth_of_a_micron_across_keeps_no_folded_strip_span() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    let d = [1e-7, 0.0];
+    // Turned by `angle` about the unit axis `k` (Rodrigues), moved by `o` where a point.
+    let k = [
+        0.267_261_241_912_424_4,
+        0.534_522_483_824_848_8,
+        0.801_783_725_737_273_2,
+    ];
+    let (c, s) = (fmath::cos(0.7), fmath::sin(0.7));
+    let o = [3.0, -2.0, 1.0];
+    let map = |p: [f64; 3], is_point: bool| {
+        let kd = k[0] * p[0] + k[1] * p[1] + k[2] * p[2];
+        let kx = [
+            k[1] * p[2] - k[2] * p[1],
+            k[2] * p[0] - k[0] * p[2],
+            k[0] * p[1] - k[1] * p[0],
+        ];
+        core::array::from_fn(|i| {
+            p[i] * c + kx[i] * s + k[i] * kd * (1.0 - c) + if is_point { o[i] } else { 0.0 }
+        })
+    };
+    let g = frame(
+        map([0.0; 3], true),
+        map([0.0, 0.0, 1.0], false),
+        map([1.0, 0.0, 0.0], false),
+    );
+    let common = overlap_at(d);
+    for (op, a_is_thread, truth) in [
+        (BooleanOp::Union, true, thread + rod - common),
+        (BooleanOp::Subtract, false, rod - common),
+        (BooleanOp::Subtract, true, thread - common),
+    ] {
+        let doc = Document::default();
+        let (seam, rod_x) = SEAMS[0];
+        let (wound, rodb) = bodies_in(doc, seam, rod_x, d, &g);
+        let (a, b) = if a_is_thread {
+            (&wound, &rodb)
+        } else {
+            (&rodb, &wound)
+        };
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let settings = Settings::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(a, b, op, &mut cx)
+            .unwrap_or_else(|e| panic!("{op:?} thread first {a_is_thread}: {e:?}"));
+        clean(&done.body);
+        let mut pcx = PlainCx::new();
+        let full = scx_check::check(&done.body, &mut pcx.cx(&doc), scx_check::Scope::Full)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(
+            full.list.is_empty(),
+            "{op:?} thread first {a_is_thread}: {:?}",
+            full.list
+        );
+        let removed: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+        let v = volume(&done.body);
+        assert!(
+            (v - truth).abs() <= 1e-9 + removed,
+            "{op:?} thread first {a_is_thread}: {v} vs {truth} (removed {removed})"
+        );
+    }
+}

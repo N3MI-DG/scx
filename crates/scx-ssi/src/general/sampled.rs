@@ -220,6 +220,17 @@ fn kept_spans(
         let (Some(ua), Some(ub)) = (polys(a), polys(b)) else {
             continue;
         };
+        // The walls proof encloses the span's points, not its direction: a span whose end
+        // derivative runs against its own chord, on the curve or on either pcurve (a hook at
+        // a node the strip leaves undirected, a fold the trims' check reads), is re-traced as
+        // any other, decided from its Bezier points before any re-trace.
+        let flat = |p: [[f64; 2]; 4]| p.map(|[u, v]| [u, v, 0.0]);
+        if [[q0.0, q1.0, q2.0, q3.0], flat(ua), flat(ub)]
+            .iter()
+            .any(folds)
+        {
+            continue;
+        }
         kept.push((
             Span3 {
                 from,
@@ -268,6 +279,15 @@ fn kept_spans(
     }
     let held = kept.iter().fold(0.0_f64, |h, (_, b)| h.max(*b));
     Some((kept.into_iter().map(|(k, _)| k).collect(), held))
+}
+
+/// Whether a cubic Bezier span `p` folds back at an end: an end derivative (`p[1] - p[0]`,
+/// `p[3] - p[2]`) that does not run along the span's chord `p[3] - p[0]` (a non-positive
+/// dot product), or the chord vanishing.
+fn folds(p: &[[f64; 3]; 4]) -> bool {
+    let v = |a: [f64; 3], b: [f64; 3]| Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    let chord = v(p[0], p[3]);
+    chord.dot(chord) == 0.0 || chord.dot(v(p[0], p[1])) <= 0.0 || chord.dot(v(p[2], p[3])) <= 0.0
 }
 
 /// What the pin's sampled span test took: the branch's sampled deviation, in mm, and the
@@ -1425,6 +1445,52 @@ pub(super) fn sample_deviation(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A span folds where an end derivative does not run along its chord: the rot-frame
+    /// hook of `rod_into_thread`'s turned rod (the first span of a section leaving the touch,
+    /// its first control point stepping back against the chord) folds; a straight span and
+    /// one bent well within a right angle do not; a span with no chord folds.
+    #[test]
+    fn a_span_whose_end_runs_against_its_chord_folds() {
+        let hook = [
+            [
+                6.744_895_167_803_039,
+                1.221_612_998_719_746_4,
+                -0.362_707_016_191_953_7,
+            ],
+            [
+                6.744_662_121_038_191,
+                1.222_014_510_930_629_5,
+                -0.362_575_295_876_901_9,
+            ],
+            [
+                6.744_937_921_395_859,
+                1.221_175_960_588_970_7,
+                -0.363_412_504_019_728_47,
+            ],
+            [
+                6.744_860_061_769_691,
+                1.221_042_929_929_819,
+                -0.363_869_793_658_611_7,
+            ],
+        ];
+        assert!(folds(&hook));
+        let straight = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        assert!(!folds(&straight));
+        let bent = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.5, 0.0],
+            [2.0, 0.5, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        assert!(!folds(&bent));
+        assert!(folds(&[[1.0, 2.0, 3.0]; 4]));
+    }
 
     /// The C1 cubic chain along x through the knots `ts` (each inner one triple), its points
     /// at `x = t`, the last joint moved to `x = last` (a speck span where `last` is a
