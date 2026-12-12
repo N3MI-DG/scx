@@ -95318,3 +95318,28 @@ thickness is strictly under the zone; at the zone it stays.
   13.1M NoSolid, open 6.9M).
 - retries: none (one up-front decision). slow-downs: slab at exactly the zone +1.54M (refused now, was gone), SD row
   asked. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3061/PF3342 shell-review-3 fixes as built (12-06, shell-room-6)
+
+- F1: `shell::cavity_gone`'s `Unbuilt` arm (a rod cavity of diameter from the zone to two zones, refused
+  `WallTooThin` naming the room) now also needs the moved end planes to leave the axis a length of at least the zone
+  (`shell::axial_length`: each plane face's half-space moved into the material by `|t|`, an open face unmoved, read
+  on the axis; within rounding, and off by at most `r - |t|` times a slanted end's slope). Without it no cavity stays,
+  and the shell takes main's route. Disc r 1, h 0.5, wall 1 - 0.7 zone: closed `WallTooThin { room 0.99998 }` ->
+  `NoSolid` (main's answer), open top: refused -> the disc returned as it was (main's answer; shell-review-3 N4, no
+  warning, pre-existing). The pin refuses both `WallLeavesNoRoom` (deepest 0.25 closed, 0.4999998 open).
+- N2 (docs only): `reach::convex_reach`'s `2 t >= zone` reads a float-solved inscribed radius, so it is exact only to
+  rounding at the boundary (slab 20 x 20 x 0.7 at z 89, cavity 1.0000000003 zone, read as gone); the module doc and
+  the comment say so.
+- Test: `sc_b11_shells::a_disc_whose_end_walls_meet_is_not_refused_as_a_rod_too_thin` (closed `NoSolid`, open the
+  disc whole and Full clean). No test removed or re-expected.
+- Reviewer's probe table (zz_sr3_probe, 720 cells) on the tip vs the reviewed head: only the two F1 cells change.
+- Costs (instructions:u, best of 3, one pinned core, op = run less load-only, main box, scx test profile): disc closed
+  main 9.64M / branch (b5be2cef76) 0.01M (WallTooThin) / tip 11.02M (NoSolid, 1.14x main); disc open main 4.83M /
+  branch 0.02M / tip 5.04M (body, 1.04x main); rod r 1 cavity 0.75 zone closed/open (still `WallTooThin`) main 13.1M /
+  6.9M, branch and tip ~0 (noise). Pin (release probe): disc closed 1254M, open 1015M (both refuse).
+- retries: none. slow-downs: disc closed +1.38M (1.14x main) and open +0.21M (1.04x) on the general route; the slice's
+  own work is one read of the three faces, so the rest comes from the branch's earlier commits on that route (not
+  traced). sampled: none. pin-shape: none. solidcore bugs: none.
+- Rows to file (pre-existing, not built here): a wall past a disc's radius names room r - 2 zone, which does not
+  build for a disc whose ends meet first (shell-review-3 F1 tail); N1 (two-face cylinder certificate), N3, N4.
