@@ -806,17 +806,19 @@ fn a_touch_bounds_the_crossing_s_reach_by_the_walls_bend() {
     }
 }
 
-/// PF3006 slice 2 (ruling 12-12, aslant regression option (c)): beside a touch the walls
-/// stand within the tolerance of each other over a strip far wider than it, so a point on
-/// both walls there is judged by its distance to both, not by the first-order crossing, and
-/// records the strip's half-width: here the unit cylinder on its tangent plane `x = 1`, a
-/// point of the plane `y0` off the touch line is `y0^2 / 2` off the cylinder, the first-order
-/// solve reads it past the tolerance, and the sample records at least its true distance `y0`
-/// to the touch, read from the point (slope `off / R`, so the slow side's `(1 + sqrt 2) off`,
-/// and the bend's enclosure over its ball widening that by up to a quarter; the true distance is `off`). A point
-/// farther off than the tolerance from a wall is no sample of the strip.
+/// PF3006 slice 2 (ruling 12-12, aslant regression option (c), and "PF3006 strip samples"
+/// (a), (b)): beside a touch the walls stand within the tolerance of each other over a strip
+/// far wider than it, so a point on both walls there is judged by its distance to both, not by
+/// the first-order crossing, and records the distance to the nearest crossing on its own side
+/// of the walls. Here the unit cylinder and the plane `x = 1 - delta`, crossing at
+/// `y = +-yc`: a point of the plane `e` beyond or short of `yc` is about `yc e` off the
+/// cylinder, the first-order solve reads it past the tolerance where `e` is large, and the
+/// sample records at least its true distance `e` to its own crossing, within the bend's
+/// enclosure over the ball (a few percent), never more than the strip's half-width. On the tangent plane (`delta = 0`) the walls only touch: the
+/// bend turns them apart before they cross, no crossing is proved, and the sample is refused.
+/// A point farther off than the tolerance from a wall is no sample of the strip.
 #[test]
-fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_reach() {
+fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_crossing() {
     use super::super::sampled::{sample_deviation, strip_sample};
     use scx_num::frame::Sense;
     use scx_surface::{Cylinder, Plane};
@@ -826,42 +828,74 @@ fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_reach() {
         Sense::Forward,
     )
     .unwrap();
-    let p = Plane::new(frame([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
-    let (c, p) = (Surface::Cylinder(c), Surface::Plane(p));
+    let c = Surface::Cylinder(c);
     let tol = 5e-6;
-    for y0 in [1e-4_f64, 1e-3, 3e-3, 5e-3] {
-        let uc = Point2::new(core::f64::consts::FRAC_PI_2 - y0.asin(), 0.0);
-        let on_c = c.point(uc);
-        let up = p.chart_parameters(
-            on_c,
-            None,
-            f64::INFINITY,
-            &mut Budget::unlimited(),
-            &Stop::new(),
-        );
-        let up = up.unwrap().unwrap();
-        let at = p.point(up);
-        let gap = at.distance(on_c);
-        // The point's own distance to the touch line `x = 1, y = 0`.
-        let off = at.y.abs();
-        assert!(off > 0.5 * y0 && off < 2.0 * y0, "{off}");
-        let along = Vec3::new(0.0, 0.0, 1.0);
+    let along = Vec3::new(0.0, 0.0, 1.0);
+    // The plane's point at `y`, its foot on the cylinder, and both parameters.
+    let feet = |p: &Surface, x: f64, y: f64| {
+        let at = Point3::new(x, y, 0.0);
+        let foot = |s: &Surface| {
+            s.chart_parameters(
+                at,
+                None,
+                f64::INFINITY,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        (at, foot(&c), foot(p))
+    };
+    let delta = 1e-6_f64;
+    let x = 1.0 - delta;
+    let yc = (1.0 - x * x).sqrt();
+    let p = Surface::Plane(Plane::new(frame(
+        [x, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    )));
+    for e in [1e-5_f64, 1e-4, 1e-3, -1e-5, -1e-4, -1e-3] {
+        let (at, uc, up) = feet(&p, x, yc + e);
+        let gap = at.distance(c.point(uc));
         for (s, uv) in [([&c, &p], [uc, up]), ([&p, &c], [up, uc])] {
-            let first = sample_deviation(at, uv, s).unwrap();
             let got = strip_sample(at, uv, along, s, tol);
             if gap <= tol {
-                assert!(first.dev > tol, "y0 {y0}: first order {}", first.dev);
+                if e.abs() >= 1e-3 {
+                    assert!(sample_deviation(at, uv, s).unwrap().dev > tol, "e {e}");
+                }
                 let got = got.unwrap();
-                let reach = (1.0 + 2.0_f64.sqrt()) * off;
                 assert!(
-                    got.dev >= off && got.dev <= 1.25 * reach,
-                    "y0 {y0}: {} vs {reach}",
-                    got.dev
+                    got.dev >= e.abs() && got.dev <= 1.1 * e.abs(),
+                    "e {e}: {} vs {}",
+                    got.dev,
+                    e.abs()
                 );
+                // The strip's half-width is never the narrower.
+                let w = crossing_reach(s, uv, along, gap).unwrap();
+                assert!(w >= got.dev * (1.0 - 1e-9), "e {e}: {w}");
                 assert!(!got.tangent);
             } else {
-                assert!(got.is_none(), "y0 {y0}: gap {gap}");
+                assert!(got.is_none(), "e {e}: gap {gap}");
             }
         }
     }
+    // On the tangent plane the walls touch and do not cross: refused.
+    let p = Surface::Plane(Plane::new(frame(
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    )));
+    let (at, uc, up) = feet(&p, 1.0, 1e-3);
+    for (s, uv) in [([&c, &p], [uc, up]), ([&p, &c], [up, uc])] {
+        assert!(strip_sample(at, uv, along, s, tol).is_none());
+    }
+    // Far off a wall: no sample of the strip.
+    let p = Surface::Plane(Plane::new(frame(
+        [x, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    )));
+    let (at, uc, up) = feet(&p, x, 0.1);
+    assert!(strip_sample(at, [uc, up], along, [&c, &p], tol).is_none());
 }
