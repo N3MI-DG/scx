@@ -95198,10 +95198,10 @@ large against the coordinates (r 1000, k 1000, edge coordinates about 1: the rad
 `|k|` times the coordinates' allowance (`along` is read from the coordinates) plus `gamma(8)
 (|r| + |k along|)`; the direction `e` is off by `gamma(16) rho`. A radius error moves the point along
 `e`, so it enters the distance and `A` through `|n.e|` and `B` through `|n.f|`; the direction error
-and the coordinates' share enter unprojected. The three allowances (distance `h0`, `A`, `B`) are the
+and the coordinates' share enter unprojected. Review fix (coordinator, 12-12): the first build added the coordinates' share to the distance only, so `A` and `B` lost it wherever the radius terms are small (k = 0 cylinders, small r), narrowing the band below the old one; the share `gamma(32) size` is now in all three (`end_slack`), so each is at least the old allowance. The three allowances (distance `h0`, `A`, `B`) are the
 maxima over the two ends. No new constant (`gamma` of an operation count, as before).
 
-**Test.** `radial::sides::tests::the_band_covers_the_rounding_of_a_radius_that_cancels`: a cone of
+**Test.** `radial::sides::tests::every_slack_keeps_the_coordinate_share` asserts each of the three allowances is at least the old `gamma(32) size` on a cylinder (k = 0) and the cone. `radial::sides::tests::the_band_covers_the_rounding_of_a_radius_that_cancels`: a cone of
 radius 1000 and slope -1000 read near its apex over 400 edge positions; the band is at least the exact
 distance (expansion sum) of the ruling's true points from the plane. Honest note: on this geometry
 the plane's normal is nearly square to `e` (`n.e` about 1e-3), so the radius error shows at about

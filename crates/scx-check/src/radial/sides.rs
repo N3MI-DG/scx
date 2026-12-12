@@ -78,6 +78,28 @@ impl Revolved {
     }
 }
 
+/// The rounding allowance of one end's `[h0, A, B]` (PF3412), given `size`, the largest
+/// coordinate met so far. Every one of the three carries the coordinates' share
+/// `gamma(32) size` (what the allowance was before PF3412, so none is narrower than it was),
+/// plus the share of the radius' own terms: `rho = r + k along` cancels where `r` and
+/// `k along` are large against the coordinates, so its error is that of its terms. `along` is
+/// off by the coordinates' allowance, which `k` multiplies, and the sum and product add their
+/// own share of `|r|` and `|k along|`. A radius error moves the point along `e`, which `n.e`
+/// (the distance `h0` and `A`) and `n.f` (`B`) project; the direction `e` itself is off by a
+/// relative share of `rho`, unprojected. The coordinate share is added unprojected to all
+/// three: `A` and `B` are read off the same points as `h0`, so their coordinates carry the
+/// same rounding.
+fn end_slack(rev: &Revolved, along: f64, rho: f64, size: f64, ne: f64, nf: f64) -> [f64; 3] {
+    let coord = gamma(32) * size;
+    let rho_err = rev.k.abs() * coord + gamma(8) * (rev.r.abs() + (rev.k * along).abs());
+    let dir_err = gamma(16) * rho;
+    [
+        coord + ne.abs() * rho_err + dir_err,
+        coord + ne.abs() * rho_err + dir_err,
+        coord + nf.abs() * rho_err + dir_err,
+    ]
+}
+
 /// One face's side of the plane through `p` with unit normal `n` (containing the line), over
 /// the edge's piece from `ends[0]` to `ends[1]`: `+1.0` or `-1.0`, with the face's band (how
 /// far within the plane it may stand inside `ψ*`, see the module doc). `None` where the face
@@ -109,18 +131,10 @@ fn side(surface: &Surface, p: Point3, n: Vec3, ends: [Point3; 2]) -> Option<(f64
         sign = a.signum();
         a_lo = a_lo.min(a.abs());
         a_hi = a_hi.max(a.abs());
-        // The rounding of this end's terms (PF3412). `rho = r + k along` cancels where `r` and
-        // `k along` are large against the coordinates, so its error is that of its terms, not of
-        // the coordinates: `along` is off by the coordinates' allowance, which `k` multiplies,
-        // and the sum and product add their own share of `|r|` and `|k along|`. A radius error
-        // moves the point along `e`, which `n.e` (the distance and `a`) and `n.f` (`b`) project;
-        // the direction `e` itself is off by a relative share of `rho`, unprojected.
-        let coord = gamma(32) * size;
-        let rho_err = rev.k.abs() * coord + gamma(8) * (rev.r.abs() + (rev.k * along).abs());
-        let dir_err = gamma(16) * rho;
-        slack_h = slack_h.max(coord + ne.abs() * rho_err + dir_err);
-        slack_a = slack_a.max(ne.abs() * rho_err + dir_err);
-        slack_b = slack_b.max(nf.abs() * rho_err + dir_err);
+        let [sh, sa, sb] = end_slack(&rev, along, rho, size, ne, nf);
+        slack_h = slack_h.max(sh);
+        slack_a = slack_a.max(sa);
+        slack_b = slack_b.max(sb);
     }
     let (h0, b, a_lo, a_hi) = (h0 + slack_h, b + slack_b, a_lo - slack_a, a_hi + slack_a);
     if a_lo.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
@@ -312,5 +326,24 @@ mod tests {
             );
         }
         assert!(checked > 100 && worst > 1e-17, "{checked} {worst}");
+    }
+
+    /// PF3412 review: each of the `h0`, `A` and `B` allowances is at least the coordinates'
+    /// share `gamma(32) size` they had before the radius terms were added, on a cylinder
+    /// (`k = 0`, small `r`, where the radius share is nearly nil) and on the cone.
+    #[test]
+    fn every_slack_keeps_the_coordinate_share() {
+        for surface in [cylinder(1.0), cone().0] {
+            let rev = Revolved::of(&surface).unwrap();
+            for size in [1.0, 6.0, 1e3] {
+                for (ne, nf) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.6, 0.8)] {
+                    let old = gamma(32) * size;
+                    let got = end_slack(&rev, 1.5, 2.0, size, ne, nf);
+                    for (i, g) in got.into_iter().enumerate() {
+                        assert!(g >= old, "{i}: {g} under the old {old} ({size} {ne} {nf})");
+                    }
+                }
+            }
+        }
     }
 }
