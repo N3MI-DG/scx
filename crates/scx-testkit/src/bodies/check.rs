@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Draft, EdgeId, EdgeShape, FaceId, Fin, RegionId, ShellId, UseGeom, VertexId};
 use scx_curve::{Curve, Curve2};
+use scx_num::cert::Basis;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -241,7 +242,13 @@ fn loops(d: &Draft, tol: Tolerance) -> BTreeSet<Invariant> {
                     {
                         out.insert(Invariant::IntervalMismatch);
                     }
-                    let stated = rec.bound.as_ref().map_or(0.0, |r| r.acc.length().mm());
+                    // Only a proved bound widens the check: a measured, stated or sampled one is
+                    // not a bound (cert::Basis), so the use is read at the resolution.
+                    let stated = rec
+                        .bound
+                        .as_ref()
+                        .filter(|r| matches!(r.basis, Basis::Certified(_)))
+                        .map_or(0.0, |r| r.acc.length().mm());
                     let within = Tolerance {
                         space: tol.space.max(stated),
                         ..tol

@@ -235,10 +235,9 @@ fn a_coil_cut_wider_than_its_pitch_removes_the_union_of_its_turns() {
 /// `helix.rs::a_coil_of_more_than_200_turns_builds` (#22577): a V 1 wide at radius 8.5 with
 /// its point at 7.2, on the XZ plane about the X axis from x = -1, 202 turns of pitch 1.25.
 /// Its top line runs along the axis, so its three walls come in 404 half turns between two
-/// caps; Pappus gives the volume, within the tolerance (a ten-thousandth of the pitch) times
-/// the walls' area. The mass is asked to 1e-9: past about 100 turns 1e-11 and finer stop
-/// on the cylinder face's step control (docs/88 "PF3298 as built"); 1e-9 is still five
-/// orders inside the bound.
+/// caps; Pappus gives the volume, within twice the mass's ask. The mass is asked to 1e-9:
+/// past about 100 turns 1e-11 and finer stop on the cylinder face's step control (row PF3351;
+/// docs/88 "PF3298 as built").
 #[test]
 fn a_coil_of_more_than_200_turns_builds() {
     let v = region(
@@ -256,12 +255,10 @@ fn a_coil_of_more_than_200_turns_builds() {
     )
     .unwrap();
     clean(&b);
+    // Pappus, 6654.8566620502825; the mass is asked 1e-9 and meets it (1.8e-12 measured), so the
+    // bound is twice the ask.
     let want = 0.5 * 1.3 * TAU * (7.2 + 8.5 + 8.5) / 3.0 * turns;
-    let bound = pitch
-        * 1e-4
-        * (1.0 + 2.0 * fmath::hypot(0.5, 1.3))
-        * fmath::hypot(TAU * 8.5, pitch)
-        * turns;
+    let bound = 2e-9 * want;
     let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap()).with_about(Point3::ORIGIN);
     let got = mass(
         &b,

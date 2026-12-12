@@ -205,10 +205,7 @@ fn a_screwed_circle_is_seamed_where_its_profile_puts_it() {
         .body
     };
     // The coil's wall is the net's rows, within `approx` of its definition (as tests/screw.rs).
-    let rows = Tolerance {
-        space: Document::default().resolution().approx().mm(),
-        ..Tolerance::default()
-    };
+    let rows = Tolerance::default();
     same_body_to(
         make,
         |a| Point3::new(c.x + r * a.cos(), c.y + r * a.sin(), 0.0),

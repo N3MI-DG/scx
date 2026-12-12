@@ -224,8 +224,10 @@ fn approx() -> f64 {
     Document::default().resolution().approx().mm()
 }
 
-/// The paths are the net's rows, within `approx` of the definition (the certified gap), so
-/// the oracle reads at that: still well inside the resolution.
+/// What the oracle reads a coil with a path on the axis to: those paths are the net's rows,
+/// within `approx` of the definition (the certified gap), so it reads at that, still well inside
+/// the resolution. A wall off the axis is read at the default, each use at its own recorded
+/// bound (PF3338).
 fn rows() -> Tolerance {
     Tolerance {
         space: approx(),
@@ -234,6 +236,11 @@ fn rows() -> Tolerance {
 }
 
 fn make(loops: &[Vec<Seg>], frame: &Frame, m: &Screw) -> Brep {
+    make_to(loops, frame, m, Tolerance::default())
+}
+
+/// `make` for a section with a path on the axis, read to [`rows`].
+fn make_axis(loops: &[Vec<Seg>], frame: &Frame, m: &Screw) -> Brep {
     make_to(loops, frame, m, rows())
 }
 
@@ -879,7 +886,7 @@ fn a_section_with_an_edge_on_the_axis_builds_its_coil() {
     cases.push((near, 1.0, 8.0, &[], 3.0, 6.0 * PI * (16.0 - a * a)));
     for (section, side, pitch, law, turns, want) in cases {
         let what = format!("{pitch} x {turns} {law:?}");
-        let b = make(
+        let b = make_axis(
             core::slice::from_ref(&section),
             &plain(),
             &motion(pitch, turns, law),
@@ -1063,7 +1070,7 @@ fn trapezoid() -> Vec<Seg> {
 fn assert_union(loops: &[Vec<Seg>], side: f64, pitch: f64, turns: f64, want: f64) {
     let all: Vec<Seg> = loops.iter().flatten().cloned().collect();
     for pitch in [pitch, -pitch] {
-        let b = make(loops, &plain(), &motion(pitch, turns, &[]));
+        let b = make_axis(loops, &plain(), &motion(pitch, turns, &[]));
         assert_volume(&b, &plain(), want, &format!("{pitch} x {turns}"));
         assert_on_screw(&b, &plain(), side, pitch, turns, &[], &all, approx());
     }
@@ -1090,7 +1097,7 @@ fn meeting_turns_on_the_axis_build_their_union() {
     assert_union(&far, -1.0, 1.5, 2.6, 16.0 * PI * 4.4);
     assert_union(&rectangle, 1.0, 1.5, 1.5, 16.0 * PI * 2.75);
     for turns in [3.0 + 1e-12, 3.0 - 1e-12] {
-        let b = make(&rectangle, &plain(), &motion(1.5, turns, &[]));
+        let b = make_axis(&rectangle, &plain(), &motion(1.5, turns, &[]));
         assert_volume(&b, &plain(), 80.0 * PI, "near whole");
     }
     // Half of it, cut along a diagonal: `2 - r/2` tall at `r`, over its neighbour to r = 1.
@@ -1100,7 +1107,7 @@ fn meeting_turns_on_the_axis_build_their_union() {
     let corner = [polygon(&[[0.0, 0.0], [4.0, -1.0], [4.0, 1.0]])];
     assert_union(&corner, 1.0, 1.5, 3.0, TAU * 181.0 / 6.0);
     // Far from the origin, its axes along no coordinate direction.
-    let b = make(&rectangle, &tilted(), &motion(1.5, 2.6, &[]));
+    let b = make_axis(&rectangle, &tilted(), &motion(1.5, 2.6, &[]));
     assert_volume(&b, &tilted(), 16.0 * PI * 4.4, "tilted");
 }
 
@@ -1198,7 +1205,7 @@ fn assert_ends_on_the_axis(profile: &[Vec<Seg>], a: f64, d: f64, slow: f64) {
     // Within the resolution at every corner, the turn is whole.
     let count = |turns| {
         let m = motion(1.5, turns, &[]);
-        faces(&make(profile, &plain(), &m))
+        faces(&make_axis(profile, &plain(), &m))
     };
     assert_eq!(count(3.0 + past(0.98 * zone, 4.0)), count(3.0));
     assert_eq!(count(3.0 - past(0.98 * zone, 4.0)), count(3.0));
@@ -1576,7 +1583,7 @@ fn a_general_curve_touching_the_axis_at_an_end_builds() {
     ];
     for (what, profile) in [("dome", &dome), ("point", &point)] {
         let want = pappus(profile, 0.75);
-        let b = make(
+        let b = make_axis(
             std::slice::from_ref(profile),
             &plain(),
             &motion(8.0, 0.75, &[]),

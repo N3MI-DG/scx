@@ -545,7 +545,11 @@ fn cut(
         .iter()
         .map(|p| p.to_vec().length())
         .fold(level.reach, f64::max)
-        + (v0.abs().max(v1.abs()) * direction.length());
+        + (v0.abs().max(v1.abs()) * direction.length())
+        // The rows turn about the screw's origin and rise `pitch / tau` per radian, both
+        // sizes they round at (row PF3364): an axis far from the origin, or a long lead.
+        + m.origin().to_vec().length()
+        + m.pitch().abs() / TAU;
     let rounding = rounding_at(reach) * (1.0 + u0.abs().max(u1.abs()));
     if !(wall.bound() + rounding + level.deviation <= tol) {
         return None;
