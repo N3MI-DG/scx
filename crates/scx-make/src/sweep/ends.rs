@@ -232,6 +232,7 @@ fn carried(
         walls,
         corners: Vec::new(),
         basis: None,
+        warnings: Vec::new(),
     })
 }
 

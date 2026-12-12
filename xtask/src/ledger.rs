@@ -33,6 +33,13 @@
 //! went through; a module a macro declares; and an expression that only compares by a method
 //! (`kinds.contains(&Owed::X)`) is listed as a site.
 //!
+//! **Modes are asked by predicate** (row PF3300, proof-later-design-1 §1): the same scan
+//! refuses the bare `Proofs::Defer` as a pattern (a `match` arm, `if let`, `matches!`) or as
+//! an operand of `==` / `!=` or an assert, since it would miss `Proofs::Sample`, which defers
+//! too: a site asks `proofs.defers()` / `cx.defers()` (or `samples()`). Building the value
+//! (`with_proofs(Proofs::Defer)`) is no test and passes. `cert.rs`, where the predicates
+//! live, and test code are not scanned.
+//!
 //! [`check`] is the part of `cargo xtask lint`: every kind has a proof, an exact pin method,
 //! and a site or a reason to have none, and no case owes a kind without a site. `--check`
 //! compares the written block instead; no gate runs it (docs may lag, 04's docs-drift rule).
@@ -266,6 +273,18 @@ impl Scan {
         self.within.pop();
     }
 
+    /// Reports each line holding a `Proofs::Defer` pattern or compared operand as a mode
+    /// tested by variant (module docs).
+    fn bare_defer(&mut self, lines: Vec<usize>) {
+        for line in lines {
+            self.errors.push(format!(
+                "{}:{line}: `Proofs::Defer` tested by variant misses `Proofs::Sample`; ask \
+                 `proofs.defers()` or `cx.defers()` (PF3300)",
+                self.rel()
+            ));
+        }
+    }
+
     fn deferring(&mut self, f: impl FnOnce(&mut Self)) {
         self.deferring += 1;
         f(self);
@@ -355,7 +374,11 @@ impl<'a> Visit<'a> for Scan {
         self.import(&u.tree, u.span().start().line);
     }
 
-    fn visit_pat(&mut self, _: &'a syn::Pat) {}
+    fn visit_pat(&mut self, p: &'a syn::Pat) {
+        let mut d = DeferPaths::default();
+        d.visit_pat(p);
+        self.bare_defer(d.lines);
+    }
 
     /// A kind bound to a name and nothing more (`let _retry = Owed::PinRetry;`) reaches no
     /// record, so no result carries it: an error, not a site. A tag reaches a result through
@@ -439,7 +462,15 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_expr_binary(&mut self, b: &'a syn::ExprBinary) {
-        if !matches!(b.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) {
+        if matches!(b.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_)) {
+            let mut d = DeferPaths::default();
+            for side in [&*b.left, &*b.right] {
+                if let syn::Expr::Path(e) = side {
+                    d.visit_path(&e.path);
+                }
+            }
+            self.bare_defer(d.lines);
+        } else {
             visit::visit_expr_binary(self, b);
         }
     }
@@ -458,8 +489,58 @@ impl<'a> Visit<'a> for Scan {
         let name = name.unwrap_or_default();
         if name != "matches" && !name.starts_with("assert") && !name.starts_with("debug_assert") {
             self.tokens(m.tokens.clone());
+        } else {
+            let lines = defer_tokens(m.tokens.clone());
+            self.bare_defer(lines);
         }
     }
+}
+
+/// The lines of the paths ending `Proofs::Defer` a node holds.
+#[derive(Default)]
+struct DeferPaths {
+    lines: Vec<usize>,
+}
+
+impl<'a> Visit<'a> for DeferPaths {
+    fn visit_path(&mut self, p: &'a syn::Path) {
+        let mut last = p.segments.iter().rev();
+        if let (Some(v), Some(of)) = (last.next(), last.next())
+            && v.ident == "Defer"
+            && of.ident == "Proofs"
+        {
+            self.lines.push(v.ident.span().start().line);
+        }
+        visit::visit_path(self, p);
+    }
+}
+
+/// The lines of `Proofs :: Defer` in a macro's tokens (a `matches!` or an assert's).
+fn defer_tokens(ts: TokenStream) -> Vec<usize> {
+    let ts: Vec<TokenTree> = ts.into_iter().collect();
+    let mut out = Vec::new();
+    for (i, t) in ts.iter().enumerate() {
+        match t {
+            TokenTree::Group(g) => out.extend(defer_tokens(g.stream())),
+            TokenTree::Ident(id) if id == "Proofs" => {
+                if let Some(
+                    [
+                        TokenTree::Punct(a),
+                        TokenTree::Punct(b),
+                        TokenTree::Ident(v),
+                    ],
+                ) = ts.get(i + 1..i + 4)
+                    && a.as_char() == ':'
+                    && b.as_char() == ':'
+                    && v == "Defer"
+                {
+                    out.push(v.span().start().line);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Every site in the crate whose sources are `crates/<krate>/src`, by kind, and every use
@@ -814,6 +895,30 @@ mod tests {
             ]
         );
         assert!(s.errors.is_empty());
+    }
+
+    #[test]
+    fn a_mode_tested_by_the_defer_variant_is_an_error() {
+        for text in [
+            "fn f(p: Proofs) -> bool { matches!(p, Proofs::Defer) }",
+            "fn f(p: Proofs) -> bool { p == Proofs::Defer }",
+            "fn f(p: Proofs) -> bool { scx_num::Proofs::Defer != p }",
+            "fn f(p: Proofs) { match p { Proofs::Prove => {} Proofs::Defer => {} } }",
+            "fn f(p: (Proofs, u8)) { if let (Proofs::Defer, _) = p {} }",
+            "fn f(p: Proofs) { match p { Proofs::Defer | Proofs::Sample => {} _ => {} } }",
+            "fn f(p: Proofs) { debug_assert_eq!(p, Proofs::Defer); }",
+        ] {
+            assert_eq!(scanned(text).errors.len(), 1, "{text}");
+        }
+        for text in [
+            "fn f(p: Proofs) -> bool { p.defers() || matches!(p, Proofs::Prove) }",
+            "fn f(s: Settings) -> Settings { s.with_proofs(Proofs::Defer) }",
+            "fn f(p: Proofs) { match p { Proofs::Prove => {} _ => {} } }",
+            "#[cfg(test)] mod tests { fn t(p: Proofs) -> bool { p == Proofs::Defer } }",
+            "impl S { #[test] fn t(p: Proofs) -> bool { matches!(p, Proofs::Defer) } }",
+        ] {
+            assert!(scanned(text).errors.is_empty(), "{text}");
+        }
     }
 
     #[test]

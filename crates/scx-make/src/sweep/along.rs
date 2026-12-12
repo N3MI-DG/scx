@@ -374,6 +374,7 @@ pub(super) fn build(
                 walls,
                 corners: Vec::new(),
                 basis: None,
+                warnings: Vec::new(),
             },
         });
     }
@@ -409,6 +410,7 @@ pub(super) fn build(
             walls,
             corners: Vec::new(),
             basis: None,
+            warnings: Vec::new(),
         },
     })
 }
@@ -576,6 +578,7 @@ pub(super) fn build_runs(
             walls,
             corners: Vec::new(),
             basis: None,
+            warnings: Vec::new(),
         },
     })
 }

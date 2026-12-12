@@ -2180,7 +2180,7 @@ fn given_bound(
         return Ok(g.bound.clone());
     }
     let tube = re + face;
-    if matches!(proofs, Proofs::Defer)
+    if proofs.defers()
         && let Some(seen) = pcurve_seen_gap(surface, &g.pcurve, curve, &interval).map(Length::mm)
         && 2.0 * seen <= tube
     {

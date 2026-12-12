@@ -34,6 +34,11 @@
 //!   ([`Wall::OnAxis`]). Each such vertex is merged where the walls either side meet (the
 //!   path-tangent lines through its places at the chain's two ends), its accuracy recorded
 //!   when the spread passes the zone; the walls keep the true offset, so the volume does.
+//!   A lone bend (every piece an arc about one axis, open) has no walls either side to keep
+//!   it, so its band is the zone ([`band`]): what the turn collapses (the profile's strip
+//!   past the axis, or its crease short of it) is thinner than the resolution, recorded on
+//!   the body ([`Brep::removed`](scx_brep::Brep::removed)) and warned of
+//!   ([`SweepFaces::warnings`]), as on every route that turns a vertex in place (PF3345).
 //!   It must lie between lines of the outer loop, where an arc's circle touches the axis
 //!   (an outer arc or circle touching it inside itself is split there first: the pin's horn
 //!   bend, [`Wall::Split`], each part's wall a horn torus closing to the touch), or at the
@@ -60,11 +65,12 @@
 //! checks that (PF2805, module `clear`); a square one and a framed chain stay unchecked, as
 //! in the pin.
 
-use core::f64::consts::{SQRT_2, TAU};
+use core::f64::consts::{PI, SQRT_2, TAU};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use scx_brep::{Document, EdgeId, EdgeUse, FaceId, LoopRecord, ShellId, UseGeom, VertexId};
+use scx_brep::op::{Removal, Removed, Warning, WarningKind};
+use scx_brep::{Document, EdgeId, EdgeUse, Entity, FaceId, LoopRecord, ShellId, UseGeom, VertexId};
 use scx_curve::arcs::Arcs;
 use scx_curve::nurbs_form::FormMap;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Ellipse, Line2};
@@ -97,8 +103,8 @@ use crate::revolve::Wall;
 use crate::screw::arc_nurbs;
 
 /// Merged vertices by (section, outer-loop vertex): the place and its accuracy (mm) when
-/// past the zone.
-type Turns = BTreeMap<(usize, usize), (Point3, Option<f64>)>;
+/// past the zone, and what its turning in place collapses (PF3345, [`collapsed`]).
+type Turns = BTreeMap<(usize, usize), (Point3, Option<f64>, Option<Removed>)>;
 
 /// The faces of a [`sweep`](crate::sweep), by role.
 #[derive(Debug, Clone, PartialEq)]
@@ -132,6 +138,13 @@ pub struct SweepFaces {
     /// rails or along a helix (module `skin`): nothing bounds the skin between the stations.
     /// `None` where the walls carry the law exactly.
     pub basis: Option<Basis>,
+    /// What the sweep says of its result: a profile vertex turned in place on an arc
+    /// piece's axis collapses what the profile holds within the band about the axis (its
+    /// strip past it, or its crease short of it), a feature thinner than the resolution
+    /// there ([`WarningKind::FeatureRemoved`] with [`Removal::Collapsed`] on the vertex,
+    /// its area and bound on the body's [`Brep::removed`](scx_brep::Brep::removed), PF3345).
+    /// Empty where nothing is left out.
+    pub warnings: Vec<Warning>,
 }
 
 /// The faces a sweep makes at one corner that are no piece's wall and no cap
@@ -349,6 +362,7 @@ pub(super) fn built(
                 walls: joined.spread(vec![walls]),
                 corners: Vec::new(),
                 basis: None,
+                warnings: Vec::new(),
             },
         });
     }
@@ -371,6 +385,7 @@ pub(super) fn built(
             walls,
             corners: Vec::new(),
             basis: None,
+            warnings: build.warnings,
         },
     })
 }
@@ -941,6 +956,8 @@ impl Plan {
 
         // An outer arc or circle touching an arc piece's axis inside itself is split there,
         // so the touch is a vertex turning in place (the pin's horn bend).
+        // a lone bend's band is the zone (PF3274, `band`)
+        let lone = lone_axis(path, path.is_closed(doc.resolution()));
         let mut axes = Vec::new();
         for (i, (piece, ..)) in joints.iter().enumerate() {
             if let Piece::Arc {
@@ -951,7 +968,14 @@ impl Plan {
             } = *piece
             {
                 let place = Place::station(&station(i)?, x, y);
-                axes.push(AxisReach::of(centre, axis, start, &place, zone)?);
+                axes.push(AxisReach::of(
+                    centre,
+                    axis,
+                    start,
+                    &place,
+                    zone,
+                    lone.is_some(),
+                )?);
             }
         }
         if let (false, Some(lp)) = (open, loops.first_mut()) {
@@ -1013,7 +1037,7 @@ impl Plan {
                         u,
                         toward,
                         near,
-                    } = AxisReach::of(centre, axis, start, &place, zone)?;
+                    } = AxisReach::of(centre, axis, start, &place, zone, lone.is_some())?;
                     let radial = u * radius;
                     let inward = reach(outer, toward, zone);
                     let tight = || {
@@ -1024,13 +1048,19 @@ impl Plan {
                         })
                     };
                     // an oblique section is kept off the axis by crossing it one way (above)
-                    if !oblique && ((radius - inward).is_nan() || radius - inward < -near) {
+                    let gap = radius - inward;
+                    if !oblique && (gap.is_nan() || past_band(gap, near, lone.is_some())) {
                         return Err(tight());
                     }
-                    if !oblique && radius - inward <= near && open {
+                    let in_band = if lone.is_some() {
+                        gap < near
+                    } else {
+                        gap <= near
+                    };
+                    if !oblique && in_band && open {
                         return Err(tight());
                     }
-                    if !oblique && radius - inward <= near {
+                    if !oblique && in_band {
                         let holes = loops.get(1..).unwrap_or_default();
                         on_axis.resize_with(i, Vec::new);
                         on_axis.push(
@@ -1180,11 +1210,20 @@ impl Plan {
                             length: length.value,
                         }));
                     }
+                    // an arc's edge as wide as the check reads it (bend-review-3 F1)
+                    if let Some(width) = rail_width(run, from.point(q))
+                        && width.above(zone) != Verdict::Yes
+                    {
+                        return Err(MakeError::Refused(Refusal::ShortPiece {
+                            piece: p,
+                            length: width.value,
+                        }));
+                    }
                 }
             }
         }
 
-        let mut turns = turns(&on_axis, &runs, &sections, outer, closed, zone)?;
+        let mut turns = turns(&on_axis, &runs, &sections, outer, (closed, lone), zone)?;
 
         // Every check above read the segments as given; a run joined into one wall is the
         // same point set, so only its inner vertices go (PF2611).
@@ -1282,6 +1321,33 @@ pub(super) fn rail_length(run: Run, a: Point3, b: Point3) -> Bounded {
             }
         }
     }
+}
+
+/// The width the body's check reads across the edge an arc piece sweeps from `a`, certified:
+/// the check finds an edge no wider than its reach degenerate (scx-check's `degenerate`, the
+/// edge's diameter), and an arc of radius `r` (the distance of `a` from the axis) over the
+/// piece's `angle` is `2 r sin(angle / 2)` wide (its chord), `2 r` past a half turn. A vertex
+/// near enough the axis for that to be under the zone while its arc is longer
+/// ([`rail_length`]) sweeps an edge the resolution reads as a point: a turn of 1 rad at
+/// `1.01e-5` (bend-review-3 F1, `9.68e-6` across). The chord's rounding is that of the arc's
+/// samples (`rail_length`'s `gamma_20` of the value and `32 gamma_32 (|c| + r)`). `None`
+/// for a line piece: its edge's width is its length.
+pub(super) fn rail_width(run: Run, a: Point3) -> Option<Bounded> {
+    let Run::Arc {
+        foot, axis, angle, ..
+    } = run
+    else {
+        return None;
+    };
+    let centre = foot + axis * (a - foot).dot(axis);
+    let r = (a - centre).length();
+    let value = 2.0 * r * fmath::sin(0.5 * angle.abs().min(PI));
+    Some(Bounded {
+        value,
+        bound: gamma(20) * value
+            + 32.0 * gamma(32) * ((centre - Point3::ORIGIN).length() + r)
+            + UNDERFLOW_ROOT,
+    })
 }
 
 /// The wall surface of profile segment `s` on a piece of `run` from the rigid `place`
@@ -1843,6 +1909,44 @@ fn within(phi: f64, a0: f64, sweep: f64) -> bool {
     off > 0.0 && off < sweep
 }
 
+/// The axis (a point on it and its direction) of a lone bend: an open path whose pieces are
+/// all arcs about one axis (one centre, one axis line), each turn's caps then in planes
+/// through it. `None` for any other path, and for a closed one.
+pub(super) fn lone_axis(path: &Path, closed: bool) -> Option<(Point3, Vec3)> {
+    let mut joints = path.joints();
+    let Some((&Piece::Arc { centre, axis, .. }, ..)) = joints.next() else {
+        return None;
+    };
+    let a = axis.as_vec();
+    (!closed
+        && joints.all(|(p, ..)| {
+            matches!(*p, Piece::Arc { centre: c, axis: x, .. }
+                if c == centre && (x.as_vec() == a || x.as_vec() == a * -1.0))
+        }))
+    .then_some((centre, a))
+}
+
+/// The corner band about an arc piece's axis of `radius`: within it a profile vertex turns
+/// about the axis in place (#23447, #23517), the larger of the zone and the pin's corner
+/// band for the radius, `zone_for_size(radius) √2`. A lone bend ([`lone_axis`]) has no walls
+/// either side to take the turned vertex's move, which collapses the profile's strip past
+/// the axis (or fills its crease short of it) over the whole bend: its band is the zone, so
+/// only what is thinner than the resolution is collapsed (12-10 ruling (e), PF3274); from
+/// the zone on, it sweeps by sides past the axis ([`super::bent`]) and as it is short of it.
+pub(super) fn band(radius: f64, zone: f64, lone: bool) -> f64 {
+    if lone {
+        zone
+    } else {
+        zone.max(zone_for_size(radius).mm() * SQRT_2)
+    }
+}
+
+/// Whether a profile reaching to `gap` short of an arc piece's axis (negative: past it) is
+/// past the band `near` ([`band`]): a lone bend's band is open, the zone itself past it.
+pub(super) fn past_band(gap: f64, near: f64, lone: bool) -> bool {
+    if lone { gap <= -near } else { gap < -near }
+}
+
 /// Where each outer vertex that turns in place (`touch`) stands: one vertex for each run of
 /// arc pieces `a..b` keeping it on their axes, by `(a, vertex)`. The pin grows the stitched
 /// vertex to cover the turn's chord and leaves the walls where they are (#23517); here the
@@ -1851,14 +1955,17 @@ fn within(phi: f64, a0: f64, sweep: f64) -> bool {
 /// meet on it exactly (the sharp corner the run's sliver stands in for). Its accuracy covers
 /// its distance from each of its places across the run, with the pin's gap gain 1.1;
 /// recorded only beyond the resolution. A run round the whole of a closed path keeps the
-/// vertex at its place at the start. [`Refusal::TightArc`] when the two lines do not meet
+/// vertex at its place at the start. A run that is the whole of an open path about one axis
+/// (a lone bend) has a cap at each end instead of walls, each cap's plane through the axis:
+/// the vertex is its places' common foot on the axis, on both caps exactly, at the same
+/// spread (PF3274). [`Refusal::TightArc`] when the two lines do not meet
 /// within twice the run's own spread (a run turning the path back on itself).
 fn turns(
     on_axis: &[Vec<bool>],
     runs: &[Run],
     sections: &[Place],
     outer: &[Segment],
-    closed: bool,
+    (closed, lone): (bool, Option<(Point3, Vec3)>),
     zone: f64,
 ) -> Result<Turns, MakeError> {
     let mut out = BTreeMap::new();
@@ -1894,8 +2001,14 @@ fn turns(
                 b += 1;
             }
             let at = place(a)?.point(q);
+            // a run that is the whole of an open path about one axis (a lone bend, PF3274)
+            // has a cap at each end, each in a plane through that axis: the vertex is the
+            // foot of its places on the axis, on both caps (their rims end on it exactly)
+            let about = lone.filter(|_| a == 0 && b == n);
             let point = if whole {
                 at
+            } else if let Some((foot, axis)) = about {
+                foot + axis * axis.dot(at - foot)
             } else {
                 let (pa, pb) = (place(a)?, place(b)?);
                 let to = pb.point(q);
@@ -1929,10 +2042,93 @@ fn turns(
                 }));
             }
             let acc = 1.1 * spread;
-            out.insert((a, j), (point, (acc > zone).then_some(acc)));
+            let removed = if spread > 0.0 {
+                let theta = (a..b)
+                    .map(|k| match runs.get(k % n) {
+                        Some(Run::Arc { angle, .. }) => angle.abs(),
+                        _ => 0.0,
+                    })
+                    .sum::<f64>();
+                let axis_of = match runs.get(a) {
+                    Some(&Run::Arc { foot, axis, .. }) => (foot, axis),
+                    _ => return Err(MakeError::Defect(Defect::Interval)),
+                };
+                let moved = (point - at, spread, about.is_some());
+                let near = |k: usize| flag(a, k % outer.len().max(1));
+                Some(collapsed(outer, j, near, place(a)?, axis_of, theta, moved)?)
+            } else {
+                None
+            };
+            out.insert((a, j), (point, (acc > zone).then_some(acc), removed));
         }
     }
     Ok(out)
+}
+
+/// What outer vertex `j` turning in place over a run of arc pieces turning `theta` in all
+/// about `axis` through `foot` collapses (PF3345): the profile it holds within the band
+/// about the axis, thinner than the resolution there (12-10 ruling (a), (d); the 12-12
+/// ruling: it is gone, and the result says so). Read on the run's first section `place`.
+///
+/// `moved` is the vertex's move off its places (`d`), its length bound `spread` (the most
+/// it stands from any of them) and whether `d` is the move at every one (a lone bend: it
+/// moves onto the axis square to it, `turns`). Each segment ending at the vertex moves by
+/// a sliver no thicker than `spread |sin a|` (`a` between the segment and `d`; `|sin a| = 1`
+/// where `d` is not the move everywhere, or for an arc), thinning linearly to its far end,
+/// or to that end's own move where it turns in place too (`near`), each end then counting
+/// half. Turned through `theta` at most `R` from the axis (its farthest point, `spread`
+/// more), a segment of length `l` sweeps a face of area at most `theta R l`; the sliver's
+/// volume is at most that times its thickness. So the record's `area` is the sum of
+/// `theta R l |sin a| w` (`w` 1 or 1/2) and its `bound` that times `spread`, under
+/// `area x resolution` as the band is (for a lone bend's square: the strip of width `w`
+/// past the axis by `e`, `area = theta w e`, `bound = theta w e^2` for the exact wedge
+/// `theta w e^2 / 2`).
+fn collapsed(
+    outer: &[Segment],
+    j: usize,
+    near: impl Fn(usize) -> bool,
+    place: &Place,
+    (foot, axis): (Point3, Vec3),
+    theta: f64,
+    (d, spread, exact): (Vec3, f64, bool),
+) -> Result<Removed, MakeError> {
+    let m = outer.len();
+    let off = |q: Point2| {
+        let r = place.point(q) - foot;
+        (r - axis * axis.dot(r)).length()
+    };
+    let mut area = 0.0;
+    for (k, far) in [((j + m - 1) % m, (j + m - 1) % m), (j, j + 1)] {
+        let s = outer.get(k).ok_or(MakeError::Defect(Defect::Interval))?;
+        let w = if near(far) { 0.5 } else { 1.0 };
+        let (r, l, sin) = if let Segment::Line {
+            start: from,
+            end: to,
+        } = *s
+        {
+            let t = place.dir((to.x - from.x, to.y - from.y));
+            let sin = if exact {
+                let across = t.cross(d).length() / (t.length() * d.length());
+                if across.is_finite() {
+                    across.min(1.0)
+                } else {
+                    1.0
+                }
+            } else {
+                1.0
+            };
+            (off(from).max(off(to)), t.length(), sin)
+        } else {
+            let g = arc2(s).ok_or(MakeError::Defect(Defect::Interval))?;
+            (off(g.centre) + g.radius, g.radius * g.sweep.abs(), 1.0)
+        };
+        area += theta * (r + spread) * l * sin * w;
+    }
+    Ok(Removed {
+        how: Removal::Collapsed,
+        area,
+        bound: area * spread,
+    })
 }
 
 /// The outer loop's vertices within `near` of an arc piece's axis, the line `d . q =
@@ -2016,6 +2212,7 @@ impl AxisReach {
         start: Point3,
         place: &Place,
         zone: f64,
+        lone: bool,
     ) -> Result<Self, MakeError> {
         let a = axis.as_vec();
         let d = start - centre;
@@ -2029,7 +2226,7 @@ impl AxisReach {
             radius,
             u,
             toward: place.coords(u * -1.0),
-            near: zone.max(zone_for_size(radius).mm() * SQRT_2),
+            near: band(radius, zone, lone),
         })
     }
 }
@@ -2356,6 +2553,8 @@ struct Build<'p, 'd> {
     rails: BTreeMap<(usize, usize, usize), (EdgeId, Sense)>,
     /// By loop: the shells in front of and behind its walls.
     sides: Vec<[ShellId; 2]>,
+    /// What the sweep says of its result ([`SweepFaces::warnings`]).
+    warnings: Vec<Warning>,
 }
 
 impl<'p, 'd> Build<'p, 'd> {
@@ -2367,6 +2566,7 @@ impl<'p, 'd> Build<'p, 'd> {
             rims: BTreeMap::new(),
             rails: BTreeMap::new(),
             sides: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -2496,7 +2696,17 @@ impl<'p, 'd> Build<'p, 'd> {
             None
         };
         let v = match turn {
-            Some((point, acc)) => self.asm.vertex_within(point, acc)?,
+            Some((point, acc, removed)) => {
+                let v = self.asm.vertex_within(point, acc)?;
+                if let Some(r) = removed {
+                    self.asm.note_removed(r);
+                    self.warnings.push(Warning {
+                        entity: Entity::Vertex(v),
+                        kind: WarningKind::FeatureRemoved { how: r.how },
+                    });
+                }
+                v
+            }
             None => self.asm.vertex(place.point(self.corner_point(l, i)?))?,
         };
         self.vertices.insert((k, l, i), v);

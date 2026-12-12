@@ -488,7 +488,7 @@ pub fn spline_pcurve(
         over,
         asked: false,
         last: f64::INFINITY,
-        defer: matches!(aim.proofs, Proofs::Defer),
+        defer: aim.proofs.defers(),
         deferred: false,
     };
     let kinks = curve_kinks(curve, over, aim.degree);
