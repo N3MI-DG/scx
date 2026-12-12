@@ -195,23 +195,23 @@ fn a_tangent_contact_line_is_taken_by_the_pins_measure_and_owes_its_proof() {
     assert_eq!(curve.domain(), spike.domain());
 }
 
-/// A closed branch (PF2717): the unit circle where `z = 0` meets the cylinder of radius 1
-/// about the z axis, in 4096 chords from `(1, 0, 0)` round to a point `1e-9` rad short of it,
-/// so its two ends stand a rounding apart, the later one behind the first along the
+/// A closed branch (PF2717): the circle where `z = 0` meets the cylinder `wall` about the z
+/// axis (of radius `r`), in 4096 chords from `(r, 0, 0)` round to a point `1e-9` rad short of
+/// it, so its two ends stand a rounding apart, the later one behind the first along the
 /// branch, as a traced loop from a seam node round to it ends. The pcurves are the plane's
 /// `(x, y)` and the cylinder's `uv` at each angle and height 0.
-fn closed_branch(wall: &Cylinder) -> (NurbsCurve<3>, [Curve2; 2]) {
+fn closed_branch(wall: &Cylinder, r: f64) -> (NurbsCurve<3>, [Curve2; 2]) {
     const SPANS: usize = 4096;
     let short = 1e-9;
     let angle = |i: usize| (core::f64::consts::TAU - short) * i as f64 / SPANS as f64;
     let curve = polyline(
         (0..=SPANS)
-            .map(|i| [cos(angle(i)), sin(angle(i)), 0.0])
+            .map(|i| [r * cos(angle(i)), r * sin(angle(i)), 0.0])
             .collect(),
     );
     let on_plane = polyline(
         (0..=SPANS)
-            .map(|i| [cos(angle(i)), sin(angle(i))])
+            .map(|i| [r * cos(angle(i)), r * sin(angle(i))])
             .collect(),
     );
     let on_wall = polyline(
@@ -237,7 +237,7 @@ fn closed_branch(wall: &Cylinder) -> (NurbsCurve<3>, [Curve2; 2]) {
 #[test]
 fn a_closed_branch_is_refitted_with_its_ends_running_along_it() {
     let cylinder = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
-    let (guide, pcurves) = closed_branch(&cylinder);
+    let (guide, pcurves) = closed_branch(&cylinder, 1.0);
     let wall = Surface::from(cylinder);
     let plane = Surface::from(Plane::new(Frame::WORLD));
     let (curve, _, Taken { dev, .. }) = refit(
@@ -260,4 +260,43 @@ fn a_closed_branch_is_refitted_with_its_ends_running_along_it() {
     };
     assert!(along(d.min(), Approach::Above) > 0.0);
     assert!(along(d.max(), Approach::Below) > 0.0);
+}
+
+/// PF3111: every span of a refit keeps the pin's tangent turn (`test_span_accuracy`'s first
+/// test, 20 degrees), not only a span where the surfaces touch. On a crossing of radius 0.01
+/// the samples alone pass 16 spans of 22.5 degrees (a Hermite cubic over such an arc is far
+/// within the bar); the pin's turn halves each of them, 32 spans round the loop.
+#[test]
+fn every_span_of_a_refit_turns_no_more_than_the_pins_bound() {
+    const R: f64 = 0.01;
+    let cylinder = Cylinder::new(Frame::WORLD, Length::from_mm(R), Sense::Forward).unwrap();
+    let (guide, pcurves) = closed_branch(&cylinder, R);
+    let wall = Surface::from(cylinder);
+    let plane = Surface::from(Plane::new(Frame::WORLD));
+    let (curve, _, Taken { dev, .. }) = refit(
+        &guide,
+        &pcurves,
+        Contact::Transversal,
+        [&plane, &wall],
+        TOL,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(dev < TOL, "{dev}");
+    // Each span's Bezier points: its tangent leaves along p1 - p0 and arrives along p3 - p2.
+    let p = curve.points();
+    let spans = (p.len() - 1) / 3;
+    let v = |a: [f64; 3], b: [f64; 3]| Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    let bound = cos(20.0 * core::f64::consts::PI / 180.0);
+    for i in 0..spans {
+        let (a, b) = (v(p[3 * i], p[3 * i + 1]), v(p[3 * i + 2], p[3 * i + 3]));
+        let turn = a.dot(b) / (a.length() * b.length());
+        assert!(
+            turn >= bound,
+            "span {i} of {spans} turns past 20 degrees ({turn})"
+        );
+    }
+    assert_eq!(spans, 32);
 }
