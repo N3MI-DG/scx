@@ -96838,6 +96838,57 @@ change on it, same host): main 254.5865G, branch 254.5822G (-0.002%, inside the 
 spread of 3M on main and 29M on the branch). The pin refuses both walls (#23768), so it has no
 op to compare. No other row reads differently: the rod readings keep their records.
 
+## PF3457 + PF3458 as built (12-06, rim-cone-2): cone-rim touches at lift 0 and a shallow dip at a small lean
+
+Rows PF3457 and PF3458 (tier S, left by PF3441). Both are cone-frustum rims on a block's top. In the 1446-run
+matrix, 32 exact touches (lift 0) united as two solids that Full read `ShellsTouch` about 6e-6 from the vertex
+(PF3457). At lean 1e-3 and 1e-7 under, all 60 runs refused `TouchSpread` (PF3458). The pin builds both.
+
+- **PF3457 (check side, scx-check `cross`).** `Pair::tangent_hold` (PF2062 disc, PF3366 cylinder wall) holds a
+  contact item tangent to a rim circle at the shared vertex. It took only a cylinder wall with an ellipse item.
+  A cone wall's section by the top is any conic. The ellipse-only `EllipseAt` is replaced by `cross::conic_at::
+  ConicAt`, which takes an ellipse, a hyperbola (`centre + a cosh t x + b sinh t y`) or a parabola
+  (`vertex + F t^2 x + 2F t y`) through one basis. The rise bounds are closed form: the extreme of the second
+  term over the span, `cosh(|t| + span / |b|)` for a hyperbola and `2 F` for a parabola. The ellipse's
+  numbers are unchanged. The wall is now a cylinder or a cone (axis `frame.z * sense`, radius `r + k v` at the
+  rim's height, which must match the rim within the reach). Nothing is sampled. The build is unchanged.
+- **PF3458 (build side, scx-boolean `faceface` stage 4).** Stage 3 reads the rim's dip, 5e-8 deep and shallower
+  than the reach, as one tangent merged point. The top's section of the wall runs 1e-4 from that point, so it
+  is past the reach plus the gap but within the capture distance. It was therefore cut obliquely there
+  (`oblique_cut`, the pin's crossing region). Both halves of the section then ended at the point, which is a
+  spread that no vertex proves (`TouchSpread`). The section really crosses the rim at the dip's two crossings,
+  6.4e-4 either side. Now, an oblique cut at a tangent point is replaced by the cuts at the point's edge
+  crossings (`dip_crossings`, the PF2250 reading for closed sections, each crossing certified on the curve and
+  the edge) when those crossings lie on both sides of it. It is also dropped when a seeded pass has already
+  made points of the same edge on both sides (`shares_edge`). Without that second check the made points and
+  the fresh ones doubled the cuts, and Trace failed. At 1e-6 under, which already built, nothing changes
+  (there is no oblique cut). At 1e-9 the cut is a regular one inside the reach, the PF3441 lens record, and
+  it is unchanged.
+- **Probe** (`zz_cone_probe`, not merged; rim-cone-1's 1446 runs, main 9787db4ef6 against the branch, test
+  profile): 1354 clean -> clean with identical geometry, 32 NOT -> clean with identical geometry (all the
+  lift-0 cone unions), and 60 refused -> built clean. Nothing went from built to refused or from clean to NOT.
+  The 60 at lean 1e-3, 1e-7 under (half-angles 5 / 15 / 30 / 45 / 60, both ends down, U / S / I, both
+  orders) give the following. U is one solid, 9 / 19 / 13, with the frustum's volume, as the pin gives
+  (pin 4096.919047389352 / 4057.340108454171 / 4152.246949839386 / 4031.015431287155 / 4014.394311754563 /
+  4008.310559766296 / 4004.798103918188 against scx's same digits to 1e-12). S and I build as at 1e-6:
+  block-minus-cone 7 / 15 / 11 (volume 4000), cone-minus-block 4 / 7 / 5, and I a 2 / 3 / 3 lens of about
+  4e-15. The pin gives S 6 / 12 / 8 (block whole) and I empty.
+- **Cost** (op only, instructions:u, best of 3 on one pinned core, release; main f9c95e2e60 / branch / pin
+  ba1011fe0d, one call per process): 15 wide lean 0.1 lift 0 U 3,035,307 / 3,035,289 / 18,393,787 (the build
+  is unchanged; the PF3457 change is in Full's check only, which this does not count). 15 narrow lean 1e-3
+  -1e-7 U: main refuses at 897,536; the branch builds at 11,653,772; the pin at 1,042,051,380. For reference,
+  1e-6 under, which already built: 12,788,388 / 12,791,323. The added work is one curve-surface intersection
+  for each edge through a tangent point that is cut obliquely (`// perf:` at the site); in the 1446 runs, only
+  the 60 at -1e-7 take it.
+- **Open.** S and I at a dip under the resolution build a sub-resolution dent or lens, at 1e-7 as at 1e-6
+  (unchanged from main at 1e-6). The PF3381 ruling (operand whole or empty, plus a warning and a record)
+  reads them as sub-resolution leftovers, and so does the 12-12 sub-resolution ruling. That is for the
+  coordinator to row.
+- **Tests.** `point_touch::a_cone_rim_resting_exactly_on_the_top_unites_clean` covers PF3457: eight frusta at
+  lift 0 in both orders, 2 solids 9 / 17 / 11, volume within 1e-12, Full clean.
+  `point_touch::a_cone_rim_leaning_a_little_dipping_under_the_top_unites_through_the_crossings` covers PF3458:
+  four frusta at lean 1e-3, 1e-7 under, both orders. U is one solid 9 / 19 / 13 with the volume within 1e-12,
+  and U, S and I are all Full clean.
 ## ledger-stale-1 (12-12, ledger only): repin3 rows filed under done or closed PFs, re-stated
 
 repin-map-1 (12-08) filed the rows of changed or new pin functions under the PF of the area they touch, whatever that row built. PF1050, PF1051, PF1277, PF875, PF2428 and PF2082 are done or closed for their own work, so 29 rows pointing at them were stale or mis-filed. Each was read against the pin function and scx code; no code changed.
