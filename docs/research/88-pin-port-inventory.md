@@ -97640,6 +97640,15 @@ pin-shape: none. solidcore bugs: none.
 - Tests: `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`. Each of
   the four answers either refuses or is Full clean at the moved volume (main fails it with the WideEdge
   bodies). No test removed. No pin function is mapped (net_shift is scx's), so no ledger keys move.
-- retries: none. slow-downs: two certified point boxes per net_shift sample (`// perf:` at the site);
-  op costs below. sampled: no new site (net_shift stays `Owed::NetGap`, pending; the contact decision is
+- Cost (instructions:u, op alone = the op run minus a load-only run, best of 3, one pinned core, one
+  server, scx test profile with debug assertions on, union thread first):
+  - plain frame, SEAMS[0], dx `-1e-10`: main 7,805,950,272, branch 7,812,936,423 (+0.09%).
+  - turned frame, dx `-1e-11`: main 16,713,200,369, branch 16,720,366,871 (+0.04%).
+  - turned frame, dx `-1e-10`: main built a Full-unclean body at 6,037,950,018. The branch refuses at
+    6,101,905,075 (+1.06%, over the 0.5% bar for a refusal; main's figure is for a bad build, not a
+    refusal).
+  - The pin (release probe, same op, its volume included, plain frame; it has no turned-frame probe):
+    dx `-1e-10` 5,216,816,647 (scx 1.50x); dx `-1e-11` 3,523,409,123.
+- retries: none. slow-downs: two certified point boxes per net_shift sample (`// perf:` at the site),
+  +0.04% to +0.09% on the built rows and +1.06% on the refused row (above). sampled: no new site (net_shift stays `Owed::NetGap`, pending; the contact decision is
   certified). solidcore bugs: none. pin-shape: none.
