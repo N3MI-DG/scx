@@ -101224,3 +101224,40 @@ refused cases in the table. sampled: none. pin-shape: none. solidcore bugs: `cro
 - Test: `tilted_bore::a_tilted_bore_over_a_stepped_hole_whose_crescent_is_thinner_at_the_floor_is_refused` (4 plates x 2 tilts, `ThinnerThanResolution`; fails on the first fix-round-less branch with `NonManifold`). None removed.
 - Cost (instructions:u, op only, best of 3, one core, debug test profile; main guard vs branch, same build): stepped tilted refused, main -> branch: step1.4 8e-6 185.456M -> 185.477M (+21k), 1.5e-5 308.180M -> 308.201M (+21k); step1.49 260.638M -> 260.662M (+24k), 360.325M -> 360.343M (+18k); step +3e-6 193.037M -> 193.058M (+21k), 332.862M -> 332.884M (+22k); step -3e-6 350.911M -> 350.932M (+21k), 280.555M -> 280.576M (+21k): all under 0.013% (the reading of one rim edge before its gap is skipped; asking the gap first cost +0.06-0.12%). Rod plain SEAMS[0] dx -1e-9 vs the first PF3546 tip: rt 8.6520G -> 8.6534G (+1.4M, +0.017%), tr 9.6294G -> 9.6357G (+6.3M, +0.065%), from `wall_ends` per rim edge asked. Pin (release probe, earlier figures): rt 6.15G, tr 3.50G; scx's rod cost relative to the pin is main's and unchanged here.
 - retries: none (the `unwrap_or(false)` on `wall_ends` is "not proved, refused", no second attempt). slow-downs: the rod figures above; refused cases +18k to +24k. sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3006 slice 2 wedge-review-1 fixes, wedge-open-18 (12-06): walls spans out of the local frame; onto keeps its best iterate
+
+**Cause of the moved-frame built->refused rows (review item 1).** `Certificate::walls` (the spans the march proved
+against the walls inside a crossing strip) named the curve's knots by end points in the intersector's local frame,
+while `Local::traced` moved the curve's control points out of it. In a frame far from the origin (far, rotfar) no
+walls span matched a knot (points about 1.26e3 apart), `refit_keeping` kept none, and the loose branch was refitted
+through the strip by the plain route, where its ends' Newton solves land on either of two crossings 5e-4 apart and
+the halving stalls (wedge-open-17's cause B). Fix: `general::local::Local::traced` moves each walls span's end
+points by `+c` exactly as the control points (same bits) and grows its bound by the curve's own move. Test
+`general::local::tests::the_walls_spans_move_out_of_the_frame_with_the_curve`. Ruling option (ii) holds unchanged:
+the strip judgement still runs only where kept walls spans exist; in a moved frame they now exist where they do in
+place.
+
+**onto (ruling item 1, its own commit).** Once an iterate is within the bar, a step that grows the residual ends
+the solve at that iterate (the pin's `LocalSolveNd` keeps its best). Band hL (walls fix alone) -> h3 (both): plain
+no row moves; rotfar 9 rt rows R -> B clean, 2 B[V] -> B, 1 R -> B[V F:WideEdge] (seam 1 y -1e-6 rt, item 4),
+0 built->refused, 0 clean->unclean.
+
+**Bands, tip vs main 25baac1f80, B/Bd/R for x1e-6..3e-6 / x1e-7 / y1e-6..3e-6 / y1e-7.**
+plain 1/15/32, 0/3/21, 4/5/39, 24/0/0 -> 3/13/32, 12/3/9, 2/7/39, 24/0/0. rot 3/14/31, 0/6/18, 4/3/39, 24/0/0 ->
+5/12/31, 8/9/7, 4/2/39 (seam 2 y -3e-6 still running at the cut), 24/0/0. far 0/10/38, 0/2/22, 2/3/41, 14/2/8 ->
+2/8/38, 9/5/10, 6/3/36, 21/3/0. rotfar 1/13/34, 0/2/22, 2/3/41, 13/2/9 -> 3/10/35, 9/2/13, 4/4/37, 18/0/6.
+
+**Bar not met; rows left.**
+- built->refused, rotfar: seam 1 x -3e-6 u (main B[F:EdgesOverlap] -> R:Nurbs/Imprint); seam 3 y +1e-7 u, tr (main
+  B[V F:CurveShape+TrimShape] -> R:SsiPair/Uncertified). Main's three bodies are Full-unclean.
+- clean->unclean: seam 1 y -1e-6 u, tr in plain and rotfar (B -> B[F:WideEdge]), item 4. The wide record is not a
+  strip sample (no strip sample bound above 1e-4 there, traced): it is `Imprint::net_shift`'s angle form (8.09e-2)
+  added to a TracedSpan record, where main's refit owed TangentContact for that branch and took the contact form.
+  Which span lost the tangent mark is not yet traced.
+- refused -> built with Full findings: rot seam 0 x +1e-7 u/rt/tr (CurveShape+TrimShape, item 3, not traced); far
+  seam 1 x +1e-7 u/rt/tr (TrimShape+WideEdge(+EdgesOverlap)); far seam 1 y -1e-6 / +1e-7 / +3e-6 rt (B[V]); plain
+  and rotfar seam 1 y -1e-6 rt (B[V F:WideEdge]).
+
+retries: none (the onto change stops a solve, it tries nothing again). slow-downs: not measured (instructions:u);
+the walls move is a few point additions per walls span; the onto change ends some solves earlier. sampled: no new
+site; strip_sample under Owed::NetGap as before (pending). pin-shape: none. solidcore bugs: none.
