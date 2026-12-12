@@ -6039,7 +6039,11 @@ fn overflow_first(
         let Some(a) = asks.get(i) else { continue };
         let mut edges = Vec::new();
         for &e in &a.edges {
-            let pieces = left(e);
+            let mut pieces = left(e);
+            if pieces.is_empty() {
+                // row PF3186: the edge the lead made along it, where its face keeps one
+                pieces = along_of(body, &first, e);
+            }
             if pieces.is_empty() {
                 swallowed.push((i, e));
             }
@@ -6490,6 +6494,103 @@ fn left_of(done: &Done<NoItems>, e: EdgeId) -> Vec<EdgeId> {
     pieces
 }
 
+/// Row `PF3186` (docs/07 §12, the selection-intent rule; ruled 12-12): the edges of `first`,
+/// an earlier pass of a blend of `body`, that run along the straight asked edge `e` of `body`
+/// which that pass took away whole. Such an edge lies between a face of `e` the pass kept
+/// (itself or a piece of it) and a face the pass made, is straight, stands at one offset from
+/// `e`'s line along its length (the two ends' offsets within the body's resolution) and,
+/// with the others found, covers `e`'s extent along that line. The ask of `e` goes to them:
+/// the face `e` bounded still has its edge there, which the pass only moved off `e`'s place
+/// (the 50 x 50 x 20 block's floor front round past the height leaves the top a line edge
+/// along the old top front edge, a little behind it), so the body is the one round after the
+/// other, continuous with the build where `e` still lives on a strip of its other face. Empty
+/// where `e` is not straight, where no such edge is found, where they stand at two offsets, or
+/// where they leave part of `e` uncovered: `e` is then carried ([`carry_swallowed`], row
+/// `PF2798`), as an upright whose kept face the pass cut along an arc.
+///
+/// Not a retry: decided from the first pass's body before the second pass is asked, in one
+/// reading; nothing is built and undone.
+fn along_of(body: &Brep, first: &Blended, e: EdgeId) -> Vec<EdgeId> {
+    let Some(edge) = body.edge(e) else {
+        return Vec::new();
+    };
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return Vec::new();
+    };
+    let tol = body.resolution().approx().mm();
+    if crate::flat::line_of(curve, *interval, tol).is_none() {
+        return Vec::new();
+    }
+    let (p0, p1) = (edge.start().point(), edge.end().point());
+    let Some((len, dir)) = (p1 - p0).length_and_unit() else {
+        return Vec::new();
+    };
+    let dir = Vec3::from(dir);
+    let out = &first.done.body;
+    let created = &first.done.changes.faces.created;
+    let asked: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    // a face of `e` the pass kept, or a piece of one
+    let kept = |g: FaceId| {
+        asked.iter().any(|&f| {
+            g == f
+                || created
+                    .iter()
+                    .any(|(p, os)| *p == g && os.contains(Origin::Face(f)))
+        })
+    };
+    let made: Vec<FaceId> = first
+        .made
+        .iter()
+        .map(|m| m.face)
+        .chain(first.fills.iter().flat_map(|f| f.faces.iter().copied()))
+        .collect();
+    // a point's offset from `e`'s line, and its place along it
+    let off = |q: Point3| {
+        let v = q - p0;
+        v - dir * v.dot(dir)
+    };
+    let at = |q: Point3| (q - p0).dot(dir);
+    let mut found: Vec<(EdgeId, f64, f64, Vec3)> = Vec::new();
+    for g in out.edges() {
+        let fs: Vec<FaceId> = g.fins().map(|f| f.face).collect();
+        let [a, b] = fs[..] else { continue };
+        if !((kept(a) && made.contains(&b)) || (kept(b) && made.contains(&a))) {
+            continue;
+        }
+        let EdgeShape::Curve { curve, interval } = g.shape() else {
+            continue;
+        };
+        if crate::flat::line_of(curve, *interval, tol).is_none() {
+            continue;
+        }
+        let (q0, q1) = (g.start().point(), g.end().point());
+        let (o0, o1) = (off(q0), off(q1));
+        if (o0 - o1).length() > tol {
+            continue;
+        }
+        let (t0, t1) = (at(q0), at(q1));
+        found.push((g.id(), t0.min(t1), t0.max(t1), o0));
+    }
+    let Some(&(_, _, _, o)) = found.first() else {
+        return Vec::new();
+    };
+    if found.iter().any(|f| (f.3 - o).length() > tol) {
+        return Vec::new();
+    }
+    found.sort_by(|x, y| x.1.total_cmp(&y.1));
+    let mut reach = 0.0;
+    for &(_, t0, t1, _) in &found {
+        if t0 > reach + tol {
+            return Vec::new();
+        }
+        reach = f64::max(reach, t1);
+    }
+    if reach < len - tol {
+        return Vec::new();
+    }
+    found.into_iter().map(|f| f.0).collect()
+}
+
 /// Row `PF2160`, the pin's `mixed_saddle_passes` (solidcore-ops `blend.rs`, #26824): where
 /// `plan` has saddle corners ([`corner::saddle::saddle`]), the odd rounds go first, on
 /// `body`; then what that pass left of every other asked edge, with the tangent arc it left
@@ -6544,7 +6645,11 @@ fn saddle_first(
     for (a, &i) in rest.iter().zip(&rest_places) {
         let mut edges = Vec::new();
         for &e in &a.edges {
-            let pieces = left_of(&first.done, e);
+            let mut pieces = left_of(&first.done, e);
+            if pieces.is_empty() {
+                // row PF3186: the edge the odd rounds made along it, where its face keeps one
+                pieces = along_of(body, &first, e);
+            }
             if pieces.is_empty() {
                 swallowed.push((i, e));
             }

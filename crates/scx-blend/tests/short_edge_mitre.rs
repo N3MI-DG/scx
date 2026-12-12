@@ -1112,3 +1112,103 @@ fn a_floor_round_within_the_reach_of_the_height_with_the_top_front_round_goes_fi
         assert!((v - truth).abs() < 1e-8, "r {r}: {v} != {truth}");
     }
 }
+
+/// The 50 x 50 x 20 block with its floor's front edge rounded at `r` and, at 5 each, its top
+/// front edge and (with `left`) its left face's top edge, in one call (row `PF3186`): the
+/// body checked Full-clean.
+fn front_top_front_left(r: f64, left: bool) -> Brep {
+    let body = block(L50, H20);
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let mut asks = vec![
+        ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
+        ask(Point3::new(0.5 * L50, 0.0, H20), 5.0),
+    ];
+    if left {
+        asks.push(ask(Point3::new(0.0, 0.5 * L50, H20), 5.0));
+    }
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(&body, &asks, &mut cx)
+        .unwrap_or_else(|e| panic!("r {r}: {e:?}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "r {r}: {:?}", found.list);
+    out
+}
+
+/// [`front_top_front_left`]'s body one round after the other, for `r` past the height: the
+/// floor round alone, then (one call) the edge it leaves between the top and its cylinder,
+/// `r - sqrt(r^2 - (r - 20)^2)` behind the front, and the left top edge, at 5 each.
+fn front_then_top_front_left(r: f64) -> f64 {
+    let body = block(L50, H20);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let first = blend(
+        &body,
+        &[BlendAsk {
+            edges: vec![edge_at(&body, Point3::new(0.5 * L50, 0.0, 0.0))],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }],
+        &mut cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let y0 = r - (r * r - (r - H20) * (r - H20)).sqrt();
+    let edges = vec![
+        edge_at(&first, Point3::new(0.5 * L50, y0, H20)),
+        edge_at(&first, Point3::new(0.0, 0.5 * (L50 + y0), H20)),
+    ];
+    let out = blend(
+        &first,
+        &[BlendAsk {
+            edges,
+            size: Size::Radius(mm(5.0)),
+            section: Section::Circle,
+        }],
+        &mut cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    volume_of(&out)
+}
+
+/// Row `PF3186` (ruled 12-12, the selection-intent rule): past the height the floor round
+/// takes the front face whole, and with it the top front edge; the top keeps a line edge
+/// the floor round made along it, a little behind it. The top front ask goes to that edge,
+/// so the top front is rounded: the body one round after the other, continuous with 20 + 1e-6
+/// (where the edge still lives on a strip of the front face). Main carried the top front's
+/// round alone instead (`A ∩ B`, row `PF2798`): 45421.382515 at 20.1, a jump of about 150 from
+/// 20 + 1e-6 (and 45165.146022 with the left top edge too). The pin refuses the joint ask
+/// (`NoRoom`; it drops the top front past 20) and builds 45223.787847 (44972.279908 with the
+/// left top) one after the other.
+#[test]
+fn a_floor_round_past_the_height_rounds_the_top_front_edge_it_leaves() {
+    for r in [H20 + 1e-6, H20 + 1e-4, 20.01, 20.1, 20.5, 21.0] {
+        let v = volume_of(&front_top_front_left(r, false));
+        let truth = front_then_top_front(r);
+        assert!((v - truth).abs() < 1e-6, "r {r}: {v} != {truth}");
+    }
+    let v = volume_of(&front_top_front_left(20.1, false));
+    assert!((v - 45_223.787_847).abs() < 1e-6, "R20.1: {v} != the pin's");
+    // with the left top edge: the floor round, then the other two in one call
+    for r in [H20 + 1e-6, 20.1, 21.0] {
+        let v = volume_of(&front_top_front_left(r, true));
+        let truth = front_then_top_front_left(r);
+        assert!((v - truth).abs() < 1e-6, "r {r} with LT: {v} != {truth}");
+    }
+    let v = volume_of(&front_top_front_left(20.1, true));
+    assert!(
+        (v - 44_972.279_908).abs() < 1e-6,
+        "R20.1 with LT: {v} != the pin's"
+    );
+}

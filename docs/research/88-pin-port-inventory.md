@@ -108019,3 +108019,82 @@ Unchanged: `Framed::faces` (the sweep's own ids), `changes` (none), `report.rais
   None removed.
 - retries: none (diff checked). slow-downs: none added (one pass over the sweep's warnings,
   none on a clean member). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3186 as built (12-06, r20-band-2): a swallowed ask goes to the edge the lead left along it
+
+**Case.** The 50 x 50 x 20 block, floor front edge (FF) at R, top front edge (TF) at 5, and
+with the left top edge (LT) at 5, in one call. Past 20 the FF round takes the front face
+whole and with it TF; main and the PF3185 tip then carried TF's round alone (`A ∩ B`, row
+`PF2798`), a jump of about 150 from 20 + 1e-6, where TF still lives on a strip of the front
+face and is rounded where it is (the one-after-the-other body).
+
+**Change** (12-12 ruling, selection intent). `insert::along_of`: where an asked edge has
+nothing left after the lead pass (`left_of` empty), the ask goes to the edges of the lead's
+body that lie between a face of the asked edge the lead kept (or a piece of it) and a face
+the lead made, are straight, stand at one offset from the asked edge's line along their
+length (the ends' offsets within the body's resolution) and together cover its extent. Only
+where none do is the edge carried (`carry_swallowed`, unchanged). Used in `overflow_first`
+and `saddle_first` (both swallow edges the same way). Decided from the lead's body before the
+second pass is asked; nothing is built and undone.
+
+**Values** (scx test profile; pin = its release probe; "one after the other" = the pin's
+`blend` twice, TF/LT picked on the FF body):
+
+| R | main (PF3185 tip) | branch | pin joint | pin one after the other |
+|---|---|---|---|---|
+| FF+TF 19.9 | BandsCross | BandsCross | NoRoom | 45319.016469 |
+| FF+TF 19.99 | BandsCross | BandsCross | | 45276.267325 |
+| FF+TF 20 - 1e-6 | 45271.507375 | same | NoRoom | 45271.507375 |
+| FF+TF 20 | 45271.506899 | same | NoRoom | 45271.506899 |
+| FF+TF 20 + 1e-6 | 45271.506423 | same | NoRoom | 45271.506423 |
+| FF+TF 20.0001 / 20.01 | | 45271.459284 / 45266.744378 | | |
+| FF+TF 20.1 | 45421.382515 (`A ∩ B`) | 45223.787847 | 45664.936014 (TF dropped) | 45223.787847 |
+| FF+TF 20.5 | | 45030.866603 | | 45030.866603 |
+| FF+TF 21 | 45038.943947 | 44785.290450 | | (pin pick misses TF's successor) |
+| FF+TF+LT 20 + 1e-6 | 45019.840403 | same | | 45019.840403 |
+| FF+TF+LT 20.1 | 45165.146022 | 44972.279908 | 45397.000039 | 44972.279908 |
+| FF+TF+LT 21 | 44782.742014 | 44535.286190 | | |
+| plate 10x10x3, TF3.5 + BF1 | 272.263591 (`A ∩ B`) | 267.868319 | 273.770982 (BF dropped) | 267.868319 |
+
+Every branch body is Full-clean. FF+TF from 20 + 1e-6 to 21 equals the closed form one after
+the other (`front_then_top_front`, now with the part of the floor round's corner square above
+the top taken out past 20, which it had counted as material). 19.9 and 19.99 still refuse
+`BandsCross` on both (the TF round crosses the FF round's band on the 0.1-high front strip;
+the pin refuses the joint ask too): suggested row, not this one.
+
+**The plate** (`consumed.rs` `a_concave_round_away_from_the_carried_one_keeps_it`) is the
+same configuration: TF3.5 on a 3-thick plate takes the bottom front edge whole, and the
+bottom keeps a line edge the TF round made `3.5 - sqrt(12)` behind it. Its r1 now goes to that
+edge: re-expected from the `A ∩ B` (272.263591) to the pin's one after the other
+(267.868319), with the boss's root and rim alike. Its helper `plate_front` (the `A ∩ B`
+closed form) is removed as unused. The concave-carry route (two Booleans) that test covered
+is now covered by `what_the_lead_leaves_is_rounded_after_it`, which runs the boss's root
+(concave r0.3) as well as its rim beside the cube corner's R21 and carried uprights.
+
+**Uprights unchanged** (PF2798 `A ∩ B`): the kept face of an upright is cut by the lead along
+an arc, so no edge runs along it: `a_round_wider_than_its_faces_goes_first_and_the_edges_it_takes_are_carried`,
+`what_the_lead_leaves_is_rounded_after_it` (rim and root), the cube-corner `carried` volumes,
+and difftest `t_fillets` truth `pt-a02defbcc61e60d8#0` (6202.668566481) pass unchanged.
+
+**Tests.** `short_edge_mitre.rs`
+`a_floor_round_past_the_height_rounds_the_top_front_edge_it_leaves` (FF+TF at 20 + 1e-6,
+20 + 1e-4, 20.01, 20.1, 20.5, 21 against the closed form, 20.1 against the pin; FF+TF+LT at
+20 + 1e-6, 20.1, 21 against scx one after the other, 20.1 against the pin). No pin test (the
+pin refuses or drops the joint ask).
+
+**Measured** (instructions:u, one core, best of 3, the blend alone: run minus the run that
+builds only the body and picks; scx test profile with debug assertions on, one tree, main =
+`insert.rs` at the PF3185 tip; pin = release probe):
+
+| case | main | branch | pin joint | pin one after the other |
+|---|---|---|---|---|
+| FF20.1 + TF5 | 68.0M (`A ∩ B` carry) | 52.2M | 103.3M | 162.7M |
+| FF20.1 + TF5 + LT5 | 2246.2M (carry, two Booleans) | 74.6M | 1188.0M | 839.2M |
+| plate TF3.5 + BF1 | 68.4M | 53.0M | 101.7M | 157.9M |
+| FF20+1e-6 + TF5 (unchanged route) | 76.8M | 76.8M | | |
+
+- retries: none (one reading of the lead's body chooses the edges; no Err-driven route).
+- slow-downs: none measured; `along_of` scans the lead body's edges once per swallowed edge
+  (where an upright stays carried, that scan is added to the carry's blend and Boolean).
+- sampled: none. pin-shape: none. solidcore bugs: none new (the pin's joint drop is docs/12
+  `overflowed-round-drops-an-asked-edge`).
