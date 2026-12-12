@@ -156,7 +156,11 @@
 //! 4.1e-6 off the edge). So there, decided from the accuracies before any piece is cut, the
 //! images are linked directly: `S_a(p_a(t)) = S_b(p_b(t)) + g(t)` with `|g| <= G`, a certified
 //! bound ([`images_apart`]), and `S_b(p_b(t)) - S_b(p_b(t')) = (t - t') tau` with `tau` in the
-//! enclosure of the image's tangent `S_u u' + S_v v'` over both pieces. The same equation
+//! enclosure of the image's tangent `S_u u' + S_v v'` over both pieces (where that does not
+//! settle a pair whose stretch crosses a break of side `b`'s surface, the tangent of the
+//! slabs between the breaks, an end slab's part added to `e` instead: [`image_tangent_split`],
+//! row `PF3424`, a sweep's inner arc edge whose pcurve starts 2 ulps before the line leg's
+//! joint). The same equation
 //! follows with `G` in place of the two accuracies in `e`; each side's bound still adds its
 //! own accuracy, the distance from its image to the edge. Where the images are further apart
 //! than the allowance less the smaller accuracy, the band is not taken. Where the least bound
@@ -1864,13 +1868,121 @@ fn image_tangent(surface: &Surface, pcurve: &Curve2, a: f64, b: f64) -> Option<V
         jet.point.x.hi,
         jet.point.y.hi,
     )?;
-    let (du, dv) = (jet.d[0].x, jet.d[0].y);
+    tangent_over(surface, uv, jet.d[0].x, jet.d[0].y)
+}
+
+/// The enclosure of `S_u du + S_v dv` over `uv`, the partials read along the three axes.
+fn tangent_over(surface: &Surface, uv: Extent2d, du: Ivl, dv: Ivl) -> Option<Vec3<Ivl>> {
     let mut d = [Ivl::from(0.0); 3];
     for (dk, axis) in d.iter_mut().zip(axes()) {
         let al = surface.along(axis, uv)?;
         *dk = al.du * du + al.dv * dv;
     }
     Some(Vec3::new(d[0], d[1], d[2]))
+}
+
+/// The image's tangent over `[a, b]` split at the surface's formula breaks (module doc,
+/// "Images measured against each other", row `PF3424`): a tangent `tau` and a length `x`, in
+/// mm, such that `S(p(t)) - S(p(t'))` lies within `x` of `(t - t') tau` for every
+/// `a <= t' <= t <= b`, and whether it was split: [`image_tangent`] with no length where the
+/// pcurve does not run monotonely across a break on either axis. `None` where an enclosure
+/// fails.
+///
+/// The argument. Where the pcurve's speed along an axis keeps its sign over `[a, b]`, its
+/// coordinate there runs monotonely between its ends' values, so the parameters whose
+/// coordinate lies in the slab between two breaks form one interval, no longer than the
+/// slab's width over the least speed. Over each slab the image's tangent lies in that slab's
+/// own enclosure `H_j`. The integral of the tangent over `[t', t]` is then the sum over the
+/// slabs of their parts' lengths times a point of each `H_j`. `tau` is the hull of the slabs
+/// kept, and an end slab is left out (the narrower of two, both ends of three or more): its
+/// part adds at most its length bound times how far `H_j` reaches out of `tau`. So a
+/// pcurve that starts a hair before a joint (2 ulps before a sweep's line leg meets its arc,
+/// whose `u` speed differs by two thirds) no longer takes the leg's speed over its whole
+/// first piece.
+fn image_tangent_split(
+    surface: &Surface,
+    pcurve: &Curve2,
+    a: f64,
+    b: f64,
+) -> Option<(Vec3<Ivl>, f64, bool)> {
+    let jet = pcurve.enclose_jet_over(a, b);
+    let (ea, eb) = (pcurve.enclose_over(a, a), pcurve.enclose_over(b, b));
+    let up = 1.0 + 16.0 * f64::EPSILON;
+    for axis in [ParamAxis::U, ParamAxis::V] {
+        let u = axis == ParamAxis::U;
+        let (speed, ends, across) = if u {
+            (jet.d[0].x, ea.x.hull(eb.x), jet.point.y)
+        } else {
+            (jet.d[0].y, ea.y.hull(eb.y), jet.point.x)
+        };
+        let least = speed.mig();
+        if least.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater)
+            || !ends.lo.is_finite()
+            || !ends.hi.is_finite()
+        {
+            continue;
+        }
+        // A formula's breaks, and a procedural definition's kinks (a path sweep's joints),
+        // where its partials step.
+        let mut breaks = surface.piece_breaks(axis, ends.lo, ends.hi)?;
+        if let Surface::Procedural(p) = surface {
+            breaks.extend(p.kinks_inside(axis, ends.lo, ends.hi));
+            breaks.sort_by(f64::total_cmp);
+            breaks.dedup();
+        }
+        if breaks.is_empty() {
+            continue;
+        }
+        let mut at = Vec::with_capacity(breaks.len() + 2);
+        at.push(ends.lo);
+        at.extend(breaks);
+        at.push(ends.hi);
+        let mut slabs = Vec::with_capacity(at.len() - 1);
+        for w in at.windows(2) {
+            let [lo, hi] = [*w.first()?, *w.get(1)?];
+            let uv = if u {
+                Extent2d::from_bounds(lo, across.lo, hi, across.hi)?
+            } else {
+                Extent2d::from_bounds(across.lo, lo, across.hi, hi)?
+            };
+            let h = tangent_over(surface, uv, jet.d[0].x, jet.d[0].y)?;
+            let len = ((Ivl::from(hi) - Ivl::from(lo)) / Ivl::from(least)).hi * up;
+            slabs.push((h, len.min(b - a)));
+        }
+        let n = slabs.len();
+        // Of two slabs the narrower (the first on a tie), else both end slabs.
+        let narrower = match slabs[..] {
+            [(_, l0), (_, l1)] => usize::from(l1 < l0),
+            _ => 0,
+        };
+        let left_out = |j: usize| {
+            if n == 2 {
+                j == narrower
+            } else {
+                j == 0 || j + 1 == n
+            }
+        };
+        let mut kept = slabs
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| !left_out(j))
+            .map(|(_, s)| s.0);
+        let first = kept.next()?;
+        let tau = kept.fold(first, Vec3::hull);
+        let out = |x: Ivl, t: Ivl| (x.hi - t.hi).max(t.lo - x.lo).max(0.0);
+        let mut extra = 0.0f64;
+        for (j, (h, len)) in slabs.iter().enumerate() {
+            if left_out(j) {
+                let e = Vec3::new(out(h.x, tau.x), out(h.y, tau.y), out(h.z, tau.z)).map(Ivl::from);
+                extra = (extra + (Ivl::from(*len) * e.norm()).hi) * up;
+            }
+        }
+        if !extra.is_finite() {
+            return None;
+        }
+        return Some((tau, extra, true));
+    }
+    Some((image_tangent(surface, pcurve, a, b)?, 0.0, false))
 }
 
 /// The share of the room a piece leaves, `cap` less its middle's gap, that [`images_apart`]
@@ -2325,18 +2437,28 @@ fn proved(
                 }
                 return Some(Verdict::Not);
             };
-            let (ta, na, nb) = (tau.norm().hi, alpha.norm().hi, beta.norm().hi);
+            let (na, nb) = (alpha.norm().hi, beta.norm().hi);
             let grow = |x: Ivl| x.hi * up;
-            // Cramer's rule where `[tau alpha beta]` is proved independent (module doc).
-            let det = tau.dot(alpha.cross(beta)).mig();
-            let cramer = (det.partial_cmp(&0.0) == Some(core::cmp::Ordering::Greater)).then(|| {
-                (
-                    grow(Ivl::from(ta) * Ivl::from(e) * Ivl::from(nb) / Ivl::from(det)),
-                    grow(Ivl::from(ta) * Ivl::from(e) * Ivl::from(na) / Ivl::from(det)),
-                )
-            });
-            // The bands' sides, where the faces meet flat (module doc, "Flat ends").
-            let sided = sided(tau, alpha, beta, e, dt).map(|(a, b)| (a * up, b * up));
+            // Cramer's rule where `[tau alpha beta]` is proved independent (module doc), and
+            // the bands' sides, where the faces meet flat (module doc, "Flat ends"): each
+            // bound where it holds, the smaller of the two where both do.
+            let bound = |tau: Vec3<Ivl>, e: f64| {
+                let ta = tau.norm().hi;
+                let det = tau.dot(alpha.cross(beta)).mig();
+                let cramer =
+                    (det.partial_cmp(&0.0) == Some(core::cmp::Ordering::Greater)).then(|| {
+                        (
+                            grow(Ivl::from(ta) * Ivl::from(e) * Ivl::from(nb) / Ivl::from(det)),
+                            grow(Ivl::from(ta) * Ivl::from(e) * Ivl::from(na) / Ivl::from(det)),
+                        )
+                    });
+                let sided = sided(tau, alpha, beta, e, dt).map(|(a, b)| (a * up, b * up));
+                match (cramer, sided) {
+                    (Some(c), Some(d)) => Some((c.0.min(d.0), c.1.min(d.1))),
+                    (Some(k), None) | (None, Some(k)) => Some(k),
+                    (None, None) => None,
+                }
+            };
             let depth = |(ka, kb): (f64, f64)| {
                 (
                     grow(
@@ -2351,11 +2473,31 @@ fn proved(
                     ),
                 )
             };
-            let mut ks = match (cramer, sided) {
-                (Some(c), Some(d)) => Some((c.0.min(d.0), c.1.min(d.1))),
-                (Some(k), None) | (None, Some(k)) => Some(k),
-                (None, None) => None,
-            };
+            let mut ks = bound(tau, e);
+            // The image's tangent split at the surface's breaks where neither settles the
+            // pair (module doc, "Images measured against each other", row `PF3424`): the
+            // slab left out adds its reach out of the kept tangent to `e`.
+            // perf: a pcurve point and jet, a tangent per slab and one more bound, only for
+            // a linked pair not settled by the whole tangent whose stretch crosses a break.
+            if let Some(v) = via
+                && ks.is_none_or(|k| {
+                    let (da, db) = depth(k);
+                    da.min(db) > allowed
+                })
+            {
+                let split = match reach {
+                    Stretch::Within(a, b) => image_tangent_split(v.surface, v.pcurve, a, b),
+                    Stretch::Across(a, b) => image_tangent_split(v.surface, v.pcurve, a, t1)
+                        .zip(image_tangent_split(v.surface, v.pcurve, t0, b))
+                        .map(|((x, ex, sx), (y, ey, sy))| (x.hull(y), (ex + ey) * up, sx || sy)),
+                };
+                if let Some(k) = split
+                    .filter(|s| s.2)
+                    .and_then(|(tau, extra, _)| bound(tau, (e + extra) * up))
+                {
+                    ks = Some(ks.map_or(k, |c| (c.0.min(k.0), c.1.min(k.1))));
+                }
+            }
             // The edge's plane where neither settles the pair, on the second search (module
             // doc, "Planar edges").
             if ks.is_none_or(|k| {
@@ -3707,5 +3849,68 @@ mod tests {
         let mut left = APART_READS;
         assert!(!apart(&a, uv, &c, uv, &mut left));
         assert!(left < 4);
+    }
+
+    /// Row PF3424: a pcurve starting 2 ulps before a surface's kink takes the far leg's
+    /// tangent once split there. A net of degree 1 in `u` with its knot at `u = 1`, `S_u` 5
+    /// before it and 3 after (a sweep's line leg meeting its arc), and a pcurve from 2 ulps
+    /// before the knot to 2 further on: the whole tangent hulls both legs' speeds (6 to 10
+    /// along `x`), the split one the far leg's alone, the 2 ulps' part within a few ulps of
+    /// the kept tangent.
+    #[test]
+    fn a_pcurve_a_hair_before_a_kink_takes_the_far_legs_tangent_once_split() {
+        use scx_num::vector2d::{Point2, Vec2};
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        use std::sync::Arc;
+        let mut pts = Vec::new();
+        for x in [0.0, 5.0, 11.0] {
+            for y in [0.0, 1.0] {
+                pts.push([x, y, 0.0]);
+            }
+        }
+        let (Ok(ku), Ok(kv)) = (
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 3.0, 3.0]),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]),
+        ) else {
+            panic!("knots")
+        };
+        let Ok(net) = Net::new(3, 2, pts) else {
+            panic!("the net")
+        };
+        let Ok(n) = NurbsSurface::new(ku, kv, net, None) else {
+            panic!("the surface")
+        };
+        let s = Surface::Nurbs(Arc::new(n));
+        let start = 1.0 - 2.0 * f64::EPSILON;
+        let Ok(l) = scx_curve::Line2::new(Point2::new(start, 0.5), Vec2::new(2.0, 0.0)) else {
+            panic!("the pcurve")
+        };
+        let p = Curve2::Line(l);
+        let Some(whole) = image_tangent(&s, &p, 0.0, 1.0) else {
+            panic!("the whole tangent")
+        };
+        assert!(whole.x.lo <= 6.0 && whole.x.hi >= 10.0, "{whole:?}");
+        let Some((tau, extra, split)) = image_tangent_split(&s, &p, 0.0, 1.0) else {
+            panic!("the split tangent")
+        };
+        assert!(split, "split at the knot");
+        assert!(tau.x.lo <= 6.0 && tau.x.hi < 6.0 + 1e-9, "{tau:?}");
+        assert!(extra < 1e-14, "{extra}");
+        // `S(p(t)) - S(p(t'))` within `extra` (and the points' rounding) of `(t - t') tau`.
+        let at = |t: f64| s.point(p.point(t));
+        for (t0, t1) in [(0.0, 1e-16), (0.0, 0.5), (0.0, 1.0), (0.25, 1.0)] {
+            let d = at(t1) - at(t0);
+            let off = (d.x - 6.0 * (t1 - t0)).abs().max(d.y.abs()).max(d.z.abs());
+            assert!(
+                off <= extra + 64.0 * f64::EPSILON * 11.0,
+                "{t0}..{t1}: {off}"
+            );
+        }
+        // No break inside: the whole tangent, not split.
+        let Some((_, none, split)) = image_tangent_split(&s, &p, 0.25, 0.75) else {
+            panic!("past the knot")
+        };
+        assert!(!split && none == 0.0);
     }
 }
