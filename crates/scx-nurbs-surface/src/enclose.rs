@@ -996,8 +996,8 @@ struct MiddleKey {
 /// The most tables one generation of a [`Middles`] holds (two are kept, [`Held::put`]): a
 /// bound on memory, not a tolerance, beyond the pin's `MIDDLE_MEMO_CAP`, `1 << 11` (row
 /// PF3429). A biquadratic piece's table in three dimensions is 576 bytes, a bicubic one's
-/// 1 KiB, so at most 32 MiB per surface. Measured on an app's dense nets (the SolidCraft
-/// Canopy and SweepHatch records' Full check): at the pin's cap 46% and 71% of the tables
+/// 1 KiB, so at most 32 MiB per surface. Measured on an app's dense nets (the Full check of
+/// the aircraft records `Canopy` and `SweepHatch`): at the pin's cap 46% and 71% of the tables
 /// summed were sums of a table emptied before (most of them asked again 2^11 to 2^14 tables
 /// later); figures in docs/research/88 "check-cache-1".
 const MIDDLES_CAP: usize = 1 << 14;
