@@ -559,6 +559,9 @@ pub(crate) fn run_pairs(
     let mut spans = BTreeMap::new();
     // Each face's speeds over a box as the corner holes size it, kept for its other pairs.
     let mut kept_speeds = band::KeptSpeeds::default();
+    // Each face's cells over each box it is asked over, and their box tree, as the general
+    // intersector reads them ([`general::KeptCells`], row PF3428), kept for its other pairs.
+    let mut cells = general::KeptCells::new();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let (a, b) = (a.min(b), a.max(b));
@@ -576,6 +579,7 @@ pub(crate) fn run_pairs(
             &mut flats,
             &mut spans,
             &mut kept_speeds,
+            &mut cells,
             &mut sub,
             stop,
             &mut out,
@@ -1064,7 +1068,8 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
 /// "Procedural faces as their nets"), for the pairs after this one; `spans` keeps each NURBS
 /// face's whole knot spans as the crease proof reads them ([`AlongKept`]) and `kept_speeds`
 /// each face's speeds over a box as the corner holes size it ([`band::KeptSpeeds`]), likewise
-/// (row PF3162).
+/// (row PF3162); `cells` each face's cells over a box as the general intersector reads them
+/// ([`general::KeptCells`], row PF3428).
 #[allow(clippy::too_many_arguments)]
 fn pair<'b>(
     body: &'b Brep,
@@ -1075,6 +1080,7 @@ fn pair<'b>(
     flats: &mut BTreeMap<(FaceId, Read), Option<Surface>>,
     spans: &mut BTreeMap<FaceId, AlongKept<'b>>,
     kept_speeds: &mut band::KeptSpeeds,
+    cells: &mut general::KeptCells<'b>,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -1507,6 +1513,16 @@ fn pair<'b>(
             Asked::BlendAsNet => (&*nets[0], &*nets[1]),
             Asked::AsIs => (a.surface(), b.surface()),
         };
+        // The same two surfaces where both are the body's own (not a net made for this pair),
+        // so that the intersector keeps their cells for the faces' other pairs (row PF3428).
+        let own = |n: &Cow<'b, Surface>| match n {
+            Cow::Borrowed(s) => Some(*s),
+            Cow::Owned(_) => None,
+        };
+        let kept_as = match Asked::of_pair(unbanded) {
+            Asked::BlendAsNet => own(&nets[0]).zip(own(&nets[1])),
+            Asked::AsIs => Some((a.surface(), b.surface())),
+        };
         // The corner holes (module doc, "Corners decided first"): at a vertex the faces
         // share (with no edge, or where a shared edge's tube drops an end run), a ball the
         // geometry proves holds no common point past its inner disc takes a uv box of each
@@ -1703,7 +1719,13 @@ fn pair<'b>(
                     return Ok(());
                 }
             }
-            match general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop) {
+            let asked = match kept_as {
+                Some((ka, kb)) => general::intersect_kept(
+                    ka, &ea, kb, &eb, asked_accs, res, within, cells, budget, stop,
+                ),
+                None => general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop),
+            };
+            match asked {
                 // A net within a bound of its face widens each branch's distance from the
                 // faces' intersection by both bounds (module doc, "Procedural faces as their nets").
                 Ok(mut t) => {

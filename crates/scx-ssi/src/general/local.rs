@@ -77,6 +77,12 @@ impl Local {
         p + self.c
     }
 
+    /// The bits of the local origin, as a key of the moved copies (the same move gives the
+    /// same bits of a moved surface).
+    pub(super) fn bits(&self) -> [u64; 3] {
+        [self.c.x, self.c.y, self.c.z].map(f64::to_bits)
+    }
+
     /// The error's place, back in the world.
     pub(super) fn error(&self, e: SsiError) -> SsiError {
         match e {
