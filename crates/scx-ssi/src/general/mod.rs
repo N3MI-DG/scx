@@ -75,6 +75,7 @@ mod zeros;
 pub use implicit::Implicit;
 pub use loops::{Critical, CriticalKind, Loops, Plan, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
+pub use rim_curves::crossing_reach;
 pub use sampled::{SPAN_SAMPLES, Taken, refit, refit_keeping, sampled_deviation};
 pub use traced::{
     Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface, Rim,

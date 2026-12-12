@@ -984,6 +984,66 @@ fn bent(
     (w.is_finite() && w > 0.0 && w * (1.0 + r.abs()) <= reach).then_some(w)
 }
 
+/// How far across itself the crossing of two walls at `uv` (caller's order), running along
+/// `along`, can lie from a crossing of the walls each moved by a share of `gap` (in all, mm):
+/// the half-width, about the crossing, of the strip where the walls stand within `gap` of each
+/// other, to second order (row PF3006, coordinator 12-12 "`imprint::net_shift` at a section end
+/// inside the touch"). Over the plane normal to the second wall's normal `n` the walls'
+/// separation along the way across, `e1`, is `s(x) = r x + kappa x^2 / 2`, `r` the first
+/// wall's slope there and `kappa` their relative bend ([`relative_bend`], enclosed with one
+/// sign over balls about the feet holding the answer); the moved crossing stays in the part of
+/// `|s| <= g` through the crossing (`g` the gap as a height, `gap sqrt(1 + r^2)`). On the side
+/// where the walls part by both terms that part ends by `2 g / (r + sqrt(r^2 + 2 kappa g))`;
+/// on the other, where the slope and the bend work against each other, by the first `x` past
+/// `-g` (`2 g / (r + sqrt(r^2 - 2 kappa_max g))`, where `r^2 >= 2 kappa_max g`), else by
+/// where the bend has turned them past `+g` again, `(r + sqrt(r^2 + 2 kappa_min g)) /
+/// kappa_min`: the larger, the slow side's. Where the walls touch (`r` about zero) it is
+/// `sqrt(2 g / kappa)`, where the first order's `g / r` is unbounded.
+///
+/// `r` is read at the feet (not enclosed): sampled, as the angle form it bounds
+/// (`Owed::NetGap`). `None` where the bend is not enclosed with one sign, or the answer lies
+/// past the balls the enclosure holds over. The ball's reach is twice the width read over
+/// balls of `g`, then checked, as [`bent`] reads it. One reading, no second try.
+#[must_use]
+pub fn crossing_reach(
+    [sa, sb]: [&Surface; 2],
+    [ua, ub]: [Point2; 2],
+    along: Vec3,
+    gap: f64,
+) -> Option<f64> {
+    let n = normal(sb, ub)?;
+    let na = normal(sa, ua)?;
+    let frame = across_frame(n.cross(along), n)?;
+    let up = na.dot(n);
+    if up.is_nan() || up == 0.0 {
+        return None;
+    }
+    let r = (na.dot(frame[0]) / up).abs();
+    let g = gap * (1.0 + r * r).sqrt();
+    let at = |reach: f64| -> Option<f64> {
+        let rel = relative_bend([sa, sb], [ua, ub], frame, [reach, reach])?;
+        // The separation's sign does not change the strip: read `-s` where the bend is
+        // negative.
+        let (lo, hi) = if rel.lo > 0.0 {
+            (rel.lo, rel.hi)
+        } else if rel.hi < 0.0 {
+            (-rel.hi, -rel.lo)
+        } else {
+            return None;
+        };
+        let disc = r * r - 2.0 * hi * g;
+        Some(if disc >= 0.0 {
+            2.0 * g / (r + disc.sqrt())
+        } else {
+            (r + (r * r + 2.0 * lo * g).sqrt()) / lo
+        })
+    };
+    let guess = at(g)?;
+    let reach = 2.0 * guess;
+    let w = at(reach)?;
+    (w.is_finite() && w > 0.0 && w * (1.0 + r) <= reach).then_some(w)
+}
+
 /// The frame `[e1, e2, n]` of the plane normal to `n`, `e1` the way `into` goes in it; `None`
 /// where `into` runs along `n`.
 fn across_frame(into: Vec3, n: Vec3) -> Option<[Vec3; 3]> {

@@ -20,7 +20,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Contact, Surface};
 
 use super::super::loops::Side;
-use super::super::rim_curves::strip_foot;
+use super::super::rim_curves::{crossing_reach, strip_foot};
 use super::super::rims::{
     Bends, Kind, Rims, Stretch, are_parallel, is_long, is_near, normal, rims, sides_touch,
 };
@@ -773,6 +773,35 @@ fn a_crossing_stretch_s_strip_is_as_wide_as_the_walls_stand_within_the_coinciden
             assert_eq!(at(5.0, 0.5), None);
             // Past the stretch's end the foot is on no stretch.
             assert_eq!(at(1.0, 0.0), None);
+        }
+    }
+}
+
+/// PF3006 (coordinator 12-12, `net_shift` at a section end inside the touch): where two walls
+/// touch, the first order's `gap / sin` is unbounded, but the strip where they stand within
+/// `gap` of each other is `sqrt(2 gap R)` across for the unit cylinder on its tangent plane
+/// `x = 1` (relative bend `1 / R`): the crossing's reach is that, a few percent wider by the bend's enclosure over the ball.
+#[test]
+fn a_touch_bounds_the_crossing_s_reach_by_the_walls_bend() {
+    use scx_num::frame::Sense;
+    use scx_surface::{Cylinder, Plane};
+    let c = Cylinder::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+        mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let p = Plane::new(frame([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+    let (c, p) = (Surface::Cylinder(c), Surface::Plane(p));
+    let uv = [
+        Point2::new(core::f64::consts::FRAC_PI_2, 0.0),
+        Point2::new(0.0, 0.0),
+    ];
+    for gap in [1e-9_f64, 1e-6, 4.5e-6] {
+        let exact = (2.0 * gap).sqrt();
+        for (s, uv) in [([&c, &p], uv), ([&p, &c], [uv[1], uv[0]])] {
+            let w = crossing_reach(s, uv, Vec3::new(0.0, 0.0, 1.0), gap).unwrap();
+            assert!(w >= exact && w <= exact * 1.05, "gap {gap}: {w} vs {exact}");
         }
     }
 }

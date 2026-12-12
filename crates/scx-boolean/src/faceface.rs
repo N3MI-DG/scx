@@ -350,6 +350,10 @@ pub(crate) struct FaceFace {
     /// [`Owed::NetGap`](scx_num::cert::Owed::NetGap), widened by the gaps' sampled shift of
     /// the crossing (row PF2656).
     pub(crate) nets: BTreeMap<[FaceId; 2], [NetGap; 2]>,
+    /// The surfaces [`FaceFace::nets`]' pairs were traced on (each side's net, or its face's
+    /// surface where read as itself), by the same key: what the section's walls are, where
+    /// stage 5 bounds the gaps' shift of their crossing (row PF3006, `Imprint::net_shift`).
+    pub(crate) net_reads: BTreeMap<[FaceId; 2], [Surface; 2]>,
     /// The face pairs whose tangent contact pinched a wall between two voids, answered by
     /// their opened mouth instead (PF2786, [`crate::mouth`]): an edge of one lying on the
     /// other there lies inside the mouth and is no contact.
@@ -4845,6 +4849,7 @@ fn pairs(
                     .extend(traced.strips.iter().map(|&t| ([fa, fb], t)));
                 if read {
                     out.nets.insert([fa, fb], gaps);
+                    out.net_reads.insert([fa, fb], [na.clone(), nb.clone()]);
                 }
                 Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
