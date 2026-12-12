@@ -97720,3 +97720,51 @@ NonManifoldEdge): 9 rows Full-unclean on main -> refused.
 
 Check lines: retries: none. slow-downs: `settled` adds one `Changes::then` walk per union taken
 apart (not measured). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3538 + PF3528 as built, PF3530 findings (12-06, crevice-join-6)
+
+On top of crevice-join-5 (PF3531), rebased on main.
+
+PF3538 (fixed). A union that closes a plane-cylinder crevice ends the mouth line at a merged point the
+zone off the plane face's boundary edge by construction (the mouth's `near` stand-off), and the
+imprint cuts that edge there. The edge's pieces kept the uncut edge's record (none, so the finish
+check allows the zone), and in a turned frame the vertex stands the zone plus rounding off the line:
+`PcurveOffEdge`, gap 1.0000000000563e-5 against 1e-5. The vertex's own record was below the distance
+too (9.99998920e-6 for 1.0000005763e-5), so the record is taken from the distance, not the vertex.
+`imprint::reaching` now gives each piece of a cut operand edge (`write_edges`, both sides, the piece
+kept in place too) and each new section edge whose end stands off its curve past the zone a
+`Measured` record of that distance plus `gamma(64)` of the point's size, joined with any record it
+had; edges within the zone keep theirs unchanged. One shared helper, so the rule lives in one place.
+`C1 Fgen p1 u q`, `D3 Fgen (p1 u p2) u W` and `B4 Ffar lie u side` now build (two solids at the
+line, D5, as in F0).
+
+PF3528 (fixed). `rejoin::split` merges the faces split by any of the operand's lines, a plane beside
+a plane-cylinder line as well as a cylinder's wall (the cylinder-only filter is gone; crevice-review-3
+FIX 1's refusal was PF3538). `D3 Ffar boolean_all(W; p1, p2, blk)` builds Full clean again.
+
+Tests (scx-boolean tests/crevice_frames.rs, new; near and far turned frames):
+`a_pin_beside_a_block_closes_its_crevice_in_turned_frames` (`p1 u q` two solids; `blk, p1, q, p2`,
+`blk, (p1 u q), p2`, `A u blk`, `blk u A` one solid, Full clean, closed, volume within the bound),
+`a_lying_cylinder_bridged_to_a_block_closes_its_crevice_in_turned_frames` (`lie u side` two solids;
+three orders with the bridge one solid of one volume),
+`a_wall_block_and_two_pins_close_both_crevices_in_turned_frames` (four orders incl. `boolean_all`).
+The first fails without the section-edge record (`Defect(Build)` far off).
+
+Review probe (c2/c3/c4/cj4 seam, four frames). Against crevice-join-5's tip: unclean -> clean 52,
+refused -> built 3, nothing worse. Against main a3e4f468: unclean -> clean 219, refused -> built 12,
+bad origins 0; built -> refused 17, each where main is Full-unclean or wrong:
+- D4 `(p1 u p2) u bar`, `bar u (p1 u p2)` (4 frames) and SEAM `(p1s u p2s) u bar`: 9 rows, PF3529,
+  main one solid with two four-fin edges (Full fails).
+- B1 Ffar: 8 rows, `Unsupported(Pcurve)` (PF3530, open). `(p1 u p2) u B` g 5e-6, `B u (p1 u p2)`
+  g +-5e-6: main Full-unclean (a four-fin edge). `(p1 u B) u p2` g 5e-6, `(p2 u B) u p1` g +-5e-6,
+  `boolean_all(B; p1, p2)` g +-5e-6: main one solid, Full clean, both crevices closed; p2 is joined to
+  the rest by its lines only, so by the sole-link rule (PF3404, as crevice-review-3 accepted for A3)
+  the answer is two solids with the lines' four-fin edges, which this branch builds in F0, Fz30 and
+  Fgen; main is wrong there.
+Clean -> unclean 35, every one the intended D5 (two or three solids, a sole-link line kept as a
+four-fin edge): B4 `lie u side` and C1 `p1 u q` (F0/Fz30/Fgen; main closed them), C1 `(p1 u q) u p2`
+(Fgen/Ffar), and 28 B1 rows (`(p1 u B) u p2`, `(p2 u B) u p1`, `boolean_all(B; p1, p2)`) as above.
+
+Check lines: retries: none. slow-downs: two curve points per piece of a cut edge and per section
+edge (`reaching`), and the plane faces' merge walk in `rejoin::split` for parts holding a
+plane-cylinder line. sampled: none (the record is Measured). pin-shape: none. solidcore bugs: none.

@@ -29,7 +29,7 @@
 //! - **Parts.** Each part is the operand's faces on its regions, the faces either side of a
 //!   line on one surface (a middle pin's wall, split along both its lines) merged again, so
 //!   each line lies inside a face or on its seam, as on a solid of its own (a cylinder's
-//!   wall only: a plane's faces beside a plane-cylinder line stay two). The operand's
+//!   wall, and a plane's faces beside a plane-cylinder line, PF3528). The operand's
 //!   records of what it left out go with the first part only, so the result lists them once.
 //!   An operand's own line inside a step's operand joins nothing either
 //!   ([`crate::mouth::sole_links`]): a solid that only lines join to the rest stays apart in
@@ -174,20 +174,13 @@ fn split(body: &Brep, out: &[RegionId], cx: &Cx<'_>) -> Result<Vec<Part>, Boolea
         if i > 0 {
             draft.forget_removed();
         }
-        // Only a cylinder's wall split along a line is merged again: a plane split along a
-        // plane-cylinder line keeps its two faces (crevice-review-3 FIX 1: merged, the
-        // block's face beside a pin made the next step's build refuse, Defect(Build), in
-        // `blk u (p u q)` and the D3/B4/C1 scenes; kept, those build as before the merge).
+        // A face split along a line, a cylinder's wall or a plane beside a plane-cylinder
+        // line, is merged again (PF3528). crevice-review-3 FIX 1 kept the plane's two faces
+        // while the next step's build refused the merged plane (`Defect(Build)`, the mouth
+        // end's piece of a boundary edge recording no stand-off); that record is PF3538.
         let walls: BTreeSet<EdgeId> = draft
             .edges()
-            .filter(|e| {
-                lines.contains(&e.id())
-                    && e.fins().all(|f| {
-                        draft.face(f.face).is_some_and(|g| {
-                            matches!(g.surface(), scx_surface::Surface::Cylinder(_))
-                        })
-                    })
-            })
+            .filter(|e| lines.contains(&e.id()))
             .map(scx_brep::Edge::id)
             .collect();
         // perf: one merge walk per part holding a line's two wall faces (88, PF3407 FIX 2).
