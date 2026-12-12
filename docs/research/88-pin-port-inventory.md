@@ -97583,7 +97583,8 @@ link, checked by connectivity: nothing else joins the two operands): `line_join`
 `a_block_touching_a_cylinder_along_its_whole_seam_shares_its_line` (renamed from `..._joins_it...`);
 `radial_tie` `a_block_tangent_to_a_cylinder_within_the_resolution_keeps_its_order_round_their_line_edge`
 (was `..._joins_it`; it now also asserts the check finds the four-fin order kept, as before
-PF2957); `tests::tangent::a_cylinder_lying_on_a_box_touches_its_top_along_a_ruling_inside_it`.
+PF2957); `tests::tangent::a_cylinder_lying_on_a_box_touches_its_top_along_a_ruling_inside_it`. In the difftest, `t_line_touch` drum boss scenes, all four phases, are now two solids at one
+edge of four fins with nothing closed, at the same truth.
 New: `line_join::a_cylinder_beside_a_face_joined_elsewhere_closes_its_crevice`. A post through
 the block and the cylinder's side means the line is no sole link. The result is one solid with the
 crevice closed and recorded, for g -5e-6, 0 and 5e-6, in both orders. No test removed. The pin
