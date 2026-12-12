@@ -66,6 +66,7 @@ use crate::pinch;
 mod handles;
 mod lens;
 mod run_on;
+mod wafer;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
 const SAME_UV: f64 = 1e-7;
@@ -1272,6 +1273,15 @@ fn selected(
     // Before the shells, whose nesting reads a finished copy of the draft: a face's loops
     // passing one vertex are one loop there already.
     one_loop(&mut m, &mut kept, budget, stop)?;
+    // PF3434: a wafer under the resolution is closed with its lid's neighbour's plane
+    // continued ([`wafer`]); a cellular build keeps its walls.
+    if !cellular {
+        let (named, gone) = wafer::close(ops, &mut m, cls, doc, budget, stop)?;
+        for f in gone {
+            kept.remove(&f);
+        }
+        warnings.extend(named);
+    }
     // PF2204: a lens under the coincidence is one edge; a cellular build keeps its walls.
     let (mut raised, collapsed) = if cellular {
         (Vec::new(), BTreeMap::new())

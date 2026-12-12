@@ -102535,3 +102535,58 @@ retries: none. slow-downs: cyl_torus square pair +24.3% over main (SD428, `// pe
 `Survey::edges`' node check); the row's own cases add the lost arms' march (table above);
 crossing_nodes and sm0 now at or below main. sampled: none. pin-shape: none. solidcore bugs:
 `plane-saddle-node-extra-curves`.
+## PF3434 step 2 slice 1 as built (12-06, tack-pole-7): a sub-resolution wafer past a plate's end face closed at op 0
+
+Rulings (12-12): tack-pole-2 Q1 (a) and Q2, the "PF3434 step 2 - slice by op" ruling, Brett's 12-12 sub-resolution
+rule (thinner than the resolution is gone with a warning, never refused). Built by tack-pole-6, finished by tack-pole-7.
+
+- **Exact wafer (commit 1).** contact: a tangent hit of a line edge on a NURBS face becomes the two proved crossings
+  either side (`net_line_crossings`, as PF2234 reads a sphere). faceface: `net_inside_between_crossings` (line against
+  NURBS) in `stretch` and `crossing_runs`. classify: `exact_side` places a piece read On a NURBS face of the other
+  operand by its proved height off that surface past both faces' accuracies, the rounding of copies and the foot
+  search's certified gap (`Surface::invert_gapped`, new).
+- **Closure (commit 2, `build/wafer.rs`, called in `build::selected` before the lens pass, non-cellular builds).** A lid
+  is a plane draft face with one loop of exactly two runs: one with a plane face F1 of its own operand (A..B), one with
+  a single NURBS face D of the other. Its inside point under the zone off D (certified foot + gap) picks it; the pick
+  proves nothing. D is traced against F1's plane over F1's uv box grown by the lid's box size; the branch through A and
+  B (certified curve foot within vertex reach + trace bound) is cut to [tA, tB]. Two proofs, both certified, must
+  pass: (1) the arc C: control points of the split piece off the lid's plane, plus the trace bound and the rounding of
+  copies, under the zone; (2) the cap of D that goes (between its run with the lid and C): D's certified range along
+  the lid's normal (`Surface::range_along`, interval mean-value form) over the cap's uv box (the hull of the enclosures
+  of the rim uses' pcurves and of C's new pcurve on D: a bounded region lies in its boundary's box), plus the rounding
+  of copies, under the zone (new in tack-pole-7, the open proof of tack-pole-6's handoff). C replaces the F1 run in F1
+  and the D run in D (`fitted_loops_alone`, Prove, every use proved). The lid, both runs and their inner vertices are
+  removed; `FeatureRemoved{Opened}` on the lid; `Removed{Opened, area_over(lid box), area x zone}`. Any failed step
+  leaves the draft as it was (decided before any edit; not a retry).
+- **Matrix** (`zz_probe_poke`, local only, 20 cases: e 1e-9..1e-5 past, sign +-1, both frames, plus 12 e < 0). Op 0
+  alone: main 1 of 20 positive-e cases built (1e-9 -1 moved, 2 faces), branch 10 of 20 (every sign -1: 1e-9..1e-6
+  closed to 2 faces, volume 206.85383727340 = (2/3) pi 5 r^2 to 1e-13; 1e-5 kept as the exact 3-face wafer, at the
+  zone); all Full clean; the cap proof passes on all 8 closed cases (same matrix as without it). Sign +1 unchanged
+  class (walk lost, piece not placed, TouchSpread, Thinner). e < 0: 12/12 built on both. All four ops: main 1 of 20
+  (1e-9 -1 moved, 3 faces, Full clean, volume 103.426918636701 = the pin's 103.42691863670), branch 0 of 20: **that
+  case goes built -> refused** (op 1, the stem: TouchSpread operand 0 f1 / operand 1 f3), on the closed body's vertices
+  A, B on the stem's end plane. The pin refuses it (op 1 Status(1001)). Open for the coordinator (op 1 is slice 2).
+- **Tests.** scx-make `sc_weld_tack::a_wafer_past_the_plate_end_is_closed_by_the_top_plane` (e 1e-9, 1e-8, 1e-7,
+  1e-6, both frames: 2 faces, Full clean, Opened recorded, volume within the recorded bound of the closed form);
+  `tack_upto` helper. No test removed. The WIP probe `zz_probe_poke` is not committed.
+- **Cost** (instructions:u, one pinned core, best of 3; scx test profile (debug assertions on), pin release;
+  op 0 alone = run with op 0 minus run stopping before it):
+
+  | case (e, sign, frame) | main | branch | pin |
+  |---|---|---|---|
+  | 1e-7 -1 plain (main refused, branch built) | 708,998,261 | 813,603,501 | 3,737,131,889 |
+  | 1e-7 -1 moved (refused -> built) | 986,163,027 | 962,133,101 | 2,726,456,355 |
+  | 1e-9 -1 plain (refused -> built) | 795,421,637 | 822,434,614 | 3,594,391,230 |
+  | 1e-5 -1 plain (refused -> built, kept 3 faces; the lid foot runs, no closure) | 691,424,915 | 1,026,876,960 | 2,298,436,736 |
+  | pole 5 inside the plate, sign -1 (plain Boolean, no lid) | 502,069,812 | 502,072,789 (+0.0006%) | 188,216,876 |
+  | pole 5 inside, sign +1 | 502,106,799 | 502,103,491 | 195,739,760 |
+  | `tacks_build_from_their_record` (48 Booleans, whole test) | 59,351,646,869 | 59,369,875,683 (+0.031%) | not run |
+
+  Built cases are 0.22x-0.45x the pin. The plain Boolean pays the `runs()` scan of each plane face's loop (+0.0006%);
+  the certified foot runs only where a plane face has the two-run shape against a NURBS face.
+- retries: none (a failed fit, a missing branch, an arc or cap past the zone leaves the draft as it was, chosen before
+  any edit). slow-downs: one certified foot per plane face of the two-run shape against a NURBS face, in every
+  non-cellular Boolean (`// perf:` at `lid_height`); one plane-vs-NURBS trace, curve inversions and one range_along per
+  lid under the zone (`// perf:` at the trace); `exact_side` one foot + normal per piece left unplaced by every other
+  reading (`// perf:` there); measured above (plain +0.0006%, record test +0.031%). sampled: none (the lid pick reads
+  one point's height but decides nothing; both closure claims are certified). solidcore bugs: none. pin-shape: none.

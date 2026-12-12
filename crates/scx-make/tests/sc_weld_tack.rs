@@ -70,6 +70,17 @@ fn is_clean(b: &Brep) {
 /// `into` = (0, -1, 1)/sqrt 2 and `side` is `into` turned -90 degrees about the path tangent
 /// `t` (a reflection for t = +x), cut by the plate and then the stem.
 fn tack(centre_x: f64, sign: f64, there: bool, pole: usize) -> Result<Brep, BooleanError> {
+    tack_upto(centre_x, sign, there, pole, 4)
+}
+
+/// [`tack`]'s body after its first `ops` operations (1: the dome less the plate).
+fn tack_upto(
+    centre_x: f64,
+    sign: f64,
+    there: bool,
+    pole: usize,
+    ops: usize,
+) -> Result<Brep, BooleanError> {
     let doc = Document::default();
     let (l, r) = (10.0, 10.0 / 2.25);
     let h = 0.5_f64.sqrt();
@@ -118,6 +129,9 @@ fn tack(centre_x: f64, sign: f64, there: bool, pole: usize) -> Result<Brep, Bool
     let plate = place(&cuboid([-50.0, -30.0, -8.0], [50.0, 30.0, 0.0]));
     let stem = place(&cuboid([-50.0, -4.0, 0.0], [50.0, 4.0, 40.0]));
     let cut = run(&dome, &plate, BooleanOp::Subtract)?;
+    if ops == 1 {
+        return Ok(cut);
+    }
     let mut body = run(&cut, &stem, BooleanOp::Subtract)?;
     // `half_space(&body, plane, true)` for each flat face: the dome kept on the side of the
     // face's plane (through the foot) that its outward normal points to
@@ -169,4 +183,53 @@ fn tacks_build_from_their_record() {
         }
     }
     assert!(refused.is_empty(), "{refused:?}");
+}
+
+/// PF3434 step 2 (the coordinator's 12-12 ruling, tack-pole-2 Q1 (a)): the last tack's pole
+/// past the plate's end face by `e` under the resolution, its path running -x. The dome less
+/// the plate keeps a wafer past the end face, thinner than the resolution, between the end
+/// face's half-disc and the dome: it is closed with the plate's top plane continued past the
+/// end, so the body is the dome's half above that plane (volume (2/3) pi (L/2) r^2), Full
+/// clean, with the wafer named [`scx_brep::op::Removal::Opened`] and recorded.
+#[test]
+fn a_wafer_past_the_plate_end_is_closed_by_the_top_plane() {
+    let (l, r) = (10.0_f64, 10.0 / 2.25);
+    let half = 2.0 / 3.0 * core::f64::consts::PI * (l / 2.0) * r * r;
+    let mut failed = Vec::new();
+    for e in [1e-9, 1e-8, 1e-7, 1e-6] {
+        for there in [false, true] {
+            let key = format!("e {e:e} moved {there}");
+            let b = match tack_upto(45.0 + e, -1.0, there, 0, 1) {
+                Ok(b) => b,
+                Err(x) => {
+                    failed.push(format!("{key}: {x}"));
+                    continue;
+                }
+            };
+            is_clean(&b);
+            assert_eq!(b.faces().count(), 2, "{key}");
+            let removed: f64 = b.removed().iter().map(|x| x.bound).sum();
+            assert!(
+                b.removed()
+                    .iter()
+                    .any(|x| x.how == scx_brep::op::Removal::Opened),
+                "{key}"
+            );
+            let spec = scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-12).unwrap());
+            let v = scx_mass::mass(
+                &b,
+                &spec,
+                &mut Scratch::new(),
+                &mut scx_num::budget::Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .volume;
+            assert!(
+                (v - half).abs() <= removed + 1e-9 * half,
+                "{key}: {v} vs {half}"
+            );
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
 }
