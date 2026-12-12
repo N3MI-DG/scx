@@ -19,6 +19,7 @@
 use core::fmt;
 
 use scx_num::budget::{Exhausted, Stopped};
+use scx_num::cert::{MarkSampled, Site};
 use scx_num::error::ErrorKind;
 
 use crate::NurbsError;
@@ -332,6 +333,24 @@ impl FitError {
             Self::Stopped(_) => "stopped",
             Self::Defect { .. } => "defect",
         }
+    }
+}
+
+/// A fit refuses alike under either arm of its one site, [`BoundSite::FitWithin`]
+/// (`fit_within_under`): the sampled arm runs the same search, its halvings and its stop by
+/// the same rule, with each span's certificate replaced by its estimate, so its refusals are
+/// the Prove arm's causes (research 99 §3; a bound site decides nothing, research 105 §1). A
+/// refusal ends the fit with nothing built, so no result is left to carry a mark; the
+/// refusal is returned as it is. A decision site's error type wraps instead (R3).
+///
+/// [`BoundSite::FitWithin`]: scx_num::cert::BoundSite::FitWithin
+impl MarkSampled for FitError {
+    fn sampled(_: Site, inner: Self) -> Self {
+        inner
+    }
+
+    fn unmark(self) -> Result<(Site, Self), Self> {
+        Err(self)
     }
 }
 

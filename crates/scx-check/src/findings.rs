@@ -889,7 +889,9 @@ pub struct Findings {
     /// Such a check also lists each edge or vertex whose own record the operation marked
     /// [`Basis::Deferred`] (a face's skipped fit proof, `Cx::defer_at`, which no question of
     /// the check proves; row `PF3341`). Such a body is valid as far as the check went but not
-    /// proved ([`Findings::is_proved`]).
+    /// proved ([`Findings::is_proved`]). Under every mode, every scope, each edge or vertex
+    /// whose record is [`Basis::Decided`](scx_num::cert::Basis::Decided) (a sampled
+    /// decision's, research 105 §5.2) is listed too: accepted and checked as usual, not proved.
     pub unchecked: Vec<(Entity, Owed)>,
 }
 
@@ -1625,6 +1627,9 @@ fn checked(
         if !cx.proves() && scope.own_result() {
             unchecked.extend(own_deferrals(body, only.as_deref()));
         }
+        // a sampled decision's entities, under every mode (research 105 §5.2): the check
+        // proves gaps, but a branch the pin's samples picked leaves nothing for it to prove
+        unchecked.extend(scx_brep::op::decided(body));
         unchecked.sort();
         unchecked.dedup();
         let clear = clearance::run(body, budget, cx.stop)?;

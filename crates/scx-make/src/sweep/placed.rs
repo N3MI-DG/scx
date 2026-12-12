@@ -22,11 +22,12 @@
 
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_planar::{Polycurve, Region, Segment};
+use scx_planar::{LoopId, Polycurve, Region, Segment, SegmentRef};
 
-use crate::error::{Defect, MakeError};
+use crate::error::{Defect, MakeError, Unsupported};
 use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Stop, frames};
 use crate::sweep::walls::Profile;
 
@@ -394,4 +395,143 @@ pub(super) fn carried_back(
             plane: carried,
         }))
     })
+}
+
+/// Segment `g` mirrored across the line `x = 0` of its plane, exactly (each coordinate's
+/// sign): a line, an arc and a whole circle in closed form (an arc's sense reversed), any
+/// other curve as the mirror's image (`skin::mapped`); `None` where that does not map.
+fn mirrored_segment(g: &Segment) -> Option<Segment> {
+    let m = |q: Point2| Point2::new(-q.x, q.y);
+    match *g {
+        Segment::Line { start, end } => Some(Segment::line(m(start), m(end))),
+        Segment::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } => Some(Segment::arc(m(centre), m(start), m(end), sense.reversed())),
+        Segment::Circle {
+            centre,
+            radius,
+            seam,
+            sense,
+        } => {
+            let v = seam.as_vec();
+            let seam = Vec2::new(-v.x, v.y).normalized()?;
+            Some(Segment::circle_from(
+                m(centre),
+                radius,
+                seam,
+                sense.reversed(),
+            ))
+        }
+        _ => {
+            let flip = Affine::from_axes(
+                Vec3::new(-1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Point3::ORIGIN,
+            );
+            super::skin::mapped(core::slice::from_ref(g), &flip)
+                .ok()
+                .and_then(|mut v| v.pop())
+        }
+    }
+}
+
+/// `region` mirrored across the line `x = 0` of its plane, each segment by
+/// [`mirrored_segment`], its loops reoriented by [`Region::new`]. A segment whose image does
+/// not map is `undecided` of it (as stored).
+pub(super) fn mirrored(
+    region: &Region,
+    res: scx_num::units::Resolution,
+    undecided: impl Fn(SegmentRef) -> MakeError,
+) -> Result<Region, MakeError> {
+    let segs = |l: &scx_planar::Loop, in_loop| -> Result<Vec<Segment>, MakeError> {
+        l.segments()
+            .iter()
+            .enumerate()
+            .map(|(segment, g)| {
+                mirrored_segment(g).ok_or_else(|| undecided(SegmentRef { in_loop, segment }))
+            })
+            .collect()
+    };
+    let holes = region
+        .holes()
+        .iter()
+        .enumerate()
+        .map(|(k, h)| segs(h, LoopId::Hole(k)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Region::new(
+        segs(region.outer(), LoopId::Outer)?,
+        holes,
+        res,
+    )?)
+}
+
+/// `plane` with its `x` and `z` reversed: the plane a profile mirrored across its `x = 0`
+/// line ([`mirrored`]) is drawn on to stand where it stood.
+pub(super) fn turned_over(plane: &Frame) -> Result<Frame, MakeError> {
+    Frame::new(
+        plane.origin(),
+        plane.z().as_vec() * -1.0,
+        plane.x().as_vec() * -1.0,
+    )
+    .ok_or(MakeError::Defect(Defect::PlaneFrame))
+}
+
+/// `region` and `plane` drawn again facing on along a path whose unit tangent at the start is
+/// `t`, where `plane` is square to it but faces back along it (its normal within the frames'
+/// G1 rule of `-t`, PF3091: SolidCraft's band drawn on the plane with `x` along `x` and `y`
+/// up round a closed spline leaving along `+y`): the region mirrored across its `x = 0` line
+/// in the plane with `x` and `z` reversed, the same points, so the same sweep as the pin
+/// carries it from where it lies. `None` for any other plane.
+///
+/// # Errors
+///
+/// [`Unsupported::Segment`] for a segment whose mirror image does not map, the region's
+/// refusal of the mirrored loops ([`MakeError::Refused`]), or a [`Defect::PlaneFrame`].
+pub fn facing_on(
+    region: &Region,
+    plane: &Frame,
+    t: Vec3,
+) -> Result<Option<(Region, Frame)>, MakeError> {
+    if (plane.z().as_vec() + t).length() > G1_TANGENTS {
+        return Ok(None);
+    }
+    let mirror = mirrored(region, region.resolution(), |at| {
+        MakeError::Unsupported(Unsupported::Segment(at))
+    })?;
+    Ok(Some((mirror, turned_over(plane)?)))
+}
+
+/// [`facing_on`] for the chain `chain`: its segments mirrored in their order, so the chain
+/// runs as it did.
+///
+/// # Errors
+///
+/// As [`facing_on`], with the chain's refusal of the mirrored segments.
+pub fn facing_on_chain(
+    chain: &Polycurve,
+    plane: &Frame,
+    t: Vec3,
+) -> Result<Option<(Polycurve, Frame)>, MakeError> {
+    if (plane.z().as_vec() + t).length() > G1_TANGENTS {
+        return Ok(None);
+    }
+    let segments = chain
+        .segments()
+        .iter()
+        .enumerate()
+        .map(|(segment, g)| {
+            mirrored_segment(g).ok_or(MakeError::Unsupported(Unsupported::Segment(SegmentRef {
+                in_loop: LoopId::Outer,
+                segment,
+            })))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some((
+        Polycurve::new(segments, chain.resolution())?,
+        turned_over(plane)?,
+    )))
 }

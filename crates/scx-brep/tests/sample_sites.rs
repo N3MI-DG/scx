@@ -1,0 +1,324 @@
+// Written for solidcorex. Apache-2.0.
+//! The sample-site plumbing in the body layer (research 105 rev 2, row PF3301): a constructed
+//! decision site of [`DecisionSite::MarchCert`] (its real march fork is PF3302's) whose sampled
+//! arm, under `Proofs::Sample` only, leaves a `Basis::Decided` mark on the operation's result
+//! whatever its value, side effects or refusal then do (note on run, R1): leaked through a
+//! `map` capture (H1), written into the context and dropped (H2), refused and caught (H3).
+//! A Cx-less fork's refusal is wrapped and noted by `settle_err` (R3); a memo entry filled in
+//! a sampled arm is read only under Sample and marks the reader's result; a transform keeps the
+//! mark (R6). Under Prove and Defer nothing is noted.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::ignored_unit_patterns
+)]
+
+use scx_brep::op::{
+    Cx, Memo, NoTrace, Proofs, Scratch, Settings, WarningKind, decided, decided_warnings, settle,
+};
+use scx_brep::{Brep, Document, Entity};
+use scx_num::budget::Stop;
+use scx_num::cert::{Basis, DecisionSite, MarkSampled, Owed, Site};
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_testkit::bodies::{Kind, generate};
+
+const SITE: DecisionSite = DecisionSite::MarchCert;
+const DECIDED: Basis = Basis::Decided {
+    owed: Owed::MarchCert,
+};
+
+fn built() -> Brep {
+    generate(Kind::Cylinder, 3, 3)
+        .unwrap()
+        .draft
+        .finish(&Document::default())
+        .unwrap()
+        .0
+}
+
+/// Runs `op` as an operation under `proofs` and settles its notes on a copy of `body`: the
+/// body as the operation returns it.
+fn run(body: &Brep, proofs: Proofs, op: impl FnOnce(&mut Cx<'_>)) -> Brep {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let stop = Stop::default();
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mark = cx.scratch.owed_mark();
+    op(&mut cx);
+    let mut out = body.clone();
+    let _ = settle(&mut out, cx.scratch, mark);
+    out
+}
+
+/// The site's twin (research 105 §6.1, named in `Owed::MarchCert`'s doc): the Prove arm under
+/// Prove and Defer, unmarked; the sampled arm under Sample only, its mark on the entity it was
+/// settled at, listed by `op::decided` and warned of.
+#[test]
+fn a_decision_fork_marks_its_result() {
+    let b = built();
+    let e = b.edges().next().unwrap().id();
+    for (proofs, sampled) in [
+        (Proofs::Prove, false),
+        (Proofs::Defer, false),
+        (Proofs::Sample, true),
+    ] {
+        let mut took = None;
+        let out = run(&b, proofs, |cx| {
+            let d = cx
+                .fork_decision(
+                    SITE,
+                    3_u32,
+                    |_, n| Ok::<_, ()>(n),
+                    |_, lic, n| Ok(lic.unproved(n + 1)),
+                )
+                .unwrap();
+            assert_eq!(d.is_sampled(), sampled, "{proofs:?}");
+            took = Some(cx.settle(d, Some(Entity::Edge(e))));
+        });
+        assert_eq!(took, Some(if sampled { 4 } else { 3 }));
+        let want = if sampled {
+            vec![(Entity::Edge(e), Owed::MarchCert)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(decided(&out), want, "{proofs:?}");
+        assert_eq!(
+            decided_warnings(&out)
+                .iter()
+                .map(|w| w.kind)
+                .collect::<Vec<_>>(),
+            if sampled {
+                vec![WarningKind::Decided {
+                    owed: Owed::MarchCert,
+                }]
+            } else {
+                Vec::new()
+            }
+        );
+        if sampled {
+            assert_eq!(out.edge(e).unwrap().accuracy().unwrap().basis, DECIDED);
+        } else {
+            assert!(
+                out.edge(e).unwrap().accuracy().is_none(),
+                "Prove writes nothing"
+            );
+        }
+    }
+}
+
+/// R1, review H1-H3: a sampled arm whose value leaks through a `map` capture and is dropped,
+/// that writes into the context and is dropped, or that refuses and is caught, still leaves
+/// its mark on the result, at body level; a pending decision placed on two entities marks
+/// both.
+#[test]
+#[allow(clippy::let_underscore_must_use)]
+fn a_sampled_arm_marks_the_result_whatever_its_value_does() {
+    let b = built();
+    let marked = |out: &Brep| decided(out).iter().any(|&(_, o)| o == Owed::MarchCert);
+    // H1: the value leaks through a map capture, the decision is dropped unsettled
+    let out = run(&b, Proofs::Sample, |cx| {
+        let mut leaked = 0;
+        let d = cx
+            .fork_decision(
+                SITE,
+                5_u32,
+                |_, n| Ok::<_, ()>(n),
+                |_, l, n| Ok(l.unproved(n)),
+            )
+            .unwrap();
+        let _ = d.map(|n| leaked = n);
+        assert_eq!(leaked, 5);
+    });
+    assert!(marked(&out), "H1");
+    // H2: the arm writes into the context; its value is thrown away
+    let out = run(&b, Proofs::Sample, |cx| {
+        let _ = cx.fork_decision(
+            SITE,
+            (),
+            |_, ()| Ok::<_, ()>(()),
+            |cx, l, ()| {
+                cx.scratch.note_charged(9);
+                Ok(l.unproved(()))
+            },
+        );
+        assert_eq!(cx.scratch.charged(), 9);
+    });
+    assert!(marked(&out), "H2");
+    // H3: the arm refuses, the caller catches it and takes another route
+    let out = run(&b, Proofs::Sample, |cx| {
+        let r = cx.fork_decision(SITE, (), |_, ()| Ok(1), |_, _, ()| Err("no"));
+        assert!(r.is_err());
+    });
+    assert!(marked(&out), "H3");
+    // the same three under Prove leave nothing
+    let out = run(&b, Proofs::Prove, |cx| {
+        let _ = cx.fork_decision(
+            SITE,
+            (),
+            |_, ()| Ok::<_, ()>(()),
+            |_, l, ()| Ok(l.unproved(())),
+        );
+        let _ = cx.fork_decision(SITE, (), |_, ()| Ok(1), |_, _, ()| Err("no"));
+    });
+    assert!(decided(&out).is_empty());
+    // a pending decision placed on each entity it made
+    let mut edges = b.edges().map(scx_brep::Edge::id);
+    let (e1, e2) = (edges.next().unwrap(), edges.next().unwrap());
+    let out = run(&b, Proofs::Sample, |cx| {
+        let d = cx
+            .fork_decision(
+                SITE,
+                (),
+                |_, ()| Ok::<_, ()>(()),
+                |_, l, ()| Ok(l.unproved(())),
+            )
+            .unwrap();
+        let ((), pending) = cx.settle_pending(d);
+        assert!(pending.is_sampled());
+        cx.place(&pending, Entity::Edge(e1));
+        cx.place(&pending, Entity::Edge(e2));
+    });
+    for e in [e1, e2] {
+        assert_eq!(out.edge(e).unwrap().accuracy().unwrap().basis, DECIDED);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum LayerError {
+    Unresolved,
+    Sampled { site: Site, inner: Box<Self> },
+}
+
+impl MarkSampled for LayerError {
+    fn sampled(site: Site, inner: Self) -> Self {
+        Self::Sampled {
+            site,
+            inner: Box::new(inner),
+        }
+    }
+
+    fn unmark(self) -> Result<(Site, Self), Self> {
+        match self {
+            Self::Sampled { site, inner } => Ok((site, *inner)),
+            e @ Self::Unresolved => Err(e),
+        }
+    }
+}
+
+/// R2/R3: a Cx-less layer forks at its entry; a sampled refusal comes out wrapped, so a catch
+/// of `Unresolved` in the layer does not take it, and the first context holder's `settle_err`
+/// notes the mark at body level and goes on with the inner refusal. A Cx-less sampled value
+/// is noted where it is settled.
+#[test]
+fn a_cx_less_sampled_refusal_is_noted_where_it_reaches_a_context() {
+    let b = built();
+    let layer = |proofs: Proofs| {
+        proofs.fork_decision(
+            SITE,
+            &mut (),
+            (),
+            |_, ()| Err::<u8, _>(LayerError::Unresolved),
+            |_, _, ()| Err(LayerError::Unresolved),
+        )
+    };
+    let out = run(&b, Proofs::Sample, |cx| {
+        let e = layer(cx.settings.proofs).unwrap_err();
+        assert!(
+            !matches!(e, LayerError::Unresolved),
+            "not taken for a Prove refusal"
+        );
+        assert_eq!(cx.settle_err(e), LayerError::Unresolved);
+    });
+    assert_eq!(decided(&out).len(), 1);
+    let out = run(&b, Proofs::Prove, |cx| {
+        let e = layer(cx.settings.proofs).unwrap_err();
+        assert_eq!(cx.settle_err(e), LayerError::Unresolved);
+    });
+    assert!(decided(&out).is_empty());
+    let v = b.vertices().next().unwrap().id();
+    let out = run(&b, Proofs::Sample, |cx| {
+        let d = Proofs::Sample
+            .fork_decision(
+                SITE,
+                &mut (),
+                (),
+                |_, ()| Ok::<_, LayerError>(0),
+                |_, l, ()| Ok(l.unproved(1)),
+            )
+            .unwrap();
+        assert_eq!(cx.settle(d, Some(Entity::Vertex(v))), 1);
+    });
+    assert_eq!(decided(&out), [(Entity::Vertex(v), Owed::MarchCert)]);
+}
+
+/// Research 105 §5.0: an entry filled while a sampled arm ran is tagged decided; a Prove or
+/// Defer lookup never reads it, a Sample lookup does, and its reader's result is marked.
+#[test]
+fn a_decided_memo_entry_is_read_only_under_sample_and_marks_its_reader() {
+    let b = built();
+    let doc = Document::default();
+    let sample = Settings::new().with_proofs(Proofs::Sample);
+    let stop = Stop::default();
+    let mut scratch = Scratch::new();
+    {
+        let mut cx = Cx::new(&doc, &sample, &mut scratch, &stop, &NoTrace);
+        let Memo::Miss(m) = cx.scratch.memo_under::<u8, u64>(1, 1, Proofs::Sample) else {
+            panic!("an empty scratch misses");
+        };
+        let d = cx
+            .fork_decision(
+                SITE,
+                (),
+                |_, ()| Ok::<_, ()>(7),
+                |_, l, ()| Ok(l.unproved(8)),
+            )
+            .unwrap();
+        let v = cx.settle(d, None);
+        m.keep(cx.scratch, v, 1);
+    }
+    for proofs in [Proofs::Prove, Proofs::Defer] {
+        assert!(matches!(
+            scratch.memo_under::<u8, u64>(1, 1, proofs),
+            Memo::Miss(_)
+        ));
+    }
+    let mark = scratch.owed_mark();
+    let Memo::Hit(h) = scratch.memo_under::<u8, u64>(1, 1, Proofs::Sample) else {
+        panic!("a Sample lookup reads it");
+    };
+    assert_eq!(h.charge(|_| Ok::<_, ()>(())), Ok(8));
+    let mut out = b.clone();
+    let _ = settle(&mut out, &mut scratch, mark);
+    assert_eq!(decided(&out).len(), 1, "the reader's result is marked");
+}
+
+/// R6: a transform keeps a Decided record (`owes()` counts it).
+#[test]
+fn a_transform_keeps_the_mark() {
+    let b = built();
+    let e = b.edges().next().unwrap().id();
+    let out = run(&b, Proofs::Sample, |cx| {
+        let d = cx
+            .fork_decision(
+                SITE,
+                (),
+                |_, ()| Ok::<_, ()>(()),
+                |_, l, ()| Ok(l.unproved(())),
+            )
+            .unwrap();
+        cx.settle(d, Some(Entity::Edge(e)));
+    });
+    for a in [
+        Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(0.2, 0.3, 1.0), 0.7).unwrap(),
+        Affine::uniform_scaling(Point3::new(0.0, 0.0, 0.0), 2.0).unwrap(),
+    ] {
+        let mut d = out.edit();
+        d.transform(&a, &Document::default()).unwrap();
+        let t = d.finish(&Document::default()).unwrap().0;
+        assert_eq!(t.edge(e).unwrap().accuracy().unwrap().basis, DECIDED);
+    }
+}

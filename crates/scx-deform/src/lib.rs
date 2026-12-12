@@ -410,7 +410,7 @@ fn widened(
         Some(Basis::Certified(c) | Basis::Unproven(c)) => {
             Basis::Unproven(Cert { bound: total, ..c })
         }
-        Some(b @ (Basis::Sampled { .. } | Basis::Deferred { .. })) => b,
+        Some(b @ (Basis::Sampled { .. } | Basis::Deferred { .. } | Basis::Decided { .. })) => b,
         _ => Basis::Measured,
     };
     Ok(Some(Arc::new(Recorded { acc, basis })))

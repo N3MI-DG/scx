@@ -81,7 +81,7 @@
 //! other source are estimated. A source whose rounding is past the aim stops [`Ended::Floor`] after one
 //! fit as under Prove (its floor is the same); a span's own rounding is not read, so such a
 //! search halves on until [`Ended::Cap`] or [`Ended::NoRoom`]. The fit returned says its spans
-//! are estimates ([`Fitted::deferred`], `Basis::Deferred` owing [`Owed::FitWithin`]); under
+//! are estimates ([`Fitted::deferred`], `Basis::Deferred` owing [`Owed::FitWithin`](scx_num::cert::Owed::FitWithin)); under
 //! [`Proofs::Prove`] the search is [`fit_within`]'s, bit for bit.
 //!
 //! # Against the pin
@@ -101,7 +101,7 @@ use core::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Method, Owed, Proofs};
+use scx_num::cert::{Basis, BoundSite, Method, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
@@ -251,7 +251,7 @@ pub struct Fitted<const D: usize> {
     /// Why the search stopped.
     pub ended: Ended,
     /// `None` where every span's bound is certified; under [`Proofs::Defer`]
-    /// ([`fit_within_under`]) `Basis::Deferred` owing [`Owed::FitWithin`]: the spans' bounds
+    /// ([`fit_within_under`]) `Basis::Deferred` owing [`Owed::FitWithin`](scx_num::cert::Owed::FitWithin): the spans' bounds
     /// are then the sampled estimates of the module docs, not bounds, and their `method` is
     /// not read.
     pub deferred: Option<Basis>,
@@ -299,17 +299,47 @@ pub fn fit_within_under<const D: usize>(
     stop: &Stop,
 ) -> Result<Fitted<D>, FitError> {
     let polynomial = source.as_nurbs().is_some_and(|c| !c.is_rational());
-    // FT1's hull reads a polynomial source's control points once: cheaper than the
-    // estimate's evaluations, so nothing is deferred.
-    if !proofs.defers() || polynomial {
-        search(source, aim, MAX_CONTROL_POINTS, budget, stop)
-    } else {
+    // The one branch point of the site (research 105 §3.2): FT1's hull reads a polynomial
+    // source's control points once, cheaper than the estimate's evaluations, so a polynomial
+    // source takes the Prove arm under every mode (the gate, chosen up front).
+    let est = proofs.fork_bound_when(
+        BoundSite::FitWithin,
+        &mut (budget, stop),
+        (source, aim),
+        |_, _| Ok(!polynomial),
+        |run, (source, aim)| search(source, aim, MAX_CONTROL_POINTS, run.0, run.1),
+        |run, lic, (source, aim)| sampled::search(lic, source, aim, run.0, run.1),
+    )?;
+    let (mut fitted, stamp) = est.into_parts();
+    fitted.deferred = stamp.into_basis();
+    Ok(fitted)
+}
+
+/// The sampled arm of [`BoundSite::FitWithin`]: the pin's sampled span estimate
+/// (`solidcore::nurbs::b_spline_curve::p2::offset_curve_approximation`, module docs, "Under
+/// `Proofs::Defer`"). Every function takes the fork's licence (research 105 §3.1, R4).
+mod sampled {
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Licence, Unproved};
+
+    use super::{
+        CurveFn, FitAim, FitError, Fitted, MAX_CONTROL_POINTS, Plug, Seen, Work, search_by,
+    };
+
+    /// [`super::search`] with each span's certificate replaced by its sampled estimate.
+    pub(super) fn search<const D: usize>(
+        lic: &Licence<'_>,
+        source: &impl CurveFn<D>,
+        aim: &FitAim<D>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Unproved<Fitted<D>>, FitError> {
         let mut seen = Seen {
             source,
             p: aim.degree,
         };
         let plug = Plug::Estimate(&mut seen);
-        let mut fitted = search_by(
+        search_by(
             source,
             aim,
             MAX_CONTROL_POINTS,
@@ -317,11 +347,8 @@ pub fn fit_within_under<const D: usize>(
             plug,
             budget,
             stop,
-        )?;
-        fitted.deferred = Some(Basis::Deferred {
-            owed: Owed::FitWithin,
-        });
-        Ok(fitted)
+        )
+        .map(|fitted| lic.unproved(fitted))
     }
 }
 

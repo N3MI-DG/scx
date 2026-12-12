@@ -13,6 +13,12 @@ kinds this is no parity debt: under `Proofs::Prove` the same site certifies ever
 The surface built is a revolution of the fitted meridian, exact against its own definition,
 so the deferral is recorded on the offset face's first edge that owes no proof
 (`Cx::defer_at`).
+The site's one fork is `scx_nurbs::fit::fit_within_under` (`BoundSite::FitWithin`, class
+`bound(rerun)`, research 105, row PF3301), gated up front on a source that is not a polynomial
+B-spline.
+Twin: scx-nurbs::fit::within_tests::a_deferred_fit_is_marked_and_within_its_aim_of_the_closed_form.
+Accepts: none yet (scx-offset `join.rs` notes the deferral with `Cx::defer_at`, converted in
+PF3479).
 Owed: each span's certificate as `fit_within` takes it (FT1's hull for a B-spline source,
 the branch and bound of `|source - fit|` for any other), the meridian refitted under Prove
 where a span's certificate is past the aim, and the face's edges remade on that surface.
