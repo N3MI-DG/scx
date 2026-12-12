@@ -87,7 +87,7 @@ impl<'a> Cx<'a> {
             self.stop,
             self.trace,
         ));
-        let _ = budget.charge(self.scratch.charged().saturating_sub(before));
+        budget.record(self.scratch.charged().saturating_sub(before));
         made
     }
 
@@ -340,7 +340,7 @@ impl PlainCx {
             stop,
             &NoTrace,
         ));
-        let _ = budget.charge(own.scratch.charged());
+        budget.record(own.scratch.charged());
         made
     }
 }
@@ -761,7 +761,12 @@ impl Scratch {
         });
         match basis {
             Basis::Decided { owed } => self.decided.push(owed),
-            _ => self.note_deferred(),
+            Basis::Measured
+            | Basis::Certified(_)
+            | Basis::Unproven(_)
+            | Basis::Stated
+            | Basis::Sampled { .. }
+            | Basis::Deferred { .. } => self.note_deferred(),
         }
         id
     }
@@ -1138,16 +1143,19 @@ pub struct Removed {
     pub bound: f64,
 }
 
-/// What one edge or vertex's records owe: the least [`Basis::Sampled`] proof and the least
-/// [`Basis::Deferred`] proof among its own record and (an edge's) its uses' bounds. The one
-/// reading [`sampled_warnings`], [`deferred`] and the writers' provenance share (PF3480), so an
-/// export counts what the body's warnings list.
+/// What one edge or vertex's records owe: the least [`Basis::Sampled`] proof, the least
+/// [`Basis::Deferred`] proof and the least [`Basis::Decided`] site kind among its own record and
+/// (an edge's) its uses' bounds. The one reading [`sampled_warnings`], [`deferred`],
+/// [`decided`] and the writers' provenance share (PF3480), so an export counts what the body's
+/// warnings list.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Marks {
     /// The least Sampled proof owed, if any.
     pub sampled: Option<Owed>,
     /// The least Deferred proof skipped, if any.
     pub deferred: Option<Owed>,
+    /// The least decision site kind a sampled arm decided it by, if any.
+    pub decided: Option<Owed>,
 }
 
 impl Marks {
@@ -1175,6 +1183,7 @@ impl Marks {
         records.into_iter().fold(Self::default(), |m, r| Self {
             sampled: least(m.sampled, r.basis.owed()),
             deferred: least(m.deferred, r.basis.deferred()),
+            decided: least(m.decided, r.basis.decided()),
         })
     }
 }
@@ -1232,26 +1241,15 @@ pub fn deferred(body: &Brep) -> Vec<(Entity, Owed)> {
 /// for a body built under [`Proofs::Prove`] or [`Proofs::Defer`].
 #[must_use]
 pub fn decided(body: &Brep) -> Vec<(Entity, Owed)> {
-    let least = |a: Option<Owed>, b: Option<Owed>| match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
-    let mut out = Vec::new();
-    for e in body.edges() {
-        let own = e.accuracy().and_then(|r| r.basis.decided());
-        let owed = e
-            .uses()
-            .filter_map(|u| u.bound().and_then(|r| r.basis.decided()))
-            .fold(own, |a, o| least(a, Some(o)));
-        if let Some(owed) = owed {
-            out.push((Entity::Edge(e.id()), owed));
-        }
-    }
-    for v in body.vertices() {
-        if let Some(owed) = v.accuracy().and_then(|r| r.basis.decided()) {
-            out.push((Entity::Vertex(v.id()), owed));
-        }
-    }
+    let mut out: Vec<(Entity, Owed)> = body
+        .edges()
+        .filter_map(|e| Marks::of_edge(e).decided.map(|o| (Entity::Edge(e.id()), o)))
+        .chain(body.vertices().filter_map(|v| {
+            Marks::of_vertex(v)
+                .decided
+                .map(|o| (Entity::Vertex(v.id()), o))
+        }))
+        .collect();
     out.sort();
     out
 }
@@ -1346,7 +1344,11 @@ pub fn record_owed(body: &mut Brep, scratch: &mut Scratch, mark: OwedMark) -> Op
                 kind: match n.basis {
                     Basis::Deferred { owed } => WarningKind::Deferred { owed },
                     Basis::Decided { owed } => WarningKind::Decided { owed },
-                    _ => WarningKind::Sampled { owed: n.owed },
+                    Basis::Measured
+                    | Basis::Certified(_)
+                    | Basis::Unproven(_)
+                    | Basis::Stated
+                    | Basis::Sampled { .. } => WarningKind::Sampled { owed: n.owed },
                 },
             });
         }
