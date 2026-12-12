@@ -576,10 +576,11 @@ pub enum OffsetError {
     WallTooThin {
         /// The face, where one face decides.
         face: Option<FaceId>,
-        /// The wall the body has room for. Where a face's surface collapses, a wall that
-        /// builds: its collapsing size left at two zones, a zone clear of the limit where the
-        /// cavity is gone (`crate::shell`'s wall room, row PF3061). Where a face folds, the
-        /// wall at or past which it folds: an upper bound on any wall that builds (PF3342).
+        /// The wall the body has room for, by cause. Where a face's surface collapses, a wall
+        /// that builds: its collapsing size left at two zones, a zone clear of the limit where
+        /// the cavity is gone (`crate::shell`'s wall room, row PF3061). Where a face folds, the
+        /// wall at or past which it folds, unshifted: an upper bound on any wall that builds
+        /// (PF3342, sampled: [`Owed::FoldWall`]).
         room: Length,
         /// The wall asked.
         asked: Length,

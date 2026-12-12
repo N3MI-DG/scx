@@ -103,7 +103,8 @@ use scx_surface::{Definition, OffsetError as SurfaceOffsetError, ProceduralError
 use crate::consumed::shell_without_consumed;
 use crate::drop::{dropped, hollow_dropped};
 use crate::error::{
-    OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, ShellWhy,
+    OffsetDefect, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, Part,
+    ShellWhy,
 };
 use crate::join::{Join, Offset, Passed, gate_new, offset_body_by};
 use crate::regions::{Route, by_regions};
@@ -1080,7 +1081,8 @@ pub(crate) const fn collapses(e: &OffsetError) -> bool {
 /// The offset's refusal as the shell's, for a shell of `body`: a collapse is the wall's room.
 ///
 /// A face's collapse names the distance `at` where its collapsing size (a radius, a tube's,
-/// a round's, a radius of curvature) reaches zero, and the room is [`room`] of it.
+/// a round's, a radius of curvature) reaches zero, and the room is [`room`] of it; a fold's
+/// room is `at` itself, unshifted (an upper bound, PF3342).
 pub(crate) fn wall(e: OffsetError, thickness: Length, body: &Brep) -> OffsetError {
     let asked = Length::from_mm(thickness.mm().abs());
     match e {
@@ -1091,10 +1093,16 @@ pub(crate) fn wall(e: OffsetError, thickness: Length, body: &Brep) -> OffsetErro
         },
         OffsetError::Faces(OffsetFacesError::Face {
             face,
-            cause: OffsetSurfaceError::Collapses { at, .. },
+            cause: OffsetSurfaceError::Collapses { part, at, .. },
         }) => OffsetError::WallTooThin {
             face: Some(face),
-            room: room(at.abs(), body),
+            // A fold's room is the wall at which it folds, an upper bound (PF3342, sampled);
+            // a collapse's is a wall that builds, `at` less two zones (PF3061).
+            room: if matches!(part, Part::Fold { .. }) {
+                Length::from_mm(at.abs())
+            } else {
+                room(at.abs(), body)
+            },
             asked,
         },
         OffsetError::Faces(OffsetFacesError::Face {
