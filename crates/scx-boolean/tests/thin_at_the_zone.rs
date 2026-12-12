@@ -133,15 +133,6 @@ fn volume(b: &Brep) -> f64 {
     .value
 }
 
-fn thinner(got: &Result<Brep, BooleanError>) -> bool {
-    matches!(
-        got,
-        Err(BooleanError::Refused(
-            BooleanRefusal::ThinnerThanResolution { .. }
-        ))
-    )
-}
-
 /// The area of a radius `r` disc less the segment beyond a chord `h` from its centre.
 fn disc_short_of(r: f64, h: f64) -> f64 {
     if h >= r {
@@ -921,10 +912,34 @@ fn a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_withi
         let lost = whole - volume(&got.body);
         assert!(!opened_within(&got, lost, rod, &tag), "{tag}");
     }
-    // Within the zone along its middle but the lean past half the zone: refused, as before
-    // PF2786 (PF2887's first tip opened it, its mouth 1.75e-5 under the top at x = 5).
-    let got = run(&blk, &tilted_rod(-9e-6, 1.5e-5), BooleanOp::Subtract);
-    assert!(thinner(&got), "{got:?}");
+    // Within the zone along its middle but the lean past half the zone: no mouth (PF2786;
+    // PF2887's first tip opened it, its mouth 1.75e-5 under the top at x = 5). The wall over
+    // the rod's top ruling is under the zone all along it (its depth at the middle and the
+    // ruling's lean to the top over the half length), so it is gone, pinched to an edge of
+    // four fins along the ruling, named and recorded (PF3319, Brett 12-12 ruling (b); refused
+    // `ThinnerThanResolution` until then).
+    for (d0, rise) in [(-9e-6, 1.5e-5), (-9.5e-6, 1.5e-5), (-9e-6, 1.8e-5)] {
+        let tag = format!("d0 {d0} rise {rise}");
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = boolean(&blk, &tilted_rod(d0, rise), BooleanOp::Subtract, &mut cx)
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+        scx_check::contract(&got.body, &mut cx, Contacts::Radial)
+            .unwrap_or_else(|e| panic!("{tag}: contract {e:?}"));
+        assert_eq!(
+            got.body.edges().filter(|e| e.fins().len() == 4).count(),
+            1,
+            "{tag}: the pinch"
+        );
+        let lost = whole - volume(&got.body);
+        crate::x::removal_recorded(&got, 0.0, &tag);
+        let bound = crate::x::removed_bound(&got);
+        assert!(
+            (lost - rod).abs() <= bound,
+            "{tag}: lost {lost}, bound {bound}"
+        );
+    }
 }
 
 #[test]
