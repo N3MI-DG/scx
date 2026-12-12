@@ -304,7 +304,6 @@ fn sweeps_along_3d_paths() {
 /// walls reach both its mitres, so the volume is the section square to the path times its
 /// length, `16 cos(slant) L` (a line carried short of a mitre leaves a notch).
 #[test]
-#[ignore = "PF3091: a profile not square to a cornered path's start is refused Placement"]
 fn a_slanted_profile_meets_itself_at_every_mitre() {
     let path: Vec<Point3> = (0..=20)
         .map(|i| p3((f64::from(i) * 0.2).sin() * 10.0, 0.0, f64::from(i)))
@@ -446,7 +445,6 @@ fn twist_turns_about_the_path_whatever_the_profiles_plane() {
 /// The twisted strip drawn on the XY plane, the path's own plane: the twist turns it about the
 /// path as on the YZ plane.
 #[test]
-#[ignore = "PF3091: a twisted profile drawn in the path's plane is refused Placement"]
 fn twist_turns_about_the_path_drawn_in_the_path_s_plane() {
     twisted_strip("XY", &xy(), Segment::line(p2(0.0, 0.0), p2(0.0, 20.0)));
 }
@@ -500,10 +498,13 @@ fn parallel_sweep_keeps_the_profile_square_to_its_normal() {
 /// kept square to y along a polyline on a quarter circle in the XZ plane: in a plane square to
 /// the direction that is the rotation-minimising frame too, so the volume is the area times
 /// the path's length and the sides facing +-y stay at y = +-3. A path running along the
-/// direction is refused. SolidCraft's least sine is 1e-3. `plane` is the profile's.
-fn upright_square(plane: &Frame) {
+/// direction is refused. SolidCraft's least sine is 1e-3. `plane` is the profile's; drawn
+/// at `lean` off square to the first line, the square is carried as drawn (the pin's
+/// `controlled_stations` maps the profile where it lies), each line's prism reaching both its
+/// mitres, so the section square to the path is the square's area times `cos(lean)`.
+fn upright_square(plane: &Frame, lean: f64) {
     let path = arc_xz(FRAC_PI_2);
-    let len = polyline_length(&path);
+    let len = polyline_length(&path) * lean.cos();
     let frame = shaped(
         Orientation::Direction {
             along: unit(Vec3::Y),
@@ -537,15 +538,15 @@ fn upright_square(plane: &Frame) {
 fn direction_orientation_follows_the_vector() {
     let path = arc_xz(FRAC_PI_2);
     let first = path[1] - path[0];
-    upright_square(&Frame::new(Point3::ORIGIN, first, Vec3::X).unwrap());
+    upright_square(&Frame::new(Point3::ORIGIN, first, Vec3::X).unwrap(), 0.0);
 }
 
 /// The upright square drawn on the XY plane, as the application draws it: half a step (0.75
-/// degrees) off square to the polyline's first line.
+/// degrees) off square to the polyline's first line, carried as drawn (the application's
+/// mesh-measured `5e-3` cannot tell it from square; the pin's map, and scx, carry it tilted).
 #[test]
-#[ignore = "PF3091: a profile not square to a cornered path's start is refused Placement"]
 fn direction_orientation_follows_the_vector_drawn_flat() {
-    upright_square(&xy());
+    upright_square(&xy(), FRAC_PI_2 / 120.0);
 }
 
 /// The polyline z axis from 0 to 40 (the rails tests' `up`).
@@ -684,7 +685,6 @@ fn a_rail_along_a_dense_polyline_joins_its_runs_in_a_balanced_union() {
 /// cylinders whose sections parallel to the profile are the r5 circle, volume
 /// `pi r^2 L cos(d / 2)`.
 #[test]
-#[ignore = "PF3091: a profile not square to a cornered path's start is refused Placement"]
 fn a_rail_along_a_dense_polyline_carries_a_profile_drawn_flat() {
     let frame = railed(Rails::One(rail(&dense_quarter(35.0))), RailFit::Scale);
     let b = solid_by(&circle(5.0), &xy(), &polyline(dense_quarter(30.0)), &frame).unwrap();
@@ -985,7 +985,6 @@ fn sweep_sheet_along_a_closed_spline_is_one_closed_wall() {
 /// The closed spline's band drawn as SolidCraft draws it, on the plane with x along x and y up,
 /// which faces back along the path at its start (square to it all the same).
 #[test]
-#[ignore = "PF3091: a profile square to the path's start but facing back along it is refused Placement"]
 fn sweep_sheet_along_a_closed_spline_drawn_facing_back() {
     let plane = sketch(p3(20.0, 0.0, 0.0), Vec3::X, Vec3::Z);
     let line = chain(vec![Segment::line(p2(0.0, 0.0), p2(0.0, 5.0))]);

@@ -65,7 +65,10 @@ mod merged;
 pub(crate) use cornered::stitched_face;
 mod gap;
 mod placed;
-pub use placed::{carry_back, collapsed_wall, re_origin, re_origin_chain, square_chain};
+pub use placed::{
+    carry_back, collapsed_wall, facing_on, facing_on_chain, re_origin, re_origin_chain,
+    square_chain,
+};
 mod ends;
 pub(crate) mod rail;
 pub mod skin;
@@ -1117,19 +1120,29 @@ pub fn sweep_open_joined(
         }
         None => frame,
     };
+    // A chain of lines on the line where its plane, holding the path's direction at the
+    // start, meets the plane square to it: the same points drawn square (kc-make8). So too
+    // by shape laws that turn the profile with the path (PF3091: a twisted strip drawn in
+    // the path's plane), whose twist and scale act about the start's tangent whatever plane
+    // the profile was drawn on, as the pin's `controlled_stations` places them; a profile
+    // kept parallel keeps its own plane, and rails are read from the plane as drawn.
+    let squarable = matches!(frame, PathFrame::Shaped(shape)
+        if !matches!(shape.orientation, Orientation::Parallel { .. }));
+    let squared = if squarable {
+        placed::squared(profile, plane, path, zone)?
+    } else {
+        None
+    };
+    let (profile, plane) = match &squared {
+        Some((chain, square)) => (chain, square),
+        None => (profile, plane),
+    };
     if *frame != PathFrame::Shaped(Shape::PLAIN) {
         // kept parallel with no twist or scale, the pin's translated sweep joins; shape laws
         // and rails read no joins (`sweep_controlled`)
         let joins = if lawless_parallel(frame) { joins } else { &[] };
         return framed_open(profile, joins, plane, path, frame, cx);
     }
-    // A chain of lines on the line where its plane, holding the path's direction at the
-    // start, meets the plane square to it: the same points drawn square (kc-make8).
-    let squared = placed::squared(profile, plane, path, zone)?;
-    let (profile, plane) = match &squared {
-        Some((chain, square)) => (chain, square),
-        None => (profile, plane),
-    };
     // A chain drawn part way along the path, its plane crossing it, is carried back to the
     // start as a region's is (KC-2). One still off the start, or tilted from the path there,
     // is swept from where it lies, as SolidCraft's `sweep_sheet` sweeps it: along a path of

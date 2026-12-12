@@ -99351,3 +99351,71 @@ solidcore bugs: none.
   None removed.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: the pin's D on no legs with a bar to the axis
   (above), not yet in docs/12.
+
+## PF3080 + PF3091 as built (12-06, area-place-tilt-1): tilted and back-facing profiles are carried as the pin carries them
+
+What the pin does. solidcore's `sweep_along_segments` and `sweep_round_closed_segments`
+(`solidcore-sweep` `sweep/segments.rs`, through `walls_along`) carry the profile rigidly from
+where it lies: there is no placement check, so a profile tilted from the path is swept as
+given, not projected square. SolidCraft's `controlled_stations` (`sweep_path.rs`) moves the
+drawn profile by each station's frame times the start frame's inverse (twist and scale about
+the start's tangent), `railed_stations` by the rail frame rigidly, and `crossing_check` refuses
+only a plane holding the path's direction (`|n . t| < 1e-6`). scx now carries the same cases
+the same way:
+
+- **Closed and cornered paths (PF3080, PF3091), `scx_make::sweep::walls`.** `Plan::oblique` is
+  no longer only for open paths: a region tilted from a closed or cornered path is carried
+  from where it lies on the exact walls. An open path's caps lie in the carried plane
+  (`Build::cap`, normal `ex x ey`), not square to the tangent. A region the path carries
+  against its plane's normal (`Plan::crossing < 0`, `along::one_way`'s sign) would get walls
+  facing in; it is swept mirrored (`placed::mirrored`, now shared with `bent`, in the plane
+  turned over, `placed::turned_over`). This is the same point set, decided once, not a retry.
+  On an arc piece, a region's tilted line square to the axis sweeps a plane and one along the
+  axis a cylinder (`tilted_line_wall`, the revolve's snap rules). Other lines keep the exact
+  revolution (`revolved_rim`). A chain's walls keep the revolution (kc-make7/8 unchanged).
+- **Facing back (PF3091), `scx_make::facing_on` / `facing_on_chain`.** A profile square to
+  the path's start but facing back along it is the same points mirrored in its plane turned
+  over. `scx_paths` takes it so before the skin, as the pin's curve sweep takes it from where
+  it lies.
+- **Shape laws (PF3091).** `square_chain` (kc-make8, PF3058) now applies under every shaped
+  frame except `Parallel` (scx-make `sweep_open_joined`, scx-paths `swept`). The twisted strip
+  drawn in the path's plane now turns about the path, as `controlled_stations` turns it.
+- **Rails and Direction kept tilted (PF3091), `scx_paths::Walk::stations`.** A profile not
+  square to the start, under rails or a `Direction` orientation with no twist or end scale,
+  is carried from where it lies (`lawful_tilt`; `r0` taken square to the tangent, as for an
+  oblique plain profile). Its plane must cross the path past `gamma(8)`. Open: tilted twist
+  or scale laws are not ported. The pin turns and sizes about the start's tangent, scx's laws
+  about the plane's normal. These stay `Placement`.
+
+Truth. The B15 ring (`a_profile_off_the_path_in_a_plane_holding_its_direction_still_sweeps`)
+is `88 pi` (Pappus, rectangle of area 4, centroid at radius 11) and `8.008 pi` for the near
+ring. The pin's `sweep_placed` builds the same `88 pi` (276.46015, Arc route). The slanted
+mitre is `16 cos(slant) L`. The upright square drawn flat (0.75 degrees off) is carried tilted,
+`area x L x cos(lean)`: 1696.2663 = 1696.4116 cos(0.01309). That test's truth changed from the
+square-section value, as the pin's map carries it tilted.
+
+Tests: un-ignored `sc_b15_paths::a_profile_off_the_path_in_a_plane_holding_its_direction_still_sweeps`;
+`sc_b16_sweep::{a_slanted_profile_meets_itself_at_every_mitre,
+twist_turns_about_the_path_drawn_in_the_path_s_plane,
+direction_orientation_follows_the_vector_drawn_flat,
+a_rail_along_a_dense_polyline_carries_a_profile_drawn_flat,
+sweep_sheet_along_a_closed_spline_drawn_facing_back}`. Removed: none. scx-make and scx-paths
+pass 1870/1870. The t_rig gate and the boolean corpora pass.
+
+Cost (instructions:u for the op, skip run subtracted, one pinned core, best of 3, release; main
+3ce5ad73ef vs this branch vs the pin's `solidcore_ops::sweep::sweep_placed` with `Follow`):
+
+| case | main | branch | pin |
+| --- | --- | --- | --- |
+| B15 ring (rect 10..12 x 2 round r30) | refused Placement, 0.04M | built, 8 faces, 9.21M | built, 88 pi, 419.87M |
+| slanted mitre (4 x 4 along 20 lines) | refused Placement, 0.26M | built, 82 faces, 5.82M | refused Status(1001), 0.58M |
+
+The pin's own ops refuse the slanted mitre. SolidCraft builds it through its app-side skin
+(`controlled_stations`), which was not measured. No existing case got slower: every route that
+built before takes the same path. The only added work is the `crossing` sign, read from the
+plan's existing loop.
+
+retries: none (the mirror is decided from the first plan's sign). slow-downs: a back-facing
+oblique region builds its first plan for the sign only (`// perf:`). sampled: the
+`lawful_tilt` skin is under the existing `Owed::PathSkin`. pin-shape: none. solidcore bugs:
+none.

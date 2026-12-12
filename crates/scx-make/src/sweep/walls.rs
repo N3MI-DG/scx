@@ -342,6 +342,21 @@ pub(super) fn built(
         doc,
     )
     .map_err(|e| joined.named(e))?;
+    // A region tilted from the path that the path carries against its plane's normal
+    // (PF3080: a profile whose plane holds the path's direction, carried round a closed path
+    // the other way): its walls would face in. The same region mirrored across its plane's
+    // y axis, in the plane with x and z reversed, is the same point set, carried with its
+    // normal, so it is swept instead (decided once: the mirrored plan crosses with it).
+    // perf: the first plan is read only for its sign, its surfaces built for nothing.
+    if let (Profile::Region(region), true) = (profile, plan.oblique && plan.crossing < 0.0) {
+        let mirror = super::placed::mirrored(region, doc.resolution(), |at| {
+            MakeError::Unsupported(Unsupported::Segment(at))
+        })?;
+        let back = super::placed::turned_over(frame)?;
+        // the mirror is built from the loops as stored: the joins go with them
+        let stored = profile.stored_joins(joins);
+        return built(Profile::Region(&mirror), &stored, &back, path, doc);
+    }
     // A pinched region (`Region::with_pinches`, PF1656) along one straight line is the pin's
     // linear sweep (`ops::sweep::sweep_placed`'s `path_as_line` route, `create_linear_sweep`):
     // the extrusion of the region along the frame's z (the start's tangent, `Plan::new`
@@ -798,6 +813,10 @@ struct Plan {
     /// arcs' walls and rims on line pieces are their exact rational forms ([`oblique_wall`]),
     /// every wall on an arc piece the revolution of the segment's form ([`nurbs_rim`]).
     oblique: bool,
+    /// For an oblique section, the sign (`1` or `-1`) of the rate at which every piece carries
+    /// it across its carried plane, against the plane's normal (`along::one_way`); `0` for a
+    /// section square to the path.
+    crossing: f64,
     /// The start's and the end's tangent.
     tangents: [Vec3; 2],
     closed: bool,
@@ -1032,7 +1051,15 @@ impl Plan {
         // piece's axis (`unfolded`, kc-make9). Round a closed path
         // the section closes on itself as the square one does, at a closing corner on the
         // last line's section moved onto the mitre plane.
-        let oblique = open && tilt > G1_TANGENTS;
+        // A region tilted from a path that is closed or has corners (PF3080, PF3091) is carried
+        // the same way, as the pin's `sweep_along_segments` and `sweep_round_closed_segments`
+        // carry a profile from where it lies: its caps (on an open path) lie in its carried
+        // plane ([`Build::cap`]); a smooth open path takes it on the procedural walls first
+        // (module `along`). One carried against its plane's normal is swept mirrored
+        // ([`built`]), so its walls' fronts face out as a square profile's do.
+        let closed = path.is_closed(doc.resolution());
+        let region = matches!(profile, Profile::Region(_));
+        let oblique = tilt > G1_TANGENTS;
         if !(offset <= zone && (tilt <= G1_TANGENTS || oblique)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
         }
@@ -1042,8 +1069,8 @@ impl Plan {
         // its carried plane one way, the start's (which also keeps it off every arc's axis), or
         // an arc piece carrying it both ways revolves it embedded all the same (`unfolded`):
         // decided first, so a plane holding a line piece's direction refuses at once.
+        let mut sign = 0.0;
         if oblique {
-            let mut sign = 0.0;
             for (i, (piece, f, _)) in joints.iter().enumerate() {
                 let place = Place::station(&station(i)?, x, y);
                 let normal = place.ex.cross(place.ey);
@@ -1128,7 +1155,6 @@ impl Plan {
 
         // A closed path closes smoothly or at a corner between two lines, and must bring
         // the profile back to itself.
-        let closed = path.is_closed(doc.resolution());
         let (t_start, t_end) = (first.tangent.as_vec(), last.tangent.as_vec());
         let mut closing: Option<(UnitVec3, f64)> = None;
         if closed {
@@ -1408,7 +1434,8 @@ impl Plan {
                         // the horn torus's wall (`wall` takes it for a circle within the
                         // zone of the axis that is not kept exact), the sliver recorded
                         let form = (s, lp.form(i), Turning::Snapped);
-                        let surface = wall(run, (&place, oblique), ends, t, form, lp.at(i), zone)?;
+                        let how = (&place, oblique, region);
+                        let surface = wall(run, how, ends, t, form, lp.at(i), zone)?;
                         if let Some((r, gap)) = horn_sliver(run, &place, s, &surface) {
                             removed.insert((p, l, i), r);
                             // the wall's rims in its two sections stand off it by `gap`
@@ -1426,7 +1453,8 @@ impl Plan {
                             Turning::No
                         };
                         let form = (s, lp.form(i), turning);
-                        Some(wall(run, (&place, oblique), ends, t, form, lp.at(i), zone)?)
+                        let how = (&place, oblique, region);
+                        Some(wall(run, how, ends, t, form, lp.at(i), zone)?)
                     });
                 }
                 per_loop.push(walls);
@@ -1443,6 +1471,7 @@ impl Plan {
             removed,
             rim_gaps,
             oblique,
+            crossing: sign,
             tangents: [t_start, t_end],
             closed,
             open,
@@ -1541,7 +1570,7 @@ pub(super) fn rail_width(run: Run, a: Point3) -> Option<Bounded> {
 #[allow(clippy::too_many_arguments)]
 fn wall(
     run: Run,
-    (place, oblique): (&Place, bool),
+    (place, oblique, region): (&Place, bool, bool),
     [from, to]: [&Place; 2],
     t: Vec3,
     (s, form, turning): (&Segment, Option<&NurbsCurve<3>>, Turning),
@@ -1566,8 +1595,26 @@ fn wall(
             }
             // A tilted section's segment (kc-make7) is in general skew to the axis: a line
             // sweeps a hyperboloid, an arc a surface no torus; each is the exact revolution
-            // of its form in the section.
-            Run::Arc { foot, axis, .. } => revolved_rim(place, (s, form), at, foot, axis),
+            // of its form in the section. But a line square to the axis sweeps the plane
+            // through it square to the axis, and one along the axis the cylinder about it
+            // (PF3080's rectangle round the ring): the revolve's snap rules, read with the
+            // line's own distance from the axis. A chain's walls keep the revolution, whose
+            // trims its corner joins and measures read (kc-make7, kc-make8).
+            Run::Arc { foot, axis, .. } => match (*s, form, oblique && region) {
+                (Segment::Line { start: a, end: b }, None, true) => {
+                    let out = place.dir((b.y - a.y, a.x - b.x));
+                    match tilted_line_wall(
+                        [place.point(a), place.point(b)],
+                        out,
+                        (foot, axis),
+                        zone,
+                    )? {
+                        Some(w) => Ok(w),
+                        None => revolved_rim(place, (s, form), at, foot, axis),
+                    }
+                }
+                _ => revolved_rim(place, (s, form), at, foot, axis),
+            },
         };
     }
     let frame = |o: Point3, z: Vec3, x: Vec3| {
@@ -1725,6 +1772,56 @@ fn wall(
             }
         }
     }
+}
+
+/// The wall a tilted section's line from `pa` to `pb` (its outward normal in the section
+/// `out`) sweeps about the line through `foot` along the unit `axis`, where it is a kind:
+/// the plane square to the axis through a line whose ends' heights along it agree within
+/// `zone`, its front the side `out` leans to along the axis; the cylinder about the axis
+/// through a line whose ends' distances from it, square to it, agree within `zone`, its
+/// front outward where `out` leans away from the axis. `None` for a skew line (the
+/// revolution's hyperboloid, [`revolved_rim`]) or an `out` square to the axis or the radial.
+fn tilted_line_wall(
+    [pa, pb]: [Point3; 2],
+    out: Vec3,
+    (foot, axis): (Point3, Vec3),
+    zone: f64,
+) -> Result<Option<Surface>, MakeError> {
+    let frame = |o: Point3, z: Vec3, x: Vec3| {
+        Frame::new(o, z, x).ok_or(MakeError::Defect(Defect::PlaneFrame))
+    };
+    let (va, vb) = (pa - foot, pb - foot);
+    let (ha, hb) = (va.dot(axis), vb.dot(axis));
+    let (wa, wb) = (va - axis * ha, vb - axis * hb);
+    let lean = out.dot(axis);
+    if (ha - hb).abs() <= zone && lean != 0.0 {
+        let Some(x) = wa.normalized().or_else(|| wb.normalized()) else {
+            return Ok(None);
+        };
+        return Ok(Some(Surface::Plane(Plane::new(frame(
+            foot + axis * (0.5 * (ha + hb)),
+            axis * lean.signum(),
+            x.as_vec(),
+        )?))));
+    }
+    let (ra, rb) = (wa.length(), wb.length());
+    let Some(radial) = wa.normalized() else {
+        return Ok(None);
+    };
+    let away = out.dot(radial.as_vec());
+    if (wa - wb).length() <= zone && away != 0.0 {
+        let sense = if away > 0.0 {
+            Sense::Forward
+        } else {
+            Sense::Reversed
+        };
+        return Ok(Some(Surface::Cylinder(Cylinder::new(
+            frame(foot + axis * ha, axis, radial.as_vec())?,
+            Length::from_mm(0.5 * (ra + rb)),
+            sense,
+        )?)));
+    }
+    Ok(None)
 }
 
 /// The exact revolution about the line through `foot` along `axis` of segment `s` placed by
@@ -3379,7 +3476,7 @@ impl<'p, 'd> Build<'p, 'd> {
         if seg.is_general()
             || self.form(l, i).is_some()
             || tilted_curve
-            || self.oblique_arc(p)
+            || (self.oblique_arc(p) && matches!(surface, Surface::Procedural(_)))
             || spindle
         {
             return self.general_wall(p, l, i, surface, sides);
@@ -3643,7 +3740,15 @@ impl<'p, 'd> Build<'p, 'd> {
         let k = if end { self.plan.runs.len() } else { 0 };
         let (_, place) = self.section(k)?;
         let [t_start, t_end] = self.plan.tangents;
-        let normal = if end { t_end } else { t_start * -1.0 };
+        // a tilted section's cap lies in its carried plane, which the path crosses with its
+        // normal (`crossing`, made positive by [`built`])
+        let (start_out, end_out) = if self.plan.oblique {
+            let n = place.ex.cross(place.ey);
+            (n * -1.0, n)
+        } else {
+            (t_start * -1.0, t_end)
+        };
+        let normal = if end { end_out } else { start_out };
         let frame =
             Frame::new(place.at, normal, place.ex).ok_or(MakeError::Defect(Defect::PlaneFrame))?;
         let mut loops = Vec::with_capacity(self.plan.loops.len());
