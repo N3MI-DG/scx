@@ -2,9 +2,10 @@
 //! The shell's up-front cavity certificates (`cavity_gone`) past the one-face rod: a cylinder
 //! split into faces (PF3416), a ball and a rod with rounded ends (PF3417), and the room of a
 //! disc whose end walls meet before its radius does (PF3415, PF3418). Every cavity whose
-//! diameter is under the zone is gone with a warning (the owner's 12-12 ruling); from the zone
-//! to two zones it is refused naming the room; a wall that leaves no cavity names the wall at
-//! which it vanishes less two zones, which builds, its volume a closed form.
+//! diameter is under the zone is gone with a warning (the owner's 12-12 ruling); a rod's from
+//! the zone to two zones is refused naming the room, a ball's is built (shell-review-1); a wall
+//! that leaves no cavity names the wall at which it vanishes less two zones, which builds, its
+//! volume a closed form.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -172,55 +173,62 @@ fn a_cylinder_in_two_faces_is_read_as_one_rod() {
 
 /// Row PF3417 (shell-review-3 N3): a ball shelled closed with a wall that leaves its cavity a
 /// diameter under the zone is the ball whole with one `CavityGone` naming its solid region (as
-/// at a wall of its radius), where it was
-/// refused `TopologyChanges`; from the zone to two zones (0.51 to 1 zone of radius; at exactly
-/// half a zone the float of `r - w` decides) the wall is refused naming the room
-/// `r - 2 zone` (no cavity is removed there, 12-10 (e)), and the room builds.
+/// at a wall of its radius), where it was refused `TopologyChanges`. At or above the zone
+/// (0.51 to 1 zone of radius, and 2; at exactly half a zone the float of `r - w` decides) the
+/// cavity is built, as main builds it (shell-review-1 FIX 1, 12-10 (e): nothing at or above
+/// the resolution is removed): two faces, the solid's two shells, Full clean, the volume the
+/// closed form `4/3 pi (r^3 - (r - w)^3)`, with either join, at the origin and far off.
 #[test]
 fn a_ball_s_cavity_under_the_zone_is_gone() {
-    for (c, r) in [([0.0; 3], 10.0), ([400.0, 3.0, -77.0], 0.37)] {
+    for (c, r) in [
+        ([0.0; 3], 10.0),
+        ([400.0, 3.0, -77.0], 0.37),
+        ([1000.0, -700.0, 300.0], 0.37),
+    ] {
         let ball = sphere(c, r);
         let zone = ball.resolution().zone().mm();
-        let face = first(&ball, |s| matches!(s, Surface::Sphere(_)));
         let region = ball.regions().find(|g| g.is_solid()).unwrap().id();
         for k in [0.0, 0.3, 0.49] {
-            let case = format!("ball r {r}, cavity {k} zone");
+            let case = format!("ball r {r} at {c:?}, cavity {k} zone");
             let warning = Warning {
                 entity: Entity::Region(region),
                 kind: WarningKind::CavityGone,
             };
-            gone(&case, &ball, &[], r - k * zone, Join::Extend, &[warning]);
-            gone(
-                &format!("{case}, round"),
-                &ball,
-                &[],
-                r - k * zone,
-                Join::Round,
-                &[warning],
-            );
+            for join in [Join::Extend, Join::Round] {
+                gone(
+                    &format!("{case}, {join:?}"),
+                    &ball,
+                    &[],
+                    r - k * zone,
+                    join,
+                    &[warning],
+                );
+            }
         }
-        for k in [0.51, 0.75, 0.99] {
-            let case = format!("ball r {r}, cavity {k} zone");
-            refused(
-                &case,
-                &ball,
-                &[],
-                r - k * zone,
-                Join::Extend,
-                Some(face),
-                r - 2.0 * zone,
-            );
+        for k in [0.51, 0.75, 0.99, 2.0] {
+            let w = r - k * zone;
+            let left = r - w;
+            let want = 4.0 / 3.0 * PI * (r * r * r - left * left * left);
+            for join in [Join::Extend, Join::Round] {
+                let case = format!("ball r {r} at {c:?}, cavity {k} zone, {join:?}");
+                let done =
+                    shell_by(&ball, &[], w, join).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                assert!(
+                    done.report.warnings.is_empty(),
+                    "{case}: {:?}",
+                    done.report.warnings
+                );
+                sound(&case, &done.body);
+                assert_eq!(done.body.faces().count(), 2, "{case}: the cavity's sphere");
+                let solid = done.body.regions().find(|g| g.is_solid()).unwrap();
+                assert_eq!(solid.shells().count(), 2, "{case}: the cavity's shell");
+                assert!(
+                    rel(vol(&done.body), want) < 1e-12,
+                    "{case}: {} vs {want}",
+                    vol(&done.body)
+                );
+            }
         }
-        let w = r - 2.0 * zone;
-        let done = shell_by(&ball, &[], w, Join::Extend)
-            .unwrap_or_else(|e| panic!("ball r {r} room: {e:?}"));
-        assert!(done.report.warnings.is_empty());
-        sound(&format!("ball r {r} room"), &done.body);
-        assert_eq!(
-            done.body.faces().count(),
-            2,
-            "ball r {r} room: the cavity's sphere"
-        );
     }
 }
 

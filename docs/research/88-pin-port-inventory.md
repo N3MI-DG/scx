@@ -96831,9 +96831,9 @@ pieces, over the zone), so these walls, under the resolution, were built with no
   decide (`LoopsCross`).
 - **a ball** (PF3417): every face on one sphere, material inside, closed. The cavity is the ball
   of radius r - |t|: a diameter under the zone is gone (`CavityGone` on the solid region, as
-  main already names it at a wall of the radius); from the zone
-  to two zones the wall is refused naming the room r - 2 zone (no cavity is removed at or above
-  the zone). Before: `TopologyChanges`.
+  main already names it at a wall of the radius); at or above the zone across it is left to the
+  offset, which builds it as main does (no band for the ball: shell-review-1 FIX 1). Before:
+  `TopologyChanges` under half a zone of radius.
 - **a rod with rounded ends** (PF3417): where the wall drops rounds from the cavity's source
   (`crate::drop`), `hollow_dropped` decides on the source (the sharp rod), answering for the body.
   The deletion is shared with the source's offset (no second delete). Before: `ClosesBand` under
@@ -96857,9 +96857,12 @@ Disc r 1, h 0.5 (truth and pin):
 | open, room 0.49998 | - | builds, exact (pi (1-w)^2 (0.5-w)) | refused (needs 0.50003) |
 | open, w 0.5 - 0.4 zone | not probed | gone, ShellWallsMeet on the top | refused (WallLeavesNoRoom) |
 
-Ball r 10 at the origin and r 0.37 at (400, 3, -77), closed: pin refuses `WallLeavesNoRoom` for
-every wall from r - 2 zone to r - 0.3 zone (its 5 tol margin). scx: under the zone gone, the band
-refused naming r - 2 zone, the room builds (two faces).
+Ball r 10 at the origin and r 0.37 at (400, 3, -77) and (1000, -700, 300), closed: pin refuses
+`WallLeavesNoRoom` for every wall from r - 2 zone to r - 0.3 zone (its 5 tol margin). scx: under
+the zone gone; at 0.51 / 0.75 / 0.99 / 2 zone of radius built, Extend and Round, as on main (two
+faces, two shells, Full clean, the closed form 4/3 pi (r^3 - (r-w)^3)). A first cut refused
+0.51-0.99 zone naming the room r - 2 zone; shell-review-1 FIX 1 found main builds those, so the
+ball's band arm was removed.
 
 Tests: `scx-offset` `shell_cavity_certs::{a_cylinder_in_two_faces_is_read_as_one_rod,
 a_ball_s_cavity_under_the_zone_is_gone, a_rounded_rod_s_cavity_under_the_zone_is_gone,

@@ -1217,8 +1217,11 @@ pub(crate) fn decided(
 /// centre, exactly), holding the material inside, none open: the body is the ball, and the
 /// cavity of either join the ball of radius `r - |t|`. Its diameter under the zone is gone
 /// ([`RodCavity::Flat`]: the solid region named, as where the walls meet at its centre);
-/// from the zone to two zones it is refused naming the room, as for the rod's band (measured:
-/// `TopologyChanges` there, its moved sphere within the Boolean's tolerance of a point).
+/// at or above the zone across it is left to the offset (`None`), with no band: the cavity's
+/// sphere stands clear of every other surface, and the offset builds it exactly from half a
+/// zone of radius on (shell-review-1: two faces, two shells, Full clean, the closed-form
+/// volume, at the origin and far off). Where the cavity vanishes (`r - |t|` negative) it is
+/// left to the offset as before.
 pub(crate) fn cavity_gone(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -1231,22 +1234,12 @@ pub(crate) fn cavity_gone(
     let zone = body.resolution().zone().mm();
     let xsect = body.resolution().xsect().mm();
     let w = t.abs();
-    if let Some((face, r)) = ball(body, opened) {
+    if let Some(r) = ball(body, opened) {
         let left = r - w;
-        // the cavity's diameter `2 left` under the zone, exact as the rod's (Sterbenz)
-        return if left < 0.0 {
-            None
-        } else if 2.0 * left < zone {
-            // closed, so the solid region is named, as where a ball's walls meet at its centre
-            Some(RodCavity::Flat)
-        } else if left <= 0.5 * xsect {
-            Some(RodCavity::Room {
-                face: Some(face),
-                at: r,
-            })
-        } else {
-            None
-        };
+        // the cavity's diameter `2 left` under the zone, exact as the rod's (Sterbenz); at or
+        // above it the offset builds the cavity's sphere (no band for the ball, shell-review-1);
+        // closed, so the solid region is named, as where a ball's walls meet at its centre
+        return (left >= 0.0 && 2.0 * left < zone).then_some(RodCavity::Flat);
     }
     let (walls, c) = rod(body, opened)?;
     let face = *walls.first()?;
@@ -1352,14 +1345,14 @@ fn rod(body: &Brep, opened: &BTreeSet<FaceId>) -> Option<(Vec<FaceId>, scx_surfa
         .then_some((walls, c))
 }
 
-/// The first face of `body` and the sphere's radius where every face is on one sphere (equal
-/// radii and one centre, exactly), holding the material inside, none open: the body is the
-/// ball (the ball certificate of [`cavity_gone`]).
-fn ball(body: &Brep, opened: &BTreeSet<FaceId>) -> Option<(FaceId, f64)> {
+/// The sphere's radius where every face of `body` is on one sphere (equal radii and one
+/// centre, exactly), holding the material inside, none open: the body is the ball (the ball
+/// certificate of [`cavity_gone`]).
+fn ball(body: &Brep, opened: &BTreeSet<FaceId>) -> Option<f64> {
     if !opened.is_empty() {
         return None;
     }
-    let mut first: Option<(FaceId, &scx_surface::Sphere)> = None;
+    let mut first: Option<&scx_surface::Sphere> = None;
     for f in body.faces() {
         let Surface::Sphere(s) = f.surface() else {
             return None;
@@ -1368,15 +1361,15 @@ fn ball(body: &Brep, opened: &BTreeSet<FaceId>) -> Option<(FaceId, f64)> {
             return None;
         }
         match first {
-            None => first = Some((f.id(), s)),
-            Some((_, a)) => {
+            None => first = Some(s),
+            Some(a) => {
                 if a.radius() != s.radius() || a.frame().origin() != s.frame().origin() {
                     return None;
                 }
             }
         }
     }
-    first.map(|(f, s)| (f, s.radius().mm()))
+    first.map(|s| s.radius().mm())
 }
 
 /// For a rod whose two plane faces are square to its axis (one at each end), the cavity's
@@ -1489,12 +1482,12 @@ pub(crate) enum RodCavity {
     /// is open (rows PF3129, PF3418): a rod with square ends whose end walls just meet (the
     /// cavity a disc thinner than the zone), or a ball's cavity under the zone across (PF3417).
     Flat,
-    /// Refused naming the room ([`room`]) of the wall `at` which the cavity vanishes (mm): a
-    /// cavity from the zone to two zones across, which stays but is not built (`at` the
+    /// Refused naming the room ([`room`]) of the wall `at` which a rod's cavity vanishes (mm):
+    /// a cavity from the zone to two zones across, which stays but is not built (`at` the
     /// radius, or the end walls' meeting where that comes first), or no cavity at all (a wall
     /// past the radius or past where the end walls meet, PF3415, PF3418). `face` is the face
-    /// whose collapse sets `at` (the rod's wall, the ball's face), `None` where the end walls'
-    /// meeting does, as for a convex body of planes.
+    /// whose collapse sets `at` (the rod's wall), `None` where the end walls' meeting does, as
+    /// for a convex body of planes. Never a ball's (shell-review-1).
     Room {
         /// The face whose collapse sets `at`.
         face: Option<FaceId>,
