@@ -1622,6 +1622,8 @@ fn pair<'b>(
                 0.0,
                 reach,
                 &banded_trims,
+                budget,
+                stop,
             ) else {
                 continue;
             };
@@ -4279,9 +4281,11 @@ impl Pair<'_> {
         Ok(best)
     }
 
-    /// What the geometry at each shared corner proves (`corner`), found once.
+    /// What the geometry at each shared corner proves (`corner`), found once; the proofs'
+    /// work is charged to `budget` the once they run, and a corner whose proof `stop` or
+    /// the budget cut short is open (row `PF3380`).
     #[cold]
-    fn locals(&self) -> &[Local] {
+    fn locals(&self, budget: &mut Budget, stop: &Stop) -> &[Local] {
         self.locals.get_or_init(|| {
             let (Some(ba), Some(bb)) = (self.bounds.first(), self.bounds.get(1)) else {
                 return Vec::new();
@@ -4301,6 +4305,8 @@ impl Pair<'_> {
                         self.claim,
                         self.runs.get(i).copied().unwrap_or(0.0),
                         &self.trims,
+                        budget,
+                        stop,
                     )
                 })
                 .collect()
@@ -4393,7 +4399,7 @@ impl Pair<'_> {
     /// `v.lo - claim` is past the allowance only where its score is past `C + allowed`, more
     /// than `H`, which no point of the piece scores. So the cut's bracket straddles the
     /// allowance whatever its length: its certificate's width, not the piece's, holds it.
-    fn futile(&self, items: &[Item<'_>], pc: &Piece) -> bool {
+    fn futile(&self, items: &[Item<'_>], pc: &Piece, budget: &mut Budget, stop: &Stop) -> bool {
         let (Some(h), Some(it)) = (pc.edges, items.get(pc.item)) else {
             return false;
         };
@@ -4424,7 +4430,7 @@ impl Pair<'_> {
                     .is_none_or(|r| (d + c) * (1.0 - 4.0 * f64::EPSILON) > r)
         });
         corners
-            && self.locals().iter().all(|l| match *l {
+            && self.locals(budget, stop).iter().all(|l| match *l {
                 Local::Ball { at, r, .. } => {
                     (box_lower(at, &bx) + c) * (1.0 - 4.0 * f64::EPSILON) > r
                 }
@@ -4509,7 +4515,7 @@ impl Pair<'_> {
             // Inside a ball where the faces are proved to meet only near the corner, every
             // true crossing point scores at most the inner disc's bound (`corner`).
             if upper > self.allowed && matches!(it.target, Target::Both) && claim > 0.0 {
-                for l in self.locals() {
+                for l in self.locals(budget, stop) {
                     if let Local::Ball { at, r, inner } = *l
                         && box_far(at, &bx) + c <= r
                     {
@@ -4975,7 +4981,7 @@ impl Pair<'_> {
             // past its edges' distance is not cut (row PF2747): its cuts all straddle the
             // allowance, and a tangent contact along a boss's top (`pf2747_a`) cut them with
             // an edge distance each for more than 20 minutes; set aside, the check takes 11 s.
-            if self.futile(items, &pc) {
+            if self.futile(items, &pc, budget, stop) {
                 if aside.as_ref().is_none_or(|a| pc.upper > a.upper) {
                     aside = Some(pc);
                 }
@@ -7168,7 +7174,7 @@ mod tests {
             panic!("P's piece")
         };
         assert!(
-            pair.futile(&items, &pp),
+            pair.futile(&items, &pp, &mut budget, &stop),
             "P is set aside: upper {}",
             pp.upper
         );

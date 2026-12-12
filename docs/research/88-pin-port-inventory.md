@@ -96112,6 +96112,52 @@ slope `a`, its end rim's lowest point `d` under the top (PF3336's probe).
   45,892,934. Branch within noise of main (the record is one pass over the edge touches); no refused case
   reaches the new code.
 
+## PF3426 and PF3380 as built (12-06, check-budget-1): the check's work is charged to its caller
+
+`scx_check::check` and the other public entries that take a `Cx` (`faces_cross*`, `loops_cross`,
+`gaps`, `edge_gaps`, `shapes`, `tube_clearance`, `vertex_clearance`, `check_proved`, `check_since`,
+`check_edit`) still run on a fresh budget of `cx`'s settings, and now note what they charged on
+`cx.scratch` (`Scratch::note_charged`) however they end, as an operation does. A caller metering its
+budget across the check (`Cx::metered`, `PlainCx::metered`) is charged the check's work; before, the
+save's Full check on the Fuselage record reported 0 charged. `scx-step`'s import charged the check's
+`spent` a second time after metering it; that extra charge is gone (same total as before).
+
+The shared corners' pole reads (`corner::pole_read_by` per cell, `run_end_past` per piece,
+`rest_read` per cell, `line_secant` per piece; PF3380's unpolled loops) now take the pair's budget
+and stop: one unit a cell or piece (the check's per-piece unit, PF1434), and a stop set or the
+budget spent ends the read. A pole read cut short leaves the corner open (`Local::Open`), so the
+pair is undecided or the check is cancelled at the next poll, never decided clean; an end line's
+secant cut short is not used, as where it is not proved. `Pair::locals` (cached) charges on its
+one fill. `fold::run` already polls once and charges per control point per face; its per-face work
+is linear in the net, so it is left.
+
+No new constant; no retries; the check's verdicts are unchanged under the default budget.
+
+Measured (instructions:u, release `scx-check` test binary, `check_record::full_check_of_record`
+with the save's settings, `with_budget(1 << 30)`, `Proofs::Defer`; one pinned P-core per record,
+one run each, whole test):
+
+| record | faces | work charged to the caller, main -> branch | spent | main | branch | change |
+|---|---|---|---|---|---|---|
+| Fuselage | 951 | 0 -> 112,864,261 | 112,864,261 | 3607.9G | 3587.5G | -0.6% (noise) |
+| Canopy | 105 | 0 -> 12,505,133 | 12,505,133 | 780.8G | 782.3G | +0.2% (noise) |
+| SweepHatch | 216 | 0 -> 13,446,155 | 13,446,155 | 575.2G | 577.1G | +0.3% (noise) |
+| TvcMountC | 146 | 0 -> 6,393,971 | 6,393,971 | 253.6G | 254.5G | +0.4% (noise) |
+
+Findings and undecided are the same on both (Fuselage 0/43, Canopy 0/1, SweepHatch 0/0,
+TvcMountC 1/1), and `spent` is unchanged: no pair of these four records reaches a pole read.
+The pin has no face-pair cross check and cannot read SCXB records, so there is no pin number.
+The units stay coarse (Fuselage about 32k instructions a unit): the pair internals that
+dominate (band `laid_along`, `whole_and_middle`) charge by piece, not by enclosure; a finer
+unit is not this row (no new constant).
+
+Tests: `scx-check` `check_budget::the_check_notes_its_work_and_a_metered_caller_is_charged_it`,
+`check_budget::a_budget_short_of_the_check_is_out_of_budget_never_clean`,
+`check_budget::a_stop_set_while_the_check_runs_cancels_it` (record `loft_tangent_tip`, whose pole
+corners take the pole reads); `cross::corner::tests::a_sphere_octant_s_pole_is_read_over_its_band`
+gains a no-budget and a set-stop read, both open. Removed: none.
+
+retries: none. slow-downs: none (noise, above). sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF3385 thin-res-5 as built (12-12): a straight contact's wall read at its ends too
 
 PF3385 (thin-res-4's suggested row): a block 20 x 20 x 10 less a rod r 2, 10 long, tilted so its top ruling runs
