@@ -96546,3 +96546,45 @@ gone; neither generation past the cap); the existing
 
 retries: none. slow-downs: none measured (memory: up to two generations of `1 << 14` tables
 a surface, against one of `1 << 11`). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3444 as built (12-06, groove-rec-1)
+
+The screwed disc touching a groove (`screw_boolean.rs`,
+`a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact`) kept one PF3279 corner reading
+at wall 0.5 with a `Collapsed` record (area 28.56 mm^2, bound 2.9e-4 mm^3) and a FeatureRemoved
+warning, on a body main builds the same.
+
+**The geometry.** The reading is side A's (the cut's) exact edge from the corner
+`(4.5, 7.79, 0.583)` on the sector's end face, where the groove's corner helix (r = 9, top wall)
+ends. The disc's sweep's section on that face is the lens `|z - z_top| <= lead delta(r) / 2 pi`,
+`r >= 9`. Exactly, it meets the edge only at the corner, tangent to it there. The fitted sweep
+crosses the edge `1.66e-5` from the corner, with the corner `1.33e-7` off the sweep face. That
+face records an accuracy of `4.393661e-6` (its pcurve bound near the piece), and the edge and
+the vertex record none. Instrumented, the piece from the crossing to the corner is proved within
+`4.3937e-6` (the face's accuracy near it plus `4.26e-14` rounding). So the crossing is the
+fitted walls' own disagreement, inside what the inputs cannot tell apart: an exact touch by the
+coordinator's 12-12 "inside the coincidence" ruling. Nothing is removed. Wall -0.5, the mirror
+case, reads nothing at all.
+
+**The change** (`points.rs`, `build.rs`). Where `face_touch_of_vertex` reads a crossing as the
+corner, `own_accuracies` gives what the operands cannot tell apart on that piece: the larger of
+the edge's and the vertex's recorded accuracies, plus the face's `accuracy_near` over the box
+within the piece's proved length of the crossing, plus the rounding of copies at the
+operation's size. It is not the coincidence reach, which is at least the resolution. The same
+piece proof (`piece_near`) runs at that reach. If it holds, the reading stands (the crossing is
+the corner's), but `VertexTouch::removes` is false, so no record or warning is written. If it
+fails, the record and warning stay as before. The route is decided by one proof up front, with
+no fallback.
+
+**The rod readings are unchanged.** Every rod reading in `rod_into_thread.rs` has own reach
+`2.1e-14..2.2e-14` against gaps of 1e-11 and 1e-10. Each piece fails the tight proof, so they
+still record, as thin-res-6 requires: dips past the inputs' accuracies warn.
+
+**Tests.** Changed: `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact` now
+expects no collapsed record and no warning at both walls (the wall 0.5 allowance is gone). The
+screw_boolean and rod_into_thread groups (31 tests) pass. No test removed. The pin case is
+#23768 (the pin refuses both walls), and its test was ported earlier. No test-gaps line.
+
+Check lines: retries: none. sampled: none. solidcore bugs: none. pin-shape: none. slow-downs:
+where a reading fires (only where the PF3279 read already holds), one `accuracy_near` pass over
+the face's uses and one more `piece_near` proof at the tighter reach. Measured below.
