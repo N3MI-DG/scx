@@ -93489,3 +93489,11 @@ reads `gap` as a `Bracket`. No test removed.
 
 retries: none (each refinement step is decided by the certified gap, ruling 12-12 (a); the corner skip is decided up
 front from the chain). sampled: none. solidcore bugs: none.
+
+**Costs** (instructions:u, one core, best of 3, test profile with debug assertions on, the whole test
+`two_cylinders_joined_by_a_blend_stitch_to_one_solid`: two cylinders, the blend, the stitch and the checks): base
+(area-tube-bridge-2's scx-surfacing) 394.90G, this branch 394.33G (-0.14%). The rounds no longer build a sheet each, the
+read is now two-sided (more gap searches); together a wash. The pin's blend+stitch op stays 13.43G (from the
+area-tube-bridge-2 measure, the pin unchanged): still about 28x, SD393, most of it scx-stitch `edges::tightened`.
+Corner chains (the two bridge.rs tests) no longer refine to 401 stations (they stop at the caller's count).
+slow-downs: none measured over the base; SD393 stands.
