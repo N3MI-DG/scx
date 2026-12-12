@@ -831,6 +831,45 @@ fn rig_307_touch_line_copies_open_as_edges_of_four_fins() {
     );
 }
 
+/// PF3419: rig 3437 joins a whole ring (major radius 200, the 30 profile circle revolved
+/// about y) to a 300 extrusion of the same circle, whose start rim is the ring's seam
+/// meridian. The sections run along the seam within the coincidence before they leave it, and
+/// stage 2 reads each run as one touch, leaving a piece open beside the seam. A seam bounds
+/// no material (the pin's `runs_along_seam`), so the piece ends where it leaves the seam, a
+/// point of its own there (`edge_end`); it was refused as thinner than the resolution. The
+/// closed form is 4127166.2170418; the pin refuses the join (`Status(1001)`, its own
+/// known-failing case, docs/12 `ring-joined-on-its-seam-refused`).
+#[test]
+fn rig_3437_ring_joined_on_its_seam_builds_the_closed_form() {
+    let path = crate::pin_cases::kernel_cases()
+        .join("booleans/3437-revolved-ring-and-extruded-profile.json");
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let doc = Document::default();
+    let made = |i: usize, ins: &[Operand<'_>]| {
+        let mut got = call(
+            case["calls"][i]["op"].as_str().unwrap(),
+            &case["calls"][i]["params"],
+            ins,
+            &doc,
+        )
+        .unwrap_or_else(|l| panic!("call {i} builds: {}", land_text(&l)));
+        assert_eq!(got.len(), 1, "call {i}: one body");
+        got.remove(0)
+    };
+    let (ring, bar) = (made(0, &[]), made(1, &[]));
+    let joined = made(2, &[Operand::built(&bar), Operand::built(&ring)]);
+    assert_eq!(
+        joined.faces().count(),
+        3,
+        "the ring, the bar's wall and its far cap"
+    );
+    assert_eq!(joined.regions().filter(|r| r.is_solid()).count(), 1);
+    let v = scx_volume(&joined).unwrap();
+    assert!((v - 4_127_166.217_041_8).abs() <= 1e-7 * v, "{v}");
+    let verdict = checked(&joined, &doc);
+    assert!(matches!(verdict, Verdict::Clean), "{verdict:?}");
+}
+
 /// PF1501: the rounded corner of 07-fillets/021 (r5, r3, r2 in turn on recorded `b12`) is
 /// checked whole. Its blend faces are procedural; the general intersector, which refused
 /// every one, is now asked about a blend face as its exact net, except on pairs that share

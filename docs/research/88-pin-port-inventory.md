@@ -96112,6 +96112,42 @@ slope `a`, its end rim's lowest point `d` under the top (PF3336's probe).
   45,892,934. Branch within noise of main (the record is one pass over the edge touches); no refused case
   reaches the new code.
 
+## PF3419 seam-sliver-1 as built (12-12): a section along a seam ends where it leaves it
+
+Rig `booleans/3437-revolved-ring-and-extruded-profile` #2 (a whole ring joined to a 300 extrusion of its own profile
+circle, the extrusion's start rim on the ring's seam meridian) was refused `ThinnerThanResolution` by
+`faceface::seam_sliver` (PF1115), not by weld/classify as thin-res-3 recorded.
+
+- **Cause.** `seam_sliver` refused a kept piece left open beside a seam edge whose stretch from a tangent merged
+  point to the open end's foot is proved within the coincidence of the other surface, reading the strip between the
+  section and the seam as a sliver no body of the resolution holds. A seam bounds no material (the pin's
+  docs/booleans.md "Seams and poles"; `runs_along_seam`, proto_topology/p3.rs): the face goes on across it, so there
+  is no sliver; the section runs along the seam and ends where it leaves it, known to its own tolerance.
+- **Fix.** `seam_sliver` and its refusal arm removed. The open end goes on to `edge_end` (PF1124), which already
+  takes a seam as the boundary edge `E`: it proves `E`'s stretch from the merged point to the end within the
+  coincidence (`curve_surface_gap`, never sampled), makes the end a point of its own on the seam and pushes the
+  stretch as a lying span, so the seam stands for the run, the pin's route. Nothing new is read: the arm only
+  stops refusing where `edge_end` was already the next step.
+- **Results.** Rig 3437 #2: refused -> built truth (one solid, 3 faces, 7 edges, volume 4127166.2170418482 vs the
+  closed form 4127166.2170418; Full check clean). The pin refuses this case (`Status(1001)`, in its
+  `kernel_cases_known_failing`; the handoff's "pin builds it" was wrong): docs/12 `ring-joined-on-its-seam-refused`.
+  The pin's #25023 notch test (`a_notch_whose_wall_passes_a_torus_s_seam_within_the_tolerance_is_cut`, d = 1e-6 and
+  5e-6, both sides): refused -> the closed form 12.789677117, 3 faces, contract clean, as the pin asserts; pin rows
+  pt-15d8cd4e, 5edef9bf, 60e1c85b, e7612953 refused -> built. The bless also moved pt-233acf00, 601b3b67,
+  ade27c58, d3bc42d0 (refused -> built, pin=built): stale on main from PF3319 thin-res-3 (parallel holes, its
+  "should now build, not re-blessed" line), not this change.
+- **Tests.** `seam_hair::a_notch_whose_wall_crosses_a_torus_seam_within_the_reach_is_cut` (renamed from
+  `..._is_thinner_than_the_resolution`, which pinned the PF1115 refusal; now the pin test's closed form, ported);
+  new `scx-difftest t_rig::rig_3437_ring_joined_on_its_seam_builds_the_closed_form`. No test removed.
+- **docs/12.** `thin-lens-intersection-empty`'s PF1115 line: not this class (scx and pin both build the closed
+  form). New `ring-joined-on-its-seam-refused`.
+- **Cost.** The pin: op alone on 3437 #2, release probe, instructions:u on one core of the main box (cpu_core),
+  best of 3, run with the op minus operands only: 3.6075G - 1.2922G = 2.32G to its refusal. scx: op alone, the
+  test profile (debug assertions on), one core, best of 3: 27.719G - 0.0036G = 27.7G to the built body (not
+  measured with debug assertions off). The whole new test with its volume and Full check: 52.4G. The built
+  body's record is 2.56 MB (`rig: saves`). The pin builds nothing to compare against; main refused.
+- retries: none. slow-downs: refused cases now run on to a build (3437 #2, the four notch calls). sampled: none.
+  solidcore bugs: `ring-joined-on-its-seam-refused` (new). pin-shape: none.
 ## PF3426 and PF3380 as built (12-06, check-budget-1): the check's work is charged to its caller
 
 `scx_check::check` and the other public entries that take a `Cx` (`faces_cross*`, `loops_cross`,
