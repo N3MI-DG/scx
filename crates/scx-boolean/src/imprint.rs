@@ -377,6 +377,44 @@ pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
     })
 }
 
+/// The record of a piece `shape` of an operand edge recorded `had`, from `ends[0]` to
+/// `ends[1]` in `draft`: `had`, raised where an end stands off the piece's curve past the
+/// zone (PF3538). An edge cut at a merged point ends at that point's vertex, and its pcurves
+/// run to it, so where the point stands off the curve (a closed crevice's mouth line ending
+/// on a face's boundary edge, the zone off it by construction) the edge lies no nearer its
+/// faces than that: it records the distance plus the meeting points' rounding (as
+/// [`Build::vertices`] reads it), `Measured`, as the vertex does. Within the zone the piece
+/// keeps `had` (a cut at an ordinary crossing, its point on the curve to rounding).
+///
+/// Its work is two curve points per piece of a cut edge.
+fn reaching(
+    draft: &Draft,
+    had: Option<&Arc<Recorded>>,
+    shape: &EdgeShape,
+    ends: [VertexId; 2],
+    zone: f64,
+) -> Option<Arc<Recorded>> {
+    let EdgeShape::Curve { curve, interval } = shape else {
+        return had.cloned();
+    };
+    let mut need = 0.0_f64;
+    for (v, t) in ends.into_iter().zip([interval.min(), interval.max()]) {
+        let Some(p) = draft.vertex(v).map(scx_brep::Vertex::point) else {
+            continue;
+        };
+        let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+        need = need.max(p.distance(curve.point(t)) + gamma(64) * size);
+    }
+    let kept = had.map_or(0.0, |r| r.acc.length().mm());
+    if !(need > zone && need > kept) {
+        return had.cloned();
+    }
+    let basis = had.map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
+    Accuracy::new(Length::from_mm(need))
+        .map(|acc| Arc::new(Recorded { acc, basis }))
+        .or_else(|| had.cloned())
+}
+
 /// The `Certified` record of `cert`.
 ///
 /// # Errors
@@ -654,6 +692,7 @@ impl Build<'_> {
     /// Writes `a`'s pieces and copies `b`'s, after the shared pieces are known.
     fn write_edges(&mut self, side: Side, shared: &Shared) -> Result<(), BooleanError> {
         let one = Side::B.operand();
+        let zone = self.doc.resolution().zone().mm();
         let body = self.ops.of(side);
         for edge in body.edges() {
             let id = edge.id();
@@ -674,18 +713,23 @@ impl Build<'_> {
                     Side::A if k == 0 => {
                         p.edge = id;
                         if p.t.is_some() && p.t != interval_of(g) {
+                            let accuracy =
+                                reaching(&self.draft, g.accuracy.as_ref(), &shape, p.ends, zone);
                             let e = self
                                 .draft
                                 .edge_mut(id)
                                 .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
                             e.shape = shape;
                             e.ends = p.ends;
+                            e.accuracy = accuracy;
                             self.made.push(id);
                         }
                     }
                     Side::A => {
+                        let accuracy =
+                            reaching(&self.draft, g.accuracy.as_ref(), &shape, p.ends, zone);
                         let mut e = EdgeGeom::new(shape, p.ends);
-                        e.accuracy.clone_from(&g.accuracy);
+                        e.accuracy = accuracy;
                         p.edge = self.draft.add_edge(e).map_err(draft_defect)?;
                         self.draft
                             .derive(p.edge, Origin::Edge(id))
@@ -699,8 +743,10 @@ impl Build<'_> {
                             p.shared = true;
                             self.draft.coincident(one, id, onto).map_err(draft_defect)?;
                         } else {
+                            let accuracy =
+                                reaching(&self.draft, g.accuracy.as_ref(), &shape, p.ends, zone);
                             let mut e = EdgeGeom::new(shape, p.ends);
-                            e.accuracy.clone_from(&g.accuracy);
+                            e.accuracy = accuracy;
                             p.edge = self.draft.add_edge(e).map_err(draft_defect)?;
                             self.draft
                                 .derive(p.edge, Origin::Operand(one, Entity::Edge(id)))
@@ -856,6 +902,16 @@ impl Build<'_> {
                     Some(owing(net, Some(&wide)))
                 };
             }
+            // A section ending at a merged point that stands off it (a mouth line's end on a
+            // face beside the crevice's plane, the zone off it by construction) records that
+            // distance as a cut operand edge does (PF3538).
+            geom.accuracy = reaching(
+                &self.draft,
+                geom.accuracy.as_ref(),
+                &geom.shape,
+                geom.ends,
+                self.doc.resolution().zone().mm(),
+            );
             let e = self.draft.add_edge(geom).map_err(draft_defect)?;
             self.draft
                 .derive(e, Origin::Face(fa))

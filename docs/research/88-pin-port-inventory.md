@@ -98205,6 +98205,292 @@ the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
+## PF3407 as built (12-12, crevice-join-1): a union re-reads an operand's own crevice line
+
+crevice-review-1 (c): a four-fin crevice line already inside an operand was no pair of a later
+union, so `(p1 u p2) u block` kept the edge of four fins (one solid, Full failing, no warning)
+where `block, p1, p2` closed the crevice; the same for pin-on-block1 u pin-on-block2, then a
+bridge. The answer hung on the order the solids came in (SolidCraft's pattern-then-join, and
+`boolean_all`'s balanced fold, which unites the pins first).
+
+Fix (`rejoin`, called by `boolean_with` and `proved_with` for a union). An operand with an edge
+of four fins on a crevice pair (plane and cylinder, or two cylinders) whose fins bound two solid
+regions, where the other operand's box meets at least two such regions, is taken apart into its
+solid regions (`stop::without`; only lines and points join two solid regions of one body), and
+the union is asked a part at a time: the rest of that operand, the other operand, then the
+other parts by region id. Each line is then a pair of two operands again and PF3356's
+`sole_links` decides it on what the union has joined so far: one connectivity rule, no second
+decision. Steps are plain unions (no part is taken apart again). Lineage: the steps' changes
+composed with `Changes::then`; a part of operand 0 taken as a step's operand 1 has its entities
+read as operand 0's own (its ids are operand 0's), so a kept face of that part shows as removed
+and re-made from itself rather than kept under its id. `boolean_proved` gives an empty crossing
+proof on this route (the steps' bodies are built on the way). Warnings and raises of every step
+are carried; their entity ids are each step's body's.
+
+Not a retry: the route is chosen up front from the operand's topology and boxes, before any
+stage runs. Limits (open): of three or more solids joined only by lines, a line whose sides only a
+later part joins is read before that part comes and stays; an operand whose four-fin line lies
+inside one solid region (bodies built before this) is not taken apart.
+
+Tests (scx-boolean tests/line_join.rs): `pins_united_first_then_their_block_close_the_crevice_in_every_order`
+(g -5e-6, 0, 5e-6; blk p1 p2, (p1 u p2) u blk, blk u (p1 u p2), p2 p1 blk: one solid, Full clean,
+closed records, volume within [exact, exact + bound]; p1 u p2 alone D5),
+`a_bridge_under_two_pinned_blocks_closes_their_pins_crevice` (both orders equal the bridge-first
+body's volume to 1e-9), `a_block_on_one_of_two_pins_keeps_their_line` (the route taken, no join:
+D5 stays in both orders). The first two fail without the route. No test removed; scx-boolean's
+1190 tests pass.
+
+Costs (instructions:u, op only = the last union, run minus load, best of 3, one pinned core,
+main box; scx test binaries with debug assertions off; the pin's release probe, one call per
+process):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| (p1 u p2) u blk | 3.73M (four fins left, Full fails) | 55.60M (closed; 1.08x the pin) | 51.51M |
+| (p1 u p2) u q (q cuts p1 only) | 4.87M (D5) | 16.64M (D5, +241%; 0.38x the pin) | 44.15M |
+| (blk u p1) u p2 (route not taken) | 39.061M | 39.065M (+0.01%) | 108.98M |
+
+The pin builds the same body for `(p1 u p2) u blk` and `(blk u p1) u p2` (12 faces, check clean).
+
+Check lines: sampled: none. retries: none (route chosen up front). slow-downs: the route's extra
+unions where it is taken (3.73M to 55.60M where the crevice closes, 4.87M to 16.64M where the
+line stays; `// perf:` in `rejoin::steps`); one pass over the edges per union elsewhere (+0.01%).
+pin-shape: none. solidcore bugs: none.
+
+PF3404 (plane-cylinder crevices kept by the sole-link rule) is not in this slice: holding the
+plane-cylinder pair at its tangent answer re-expects ten PF2957 tests to D5 and makes
+`strip_plane_cylinder::a_block_face_crossing_a_cylinder_at_a_small_angle_beside_its_seam` refuse
+its seam-at-the-chord-end unions `NonManifold` (alpha 1e-3, r 12.5, seam +-1e-3), a built case
+refused. The kind of each held pair is now recorded (`FaceFace::held_crevices`), so PF3404 is a
+one-line gate once that build is fixed.
+
+## PF3404 as built (12-12, crevice-join-2): a free cylinder's crevice along a plane keeps its line
+
+PF3356's sole-link rule now reads plane-cylinder crevices as well as two cylinders'.
+`mouth::open` holds every crevice pair at its tangent answer (`held = crevice ||
+exact_line_touch`). `sole_links` then decides on the first pass's arrangement. A free cylinder
+lying on or beside a block face, the touch line the only link between the two, builds two solids
+sharing an edge of four fins (D5, valid under `Contacts::Radial`, nothing removed). A cylinder
+also joined to the block elsewhere still has its crevice closed (Q4-A; new test below). An
+overlap inside the coincidence is a line touch by the 12-12 depth ruling (6.25e-6 at alpha 1e-3
+on r 12.5; the 1e-5 sinks and the -1e-5 gaps here sit within the coincidence too), so the same
+rule applies to it. This is the two-cylinder precedent (`line_join::two_free_cylinders_*`, g -1e-5
+to 9e-6).
+
+The seam on the chord end (`strip_plane_cylinder`, alpha 1e-3, r 12.5, seam +-1e-3). With the
+pair held, these unions refused `NonManifold` at the chord-end edge. The refusal came from
+`sole_links`'s radial order, not the build. At that edge the cylinder's and the block face's strip
+pieces (one place, PF2751, never kept) tie with each other. Only two kept fins remain, and two
+fins bound the same two sectors in either order. So `sole_links` now reads the radial order only
+where three or more of a line's fins are kept. That is less work than before (no order read for
+two fins), and the order is still refused where three or more kept fins tie. These unions now
+build one valid manifold solid. They are not D5: `classify::strips` reads the cap as one place,
+so the walls join along both chords, as on main. At seam 0, 3 alpha and pi the same union is D5.
+The D5 form at a chord-end seam needs the seam's lying edge not to split the touch into two chord
+lines and a strip. That is a classify/imprint change, owed as PF3445 (S). A trial that made
+`sole_links` treat a strip's sector as no material (radial order without the strip's second piece)
+named the lines, but the build still made one solid through the strip, so it was dropped. The test
+now asserts the shape of every thin union: D5 off the chord ends, one solid on them.
+
+Tests re-expected from one solid (crevice closed) to D5 (each a free solid whose line is the sole
+link, checked by connectivity: nothing else joins the two operands): `line_join`
+`a_free_cylinder_within_the_resolution_of_a_face_shares_its_line` (was
+`a_cylinder_within_the_resolution_of_a_face_joins_it_into_one_solid`),
+`a_cylinder_overhanging_a_face_within_the_resolution_shares_its_line` (was `..._joins_it_into_one_solid`),
+`a_free_cylinder_a_hair_under_the_resolution_off_a_face_keeps_its_line` (was
+`a_cylinder_a_hair_under_the_resolution_off_a_face_joins_it_or_keeps_its_line`); `ops_cases`
+`a_cylinder_sunk_a_hair_into_a_flat_face_joins_it` (d 1e-6, 5e-6, 1e-5; 2e-5 still one solid),
+`a_large_cylinder_resting_on_a_block_edge_unites_to_one_solid` and `_whole` (names kept: the
+81 inventory and pin-case data cite them); `drum`
+`a_boss_whose_flat_end_touches_the_drum_along_a_line_shares_it_wherever_the_seam_lies` and
+`a_block_touching_a_cylinder_along_its_whole_seam_shares_its_line` (renamed from `..._joins_it...`);
+`radial_tie` `a_block_tangent_to_a_cylinder_within_the_resolution_keeps_its_order_round_their_line_edge`
+(was `..._joins_it`; it now also asserts the check finds the four-fin order kept, as before
+PF2957); `tests::tangent::a_cylinder_lying_on_a_box_touches_its_top_along_a_ruling_inside_it`. In the difftest, `t_line_touch` drum boss scenes, all four phases, are now two solids at one
+edge of four fins with nothing closed, at the same truth.
+New: `line_join::a_cylinder_beside_a_face_joined_elsewhere_closes_its_crevice`. A post through
+the block and the cylinder's side means the line is no sole link. The result is one solid with the
+crevice closed and recorded, for g -5e-6, 0 and 5e-6, in both orders. No test removed. The pin
+builds two solids sharing nothing on these (docs/12 near-touch-union-two-lumps).
+
+Costs (instructions:u, op only = one union, run minus load, best of 3, one pinned core, one host;
+scx test binaries with debug assertions off; base = PF3407's tip ab96671b70; the pin's release
+probe, one call per process):
+
+| case | base | branch | pin |
+|---|---|---|---|
+| cylinder r 5 beside a block face, g 0 | 15.12M (1 solid, closed) | 3.31M (D5; 0.03x the pin) | 99.49M |
+| the same, g -5e-6 | 15.53M (closed) | 3.48M (D5; 0.04x) | 99.29M |
+| strip alpha 1e-3 r 12.5, seam 0 | 11.45M (closed) | 3.79M (D5; 0.17x) | 22.24M |
+| strip alpha 1e-3 r 12.5, seam alpha | 17.74M (1 solid) | 29.36M (1 solid, +65%) | pin cannot place its seam there; 1.32x its seam-0 figure |
+
+slow-downs: the seam-at-chord-end union, 17.74M to 29.36M (+65%): the pair is now held, so
+stage 4 asks again with the named lines before the strip route builds the one solid (`// perf:` at
+the gate in `mouth::open`; gone with PF3445). Every other measured case is cheaper (no mouth cut).
+
+Checks: scx-boolean whole test program (1192, only the four files then unsynced failed, rerun
+green), clippy -p scx-boolean --all-targets, fmt; difftest t_rig (10/10), pin_tests_booleans and
+booleans_corpus progress pass (no count-file row moves). sampled: none. retries: none.
+pin-shape: none. solidcore bugs: none (the pin builds two solids sharing nothing:
+near-touch-union-two-lumps, already catalogued).
+
+## PF3407 crevice-review-2 FIX 1-3 as built (12-12, crevice-join-3)
+
+On top of PF3404 (crevice-join-2). crevice-review-2 found three faults in PF3407's part-at-a-time
+union (`rejoin`); each is fixed in the same `sole_links` / `rejoin` code, keeping PF3404's D5
+re-expectations and strip unions.
+
+FIX 1 (regression, correct -> wrong). Pins p1, p3 through a block's bottom, q2 below the block
+touching both (joined to them only by lines). `((p1 u q2) u p3) u blk` and `blk u (...)` gave one
+solid, one line closed, one four-fin edge left (Full failing): the rest part's own four-fin edge
+(p1-q2, from the earlier D5 union) was an ordinary edge to `sole_links`, so its pieces were joined
+across it and q2-p3 read as no sole link. `sole_links` now treats an operand's own line between
+two of its solid regions (a draft edge whose fins are all faces of one operand bounding two of its
+solid regions) as it treats a touch's line: no join across it, only by the material sectors about
+it (the same radial-sector rule, F1 of linemeet-review-1). Every order now gives two solids and two
+four-fin edges, nothing removed, Radial-valid, at the exact volume, as main's `blk, p1, p3, q2`;
+the two `boolean_all` orders that were wrong on main and on PF3407 are right too.
+
+FIX 2 (three pins in a row, A2). The middle pin's wall in `(p1 u p2) u p3` is two faces, split
+along both lines. Taken apart, that part met the rest with each line on its face boundary, where
+neither mouth lies on one face (`mouth_on_faces`), so both four-fin edges stayed. `rejoin::split`
+now merges, in each part, the faces either side of a line on one surface (`Draft::merge_faces`
+with every other edge protected): the wall is one face again with its seam on one line, as a pin
+of its own. All five orders close both crevices (one solid, Full clean, volume within the bound).
+Lineage: a part's merge survivor stands for what it took in (`own` adds the absorbed faces and
+edges to the created entity's origins); the rest part's merges come with its own changes.
+
+FIX 3 (records). Every part kept the split operand's `removed()` list and the build added each
+tool's again. Only the first part keeps them now (`Draft::forget_removed`, new in scx-brep, on
+parts 2..n; `stop::without_draft` is `without` before its finish). New case (two pins in a small
+block, a third free pin touching one, then a block over all three): 3 records, as `X, blk, p3` in
+turn, where PF3407 gave 5.
+
+Tests (scx-boolean tests/line_join.rs, new):
+`a_pin_below_a_block_touching_two_pins_in_it_keeps_both_lines_in_every_order` (FIX 1, g 0 and
+5e-6, four orders), `three_pins_in_a_row_united_first_then_their_block_close_both_crevices`
+(FIX 2, g 0 and 5e-6, five orders), `an_operand_taken_apart_carries_its_records_once` (FIX 3; fails
+5 against 3 without the fix). No test removed or re-expected. scx-boolean 1201/1201 pass.
+
+Review probe (crevice-review-2's, all three frames, against main 48c9627406): A1, A2, A3 and C1
+all now one order-independent answer; every A2 order closed (main and PF3407 left 2 four-fin
+edges), every A3 order D5 (main wrong in 3 orders). B1, B4 and C1's p1 u q change from main to D5
+(two solids, the plane-cylinder line the sole link): PF3404's, not this slice's (no operand there
+has a four-fin line, so neither fix is reached). Pre-existing, not changed: one union that closes
+two crevices at once records one Closed entry covering both (e.g. `((p1 u p3) u p2) u blk`,
+`boolean_all(p1; p2, p3, blk)` on main too).
+
+Costs (instructions:u, op only = the last union, run minus load, best of 3, one pinned core;
+scx test binaries with debug assertions off; main 8999ffbf3c, base = PF3404's tip, branch this
+slice; the pin's release probe, one call per process, same scenes):
+
+| case | main | base (PF3404) | branch | pin |
+|---|---|---|---|---|
+| (p1 u p2) u blk | 3.81M (four fins left) | 55.82M | 55.86M (+0.08%; 1.03x pin) | 54.30M |
+| (p1 u p2) u q, q on p1 only | 5.02M | 16.85M | 16.87M (+0.13%) | 46.28M |
+| (blk u p1) u p2, route not taken | 39.29M | 39.29M | 39.31M (+0.05%) | 114.38M |
+| ((p1 u p2) u p3) u blk (FIX 2) | 6.73M (2 four-fin edges) | 27.18M (2 four-fin edges) | 88.16M (closed; 1.02x pin) | 86.39M |
+| ((p1 u q2) u p3) u blk (FIX 1) | 5.84M (wrong: 1 solid) | 33.00M (wrong) | 16.39M (D5 right; 0.32x pin) | 51.40M |
+| records case (FIX 3) | 8.92M | 34.67M | 34.74M (+0.23%) | 96.32M |
+| free cylinder r 5 beside a face, g 0 | 15.24M | 3.42M | 3.43M (+0.38%) | 104.17M |
+| strip alpha 1e-3 r 12.5, seam 0 | 11.63M | 3.90M | 3.92M (+0.33%) | pin: seam not placeable |
+| strip alpha 1e-3 r 12.5, seam alpha | 18.18M | 29.84M | 29.85M (+0.04% on base; +64% on main, PF3404's SD) | pin: seam not placeable |
+
+The three-pin case's rise (27.18M to 88.16M) is the work of closing both crevices (three steps
+that now each close a line), at the pin's cost. The pin builds the same shapes (three: one solid,
+16 faces; hang: 13 faces, check clean).
+
+Check lines: retries: none (FIX 2's merge is chosen up front from the part's topology; its only
+error, a protected id not live, cannot occur and maps to Defect). slow-downs: `sole_links` looks at each draft edge's fins once for own lines (+0.04..0.38% on every measured union that reaches it); a part holding a line pays one merge walk; three pins in a row 27.18M to 88.16M (the closing it now does, 1.02x the pin). Not measured: case-cost (coordinator, per gate batch). sampled: none.
+pin-shape: none. solidcore bugs: none.
+
+## PF3531 as built, PF3528/PF3529 findings (12-06, crevice-join-5)
+
+On top of crevice-join-4 (PF3407 crevice-review-3 FIX 2/3). PF3531 fixed; PF3528 and PF3529 found and
+left open (below).
+
+PF3531 (lineage). In `((W u p1) u p2) u blk` a part of the first operand, taken as a step's tool, named
+its faces by the first operand's own ids (`Origin::Face`) inside the step, and `Changes::then` then read
+those ids against the previous step's body; and a step's merge survivor that took in a new face of
+the part named it in `merged.taken`, which `own` never rewrote, so one face came out as
+`Operand(1, FaceId(14|17))`, a face the block does not have. `own` now rewrites `taken` as well as
+`created`, and marks a first-operand part's entities with a private operand number (`AS_OWN`) while
+the steps are composed; `settled` reads them as the edited body's own once every step is in, and
+finds the splits again from those origins (`then` with an empty next edit). Test (scx-boolean
+tests/line_join.rs, new): `a_first_operand_taken_apart_names_only_its_operands_faces` (fails on the
+crevice-join-4 tip: `FaceId(32)` named `Operand(1, Face(14))`). Review probe (c2/c3/c4, four
+frames, against main 66d53be126): bad origins 4 -> 0; every other row unchanged from crevice-join-4.
+
+PF3528 (open). Merging the plane faces too (dropping the cylinder-only filter in `rejoin::split`)
+closes every plane-cylinder line that the 1-solid four-fin rows hold: 31 rows that are Full-clean on
+main and 1 solid with a four-fin edge on this branch go to 0. Why crevice-join-3's merge gave
+Defect(Build): not the merge. The next step's build finish refuses `PcurveOffEdge` (gap
+1.0000000000563e-5, allowed 1e-5, the edge's recorded accuracy) where the mouth closes a
+plane-cylinder crevice at g 5e-6 in a rotated frame (Fgen, Ffar; F0 and Fz30 land on 1e-5 exactly).
+Main has the same fault on its own: `C1 Fgen p1 u q`, `D3 Fgen (p1 u p2) u W`, `B4 Ffar lie u side`
+all refuse Defect(Build) on main. With the merge, 21 rows go built -> refused against main: 17 where
+main's body is wrong (two solids, about one unit of volume over: C1 17.0022 for 16.0057, D3 17.0 for
+16.0525, C3 17.0043 for 16.0079, B4 Ffar 1.44 for 5.95), 3 where main is Full-unclean (one solid,
+four-fin edges), and 1 where main is right and clean (`D3 Ffar boolean_all(W; p1, p2, blk)`). Left
+as crevice-join-4 built it (cylinder walls only) until the closing edge records its own gap
+(PcurveOffEdge), which is the fix.
+
+PF3529 (pre-existing). Main refuses the plain in-turn unions with a seam on the touch line and a
+bar across it (`p1s, bar, p2s`, `p1, bar, p2s`, `p1s, bar, p2`: Defect(Trace)), so the plain-union
+bug is main's. This branch reaches it from `(p1 u p2) u bar` and `bar u (p1 u p2)` (D4, all frames)
+and `(p1s u p2s) u bar`, where main built one solid with two four-fin edges (Full fails
+NonManifoldEdge): 9 rows Full-unclean on main -> refused.
+
+Check lines: retries: none. slow-downs: `settled` adds one `Changes::then` walk per union taken
+apart (not measured). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3538 + PF3528 as built, PF3530 findings (12-06, crevice-join-6)
+
+On top of crevice-join-5 (PF3531), rebased on main.
+
+PF3538 (fixed). A union that closes a plane-cylinder crevice ends the mouth line at a merged point the
+zone off the plane face's boundary edge by construction (the mouth's `near` stand-off), and the
+imprint cuts that edge there. The edge's pieces kept the uncut edge's record (none, so the finish
+check allows the zone), and in a turned frame the vertex stands the zone plus rounding off the line:
+`PcurveOffEdge`, gap 1.0000000000563e-5 against 1e-5. The vertex's own record was below the distance
+too (9.99998920e-6 for 1.0000005763e-5), so the record is taken from the distance, not the vertex.
+`imprint::reaching` now gives each piece of a cut operand edge (`write_edges`, both sides, the piece
+kept in place too) and each new section edge whose end stands off its curve past the zone a
+`Measured` record of that distance plus `gamma(64)` of the point's size, joined with any record it
+had; edges within the zone keep theirs unchanged. One shared helper, so the rule lives in one place.
+`C1 Fgen p1 u q`, `D3 Fgen (p1 u p2) u W` and `B4 Ffar lie u side` now build (two solids at the
+line, D5, as in F0).
+
+PF3528 (fixed). `rejoin::split` merges the faces split by any of the operand's lines, a plane beside
+a plane-cylinder line as well as a cylinder's wall (the cylinder-only filter is gone; crevice-review-3
+FIX 1's refusal was PF3538). `D3 Ffar boolean_all(W; p1, p2, blk)` builds Full clean again.
+
+Tests (scx-boolean tests/crevice_frames.rs, new; near and far turned frames):
+`a_pin_beside_a_block_closes_its_crevice_in_turned_frames` (`p1 u q` two solids; `blk, p1, q, p2`,
+`blk, (p1 u q), p2`, `A u blk`, `blk u A` one solid, Full clean, closed, volume within the bound),
+`a_lying_cylinder_bridged_to_a_block_closes_its_crevice_in_turned_frames` (`lie u side` two solids;
+three orders with the bridge one solid of one volume),
+`a_wall_block_and_two_pins_close_both_crevices_in_turned_frames` (four orders incl. `boolean_all`).
+The first fails without the section-edge record (`Defect(Build)` far off).
+
+Review probe (c2/c3/c4/cj4 seam, four frames). Against crevice-join-5's tip: unclean -> clean 52,
+refused -> built 3, nothing worse. Against main a3e4f468: unclean -> clean 219, refused -> built 12,
+bad origins 0; built -> refused 17, each where main is Full-unclean or wrong:
+- D4 `(p1 u p2) u bar`, `bar u (p1 u p2)` (4 frames) and SEAM `(p1s u p2s) u bar`: 9 rows, PF3529,
+  main one solid with two four-fin edges (Full fails).
+- B1 Ffar: 8 rows, `Unsupported(Pcurve)` (PF3530, open). `(p1 u p2) u B` g 5e-6, `B u (p1 u p2)`
+  g +-5e-6: main Full-unclean (a four-fin edge). `(p1 u B) u p2` g 5e-6, `(p2 u B) u p1` g +-5e-6,
+  `boolean_all(B; p1, p2)` g +-5e-6: main one solid, Full clean, both crevices closed; p2 is joined to
+  the rest by its lines only, so by the sole-link rule (PF3404, as crevice-review-3 accepted for A3)
+  the answer is two solids with the lines' four-fin edges, which this branch builds in F0, Fz30 and
+  Fgen; main is wrong there.
+Clean -> unclean 35, every one the intended D5 (two or three solids, a sole-link line kept as a
+four-fin edge): B4 `lie u side` and C1 `p1 u q` (F0/Fz30/Fgen; main closed them), C1 `(p1 u q) u p2`
+(Fgen/Ffar), and 28 B1 rows (`(p1 u B) u p2`, `(p2 u B) u p1`, `boolean_all(B; p1, p2)`) as above.
+
+Check lines: retries: none. slow-downs: two curve points per piece of a cut edge and per section
+edge (`reaching`), and the plane faces' merge walk in `rejoin::split` for parts holding a
+plane-cylinder line. sampled: none (the record is Measured). pin-shape: none. solidcore bugs: none.
 
 ## PF3521 as built (12-06, torus-seam-1): a seam's dip is no touch
 

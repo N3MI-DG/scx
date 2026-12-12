@@ -449,6 +449,11 @@ pub fn without(
     kept: &BTreeSet<FaceId>,
     doc: scx_brep::Document,
 ) -> Option<(Brep, Changes)> {
+    without_draft(body, kept).finish(&doc).ok()
+}
+
+/// [`without`]'s draft, before it is finished.
+pub(crate) fn without_draft(body: &Brep, kept: &BTreeSet<FaceId>) -> scx_brep::Draft {
     let mut draft = body.edit();
     let gone: Vec<FaceId> = body
         .faces()
@@ -501,7 +506,7 @@ pub fn without(
     for r in empty {
         draft.remove_region(r);
     }
-    draft.finish(&doc).ok()
+    draft
 }
 
 /// Where along each cut edge [`stop_extension`] looks at the side a kept piece lies on, as
