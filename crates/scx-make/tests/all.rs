@@ -10,6 +10,7 @@ mod circle_seam;
 mod closed_form;
 mod closed_solids;
 mod coons_bicubic;
+mod cut_across_net_seam;
 mod direct_calls;
 mod drawn_curve_walls;
 mod drawn_profiles;
