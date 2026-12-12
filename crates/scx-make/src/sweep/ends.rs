@@ -17,7 +17,7 @@
 
 use scx_boolean::{BooleanError, BooleanOp, boolean_with};
 use scx_brep::op::Cx;
-use scx_brep::op::MergeFaces;
+use scx_brep::op::{MergeFaces, Warning};
 use scx_brep::{Brep, Changes, Entity, FaceId, Operand, Origin};
 use scx_num::budget::Stopped;
 use scx_num::frame::Frame;
@@ -234,7 +234,23 @@ fn carried(
         walls,
         corners: Vec::new(),
         basis: None,
-        warnings: Vec::new(),
+        warnings: head
+            .warnings
+            .iter()
+            .map(|w| (w, &first as &dyn Fn(FaceId) -> Option<FaceId>))
+            .chain(
+                tail.warnings
+                    .iter()
+                    .map(|w| (w, &second as &dyn Fn(FaceId) -> Option<FaceId>)),
+            )
+            .filter_map(|(w, map)| match w.entity {
+                Entity::Face(f) => map(f).map(|f| Warning {
+                    entity: Entity::Face(f),
+                    kind: w.kind,
+                }),
+                _ => Some(*w),
+            })
+            .collect(),
     })
 }
 

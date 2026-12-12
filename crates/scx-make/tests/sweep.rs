@@ -18,6 +18,7 @@
 )]
 
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
@@ -2815,4 +2816,318 @@ fn an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused() {
             "{what}: {e:?}"
         );
     }
+}
+
+/// PF3346: a unit circle swept round a bend of radius 2 over `angle`, past the bend's axis by
+/// `e` (`e < 0` short of it) within the corner band `near` (`zone_for_size(2) sqrt 2`), is
+/// split at its touch and turns in place there. The exact sweep's volume short of the axis
+/// (Pappus) over the bend angle.
+fn touching_circle_truth(e: f64, angle: f64) -> f64 {
+    angle * PI * (1.0 - e)
+}
+
+fn touching_circle(e: f64, angle: f64) -> Result<Brep, MakeError> {
+    let arc = Piece::Arc {
+        centre: p3(2.0, 0.0, 0.0),
+        axis: unit(0.0, 1.0, 0.0),
+        start: p3(0.0, 0.0, 0.0),
+        angle,
+    };
+    sweep(
+        &region(&[vec![circle([1.0 + e, 0.0], 1.0, true)]]),
+        &plain(),
+        &path(&[arc]),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .map(|m| m.body)
+}
+
+/// PF3346: short of the axis the turning vertex's walls are the exact ring tori, each closing
+/// to it by a collapsed side (main snapped those within the zone to the horn torus between,
+/// moving the tube by `e / 2`: volume off `1.5 e` of it, and a Defect at `5e-6`), so the sweep
+/// is Full clean with Pappus' volume at every `e`, for a quarter bend and for bends past a
+/// half turn (each collapsed side then runs more than half way round its ring's `u`).
+#[test]
+fn a_circle_touching_a_lone_bends_axis_keeps_its_walls_exact() {
+    for angle in [FRAC_PI_2, 1.5 * PI, TAU - 0.01] {
+        for e in [-2e-5, -1.4e-5, -1.2e-5, -1e-5, -5e-6, -1e-6, -1e-10, -1e-14] {
+            // past the band, the vertices of caps 0.01 apart are within the coincidence
+            // there (as on main): not this case
+            if e < -1.5e-5 && angle > 1.5 * PI {
+                continue;
+            }
+            let b = touching_circle(e, angle).unwrap();
+            let what = format!("bend {angle}, short by {e:e}");
+            assert_full(&b, &what);
+            let m = measure_to(&b, 1e-13).unwrap();
+            let want = touching_circle_truth(e, angle);
+            assert!(
+                (m.volume - want).abs() <= 1e-12 * want,
+                "{what}: {} vs {want}",
+                m.volume
+            );
+        }
+    }
+}
+
+/// PF3346: a circle past a lone bend's axis by more than the zone turns its lens past the
+/// axis the other way round it, so the start and end caps both hold the axis chord and cross
+/// there (main built it with `VertexNotManifold`, and Full finds the caps crossing at a bend
+/// of 0.3): refused by name, as the pin refuses every circle past the axis.
+#[test]
+fn a_circle_past_a_lone_bends_axis_by_the_zone_is_refused() {
+    for angle in [0.3, FRAC_PI_2, 1.5 * PI] {
+        for e in [1.2e-5, 1.4e-5] {
+            let got = touching_circle(e, angle);
+            assert!(
+                matches!(
+                    got,
+                    Err(MakeError::Refused(Refusal::TightArc { piece: 0, .. }))
+                ),
+                "bend {angle}, past by {e:e}: {got:?}"
+            );
+        }
+    }
+}
+
+/// PF3346: [`touching_circle`] in the world `frame` (the bend's plane its xz, the axis along
+/// its y through `(2, 0, 0)`).
+fn touching_circle_in(frame: &Frame, e: f64, angle: f64) -> Result<Brep, MakeError> {
+    touching_sized_in(frame, [2.0, 1.0], e, angle)
+}
+
+/// PF3346: a bend of radius `big` about the world `frame`'s y through `(big, 0, 0)`, a circle
+/// of radius `r` reaching `e` past its axis.
+fn touching_sized_in(
+    frame: &Frame,
+    [big, r]: [f64; 2],
+    e: f64,
+    angle: f64,
+) -> Result<Brep, MakeError> {
+    touching_made_in(frame, [big, r], e, angle).map(|m| m.body)
+}
+
+/// [`touching_sized_in`] with its faces and warnings.
+fn touching_made_in(
+    frame: &Frame,
+    [big, r]: [f64; 2],
+    e: f64,
+    angle: f64,
+) -> Result<scx_make::Made<SweepFaces>, MakeError> {
+    let w = |p: Point3| frame.to_world(p);
+    let v = |d: Vec3| {
+        (w(Point3::ORIGIN + d) - w(Point3::ORIGIN))
+            .normalized()
+            .unwrap()
+    };
+    let arc = Piece::Arc {
+        centre: w(p3(big, 0.0, 0.0)),
+        axis: v(Vec3::new(0.0, 1.0, 0.0)),
+        start: w(Point3::ORIGIN),
+        angle,
+    };
+    let at = Frame::new(
+        w(Point3::ORIGIN),
+        v(Vec3::new(0.0, 0.0, 1.0)).as_vec(),
+        v(Vec3::new(1.0, 0.0, 0.0)).as_vec(),
+    )
+    .unwrap();
+    sweep(
+        &region(&[vec![circle([big - r + e, 0.0], r, true)]]),
+        &at,
+        &path(&[arc]),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+}
+
+/// The block `[x0, x0 + dx] x [y0, y0 + dy] x [z0, z0 + dz]`.
+fn box_at(min: [f64; 3], size: [f64; 3]) -> Brep {
+    let frame = Frame::new(
+        p3(min[0], min[1], min[2]),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    scx_testkit::bodies::made::block(&frame, size.map(Length::from_mm), &doc())
+        .unwrap()
+        .body
+}
+
+/// PF3346 (bend-review-4 item 1): past a half turn a Boolean that cuts the tube's wall
+/// rewrites the ring-torus face's loops, and the pcurve writer derives the collapsed side
+/// at the turning vertex from the surface (the inner circle's `u` line, as at a horn
+/// torus's pole), so the result is Full clean: the slab `|y| < 0.3` through the turning
+/// vertex (Pappus on the strip: `theta (1 - e)` times its area), a small block off the
+/// outer wall (less than the block's own volume removed), and the half space `y > 0`
+/// (half the tube). The writer read the collapsed side as a point there, which put the
+/// loop a whole turn round (`Defect(Loops)`).
+#[test]
+fn booleans_on_a_circle_touching_a_lone_bends_axis_past_a_half_turn_are_clean() {
+    let (h, r) = (0.3, 1.0_f64);
+    let strip = 2.0 * (h * (r * r - h * h).sqrt() + r * r * fmath::asin(h / r));
+    let slab = box_at([-10.0, -h, -10.0], [20.0, 2.0 * h, 20.0]);
+    let block = box_at([-0.2, -0.2, 0.05], [0.4, 0.4, 0.2]);
+    let half = box_at([-10.0, 0.0, -10.0], [20.0, 5.0, 20.0]);
+    for angle in [3.5, 1.5 * PI] {
+        for e in [-1e-6, -1e-10] {
+            let b = touching_circle(e, angle).unwrap();
+            let tube = touching_circle_truth(e, angle);
+            for (name, tool, op) in [
+                ("slab", &slab, BooleanOp::Intersect),
+                ("block", &block, BooleanOp::Subtract),
+                ("half", &half, BooleanOp::Subtract),
+            ] {
+                let what = format!("bend {angle}, short by {e:e}, {name}");
+                let got = boolean(&b, tool, op, &mut PlainCx::new().cx(&doc()))
+                    .unwrap_or_else(|x| panic!("{what}: {x:?}"))
+                    .body;
+                assert_full(&got, &what);
+                let v = measure_to(&got, 1e-13).unwrap().volume;
+                match name {
+                    "slab" => {
+                        let want = angle * (1.0 - e) * strip;
+                        assert!((v - want).abs() <= 1e-11 * want, "{what}: {v} vs {want}");
+                    }
+                    "half" => {
+                        let want = 0.5 * tube;
+                        assert!((v - want).abs() <= 1e-11 * want, "{what}: {v} vs {want}");
+                    }
+                    _ => assert!(v < tube && v > tube - 0.032, "{what}: {v} of {tube}"),
+                }
+            }
+        }
+    }
+}
+
+/// PF3346 (bend-review-4 items 2 and 3): the turning vertex's accuracy covers the inner
+/// circle its walls' collapsed sides image, `rho + |e|` from it (`rho = |e| / |cos(theta /
+/// 2)|`, its distance from the axis), past a half turn too, so a bend of 5 short by 1.4e-5
+/// is Full clean; and where that reach passes the capture distance (a half turn exactly,
+/// whose tangent lines are parallel, here in a frame far from the origin where rounding
+/// lets them meet anywhere) the arc is refused by name.
+#[test]
+fn a_turning_vertex_records_its_reach_over_the_inner_circle() {
+    for e in [-1.41e-5, -1.4e-5, -1e-5] {
+        let b = touching_circle(e, 5.0).unwrap();
+        let what = format!("bend 5, short by {e:e}");
+        assert_full(&b, &what);
+        let v = measure_to(&b, 1e-13).unwrap().volume;
+        let want = touching_circle_truth(e, 5.0);
+        assert!((v - want).abs() <= 1e-12 * want, "{what}: {v} vs {want}");
+    }
+    let far = Frame::new(
+        p3(137.0, 251.0, -93.0),
+        Vec3::new(-0.3, 0.7, 0.2),
+        Vec3::new(1.0, 1.0, 0.0),
+    )
+    .unwrap();
+    // bend-review-5 FIX 1: a half turn with the circle on the axis to its rounding (a horn
+    // torus) builds exact, as main did in the far frame; in frames 0 and 1 it is no worse
+    // than main's Defect(Winds) there. Crossing the axis by 1e-10 is the horn torus too
+    // (snapped within the zone, volume as main's).
+    let moved = Frame::new(
+        p3(3.0, -1.0, 2.0),
+        Vec3::new(1.0, 2.0, 3.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    for (k, frame) in [plain(), moved, far].iter().enumerate() {
+        for e in [-1e-14, 0.0, 1e-14, 1e-10] {
+            let what = format!("frame {k}, half turn R100 r5 past by {e:e}");
+            match touching_sized_in(frame, [100.0, 5.0], e, PI) {
+                Ok(b) => {
+                    assert_full(&b, &what);
+                    let v = measure_to(&b, 1e-13).unwrap().volume;
+                    let want = PI * PI * 25.0 * (5.0 - e);
+                    // the horn torus's snap moves the tube by `e / 2`
+                    let rel = 1e-12 + e.abs() / 5.0;
+                    assert!((v - want).abs() <= rel * want, "{what}: {v} vs {want}");
+                }
+                Err(MakeError::Defect(_)) if k < 2 => {}
+                Err(x) => panic!("{what}: {x:?}"),
+            }
+        }
+    }
+    // short of the axis by the zone or more, the ring tori need a vertex past the capture
+    // distance: refused by name (the ruled far-frame case at 1.4e-5)
+    for frame in [plain(), far] {
+        for e in [-1.2e-5, -1.4e-5] {
+            let got = touching_circle_in(&frame, e, PI);
+            assert!(
+                matches!(
+                    got,
+                    Err(MakeError::Refused(Refusal::TightArc { piece: 0, .. }))
+                ),
+                "half turn short by {e:e}: {got:?}"
+            );
+        }
+    }
+}
+
+/// PF3346 (12-12 ruling on bend-touch-6's question): a half turn short of the axis by less
+/// than the zone would need the ring tori's vertex past the capture distance, but the gap is
+/// under the resolution, so it is removed, never refused: the walls at the turning vertex
+/// snap to the horn torus (main's route), each named `FeatureRemoved` (collapsed), and the
+/// body records the sliver with a bound that covers the volume it moved from Pappus'. Far
+/// frame R100 r5 at 1e-10, 1e-9 and 5e-6 (Full clean there, as main), R2 r1 in frames 0 and
+/// the far one (Full clean, or main's `Defect` in frame 0); 1.4e-5 (at the zone or more)
+/// stays refused.
+#[test]
+fn a_half_turn_short_of_the_axis_under_the_zone_snaps_to_the_horn_torus() {
+    let far = Frame::new(
+        p3(137.0, 251.0, -93.0),
+        Vec3::new(-0.3, 0.7, 0.2),
+        Vec3::new(1.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let cases = [
+        (far, [100.0, 5.0], -1e-10, true),
+        (far, [100.0, 5.0], -1e-9, true),
+        (far, [100.0, 5.0], -1e-6, true),
+        (far, [100.0, 5.0], -5e-6, false),
+        (far, [2.0, 1.0], -5e-6, false),
+        (plain(), [2.0, 1.0], -5e-6, false),
+        (plain(), [2.0, 1.0], -9.99e-6, false),
+    ];
+    for (frame, [big, r], e, clean) in cases {
+        let what = format!("half turn R{big} r{r} short by {e:e}");
+        let made = match touching_made_in(&frame, [big, r], e, PI) {
+            Ok(made) => made,
+            Err(MakeError::Defect(_)) if !clean => continue,
+            Err(x) => panic!("{what}: {x:?}"),
+        };
+        let b = &made.body;
+        assert_full(b, &what);
+        let removed = b.removed();
+        assert!(!removed.is_empty(), "{what}: no record");
+        assert!(
+            made.faces.warnings.iter().all(|w| matches!(
+                w.kind,
+                scx_brep::op::WarningKind::FeatureRemoved {
+                    how: scx_brep::op::Removal::Collapsed
+                }
+            )) && made.faces.warnings.len() == removed.len(),
+            "{what}: {:?}",
+            made.faces.warnings
+        );
+        let bound: f64 = removed.iter().map(|r| r.bound).sum();
+        let v = measure_to(b, 1e-13).unwrap().volume;
+        let want = PI * PI * r * r * (r - e);
+        assert!(
+            (v - want).abs() <= bound + 1e-12 * want,
+            "{what}: {v} vs {want}, bound {bound}"
+        );
+        // the bound is the sliver's, not the tube's
+        assert!(bound <= 100.0 * e.abs() * want / r, "{what}: bound {bound}");
+    }
+    let got = touching_sized_in(&far, [100.0, 5.0], -1.4e-5, PI);
+    assert!(
+        matches!(
+            got,
+            Err(MakeError::Refused(Refusal::TightArc { piece: 0, .. }))
+        ),
+        "R100 r5 short by 1.4e-5: {got:?}"
+    );
 }

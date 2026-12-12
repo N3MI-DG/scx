@@ -97031,6 +97031,46 @@ pieces, over the zone), so these walls, under the resolution, were built with no
   the axis has no bend. No test removed. The pin has no test of this (it has no guard).
 - retries: none. slow-downs: one `contact_bend` per straight contact with a wall reading (a few dozen flops, closed
   forms; not measured as an op count). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3434 step 1 as built (12-06): stage 4 told stage 3's proved rim crossings
+
+Ruling (12-12, PF3434 stage 2 vs stage 4 dip reading): one reading of the dip. A weld tack's ellipsoid tip past a plate's
+end face by e dips into the end face's plane along a closed loop about sqrt(2 e R) across (2e-4 at e = 1e-9). Stage 2
+(PF3434's two-crossing reading of the plate's end edge) proves the two places A, B where the edge crosses the dome; stage 4
+traced the dome against the end face by the field path, whose lens proof (the `lens` module, SS4 thin lens) read the
+loop as one touch when it proved the lens no deeper than the coincidence, and as a curve when the proof did not close.
+Which one depended on the frame's rounding: e = 1e-9 in the moved frame was a touch, 1e-8 a curve. Read as a touch,
+piece AB of the end edge joined the top face's inside piece to the end face's outside one (Defect Seeds).
+
+- **Entry point (`scx_ssi::general::intersect_crossing`, `RimCrossing`).** The general intersection told the caller's
+  proved crossings of a face's rim with the other surface, each at its uv on the surface it crosses inside. In the
+  lens proof (`lens::one`), a crossing on the net side inside the loop's region `G` is a zero of the field there; the
+  loop is the only zero in `G`, so it runs through the crossing, crosses the face's rim, and is no one point: the loop
+  stays traced. With no crossings the answer is the same bits as `intersect_read` / `intersect_sampled` / `intersect`.
+  The crossings ride `moved` -> `intersect_here` -> `traced_here` (their side turned with the operands) -> `field::trace`.
+  TouchEnd stays crate-internal.
+- **Boolean (`faceface::rim_crossings`).** Each traced pair passes stage 3's merged points through both faces that are
+  not tangent, inside one face (its `uv` there) and on an edge of the other. One call, `intersect_crossing`, serves the
+  three routes (read gaps, sampled, proved); the stage's answer cache keys on the crossings. Only stage 3's points, not
+  the seeds stage 4 adds: with the seeds a pair asked again after seeding missed the cache and was traced twice
+  (SolidCraft `tacks_build_from_their_record` 58.918G -> 61.554G instructions, +4.5%); without, 58.926G (+0.013%).
+- **What moves.** On main alone nothing in the tack matrix (stage 2 reads the tip as one tangent point, no crossings
+  pass). On the PF3434 WIP branch (two-crossing reading, net_inside_between_crossings, exact_side): e = 1e-9, sign -1,
+  moved now builds op 0 as the exact 3-face wafer, Full clean, volume 206.8538372734022 (e = 1e-8 gives the same body
+  class): the regression of tack-pole-3/4 is gone, no frame dependence. Op-0 matrix there: 8 of 20 build (main 1);
+  all four ops 0 of 20 (main 1): the unclosed wafer refuses at op 1, step 2's work (close it by the dome's cut with the
+  plate's plane over the strip).
+- **Tests.** `general::tests::field::a_shallow_loop_through_a_proved_rim_crossing_is_traced`: a sphere against a NURBS
+  plane cutting a cap 1.6e-9 deep (the SS4 thin-lens case): with a crossing on the loop it is one branch holding the
+  truth (certificate 1.3e-6, a grazing angle of about 3e-5 rad), with a crossing off the loop's region it stays the
+  touch. No test removed.
+- **Cost** (main box, instructions:u, one pinned core, best of 3, test profile): scx-make
+  `sc_weld_tack::tacks_build_from_their_record` (48 Booleans, the SolidCraft tacks) main a03acce047 58,917,889,970,
+  branch 58,925,621,756 (+0.013%; the crossings pass in 10 asks there and the lens rule never fires). The pin was not
+  run on it (time box; the tack matrix's pin figures are owed with step 2).
+- retries: none. slow-downs: one scan of stage 3's points through each traced pair (`rim_crossings`) and a point-in-box
+  test per crossing per lens the proof reaches; a loop kept traced costs its trace (built cases only); +0.013% measured
+  above. sampled: none. solidcore bugs: none. pin-shape: none.
 ## round-clean-2 slice 1 as built (12-06): PF3041 cause 1, a tangent departure from a shared vertex
 
 PF3041 cause 1 (round-clean-1's handoff): on SolidCraft's wall-on-tiles round (sc_size, chain
@@ -97483,6 +97523,83 @@ retries: none. slow-downs: none (no code); the new tests add about 30 s of test 
 sweep 17 s). sampled: none. pin-shape: none. solidcore bugs: the pin refuses or is invalid on the six
 calls above, where truth is the closed form; not catalogued (scx builds them).
 
+## uv-grid port slice 1 as built (12-12, area-uv-grid-1, PF3493): the pin's grid of starts after a missed guess
+
+**What was ported.** The pin's `eval::plan::uv::project_with` (with `Starts::of`, `starts_along`
+and `unwrap`) after its hint Gauss-Newton: where scx-tess's `shape::foot` (the shaping's
+circumcentre put on the surface, min-angle-3) ends beyond the reach from the triangle's affine
+guess, it no longer gives the triangle up at once. It searches a grid over the surface's
+parameter box (`shape::grid`: 16 even starts per direction plus each knot span's start and two
+points inside it, a NURBS net's knots or a procedural surface's net's; the longer list thinned
+to at most 16384 points; made once a face, the pin makes it on every miss), runs Gauss-Newton
+(`shape::newton`, the old `foot` loop) from the 32 starts nearest the centre, nearest first,
+keeps the best (the guess's own result included) and stops at the first within the reach. A
+result is moved by whole periods to the guess's period (`shape::unwrap`). The pin's constants
+(EVEN_STARTS, SPAN_STARTS, MAX_STARTS, NEWTON_STARTS) are ported with their names. A direction
+without both ends (an scx cylinder's or cone's axis) has no grid: the pin's `None` for an
+unbounded range (the pin's analytic faces are revolutions of a bounded profile, so it grids
+them; scx does not, left in the ledger as `partial`). scx's `off_centre` still puts its point
+on the surface without projecting it, where the pin's projects (left, ledger `project`).
+
+**Sample site.** `uv_grid_start`, `Owed::UvGridStart` (193), class pending: no Prove arm (a
+certified foot needs a subdivided distance bound over the net, more than an hour), so Prove mode
+runs it too. The mark is the grid itself, made before the first start (`Starts::searched`), so a
+search that finds nothing is marked too (research 105 R1). Each face it ran on, in any round of
+the plan or meshing again (a point so found may ask an edge cut the final round meshes on), is
+named in the new `PlanStats::searched`, and `PlanStats::owed` carries `UvGridStart` where no
+other kind (LenientFill) is set. The result is never refused for it.
+
+**Cases.** No scx-tess test body, no fillet deviation body (t_fillets::deviation) and no
+boolean tess case misses its guess. The railed-loft shells (scx-offset `railed_loft_shell`)
+do, shaped at 0.35 rad, display plans (main afcb731c3d vs branch, same host, test profile):
+
+| shell | chord | mode | main: tris / under 0.35 / unshaped faces | branch: tris / under / unshaped | searched faces |
+|---|---|---|---|---|---|
+| scx loft | 0.01 | Prove | 262240 / 2 / faces 0, 4 at 0.196 rad | 262260 / 0 / none | 0, 4 |
+| scx loft | 0.1 | Defer | 15512 / 0 / none | identical mesh | 1, 5 |
+| scx loft | 0.01 | Defer | 100116 / 0 / none | identical mesh | 1, 3, 5, 7 |
+| pin loft | 1 | Prove | 10336 / 66 / 8 faces | identical mesh | 1, 3, 5, 7 |
+| pin loft | 0.1 | Defer | 16044 / 0 / none | identical mesh | 1, 3, 5, 7 |
+| pin loft | 0.01 | Prove | 202802 / 0 / none | identical mesh | 2, 4, 6, 8 |
+| pin loft | 0.01 | Defer | 120496 / 384 / 4 faces | identical mesh | 1, 3, 5, 7 |
+
+Every other run (both shells at chords 1, 0.1, 0.01, both modes; the 64 scx-tess data-body
+runs at 0.02 and 0.005 of the diagonal and the fuselages at 2, 0.5, 0.1) is bit-identical to
+main (mesh hash), with nothing searched: zero change where the guess holds. Where the search
+runs and the mesh is unchanged, the point found is crowded or lands past a segment, as on main.
+The one face family that changes is the case the row was for: two wall faces of the scx loft's
+shell at chord 0.01 that main left unshaped at 0.196 rad are shaped to the angle. Pinned by
+`railed_loft_shell::a_railed_loft_shells_two_millimetres_with_its_top_open` (the 0.01 plan has
+no unshaped face, is searched and owes UvGridStart) and `meshes_whole` (a searched plan is marked).
+
+**Tests.** Pin tests: `projects_points_back_to_their_parameters` ported as
+`shape::tests::a_guess_on_the_wrong_sheet_is_searched_from_the_grid` (a hairpin net, two sheets
+a unit apart: from the wrong sheet the grid finds the point, marked; from the right sheet nothing
+is searched; off the surface by more than the reach, none, marked; the grid made once);
+`unwraps_across_the_period` and the starts of `starts_along` as
+`shape::tests::starts_lie_on_every_span_and_unwrap_moves_by_periods`; the pin's closed/periodic
+tests cover functions already replaced (WGJ-2/3). Gap filed in coord/test-gaps.md (periodic and
+procedural grids not tested end to end). No test removed.
+
+**Cost** (instructions:u, one pinned core, best of 3, test profile with debug assertions on; op =
+the probe run less the run that builds the shells and meshes nothing; same host):
+| plan | searched | main op | branch op | change |
+|---|---|---|---|---|
+| scx loft, 0.01, Prove | yes (shaped 2 more faces) | 184.67e9 | 184.69e9 | +0.01% |
+| scx loft, 0.1, Prove | no | 58.18e9 | 58.17e9 | -0.03% (noise) |
+| pin loft, 1, Prove | yes (mesh unchanged) | 13.35e9 | 13.33e9 | -0.15% (noise) |
+| pin loft, 0.01, Prove | yes (mesh unchanged) | 107.01e9 | 107.10e9 | +0.09% |
+
+The load-only run is 432.66e9 (main) and 432.64e9 (branch). The pin was not measured: these
+shells are made by scx-offset, and a recorded copy loaded into the pin does not reproduce the
+missed guesses, so the pin has no run of the same case.
+
+retries: the pin's own fallback after the guess misses (hint Gauss-Newton, then grid starts),
+tagged Owed::UvGridStart at shape::foot, RD89. slow-downs: up to 16384 surface points once per
+face where a guess missed, plus up to 32 Gauss-Newton runs per miss (`// perf:` at shape::grid);
+measured above. pin-shape: the grid fallback is the pin's route (search after a miss); the scx
+idiom would be a certified global foot deciding up front (would remove the Sample arm); deferred
+as the site's Prove arm. solidcore bugs: none.
 
 
 ## PF3072 and PF3073 as built (12-06, area-sweep-reach-1): sweeps whose profile reaches past a bend's centre round a closed path, and lines whose mitres meet
@@ -98221,3 +98338,176 @@ union, `Unsupported(Nurbs { site: AfterFoot })`.
   holds an end and one root and no turn.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin's I-F refusals
   are refusals, not wrong results).
+
+## PF3346 as built (12-06, bend-touch-1, bend-touch-2): a circle touching a lone bend's axis keeps exact walls
+
+A unit circle swept round a bend of radius 2, reaching `e` past the bend's axis (`e < 0`: short of it) inside the
+corner band `near = zone_for_size(2) sqrt 2` (1.41e-5), is split at its touch and the split vertex turns in place
+(`touch`, `split_touches`). All in `scx_make::sweep::walls`:
+
+- **Short of the axis: the exact ring torus.** `wall` snapped every circle within the zone of touching the axis to
+  the horn torus of the mean radius `(cr + r) / 2`, moving the whole tube by `e / 2` (volume off `1.5 e` of it, 5e-7
+  relative at 1e-6) and refusing `Defect(NeedsFit)` at `|e|` in about [3e-6, zone). A turned arc whose circle keeps
+  off the axis beyond `cr`'s rounding (`gamma_8` of the magnitudes it is made of; 1e-14 at R2, 1e-12 at R100) keeps
+  its ring torus `Torus::new(cr, r)`. Its side at the turning vertex is a collapsed edge whose pcurve is written
+  (`ring_sides`, `Assembly::face_given_between`): the inner circle's `u` line over the turn, read from the outer
+  circle's `u` at the two sections (well conditioned however near the axis) and the way `u` runs from a step of the
+  turn. A point there (as for a pole) left the turn to the next rim's copy, the wrong one past a half turn:
+  `Defect(Pcurve(Winds))` at bends of 1.5 pi and 2 pi - 0.01 (bend-review-1 item 2, main failed there too above
+  the zone). `face_given_between` writes every other use exact and runs no fit (zero budget; a fitted use is a
+  Defect).
+- **Past the axis by more than the zone: refused** (`Refusal::TightArc`, the turned arc's would-be spindle wall in
+  `wall`). The lens past the axis turns back through the rest of the sweep: the start and end caps both hold the
+  axis chord (`2 sqrt(2 r e)`, 9e-3 at 1e-5) and cross; Full finds FacesCross at bends 0.3 and 2 pi - 0.01. Main
+  built these with VertexNotManifold, or refused a Defect (EdgeTooShort at bend 0.3, split bend); the pin refuses
+  every circle past a lone bend's axis (Status 1025). bend-touch-1's collapsed side in `general_wall` (reached only
+  by this route) is dropped. Within the zone past the axis main stands (the horn snap; PF3400 removes the lens with
+  a warning later).
+- **Testkit flags.** On a ring-torus body with the vertex's gap above the testkit's space tolerance (e = -1e-6 here)
+  the testkit oracle reports PcurveOffEdge and VertexOffEdge: the collapsed side's pcurve images the inner circle,
+  `cr - r` round, which the vertex's recorded accuracy covers (Full is clean) but the oracle's fixed tolerance does
+  not. Below it (e = -1e-12) none. Main's horn bodies had UvGap/VertexOffEdge in the same band.
+
+Probe (bend-review-1's 900 cases: R 0.5-100, r 0.01-49, bends 0.3 to 2 pi - 0.01, line+arc+line, arc+line, split
+and S bends, circle, half disc, annulus, offset circle), main -> branch: clean -> clean 522; refused -> clean 99
+(NeedsFit and EdgeTooShort short of the axis); bad -> clean 12 (VertexNotManifold at -1e-5); bad -> refused 62 (all
+TightArc, `e` from 1e-5 to 1.4e-5 past the axis, every one VertexNotManifold on main); refused -> refused 203 (seven
+from Defect(EdgeTooShort) to TightArc past the axis; the half turn's below); bad -> bad 2 (2 pi - 0.01 past the band:
+VerticesWithinCoincidence of caps 0.01 apart, unchanged). Built -> refused: none but the ruled `+e` refusals. A half turn exactly
+(bend pi) stays refused in the band as on main (EdgeEndOffVertex where main said Winds). Against bend-touch-1:
+refused -> clean 32 (the Winds past a half turn).
+
+| e (bend) | main | branch | pin (`sweep_placed`) |
+|---|---|---|---|
+| -1.4e-5 .. -1e-5 (pi/2) | clean / VertexNotManifold at -1e-5 | Full clean, exact | built, same volume (-1.4e-5 refused Invalid) |
+| -9.99e-6 .. -3e-6 (pi/2) | Defect(NeedsFit) | Full clean, exact | built, same volume |
+| -1e-6 (pi/2) | clean, volume +5.0e-7 rel | Full clean, exact | refused NotSolidBecause(Invalid) |
+| -1e-10 (1.5 pi) | horn, volume +5e-11 rel | Full clean, exact | built, same volume |
+| -1e-6 (1.5 pi) | horn, volume +5e-7 rel | Full clean, exact | refused NotSolidBecause(Invalid) |
+| +1e-6 (pi/2) | clean, volume -5.0e-7 rel | same (horn) | refused Status(1025) |
+| +1e-5 .. +1.4e-5 (any) | VertexNotManifold / Defect | Refused(TightArc) | refused Status(1025) |
+
+Exact volume: Pappus `theta pi (1 - e)`.
+
+**Cost** (instructions:u, op alone, one pinned core, best of 3, test profile with debug assertions off; pin release
+probe, op minus skip): bend 1.5 pi e = -1e-6 main 7.08e6 (horn), branch 4.54e6, pin refused (3.38e8); bend 1.5 pi
+e = -1e-10 main 6.48e6, branch 4.54e6, pin 9.63e8; bend pi/2 e = -5e-6 main refused (Defect, 7.5e4), branch 2.92e6, pin
+2.99e8; bend pi/2 e = +1.2e-5 main 2.88e6 (built, VertexNotManifold), branch refused 5.2e4, pin refused (9.0e6).
+
+Tests: `sweep::a_circle_touching_a_lone_bends_axis_keeps_its_walls_exact` (bends pi/2, 1.5 pi, 2 pi - 0.01, short of
+the axis -2e-5 .. -1e-14: Full clean, volume within 1e-12); `sweep::a_circle_past_a_lone_bends_axis_by_the_zone_is_refused`
+(bends 0.3, pi/2, 1.5 pi at 1.2e-5 and 1.4e-5: TightArc), replacing bend-touch-1's past-the-axis half (no finding,
+exact volume), which shipped crossing caps. No pin test (the pin refuses past the axis and has no test of this case).
+retries: none. slow-downs: none (no case costs more than main). sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses where it
+differs).
+
+## PF3346 round 2 as built (12-06, bend-touch-3): the inner circle is the writer's, the vertex holds it
+
+Fixes bend-review-4's three items, per the 12-12 PF3346 ruling.
+
+- **The collapsed side is the pcurve writer's (item 1).** bend-touch-2 gave the sweep's ring-torus collapsed sides
+  as written pcurves (`ring_sides`, `Assembly::face_given_between`); a Boolean that rewrote the face's loops wrote
+  that use afresh, as a point, which past a half turn put the loop a whole turn round: `Defect(Loops { operand 0,
+  face 1 })` on every Boolean touching the wall at bends in (pi, 2 pi). Now `scx_brep::pcurve` (`Draft::item`)
+  reads a collapsed edge on a ring torus as a pole's along `u` wherever its vertex holds the whole inner circle
+  (`v = 1/2`) within its reach, `zone + edge reach + vertex reach` as for a pole (`inner_circle_reach`: the
+  circle's farthest point from the vertex, `sqrt(h^2 + (d + a)^2)`). The placement is the pole's: from where the
+  loop arrives to where it leaves, the side from the face, any length up to a turn. One path: the sweep, the exact
+  and fitted writers and every Boolean rewrite take it; `ring_sides`, `RingSide` and `face_given_between` are gone.
+- **The vertex records its reach over the turn (item 2).** `turns` recorded `1.1 x` the vertex's spread to its
+  section places; past a half turn the inner circle's far point (at `theta / 2`) is `rho + |e|` off it, `rho =
+  |e| / |cos(theta / 2)|` (bend 5, e = -1.4e-5: Full undecided PcurveOffEdge, 3.147e-5 vs 3.15e-5). The record is
+  now `1.1 x max(spread, rho + e)` for each arc piece of the run (`e` the place's distance from that piece's
+  axis, `rho` the larger of the computed meeting's distance and `e / |cos(theta / 2)|` read from the two lines'
+  unit directions, `|u + v| / 2`). It covers the whole circle, so the writer's test above holds by construction;
+  below a half turn the record grows (pi/2: 1.1e-5 to 2.66e-5 at e = -1e-5), Full and the probe unchanged there.
+- **Refused where that reach passes the capture distance (item 3).** `Resolution::capture` (new, scx-num: the
+  pin's `intersect_insert_relate` capture distance before its vertex-pair clamp, upstream's 0.01 mm / 2000
+  approx; `scx_boolean::Operands::capture` now reads it, one implementation). A half turn exactly has parallel
+  lines (`cos(theta / 2)` is rounding), so the far-frame bend pi cases (e = -3e-6 .. -9.99e-6) that main refused
+  Defect(NeedsFit) and bend-touch-2 built with Full undecided LoopsCross are `Refused(TightArc)`, as in frame 0.
+  Derived, no near-pi constant: bend 3.1 and 3.2 keep building where `rho + e` is under it.
+- **Doc reason** for the profile corner on the axis whose arc's circle crosses the axis away from the arc
+  (`zz_spindle_vertex`): the spindle wall's pole is not the vertex, so no collapsed side; TightArc's doc says so.
+
+Probe (bend-review-4's, `zz_probe.rs`: 1680 sweeps, the slab/cylinder Booleans, the spindle vertices, and the
+block/half-space Booleans past a half turn), main 5435c8e6f0 -> this branch: sweeps (1680 cases: 3 frames x bends x offsets e = -1e-14 .. -1.41e-5, volume against the exact solid of revolution) clean -> clean 763, defect -> clean 506, refused -> refused 264, defect -> refused 112, bad -> clean 27, bad -> refused 7, clean -> refused 1 (worst clean volume error 5.94e-14, relative); Booleans clean -> clean 56,
+defect -> clean 32, refused -> refused 8, nothing worse; block and half-space past a half turn (bends 3.2, 3.5, 1.5 pi,
+2 pi - 0.01, 2, 3; e -1e-6, -1e-10, -1e-14) all Full clean with exact half volume (bend-touch-2: Defect(Loops));
+spindle vertex defect -> refused 18, refused -> refused 22. Bend 3 and 3.2 at e = -1e-6 stay TightArc by `turns`'
+older spread test, as on main.
+
+**Cost** (bend-review-5's figures, instructions:u, op alone = run minus inputs-only run, one pinned core, best of 3,
+server build, test profile, debug assertions on; main c43c8809b1 vs this branch):
+| case | main | branch |
+|---|---|---|
+| bend pi, e -5e-6 | 73,362 (Defect NeedsFit) | 46,488 (TightArc) |
+| bend pi, e -1e-14 | 136,709 (Defect) | 47,119 (TightArc) |
+| bend pi, e 0 | 135,907 (Winds) | 136,368 (Winds) |
+| bend 5, e -1.4e-5 | 138,350 (refused) | 4,540,238 (built, Full clean) |
+| bend 1.5pi, e -1e-6 | 7,091,706 (horn, vol +5e-7) | 4,537,538 (built, exact) |
+| bend pi/2, e -5e-6 | 74,484 (Defect) | 2,911,888 (built) |
+The bend pi refusal costs less than main. An earlier figure here (1,258,314 for bend pi at -5e-6) came from a broken
+inputs-only baseline (2.14M in one run, 3.32M in another on the same binary) and is withdrawn. The extra work on the
+built rows is the build main could not do (or did wrong). The pin refuses a sweep past a half turn, so it has no
+figure for those cases.
+
+**The one clean -> refused case** (far frame, bend exactly pi, e = -1.4e-5): `Refused(TightArc)`, reach 2.56e9.
+Main's clean build there was luck: the kit flags UvGap and VertexOffEdge, and its neighbours are Defect / LoopsCross.
+Accepted (coordinator ruling 12-12): the derived reach rule stands, no near-pi conditioning constant; recorded as
+built -> refused in the 04 row.
+
+Tests: `sweep::booleans_on_a_circle_touching_a_lone_bends_axis_past_a_half_turn_are_clean` (bends 3.5, 1.5 pi x
+e -1e-6, -1e-10 x intersect slab / subtract block / subtract half space: Full clean, slab and half volumes exact to
+1e-11); `sweep::a_turning_vertex_records_its_reach_over_the_inner_circle` (bend 5 at -1.41e-5, -1.4e-5, -1e-5 Full
+clean and exact; bend pi in frame 0 and the far frame at -3e-6 .. -9.99e-6 TightArc). No pin test (the pin refuses
+the half turn and has no Boolean of this case). retries: none. slow-downs: none on a refused case (bend pi refuses below main's cost); built cases main refused or built wrong cost what the build costs (cost table). sampled: none.
+pin-shape: none. solidcore bugs: none.
+
+**bend-review-5 FIX 1 (bend-touch-6, 12-12).** At a half turn exactly with the circle on the axis to its rounding
+(a horn torus: e = 0, +-1e-14; and crossing within the zone, e.g. +1e-10, whose wall the horn torus stands in for)
+`turns` divided rounding by rounding (`e / |cos(theta / 2)|`) and refused far-frame bodies main built Full clean and
+exact (reach 218-225 mm). Now a place `keeps_off_axis` decides (one helper, the test `wall` already took for horn vs
+ring: the signed offset along `u` above `gamma_8` of the magnitudes it is made of): a place on the axis turns on no
+circle, its reach is the meeting's distance plus `e`. Derived, no constant; the spread test still guards the
+meeting. Probe (bend-review-5's zz_probe, rerun on this tip, main logs c43c8809b1): every case the change moved
+(zz_wide 59, zz_geom_volume 6) lands on main's outcome; far frame R100 r5 bend pi e -1e-14, 0, +1e-14 Full clean,
+kit clean, volume within 7e-15; +1e-10 clean (main's horn snap, -1e-11); frames 0/1 back to main's Defect(Winds) /
+NeedsFit. Booleans (zz_bool2, zz_bool_far) unchanged. Left built -> refused vs main: far frame bend pi R2 r1 e -1.4e-5
+(accepted), R0.5 r0.3 e -1e-5 (main kit UvGap/VertexOffEdge) and R100 r5 e -1e-6 (main volume off 1e-7, kit
+flags), both the ruled class; and R100 r5 e -1e-10 (main kit clean, volume +1e-11 by the horn snap): a real gap at
+parallel lines, reach 1.8e4 by the derived rule (coordinator question). Test: the far-frame and frame 0/1 half
+turns at e -1e-14, 0, +1e-14, +1e-10 in `sweep::a_turning_vertex_records_its_reach_over_the_inner_circle`.
+retries: none. slow-downs: none (one dot product per place). sampled: none. pin-shape: none. solidcore bugs: none.
+
+**Horn snap under the zone at a half turn (bend-touch-7, 12-12 ruling on bend-touch-6's question).** At a half
+turn with the circle short of the axis by less than the zone (far frame R100 r5 at e -1e-10 .. -1e-6, R2 r1 at
+-5e-6 .. -9.99e-6) the exact ring tori need the turning vertex past the capture distance (`e / |cos(theta / 2)|`,
+reach 1.8e4 and more), and bend-touch-3..6 refused them TightArc where main built them by its horn snap. Ruled: a gap
+under the resolution is removed with a warning, never refused. `turns` now reads both reaches first (the route is
+chosen from the geometry, before any wall): where the exact one passes capture and every place that puts it there is
+short of the axis by less than the zone, between two arcs, those pieces are returned as `Snaps` and their places
+reach `rho + e` (as a place on the axis). `Plan::new` then takes the horn torus for those walls (main's route; one
+`wall` call, the exact ring path not taken) and `horn_sliver` records the sliver: the horn circle shares the far
+point and is within `d = cr - r` of the circle everywhere (centre and radius each `d / 2` off), so the region
+between lies in the annulus of half-width `d`, area `4 pi r d`, at most `cr + r + d` from the axis; over the piece's
+angle the bound is `theta (cr + r + d) 4 pi r d` (Pappus), the area the ring tube's `2 pi r theta (cr + r)`. The
+body records it (`Brep::removed`, `Removal::Collapsed`) and `SweepFaces::warnings` (new field) names each snapped
+wall `FeatureRemoved` (collapsed); the two-sided `ends` route maps them through its union, other routes start empty.
+At or above the zone (-1.2e-5, -1.4e-5, the accepted ruled case) TightArc stays. Below a half turn nothing changes:
+the exact reach stays under capture, so no snap (bend pi/2, 1.5 pi, 5 keep their exact ring tori).
+Probe (bend-review-5's zz_probe on this tip, main logs c43c8809b1): every case the change moved from bend-touch-6
+(zz_wide 32, zz_geom_volume 82, all bend exactly pi, e -1e-14 .. -1e-5) lands on main's own class: far frame R100 r5
+e -1e-10 Full clean, kit clean, volume +1e-11 (main's), e -1e-6 built with main's volume (+1e-7) and kit flags;
+the rest main's Defect (NeedsFit at e >= ~3e-6, Winds below, frames 0/1 and the far one) or main's Full-undecided
+LoopsCross (far frame R2 r1 / R0.5 r0.3, e -1e-6 .. -1e-12). Booleans (zz_bool2, zz_bool_far) unchanged. Left
+built -> refused vs main: far frame bend pi R2 r1 e -1.4e-5 (accepted) and R0.5 r0.3 e -1e-5 (at the zone, main kit
+UvGap/VertexOffEdge, the ruled class). Not reached: a Full-clean build at e -5e-6 (the ruling's third case): main's
+horn snap there is Defect(NeedsFit) (the rim circles lie `d` off the horn torus, past what the pcurve fit takes), so
+this slice gives main's Defect; building it needs the rims' recorded accuracy to cover `d` (open, for a row).
+Test: `sweep::a_half_turn_short_of_the_axis_under_the_zone_snaps_to_the_horn_torus` (far frame R100 r5 at -1e-10,
+-1e-9, -1e-6: Full clean, FeatureRemoved per record, |V - Pappus| within the recorded bound; -5e-6 and R2 r1 Full
+clean or main's Defect; -1.4e-5 TightArc); `a_turning_vertex_records_its_reach_over_the_inner_circle`'s TightArc
+block now -1.2e-5 / -1.4e-5 (under the zone snaps). retries: none (the route is chosen from both reaches, read before
+any wall). slow-downs: one extra comparison per turning place; snapped cases run main's route; not measured with
+perf (time box). sampled: none. pin-shape: none. solidcore bugs: none.
