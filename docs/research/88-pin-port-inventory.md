@@ -96588,3 +96588,9 @@ screw_boolean and rod_into_thread groups (31 tests) pass. No test removed. The p
 Check lines: retries: none. sampled: none. solidcore bugs: none. pin-shape: none. slow-downs:
 where a reading fires (only where the PF3279 read already holds), one `accuracy_near` pass over
 the face's uses and one more `piece_near` proof at the tighter reach. Measured below.
+
+**Costs** (instructions:u, one pinned core, best of 3; the whole groove test alone, its four
+booleans and their setup, scx test profile, debug assertions on; base `9787db4ef6` against this
+change on it, same host): main 254.5865G, branch 254.5822G (-0.002%, inside the run-to-run
+spread of 3M on main and 29M on the branch). The pin refuses both walls (#23768), so it has no
+op to compare. No other row reads differently: the rod readings keep their records.
