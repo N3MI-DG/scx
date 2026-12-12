@@ -250,3 +250,39 @@ fn a_cap_past_the_tolerance_on_both_sides_keeps_the_crossing() {
         assert!((got - (16.0 - wedge)).abs() <= 1e-11, "t {t:e}: {got}");
     }
 }
+
+/// The intersection of the cap of [`pin_at`] (`d`, `t`) with the block: the wedge of the pin
+/// above the face, `sin t` times the first moment of the disc's part past the crossing about
+/// it (the cap's middle `d - H (1 - cos t)` off the face; the walls' tilt is below rounding).
+fn cap_lump(d: f64, t: f64) -> f64 {
+    let (s, c) = fmath::sin_cos(t);
+    let mid = d - H * (1.0 - c);
+    let y0 = (-mid / s).clamp(-R, R);
+    let root = (R * R - y0 * y0).sqrt();
+    let half = y0 * root + R * R * fmath::asin(y0 / R);
+    s * (2.0 / 3.0 * root * root * root - y0 * (PI / 2.0 * R * R - half))
+}
+
+/// PF3261, PF3262 with PF3173 (the 12-12 ruling "intersect lumps"): where the band makes the
+/// cap one place with the face, the intersection is the lump of the cap past the face, on
+/// the band's side, proved under the resolution (`d` -5e-6: 2e-6 at most; -3e-6: 4e-6; `t`
+/// 1.4286e-4 with its middle on the face: 9.9988e-6): gone, the result empty, named and
+/// recorded (main built the last two as lumps of 5.975e-9 and 3.2656e-8, and refused the
+/// first `LooseSection`). Its depth is read on its own side of the crossing only, where the
+/// cap parts past the resolution on the other, and over a dropped piece's rim arcs.
+#[test]
+fn a_cap_band_intersection_under_the_resolution_is_gone() {
+    for (d, t) in [(-5e-6, 1e-4), (-3e-6, 1e-4), (0.0, 1.4286e-4)] {
+        let (a, b) = (block(), pin_at(d, t));
+        let exact = cap_lump(d, t);
+        for (x, y, order) in [(&a, &b, "block pin"), (&b, &a, "pin block")] {
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let what = format!("d {d:e} t {t:e} {order}");
+            let done = boolean(x, y, BooleanOp::Intersect, &mut cx)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            crate::x::gone(&done, exact, &what);
+        }
+    }
+}
