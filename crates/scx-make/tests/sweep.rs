@@ -3282,27 +3282,60 @@ fn a_circle_past_a_lone_bend_s_axis_under_the_zone_is_removed_with_a_warning() {
         for [big, r] in [[2.0, 1.0], [100.0, 5.0], [3.0, 0.1]] {
             for angle in [PI, FRAC_PI_2, 0.3] {
                 for e in [1e-9, 1e-7, 5e-6] {
-                    let what = format!("frame {k}, bend {angle} R{big} r{r} past by {e:e}");
-                    let made = touching_made_in(frame, [big, r], e, angle)
-                        .unwrap_or_else(|x| panic!("{what}: {x:?}"));
-                    // the half turn in the far frame leaves its caps' `LoopsCross` undecided
-                    // for precision but at R100 r5 (PF3541)
-                    if k == 1 && angle == PI && big != 100.0 {
-                        assert_no_findings(&made.body, &what);
-                    } else {
-                        assert_full(&made.body, &what);
-                    }
-                    assert_removed_as_warned(&made, &what);
-                    let bound: f64 = made.body.removed().iter().map(|r| r.bound).sum();
-                    let v = measure_to(&made.body, 1e-13).unwrap().volume;
-                    let want = angle * PI * r * r * (r - e);
-                    let lens = angle * 4.0 * e * e * (2.0 * r * e).sqrt();
-                    assert!(
-                        (v - want).abs() <= bound + lens + 1e-12 * want,
-                        "{what}: {v} vs {want}, bound {bound}"
-                    );
-                    // the bound is the sliver's, not the tube's
-                    assert!(bound <= 100.0 * e * want / r, "{what}: bound {bound}");
+                    assert_past_the_axis(frame, k, [big, r], e, angle);
+                }
+            }
+        }
+    }
+}
+
+/// One case of [`a_circle_past_a_lone_bend_s_axis_under_the_zone_is_removed_with_a_warning`]
+/// in the world `frame` (`k` 1 the far one).
+fn assert_past_the_axis(frame: &Frame, k: usize, [big, r]: [f64; 2], e: f64, angle: f64) {
+    let what = format!("frame {k}, bend {angle} R{big} r{r} past by {e:e}");
+    let made =
+        touching_made_in(frame, [big, r], e, angle).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+    // the half turn in the far frame leaves its caps' `LoopsCross` undecided for precision
+    // but at R100 r5 (PF3541)
+    if k == 1 && (angle - PI).abs() < 1e-3 && big != 100.0 {
+        assert_no_findings(&made.body, &what);
+    } else {
+        assert_full(&made.body, &what);
+    }
+    assert_removed_as_warned(&made, &what);
+    let bound: f64 = made.body.removed().iter().map(|r| r.bound).sum();
+    let v = measure_to(&made.body, 1e-13).unwrap().volume;
+    let want = angle * PI * r * r * (r - e);
+    let lens = angle * 4.0 * e * e * (2.0 * r * e).sqrt();
+    assert!(
+        (v - want).abs() <= bound + lens + 1e-12 * want,
+        "{what}: {v} vs {want}, bound {bound}"
+    );
+    // the bound is the sliver's, not the tube's
+    assert!(bound <= 100.0 * e * want / r, "{what}: bound {bound}");
+}
+
+/// PF3569 fix round (rim-review-1): past the axis by more than about half the zone, a half
+/// turn's two coplanar caps each held the profile circle's lens past the axis and crossed
+/// by about `2 e` (`FacesCross` from 6e-6; main refused, `NeedsFit`). The rims are now the
+/// horn torus's own circle, which touches the axis, so the caps meet only there. Past by
+/// 9e-6 and 9.99e-6 (under the zone 1e-5), a half turn and a turn a hair either side of it
+/// (`pi -+ 1e-6`, the caps a hair off coplanar), plain and far frames, three sizes: built,
+/// Full clean (the far half turns but R100 r5 no finding, PF3541), warned, the volume within
+/// the records' bound.
+#[test]
+fn a_half_turn_past_the_axis_near_the_zone_has_caps_meeting_only_at_it() {
+    let far = Frame::new(
+        p3(137.0, 251.0, -93.0),
+        Vec3::new(-0.3, 0.7, 0.2),
+        Vec3::new(1.0, 1.0, 0.0),
+    )
+    .unwrap();
+    for (k, frame) in [plain(), far].iter().enumerate() {
+        for [big, r] in [[2.0, 1.0], [100.0, 5.0], [3.0, 0.1]] {
+            for angle in [PI, PI - 1e-6, PI + 1e-6] {
+                for e in [9e-6, 9.99e-6] {
+                    assert_past_the_axis(frame, k, [big, r], e, angle);
                 }
             }
         }

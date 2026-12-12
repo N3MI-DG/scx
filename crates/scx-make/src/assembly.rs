@@ -268,31 +268,6 @@ impl<'d> Assembly<'d> {
             .add_face(FaceRecord::new(surface, sides, records))?)
     }
 
-    /// [`Self::face_between`], each use `given` names taking its [`Given`] pcurve where the
-    /// curve has no exact one on `surface` (its gap certified by the writer, as
-    /// [`Draft::fitted_loops`] holds a given trim), every other use its exact one. No use is
-    /// fitted: the writer gets no budget for a fit, so one with neither is refused.
-    pub(crate) fn face_given_between(
-        &mut self,
-        surface: Surface,
-        loops: &[Vec<(EdgeId, Sense)>],
-        given: &[Given],
-        sides: [ShellId; 2],
-    ) -> Result<FaceId, MakeError> {
-        let (records, _) = self.draft.fitted_loops(
-            &surface,
-            loops,
-            given,
-            self.doc,
-            Proofs::Prove,
-            &mut Budget::new(0),
-            &Stop::new(),
-        )?;
-        Ok(self
-            .draft
-            .add_face(FaceRecord::new(surface, sides, records))?)
-    }
-
     /// [`Self::face_records`] between the shells `sides` (front, back).
     pub(crate) fn face_records_between(
         &mut self,
