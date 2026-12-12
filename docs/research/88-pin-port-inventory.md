@@ -96826,3 +96826,52 @@ pieces, over the zone), so these walls, under the resolution, were built with no
   the axis has no bend. No test removed. The pin has no test of this (it has no guard).
 - retries: none. slow-downs: one `contact_bend` per straight contact with a wall reading (a few dozen flops, closed
   forms; not measured as an op count). sampled: none. solidcore bugs: none. pin-shape: none.
+## round-clean-2 slice 1 as built (12-06): PF3041 cause 1, a tangent departure from a shared vertex
+
+PF3041 cause 1 (round-clean-1's handoff): on SolidCraft's wall-on-tiles round (sc_size, chain
+from (25,3,9.6)), face f29 holds e100 (f46 ^ E, certified 2.9e-7) and e108 (the round's end edge,
+a degree-1 sampled polyline, 4.96e-6). They leave their shared vertex tangent (f52 is tangent to
+f46 along e105), and e108's recorded polyline lies +7e-7 to the wrong side of e100 within 2e-3 of
+the vertex before the two part. The loop check had no rule for a crossing next to a shared vertex
+that the vertex itself pairs with, so it halved the pieces down to `Why::Precision`.
+
+Rule (scx-check loops.rs, `Pair::departs`, per the 12-12 PF3041 ruling): where two edges share a
+vertex, a window from the vertex past the two pieces (doubled until `D`'s far end is clear of
+zero) is read. If `D` is enclosed within the sum of the two edges' recorded accuracies on one side
+of zero over the whole window and is clear on the other side at its far end, the pieces hold no
+crossing the records prove: moving one edge by at most that sum (each within its own accuracy)
+leaves `D` on one side, touching at the vertex only. `D` is enclosed piece by piece
+(`Pair::one_side`: pieces of the first arm against pieces of the second proved to cover their x,
+halved where loose; no is answered where `D` at a middle is past the sum, at CUTS cuts, at PIECES
+pieces, or when the budget is spent). A far end on the bump's side is not read (the crossing may
+lie just past the window), and a bump past the sum is read as before (a crossing once proved
+deeper than the allowance, else undecided). The rule is asked only where a crossing is left open
+(after `settle` returns Open, and at the bottom of the halving, where Precision was recorded), so
+no proved crossing is skipped and pieces cleared before are not read again. The sum is of the
+stated accuracies (`gaps::stated`, the zone where none is recorded), not the reaches. No new
+constant. The two halves of one NURBS edge (`own`) do not use it.
+
+Results (scx test profile, sweep of sizes on main 6b75804ab9 vs this branch): 0.35, 0.4, 0.45,
+0.48 and 0.49 lose LoopsCross f29 (e100/e108) Precision; their Full check is left with SSI
+f46/f52 Unresolved only (PF3438, cause 2). 0.3 and 0.25 unchanged (SSI only), 0.2 unchanged
+(FacesCross AtAllowance, PF3438), 0.15 and 0.1 clean as before. Volumes and face counts
+unchanged at every size. The ignored test
+`sc_size::a_round_just_under_the_radius_named_over_the_face_it_ends_on_checks_clean` stays
+ignored (SSI remains); no size newly passes Full, so no size test is added.
+
+Tests: loops::tests `a_bump_within_the_accuracies_from_a_shared_vertex_is_a_tangent_departure`
+(a line and a degree-1 polyline through y = k x^2 (x - 2.5e-3) leaving one vertex tangent, bump
+7e-7: clean; without the rule: Precision) and
+`a_bump_past_the_accuracies_from_a_shared_vertex_is_not` (bump 1e-5, between the accuracies and
+the allowance: undecided; 6e-5 either side: the crossing, found). None removed. Census:
+scx-check, scx-blend and scx-boolean test programs all pass on the branch (3926 run, 3926
+passed); difftest through CI.
+
+Costs (instructions:u, best of 3, one call per process, the Full check alone = run with the check
+minus run without; scx in the test profile, debug assertions on; pin release probe, check All):
+r 0.4: main 44.44G, branch 44.40G, pin 0.336G; r 0.2: main 21.53G, branch 21.12G, pin 0.660G.
+Main vs branch is within the run-to-run spread of these programs (about 4% on the main box).
+The scx check is about 130x (0.4) and 33x (0.2) the pin's on these bodies before and after this
+change: it is spent on the SSI pair f46/f52 (PF3438) and not on loops.
+retries: none. slow-downs: none measured (the rule adds a window read only where a crossing was
+left open). sampled: none. pin-shape: none. solidcore bugs: none.
