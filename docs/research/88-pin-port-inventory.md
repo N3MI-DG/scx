@@ -95453,6 +95453,222 @@ unchanged by this branch.
 retries: none. slow-downs: none (one check that the draft holds a face, only on a result with a
 bridged gap). sampled: none. pin-shape: none. solidcore bugs: none.
 
+
+## PF3279 as built (12-12, rod-stage4-2): a seam crossing within coincidence of its corner is the corner's touch
+
+Route (A) of the coordinator's 12-12 ruling. The rod seamed aslant (`SEAMS[1]`) and moved back
+across the thread's rim by `1e-10`: the thread's seam helix stands `1e-10 - 2.82 theta^2` from
+the moved rod wall, so it crosses the wall `3.5e-5` from the rims' corner V. The sections cut
+at that crossing M left a sliver between the seam V-M and the march's last piece, narrower
+than the zone, with no seed (`Defect Seeds`, refused `Nurbs AfterFoot`; rod-stage4-1).
+
+**What is built.** Stage 2 (`contact::interferences`) now leaves out a crossing of an edge with a
+face that is an end vertex's touch on that face (`points::face_touch_of_vertex`): the edge
+member is inside the edge (not read as an end by `own_end`), an end vertex of the edge is held
+on the face by another contact (on the face or an edge or vertex of its boundary), and the piece
+of the edge from the crossing to the vertex is proved within the contact's own reach of the
+face's surface the whole way by `piece_near` (enclosure by length bounds, halved at most 10
+deep: the pin's `edge_piece_in_face_band`, #17595, read toward the end vertex). The edge then
+lies in the face from the vertex through the point within their coincidence, so the point is
+the vertex's, as `touch_of_vertex` reads for two edges (PF2074). No new tolerance: the reach
+is the contact's. The crossings left out ride to the build (`FaceFace::vertex_touches`), which
+names the pieces of the edge's faces holding the point `FeatureRemoved { Collapsed }` and
+records the sliver along the piece: chord x reach, bound area x zone (12-12 sub-resolution
+ruling). The crescent's run along the rim past the piece lies within the rim's zone and is read
+by the rims' stretch, as at `+1e-10`, where nothing is recorded either; the recorded area is
+therefore the part along the piece only (open: no proved bound on the whole crescent).
+
+**Rows moved** (rodrim probe census, all four seams, moves -1e-12..1e-7, main f2d74be7df's
+parent 7cc7eb42b1 vs branch): seam 1 at `-1e-10` and `-1e-11`, and seam 0 at `-1e-11`, all four
+ops, from `Nurbs AfterFoot` to built, Full clean (no finding), each with one collapsed record.
+Volumes against the quadrature truth: `-1e-10` u 8.718156806810173 (truth 8.718156806693916),
+rod less thread 0.032904933851530 (0.032904933735278), thread less rod 8.215501982235807
+(8.215501982119548): scx +1.16e-10 over the truth, as at every built move. The pin builds
+`-1e-10` at u 8.71815590921153, rs 0.03290403625288497, sr 8.215501084637156, its known 9.0e-7
+overlap shortfall (docs/12). Seams 0 and 3 at `-1e-10` and `-1e-9` stay refused, now `Nurbs
+EdgeFoot` (was `AfterFoot` / `Imprint`), earlier and cheaper. Every built row is unchanged;
+`+1e-10` removes nothing. `-1e-9` seam 1 stays `SsiPair Unresolved` and `+1e-7` stays as on main
+(out of scope).
+
+**Costs** (instructions:u, best of 3, one pinned core, op = run minus load-only; scx test profile,
+debug assertions on; pin release probe, one call per process):
+- seam 1 `-1e-10`: u main 6.401G refused, branch 9.123G built, pin 3.878G (2.35x); rod less
+  thread 6.347G / 8.968G / pin 2.696G (3.33x); thread less rod 6.400G / 9.114G / pin 7.601G (1.20x).
+  The built cost is the existing pipeline's (seam 1 `+1e-10` u costs 9.851G on both), not this
+  read's.
+- refused, main vs branch: seam 0 `-1e-10` u 4.786G / 2.139G; seam 3 `-1e-10` u 3.368G / 2.092G;
+  seam 0 `-1e-9` u 3.139G / 2.287G; seam 3 `-1e-9` u 4.001G / 2.169G.
+- built, main vs branch: seam 1 `+1e-10` u 9.850G / 9.851G; seam 1 `-1e-12` u 8.168G / 8.169G;
+  seam 1 `+1e-9` u 9.846G / 9.845G; seam 0 unmoved u 7.765G / 7.767G.
+
+**Tests.** `rod_into_thread::a_rod_seamed_aslant_moved_back_reads_the_seams_crossing_as_the_corner`:
+seam 1 at -1e-10 and -1e-11, seam 0 at -1e-11, all four ops: Full clean, volume within 1e-9 of
+the quadrature, a collapsed warning and one collapsed record under 1e-9 mm^2; seam 1 at +1e-10:
+nothing removed. No pin test (the pin's reading is the crossing proto vertex, #17595, whose own
+tests are of two crossings, not of a vertex). No test removed.
+
+Check lines: retries: none. sampled: none. slow-downs: per edge-face crossing inside an edge a
+set lookup per end; where an end is held, a contact scan and the piece proof (measured above:
+no built row moved past noise). pin-shape: none. solidcore bugs: none new (the pin's 9.0e-7
+overlap shortfall is catalogued).
+
+## PF3279 as built, final (12-12, rod-stage4-3): only a corner where the rims meet takes the crossing
+
+Follows "PF3279 as built (12-12, rod-stage4-2)" above, which this section amends where they
+differ. The coordinator's "PF3279 route A criterion" ruling, taken in its order:
+
+- **(1) No other contact on the piece: does not separate.** On the three failing screw tests
+  (`interference::a_screw_off_its_hole_by_three_zones_keeps_its_exact_crossings`,
+  `..._by_a_few_coincidences_is_built_to_its_crescent`,
+  `the_union_of_a_screw_off_its_hole_past_two_zones_checks_clean`) the dropped contact was the
+  hole's rim circle (plate edge) crossing the shank's wall at `t = 1e-5`, `1.5e-5` from the
+  rim's seam vertex at `t = 0`; the piece `[0, 1e-5]` holds no other contact of that edge and
+  face (the rim's other crossing is at `t = pi`, its crossing with the shank's seam at
+  `2e-5`), exactly as the rod's seam piece holds none. Probe logged per touch; not kept.
+- **(2) The end vertex a corner where the operands' rims meet: separates.** The rod's corner V
+  is held by contacts on the other operand's rim edge (vertex-edge and edge-edge contacts);
+  the screw's seam vertex is held only by a vertex-face contact (it lies within the shank
+  wall's coincidence, `3e-10` off, but on no shank edge: the shank's seam stands `3e-5` away).
+  The section crosses the rim at the crossing itself there, so reading it as the vertex put
+  the section's end off its curve (`Defect(Trace)`). `points::face_touch_of_vertex` now takes
+  a held end only through another contact on an edge or vertex of the face's boundary; a
+  contact on the face's inside does not hold it.
+- **The 0.017 tangent sine is dropped.** With (2) alone every case the sine was added for
+  (`ops_cases::a_block_edge_grazing_a_tiny_sphere_across_its_seam_gives_valid_solids{,_whole}`,
+  `strip_cubes::a_wider_box_with_a_hole_or_notch_{keeps_the_exit_crossing,unions_to_one_solid}`,
+  `scx-offset pin_move_pm1_8c::half_a_pipe_with_a_branch_takes_a_chord_round`) passes, as do
+  the three screw tests and the rod test: the pin's constant from another decision is gone.
+  Route (B) is not needed.
+- **The record is a proved bound.** The sliver along the piece lies between the piece and the
+  face, within the reach the piece was proved within, so its area is at most the piece's
+  certified length (`Curve::length_bracket`'s upper end, width the reach) times the reach; the
+  chord used before is no upper bound and is gone. The crescent's run along the rim past V is
+  the rims' stretch, which since PF3006 (main `98ef970e7f`) records its own wedge (closed or
+  opened, area the face's span times the side: a true bound, loose). The whole crescent is
+  therefore covered by proved bounds, one record each: seam 1 `-1e-10` union records the two
+  stretch wedges (2.198 and 0.314 mm^2 bounds) and the sliver (`3.5e-10` mm^2). No Owed tag.
+
+**Rows moved** (rodrim probe census, four seams x eleven moves x four ops, 176 rows, test
+profile, main `26dee7973c` vs this tip rebased on it; main's own PF3006 stretch work moved
+other rows between `f2d74be7df` and `26dee7973c`, which this compares past): 24 rows move,
+none for the worse.
+- refused `Nurbs AfterFoot` -> built, Full clean, at the moved quadrature's volume: seam 1 at
+  `-1e-10` and `-1e-11`, seam 0 at `-1e-10` and `-1e-11`, seam 3 at `-1e-10` (all four ops
+  each), and seam 0 at `-1e-9` union (both ways round). The probe's own stricter check (space
+  1e-5, the joint uv) lists one violation on each new seam 0 and seam 1 body (`viol 1`), two on
+  the seam 0 `-1e-9` unions, none on seam 3's; Full lists none.
+- refused `Nurbs AfterFoot` -> refused `ThinnerThanResolution`: seam 0 at `-1e-9`, rod less
+  thread and thread less rod (a named refusal main already gives at seam 0 `+1e-8` thread less
+  rod; under the 12-12 sub-resolution ruling that refusal kind is itself owed a build, not
+  this row's).
+- Every built row on main is unchanged; `+1e-10` and the unmoved rows record no sliver.
+Before the rebase (main `f2d74be7df`), the same change moved seams 0/1 at `-1e-11` and seam 1 at
+`-1e-10` to built and seams 0/3 at `-1e-10`/`-1e-9` to `EdgeFoot`, identical to rod-stage4-2's
+census. Difftests `t_booleans` grooved-target wedge (4) and `pin_tests_booleans_progress` pass
+on the rebased tip, no row worse.
+
+**Costs** (instructions:u, best of 3, one pinned core, op = run minus load-only; scx test
+profile, debug assertions on; main `26dee7973c` vs this tip, both measured on one host; pin:
+the release probe, one call per process, from the section above (same host), seam 1 only):
+- built, main (refused) / branch / pin: seam 1 `-1e-10` u 6.396G / 9.120G / 3.878G (2.35x);
+  rod less thread 6.343G / 8.965G / 2.696G (3.33x); thread less rod 6.397G / 9.110G / 7.601G
+  (1.20x); seam 1 `-1e-11` u 6.298G / 8.984G; seam 0 `-1e-11` u 5.133G / 7.787G; seam 0
+  `-1e-10` u 5.172G / 7.827G, rt 5.135G / 7.685G; seam 3 `-1e-10` u 8.336G / 8.503G, rt
+  5.415G / 8.491G; seam 0 `-1e-9` u 5.212G / 9.527G. Pin not measured for seams 0 and 3 (not
+  run in this slice's time box). Over 1.5x the pin: the
+  existing pipeline's cost (seam 1 `+1e-10` u costs 9.848G built on both), not this read's.
+- refused on both, main / branch: seam 0 `-1e-9` rt 5.302G (`AfterFoot`) / 8.287G
+  (`ThinnerThanResolution`): **over main** (1.56x), the case now runs to the later named
+  refusal; no early exact test separates it yet (SD row asked). seam 3 `-1e-9` u 3.004G /
+  3.005G.
+- built on both, main / branch: seam 1 `+1e-10` u 9.847G / 9.848G; `-1e-12` 8.165G / 8.165G;
+  `+1e-9` 9.843G / 9.841G; seam 0 unmoved 7.763G / 7.762G.
+- The screw tests: the held test now fails before any piece proof (not measured).
+
+**Tests.** No new test: the three screw tests are the regression tests for criterion (2), the
+rod test `a_rod_seamed_aslant_moved_back_reads_the_seams_crossing_as_the_corner` for the
+reading and the record (one collapsed record, area under 1e-9 with the proved length; the
+PF3006 stretch records beside it are allowed, the assertion that nothing else is recorded is
+gone with them). No test removed.
+
+Check lines: retries: none. sampled: none. slow-downs: per edge-face crossing inside an edge a
+set lookup per end; where an end is a rim corner, a contact scan, the piece proof and one
+length bracket (measured above: no built row moved past noise). pin-shape: none (the pin's
+tangent sine is no longer ported). solidcore bugs: none new.
+
+## PF3279 as built, review fixes (12-12, rod-stage4-4): the crossing's uncertainty, a proved sliver bound
+
+Follows "PF3279 as built, final (12-12, rod-stage4-3)" above and amends it where they differ.
+It answers rod-review-4's three items under the coordinator's 12-12 rulings ("PF3279 item 1",
+"PF3279 sliver record").
+
+1. **A real crossing is not read as the corner.** At seam 0, with the rod moved back
+   `-2.5e-6`..`-4e-6`, the rims' edge crosses the rod's wall `L = sqrt(delta / 0.081)` from the
+   corner (6.09e-3 mm at `-3e-6`). The rod-stage4-3 read took that crossing for the corner's
+   touch, and main builds those cases through the march. The read (`points.rs`,
+   `face_touch_of_vertex`) now takes a held crossing only where two checks pass:
+   - The corner is certainly inside the crossing's uncertainty along the edge.
+     `within_crossing_uncertainty` takes the proved length `L` (the upper end of a length
+     bracket) and an upper bound of the sine between the edge and the face, from interval
+     jets of the edge at the crossing and the surface's normal enclosure at its foot. It needs
+     `L * sin <= approx` from both sides.
+   - The corner's own gap to the surface, measured as the distance to a found surface point
+     (an upper bound), is at most `approx / 4`.
+
+   Where the edge leaves the face tangent at the corner, the gap there is `L * sin / 2`. The
+   uncertainty check alone therefore reads a corner standing `approx / 2` off, which is the
+   `-2.5e-6` row (`L * sin` = 4.998e-6 against `approx` = 5e-6). The second check halves that
+   and leaves a margin of 2x at the boundary. Any other crossing goes to main's march, with no
+   retry. The `/2` is not used as a derived bound: the gap is read directly, as point 1 of the
+   ruling allows.
+2. **The sliver record is a proved bound** (`build.rs`). The area is the sum, over the edge's
+   faces, of `removed::area_over(surface, uv_box)`. A face whose box cannot be enclosed is the
+   typed refusal `BooleanUnsupported::Unbounded`, not an infinite length. The record is
+   `Removed { how: Collapsed, area, bound: area * zone }`. This bound is loose; the tight bound
+   is PF3409 (P).
+3. **No record where nothing is removed.** A reading whose crossing contact already falls in
+   the corner's stage 3 component (`absorbed_by_vertex`, `points.rs`; used in `contact.rs`) is
+   dropped, because the corner absorbs it anyway. The screw groove cut at wall `-0.5` keeps no
+   record or warning, and at wall 0.5 three records fall to one. That one is open: the edge at
+   (4.5, 7.79) crosses the wall 1.66e-5 below its vertex, which makes it a stage 3 point of its
+   own. The test allows it at wall 0.5 only (row asked).
+
+**Census** (`rr4_probe`, seams 0-3, the four ops, dx `-1e-11`..`-5e-5`, against main at the
+rebased base `6b75804ab9`; scx test profile): built -> refused: none of 272 rows; refused -> built: 28. Kept wins (refused on main,
+built Full clean on the branch): seams 0/1 at `-1e-11` and `-1e-10`, seam 3 at `-1e-10`,
+seam 1 at `-3e-9` (u-t, u-r, tr), and the seam 0 `-1e-9` unions. Seam 0 `-2.5e-6`..`-4e-6` u-t,
+u-r and rt build as main does, with no record. Seam 1 `-3e-6`..`-4e-6` stays refused
+(`AfterFoot`) as on main. An earlier candidate built those rows with Full 1, which PF3069
+forbids; a row to build them clean is asked. Seam 1 `-1e-5` runs past the probe's memory cap
+on both main and the branch (not read).
+
+**Costs** (instructions:u, cpu_atom + cpu_core summed, best of 3, one pinned core, op = run
+minus load-only; scx test profile, debug assertions on; main `6ab8b274d8` against this change
+on it (before the rebase onto `6b75804ab9`), same host; pin: the release probe, one call per process, from the rod-stage4-2 section,
+seam 1 only):
+- built, main (refused) / branch / pin: seam 1 `-1e-10` u 6.357G / 9.053G / 3.878G (2.33x
+  the pin); rt 6.306G / 8.898G / 2.696G (3.30x); tr 6.360G / 9.041G / 7.601G (1.19x). Seam 0
+  `-1e-11` u 5.172G / 7.799G; seam 3 `-1e-10` u 8.455G / 8.621G; seam 0 `-1e-9` u 5.242G /
+  9.489G. Over 1.5x the pin: the existing pipeline's cost, not this read's (rod-stage4-3).
+- built on both, main / branch: seam 0 `-2.5e-6` u 10.646G / 10.636G, rt 9.219G / 9.224G;
+  `-3e-6` u 10.397G / 10.398G; seam 1 `+1e-10` u 9.736G / 9.733G; seam 0 unmoved 7.764G /
+  7.762G.
+- refused on both: seam 1 `-3e-6` u 6.287G / 6.294G.
+
+**Tests.** New: `a_rod_moved_back_past_the_crossings_uncertainty_keeps_its_crossing`
+(`rod_into_thread.rs`: seam 0 at `-2.5e-6`, `-3e-6` and `-4e-6`; u-t, u-r and rt build, the
+volume is within 1e-9 of the truth, and there is no collapsed record). Changed:
+- `a_rod_seamed_aslant_moved_back_reads_the_seams_crossing_as_the_corner` now checks the
+  proved record: one collapsed record, with a finite area >= 7.67e-9 and bound <= area * zone.
+- `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact` now checks for no collapsed
+  record or warning, with the one open record allowed at wall 0.5.
+
+No test removed.
+
+Check lines: retries: none. sampled: none. slow-downs: where a corner's crossing is held, one
+length bracket, one foot, interval jets and a normal enclosure, plus the corner's foot; where
+a reading fires, one stage 3 components pass. Measured above: no built row moved past noise.
+pin-shape: none. solidcore bugs: none new.
 ## PF3412 as built (12-06)
 
 **Row.** `radial::sides::side` widened its certificate by `gamma(32) * size`, `size` the largest

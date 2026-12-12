@@ -352,6 +352,7 @@ pub fn split_faces(
         tangent: Vec::new(),
         pinch: None,
         links: None,
+        touches: Vec::new(),
     };
     let ff = FaceFace {
         sections: cuts
