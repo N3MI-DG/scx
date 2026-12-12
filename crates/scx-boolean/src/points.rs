@@ -400,6 +400,13 @@ pub(crate) struct VertexTouch {
     pub(crate) face: FaceId,
     /// The crossing's point, as found.
     pub(crate) at: Point3,
+    /// Whether the piece of the edge from the crossing to the vertex may stand off the face
+    /// past what the operands cannot tell apart (PF3444): `false` where it is proved within
+    /// the edge's, the vertex's and the face's own recorded accuracies there and the
+    /// rounding of copies, an exact touch that removes nothing (the coordinator's 12-12
+    /// "inside the coincidence" ruling); `true` where a sliver thinner than the resolution
+    /// but past those accuracies may be cut, which is recorded and warned.
+    pub(crate) removes: bool,
 }
 
 /// PF3279, route (A) of the coordinator's 12-12 ruling: the vertex of `side` that the crossing
@@ -514,21 +521,58 @@ pub(crate) fn face_touch_of_vertex(
             let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
                 Ok(surface_foot(face, other, p, budget, stop)?.2)
             };
-            if piece_near(gc, (tg, tv), c.reach, &near, budget).map_err(|x| match x {
+            let piece_error = |x| match x {
                 PieceError::Boolean(b) => b,
                 PieceError::Curve(x) => curve_error(x, g, side),
-            })? {
+            };
+            if piece_near(gc, (tg, tv), c.reach, &near, budget).map_err(piece_error)? {
+                let at = member(c, side).point;
+                let own = own_accuracies(ops, side, ge, v, face, at, length);
+                let exact = own >= c.reach
+                    || piece_near(gc, (tg, tv), own, &near, budget).map_err(piece_error)?;
                 return Ok(Some(VertexTouch {
                     side,
                     edge: g,
                     vertex: v,
                     face: f,
-                    at: member(c, side).point,
+                    at,
+                    removes: !exact,
                 }));
             }
         }
     }
     Ok(None)
+}
+
+/// What the operands cannot tell apart about the piece of edge `ge` of `side` from its
+/// crossing `at` to its end `v`, of length at most `length`, against `face` of the other
+/// side, in mm (PF3444, the coordinator's 12-12 "inside the coincidence" ruling): the edge's
+/// and the vertex's own recorded accuracies (the larger) plus the face's own near the piece
+/// ([`crate::geom::accuracy_near`] over the box within `length` of `at`, which holds the
+/// piece), plus the rounding of copies at the operation's size. Not the coincidence reach,
+/// which is at least the resolution: a piece within this stands on the face as far as the
+/// inputs say, so the crossing removes nothing. The screwed disc touching a groove at wall
+/// 0.5: the cut's exact edge from the corner `(4.5, 7.79)` crosses the disc's sweep
+/// `1.66e-5` below the corner, the corner `1.33e-7` off it, the sweep's face recorded to
+/// `4.39e-6`, and the piece is proved within that: the fitted walls' own disagreement, no
+/// sliver.
+fn own_accuracies(
+    ops: Operands<'_>,
+    side: Side,
+    ge: scx_brep::Edge<'_>,
+    v: VertexId,
+    face: scx_brep::Face<'_>,
+    at: Point3,
+    length: f64,
+) -> f64 {
+    let mm = |a: Option<scx_num::Accuracy>| a.map_or(0.0, |a| a.length().mm());
+    let edge = mm(recorded(ge.accuracy())).max(mm(recorded(
+        ops.of(side).vertex(v).and_then(scx_brep::Vertex::accuracy),
+    )));
+    let near = scx_num::extent3d::Extent3d::from_corners(at, at)
+        .and_then(|b| b.expanded(length))
+        .map_or_else(|| face.accuracy(), |b| crate::geom::accuracy_near(face, &b));
+    edge + mm(near) + scx_num::tol::rounding_of_copies(ops.size()).mm()
 }
 
 /// Whether a piece of the curve `gc` of length at most `length` from its crossing at `tg`

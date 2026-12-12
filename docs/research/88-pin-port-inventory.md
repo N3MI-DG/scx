@@ -96583,3 +96583,108 @@ hide a real double cover behind a longer-in-`u` stretch that is within the zone 
   are unchanged. Plus one small Vec per row read in `overlap_at`. Only faces past a period reach this. Op
   instruction counts not measured: the check alone has no pin counterpart, and the added evaluations are
   the count above.
+## PF3409, PF3456 as built (12-12, rod-frame-1): the corner sliver's record and names
+
+Follows "PF3279 as built, review fixes (12-12, rod-stage4-4)" above; rod-review-5 (d) and its
+minor note.
+
+- PF3409: the record of a crossing read as its corner's touch bounded the sliver by
+  `area_over` of each edge face's whole uv box: one enclosure of the area element over the
+  box, its largest value anywhere and widened by the interval arithmetic where the surface is
+  turned off the axes (thread wall `43.46` mm^2: `420.9` plain, `1213` turned).
+  `removed::area_over_cells` cuts the box into `16 x 16` cells, each bounded by `area_over`,
+  and sums them, rounded up and never above the whole box's bound. Still a proved upper
+  bound on the face's area over its box, so on the sliver: `74.80` plain (1.72 times the
+  wall), `147.09` turned (3.38 times). scx-mass's `removed` bound on these bodies goes from
+  `4.2e-3 .. 1.2e-2` to `7.5e-4 .. 1.5e-3` mm^3. The cell count is a bound on the work (256
+  normal enclosures), not a tolerance: the sum is a proved bound for any count. The tight
+  bound PF3409 named (the gap over the sine, closed form at the corner) is not built; this
+  is the face-area bound the 12-12 ruling allowed.
+- PF3456: the sliver's `FeatureRemoved` warnings named the holding piece (which the result
+  keeps) beside the pieces the selection removed. They now name only the named pieces the
+  selection did not keep; where it kept them all, the pieces the sliver lay on stand for it,
+  as a lens's face holding its touch does (`WarningKind::FeatureRemoved`'s doc). On every
+  rod row measured the removed set is non-empty, so no kept face is named.
+- PF3455 (not built here): the turned frame at `dx -1e-10` still refuses `Nurbs EdgeFoot`. Traced:
+  the reading fires as in the plain frame, but the turned frame's section of the thread wall
+  with the rod wall is not one march to the corner. In the plain frame the curve runs from its
+  far end straight to the corner vertex (span `[0, 1.1043841]`, cuts at both ends), crossing
+  the seam within its rounding. Turned, the march ends at the seam crossing `M` (span
+  `[0, 1.1043489]`, `3.516e-5` from the corner), the seam cutting it as any edge does
+  (`faceface::seams`: the face keeps its seam edge, so no rim join). The part past `M` comes
+  back as a string of short traced arcs along the shared rim (`2.2e-3`, `1.1e-3`, `1.1e-3`
+  long, one passing `2.86e-5` from the corner). With `M` read as the corner, the long piece's
+  end at `M` has no point, `spread_end` finds none, and `seam_sliver`'s certified edge foot
+  on the seam helix refuses. So making it frame-robust means joining the arcs across the seam
+  at a crossing read as a vertex's touch (as `rim_join` does for a seam a Boolean dropped),
+  and dropping or absorbing the rim fragments past it. That is stage-1 arc assembly, not the
+  post-reading build. Left open.
+
+Tests: `removed::tests::a_walls_cells_bound_its_area_near_it` (a cylinder wall, plain and
+turned: the cells bound `2 pi r h` from above within 1.30 and 1.47 times it, the whole box 3.07
+and 4.46 times); `rod_into_thread::a_rod_seamed_aslant_moved_back_reads_the_seams_crossing_as_the_corner`
+now checks the record against the wall's quadrature area (at least it, at most twice) and
+the names (`gone_named`); new
+`rod_into_thread::a_turned_rod_moved_back_reads_the_seams_crossing_as_the_corner` (turned
+frame, `dx -1e-11`, the four answers: Full clean, the moved volume to `1e-9`, one collapsed
+record within 4 times the wall, names gone). `bodies` became `bodies_in` with a frame (the
+plain frame gives the same bodies). Removed: none.
+
+Cost (instructions:u, op minus load-only, best of 3, core 5, scx test profile with debug
+assertions on, one server, base 798e721382 vs branch, union thread first): seam 1 `-1e-10`
+9.376G / 9.072G; seam 0 `-1e-10` 8.192G / 7.850G; turned seam 0 `-1e-11` 16.784G / 17.498G
+(+4.3%); seam 0 `dx 0` (no reading, the new code not reached) 7.760G / 8.084G (+4.2%). So
+the host's noise on these runs is about 4%, and no figure moved past it. The added work is
+256 normal enclosures per face of a read crossing's edge. The pin: 3.878G on seam 1 `-1e-10`
+(rod-stage4-2's release probe, not this build profile). The pin was not measured on seam 0 or
+the turned frame.
+
+retries: none. slow-downs: none past the 4% noise (256 normal enclosures per read crossing's
+face; `// perf:` at `area_over_cells`). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3444 as built (12-06, groove-rec-1)
+
+The screwed disc touching a groove (`screw_boolean.rs`,
+`a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact`) kept one PF3279 corner reading
+at wall 0.5 with a `Collapsed` record (area 28.56 mm^2, bound 2.9e-4 mm^3) and a FeatureRemoved
+warning, on a body main builds the same.
+
+**The geometry.** The reading is side A's (the cut's) exact edge from the corner
+`(4.5, 7.79, 0.583)` on the sector's end face, where the groove's corner helix (r = 9, top wall)
+ends. The disc's sweep's section on that face is the lens `|z - z_top| <= lead delta(r) / 2 pi`,
+`r >= 9`. Exactly, it meets the edge only at the corner, tangent to it there. The fitted sweep
+crosses the edge `1.66e-5` from the corner, with the corner `1.33e-7` off the sweep face. That
+face records an accuracy of `4.393661e-6` (its pcurve bound near the piece), and the edge and
+the vertex record none. Instrumented, the piece from the crossing to the corner is proved within
+`4.3937e-6` (the face's accuracy near it plus `4.26e-14` rounding). So the crossing is the
+fitted walls' own disagreement, inside what the inputs cannot tell apart: an exact touch by the
+coordinator's 12-12 "inside the coincidence" ruling. Nothing is removed. Wall -0.5, the mirror
+case, reads nothing at all.
+
+**The change** (`points.rs`, `build.rs`). Where `face_touch_of_vertex` reads a crossing as the
+corner, `own_accuracies` gives what the operands cannot tell apart on that piece: the larger of
+the edge's and the vertex's recorded accuracies, plus the face's `accuracy_near` over the box
+within the piece's proved length of the crossing, plus the rounding of copies at the
+operation's size. It is not the coincidence reach, which is at least the resolution. The same
+piece proof (`piece_near`) runs at that reach. If it holds, the reading stands (the crossing is
+the corner's), but `VertexTouch::removes` is false, so no record or warning is written. If it
+fails, the record and warning stay as before. The route is decided by one proof up front, with
+no fallback.
+
+**The rod readings are unchanged.** Every rod reading in `rod_into_thread.rs` has own reach
+`2.1e-14..2.2e-14` against gaps of 1e-11 and 1e-10. Each piece fails the tight proof, so they
+still record, as thin-res-6 requires: dips past the inputs' accuracies warn.
+
+**Tests.** Changed: `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact` now
+expects no collapsed record and no warning at both walls (the wall 0.5 allowance is gone). The
+screw_boolean and rod_into_thread groups (31 tests) pass. No test removed. The pin case is
+#23768 (the pin refuses both walls), and its test was ported earlier. No test-gaps line.
+
+Check lines: retries: none. sampled: none. solidcore bugs: none. pin-shape: none. slow-downs:
+where a reading fires (only where the PF3279 read already holds), one `accuracy_near` pass over
+the face's uses and one more `piece_near` proof at the tighter reach. Measured below.
+
+**Costs** (instructions:u, one pinned core, best of 3; the whole groove test alone, its four
+booleans and their setup, scx test profile, debug assertions on; base `9787db4ef6` against this
+change on it, same host): main 254.5865G, branch 254.5822G (-0.002%, inside the run-to-run
+spread of 3M on main and 29M on the branch). The pin refuses both walls (#23768), so it has no
+op to compare. No other row reads differently: the rod readings keep their records.
