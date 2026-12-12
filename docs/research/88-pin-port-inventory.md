@@ -95329,3 +95329,77 @@ Check lines: retries: none. sampled: none. slow-downs: per edge-face crossing in
 set lookup per end; where an end is a rim corner, a contact scan, the piece proof and one
 length bracket (measured above: no built row moved past noise). pin-shape: none (the pin's
 tangent sine is no longer ported). solidcore bugs: none new.
+
+## PF3279 as built, review fixes (12-12, rod-stage4-4): the crossing's uncertainty, a proved sliver bound
+
+Follows "PF3279 as built, final (12-12, rod-stage4-3)" above and amends it where they differ.
+It answers rod-review-4's three items under the coordinator's 12-12 rulings ("PF3279 item 1",
+"PF3279 sliver record").
+
+1. **A real crossing is not read as the corner.** At seam 0, with the rod moved back
+   `-2.5e-6`..`-4e-6`, the rims' edge crosses the rod's wall `L = sqrt(delta / 0.081)` from the
+   corner (6.09e-3 mm at `-3e-6`). The rod-stage4-3 read took that crossing for the corner's
+   touch, and main builds those cases through the march. The read (`points.rs`,
+   `face_touch_of_vertex`) now takes a held crossing only where two checks pass:
+   - The corner is certainly inside the crossing's uncertainty along the edge.
+     `within_crossing_uncertainty` takes the proved length `L` (the upper end of a length
+     bracket) and an upper bound of the sine between the edge and the face, from interval
+     jets of the edge at the crossing and the surface's normal enclosure at its foot. It needs
+     `L * sin <= approx` from both sides.
+   - The corner's own gap to the surface, measured as the distance to a found surface point
+     (an upper bound), is at most `approx / 4`.
+
+   Where the edge leaves the face tangent at the corner, the gap there is `L * sin / 2`. The
+   uncertainty check alone therefore reads a corner standing `approx / 2` off, which is the
+   `-2.5e-6` row (`L * sin` = 4.998e-6 against `approx` = 5e-6). The second check halves that
+   and leaves a margin of 2x at the boundary. Any other crossing goes to main's march, with no
+   retry. The `/2` is not used as a derived bound: the gap is read directly, as point 1 of the
+   ruling allows.
+2. **The sliver record is a proved bound** (`build.rs`). The area is the sum, over the edge's
+   faces, of `removed::area_over(surface, uv_box)`. A face whose box cannot be enclosed is the
+   typed refusal `BooleanUnsupported::Unbounded`, not an infinite length. The record is
+   `Removed { how: Collapsed, area, bound: area * zone }`. This bound is loose; the tight bound
+   is PF3409 (P).
+3. **No record where nothing is removed.** A reading whose crossing contact already falls in
+   the corner's stage 3 component (`absorbed_by_vertex`, `points.rs`; used in `contact.rs`) is
+   dropped, because the corner absorbs it anyway. The screw groove cut at wall `-0.5` keeps no
+   record or warning, and at wall 0.5 three records fall to one. That one is open: the edge at
+   (4.5, 7.79) crosses the wall 1.66e-5 below its vertex, which makes it a stage 3 point of its
+   own. The test allows it at wall 0.5 only (row asked).
+
+**Census** (`rr4_probe`, seams 0-3, the four ops, dx `-1e-11`..`-5e-5`, against main at the
+rebased base `6b75804ab9`; scx test profile): built -> refused: none of 272 rows; refused -> built: 28. Kept wins (refused on main,
+built Full clean on the branch): seams 0/1 at `-1e-11` and `-1e-10`, seam 3 at `-1e-10`,
+seam 1 at `-3e-9` (u-t, u-r, tr), and the seam 0 `-1e-9` unions. Seam 0 `-2.5e-6`..`-4e-6` u-t,
+u-r and rt build as main does, with no record. Seam 1 `-3e-6`..`-4e-6` stays refused
+(`AfterFoot`) as on main. An earlier candidate built those rows with Full 1, which PF3069
+forbids; a row to build them clean is asked. Seam 1 `-1e-5` runs past the probe's memory cap
+on both main and the branch (not read).
+
+**Costs** (instructions:u, cpu_atom + cpu_core summed, best of 3, one pinned core, op = run
+minus load-only; scx test profile, debug assertions on; main `6ab8b274d8` against this change
+on it (before the rebase onto `6b75804ab9`), same host; pin: the release probe, one call per process, from the rod-stage4-2 section,
+seam 1 only):
+- built, main (refused) / branch / pin: seam 1 `-1e-10` u 6.357G / 9.053G / 3.878G (2.33x
+  the pin); rt 6.306G / 8.898G / 2.696G (3.30x); tr 6.360G / 9.041G / 7.601G (1.19x). Seam 0
+  `-1e-11` u 5.172G / 7.799G; seam 3 `-1e-10` u 8.455G / 8.621G; seam 0 `-1e-9` u 5.242G /
+  9.489G. Over 1.5x the pin: the existing pipeline's cost, not this read's (rod-stage4-3).
+- built on both, main / branch: seam 0 `-2.5e-6` u 10.646G / 10.636G, rt 9.219G / 9.224G;
+  `-3e-6` u 10.397G / 10.398G; seam 1 `+1e-10` u 9.736G / 9.733G; seam 0 unmoved 7.764G /
+  7.762G.
+- refused on both: seam 1 `-3e-6` u 6.287G / 6.294G.
+
+**Tests.** New: `a_rod_moved_back_past_the_crossings_uncertainty_keeps_its_crossing`
+(`rod_into_thread.rs`: seam 0 at `-2.5e-6`, `-3e-6` and `-4e-6`; u-t, u-r and rt build, the
+volume is within 1e-9 of the truth, and there is no collapsed record). Changed:
+- `a_rod_seamed_aslant_moved_back_reads_the_seams_crossing_as_the_corner` now checks the
+  proved record: one collapsed record, with a finite area >= 7.67e-9 and bound <= area * zone.
+- `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact` now checks for no collapsed
+  record or warning, with the one open record allowed at wall 0.5.
+
+No test removed.
+
+Check lines: retries: none. sampled: none. slow-downs: where a corner's crossing is held, one
+length bracket, one foot, interval jets and a normal enclosure, plus the corner's foot; where
+a reading fires, one stage 3 components pass. Measured above: no built row moved past noise.
+pin-shape: none. solidcore bugs: none new.
