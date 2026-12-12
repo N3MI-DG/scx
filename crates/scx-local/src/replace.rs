@@ -1742,8 +1742,8 @@ type Walls<'a> = (
 /// moves together (`carried`, [`Carry`]): its curve is the old one's image, which stands off
 /// the new walls as the old did up to the map's rounding, so it is proved afresh against the
 /// new surfaces (a union's closed crevice's mouth line moved with both pins, PF2995). `None`
-/// for an edge with no record, or one a replaced face holds that the map does not carry (its
-/// curve is a section met anew, recorded by its own route).
+/// for an edge with no record, or one a replaced face holds where the map does not carry every
+/// face of it (its curve is a section met anew, recorded by its own route).
 ///
 /// # Errors
 ///
@@ -1759,8 +1759,14 @@ fn kept_record(
     stop: &Stop,
 ) -> Result<Option<Arc<Recorded>>, LocalError> {
     let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-    let met = |f: FaceId| new.contains_key(&f) && !carried.is_some_and(|c| c.contains(&f));
-    if edge.accuracy().is_none() || edge.fins().any(|f| met(f.face)) {
+    // A replaced face's edge is kept here only where the map carries every face of it (as
+    // `carries_edge`): an edge between a carried face and an unmoved one is a section met
+    // anew, recorded by its own route.
+    let met = edge.fins().any(|f| new.contains_key(&f.face))
+        && !edge
+            .fins()
+            .all(|f| carried.is_some_and(|c| c.contains(&f.face)));
+    if edge.accuracy().is_none() || met {
         return Ok(None);
     }
     let mut most = 0.0_f64;

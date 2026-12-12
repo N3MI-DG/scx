@@ -482,3 +482,39 @@ fn a_rod_in_a_bore_within_the_resolution_of_its_wall_joins_it_into_one_solid() {
         }
     }
 }
+
+/// Two touching pins r 0.07 tilted together about y by `t` (axes `(sin t, 0, cos t)`, square
+/// caps at z -0.14), each joined to the block `[-2, 2]^2 x [0, 1]` through its bottom in turn
+/// (linejoin review 3): the block's bottom cuts each pin in an ellipse, and the crevice
+/// between the pins is closed up to that face, one solid. At 0.5 the second union was
+/// `Defect(LooseSection)`: the mouth line on the first pin was clipped by its face's uv box,
+/// past where it leaves the face through the ellipse.
+#[test]
+fn touching_pins_tilted_through_a_blocks_face_join_into_one_solid() {
+    let doc = Document::default();
+    let r = 0.07;
+    for t in [0.2_f64, 0.3, 0.5] {
+        let axis = Vec3::new(scx_num::fmath::sin(t), 0.0, scx_num::fmath::cos(t));
+        let mut body = made::block(
+            &frame([-2.0, -2.0, 0.0]),
+            [4.0, 4.0, 1.0].map(Length::from_mm),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        for y in [-r, r] {
+            let on =
+                Frame::new(Point3::new(1.5, y, -0.14), axis, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+            let pin = made::cylinder(&on, Length::from_mm(r), Length::from_mm(0.3), &doc)
+                .unwrap()
+                .body;
+            body = union(&body, &pin);
+        }
+        let disc = core::f64::consts::PI * r * r;
+        assert_joined(
+            &body,
+            16.0 + 2.0 * disc * 0.14 / scx_num::fmath::cos(t),
+            &format!("tilt {t}"),
+        );
+    }
+}

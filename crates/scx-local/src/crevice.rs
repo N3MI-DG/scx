@@ -25,7 +25,11 @@
 //! cylinders (each side one face, or two where a later touch cut it: the middle of three
 //! pins), every other edge at their ends an arc of a plane section of its cylinder (a circle
 //! square to the axes, or an ellipse where the end is cut across them), through the new
-//! vertex, where the touch line meets that plane, within the zone. Any other shape is left as
+//! vertex, where the touch line meets that plane, within the zone; or a section of its
+//! cylinder by a cylinder across the pins (an end cut by a bore, linejoin review 3), the new
+//! vertex where the touch line meets that cylinder, each section run on to it as its own end
+//! piece continued and proved afresh off both its faces (a certified record under the zone
+//! times the accuracy ratio, as a kept record's). Any other shape is left as
 //! it is (each crevice on its own: those opened before it stay open), and the replacement
 //! answers as before. Side by side, the four fins alternate in how they bend off the line;
 //! a rod in a bore has both faces bend the same way at each way out, and the one bending more
@@ -38,18 +42,20 @@
 //! it was (its bound still holds: the opened body is the exact one).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::record::{EdgeShape, FaceRecord, Fin, LoopRecord};
 use scx_brep::{Brep, Changes, Draft, EdgeId, FaceId, Origin, PcurveWriteError, VertexId};
 use scx_curve::{Curve, Line};
-use scx_num::cert::Proofs;
+use scx_num::cert::{Basis, Cert, Claim, Method, Proofs, Reads, Recorded};
+use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::tol::within_coincidence_tol;
-use scx_num::units::{Accuracy, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cylinder, Surface};
+use scx_surface::{Aim, Cylinder, Surface, curve_surface_gap};
 
 /// `body` with every closed crevice beside a replaced face that the replacement parts opened
 /// into its touch (module docs), and the changes; `None` where there is none.
@@ -334,8 +340,8 @@ impl Crevice {
             at.insert(g, (k, q));
         }
         // Every other edge at those ends: an arc of a plane section of its cylinder (a circle,
-        // or an ellipse on a slanted end), through the new end within the zone; its interval
-        // runs on to it.
+        // or an ellipse on a slanted end), or a NURBS section (an end cut by a cylinder),
+        // through the new end within the zone; its interval runs on to it.
         let mut arcs: BTreeMap<EdgeId, (Curve, Extent1d, [VertexId; 2])> = BTreeMap::new();
         for &v in at.keys() {
             for e in body.vertex(v)?.edges() {
@@ -353,20 +359,37 @@ impl Crevice {
                     let Some(&(w, q)) = at.get(&end) else {
                         continue;
                     };
-                    let (th, off) = angle_on(curve, q)?;
-                    if off > zone {
-                        return None;
-                    }
-                    let tau = core::f64::consts::TAU;
-                    *t = th + tau * ((*t - th) / tau).round();
+                    let th = if let Curve::Nurbs(_) = curve {
+                        run_on(curve, *t, q)?
+                    } else {
+                        let th = angle_on(curve, q)?;
+                        let tau = core::f64::consts::TAU;
+                        th + tau * ((*t - th) / tau).round()
+                    };
+                    *t = th;
                     *to = w;
                 }
+                let conic = !matches!(curve, Curve::Nurbs(_));
                 // An arc between the two ends of one touch would close to nothing: not the
                 // union's shape.
-                if to[0] == to[1] && t[1] - t[0] < core::f64::consts::PI {
+                if conic && to[0] == to[1] && t[1] - t[0] < core::f64::consts::PI {
                     return None;
                 }
-                arcs.insert(id, (curve.clone(), Extent1d::new(t[0], t[1])?, to));
+                let span = Extent1d::new(t[0], t[1])?;
+                // A section run on past its end (the end cut by a cylinder): the same
+                // curve, its end piece continued as its own polynomial.
+                let curve = match curve {
+                    Curve::Nurbs(n) => Curve::Nurbs(Arc::new(n.extended(span).ok()?)),
+                    c => c.clone(),
+                };
+                for (&th, end) in t.iter().zip(ends) {
+                    if let Some(&(_, q)) = at.get(&end)
+                        && curve.point(th).distance(q) > zone
+                    {
+                        return None;
+                    }
+                }
+                arcs.insert(id, (curve, span, to));
             }
         }
         // The faces' uses of the merged line move onto the kept one.
@@ -386,12 +409,20 @@ impl Crevice {
         }
         draft.merge_edge(self.gone, self.keep)?;
         for (&e, (c, interval, ends)) in &arcs {
+            // A section run on past its end is proved afresh off its faces' surfaces.
+            let record = match c {
+                Curve::Nurbs(_) => Some(run_on_record(body, e, c, *interval, cx)?),
+                _ => None,
+            };
             let g = draft.edge_mut(e)?;
             g.shape = EdgeShape::Curve {
                 curve: c.clone(),
                 interval: *interval,
             };
             g.ends = *ends;
+            if let Some(r) = record {
+                g.accuracy = Some(r);
+            }
         }
         let ends = [self.ends[0].0, self.ends[1].0];
         let span = Extent1d::new(param(at.get(&ends[0])?.1), param(at.get(&ends[1])?.1))?;
@@ -442,8 +473,9 @@ impl Crevice {
 
     /// Where the touch line meets the plane of the arcs at one end of the crevice (`ends`: the
     /// kept line's end and the merged one's), the plane of the first conic edge there other
-    /// than the two lines. `None` where an edge there is not a circle or an ellipse, or the
-    /// point is not finite (the touch line along the plane).
+    /// than the two lines; where that edge is another section, where the touch line meets
+    /// the cylinder of the face across it from the crevice's ([`Self::meets`]). `None` for
+    /// any other wall, or where the point is not finite (the touch line along the plane).
     fn end_on_touch(&self, body: &Brep, ends: [VertexId; 2]) -> Option<Point3> {
         for v in ends {
             for e in body.vertex(v)?.edges() {
@@ -459,7 +491,15 @@ impl Crevice {
                         curve: Curve::Ellipse(c),
                         ..
                     } => *c.frame(),
-                    _ => return None,
+                    // Another section (the end cut by a cylinder across the pins): where
+                    // the touch line meets the wall the end lies on, the face across the
+                    // edge from the crevice's.
+                    EdgeShape::Curve { .. } => {
+                        let wall = e.fins().map(|x| x.face).find(|g| !self.faces.contains(g))?;
+                        let near = body.vertex(v)?.point();
+                        return self.meets(body.face(wall)?.surface(), near);
+                    }
+                    EdgeShape::Collapsed => return None,
                 };
                 let n = frame.z().as_vec();
                 let (o, d) = (self.touch.origin(), self.touch.direction());
@@ -468,6 +508,32 @@ impl Crevice {
             }
         }
         None
+    }
+
+    /// Where the touch line meets the cylinder `s` nearest `near` (the closed form: the
+    /// line's distance from the axis is the radius at two parameters at most). `None` for
+    /// any other surface, or where the line misses it.
+    fn meets(&self, s: &Surface, near: Point3) -> Option<Point3> {
+        let k = cylinder(s)?;
+        let z = k.frame().z().as_vec();
+        let (o, d) = (self.touch.origin(), self.touch.direction());
+        let w = o - k.frame().origin();
+        let (w, d) = (w - z * w.dot(z), d - z * d.dot(z));
+        let r = k.radius().mm();
+        // |w + t d|^2 = r^2: a t^2 + 2 b t + c = 0.
+        let (a, b, c) = (d.dot(d), w.dot(d), (w.length() - r) * (w.length() + r));
+        let disc = b * b - a * c;
+        if !(a > 0.0 && disc >= 0.0) {
+            return None;
+        }
+        let root = disc.sqrt();
+        // The root of larger magnitude without cancellation, the other from the product.
+        let q = -(b + root.copysign(b));
+        let ts = [q / a, c / q];
+        ts.into_iter()
+            .filter(|t| t.is_finite())
+            .map(|t| self.touch.point(t))
+            .min_by(|p, q| p.distance(near).total_cmp(&q.distance(near)))
     }
 
     /// Puts the kept line's four fins in radial order about its direction (counter-clockwise,
@@ -580,9 +646,8 @@ fn split_lobes(draft: &mut Draft, face: FaceId, v: VertexId) -> Option<()> {
 }
 
 /// The parameter of `q` on the circle or ellipse `c` (the angle of its projection on `c`'s
-/// plane, scaled to the ellipse's semi-axes) and how far `q` stands off `c`'s point there.
-/// `None` for any other curve.
-fn angle_on(c: &Curve, q: Point3) -> Option<(f64, f64)> {
+/// plane, scaled to the ellipse's semi-axes). `None` for any other curve.
+fn angle_on(c: &Curve, q: Point3) -> Option<f64> {
     let (f, [a, b], sense) = match c {
         Curve::Circle(k) => (k.frame(), [k.radius().mm(); 2], k.sense()),
         Curve::Ellipse(k) => (k.frame(), [k.semi_x().mm(), k.semi_y().mm()], k.sense()),
@@ -593,8 +658,66 @@ fn angle_on(c: &Curve, q: Point3) -> Option<(f64, f64)> {
         Sense::Forward => 1.0,
         Sense::Reversed => -1.0,
     };
-    let th = scx_num::fmath::atan2(sy * w.dot(f.y().as_vec()) / b, w.dot(f.x().as_vec()) / a);
-    Some((th, (c.point(th) - q).length()))
+    Some(scx_num::fmath::atan2(
+        sy * w.dot(f.y().as_vec()) / b,
+        w.dot(f.x().as_vec()) / a,
+    ))
+}
+
+/// The parameter of `q`'s foot on the NURBS curve `c` near `t` (its end there), past the
+/// curve's domain on its end piece continued: Newton's steps on the squared distance, from
+/// `t`. The caller checks the point there against `q`. `None` where the steps do not settle.
+fn run_on(c: &Curve, t: f64, q: Point3) -> Option<f64> {
+    let mut t = t;
+    for _ in 0..16 {
+        let jet = c.jet::<1>(t, scx_nurbs::Approach::Above);
+        let [d] = jet.d;
+        let dd = d.dot(d);
+        if dd.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+            return None;
+        }
+        let step = (q - jet.point).dot(d) / dd;
+        t += step;
+        if step.abs() <= 1e-15 * (1.0 + t.abs()) {
+            return t.is_finite().then_some(t);
+        }
+    }
+    None
+}
+
+/// A certified record of edge `e`'s curve `c` run on over `interval`
+/// ([`Claim::CurveOnSurfaces`]): the largest interval gap from each of its faces' surfaces,
+/// under the zone times [`MAX_ACCURACY_RATIO`] (as a kept record's, PF3009). `None` where a
+/// gap is not proved under it.
+fn run_on_record(
+    body: &Brep,
+    e: EdgeId,
+    c: &Curve,
+    interval: Extent1d,
+    cx: &Cx<'_>,
+) -> Option<Arc<Recorded>> {
+    let limit = body.resolution().zone().mm() * MAX_ACCURACY_RATIO;
+    let mut budget = cx.budget();
+    let mut most = 0.0_f64;
+    for fin in body.edge(e)?.fins() {
+        let s = body.face(fin.face)?.surface();
+        let gap =
+            curve_surface_gap(c, &interval, s, Aim::near(limit), &mut budget, cx.stop).ok()?;
+        if gap.exceeds(limit) != Some(false) {
+            return None;
+        }
+        most = most.max(gap.upper());
+    }
+    let bound = Length::from_mm(most);
+    Some(Arc::new(Recorded {
+        acc: Accuracy::new(bound)?,
+        basis: Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        }),
+    }))
 }
 
 /// The sum of a point's coordinates' magnitudes.

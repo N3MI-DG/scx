@@ -247,3 +247,40 @@ fn touching_pins_cut_across_part_at_their_slanted_ends() {
     let made = moved(&b, &[a, c], Motion::Translate(Vec3::new(0.01, 0.0, 0.0)));
     up_to_closed("rigid", &made, 16.0 + 0.198 * 2.0 * disc(r));
 }
+
+/// Four touching pins in a row (three closed crevices), the ends of the last crevice cut by a
+/// cylinder r 0.25 along x through (0, 0.35, -0.4), so its ends are sections of two cylinders,
+/// not conics (linejoin review 3). Pin 3 moved in parts crevices 2 and 3: each is opened, the
+/// cut ends run on to the touch line along their own sections; crevice 1 stays closed. Before,
+/// crevice 3 stayed closed and the replacement refused `MissesWall`. Main (no closed
+/// crevices) builds 16.019718602011277, Full-clean: the answer here is that, plus no more than
+/// crevice 1's recorded bound.
+#[test]
+fn four_touching_pins_cut_by_a_cylinder_part_where_one_moves() {
+    let r = 0.07;
+    let b = pins(&[(-3.0 * r, r), (-r, r), (r, r), (3.0 * r, r)], 0.4);
+    let axis = Frame::new(
+        Point3::new(0.0, 0.35, -0.4),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let cutter = scx_make::cylinder(
+        &axis,
+        mm(0.25),
+        mm(4.0),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body;
+    let b = op(&b, &cutter, BooleanOp::Subtract);
+    let third: Vec<(FaceId, f64)> = cylinders(&b)
+        .into_iter()
+        .filter(|(_, c)| {
+            (c.frame().origin().y - r).abs() < 1e-9 && (c.radius().mm() - r).abs() < 1e-9
+        })
+        .map(|(f, _)| (f, -0.01))
+        .collect();
+    assert!(!third.is_empty());
+    up_to_closed("pin 3 in", &offset(&b, &third), 16.019_718_602_011_277);
+}

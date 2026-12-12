@@ -94241,17 +94241,75 @@ before; no case found in the probe set or the corpus.
 Op cost, instructions:u per op (10 ops per process less 0, best of 2, test profile, pinned core; main = the merge
 base's boolean, ssi and local sources, so main's union is the four-fin one):
 
-| op | main | branch | branch/main |
-|---|---|---|---|
-| both pins translate x 0.01 | 2.92M | 2.91M | 1.00x |
-| one pin offset -0.01 | 5.39M | 7.27M | 1.35x |
-| rod in bore offset -0.01 | 8.34M | 10.23M | 1.23x |
-| rod and bore translate x 0.02 | 2.83M | 2.92M | 1.03x |
+| op | main | branch | branch/main | pin ba1011fe0d |
+|---|---|---|---|---|
+| both pins translate x 0.01 | 2.92M | 2.91M | 1.00x | refused (non-manifold union, `Error::Argument`) |
+| one pin offset -0.01 | 5.39M | 7.27M | 1.35x | refused (non-manifold union, `Error::Argument`) |
+| rod in bore offset -0.01 | 8.34M | 10.23M | 1.23x | refused (non-manifold union, `Error::Argument`) |
+| rod and bore translate x 0.02 | 2.83M | 2.92M | 1.03x | refused (non-manifold union, `Error::Argument`) |
+| one pin translate x 0.01 (linejoin review 3) | 2.49M | 4.80M | 1.93x | refused (non-manifold union, `Error::Argument`) |
 
-Pin: not measured for these local ops (the time box went to the fixes; the pin's local move of a touching pair was
-not set up as a probe). The opened-crevice ops pay the reopen draft and its pcurves; the rigid ones a certified
+Pin (linejoin review 3): every local op on its touching union refuses with `Error::Argument`
+(`offset_faces_with` and `transform_face_with`, Closed and Proved, even offsetting the block's top face): its union
+leaves a non-manifold four-fin edge, so it has no number for these ops. The last row is review 3's count (its
+host and build), not this table's. The opened-crevice ops pay the reopen draft and its pcurves; the rigid ones a certified
 curve-surface gap per carried recorded edge (`// perf:` at both sites).
 
 Tests: `crevice_parting` (scx-offset): rigid x / y / z / rotate 1e-3 / 0.3 and asym; bore rod in / rod away / bore
 wider / both moved; slanted one side / moved / both / rigid. Check lines: sampled: none. retries: none (see the
 reopen note above). slow-downs: the table above. pin-shape: none. solidcore bugs: none.
+
+## PF2995 + PF3101 review 3 fixes as built (12-06, line-join-8)
+
+Linejoin review 3 (FIX, narrow) found two shapes main builds that the branch did not. Both build now.
+
+- **Touching pins tilted through a face** (r 0.07, axes `(sin t, 0, cos t)`, square caps at z -0.14, joined to the
+  block `[-2,2]^2 x [0,1]` through its bottom): at t 0.3-0.5 the second union was `Defect(LooseSection)`. The mouth
+  line on the first pin is clipped by its face's uv box, which the face's ellipse rim leans across by `r tan t / cos
+  t` (0.044 at t 0.5, past the rim into the block). `faceface::back_on` brings such an end back onto the face by
+  bisection from `judge`'s last sample before it, which is `t.length() / 8` back (0.025): at t 0.5 that sample was
+  outside the face too, so the end stayed past the rim and `edge_end` found no rim near it. `back_on` now walks
+  back over `judge`'s samples to the first one not outside the face and bisects between it and the next (the same
+  rule over the same grid; one `place` per sample walked past, only where the last sample is outside). t 0.2 / 0.3 /
+  0.4 / 0.5 build, 0.5 at 16.004911521819913 against the closed form 16.004911520930225 (+8.9e-10, bound 2.7e-9),
+  Full: no fault, 3 AtAllowance undecided (the PF2932 family), as main's figure in the review.
+- **Four pins in a row, crevice 3's ends cut by a cylinder** (r 0.25 along x through (0, 0.35, -0.4)), pin 3 offset
+  -0.01: `MissesWall` (crevice 2 opened, crevice 3 left closed: its ends are cylinder-cylinder sections, which the
+  reopen did not read). The reopen now reads such an end: the new vertex is where the touch line meets the cylinder
+  of the wall across the end (`Crevice::meets`, the closed form), and each NURBS section ending there runs on to it
+  along its own end piece continued (`NurbsCurve::extended`, found by Newton steps from the old end, checked within
+  the zone of the point), its record proved afresh off both its faces (`run_on_record`: certified interval
+  `curve_surface_gap`, under zone x `MAX_ACCURACY_RATIO` as PF3009's kept records; refusal otherwise, no widening).
+  Pin 3 in builds 16.019718604242058 against main's 16.019718602011277 (+2.2e-9 = crevice 1, still closed, bound
+  2.0e-8), Full: no fault. Offset pin 4 and offset all four now refuse `NonManifold` as main does (were `MissesWall`
+  / `TopologyChanges`).
+- **`kept_record`**: an edge of a replaced face is re-proved only where the rigid map carries every face of it (the
+  same notion as `carries_edge`); an edge between a carried face and an unmoved one is a section met anew, as before
+  line-join-7.
+- **88 table** (line-join-7 above): pin column "refused (non-manifold union, `Error::Argument`)", and the single-pin
+  translate row added.
+
+Review 2/3 repros rerun on this tip (`lj_probe3`): every built row as review 3 reports (rigid moves, bore, slant,
+steep, slant-u, x-row, rods 0.29 / 0.2999, four-row offset pin 2), no Full fault anywhere; refusals as review 3
+lists, with four-row offset pin 4 / all now `NonManifold` as main. Not a regression, found on the way: a second pin
+tilted 1e-5 or 3e-5 rad about x (`probe_asym_and_tilt`) is `Defect(Build)` in the union on this branch and on main
+(main's boolean and ssi sources) alike.
+
+Op cost, instructions:u per op ((10 ops - 0) / 10, best of 2, pinned core, test profile; this tip):
+
+| op | branch (line-join-8) | review 3 main | review 3 branch | pin |
+|---|---|---|---|---|
+| both pins translate x 0.01 | 3.02M | 3.18M | 3.23M | refused |
+| one pin offset -0.01 | 7.06M | 5.89M | 8.00M | refused |
+| rod in bore offset -0.01 | 10.65M | 9.19M | 11.32M | refused |
+| rod + bore translate x 0.02 | 2.56M | 3.09M | 3.24M | refused |
+| one pin translate x 0.01 | 4.47M | 2.49M | 4.80M | refused |
+
+The review's columns are its host and build; this tip's column is the main box, so compare it with them only
+roughly. The new work runs only where a piece's end and `judge`'s last sample before it are both outside a face,
+or where a crevice end is not a conic (it refused there before); the ops above have conic ends, and the figures
+show no rise against review 3's branch column. Tests: `line_join::touching_pins_tilted_through_a_blocks_face_join_into_one_solid`
+(scx-boolean, t 0.2 / 0.3 / 0.5), `crevice_parting::four_touching_pins_cut_by_a_cylinder_part_where_one_moves`
+(scx-offset). Check lines: sampled: none. retries: none (`back_on`'s walk is the same bring-back over more of the
+same samples, decided from the geometry, not a retry of a failure). slow-downs: none on the measured ops; the walk
+costs one `place` per extra sample where it runs. pin-shape: none. solidcore bugs: none.

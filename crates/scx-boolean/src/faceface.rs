@@ -6657,7 +6657,8 @@ fn is_ruling(c: &IntersectionCurve) -> bool {
 /// The open end `end` of the kept piece of `curve` over `t`, brought back onto both faces: where
 /// the end stands outside a face (farther than coincidence from it, [`Place::Outside`]), the
 /// last place, by bisection from `judge`'s last sample before the end, that is not outside it
-/// (PF2858). `end` itself where it is outside neither face, or where that sample is outside too.
+/// (PF2858), walking back over `judge`'s samples to the first that is not outside. `end`
+/// itself where it is outside neither face, or where no sample is.
 ///
 /// A closed form clips its curves to the faces' uv boxes ([`analytic::intersect`]), and a
 /// boundary edge that is no iso line of its face leaves the box loose by as much as the edge
@@ -6693,13 +6694,10 @@ fn back_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, BooleanError> {
-    // `judge`'s last sample before the end (as [`ends_beside`] reads it).
-    let step = t.length() / f64::from(1_u32 << REFINE);
-    let from = if end > t.mid() {
-        end - step
-    } else {
-        end + step
-    };
+    // `judge`'s samples before the end (as [`ends_beside`] reads them), back from it.
+    let n = 1_u32 << REFINE;
+    let step = t.length() / f64::from(n);
+    let back = if end > t.mid() { -step } else { step };
     let mut at = end;
     let [a, b] = *of;
     for o in [a, b] {
@@ -6709,10 +6707,30 @@ fn back_on(
                 Place::Outside
             ))
         };
-        if !outside(at, budget)? || outside(from, budget)? {
+        if !outside(at, budget)? {
             continue;
         }
-        at = last(from, at, |x| Ok::<_, BooleanError>(!outside(x, budget)?))?;
+        // The first sample back from the end that is not outside, and the one after it: a
+        // boundary edge leaning far across the iso lines leaves the box loose by more than
+        // one sample (linejoin review 3: touching pins tilted 0.5 rad through a block's
+        // face, the mouth line's box end 0.044 past the face's ellipse rim, a sample 0.025).
+        // perf: one place per sample walked past, only where the last sample is outside.
+        let (start, mut after, mut found) = (at, at, None);
+        for k in 1..=n {
+            let x = start + back * f64::from(k);
+            if !t.contains_value(x, 0.0) {
+                break;
+            }
+            if !outside(x, budget)? {
+                found = Some(x);
+                break;
+            }
+            after = x;
+        }
+        let Some(from) = found else {
+            continue;
+        };
+        at = last(from, after, |x| Ok::<_, BooleanError>(!outside(x, budget)?))?;
     }
     Ok(at)
 }
