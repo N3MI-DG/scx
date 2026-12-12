@@ -331,8 +331,9 @@ struct Touch {
     ends: Vec<FaceId>,
     length: f64,
     /// Line edges: the end faces not square to the edge, which cut the strip's region
-    /// (module docs: **Ends**); empty where both are planes square to it.
-    cuts: Vec<EndCut>,
+    /// (module docs: **Ends**), each with its end's place along the edge from the strip's
+    /// start (0 or `length`); empty where both are planes square to it.
+    cuts: Vec<(EndCut, f64)>,
     /// How far the region is swept past each end before the cuts ([`EndCut::reach`]).
     past: f64,
     /// An open circle edge's ends on planes off the axis (row `PF2339`), `[from, to]` of the
@@ -861,7 +862,7 @@ fn gates(
             }
             let mut far = None;
             let mut ends: Vec<FaceId> = Vec::new();
-            let mut cuts: Vec<EndCut> = Vec::new();
+            let mut cuts: Vec<(EndCut, f64)> = Vec::new();
             for x in others {
                 // the far edge a line along the edge; a side edge any curve (an end face's
                 // surface meets the plane face rolled off in a line or a curve)
@@ -883,10 +884,13 @@ fn gates(
                 // as far as either end's
                 if let Some(i) = ends.iter().position(|h| *h == g) {
                     if let (
-                        Some(EndCut {
-                            reach: Reach::Within(w),
-                            ..
-                        }),
+                        Some((
+                            EndCut {
+                                reach: Reach::Within(w),
+                                ..
+                            },
+                            _,
+                        )),
                         Reach::Within(d),
                     ) = (cuts.get_mut(i), cut.reach)
                     {
@@ -894,14 +898,14 @@ fn gates(
                     }
                     continue;
                 }
-                cuts.push(cut);
+                cuts.push((cut, (at - p3).dot(du)));
                 ends.push(g);
             }
             // both ends planes square to the edge: the region ends on them as swept; else
             // every end cuts it, a square one too (swept past, cut back to it)
             if cuts
                 .iter()
-                .all(|c| matches!(c.reach, Reach::Plane(n) if n.cross(du).length() <= 1e-9))
+                .all(|(c, _)| matches!(c.reach, Reach::Plane(n) if n.cross(du).length() <= 1e-9))
             {
                 cuts.clear();
             }
@@ -977,7 +981,7 @@ fn gates(
     let du: Vec3 = sect.frame.z().into();
     let v = [sect.lift(f), sect.lift(q)].map(|x| x - sect.frame.origin());
     let mut past = 0.0_f64;
-    for cut in &cuts {
+    for (cut, _) in &cuts {
         past = past.max(cut.reach(du, v)?);
     }
     // the far edge sharp and convex, and the ball in its fan
@@ -1408,6 +1412,15 @@ fn region(
 /// point `inside` a point of the section near `P`, half way along the edge. `None` where the
 /// sweep or a cut is refused, which [`roll`] leaves to the routed path (RD72).
 ///
+/// Row `PF3344`: an end face on a surface other than a plane or a radial cylinder (its
+/// reach the face's own extent along the edge, [`Reach::Within`]) may have a surface that
+/// crosses the strip a second time beyond that reach, off the face (a floor round's whole
+/// cylinder, met again by a notch round's strip behind the round). That crossing is no end of
+/// the strip: an end's surface cuts only the strip's part within the end's reach. Where the
+/// two ends' reaches leave room between them, each end cuts its own part of the strip, swept
+/// from past its end to a station between the reaches ([`own_parts`]), and the two parts are
+/// joined by one Boolean union.
+///
 /// # Errors
 ///
 /// A spent budget or a stop.
@@ -1419,6 +1432,43 @@ fn cut_strip(
 ) -> Result<Option<Brep>, InsertError> {
     let du: Vec3 = t.sect.frame.z().into();
     let o = t.sect.frame.origin();
+    let tol = cx.doc.resolution().approx().mm();
+    let lift = t.sect.lift(inside_section(t));
+    if let Some(parts) = own_parts(t, du) {
+        // perf: an extrude more and one Boolean union, only where such an end has room
+        let mut built = Vec::with_capacity(2);
+        for (cut, [from, to], at, cap) in parts {
+            budget.charge(1)?;
+            let span = Span {
+                start: Length::from_mm(from),
+                end: Length::from_mm(to),
+            };
+            let Ok(swept) = extrude(section, &t.sect.frame, span, cx) else {
+                return Ok(None);
+            };
+            let caps: Vec<(Point3, Vec3)> = if t.past > tol {
+                vec![(o + du * cap, du)]
+            } else {
+                Vec::new()
+            };
+            let inside = lift + du * at;
+            let Some(part) = cut_ends(swept.body, [cut].into_iter(), inside, &caps, budget, cx)?
+            else {
+                return Ok(None);
+            };
+            built.push(part);
+        }
+        let [a, b] = built.as_slice() else {
+            return Ok(None);
+        };
+        budget.charge(1)?;
+        cx.stop.check()?;
+        let Ok(joined) = boolean(a, b, BooleanOp::Union, cx) else {
+            cx.stop.check()?;
+            return Ok(None);
+        };
+        return Ok(Some(joined.body));
+    }
     budget.charge(1)?;
     let span = Span {
         start: Length::from_mm(-t.past),
@@ -1427,9 +1477,8 @@ fn cut_strip(
     let Ok(swept) = extrude(section, &t.sect.frame, span, cx) else {
         return Ok(None);
     };
-    let inside = t.sect.lift(inside_section(t)) + du * (0.5 * t.length);
+    let inside = lift + du * (0.5 * t.length);
     // the sweep's caps: the planes square to the edge at either end of the sweep
-    let tol = cx.doc.resolution().approx().mm();
     let caps: Vec<(Point3, Vec3)> = if t.past > tol {
         [-t.past, t.length + t.past]
             .into_iter()
@@ -1438,7 +1487,55 @@ fn cut_strip(
     } else {
         Vec::new()
     };
-    cut_ends(swept.body, t.cuts.iter(), inside, &caps, budget, cx)
+    cut_ends(
+        swept.body,
+        t.cuts.iter().map(|(c, _)| c),
+        inside,
+        &caps,
+        budget,
+        cx,
+    )
+}
+
+/// One end's part of the strip ([`cut_strip`], row `PF3344`): its cut, the span swept along
+/// the edge from the strip's start, the place of the part's own point along it (half way
+/// between the end's reach and the station the two parts meet at) and the sweep's cap there.
+type Part<'a> = (&'a EndCut, [f64; 2], f64, f64);
+
+/// The strip's two parts, each cut by its own end only ([`cut_strip`]): where the strip's
+/// two ends are cut by different faces, one of them on a surface whose reach is its face's
+/// extent ([`Reach::Within`]), and the two reaches leave room along the edge between them;
+/// the parts meet at the middle of that room. `None` otherwise (both ends cut the whole
+/// strip, as before).
+fn own_parts(t: &Touch, du: Vec3) -> Option<[Part<'_>; 2]> {
+    let [(c0, s0), (c1, s1)] = t.cuts.as_slice() else {
+        return None;
+    };
+    if !matches!(c0.reach, Reach::Within(_)) && !matches!(c1.reach, Reach::Within(_)) {
+        return None;
+    }
+    // the strip's start end first
+    let ((a, sa), (b, sb)) = if s0 <= s1 {
+        ((c0, s0), (c1, s1))
+    } else {
+        ((c1, s1), (c0, s0))
+    };
+    let v = [t.sect.lift(t.f), t.sect.lift(t.q)].map(|x| x - t.sect.frame.origin());
+    let (ra, rb) = (a.reach(du, v)?, b.reach(du, v)?);
+    let (lo, hi) = (sa + ra, sb - rb);
+    if hi.partial_cmp(&lo) != Some(core::cmp::Ordering::Greater) {
+        return None;
+    }
+    let mid = 0.5 * (lo + hi);
+    Some([
+        (a, [-t.past, mid], 0.5 * (lo + mid), -t.past),
+        (
+            b,
+            [mid, t.length + t.past],
+            0.5 * (mid + hi),
+            t.length + t.past,
+        ),
+    ])
 }
 
 /// An open arc's region `section` turned past each end on a plane off the axis (row `PF2339`,

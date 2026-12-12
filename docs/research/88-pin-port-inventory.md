@@ -95501,3 +95501,34 @@ Removed: none.
 
 retries: none. slow-downs: none (memory: one face's whole-span parts while the body is checked).
 sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3344 as built (12-06, order-fix-1): the edge roll's strip cut by an end only within its reach
+
+- **Case.** The 50 x 50 x 20 block notched `x < 10, z > 15`; floor front edge (FF) rounded at 20 (the height),
+  then the notch's inner edge (IN) at 5.01..6, past the wall's height 5, so IN rolls on the wall's top edge
+  (`on_edge`, the edge roll). Floor first built 43437.088476 at IN 5.1 (10 faces), IN first 43495.089917 (8 faces);
+  the pin builds 43495.089917325 (8 faces, valid) in both orders.
+- **Cause** (face by face): floor first, IN's round stopped at `y` 40 on the wall's top edge, with a 3-sided piece
+  of the round and the wall left from `y` 39.36 to the back face. The strip's front end face is FF's cylinder
+  (axis along `x` at `y` 20, `z` 20, not meeting IN's line, so `Reach::Within`, the face's extent along the edge).
+  `cut_strip` split the swept strip by that end's whole surface, and the cylinder crosses the strip a second time
+  behind the floor round (`y` = 20 + sqrt(400 - (z - 20)^2), 39.36..40), off the round's face; the lump holding the
+  strip's middle ended there, short of the back face.
+- **Fix** (`on_edge::cut_strip`, `own_parts`): where the strip's two ends are cut by different faces, one of them
+  `Reach::Within`, and the two reaches leave room along the edge, each end cuts only its own part of the strip
+  (swept from past its end to the middle of the room), and the two parts are joined by one Boolean union (faces on
+  one surface merge across the shared section). A crossing past an end's reach is not on its face, so it is no
+  end. Otherwise unchanged. No retry, no new constant (the room is read from the existing reaches).
+- **Results** (scx floor first / IN first; the pin, both orders): IN 5.01 43485.631076 / same (the pin refuses
+  both orders `TooLarge` 4.99); 5.1 43495.089917 / same (43495.089917325); 5.5 43534.695624 / same
+  (43534.695623915); 6 43579.612403 / same (43579.612402965). All Full clean, 8 faces.
+- **Cost** (instructions:u, op only = FF20 then IN minus FF20 alone, best of 3, one core; scx test profile with
+  debug assertions; the pin release, one call per process): IN 5.1 main 741 M, branch 633 M, pin
+  405 M (1.56x); IN 6 main 732 M, branch 652 M, pin 399 M (1.63x). Over 1.5x the pin, as main already was (1.83x).
+- **Tests.** New `tests/roll_end_off_face.rs`:
+  `a_notch_round_past_the_wall_beside_a_floor_round_at_the_height_builds_in_either_order` (IN 5.1 and 6, both
+  orders, Full clean, 8 faces, the pin's volume to 1e-6). None removed. No pin test covers this (the pin's
+  tangent_rollover tests have no curved end face): test gap noted.
+- retries: none. slow-downs: one extrude more and one Boolean union, only on a strip whose ends are two faces, one
+  `Reach::Within`, with room between their reaches (`// perf:` at the site); on this case it is cheaper than main's
+  (the end cut runs on a shorter part). sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no pin
+  function (scx's edge roll ends, the pin's `end_rail_on_rolled_edge_end` reads its end face locally).
