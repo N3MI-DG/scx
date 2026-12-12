@@ -26,7 +26,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made::{self, Region, Segment, Span};
-use scx_testkit::relations::{Map, mirrored, moved, turned};
+use scx_testkit::relations::{Map, far, mirrored, moved, turned};
 
 /// The width of the wall, and of the corpus case's base.
 const WALL: f64 = 4.0;
@@ -486,4 +486,29 @@ fn two_rounds_that_run_out_on_the_ledge_with_its_front_edge_split() {
             }
         }
     }
+}
+
+/// Row `PF3451`: a ledge's round a zone or less short of the base's width, its rail on the ledge's
+/// top one zone or less short of the wall's foot. The wall's round re-ends the ledge top's front
+/// edge at the wall's end and runs it on past it, the ledge's round at the other end, so the edge
+/// keeps the piece between the two rails whatever the order the two ends are re-ended in (main
+/// read the edge as collapsed at the first, and refused `Trim` when the second moved its other
+/// end). The pin's volume at 2.99999 (9491.672686329, its 10/24/16), and the closed form,
+/// placed every way, rounds in either order.
+#[test]
+fn a_ledge_round_a_zone_short_of_the_wall_keeps_the_piece_between_the_rails() {
+    for ledge in [2.99998, 2.99999, 2.999995, 2.999999] {
+        let want = rounded([WALL, BASE], [1.0, ledge]);
+        for map in [Map::IDENTITY, turned(), mirrored(), far()] {
+            let shown = format!("{ledge} {}", map.name);
+            let out = both([WALL, BASE, 0.0], [1.0, ledge], &map)
+                .unwrap_or_else(|e| panic!("{shown}: {e:?}"));
+            sound(&out);
+            assert!((vol(&out) - want).abs() <= 1e-11 * want, "{shown}");
+            assert_eq!(counts(&out), [10, 24, 16], "{shown}");
+        }
+    }
+    let pin = 9_491.672_686_329_350;
+    let want = rounded([WALL, BASE], [1.0, 2.99999]);
+    assert!((want - pin).abs() <= 1e-12 * want, "{want} {pin}");
 }
