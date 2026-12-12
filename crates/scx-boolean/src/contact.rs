@@ -15,7 +15,7 @@
 //! entity within coincidence is a defect: `Near` is a few rounding errors wide. A stretch
 //! where the edge lies on the surface is a [`Span`], left to BO2 and BO3.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
 use scx_curve::circle_gap::one_circle;
@@ -260,6 +260,9 @@ pub(crate) struct Found {
     pub(crate) touched: Touched,
     /// The NURBS faces read as the plane or cylinder they are ([`ef`], PF2242).
     pub(crate) readings: Readings,
+    /// The crossings of an edge with a face read as the touch of an end vertex of the edge
+    /// and left out of `contacts` ([`crate::points::face_touch_of_vertex`], PF3279).
+    pub(crate) touches: Vec<crate::points::VertexTouch>,
 }
 
 /// A test to run. `side` is the side of the first entity named; the second is of the other.
@@ -745,6 +748,54 @@ pub(crate) fn interferences(
         }
         let unnamed = unnamed_crossings(ops, &touched, found, budget, stop)?;
         found.contacts.extend(unnamed);
+        // PF3279: a crossing that is an end vertex's touch on the face is that vertex's.
+        let held: BTreeSet<(Side, VertexId)> = found
+            .contacts
+            .iter()
+            .flat_map(|c| {
+                Side::BOTH
+                    .into_iter()
+                    .zip(c.members)
+                    .filter_map(|(side, m)| match m.on {
+                        On::Vertex(v) => Some((side, v)),
+                        _ => None,
+                    })
+            })
+            .collect();
+        let mut touches = Vec::new();
+        for (i, c) in found.contacts.iter().enumerate() {
+            stop.check()?;
+            let touch = crate::points::face_touch_of_vertex(
+                ops,
+                &touched,
+                &found.contacts,
+                &held,
+                c,
+                budget,
+                stop,
+            )?;
+            touches.extend(touch.map(|t| (i, t)));
+        }
+        // rod-review-4 item 3: a crossing stage 3 merges into its vertex anyway is no reading
+        // (nothing is cut, so nothing is removed or warned)
+        if !touches.is_empty() {
+            let absorbed =
+                crate::points::absorbed_by_vertex(ops, &found.contacts, &touches, budget, stop)?;
+            touches = touches
+                .into_iter()
+                .zip(absorbed)
+                .filter(|&(_, a)| !a)
+                .map(|(t, _)| t)
+                .collect();
+        }
+        let gone: BTreeSet<usize> = touches.iter().map(|&(i, _)| i).collect();
+        found.touches.extend(touches.into_iter().map(|(_, t)| t));
+        let mut i = 0_usize;
+        found.contacts.retain(|_| {
+            let kept = !gone.contains(&i);
+            i += 1;
+            kept
+        });
         Ok(())
     };
     if let Err(e) = run(&mut found) {
@@ -788,7 +839,7 @@ fn unnamed_crossings(
     // perf: a pass over the spans; boundary feet only at the ends of an edge whose every face
     // holds a span of the other side; one crossing search (`band_crossings`) per boundary edge
     // of the face where such an end is near none of it (PF2074)
-    let lain: std::collections::BTreeSet<(Side, FaceId)> = found
+    let lain: BTreeSet<(Side, FaceId)> = found
         .spans
         .iter()
         .map(|s| (s.side.other(), s.face))
@@ -1194,7 +1245,7 @@ pub(crate) fn wire_cuts(
             ts.extend([s.t.min(), s.t.max()]);
         }
     }
-    let vertices: std::collections::BTreeSet<VertexId> = touched
+    let vertices: BTreeSet<VertexId> = touched
         .faces(other)
         .values()
         .flat_map(|p| p.vertices.iter().copied())
@@ -1302,7 +1353,7 @@ fn line_run(ops: Operands<'_>, side: Side, e: EdgeId, g: EdgeId) -> bool {
                 .collect()
         })
     };
-    let mut seen = std::collections::BTreeSet::from([(e, g)]);
+    let mut seen = BTreeSet::from([(e, g)]);
     let mut next = vec![(e, g)];
     while let Some((x, y)) = next.pop() {
         let other = ends(side.other(), y);

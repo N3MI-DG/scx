@@ -488,6 +488,9 @@ pub(crate) struct Interference {
     /// their tangent answer, every other opened. `None` on the first ask, which keeps
     /// every such touch at its tangent answer ([`FaceFace::touching`]).
     pub(crate) links: Option<BTreeSet<[FaceId; 2]>>,
+    /// The crossings stage 2 read as an end vertex's touch and left out of the contacts
+    /// (PF3279, [`crate::points::face_touch_of_vertex`]).
+    pub(crate) touches: Vec<crate::points::VertexTouch>,
 }
 
 impl Interference {
@@ -584,6 +587,7 @@ pub(crate) fn interfere_pairs(
         feet,
         ranged,
         readings: found.readings,
+        touches: found.touches,
         tangent: Vec::new(),
         pinch: None,
         links: None,

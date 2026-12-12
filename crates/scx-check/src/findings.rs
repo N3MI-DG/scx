@@ -825,6 +825,17 @@ pub enum Undecided {
     },
 }
 
+/// Runs `f` on a fresh budget of `cx`'s settings and notes the work it charged on
+/// `cx.scratch` ([`Scratch::note_charged`](scx_brep::op::Scratch::note_charged)) however it
+/// ends, so a caller metering its own budget across the check ([`Cx::metered`]) is charged
+/// what the check spent, as for any operation (row `PF3426`).
+fn charged<R>(cx: &mut Cx<'_>, f: impl FnOnce(&mut Cx<'_>, &mut Budget) -> R) -> R {
+    let mut budget = cx.budget();
+    let found = f(cx, &mut budget);
+    cx.scratch.note_charged(budget.used());
+    found
+}
+
 /// The work a check spent, in budget units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
@@ -916,23 +927,24 @@ impl Findings {
 /// `cx.stop` is set. Neither says anything about the body.
 pub fn faces_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    let mut budget = cx.budget();
-    let (class, _) = classify(body);
-    let crossed = cross::run(body, false, &mut budget, cx.stop)?;
-    let mut list = crossed.list;
-    let mut undecided = crossed.undecided;
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok(Findings {
-        list,
-        undecided,
-        class,
-        spent: Spent {
-            work: budget.used(),
-        },
-        knees: Vec::new(),
-        vanishing_touches: crossed.touches,
-        unchecked: Vec::new(),
+    charged(cx, |cx, budget| {
+        let (class, _) = classify(body);
+        let crossed = cross::run(body, false, budget, cx.stop)?;
+        let mut list = crossed.list;
+        let mut undecided = crossed.undecided;
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: crossed.touches,
+            unchecked: Vec::new(),
+        })
     })
 }
 
@@ -953,27 +965,28 @@ pub fn faces_cross_new(
     cx: &mut Cx<'_>,
 ) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    let mut budget = cx.budget();
-    let (class, _) = classify(body);
-    let pairs: Vec<(FaceId, FaceId)> = cross::pairs(body)
-        .into_iter()
-        .filter(|(a, b)| !(kept.contains(a) && kept.contains(b)))
-        .collect();
-    let crossed = cross::run_pairs(body, &pairs, false, &mut budget, cx.stop)?;
-    let mut list = crossed.list;
-    let mut undecided = crossed.undecided;
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok(Findings {
-        list,
-        undecided,
-        class,
-        spent: Spent {
-            work: budget.used(),
-        },
-        knees: Vec::new(),
-        vanishing_touches: crossed.touches,
-        unchecked: Vec::new(),
+    charged(cx, |cx, budget| {
+        let (class, _) = classify(body);
+        let pairs: Vec<(FaceId, FaceId)> = cross::pairs(body)
+            .into_iter()
+            .filter(|(a, b)| !(kept.contains(a) && kept.contains(b)))
+            .collect();
+        let crossed = cross::run_pairs(body, &pairs, false, budget, cx.stop)?;
+        let mut list = crossed.list;
+        let mut undecided = crossed.undecided;
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: crossed.touches,
+            unchecked: Vec::new(),
+        })
     })
 }
 
@@ -1012,24 +1025,25 @@ pub fn faces_cross_since(
     cx: &mut Cx<'_>,
 ) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    let mut budget = cx.budget();
-    let (class, _) = classify(body);
-    let pairs = pairs_since(body, base);
-    let crossed = cross::run_pairs(body, &pairs, true, &mut budget, cx.stop)?;
-    let mut list = crossed.list;
-    let mut undecided = crossed.undecided;
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok(Findings {
-        list,
-        undecided,
-        class,
-        spent: Spent {
-            work: budget.used(),
-        },
-        knees: Vec::new(),
-        vanishing_touches: crossed.touches,
-        unchecked: Vec::new(),
+    charged(cx, |cx, budget| {
+        let (class, _) = classify(body);
+        let pairs = pairs_since(body, base);
+        let crossed = cross::run_pairs(body, &pairs, true, budget, cx.stop)?;
+        let mut list = crossed.list;
+        let mut undecided = crossed.undecided;
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: crossed.touches,
+            unchecked: Vec::new(),
+        })
     })
 }
 
@@ -1049,27 +1063,28 @@ pub fn faces_cross_except(
     cx: &mut Cx<'_>,
 ) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    let mut budget = cx.budget();
-    let (class, _) = classify(body);
-    let pairs: Vec<(FaceId, FaceId)> = cross::pairs(body)
-        .into_iter()
-        .filter(|&(a, b)| !decided.contains(&(a, b)) && !decided.contains(&(b, a)))
-        .collect();
-    let crossed = cross::run_pairs(body, &pairs, false, &mut budget, cx.stop)?;
-    let mut list = crossed.list;
-    let mut undecided = crossed.undecided;
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok(Findings {
-        list,
-        undecided,
-        class,
-        spent: Spent {
-            work: budget.used(),
-        },
-        knees: Vec::new(),
-        vanishing_touches: crossed.touches,
-        unchecked: Vec::new(),
+    charged(cx, |cx, budget| {
+        let (class, _) = classify(body);
+        let pairs: Vec<(FaceId, FaceId)> = cross::pairs(body)
+            .into_iter()
+            .filter(|&(a, b)| !decided.contains(&(a, b)) && !decided.contains(&(b, a)))
+            .collect();
+        let crossed = cross::run_pairs(body, &pairs, false, budget, cx.stop)?;
+        let mut list = crossed.list;
+        let mut undecided = crossed.undecided;
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: crossed.touches,
+            unchecked: Vec::new(),
+        })
     })
 }
 
@@ -1083,25 +1098,26 @@ pub fn faces_cross_except(
 /// As [`faces_cross`].
 pub fn loops_cross(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    let mut budget = cx.budget();
-    let (class, _) = classify(body);
-    let Found {
-        mut list,
-        mut undecided,
-        ..
-    } = loops::run(body, &mut budget, cx.stop)?;
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok(Findings {
-        list,
-        undecided,
-        class,
-        spent: Spent {
-            work: budget.used(),
-        },
-        knees: Vec::new(),
-        vanishing_touches: Vec::new(),
-        unchecked: Vec::new(),
+    charged(cx, |cx, budget| {
+        let (class, _) = classify(body);
+        let Found {
+            mut list,
+            mut undecided,
+            ..
+        } = loops::run(body, budget, cx.stop)?;
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: Vec::new(),
+            unchecked: Vec::new(),
+        })
     })
 }
 
@@ -1132,7 +1148,10 @@ pub fn faces_cross_pairs(
 }
 
 /// Checks `body` over `scope`. Reads only: the body, the document and `cx.scratch` are as
-/// they were.
+/// they were, but for the work the check charged, noted on `cx.scratch` as an operation's is
+/// ([`Findings::spent`]; row `PF3426`), so a caller metering its own budget ([`Cx::metered`])
+/// is charged it and can bound or cancel the check as any operation (row `PF3380`: the
+/// shared corners' pole reads charge one unit a cell and piece and poll the stop too).
 ///
 /// The work is charged to a fresh budget of `cx`'s settings: one unit per edge use for the
 /// structure, one per vertex and one per vertex pair tested for clearance, one per piece pair
@@ -1199,29 +1218,30 @@ fn own_deferrals(body: &Brep, only: Option<&[EdgeId]>) -> Vec<(Entity, Owed)> {
 /// given (an edge that spends its share is listed as undecided).
 pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    let mut budget = cx.budget();
-    let found = gaps::run(
-        body,
-        scope,
-        &[],
-        None,
-        gaps::DeferredRecords::Prove,
-        &mut budget,
-        cx.stop,
-    )?;
-    let (mut list, mut undecided) = (found.list, found.undecided);
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok(Findings {
-        list,
-        undecided,
-        class: classify(body).0,
-        spent: Spent {
-            work: budget.used(),
-        },
-        knees: Vec::new(),
-        vanishing_touches: Vec::new(),
-        unchecked: Vec::new(),
+    charged(cx, |cx, budget| {
+        let found = gaps::run(
+            body,
+            scope,
+            &[],
+            None,
+            gaps::DeferredRecords::Prove,
+            budget,
+            cx.stop,
+        )?;
+        let (mut list, mut undecided) = (found.list, found.undecided);
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class: classify(body).0,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: Vec::new(),
+            unchecked: Vec::new(),
+        })
     })
 }
 
@@ -1235,21 +1255,22 @@ pub fn gaps(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, Chec
 /// As [`gaps`].
 pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    let mut budget = cx.budget();
-    let found = gaps::run_on(body, edges, &mut budget, cx.stop)?;
-    let (mut list, mut undecided) = (found.list, found.undecided);
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok(Findings {
-        list,
-        undecided,
-        class: classify(body).0,
-        spent: Spent {
-            work: budget.used(),
-        },
-        knees: Vec::new(),
-        vanishing_touches: Vec::new(),
-        unchecked: Vec::new(),
+    charged(cx, |cx, budget| {
+        let found = gaps::run_on(body, edges, budget, cx.stop)?;
+        let (mut list, mut undecided) = (found.list, found.undecided);
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class: classify(body).0,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: Vec::new(),
+            unchecked: Vec::new(),
+        })
     })
 }
 
@@ -1270,25 +1291,26 @@ pub fn edge_gaps(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findi
 /// the budget as [`check`]'s do).
 pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    let mut budget = cx.budget();
-    let only = (!edges.is_empty()).then_some(edges);
-    let mut knees = Vec::new();
-    let mut list = trims::run_on(body, only, &mut knees, &mut budget, cx.stop)?;
-    let shaped = curves::run_on(body, only, true, &mut knees, &mut budget, cx.stop)?;
-    list.extend(shaped.list);
-    let mut undecided = shaped.undecided;
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok(Findings {
-        list,
-        undecided,
-        class: classify(body).0,
-        spent: Spent {
-            work: budget.used(),
-        },
-        knees,
-        vanishing_touches: Vec::new(),
-        unchecked: Vec::new(),
+    charged(cx, |cx, budget| {
+        let only = (!edges.is_empty()).then_some(edges);
+        let mut knees = Vec::new();
+        let mut list = trims::run_on(body, only, &mut knees, budget, cx.stop)?;
+        let shaped = curves::run_on(body, only, true, &mut knees, budget, cx.stop)?;
+        list.extend(shaped.list);
+        let mut undecided = shaped.undecided;
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class: classify(body).0,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees,
+            vanishing_touches: Vec::new(),
+            unchecked: Vec::new(),
+        })
     })
 }
 
@@ -1331,18 +1353,19 @@ pub fn tube_clearance(
     cx: &mut Cx<'_>,
 ) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    let mut budget = cx.budget();
-    let found = tube::one(body, entity, &mut budget, cx.stop)?;
-    Ok(Findings {
-        list: found.list,
-        undecided: found.undecided,
-        class: classify(body).0,
-        spent: Spent {
-            work: budget.used(),
-        },
-        knees: Vec::new(),
-        vanishing_touches: Vec::new(),
-        unchecked: Vec::new(),
+    charged(cx, |cx, budget| {
+        let found = tube::one(body, entity, budget, cx.stop)?;
+        Ok(Findings {
+            list: found.list,
+            undecided: found.undecided,
+            class: classify(body).0,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: Vec::new(),
+            unchecked: Vec::new(),
+        })
     })
 }
 
@@ -1359,24 +1382,25 @@ pub fn tube_clearance(
 /// As [`gaps`].
 pub fn vertex_clearance(body: &Brep, cx: &mut Cx<'_>) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    let mut budget = cx.budget();
-    let clear = clearance::run(body, &mut budget, cx.stop)?;
-    let balls = tube::balls(body, Scope::Full, &mut budget, cx.stop)?;
-    let (mut list, mut undecided) = (clear.list, clear.undecided);
-    list.extend(balls.list);
-    undecided.extend(balls.undecided);
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok(Findings {
-        list,
-        undecided,
-        class: classify(body).0,
-        spent: Spent {
-            work: budget.used(),
-        },
-        knees: Vec::new(),
-        vanishing_touches: Vec::new(),
-        unchecked: Vec::new(),
+    charged(cx, |cx, budget| {
+        let clear = clearance::run(body, budget, cx.stop)?;
+        let balls = tube::balls(body, Scope::Full, budget, cx.stop)?;
+        let (mut list, mut undecided) = (clear.list, clear.undecided);
+        list.extend(balls.list);
+        undecided.extend(balls.undecided);
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class: classify(body).0,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees: Vec::new(),
+            vanishing_touches: Vec::new(),
+            unchecked: Vec::new(),
+        })
     })
 }
 
@@ -1542,117 +1566,118 @@ fn checked(
     scope: Scope,
 ) -> Result<Findings, CheckError> {
     cx.stop.check().map_err(|_| CheckError::Cancelled)?;
-    let mut budget = cx.budget();
-    let uses: usize = body
-        .faces()
-        .map(|f| f.loops().map(|l| l.uses().len()).sum::<usize>())
-        .sum();
-    budget
-        .charge(uses as u64)
-        .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
-    let (class, shells) = classify(body);
-    let mut list: Vec<Finding> = pinched(body)
-        .into_iter()
-        .map(|p| Finding::VertexNotManifold {
-            vertex: p.vertex,
-            pieces: p.pieces,
-        })
-        .collect();
-    list.extend(shells.into_iter().map(|shell| Finding::NotSolid { shell }));
-    list.extend(odd_surfaces(body).into_iter().map(|s| Finding::OddEuler {
-        face: s.face,
-        counts: [s.vertices, s.edges, s.faces, s.loops],
-    }));
-    // Under `Scope::Feature` with a base, the gaps of the edges whose own records read
-    // otherwise than in `base` (`Brep::edges_since`); every other edge's are `base`'s.
-    let since = edit
-        .filter(|_| scope == Scope::Feature)
-        .and_then(|e| Some((e.base, body.changed_since(e.base)?)));
-    let only = since
-        .as_ref()
-        .map(|(base, since)| body.edges_since(base, since));
-    let deferred = if cx.proves() {
-        gaps::DeferredRecords::Prove
-    } else {
-        gaps::DeferredRecords::TakeStated
-    };
-    let found = gaps::run(
-        body,
-        scope,
-        proved,
-        only.as_deref(),
-        deferred,
-        &mut budget,
-        cx.stop,
-    )?;
-    let mut unchecked: Vec<(Entity, Owed)> = found
-        .unchecked
-        .iter()
-        .map(|&(e, owed)| (Entity::Edge(e), owed))
-        .collect();
-    if !cx.proves() && scope.own_result() {
-        unchecked.extend(own_deferrals(body, only.as_deref()));
-    }
-    unchecked.sort();
-    unchecked.dedup();
-    let clear = clearance::run(body, &mut budget, cx.stop)?;
-    let twins = clearance::edges(body, &mut budget, cx.stop)?;
-    let chained = clearance::chains(body, &mut budget, cx.stop)?;
-    let tubes = tube::run(body, scope, &mut budget, cx.stop)?;
-    let order = radial::run(body, &mut budget, cx.stop)?;
-    let flaws = health::run(body, &mut budget, cx.stop)?;
-    let unnested = nest_loops::run(body, &mut budget, cx.stop)?;
-    list.extend(found.list);
-    list.extend(clear.list);
-    list.extend(twins.list);
-    list.extend(chained.list);
-    list.extend(tubes.list);
-    list.extend(order.list);
-    list.extend(flaws);
-    list.extend(unnested);
-    let mut undecided = found.undecided;
-    undecided.extend(clear.undecided);
-    undecided.extend(twins.undecided);
-    undecided.extend(chained.undecided);
-    undecided.extend(tubes.undecided);
-    undecided.extend(order.undecided);
-    let mut knees = Vec::new();
-    let mut vanishing_touches = Vec::new();
-    if scope.own_result() {
-        let pairs = match edit {
-            _ if scope.face_pairs() => Some(cross::pairs(body)),
-            Some(Edit {
-                base,
-                pairs: Some(cross),
-            }) => Some(pairs_taken(body, base, cross).0),
-            _ => None,
+    charged(cx, |cx, budget| {
+        let uses: usize = body
+            .faces()
+            .map(|f| f.loops().map(|l| l.uses().len()).sum::<usize>())
+            .sum();
+        budget
+            .charge(uses as u64)
+            .map_err(|e| CheckError::Exhausted { limit: e.limit })?;
+        let (class, shells) = classify(body);
+        let mut list: Vec<Finding> = pinched(body)
+            .into_iter()
+            .map(|p| Finding::VertexNotManifold {
+                vertex: p.vertex,
+                pieces: p.pieces,
+            })
+            .collect();
+        list.extend(shells.into_iter().map(|shell| Finding::NotSolid { shell }));
+        list.extend(odd_surfaces(body).into_iter().map(|s| Finding::OddEuler {
+            face: s.face,
+            counts: [s.vertices, s.edges, s.faces, s.loops],
+        }));
+        // Under `Scope::Feature` with a base, the gaps of the edges whose own records read
+        // otherwise than in `base` (`Brep::edges_since`); every other edge's are `base`'s.
+        let since = edit
+            .filter(|_| scope == Scope::Feature)
+            .and_then(|e| Some((e.base, body.changed_since(e.base)?)));
+        let only = since
+            .as_ref()
+            .map(|(base, since)| body.edges_since(base, since));
+        let deferred = if cx.proves() {
+            gaps::DeferredRecords::Prove
+        } else {
+            gaps::DeferredRecords::TakeStated
         };
-        if let Some(pairs) = pairs {
-            let crossed = cross::run_pairs(body, &pairs, true, &mut budget, cx.stop)?;
-            list.extend(crossed.list);
-            undecided.extend(crossed.undecided);
-            vanishing_touches = crossed.touches;
+        let found = gaps::run(
+            body,
+            scope,
+            proved,
+            only.as_deref(),
+            deferred,
+            budget,
+            cx.stop,
+        )?;
+        let mut unchecked: Vec<(Entity, Owed)> = found
+            .unchecked
+            .iter()
+            .map(|&(e, owed)| (Entity::Edge(e), owed))
+            .collect();
+        if !cx.proves() && scope.own_result() {
+            unchecked.extend(own_deferrals(body, only.as_deref()));
         }
-        list.extend(fold::run(body, &mut budget, cx.stop)?);
-        let looped = loops::run(body, &mut budget, cx.stop)?;
-        list.extend(looped.list);
-        undecided.extend(looped.undecided);
-        list.extend(trims::run(body, &mut knees, &mut budget, cx.stop)?);
-        let shaped = curves::run(body, &mut knees, &mut budget, cx.stop)?;
-        list.extend(shaped.list);
-        undecided.extend(shaped.undecided);
-    }
-    list.sort_by_key(gaps::finding_key);
-    undecided.sort_by_key(gaps::undecided_key);
-    Ok(Findings {
-        list,
-        undecided,
-        class,
-        spent: Spent {
-            work: budget.used(),
-        },
-        knees,
-        vanishing_touches,
-        unchecked,
+        unchecked.sort();
+        unchecked.dedup();
+        let clear = clearance::run(body, budget, cx.stop)?;
+        let twins = clearance::edges(body, budget, cx.stop)?;
+        let chained = clearance::chains(body, budget, cx.stop)?;
+        let tubes = tube::run(body, scope, budget, cx.stop)?;
+        let order = radial::run(body, budget, cx.stop)?;
+        let flaws = health::run(body, budget, cx.stop)?;
+        let unnested = nest_loops::run(body, budget, cx.stop)?;
+        list.extend(found.list);
+        list.extend(clear.list);
+        list.extend(twins.list);
+        list.extend(chained.list);
+        list.extend(tubes.list);
+        list.extend(order.list);
+        list.extend(flaws);
+        list.extend(unnested);
+        let mut undecided = found.undecided;
+        undecided.extend(clear.undecided);
+        undecided.extend(twins.undecided);
+        undecided.extend(chained.undecided);
+        undecided.extend(tubes.undecided);
+        undecided.extend(order.undecided);
+        let mut knees = Vec::new();
+        let mut vanishing_touches = Vec::new();
+        if scope.own_result() {
+            let pairs = match edit {
+                _ if scope.face_pairs() => Some(cross::pairs(body)),
+                Some(Edit {
+                    base,
+                    pairs: Some(cross),
+                }) => Some(pairs_taken(body, base, cross).0),
+                _ => None,
+            };
+            if let Some(pairs) = pairs {
+                let crossed = cross::run_pairs(body, &pairs, true, budget, cx.stop)?;
+                list.extend(crossed.list);
+                undecided.extend(crossed.undecided);
+                vanishing_touches = crossed.touches;
+            }
+            list.extend(fold::run(body, budget, cx.stop)?);
+            let looped = loops::run(body, budget, cx.stop)?;
+            list.extend(looped.list);
+            undecided.extend(looped.undecided);
+            list.extend(trims::run(body, &mut knees, budget, cx.stop)?);
+            let shaped = curves::run(body, &mut knees, budget, cx.stop)?;
+            list.extend(shaped.list);
+            undecided.extend(shaped.undecided);
+        }
+        list.sort_by_key(gaps::finding_key);
+        undecided.sort_by_key(gaps::undecided_key);
+        Ok(Findings {
+            list,
+            undecided,
+            class,
+            spent: Spent {
+                work: budget.used(),
+            },
+            knees,
+            vanishing_touches,
+            unchecked,
+        })
     })
 }

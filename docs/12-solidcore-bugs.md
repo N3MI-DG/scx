@@ -3286,3 +3286,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: where `intersect_curve_ranged` proves the range (not from stations), the ratio is not read and the range is a stretch (`scx_ssi` `rims::Work::one_stretch`); a range answered from stations keeps the pin's rule.
 - Evidence: research 88, "PF3006 (wedge-open-3) as built".
 - Seen: current pin.
+
+### `cone-ruling-turned-rod-loses-rod`
+
+**A pin bug: a rod lying along a cone's ruling, turned about it by 3e-5 or 1e-4, unites to the cone alone, or refuses.**
+
+- Input: the cone r 4 to 1 over height 6 about z, and a radius-1 rod along its ruling through (0, 4, 0) from 1.5 along it, length 3 (or from -2, length 10), its axis 1 off the ruling along the cone's outward normal turned about the ruling by w (scx-boolean `tests::tangent::rod_turned_on_a_cone_ruling`).
+- Truth: the rod lies outside the cone but for a lens a few 1e-9 thick at most, so the union is the cone and the rod, 42 pi + 3 pi (+ 10 pi at length 10), and each difference is the first operand within the lens's volume.
+- solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`): w 3e-5 and 1e-4, length 3: union volume 42 pi (the rod lost), `check(All)` valid. Length 10: w 3e-5 union `Status(1001)`, cone less rod `EmptyRefuted`, intersection `LoopLeftOpen`, rod less cone built invalid; w 1e-4 union volume 10 pi, invalid. w 3e-6 and 1e-5 are right (union 45 pi or 52 pi, valid).
+- scx: w 3e-6 (the rest of the crossing under the resolution off the ruling) touches along the ruling, all four right and Full clean (PF3390). w 1e-5 to 1e-4: volumes right in all four; the union and the rod less the cone carry `EdgesWithinCoincidence` findings or undecided entries (PF3390 open).
+- Evidence: research 88, "PF3390 (cone-cross-1) as built".
+- Seen: pin ba1011fe0d.

@@ -559,6 +559,9 @@ pub(crate) fn run_pairs(
     let mut spans = BTreeMap::new();
     // Each face's speeds over a box as the corner holes size it, kept for its other pairs.
     let mut kept_speeds = band::KeptSpeeds::default();
+    // Each face's cells over each box it is asked over, and their box tree, as the general
+    // intersector reads them ([`general::KeptCells`], row PF3428), kept for its other pairs.
+    let mut cells = general::KeptCells::new();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let (a, b) = (a.min(b), a.max(b));
@@ -576,6 +579,7 @@ pub(crate) fn run_pairs(
             &mut flats,
             &mut spans,
             &mut kept_speeds,
+            &mut cells,
             &mut sub,
             stop,
             &mut out,
@@ -1064,7 +1068,8 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
 /// "Procedural faces as their nets"), for the pairs after this one; `spans` keeps each NURBS
 /// face's whole knot spans as the crease proof reads them ([`AlongKept`]) and `kept_speeds`
 /// each face's speeds over a box as the corner holes size it ([`band::KeptSpeeds`]), likewise
-/// (row PF3162).
+/// (row PF3162); `cells` each face's cells over a box as the general intersector reads them
+/// ([`general::KeptCells`], row PF3428).
 #[allow(clippy::too_many_arguments)]
 fn pair<'b>(
     body: &'b Brep,
@@ -1075,6 +1080,7 @@ fn pair<'b>(
     flats: &mut BTreeMap<(FaceId, Read), Option<Surface>>,
     spans: &mut BTreeMap<FaceId, AlongKept<'b>>,
     kept_speeds: &mut band::KeptSpeeds,
+    cells: &mut general::KeptCells<'b>,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -1507,6 +1513,16 @@ fn pair<'b>(
             Asked::BlendAsNet => (&*nets[0], &*nets[1]),
             Asked::AsIs => (a.surface(), b.surface()),
         };
+        // The same two surfaces where both are the body's own (not a net made for this pair),
+        // so that the intersector keeps their cells for the faces' other pairs (row PF3428).
+        let own = |n: &Cow<'b, Surface>| match n {
+            Cow::Borrowed(s) => Some(*s),
+            Cow::Owned(_) => None,
+        };
+        let kept_as = match Asked::of_pair(unbanded) {
+            Asked::BlendAsNet => own(&nets[0]).zip(own(&nets[1])),
+            Asked::AsIs => Some((a.surface(), b.surface())),
+        };
         // The corner holes (module doc, "Corners decided first"): at a vertex the faces
         // share (with no edge, or where a shared edge's tube drops an end run), a ball the
         // geometry proves holds no common point past its inner disc takes a uv box of each
@@ -1606,6 +1622,8 @@ fn pair<'b>(
                 0.0,
                 reach,
                 &banded_trims,
+                budget,
+                stop,
             ) else {
                 continue;
             };
@@ -1703,7 +1721,13 @@ fn pair<'b>(
                     return Ok(());
                 }
             }
-            match general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop) {
+            let asked = match kept_as {
+                Some((ka, kb)) => general::intersect_kept(
+                    ka, &ea, kb, &eb, asked_accs, res, within, cells, budget, stop,
+                ),
+                None => general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop),
+            };
+            match asked {
                 // A net within a bound of its face widens each branch's distance from the
                 // faces' intersection by both bounds (module doc, "Procedural faces as their nets").
                 Ok(mut t) => {
@@ -4257,9 +4281,11 @@ impl Pair<'_> {
         Ok(best)
     }
 
-    /// What the geometry at each shared corner proves (`corner`), found once.
+    /// What the geometry at each shared corner proves (`corner`), found once; the proofs'
+    /// work is charged to `budget` the once they run, and a corner whose proof `stop` or
+    /// the budget cut short is open (row `PF3380`).
     #[cold]
-    fn locals(&self) -> &[Local] {
+    fn locals(&self, budget: &mut Budget, stop: &Stop) -> &[Local] {
         self.locals.get_or_init(|| {
             let (Some(ba), Some(bb)) = (self.bounds.first(), self.bounds.get(1)) else {
                 return Vec::new();
@@ -4279,6 +4305,8 @@ impl Pair<'_> {
                         self.claim,
                         self.runs.get(i).copied().unwrap_or(0.0),
                         &self.trims,
+                        budget,
+                        stop,
                     )
                 })
                 .collect()
@@ -4371,7 +4399,7 @@ impl Pair<'_> {
     /// `v.lo - claim` is past the allowance only where its score is past `C + allowed`, more
     /// than `H`, which no point of the piece scores. So the cut's bracket straddles the
     /// allowance whatever its length: its certificate's width, not the piece's, holds it.
-    fn futile(&self, items: &[Item<'_>], pc: &Piece) -> bool {
+    fn futile(&self, items: &[Item<'_>], pc: &Piece, budget: &mut Budget, stop: &Stop) -> bool {
         let (Some(h), Some(it)) = (pc.edges, items.get(pc.item)) else {
             return false;
         };
@@ -4402,7 +4430,7 @@ impl Pair<'_> {
                     .is_none_or(|r| (d + c) * (1.0 - 4.0 * f64::EPSILON) > r)
         });
         corners
-            && self.locals().iter().all(|l| match *l {
+            && self.locals(budget, stop).iter().all(|l| match *l {
                 Local::Ball { at, r, .. } => {
                     (box_lower(at, &bx) + c) * (1.0 - 4.0 * f64::EPSILON) > r
                 }
@@ -4487,7 +4515,7 @@ impl Pair<'_> {
             // Inside a ball where the faces are proved to meet only near the corner, every
             // true crossing point scores at most the inner disc's bound (`corner`).
             if upper > self.allowed && matches!(it.target, Target::Both) && claim > 0.0 {
-                for l in self.locals() {
+                for l in self.locals(budget, stop) {
                     if let Local::Ball { at, r, inner } = *l
                         && box_far(at, &bx) + c <= r
                     {
@@ -4953,7 +4981,7 @@ impl Pair<'_> {
             // past its edges' distance is not cut (row PF2747): its cuts all straddle the
             // allowance, and a tangent contact along a boss's top (`pf2747_a`) cut them with
             // an edge distance each for more than 20 minutes; set aside, the check takes 11 s.
-            if self.futile(items, &pc) {
+            if self.futile(items, &pc, budget, stop) {
                 if aside.as_ref().is_none_or(|a| pc.upper > a.upper) {
                     aside = Some(pc);
                 }
@@ -7146,7 +7174,7 @@ mod tests {
             panic!("P's piece")
         };
         assert!(
-            pair.futile(&items, &pp),
+            pair.futile(&items, &pp, &mut budget, &stop),
             "P is set aside: upper {}",
             pp.upper
         );

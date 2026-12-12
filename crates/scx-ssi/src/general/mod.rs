@@ -85,6 +85,8 @@ pub use zeros::{
     trace_zeros_on_rim,
 };
 
+use std::marker::PhantomData;
+
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -96,6 +98,7 @@ use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use crate::error::{SingularKind, SsiError};
+use pieces::{CellStore, Keep, SideId, turned};
 use touch_end::{TouchEnd, touch_end};
 pub use touch_end::{ball_box, height_hessian, height_hessian_over, tangency};
 pub use tube::{TouchingLoop, touching_loop};
@@ -147,9 +150,73 @@ pub fn intersect(
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
     moved(
-        a, ae, b, be, acc, None, res, within, false, false, budget, stop,
+        a, ae, b, be, acc, None, res, within, false, false, None, budget, stop,
     )
     .map(|(t, _)| t)
+}
+
+/// [`intersect`], each surface's cells over its extent and the box tree over them kept in
+/// `kept` for the caller's later pairs on the same surface over the same extent, and taken
+/// from it where an earlier pair kept them (row PF3428: a body's check asks each face in many
+/// pairs). The cells depend on the surface and the extent alone, so the answer is the same
+/// bits as [`intersect`]'s, its work charged to `budget` alike, unit for unit.
+///
+/// # Errors
+///
+/// As [`intersect`].
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_kept<'s>(
+    a: &'s Surface,
+    ae: &Extent2d,
+    b: &'s Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    within: Length,
+    kept: &mut KeptCells<'s>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
+    moved(
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        None,
+        res,
+        within,
+        false,
+        false,
+        Some(&mut kept.store),
+        budget,
+        stop,
+    )
+    .map(|(t, _)| t)
+}
+
+/// What [`intersect_kept`] keeps of each surface it is asked about, for the caller's later
+/// pairs: its cells over each extent asked and their box tree, by the surface (borrowed for
+/// as long as this lives) and the extent. One for a set of pairs on the same surfaces, such
+/// as a body's check; empty at first.
+#[derive(Debug, Default)]
+pub struct KeptCells<'s> {
+    store: CellStore,
+    surfaces: PhantomData<&'s Surface>,
+}
+
+impl KeptCells<'_> {
+    /// An empty store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many surface-and-extent entries are kept.
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.store.len()
+    }
 }
 
 /// [`intersect`] for a caller that refuses every branch whose [`Certificate`] is past
@@ -174,7 +241,7 @@ pub fn intersect_within(
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
     moved(
-        a, ae, b, be, acc, None, res, within, false, true, budget, stop,
+        a, ae, b, be, acc, None, res, within, false, true, None, budget, stop,
     )
     .map(|(t, _)| t)
 }
@@ -223,7 +290,7 @@ pub fn intersect_sampled(
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
     moved(
-        a, ae, b, be, acc, None, res, within, true, false, budget, stop,
+        a, ae, b, be, acc, None, res, within, true, false, None, budget, stop,
     )
 }
 
@@ -255,7 +322,7 @@ pub fn intersect_read(
     let gaps = gaps.map(Length::mm);
     let gaps = gaps.iter().any(|g| *g != 0.0).then_some(gaps);
     moved(
-        a, ae, b, be, acc, gaps, res, within, sampled, false, budget, stop,
+        a, ae, b, be, acc, gaps, res, within, sampled, false, None, budget, stop,
     )
 }
 
@@ -271,6 +338,7 @@ fn moved(
     within: Length,
     sampled: bool,
     refuses_loose: bool,
+    store: Option<&mut CellStore>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
@@ -280,6 +348,13 @@ fn moved(
     );
     let local =
         local::Local::of(a, ae, b, be).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
+    // The sides as the store keys them: the surfaces given, in the frame they are asked in.
+    let frame = local.as_ref().map_or([0; 3], |(l, _, _)| l.bits());
+    let id = |s: &Surface| SideId {
+        at: std::ptr::from_ref(s).addr(),
+        frame,
+    };
+    let mut keep: Keep<'_> = store.map(|st| (st, [id(a), id(b)]));
     let mut here = |a: &Surface, b: &Surface| {
         // A rim stretch with a touch on it is answered by the along reading, decided before
         // the survey from the sides alone (row PF3007, `rim_curves::rim_stretch`): never
@@ -302,7 +377,8 @@ fn moved(
                 Err(sides) => kept = Some(sides),
             }
         }
-        match intersect_here(a, ae, b, be, acc, gaps, res, within, budget, stop) {
+        let keep = keep.take();
+        match intersect_here(a, ae, b, be, acc, gaps, res, within, keep, budget, stop) {
             Ok(t) => Ok((t, None)),
             Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
             Err(e) if sampled => {
@@ -366,6 +442,7 @@ fn intersect_here(
     gaps: Option<[f64; 2]>,
     res: Resolution,
     within: Length,
+    keep: Keep<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -393,13 +470,15 @@ fn intersect_here(
     match tube::tangent(a, b, res.approx().mm(), bar) {
         Some(true) => match closed()? {
             Some(t) => Ok(t),
-            None => traced_here(a, ae, b, be, acc, gaps, res, within, budget, stop),
+            None => traced_here(a, ae, b, be, acc, gaps, res, within, keep, budget, stop),
         },
-        Some(false) => match traced_here(a, ae, b, be, acc, gaps, res, within, budget, stop) {
-            Err(e) if !matches!(e, SsiError::Stopped) => closed()?.ok_or(e),
-            other => other,
-        },
-        None => traced_here(a, ae, b, be, acc, gaps, res, within, budget, stop),
+        Some(false) => {
+            match traced_here(a, ae, b, be, acc, gaps, res, within, keep, budget, stop) {
+                Err(e) if !matches!(e, SsiError::Stopped) => closed()?.ok_or(e),
+                other => other,
+            }
+        }
+        None => traced_here(a, ae, b, be, acc, gaps, res, within, keep, budget, stop),
     }
 }
 
@@ -414,6 +493,7 @@ fn traced_here(
     gaps: Option<[f64; 2]>,
     res: Resolution,
     within: Length,
+    mut keep: Keep<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -433,6 +513,9 @@ fn traced_here(
         (a, ae, b, be, acc)
     };
     let gaps = gaps.map(|[ga, gb]| if swap { [gb, ga] } else { [ga, gb] });
+    if swap {
+        keep = turned(keep);
+    }
     // Two NURBS patches on opposite sides of the plane of a rim each has in it meet only along
     // those rims, when the proof of the pin's boundary plane test closes (row PF693): the
     // route is taken from the nets, before the survey, as the pin asks it first.
@@ -440,7 +523,17 @@ fn traced_here(
     if let Some(t) = plane::boundary_plane([a, b], [ae, be], tol, swap, budget, stop)? {
         return Ok(t);
     }
-    let survey = Survey::new(a, ae, b, be, acc, res, budget, stop)?;
+    let survey = Survey::new_kept(
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        res,
+        keep.as_mut().map(|(st, ids)| (&mut **st, *ids)),
+        budget,
+        stop,
+    )?;
     let found = survey.candidates();
     match field::trace(
         found,
@@ -493,22 +586,25 @@ fn traced_here(
             let marched = if key(b, be) < key(a, ae) {
                 let [acc_a, acc_b] = acc;
                 let back: Vec<TouchEnd> = ends.iter().map(|t| t.swapped()).collect();
-                Survey::new(b, be, a, ae, [acc_b, acc_a], res, budget, stop).and_then(|s| {
-                    let gaps = gaps.map(|[ga, gb]| [gb, ga]);
-                    marched(
-                        b,
-                        be,
-                        a,
-                        ae,
-                        &s,
-                        true,
-                        &back,
-                        Some(within),
-                        gaps,
-                        budget,
-                        stop,
-                    )
-                })
+                let keep = turned(keep);
+                Survey::new_kept(b, be, a, ae, [acc_b, acc_a], res, keep, budget, stop).and_then(
+                    |s| {
+                        let gaps = gaps.map(|[ga, gb]| [gb, ga]);
+                        marched(
+                            b,
+                            be,
+                            a,
+                            ae,
+                            &s,
+                            true,
+                            &back,
+                            Some(within),
+                            gaps,
+                            budget,
+                            stop,
+                        )
+                    },
+                )
             } else {
                 marched(
                     a,

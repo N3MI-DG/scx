@@ -368,6 +368,10 @@ pub(crate) struct FaceFace {
     /// merged point no pair's touch names ([`edge_touches`], PF3336): for the build alone to
     /// hold as a lone vertex in that face where both sides keep a piece there.
     pub(crate) edge_touches: Vec<Touch>,
+    /// The crossings of an edge with a face stage 2 read as an end vertex's touch and left
+    /// out (PF3279, [`crate::points::face_touch_of_vertex`]): the sliver each would have cut
+    /// is removed, recorded by the build.
+    pub(crate) vertex_touches: Vec<crate::points::VertexTouch>,
 }
 
 impl FaceFace {
@@ -3987,23 +3991,33 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) {
     }
 }
 
-/// The extent of the touch the end circle `c` of a cylinder wall makes with the plane `p` at
-/// its lowest point, dipping past it inside the coincidence `reach` ([`lone_lens`]): the
-/// farthest any point of the lens (the part of the cylinder past the plane) lies from the
+/// The extent of the touch the end circle `c` of a cylinder or cone wall makes with the plane
+/// `p` at its lowest point, dipping past it inside the coincidence `reach` ([`lone_lens`]):
+/// the farthest any point of the lens (the part of the solid past the plane) lies from the
 /// circle's lowest point, bounded above; `0` where the circle does not pass the plane. `None`
 /// where it dips past `reach` (a crossing, not a touch), where no wall of the edge `ed` is the
-/// cylinder the circle ends, or where the wall runs on past the plane from the circle (the
-/// rim does not close the lens).
+/// cylinder or cone the circle ends, or where the wall runs on past the plane from the circle
+/// (the rim does not close the lens).
 ///
 /// The height of the circle over the plane is the sinusoid `h_c + M cos(t - phi)`, read from
 /// the circle at `0`, `pi / 2` and `pi`; the dip is `d = M - |h_c|`, raised by the rounding of
 /// the copies at the circle's size. The rim passes the plane only within the half-angle
-/// `w = acos(1 - d / M)` of its lowest point, a chord `2 r sin(w / 2)` from it; the cap's
-/// part past the plane is the segment under that chord. Along the wall each generator rises
-/// from the rim at the rate `s = z . n` (`z` the wall's axis into the face, `n` the plane's
-/// normal toward the circle's centre), so no point of the wall past the plane lies farther
-/// along than `d / s`: the lens lies within `chord + d / s + d` of the point.
-// perf: three circle points, an arc cosine and a sine per circle-on-plane lone touch.
+/// `w = acos(1 - d / M)` of its lowest point, a chord `2 r sin(w / 2)` from it.
+///
+/// Along the wall's axis `z` into the face (PF3441): the section `t` in is a disc of radius
+/// `r + g t` (`g` the wall's slope along `z`, `0` for a cylinder) whose centre rises `s t`
+/// (`s = z . n`, `n` the plane's normal toward the circle's centre) and whose lowest point
+/// falls `g m t` (`m = M / r`, the sine of the normal's angle to the axis). So the section's
+/// lowest point stands at `s' t - d`, `s' = s - g m`, and no section past `T = d / s'` meets
+/// the plane; `s' <= 0` is the wall running on past it. The section's part past the plane is a
+/// segment at most `d / m` deep, its farthest point from the section's lowest point a chord
+/// end, `sqrt(2 (r + g t) depth)` away: at most the rim's chord times
+/// `sqrt(1 + max(g, 0) T / r)`. The section's lowest point lies `t sqrt(1 + g^2)` along the
+/// generator from the circle's, so the lens lies within
+/// `T sqrt(1 + g^2) + chord sqrt(1 + max(g, 0) T / r) + d` of the point (the `d` covers the
+/// merged point standing off the lowest point). A cylinder's is `T + chord + d`.
+// perf: three circle points, an arc cosine, a sine and two square roots per
+// circle-on-plane lone touch.
 fn touch_lens(
     ops: Operands<'_>,
     side: Side,
@@ -4028,26 +4042,32 @@ fn touch_lens(
     let w = fmath::acos((1.0 - d / big_m).clamp(-1.0, 1.0));
     let chord = 2.0 * r * fmath::sin(0.5 * w);
     let axis = c.frame().z().as_vec();
-    let (z, uv) = ed.fins().find_map(|fin| {
+    let (z, slope, uv) = ed.fins().find_map(|fin| {
         let g = ops.of(side).face(fin.face)?;
-        let Surface::Cylinder(k) = g.surface() else {
-            return None;
+        // the wall's frame, its axis along `v`, and its radius and slope at `v`
+        let (frame, sense, at, slope) = match g.surface() {
+            Surface::Cylinder(k) => (k.frame(), k.sense(), k.radius().mm(), 0.0),
+            Surface::Cone(k) => (k.frame(), k.sense(), k.radius().mm(), k.slope()),
+            _ => return None,
         };
-        let z = k.frame().z().as_vec();
-        let off = centre - k.frame().origin();
-        let coaxial = (k.radius().mm() - r).abs() <= reach
+        let z = frame.z().as_vec() * sense.sign();
+        let off = centre - frame.origin();
+        let v_c = off.dot(z);
+        let coaxial = (at + slope * v_c - r).abs() <= reach
             && z.cross(axis).length() * size <= reach
-            && (off - z * off.dot(z)).length() <= reach;
+            && (off - z * v_c).length() <= reach;
         // the wall's side of the circle along the axis, from its uv box's heights
         let v = g.uv_box()?.y_interval().mid();
-        coaxial.then(|| (z, v - off.dot(z)))
+        coaxial.then_some((z, slope, v - v_c))
     })?;
-    let into = if uv >= 0.0 { z } else { -z };
-    let rise = into.dot(n) * hc.signum();
+    let (into, g) = if uv >= 0.0 { (z, slope) } else { (-z, -slope) };
+    let s = into.dot(n) * hc.signum();
+    let rise = s - g * big_m / r;
     if rise.is_nan() || rise <= 0.0 {
         return None;
     }
-    let extent = chord + d / rise + d;
+    let deep = d / rise;
+    let extent = deep * fmath::hypot(1.0, g) + chord * (1.0 + g.max(0.0) * deep / r).sqrt() + d;
     extent.is_finite().then_some(extent.max(0.0))
 }
 
@@ -4262,7 +4282,10 @@ fn pairs(
     let touched = &found.touched;
     let mut ix = Index::of(ops, touched, &found.points);
     let res = ops.a.resolution();
-    let mut out = FaceFace::default();
+    let mut out = FaceFace {
+        vertex_touches: found.touches.clone(),
+        ..FaceFace::default()
+    };
     let mut beside = Vec::new();
     let mut off = Vec::new();
     let mut fresh = Vec::new();
