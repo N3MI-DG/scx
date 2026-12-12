@@ -706,9 +706,13 @@ fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<Vec3>) -> f
         // (cap-review-3: a cap turned 0.7 rad about its axis read 1.28e-5 deep for a lump
         // 9.9e-6 deep). Any other boundary falls back to the box.
         // perf: one boundary walk per planar face of a coincident plane pair.
-        if let (Surface::Plane(p), Surface::Plane(_)) = (on.surface(), of.surface())
-            && let Some(h) =
-                plane_heights(p.frame().origin(), p.frame().z().as_vec(), face_edges(of))
+        if let (Surface::Plane(p), Surface::Plane(own)) = (on.surface(), of.surface())
+            && let Some(h) = plane_heights(
+                p.frame().origin(),
+                p.frame().z().as_vec(),
+                Some(own),
+                face_edges(of),
+            )
         {
             let n = p.frame().z().as_vec();
             return one_side(h.lo, h.hi, toward.map(|u| u.dot(n))) + 4.0 * h.rounding();
@@ -1163,7 +1167,7 @@ fn line_bend(
 }
 
 /// The edges bounding the face `f`, each `None` where it has no shape.
-fn face_edges(f: scx_brep::Face<'_>) -> impl Iterator<Item = Option<&EdgeShape>> {
+pub(crate) fn face_edges(f: scx_brep::Face<'_>) -> impl Iterator<Item = Option<&EdgeShape>> {
     f.loops()
         .flat_map(scx_brep::Loop::uses)
         .map(|u| Some(u.edge().shape()))
@@ -1404,10 +1408,10 @@ fn plane_off<'e>(
     zone: f64,
     wide: bool,
 ) -> Option<f64> {
-    let Surface::Plane(p) = of else {
+    let (Surface::Plane(p), Surface::Plane(own)) = (of, surface) else {
         return None;
     };
-    let h = plane_heights(p.frame().origin(), p.frame().z().as_vec(), edges)?;
+    let h = plane_heights(p.frame().origin(), p.frame().z().as_vec(), Some(own), edges)?;
     // The corners' heights are each a few roundings at the coordinates' magnitude.
     let bound = one_side(h.lo, h.hi, None) + h.rounding();
     (bound < zone).then_some(bound)
@@ -1433,9 +1437,17 @@ impl Heights {
 /// [`scx_curve::Curve::as_line`]), a circle's arc at its ends and at the circle's highest and
 /// lowest points where they lie on it. A height over a plane is affine on a planar region, so
 /// these bound it over the whole region. `None` for any other edge, or none.
+///
+/// `onto`, the region's own plane: each boundary point is read at its foot there. An edge of
+/// a region may stand off it within its tolerance (a piece of a block's face bounded by a
+/// pin cap's rim lying on it, 1.6e-6 to 1.001e-5 off it); the region's heights are its own
+/// plane's, not its edges' (cap-review-4 FIX 2: such a piece read 5.6e-15 off the cap's plane
+/// by its rim, and was dropped as a sheet under the resolution). The foot is affine in the
+/// point, so the arc's extremes stay where they are read.
 pub(crate) fn plane_heights<'e>(
     o: Point3,
     n: Vec3,
+    onto: Option<&scx_surface::Plane>,
     edges: impl Iterator<Item = Option<&'e EdgeShape>>,
 ) -> Option<Heights> {
     let mut h = Heights {
@@ -1443,6 +1455,14 @@ pub(crate) fn plane_heights<'e>(
         hi: f64::NEG_INFINITY,
         reach: 0.0,
     };
+    // The height of the foot on `onto` (`q`, unit `m`) of `x`: `n . (x - o) - (n . m) m . (x
+    // - q)`; of a direction, its part along `n` less `(n . m)` times its part along `m`.
+    let (q, m) = onto.map_or((o, Vec3::new(0.0, 0.0, 0.0)), |k| {
+        (k.frame().origin(), k.frame().z().as_vec())
+    });
+    let k = n.dot(m);
+    let height = |x: Point3| (x - o).dot(n) - k * (x - q).dot(m);
+    let along = |v: Vec3| v.dot(n) - k * v.dot(m);
     let at = |h: &mut Heights, q: f64| {
         h.lo = h.lo.min(q);
         h.hi = h.hi.max(q);
@@ -1460,10 +1480,10 @@ pub(crate) fn plane_heights<'e>(
         if let scx_curve::Curve::Circle(k) = curve {
             let f = k.frame();
             let r = k.radius().mm();
-            let a = (f.origin() - o).dot(n);
+            let a = height(f.origin());
             let (b, c) = (
-                r * f.x().as_vec().dot(n),
-                r * k.sense().sign() * f.y().as_vec().dot(n),
+                r * along(f.x().as_vec()),
+                r * k.sense().sign() * along(f.y().as_vec()),
             );
             let swing = scx_num::fmath::hypot(b, c);
             let top = scx_num::fmath::atan2(c, b);
@@ -1480,17 +1500,17 @@ pub(crate) fn plane_heights<'e>(
                 .reach
                 .max(mid.x.abs().max(mid.y.abs()).max(mid.z.abs()) + r);
             for t in ends {
-                let q = k.point(t);
-                at(&mut h, (q - o).dot(n));
-                h.reach = h.reach.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
+                let x = k.point(t);
+                at(&mut h, height(x));
+                h.reach = h.reach.max(x.x.abs()).max(x.y.abs()).max(x.z.abs());
             }
             continue;
         }
         let line = curve.as_line()?;
         for t in ends {
-            let q = line.point(t);
-            at(&mut h, (q - o).dot(n));
-            h.reach = h.reach.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
+            let x = line.point(t);
+            at(&mut h, height(x));
+            h.reach = h.reach.max(x.x.abs()).max(x.y.abs()).max(x.z.abs());
         }
     }
     (h.lo <= h.hi).then_some(h)

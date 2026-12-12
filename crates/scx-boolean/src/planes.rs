@@ -115,7 +115,7 @@ pub(crate) fn parted(
     }
     let [pa, pb] = pair;
     let one = matches!(
-        ops.closed_form([sa, sb], extents, pa, pb)?,
+        ops.closed_form([sa, sb], extents, pa, pb, crate::geom::rims([a, b]))?,
         Closed::Solved(Intersection::Coincident(_) | Intersection::Mixed { .. })
     );
     Ok(one && planes_part(ops, [a, b]))

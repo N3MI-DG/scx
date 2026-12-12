@@ -171,18 +171,48 @@ impl<'a> Operands<'a> {
         [ae, be]: [&Extent2d; 2],
         p: Option<Accuracy>,
         q: Option<Accuracy>,
+        rims: analytic::Rims,
     ) -> Result<Closed<Intersection>, BooleanError> {
         let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
             .ok_or_else(crate::imprint::unbounded)?;
-        Ok(analytic::intersect(
+        Ok(analytic::intersect_rims(
             a,
             ae,
             b,
             be,
             [reach, reach],
             self.a.resolution(),
+            rims,
         ))
     }
+}
+
+/// Two planar faces read by their boundaries ([`analytic::Rim`], PF3261, PF3262): each
+/// face's boundary heights over the other's plane ([`crate::guard::plane_heights`], exact for
+/// lines and arcs, widened by their rounding) and the side its operand's material lies on.
+/// None for a face of another surface, or with a boundary of other curves (the closed form
+/// reads it by its uv box, as before).
+///
+/// perf: one boundary walk per face of a plane pair, where the closed form is asked for one.
+pub(crate) fn rims([a, b]: [Face<'_>; 2]) -> analytic::Rims {
+    let (Surface::Plane(pa), Surface::Plane(pb)) = (a.surface(), b.surface()) else {
+        return analytic::Rims::default();
+    };
+    let rim = |face: Face<'_>, own: &scx_surface::Plane, over: &scx_surface::Plane| {
+        let f = over.frame();
+        let h = crate::guard::plane_heights(
+            f.origin(),
+            f.z().as_vec(),
+            Some(own),
+            crate::guard::face_edges(face),
+        )?;
+        let r = h.rounding();
+        Some(analytic::Rim {
+            heights: [h.lo - r, h.hi + r],
+            solid_along_z: !face.shell(scx_brep::FaceSide::Back).region().is_solid(),
+        })
+    };
+    analytic::Rims([rim(a, pa, pb), rim(b, pb, pa)])
 }
 
 /// The accuracy of a recorded bound.

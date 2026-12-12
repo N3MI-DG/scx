@@ -20,9 +20,9 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, NoItems, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, FaceId};
 use scx_check::Contacts;
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
@@ -448,6 +448,90 @@ fn a_cap_band_intersection_records_the_band_it_leaves_out() {
                 let s = built_done(x, y, BooleanOp::Subtract, &what);
                 assert_eq!(removals(&s), (vec![], vec![]), "{what}");
             }
+        }
+    }
+}
+
+/// cap-review-4 FIX 1: a cap tilted 1.42e-4 whose lump reaches the resolution at its rim
+/// (`d` 6.151151341e-8: 1.00000e-5 deep; 6.241151341e-8: 1.0001e-5), the piece past the band
+/// narrower than the resolution in the plane. That piece is the lump's (the block's and the
+/// pin's material between the faces), at or above the resolution, so it is not folded into
+/// the band (which read the whole lump as one place and refused `ThinnerThanResolution`):
+/// the plain crossing stands and the intersection builds the closed-form lump clean in each
+/// frame and order, as main does.
+#[test]
+fn a_cap_lump_reaching_the_resolution_past_the_band_builds() {
+    let t = 1.42e-4;
+    for d in [6.151151341e-8, 6.241151341e-8] {
+        let lump = cap_lump(d, t);
+        for (az, spin) in [(0.0, 0.0), (0.6, 0.0)] {
+            let (a, b) = (block(), pin_turned(d, t, az, spin));
+            for (x, y, order) in [(&a, &b, "block and pin"), (&b, &a, "pin and block")] {
+                let what = format!("d {d:e} az {az} {order}");
+                let i = built_done(x, y, BooleanOp::Intersect, &what);
+                assert_eq!(removals(&i), (vec![], vec![]), "{what}");
+                let v = volume(&i.body);
+                assert!((v - lump).abs() <= 1e-14, "{what}: {v:e} against {lump:e}");
+            }
+        }
+    }
+}
+
+/// cap-review-4 FIX 3: a cap tilted 6e-5 sunk wholly into the block's top (`d`
+/// 5.300252003e-6: 1.1e-6 to 9.5e-6 deep) has no crossing on its disc. Its turned
+/// frames read it by its uv box, whose image runs past the disc to a crossing, and built a
+/// band whose union named and recorded a closed gap where none is. Read by its rim, no frame
+/// has a band: the union names nothing, exact unturned and tilted about 0.6 rad (the turned
+/// frames refuse `ThinWall` there, as main does).
+#[test]
+fn a_cap_sunk_wholly_into_the_face_is_no_band_in_any_frame() {
+    let (d, t) = (5.300252003e-6, 6e-5);
+    for (az, spin) in [(0.0, 0.0), (0.0, 0.7), (0.6, 0.0), (PI / 4.0, 1.9)] {
+        let (a, b) = (block(), pin_turned(d, t, az, spin));
+        // The whole cap is in the block: the lump is the slanted disc over its middle's depth.
+        let exact = 16.0 + PI * R * R * (H - (d - H * (1.0 - fmath::cos(t))));
+        for (x, y, order) in [(&a, &b, "block and pin"), (&b, &a, "pin and block")] {
+            let what = format!("az {az} spin {spin} {order}");
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            match boolean(x, y, BooleanOp::Union, &mut cx) {
+                Ok(u) => {
+                    assert_eq!(removals(&u), (vec![], vec![]), "{what}");
+                    contract(&u.body, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    let v = volume(&u.body);
+                    assert!((v - exact).abs() <= 1e-12, "{what}: {v} against {exact}");
+                }
+                Err(e) => assert!(spin != 0.0, "{what}: {e:?}"),
+            }
+        }
+    }
+}
+
+/// cap-review-4 FIX 2: a cap tilted 6e-5 wholly off the block's top on its gap side, 1.6e-6
+/// to 1.001e-5 (and 1.0001e-5) off it, its rim's low side lying on the top within the
+/// tolerance. The piece of the top that rim bounds was read off the cap's plane by the rim's
+/// points (on that plane), not by its own plane's (the top's), proved 5.6e-15 off, and dropped
+/// as a sheet under the resolution in one order: the intersection came out empty. Read on its
+/// own plane it stands past the resolution, so both orders refuse it alike, as main does.
+#[test]
+fn a_cap_past_a_face_to_the_resolution_refuses_in_both_orders() {
+    let t = 6e-5;
+    for d in [5.810252003e-6, 5.801252003e-6] {
+        let (a, b) = (block(), pin_turned(d, t, 0.0, 0.0));
+        for (x, y, faces) in [(&a, &b, [0, 2]), (&b, &a, [2, 0])] {
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let got = boolean(x, y, BooleanOp::Intersect, &mut cx).map(|r| volume(&r.body));
+            assert!(
+                matches!(
+                    got,
+                    Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { faces: f }))
+                        if f.map(FaceId::raw) == faces
+                ),
+                "d {d:e} {faces:?}: {got:?}"
+            );
         }
     }
 }

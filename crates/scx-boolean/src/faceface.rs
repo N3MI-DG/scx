@@ -4786,7 +4786,13 @@ fn pairs(
                 ))?;
                 apart(sa, xa, sb, xb, reach, budget)
             };
-        let mut closed = ops.closed_form([sa, sb], [&ua, &ub], pa_acc, pb_acc)?;
+        let mut closed = ops.closed_form(
+            [sa, sb],
+            [&ua, &ub],
+            pa_acc,
+            pb_acc,
+            crate::geom::rims([face_a, face_b]),
+        )?;
         // A wall the selection pinches at the pair's tangent contact: its mouth instead
         // (PF2786, [`crate::mouth`]).
         let mut welded = false;

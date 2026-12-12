@@ -233,6 +233,8 @@ impl Readings {
             [a.over, b.over],
             Some(wide[0]),
             Some(wide[1]),
+            // A read surface (a net read as a plane) has no rim of its own here.
+            scx_ssi::analytic::Rims::default(),
         )?
         else {
             return Ok(None);

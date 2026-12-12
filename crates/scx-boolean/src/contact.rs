@@ -1844,7 +1844,7 @@ fn vf(
 fn in_band_of(
     body: &Brep,
     ed: scx_brep::Edge<'_>,
-    other: &Surface,
+    other: Face<'_>,
     oe: &Extent2d,
     point: Point3,
     tol: f64,
@@ -1854,9 +1854,11 @@ fn in_band_of(
             own.uv_box().is_some_and(|ue| {
                 scx_ssi::analytic::in_band(
                     (own.surface(), &ue),
-                    (other, oe),
+                    (other.surface(), oe),
                     point,
                     Length::from_mm(tol),
+                    // The faces read as stage 4 reads them (`geom::rims`).
+                    crate::geom::rims([own, other]),
                 )
             })
         })
@@ -2631,7 +2633,7 @@ fn ef(
                 // determined place; it lies on that wall over the band (an overlap), and the
                 // band's own pieces and ruling ends (stage 4) place it. No contact is made.
                 if contact == HitContact::Crossing
-                    && in_band_of(ops.of(side), ed, fc.surface(), &uv_box, point, reach)
+                    && in_band_of(ops.of(side), ed, fc, &uv_box, point, reach)
                 {
                     continue;
                 }

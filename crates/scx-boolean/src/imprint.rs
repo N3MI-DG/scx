@@ -2425,6 +2425,7 @@ impl Build<'_> {
                 let h = crate::guard::plane_heights(
                     f.origin(),
                     f.z().as_vec(),
+                    None,
                     core::iter::once(Some(&g.shape)),
                 )?;
                 let rounding = h.rounding();

@@ -34,14 +34,14 @@ use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Closed, Plane, Surface};
 
 use super::SMALL_ANGLE_SINE;
 use crate::analytic::Contact::Transversal;
-use crate::analytic::Intersection;
 use crate::analytic::clip::{Clip, Raw, Shape};
 use crate::analytic::overlap::{half_plane, on_both, plane_polygon, plane_within};
+use crate::analytic::{Intersection, Rim, Rims};
 
 /// The band of two planes about their shallow crossing, in `k`'s uv: the closed form both
 /// [`planes`] and [`holds`] read, so the face level and the edge level decide alike.
@@ -64,6 +64,7 @@ impl Band {
         (k, se): (&Plane, &Extent2d),
         (plane, pe): (&Plane, &Extent2d),
         tol: f64,
+        Rims([rk, rp]): Rims,
     ) -> Option<Self> {
         let (fs, fp) = (k.frame(), plane.frame());
         let (nk, n) = (*fs.z(), *fp.z());
@@ -91,11 +92,28 @@ impl Band {
             m.max((a * p.x).abs() + (b * p.y).abs() + c.abs() + p.x.abs() + p.y.abs())
         });
         let rounding = gamma(8) * scale;
-        let (lo, hi) = poly
+        let (mut lo, mut hi) = poly
             .iter()
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &p| {
                 (l.min(g(p)), h.max(g(p)))
             });
+        // The faces read by their boundaries where the caller gave them (cap-review-4 FIX 3):
+        // the shared region lies in each face, so the gap over it lies in each face's range
+        // too. `k`'s boundary heights over `plane` are `g` itself; `plane`'s over `k`, `h`,
+        // carry into `k`'s uv at `g = -(n_k . n) h` (the foot on `k` of a point on `plane`).
+        let cn = nk.dot(n);
+        if let Some(r) = rk {
+            lo = lo.max(r.heights[0]);
+            hi = hi.min(r.heights[1]);
+        }
+        if let Some(r) = rp {
+            let [x, y] = r.heights.map(|h| -cn * h);
+            lo = lo.max(x.min(y));
+            hi = hi.min(x.max(y));
+        }
+        if lo > hi + rounding {
+            return None;
+        }
         // A band about a crossing: where the gap is proved to keep one sign over the whole
         // shared region (a tilted top a hair under a face, never crossing it), there is no
         // crossing in it, and the film or lying-edge route decides, as before.
@@ -118,21 +136,36 @@ impl Band {
         }
         // `g` at the foot on `k` of a band-end line (`k`'s point at `g = tol` moved `tol / 2`
         // along `-n`): `tol (1 + (n_k . n)^2) / 2`, so the band on `k` ends under its line.
-        let cn = nk.dot(n);
         let cut = 0.5 * tol * (1.0 + cn * cn);
+        // Whether operand material lies between the faces on `side` of the crossing (where
+        // `side g > 0`): `k`'s, where its material faces `plane` (along `-side n`), or
+        // `plane`'s, where its material faces `k` (along `side n`). Unknown (no rim given):
+        // read as no material, as before the rims (the fold of ruling 4).
+        let material = |side: f64| {
+            let toward = |r: Option<Rim>, z: Vec3, d: Vec3| {
+                r.is_some_and(|r| (if r.solid_along_z { z } else { -z }).dot(d) > 0.0)
+            };
+            toward(rk, nk, -n * side) || toward(rp, n, n * side)
+        };
         let mut band = poly.clone();
         let mut sides = Vec::with_capacity(2);
         for side in [1.0, -1.0] {
-            // The piece past the band on this side: `side g >= tol`.
+            // The piece past the band on this side: `side g >= tol`, reaching `top`.
+            let top = if side > 0.0 { hi } else { -lo };
             let past = half_plane(&poly, [-side * a, -side * b, tol - side * c]);
-            if past.is_empty() {
+            if past.is_empty() || top + rounding < tol {
                 continue;
             }
-            // Narrower than the tolerance in the plane at every vertex: it belongs to the band.
-            if past
-                .iter()
-                .all(|&p| side * g(p) - tol + rounding < tol * sine)
-            {
+            // Narrower than the tolerance in the plane: it belongs to the band (ruling 4), but
+            // only where it is a gap, void in both operands between the faces. A piece of
+            // material there stands at or above the resolution (`side g >= tol`) and is never
+            // folded (cap-review-4 FIX 1: the cap's lump past the band, 1.00001e-5 deep, read
+            // whole as one place, so the depth guard refused what main builds); nor can a line
+            // be placed off a piece that narrow, so the plain crossing stands.
+            if top - tol + rounding < tol * sine {
+                if material(side) {
+                    return None;
+                }
                 continue;
             }
             band = half_plane(&band, [side * a, side * b, side * c - cut]);
@@ -163,8 +196,9 @@ pub(in crate::analytic) fn planes(
     (plane, pe): (&Plane, &Extent2d),
     tol: f64,
     clip: &Clip<'_>,
+    rims: Rims,
 ) -> Option<Closed<Intersection>> {
-    let band = Band::of((k, se), (plane, pe), tol)?;
+    let band = Band::of((k, se), (plane, pe), tol, rims)?;
     let piece = on_both(k, se, plane, pe, &band.poly);
     if !piece.has_width(s, tol) {
         return None;
@@ -220,8 +254,9 @@ pub(in crate::analytic) fn holds(
     (plane, pe): (&Plane, &Extent2d),
     p: Point3,
     tol: f64,
+    rims: Rims,
 ) -> bool {
-    let Some(band) = Band::of((k, se), (plane, pe), tol) else {
+    let Some(band) = Band::of((k, se), (plane, pe), tol, rims) else {
         return false;
     };
     if !on_both(k, se, plane, pe, &band.poly).has_width(s, tol) {
@@ -326,8 +361,20 @@ mod tests {
             unreachable!()
         };
         let (fe, te) = (square(2.0), square(h));
-        let one = super::Band::of((&face, &fe), (&tilted, &te), TOL).is_some();
-        let other = super::Band::of((&tilted, &te), (&face, &fe), TOL).is_some();
+        let one = super::Band::of(
+            (&face, &fe),
+            (&tilted, &te),
+            TOL,
+            crate::analytic::Rims::default(),
+        )
+        .is_some();
+        let other = super::Band::of(
+            (&tilted, &te),
+            (&face, &fe),
+            TOL,
+            crate::analytic::Rims::default(),
+        )
+        .is_some();
         assert_eq!(one, other, "d {d:e} t {t:e} h {h}");
         one
     }
@@ -426,6 +473,71 @@ mod tests {
         }
     }
 
+    /// [`super::Band::of`] for the face `z = 0` over `[-2, 2]^2` and the square of [`cap`] of
+    /// half-width `h` (face first), the square read by `rims` where given.
+    fn band_with(d: f64, t: f64, h: f64, rims: crate::analytic::Rims) -> Option<super::Band> {
+        let Surface::Plane(face) = plane([0.0; 3], [0.0, 0.0, 1.0]) else {
+            unreachable!()
+        };
+        let Surface::Plane(tilted) = plane([0.0, 0.0, d], [0.0, fmath::sin(t), fmath::cos(t)])
+        else {
+            unreachable!()
+        };
+        super::Band::of((&face, &square(2.0)), (&tilted, &square(h)), TOL, rims)
+    }
+
+    /// The rims of the face (its box, solid along `z` where `face_up`) and of a disc of radius
+    /// `r` on [`cap`]'s square at height `d` tilted `t` (its heights over the face
+    /// `d -+ r sin t`, solid along its own z where `cap_up`).
+    fn rims(d: f64, t: f64, r: f64, face_up: bool, cap_up: bool) -> crate::analytic::Rims {
+        let s = fmath::sin(t);
+        // The face's box over the tilted plane: its heights are the box's, as read there.
+        let reach = 2.0 * (2.0_f64).sqrt() * s + d.abs();
+        crate::analytic::Rims([
+            Some(crate::analytic::Rim {
+                heights: [-reach, reach],
+                solid_along_z: face_up,
+            }),
+            Some(crate::analytic::Rim {
+                heights: [d - r * s, d + r * s],
+                solid_along_z: cap_up,
+            }),
+        ])
+    }
+
+    #[test]
+    fn a_disc_read_by_its_rim_crosses_where_its_box_would_not() {
+        // cap-review-4 FIX 3: the square of half-width 0.1 (a turned disc's box, the disc
+        // r 0.07) at height 8e-6 tilted 1e-4: over the box the gap runs -2e-6 to 1.8e-5, a
+        // crossing with one side within the tolerance, a band; over the disc 1e-6 to 1.5e-5,
+        // no crossing, no band.
+        let (d, t) = (8e-6, 1e-4);
+        assert!(band_with(d, t, 0.1, crate::analytic::Rims::default()).is_some());
+        assert!(band_with(d, t, 0.1, rims(d, t, 0.07, false, true)).is_none());
+    }
+
+    #[test]
+    fn a_narrow_piece_past_the_band_folds_only_where_it_is_a_gap() {
+        // cap-review-4 FIX 1: the piece 0.9 tol wide past the band of
+        // `a_piece_past_the_band_narrower_than_the_tolerance_joins_it` (on the side where the
+        // face stands above the square) is folded where it is void in both operands, and is
+        // no band where it is either's material: it stands at or above the resolution.
+        let t = 1e-4;
+        let s = fmath::sin(t);
+        let d = -(TOL + 0.9 * TOL * s - 0.07 * s);
+        let unknown = band_with(d, t, 0.07, crate::analytic::Rims::default());
+        assert!(unknown.is_some_and(|b| b.sides.is_empty()));
+        // A gap: the face's material above it, the square's below it (each away from the
+        // other where the face stands above the square).
+        let gap = band_with(d, t, 0.07, rims(d, t, 0.07, true, false));
+        assert!(gap.is_some_and(|b| b.sides.is_empty()));
+        // A lump (a block's top over a pin's cap): the face's material below, the square's
+        // above; or either one's material alone between them.
+        for (face_up, cap_up) in [(false, true), (false, false), (true, true)] {
+            assert!(band_with(d, t, 0.07, rims(d, t, 0.07, face_up, cap_up)).is_none());
+        }
+    }
+
     #[test]
     fn a_rim_crossing_inside_the_band_is_in_it_and_a_square_one_is_not() {
         // Edge-level R2 for planes: where the cap's rim crosses the face inside the band,
@@ -446,13 +558,15 @@ mod tests {
                 (&cap, &cap_box),
                 (&face, &square(2.0)),
                 p,
-                tol
+                tol,
+                crate::analytic::Rims::default()
             ));
             assert!(crate::analytic::in_band(
                 (&face, &square(2.0)),
                 (&cap, &cap_box),
                 p,
-                tol
+                tol,
+                crate::analytic::Rims::default()
             ));
         }
         // Past the band: the cap's point 1.1e-5 off the face is in no band.
@@ -462,7 +576,8 @@ mod tests {
             (&cap, &cap_box),
             (&face, &square(2.0)),
             off,
-            tol
+            tol,
+            crate::analytic::Rims::default()
         ));
         // A square crossing has no band.
         let wall = plane([0.5, 0.0, 0.0], [1.0, 0.0, 0.0]);
@@ -471,7 +586,8 @@ mod tests {
             (&face, &square(2.0)),
             (&wall, &square(1.0)),
             p,
-            tol
+            tol,
+            crate::analytic::Rims::default()
         ));
     }
 }

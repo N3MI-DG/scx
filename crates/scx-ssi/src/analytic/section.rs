@@ -77,7 +77,11 @@ pub(super) enum Order {
 }
 
 /// The section of `s` over `se` by `plane` over `pe` within `tol`, its curves oriented by
-/// `order`.
+/// `order`; two planar faces read by `rims` (`s`'s, then `plane`'s) where given.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair, the tolerances, the order and the rims"
+)]
 pub(super) fn section(
     s: &Surface,
     se: &Extent2d,
@@ -86,6 +90,7 @@ pub(super) fn section(
     tol: Length,
     res: Resolution,
     order: Order,
+    rims: super::Rims,
 ) -> Closed<Intersection> {
     let tol = tol.mm();
     if let Surface::Procedural(q) = s
@@ -170,7 +175,7 @@ pub(super) fn section(
     }
     let mut found = Found::default();
     let solved = match s {
-        Surface::Plane(k) => match plane_plane(s, k, se, plane, pe, tol, &clip, &mut found) {
+        Surface::Plane(k) => match plane_plane(s, k, se, plane, pe, tol, &clip, rims, &mut found) {
             Some(PlanePlane::Coincident(o)) => {
                 // The surface is first here; plane-first swaps it back.
                 return Closed::Solved(Intersection::Coincident(vec![o]));
@@ -270,7 +275,7 @@ enum PlanePlane {
 /// Two planes: a line, coincident over an overlap, or apart.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the pair, the tolerance and the clip"
+    reason = "the pair, the tolerance, the clip and the rims"
 )]
 fn plane_plane(
     s: &Surface,
@@ -280,6 +285,7 @@ fn plane_plane(
     pe: &Extent2d,
     tol: f64,
     clip: &Clip<'_>,
+    rims: super::Rims,
     found: &mut Found,
 ) -> Option<PlanePlane> {
     let (fs, fp) = (k.frame(), plane.frame());
@@ -312,7 +318,7 @@ fn plane_plane(
     }
     // Under the small-angle bar, where the exact route cannot decide a side of the crossing,
     // the band about it is one place (PF3261, PF3262; [`super::band::planes`]).
-    if let Some(answer) = super::band::planes::planes(s, (k, se), (plane, pe), tol, clip) {
+    if let Some(answer) = super::band::planes::planes(s, (k, se), (plane, pe), tol, clip, rims) {
         return Some(PlanePlane::Banded(answer));
     }
     let m = se.mid();

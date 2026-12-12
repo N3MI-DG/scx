@@ -1444,9 +1444,13 @@ pub(crate) fn coincident_corners(
         // Stage 4's accuracies and closed form for the pair (PF2329 S3: a rim record
         // counts where the faces meet, `pair_accuracy`).
         let [acc_a, acc_b] = pair_accuracy(ops, [(face_a, pa), (face_b, pb)], budget, stop)?;
-        if let Closed::Solved(Intersection::Coincident(_)) =
-            ops.closed_form([sa, sb], [&ua, &ub], acc_a, acc_b)?
-        {
+        if let Closed::Solved(Intersection::Coincident(_)) = ops.closed_form(
+            [sa, sb],
+            [&ua, &ub],
+            acc_a,
+            acc_b,
+            crate::geom::rims([face_a, face_b]),
+        )? {
             same.insert((fa, fb), ops.coincidence(acc_a, acc_b));
         }
     }
