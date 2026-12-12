@@ -41,8 +41,10 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQRT;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::ParamAxis;
@@ -59,6 +61,7 @@ use super::rims::{
     on_stretch, ordered, rims, rims_on, sides_touch,
 };
 use super::shared::{line_on, slope};
+use super::touch_end::height_hessian;
 use super::traced::{
     Branch, Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, SharedRegion,
     Strip, Touch, Traced,
@@ -773,9 +776,13 @@ impl Pair<'_> {
     /// The surfaces cross beside the side, not on it: the side's distance `d` from the other
     /// surface, over the rate at which the walls close as one goes across the side into its
     /// own patch (the other surface's normal along the patch's derivative across the side), is
-    /// how far into the patch they cross, at most the patch's own width there. The bound is
-    /// the side's length (by chords between the stations) times the widest station's width.
-    /// Read at stations and to first order: sampled, `Owed::RimStripWidth`.
+    /// how far into the patch they cross, at most the patch's own width there. Where the walls
+    /// are proved to bend toward each other across the side ([`bent`]: a certified lower bound
+    /// on their relative curvature there) the second-order root is taken where it is the
+    /// smaller: at a station where the walls touch on the side, which close at no rate, it is
+    /// `sqrt(2 d / kappa)`, not the patch's width. The bound is the side's length (by chords
+    /// between the stations) times the widest station's width. Read at stations, and to first
+    /// order where no curvature is proved: sampled, `Owed::RimStripWidth`.
     fn strip(&self, s: &Stretch) -> Option<Strip> {
         if s.kind != Kind::Crossing {
             return None;
@@ -827,10 +834,34 @@ impl Pair<'_> {
             };
             let reach = dir.length() * span;
             let rate = dir.dot(n).abs() / dir.length();
-            let w = if rate > 0.0 {
+            let first = if rate > 0.0 {
                 (d / rate).min(reach)
             } else {
                 reach
+            };
+            let into = if matches!(side, Side::ULow | Side::VLow) {
+                dir
+            } else {
+                -dir
+            };
+            // The second order only narrows a station, so one no wider than the widest so far
+            // by the first is not read again (the answer is the same).
+            // perf: four interval Hessians per station read again, +0.8% on the rod's y+1e-7
+            // boolean ops (row PF3006, wedge-open-5).
+            let w = if first <= width {
+                first
+            } else {
+                match bent(
+                    [so, sx],
+                    [uo, ux],
+                    into,
+                    n,
+                    (p - q).dot(n),
+                    (p - q).length(),
+                ) {
+                    Some(w) => w.min(first),
+                    None => first,
+                }
             };
             width = width.max(if w.is_nan() { reach } else { w });
         }
@@ -860,6 +891,89 @@ impl Pair<'_> {
             Rim::B
         }
     }
+}
+
+/// How far into its own patch (`so` about `uo`, going `into`) a side standing `gap` off the
+/// other surface (`sx` about `ux`, normal `n`; signed along `n`) meets it, to second order
+/// (row PF3006, coordinator 12-12 "strip width at a tangent touch"): over the plane normal to
+/// `n` the walls' separation along the way in is `|gap| - r x - kappa x^2 / 2` at most, `r` the
+/// rate they close at on the side and `kappa` a lower bound of how fast their slopes close,
+/// `-sign(gap)` times the difference of their height Hessians along the way in, enclosed
+/// ([`height_hessian`]) over balls about both feet holding every point within the answer's
+/// own reach (the other's grown by the feet's distance `off` and its own slope). Where
+/// `kappa > 0` the walls have met by the positive root, `2 |gap| / (r + sqrt(r^2 + 2 kappa
+/// |gap|))`, whatever the sign of `r`: where they touch on the side (`r` about zero) it is
+/// `sqrt(2 |gap| / kappa)`, where the first order's `|gap| / r` is the whole patch.
+///
+/// Where the walls are proved to bend apart instead (by at least `kappa`) and do not close
+/// fast enough to meet in the ball (`r^2 < 2 kappa |gap|`), they do not cross beside the side
+/// there for the gap's sign as read; a gap a few roundings of the points' own evaluation off
+/// (at a touch the side meets the wall, ~1e-14 off) has no sign to trust, so the width is the
+/// root for the other sign, `2 |gap| / (|r| + sqrt(r^2 + 2 kappa |gap|))`, the larger of the
+/// two. `None` where the bend is not enclosed with one sign, or the root lies past the balls
+/// the enclosure holds over.
+///
+/// The ball's reach is twice the width read over balls of `|gap|` about the feet, then
+/// checked: the answer is kept only where it lies within it. One reading, no second try.
+fn bent(
+    [so, sx]: [&Surface; 2],
+    [uo, ux]: [Point2; 2],
+    into: Vec3,
+    n: Vec3,
+    gap: f64,
+    off: f64,
+) -> Option<f64> {
+    let d = gap.abs();
+    let sign = if gap < 0.0 { -1.0 } else { 1.0 };
+    let frame = across_frame(into, n)?;
+    let ahead = into.dot(frame[0]);
+    if ahead.is_nan() || ahead <= 0.0 {
+        return None;
+    }
+    // The slope of the own wall over the plane along the way in; the other's is nought at
+    // its foot, whose normal `n` is.
+    let r = -sign * into.dot(n) / ahead;
+    // The positive root of `d - rate x - kappa x^2 / 2`.
+    let root = |rate: f64, kappa: f64| 2.0 * d / (rate + (rate * rate + 2.0 * kappa * d).sqrt());
+    // The width by the walls' bend over the ball of `reach`: toward each other, the root; away
+    // from each other and not closing fast enough to meet in the ball before they part, the
+    // root as if the gap's sign were the other (see the docs above).
+    let at = |reach: f64| -> Option<f64> {
+        let rel = relative_bend([so, sx], [uo, ux], frame, [reach, 2.0 * reach + off])?;
+        let bend = rel * Ivl::from(sign);
+        if bend.hi < 0.0 {
+            Some(root(r, -bend.hi))
+        } else if bend.lo > 0.0 && (r <= 0.0 || r * r < 2.0 * bend.lo * d) {
+            Some(root(r.abs(), bend.lo))
+        } else {
+            None
+        }
+    };
+    let guess = at(d)?;
+    let reach = 2.0 * guess;
+    let w = at(reach)?;
+    (w.is_finite() && w > 0.0 && w * (1.0 + r.abs()) <= reach).then_some(w)
+}
+
+/// The frame `[e1, e2, n]` of the plane normal to `n`, `e1` the way `into` goes in it; `None`
+/// where `into` runs along `n`.
+fn across_frame(into: Vec3, n: Vec3) -> Option<[Vec3; 3]> {
+    let e1 = Vec3::from((into - n * into.dot(n)).normalized()?);
+    Some([e1, n.cross(e1), n])
+}
+
+/// The difference of the height Hessians of `so` and `sx` along `frame`'s `e1`, over the
+/// plane of `frame` (`so`'s less `sx`'s), each enclosed over the ball of its `reach` about its
+/// foot ([`height_hessian`]).
+fn relative_bend(
+    [so, sx]: [&Surface; 2],
+    [uo, ux]: [Point2; 2],
+    frame: [Vec3; 3],
+    [ro, rx]: [f64; 2],
+) -> Option<Ivl> {
+    let ho = height_hessian(so, uo, ro, frame)?;
+    let hx = height_hessian(sx, ux, rx, frame)?;
+    Some(ho[0] - hx[0])
 }
 
 /// Stretch `s` cut at `cuts` (node, parameter; in order): each piece with the nodes it ends

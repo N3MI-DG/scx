@@ -388,10 +388,11 @@ fn a_rod_moved_up_along_the_rim_reads_its_proven_stretch() {
             assert!(!removed.is_empty(), "seams {k} {op:?}: no wedge recorded");
             for r in removed {
                 assert_eq!(r.how, how, "seams {k} {op:?}");
-                // At the touch the walls close at no rate, so the width there is the face's
-                // span (a true bound, loose: area up to the side's length x the span).
+                // At the touch the walls close at no rate; the width there is read to second
+                // order by their proved relative bend, `sqrt(2 d / kappa)`, not the face's span
+                // (which read `1.9e-5`): about `4e-11` at most, the wedge itself `2e-13`.
                 assert!(
-                    r.bound >= 2e-13 && r.bound <= 1e-4,
+                    r.bound >= 2e-13 && r.bound <= 1e-10,
                     "seams {k} {op:?}: {r:?}"
                 );
             }
