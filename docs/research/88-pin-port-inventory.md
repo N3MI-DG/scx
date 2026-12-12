@@ -95501,3 +95501,42 @@ Removed: none.
 
 retries: none. slow-downs: none (memory: one face's whole-span parts while the body is checked).
 sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3361 as built (12-06, area-open-shell-1)
+
+A cube 20 shelled with its top open to a cavity column one to two zones wide refused `TopologyChanges` while the
+same cube shelled closed built its cavity (shell-review-2 note 3; on main before shell-room-4 the open cube
+dropped the column with `ShellWallsMeet`). Cause: scx-local `replace` (`Work::edge`'s last test) read an edge
+whose ends lie within the section tolerance (two zones) as flipped, `GapDoesNotClose`; the column's edges are its
+width long. The offset's winding route then refused too, and only the closed cube had a later route (the smooth
+carry, `Owed::ScxRetry`, RD54) that built it.
+
+- Fix: the ends meet within the zone, the distance within which two places are one (the Full check's vertex
+  coincidence). An edge longer than the zone has two ends and is built. One line; the flip itself (ends crossed) is
+  still refused by the interval test after it.
+- Probe (cube 20, width k zones, open top and closed): k 0.5, 0.99 gone with a warning in both (open
+  `ShellWallsMeet` on the top, closed `CavityGone` on the region), as before. k 1.0 (the wall rounded so the width
+  is not under the zone), 1.01, 1.02, 1.5, 1.98, 2.0 now build open (11 faces, volume `8000 - w^2 (20 - t)` exact
+  to 1e-12) and closed (12 faces), Full clean past the zone. At k 1.0 the check finds nothing and leaves the
+  column's edges' length against the zone undecided (`DegenerateEdge`, `Why::Enclosure`): the knife edge of the
+  measure. k 2.02 and 3 built before and are unchanged.
+- Closed cube k 1.5: the offset now builds in the replacement itself, so the smooth carry (scx's own retry, RD54)
+  no longer runs for it.
+- Pin: refuses every width, open and closed (`WallLeavesNoRoom`, its room test needs 5 tol past the wall).
+
+Costs: op alone (probe run less load-only run), instructions:u, best of 3, one pinned core of the main box; scx from
+the test (dev) profile with debug assertions on, the pin's release probe (`solidcore_ops::shell`).
+
+| case | base (shell-room-4 e9b7705ce5) | branch | pin |
+|---|---|---|---|
+| open k 1.5 | refused 3.73M | built 5.84M | refused 3034M |
+| closed k 1.5 | built 9.73M (smooth carry) | built 5.23M | refused 4175M |
+| open k 3 | built 5.79M | built 5.79M (-0.01%) | not run |
+| closed k 3 | built 5.14M | built 5.14M (0.00%) | not run |
+
+- Tests: scx-offset `open_cube_column` (new): `an_open_cube_s_cavity_column_builds_where_the_closed_cube_s_does`
+  (widths 0.5, 0.99, 1, 1.02, 1.5, 1.98 zones; open and closed agree; Full clean; volume against the closed form)
+  and `four_sides_offset_in_to_a_bar_under_two_zones_wide_build` (`offset_faces` of the four sides to a bar 1.02
+  and 1.5 zones square, the replacement under the shell). No pin test (the pin refuses the case).
+- retries: none added; one run of scx's own retry (RD54, smooth carry) no longer needed for the closed cube 1.5.
+  slow-downs: none (the open cube's 2.1M more is the cavity it now builds). sampled: none. pin-shape: none.
+  solidcore bugs: none (the pin refuses by its room test, a refusal, not a wrong answer).
