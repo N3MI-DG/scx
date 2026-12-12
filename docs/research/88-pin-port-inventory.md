@@ -94870,3 +94870,35 @@ Cost (instructions:u, cpu_core, one pinned core, best of 3, test profile, whole 
 - Defer cases that build, main -> branch: `pin_move_pm1_8c_d::a_deferred_offset_net_is_listed_by_op_deferred`
   7.186G -> 7.192G (+0.09%); `..._listed_unchecked_by_a_defer_check` 11.145G -> 11.148G (+0.02%). sampled: none.
 pin-shape: none. solidcore bugs: none (the pin's refusal is PF3139's capability limit).
+
+## PF3079 as built (12-06, b15-gaps-1): a horn torus builds with its pole named
+
+`torus(5, 5)` (minor = major) is scx's horn torus (`MK4b`): one face, one pole vertex. The pin
+and SolidCraft refuse it. The B15 test asked for a refusal or a Full-clean body. Coordinator
+ruling 12-12: re-expect, don't refuse. A refusal in `torus()` would leave torus, revolve and
+offset disagreeing on one solid (12-06 pinched pole amended; PF3050 (A)). The pole really is a
+pinch that no split into manifold solids removes. Full names exactly one
+`VertexNotManifold { pieces: 2 }`, at the frame's origin, with nothing undecided. That is the
+recorded difference `check-passes-non-manifold-vertex` (docs/12).
+
+The test is renamed `a_horn_torus_is_refused_or_valid` ->
+`a_horn_torus_builds_with_its_pole_named` (scx-make tests/sc_b15/sweeps.rs), un-ignored, and
+checks the class, the one finding and the pole's position. No kernel change. Removed: none.
+
+PF3082 (same file, still ignored) was diagnosed, not fixed. The triangle swept along a line and
+a quarter arc is one procedural sweep face per profile side, asked as a fitted cubic net (pads
+3.4e-6 to 4.9e-6 at the resolution's approximation aim, as the pin's). The body is right:
+every face pair is apart but for its shared edges. The check fails to settle three pairs for
+two reasons:
+(1) `Pair::piece`: a traced branch's edge-distance bound is `beside + claim` (3c). A true
+crossing point lies within c of the piece, and the score is at most its distance from that
+edge, so `beside + c` is proved, as the shared-corner bound already reads. Tried locally: this
+settles 1/3 and 1/4 (upper 1.33e-5 / 1.30e-5 -> about 6.4e-6) and leaves 0/1 at 1.21e-5.
+(2) `band::proved` on the inner arc edge (3): the edge's pcurve starts 2 ulps before the line
+leg's joint (u = 29.999999999999993). So its image tangent over the first arc pieces hulls the
+line leg's u-speed (|tau|.y up to 5 where the arc's is 3), and the end piece fails (da 1.07e-5).
+It is dropped, and its trace beside the edge then claims 2.2e-5. Splitting the tangent's
+enclosure at the surface's joints (a length-weighted hull of the mean tangent) gives about
+7.6e-6 there (computed from the logged enclosures, not built).
+retries: none. slow-downs: none (test only). sampled: none. pin-shape: none. solidcore bugs:
+none (the pin's refusal of the horn torus is the recorded difference above).
