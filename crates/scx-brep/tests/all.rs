@@ -13,6 +13,7 @@ mod loops_tp;
 mod need;
 mod pcurve;
 mod radial;
+mod sample_sites;
 mod sampled;
 mod seam;
 mod thin;

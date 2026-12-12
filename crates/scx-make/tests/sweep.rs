@@ -2772,6 +2772,41 @@ fn a_bar_reaching_to_a_bends_axis_round_a_closed_path_is_refused() {
     }
 }
 
+/// PF3537: the D on no legs (a semicircle of radius 2 closed by its diameter, through the
+/// arc's axis) under a section with an edge or a vertex on that axis: the bar `[0.6, 2]`,
+/// the triangle and trapezium 2 each side. The arc's run is a half turn, so the
+/// lines the walls meet that edge's vertices on are parallel: the vertex was NaN, the rail to
+/// it a `Defect(Curve(NotFinite(Direction)))`. The vertex is now its place, the same point at
+/// both ends of the turn, and the sweep goes on to the cuts' typed answer, as the bars either
+/// side of the axis get (`CornerWallLost`).
+#[test]
+fn a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect() {
+    let d = d_with_legs(0.0, &[]);
+    for (what, lp) in [
+        (
+            "bar [0.6, 2]",
+            polygon(&[[0.6, 0.0], [2.0, 0.0], [2.0, 1.0], [0.6, 1.0]]),
+        ),
+        (
+            "triangle 2",
+            polygon(&[[-2.0, 0.0], [2.0, 0.0], [0.6, 1.0]]),
+        ),
+        (
+            "trapezium 2",
+            polygon(&[[-1.0, 0.0], [2.0, 0.0], [1.2, 1.0], [-2.0, 1.0]]),
+        ),
+    ] {
+        let e = refusal(&[lp], &at_start(&d), &d);
+        assert!(
+            matches!(
+                e,
+                MakeError::Unsupported(Unsupported::CornerWallLost { .. })
+            ),
+            "{what}: {e:?}"
+        );
+    }
+}
+
 /// sweep-review-4 FIX 1 and 2: the routes that sweep a closed path past a bend's centre in
 /// smooth runs (PF3072) or cut a line whose mitres meet (PF3073) take only a section mirrored
 /// about the path with no hole (the notch and cavity semantics are PF3469's). Each of these
@@ -3110,10 +3145,13 @@ fn a_turning_vertex_records_its_reach_over_the_inner_circle() {
 /// than the zone would need the ring tori's vertex past the capture distance, but the gap is
 /// under the resolution, so it is removed, never refused: the walls at the turning vertex
 /// snap to the horn torus (main's route), each named `FeatureRemoved` (collapsed), and the
-/// body records the sliver with a bound that covers the volume it moved from Pappus'. Far
-/// frame R100 r5 at 1e-10, 1e-9 and 5e-6 (Full clean there, as main), R2 r1 in frames 0 and
-/// the far one (Full clean, or main's `Defect` in frame 0); 1.4e-5 (at the zone or more)
-/// stays refused.
+/// body records the sliver with a bound that covers the volume it moved from Pappus'. The
+/// profile's rim edges there record an accuracy covering the gap `d` between the profile
+/// circle and the horn tube at the same angle (PF3526: main's exact pcurve check gave
+/// `Defect(NeedsFit)` at 5e-6), so every case builds with Pappus' volume within the record:
+/// far frame R100 r5 at 1e-10 to 5e-6, R2 r1 in frame 0 at 5e-6 and 9.99e-6 (Full clean),
+/// and R2 r1 in the far frame at 5e-6 (no finding; a cap `LoopsCross` left undecided for
+/// precision, PF3541). At the zone or more short of the axis, the exact ring torus.
 #[test]
 fn a_half_turn_short_of_the_axis_under_the_zone_snaps_to_the_horn_torus() {
     let far = Frame::new(
@@ -3126,20 +3164,21 @@ fn a_half_turn_short_of_the_axis_under_the_zone_snaps_to_the_horn_torus() {
         (far, [100.0, 5.0], -1e-10, true),
         (far, [100.0, 5.0], -1e-9, true),
         (far, [100.0, 5.0], -1e-6, true),
-        (far, [100.0, 5.0], -5e-6, false),
+        (far, [100.0, 5.0], -5e-6, true),
         (far, [2.0, 1.0], -5e-6, false),
-        (plain(), [2.0, 1.0], -5e-6, false),
-        (plain(), [2.0, 1.0], -9.99e-6, false),
+        (plain(), [2.0, 1.0], -5e-6, true),
+        (plain(), [2.0, 1.0], -9.99e-6, true),
     ];
     for (frame, [big, r], e, clean) in cases {
         let what = format!("half turn R{big} r{r} short by {e:e}");
-        let made = match touching_made_in(&frame, [big, r], e, PI) {
-            Ok(made) => made,
-            Err(MakeError::Defect(_)) if !clean => continue,
-            Err(x) => panic!("{what}: {x:?}"),
-        };
+        let made =
+            touching_made_in(&frame, [big, r], e, PI).unwrap_or_else(|x| panic!("{what}: {x:?}"));
         let b = &made.body;
-        assert_full(b, &what);
+        if clean {
+            assert_full(b, &what);
+        } else {
+            assert_no_findings(b, &what);
+        }
         let removed = b.removed();
         assert!(!removed.is_empty(), "{what}: no record");
         assert!(

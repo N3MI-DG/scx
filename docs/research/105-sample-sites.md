@@ -164,7 +164,7 @@ debt port must say `pending` out loud):
     PcurveEdgeGap = 179, "pcurve_edge_gap", "solidcore::topology::edgeuse::p3::sampled_trim_raise_distance", bound(in_place);
     FitWithin = 178, "fit_within", "solidcore::nurbs::b_spline_curve::p2::offset_curve_approximation", bound(rerun);
     OffsetFit = 187, "offset_fit", "solidcore::offset::construction::sheets::sampled_offset", bound(rerun);
-    MarchCert = 182, "march_cert", "<pin marcher, none certified in either mode>", decision;
+    MarchCert = 194, "march_cert", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::trace_curve", decision;
     TraceAtSeam = 3, "trace_at_seam", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", pending;  // A
 ```
 
@@ -196,6 +196,10 @@ impl Owed {
 pub enum Site { Bound(BoundSite), Decision(DecisionSite) }
 ```
 
+- As built (PF3301, 12-12): `MarchCert` took record code 194 (193 went to `UvGridStart`, PF3493) (the coordinator's ruling: the
+  real kind of PF3302 now, not a test-only placeholder), with the pin's
+  `SurfaceIntersector::trace_curve` as its pin method; it says `Unused:` until PF3302 forks
+  the march. 182 in the sketch above was illustrative and is `UnreadSpan`'s.
 - Two enums, not one `Site` with a class field, so the class is in the type. A decision site
   cannot reach a bound site's exits (§3.4), and the compiler says so.
 - The record code and word stay the `Owed`'s. A saved document's `Deferred{blend_net}` reads as

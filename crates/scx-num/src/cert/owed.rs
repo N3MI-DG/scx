@@ -1,10 +1,131 @@
 // Written for solidcorex. Apache-2.0.
-// The kinds of `Owed` (`cert.rs`), one line each, in order: `Name = code, "word", "pin method";`
-// with the doc in `owed/<Name>.md`. A new kind is a new last line and a new doc file; its code
-// is the record byte the coordinator gives it ("Owed 117"), never reused. Git merges this file
+// The kinds of `Owed` (`cert.rs`), one line each, in order:
+// `Name = code, "word", "pin method", class;` with the doc in `owed/<Name>.md`. The class
+// (research 105 §2.1) is `pending` for a debt kind (`Basis::Sampled`, the pin's sampled path
+// and no certified one yet: Prove runs it too, softened, with the sampled warning),
+// `bound(in_place)` or `bound(rerun)` for a bound site (`Basis::Deferred`: F4 proves it on the
+// body as built, or only a re-run settles it), `decision` for a decision site
+// (`Basis::Decided`). A line with no class does not build. A new kind is a new last line and a
+// new doc file; its code is the record byte the coordinator gives it ("Owed 117"), never reused. Git merges this file
 // as a union of lines (`.gitattributes`), so keep every entry on one line and change nothing
 // else here: an edited line merged against another edit keeps both and fails to build.
 owed_kinds! {
+    RibTrace = 0, "rib_trace", "solidcore::blend::fillet_geom::p2::srf_srf_intersection_with_context", pending;
+    OverflowNotLine = 1, "overflow_not_line", "solidcore::blend::fillet_overflow::extend", pending;
+    SetbackNotPlanar = 2, "setback_not_planar", "solidcore::blend::blend_setback::curved::graph_g1_curved", pending;
+    TraceAtSeam = 3, "trace_at_seam", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", pending;
+    RailsCross = 4, "rails_cross", "solidcore::blend::fillet_solver::p2::FilletSolver::rail_rail_intersect", pending;
+    FarNetSpan = 5, "far_net_span", "solidcore::blend::fillet_section::certificate::gn_certify_span_reusing", pending;
+    RibTangentEnd = 6, "rib_tangent_end", "solidcore::blend::fillet_geom::tangent_end_rib::tangent_end_rib_with", pending;
+    NurbsEdgeFoot = 7, "nurbs_edge_foot", "solidcore::curve::curve::p6::Curve::drop_point", pending;
+    MitreNet = 8, "mitre_net", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", pending;
+    TracedSpan = 9, "traced_span", "solidcore::intersect::surface_intersector::p1::SurfaceIntersector::test_span_accuracy", pending;
+    SideFaceTurn = 10, "side_face_turn", "solidcore::blend::fillet_geom::p5::FilletBrep::calc_fillet_int_side_face_with_context_and_error_info", pending;
+    MatchSeam = 11, "match_seam", "solidcore::nurbs::srf_match::match_boundary", pending;
+    MixedCorner = 12, "mixed_corner", "solidcore::blend::blend_corner::mixed::calc_mixed_edge_geom", pending;
+    VertexGapCap = 13, "vertex_gap_cap", "solidcore::offset::offset_executive::step_gaps::OffsetExecutive::cap_vertex_gaps", pending;
+    ProjectTrim = 14, "project_trim", "solidcore::topology::face::p2::create_curves_by_trimming", pending;
+    ChannelFill = 15, "channel_fill", "solidcore::prism::fill::arc_clearance", pending;
+    ApexCrossing = 16, "apex_crossing", "solidcore_ops::sweep::loft_to_point", pending;
+    SurfaceHealth = 17, "surface_health", "solidcore::surface::surface::assert_valid::Surface::assert_valid", pending;
+    PaperGaps = 23, "paper_gaps", "solidcore::geom::paper_gaps::cut", pending;
+    TraceContraction = 22, "trace_contraction", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", pending;
+    ProjectFit = 25, "project_fit", "solidcore::surface::surface::p7::Surface::create_parallel_projection_curves_in", pending;
+    SurfaceCover = 26, "surface_cover", "solidcore::surface::surface::p3::Surface::cover_coincident_surface_inner", pending;
+    HelixTilt = 30, "helix_tilt", "crates/kernel/src/helix.rs::helix_profile", pending;
+    BoundaryContinuity = 32, "boundary_continuity", "solidcore::nurbs::network::network_surface", pending;
+    CoonsFold = 109, "coons_fold", "solidcore::topology::brep::sheet::face_spline_sheet", pending;
+    PathSkin = 37, "path_skin", "solidcore::nurbs::srf_adv::p6::create_sweep_scale_traced", pending;
+    SurfaceClosure = 40, "surface_closure", "solidcore::surface::surface::p7::base_is_closed", pending;
+    ThreeTwoRib = 27, "three_two_rib", "solidcore::blend::fillet_corner::topology::mixed_3x2::FilletCorner::make_3x2_mixed_corner_topology", pending;
+    GeodesicOffset = 44, "geodesic_offset", "solidcore::curve::geodesic_offset::geodesic_offset", pending;
+    CreaseTrim = 33, "crease_trim", "solidcore::blend::fillet_executive::session::trim_at_creases::FilletSession::trim_at_creases", pending;
+    TangentContact = 45, "tangent_contact", "solidcore::intersect::surface_intersector::p1::SurfaceIntersector::test_span_accuracy", pending;
+    ChordTouch = 36, "chord_touch", "crates/sketch/src/profiles.rs::chord_crossing_from_sampling", pending;
+    CoincidentRange = 47, "coincident_range", "solidcore::surface::surface::p8::Surface::coincident_drop", pending;
+    BoundaryCurve = 106, "boundary_curve", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
+    CoincidentPatches = 105, "coincident_patches", "solidcore::surface::surface::p8::Surface::base_coincidence_check", pending;
+    MorphFit = 48, "morph_fit", "solidcore::deform::brep::deform_brep", pending;
+    FootNet = 50, "foot_net", "solidcore::blend::foot_blend::FootBlend::prove_feet", pending;
+    ColumnRise = 51, "column_rise", "solidcore::query::face_rise::spline_face_rise", pending;
+    CrestMarch = 52, "crest_march", "solidcore::blend::blend_corner::end::cap_end_whose_rail_misses_side_edge", pending;
+    FacesJoint = 54, "faces_joint", "solidcore::blend::foot_blend::FootBlend::of_faces", pending;
+    TrimShape = 56, "trim_shape", "solidcore::nurbs::b_spline_curve::p3::BSplineCurve::assert_valid_with", pending;
+    SpineFrame = 60, "spine_frame", "solidcore::nurbs::srf_adv::p4::create_b_vectors", pending;
+    FootRamp = 62, "foot_ramp", "solidcore::blend::foot_blend::FootBlend::prove_law", pending;
+    RailMeetings = 100, "rail_meetings", "solidcore::blend::fillet_executive::session::touching_rails::SessionObjects::split_touching_rails", pending;
+    RailEnd = 101, "rail_end", "solidcore::blend::fillet_solver::p3::calc_rail_x_edge_with_ops", pending;
+    MovedRound = 103, "moved_round", "solidcore::offset::offset_executive::p1::certified_offset_surface", pending;
+    CurveOnSurface = 99, "curve_on_surface", "solidcore::topology::brep::p1::check_uv_trim_curve_at", pending;
+    VanishingNet = 98, "vanishing_net", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", pending;
+    ConvexFill = 107, "convex_fill", "solidcore::blend::blend_setback::certify::certified_convex", pending;
+    SeamWinding = 108, "seam_winding", "solidcore_step::assembly::seams::spline_axis_in", pending;
+    GuidedFit = 110, "guided_fit", "solidcore::geom::form_fill::rechart::chart::Source::measure", pending;
+    TangentTrace = 117, "tangent_trace", "solidcore::intersect::surface_intersector::tangent_curves::find_tangent_curves", pending;
+    InteriorStart = 118, "interior_start", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::find_interior_curves_from_node_pairs", pending;
+    FilletRibs = 121, "fillet_ribs", "solidcore::blend::identify_fillet::test_for_fillet_surface_u_or_v", pending;
+    FitSize = 129, "fit_size", "solidcore::blend::fillet_executive::session::fit_size::bands_meet_at", pending;
+    TraceOnRound = 130, "trace_on_round", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", pending;
+    ShapeSamples = 115, "shape_samples", "solidcore::nurbs::crv_nurb::Curve::get_type", pending;
+    ChordArrangement = 125, "chord_arrangement", "solidcore::prism::profile::flat_pieces", pending;
+    SurfaceShapeSamples = 116, "surface_shape_samples", "solidcore::nurbs::srf_nurb::Surface::surface_type", pending;
+    SizeSamples = 132, "size_samples", "solidcore::nurbs::nurbs_srf::compute_surf_constants", pending;
+    MeetingOverlapSampled = 133, "meeting_overlap_sampled", "solidcore::curve::curve::p6::Curve::global_coincidence_checker", pending;
+    NetSpanFloor = 134, "net_span_floor", "solidcore::blend::fillet_section::certificate::gn_certify_span_reusing", pending;
+    ReachSampled = 136, "reach_sampled", "solidcore::offset::offset_executive::reach::local_extension_reach", pending;
+    RunAlongSampled = 135, "run_along_sampled", "solidcore::intersect::curve_class::p7::CurveClassification::classify_face_interval", pending;
+    FittedForm = 137, "fitted_form", "solidcore_ssi::patches::algebraic::Algebraic::of", pending;
+    FocalSampled = 139, "focal", "solidcore::blend::fillet_exact::edge_match", pending;
+    BallsFold = 141, "balls_fold", "solidcore::blend::fillet_executive::session::ball_regular::ball_is_regular", pending;
+    RollSections = 142, "roll_sections", "solidcore::blend::fillet_executive::session::tangent_rollover::sides_wholly_off", pending;
+    PinRetry = 143, "pin_retry", "solidcore::intersect::curve_class::p3::CurveClassification::classify_edge_interval", pending;
+    ScxRetry = 144, "scx_retry", "none", pending;
+    OpenEndLift = 145, "open_end_lift", "solidcore::blend::fillet_geom::p6::FilletBrep::calc_fillet_end_with_lookup", pending;
+    FitNetRead = 147, "fit_net_read", "solidcore::offset::offset_executive::p1::OffsetExecutive::replace_implicit_offsets", pending;
+    ExportNetGap = 151, "export_net_gap", "solidcore_step::write::topology::as_form", pending;
+    LenientFill = 152, "lenient_fill", "solidcore_tess::mesher::plan_or_fill", pending;
+    CreaseStations = 153, "crease_stations", "solidcore::offset::offset_geometry_creation::OffsetGeometryCreation::mate_edges", pending;
+    SplineChords = 150, "chords", "solidcore::hlr::screen_samples", pending;
+    RuledCorner = 154, "ruled_corner", "solidcore::primitive::primitive_creation::p3::ruled::ruled_surface_from_offset", pending;
+    TorusChords = 155, "torus_chords", "solidcore::hlr::surface::Rev::silhouette", pending;
+    RuledFarCurve = 156, "ruled_far_curve", "crates/kernel/src/surface_ruled.rs::far_curves", pending;
+    DisplayNet = 157, "display_net", "solidcore_tess::mesher::surface::eval_surface", pending;
+    ExtensionSide = 159, "extension_side", "solidcore_ops::stop::runs_away", pending;
+    BallNotEnclosed = 160, "ball_not_enclosed", "solidcore::blend::fillet_executive::session::ball_regular::ball_is_regular", pending;
+    MatchedFill = 161, "matched", "crates/geom/src/fill_matched.rs::achieved", pending;
+    FittedSweep = 162, "fitted_sweep", "solidcore::offset::offset_executive::p2::OffsetExecutive::shell_brep", pending;
+    FoldWall = 163, "fold_wall", "solidcore::offset::construction::sheets::largest_wall_among", pending;
+    SplinePoleSampled = 164, "spline_pole_sampled", "solidcore_step::assembly::seams::spline_axis_in", pending;
+    RailBand = 165, "band", "solidcore::blend::fillet_executive::session::<SessionObjects as SolverGeometryAccess>::geometry_bands_clear_other_rails", pending;
+    SplitMeetingsUnproved = 166, "meets", "solidcore::curve::curve::p8::Curve::global_curve_intersect", pending;
+    BoundaryPlaneMeetings = 167, "plane_meets", "solidcore::intersect::surface_intersector::p2::SurfaceIntersector::do_boundary_plane_test", pending;
+    CreaseTurns = 168, "crease_turns", "none", pending;
+    JointStretchSampled = 170, "joint_stretch", "solidcore::blend::weld_bead::stretches_on", pending;
+    CarriedRoundSampled = 171, "carried_round", "solidcore::blend::weld_bead::round_toe", pending;
+    WallsFold = 169, "walls_fold", "solidcore::sweep::loft_sections::folds::walls_fold", pending;
+    NoVolumeArea = 173, "no_volume_area", "none", pending;
+    GapSamples = 174, "gap_samples", "solidcore::eval::agreement::largest_gap", pending;
+    SectionSettled = 175, "section_settled", "solidcore::math::nearest_in_plane", pending;
+    SaddleReach = 172, "saddle_reach", "solidcore::intersect::surface_intersector::p4::end_on_previous_tangent", pending;
+    BandCutSections = 146, "band_cut_sections", "solidcore::blend::fillet_executive::session::band_cuts::band_cuts_the_part_cached", pending;
+    BandNode = 177, "band_node", "solidcore::intersect::surface_intersector::p1::SurfaceIntersector::compute_singularity_point", pending;
+    BlendNet = 176, "blend_net", "solidcore::blend::fillet_section::section::sampled_span_error", bound(in_place);
+    PcurveEdgeGap = 179, "pcurve_edge_gap", "solidcore::topology::edgeuse::p3::sampled_trim_raise_distance", bound(in_place);
+    SingularPiece = 180, "singular_piece", "none", pending;
+    UnreadSpan = 181, "unread_span", "none", pending;
+    SampledDisplayMesh = 183, "sampled_display_mesh", "solidcore_tess::mesher::sag::refine", pending;
+    FoldUnproved = 185, "fold_unproved", "none", pending;
+    KnotRayStrand = 184, "knot_ray_strand", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::trace_curve", pending;
+    NetGap = 186, "net_gap", "none", pending;
+    FitWithin = 178, "fit_within", "solidcore::nurbs::b_spline_curve::p2::offset_curve_approximation", bound(rerun);
+    OffsetFit = 187, "offset_fit", "solidcore::offset::construction::sheets::sampled_offset", bound(rerun);
+    PartedSampled = 188, "parted_sampled", "none", pending;
+    BridgeGap = 189, "bridge_gap", "none", pending;
+    HeightFieldRoute = 190, "height_field_route", "crates/geom/src/fill.rs::check_projectable", pending;
+    IsoOrderJump = 191, "iso_order_jump", "crates/geom/src/fill_iso.rs::measure", pending;
+    RimStripWidth = 192, "rim_strip_width", "none", pending;
+    UvGridStart = 193, "uv_grid_start", "solidcore::eval::plan::uv::project_with", pending;
+    MarchCert = 194, "march_cert", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::trace_curve", decision;
     RibTrace = 0, "rib_trace", "solidcore::blend::fillet_geom::p2::srf_srf_intersection_with_context";
     OverflowNotLine = 1, "overflow_not_line", "solidcore::blend::fillet_overflow::extend";
     SetbackNotPlanar = 2, "setback_not_planar", "solidcore::blend::blend_setback::curved::graph_g1_curved";
