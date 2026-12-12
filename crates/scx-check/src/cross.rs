@@ -4595,6 +4595,13 @@ impl Pair<'_> {
     /// ([`EllipseAt::grows_from`]), so no second contact of the item lies within the hold.
     /// Past the hold the search scores the item as any other.
     ///
+    /// Row PF3366: likewise an ellipse tangent at the vertex to a circle bounding a
+    /// cylinder's wall, the circle the wall's section (a leaning cylinder's end rim resting
+    /// on a plane at one point: the plane's section of the wall passes outside the rim by
+    /// about `s^2 / (2 R')` along the plane, `1 / R'` the ellipse's curvature's share along
+    /// the rim's normal). There the ellipse is proved to stay on the far side of the rim's
+    /// plane over the hold ([`EllipseAt::rises_from`]), off the wall's face.
+    ///
     /// Held only where that face, near the vertex, is the disc: every boundary edge of it
     /// ending at the vertex is an arc of that circle, every other one lies past the hold's
     /// radius (its box), and the item's points at that radius either side are outside the
@@ -4638,9 +4645,13 @@ impl Pair<'_> {
                 continue;
             }
             for (k, bounds) in self.bounds.iter().enumerate() {
-                if bend.is_some() && !self.faces.get(k).is_some_and(plane) {
-                    continue;
-                }
+                // An ellipse's rim face is a disc, or a cylinder's wall (PF3366).
+                let wall = match self.faces.get(k).map(|f| f.surface()) {
+                    Some(Surface::Plane(_)) => None,
+                    Some(Surface::Cylinder(w)) if bend.is_some() => Some(w),
+                    _ if bend.is_none() => None,
+                    _ => continue,
+                };
                 let ends_at = |b: &Bound<'_>| {
                     [b.over.min(), b.over.max()]
                         .iter()
@@ -4666,9 +4677,18 @@ impl Pair<'_> {
                     (c.frame().origin(), c.frame().z().as_vec(), c.radius().mm());
                 // The relative curvature's radius: an ellipse bending towards the centre less
                 // than the circle, or away from it.
-                let rel = match &bend {
-                    None => big_r,
-                    Some(at) => {
+                let rel = match (&bend, wall) {
+                    (None, _) => big_r,
+                    // On the wall the ellipse leaves the rim's plane at the vertex as its
+                    // curvature's share along the plane's normal bends it (PF3366).
+                    (Some(at), Some(_)) => {
+                        let gap = at.kappa * at.normal.dot(n).abs();
+                        if gap.is_nan() || gap <= 0.0 {
+                            continue;
+                        }
+                        1.0 / gap
+                    }
+                    (Some(at), None) => {
                         let k = if at.normal.dot(centre - foot) > 0.0 {
                             at.kappa
                         } else {
@@ -4693,11 +4713,27 @@ impl Pair<'_> {
                     continue;
                 }
                 // An ellipse lies in that plane, and its distance from the centre grows away
-                // from the vertex over the whole hold.
-                if let Some(at) = &bend
-                    && !(at.in_plane(centre, n, rv)
-                        && at.grows_from(centre, rv, r + 2.0 * self.allowed))
-                {
+                // from the vertex over the whole hold. Beside a cylinder's wall whose rim's
+                // section the circle is (axis along its normal through its centre, the same
+                // radius), the ellipse stays on one side of the rim's plane over the whole
+                // hold, the side its ends lie outside the face (below): an ellipse on the wall
+                // past the rim's plane is off the face (PF3366).
+                let held = match (&bend, wall) {
+                    (None, _) => true,
+                    (Some(at), None) => {
+                        at.in_plane(centre, n, rv)
+                            && at.grows_from(centre, rv, r + 2.0 * self.allowed)
+                    }
+                    (Some(at), Some(w)) => {
+                        let (wc, wz) = (w.frame().origin(), w.frame().z().as_vec());
+                        let off = centre - wc;
+                        wz.cross(n).length() * r <= rv
+                            && (off - wz * off.dot(wz)).length() <= rv
+                            && (w.radius().mm() - big_r).abs() <= rv
+                            && at.rises_from(centre, n, rv, r + 2.0 * self.allowed)
+                    }
+                };
+                if !held {
                     continue;
                 }
                 // Nothing else of the face within the hold.
@@ -4998,6 +5034,62 @@ impl EllipseAt {
     fn in_plane(&self, centre: Point3, n: Vec3, rv: f64) -> bool {
         let off = (self.o - centre).dot(n).abs() + self.a.dot(n).abs() + self.b.dot(n).abs();
         off <= rv
+    }
+
+    /// Whether the ellipse's height over the plane through `centre` with unit normal `n`
+    /// moves away from its value at the vertex, on one side of that plane, at every point
+    /// of the ellipse within `hold` of the vertex and at least `rv` from it (row PF3366: a
+    /// cylinder's rim circle at the vertex, the ellipse on that cylinder, so a point of it on
+    /// the far side of the rim's plane is outside the wall's face).
+    ///
+    /// The height `h(t) = (o - c) . n + (A . n) cos t + (B . n) sin t` is a sinusoid
+    /// `h_c + M cos(t - phi)`: monotone between its two extremes, `pi` apart. A point at least
+    /// `rv` from the vertex has `|tau|` at least the `lo` below (the speed bounded about the
+    /// vertex) and one within `hold` has
+    /// `|tau| <= pi hold / (2 b)` ([`Self::grows_from`]). So where the vertex's parameter lies
+    /// within `lo` of an extreme and `hold`'s bound plus that offset is short of `pi`,
+    /// `h` is monotone over the asked parameters on each side, and where it is on the same
+    /// side of the plane, past the rounding, at both ends of both sides it is there over all
+    /// of them.
+    fn rises_from(&self, c: Point3, n: Vec3, rv: f64, hold: f64) -> bool {
+        let (la, lb) = (self.a.length(), self.b.length());
+        let (m, least) = (la.max(lb), la.min(lb));
+        if least.is_nan() || least <= 0.0 {
+            return false;
+        }
+        let (an, bn) = (self.a.dot(n), self.b.dot(n));
+        let big_m = fmath::hypot(an, bn);
+        let reach = (self.o - c).length() + m;
+        let slack = 64.0 * f64::EPSILON * reach;
+        if big_m.is_nan() || big_m <= slack {
+            return false;
+        }
+        let phi = fmath::atan2(bn, an);
+        // The vertex's offset from the nearer extreme.
+        let wrap = |x: f64| x - 2.0 * PI * (x / (2.0 * PI)).round();
+        let d0 = wrap(self.t - phi);
+        let off = if d0.abs() <= FRAC_PI_2 {
+            d0.abs()
+        } else {
+            wrap(d0 - PI).abs()
+        };
+        // The least `|tau|` of a point `rv` or more from the vertex: the speed is at most
+        // `s0 + m |tau|` there (`|E''| <= m`), so the chord at most `s0 tau + m tau^2 / 2`.
+        let (st, ct) = fmath::sin_cos(self.t);
+        let s0 = (self.b * ct - self.a * st).length() * (1.0 + 1e-12);
+        let lo = 2.0 * rv / (s0 + (s0 * s0 + 2.0 * m * rv).sqrt()) * (1.0 - 1e-12);
+        let hi = FRAC_PI_2 * hold / least;
+        // The angles' own rounding, about the vertex's parameter.
+        let turn = 64.0 * f64::EPSILON * (1.0 + self.t.abs());
+        if lo.is_nan() || hi.is_nan() || lo >= hi || off + turn >= lo || hi + off + turn >= PI {
+            return false;
+        }
+        let h = |tau: f64| {
+            let (st, ct) = fmath::sin_cos(self.t + tau);
+            (self.o - c).dot(n) + an * ct + bn * st
+        };
+        let ends = [h(lo), h(hi), h(-lo), h(-hi)];
+        ends.iter().all(|&x| x > slack) || ends.iter().all(|&x| x < -slack)
     }
 
     /// Whether `|E - c|` grows away from the vertex at every point of the ellipse within

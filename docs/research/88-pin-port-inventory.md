@@ -94286,6 +94286,48 @@ retries: none. slow-downs: one pass over the edges' and vertices' own records pe
 own-result check (no geometry read); Prove unchanged. sampled: none new. pin-shape: none.
 solidcore bugs: none (the pin's `unchecked_faces` lists a face whose net was not proved; this
 is that).
+
+## PF3366 + PF3382 as built (12-06, touch-band-1): a plane's section of a leaning wall held at the rim's touch
+
+Rows PF3366 and PF3382 (tier S, touch-review-1). A block 20 x 20 x 10 and a cylinder of radius 2 leaning at
+slope `a` (PF3336's probe), its end rim resting on the top at one point or a hair (1e-12, 1e-9, 1e-6 at
+a = 0.5) over it. The union is built as PF3336 builds it (two solids, the rim cut at the point, a lone vertex in
+the top, 9 / 17 / 11), but Full found `ShellsTouch` between the wall and the top `sqrt(2 a R allowed)` from the
+vertex (1.4e-3 at a = 0.1, 1.4e-4 at a = 1e-3); a 1e-12 lift flipped a = 0.1 from clean to failing. The pin's
+check passes them.
+
+- **Cause: the check, not the build.** The top's section of the infinite wall is an ellipse tangent to the rim
+  at the vertex; on the wall it lies past the rim's plane by about `s^2 / (2 a R)`, off the wall's face, but
+  within the allowance (1e-5) of it for `sqrt(2 a R allowed)` along the top, past the vertex's radius. The
+  shells-touch search scores it as a touch there. The body is right: the solids meet only at the vertex.
+- **Fix.** `scx-check` `cross::Pair::tangent_hold` (PF2062's hold for a line or ellipse tangent to a disc's rim
+  at a shared vertex) also holds an ellipse tangent at the vertex to a circle bounding a cylinder's wall, where
+  the circle is the wall's section (axis along its normal through its centre, the same radius, each within
+  `r_v`). The proof is new, `EllipseAt::rises_from`: the ellipse's height over the rim's plane is a sinusoid,
+  monotone between its extremes, so where the vertex lies within the least parameter of a point `r_v` away
+  (speed bounded about the vertex) of an extreme and the hold's parameter span is short of `pi`, and the height
+  is on one side, past the rounding, at both ends either side, the ellipse stays on that side over the whole hold;
+  the existing tests (nothing else of the face within the hold, the ends outside the face) then apply. The hold's
+  radius is PF2062's, `R'` the ellipse's curvature's share along the rim's normal. No tolerance changed; nothing
+  sampled.
+- **Moved** (probe, U/S/I both orders, a in {0.1, 1e-3, 2e-6, 1e-5, 0.5}, lifts 0, +-1e-12, +-1e-9, +-1e-6,
+  -5e-6, -2e-5, 270 runs): 18 unions Full NOT -> clean (a 0.1 lifts 1e-12, 1e-9; a 1e-3 lifts 0, 1e-12, 1e-9;
+  a 1e-5 lift 1e-12; a 0.5 lifts 1e-12, 1e-9, 1e-6; both orders). Nothing else changes.
+- **Left** (same as main): lift -1e-9 at a 0.1 / 1e-3 / 0.5 and a 0.5 lift -1e-6 keep `ShellsTouch` at the
+  dip's true crossings 3e-5 from the vertex: the rim truly dips through the top there (a lens inside the
+  coincidence, an exact touch by the 12-12 ruling) and the lone vertex's recorded reach (the zone) does not cover
+  the lens; the build should record the lens's half-chord on the vertex (build side, follow-up). PF3381 (the
+  proved circle-on-plane crossings) is not in this slice: a first cut (closed-form roots proved by sign, as
+  `proved_crossings`) turned the -1e-6 / -5e-6 dips into `Defect(Seeds)` in every op, including dips main builds
+  clean (a 1e-3 / 1e-5 / 2e-6 at -1e-6), so it needs the stage-3/4 side too.
+- **Tests:** `scx-boolean` `tests/point_touch.rs`
+  `a_leaning_cylinder_resting_a_hair_over_or_on_the_top_unites_clean` (nine leans and lifts, both orders: two
+  solids, 9 / 17 / 11, closed-form volume, no warning or removal, Full clean). No pin test covers it (check-side).
+  None removed.
+- **Costs:** check only, no op changed. The hold adds one closed-form sinusoid read per ellipse item beside a
+  cylinder face at a shared vertex, and saves the search past it; not measured with perf (time box).
+- retries: none. sampled: none. slow-downs: none measured (check only; see costs). pin-shape: none.
+  solidcore bugs: none.
 ## PF2995 as built (12-06, line-join-3): PF2957 slice 2, the crevice along two parallel cylinders is closed
 
 `scx_ssi::analytic::section::mouth::cylinders` answers two cylinders whose axes run parallel within the coincidence

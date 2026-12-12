@@ -200,3 +200,53 @@ fn a_cylinder_resting_on_a_blocks_top_at_one_rim_point_keeps_one_side_otherwise(
         }
     }
 }
+
+/// PF3366 / PF3382 (touch-review-1): steeper leans, and lifts a hair over the top or within
+/// the coincidence under it. The top's section of the wall is an ellipse tangent to the rim at
+/// the vertex, passing outside the rim by about `s^2 / (2 a R)` along the top, so within the
+/// allowance for up to `1.4e-3` from the vertex (a = 0.1): the Full check found the shells
+/// touching there (`ShellsTouch`), though the ellipse on the wall lies past the rim's plane,
+/// off the wall's face, the whole way. The pin's check passes these. Now Full clean.
+#[test]
+fn a_leaning_cylinder_resting_a_hair_over_or_on_the_top_unites_clean() {
+    let bx = top_block();
+    for (a, lift) in [
+        (1e-1, 1e-12),
+        (1e-1, 1e-9),
+        (1e-1, -1e-12),
+        (1e-3, 0.0),
+        (1e-3, 1e-12),
+        (1e-3, 1e-9),
+        (1e-5, 1e-12),
+        (0.5, 1e-9),
+        (0.5, 1e-6),
+    ] {
+        let c = leaning(a, lift);
+        let want = 4000.0 + PI * R * R * 10.0 * scx_num::fmath::hypot(a, 1.0);
+        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
+            let tag = format!("a {a:e} lift {lift:e} {order}");
+            let done = boolean(
+                x,
+                y,
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let b = &done.body;
+            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
+            assert!(done.report.warnings.is_empty(), "{tag}");
+            assert!(b.removed().is_empty(), "{tag}");
+            assert_eq!(
+                [b.faces().len(), b.edges().len(), b.vertices().count()],
+                [9, 17, 11],
+                "{tag}"
+            );
+            let v = volume(b);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
+            full_clean(b, &tag);
+        }
+    }
+}
