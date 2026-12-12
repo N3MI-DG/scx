@@ -441,8 +441,9 @@ type Owner = (Side, FaceId);
 pub(crate) enum Answer {
     /// Its closed form, as given.
     Given,
-    /// Its opened mouth.
-    Opened,
+    /// Its opened mouth; `crevice` where the cell the contact pinches is a union's void
+    /// between two solids, not a wall of one operand's material between two voids.
+    Opened { crevice: bool },
     /// Its closed form, the tangent line of an exact touch whose wall the mouth would open,
     /// kept for the line to be read ([`sole_links`], `PF3057`).
     Touching,
@@ -507,7 +508,12 @@ pub(crate) fn open(
             {
                 Ok((answer, Answer::Touching))
             } else {
-                Ok((mouth, Answer::Opened))
+                Ok((
+                    mouth,
+                    Answer::Opened {
+                        crevice: kind == Pinched::Crevice,
+                    },
+                ))
             }
         }
         _ => Ok((answer, Answer::Given)),

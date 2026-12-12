@@ -353,6 +353,10 @@ pub(crate) struct FaceFace {
     /// their opened mouth instead (PF2786, [`crate::mouth`]): an edge of one lying on the
     /// other there lies inside the mouth and is no contact.
     pub(crate) opened: BTreeSet<[FaceId; 2]>,
+    /// The pairs of [`FaceFace::opened`] whose mouth closes a union's crevice, a void between
+    /// two solids (PF2957), rather than opening a wall: their pieces between the mouth's lines
+    /// go as one place ([`crate::classify`]).
+    pub(crate) crevices: BTreeSet<[FaceId; 2]>,
     /// The face pairs at an exact line touch whose wall the mouth would open, kept at their
     /// tangent answer for the touch to be read (PF3057, [`crate::mouth::sole_links`]).
     pub(crate) touching: BTreeSet<[FaceId; 2]>,
@@ -4187,8 +4191,11 @@ fn pairs(
                 stop,
             )?;
             closed = answer;
-            if mouth == crate::mouth::Answer::Opened {
+            if let crate::mouth::Answer::Opened { crevice } = mouth {
                 out.opened.insert([fa, fb]);
+                if crevice {
+                    out.crevices.insert([fa, fb]);
+                }
             } else if mouth == crate::mouth::Answer::Touching {
                 out.touching.insert([fa, fb]);
             } else if pinch.unites()

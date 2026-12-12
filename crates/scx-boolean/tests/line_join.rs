@@ -539,13 +539,16 @@ fn touching_pins_tilted_through_a_blocks_face_join_into_one_solid() {
 /// directions crossed, and the walk orders them by where they stand, proved a lens by the
 /// opened pair (line-join-12); the block's face between the feet and the touch, and pin 2's
 /// wall sliver it bounds, go with the closed crevice, their area in its removal. Mirrored
-/// (-0.7 to -0.86) the second union is still `Defect(Seeds)` (docs/88), so left out here.
+/// (-0.7 to -0.86) the two walls end on different curves (pin 1's rim, pin 2's own section of
+/// the block's face), so they are no strip; pin 2's wall is read as one place with pin 1's by
+/// its inside point before the seeds (line-join-13), where it was `Defect(Seeds)`.
 #[test]
 fn touching_pins_tilted_across_their_touch_through_a_blocks_face_join_into_one_solid() {
     let doc = Document::default();
     let r = 0.07;
     for t in [
-        0.3_f64, 0.5, 0.68, 0.7, 0.76, 0.8, 0.86, 0.88, 0.9, -0.9, 1.0,
+        0.3_f64, 0.5, 0.68, 0.7, 0.76, 0.8, 0.86, 0.88, 0.9, -0.5, -0.7, -0.76, -0.8, -0.86, -0.9,
+        1.0,
     ] {
         let (s, c) = (scx_num::fmath::sin(t), scx_num::fmath::cos(t));
         let axis = Vec3::new(0.0, s, c);
