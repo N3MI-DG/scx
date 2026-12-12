@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{self, Cx, NoTrace, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Changes, Document};
 use scx_num::budget::Stop;
 use scx_rig::check::Verdict;
@@ -74,16 +74,62 @@ const FULL: &str = "SCX_CHECKS";
 /// `body` checked as SolidCraft checks it, in `doc`, under [`CHECK_BUDGET`]: the one site
 /// where a difftest result is checked. A check that panics or errs reads as failing, named
 /// `check_panicked` or by its error.
+/// Under Prove a result also fails by each of its [`unproved_marks`].
 pub fn checked(body: &Brep, doc: &Document) -> Verdict {
     let settings = Settings::new().with_budget(CHECK_BUDGET);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(doc, &settings, &mut scratch, &stop, &NoTrace);
-    match catch_unwind(AssertUnwindSafe(|| scx_rig::check::verdict(body, &mut cx))) {
+    let v = match catch_unwind(AssertUnwindSafe(|| scx_rig::check::verdict(body, &mut cx))) {
         Ok(Ok(v)) => v,
         Ok(Err(e)) => Verdict::Fails(vec![format!("check_{}", e.name())]),
         Err(_) => Verdict::Fails(vec!["check_panicked".to_owned()]),
+    };
+    gated(v, body)
+}
+
+/// The marks a body built under `Proofs::Prove` may not carry (research 105 §2.3, the main
+/// gate's test, row PF3301): a Deferred or Decided record, or a Sampled one of a kind that is not
+/// `pending`. Prove is strict by design and softened only at the `pending` kinds, which have no
+/// certified path yet. Each mark is a failing kind, `prove_made_<basis>:<word>`, once.
+#[must_use]
+pub fn unproved_marks(body: &Brep) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for (_, o) in op::deferred(body) {
+        out.insert(format!("prove_made_deferred:{}", o.record_word()));
     }
+    for (_, o) in op::decided(body) {
+        out.insert(format!("prove_made_decided:{}", o.record_word()));
+    }
+    for w in op::sampled_warnings(body) {
+        if let WarningKind::Sampled { owed } = w.kind
+            && !owed.pending()
+        {
+            out.insert(format!("prove_made_sampled:{}", owed.record_word()));
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// `v` with [`unproved_marks`] of `body` as failing kinds where the drivers run under Prove
+/// ([`super::proofs::proofs`]); under Defer and Sample the marks are made by design and `v`
+/// stands.
+fn gated(v: Verdict, body: &Brep) -> Verdict {
+    if super::proofs::proofs().defers() {
+        return v;
+    }
+    let marks = unproved_marks(body);
+    if marks.is_empty() {
+        return v;
+    }
+    let mut kinds = match v {
+        Verdict::Fails(kinds) => kinds,
+        Verdict::Clean | Verdict::Warned { .. } => Vec::new(),
+    };
+    kinds.extend(marks);
+    kinds.sort();
+    kinds.dedup();
+    Verdict::Fails(kinds)
 }
 
 /// The findings a result inherits from its operand, by route ([`scx_rig::check::Inherited`]).
@@ -131,7 +177,7 @@ pub fn checked_from(
                 by_pcurve: r.by_pcurve,
                 by_trim: r.by_trim,
             };
-            (r.verdict, waived, rises)
+            (gated(r.verdict, body), waived, rises)
         }
         Ok(Err(e)) => (
             Verdict::Fails(vec![format!("check_{}", e.name())]),
@@ -357,4 +403,65 @@ fn a_new_failure_or_a_mended_known_one_fails_the_suite() {
     seen.fails.clear();
     seen.fails.insert(("b".into(), "LoopsCross".into()), 1);
     assert_eq!(judged("selftest", &seen, &known).len(), 2);
+}
+
+/// The main gate's marks: none on a Prove body; a Deferred or Decided record, or a Sampled one
+/// of a site kind, each named once; a Sampled record of a `pending` kind is Prove's softening
+/// and passes.
+#[test]
+fn a_prove_result_fails_by_a_deferred_decided_or_site_sampled_record() {
+    use scx_brep::op::PlainCx;
+    use scx_num::cert::{Basis, Owed, Recorded};
+    use scx_num::frame::Frame;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector3d::{Point3, Vec3};
+    let doc = Document::default();
+    let at = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let mm = Length::from_mm;
+    let block = scx_make::block(
+        &at,
+        [mm(2.0), mm(3.0), mm(4.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    assert!(unproved_marks(&block).is_empty());
+    let marked = |basis: Basis| {
+        let e = block.edges().next().unwrap().id();
+        let mut d = block.edit();
+        d.edge_mut(e).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+            acc: Accuracy::new(mm(2.0e-6)).unwrap(),
+            basis,
+        }));
+        unproved_marks(&d.finish(&doc).unwrap().0)
+    };
+    assert_eq!(
+        marked(Basis::Deferred {
+            owed: Owed::BlendNet
+        }),
+        ["prove_made_deferred:blend_net"]
+    );
+    assert_eq!(
+        marked(Basis::Decided {
+            owed: Owed::MarchCert
+        }),
+        ["prove_made_decided:march_cert"]
+    );
+    assert_eq!(
+        marked(Basis::Sampled {
+            owed: Owed::FitWithin
+        }),
+        ["prove_made_sampled:fit_within"]
+    );
+    assert!(
+        marked(Basis::Sampled {
+            owed: Owed::RibTrace
+        })
+        .is_empty()
+    );
 }
