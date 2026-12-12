@@ -95090,6 +95090,40 @@ enclosure at the surface's joints (a length-weighted hull of the mean tangent) g
 7.6e-6 there (computed from the logged enclosures, not built).
 retries: none. slow-downs: none (test only). sampled: none. pin-shape: none. solidcore bugs:
 none (the pin's refusal of the horn torus is the recorded difference above).
+## PF3376 as built (12-06, reg-tack-1): a loop closed across a bounded seam closes on the seam
+
+SolidCraft's weld tacks (`weld_build::tests::tacks_build_from_their_record`,
+`weld_motion_tests::tacks_follow_their_stem_and_plate_read_back`) refused from gate 764 on the
+15th boolean, the tack's dome (a one-face NURBS ellipsoid, the unit ball mapped) cut by its
+plate: `Loops { operand 0, face 0 }`, the pcurve writer refusing a traced loop. First bad: RB2
+(PF3055, close a joined loop to the bit at its longer end leg).
+
+Cause. The section of the dome and the plate's face is one branch whose two ends are rim ends at
+one point, closed as a loop. On the dome its pcurve starts at u = 1 - 7.5e-9 and ends at
+u = 8.7e-9: each end about 2e-7 mm short of the dome's seam, on either side of it (the dome's uv
+closes round in u without a period: a bounded direction). PF3055's `shut` moved the end with the
+longer leg (the last) onto the first, so the curve's last 2.7e-7 of parameter ran on past the
+seam into the first end's side. A bounded uv cannot follow that piece; the pcurve fit read it as
+a jump (`Jumps` at 29.69626822 of 29.69626849) at a place under the resolution that no split can
+take, and the writer refused.
+
+Fix (scx-boolean `faceface.rs`). `seam_between` reads, for a closed loop, whether a pcurve's
+ends lie at the two rims of a bounded direction of its face (more than half the width apart while
+the ends are one point in space: the face meets itself there). Then the crossing is read on the
+uv chord between the ends, the far end taken across the seam, and the face's point there is the
+point of the seam between the ends. `shut` moves both end control points onto it; each end moves
+by at most its distance to that point, and the bounds grow by the larger (as PF3055 states its
+move). Elsewhere (no pcurve, a periodic direction, no straddle) PF3055's longer-leg rule is
+unchanged, so its own case (`sc_sheet_cuts::a_ball_just_inside_a_rolls_face_is_cut_alike`,
+analytic sphere) is untouched. The route is chosen from the loop's own data before any move: no
+retry.
+
+Tests: `scx-boolean` `pf3376::the_tack_dome_is_cut_back_by_its_plate` and
+`::the_moved_tack_dome_is_cut_back_by_its_plate` (the peer's two records, gate 764; data
+`tests/data/pf3376/`, the plate shared), each Prove with a 1<<30 budget as SolidCraft runs it,
+then Full clean; `scx-make` `sc_weld_tack::tacks_build_from_their_record` (the tacks built from
+blocks and the unit sphere, here and turned and moved, the path both ways, the last tack at
+45 + 1e-13, then Full clean). Removed: none.
 
 
 

@@ -3351,9 +3351,11 @@ impl Found {
         }
         // A loop closed by its ends meeting within `tol` (at a node, across rims, or both) is
         // closed to the bit, as [`loop_of`] closes one, and states the move (PF3055).
+        // Where the ends straddle a bounded seam, the loop closes on it (PF3376).
         for a in &mut arcs {
             if a.closed {
-                shut(a);
+                let on = seam_between(a, surfaces);
+                shut(a, on);
             }
         }
         // A closed curve's pcurve is kept only where it closes in uv too: on a NURBS face
@@ -3457,7 +3459,14 @@ fn joint_gap(a: &NurbsCurve<3>, b: &NurbsCurve<3>) -> f64 {
 /// (row PF3055, a ball 2e-4 inside a roll's face). The curve moves by at most the gap, which
 /// its bounds state. Left as it is where its points are too few or the curve cannot be
 /// rebuilt.
-fn shut(a: &mut Arc3) {
+///
+/// With `on`, the point of a face's seam the ends straddle ([`seam_between`]), both end
+/// control points are moved onto it instead: closed at either end, the curve would run on
+/// past the seam into the other end's side for the length of the gap, a piece under the
+/// resolution that a bounded uv cannot follow and the pcurve fit reads as a jump (row
+/// PF3376, a weld tack's dome whose loop on its plate closed 2e-7 either side of its seam).
+/// Each end moves by at most its distance to that point, which the bounds state.
+fn shut(a: &mut Arc3, on: Option<[f64; 3]>) {
     let pts = a.curve.points();
     let (Some(&first), Some(&last), Some(&second), Some(&before)) = (
         pts.first(),
@@ -3472,14 +3481,28 @@ fn shut(a: &mut Arc3) {
         return;
     }
     let mut moved = pts.to_vec();
-    let at_end = dist(before, last) >= dist(first, second);
-    let slot = if at_end {
-        moved.last_mut()
+    let gap = if let Some(p) = on {
+        if let Some(x) = moved.first_mut() {
+            *x = p;
+        }
+        if let Some(x) = moved.last_mut() {
+            *x = p;
+        }
+        dist(first, p).max(dist(last, p))
     } else {
-        moved.first_mut()
+        let at_end = dist(before, last) >= dist(first, second);
+        let slot = if at_end {
+            moved.last_mut()
+        } else {
+            moved.first_mut()
+        };
+        if let Some(x) = slot {
+            *x = if at_end { first } else { last };
+        }
+        gap
     };
-    if let Some(x) = slot {
-        *x = if at_end { first } else { last };
+    if gap.is_nan() {
+        return;
     }
     let weights = a.curve.weights().map(<[f64]>::to_vec);
     let Some(curve) = KnotVector::new(a.curve.degree(), a.curve.knots().to_vec())
@@ -3493,6 +3516,52 @@ fn shut(a: &mut Arc3) {
     a.stated = a.stated.moved(gap);
     a.defs = a.defs.take().map(|x| moved_defs(&x, gap));
     a.sampled = a.sampled.map(|m| m.grown(gap));
+}
+
+/// The point of a face's seam that the closed loop `a`'s ends straddle, where its pcurve on
+/// that face starts at one rim of a bounded direction and ends at the other (more than half
+/// the width apart, while the ends are one point to `tol` in space: the face's uv meets
+/// itself there, a NURBS face closed round without a period). The crossing is read on the
+/// chord between the two ends' uv, the far one taken across the seam, and the face's point
+/// there is the seam's point between the ends. `None` where no pcurve's ends straddle such
+/// a seam; a direction with a period has no rim to run past (the uv runs on across it).
+fn seam_between(a: &Arc3, surfaces: [&Surface; 2]) -> Option<[f64; 3]> {
+    a.pcurves.iter().zip(surfaces).find_map(|(p, s)| {
+        let p = p.as_ref()?;
+        let (&[fu, fv], &[lu, lv]) = (p.points().first()?, p.points().last()?);
+        let d = s.domain();
+        [(d.u, fu, lu, fv, lv, true), (d.v, fv, lv, fu, lu, false)]
+            .into_iter()
+            .find_map(|(dom, f, l, g, h, along_u)| {
+                let ParamDomain::Bounded(e) = dom else {
+                    return None;
+                };
+                let w = e.max() - e.min();
+                // NaN reads as no straddle.
+                let straddles = 2.0 * (f - l).abs() > w;
+                if !straddles {
+                    return None;
+                }
+                // `l` taken across the seam: one width on from the rim `f` is near.
+                let (rim, far) = if f > l {
+                    (e.max(), l + w)
+                } else {
+                    (e.min(), l - w)
+                };
+                let k = ((rim - f) / (far - f)).clamp(0.0, 1.0);
+                let other = g + (h - g) * k;
+                let uv = if along_u {
+                    Point2::new(rim, other)
+                } else {
+                    Point2::new(other, rim)
+                };
+                let q = s.point(uv);
+                [q.x, q.y, q.z]
+                    .iter()
+                    .all(|c| c.is_finite())
+                    .then_some([q.x, q.y, q.z])
+            })
+    })
 }
 
 /// Where one of two arcs met end to start (`a`'s end at `b`'s start, at a seam node or
@@ -8417,7 +8486,7 @@ mod speck_tests {
         let hi = Point3::new(1.0 + 1e-9, 1.0 + 1e-9, 1e-9);
         a.defs = Definitions::of(vec![(lo, hi, Length::from_mm(1e-9))]);
         a.closed = true;
-        shut(&mut a);
+        shut(&mut a, None);
         // Closed to the bit, at its first point (the longer leg, 1 against 0.5).
         assert_eq!(a.curve.points().first(), a.curve.points().last());
         assert_eq!(a.curve.points().first(), Some(&[gap, 0.0, 0.0]));
