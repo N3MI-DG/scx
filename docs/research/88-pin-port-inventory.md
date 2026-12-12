@@ -100786,3 +100786,43 @@ op on the stadium is 4.95G (round 1, not re-measured; the op-only scx figure the
 Census: the sweep harness (sr3/sr4/sr6) on one binary before and after the fix round: every
 row the same; the stadium full disc r3 is exact from all ten starts. sampled: none.
 pin-shape: none. solidcore bugs: none.
+## PF3607 as built (12-13, air-ssi-1): a curve through knots within ulps of one another
+
+- **Case.** SolidCraft's aircraft row C #208 AirPathCut, `boolean(Fuselage, cutter, Subtract)`, refused
+  `SsiPair f35 x f0 (Plane x Nurbs) Unresolved` at (458.138, 48.210, -90.024), size 1.47e-8 (diagnosis only; the
+  record is not checked in). The cutter's NURBS wall (degree 3, periodic in `u`, 1218 `u` knots) holds runs of four
+  distinct knots within a few ulps of one value: 0.2499999999999984, 0.25000000000000083, 0.2500000000000011,
+  0.25000000000000194 (and the same at 0.5 and 0.75; six such gaps), as joined loft spans give.
+- **Cause.** The field path cuts the net side at its knots, so the three gaps between those knots are cells of no
+  width, each holding an arc of no length. `zeros::link` bridges a port on a cell's outer edge to the port across
+  it by place, within the slack (here 1.47e-8, the size in the refusal): from the cell before the run every one of
+  the four cells after it has a port within the slack and within `RIM_ULPS` of the edge's line, so four matches
+  were left and none of the corner / node / dip rules applies: `Unresolved` at the port.
+- **Fix** (`zeros::link`). Two cells share an edge only at its value, bit for bit, so where several ports are left
+  and exactly one lies on the port's own line (same bits), that is the cell across the edge; the curve then goes on
+  through the cells of no width one edge at a time. Nothing changes where the ports are on distinct lines (every
+  case without such knots: lines ulps apart are the knots themselves). No new constant, no new refusal kind.
+- **Pin.** The reduced case (a bicubic hump over 10 x 10 with those four knots inserted in `u`, the plane
+  `x = y/2 + 1/2` crossing `u = 0.25` at `y = 4`): the pin's `global_surface_intersect` traces one crossing curve
+  from (0.5, 0, 0.627) to (5.5, 10, 1.16), with and without the inserted knots. Main refused it `Unresolved` at
+  (2.5, 4, 1.32); the branch traces the same one curve. The pin cannot read scx records, so #208 itself has no pin
+  answer.
+- **Result on #208** (Defer, test profile): Subtract builds, 38 faces, no warnings; Intersect and Union build too.
+  Volumes a 11704590.810, b 660062.694, a - b 11153635.379, a & b 550955.431, a | b 11813698.073: (a - b) + (a & b)
+  = a and (a | b) = a + b - (a & b) to 1e-3. The Full check of the result lists one finding, the cutter's own
+  (b alone: `TrimShape Sharp` on its cap trims at the sliver knots, 8.8e-12 at 0.2500000000000011 and 1.8e-3 at
+  0.7499999999999989, `Sampled`), carried into the result. Its undecided items are the operands' own: the
+  Fuselage alone leaves the same nine (three `FacesCross` Exhausted, six `SsiRefused` among its faces 21, 25,
+  27, 51, 62, 66, 67, 74, 84, 87, 94), and the cutter alone the same `CurveShape` Radius undecided on its cap edge
+  at 0.2499999999999984. The Boolean adds no finding; the result is as clean as its operands (the cutter's sliver
+  knots are SolidCraft's loft output, outside this row).
+- **Costs** (instructions:u, one pinned core, best of 3; scx in the test profile, debug assertions on).
+  #208 Subtract op alone (run minus load-only): main 25077.6M (refuses), branch 29405.4M (builds, +17% to finish).
+  Reduced case, one plane x hump intersection: scx branch 278.0M (main refuses), pin 6.50M; without the inserted
+  knots scx 83.1M, pin 6.76M. scx is 43x the pin with the sliver knots and 12x without; the general field path's
+  cost on this pair is main's, the three cells of no width add 195M of it. Not this slice's added work (the link
+  filter runs only where several ports are left); suggested as an SD row.
+- **Test.** scx-ssi `general::tests::a_plane_crosses_knots_within_ulps_of_one_another` (knots in `u`, and the hump
+  turned over its diagonal with the knots in `v`); both refuse `Unresolved` on main. None removed.
+- retries: none. slow-downs: none added (the filter is a scan of the ports already found, only where several are
+  left); the reduced case's cost against the pin above. sampled: none. pin-shape: none. solidcore bugs: none.
