@@ -102557,3 +102557,65 @@ pin-shape: none. solidcore bugs: none new.
   asked for its band (read once per operation through `Touched`); one closed-form in-band test per
   stage-2 crossing or vertex past the reach of a plane face in a band; the film's heights per
   dropped piece on its side; costs above. solidcore bugs: none new. pin-shape: none.
+
+## PF3261/PF3262 cap-band-11..13 as built (12-12): review fix (cap-review-6 FIX 1)
+
+- **Window ends.** A small-angle window between two crossings (`crossing_runs`) was proved within
+  the coincidence plus the larger end's held gap over its whole length, so a cap's rim standing
+  1.02e-5 off a base's bottom over most of a turn lay on it: an extra lens and an edge of four fins
+  (cap-review-6's 12 `NonManifoldEdge` intersections, G2/G6/G10). Each end's gap now covers only the
+  stretch next to it (`window_within`, `end_stretch`); the interior is held to the reach alone. The
+  12 build clean and exact.
+- **A line through a lying hole.** A plane pair's crossing line meets an edge of either face lying
+  within the coincidence of the other face (a stage-2 span) where no contact places a point. With
+  the window fix, G3 (a plate hole of radius 0.02 under the cap's high half, 1.4e-5 inside its rim,
+  t 1e-4, d 3.2e-6) read the line whole, its middle in the hole, and dropped it: the intersection
+  5.151e-8 against the exact 5.4527e-8, the union and both differences 3.0e-9 off, all Full clean
+  (main: `LoopSense`). `lying_crossings` places each crossing in closed form (the edge against the
+  plane through the line square to its face, as `plane_rulings`), keeps only crossings where the
+  line passes through a gap of the edge's face (two crossings next along the line, their middle
+  outside the face; only a face with more than one loop is read, so a notch in an outer loop is
+  left as before, and box faces pay nothing: CI's t_slice/t_slice7 work baselines rose 12-26%
+  before that gate), and makes each a point of its own as `edge_end` does (PF1124). Crossings
+  where the line leaves the face are its open ends, which `judge`'s pieces place as before (placing
+  them too stood two points at one place: `Seeds` on G13). G3 frame (0, 0): the intersection and
+  both differences are exact in both orders; the union refuses `Defect(Build)` (the pin refuses all
+  six).
+- **G0 S1-S3 d -3e-6 spin 0.7 unions.** Not built: they refuse `NonManifold` at the cap's face
+  (cells' touch on an unsure side), as cap-band-12 left them; main refuses `Defect(Build)`; the pin
+  builds bp (16.00215512658524) and refuses pb (`NotSolid`). A refusal for a refusal.
+- **Census** (cap-review-5's probe, 8604 results, against main c8e6ffae69): Full-clean on main ->
+  Full-unclean on the branch: 0; FULLFAIL 72 -> 56. Built -> not built: 19. Eleven of them are
+  main bodies off the exact volume with nothing recorded (G1 U 2.9e-6 frame (1.2, 0.3) +6.4e-9; G3 I
+  3.2e-6 frame (1.2, 0.3) +3.0e-11; G3 d 5e-6 frame (0.6, 0) I and S 1.2e-9; G3 S bp 3.001e-6
+  +5.2e-8; G3 U t 1.42e-4 d 9.06e-6 spin 0.7 +4.1e-11), now refused. **Eight are within main's
+  recorded `Closed` bound** and now refuse `Defect(Build)` (`pinch::link`: a sector of an edge of
+  more than two fins solid on one side and void on the other): G1 U 2.9e-6 frame (pi/4, 1.9), G1 U
+  t 1.42e-4 d 6.15e-8 frames (0, 0.7) and (1.2, 0.3), G3 U 3.001e-6 spin 0.7, both orders. There the
+  line through the centred hole is now cut; the intersection and the differences build exact with
+  no removal (main: empty, `Opened` recorded, and the differences 4.3e-8 off unrecorded within the
+  band's slack), the union does not. Open (handoff).
+- **Tests.** `near_touch_tilt::a_cap_tilted_past_a_disc_rim_intersects_clean` (window ends),
+  `a_cap_over_a_plate_hole_inside_its_rim_cuts_the_line_at_the_hole` (G3: intersection and both
+  differences exact in both orders; a union, if built, exact). Removed: none.
+- **Costs** (op-only instructions:u, best of 5, one core, release test binaries, one host; main
+  c8e6ffae69 / branch without the whole-window first search / branch; pin whole process, its
+  op-only figures from cap-band-9/10 above in brackets; scene S0, frame (0, 0)):
+
+  | case | main | no first search | branch | pin |
+  |---|---|---|---|---|
+  | G0 d 2.9e-6 I bp | 9,344,382 | 10,167,192 | 10,167,127 | 162,612,172 (64,479,579) |
+  | G0 d 3.2e-6 I bp | 14,012,510 | 18,282,002 | 15,001,927 | 172,606,529 (73,207,158) |
+  | G7 d -3e-6 I bp | 2,434,215 | 3,331,805 | 3,331,303 | n/a (no prism) |
+  | G6 d 3.2e-6 I bp | 25,204,551 | 34,441,448 | 30,375,142 | n/a (no disc base) |
+  | G3 d 3.2e-6 I bp | 22,045,808 (`LoopSense`) | 40,790,922 | 35,938,422 (exact) | 936,255,386 (refused) |
+
+  The whole window to the reach first (one search where it lies on the surface) takes G0 3.2e-6 from
+  +30% to +7%; a whole-window search left undecided falls to the pieces as before (taking it as the
+  answer moved three corpus cases to ScxRetry). The rest is PF3601 (SD415, P late). Measured before
+  the loop gate, which only removes work. Every case is under 0.5x the pin.
+- retries: none new (the window's undecided search stays Owed::ScxRetry PF1223). sampled: none.
+  slow-downs: PF3601 (SD415): up to three gap searches per small-angle window where the whole is not
+  proved within the reach; one closed-form crossing per stage-2 span of a plane pair's edges on the
+  other face, and one face foot per two crossings next along the line. solidcore bugs: none new.
+  pin-shape: none.
