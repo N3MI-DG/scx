@@ -99397,6 +99397,51 @@ solidcore bugs: none.
   None removed.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: the pin's D on no legs with a bar to the axis
   (above), not yet in docs/12.
+
+## PF3111 + PF3555 as built (12-06, span-turn-1): the pin's span turn on every refit span; the ball-on-torus sliver measured
+
+**PF3111.** `scx_ssi::general::sampled::hermite_spans` tested the pin's tangent turn (`test_span_accuracy`'s `this_ang_tol_rad`, 20 degrees, `PIN_SPAN_TURN`) only on a span with an end or a sample where the surfaces touch. The pin tests it first on every span (for a step over `100 * SM_EFF_ZERO`). Now every span whose chord is longer than `tol` is halved when its ends' tangents turn more than 20 degrees, as in the pin. Test `tests::sampled_span::every_span_of_a_refit_turns_no_more_than_the_pins_bound` (scx-boolean lib): a crossing circle of radius 0.01 (a plane and a cylinder, 4096 chords). On main the samples alone pass 16 spans of 22.5 degrees and the test fails; on the branch each is halved, 32 spans, each within 20 degrees.
+
+The path is confirmed. A probe print in `faceface::traced` and `hermite_spans` (not committed) shows each of the ball-on-torus case's four branches (d 1.2e-5) going traced (loose, certificate 1.66e-2 to the surfaces, 30656 knots) -> `refit` -> `hermite_spans`, with 34 spans each. Every branch was already `touched`, so main applied the turn test there too. **The case does not change**: union, intersect and subtract, both orders, give bit-identical volumes and findings on main and the branch.
+
+**Why the case stays Full-dirty (CurveShape Radius), d 1.2e-5 and 2e-5.** The crossing of the ball and the torus is a closed loop with two tips at z = +-5, where the two surfaces are within about `d / r` radians of tangent. Near a tip the loop is a parabola in the z = +-5 plane, x - 20 = d/2 + y^2 / (2 rho). Its true radius of curvature is about 1.35e-5 at the tip for d 1.2e-5 (independent quadrature, `tiprad.py`; near-ball-1's `tip.py` gives 1.08e-5 for the least radius). It grows as rho (1 + (y/rho)^2)^1.5, so it stays below the check's test-14 tolerance for |y| up to about 1.8e-5. That tolerance is the pin's `bounded_scale`: 1e-4 of the control box diagonal over the parameter length, about 6.4e-5 for these quarter-loop edges (box about 5, parameter length 7.854). So the **true** curve fails test 14 there, and no fit can pass it. The knee pass (`scx_check::knee`, PF2147) cannot take it either. Its condition 3, `8 a k < 1`, gives 8 x 5e-6 / 1.35e-5 = 3 at the refit's accuracy. Its condition 1 needs a Certified basis, and the refit is Sampled (TracedSpan). The fitted edge does lie within the bar: dumped points are about 2e-6 from the parabola, with readings 2.4e-5 to 7e-5 over its first span. The pin's own body that keeps the sliver (ba union, 5 faces) also fails its check (`valid=false`). Passing it needs an edge accuracy far under the tip radius, about 1.7e-6 for `8 a k < 1`, and a certified one. That is a new design, beyond the pin, so it goes to the coordinator as an open item. No code change was made for it.
+
+**PF3555, exact volume.** The ball's protrusion outside the torus is the ball (r 5, centre (R + d, 0, 0)) less the solid torus (R 20, r 5). Its volume is V = int dz int dphi (hi^2 - T^2)/2 over hi > T, where hi = A cos phi + sqrt(w - A^2 sin^2 phi), T = R + sqrt(w), w = r^2 - z^2 and A = R + d. The difference hi - T is written without cancellation as d - 2A sin^2(phi/2) - A^2 sin^2 phi / (sqrt(w - A^2 sin^2 phi) + sqrt(w)). Gauss-Legendre, with z = r sin t (`protrusion.py`), gives V = 40.4553 d^1.5:
+
+| d | exact V | scx ba Subtract | pin ba Subtract | scx ab Union - torus | pin ba Union - torus |
+|---|---|---|---|---|---|
+| 1.2e-5 | 1.68169e-6 | refused `Defect(Build)` | none (empty) | 1.68117e-6 | 1.68177e-6 |
+| 2e-5 | 3.61843e-6 | 3.59033e-6 (-0.78%) | none (empty) | 3.61968e-6 | 3.61842e-6 |
+
+The pin's kept-sliver unions match the formula to 5e-10, which checks it independently. The scx volume at 2e-5 is therefore not an oddity. It is 2.8e-8 low, which over the sliver's two faces (area about 0.4 mm^2) is a mean offset of about 7e-8 mm, far within the resolution. The "~1e-6" estimate in the row was wrong. The 1.2e-5 Subtract ba stays refused `Defect(Build)`, the same on main and the branch. The pin's answer there (empty) is wrong by the sliver, a sliver thicker than the resolution at its widest (d = 1.2 x res). The Defect is left open under PF3555. The pin is wrong in the same way at 2e-5 (empty). This is a solidcore-bug candidate (slug `ball-on-torus-sliver-subtract-empty`) for docs/12.
+
+**Sweep** (main vs branch, same host, test profile): ball on torus offset along x and y, and two balls offset along x and y, d in {1e-6, 2e-6, 5e-6, 8e-6, 1e-5, 1.2e-5, 1.5e-5, 2e-5, 3e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3}, union, intersect and subtract in both orders: 331 of 336 lines. Five were not measured: for the ball on the torus at d 5e-6 only Union ab finished, refused `ssi_pair` on both. Both binaries were still in Union ba after 26 minutes and were stopped. Every verdict is identical: 0 built->refused, 0 clean->unclean, the same findings and undecided items. Volumes are bit-identical up to d 5e-5. For the ball on the torus at d 1e-4 and above, the branch's refits have more spans: there the turn test now halves spans the samples had passed. The volumes move within 1e-9 mm^3. Subtract ba against the exact V:
+
+| d | exact | main | branch |
+|---|---|---|---|
+| 1e-4 | 4.0455049e-5 | 4.0454029e-5 (-2.5e-5 rel) | 4.0454970e-5 (-2.0e-6) |
+| 2e-4 | 1.14423507e-4 | 1.14423671e-4 (+1.4e-6) | 1.14422816e-4 (-6.0e-6) |
+| 5e-4 | 4.52290892e-4 | 4.52291028e-4 (+3.0e-7) | 4.52290741e-4 (-3.3e-7) |
+| 1e-3 | 1.27923537e-3 | 1.27923524e-3 (-1.0e-7) | 1.27923525e-3 (-9.5e-8) |
+
+**Costs** (instructions:u, one core, test profile with debug assertions on, one host; the pin is the release probe on ba1011fe0d on another host, op-only = op run minus load-only run):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| torus x 1.2e-5, U ab | 52.491G | 52.493G | 45.006G |
+| U ba | 52.458G | 52.457G | 18.672G |
+| I ab | 52.405G | 52.400G | 3.771G (refuses 1001) |
+| I ba | 52.371G | 52.389G | 17.809G |
+| S ab | 52.381G | 52.404G | 3.721G (refuses 1001) |
+| S ba (refused on both) | 52.390G | 52.395G | 3.730G (none) |
+| whole probe, 6 ops with Full checks and volumes | 2817.60G | 2817.72G | - |
+| ops_cases::a_ball_with_its_poles_on_or_near_a_rolls_face_is_cut (whole test) | 223.8550G | 223.8551G | - |
+| sc_sheet_cuts::a_ball_stepped_through_a_rolls_face_is_cut_alike_either_side | 131.1757G | 131.1758G | - |
+| sc_sheet_cuts::a_ball_just_inside_a_rolls_face_is_cut_alike | 60.5402G | 60.5402G | - |
+
+Branch minus main is within +-0.05% everywhere (noise). On these cases the refit's spans already turn under 20 degrees. The added spans show only where the samples pass a span that turns more than 20 degrees (the unit test's circle: 16 -> 32 spans), and the code says so in a `// perf:` comment. The scx op is about 2.8x the pin on ba U and I (test profile; a release build would lower it). That was already so on main and is not changed here.
+
+retries: none (the diff adds a halving test to the pin's own adaptive subdivision, which refines by a stated bound). slow-downs: more Hermite spans where a refit branch bends more than 20 degrees per span (16 -> 32 on the test's circle). The measured cases above show none (+-0.05%). The corpora were not measured: case-cost is the coordinator's, per gate batch. sampled: no new site; the refit stays the existing Sample arm (`Owed::TracedSpan` / `Owed::TangentContact`, `pending`). pin-shape: none. solidcore bugs: `ball-on-torus-sliver-subtract-empty`. The pin's ball - torus (ball on the tube circle, offset d 1.2e-5 and 2e-5 out along x) returns no body. The truth is a sliver of V = 40.455 d^1.5 (1.68e-6, 3.62e-6), checked by quadrature and by the pin's own torus - ball union difference. scx builds it at 2e-5 (Full-dirty test 14, true geometry) and refuses it with `Defect(Build)` at 1.2e-5.
 ## PF3076 as built (12-06, area-loft-line-1): a straight section takes the plane the rails meet it in
 - **What moved.** `scx_make::loft::loft_rails_space` refused a sheet whose one-line section was
   drawn on a plane holding a rail (`RailCrossing { rail 0, at Section(1), fault InPlane }`,
