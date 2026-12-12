@@ -180,6 +180,9 @@ pub(crate) struct Contact {
     /// that touches the other side's face here, where one was: what the contact builds
     /// owes [`Owed::NurbsEdgeFoot`] (80 `BO23k` and `BO41` as built).
     pub(crate) sampled: [Option<EdgeId>; 2],
+    /// Whether a vertex member is held on the other side's face past its own coincidence,
+    /// at its measured distance, because both lie in a plane band (`vf`, PF3261, PF3262).
+    pub(crate) banded: bool,
 }
 
 impl Contact {
@@ -194,7 +197,14 @@ impl Contact {
             reach,
             tangent,
             sampled: [None, None],
+            banded: false,
         }
+    }
+
+    /// The contact, held in a plane band where `banded` (see its `banded`).
+    const fn in_band(mut self, banded: bool) -> Self {
+        self.banded = banded;
+        self
     }
 
     /// The contact, its member on `edge` of `side` placed there through a foot owing
@@ -1755,6 +1765,26 @@ fn vf(
         |run, l, ()| sampled::face_foot(l, fc, side.other(), p, reach, run.0, run.1),
     );
     let foot = sampling.keep(foot, about)?;
+    // A vertex past the reach inside a plane band of one of its own plane faces with the
+    // face (PF3261, PF3262: a cap's corner in a gap narrower than the tolerance past the
+    // band, folded in) is on the face: the band is one place of the two. Its contact holds
+    // it at its measured distance (the merge records it on the vertex, `imprint`), and its
+    // walls are not read apart (they lie in the band, cap-review-5 FIX 4).
+    // perf: the band's closed form per plane wall, only for a vertex past the reach of a
+    // plane face.
+    let banded = foot.distance > reach
+        && fc.uv_box().is_some_and(|oe| {
+            walls_at(ops.of(side), v).into_iter().any(|w| {
+                ops.of(side)
+                    .face(w)
+                    .is_some_and(|own| in_plane_band(ops.of(side), own, fc, &oe, p, reach))
+            })
+        });
+    let reach = if banded {
+        foot.distance + rounding_of_copies(size_of(&[p])).mm()
+    } else {
+        reach
+    };
     // PF605 step 1: a vertex at the end of a straight run along the face's plane reads the
     // run's verdict, within the rounding of copies.
     if foot.distance > reach
@@ -1768,7 +1798,8 @@ fn vf(
     }
     // PF1745: a vertex whose own wall crosses the face's plane beyond the reach is apart.
     // perf: the walls' feet only where the reach is wider than the resolution.
-    if wider_than_resolution(ops, reach)
+    if !banded
+        && wider_than_resolution(ops, reach)
         && apart_by_own_wall(
             ops,
             side,
@@ -1799,22 +1830,25 @@ fn vf(
                 stop,
             )?;
             match near {
-                Near::Clear if s == UvSide::Inside => Ok(Some(Contact::of(
-                    side,
-                    Member {
-                        on: On::Vertex(v),
-                        point: p,
-                    },
-                    Member {
-                        on: On::Face {
-                            face: f,
-                            uv: foot.uv,
+                Near::Clear if s == UvSide::Inside => Ok(Some(
+                    Contact::of(
+                        side,
+                        Member {
+                            on: On::Vertex(v),
+                            point: p,
                         },
-                        point: foot.point,
-                    },
-                    reach,
-                    false,
-                ))),
+                        Member {
+                            on: On::Face {
+                                face: f,
+                                uv: foot.uv,
+                            },
+                            point: foot.point,
+                        },
+                        reach,
+                        false,
+                    )
+                    .in_band(banded),
+                )),
                 // PF605: the foot reads on the rim, but the vertex's one verdict against
                 // the rim's vertices and edges says apart. The face's nearest point there is
                 // its rim, so the vertex is apart from the face as from the rim: its foot
@@ -1862,6 +1896,56 @@ fn in_band_of(
                 )
             })
         })
+    })
+}
+
+/// Whether `point`, where the line edge `ed` crosses the plane face `other` (its extent `oe`),
+/// lies in the band about the crossing of `other` with one of `ed`'s own plane faces, and so
+/// do both ends of the edge (PF3261, PF3262): the band is convex in that face's plane, so the
+/// whole edge lies in it.
+fn in_plane_band_end_to_end(
+    body: &Brep,
+    ed: scx_brep::Edge<'_>,
+    other: Face<'_>,
+    oe: &Extent2d,
+    point: Point3,
+    tol: f64,
+) -> bool {
+    let EdgeShape::Curve { curve, interval } = ed.shape() else {
+        return false;
+    };
+    let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+    ed.fins().any(|fin| {
+        body.face(fin.face).is_some_and(|own| {
+            [point, ends[0], ends[1]]
+                .into_iter()
+                .all(|p| in_plane_band(body, own, other, oe, p, tol))
+        })
+    })
+}
+
+/// Whether `p` lies in the band about the crossing of the plane faces `own` (of `body`) and
+/// `other` (its extent `oe`), as stage 4 reads it ([`scx_ssi::analytic::in_band`] with the
+/// faces' rims, `geom::rims`). `false` unless both are planes.
+fn in_plane_band(
+    body: &Brep,
+    own: Face<'_>,
+    other: Face<'_>,
+    oe: &Extent2d,
+    p: Point3,
+    tol: f64,
+) -> bool {
+    matches!(
+        (own.surface(), other.surface()),
+        (Surface::Plane(_), Surface::Plane(_))
+    ) && own.uv_box().is_some_and(|ue| {
+        scx_ssi::analytic::in_band(
+            (own.surface(), &ue),
+            (other.surface(), oe),
+            p,
+            Length::from_mm(tol),
+            crate::geom::rims([own, other], body.resolution()),
+        )
     })
 }
 
@@ -2635,6 +2719,25 @@ fn ef(
                 if contact == HitContact::Crossing
                     && in_band_of(ops.of(side), ed, fc, &uv_box, point, reach)
                 {
+                    // A straight rim of a plane face inside a plane band end to end (PF3261,
+                    // PF3262: a cap's band taking the whole cap, a gap narrower than the
+                    // tolerance past it folded in) lies on the other face over its whole
+                    // length: the band is one place of the two faces, and no band-end line
+                    // crosses the rim to place it (cap-review-5 FIX 4: the cap's side rims
+                    // were placed nowhere, the face it lies on kept whole over the cap).
+                    if let Curve::Line(_) = curve
+                        && in_plane_band_end_to_end(ops.of(side), ed, fc, &uv_box, point, reach)
+                    {
+                        spans.push(Span {
+                            side,
+                            edge: e,
+                            face: f,
+                            t: *interval,
+                            ranged,
+                            read: reach + gap,
+                            bridged: None,
+                        });
+                    }
                     continue;
                 }
                 let s = fc.contains_uv(uv).ok_or_else(|| undecided(fc, fside, f))?;

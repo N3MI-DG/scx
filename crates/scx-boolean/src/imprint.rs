@@ -611,6 +611,23 @@ impl Build<'_> {
                     self.draft.add_vertex(rec).map_err(draft_defect)?
                 }
             };
+            // A point at an operand's vertex held on a face past that vertex's own
+            // coincidence (a cap's corner in a plane band, at its measured distance:
+            // `contact::vf`, PF3261, PF3262) records how far: the face's loops are written
+            // to it ([`met`]'s ends gap), as at an unanchored point. Only there: elsewhere
+            // an anchored point keeps its vertex's record.
+            if p.banded && p.anchor.is_some() {
+                let rec = self
+                    .draft
+                    .vertex_mut(v)
+                    .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+                let held = self
+                    .ops
+                    .coincidence(crate::geom::recorded(rec.accuracy.as_deref()), None);
+                if p.gap.is_nan() || p.gap > held {
+                    rec.accuracy = Some(measured(p.gap).ok_or_else(unbounded)?);
+                }
+            }
             if !matches!(p.anchor, Some((Side::A, _))) {
                 for (side, on) in [(Side::A, on_a), (Side::B, on_b)] {
                     for o in on {

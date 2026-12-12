@@ -63,6 +63,9 @@ pub(crate) struct Point {
     pub(crate) on: [Vec<On>; 2],
     /// Whether an edge touches a surface here without crossing it.
     pub(crate) tangent: bool,
+    /// Whether a member vertex is held on a face past its own coincidence in a plane band
+    /// (`Contact::banded`): the vertex made here records `gap` (PF3261, PF3262).
+    pub(crate) banded: bool,
 }
 
 /// A union-find over contact indices; the root of a set is its lowest index.
@@ -1257,16 +1260,17 @@ pub(crate) fn merge(
         let of = || group.iter().filter_map(|&i| contacts.get(i));
         spread(ops, &group, contacts)?;
         let tangent = of().any(|c| c.tangent);
+        let banded = of().any(|c| c.banded);
         let on = [
             normalise(ops, touched, Side::A, of()),
             normalise(ops, touched, Side::B, of()),
         ];
-        drafts.push((on, tangent));
+        drafts.push((on, tangent, banded));
     }
     // The order of the points does not depend on the order contacts were found in.
     let mut points: Vec<(Point, [Vec<Member>; 2])> = drafts
         .into_iter()
-        .map(|(on, tangent)| {
+        .map(|(on, tangent, banded)| {
             let all: Vec<Point3> = on.iter().flatten().map(|m| m.point).collect();
             let mean = mean(&all);
             let point = Point {
@@ -1278,6 +1282,7 @@ pub(crate) fn merge(
                     on[1].iter().map(|m| m.on).collect(),
                 ],
                 tangent,
+                banded,
             };
             (point, on)
         })
@@ -1565,6 +1570,7 @@ fn joined(
         reach,
         tangent: false,
         sampled: [None, None],
+        banded: false,
     })
 }
 

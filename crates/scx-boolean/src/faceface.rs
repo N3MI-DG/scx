@@ -5298,6 +5298,7 @@ fn pole_points(
                 gap,
                 on,
                 tangent: false,
+                banded: false,
             });
         }
     }
@@ -5473,6 +5474,7 @@ fn weld_seams(
                 gap,
                 on,
                 tangent: false,
+                banded: false,
             });
         }
     }
@@ -5634,6 +5636,7 @@ fn branches(
             gap,
             on,
             tangent: false,
+            banded: false,
         });
     }
     Ok(())
@@ -7838,6 +7841,7 @@ fn mouth_ends(
                         gap: at.distance,
                         on,
                         tangent: false,
+                        banded: false,
                     },
                     spans: Vec::new(),
                 },
@@ -8254,6 +8258,7 @@ fn edge_end(
                         gap,
                         on,
                         tangent: false,
+                        banded: false,
                     },
                     spans: pieces
                         .into_iter()

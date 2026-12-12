@@ -28,7 +28,9 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
 use scx_testkit::bodies::made;
 
 const R: f64 = 0.07;
@@ -677,7 +679,10 @@ fn a_cap_band_intersection_is_gone_wherever_the_scene_stands() {
     let up = Vec3::new(0.0, 0.0, 1.0);
     for (name, motion) in [
         ("as built", Motion::new([0.0, 0.0, 1.0], 0.0, [0.0; 3])),
-        ("moved", Motion::new([0.0, 0.0, 1.0], 0.0, [5000.0, 5000.0, -3000.0])),
+        (
+            "moved",
+            Motion::new([0.0, 0.0, 1.0], 0.0, [5000.0, 5000.0, -3000.0]),
+        ),
         (
             "turned and moved",
             Motion::new([1.0, 2.0, 3.0], 0.9, [1000.0, -2000.0, 500.0]),
@@ -706,6 +711,62 @@ fn a_cap_band_intersection_is_gone_wherever_the_scene_stands() {
             let done = boolean(x, y, BooleanOp::Intersect, &mut cx)
                 .unwrap_or_else(|e| panic!("{what}: {e:?}"));
             crate::x::gone(&done, exact, &what);
+        }
+    }
+}
+
+/// The triangle of circumradius `R` (a vertex along the frame's y), extruded `H` from its foot
+/// at `(1.5, 0.07, d - H)` along its axis, tilted `t` about the horizontal axis `az` from x.
+fn prism_turned(d: f64, t: f64, az: f64) -> Brep {
+    let (sa, ca) = fmath::sin_cos(az);
+    let z = Vec3::new(-sa * fmath::sin(t), ca * fmath::sin(t), fmath::cos(t));
+    let x0 = Vec3::new(ca, sa, 0.0);
+    let x0 = x0 - z * (x0.dot(z) / z.dot(z));
+    let doc = Document::default();
+    let p = [0.0, 1.0, 2.0].map(|k: f64| {
+        let (s, c) = fmath::sin_cos(PI / 2.0 + 2.0 * PI * k / 3.0);
+        Point2::new(R * c, R * s)
+    });
+    let segs = vec![
+        Segment::line(p[0], p[1]),
+        Segment::line(p[1], p[2]),
+        Segment::line(p[2], p[0]),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    made::extrude(
+        &region,
+        &Frame::new(Point3::new(1.5, 0.07, d - H), z, x0).unwrap(),
+        made::Span::new(Length::from_mm(0.0), Length::from_mm(H)),
+        &doc,
+    )
+    .unwrap()
+    .body
+}
+
+/// cap-review-5 FIX 4: a triangle cap tilted 1e-4 (`d` -3e-6: its far corner 7e-10 past the
+/// resolution under the face, a gap narrower than the resolution in the plane, folded into
+/// the band). The band takes the whole cap, so the cap's side rims, which cross the face
+/// inside it, lie on the face end to end, and so does its far corner: the union cuts the
+/// triangle out of the face and joins the prism there (it slit the face along the cap's near
+/// rim alone and refused `NonManifold`). It closes the band's gap, named and recorded, the
+/// volume within the bound of the closed form (the reviewer's 16.00089113999176, the prism
+/// less the lump 1.4873e-10).
+#[test]
+fn a_triangle_cap_band_taking_the_whole_cap_unites() {
+    let (d, t) = (-3e-6, 1e-4);
+    let exact = 16.0 + 0.75 * 3.0_f64.sqrt() * R * R * H - 1.487_348_602_165_737e-10;
+    for az in [0.0, 0.6] {
+        let (a, b) = (block(), prism_turned(d, t, az));
+        for (x, y, order) in [(&a, &b, "block and prism"), (&b, &a, "prism and block")] {
+            let what = format!("az {az} {order}");
+            let u = built_done(x, y, BooleanOp::Union, &what);
+            let (named, recorded) = removals(&u);
+            assert!(
+                !named.is_empty() && named.iter().all(|&h| h == Removal::Closed),
+                "{what}: {named:?}"
+            );
+            assert_eq!(recorded, [Removal::Closed], "{what}");
+            crate::x::removal_recorded(&u, (volume(&u.body) - exact).abs(), &what);
         }
     }
 }
