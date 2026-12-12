@@ -732,7 +732,9 @@ fn covered(
     res: scx_num::units::Resolution,
     cx: &mut Cx<'_>,
 ) -> Result<bool, MakeError> {
-    let mirror = mirrored(mapped, res)?;
+    let mirror = super::placed::mirrored(mapped, res, |_| {
+        MakeError::Unsupported(Unsupported::BendCut(RegionBooleanError::Undecided))
+    })?;
     let regions: Vec<&Region> = far.iter().map(|p| &p.region).collect();
     let mut budget = cx.budget();
     // perf: one planar difference per closed fin
@@ -749,61 +751,6 @@ fn covered(
         e => MakeError::Unsupported(Unsupported::BendCut(e)),
     })?;
     Ok(left.is_empty())
-}
-
-/// `region` mirrored across the line `x = 0` of its plane, exactly (each coordinate's sign):
-/// lines, arcs and whole circles in closed form (an arc's sense reversed), any other curve
-/// as the mirror's image (`skin::mapped`); its loops reoriented by [`Region::new`].
-fn mirrored(region: &Region, res: scx_num::units::Resolution) -> Result<Region, MakeError> {
-    let m = |q: Point2| Point2::new(-q.x, q.y);
-    let flip = Affine::from_axes(
-        Vec3::new(-1.0, 0.0, 0.0),
-        Vec3::new(0.0, 1.0, 0.0),
-        Vec3::new(0.0, 0.0, 1.0),
-        Point3::ORIGIN,
-    );
-    let undecided = || MakeError::Unsupported(Unsupported::BendCut(RegionBooleanError::Undecided));
-    let segs = |l: &scx_planar::Loop| -> Result<Vec<Segment>, MakeError> {
-        l.segments()
-            .iter()
-            .map(|g| match *g {
-                Segment::Line { start, end } => Ok(Segment::line(m(start), m(end))),
-                Segment::Arc {
-                    centre,
-                    start,
-                    end,
-                    sense,
-                } => Ok(Segment::arc(m(centre), m(start), m(end), sense.reversed())),
-                Segment::Circle {
-                    centre,
-                    radius,
-                    seam,
-                    sense,
-                } => {
-                    let v = seam.as_vec();
-                    let seam = scx_num::vector2d::Vec2::new(-v.x, v.y)
-                        .normalized()
-                        .ok_or_else(undecided)?;
-                    Ok(Segment::circle_from(
-                        m(centre),
-                        radius,
-                        seam,
-                        sense.reversed(),
-                    ))
-                }
-                _ => super::skin::mapped(core::slice::from_ref(g), &flip)
-                    .ok()
-                    .and_then(|mut v| v.pop())
-                    .ok_or_else(undecided),
-            })
-            .collect()
-    };
-    let holes = region
-        .holes()
-        .iter()
-        .map(segs)
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Region::new(segs(region.outer())?, holes, res)?)
 }
 
 /// What the cut leaves out where it keeps nothing of the profile past the axis (bend-review-3

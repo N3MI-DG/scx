@@ -69,6 +69,7 @@ mod pinch;
 mod planar;
 mod planes;
 mod points;
+mod pole_join;
 mod proof;
 mod quadric;
 mod reading;

@@ -235,3 +235,70 @@ fn balls_a_hair_apart_aslant_build_as_one_ball() {
         }
     }
 }
+
+/// PF3559, PF3560: centres 1.2e-5 and 2e-5 apart along y, a little past the resolution,
+/// the seams turned so that each crosses the crossing circle (x along +-y, or aslant). The
+/// circle, in the plane `y = d / 2`, passes `d / 2` from each of the four poles, and both
+/// poles at one end cut it at the same parameter; the two poles there are `d` apart, past
+/// the reach of each other. Cut apart, each half of the circle ran from one ball's pole to
+/// the other's: the fans did not close (`imprint_loops`, `build`), or the intersection was
+/// built as a whole ball and the union as one ball. The circle's point there holds both
+/// poles: one merged point (`pole_join`), the pin's proto vertex holding both. Each op in
+/// both orders is built Full-clean at the closed-form lens; the pin builds 2e-5 and the
+/// union at 1.2e-5, and builds the whole ball for the intersection at 1.2e-5
+/// (`bug:hair-apart-balls-whole-ball`).
+#[test]
+fn balls_a_hair_past_the_resolution_join_their_poles_on_the_circle() {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let c = Point3::new(0.0, 0.0, R);
+    let s = 1.0 / 2f64.sqrt();
+    let turned = |at: Point3, x: Vec3| {
+        let f = Frame::new(at, Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+        sphere(&f, Length::from_mm(R), &doc).unwrap().body
+    };
+    let frames = [
+        (Vec3::new(0.0, 1.0, 0.0), &[1.2e-5, 2e-5][..]),
+        (Vec3::new(0.0, -1.0, 0.0), &[1.2e-5, 2e-5][..]),
+        (Vec3::new(0.0, 1.0, 0.0), &[1.2e-5, 2e-5][..]),
+        (Vec3::new(s, s, 0.0), &[2e-5][..]),
+        (Vec3::new(s, -s, 0.0), &[2e-5][..]),
+    ];
+    for (k, (x, ds)) in frames.into_iter().enumerate() {
+        // The third pair: the two seams opposite.
+        let xb = if k == 2 { Vec3::new(0.0, -1.0, 0.0) } else { x };
+        for &d in ds {
+            let (a, b) = (turned(c, x), turned(c + Vec3::new(0.0, d, 0.0), xb));
+            for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+                for (p, q, o) in [(&a, &b, "ab"), (&b, &a, "ba")] {
+                    let tag = format!("{x:?}/{xb:?} d {d} {op:?} {o}");
+                    let (settings, mut scratch, stop) =
+                        (Settings::new(), Scratch::new(), Stop::new());
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let done = boolean(p, q, op, &mut cx)
+                        .unwrap_or_else(|e| panic!("{tag}: {}", e.name()));
+                    let found =
+                        scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert!(
+                        found.is_clean(),
+                        "{tag}: {:?} {:?}",
+                        found.list,
+                        found.undecided
+                    );
+                    let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+                    let v = scx_mass::volume(
+                        &done.body,
+                        acc,
+                        &mut Scratch::new(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap()
+                    .value;
+                    // The lens changes by 1.6e-3 from d 0 to 2e-5: 1e-8 tells them apart.
+                    let w = want(op, d);
+                    assert!((v - w).abs() <= 1e-8, "{tag}: {v} against {w}");
+                }
+            }
+        }
+    }
+}
