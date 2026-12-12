@@ -437,6 +437,7 @@ fn onto(
     };
     let mut last = f64::INFINITY;
     let mut settled = None;
+    let mut best: Option<f64> = None;
     // Where the surfaces touch along the branch the crossing is a double root, which Newton
     // nears slowly or not at all; the contact there is a simple one.
     let touch = match contact {
@@ -447,7 +448,12 @@ fn onto(
         uv = t.uv;
         // The contact's residual: the middle's distance to either surface point.
         let r = surfaces[0].point(uv[0]).distance(t.at);
-        settled = Some((t.at, t.d1, r.max(surfaces[1].point(uv[1]).distance(t.at))));
+        settled = Some((
+            t.at,
+            t.d1,
+            r.max(surfaces[1].point(uv[1]).distance(t.at)),
+            uv,
+        ));
     }
     let steps = if touch.is_some() { 0 } else { ONTO_STEPS };
     for step in 0..steps {
@@ -456,8 +462,23 @@ fn onto(
         let d = pa - pb;
         let m = pa + (pb - pa) * 0.5;
         let plane = (m - x0).dot(n);
-        if d.length() <= tol / 16.0 && plane.abs() <= tol / 16.0 {
-            settled = Some((m, [(au, av), (bu, bv)], m.distance(pa).max(m.distance(pb))));
+        // Once within the bar, a step that grows the residual is not taken: the solve ends at
+        // the iterate it left, as the pin's `LocalSolveNd` keeps its best solution and stops
+        // when the error grows past a good enough one. At a near-tangent crossing (the
+        // Jacobian nearly singular) such a step leaves the bar by orders of magnitude, or
+        // runs on to the walls' other crossing beside it (wedge-review-1 item 1).
+        let off = d.length().max(plane.abs());
+        if best.is_some_and(|b| off > b) {
+            break;
+        }
+        if off <= tol / 16.0 {
+            best = Some(off);
+            settled = Some((
+                m,
+                [(au, av), (bu, bv)],
+                m.distance(pa).max(m.distance(pb)),
+                uv,
+            ));
         }
         let a = [
             [au.x, av.x, -bu.x, -bv.x],
@@ -492,9 +513,9 @@ fn onto(
             Point2::new(uv[0].x + du, uv[0].y + dv),
             Point2::new(uv[1].x + ds, uv[1].y + dt),
         ];
-        settled = None;
     }
-    let (m, [(au, av), (bu, bv)], residual) = settled?;
+    let (m, [(au, av), (bu, bv)], residual, at) = settled?;
+    uv = at;
     // PF1280: an end on a surface's pole (a sphere's, a NURBS surface's collapsed side)
     // takes that surface's singular parameter, normal and uv velocity in the limit along
     // the branch (the pin's `StepBackFromSingularity` with `pole_singular_parameter`):
