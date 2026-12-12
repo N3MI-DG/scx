@@ -96875,3 +96875,32 @@ The scx check is about 130x (0.4) and 33x (0.2) the pin's on these bodies before
 change: it is spent on the SSI pair f46/f52 (PF3438) and not on loops.
 retries: none. slow-downs: none measured (the rule adds a window read only where a crossing was
 left open). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## round-clean-3 slice 1 as built (12-12): PF3041 cause 1, review fixes (loops-review-1 FIX 1-2)
+
+`Pair::departs` is asked only while the pair holds no undecided entry (`open.is_none()` at the
+`Settled::Open` guard; `open.is_some() || !departs()` at the pieces-as-fine-as-they-get arm): the
+pair keeps its first undecided entry, so a later answer cannot change the result. Each departs
+window try (two enclosures) and each widening step in `one_side` now spends one budget unit, as the
+module doc says. New test: `a_deep_crossing_past_the_departure_window_is_still_found` (the
+reviewer's `past_window` probe: a 7e-7 bump, then a -6e-5 crossing past the window; one crossing
+with the slack set and without it). None removed.
+
+Budget units on the 10 pairs that asked `departs` (scx-check + scx-blend + scx-boolean test programs,
+3947 + new tests pass, no DIFF outside the loops departure test): main 42996, round-clean-2
+153796, now 56339 (1.31x main). rails_off_faces e10/e16: 11340 -> 69374 -> 12985; e13/e14:
+14308 -> 64117 -> 19855 (7 and 4 `departs` calls instead of 637 and 1239). Of the remaining
+extra, the departs charges are 1645 and 5547 units (the reviewer measured 11834 and 16925 with FIX 1 alone, where the
+window tries and widening steps were not charged); counting every enclosure is what takes them to 12985 / 19855. bands_cross pairs: 422 -> 3825, 408 -> 2112, 210 ->
+1254 (units, the same charging; the pairs end as on main).
+sc_size wall-on-tiles sweep 0.1-0.49: output identical to round-clean-2 (only LoopsCross f29
+e100/e108 Precision gone at 0.35-0.49 against main's departs-off run; SSI f46/f52 and 0.2
+FacesCross unchanged).
+Costs (instructions:u, best of 3, taskset one core; scx test profile, debug assertions
+on, departs off via an env toggle = main; pin release probe, check All; Full check = with minus
+without): r 0.4: main 44.35G, branch 44.31G, pin 0.72G; r 0.2: main 21.03G, branch 21.02G,
+pin 0.50G. (The round-clean-2 section's pin figures, 0.336G and 0.660G, were not reproduced.) The
+remaining scx check cost is the SSI pair, not loops.
+retries: none. slow-downs: the departs charges raise the budget units on the 10 pairs 1.31x
+over main (budget units, not instructions; whole-test instructions not re-measured for
+rails_off_faces). sampled: none (unchanged). pin-shape: none. solidcore bugs: none.

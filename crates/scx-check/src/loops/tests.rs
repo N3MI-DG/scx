@@ -367,7 +367,7 @@ fn a_deep_crossing_past_the_departure_window_is_still_found() {
         let base = bump(7e-7, FROM);
         let s = (x - FROM) / 8e-3;
         if s <= 1.0 {
-            base - (base + 6e-5) * (core::f64::consts::PI * s).sin()
+            base - (base + 6e-5) * fmath::sin(core::f64::consts::PI * s)
         } else {
             base + 5e-4 * (s - 1.0)
         }
