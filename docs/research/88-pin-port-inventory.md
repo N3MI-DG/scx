@@ -99438,3 +99438,47 @@ none.
   where main builds clean. The cone test is ignored with that reason.
 - Probe over 720 operations against main: 0 built->refused, 0 clean->unclean, 0
   refused->built-with-findings; 24 refused->clean, each warned with a removed record.
+
+## PF3435 + PF3522 fix round (12-06, area-thin-res-12): where the wall leaves the plane face
+
+- Review R1 (thin-review-11): `faceface::lies_along` read the wall's far rim against the lens's
+  gap. What decides whether the union's shells touch is how high the wall stands where it
+  leaves the plane face. A cylinder 30 to 400 long over a 20-wide block runs past the block's
+  far edge. Its far rim stands 2e-4 clear against a 7e-5 gap, but the wall leaves the top at
+  x 20 only 1.5e-5 to 3e-5 over it. Six such unions were built as two solids with
+  `ShellsTouch` where main refuses.
+- Now the nearest generator, from the dipping rim's nearest point to the clear rim's, is read
+  at the lower of its far end and the first crossing of its foot with the plane face's
+  boundary (`leaves_face`: exact for straight and circle edges, the first entry into the box
+  of any other edge, which is no later than the edge). The union is held when that height is
+  at most the gap. It is derived from the geometry, with no constant. The new holds are a
+  superset of the old.
+- Probes against main (scx-boolean at main 58345a8171 equals a99dade027): the builder's 720
+  operations give 24 refused->clean, the same as before. The reviewer's 558 operations give
+  86 refused->clean and 3 Full-unclean->refused (cone half 60 narrowing at lean 2e-6 and 1e-5,
+  `RadialOrder`/`ShellsTouch` on main). There are 0 built->refused, 0 clean->unclean and
+  0 refused->built-with-findings. The six R1 unions are refused (`TouchSpread`) as on main. The
+  same cylinders over a 1000-wide block still build clean.
+- The pin builds all of these unions valid (e.g. a 1e-5, 1e-9 under, L100, W20: 9/18/12,
+  volume 5256.637061498748). The union stays PF3522 (S, open).
+- Tests: `pf3522_a_low_lean_wall_leaving_the_top_low_refuses_the_union` is new and covers the
+  six R1 cases in both orders. The PF3522 target `a_rim_dipping_at_a_low_lean_unites_full_clean`
+  is kept, ignored. Main's `a_cone_rim_leaning_a_little_dipping_under_the_top_unites_through_the_crossings`
+  is restored and runs at 1e-6 under, where scx still builds the union through the crossings
+  (1 solid, 9/19/13). At 1e-7 PF3435 now removes the lens, as the 12-12 PF3511 ruling
+  re-expects. `a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens` now runs
+  on the 1e-7 cases, in every operation and order. The 1e-6 and 9.9e-6 cases, which PF3511
+  still owes, are ignored, in `pf3511_a_cone_rim_...`. Its record check
+  had compared against the dip over the top's area (1.3e-6), which is a box holding the lens,
+  not the lens itself. The true lens at 1e-7 is under 1.3e-14 (1e-4 along by 1.3e-3 across).
+  So the check is now that the bound is positive and no more than that box. The record's own
+  contract still covers the lens.
+- retries: none. sampled: none. solidcore bugs: none.
+- slow-downs: `lies_along` adds one pass over the plane face's edges per clear circle, only for
+  a dip lens in a result keeping both faces. Op-only instructions:u (scx test profile,
+  debug-assertions on; one pinned core, best of 3) for a 1e-3, 1e-9 under, union: main 2.699M,
+  thin-res-11 2.881M, this 2.886M; pin 53.9M (release). The refused low-lean unions
+  cost more than on main because the refusal now comes at the build, not in stage 4. a 1e-5 is
+  1.202M -> 2.230M (+85%) and a 2e-6 is 1.231M -> 1.873M (+52%), mostly from the thin-res-11
+  slice (2.227M and 1.869M there). The pin builds these, at 122.1M and 39.4M. A slow-down row
+  is still to be filed.
