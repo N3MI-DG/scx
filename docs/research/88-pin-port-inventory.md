@@ -97680,3 +97680,43 @@ that now each close a line), at the pin's cost. The pin builds the same shapes (
 Check lines: retries: none (FIX 2's merge is chosen up front from the part's topology; its only
 error, a protected id not live, cannot occur and maps to Defect). slow-downs: `sole_links` looks at each draft edge's fins once for own lines (+0.04..0.38% on every measured union that reaches it); a part holding a line pays one merge walk; three pins in a row 27.18M to 88.16M (the closing it now does, 1.02x the pin). Not measured: case-cost (coordinator, per gate batch). sampled: none.
 pin-shape: none. solidcore bugs: none.
+
+## PF3531 as built, PF3528/PF3529 findings (12-06, crevice-join-5)
+
+On top of crevice-join-4 (PF3407 crevice-review-3 FIX 2/3). PF3531 fixed; PF3528 and PF3529 found and
+left open (below).
+
+PF3531 (lineage). In `((W u p1) u p2) u blk` a part of the first operand, taken as a step's tool, named
+its faces by the first operand's own ids (`Origin::Face`) inside the step, and `Changes::then` then read
+those ids against the previous step's body; and a step's merge survivor that took in a new face of
+the part named it in `merged.taken`, which `own` never rewrote, so one face came out as
+`Operand(1, FaceId(14|17))`, a face the block does not have. `own` now rewrites `taken` as well as
+`created`, and marks a first-operand part's entities with a private operand number (`AS_OWN`) while
+the steps are composed; `settled` reads them as the edited body's own once every step is in, and
+finds the splits again from those origins (`then` with an empty next edit). Test (scx-boolean
+tests/line_join.rs, new): `a_first_operand_taken_apart_names_only_its_operands_faces` (fails on the
+crevice-join-4 tip: `FaceId(32)` named `Operand(1, Face(14))`). Review probe (c2/c3/c4, four
+frames, against main 66d53be126): bad origins 4 -> 0; every other row unchanged from crevice-join-4.
+
+PF3528 (open). Merging the plane faces too (dropping the cylinder-only filter in `rejoin::split`)
+closes every plane-cylinder line that the 1-solid four-fin rows hold: 31 rows that are Full-clean on
+main and 1 solid with a four-fin edge on this branch go to 0. Why crevice-join-3's merge gave
+Defect(Build): not the merge. The next step's build finish refuses `PcurveOffEdge` (gap
+1.0000000000563e-5, allowed 1e-5, the edge's recorded accuracy) where the mouth closes a
+plane-cylinder crevice at g 5e-6 in a rotated frame (Fgen, Ffar; F0 and Fz30 land on 1e-5 exactly).
+Main has the same fault on its own: `C1 Fgen p1 u q`, `D3 Fgen (p1 u p2) u W`, `B4 Ffar lie u side`
+all refuse Defect(Build) on main. With the merge, 21 rows go built -> refused against main: 17 where
+main's body is wrong (two solids, about one unit of volume over: C1 17.0022 for 16.0057, D3 17.0 for
+16.0525, C3 17.0043 for 16.0079, B4 Ffar 1.44 for 5.95), 3 where main is Full-unclean (one solid,
+four-fin edges), and 1 where main is right and clean (`D3 Ffar boolean_all(W; p1, p2, blk)`). Left
+as crevice-join-4 built it (cylinder walls only) until the closing edge records its own gap
+(PcurveOffEdge), which is the fix.
+
+PF3529 (pre-existing). Main refuses the plain in-turn unions with a seam on the touch line and a
+bar across it (`p1s, bar, p2s`, `p1, bar, p2s`, `p1s, bar, p2`: Defect(Trace)), so the plain-union
+bug is main's. This branch reaches it from `(p1 u p2) u bar` and `bar u (p1 u p2)` (D4, all frames)
+and `(p1s u p2s) u bar`, where main built one solid with two four-fin edges (Full fails
+NonManifoldEdge): 9 rows Full-unclean on main -> refused.
+
+Check lines: retries: none. slow-downs: `settled` adds one `Changes::then` walk per union taken
+apart (not measured). sampled: none. pin-shape: none. solidcore bugs: none.
