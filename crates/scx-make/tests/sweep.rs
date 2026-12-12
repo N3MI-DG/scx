@@ -2352,3 +2352,124 @@ fn a_tip_past_a_lone_bends_axis_its_crossings_one_place_is_recorded() {
         );
     }
 }
+
+/// The 40 x 20 rectangle `x` in `[0, 40]`, `z` in `[0, 20]`, only its corner at `(40, 20)`
+/// rounded to radius 2, from the origin heading `+z`.
+fn one_round_corner() -> Vec<Piece> {
+    vec![
+        line(Point3::ORIGIN, p3(0.0, 0.0, 20.0)),
+        line(p3(0.0, 0.0, 20.0), p3(38.0, 0.0, 20.0)),
+        corner(p3(38.0, 0.0, 18.0), p3(38.0, 0.0, 20.0)),
+        line(p3(40.0, 0.0, 18.0), p3(40.0, 0.0, 0.0)),
+        line(p3(40.0, 0.0, 0.0), Point3::ORIGIN),
+    ]
+}
+
+/// `pieces` run the other way (lines and arcs).
+fn reversed(pieces: &[Piece]) -> Vec<Piece> {
+    pieces
+        .iter()
+        .rev()
+        .map(|p| match *p {
+            Piece::Line { from, to } => line(to, from),
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => {
+                let (v, a) = (start - centre, axis.as_vec());
+                let (c, s) = (fmath::cos(angle), fmath::sin(angle));
+                let end = centre + (v * c + a.cross(v) * s + a * (a.dot(v) * (1.0 - c)));
+                Piece::Arc {
+                    centre,
+                    axis: unit(-a.x, -a.y, -a.z),
+                    start: end,
+                    angle,
+                }
+            }
+            Piece::Helix { .. } => unreachable!("lines and arcs"),
+        })
+        .collect()
+}
+
+/// The frame at the start of `pieces`, along the path there, its `y` axis `+y`: the bar
+/// [`across`] lies in the path's plane `y = 0`, its thickness along `+y`, from any start.
+fn at_start(pieces: &[Piece]) -> Frame {
+    let t = pieces[0].tangents().unwrap().0.as_vec();
+    let start = match pieces[0] {
+        Piece::Line { from, .. } => from,
+        Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
+    };
+    Frame::new(start, t, Vec3::new(0.0, 1.0, 0.0).cross(t)).unwrap()
+}
+
+/// sweep-review-2 F1 and F2 (PF3072): a bar 3 each side round [`one_round_corner`] reaches
+/// past its one bend's centre. A closed path with corners is swept in its smooth runs, cut at
+/// every corner and united (SolidCraft's `sweep_from_start` then `cornered`), the run holding
+/// the bend swept by sides (its `swept_run`). The frame between the outward offset, its
+/// rounded corner of radius 5, and the inward one, sharp: exact and Full-clean from every
+/// start (each piece's, and the middle of the left side, which closes smoothly) and both
+/// ways round. Before, a start at a sharp corner lost the closing corner's mitre (a 3 x 3
+/// notch, 705.635) and a start at the bend crossed its faces (715.635).
+#[test]
+fn a_closed_path_with_corners_and_a_bend_past_its_centre_is_swept_in_smooth_runs() {
+    let w = 3.0_f64;
+    let want = (40.0 + 2.0 * w) * (20.0 + 2.0 * w)
+        - (1.0 - PI / 4.0) * (2.0 + w) * (2.0 + w)
+        - (40.0 - 2.0 * w) * (20.0 - 2.0 * w);
+    let mut midline = one_round_corner();
+    midline[0] = line(p3(0.0, 0.0, 10.0), p3(0.0, 0.0, 20.0));
+    midline.push(line(Point3::ORIGIN, p3(0.0, 0.0, 10.0)));
+    for (round, way) in [
+        (one_round_corner(), "forward"),
+        (reversed(&one_round_corner()), "reversed"),
+        (midline.clone(), "split side, forward"),
+        (reversed(&midline), "split side, reversed"),
+    ] {
+        for k in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(k);
+            let what = format!("{way}, from piece {k}");
+            let m = sweep(
+                &region(&[across(w, 1.0)]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
+            assert_volume(&m.body, want, &what);
+            assert_full(&m.body, &what);
+            assert!(m.faces.start.is_empty() && m.faces.end.is_empty(), "{what}");
+            assert_eq!(m.faces.walls.len(), pieces.len(), "{what}");
+        }
+    }
+}
+
+/// The same rule's other side: a bend next to a corner is left to the walls. The semicircle
+/// of radius 2 closed by its diameter, a bar 3 each side, from either start and both ways
+/// round, is refused [`Refusal::TightArc`] as before: cut at its corners, the mitre cutters
+/// bite into the bend's sides and the union loses what they take (SolidCraft builds 32.684
+/// against the swept 30 + 12.5 pi; docs/12 `sweep-bend-at-corner-cut-short`).
+#[test]
+fn a_closed_path_with_a_bend_past_its_centre_next_to_a_corner_is_refused() {
+    let semi = Piece::Arc {
+        centre: p3(2.0, 0.0, 0.0),
+        axis: unit(0.0, 1.0, 0.0),
+        start: Point3::ORIGIN,
+        angle: PI,
+    };
+    let d = vec![semi, line(p3(4.0, 0.0, 0.0), Point3::ORIGIN)];
+    for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+        for k in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(k);
+            let e = refusal(&[across(3.0, 1.0)], &at_start(&pieces), &pieces);
+            assert!(
+                matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
+                "{way}, from piece {k}: {e:?}"
+            );
+        }
+    }
+}

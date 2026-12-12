@@ -3297,3 +3297,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: w 3e-6 (the rest of the crossing under the resolution off the ruling) touches along the ruling, all four right and Full clean (PF3390). w 1e-5 to 1e-4: volumes right in all four; the union and the rod less the cone carry `EdgesWithinCoincidence` findings or undecided entries (PF3390 open).
 - Evidence: research 88, "PF3390 (cone-cross-1) as built".
 - Seen: pin ba1011fe0d.
+
+### `sweep-bend-at-corner-cut-short`
+
+**A pin bug (SolidCraft's sweep in the pin): a closed sweep whose profile reaches past the centre of a bend that meets a corner loses material at the corners' mitre cuts.**
+
+- Input: a bar 6 wide (3 each side of the path) and 1 thick swept round a closed D: a semicircle of radius 2 about (2, 0, 0) in the `xz` plane from the origin, closed by its diameter (two sharp corners, both next to the bend). Started at the arc or the line, either way round (scx-make `sweep::a_closed_path_with_a_bend_past_its_centre_next_to_a_corner_is_refused`, row `PF3072`, sweep-review-2).
+- Truth: the mitred sweep is the half disc of radius 5 over the diameter, the 10 x 3 band under it out to the mitred outer corners and the part of the inner band left between the line's mitres: 30 + 12.5 pi = 69.270 (the swept point set alone, no mitre fill, is already 51.270).
+- solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `sweep`, release): 32.684. `cornered` cuts the arc's run and the line's run back with mitre boxes at both corners; the boxes take what lies past each mitre plane, the line's two mitres meet inside the section, and the union does not put back what both cuts took.
+- scx: refused `Refusal::TightArc`, as before (a reached bend next to a corner is left to the walls; `sweep::bent::reaches_between_smooth_joints`). The same cut-at-every-corner route, taken there, gives the pin's 32.684, Full clean, so it is not taken.
+- Evidence: research 88, "PF3072 review fixes (sweep-reach-2) as built".
+- Seen: pin ba1011fe0d.

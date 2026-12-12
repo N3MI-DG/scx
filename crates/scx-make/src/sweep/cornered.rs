@@ -10,7 +10,11 @@
 //! - **Runs.** The path is cut at each corner next to an arc piece (a closed path also at its
 //!   closing corner when an arc piece meets it there). Corners between lines stay inside a run
 //!   and keep their closed-form mitres. A closed path not cut where it closes runs its last
-//!   run on through its start into its first.
+//!   run on through its start into its first. A closed path whose profile reaches past a
+//!   bend's axis is cut at every corner, as SolidCraft's `sweep_from_start` cuts it into its
+//!   smooth runs, and each run reaching past a bend is swept apart there (module `bent`,
+//!   SolidCraft's `swept_run`, PF3072): round the path the by-sides route alone would leave the
+//!   corners at its start unmitred ([`bent_runs`]).
 //! - **Leads.** Each run is swept on straight past each of its cut corners, along its tangent
 //!   there, far enough that every point of the section reaches the corner's mitre plane (the
 //!   plane through the joint halving the corner): a section point standing `a` on the far
@@ -81,6 +85,7 @@ use scx_planar::{Polycurve, Region, Segment};
 use scx_stitch::{StitchError, Want, stitch};
 use scx_surface::Surface;
 
+use super::bent;
 use super::ends::{kept, taken};
 use super::gap;
 use super::walls::{self, CornerFaces, Profile, SweepFaces, reach, renamed};
@@ -158,8 +163,9 @@ fn ends(p: &Piece) -> (Point3, Point3) {
 }
 
 /// `meet`: by piece, a line whose two mitres meet inside the section
-/// ([`walls::mitres_meet`]); its corners are cut too (PF3073). Empty for none.
-fn cuts(path: &Path, res: Resolution, meet: &[bool]) -> Option<Cuts> {
+/// ([`walls::mitres_meet`]); its corners are cut too (PF3073). Empty for none. `every`: every
+/// corner is cut, the path swept in its smooth runs ([`bent_runs`], PF3072).
+fn cuts(path: &Path, res: Resolution, meet: &[bool], every: bool) -> Option<Cuts> {
     let joints: Vec<(Piece, Option<crate::frames::Corner>)> =
         path.joints().map(|(p, _, c)| (*p, c.copied())).collect();
     if joints.iter().any(|(p, _)| matches!(p, Piece::Helix { .. })) {
@@ -168,7 +174,7 @@ fn cuts(path: &Path, res: Resolution, meet: &[bool]) -> Option<Cuts> {
     }
     let is_arc = |i: usize| matches!(joints.get(i), Some((Piece::Arc { .. }, _)));
     let meets = |i: usize| meet.get(i).copied().unwrap_or(false);
-    let cut = |i: usize| is_arc(i) || meets(i);
+    let cut = |i: usize| every || is_arc(i) || meets(i);
     let mut corners = 0;
     let before: Vec<Option<Mitre>> = joints
         .iter()
@@ -211,7 +217,28 @@ fn cuts(path: &Path, res: Resolution, meet: &[bool]) -> Option<Cuts> {
 /// Whether the plain sweep along `path` goes this way: a corner next to an arc piece, decided
 /// from the path alone.
 pub(super) fn takes(path: &Path, res: Resolution) -> bool {
-    cuts(path, res, &[]).is_some()
+    cuts(path, res, &[], false).is_some()
+}
+
+/// Whether closed `path` is swept in its smooth runs, the runs that reach past a bend's axis
+/// swept by module `bent` (PF3072; SolidCraft's `sweep_from_start`, whose `cornered` cuts a
+/// path at every corner and sweeps each run by `swept_run`): the profile placed in `plane`
+/// reaches past an arc piece's axis, each such bend with no corner either side
+/// ([`bent::reaches_between_smooth_joints`]), and the path has a corner, its closing joint
+/// counted ([`bent::closing_smooth`]). Round a closed path without a corner the bends are
+/// module `bent`'s alone. A path with one corner only would be one run meeting itself at that
+/// corner: left to the walls, which refuse the bend ([`Refusal::TightArc`]).
+fn bent_runs(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    res: Resolution,
+) -> Result<bool, MakeError> {
+    if !path.is_closed(res) {
+        return Ok(false);
+    }
+    let corners = path.corners().count() + usize::from(!bent::closing_smooth(path));
+    Ok(corners > 1 && bent::reaches_between_smooth_joints(profile, plane, path, res.zone().mm())?)
 }
 
 /// Whether the plain sweep of `profile` placed in `plane` along `path` goes this way: a
@@ -229,14 +256,14 @@ pub(super) fn takes_region(
     path: &Path,
     res: Resolution,
 ) -> Result<bool, MakeError> {
-    if takes(path, res) {
+    if takes(path, res) || bent_runs(profile, plane, path, res)? {
         return Ok(true);
     }
     if path.corners().next().is_none() {
         return Ok(false);
     }
     let meet = walls::mitres_meet(profile, plane, path, res.zone().mm())?;
-    Ok(cuts(path, res, &meet).is_some())
+    Ok(cuts(path, res, &meet, false).is_some())
 }
 
 /// The section: the profile's outer loop placed at `origin` with axes `x`, `y`.
@@ -722,7 +749,11 @@ fn swept(
         }
         _ => Vec::new(),
     };
-    let Some(c) = cuts(path, res, &meet) else {
+    let every = match profile {
+        Profile::Region(r) => bent_runs(r, plane, path, res)?,
+        Profile::Chain(_) => false,
+    };
+    let Some(c) = cuts(path, res, &meet, every) else {
         return walls::built(profile, joins, plane, path, doc);
     };
     let pieces: Vec<(Piece, f64)> = path.joints().map(|(p, f, _)| (*p, f)).collect();
@@ -909,6 +940,7 @@ fn swept(
     }
 
     let mut parts = Vec::new();
+    let mut basis = None;
     for p in planned {
         let Planned {
             entry,
@@ -959,8 +991,17 @@ fn swept(
                 .and_then(|k| run.pieces.get(k).copied())
                 .unwrap_or(s)
         };
-        let made =
-            walls::built(profile, joins, &frame, &route, doc).map_err(|e| renamed(e, index))?;
+        // a smooth run reaching past a bend's axis is swept apart there (module `bent`, as
+        // SolidCraft's `cornered` sweeps each run by `swept_run`); its leads are lines on
+        // its tangents, so the bend is smooth to them
+        let made = match profile {
+            Profile::Region(r) if every && bent::takes(r, &frame, &route, zone, false)? => {
+                bent::plain(r, joins, &frame, &route, cx)
+            }
+            _ => walls::built(profile, joins, &frame, &route, doc),
+        }
+        .map_err(|e| renamed(e, index))?;
+        basis = basis.or(made.faces.basis);
         // the leads' walls, by the corner each runs past (module docs: a lead's walls are
         // not a piece's)
         let mut leads = Vec::new();
@@ -1222,7 +1263,7 @@ fn swept(
             end: whole.end,
             walls,
             corners,
-            basis: None,
+            basis,
             warnings: Vec::new(),
         },
     })

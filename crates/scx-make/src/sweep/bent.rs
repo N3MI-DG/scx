@@ -17,7 +17,9 @@
 //!
 //! Taken only where it is decided whole up front ([`takes`]): an open path of lines and
 //! arcs, each such bend joined smoothly (no corner) to the pieces either side it has, which
-//! may be such bends too (PF3254); else the walls refuse the bend as before. A bend at an end of
+//! may be such bends too (PF3254), or a closed one with no corner at all, through its start
+//! too (PF3072); else the walls refuse the bend as before. A closed path with corners is cut
+//! into its smooth runs by module `cornered`, which sweeps each run reaching a bend this way. A bend at an end of
 //! the path has no stretch there: what is left of both sides' caps there is the sweep's cap
 //! ([`SweepFaces::start`], [`SweepFaces::end`]). A lone bend (PF3238) is its two sides alone;
 //! turned at most half way they meet only along the axis, so the result is two solids
@@ -169,14 +171,19 @@ pub(super) fn takes(
     let n = pieces.len();
     // no corner at either end of a bend: a bend at an end of an open path has no stretch on
     // that side, its sides' caps are the sweep's (PF3238, a lone bend both); two bends in a row
-    // meet side to side (PF3254). Round a closed path (PF3072) the start is a joint like any
-    // other: a bend there needs the path to close smoothly (the walls' G1 rule), and a bend
-    // at each side of the start is left to the walls (its sides would meet across the start
-    // as two turns about one axis)
-    let closes_smoothly = closed && closing_smooth(path);
+    // meet side to side (PF3254). Round a closed path (PF3072) only one with no corner at all,
+    // its closing joint smooth too (the walls' G1 rule): its stretches then meet face to face
+    // across every joint. A closed path with a corner is cut into its smooth runs first, each
+    // run swept this way where it reaches a bend (module `cornered`, SolidCraft's
+    // `sweep_from_start`: more than one smooth run goes to its `cornered`); a bend at each side
+    // of the start is left to the walls (its sides would meet across the start as two turns
+    // about one axis)
+    if closed && (path.corners().next().is_some() || !closing_smooth(path)) {
+        return Ok(false);
+    }
     let smooth = |k: usize| {
         if closed && (k == 0 || k == n) {
-            closes_smoothly
+            true
         } else {
             pieces.get(k).is_some_and(|(_, c)| !c)
         }
@@ -193,9 +200,51 @@ pub(super) fn takes(
     }))
 }
 
+/// Whether closed `path`, swept with `profile` placed in `plane`, has a bend the profile
+/// reaches past the axis of by more than the walls' corner band, and every such bend joins its
+/// neighbours on both sides with no corner (the closing joint counted, the walls' G1 rule): the
+/// bends module `cornered` sweeps this way run by run round a closed path with corners
+/// (PF3072). A bend next to a corner is left to the walls, which refuse it
+/// ([`Refusal::TightArc`]): there the corner's mitre cutters bite into its sides, and the
+/// union loses what they take (SolidCraft's `cornered` too: a semicircle of radius 2 closed by
+/// its diameter, a bar 3 each side, builds 32.684 against the swept 30 + 12.5 pi).
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place.
+pub(super) fn reaches_between_smooth_joints(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<bool, MakeError> {
+    let corners: Vec<bool> = path.joints().map(|(_, _, c)| c.is_some()).collect();
+    if path
+        .joints()
+        .any(|(p, _, _)| matches!(p, Piece::Helix { .. }))
+    {
+        return Ok(false);
+    }
+    let bends = reached(profile, plane, path, zone)?;
+    let n = corners.len();
+    let closes_smoothly = closing_smooth(path);
+    let smooth = |k: usize| {
+        if k == 0 || k == n {
+            closes_smoothly
+        } else {
+            corners.get(k).is_some_and(|c| !c)
+        }
+    };
+    Ok(bends.iter().any(Option::is_some)
+        && bends
+            .iter()
+            .enumerate()
+            .all(|(i, b)| b.is_none() || (smooth(i) && smooth(i + 1))))
+}
+
 /// Whether closed `path` goes on smoothly through its start: the tangents at its end and its
 /// start within the walls' G1 rule ([`G1_TANGENTS`], no closing corner).
-fn closing_smooth(path: &Path) -> bool {
+pub(super) fn closing_smooth(path: &Path) -> bool {
     let pieces: Vec<Piece> = path.joints().map(|(p, _, _)| *p).collect();
     match (
         pieces.first().and_then(Piece::tangents),

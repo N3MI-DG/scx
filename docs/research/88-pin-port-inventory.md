@@ -97388,8 +97388,9 @@ calls above, where truth is the closed form; not catalogued (scx builds them).
   included. `cornered::cuts` cuts the corners of such a line as it cuts a corner next to an arc piece;
   `cornered::takes_region` (used by `ends::plain`) decides it up front. The cut runs are united as SolidCraft's
   `cornered` unites them. A wall the cuts take whole on such a line lies past both mitre planes, inside the
-  neighbouring runs, and is `Wall::Buried`. Next to an arc piece a wall taken whole is still
-  `CornerWallLost`. Sheets (`sweep_open`) are unchanged (`cornered::takes`, no reach test).
+  neighbouring runs, and is `Wall::Buried`. Next to an arc piece a wall the cuts take whole is still
+  `CornerWallLost`; no union raises it any more (`cornered::unite` carries every wall through `united`, a
+  wall it leaves no face of `Buried`). Sheets (`sweep_open`) are unchanged (`cornered::takes`, no reach test).
 - **Pin.** SolidCraft's `kernel-solidcore` `smlib_sweeps::swept_run` (bends by sides, closed route) and
   `cornered` (runs, leads, mitre cutter boxes, `joined_runs`), #12126. solidcore's own `sweep_placed` refuses
   these (`SM_ERR_AXIS_INSIDE_FACE` 1025; solidcore-ops `an_upright_section_reaching_past_a_closed_paths_corner_centres_is_refused`,
@@ -97441,3 +97442,49 @@ calls above, where truth is the closed form; not catalogued (scx builds them).
 - sampled: none. retries: none. slow-downs: +0.9% on cornered paths (the mitres test); newly built cases from
   a cheap refusal (above). solidcore bugs: none (solidcore refuses; SolidCraft builds; scx builds the truth).
   pin-shape: none. Ledger: no pin function (SolidCraft's `swept_run`/`cornered` are not in the ledger).
+
+## PF3072 review fixes (sweep-reach-2) as built (12-06): a closed path with corners and a reached bend goes in smooth runs
+
+- **What was wrong** (sweep-review-2 F1, F2). `sweep::bent::takes` took a closed path with a sharp corner and a
+  reached bend elsewhere. `bent::plain` swept the stretches at the start as open sub-paths, square-ended, so a
+  sharp closing corner lost its mitre (bar 3 each side round the 40 x 20 rectangle with one corner of radius 2,
+  from a sharp corner: 705.635 against 714.635, Full clean), and a stretch with corners meeting the bend at both
+  ends crossed its faces (from the bend: 715.635, FacesCross/LoopsCross).
+- **Fix, as SolidCraft.** SolidCraft's `sweep_from_start` cuts a path with more than one smooth run into its runs
+  (`smooth_runs`) and sweeps them by `cornered`, each run by `swept_run`. Now `bent::takes` takes a closed path
+  only with no corner at all (the closing joint smooth too). `cornered::bent_runs` decides up front, for a closed
+  region sweep with at least two corners (closing one counted) whose reached bends all join their neighbours
+  with no corner (`bent::reaches_between_smooth_joints`), to cut at every corner (`cuts(.., every)`); each run
+  that reaches a bend is swept by `bent::plain` (its leads are lines on its tangents), the rest by
+  `walls::built` as before; the sweep's basis is the bent runs' where they have one. `cornered::takes_region`
+  routes such a path there. Open paths are unchanged.
+- **Left refused on purpose.** A reached bend next to a corner (the D: semicircle r2 closed by its diameter, bar
+  3) stays `TightArc`: cut at its corners, the route gives SolidCraft's own 32.684 against the truth 69.270
+  (docs/12 `sweep-bend-at-corner-cut-short`). A closed path with one corner only (one run meeting itself) stays
+  refused too.
+- **Docs nit.** The PF3072/PF3073 section now says a wall the cuts take whole next to an arc piece is still
+  `CornerWallLost`, and no union raises it.
+- **Tests.** New scx-make `sweep::a_closed_path_with_corners_and_a_bend_past_its_centre_is_swept_in_smooth_runs`:
+  the review's path from every piece's start and from the middle of a side (22 sweeps, both directions), exact
+  volume `(46 x 26 - (1 - pi/4) 25) - 34 x 14` and Full clean, no caps. New
+  `sweep::a_closed_path_with_a_bend_past_its_centre_next_to_a_corner_is_refused` (the D, 4 starts). No test
+  removed. Not committed, checked once: the same path with a bar 1.5 (not reached) builds exact from all 5 starts.
+- **Pin** (SolidCraft's `kernel-solidcore` `sweep`, release): the rectangle from the sharp corner and from the
+  bend 714.634954 (truth); the D 32.684 (wrong, docs/12).
+- **Cost** (instructions:u, one pinned core, best of 3, op alone = run less load-only run; scx with debug
+  assertions off, on one server; the pin release on the main box, cpu_core + cpu_atom). M = millions.
+
+  | case | main (61c5904a) | base (77103b41) | branch | pin |
+  |---|---|---|---|---|
+  | rectangle, start at a sharp corner | 0.9 (refused TightArc) | 64.6 (wrong body) | 98.5 | 485.8 |
+  | rectangle, start at the bend | 0.1 (refused TightArc) | 60.9 (invalid body) | 98.4 | 468.5 |
+
+  The branch cuts and unites at every corner (3 more cuts and unions than the by-sides route), +52% over the
+  base's wrong bodies, about 0.2x the pin.
+- sampled: none. retries: none. slow-downs: the two cases above (wrong body -> correct, +52%); every closed
+  region sweep with two or more corners now runs `bent::reached` once more up front in `cornered::takes_region`
+  (one station per arc piece; not measured: no case-cost per slice, 12-06). solidcore bugs:
+  `sweep-bend-at-corner-cut-short` (new). pin-shape: every corner of such a path is cut (SolidCraft's smooth
+  runs); the scx-idiom alternative keeps line-line corners as closed-form mitres inside a run and cuts only
+  enough corners that no run meets itself, which would save about one cut and union per line-line corner.
+  Ledger: no pin function (SolidCraft's `sweep_from_start`/`cornered`/`swept_run` are not in the ledger).
