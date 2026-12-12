@@ -93724,6 +93724,32 @@ a point and a first jet each), measured above. sampled: rim_curves.rs `Pair::str
 lands on every crossing rim stretch standing off its wall at all (y+-1e-7 band, PF3007's x moves); proof owed: an enclosure of the signed separation across the side. pin-shape: none.
 solidcore bugs: none (the pin keeps no removed record). Not yet: the wedge opening at larger moves (slice 2).
 
+## PF3006 (wedge-open-5) slice 1b as built (12-06): the strip's width to second order at a tangent station
+
+**Change.** `scx_ssi` `general::rim_curves::Pair::strip` reads each station's width to second order where the walls'
+relative bend across the side is enclosed (new `bent`, coordinator 12-12 "PF3006 strip width at a tangent touch"):
+over the plane normal to the other wall's normal, the separation along the way into the own patch is at most
+`d - r x - kappa x^2 / 2`, `kappa` a lower bound of the difference of the two walls' height Hessians along the way in
+(`touch_end::height_hessian`, interval jets over balls about both feet that hold every point within twice the
+answer's reach, checked after). Where they bend together the width is the positive root
+`2d / (r + sqrt(r^2 + 2 kappa d))`; where they are proved to bend apart and do not close fast enough to meet in the
+ball, the root for the gap's other sign (a gap of a few evaluation roundings, ~1e-14 at the touch of seam 3, has no
+sign to trust). Where neither holds the first-order width (or the span cap) stays as before. Only a station wider by
+the first order than the widest so far is read again (the second order only narrows; same answer).
+
+**Numbers** (rod moved `y + 1e-7`, all ops): removed bounds seams 0: `3.5e-11 + 1.2e-11`, seam 1: `4.1e-11 + 5.8e-12`,
+seam 3: `1.1e-11 + 3.5e-11` (were `1.9e-5`/`6.3e-6`, the span cap at the touch station). The wedge is about `2e-13`;
+volumes unchanged (dv `1.15e-10`, the quadrature baseline). Width stays sampled at 65 stations and the gap and rate
+are read, not enclosed: `Owed::RimStripWidth` stays.
+
+**Cost** (instructions:u, one pinned core, test profile, best of 3; the y+1e-7 test, 9 ops):
+main 1786dac06b `1.00896e11` -> branch `1.01727e11` (+0.82%, ~9e7 per op). Before the "widest so far" skip it was
++3.9%. Pin not measured (time box; the pin keeps no removed record, so this work has no pin twin).
+
+Tests: `rod_into_thread::a_rod_moved_up_along_the_rim_reads_its_proven_stretch` bound check tightened from `<= 1e-4`
+to `<= 1e-10`. None removed. retries: none. slow-downs: +0.82% on the y+1e-7 ops (four interval Hessians per
+re-read station), `// perf:` comment at the site. sampled: unchanged (`Owed::RimStripWidth`, same
+sites). pin-shape: none. solidcore bugs: none.
 
 ## PF3298 as built (12-12, helix-coil-1)
 
