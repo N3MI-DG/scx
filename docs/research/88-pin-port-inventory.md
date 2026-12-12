@@ -97677,6 +97677,67 @@ the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
+
+## PF3513 as built (12-06, area-wind-zone-1): the winding route names the planes it joins
+
+The winding route (`scx-offset` `planar::planar_offset`) joins planes, corners and loop points
+within the zone (`<=`). A step's tread raised one zone past its top (`step_landing`
+`a_step_left_under_the_zone_is_gone_with_a_warning`, `k = -1`; also `ec3_matrix`
+`past_an_edges_end_shell_offset_sweep`, `end 0.00001 offset`) went to it after the face-by-face
+join refused the crossed riser, and its plane dedup (`Builder::plane`) read the tread's moved
+plane and the top one zone apart as one: 6 faces, the riser left gone, the volume off by its
+area times the zone, with no warning and no record.
+
+Strict coincidence (`gap + told < zone`, as the landing in `passes` reads it) was built first
+and dropped. It kept the two planes apart and assembled the right 8 faces, but `Draft::finish`
+refuses the riser's edges (`EdgeTooShort`: the computed length is 9.99999999962e-6 and a body
+holds no edge at or under its zone reach, `scx-brep` `check::geometry::edge_check`, the pin's
+Edge 7). So a step exactly one zone tall cannot be held by a body at all, and the strict rule
+turned both cells from built to refused (`TopologyChanges`) with no other change in any test.
+
+Built instead: the join stays (`<=` the zone, unchanged), and the route says so. A plane
+joined to another farther apart than the rounding of the raw offset's copies (`told`, the
+`rounding_of_copies` of the largest coordinate it can reach: the body's, moved by the largest
+distance asked) is a join the inputs tell apart. `Builder::plane` and `Soup::groups` keep the
+largest such gap per plane. For each joined plane that has result faces, the route returns:
+- a `FeatureRemoved { Collapsed }` warning on every face and step edge whose polygons lie on
+  it;
+- one `Removed { Collapsed }` record on the body. Its area is the sum of the fan-triangle
+  areas of the plane's polygons, rounded up. That bounds the result's faces on the plane,
+  because the winding just below the plane, less the winding just above it, is theirs. Its
+  bound is that area times (gap + told).
+
+`noted` makes one extra edit that touches no entity, as `passes::stepped` does. `resolve` puts
+the warnings in the report. No tolerance or decision changed.
+
+Census (side channel, not committed: every winding-route entry and every join of planes past
+`told`, over `scx-offset`, `scx-make` and `t_rig`): `scx-offset` 306 entries, 2 joins past
+`told` (the two cells above, gap 9.99999999962e-6 each), none silent between 0 and `told`;
+`scx-make` never enters the route; `t_rig` 6 entries, no join. All 886 `scx-offset`, 1717
+`scx-make` and 11 `t_rig` tests pass. No case moves from built to refused: the two cells keep
+their 6-face bodies, now named and recorded.
+
+Pin: the pin refuses `k = -1` and `k = -1.5` (`OffsetRefused Unsound { Check failures 2 }`,
+probe `offset_faces` on the same L-section).
+
+Cost (instructions:u, one pinned core, best of 3, the op less a load-only run; scx in the
+test profile, debug assertions on, main a03acce04 vs branch; the pin in release):
+| case | main | branch | pin |
+|---|---|---|---|
+| `k = -1` (joined, recorded) | 3.957M | 3.966M (+0.22%) | refuses at 826.3M |
+| `k = -1.5` (8 faces, no join) | 5.358M | 5.341M (-0.3%, noise) | refuses |
+
+Tests: `step_landing::a_step_left_under_the_zone_is_gone_with_a_warning` re-expected at
+`k = -1`: 6 faces as before, now `FeatureRemoved` on the tread and the top, one `Collapsed`
+record whose bound holds the volume moved (100 mm^2 x zone). Removed: none. No pin test (the
+route is scx's own; the pin refuses the case).
+
+retries: none. slow-downs: `k = -1` +0.22% (the extra record edit, `// perf:` at `noted`);
+elsewhere one scan of the body's vertices per route entry (`told`), not measurable on
+`k = -1.5`. sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses).
+Open (for review): a step exactly the zone tall is removed here, against the letter of 12-10
+(e), because `scx-brep` holds no edge at or under the zone. Whether a body should hold an edge
+exactly the zone long (edge_check's `<=`) is a kernel-wide question, not this route's.
 ## PF3423 + PF3424 as built (12-06, check-gaps-1): PF3082's sweep settles Full-clean
 
 **PF3423.** `scx-check` `Pair::piece`: a traced branch's piece is also bounded by its one-sided
