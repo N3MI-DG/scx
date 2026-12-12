@@ -753,7 +753,8 @@ fn a_profile_past_the_axis_of_a_bend_at_an_end_of_the_path_sweeps_by_sides() {
 ///
 /// Each is clean, with both caps named; the bends' walls are named on each piece. A U, a
 /// stretch of 10 on each side of the half turn, overlaps itself: the second stretch buries a
-/// wall of the first whole, which no face can name, so it is refused by name.
+/// wall of the first whole, which no face can name, so it is refused by name (an open path's
+/// unions are strict, sweep-review-4 (b)).
 #[test]
 fn two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides() {
     let quarter = |centre: Point3, axis: UnitVec3, start: Point3| Piece::Arc {
@@ -887,8 +888,11 @@ fn refuses_a_tight_arc() {
 }
 
 #[test]
-fn refuses_mitres_that_meet() {
+fn mitres_that_meet_unite_the_runs() {
     // A U: the middle piece's mitres lean towards each other, 1 each for a 2-wide square.
+    // At 1.5 wide they meet inside the section: the runs are cut at the corners and united
+    // (PF3073, SolidCraft's `cornered`), the U's legs overlapping into the 3.5 x 11 block 2
+    // deep.
     let u = |w: f64| {
         polyline(&[
             Point3::ORIGIN,
@@ -897,11 +901,10 @@ fn refuses_mitres_that_meet() {
             p3(w, 0.0, 0.0),
         ])
     };
-    let e = refusal(&[square(2.0)], &plain(), &u(1.5));
-    assert!(
-        matches!(e, MakeError::Refused(Refusal::MitresMeet { piece: 1 })),
-        "{e:?}"
-    );
+    let (b, faces) = make(&[square(2.0)], &u(1.5));
+    assert_full(&b, "U 1.5");
+    assert_volume(&b, 3.5 * 11.0 * 2.0, "U 1.5");
+    assert_eq!(faces.walls.len(), 3, "U 1.5");
     let (b, _) = make(&[square(2.0)], &u(2.5));
     assert_closed(&b, 2, 2);
     assert_mass(&b, tube(4.0, 8.0, 22.5, true), "U");
@@ -1562,9 +1565,11 @@ fn a_closed_sweep_whose_inner_edge_lies_on_the_corner_centres_is_a_solid() {
 }
 
 /// Narrower bars keep clear of the centres and build as before; a wider one passes them and
-/// is refused by name.
+/// is swept by sides at each corner (PF3072, SolidCraft's `swept_run`, #12126): the frame
+/// between the outward offset, corners of radius `2 + w`, and the inward one, sharp
+/// (solidcore's own `sweep_placed` refuses it, #25232; SolidCraft builds it).
 #[test]
-fn a_bar_short_of_the_corner_centres_builds_and_one_past_them_is_refused() {
+fn a_bar_short_of_the_corner_centres_builds_and_one_past_them_is_swept_by_sides() {
     let pieces = rounded_rectangle(40.0, 20.0, 2.0);
     let length = rounded_rectangle_length(40.0, 20.0, 2.0);
     let (b, _) = make(&[across(1.9, 1.0)], &pieces);
@@ -1574,11 +1579,11 @@ fn a_bar_short_of_the_corner_centres_builds_and_one_past_them_is_refused() {
     let (b, _) = make(&[across(w, 1.0)], &pieces);
     assert_closed(&b, 0, 2);
     assert_volume(&b, 2.0 * w * length, "w 2 - 1e-6");
-    let e = refusal(&[across(2.1, 1.0)], &plain(), &pieces);
-    assert!(
-        matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
-        "{e:?}"
-    );
+    let w = 2.1;
+    let (b, _) = make(&[across(w, 1.0)], &pieces);
+    assert_full(&b, "w 2.1");
+    let outer = (40.0 + 2.0 * w) * (20.0 + 2.0 * w) - (4.0 - PI) * (2.0 + w) * (2.0 + w);
+    assert_volume(&b, outer - (40.0 - 2.0 * w) * (20.0 - 2.0 * w), "w 2.1");
 }
 
 /// The bar's half width equal to the corner radius, for radii 0.5, 1, 3 and 5: Pappus's
@@ -2340,6 +2345,474 @@ fn a_tip_past_a_lone_bends_axis_its_crossings_one_place_is_recorded() {
             (mass.volume - want).abs() <= mass.error.volume + 1e-12,
             "{what}: {} vs {want}",
             mass.volume
+        );
+    }
+}
+
+/// The 40 x 20 rectangle `x` in `[0, 40]`, `z` in `[0, 20]`, only its corner at `(40, 20)`
+/// rounded to radius 2, from the origin heading `+z`.
+fn one_round_corner() -> Vec<Piece> {
+    vec![
+        line(Point3::ORIGIN, p3(0.0, 0.0, 20.0)),
+        line(p3(0.0, 0.0, 20.0), p3(38.0, 0.0, 20.0)),
+        corner(p3(38.0, 0.0, 18.0), p3(38.0, 0.0, 20.0)),
+        line(p3(40.0, 0.0, 18.0), p3(40.0, 0.0, 0.0)),
+        line(p3(40.0, 0.0, 0.0), Point3::ORIGIN),
+    ]
+}
+
+/// `pieces` run the other way (lines and arcs).
+fn reversed(pieces: &[Piece]) -> Vec<Piece> {
+    pieces
+        .iter()
+        .rev()
+        .map(|p| match *p {
+            Piece::Line { from, to } => line(to, from),
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => {
+                let (v, a) = (start - centre, axis.as_vec());
+                let (c, s) = (fmath::cos(angle), fmath::sin(angle));
+                let end = centre + (v * c + a.cross(v) * s + a * (a.dot(v) * (1.0 - c)));
+                Piece::Arc {
+                    centre,
+                    axis: unit(-a.x, -a.y, -a.z),
+                    start: end,
+                    angle,
+                }
+            }
+            Piece::Helix { .. } => unreachable!("lines and arcs"),
+        })
+        .collect()
+}
+
+/// The frame at the start of `pieces`, along the path there, its `y` axis `+y`: the bar
+/// [`across`] lies in the path's plane `y = 0`, its thickness along `+y`, from any start.
+fn at_start(pieces: &[Piece]) -> Frame {
+    let t = pieces[0].tangents().unwrap().0.as_vec();
+    let start = match pieces[0] {
+        Piece::Line { from, .. } => from,
+        Piece::Arc { start, .. } | Piece::Helix { start, .. } => start,
+    };
+    Frame::new(start, t, Vec3::new(0.0, 1.0, 0.0).cross(t)).unwrap()
+}
+
+/// sweep-review-2 F1 and F2 (PF3072): a bar 3 each side round [`one_round_corner`] reaches
+/// past its one bend's centre. A closed path with corners is swept in its smooth runs, cut at
+/// every corner and united (SolidCraft's `sweep_from_start` then `cornered`), the run holding
+/// the bend swept by sides (its `swept_run`). The frame between the outward offset, its
+/// rounded corner of radius 5, and the inward one, sharp: exact and Full-clean from every
+/// start (each piece's, and the middle of the left side, which closes smoothly) and both
+/// ways round. Before, a start at a sharp corner lost the closing corner's mitre (a 3 x 3
+/// notch, 705.635) and a start at the bend crossed its faces (715.635).
+#[test]
+fn a_closed_path_with_corners_and_a_bend_past_its_centre_is_swept_in_smooth_runs() {
+    let w = 3.0_f64;
+    let want = (40.0 + 2.0 * w) * (20.0 + 2.0 * w)
+        - (1.0 - PI / 4.0) * (2.0 + w) * (2.0 + w)
+        - (40.0 - 2.0 * w) * (20.0 - 2.0 * w);
+    let mut midline = one_round_corner();
+    midline[0] = line(p3(0.0, 0.0, 10.0), p3(0.0, 0.0, 20.0));
+    midline.push(line(Point3::ORIGIN, p3(0.0, 0.0, 10.0)));
+    for (round, way) in [
+        (one_round_corner(), "forward"),
+        (reversed(&one_round_corner()), "reversed"),
+        (midline.clone(), "split side, forward"),
+        (reversed(&midline), "split side, reversed"),
+    ] {
+        for k in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(k);
+            let what = format!("{way}, from piece {k}");
+            let m = sweep(
+                &region(&[across(w, 1.0)]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
+            assert_volume(&m.body, want, &what);
+            assert_full(&m.body, &what);
+            assert!(m.faces.start.is_empty() && m.faces.end.is_empty(), "{what}");
+            assert_eq!(m.faces.walls.len(), pieces.len(), "{what}");
+        }
+    }
+}
+
+/// The semicircle of radius 2 about `(2, 0, 0)` from the origin to `(4, 0, 0)` on legs of
+/// `legs` down, closed by `base` (the points after `(4, 0, -legs)` back to `(0, 0, -legs)`):
+/// the D with legs (sweep-review-2 F3). No legs and the straight base: the D (PF3357).
+fn d_with_legs(legs: f64, base: &[Point3]) -> Vec<Piece> {
+    let semi = Piece::Arc {
+        centre: p3(2.0, 0.0, 0.0),
+        axis: unit(0.0, 1.0, 0.0),
+        start: Point3::ORIGIN,
+        angle: PI,
+    };
+    let (foot_l, foot_r) = (p3(0.0, 0.0, -legs), p3(4.0, 0.0, -legs));
+    let mut pieces = Vec::new();
+    if legs > 0.0 {
+        pieces.push(line(foot_l, Point3::ORIGIN));
+    }
+    pieces.push(semi);
+    if legs > 0.0 {
+        pieces.push(line(p3(4.0, 0.0, 0.0), foot_r));
+    }
+    let mut at = foot_r;
+    for &b in base.iter().chain(core::iter::once(&foot_l)) {
+        pieces.push(line(at, b));
+        at = b;
+    }
+    pieces
+}
+
+/// sweep-review-2 F3 and PF3357: a bar `w` each side (past the bend's centre, `w > 2`) round
+/// a closed path whose smooth run holding the bend starts and ends at the two corners of
+/// one short piece whose mitres meet inside the section (the base, 4 long, PF3073). The
+/// body is the path's convex outline offset `w` with mitred corners, filled: `A + w P + w^2
+/// (pi / 2 + sum tan(turn / 2))` over the corners (`A`, `P` the outline's area and
+/// perimeter, the bend turning half way). Exact, one shell and Full-clean from every start
+/// and both ways round. Before, each run's mitre cutter at one corner took what the run
+/// sweeps by the other corner (20.276 short at w 3 for any legs; SolidCraft builds the D
+/// 32.684 against 69.270, docs/12 `sweep-bend-at-corner-cut-short`).
+#[test]
+fn a_closed_path_whose_bend_run_ends_at_both_corners_of_a_short_piece_is_filled() {
+    /// (name, path, sum of tan(turn / 2) at the corners, area, perimeter, bars)
+    type Case = (String, Vec<Piece>, f64, f64, f64, Vec<f64>);
+    let root2 = (2.0_f64).sqrt();
+    let cases: Vec<Case> = {
+        let mut v = Vec::new();
+        for legs in [0.0_f64, 1.0, 6.0] {
+            v.push((
+                format!("legs {legs}"),
+                d_with_legs(legs, &[]),
+                2.0,
+                2.0 * PI + 4.0 * legs,
+                2.0 * PI + 2.0 * legs + 4.0,
+                if legs == 0.0 {
+                    vec![3.0]
+                } else {
+                    vec![2.1, 3.0]
+                },
+            ));
+        }
+        // the V base: (4, -6) to (2, -8) to (0, -6), corners turning 45, 90 and 45 degrees
+        v.push((
+            "V base".into(),
+            d_with_legs(6.0, &[p3(2.0, 0.0, -8.0)]),
+            // tan(pi / 8) = sqrt 2 - 1
+            2.0 * (root2 - 1.0) + 1.0,
+            2.0 * PI + 24.0 + 4.0,
+            2.0 * PI + 12.0 + 4.0 * root2,
+            vec![3.0],
+        ));
+        v
+    };
+    for (name, d, tans, area, perimeter, ws) in cases {
+        for w in ws {
+            let want = area + w * perimeter + w * w * (PI / 2.0 + tans);
+            for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+                for k in 0..round.len() {
+                    let mut pieces = round.clone();
+                    pieces.rotate_left(k);
+                    let what = format!("{name}, bar {w}, {way}, from piece {k}");
+                    let m = sweep(
+                        &region(&[across(w, 1.0)]),
+                        &at_start(&pieces),
+                        &path(&pieces),
+                        &PLAIN,
+                        &mut PlainCx::new().cx(&doc()),
+                    )
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_volume(&m.body, want, &what);
+                    assert_full(&m.body, &what);
+                    // one solid: its shell and the outside's
+                    assert_eq!(m.body.shells().len(), 2, "{what}");
+                    assert!(m.faces.start.is_empty() && m.faces.end.is_empty(), "{what}");
+                    assert_eq!(m.faces.walls.len(), pieces.len(), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// The same D on legs 6 with a bar wider than its base each side (4.1, 4.5): the two leads
+/// of the bend's run come side by side under the base, each cutter reaching the other's
+/// outer corner, which no other run holds. Refused [`Refusal::TightArc`] at the bend, decided
+/// before anything is cut (a body would come out short).
+#[test]
+fn a_bend_run_whose_leads_would_cut_each_others_corners_is_refused() {
+    let d = d_with_legs(6.0, &[]);
+    for w in [4.1, 4.5] {
+        for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+            for k in 0..round.len() {
+                let mut pieces = round.clone();
+                pieces.rotate_left(k);
+                let e = refusal(&[across(w, 1.0)], &at_start(&pieces), &pieces);
+                assert!(
+                    matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
+                    "bar {w}, {way}, from piece {k}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
+/// PF3357's rule on a quarter-circle sector (radius 5, three right corners, every side short
+/// for its mitres), a bar past the arc's centre each side (5.5, 6): the sector's outline
+/// offset with mitred corners, filled, exact and Full-clean from every start both ways.
+#[test]
+fn a_sector_with_a_bend_past_its_centre_between_corners_is_filled() {
+    let quarter = Piece::Arc {
+        centre: Point3::ORIGIN,
+        axis: unit(0.0, -1.0, 0.0),
+        start: p3(5.0, 0.0, 0.0),
+        angle: FRAC_PI_2,
+    };
+    let d = vec![
+        line(Point3::ORIGIN, p3(5.0, 0.0, 0.0)),
+        quarter,
+        line(p3(0.0, 0.0, 5.0), Point3::ORIGIN),
+    ];
+    for w in [5.5_f64, 6.0] {
+        let want = 25.0 * PI / 4.0 + w * (10.0 + 2.5 * PI) + w * w * (3.0 + PI / 4.0);
+        for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+            for k in 0..round.len() {
+                let mut pieces = round.clone();
+                pieces.rotate_left(k);
+                let what = format!("bar {w}, {way}, from piece {k}");
+                let m = sweep(
+                    &region(&[across(w, 1.0)]),
+                    &at_start(&pieces),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_volume(&m.body, want, &what);
+                assert_full(&m.body, &what);
+                assert_eq!(m.body.shells().len(), 2, "{what}");
+            }
+        }
+    }
+}
+
+/// sweep-review-3 F2: a closed path started in the middle of a line is split there with no
+/// corner, and the split is no end of the line: the slab 10 x 4 with its two top corners
+/// rounded to radius 1.5, a bar 1.5 each side, from the middle of its left side either way
+/// round. Its left side (2.5 long, its mitre at the sharp corner 1.5 along it) keeps room
+/// between its mitres, so no corner of it is cut, and the walls refuse the half next to the
+/// sharp corner (1.25 long) [`Refusal::MitresMeet`], as before. Before, that half was counted
+/// a line whose mitres meet (PF3073), and the cut runs came out 16.0 short of the 80.137.
+#[test]
+fn a_closed_path_split_mid_line_has_no_corner_at_the_split() {
+    let slab = vec![
+        line(p3(0.0, 0.0, 1.25), p3(0.0, 0.0, 2.5)),
+        corner(p3(1.5, 0.0, 2.5), p3(0.0, 0.0, 2.5)),
+        line(p3(1.5, 0.0, 4.0), p3(8.5, 0.0, 4.0)),
+        corner(p3(8.5, 0.0, 2.5), p3(8.5, 0.0, 4.0)),
+        line(p3(10.0, 0.0, 2.5), p3(10.0, 0.0, 0.0)),
+        line(p3(10.0, 0.0, 0.0), Point3::ORIGIN),
+        line(Point3::ORIGIN, p3(0.0, 0.0, 1.25)),
+    ];
+    for (pieces, way) in [(slab.clone(), "forward"), (reversed(&slab), "reversed")] {
+        let e = refusal(&[across(1.5, 1.0)], &at_start(&pieces), &pieces);
+        assert!(
+            matches!(e, MakeError::Refused(Refusal::MitresMeet { .. })),
+            "{way}: {e:?}"
+        );
+    }
+}
+
+/// sweep-review-3 F1: the D on unequal legs, 1 and 5, closed by the slanted base from
+/// `(4, -5)` to `(0, -1)` (corners turning 135 and 45 degrees), a bar past the bend's centre
+/// (2.5, 3, 4 each side). The short leg's lead, cut back to its mitre, would reach across the
+/// long leg's foot, which only the bend's run holds: refused [`Refusal::TightArc`] at the
+/// bend, decided before anything is cut, from every start both ways. Before, the body came
+/// out short (110.743 against 111.696 at bar 3).
+#[test]
+fn a_bend_run_whose_lead_would_cut_its_own_other_leg_is_refused() {
+    let mut d = d_with_legs(1.0, &[]);
+    // the right leg 5 long, the base slanted back to the left leg's foot
+    d[2] = line(p3(4.0, 0.0, 0.0), p3(4.0, 0.0, -5.0));
+    d[3] = line(p3(4.0, 0.0, -5.0), p3(0.0, 0.0, -1.0));
+    for w in [2.5, 3.0, 4.0] {
+        for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+            for k in 0..round.len() {
+                let mut pieces = round.clone();
+                pieces.rotate_left(k);
+                let e = refusal(&[across(w, 1.0)], &at_start(&pieces), &pieces);
+                assert!(
+                    matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
+                    "bar {w}, {way}, from piece {k}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
+/// sweep-review-3 F3: the circular segment, an arc of radius 3 turning 120 degrees closed by
+/// its chord, a bar 3 each side (its inner edge on the arc's axis). The chord's mitres meet
+/// inside the section (PF3073), and the corner boxes take most of the arc's run, which the
+/// chord's run does not hold: the union came apart in two solids (46.497 against the filled
+/// 80.567), refused [`Unsupported::CornerWallLost`] at the chord. The inner edge on the axis
+/// is now refused before any run is built (sweep-review-5 FIX 1):
+/// [`Refusal::TightArc`] at the arc, from every start both ways.
+#[test]
+fn a_segment_whose_runs_unite_in_two_solids_is_refused() {
+    let r = 3.0_f64;
+    let phi = 2.0 * PI / 3.0;
+    // about +y: (x, z) turned by -phi from (r, 0)
+    let end = p3(r * fmath::cos(phi), 0.0, r * fmath::sin(phi));
+    let segment = vec![
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, -1.0, 0.0),
+            start: p3(r, 0.0, 0.0),
+            angle: phi,
+        },
+        line(end, p3(r, 0.0, 0.0)),
+    ];
+    for (round, way) in [
+        (segment.clone(), "forward"),
+        (reversed(&segment), "reversed"),
+    ] {
+        for k in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(k);
+            let e = refusal(&[across(3.0, 1.0)], &at_start(&pieces), &pieces);
+            assert!(
+                matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
+                "{way}, from piece {k}: {e:?}"
+            );
+        }
+    }
+}
+
+/// The closed polygon through `v` (points `(x, z)` of the plane `y = 0`) with its corner at
+/// each `v[i]` rounded to radius `r[i]` (0 sharp), from vertex 0's way out.
+fn filleted(v: &[[f64; 2]], r: &[f64]) -> Vec<Piece> {
+    let n = v.len();
+    let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let unit2 = |a: [f64; 2]| {
+        let l = fmath::hypot(a[0], a[1]);
+        [a[0] / l, a[1] / l]
+    };
+    let at = |a: [f64; 2]| p3(a[0], 0.0, a[1]);
+    // by vertex: where the path comes in and goes out, and the rounding arc
+    let mut ends = Vec::with_capacity(n);
+    for i in 0..n {
+        let d1 = unit2(sub(v[i], v[(i + n - 1) % n]));
+        let d2 = unit2(sub(v[(i + 1) % n], v[i]));
+        if r[i] == 0.0 {
+            ends.push((v[i], v[i], None));
+            continue;
+        }
+        let phi = fmath::acos((d1[0] * d2[0] + d1[1] * d2[1]).clamp(-1.0, 1.0));
+        let t = r[i] * fmath::tan(0.5 * phi);
+        let t1 = [v[i][0] - d1[0] * t, v[i][1] - d1[1] * t];
+        let t2 = [v[i][0] + d2[0] * t, v[i][1] + d2[1] * t];
+        let s = (d1[0] * d2[1] - d1[1] * d2[0]).signum();
+        let c = [t1[0] - d1[1] * s * r[i], t1[1] + d1[0] * s * r[i]];
+        // turning from d1 to d2 counter-clockwise in (x, z) is a negative turn about +y
+        let arc = Piece::Arc {
+            centre: at(c),
+            axis: unit(0.0, -s, 0.0),
+            start: at(t1),
+            angle: phi,
+        };
+        ends.push((t1, t2, Some(arc)));
+    }
+    let mut out = Vec::new();
+    for i in 0..n {
+        let (_, from, _) = ends[i];
+        let (to, _, arc) = ends[(i + 1) % n];
+        if (from[0] - to[0]).abs() + (from[1] - to[1]).abs() > 1e-12 {
+            out.push(line(at(from), at(to)));
+        }
+        out.extend(arc);
+    }
+    out
+}
+
+/// sweep-review-5 FIX 1: a bar reaching to within the corner band of a bend's axis (2 each
+/// side, and 1e-6 either way, under the D's half turn of radius 2), round the D on legs 1 run
+/// forward and the V base run back from its second piece, whose legs' mitres meet: the runs
+/// that cut and unite the path do not turn an edge on the axis in place (the walls' horn
+/// bend), and built it as a degenerate torus (a `Defect`, where main refused `MitresMeet`).
+/// Refused [`Refusal::TightArc`] at the bend, up front. (The D on no legs, cut only at its
+/// corners next to the arc, is PF3537's, still main's `Defect`.)
+#[test]
+fn a_bar_reaching_to_a_bends_axis_round_a_closed_path_is_refused() {
+    let v = reversed(&d_with_legs(6.0, &[p3(2.0, 0.0, -8.0)]));
+    let v = [&v[1..], &v[..1]].concat();
+    for (what, pieces) in [
+        ("D legs 1, forward", d_with_legs(1.0, &[])),
+        ("V base, reversed from piece 1", v),
+    ] {
+        for w in [2.0 - 1e-6, 2.0, 2.0 + 1e-6] {
+            let e = refusal(&[across(w, 1.0)], &at_start(&pieces), &pieces);
+            assert!(
+                matches!(e, MakeError::Refused(Refusal::TightArc { radius, .. }) if (radius - 2.0).abs() < 1e-12),
+                "{what}, bar {w}: {e:?}"
+            );
+        }
+    }
+}
+
+/// sweep-review-4 FIX 1 and 2: the routes that sweep a closed path past a bend's centre in
+/// smooth runs (PF3072) or cut a line whose mitres meet (PF3073) take only a section mirrored
+/// about the path with no hole (the notch and cavity semantics are PF3469's). Each of these
+/// came out off the swept set on those routes and is refused as before: the L (concave corner
+/// rounded 1, a convex one 2) and the 40 x 20 rectangle with one corner rounded 2 under a bar
+/// lying to one side of the path; the D on legs 1 and the triangle with one tip rounded 2
+/// under a bar 3 each side holed off its middle, both run the other way (the D's came out
+/// with Full findings in 4 shells).
+#[test]
+fn an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused() {
+    let bar = |a0: f64, a1: f64| polygon(&[[a0, 0.0], [a1, 0.0], [a1, 1.0], [a0, 1.0]]);
+    let holed = vec![
+        bar(-3.0, 3.0),
+        polygon(&[[-1.5, 0.3], [-1.5, 0.7], [0.6, 0.7], [0.6, 0.3]]),
+    ];
+    let l = filleted(
+        &[
+            [0.0, 0.0],
+            [0.0, 12.0],
+            [5.0, 12.0],
+            [5.0, 5.0],
+            [12.0, 5.0],
+            [12.0, 0.0],
+        ],
+        &[0.0, 2.0, 0.0, 1.0, 0.0, 0.0],
+    );
+    let tri = filleted(&[[0.0, 0.0], [5.0, 8.66], [10.0, 0.0]], &[0.0, 2.0, 0.0]);
+    for (what, loops, pieces) in [
+        ("L, bar [1.35, 4.5]", vec![bar(1.35, 4.5)], l),
+        (
+            "one round corner, bar [0.75, 2.5]",
+            vec![bar(0.75, 2.5)],
+            one_round_corner(),
+        ),
+        (
+            "D legs 1 reversed, holed",
+            holed.clone(),
+            reversed(&d_with_legs(1.0, &[])),
+        ),
+        ("rounded tip reversed, holed", holed, reversed(&tri)),
+    ] {
+        let e = refusal(&loops, &at_start(&pieces), &pieces);
+        assert!(
+            matches!(
+                e,
+                MakeError::Refused(Refusal::TightArc { .. } | Refusal::MitresMeet { .. })
+                    | MakeError::Unsupported(Unsupported::CornerWallLost { .. })
+            ),
+            "{what}: {e:?}"
         );
     }
 }

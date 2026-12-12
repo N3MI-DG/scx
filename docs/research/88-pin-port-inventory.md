@@ -97483,6 +97483,317 @@ retries: none. slow-downs: none (no code); the new tests add about 30 s of test 
 sweep 17 s). sampled: none. pin-shape: none. solidcore bugs: the pin refuses or is invalid on the six
 calls above, where truth is the closed form; not catalogued (scx builds them).
 
+
+
+## PF3072 and PF3073 as built (12-06, area-sweep-reach-1): sweeps whose profile reaches past a bend's centre round a closed path, and lines whose mitres meet
+
+- **PF3072 (closed paths by sides).** `sweep::bent::takes` (KC-1, the by-sides route) now takes a closed path
+  of lines and arcs too. Each reached bend must be smooth at both ends. Round a closed path the start is a joint
+  like any other: a bend there needs the path to close smoothly (the walls' `G1_TANGENTS` rule, new
+  `bent::closing_smooth`), and a path with a reached bend on each side of its start is left to the walls (its
+  sides would meet across the start as two turns about one axis). `bent::plain` sweeps the stretches as before.
+  The stretch from the start and the one into it meet face to face on the start plane, so their caps there are
+  no faces of the sweep (`SweepFaces::start`/`end` empty, as for every closed sweep). The sides of a bend the
+  path starts with join the last group (SolidCraft's `swept_run`: "the last, round a closed route"). The union
+  fills what the sides meet round. A wall the union leaves no face of (the bar's inner wall once the sides
+  meet) is now `Wall::Buried` (new `cornered::united`, used by `cornered::unite`) instead of
+  `Unsupported::CornerWallLost`. A split wall with one part left is that part's `Wall::Face`. The
+  line-then-bend case (a bend at the path's end) already built on lone-bend-3's tip.
+- **PF3073 (mitres that meet).** The walls refuse a line too short for its two mitres (`Refusal::MitresMeet`).
+  That test is now one helper, `walls::line_room`, used by `walls::build` as before, and by the new
+  `walls::mitres_meet`, which gives, for each piece, whether the profile's outer loop placed at the piece's
+  start (the station's rigid placement) leaves no room between the piece's mitre planes, the closing corner
+  included. `cornered::cuts` cuts the corners of such a line as it cuts a corner next to an arc piece;
+  `cornered::takes_region` (used by `ends::plain`) decides it up front. The cut runs are united as SolidCraft's
+  `cornered` unites them. A wall the cuts take whole on such a line lies past both mitre planes, inside the
+  neighbouring runs, and is `Wall::Buried`. Next to an arc piece a wall the cuts take whole is still
+  `CornerWallLost`; no union raises it any more (`cornered::unite` carries every wall through `united`, a
+  wall it leaves no face of `Buried`). Sheets (`sweep_open`) are unchanged (`cornered::takes`, no reach test).
+- **Pin.** SolidCraft's `kernel-solidcore` `smlib_sweeps::swept_run` (bends by sides, closed route) and
+  `cornered` (runs, leads, mitre cutter boxes, `joined_runs`), #12126. solidcore's own `sweep_placed` refuses
+  these (`SM_ERR_AXIS_INSIDE_FACE` 1025; solidcore-ops `an_upright_section_reaching_past_a_closed_paths_corner_centres_is_refused`,
+  #25232). A pin probe on SolidCraft's `sweep` (release) builds every case to its truth: line then r1.5 bend
+  358.48451 (truth `320 + (pi/4) 3.5^2 4`); bar 5 in, rounded 40 square 1700.53096 (`2 (A(42,4) - 900)`); bar 25
+  in 3500.53096 (`2 A(42,4)`); sharp square, bar 25 in, 3528 (`2 * 42^2`); bar 2w x 1 round the 40 x 20 R2
+  rectangle, w 2.1: 489.57017, w 3: 698.53982 (outer offset with corners `2 + w` less the sharp inner one); the
+  2 x 2 U, 1.5 wide: 77 (`3.5 * 11 * 2`); the 6 x 6 U round two quarters: 835.61945 (`6 (100 + 12.5 pi)`). scx
+  gives the same, Full clean.
+- **Tests.** Un-ignored scx-paths `sc_b14::a_profile_past_the_centre_of_a_bend_sweeps_round_it`,
+  `a_sweep_round_a_closed_path_past_its_corners_keeps_its_hole`,
+  `a_sweep_round_a_closed_path_whose_sides_meet_comes_out_filled` (one flat face top and bottom) and
+  `a_sweep_round_a_sharp_closed_path_whose_sides_meet_comes_out_filled`. These are the ported SolidCraft
+  `issue_12126_tests.rs` tests. SolidCraft's history and union-count assertions are app-side and not ported.
+  `a_profile_reaching_far_from_where_it_starts_is_swept_whole_round_a_bend` and
+  `a_profile_touching_the_centre_of_a_bend_is_swept_whole` are already covered by scx-make
+  `sc_b33_make` and `sweep_horn`. Changed on purpose, because each case now builds to its truth:
+  - scx-make `sweep::refuses_mitres_that_meet` is renamed `mitres_that_meet_unite_the_runs`. The 1.5 U builds:
+    volume 77, Full clean, 3 walls.
+  - `sweep::a_bar_short_of_the_corner_centres_builds_and_one_past_them_is_refused` is renamed
+    `..._is_swept_by_sides`. w 2.1 builds: Full clean, volume as above.
+  - `sweep::two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides`: the U builds, Full clean, `6 (100 + 12.5
+    pi)`, a `Buried` wall named. It was `CornerWallLost` before.
+  - `sweep_collinear_upright::an_upright_section_reaching_past_a_closed_paths_corner_centres_is_refused` is
+    renamed `a_section_reaching_past_a_closed_paths_corner_centres_is_swept_by_sides`. w 2.1 and 3 build plain
+    and kept upright (+z, -z), volume to 1e-9. This was a solidcore refusal test; SolidCraft builds the case.
+
+  No test removed. The refusal checks that went (`MitresMeet{piece 1}` on the U, `TightArc{piece 1}` round the
+  closed rectangle, `CornerWallLost{piece 0}` on the U) are gone because those cases now build. Other
+  `MitresMeet`/`TightArc` refusals (open sheets, helices, shaped frames) stay.
+- **Cost** (instructions:u, one pinned core, best of 3, op alone; scx with debug assertions off; the pin is
+  SolidCraft's `sweep`, release). M = millions. main is the refusal before this change.
+
+  | case | main | branch (built) | pin (built) |
+  |---|---|---|---|
+  | line, then a r1.5 bend | 40.4 | 40.4 | 147.5 |
+  | bar 5 in | 0.10 | 238.2 | 4335.6 |
+  | bar 25 in | 0.10 | 263.5 | 5303.4 |
+  | sharp square, bar 25 | 0.07 | 67.2 | 305.8 |
+  | rectangle, w 2.1 | 0.10 | 224.0 | 3483.0 |
+  | rectangle, w 3 | 0.10 | 234.4 | 3547.3 |
+  | U, 1.5 | 0.06 | 36.6 | 995.2 |
+  | U round two bends | 54.1 (refused) | 54.1 | 379.0 |
+  | U, 2.5 (control) | 1.103 | 1.113 | 176.3 |
+
+  The control U, a path with corners that built before, costs 0.9% more: the up-front `mitres_meet` test
+  (`// perf:` none needed, it is one placement per piece). Paths with no corner and no reached bend are
+  unchanged. Every newly built case is well under the pin.
+- sampled: none. retries: none. slow-downs: +0.9% on cornered paths (the mitres test); newly built cases from
+  a cheap refusal (above). solidcore bugs: none (solidcore refuses; SolidCraft builds; scx builds the truth).
+  pin-shape: none. Ledger: no pin function (SolidCraft's `swept_run`/`cornered` are not in the ledger).
+
+## PF3072 review fixes (sweep-reach-2) as built (12-06): a closed path with corners and a reached bend goes in smooth runs
+
+- **What was wrong** (sweep-review-2 F1, F2). `sweep::bent::takes` took a closed path with a sharp corner and a
+  reached bend elsewhere. `bent::plain` swept the stretches at the start as open sub-paths, square-ended, so a
+  sharp closing corner lost its mitre (bar 3 each side round the 40 x 20 rectangle with one corner of radius 2,
+  from a sharp corner: 705.635 against 714.635, Full clean), and a stretch with corners meeting the bend at both
+  ends crossed its faces (from the bend: 715.635, FacesCross/LoopsCross).
+- **Fix, as SolidCraft.** SolidCraft's `sweep_from_start` cuts a path with more than one smooth run into its runs
+  (`smooth_runs`) and sweeps them by `cornered`, each run by `swept_run`. Now `bent::takes` takes a closed path
+  only with no corner at all (the closing joint smooth too). `cornered::bent_runs` decides up front, for a closed
+  region sweep with at least two corners (closing one counted) whose reached bends all join their neighbours
+  with no corner (`bent::reaches_between_smooth_joints`), to cut at every corner (`cuts(.., every)`); each run
+  that reaches a bend is swept by `bent::plain` (its leads are lines on its tangents), the rest by
+  `walls::built` as before; the sweep's basis is the bent runs' where they have one. `cornered::takes_region`
+  routes such a path there. Open paths are unchanged.
+- **Left refused on purpose.** A reached bend next to a corner (the D: semicircle r2 closed by its diameter, bar
+  3) stays `TightArc`: cut at its corners, the route gives SolidCraft's own 32.684 against the truth 69.270
+  (docs/12 `sweep-bend-at-corner-cut-short`). A closed path with one corner only (one run meeting itself) stays
+  refused too.
+- **Docs nit.** The PF3072/PF3073 section now says a wall the cuts take whole next to an arc piece is still
+  `CornerWallLost`, and no union raises it.
+- **Tests.** New scx-make `sweep::a_closed_path_with_corners_and_a_bend_past_its_centre_is_swept_in_smooth_runs`:
+  the review's path from every piece's start and from the middle of a side (22 sweeps, both directions), exact
+  volume `(46 x 26 - (1 - pi/4) 25) - 34 x 14` and Full clean, no caps. New
+  `sweep::a_closed_path_with_a_bend_past_its_centre_next_to_a_corner_is_refused` (the D, 4 starts). No test
+  removed. Not committed, checked once: the same path with a bar 1.5 (not reached) builds exact from all 5 starts.
+- **Pin** (SolidCraft's `kernel-solidcore` `sweep`, release): the rectangle from the sharp corner and from the
+  bend 714.634954 (truth); the D 32.684 (wrong, docs/12).
+- **Cost** (instructions:u, one pinned core, best of 3, op alone = run less load-only run; scx with debug
+  assertions off, on one server; the pin release on the main box, cpu_core + cpu_atom). M = millions.
+
+  | case | main (61c5904a) | base (77103b41) | branch | pin |
+  |---|---|---|---|---|
+  | rectangle, start at a sharp corner | 0.9 (refused TightArc) | 64.6 (wrong body) | 98.5 | 485.8 |
+  | rectangle, start at the bend | 0.1 (refused TightArc) | 60.9 (invalid body) | 98.4 | 468.5 |
+
+  The branch cuts and unites at every corner (3 more cuts and unions than the by-sides route), +52% over the
+  base's wrong bodies, about 0.2x the pin.
+- sampled: none. retries: none. slow-downs: the two cases above (wrong body -> correct, +52%); every closed
+  region sweep with two or more corners now runs `bent::reached` once more up front in `cornered::takes_region`
+  (one station per arc piece; not measured: no case-cost per slice, 12-06). solidcore bugs:
+  `sweep-bend-at-corner-cut-short` (new). pin-shape: every corner of such a path is cut (SolidCraft's smooth
+  runs); the scx-idiom alternative keeps line-line corners as closed-form mitres inside a run and cuts only
+  enough corners that no run meets itself, which would save about one cut and union per line-line corner.
+  Ledger: no pin function (SolidCraft's `sweep_from_start`/`cornered`/`swept_run` are not in the ledger).
+
+## sweep-review-2 F3 and PF3357 (sweep-reach-3) as built (12-06): a bend's run is cut by its leads' parts past the mitres
+
+- **What was wrong.** Round a closed path with corners whose smooth run through a reached bend ends at two corners
+  close together (the semicircle r 2 on legs closed by its 4-long base: sweep-review-2 F3), each of that run's mitre
+  cutter boxes reached the run's own sweep by its other corner (the foot of the other leg, the bend's sides near the
+  base): cut there, and no other run holds it. 20.276 short at bar 3 for any leg length, Full clean, one solid. The
+  D itself (PF3357, the bend next to both corners) is the same mechanism, which is why it was refused before.
+- **Fix** (`sweep::cornered`). A run swept by sides (module `bent`) is cut not by the boxes but by each lead's part
+  past its mitre plane alone (`Section::lead_cutter`): the box's outline in the corner's plane clipped by the plane
+  through the joint square to the lead and by the section's reach across the lead (padded as the box is, a
+  twentieth of the span and 1e-3 mm), extruded along the corner's axis. Every point of the run itself is a point of
+  the sweep, so only the lead's excess is owed. Every run's route, frame and cutters are decided before any run is
+  swept (`Routed`). `bent::reaches_between_smooth_joints` becomes `bent::reaches_a_bend`: a bend next to a corner is
+  smooth to its lead, so such closed paths (two or more corners) go by smooth runs too. Line runs keep their boxes.
+- **Refused by name:** where one run's two lead cutters would take each other's kept outer corner (separating-axis
+  test on the two convex prisms, `prisms_apart`, with the zone): a bar wider than the short piece between the run's
+  ends (D on legs 6, bar 4.1 and 4.5; conservative from about 3.9 because of the pads). `Refusal::TightArc` at the
+  run's first reached bend (`bent::tight`), before anything is swept. A correct body there needs the leads cut
+  apart from the run (sweep the leads alone, cut, unite), not done here.
+- **Tests** (scx-make `tests/sweep.rs`): `a_closed_path_whose_bend_run_ends_at_both_corners_of_a_short_piece_is_filled`
+  (the D bar 3, D on legs 1 and 6 with bars 2.1 and 3, the V base bar 3; every start both ways; volume against
+  `A + w P + w^2 (pi/2 + sum tan(turn/2))`, Full clean, one solid); `a_sector_with_a_bend_past_its_centre_between_corners_is_filled`
+  (quarter sector r 5, bars 5.5 and 6); `a_bend_run_whose_leads_would_cut_each_others_corners_is_refused` (bars 4.1,
+  4.5). Removed on purpose: `a_closed_path_with_a_bend_past_its_centre_next_to_a_corner_is_refused` (proved the D
+  refused TightArc; the D now builds and is in the first test). scx-make and scx-paths whole: 1860 pass.
+- **Pin** (SolidCraft `kernel-solidcore` `sweep`, release): D 32.684, D on legs bar 3 58.994 (L 1) / 108.994 (L 6),
+  bar 2.1 L 6 88.449, V base 134.321, bar 4.5 L 6 143.602: all wrong (docs/12 `sweep-bend-at-corner-cut-short`);
+  sector bar 6 263.033 (right).
+- **Cost** (instructions:u, one pinned core, best of 3, op = run less load-only run, all on one server; scx with
+  debug assertions off; M = millions). Main refuses every case TightArc.
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | D bar 3 | 0.0 (refused) | 87.9 | 445.3 |
+  | D on legs 1, bar 3 | 0.1 (refused) | 92.5 | 541.2 |
+  | D on legs 6, bar 3 | 0.0 (refused) | 91.4 | 531.1 |
+  | V base, bar 3 | 0.1 (refused) | 108.1 | 600.8 |
+  | sector, bar 6 | 0.2 (refused) | 118.7 | 483.7 |
+  | D on legs 6, bar 4.5 | 0.06 (refused) | 0.17 (refused) | 553.9 (wrong) |
+
+- sampled: none. retries: none. slow-downs: the refused bar 4.5 case costs about 0.1 M more than main (it plans
+  every run's cutters before refusing; still under 0.03% of the pin); built cases 0.16-0.25x the pin; the PF3072
+  rectangle with one bend (by sides, now extruded lead cutters in place of boxes, more of each lead's overlap left
+  to the union): from a sharp corner 98.6 -> 110.4 M (+12.0%), from the bend 98.0 -> 103.5 M (+5.5%), against
+  base 1acb9ebc and the pin's 485.8 / 468.5. solidcore bugs:
+  `sweep-bend-at-corner-cut-short` (extended). pin-shape: none (the cut differs from SolidCraft's boxes on purpose,
+  for the right body).
+
+## sweep-review-3 F1-F3 (sweep-reach-4) as built (12-06): three wrong bodies refused as main refused them
+
+- **F2, a closed path started mid-line** (`walls::mitres_meet`). The split of a line at the path's start has no
+  corner, but each half was judged as a line on its own, its square end at the split: a half shorter than the mitre
+  at its far end counted as a line whose mitres meet (PF3073), and its corners were cut (slab 10 x 4 with two
+  corners r 1.5, bar 1.5, mid left side: 64.132 against 80.137; V base and D slant reversed mid-leg, D legs 1 bar
+  0.5 mid-leg). Lines joined with no corner are now one line for the test, its mitres its two ends'. No corner of
+  such a line is cut, and the walls refuse the half `Refusal::MitresMeet`, as main does.
+- **F1, a lead reaching across its own run** (`cornered::swept`, `Section::band`). Round the D on unequal legs
+  (1 and 5, slanted base; bars 2.5-4.5) the short leg's lead, past its mitre, reaches across the long leg's foot,
+  which only the bend's own run holds, and its cutter took it from the one body (110.743 against 111.696 at bar 3).
+  The lead-against-lead test (sweep-reach-3) did not fire: the other lead is not beside it. Each lead's cutter is now
+  also tested against the band of every line piece of its run but the one it goes on from (the section's convex
+  prism along the line; separating axes, an overlap within the zone counted apart, so a band ending on the lead's
+  square plane is apart), up front: `Refusal::TightArc` at the run's bend, as main. A body there needs the leads
+  swept apart from the run and cut alone (noted in sweep-reach-3's section), not done here.
+- **F3, a union in two solids** (`cornered::swept`, `cornered::unite`). The 120 degree segment r 3 closed by its
+  chord, bar 3: the corner boxes take most of the arc's run (a limit main has too: main refuses this segment at
+  bars 1-3 CornerWallLost), and once the chord's walls could be buried (PF3073) the union came apart, 46.497 in two
+  solids against 80.567. The sweep of one region along one path is one solid, so a cornered union with a second
+  lump is refused `Unsupported::CornerWallLost` at the line whose mitres meet (main's answer here). The lump count
+  is read after the union: a guard on a proved invariant, not a retry (nothing is tried again). With it, a union
+  buries a wall it leaves no face of only where the route is built to (every piece round a closed path swept in
+  its smooth runs, PF3072; a line whose mitres meet and the pieces either side of it, which overlap past it,
+  PF3073; module `bent`'s own unions as on the branch); any
+  other wall lost is `Unsupported::CornerWallLost` as on main.
+- **Left as on the branch:** bar equal to the bend's radius (D family bar 2) gives `Defect(Curve(NotFinite(Direction)))`,
+  as main does for the D without legs; on the branch the meeting-mitre route reaches it for the legged Ds too (main:
+  MitresMeet). Not a wrong body; filed with the hand-back.
+- **Harness** (sweep-review-3's: 23 closed paths x bars x 9 profiles x every start and the middle of a line, both
+  ways, 6900 sweeps; truth the union of the slice's convex pieces). Against main: no change on the 2191 cases main
+  builds exactly; no main-refused case on a symmetric bar builds wrong (was 54: D slant 46, segment 120 6, slab mid
+  1, D legs 1 mid 1, V base mid 1); 1762 main-refused cases build exact (branch before: 1766); 25 cases main built
+  wrong are refused. The 1194 main-refused cases still off the union truth are all offset, one-sided, tri, trap or
+  holed profiles, the semantics class sweep-review-3 set aside (mitred offset against union of
+  placements; holed sweeps' cavity). Against the branch before: 55 exact cases refused again as main refuses them
+  (lens, 8, CornerWallLost: its arc walls lost in a union no longer buried; slab bar 4.5, 47, TightArc: the
+  new band test is conservative there), 11 refused -> exact and 15 refused -> the same volume as their other starts
+  (mid starts now agree with every other start), D legs 1/6 bars 3.5-3.6 still exact (sr3_tight: 60 exact, 450
+  refused, none wrong).
+- **Tests** (scx-make `tests/sweep.rs`): `a_closed_path_split_mid_line_has_no_corner_at_the_split` (slab mid-side
+  bar 1.5 both ways: MitresMeet); `a_bend_run_whose_lead_would_cut_its_own_other_leg_is_refused` (D legs 1/5, bars
+  2.5, 3, 4, every start both ways: TightArc); `a_segment_whose_runs_unite_in_two_solids_is_refused` (segment 120
+  bar 3, every start both ways: CornerWallLost). None removed.
+
+## sweep-review-4 FIX 1-2 (sweep-reach-5) as built (12-06): the PF3072/PF3073 routes take mirrored sections only
+
+- **The class** (`sweep::bent::mirrored`). A section has no hole and its outer loop is mirrored about the path:
+  the reflection across the plane through the path's start spanned by its tangent and the path plane's normal
+  maps every line or arc segment of the loop onto one of the loop's (within the zone), so it reaches as far into
+  each bend as out of it. Not in the class: a hole, a path not in one plane (or all one line), a helix, a section
+  tilted off the start's normal plane, any other segment kind. Decided up front from the section and the path.
+- **Where it gates.** `bent::takes` round a closed path without corners (PF3072), `cornered::bent_runs` (a closed
+  path swept in its smooth runs, PF3072/PF3357) and the meets route (`cornered::takes_region` and `swept`'s
+  `walls::mitres_meet` cut, PF3073) take only that class; any other section goes the way main sends it and is
+  refused as main refuses it (TightArc / MitresMeet / CornerWallLost). The ruling's FIX 1 (D legs 1 Holed3 r, 4
+  shells with Full findings) and FIX 2 (L, rect one r2, tri tip, lens, segment, sector holed, straddling D) are
+  all refused again.
+- **Strict unions outside the class** (sweep-review-4 (b)). `bent::plain` takes `buried`: a wall a union leaves no
+  face of is `Wall::Buried` only round a closed path (reached only for the class) or in a by-sides run of
+  `cornered` (only for the class); on an open path its unions are strict again, as on main (a wall lost is
+  `CornerWallLost`). `cornered`'s bury predicate is unchanged, but `every` and `meet` are now empty outside the
+  class, so it is main's strict union there too.
+- **Cost of a refusal.** `bent::takes` decides a closed path's corners, closing joint and mirror before it
+  measures the bends' reach (as main returns early for a closed path); `cornered::swept` decides the mirror once,
+  and routes runs up front (their cutters before any sweep, sweep-reach-4) only on a path swept in its smooth
+  runs, else each run as it is swept, as main did.
+- **Harness** (sweep-review-3/4's 23 closed paths x bars x 9 profiles x every start and mid-line, both ways, plus
+  sweep-review-4's 8 open paths and the rotated/far frames; truth sweep-review-4's shapely union of the slice's
+  convex pieces and its mitre-cut variant; main = current main, same harness binary). Of the cases main refuses,
+  512 now build, all symmetric bars, all exactly the union of placements: 0 mitre-only, 0 between, 0 below, 0
+  above, 0 Full findings (D legs 1 60, D legs 6 50, L 72, rect two opp r1 56, rect two adj r2 42, V base 36, rect
+  one r2 36, tri tip r2 30, slab 28, segment 120 18, D legs 0 18, sectors 60/90/150 16 each, lens 12, segment 240
+  6). The cases main builds: 4363 unchanged (volume within 1e-9 and Full count equal); 25 now refused
+  `CornerWallLost`, every one a main body in 2 or 3 lumps below the truth (sector 300 one-sided bars 16, D legs 0
+  Tri1.5 r 3, segment 120 Tri2/Tri3 f 6: main 201.245 against 248.559 for sector 300 R[1.65,5.5]), the
+  sweep-reach-4 lump guard (F3), so no built case is lost. Main-refused cases still refused: 5807 with main's
+  cause; 92 with another (44 of them bar = bend radius, `Defect(Curve(NotFinite(Direction)))` where main says
+  MitresMeet, the sweep-reach-4 known open item; the rest TightArc/CornerWallLost swaps). Open paths: all 768 as
+  main (sweep-review-4's 104 open builds are refused CornerWallLost again). Rotated/far frames: 752 of 752 the
+  same status and volume. The harness log lost 8 lines to interleaved writes; each was rerun alone on the final
+  binary and agrees with main (or, for sector 60 R[-6,6] f1, builds the union).
+- **Tests.** scx-make `tests/sweep.rs`: `an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused`
+  (L R[1.35,4.5] f, rect one r2 R[0.75,2.5] f, D legs 1 Holed3 r0, tri tip Holed3 r0: each TightArc, as main);
+  `two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides`'s U back to main's CornerWallLost. scx-paths
+  `tests/sc_b14.rs`: the three SolidCraft issue-12126 cases with a bar to one side of the path (keeps its hole,
+  sides meet filled, sharp sides meet filled) ignored again under PF3469 (they refuse TightArc/MitresMeet as main);
+  `a_profile_past_the_centre_of_a_bend_sweeps_round_it` (open path) still builds. None removed.
+- **Costs** (main box, instructions:u, test profile (optimized, debug assertions on), atom and core summed, one
+  P-core, best of 3; op = the sweep less the load-only run). Refused, main vs branch, whole process: rect one r2
+  R[0.75,2.5] f0 1,403,419 / 1,407,225 (+0.27%; op 43,923 / 44,772); L R[1.35,4.5] f0 1,442,137 / 1,446,267
+  (+0.29%; op 62,676 / 67,465, +7.6%: the mirror test); D legs 1 Holed3 r0 1,487,174 / 1,487,462 (+0.02%); tri tip
+  Holed3 r0 1,489,529 / 1,490,062 (+0.04%). Built where main refuses (TightArc), op against the pin: rect one r2
+  R[-3,3] from a sharp corner 108.1M, from the bend 107.3M (pin 485.8M / 468.5M, sweep-reach-3's release probe
+  figures, not re-run: 0.22x / 0.23x); D legs 1 R[-3,3] f0 95.4M (pin not measured). sweep-reach-4's figures on the
+  same rect cases were 107.4M / 106.5M (sweep-review-3) and 108.7M / 107.9M (sweep-review-4).
+- retries: none. slow-downs: the mirror test runs once per plain sweep of a region along a path with a corner or a
+  closed one (O(n^2) over the outer loop's segments, plus one pass over the path; measured above on refusals), and
+  for a mirrored section sweep-reach-4's `walls::mitres_meet` after it; cases main builds with such paths were not
+  measured alone (the gate batch's case-cost covers them). sampled: none.
+  solidcore bugs: none new. pin-shape: none.
+
+## sweep-reach-6 (PF3072/PF3073 sweep-review-5 FIX 1, PF3537) as built (12-06)
+- **Rebase.** area-sweep-reach-5 rebased on main aa8a0151: main's PF3274 closed fin (`Fin::Closed`) caps and the
+  PF3072 rule that a closed path has no end caps are combined in `bent::sides` (caps only on an open path, swapped
+  for a closed fin); main's new private `bent::mirrored` (the fin's mirror region) clashed by name with the branch's
+  mirror test, renamed `bent::mirror_symmetric`; `SweepFaces` gains main's `warnings` on the cornered route.
+- **FIX 1.** On the PF3072/PF3073 routes (a closed path swept in its smooth runs, lines whose mitres meet), a section
+  reaching to within the walls' corner band (`walls::band`) of an arc piece's axis, neither short of it nor past it,
+  is refused `TightArc` before any run is built (`bent::on_axis`, shared with `bent::reached` through `bent::axes`;
+  no new constant). Before, the cut runs built the edge on the axis as a degenerate torus,
+  `Defect(Curve(NotFinite(Direction)))`, where main refused `MitresMeet`.
+- **PF3537 not taken.** The same rule on main's own route (corners next to an arc piece) would fix the D on no legs
+  (Defect on main) and refuse the circular segments 240/300 (main bodies short of the truth), but it also refuses
+  the lens of two radius-3 arcs under bars reaching 3, which main builds exact (R[-3,3], R[-1.2,3], R[-3,1.2], Tri3:
+  10 cases). That route keeps main's answers; PF3537 stays open with that finding.
+- **Mirror test.** Each arc is matched by its centre, its ends and its middle: a half disc or half ring with its flat
+  side on the path is no longer mirrored (sweep-review-5's latent hole; no wrong body was found from it).
+- **Harness** (sweep-review-5's sr6 = sr5 + sr6 probes, against the sweep-reach-5 tip's logs and current
+  main): 11532 inputs as sweep-reach-5; 48 `Defect` -> `TightArc` (D legs 1/6, D slant, V base, D legs 0 at bars
+  2 and 2 +- 1e-6 on those routes), 6 segment 120 R[-3,3] `CornerWallLost` -> `TightArc`. Against main: the 514
+  main-refused builds and the 24 two-lump refusals as sweep-reach-5; zero `Defect` where main gives a typed answer
+  (27 `Defect` remain, all main's own on the old route: D legs 0 in the band, segment 300 Holed3). a = 2.01 builds
+  D legs 0 / D legs 1 / V base at 41.378762 / 49.398762 / 96.135867. The stadium full disc r3 (past the axis, no
+  corner) is now `Unsupported(CornerJoin(Nurbs))` at f0-f2 where sweep-reach-5 built 866.750785: from the rebase on
+  main's PF3274 fin changes (this slice does not touch that route); main refuses it `TightArc`.
+- **Tests.** scx-make `tests/sweep.rs`: `a_bar_reaching_to_a_bends_axis_round_a_closed_path_is_refused`; `bent`
+  unit `a_half_disc_on_the_path_is_not_mirrored_but_the_full_disc_is`. None removed.
+- retries: none. sampled: none. solidcore bugs: none new. pin-shape: none.
+- **Costs** (instructions:u, taskset core 2, best of 3, test profile (optimized, debug assertions on);
+  op = run less load-only). Refused, main vs branch: D legs 1 R[-2,2] f0 44,712 (MitresMeet) / 67,178 (TightArc),
+  +50% op, +2.1% whole process; V base R[-2,2] r1 49,060 / 79,950, +63% op, +3.0% whole; D legs 0 R[-2,2] f0
+  109,610 (Defect) / 80,079 (TightArc), -27%; L R[1.35,4.5] f0 66,524 / 70,490, +6.0% op, +0.4% whole. The rise on
+  the first two is the PF3072/PF3073 route decision (mirror test, `walls::mitres_meet`) plus `bent::on_axis` (one
+  station per arc piece) before the refusal, where main's walls refused `MitresMeet` sooner. Built where main
+  refuses TightArc: D legs 1 R[-3,3] f0 op 97.97M, D legs 0 R[-2.01,2.01] f0 96.68M (pin not measured).
+- slow-downs: the two refusals above (+22.5k and +30.9k instructions per op, declared, not fixed: the route has to
+  be decided before the band test can run); `bent::on_axis` adds one station per arc piece to every sweep on those
+  two routes (not measured alone; under 0.1% of the 97M built op by the refusal figures).
 ## uv-grid port slice 1 as built (12-12, area-uv-grid-1, PF3493): the pin's grid of starts after a missed guess
 
 **What was ported.** The pin's `eval::plan::uv::project_with` (with `Starts::of`, `starts_along`
