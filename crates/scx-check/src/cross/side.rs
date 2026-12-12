@@ -61,6 +61,15 @@ pub(super) fn meets_near_sides_only(
         (Surface::Nurbs(n), Surface::Plane(p)) => (p, a, n, 0),
         _ => return false,
     };
+    // perf: the exact heights are read only where the rough ones leave a side whose far rows
+    // may all lie on one side of the plane (row PF3162): one interval height a control first.
+    let rough = rough_heights(plane, n);
+    if !SIDES
+        .into_iter()
+        .any(|side| far_rows_may_clear(n, rough.as_deref(), side))
+    {
+        return false;
+    }
     let Some(heights) = heights(plane, n) else {
         return false;
     };
@@ -183,6 +192,94 @@ struct Side {
     way: f64,
     axis: ParamAxis,
     high: bool,
+}
+
+/// The eight sides [`meets_near_sides_only`] tries, in its order.
+const SIDES: [Side; 8] = {
+    const fn side(way: f64, axis: ParamAxis, high: bool) -> Side {
+        Side { way, axis, high }
+    }
+    [
+        side(1.0, ParamAxis::U, false),
+        side(1.0, ParamAxis::U, true),
+        side(1.0, ParamAxis::V, false),
+        side(1.0, ParamAxis::V, true),
+        side(-1.0, ParamAxis::U, false),
+        side(-1.0, ParamAxis::U, true),
+        side(-1.0, ParamAxis::V, false),
+        side(-1.0, ParamAxis::V, true),
+    ]
+};
+
+/// Each control's height over the plane in interval arithmetic, in [`heights`]' order: an
+/// enclosure of the exact height, wider than [`heights`]' bound. `None` where a control or
+/// weight is not finite or a weight is not positive, as there.
+fn rough_heights(plane: &Plane, n: &NurbsSurface<3>) -> Option<Vec<Ivl>> {
+    let f = plane.frame();
+    let (o, z) = (f.origin(), f.z().as_vec());
+    let (o, z) = ([o.x, o.y, o.z], [z.x, z.y, z.z]);
+    let height = |q: &[f64], w: f64| {
+        if !q.iter().all(|x| x.is_finite()) || !w.is_finite() || w <= 0.0 {
+            return None;
+        }
+        let mut h = Ivl::from(0.0);
+        for ((&qk, &ok), &zk) in q.iter().zip(&o).zip(&z) {
+            let d = Ivl::from(qk) - Ivl::from(w) * Ivl::from(ok);
+            h = h + d * Ivl::from(zk);
+        }
+        Some(h)
+    };
+    let out: Option<Vec<Ivl>> = match (n.weighted_points(), n.weights()) {
+        (Some(wp), Some(w)) => wp
+            .rows()
+            .flatten()
+            .zip(w.rows().flatten())
+            .map(|(q, &w)| height(q, w))
+            .collect(),
+        _ => n
+            .points()
+            .rows()
+            .flatten()
+            .map(|q| height(q, 1.0))
+            .collect(),
+    };
+    let out = out?;
+    (out.len() == n.points().nrows() * n.points().ncols()).then_some(out)
+}
+
+/// Whether `side`'s far rows (`k >= p`, [`within`]) may all lie strictly on its way's side of
+/// the plane, read from the rough heights: false only where a control's enclosure proves its
+/// exact height on the plane or past it, where [`within`] on the exact heights finds the same
+/// control's bound not above 0 and gives no reach. True where the rough heights are missing,
+/// so the exact ones decide.
+fn far_rows_may_clear(n: &NurbsSurface<3>, rough: Option<&[Ivl]>, side: Side) -> bool {
+    let Some(rough) = rough else {
+        return true;
+    };
+    let Side { way, axis, high } = side;
+    let p = n.knot_vector(axis).degree();
+    let cols = n.points().ncols();
+    let (count, across) = match axis {
+        ParamAxis::U => (n.points().nrows(), cols),
+        ParamAxis::V => (cols, n.points().nrows()),
+    };
+    for k in p..count {
+        let k = if high { count - 1 - k } else { k };
+        for j in 0..across {
+            let (i, j) = match axis {
+                ParamAxis::U => (k, j),
+                ParamAxis::V => (j, k),
+            };
+            let Some(x) = rough.get(i * cols + j) else {
+                return true;
+            };
+            let top = if way > 0.0 { x.hi } else { -x.lo };
+            if top <= 0.0 {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// How far in space a common point of the plane and `n` may lie from `side` of its domain
@@ -522,5 +619,58 @@ mod tests {
             NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
         ));
         assert!(!meets(&floor(), &trough));
+    }
+
+    /// The rough heights pass every side the exact heights decide (row PF3162: they only
+    /// skip the exact ones where no side can be decided): the round on the floor, its tangent
+    /// row on it, a unit below it and pressed through, the trough; and on a net whose every row
+    /// and column crosses the floor no side passes, so its exact heights are not read.
+    #[test]
+    fn rough_heights_keep_every_side_the_exact_ones_decide() {
+        let Surface::Plane(p) = floor() else {
+            unreachable!()
+        };
+        let ulp = 3.0 - 3.0f64.next_down();
+        let mut pts = Vec::new();
+        for (x, z) in [(0.0, 4.0), (1.0, 2.0), (2.0, 4.0)] {
+            for y in [0.0, 1.0, 2.0] {
+                pts.push([x, y, z]);
+            }
+        }
+        let k = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let trough = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap(),
+        ));
+        let mut decided = 0;
+        for s in [corner(0.0), corner(ulp), corner(0.1), trough.clone()] {
+            let Surface::Nurbs(n) = &s else {
+                unreachable!()
+            };
+            let exact = heights(&p, n).unwrap();
+            let rough = rough_heights(&p, n);
+            for side in SIDES {
+                let rough_passes = far_rows_may_clear(n, rough.as_deref(), side);
+                if within(&s, n, &exact, side).is_some() {
+                    decided += 1;
+                    assert!(rough_passes, "{:?} {:?}", side.axis, side.high);
+                }
+            }
+        }
+        assert!(decided >= 2, "{decided}");
+        let mut pts = Vec::new();
+        for i in 0..3u32 {
+            for j in 0..3u32 {
+                let z = if (i + j) % 2 == 0 { 4.0 } else { 2.0 };
+                pts.push([f64::from(i), f64::from(j), z]);
+            }
+        }
+        let crossing = NurbsSurface::new(k(), k(), Net::new(3, 3, pts).unwrap(), None).unwrap();
+        let n = &crossing;
+        let rough = rough_heights(&p, n);
+        assert!(
+            !SIDES
+                .into_iter()
+                .any(|side| far_rows_may_clear(n, rough.as_deref(), side))
+        );
     }
 }

@@ -438,6 +438,7 @@ use scx_nurbs_surface::{ParamAxis, PoleFactor};
 use scx_ssi::general;
 use scx_surface::Surface;
 
+use super::band::KeptSpeeds;
 use super::{Bound, box_lower, line_apart};
 use crate::gaps::{allowance, trim_bound};
 
@@ -5239,23 +5240,27 @@ pub(super) fn hole(
     at: Point3,
     r: f64,
     toward: &[Extent2d],
+    kept: &mut KeptSpeeds,
 ) -> Option<Extent2d> {
     let p = passage(f, vertex, at, r)?;
     // Where the face's seam runs into the vertex, the hole runs on past the box's end across
     // it ([`across_seam`]); [`seam_copies`] carries it to the other end.
     // The runs are read beside the foot ([`runs_about`], row `PF2838`).
     let runs = runs_about(f, s, vertex, p.foot, toward);
-    hole_at(s, seam_box(f, s, vertex, uv), p.foot, at, r, &runs)
+    hole_at(f, s, seam_box(f, s, vertex, uv), p.foot, at, r, &runs, kept)
 }
 
 /// [`hole`] about the uv point `foot` of the face's box `uv`.
+#[allow(clippy::too_many_arguments)]
 fn hole_at(
+    f: Face<'_>,
     s: &Surface,
     uv: Extent2d,
     foot: Point2,
     at: Point3,
     r: f64,
     toward: &[Extent2d],
+    kept: &mut KeptSpeeds,
 ) -> Option<Extent2d> {
     let off = (s.point(foot) - at).length();
     if off.is_nan() || off > 0.5 * r {
@@ -5263,7 +5268,7 @@ fn hole_at(
     }
     // Sizing only, every box below proved in the ball by its own image enclosure: a
     // procedural face's speeds read on its net, as its box is (row `PF2715`).
-    let [su, sv] = super::band::speeds(&super::as_asked(s).0, uv)?;
+    let [su, sv] = kept.of(f, s, uv)?;
     let mut h = [0.25 * r / su, 0.25 * r / sv];
     let positive = |h: f64| h.is_finite() && h > 0.0;
     if !h.into_iter().all(positive) {
@@ -5398,6 +5403,7 @@ pub(super) fn pole_holes(
     vertex: VertexId,
     at: Point3,
     r: f64,
+    kept: &mut KeptSpeeds,
 ) -> Vec<Extent2d> {
     let mut out = Vec::new();
     let Some(along) = collapsed_along(f, vertex) else {
@@ -5406,9 +5412,9 @@ pub(super) fn pole_holes(
     let Some(foot_in) = pass_uses(f, vertex).and_then(|(_, u)| use_end(u, vertex, false)) else {
         return out;
     };
-    out.extend(hole_at(s, uv, foot_in, at, r, &[]));
+    out.extend(hole_at(f, s, uv, foot_in, at, r, &[], kept));
     // The strip: the across parameter from the side (the end of `uv` nearer the foot) inward.
-    let Some([su, sv]) = super::band::speeds(&super::as_asked(s).0, uv) else {
+    let Some([su, sv]) = kept.of(f, s, uv) else {
         return out;
     };
     let (c, lo, hi, speed) = match along {
@@ -6870,7 +6876,16 @@ mod tests {
         let Some(uv) = q0.uv_box() else {
             panic!("a quad has a box")
         };
-        let Some(h) = hole(q0, q0.surface(), uv, middle, at, r, &[]) else {
+        let Some(h) = hole(
+            q0,
+            q0.surface(),
+            uv,
+            middle,
+            at,
+            r,
+            &[],
+            &mut KeptSpeeds::default(),
+        ) else {
             panic!("the quad passes the vertex plainly")
         };
         let Some(img) = q0.surface().box_over(h) else {
@@ -6946,7 +6961,7 @@ mod tests {
             into(f.y, uv.y_min(), uv.y_max()),
         );
         let s = q0.surface();
-        let Some(h) = hole(q0, s, uv, middle, at, r, &[]) else {
+        let Some(h) = hole(q0, s, uv, middle, at, r, &[], &mut KeptSpeeds::default()) else {
             panic!("the quad has a hole")
         };
         let cells = spent(q0, s, uv, middle, at, r, h);
@@ -7082,8 +7097,26 @@ mod tests {
             panic!("a run's box")
         };
         let (Some(plain), Some(grown)) = (
-            hole(q0, q0.surface(), uv, middle, at, r, &[]),
-            hole(q0, q0.surface(), uv, middle, at, r, &[run]),
+            hole(
+                q0,
+                q0.surface(),
+                uv,
+                middle,
+                at,
+                r,
+                &[],
+                &mut KeptSpeeds::default(),
+            ),
+            hole(
+                q0,
+                q0.surface(),
+                uv,
+                middle,
+                at,
+                r,
+                &[run],
+                &mut KeptSpeeds::default(),
+            ),
         ) else {
             panic!("the quad passes the vertex plainly")
         };
@@ -7196,7 +7229,16 @@ mod tests {
         };
         // The run's far corner at 0.999 r from the vertex.
         let run = run_to((0.999 * 0.999 - 1e-6_f64).sqrt() * r);
-        let Some(square) = hole(q0, q0.surface(), uv, middle, at, r, &[run]) else {
+        let Some(square) = hole(
+            q0,
+            q0.surface(),
+            uv,
+            middle,
+            at,
+            r,
+            &[run],
+            &mut KeptSpeeds::default(),
+        ) else {
             panic!("the quad passes the vertex plainly")
         };
         assert!(
