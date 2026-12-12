@@ -665,6 +665,19 @@ fn hermite_spans(
     let solved = |t: f64, side: Approach| {
         ends_at(curve, uv, t, side).and_then(|e| onto(e, contact, surfaces, tol, None, side))
     };
+    // The branch's own ends take the guide's derivative from inside any speck span there
+    // ([`inside_specks`], row `PF3473`).
+    let solved_end = |t: f64, side: Approach| {
+        let mut e = ends_at(curve, uv, t, side)?;
+        let k = inside_specks(curve, t, side, tol);
+        if k != t {
+            let d = ends_at(curve, uv, k, side)?;
+            e.space.d1 = d.space.d1;
+            e.uv.0.d1 = d.uv.0.d1;
+            e.uv.1.d1 = d.uv.1.d1;
+        }
+        onto(e, contact, surfaces, tol, None, side)
+    };
     // An end of the branch at a tangent node (an end placed where the surfaces touch or
     // nearly do, or one whose span is within the tolerance, a piece inside the node's
     // group) takes its
@@ -677,10 +690,10 @@ fn hermite_spans(
         let c = v(to.space.at) - v(from.space.at);
         ends_at(curve, uv, e.t, side).and_then(|f| onto(f, contact, surfaces, tol, Some(c), side))
     };
-    let Some(mut last) = solved(lo, Approach::Above) else {
+    let Some(mut last) = solved_end(lo, Approach::Above) else {
         return Ok(None);
     };
-    let Some(end) = solved(hi, Approach::Below) else {
+    let Some(end) = solved_end(hi, Approach::Below) else {
         return Ok(None);
     };
     // The span ends still ahead, the nearest last (the pin's stack).
@@ -780,6 +793,43 @@ fn hermite_spans(
         ahead.push(m);
     }
     Ok(Some((out, touched)))
+}
+
+/// Where the guide's derivative at its end `t` is read (`side` [`Approach::Above`] at its
+/// start, [`Approach::Below`] at its end): past every knot span at that end whose control
+/// points lie within `tol` of the end point ([`guide_within`]), at the knot where the guide
+/// leaves them (`t` itself where there is none). Such a span is a speck the march closed on
+/// the end node with (row `PF3473`: a step of 6.4e-12 onto the node at coordinates of 1e5,
+/// its points a rounding apart): its derivative is that rounding over its length (9.6 times
+/// the branch's speed there), and a Hermite span ending on it overshot the end and came back
+/// along the crossing, a fold every sample still finds on both surfaces. Inside the speck
+/// the guide is within `tol` of the end, so the derivative where it leaves it is the
+/// branch's own at the end, to the bar the refit is held to. `t` where no inner knot of the
+/// guide is within `tol` of the end point.
+fn inside_specks(curve: &NurbsCurve<3>, t: f64, side: Approach, tol: f64) -> f64 {
+    let Ok(p) = curve.point(t, side) else {
+        return t;
+    };
+    let (d, kv) = (curve.domain(), curve.knot_vector());
+    let knots = curve.knots();
+    let mut k = t;
+    loop {
+        let Ok(i) = kv.span(k, side) else {
+            return k;
+        };
+        // the span's other knot, inside the domain
+        let next = match side {
+            Approach::Below => knots.get(i).copied(),
+            Approach::Above => knots.get(i + 1).copied(),
+        };
+        let Some(next) = next.filter(|x| *x > d.min() && *x < d.max() && *x != k) else {
+            return k;
+        };
+        if !guide_within(curve, next, k, p, tol) {
+            return k;
+        }
+        k = next;
+    }
 }
 
 /// Whether `curve` between the parameters `a` and `b` stays within `tol` of `p`: every
@@ -926,4 +976,53 @@ fn sample_deviation(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> Opti
         dev,
         tangent: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The C1 cubic chain along x through the knots `ts` (each inner one triple), its points
+    /// at `x = t`, the last joint moved to `x = last` (a speck span where `last` is a
+    /// rounding past the joint before it).
+    fn chain_along_x(ts: &[f64], last: f64) -> NurbsCurve<3> {
+        let mut knots = vec![ts[0]; 4];
+        let mut points = vec![[ts[0], 0.0, 0.0]];
+        for w in ts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let end = if b == ts[ts.len() - 1] { last } else { b };
+            let h = end - a;
+            points.extend([
+                [a + h / 3.0, 0.0, 0.0],
+                [a + 2.0 * h / 3.0, 0.0, 0.0],
+                [end, 0.0, 0.0],
+            ]);
+            knots.extend([b; 3]);
+        }
+        knots.push(ts[ts.len() - 1]);
+        NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap()
+    }
+
+    #[test]
+    fn a_guide_s_speck_end_span_is_read_from_inside() {
+        // row PF3473: the guide closes on its end node with a span 6.4e-12 long whose points
+        // are a rounding apart; its derivative there is that rounding over the length. The
+        // end's derivative is read at the knot where the guide leaves the speck
+        let t = 1.0 + 6.4e-12;
+        let c = chain_along_x(&[0.0, 0.5, 1.0, t], 1.0 + 2e-11);
+        let [_, d1] = c.derivs::<2>(t, Approach::Below).unwrap();
+        assert!(d1[0] > 3.0, "{d1:?}");
+        assert_eq!(inside_specks(&c, t, Approach::Below, 1e-6), 1.0);
+        let [_, d1] = c.derivs::<2>(1.0, Approach::Below).unwrap();
+        assert!((d1[0] - 1.0).abs() < 1e-12, "{d1:?}");
+        // the start has no speck: read there
+        assert_eq!(inside_specks(&c, 0.0, Approach::Above, 1e-6), 0.0);
+        // a span longer than the bar is no speck
+        assert_eq!(inside_specks(&c, t, Approach::Below, 1e-12), t);
+        // two specks in a row are both passed; the whole guide never is
+        let c = chain_along_x(&[0.0, 1.0, 1.0 + 1e-9, 1.0 + 2e-9], 1.0 + 2e-9);
+        assert_eq!(inside_specks(&c, 1.0 + 2e-9, Approach::Below, 1e-6), 1.0);
+        let c = chain_along_x(&[0.0, 1e-9, 2e-9], 2e-9);
+        assert_eq!(inside_specks(&c, 2e-9, Approach::Below, 1e-6), 1e-9);
+    }
 }
