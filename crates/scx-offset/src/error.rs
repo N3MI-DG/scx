@@ -14,6 +14,7 @@ use scx_check::Why;
 use scx_local::LocalError;
 use scx_num::cert::Owed;
 use scx_num::error::ErrorKind;
+use scx_num::extent2d::Extent2d;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -563,16 +564,35 @@ pub enum OffsetError {
     Local(LocalError),
     /// The stop flag was set.
     Stopped,
-    /// The wall asked does not fit ([`crate::shell`]): `room` is the largest wall that
-    /// does. `face` is the face whose offset collapses first, or `None` where the offsets
-    /// of the faces miss each other as a whole (a convex body of planes, read by the reach).
+    /// The wall asked does not fit ([`crate::shell`]): `room` is the wall at or past which
+    /// the body's offset collapses or folds, so an upper bound on any wall that builds, not
+    /// the largest one that does. A wall short of it may still be refused (for a fold, the
+    /// continuation the meets need may be undefined at it:
+    /// [`OffsetError::ContinuationUndefined`]), and the pin's "largest wall that works" is
+    /// the same number. Where `room` is a fold's, a search over the face by the pin's method,
+    /// it is sampled ([`Owed::FoldWall`]). `face` is the face whose offset collapses first,
+    /// or `None` where the offsets of the faces miss each other as a whole (a convex body of
+    /// planes, read by the reach).
     WallTooThin {
         /// The face, where one face decides.
         face: Option<FaceId>,
-        /// The largest wall the body has room for.
+        /// The wall at or past which the offset collapses or folds: an upper bound on any
+        /// wall that builds.
         room: Length,
         /// The wall asked.
         asked: Length,
+    },
+    /// The wall is short of the face's fold, but the offset's continuation past the face
+    /// (the extension the meets with its neighbours need) is not defined at this wall: it
+    /// turns back on itself over `cell` of the face's uv, outside the face's own box. Not
+    /// [`OffsetError::WallTooThin`], whose room this wall is under; a thinner wall may build.
+    ContinuationUndefined {
+        /// The face whose continuation is undefined.
+        face: FaceId,
+        /// The wall asked, millimetres, positive.
+        wall: Length,
+        /// The part of the face's uv where no enclosure of the offset's normal exists.
+        cell: Extent2d,
     },
     /// A thickness is not finite, or not above the resolution where it must be.
     Thickness {
@@ -723,6 +743,7 @@ impl OffsetError {
             | Self::OtherDocument
             | Self::Collapses { .. }
             | Self::WallTooThin { .. }
+            | Self::ContinuationUndefined { .. }
             | Self::Thickness { .. }
             | Self::NotSolid
             | Self::NotSheet
@@ -769,6 +790,7 @@ impl OffsetError {
             Self::Unsupported(OffsetUnsupported::Sheet(_)) => "offset_unsupported_sheet",
             Self::Unsupported(OffsetUnsupported::Blend { .. }) => "offset_unsupported_blend",
             Self::WallTooThin { .. } => "offset_wall_too_thin",
+            Self::ContinuationUndefined { .. } => "offset_continuation_undefined",
             Self::Thickness { .. } => "offset_thickness",
             Self::NotSolid => "offset_not_solid",
             Self::NotSheet => "offset_not_sheet",
@@ -825,9 +847,17 @@ impl fmt::Display for OffsetError {
             Self::Stopped => f.write_str("stopped"),
             Self::WallTooThin { room, asked, .. } => write!(
                 f,
-                "a wall of {} does not fit on a face: the room is {}",
+                "a wall of {} does not fit on a face: a wall of {} or more folds or collapses \
+                 it (an upper bound on any wall that builds)",
                 asked.mm(),
                 room.mm()
+            ),
+            Self::ContinuationUndefined { face, wall, .. } => write!(
+                f,
+                "the continuation past face {} is not defined at a wall of {}: its offset \
+                 turns back on itself beyond the face",
+                face.raw(),
+                wall.mm()
             ),
             Self::Thickness { value } => write!(f, "thickness {value} is not usable"),
             Self::NotSolid => f.write_str("the body is not one solid"),

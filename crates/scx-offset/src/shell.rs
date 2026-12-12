@@ -59,9 +59,13 @@
 //! `TopologyChanges`, never a self-crossing body. Two of the input's faces the wall keeps
 //! as they were are not asked again (row `PF1445`): they crossed nowhere before the shell.
 //!
-//! **Wall room.** A wall that does not fit is [`OffsetError::WallTooThin`] with the largest
-//! wall that does: a face's surface collapsing (a cylinder's radius) names that face and its
-//! radius; a convex body of planes whose offsets miss each other gives the reach's overshoot.
+//! **Wall room.** A wall that does not fit is [`OffsetError::WallTooThin`] with the wall at or
+//! past which it folds or collapses, an upper bound on any wall that builds (not the largest
+//! one that does): a face's surface collapsing (a cylinder's radius) names that face and its
+//! radius; a fold's is the pin's sampled search (`Owed::FoldWall`); a convex body of planes
+//! whose offsets miss each other gives the reach's overshoot. A wall under a fold's room can
+//! still be refused where the face's continuation the meets need is undefined at it:
+//! [`OffsetError::ContinuationUndefined`], naming the face and the wall.
 //!
 //! **Not built** (listed in research 80 `OF5 as built`): thin features (a pin thinner than
 //! the wall taken off, shelled round and put back), a body already hollow, and everything
@@ -85,7 +89,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_surface::{Definition, Surface};
+use scx_surface::{Definition, OffsetError as SurfaceOffsetError, ProceduralError, Surface};
 
 use crate::consumed::shell_without_consumed;
 use crate::drop::{dropped, hollow_dropped};
@@ -162,8 +166,10 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   [`OffsetError::OtherDocument`]; [`OffsetError::NotSolid`] for a body that is not one
 ///   solid; [`OffsetError::AllOpen`]; [`OffsetError::Faces`] for an open face not in the
 ///   body or given twice;
-/// - [`OffsetError::WallTooThin`] when the wall does not fit, with the room it has (with no
-///   face open, also a wall exactly as thick as the room: it would leave no cavity);
+/// - [`OffsetError::ContinuationUndefined`] for a wall under a fold's room whose continuation
+///   past a face is not defined at it; [`OffsetError::WallTooThin`] when the wall does not
+///   fit, with the room it has (with no face open, also a wall exactly as thick as the
+///   room: it would leave no cavity);
 ///   [`OffsetError::NoSolid`] when the cavity vanishes where the room is not measured (a
 ///   body that is not convex, or one read in a plane whose faces are not all planes: a
 ///   prism with an arc in its section, PF1699); [`OffsetError::VoidsTouch`] with no face
@@ -1059,6 +1065,17 @@ pub(crate) fn wall(e: OffsetError, thickness: Length) -> OffsetError {
             face: Some(face),
             room: Length::from_mm(at.abs()),
             asked,
+        },
+        OffsetError::Faces(OffsetFacesError::Face {
+            face,
+            cause:
+                OffsetSurfaceError::Surface(SurfaceOffsetError::Definition(
+                    ProceduralError::Unbounded { cell },
+                )),
+        }) => OffsetError::ContinuationUndefined {
+            face,
+            wall: asked,
+            cell,
         },
         other => other,
     }
