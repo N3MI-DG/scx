@@ -20,7 +20,14 @@
 //! - **The stations** are `scx_make::fractions`' convention: one per degree of the tangent's
 //!   turn plus the twist, between `MIN_SKIN_STATIONS` and `MAX_SKIN_STATIONS`, evenly in arc
 //!   length, every joint of the path included. Each is placed by the sweep's own shape laws
-//!   (`scx_make::placement_at`: orientation, twist, end scale).
+//!   (`scx_make::placement_at`: orientation, twist, end scale). Under Sample
+//!   (PF3626) a path with a free-form span by shape laws with no twist and no end scale takes
+//!   the pin's own stations instead (module `pin_stations`, `create_sweep_scale`'s: a station
+//!   at every joint, each span halved to the pin's chord tolerance, half the zone, ten times
+//!   coarser past its `MAXPTS`, [`Owed::PinRetry`] on [`PathSwept::retried`]); the skin is
+//!   sampled in every mode ([`Owed::PathSkin`]), so the station rule is fidelity, not
+//!   proof. Sample only: the stations decide the tube's shape (a sampled decision,
+//!   `Proofs::samples`), so Defer keeps Prove's.
 //! - **The walls** of an open path with no corner are the loft through the placed sections
 //!   (`scx_make::loft::loft`), whose certificate bounds the skin's distance from each
 //!   section; the holes of the region are lofted the same way and subtracted in one Boolean
@@ -307,6 +314,10 @@ pub struct PathSwept {
     /// [`crate::SweepFold::Allow`], which builds them, marking the body for
     /// [`crate::combine_folded`].
     pub folds: Vec<Fold>,
+    /// [`Owed::PinRetry`] where the pin's station rule (Defer and Sample, PF3626,
+    /// `crate::pin_stations`) made a run's polyline again at ten times the tolerance, past
+    /// the pin's `MAXPTS` (its own loop in `srf_adv::p6::sweep_scale`); `None` otherwise.
+    pub retried: Option<Owed>,
 }
 
 /// The planar `region` of `plane` swept along `path` by `frame` (module docs). `plane`'s
@@ -666,6 +677,7 @@ fn swept(
                 placed: [a, b, c],
                 middle: 0.5,
                 folds: Vec::new(),
+                retried: None,
             },
         });
     }
@@ -818,7 +830,15 @@ fn swept(
         _ => profile,
     };
     let loops = profile.loops();
-    let (mut runs, placed, middle, creases) = walk.stations(plane, &laws, zone, reach, &loops)?;
+    // the pin's stations are its sampled decision of the tube's shape: Sample only (PF3626)
+    let pin_rule = cx.settings.proofs.samples();
+    let (mut runs, placed, middle, creases, retried) =
+        walk.stations(plane, &laws, (zone, pin_rule), reach, &loops)?;
+    if retried.is_some() {
+        // RD90: the pin's MAXPTS loop ran (its own retry), recorded on the result as the
+        // operation settles its notes
+        cx.scratch.owe(Owed::PinRetry, None);
+    }
     // an oblique profile keeps clear of itself where the path comes back near itself
     // (PF2805, `scx_make::Stretches`), read through the stations' own frames
     if lean > 1.0 && matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN) {
@@ -872,6 +892,7 @@ fn swept(
             placed,
             middle,
             folds,
+            retried,
         },
     })
 }
@@ -1607,11 +1628,20 @@ impl<'a> Walk<'a> {
     /// The sections at the stations, in runs between the corners (module docs): each run's
     /// last section the mitre its next run starts on, the square stations near a mitre slid
     /// towards it ([`Walk::ramp`]). `reach` is the profile's, unscaled.
+    ///
+    /// Where the stations go is a fork (PF3626, the skin [`Owed::PathSkin`] in every mode):
+    /// with `pin_rule` (under `Proofs::samples`: the pin's sampled decision, Sample only) a
+    /// path with a free-form span by shape laws with no twist and no end scale takes the pin's
+    /// stations ([`crate::pin_stations`]: a station at every joint, each span halved to the
+    /// pin's chord tolerance), which reports whether the pin's coarsening loop ran (the last
+    /// element, [`Owed::PinRetry`]); otherwise (Prove and Defer, and the laws the pin places by
+    /// other rules) one station per degree of the tangent's turn and the twist, evenly in arc
+    /// length, every joint added.
     fn stations(
         &self,
         plane: &Frame,
         laws: &Laws<'_>,
-        zone: f64,
+        (zone, pin_rule): (f64, bool),
         reach: f64,
         loops: &[&[Segment]],
     ) -> Result<Stations, PathSweepCause> {
@@ -1678,10 +1708,39 @@ impl<'a> Walk<'a> {
         // the even fractions, but one within `zone` of a joint along the path, which the joint
         // stands for (two stations there would be one section twice)
         let near_joint = |u: f64| joints.iter().any(|&j| (u - j).abs() * self.total <= zone);
-        let mut at: Vec<f64> = (0..=n)
-            .map(|j| j as f64 / n as f64)
-            .filter(|&u| !near_joint(u))
-            .collect();
+        let free_form = self.segs.iter().any(|s| matches!(s, PathSeg::Bezier(_)));
+        let pinned =
+            matches!(laws, Laws::Shaped(shape) if shape.twist == 0.0 && shape.end_scale == 1.0);
+        let mut retried = None;
+        let mut at: Vec<f64> = if pin_rule && free_form && pinned {
+            // Sample arm (PF3626): the pin's stations; Prove keeps the turn rule below
+            let pin = crate::pin_stations::pin_stations(self.segs, &self.lengths, self.total, zone)
+                .ok_or(PathCause::Interval)?;
+            // perf: fewer stations than the turn rule's on a dense path; the halving is one
+            // pass per span, again for each tenfold coarsening (RD90)
+            // The pin's own retry (RD90, `srf_adv::p6::sweep_scale`): a run's polyline past
+            // MAXPTS made again at ten times the tolerance, recorded owing PinRetry.
+            retried = pin.coarsened.then_some(Owed::PinRetry);
+            // a vertex within `zone` of a joint or of the station before stands for it, as
+            // the turn rule's do (the pin drops only those within a hundredth of its tolerance)
+            let mut kept: Vec<f64> = Vec::with_capacity(pin.at.len());
+            for u in pin.at {
+                let crowded = kept.last().is_some_and(|&v| (u - v) * self.total <= zone);
+                if !near_joint(u) && !crowded {
+                    kept.push(u);
+                } else if u == 1.0 && crowded && kept.len() > 1 {
+                    // the path's end replaces the vertex just before it
+                    kept.pop();
+                    kept.push(u);
+                }
+            }
+            kept
+        } else {
+            (0..=n)
+                .map(|j| j as f64 / n as f64)
+                .filter(|&u| !near_joint(u))
+                .collect()
+        };
         at.extend(joints.iter().copied());
         at.sort_by(f64::total_cmp);
         at.dedup();
@@ -2005,7 +2064,7 @@ impl<'a> Walk<'a> {
             [run] if !creased.is_empty() => creases(run, &creased),
             _ => Vec::new(),
         };
-        Ok((runs, placed, middle, creases))
+        Ok((runs, placed, middle, creases, retried))
     }
 
     /// Slides the square stations of `run` near its mitres onto them (module docs): a station
@@ -2049,7 +2108,13 @@ impl<'a> Walk<'a> {
 /// The runs of sections, the profile's placements at the start, half way and the end, the
 /// fraction of the half way one, and the sections of the one run the skin is cut at
 /// ([`creases`]).
-type Stations = (Vec<Vec<Placed>>, [Placement; 3], f64, Vec<usize>);
+type Stations = (
+    Vec<Vec<Placed>>,
+    [Placement; 3],
+    f64,
+    Vec<usize>,
+    Option<Owed>,
+);
 
 /// How far a mitre moves the profile along the path from the square section at its corner:
 /// the profile's point `q` by `off + sx q.x + sy q.y` (affine in `q`), at most `most`.
