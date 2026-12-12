@@ -10,8 +10,10 @@ use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::record::EdgeShape;
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
+use scx_curve::Curve;
 use scx_local::{Motion, move_faces, replace_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -248,25 +250,30 @@ fn touching_pins_cut_across_part_at_their_slanted_ends() {
     up_to_closed("rigid", &made, 16.0 + 0.198 * 2.0 * disc(r));
 }
 
-/// Four touching pins in a row (three closed crevices), the ends of the last crevice cut by a
-/// cylinder r 0.25 along x through (0, 0.35, -0.4), so its ends are sections of two cylinders,
-/// not conics (linejoin review 3). Pin 3 moved in parts crevices 2 and 3: each is opened, the
-/// cut ends run on to the touch line along their own sections; crevice 1 stays closed. Before,
-/// crevice 3 stayed closed and the replacement refused `MissesWall`. Main (no closed
-/// crevices) builds 16.019718602011277, Full-clean: the answer here is that, plus no more than
-/// crevice 1's recorded bound.
-#[test]
-fn four_touching_pins_cut_by_a_cylinder_part_where_one_moves() {
+/// Four touching pins in a row (three closed crevices), the block and pins moved by `o`, the
+/// ends of the last crevice cut by a cylinder r 0.25, 4 long, along `axis` centred on `c`
+/// (moved by `o` too), so its ends are sections of two cylinders, not conics; then pin 3
+/// offset by -0.01.
+fn four_pins_cut_pin_3_moved(o: [f64; 3], c: [f64; 3], axis: [f64; 3]) -> Brep {
     let r = 0.07;
-    let b = pins(&[(-3.0 * r, r), (-r, r), (r, r), (3.0 * r, r)], 0.4);
-    let axis = Frame::new(
-        Point3::new(0.0, 0.35, -0.4),
-        Vec3::new(1.0, 0.0, 0.0),
-        Vec3::new(0.0, 1.0, 0.0),
-    )
-    .unwrap();
+    let mut b = block_on(&up([o[0] - 2.0, o[1] - 2.0, o[2]]), [4.0, 4.0, 1.0]);
+    for y in [-3.0 * r, -r, r, 3.0 * r] {
+        b = op(
+            &b,
+            &cyl([o[0] + 1.5, o[1] + y, o[2] - 0.4], r, 0.4),
+            BooleanOp::Union,
+        );
+    }
+    let a = Vec3::new(axis[0], axis[1], axis[2]);
+    let x = if a.z.abs() < 0.9 {
+        Vec3::new(0.0, 0.0, 1.0)
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    let x = x - a * (x.dot(a) / a.dot(a));
+    let at = Point3::new(c[0] + o[0], c[1] + o[1], c[2] + o[2]) - a * (2.0 / a.length());
     let cutter = scx_make::cylinder(
-        &axis,
+        &Frame::new(at, a, x).unwrap(),
         mm(0.25),
         mm(4.0),
         &mut PlainCx::new().cx(&Document::default()),
@@ -276,11 +283,64 @@ fn four_touching_pins_cut_by_a_cylinder_part_where_one_moves() {
     let b = op(&b, &cutter, BooleanOp::Subtract);
     let third: Vec<(FaceId, f64)> = cylinders(&b)
         .into_iter()
-        .filter(|(_, c)| {
-            (c.frame().origin().y - r).abs() < 1e-9 && (c.radius().mm() - r).abs() < 1e-9
+        .filter(|(_, k)| {
+            (k.frame().origin().y - (o[1] + r)).abs() < 1e-6 && (k.radius().mm() - r).abs() < 1e-9
         })
         .map(|(f, _)| (f, -0.01))
         .collect();
     assert!(!third.is_empty());
-    up_to_closed("pin 3 in", &offset(&b, &third), 16.019_718_602_011_277);
+    offset(&b, &third)
+}
+
+/// Four touching pins, crevice 3's ends cut by a cylinder along x through (0, 0.35, -0.4)
+/// (linejoin review 3). Pin 3 moved in parts crevices 2 and 3: each is opened, the cut ends run
+/// on to the touch line along their own sections; crevice 1 stays closed. Before, crevice 3
+/// stayed closed and the replacement refused `MissesWall`. Main (no closed crevices) builds
+/// 16.019718602011277, Full-clean: the answer here is that, plus no more than crevice 1's
+/// recorded bound.
+#[test]
+fn four_touching_pins_cut_by_a_cylinder_part_where_one_moves() {
+    let b = four_pins_cut_pin_3_moved([0.0; 3], [0.0, 0.35, -0.4], [1.0, 0.0, 0.0]);
+    up_to_closed("pin 3 in", &b, 16.019_718_602_011_277);
+    // The run-on sections' records state their own gaps (~1e-8, proved to 1/64 of the zone),
+    // not the first bound under the refusal limit (5e-5, five zones: linejoin review 4).
+    let zone = b.resolution().zone().mm();
+    for e in b.edges() {
+        if let EdgeShape::Curve {
+            curve: Curve::Nurbs(_),
+            ..
+        } = e.shape()
+            && let Some(r) = e.accuracy()
+        {
+            assert!(r.acc.length().mm() < zone, "{:?}: {:?}", e.id(), r.acc);
+        }
+    }
+}
+
+/// The same moved by (100, 100, 100) and by (1000, -1000, 500) (linejoin review 4): the run-on's
+/// Newton steps settle at rounding noise that grows with the coordinates (1e-13 at 100), so a
+/// fixed stop width never met them and the replacement refused `MissesWall`. Main builds
+/// 16.019718602011277 and 16.019718602011274.
+#[test]
+fn four_touching_pins_cut_by_a_cylinder_100_from_the_origin() {
+    let b = four_pins_cut_pin_3_moved([100.0; 3], [0.0, 0.35, -0.4], [1.0, 0.0, 0.0]);
+    up_to_closed("at 100", &b, 16.019_718_602_011_277);
+}
+
+/// As [`four_touching_pins_cut_by_a_cylinder_100_from_the_origin`], at (1000, -1000, 500).
+#[test]
+fn four_touching_pins_cut_by_a_cylinder_1000_from_the_origin() {
+    let b = four_pins_cut_pin_3_moved([1000.0, -1000.0, 500.0], [0.0, 0.35, -0.4], [1.0, 0.0, 0.0]);
+    up_to_closed("at 1000", &b, 16.019_718_602_011_274);
+}
+
+/// The cutter through (1.5, 0.35, -0.4) skewed along (1, 0.3, 0), and tilted along
+/// (1, 0, 0.15) (linejoin review 4): the same noise stop. Main builds 16.019515643959128
+/// (one `CurveShape` undecided, in its base too) and 16.019681931254475 (Full-clean).
+#[test]
+fn four_touching_pins_cut_by_a_skewed_or_tilted_cylinder() {
+    let b = four_pins_cut_pin_3_moved([0.0; 3], [1.5, 0.35, -0.4], [1.0, 0.3, 0.0]);
+    up_to_closed("skewed", &b, 16.019_515_643_959_128);
+    let b = four_pins_cut_pin_3_moved([0.0; 3], [1.5, 0.35, -0.4], [1.0, 0.0, 0.15]);
+    up_to_closed("tilted", &b, 16.019_681_931_254_475);
 }

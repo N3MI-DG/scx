@@ -83,6 +83,15 @@ fn run(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
     boolean(a, b, op, &mut cx).unwrap().body
 }
 
+fn run_named(a: &Brep, b: &Brep, what: &str) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, BooleanOp::Union, &mut cx)
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+        .body
+}
+
 fn contract(body: &Brep, contacts: Contacts) -> Result<(), String> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -516,5 +525,37 @@ fn touching_pins_tilted_through_a_blocks_face_join_into_one_solid() {
             16.0 + 2.0 * disc * 0.14 / scx_num::fmath::cos(t),
             &format!("tilt {t}"),
         );
+    }
+}
+
+/// Two touching pins r 0.07 tilted together about x by `t` (axes `(0, sin t, cos t)`, side by
+/// side along y, their axes `2r / cos t` apart there so the walls touch), each joined to the
+/// block `[-2, 2]^2 x [0, 1]` through its bottom in turn (linejoin review 4): the touch line
+/// runs up the block's bottom's slope, and the crevice is closed up to that face, one solid.
+/// At 0.8 the second union was `Defect(Trace)`; main built the exact 16.006186627834779.
+#[test]
+fn touching_pins_tilted_across_their_touch_through_a_blocks_face_join_into_one_solid() {
+    let doc = Document::default();
+    let r = 0.07;
+    for t in [0.3_f64, 0.5, 0.8] {
+        let (s, c) = (scx_num::fmath::sin(t), scx_num::fmath::cos(t));
+        let axis = Vec3::new(0.0, s, c);
+        let mut body = made::block(
+            &frame([-2.0, -2.0, 0.0]),
+            [4.0, 4.0, 1.0].map(Length::from_mm),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        for y in [-r / c, r / c] {
+            let on =
+                Frame::new(Point3::new(1.5, y, -0.14), axis, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+            let pin = made::cylinder(&on, Length::from_mm(r), Length::from_mm(0.3), &doc)
+                .unwrap()
+                .body;
+            body = run_named(&body, &pin, &format!("tilt {t}"));
+        }
+        let disc = core::f64::consts::PI * r * r;
+        assert_joined(&body, 16.0 + 2.0 * disc * 0.14 / c, &format!("tilt {t}"));
     }
 }

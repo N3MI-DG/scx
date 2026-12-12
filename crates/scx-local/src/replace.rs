@@ -1778,7 +1778,8 @@ fn kept_record(
                 .ok_or_else(|| absent(fin.face.into()))?
                 .surface(),
         };
-        match curve_surface_gap(curve, &interval, s, Aim::near(limit), budget, stop) {
+        let aim = record_aim(body.resolution().zone().mm());
+        match curve_surface_gap(curve, &interval, s, aim, budget, stop) {
             Ok(gap) if gap.exceeds(limit) == Some(false) => most = most.max(gap.upper()),
             Err(GapError::Undecided {
                 why: Short::Exhausted(x),
@@ -1804,6 +1805,14 @@ fn kept_record(
             reads: Reads::NONE,
         }),
     })))
+}
+
+/// The aim a kept or run-on edge's record is proved to: a width of 1/64 of the zone `zone`
+/// (as the boolean's lens records, scx-boolean `build::lens`), so the record states the
+/// edge's own gap to within that, not the first bound under the refusal limit (zone times
+/// [`MAX_ACCURACY_RATIO`]), which later ops would read as the edge's reach.
+pub(crate) fn record_aim(zone: f64) -> Aim {
+    Aim::Width(zone / 64.0)
 }
 
 /// Whether face `f`'s pcurves need the fitting writer: its surface is not analytic, or one

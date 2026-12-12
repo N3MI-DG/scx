@@ -55,7 +55,9 @@ use scx_num::frame::Sense;
 use scx_num::tol::within_coincidence_tol;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Aim, Cylinder, Surface, curve_surface_gap};
+use scx_surface::{Cylinder, Surface, curve_surface_gap};
+
+use crate::replace::record_aim;
 
 /// `body` with every closed crevice beside a replaced face that the replacement parts opened
 /// into its touch (module docs), and the changes; `None` where there is none.
@@ -666,9 +668,13 @@ fn angle_on(c: &Curve, q: Point3) -> Option<f64> {
 
 /// The parameter of `q`'s foot on the NURBS curve `c` near `t` (its end there), past the
 /// curve's domain on its end piece continued: Newton's steps on the squared distance, from
-/// `t`. The caller checks the point there against `q`. `None` where the steps do not settle.
+/// `t`, until a step no longer shrinks (the steps have reached the evaluation's rounding,
+/// which no fixed width bounds: it grows with the coordinates' size). The caller checks the
+/// point there against `q`, so a wrong stop is refused there, never kept. `None` where the
+/// steps still shrink after 16, or the curve's speed vanishes.
 fn run_on(c: &Curve, t: f64, q: Point3) -> Option<f64> {
     let mut t = t;
+    let mut last = f64::INFINITY;
     for _ in 0..16 {
         let jet = c.jet::<1>(t, scx_nurbs::Approach::Above);
         let [d] = jet.d;
@@ -677,18 +683,24 @@ fn run_on(c: &Curve, t: f64, q: Point3) -> Option<f64> {
             return None;
         }
         let step = (q - jet.point).dot(d) / dd;
-        t += step;
-        if step.abs() <= 1e-15 * (1.0 + t.abs()) {
+        // A step no smaller than the last is rounding noise: `t` is the foot to rounding.
+        if step.abs().partial_cmp(&last) != Some(core::cmp::Ordering::Less) {
             return t.is_finite().then_some(t);
         }
+        t += step;
+        if step == 0.0 {
+            return t.is_finite().then_some(t);
+        }
+        last = step.abs();
     }
     None
 }
 
 /// A certified record of edge `e`'s curve `c` run on over `interval`
 /// ([`Claim::CurveOnSurfaces`]): the largest interval gap from each of its faces' surfaces,
-/// under the zone times [`MAX_ACCURACY_RATIO`] (as a kept record's, PF3009). `None` where a
-/// gap is not proved under it.
+/// each proved to the width of [`record_aim`] (as a kept record's, PF3009), so the record
+/// states the run-on's own gap. `None` where a gap is not proved, or exceeds the zone times
+/// [`MAX_ACCURACY_RATIO`] (the refusal limit).
 fn run_on_record(
     body: &Brep,
     e: EdgeId,
@@ -696,13 +708,14 @@ fn run_on_record(
     interval: Extent1d,
     cx: &Cx<'_>,
 ) -> Option<Arc<Recorded>> {
-    let limit = body.resolution().zone().mm() * MAX_ACCURACY_RATIO;
+    let zone = body.resolution().zone().mm();
+    let limit = zone * MAX_ACCURACY_RATIO;
     let mut budget = cx.budget();
     let mut most = 0.0_f64;
     for fin in body.edge(e)?.fins() {
         let s = body.face(fin.face)?.surface();
         let gap =
-            curve_surface_gap(c, &interval, s, Aim::near(limit), &mut budget, cx.stop).ok()?;
+            curve_surface_gap(c, &interval, s, record_aim(zone), &mut budget, cx.stop).ok()?;
         if gap.exceeds(limit) != Some(false) {
             return None;
         }
