@@ -553,10 +553,14 @@ fn swept(
     // A chain of lines on the line where its plane, holding the path's direction at the
     // start, meets the plane square to it is the same points drawn square, as the exact
     // sweep takes it (`scx_make::square_chain`, kc-make8; PF3058): by the plain frame, decided
-    // up front, so it is carried as a square profile is (round a closed path too).
+    // up front, so it is carried as a square profile is (round a closed path too); by shape
+    // laws that turn the profile with the path too (PF3091), as `scx_make::sweep_open` takes
+    // it: but kept parallel, a profile keeps its own plane.
     let squared;
     let (profile, plane) = match (profile, frame) {
-        (Carried::Chain(chain), PathFrame::Shaped(shape)) if *shape == Shape::PLAIN => {
+        (Carried::Chain(chain), PathFrame::Shaped(shape))
+            if !matches!(shape.orientation, scx_make::Orientation::Parallel { .. }) =>
+        {
             let start = segs
                 .first()
                 .and_then(|s| Some((s.start(), s.tangents()?.0.normalized()?.as_vec())));
@@ -642,6 +646,32 @@ fn swept(
             },
         });
     }
+    // A profile square to the path's start but facing back along it (PF3091) is the same
+    // points mirrored in its plane turned over (`scx_make::facing_on`), so the skin's
+    // stations take it square, as the pin's curve sweep carries it from where it lies.
+    let t0 = segs
+        .first()
+        .and_then(|s| s.tangents()?.0.normalized())
+        .map(UnitVec3::as_vec);
+    let (faced_region, faced_chain);
+    let (profile, plane) = match (t0, profile) {
+        (Some(t), Carried::Region(region)) => match scx_make::facing_on(region, plane, t)? {
+            Some(f) => {
+                joins = scx_make::stored_joins(region, &joins);
+                faced_region = f;
+                (Carried::Region(&faced_region.0), &faced_region.1)
+            }
+            None => (profile, plane),
+        },
+        (Some(t), Carried::Chain(chain)) => match scx_make::facing_on_chain(chain, plane, t)? {
+            Some(f) => {
+                faced_chain = f;
+                (Carried::Chain(&faced_chain.0), &faced_chain.1)
+            }
+            None => (profile, plane),
+        },
+        (None, _) => (profile, plane),
+    };
     // The runs the skin joins (PF2618), decided up front: none by laws or rails (the pin's
     // controlled sweep reads no joins); a region's asked straight runs merged into one line
     // first (PF2632), a chain's not (the pin's sheet sweep joins free-form pieces only).
@@ -1450,7 +1480,25 @@ impl<'a> Walk<'a> {
             && matches!(laws, Laws::Shaped(shape) if **shape == Shape::PLAIN)
             && !self.closed
             && self.corners.is_empty();
-        if !(offset <= zone && (!square || oblique || tilt <= G1_TANGENTS)) {
+        // A profile not square to the path by guide rails or kept upright to a direction, with
+        // no twist or end scale (PF3091: SolidCraft's square and circle drawn flat at a dense
+        // polyline's start, half a step off its first line), is carried from where it lies,
+        // as the pin's `controlled_stations` and `railed_stations` place it: every station's
+        // map, taken from the start's frame to its own, moves the profile as drawn. Its
+        // plane must cross the path (the pin's `crossing_check`, refused as a plain one's
+        // is, `|n . t0|` past its rounding). A twist or end scale is not ported tilted: the
+        // pin turns and sizes about the start's tangent, these laws about the plane's normal.
+        let lawful_tilt = tilt > G1_TANGENTS
+            && plane.z().dot(*t0).abs() > gamma(8)
+            && match laws {
+                Laws::Railed { .. } => true,
+                Laws::Shaped(shape) => {
+                    matches!(shape.orientation, scx_make::Orientation::Direction { .. })
+                        && shape.twist == 0.0
+                        && shape.end_scale == 1.0
+                }
+            };
+        if !(offset <= zone && (!square || oblique || lawful_tilt || tilt <= G1_TANGENTS)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }).into());
         }
         let (twist, rail_points) = match laws {
@@ -1511,7 +1559,7 @@ impl<'a> Walk<'a> {
         // and round a closed path its closing turn spread over the path (module docs).
         // the reference axis at the start, square to the tangent: the plane's own x axis, or
         // for an oblique profile its x (else y) axis taken square to the tangent
-        let r0 = if oblique {
+        let r0 = if oblique || lawful_tilt {
             let square_to = |v: Vec3| (v - t0v * v.dot(t0v)).normalized();
             square_to(plane.x().as_vec())
                 .or_else(|| square_to(plane.y().as_vec()))

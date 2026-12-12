@@ -158,7 +158,6 @@ fn a_profile_lying_along_the_path_is_refused_when_it_turns_with_it() {
 /// itself: `V = int 2 pi r dr dz` with `r dr = y dy`, `2 pi 2 (12^2 - 10^2) / 2 = 88 pi`. One a
 /// thousandth off the path (y and z 0.001 to 2.001): `2 pi 2 (2.001^2 - 0.001^2) / 2 = 8.008 pi`.
 #[test]
-#[ignore = "PF3080: a profile in a plane holding the closed path's direction is refused Placement"]
 fn a_profile_off_the_path_in_a_plane_holding_its_direction_still_sweeps() {
     let yz = plane(p3(30.0, 0.0, 0.0), Vec3::Y, Vec3::Z);
     let rect = polygon(&[[10.0, -1.0], [12.0, -1.0], [12.0, 1.0], [10.0, 1.0]]);

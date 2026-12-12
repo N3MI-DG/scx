@@ -386,6 +386,12 @@ pub(crate) fn measured(mm: f64) -> Option<Arc<Recorded>> {
 /// [`Build::vertices`] reads it), `Measured`, as the vertex does. Within the zone the piece
 /// keeps `had` (a cut at an ordinary crossing, its point on the curve to rounding).
 ///
+/// An end is read only within its vertex's reach: the zone past the vertex's own record (a
+/// merged point stands for points within its gap, each on the curve to the zone). An end
+/// standing off past that is no merge's: the curve does not run to its vertex (a traced
+/// fragment past a seam's crossing, PF3575), and a record there would hide the defect from
+/// the build and the check, so that end keeps `had`.
+///
 /// Its work is two curve points per piece of a cut edge.
 fn reaching(
     draft: &Draft,
@@ -399,11 +405,17 @@ fn reaching(
     };
     let mut need = 0.0_f64;
     for (v, t) in ends.into_iter().zip([interval.min(), interval.max()]) {
-        let Some(p) = draft.vertex(v).map(scx_brep::Vertex::point) else {
+        let Some(vertex) = draft.vertex(v) else {
             continue;
         };
+        let p = vertex.point();
+        let off = p.distance(curve.point(t));
+        let reach = zone + vertex.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        if off.is_nan() || off > reach {
+            continue;
+        }
         let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
-        need = need.max(p.distance(curve.point(t)) + gamma(64) * size);
+        need = need.max(off + gamma(64) * size);
     }
     let kept = had.map_or(0.0, |r| r.acc.length().mm());
     if !(need > zone && need > kept) {
@@ -538,6 +550,20 @@ impl Build<'_> {
             let [on_a, on_b] = &p.on;
             let v = match p.anchor {
                 Some((Side::A, va)) => {
+                    // A point joining two operands' vertices across a section
+                    // (`faceface::joins`, PF3559) stands between them: `a`'s vertex moves to
+                    // it, recording the members' spread, as a vertex made at a merged point
+                    // records its gap. Every other anchored point is at its vertex.
+                    if let Some(rec) = self.draft.vertex_mut(va)
+                        && rec.point != p.at
+                    {
+                        rec.point = p.at;
+                        let had = rec.accuracy.as_ref().map_or(0.0, |r| r.acc.length().mm());
+                        let size = p.at.x.abs().max(p.at.y.abs()).max(p.at.z.abs());
+                        if p.gap.is_nan() || (p.gap > gamma(64) * size && p.gap > had) {
+                            rec.accuracy = Some(measured(p.gap).ok_or_else(unbounded)?);
+                        }
+                    }
                     for on in on_b {
                         if let On::Vertex(vb) = *on {
                             self.draft.coincident(one, vb, va).map_err(draft_defect)?;
