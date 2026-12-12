@@ -2658,9 +2658,10 @@ fn a_bend_run_whose_lead_would_cut_its_own_other_leg_is_refused() {
 /// sweep-review-3 F3: the circular segment, an arc of radius 3 turning 120 degrees closed by
 /// its chord, a bar 3 each side (its inner edge on the arc's axis). The chord's mitres meet
 /// inside the section (PF3073), and the corner boxes take most of the arc's run, which the
-/// chord's run does not hold: the union comes apart in two solids, so it is refused
-/// [`Unsupported::CornerWallLost`] at the chord, as before, from every start both ways.
-/// Before, two solids 46.497 against the filled 80.567.
+/// chord's run does not hold: the union came apart in two solids (46.497 against the filled
+/// 80.567), refused [`Unsupported::CornerWallLost`] at the chord. The inner edge on the axis
+/// is now refused before any run is built (sweep-review-5 FIX 1):
+/// [`Refusal::TightArc`] at the arc, from every start both ways.
 #[test]
 fn a_segment_whose_runs_unite_in_two_solids_is_refused() {
     let r = 3.0_f64;
@@ -2685,10 +2686,7 @@ fn a_segment_whose_runs_unite_in_two_solids_is_refused() {
             pieces.rotate_left(k);
             let e = refusal(&[across(3.0, 1.0)], &at_start(&pieces), &pieces);
             assert!(
-                matches!(
-                    e,
-                    MakeError::Unsupported(Unsupported::CornerWallLost { .. })
-                ),
+                matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
                 "{way}, from piece {k}: {e:?}"
             );
         }
