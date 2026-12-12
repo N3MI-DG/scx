@@ -95201,6 +95201,193 @@ does not give (`tangent_dir` None) return `None` (main's swept route, no second 
 the reviewed tip did for the inversion. slow-downs: two tangent evaluations of `o`'s curve per
 read (+20 k on the line case, within noise); no new search. pin-shape: none. solidcore bugs:
 none.
+## PF3061 as built (12-06)
+
+`scx_offset::shell`'s `WallTooThin` room for a face that collapses (`shell::wall`) named the
+distance `at` where the face's size reaches zero (a rod's radius, a post's), a wall that itself
+leaves no cavity (SolidCraft #20781). Measured on a rod of radius 1 (zone 1e-5): a cavity radius
+up to half the zone closes its section to a point (`ClosesBand`); between half a zone and about
+a zone the shell returns the rod whole with no warning (the cavity dropped, decided by rounding:
+radius 1 at the origin drops it at one zone, radius 0.3 keeps it); past that it builds. A wall
+one ulp under the half-zone limit refuses at (1000, -700, 300). The room is now `|at| - 2 zone`
+(the cavity's radius left at two zones, a zone clear of the limit), and builds clean at every
+place and tilt tried. The pin (`solidcore_ops::shell`) refuses every wall from `R - 5 tol` up
+(`WallLeavesNoRoom`, needs `wall + 5 tol`: a cavity kept only when more than ten tolerances
+across), so it refuses the room scx names (rod r1: `needs 1.00003` at 0.99998); the pin's
+caller (SolidCraft) names 0.95 of its bound after trying it.
+- Tests: `sc_b11_shells::a_shell_hint_on_a_thin_rod_builds_when_used` and
+  `a_shell_wall_named_under_a_radius_limit_builds_when_used` un-ignored (room exact, volume to
+  1e-12); new `a_thin_rod_s_shell_room_builds_wherever_the_rod_stands` (5 rods, two radii, off
+  the origin, tilted); `offset_shell::a_wall_with_no_room` and
+  `folding_form_wall::twelve_millimetres_in_is_too_thin_a_wall` re-expected to the radius less
+  two zones. No test removed.
+- retries: none. slow-downs: none (one subtraction on a refusal). sampled: none new (a fold's
+  room still reads the sampled `FoldWall` radius). pin-shape: none. solidcore bugs: none.
+- Open: the silent drop of a cavity between half a zone and a zone (a pick not honoured with no
+  warning; PF3289, below) and a ball shelled closed past its radius naming room 1.0 while no
+  wall near it builds (`TopologyChanges`, PF3290) are separate rows.
+- Margin (12-12 coordinator ruling (a)): the walls that build form an open set ending at
+  `|at| - zone`, so there is no exact largest wall; the second zone keeps the named wall's
+  cavity a full zone clear of the band where rounding decides. It is derived from the
+  resolution, not tuned; the reason is written at `shell::room`.
+
+## PF3289 as built (12-06)
+
+`scx_offset::shell` of a thin rod open at its top, with a wall that leaves the cavity a radius
+`c` of at most the zone (1e-5), refused `ClosesBand` for `c` up to half the zone and returned
+the rod whole with no warning between half a zone and a zone (the Boolean dropped the cavity,
+which side decided by rounding). Per the owner's 12-12 ruling (geometry under the resolution
+does not exist; never a silent drop or a refusal for it) `shell::cavity_gone` now decides once,
+before any offset, from closed forms: a face on a cylinder holding the material inside, not
+open, every other face a plane and every edge of the body an edge of that face (a rod, ends
+square or slanted), so the body is the intersection of its faces' sides and the sharp cavity
+lies in the solid cylinder of radius `c = r - |t|`. Where `0 <= c <= zone` every point of the
+cavity is within the zone of one line: the rod is returned as it was, each open face named by
+`PickNotHonoured { why: NotHonoured::ShellCavityGone { face } }` (new in scx-brep, naming the
+rod's wall). With no face open the rod is returned as it was with one `WarningKind::CavityGone`
+(new in scx-brep, pick-independent) on the rod's wall (amended after shell-review-1; it was
+refused `WallTooThin` naming the room). The walls-meet arm (the cavity flat, overshoot within
+the zone) with no face open is the same ruling: the body returned with `CavityGone` on its solid
+region, where the pin refuses (`NoRoom`, PF1439) and scx refused `WallTooThin` before.
+Measured past the zone, rods with ends square to the axis: cavities of 1.05, 1.1, 1.25, 1.5 and
+2 zones build exact (volume to 4e-15) and Full clean at the origin, at (1000, -700, 300) with
+r 0.3, and with the axis tilted. A rod cut by a slanted plane (r 1 along (0.6, 0, 0.8), cut at
+z = 5) builds the exact volume at 1.05 and 1.5 zones but the body is not Full clean there
+(undecided `LoopsCross`, `Exhausted`, on the cavity's cylinder face; the same on main); 2 zones
+is clean. That is row PF3333, not decided here; the gone side (0 to 0.95 zone) is clean, open
+and closed, and tested. At exactly one zone the float of `r - w` decides, as any bound does.
+Join::Round rods: below (PF3334). Other bodies (a post on a plate) keep their routes: PF3334.
+- The pin (`solidcore_ops::shell`, rod r1 x 10) refuses every wall from 0.99995 up
+  (`WallLeavesNoRoom`, needs wall + 5 tol) and builds from 0.999: it has no sub-resolution
+  answer to compare; scx's answer differs on purpose (the owner's ruling), not a pin bug.
+- Tests: new `sc_b11_shells::a_thin_rod_s_cavity_within_the_resolution_is_gone_with_a_warning`
+  (5 rods: two radii, off the origin, tilted; cavities 0 to 0.95 zone gone with the warning and
+  Full clean, closed gone with `CavityGone` on the wall; 1.05 and 1.5 zones build exact, no
+  warning) and `a_slanted_rod_s_cavity_within_the_resolution_is_gone_with_a_warning` (slanted
+  top, 0 to 0.95 zone, open and closed, Full clean). Re-expected to the walls-meet closed arm:
+  `thicken_closed::a_closed_thicken_of_exactly_the_room_inside_is_refused` renamed
+  `..._inside_is_the_body_with_a_warning` (ball and cube, -10 and symmetric 20: the body, one
+  `CavityGone` on the region, exact volume, Full clean; it proved the pin's `NoRoom` parity,
+  now differs on purpose); `offset_apex::a_ball_shelled_by_its_radius_is_refused` renamed
+  `..._is_the_ball_with_a_warning` (same); `sc_b12::blocks::a_block_shelled_closed_keeps_a_cavity_of_two_hundredths`
+  (SolidCraft's: its wall of 12.5 refused, now the block with `CavityGone`); `ec3_matrix` cells `end 1e-7 shell` and
+  `end 1e-5 shell` REFUSED WallTooThin -> TRUTH. No test removed.
+- Costs (instructions:u, one pinned core, best of 3, op = run less load-only; scx: test
+  profile, debug assertions on; pin: release probe, one call per process, volume and check
+  skipped; same host). Rod r1 x 10 open at the top. Built at the named room 0.99998: main
+  4.91M, branch 4.10-4.84M (same within this host's ~0.7M run-to-run noise; the new test reads
+  three faces and three edges); the pin refuses that wall, and at its nearest built wall,
+  0.999, takes 6.71G against scx's 3.7-4.4M. Gone (cavity 0.5 zone): main 8.54M (offset and
+  Boolean, the cavity dropped silently), branch about 0.2M (within noise of load-only).
+- retries: none (one up-front test picks the route). slow-downs: none. sampled: none.
+  pin-shape: none. solidcore bugs: none.
+
+## PF3289 review fixes and PF3334 (part) as built (12-06, shell-room-3)
+
+shell-review-1 (verdict FIX) on shell-room-2, and the coordinator's two PF3289 rulings:
+- A closed shell (no face open) whose cavity `shell::cavity_gone` finds within the zone of a
+  rod's axis returns the rod as it was with one new `WarningKind::CavityGone` on the rod's
+  wall (pick-independent: no pick names it), not `WallTooThin`.
+- The walls-meet arm (the offset overshoots by at most the zone, the cavity flat or a point)
+  with no face open returns the body with `CavityGone` on its solid region, not `WallTooThin`.
+  This reaches a ball shelled by exactly its radius too (the arm, not the face collapse). The
+  pin refuses both (`WallLeavesNoRoom` / `NoRoom`, PF1439); scx differs on purpose (the owner's
+  12-12 ruling), not a pin bug. Shared helper `shell::cavity_left_out` builds both answers.
+- The PF3289 section's "no rounding band past the zone" corrected (slanted ends are not Full
+  clean at 1.05-1.5 zones: PF3333, not started), and a slanted-end gone-side test added.
+- PF3334, Join::Round rods: `cavity_gone` is read for either join. The rounded cavity is the
+  erosion; beside an open plane square to the axis (decided exactly, `cross_is_zero`) the
+  radial segment from a cavity point leaves through a closed face, so the erosion lies within
+  `r - |t|` of the axis too. An open face slanted to the axis is not read for Round (the
+  erosion reaches further from the axis beside it): that case keeps main's route. Before: Round
+  refused `TopologyChanges` (open and closed) at 0.5 zone.
+- PF3334, post on a plate (cavity within the zone): NOT built. The body is not the
+  intersection of its faces' sides, so the closed-form certificate does not hold; it needs a
+  bound on the whole cavity's distance from the post's axis (the plate's part of the cavity
+  must be shown empty), a proof design of its own. Still `ClosesBand` / `TopologyChanges`.
+- Tests: new `sc_b11_shells::a_slanted_rod_s_cavity_within_the_resolution_is_gone_with_a_warning`
+  and `a_rounded_wall_s_cavity_within_the_resolution_is_gone_with_a_warning` (3 rods incl. off
+  the origin and tilted, 0-0.95 zone, open and closed, Full clean). Re-expected (each proved the
+  pin's refusal, now a body with a warning): `sc_b11_shells::a_thin_rod_s_cavity_..._gone_with_a_warning`
+  (closed arm), `thicken_closed::a_closed_thicken_of_exactly_the_room_inside_is_refused` ->
+  `..._inside_is_the_body_with_a_warning` (ball and cube, -10 and symmetric 20),
+  `offset_apex::a_ball_shelled_by_its_radius_is_refused` -> `..._is_the_ball_with_a_warning`,
+  `sc_b12::blocks::a_block_shelled_closed_keeps_a_cavity_of_two_hundredths` (SolidCraft's;
+  the wall of 12.5 refused, now the block with `CavityGone`), `ec3_matrix` cells `end 1e-7
+  shell` and `end 1e-5 shell` REFUSED WallTooThin -> TRUTH. No test removed. Whole scx-offset
+  program passes.
+- Costs (instructions:u, one pinned core, best of 3, op = run less load-only, same host; scx:
+  test profile, debug assertions on, run-to-run noise about 1M; pin: release probe, one call
+  per process). Rod r1 x 10, cavity 0.5 zone: closed main 13.1M (NoSolid), branch 0.01M; open
+  main 6.9M (built whole, no warning), branch 0.02M; Round closed main 17.1M / open 5.9M
+  (TopologyChanges), branch 0.01M / 0.02M; pin refuses all (closed 658M, open 525M). Cube 20
+  closed -10: main 2.47M (WallTooThin), branch 2.47M (body + warning); pin 4.17G (refuses).
+  Rod at the named room (built): main 3.8M, branch 2.5M (noise).
+- retries: none (one up-front test picks the route). slow-downs: none. sampled: none.
+  pin-shape: none. solidcore bugs: none.
+
+## PF3289/PF3334 measure fix and PF3362 as built (12-06, shell-room-4)
+
+The coordinator's 12-12 measure (rulings: "sub-resolution cavity measure"): a cavity is gone only where its full
+thickness is strictly under the zone; at the zone it stays.
+- `shell::cavity_gone` (rod): gone where the cavity's diameter `2 (r - |t|) < zone` (was `r - |t| <= zone`); exact on
+  the given floats (`r - |t|` Sterbenz near `|t| = r`, doubling exact). It now returns `RodCavity`: `Gone(face)` or
+  `Unbuilt { face, radius }` for a diameter from the zone up to `xsect` (two zones). In that band the cavity stays,
+  but nothing builds it: measured on branch, radius 1 at the origin, open, came back whole with no warning (the silent
+  drop PF3289 removed), closed refused `NoSolid`, `Join::Round` refused `TopologyChanges`; radius 0.3 at (1000, -700,
+  300) built it at one zone. So the wall is refused up front, `WallTooThin { face: the rod's wall, room: r - 2 zone }`
+  (the room PF3061 names, which builds). Same certificate (cylinder holding its material, planes on its edges, Round
+  only with square open ends).
+- Walls-meet arm: `Collapses { short }` with `short < zone` (was `<=`).
+- PF3362: `reach::convex_reach` reads `Reach::Empty` only where the largest inscribed ball's diameter `2 t < zone`
+  (was `t <= xsect`, two zones), and `join::ball_reach` only where the ball cavity's diameter `2 (r + d) < zone` (was
+  radius `<= xsect`). The arm no longer leans on the planar offset building thicker cavities first.
+- Boundary cells (zone 1e-5): rod radius 0.49 zone gone (warning); 0.5 by the float of `r - w` (r 1 at the origin:
+  refused; r 0.3 far: gone); 0.51, 0.75, 0.95, 0.99 refused `WallTooThin` (open, closed, Extend and Round); 1.05 and 1.5
+  build exact. Slanted rod (Extend) 0 and 0.49 gone, 0.5 and 0.95 refused. Slab 20 x 20 x 1 closed: cavity 0.99 zone
+  gone (`CavityGone`), 1.0 zone refused `TopologyChanges` (the planar offset joins planes within the zone; was gone),
+  1.01 built exact. Cube 20 closed: 0.99 and 1.0 zone cavity gone (1.0: the float of the inscribed radius lands under
+  half), overshoot 0.99 zone gone, 1.01 `WallTooThin`. Ball 10: radius 0 gone; 0.49-1.0 zone still `TopologyChanges`
+  (pre-existing, shell-review-2 note 1); 1.01+ build.
+- Re-expected: ec3 `end 0.00001 shell` TRUTH -> REFUSED TopologyChanges (cavity exactly the zone: stays, not built; pin
+  refuses `NoRoom`). `sc_b11_shells` rod / slanted / Round tests take the new lists; new
+  `a_flat_cavity_is_gone_only_under_the_zone`. No test removed.
+- Pin (release probe, same host): rod r1 wall 1 - 0.75 zone closed/open and slab at the zone all refuse
+  `WallLeavesNoRoom` (needs wall + 5 tol).
+- Costs (instructions:u, best of 3, one pinned core, op = run less load-only, main box; scx test profile, debug
+  assertions on, run-to-run noise about 1M; base = shell-room-3 tip): rod r1 cavity 0.75 zone closed base 0.01M (gone)
+  / branch 0.15M (WallTooThin); open base ~0 / branch 0.01M; Round closed base 1.3M / branch ~0 (noise); slab 0.99 zone
+  2.71M / 2.72M (gone both); slab at the zone base 2.50M (gone) / branch 4.03M (refused TopologyChanges, +1.54M, 1.61x:
+  the refusal runs the shell's later route after the reach says Solid; SD row asked). Pin: rod closed 691M, open 549M,
+  slab 1.62G (all refuse). Main before PF3289: not rebuilt here; shell-room-3's figures stand (rod 0.5 zone closed
+  13.1M NoSolid, open 6.9M).
+- retries: none (one up-front decision). slow-downs: slab at exactly the zone +1.54M (refused now, was gone), SD row
+  asked. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3061/PF3342 shell-review-3 fixes as built (12-06, shell-room-6)
+
+- F1: `shell::cavity_gone`'s `Unbuilt` arm (a rod cavity of diameter from the zone to two zones, refused
+  `WallTooThin` naming the room) now also needs the moved end planes to leave the axis a length of at least the zone
+  (`shell::axial_length`: each plane face's half-space moved into the material by `|t|`, an open face unmoved, read
+  on the axis; within rounding, and off by at most `r - |t|` times a slanted end's slope). Without it no cavity stays,
+  and the shell takes main's route. Disc r 1, h 0.5, wall 1 - 0.7 zone: closed `WallTooThin { room 0.99998 }` ->
+  `NoSolid` (main's answer), open top: refused -> the disc returned as it was (main's answer; shell-review-3 N4, no
+  warning, pre-existing). The pin refuses both `WallLeavesNoRoom` (deepest 0.25 closed, 0.4999998 open).
+- N2 (docs only): `reach::convex_reach`'s `2 t >= zone` reads a float-solved inscribed radius, so it is exact only to
+  rounding at the boundary (slab 20 x 20 x 0.7 at z 89, cavity 1.0000000003 zone, read as gone); the module doc and
+  the comment say so.
+- Test: `sc_b11_shells::a_disc_whose_end_walls_meet_is_not_refused_as_a_rod_too_thin` (closed `NoSolid`, open the
+  disc whole and Full clean). No test removed or re-expected.
+- Reviewer's probe table (zz_sr3_probe, 720 cells) on the tip vs the reviewed head: only the two F1 cells change.
+- Costs (instructions:u, best of 3, one pinned core, op = run less load-only, main box, scx test profile): disc closed
+  main 9.64M / branch (b5be2cef76) 0.01M (WallTooThin) / tip 11.02M (NoSolid, 1.14x main); disc open main 4.83M /
+  branch 0.02M / tip 5.04M (body, 1.04x main); rod r 1 cavity 0.75 zone closed/open (still `WallTooThin`) main 13.1M /
+  6.9M, branch and tip ~0 (noise). Pin (release probe): disc closed 1254M, open 1015M (both refuse).
+- retries: none. slow-downs: disc closed +1.38M (1.14x main) and open +0.21M (1.04x) on the general route; the slice's
+  own work is one read of the three faces, so the rest comes from the branch's earlier commits on that route (not
+  traced). sampled: none. pin-shape: none. solidcore bugs: none.
+- Rows to file (pre-existing, not built here): a wall past a disc's radius names room r - 2 zone, which does not
+  build for a disc whose ends meet first (shell-review-3 F1 tail); N1 (two-face cylinder certificate), N3, N4.
 
 ## PF3377 and PF3379 as built (12-06)
 

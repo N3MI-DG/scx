@@ -774,6 +774,14 @@ pub enum WarningKind {
         /// How it was left out.
         how: Removal,
     },
+    /// A shell with no face asked open (a closed hollow) whose cavity is thinner than the
+    /// resolution at every point, so the cavity does not exist (the owner's 12-12 ruling:
+    /// geometry under the resolution is gone, never refused): the body is returned as it was.
+    /// No pick names it, so the entity says what decides: a face of the operand within the
+    /// resolution of whose axis the whole cavity lies (a rod's wall), or the solid region
+    /// whose walls just meet, the cavity flat (row `PF3289`). With a face open, each open
+    /// face is named instead ([`NotHonoured::ShellCavityGone`], [`NotHonoured::ShellWallsMeet`]).
+    CavityGone,
     /// The entity is a pick of the operation's ask (an entity of the operand, its id kept in
     /// the result where it survives) that no geometry honours: the operation built the rest
     /// of the ask, as if the pick had not been made, and says so here (12-12 pick-warnings
@@ -818,6 +826,16 @@ pub enum NotHonoured {
     /// flat, a set of no volume, so the body less it is the body, returned as it was (row
     /// `PF3129`, research 74 §93).
     ShellWallsMeet,
+    /// The pick (a face asked open) is not opened: the shell's whole cavity lies within the
+    /// resolution of the axis of `face`, a wall whose size the wall leaves at most the
+    /// resolution, so it is thinner than the resolution at every point and gone (the owner's
+    /// 12-12 ruling: geometry under the resolution does not exist). The body is returned as
+    /// it was (row `PF3289`).
+    ShellCavityGone {
+        /// The face whose collapsing size decides: the cavity is within the resolution of
+        /// its axis.
+        face: FaceId,
+    },
     /// The pick (an asked edge) is taken away whole by a round of the same request that is
     /// wider than its faces and goes first, the round asked on `by` (`None` where no asked
     /// edge of that round shares with the pick a face it took away), and its own round adds
