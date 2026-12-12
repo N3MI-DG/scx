@@ -97599,3 +97599,46 @@ the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
+## PF3423 + PF3424 as built (12-06, check-gaps-1): PF3082's sweep settles Full-clean
+
+**PF3423.** `scx-check` `Pair::piece`: a traced branch's piece is also bounded by its one-sided
+Hausdorff distance to the edge found nearest it (`Pair::beside`). That bound added the
+branch's claim `3 c`. A true crossing point `q` lies within `c` of a point `p` of the piece,
+so `q`'s distance from the edge is at most `p`'s plus `c`. The score is at most that
+distance (no point lies further from a face's boundary than from one of its edges). So the
+bound is now `beside + c` (`c` is `claim / 3`, which `claim_of` rounds up), as the
+shared-corner bound already read. The distance is asked against `allowed - c`.
+`Pair::futile` (PF2747) argued that no cut of a set-aside piece could settle by `beside + 3c`.
+With `beside + c`, a cut that lies within `allowed - c` of an edge could settle. There is no
+lower bound on a cut's edge distance before the cut is made. The first try took `D`, the
+least distance from the piece's box to an edge's box, and set aside only where `D + c` was
+past the allowance. `D` is zero wherever the boxes overlap (a tilted rim), so the pieces were
+cut instead, and CI ran five `scx-boolean` screw/cylinder checks to the budget (`Exhausted`).
+So futile is kept as it was. Its doc now says that a set-aside piece is held open where
+cutting might settle it: a decision not taken, never a wrong one.
+
+**PF3424.** `band::proved`, on images linked directly (`via`): `tau` is the enclosure of
+side `b`'s image tangent over the stretch. Where that does not settle a pair, it is now
+split at the surface's breaks (`image_tangent_split`). The breaks are `Surface::piece_breaks`,
+plus, for a procedural surface, the definition's kinks (new
+`scx_surface::Procedural::kinks_inside`: a path sweep's joints, a screw's stepping stations;
+`path::motion_joints` is now the one reading that `Source` uses too). Along an axis where the
+pcurve's speed keeps its sign, each slab between breaks takes at most `width / least speed`
+of the parameter. `tau` is the hull of the kept slabs' tangents. An end slab is left out (the
+narrower of two, or both ends of three or more), and its length times its tangent's reach
+out of `tau` is added to `e`. This is read only for a linked pair that the whole tangent does
+not settle.
+
+**PF3082.** Both bodies of the test (the triangle drawn at the path's start, and drawn half
+way round the arc) are now Full-clean. The test is un-ignored. Its third body (the profile on
+x = -10, beside the path) is refused by the sweep itself, `Law(Crossing { stop: At(0.0) })`
+(sweep/along.rs). That was hidden behind the ignore. It is split out into
+`a_sweep_from_a_profile_beside_the_path_travels_ahead_of_it`, ignored for PF3443.
+
+Tests:
+- New `cross::tests::a_piece_beside_an_edge_takes_its_curve_bound_not_its_claim` and
+  `band::tests::a_pcurve_a_hair_before_a_kink_takes_the_far_legs_tangent_once_split`.
+- `a_piece_set_aside_does_not_hide_a_deep_crossing` is unchanged and still passes.
+- Removed: none.
+
+retries: none. sampled: none. pin-shape: none. solidcore bugs: none.

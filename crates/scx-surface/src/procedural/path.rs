@@ -691,29 +691,35 @@ impl<'a> Source<'a> {
                 .collect()
         };
         let (u, v) = (over.x_interval(), over.y_interval());
-        let (joints, kinks) = match motion {
-            // every joint of a path is a kink (`Source::kinks`)
-            Motion::Path(m) => (m.joints(), m.joints()),
-            // a screw's spans meet with `theta'` stepping at a station unless the screw is
-            // smooth across them ([`Screw::smooth_across_stations`]), and `theta''` steps at
-            // every station
-            Motion::Screw(m) => {
-                let inner = m.stations().get(1..m.stations().len().saturating_sub(1));
-                let inner = inner.unwrap_or(&[]).to_vec();
-                let kinks = if m.smooth_across_stations() {
-                    Vec::new()
-                } else {
-                    inner.clone()
-                };
-                (inner, kinks)
-            }
-        };
+        let (joints, kinks) = motion_joints(motion);
         Self {
             profile,
             motion,
             over,
             breaks: [inside(joints, u), inside(profile_breaks(profile), v)],
             kinks: inside(kinks, u),
+        }
+    }
+}
+
+/// A motion's joints in `u` (a path's pieces', a screw's inner stations) and those of them
+/// where `S_u` steps ([`SurfaceFn::kinks`]), increasing.
+pub(super) fn motion_joints(motion: &Motion) -> (Vec<f64>, Vec<f64>) {
+    match motion {
+        // every joint of a path is a kink (`Source::kinks`)
+        Motion::Path(m) => (m.joints(), m.joints()),
+        // a screw's spans meet with `theta'` stepping at a station unless the screw is
+        // smooth across them ([`Screw::smooth_across_stations`]), and `theta''` steps at
+        // every station
+        Motion::Screw(m) => {
+            let inner = m.stations().get(1..m.stations().len().saturating_sub(1));
+            let inner = inner.unwrap_or(&[]).to_vec();
+            let kinks = if m.smooth_across_stations() {
+                Vec::new()
+            } else {
+                inner.clone()
+            };
+            (inner, kinks)
         }
     }
 }

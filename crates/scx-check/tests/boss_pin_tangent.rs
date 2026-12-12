@@ -22,21 +22,23 @@ use std::time::Duration;
 use scx_brep::FaceId;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{CheckError, Findings, Scope, Undecided, Why};
+use scx_check::{CheckError, Findings, Scope, Undecided};
 use scx_num::budget::Stop;
 
 fn read(bytes: &[u8]) -> Brep {
     scx_record::decode(bytes, &Document::default(), scx_record::Limits::default()).unwrap()
 }
 
-/// The boss/pin crossing, faces 10 and 19, held open at the allowance and nothing found.
-fn held_open(f: &Findings) {
+/// The boss/pin crossing, faces 10 and 19, settled and nothing found (row `PF3423`: held
+/// open at the allowance before, while a piece beside an edge added the claim `3 c`; its
+/// curve's own bound `c`, 7e-6, leaves the edge distance under the allowance).
+fn settled(f: &Findings) {
     assert!(f.list.is_empty(), "{:?}", f.list);
     let (a, b) = (FaceId::from_raw(10), FaceId::from_raw(19));
     assert!(
-        f.undecided.iter().any(|u| matches!(
+        !f.undecided.iter().any(|u| matches!(
             u,
-            Undecided::FacesCross { a: x, b: y, why: Why::AtAllowance, .. } if (*x, *y) == (a, b)
+            Undecided::FacesCross { a: x, b: y, .. } if (*x, *y) == (a, b)
         )),
         "{:?}",
         f.undecided
@@ -66,25 +68,25 @@ fn bounded(b: &Brep, bound: Duration) -> Result<Findings, CheckError> {
 }
 
 /// Case A, SolidCraft's: the boss's seam turned, the pin's 8e-6 mm into the plate's flap,
-/// its seam at 1.5695314 rad. The boss/pin crossing (faces 10 and 19) is held open at the
-/// allowance: its certificate claims 2.1e-5 against an allowance of 1e-5.
+/// its seam at 1.5695314 rad. The boss/pin crossing (faces 10 and 19) is settled: its
+/// certificate claims 2.1e-5 against an allowance of 1e-5, its curve's bound a third of that.
 #[test]
-fn a_pin_tangent_to_a_turned_boss_finishes_open_at_the_allowance() {
+fn a_pin_tangent_to_a_turned_boss_settles_the_tangent_crossing() {
     let b = read(include_bytes!("data/pf2747_a.scxr"));
     // 11-17 s on the build machines.
     let found = bounded(&b, Duration::from_secs(240));
     let f = found.unwrap();
-    held_open(&f);
+    settled(&f);
 }
 
 /// Case B: the boss's seam along `+x`, the pin 5e-5 mm into the flap, its seam 1e-4 rad past
 /// the top ruling. It took 6 minutes on the base the row was built on; on a later main it
 /// finishes in 12-15 s, with or without review gh-review-1's change to the search.
 #[test]
-fn a_pin_tangent_to_a_boss_past_its_seam_finishes_open_at_the_allowance() {
+fn a_pin_tangent_to_a_boss_past_its_seam_settles_the_tangent_crossing() {
     let b = read(include_bytes!("data/pf2747_b.scxr"));
     // 12-15 s on the build machine.
     let found = bounded(&b, Duration::from_secs(240));
     let f = found.unwrap();
-    held_open(&f);
+    settled(&f);
 }
