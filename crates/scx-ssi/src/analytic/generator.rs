@@ -37,7 +37,25 @@
 //! The angle is `asin |mu_1|`; where turning the cylinder through it about the generator stays
 //! within the tolerance with the moves above (the same rule), the generator is a tangent line
 //! and the rest, of that turned pair, a conic (the generator is a double line of the quartic).
-//! A rest that reaches the extents, or a crossing not
+//!
+//! **A rest that reaches both extents (PF3390).** The rest stands `2 r |mu_0 cos phi + mu_1 sin
+//! phi|` off the generator at the angle `phi = atan t` (its part square to `d` is `2 r (mu_0 +
+//! mu_1 t) (m' + t k') / (1 + t^2)`): the moved cylinder's chord along the plane through the
+//! generator at that angle. Its pieces inside both extents are read against the generator:
+//! - all within the tolerance of it (less the moves and the rounding): the lens between the
+//!   two is one place with the generator (docs/09; Brett's 12-10 sub-resolution ruling, clause
+//!   (a)), so a crossing generator is a tangent line and the answer the generator alone, as
+//!   above (a cylinder turned about the ruling by a hair past the turn bound);
+//! - anywhere further than that (open, PF3390): traced as before. The exact rest beside the
+//!   generator leaves a crescent between them a few millionths thick (the walls part by about
+//!   the chord squared times the summed curvatures over eight), which stage 4 refuses as a
+//!   thin wall at every point it tries; traced, the two crossings come out with reaches past
+//!   their gap, and the full check reads them as one edge held twice
+//!   (`EdgesWithinCoincidence`: a rod on the cone r 4 to 1 turned about its ruling by 1e-5,
+//!   the rest about 1.4e-5 off it).
+//!
+//! A rest past the tolerance, through the apex, on a turned tangent pair, or with a crossing
+//! not
 //! isolated, is [`Closed::General`]: the general path traces it as before. The pin traces the
 //! whole pair (its quadric intersector has no closed form for it); its generator was a cubic
 //! NURBS, which a blend on that edge could not read as a ruling (`ledger-blend-54`'s probe).
@@ -55,8 +73,9 @@ use super::clip::Clip;
 use super::coaxial::{Form, Revolution};
 use super::section::{self, Found};
 
-/// A cone and a cylinder sharing a generator (module docs): the generator, clipped. `General`
-/// for every other pair, and where the rest of the curve reaches both extents.
+/// A cone and a cylinder sharing a generator (module docs): the generator, clipped, where the
+/// rest misses both extents or lies there within the tolerance of the generator (PF3390).
+/// `General` for every other pair, and where the rest reaches both extents further off.
 pub(super) fn shared(
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
@@ -67,16 +86,38 @@ pub(super) fn shared(
         (Form::Cylinder { .. }, Form::Cone { .. }) => (rb, ra),
         _ => return Closed::General,
     };
-    match class(cone, cyl, tol) {
-        Some(g) if !g.rest_inside(clip) => {
-            let mut found = Found::default();
-            if found.line(g.apex, g.d, g.contact).is_none() {
-                return Closed::General;
-            }
-            section::clipped(clip, found, tol)
-        }
-        _ => Closed::General,
+    let Some(g) = class(cone, cyl, tol) else {
+        return Closed::General;
+    };
+    let Some(spans) = g.rest_spans(clip) else {
+        return Closed::General;
+    };
+    let contact = match (g.contact, g.reach(&spans)) {
+        (_, Reach::Missed) => g.contact,
+        // The rest inside both extents lies within the tolerance of the generator: the lens
+        // between them is one place with it (Brett's 12-10 sub-resolution ruling, clause (a)),
+        // so the surfaces touch along the generator and part on both sides of it.
+        (Transversal, Reach::Near) => Tangent,
+        // Further off (PF3390 open): the exact rest beside the generator leaves a crescent
+        // between them that stage 4 refuses as a thin wall (module docs); traced as before.
+        _ => return Closed::General,
+    };
+    let mut found = Found::default();
+    if found.line(g.apex, g.d, contact).is_none() {
+        return Closed::General;
     }
+    section::clipped(clip, found, tol)
+}
+
+/// Where the rest lies inside both extents, against the generator (PF3390).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// Nowhere inside both.
+    Missed,
+    /// Only within the tolerance (less the class's moves and the rounding) of the generator.
+    Near,
+    /// Further off somewhere, or through the apex.
+    Off,
 }
 
 /// The pair moved onto the class: the shared generator `apex + s d` and the rest's terms.
@@ -90,6 +131,11 @@ struct Generator {
     /// How the surfaces meet along the generator: [`Tangent`] where the cylinder turned
     /// about it onto the cone's normal there stays within the tolerance (module docs).
     contact: Contact,
+    /// The cylinder's radius and the unturned `mu_0, mu_1`: the rest stands `2 r |mu_0 cos
+    /// phi + mu_1 sin phi|` off the generator at the angle `phi = atan t` (module docs).
+    chord: [f64; 3],
+    /// The tolerance less the class's moves and the rounding.
+    slack: f64,
 }
 
 /// The shared generator and the rest, when moving the cylinder onto the class stays within
@@ -131,8 +177,10 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
     // tolerance less the rounding, the pair is tangent along the generator (PF3335) and
     // is taken as turned: `mu_1 = 0`, the rest a conic.
     let (mu0, mu1) = (m.dot(mp), m.dot(kp));
+    let chord = [ry, mu0, mu1];
+    let slack = tol - rounding - tilt - (dist - ry).abs();
     let turn = fmath::asin(mu1.abs().min(1.0)) * (dist + cyl.reach);
-    let tangent = tilt + (dist - ry).abs() + turn <= tol - rounding;
+    let tangent = turn <= slack;
     let (mu1, contact) = if tangent {
         (0.0, Tangent)
     } else {
@@ -154,6 +202,8 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
         num,
         den,
         contact,
+        chord,
+        slack,
     })
 }
 
@@ -165,10 +215,13 @@ impl Generator {
         self.apex + v / (self.den * (1.0 + t * t))
     }
 
-    /// Whether some piece of the rest lies in both extents to the tolerance, or a crossing of
-    /// it with a side is not isolated (module docs).
-    fn rest_inside(&self, clip: &Clip<'_>) -> bool {
-        let mut cuts = Vec::new();
+    /// The pieces of the rest inside both extents, as spans of directions `[(c, s); 2]` of the
+    /// `(1, t)` plane from one to the other counterclockwise, each under a half turn and with
+    /// `c > 0` inside; `None` where a crossing of the rest with a side is not isolated (module
+    /// docs).
+    fn rest_spans(&self, clip: &Clip<'_>) -> Option<Vec<[[f64; 2]; 2]>> {
+        // Each cut as its angle `atan t` (for the order) and its direction.
+        let mut cuts: Vec<(f64, [f64; 2])> = Vec::new();
         for (w, c) in clip.sides() {
             let at = (w.dot(self.apex.to_vec()) + c) * self.den;
             let [n0, n1, n2, n3] = self.num.map(|n| w.dot(n));
@@ -180,31 +233,72 @@ impl Generator {
                     let q = [poly[0], poly[1] * sign, poly[2], poly[3] * sign];
                     let roots = bernstein_roots(&bernstein(q), 0.0, 1.0, RootLimits::DEFAULT);
                     if !roots.isolated {
-                        return true;
+                        return None;
                     }
                     for s in roots.places {
                         let x = if lo < 0.0 { -s } else { s };
-                        let t = if inverse {
+                        if inverse {
                             if x == 0.0 {
                                 continue;
                             }
-                            1.0 / x
+                            // `t = 1 / x`: the direction `(x, 1)`, turned into `c > 0`.
+                            let k = x.signum();
+                            cuts.push((fmath::atan(1.0 / x), [x * k, k]));
                         } else {
-                            x
-                        };
-                        cuts.push(fmath::atan(t));
+                            cuts.push((fmath::atan(x), [1.0, x]));
+                        }
                     }
                 }
             }
         }
-        cuts.push(-FRAC_PI_2);
-        cuts.push(FRAC_PI_2);
-        cuts.sort_by(f64::total_cmp);
-        cuts.dedup();
-        cuts.windows(2).any(|w| match *w {
-            [a, b] if b > a => clip.contains(self.rest(fmath::tan(0.5 * (a + b)))),
-            _ => false,
-        })
+        cuts.push((-FRAC_PI_2, [0.0, -1.0]));
+        cuts.push((FRAC_PI_2, [0.0, 1.0]));
+        cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        cuts.dedup_by(|b, a| a.0 == b.0);
+        let mut out: Vec<[[f64; 2]; 2]> = Vec::new();
+        let mut open = false;
+        for w in cuts.windows(2) {
+            let &[(a, da), (b, db)] = w else { continue };
+            let inside = b > a && clip.contains(self.rest(fmath::tan(0.5 * (a + b))));
+            match out.last_mut() {
+                Some(last) if inside && open => last[1] = db,
+                _ if inside => out.push([da, db]),
+                _ => {}
+            }
+            open = inside;
+        }
+        Some(out)
+    }
+
+    /// Where the rest's pieces inside both extents, `spans` ([`Self::rest_spans`]), lie
+    /// against the generator: its distance from it at `(c, s)` is `2 r |mu_0 c + mu_1 s| /
+    /// |(c, s)|` (the moved cylinder's chord along the plane through the generator at that
+    /// angle), a `|cos|` of the angle less `psi = atan2(mu_1, mu_0)`. Over a span with no zero
+    /// of it (the apex) its most is at an end or at `psi` (or `psi + pi`) inside.
+    fn reach(&self, spans: &[[[f64; 2]; 2]]) -> Reach {
+        let [r, mu0, mu1] = self.chord;
+        let off = |[c, s]: [f64; 2]| (mu0 * c + mu1 * s) / fmath::hypot(c, s);
+        let cross = |[a, b]: [f64; 2], [c, d]: [f64; 2]| a * d - b * c;
+        for &[p, q] in spans {
+            let (fp, fq) = (off(p), off(q));
+            if fp * fq <= 0.0 {
+                return Reach::Off;
+            }
+            let psi = if fp > 0.0 { [mu0, mu1] } else { [-mu0, -mu1] };
+            let most = if cross(p, psi) >= 0.0 && cross(psi, q) >= 0.0 {
+                2.0 * r
+            } else {
+                2.0 * r * fp.abs().max(fq.abs())
+            };
+            if most > self.slack || most.is_nan() {
+                return Reach::Off;
+            }
+        }
+        if spans.is_empty() {
+            Reach::Missed
+        } else {
+            Reach::Near
+        }
     }
 }
 
@@ -229,8 +323,11 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::{Cone, Cylinder, Surface};
 
-    use super::super::Contact;
+    use scx_curve::Curve;
+    use scx_num::units::{Accuracy, Resolution};
+
     use super::super::coaxial::Revolution;
+    use super::super::{Contact, Intersection, intersect};
     use super::{bernstein, class};
 
     /// The rest's points lie on both surfaces: the slope-1/2 cone about `z` from the origin
@@ -343,6 +440,70 @@ mod tests {
             let (ra, rb, _) = rod_on_generator(side, 2.0);
             let g = class(&ra, &rb, 1e-8).unwrap();
             assert_eq!(g.contact, want, "turn {w}");
+        }
+    }
+
+    /// The slope-1/2 cone about `z` from radius 5 at height 10 and a rod of radius 2 along
+    /// its generator through `(5, 0, 10)`, its axis 2 off it along the cone's outward normal
+    /// turned about the generator by `w`, both over heights 0 to 10, as surfaces.
+    fn turned_rod(w: f64) -> [(Surface, Extent2d); 2] {
+        let k = 0.5;
+        let cone = Cone::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, 10.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            Length::from_mm(5.0),
+            fmath::atan(k),
+            Sense::Forward,
+        )
+        .unwrap();
+        let d = *Vec3::new(k, 0.0, 1.0).normalized().unwrap();
+        let n = *Vec3::new(1.0, 0.0, -0.5).normalized().unwrap();
+        let side = n * fmath::cos(w) + Vec3::new(0.0, 1.0, 0.0) * fmath::sin(w);
+        let x = d.cross(Vec3::new(0.0, 1.0, 0.0));
+        let rod = Cylinder::new(
+            Frame::new(Point3::new(5.0, 0.0, 10.0) + side * 2.0, d, x).unwrap(),
+            Length::from_mm(2.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        let e = Extent2d::spanning(Point2::new(0.0, 0.0), Point2::new(1.0, 10.0)).unwrap();
+        [(Surface::Cone(cone), e), (Surface::Cylinder(rod), e)]
+    }
+
+    /// PF3390: the rod turned about the generator by 2e-10 is past the turn bound at the 1e-9
+    /// tolerance (the turn moves its far side about 8e-10, with the rod's reach 4e-9), but the
+    /// rest inside both extents stays within the tolerance of the generator (about `2 w` over
+    /// the summed curvatures, 6e-10): the surfaces touch along it, the line alone,
+    /// `Tangent`, either order. Turned by 1e-7 the rest stands about 3e-7 off it: no touch.
+    #[test]
+    fn a_rod_turned_a_hair_about_the_generator_touches_along_it() {
+        let a = Accuracy::new(Length::from_mm(1e-9)).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-9)).unwrap();
+        let [(c, ce), (r, re)] = turned_rod(2e-10);
+        for x in [
+            intersect(&c, &ce, &r, &re, [a, a], res),
+            intersect(&r, &re, &c, &ce, [a, a], res),
+        ] {
+            let Some(Intersection::Pieces { curves, .. }) = x.as_solved() else {
+                panic!("{x:?}")
+            };
+            assert!(
+                matches!(curves.as_slice(), [p] if matches!(p.curve, Curve::Line(_)) && p.contact == Contact::Tangent),
+                "{curves:?}"
+            );
+        }
+        // Turned by 1e-7 the rest stands off: no closed form here calls the line a touch.
+        let [(c, ce), (r, re)] = turned_rod(1e-7);
+        let x = intersect(&c, &ce, &r, &re, [a, a], res);
+        if let Some(Intersection::Pieces { curves, .. }) = x.as_solved() {
+            assert!(
+                curves.iter().all(|p| p.contact == Contact::Transversal),
+                "{curves:?}"
+            );
         }
     }
 
