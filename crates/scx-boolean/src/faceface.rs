@@ -1976,6 +1976,29 @@ fn across(
     if let Some(v) = collapsed(ops, faces, curve, t, ends, middle, acc) {
         return Ok(v);
     }
+    // A middle within coincidence of a rim of every face lies where the two faces' rims meet:
+    // the uv test there reads the side of a boundary the point is on, a rounding's choice
+    // (PF3006: a thread's rim 1e-13 under a piece's middle read Outside, and Inside 3e-12
+    // along, where the march's end moved; kept, the piece doubled the rod's own edge and the
+    // trace refused the face). Such a piece is the rims', not a section: it runs along the
+    // nearest of them, its stretch standing for it where stage 2 left none.
+    // perf: one place per face, only for a piece no end decides that reaches its middle.
+    let mut rims: Option<(Side, EdgeId, f64)> = None;
+    for of in faces {
+        let Place::Boundary(edges) = place(ops, ix, *of, middle, acc, Want::All, budget, stop)?
+        else {
+            rims = None;
+            break;
+        };
+        for (e, d) in edges {
+            if rims.is_none_or(|(_, _, n)| d < n) {
+                rims = Some((of.side, e, d));
+            }
+        }
+    }
+    if let Some((side, e, _)) = rims {
+        return Ok(Verdict::Along(side, e));
+    }
     let mut on = None;
     for of in faces {
         match face_foot(of.face, of.side, middle, budget, stop)?.side {
