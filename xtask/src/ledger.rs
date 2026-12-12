@@ -63,7 +63,11 @@ const END: &str = "<!-- sampled-ledger:end -->";
 const TABLE: &str = "crates/scx-num/src/cert/owed.rs";
 const DOCS: &str = "crates/scx-num/src/cert/owed";
 /// Files that name every kind without giving one: the definition and the wire mappings.
-const NOT_SITES: &[&str] = &["scx-num/src/cert.rs", "scx-record/src/body.rs"];
+const NOT_SITES: &[&str] = &[
+    "scx-num/src/cert.rs",
+    "scx-num/src/cert/fork.rs",
+    "scx-record/src/body.rs",
+];
 const PIN_FNS: &str = "docs/research/88-data/pin_fn_ledger.tsv";
 /// The pin method of a kind the pin has no twin for (`ScxRetry`: a retry scx added itself);
 /// its sites name what they fall back to instead.
@@ -79,6 +83,16 @@ struct Kind {
     unused: String,
     /// Its arm of `pin_method`.
     pin: String,
+    /// Its class (research 105 §2.1): `pending` (a debt, `Basis::Sampled`), `bound(..)` or
+    /// `decision` (a site, given through its fork).
+    class: String,
+}
+
+impl Kind {
+    /// Whether the kind is a debt with no certified path yet: the Sampled tier.
+    fn pending(&self) -> bool {
+        self.class == "pending"
+    }
 }
 
 /// `doc` on one line, its links to code shown as the code alone.
@@ -109,13 +123,33 @@ fn kinds(text: &str, doc: impl Fn(&str) -> Result<String, String>) -> Result<Vec
             entry.push(t);
             continue;
         }
+        // `Name = code, "word", "pin", class;`: the pin method is the last literal, the class
+        // the tokens after its comma
+        let at_pin = entry
+            .iter()
+            .rposition(|t| matches!(t, TokenTree::Literal(_)));
         let (Some(TokenTree::Ident(name)), Some(TokenTree::Literal(pin))) =
-            (entry.first(), entry.last())
+            (entry.first(), at_pin.and_then(|i| entry.get(i)))
         else {
             return Err(format!(
-                "{TABLE}: an entry is not `Name = code, \"word\", \"pin\";`"
+                "{TABLE}: an entry is not `Name = code, \"word\", \"pin\", class;`"
             ));
         };
+        let class: String = entry
+            .get(at_pin.map_or(0, |i| i + 2)..)
+            .unwrap_or(&[])
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        if !matches!(
+            class.as_str(),
+            "pending" | "decision" | "bound(in_place)" | "bound(rerun)"
+        ) {
+            return Err(format!(
+                "{TABLE}: {name}'s class `{class}` is none of pending, decision, \
+                 bound(in_place), bound(rerun)"
+            ));
+        }
         let name = name.to_string();
         let pin = syn::parse_str::<syn::LitStr>(&pin.to_string())
             .map_err(|e| format!("{TABLE}: {name}'s pin method: {e}"))?
@@ -127,6 +161,7 @@ fn kinds(text: &str, doc: impl Fn(&str) -> Result<String, String>) -> Result<Vec
             proof: proof.trim().to_string(),
             unused: unused.trim().to_string(),
             pin,
+            class,
             name,
         });
         entry.clear();
@@ -477,10 +512,14 @@ impl<'a> Visit<'a> for Scan {
 
     fn visit_expr_path(&mut self, e: &'a syn::ExprPath) {
         let mut last = e.path.segments.iter().rev();
-        if let (Some(kind), Some(of)) = (last.next(), last.next())
-            && of.ident == "Owed"
-        {
-            self.named(kind.ident.span().start().line, &kind.ident.to_string());
+        if let (Some(kind), Some(of)) = (last.next(), last.next()) {
+            if of.ident == "Owed" {
+                self.named(kind.ident.span().start().line, &kind.ident.to_string());
+            } else if of.ident == "BoundSite" || of.ident == "DecisionSite" {
+                // a fork's site (research 105 §3.2): the kind of the same name, a site
+                let (line, name) = (kind.ident.span().start().line, kind.ident.to_string());
+                self.deferring(|s| s.named(line, &name));
+            }
         }
     }
 
@@ -675,6 +714,21 @@ impl Ledger {
                     "{n}: given both Sampled and Deferred; a kind is one or the other"
                 ));
             }
+            // research 105 §2.3: Basis::Sampled is written only of a pending kind, and a site's
+            // kind only through its fork, so a kind that lost `pending` cannot keep writing it
+            if k.pending() && self.deferred.contains_key(n) {
+                out.push(format!(
+                    "{n}: class pending, but given as a site (Deferred, a fork); give it its \
+                     site class in cert/owed.rs"
+                ));
+            }
+            if !k.pending() && self.sites.contains_key(n) {
+                out.push(format!(
+                    "{n}: class {}, but given as Sampled debt; Basis::Sampled is written only of \
+                     a pending kind",
+                    k.class
+                ));
+            }
             let given = self.sites.contains_key(n) || self.deferred.contains_key(n);
             match (given, k.unused.is_empty()) {
                 (false, true) => out.push(format!(
@@ -710,11 +764,10 @@ impl Ledger {
         }
     }
 
-    /// The kinds of the Sampled tier: every kind but those given only as Deferred.
+    /// The kinds of the Sampled tier: the `pending` kinds, where Prove is still softened
+    /// (research 105 §2.3).
     fn sampled_kinds(&self) -> impl Iterator<Item = &Kind> {
-        self.kinds
-            .iter()
-            .filter(|k| !self.deferred.contains_key(&k.name))
+        self.kinds.iter().filter(|k| k.pending())
     }
 
     fn counts(&self) -> String {
@@ -771,18 +824,24 @@ impl Ledger {
             let _ = writeln!(b, "- Sites: {}", list(&self.sites, "`"));
             let _ = writeln!(b, "- Cases: {}", list(&self.cases, ""));
         }
-        if !self.deferred.is_empty() {
+        if self.kinds.iter().any(|k| !k.pending()) {
             b.push_str(
-                "\n## Deferred proofs (research 99)\n\nProofs a caller under `Proofs::Defer` skips; \
-                 not parity debt, and not counted above.\n",
+                "\n## Deferred proofs and sample sites (research 99, 105)\n\nBound and decision \
+                 sites: proofs a caller under `Proofs::Defer` skips, and decisions `Proofs::Sample` \
+                 takes by the pin's samples; not parity debt, and not counted above. The kinds \
+                 above (class `pending`) are where Prove is still softened.\n",
             );
         }
-        for k in self
-            .kinds
-            .iter()
-            .filter(|k| self.deferred.contains_key(&k.name))
-        {
-            let _ = write!(b, "\n### `{}`\n\n- Proof deferred: {}\n", k.name, k.proof);
+        for k in self.kinds.iter().filter(|k| !k.pending()) {
+            let _ = write!(
+                b,
+                "\n### `{}`\n\n- Class: `{}`\n- Proof deferred: {}\n",
+                k.name, k.class, k.proof
+            );
+            if !k.unused.is_empty() {
+                let _ = writeln!(b, "- Unused: {}", k.unused);
+                continue;
+            }
             let sites = self.deferred.get(&k.name).map_or(&[][..], Vec::as_slice);
             let _ = writeln!(b, "- Sites: {}: `{}`", sites.len(), sites.join("`, `"));
         }
@@ -830,9 +889,9 @@ mod tests {
 
     const DECLARED: &str = r#"
         owed_kinds! {
-            A = 0, "a", "k::f";
-            B = 3, "b", "k::f";
-            C = 1, "c", "blend";
+            A = 0, "a", "k::f", pending;
+            B = 3, "b", "k::f", pending;
+            C = 1, "c", "blend", pending;
         }
     "#;
 
@@ -975,7 +1034,8 @@ mod tests {
 
     #[test]
     fn a_kind_with_no_pin_twin_names_none_as_its_method() {
-        let text = r#"owed_kinds! { R = 9, "r", "none"; V = 8, "v", "nothing"; }"#;
+        let text =
+            r#"owed_kinds! { R = 9, "r", "none", pending; V = 8, "v", "nothing", pending; }"#;
         let doc = |_: &str| Ok("A retry. Owed: a decider. Unused: no site yet.\n".to_string());
         let l = Ledger {
             kinds: kinds(text, doc).expect("parses"),
@@ -1007,7 +1067,7 @@ mod tests {
         let keys = |m: &BTreeMap<String, Vec<String>>| m.keys().cloned().collect::<Vec<_>>();
         assert_eq!(keys(&s.deferred), ["A", "B"]);
         assert_eq!(keys(&s.sites), ["C"]);
-        let text = r#"owed_kinds! { A = 0, "a", "k::f"; B = 1, "b", "k::f"; C = 2, "c", "k::f"; }"#;
+        let text = r#"owed_kinds! { A = 0, "a", "k::f", bound(in_place); B = 1, "b", "k::f", bound(rerun); C = 2, "c", "k::f", pending; }"#;
         let doc = |_: &str| Ok("A step. Owed: a bound.\n".to_string());
         let mut l = Ledger {
             kinds: kinds(text, doc).expect("parses"),
@@ -1029,8 +1089,20 @@ mod tests {
         l.sites
             .insert("A".to_string(), vec!["x/src/lib.rs (g)".to_string()]);
         let faults = l.faults();
-        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert_eq!(faults.len(), 2, "{faults:?}");
         assert!(faults[0].starts_with("A: given both"));
+        // research 105 §2.3: Basis::Sampled only of a pending kind
+        assert!(faults[1].starts_with("A: class bound(in_place), but given as Sampled"));
+        // a fork's site argument is the site of its kind
+        let fork = scanned("fn f() { p.fork_bound(BoundSite::A, c, i, a, b) }");
+        assert_eq!(keys(&fork.deferred), ["A"]);
+        // a line with no class, or an unknown one, is refused
+        for bad in [
+            r#"owed_kinds! { A = 0, "a", "k::f"; }"#,
+            r#"owed_kinds! { A = 0, "a", "k::f", sampled; }"#,
+        ] {
+            assert!(kinds(bad, doc).is_err(), "{bad}");
+        }
         // A kind passed in from elsewhere hides the site; another type's `defer` is no site.
         let passed = scanned("fn d(o: Owed) -> Basis { Basis::Deferred { owed: o } }");
         assert_eq!(passed.errors.len(), 1);

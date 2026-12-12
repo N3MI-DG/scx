@@ -476,6 +476,10 @@ fn recorded(w: &mut dyn Words, r: Option<&Recorded>) {
             w.word(5);
             w.word(*owed as u64);
         }
+        Basis::Decided { owed } => {
+            w.word(6);
+            w.word(*owed as u64);
+        }
     }
 }
 

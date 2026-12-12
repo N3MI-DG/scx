@@ -5350,17 +5350,25 @@ fn flattened(
     }
 }
 
-/// Row `PF2594`: `plan` without the leaves read on a run's reach past a join whose turn is
-/// swept, where the leave is proved out of that turn's reach. The plan reads each run past
-/// its joins (as far as a mitre reaches, or on to where the rail leaves its face), and a
-/// rail's crossing out of its face there is no crossing of the swept turn's: that turn ends
-/// both rounds on their sections through the side edge ([`crate::corner::swept`], the pin's
-/// `classify_swept` turn) and its horn torus lies within the radius of the side edge
-/// ([`corner::out_of_reach`]). The pin finds its overflows on the rails its corners trimmed,
-/// so it never reads such a leave. A leave at or before the vertex section
-/// ([`past_the_section`]), or one the swept turn may reach, stays, and the corner is planned
-/// with it as before. The route is read only where a leave passes those tests, and only at
-/// the corner there.
+/// Rows `PF2594` and `PF3422`: `plan` without the leaves read on a run's reach past a join
+/// whose turn ends the rails short of them. The plan reads each run past its joins (as far as
+/// a mitre reaches, or on to where the rail leaves its face), and a rail's crossing out of
+/// its face there is no crossing of the turn's. The pin finds its overflows on the rails its
+/// corners trimmed, so it never reads such a leave.
+///
+/// - A swept turn (row `PF2594`) ends both rounds on their sections through the side edge
+///   ([`crate::corner::swept`], the pin's `classify_swept` turn) and its horn torus lies
+///   within the radius of the side edge ([`corner::out_of_reach`]): a leave proved out of
+///   that reach is dropped.
+/// - A mitre turn (row `PF3422`) ends each round's rail on the support the two share where
+///   the two rails cross there (the mitre's end on that face, [`crate::trace::rails_cross`],
+///   solved from the edges' ends at the vertex, as the mitre's own crossing is found from the
+///   vertex): a leave of that rail wholly past the crossing, and past the far end of the
+///   other round's edge too, is dropped ([`past_mitre`]).
+///
+/// A leave at or before the vertex section ([`past_the_section`]), or one the turn may reach,
+/// stays, and the corner is planned with it as before. The route is read only where a leave
+/// passes the section test, and only at the corner there.
 fn swept_short(
     body: &Brep,
     plan: Plan,
@@ -5397,12 +5405,16 @@ fn swept_short(
         let Some(radius) = corner::size_of(&plan, asks, r.edge()) else {
             continue;
         };
-        if !corner::out_of_reach(body, c, radius, leave.point(), leave.bound()) {
-            continue;
-        }
-        if classify(body, &plan, asks, c, opts)
-            == CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept))
-        {
+        let cut = match classify(body, &plan, asks, c, opts) {
+            CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)) => {
+                corner::out_of_reach(body, c, radius, leave.point(), leave.bound())
+            }
+            CornerRoute::Built(CornerEvent::Turn(TurnKind::Mitre)) => {
+                past_mitre(body, &plan, c, r, &leave, budget)?
+            }
+            _ => false,
+        };
+        if cut {
             drop.push((chain, run, leave));
         }
     }
@@ -5411,6 +5423,106 @@ fn swept_short(
     } else {
         plan.without_leaves(&drop)
     })
+}
+
+/// Row `PF3422`: whether `leave` of run `r` at the mitre turn `c` lies wholly past the
+/// crossing of the two rounds' rails on the one support they share, the leave on that rail,
+/// and past the far end of the other round's edge. The mitre ends that rail at the crossing
+/// (its end on the shared face), so the rail past it is never built: a disk notch's arc
+/// side, rounded with its back, runs on past the back's vertex round the arc's circle, past
+/// the whole back, and leaves the top across the rim on the notch's far side. The pin reads
+/// no such leave: its `RailsFitTheirFaces` takes a rail leaving past an end of its edge for
+/// the corner's to trim (`leaves_past_an_end`), and the corner at the far end of the other
+/// edge is not this rail's. The crossing is [`crate::trace::rails_cross`]'s, solved from the
+/// two edges' ends at the vertex (the nearest, as the mitre's own `turn::crossing` is found
+/// from the vertex); past the far end is past the section through it square to the other
+/// edge ([`past_the_section`], as the leave is past this end's). A leave past the crossing
+/// but beside the other edge or past its end at `c` stays: rounds both sides of a wall
+/// thinner than their bands (#871) leave so at the window's corners, and the crease trim
+/// builds their overlap from that leave. `false` where the other round's
+/// run is not traced, the two runs share no one support or the leave is on the other rail,
+/// the crossing is not found, the other edge is closed, or the leave crosses the edge of a
+/// round whose own rail leaves across this round's edge (the two meet, a tip both round:
+/// the crease trim builds that meeting from these leaves).
+fn past_mitre(
+    body: &Brep,
+    plan: &Plan,
+    c: &crate::Corner,
+    r: &crate::Run,
+    leave: &crate::Leave,
+    budget: &mut Budget,
+) -> Result<bool, Exhausted> {
+    let v = c.vertex();
+    let &[a, b] = c.blended() else {
+        return Ok(false);
+    };
+    let f = if a == r.edge() { b } else { a };
+    let Some(other) = plan
+        .chains()
+        .iter()
+        .filter_map(crate::Planned::trace)
+        .flat_map(|t| t.runs().iter())
+        .find(|x| x.edge() == f)
+    else {
+        return Ok(false);
+    };
+    let Some(end) = body
+        .edge(f)
+        .and_then(|x| x.ends().iter().position(|&w| w == v))
+    else {
+        return Ok(false);
+    };
+    let shared: Vec<FaceId> = r
+        .faces()
+        .into_iter()
+        .filter(|g| other.faces().contains(g))
+        .collect();
+    if shared.as_slice() != r.faces().get(leave.rail()..=leave.rail()).unwrap_or(&[]) {
+        return Ok(false);
+    }
+    let Some([t, _]) = crate::trace::rails_cross(body, [(r, leave.end()), (other, end)], budget)?
+    else {
+        return Ok(false);
+    };
+    let [lo, hi] = leave.t();
+    let past = if leave.end() == 0 {
+        lo.max(hi) < t
+    } else {
+        lo.min(hi) > t
+    };
+    if !past {
+        return Ok(false);
+    }
+    // two rounds whose rails leave across each other's edges meet there (a tip both round):
+    // that meeting is the crease trim's, read from these leaves, so they stay
+    let meets = plan.overflows().iter().any(|o| match *o {
+        Overflow::Leaves {
+            chain,
+            run,
+            leave: l,
+        } => {
+            l.edge() == r.edge()
+                && plan
+                    .chains()
+                    .get(chain)
+                    .and_then(|x| x.trace())
+                    .and_then(|t| t.runs().get(run))
+                    .is_some_and(|x| x.edge() == leave.edge())
+        }
+        _ => false,
+    });
+    if meets {
+        return Ok(false);
+    }
+    // past the other edge's far end: beyond the section through that end square to the edge
+    let Some(far) = body
+        .edge(f)
+        .and_then(|x| x.ends().get(1 - end).copied())
+        .filter(|&w| w != v)
+    else {
+        return Ok(false);
+    };
+    Ok(past_the_section(body, f, far, leave.point()))
 }
 
 /// Whether `point`, on the reach of edge `e`'s run past its vertex `v`, lies past the section

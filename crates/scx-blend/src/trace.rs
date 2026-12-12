@@ -5312,8 +5312,9 @@ const CROSS_STEPS: usize = 32;
 /// stations' feet there are one point, to rounding. Newton on the two parameters from the
 /// edges' ends, each foot the station's ([`Blend::station_from`], seeded from the traced
 /// rail), its derivative along `t` by a central difference. `None` where the runs share no
-/// one support, a station is not solved, the steps leave either run's spans, or the feet do
-/// not meet within the rounding of their point: the nets then take no station there.
+/// one support, a station is not solved, the steps leave either run's spans (a closed-form
+/// run's rail run on the shared support, row PF3422), or the feet do not meet within the
+/// rounding of their point: the nets then take no station there.
 ///
 /// # Errors
 ///
@@ -5337,8 +5338,14 @@ pub(crate) fn rails_cross(
     ) else {
         return Ok(None);
     };
-    let span = |r: &Run| Some([r.spans().first()?.t()[0], r.spans().last()?.t()[1]]);
-    let (Some(sa), Some(sb)) = (span(a), span(b)) else {
+    // a marched run by its spans; a closed-form one (no spans, its rails the spine's rigid
+    // copies) by its rail's run on the shared support (row PF3422)
+    let span = |r: &Run, i: usize| match (r.spans().first(), r.spans().last()) {
+        (Some(lo), Some(hi)) => Some([lo.t()[0], hi.t()[1]]),
+        _ if r.closed_form() => r.rails().get(i).copied(),
+        _ => None,
+    };
+    let (Some(sa), Some(sb)) = (span(a, ia), span(b, ib)) else {
         return Ok(None);
     };
     let foot = |r: &Run, i: usize, t: f64| -> Option<Point3> {
