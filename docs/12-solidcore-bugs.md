@@ -18,6 +18,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`ball-on-torus-sliver-subtract-empty`](#ball-on-torus-sliver-subtract-empty): a ball standing a hair out of a torus's tube, less the torus, gives no body, though the ball's protrusion is a sliver thicker than the resolution.
 - [`hole-round-beside-sphere-or-cone-seam-invalid`](#hole-round-beside-sphere-or-cone-seam-invalid): a round on a hole's opening through a ball or a cone pin, with the seam turned near the opening, fails solidcore's own check or is refused, though the same part with the seam elsewhere rounds.
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
 - [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
@@ -269,6 +270,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-spline-wall-ruled-past-its-fold`](#drafted-spline-wall-ruled-past-its-fold): a cubic drafted inward past its least radius of curvature gets a ruled wall to its trimmed top, not the drafted wall cut at its ridge.
 
 ## Wrong solids
+
+### `ball-on-torus-sliver-subtract-empty`
+
+**A ball standing a hair out of a torus's tube, less the torus, gives no body, though what is left is a sliver thicker than the resolution.**
+
+- Input: a torus (R 20, r 5) and a ball of radius 5 centred at (R + d, 0, 0), d = 1.2e-5 and 2e-5 (on the tube circle, moved out along x; span-turn-1, row `PF3555`); ball less torus.
+- Truth: the ball's protrusion outside the torus, V = 40.4553 d^1.5 (1.68169e-6 at d 1.2e-5, 3.61843e-6 at 2e-5), by Gauss-Legendre quadrature of the cancellation-free difference; the pin's own torus-ball union less the torus matches it to 5e-10. At its widest the sliver is d thick, more than the resolution (1e-5).
+- solidcore (ba1011fe0d, probe through solidcore_ops): ball less torus returns no body at both offsets; torus less ball and the unions build.
+- scx: at d 2e-5 builds the sliver, 3.59033e-6 (-0.78%, a mean offset about 7e-8 mm over its faces), Full not clean (test 14 radius at the loop's tips, which the true curve also fails); at d 1.2e-5 refused `Defect(Build)`, held open under `PF3555`.
+- Evidence: research 88, "PF3111 + PF3555 as built".
+- Seen: current pin.
 
 ### `tilted-touch-cut-fails-check`
 

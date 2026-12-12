@@ -637,9 +637,13 @@ fn a_sheet_loft_of_lines_follows_its_rail() {
 /// `loft_rails_tests.rs::a_line_section_drawn_in_a_rails_plane_still_takes_the_rail` (#4056): a
 /// section of one straight line lies in every plane through it, so the plane it was drawn in
 /// (here XZ, the keel rail's plane) says nothing: the sheet follows both rails, from either
-/// end, and stays between its two sections.
+/// end, and stays between its two sections. The sheet is Full clean, and its area is the pin's
+/// for the same pairing (no closed form): a section here is one curve, paired across by its
+/// chord-length parameter, so the stern's corner meets the bow's line 12.556906500 up; the
+/// pin, given the bow as two lines split exactly there, gives 3616.43697 from both ends
+/// (3660.81689 with the bow as one line, which it pairs piece to piece, the corner to the
+/// line's middle: [`the_hull_through_the_apps_route_pairs_as_the_pin_does`]).
 #[test]
-#[ignore = "PF3076: loft_rails_space refuses a line section drawn in the rail's plane (InPlane)"]
 fn a_line_section_drawn_in_a_rails_plane_still_takes_the_rail() {
     let stern = CurveSection {
         curve: polyline(&[
@@ -662,10 +666,103 @@ fn a_line_section_drawn_in_a_rails_plane_still_takes_the_rail() {
         .collect();
     for s in [[stern.clone(), bow.clone()], [bow.clone(), stern.clone()]] {
         let b = sheet(&s, &[keel.clone(), sheer.clone()], RailFit::Scale).unwrap();
+        clean(&b);
         let w = worst(&b, keel.iter().chain(&sheer));
         assert!(w < 1e-2, "a rail is {w} mm off the sheet");
         let (lo, hi) = bbox(&b);
         assert!(lo.x > -1e-3 && hi.x < 100.0 + 1e-3, "{lo:?} {hi:?}");
+        let a = measure(&b).area;
+        assert!(
+            close(a, 3616.43697, 1e-6),
+            "area {a} vs the pin's 3616.43697"
+        );
+    }
+}
+
+/// The B14 hull of [`a_line_section_drawn_in_a_rails_plane_still_takes_the_rail`] through the
+/// app's route, `open_space_curves`, which matches the sections piece to piece: the bow's one
+/// line is split at its middle for the stern's corner, as the pin pairs it. The area is the
+/// pin's 3660.81689 for the bow as one line, from both ends (scx 3660.81295, 1.1e-6 under).
+#[test]
+fn the_hull_through_the_apps_route_pairs_as_the_pin_does() {
+    use scx_make::loft::{OpenSection, open_space_curves};
+    let stern = Section::new(
+        plane(p3(100.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)),
+        vec![
+            Segment::line(pt(0.0, 0.0), pt(30.0, 5.0)),
+            Segment::line(pt(30.0, 5.0), pt(40.0, 20.0)),
+        ],
+    );
+    let bow = Section::new(
+        plane(Point3::ORIGIN, v3(0.0, 0.0, 1.0), v3(1.0, 0.0, 0.0)),
+        vec![Segment::line(pt(0.0, 0.0), pt(20.0, 0.0))],
+    );
+    let keel: Vec<Point3> = (0..=50).map(|i| p3(f64::from(i) * 2.0, 0.0, 0.0)).collect();
+    let sheer: Vec<Point3> = (0..=50)
+        .map(|i| {
+            let x = f64::from(i) * 2.0;
+            p3(x, fmath::sin(f64::from(i) * PI / 100.0) * 40.0, 20.0)
+        })
+        .collect();
+    for given in [
+        [
+            OpenSection::Flat(stern.clone()),
+            OpenSection::Flat(bow.clone()),
+        ],
+        [
+            OpenSection::Flat(bow.clone()),
+            OpenSection::Flat(stern.clone()),
+        ],
+    ] {
+        let s = run(|cx| open_space_curves(&given, cx)).unwrap();
+        let b = sheet(&s, &[keel.clone(), sheer.clone()], RailFit::Scale).unwrap();
+        clean(&b);
+        let w = worst(&b, keel.iter().chain(&sheer));
+        assert!(w < 1e-2, "a rail is {w} mm off the sheet");
+        let a = measure(&b).area;
+        assert!(
+            close(a, 3660.81689, 2e-6),
+            "area {a} vs the pin's 3660.81689"
+        );
+    }
+}
+
+/// A straight bow drawn on y = 0 whose rails leave it along +y (a first leg `lead` long) before
+/// turning for the stern. The plane through the bow facing as the stern faces (x = 0) holds
+/// both rails' first legs, so it is not crossed; every rail crosses the drawn plane, which is
+/// kept. The sheet builds Full clean from either end, the rails on it. The pin meets the
+/// rails where they leave x = 0 (`polyline_plane_departures`, PF3556) and gives 2945.36836
+/// (lead 10) and 2795.39510 (lead 1); scx keeps the drawn plane, as before PF3076: 2951.987 and
+/// 2800.643.
+#[test]
+fn rails_leaving_a_straight_bow_along_its_drawn_normal_keep_its_plane() {
+    let stern = CurveSection {
+        curve: polyline(&[
+            p3(100.0, 10.0, 0.0),
+            p3(100.0, 30.0, 5.0),
+            p3(100.0, 40.0, 20.0),
+        ]),
+        plane: Some((p3(100.0, 0.0, 0.0), UnitVec3::X)),
+    };
+    let bow = CurveSection {
+        curve: polyline(&[Point3::ORIGIN, p3(0.0, 0.0, 20.0)]),
+        plane: Some((Point3::ORIGIN, UnitVec3::Y)),
+    };
+    for (lead, want) in [(10.0, 2951.987), (1.0, 2800.643)] {
+        let keel = vec![p3(0.0, 0.0, 0.0), p3(0.0, lead, 0.0), p3(100.0, 10.0, 0.0)];
+        let sheer = vec![
+            p3(0.0, 0.0, 20.0),
+            p3(0.0, lead, 20.0),
+            p3(100.0, 40.0, 20.0),
+        ];
+        for s in [[stern.clone(), bow.clone()], [bow.clone(), stern.clone()]] {
+            let b = sheet(&s, &[keel.clone(), sheer.clone()], RailFit::Scale).unwrap();
+            clean(&b);
+            let w = worst(&b, keel.iter().chain(&sheer));
+            assert!(w < 1e-2, "lead {lead}: a rail is {w} mm off the sheet");
+            let a = measure(&b).area;
+            assert!(close(a, want, 1e-6), "lead {lead}: area {a} vs {want}");
+        }
     }
 }
 

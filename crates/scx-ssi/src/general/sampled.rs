@@ -97,9 +97,9 @@ fn refit_within(
 /// intersection to first order; [`Owed::TangentContact`] where the surfaces touch on the
 /// branch (a tangent node or contact line, row `PT13f`): a sample or a span end whose
 /// normals are parallel ([`SAMPLED_PARALLEL`]) is judged by the pin's measure alone (the
-/// surface points within `tol` of each other and of the curve, and the span's tangent
-/// turn within the pin's [`PIN_SPAN_TURN`]), as the pin's `test_span_accuracy` judges
-/// every span, with no normal-angle test.
+/// surface points within `tol` of each other and of the curve), as the pin's
+/// `test_span_accuracy` judges every span, with no normal-angle test. Every span keeps the
+/// pin's tangent turn, [`PIN_SPAN_TURN`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Taken {
     /// The largest deviation of a sample, in mm.
@@ -109,8 +109,8 @@ pub struct Taken {
 }
 
 /// The pin's bound on the turn of a traced span's 3D tangent (`test_span_accuracy`'s
-/// `this_ang_tol_rad`, 20 degrees by default), in radians: tested on a span judged by the
-/// pin's measure where the surfaces touch ([`Taken`]).
+/// `this_ang_tol_rad`, 20 degrees by default), in radians: tested on every span longer than
+/// the tolerance, as the pin tests it (PF3111).
 const PIN_SPAN_TURN: f64 = 20.0 * (std::f64::consts::PI / 180.0);
 
 /// The share of the call's remaining budget a refit may spend, as its divisor ([`refit`]).
@@ -645,8 +645,8 @@ fn bezier3<const D: usize>(p: &[[f64; D]; 4], s: f64) -> [f64; D] {
 /// other and of the curve's point, the pin's test, and the sample's first-order deviation
 /// within `tol`, the test the whole is judged by), and halved at its middle parameter
 /// where the test fails. The spans in order, and whether an end or a sample of one was
-/// placed where the surfaces touch ([`Taken`]; such a span also keeps the pin's tangent
-/// turn, [`PIN_SPAN_TURN`]); `None` where more than [`MAX_HERMITE_SPANS`]
+/// placed where the surfaces touch ([`Taken`]). Every span longer than `tol` also keeps the
+/// pin's tangent turn, [`PIN_SPAN_TURN`] (PF3111); `None` where more than [`MAX_HERMITE_SPANS`]
 /// are needed, a failing span's middle is not inside it, an end does not solve, or the
 /// refit's budget share runs out. The pin passes a span shorter than `1/1500` of the
 /// interval untested; here every span is tested, and the span count and budget bound the
@@ -764,10 +764,12 @@ fn hermite_spans(
                     d.dev <= tol
                 })
         });
-        // Where the surfaces touch, the pin's tangent turn too (its first test of a span),
-        // on a span longer than the tolerance: the branch's own derivative at a tangent end
-        // turns at the node it was joined through, and a shorter span within the measure
-        // is within the tolerance whatever its ends' turn.
+        // The pin's tangent turn (its first test of a span, on every span: PF3111), on a span
+        // longer than the tolerance: a span whose ends' tangents turn past
+        // [`PIN_SPAN_TURN`] is halved even where the samples pass, as the pin halves it (on a
+        // small crossing circle the samples alone pass spans of 22.5 degrees). A shorter span
+        // within the measure is within the tolerance whatever its ends' turn.
+        // perf: more spans where the branch bends (PF3111 slow-down, measured in 88).
         let turned = || {
             let [a, b] = [last.space.d1, next.space.d1].map(|d| Vec3::new(d[0], d[1], d[2]));
             let [p, q] = [last.space.at, next.space.at].map(|d| Vec3::new(d[0], d[1], d[2]));
@@ -776,7 +778,7 @@ fn hermite_spans(
                     Vec3::from(a).dot(Vec3::from(b)) < scx_num::fmath::cos(PIN_SPAN_TURN)
                 })
         };
-        if !chordless && within && !(tangent && turned()) {
+        if !chordless && within && !turned() {
             touched |= tangent;
             out.push(span);
             last = next;

@@ -982,6 +982,7 @@ impl<'a> Assembler<'a> {
     ///
     /// As [`Assembler::finish`].
     pub fn finish_on(mut self, cx: &mut Cx<'_>, budget: &mut Budget) -> Result<(Brep, Assembled)> {
+        self.sheet_copies()?;
         // A shallow step's floor bounded straight by the edges of the face above it (its walls
         // left out) gets those walls back, before anything is measured on its edges.
         self.walls(budget, cx.stop)?;
@@ -1991,6 +1992,104 @@ impl<'a> Assembler<'a> {
                 self.draft
                     .add_face(FaceRecord::new(f.surface.clone(), sides, records))?,
             );
+        }
+        Ok(())
+    }
+
+    /// A sheet's edge that more than two face uses share (sheets standing on one edge): no
+    /// material lies on either side of any of its faces, so there are no wedges to pair
+    /// across. The first two uses, in face order, keep the edge and every further use runs on
+    /// a copy of its own, the same curve over the same interval between the same vertices, so
+    /// the sheet is one open body whose extra uses are boundary edges (the pin's
+    /// `split_touching` in solidcore-convert's record, row PF3094). Each such edge is noted
+    /// ([`Note::SheetEdgeCopied`]). An edge whose file wrote copies of it ([`Self::add_edge`])
+    /// keeps the copies' own reading.
+    fn sheet_copies(&mut self) -> Result<()> {
+        if self.kind != SolidOrSheet::Sheet || self.join.is_some() {
+            return Ok(());
+        }
+        // How many uses each edge has (ids are dense): most sheets have no edge of three, and
+        // stop at this count.
+        // perf: every sheet read pays this count (one pass over its uses; +0.27% of the import
+        // of two sheets on one edge, 990,146 -> 992,845 instructions).
+        let mut count: Vec<u8> = Vec::new();
+        for &(e, _) in self.faces.iter().flat_map(|f| f.loops.iter().flatten()) {
+            if count.len() <= e.index() {
+                count.resize(e.index() + 1, 0);
+            }
+            if let Some(c) = count.get_mut(e.index()) {
+                *c = c.saturating_add(1);
+            }
+        }
+        let crowded = |e: EdgeId| count.get(e.index()).is_some_and(|&c| c > 2);
+        if !count.iter().any(|&c| c > 2) {
+            return Ok(());
+        }
+        // Each crowded edge's uses in face order: (face, loop, position).
+        let mut uses: BTreeMap<EdgeId, Vec<(usize, usize, usize)>> = BTreeMap::new();
+        for (fi, f) in self.faces.iter().enumerate() {
+            for (li, l) in f.loops.iter().enumerate() {
+                for (p, &(e, _)) in l.iter().enumerate() {
+                    if crowded(e) {
+                        uses.entry(e).or_default().push((fi, li, p));
+                    }
+                }
+            }
+        }
+        for (e, at) in uses {
+            if at.len() <= 2 {
+                continue;
+            }
+            let Some(k) = self.edges.iter().position(|x| x.id == e && x.file) else {
+                continue;
+            };
+            let Some(edge) = self.edges.get(k) else {
+                continue;
+            };
+            if self.copies.iter().any(|c| c.1 == edge.entity) {
+                continue;
+            }
+            let (entity, curve, interval, ends, owed) = (
+                edge.entity,
+                edge.curve.clone(),
+                edge.interval,
+                edge.ends,
+                edge.owed,
+            );
+            for &(fi, li, p) in at.iter().skip(2) {
+                let copy = self.draft.add_edge(EdgeGeom::new(
+                    EdgeShape::Curve {
+                        curve: curve.clone(),
+                        interval,
+                    },
+                    ends,
+                ))?;
+                self.edges.push(EdgeIn {
+                    entity,
+                    id: copy,
+                    curve: curve.clone(),
+                    interval,
+                    ends,
+                    file: true,
+                    owed,
+                });
+                let Some(f) = self.faces.get_mut(fi) else {
+                    continue;
+                };
+                let Some(slot) = f.loops.get_mut(li).and_then(|l| l.get_mut(p)) else {
+                    continue;
+                };
+                let sense = slot.1;
+                slot.0 = copy;
+                // The use's given pcurve goes with it.
+                if let Some(g) = f.given.iter_mut().find(|g| g.0 == e && g.1 == sense) {
+                    g.0 = copy;
+                }
+            }
+            self.notes.push(Note::SheetEdgeCopied {
+                edge: entity,
+                uses: at.len(),
+            });
         }
         Ok(())
     }
