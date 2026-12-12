@@ -95657,3 +95657,51 @@ silently.
   extruded from its own section touch along the section circle, the torus's seam among it; the pin builds the
   union (analytic 4127166.2170418). Left for a successor with the weld refusals (`weld.rs` span / `apart`,
   `classify::welded`, `weld_seams`) and lens collapse (`build/lens.rs`), none of which this slice changes.
+
+## PF3385 thin-res-6 as built (12-12): thin-review-5's fixes
+
+thin-review-5 (verdict FIX) on thin-res-5: two items, both in `guard::thin_at_contacts`'s `Along`.
+
+- **Fix 1: only readings that use the feet's distance bound the height.** `Along::bound` is a Lipschitz bound only if
+  each slot is an upper bound on the wall's signed height there. thin-res-5 filled a slot with the film plus the
+  feet's rounding for every reading that was not a kept wall or `Beyond`, including readings decided before the feet's
+  distance is used (the cells, the lying piece's turn test, an abut, no bend, a cone's apex, the final `None => Clear`)
+  and readings of something else (a lost sliver of a kind kept nowhere, a film, a pinch). The near-clear branch
+  (`|s| <= film + rounding`) now returns its own `Reading::Within { height }`, and `Along::height` fills a slot only
+  from a kept wall (its depth), `Beyond` (`-by`) or `Within` (`height`); every other reading leaves it `None`, so the
+  bound falls back to the middle plus `more` (or to nothing without a middle). The reviewer's worst shape (a plane edge
+  face, a cylinder the other face, yaw 1.01 zone over the half length, pitch 0.6 zone, middle 0.42 zone: its start
+  cleared by the turn test though it is the deepest place, ~1.02 zone) was bounded 0.80 zone and pinched above the
+  resolution; now 1.60 zone, not pinched. No body reaches it (the reviewer's 105 Along entries all had every slot from a
+  real height), so the test is a unit test.
+- **Fix 2: the "d0 0" rods are real dips, not exact touches (coordinator ruling, 12-12).** `Frame::new` normalises
+  the tilted rod's up axis `(-t, 0, 1)`, so its top ruling stands `r (1 - 1 / sqrt(1 + t^2))` under the top at the
+  near cap: 1e-8 at L10 rise 1e-3, 1e-10 at L10 rise 1e-4 and L100 rise 1e-3. The guard reads exactly that (the seam
+  lying on the top, walls 1e-8 / 5e-9 / within rounding at start / middle / end, bound 1.0e-8). These are real walls
+  under the resolution, so they keep the branch's `FeatureRemoved` warning and the area x zone record (main pinched them
+  silently). "Inside the coincidence" in the 12-12 point-touch ruling means within what the inputs cannot tell apart:
+  the feet's rounding plus the faces' proved distance from their surfaces (`film`; ~1e-13 here), not
+  `coincidence_reach_3d` (the resolution plus rounding). That is the measure `Reading::Within` applies, the one place
+  this branch decides a touch from a sub-resolution wall. The rod raised by that dip, so its ruling is exactly at the
+  top at the near cap, already builds silent (no warning, no record, no four-fin edge, `Contacts::Radial` clean).
+- **Tests.** `guard::tests::only_readings_that_use_the_feet_distance_bound_the_height`, `guard::tests::
+  a_start_cleared_before_its_feet_distance_is_read_bounds_no_wall` (the worst shape),
+  `thin_at_the_zone::a_rod_touching_a_blocks_top_exactly_at_its_near_cap_and_rising_is_built_silent` (rises 1e-4 and
+  1e-3); (0, 1e-4) and (0, 1e-3) added to the pinched rods of
+  `a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_within_the_zone`. No test removed.
+- **Probe and census.** thin-review-5's probe (322 rods and cones) on this tip: every line identical to its
+  thin-res-5 run. Census (every Along decision logged): scx-boolean's whole program (876 pass) 55 refuse (middle only)
+  and 15 pinch (thin-review-5's 13 plus the two (0, 1e-4) / (0, 1e-3) rods added here), every three-reading contact
+  with all slots filled; difftest `t_booleans` (10 pass) 5 pinch, 32 none, all slots filled. No decision changed.
+- **Costs** (instructions:u, op minus load-only, best of 6, core 2, test profile (debug assertions on), one build host):
+
+  | case | main | thin-res-5 | this tip | pin |
+  |---|---|---|---|---|
+  | rod tilted (-5e-6, 1.5e-5) | 2.576M built silently | 2.682M | 2.680M built, named, recorded | 727.6M (release, thin-res-5's figure, not rerun) |
+  | rod tilted (-9e-6, 1.5e-5) | 2.675M | 2.690M | 2.690M | 279.5M (the same) |
+  | rod tilted (0, 1e-3) (a 1e-8 dip) | 4.224M built silently | 4.334M | 4.333M built, named, recorded | not run |
+
+  Fix 1 adds no work (it drops the feet's rounding read for slots it no longer fills); against main the +4.0%, +0.6%,
+  +2.6% are thin-res-5's end readings.
+- retries: none. slow-downs: none added by this slice; the end readings' cost against main is above. sampled: none.
+  solidcore bugs: none. pin-shape: none.

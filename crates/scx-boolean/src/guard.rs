@@ -335,26 +335,11 @@ pub(crate) fn thin_at_contacts(
             )?,
             _ => reading,
         };
-        // Where the wall stands at this place of a straight contact: its depth if read as a
-        // wall kept elsewhere, else nothing past the film and the feet's rounding.
+        // How high the wall may stand at this place of a straight contact, where the reading
+        // bounds it ([`Along::height`]).
         let whole_pair = pair && paired.contains(&faces);
         if let Some((key, part)) = part.filter(|_| !whole_pair) {
-            let wall = match reading {
-                Reading::Lost { kind, depth } if solid_kept(kind) => Some(depth),
-                _ => None,
-            };
-            // Standing past by `by` the wall's height there is `-by` (thin-review-4 R1: a
-            // middle over the top leaves the ends' walls bounded by the slope between).
-            let beyond = match reading {
-                Reading::Beyond { by } => Some(-by),
-                _ => None,
-            };
-            let clear = || {
-                ops.a
-                    .face(faces[0])
-                    .zip(ops.b.face(faces[1]))
-                    .map_or(f64::INFINITY, |fs| film + feet_rounding([fs.0, fs.1], at))
-            };
+            let height = Along::height(reading, solid_kept);
             let at_part = along.entry(key).or_insert(Along {
                 faces,
                 section: matches!(asked, Asked::Section),
@@ -364,9 +349,9 @@ pub(crate) fn thin_at_contacts(
                 mid_wall: false,
             });
             if let Some(slot) = at_part.depth.get_mut(part) {
-                *slot = Some(wall.or(beyond).unwrap_or_else(clear));
+                *slot = height;
             }
-            at_part.wall |= wall.is_some();
+            at_part.wall |= matches!(reading, Reading::Lost { kind, .. } if solid_kept(kind));
             at_part.mid_wall |=
                 part == 1 && matches!(strict, Reading::Lost { kind, .. } if solid_kept(kind));
             // The ends were asked only to bound the wall along the contact: what they read
@@ -376,7 +361,7 @@ pub(crate) fn thin_at_contacts(
             }
         }
         match strict {
-            Reading::Clear | Reading::Beyond { .. } => {}
+            Reading::Clear | Reading::Within { .. } | Reading::Beyond { .. } => {}
             // PF3173 (Brett 12-12): a solid of a kind no kept face bounds, proved thinner than
             // the resolution, is gone: the result is built without it and records it. At a
             // tangent section or a lying edge whose solid is kept elsewhere it is a wall
@@ -1053,10 +1038,11 @@ enum Asked {
 /// The readings of one straight contact (a tangent section, or a lying piece with a face
 /// beside it) at its start, middle and end (PF3385): at each, the depth of the wall kept
 /// elsewhere where read as one; less than nothing (`-by`) where the surfaces stand past each
-/// other by `by` on the side where nothing is lost ([`Reading::Beyond`]); else what may stand
-/// there past the film and the feet's rounding; `None` where not read. `wall` where a wall
-/// was read at one of them, `mid_wall` where at its middle. The heights are signed, so the
-/// slope bound below holds for them as they are.
+/// other by `by` on the side where nothing is lost ([`Reading::Beyond`]); the film and the
+/// feet's rounding where they stand within that ([`Reading::Within`]); `None` where not read
+/// or read by nothing that bounds the height ([`Self::height`]). `wall` where a wall was read
+/// at one of them, `mid_wall` where at its middle. The heights are signed, so the slope bound
+/// below holds for them as they are.
 struct Along {
     faces: [FaceId; 2],
     section: bool,
@@ -1067,6 +1053,25 @@ struct Along {
 }
 
 impl Along {
+    /// The upper bound `reading` gives on the wall's signed height where it was taken, if it
+    /// gives one: a wall of a kind kept elsewhere (`kept`), its depth; standing past on the
+    /// side where nothing is lost, `-by`; within the film and the feet's rounding, that. Any
+    /// other reading is decided before the feet's distance is used (the cells, the normals'
+    /// turn, an abut, no bend or normal) or reads something other than this wall (a sliver
+    /// kept nowhere, a film, a pinch), so it bounds nothing there (thin-review-5): `None`,
+    /// and [`Self::bound`] falls back to the middle and `more`.
+    fn height(reading: Reading, kept: impl Fn(Membership) -> bool) -> Option<f64> {
+        match reading {
+            Reading::Lost { kind, depth } if kept(kind) => Some(depth),
+            Reading::Beyond { by } => Some(-by),
+            Reading::Within { height } => Some(height),
+            Reading::Clear
+            | Reading::Lost { .. }
+            | Reading::Film { .. }
+            | Reading::Pinched { .. } => None,
+        }
+    }
+
     /// A bound on the wall's depth all along the contact, `more` bounding how much deeper
     /// than at its middle it may be anywhere along it ([`line_spread`], or a tangent
     /// section's spread): the middle's depth plus `more`; and, read at both ends too, the
@@ -1316,10 +1321,12 @@ fn lost_sliver(
     // Below this `s` is the feet's rounding. What a net was proved within of the surface it
     // was read as says no more than that of a film beside it, so `film` (0 for surfaces
     // compared as they are) passes too.
-    if s.abs() <= film + feet_rounding([face_a, face_b], at) {
-        return Ok(Reading::Clear);
-    }
     let rounding = feet_rounding([face_a, face_b], at);
+    if s.abs() <= film + rounding {
+        return Ok(Reading::Within {
+            height: film + rounding,
+        });
+    }
     Ok(match lost_as(s, toward) {
         Some(kind) => Reading::Lost {
             kind,
@@ -1339,6 +1346,9 @@ fn lost_sliver(
 enum Reading {
     /// No sliver lost.
     Clear,
+    /// No sliver lost: the surfaces stand within `height` of each other where read (the film
+    /// and the feet's rounding), a bound on a wall's height there ([`Along::height`]).
+    Within { height: f64 },
     /// No sliver lost: the surfaces stand at least `by` past each other on the side where
     /// nothing is lost, where the other way round they would bound a wall (a straight
     /// contact's wall read over its length, [`Along`], PF3385).
@@ -1874,4 +1884,80 @@ pub(crate) fn encloses_volume(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Along, Membership, Reading, Side};
+    use scx_brep::FaceId;
+
+    const ZONE: f64 = 1e-5;
+
+    fn along(more: f64) -> Along {
+        Along {
+            faces: [FaceId::from_raw(0), FaceId::from_raw(1)],
+            section: false,
+            more,
+            depth: [None; 3],
+            wall: false,
+            mid_wall: false,
+        }
+    }
+
+    /// Only a wall kept elsewhere, a standing past and a reading within the film and the
+    /// feet's rounding bound the height where read; every other reading bounds nothing there
+    /// (thin-review-5).
+    #[test]
+    fn only_readings_that_use_the_feet_distance_bound_the_height() {
+        let kept = |m: Membership| m == Membership::A;
+        let lost = |kind| Reading::Lost { kind, depth: 3e-6 };
+        assert_eq!(Along::height(lost(Membership::A), kept), Some(3e-6));
+        assert_eq!(
+            Along::height(Reading::Beyond { by: 2e-6 }, kept),
+            Some(-2e-6)
+        );
+        assert_eq!(
+            Along::height(Reading::Within { height: 1e-13 }, kept),
+            Some(1e-13)
+        );
+        assert_eq!(Along::height(lost(Membership::B), kept), None);
+        assert_eq!(Along::height(Reading::Clear, kept), None);
+        assert_eq!(Along::height(Reading::Pinched { depth: 1e-6 }, kept), None);
+        let film = Reading::Film {
+            owner: Side::A,
+            bound: 1e-6,
+        };
+        assert_eq!(Along::height(film, kept), None);
+    }
+
+    /// thin-review-5's worst shape: a plane edge face, a cylinder the other face, the edge
+    /// yawed (1.01 zone over the half length) and pitched (0.6 zone). The start is cleared by
+    /// the normals' turn (the yaw), though the pitch makes it the deepest place, ~1.02 zone;
+    /// the middle reads 0.42 zone and the end stands within the feet's rounding. Read as
+    /// within the rounding at the start, the bound was 0.80 zone: pinched above the
+    /// resolution. The start now bounds nothing, so the bound falls back to the middle and
+    /// `more`, over the true wall and the zone.
+    #[test]
+    fn a_start_cleared_before_its_feet_distance_is_read_bounds_no_wall() {
+        let more = 1.18 * ZONE;
+        let kept = |_: Membership| true;
+        let mut a = along(more);
+        let readings = [
+            Reading::Clear,
+            Reading::Lost {
+                kind: Membership::A,
+                depth: 0.42 * ZONE,
+            },
+            Reading::Within { height: 1e-13 },
+        ];
+        for (slot, r) in a.depth.iter_mut().zip(readings) {
+            *slot = Along::height(r, kept);
+        }
+        let bound = a.bound(more);
+        assert!(bound >= 1.02 * ZONE, "{bound:e}");
+        assert!(bound >= ZONE, "{bound:e}: would be pinched");
+        // As filled before (the start read as within the rounding): under the true wall.
+        a.depth[0] = Some(1e-13);
+        assert!(a.bound(more) < 1.02 * ZONE);
+    }
 }

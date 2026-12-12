@@ -877,6 +877,39 @@ fn sunk_below(b: &Brep, z: f64) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// thin-review-5: a rod whose top ruling touches the block's top exactly at its near cap and
+/// rises from there (raised by the dip [`tilted_rod`]'s normalised frame gives it) is an exact
+/// touch: nothing stands between the two past what the inputs can tell apart (the feet's
+/// rounding and the faces' proved distance from their surfaces), so nothing is removed, named
+/// or recorded (12-12 point-touch ruling), and no edge of four fins is built.
+#[test]
+fn a_rod_touching_a_blocks_top_exactly_at_its_near_cap_and_rising_is_built_silent() {
+    let blk = boxed([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]);
+    for rise in [1e-4, 1e-3] {
+        let t: f64 = rise / 10.0;
+        let dip = 2.0 * (1.0 - 1.0 / scx_num::fmath::hypot(1.0, t));
+        let tag = format!("rise {rise}");
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = boolean(&blk, &tilted_rod(dip, rise), BooleanOp::Subtract, &mut cx)
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+        scx_check::contract(&got.body, &mut cx, Contacts::Radial)
+            .unwrap_or_else(|e| panic!("{tag}: contract {e:?}"));
+        assert!(
+            got.report.warnings.is_empty(),
+            "{tag}: {:?}",
+            got.report.warnings
+        );
+        assert!(got.body.removed().is_empty(), "{tag}");
+        assert_eq!(
+            got.body.edges().filter(|e| e.fins().len() == 4).count(),
+            0,
+            "{tag}"
+        );
+    }
+}
+
 #[test]
 fn a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_within_the_zone() {
     // pinch-review-3's probes (PF2887 F1, F2; PF2937). The mouth's lines run along the rod's
@@ -922,13 +955,17 @@ fn a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_withi
     // deep there): read at the ruling's ends too, the same pinch, named and recorded (PF3385;
     // built with no warning or record until then). (-9e-6, 1e-3): the wall only over the
     // first 0.09 mm, the middle 4.9e-4 over the top, bounded through the middle's signed
-    // height (thin-review-4 R1).
+    // height (thin-review-4 R1). (0, 1e-4) and (0, 1e-3): the frame's normalised up axis puts
+    // the ruling `2 (1 - 1 / sqrt(1 + t^2))` under the top at the near cap (1e-10, 1e-8), a
+    // real wall under the resolution, so the same (thin-review-5; the exact touch is below).
     for (d0, rise) in [
         (-9e-6, 1.5e-5),
         (-9.5e-6, 1.5e-5),
         (-9e-6, 1.8e-5),
         (-5e-6, 1.5e-5),
         (-9e-6, 1e-3),
+        (0.0, 1e-4),
+        (0.0, 1e-3),
     ] {
         let tag = format!("d0 {d0} rise {rise}");
         let doc = Document::default();
