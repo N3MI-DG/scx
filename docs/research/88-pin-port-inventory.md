@@ -93894,3 +93894,35 @@ clean, a solid). The 202.3 case takes about 40 s in the test profile.
   where a face edge is not a line or a vertex lies past the span; FF20 + notch round is 14-15x the pin on main
   already (not this change). solidcore bugs: none (the pin's joint refusal is a refusal, not a wrong body).
   pin-shape: none. Ledger: no pin function (scx's PF835 reading).
+
+## PF3272 review fixes (12-06, r20-order-2): a face past the span is the round's only as far as the trace runs on
+
+- **The regression** (order-review-1). A prism along `x` (0..40) over the profile (16,0), (23,0), (23,10), (16,52)
+  ("spans") or (16,0), (23,0), (23,10), (20,29), (16.2,52), (16,52) ("short") in (`y`, `z`), its front edge
+  (`x` 0, `y` 23, `z` 0..10) rounded at 7, the front face's width there. The front face runs 42 past the edge's
+  span, and its far vertices lie on the slanted end face's plane or on the edge's side of it, so PF3272's first
+  reading took the face as used up; the round's end there is square to the edge (the region does not run on
+  through the slanted face), the face above `z` 10 stays, and Full failed `EdgesOverlap` on it at (0,16,0)-(0,16,10).
+- **The fix** (`trace::rest::used_up`). The trace runs on past each end only as far as its limits (`lims`: the
+  WR-609 reach `2 d + r`, a join's or an arc's closing limit), which `run` now passes to `rests`. A vertex past the
+  span counts only within that run (within the zone), and an end face's edge that is not a line only where its
+  enclosure along `d` lies within it too; beyond that the face is read as main reads it (the round off it, PF835).
+  Derived from the trace's own limits: no new constant, no retry.
+- **Results** (scx; the pin, valid). spans and short at 7 build Full-clean 8574.845100 / 8806.845100, as main and
+  the pin (8 faces [8,16,10] / 10 faces [10,22,14]); 6.999 and 7.001 unchanged. The review's whole probe set
+  (ledge square/steep, lip, lean, nz12/nz18 widenings, R2P/R2S/RV1) is identical to the reviewed branch except the
+  two cases, which now match main. A sweep of the slanted top vertex (16, Z), Z 12..52 at 6.999 / 7 / 7.001, is
+  identical to main on every case. There the pin differs from main (not this change, not touched): Z 12..20 the
+  same volumes; Z 25 and 30 the pin fails (`CalcFilletIntSideFace`); Z 30.9..40 the pin builds 8 faces with less
+  taken (Z 35: 6143.004526 against scx's 6136.124517, 6 faces) and refuses 7.001; Z 52 the same.
+  PF3272's own test and the scx-blend `short_edge_mitre` file pass; t_rig fillets (`SCX_RIG_ONLY=fillets/`) passes.
+- **Tests.** New in `tests/short_edge_mitre.rs`:
+  `a_ledge_round_as_wide_as_its_face_beside_a_slanted_end_face_leaves_the_face_above` (spans and short at 7,
+  Full-clean, the pin's volume to 1e-6: the prism less the round's corner, 10 long). No test removed.
+- **Cost** (instructions:u, op only, best of 3, one core, test profile with debug assertions off; the pin release,
+  one call per process, op minus load): spans main 20.38 M, reviewed branch 64.37 M, fix 20.39 M, pin 135.3 M;
+  short main 20.53 M, branch 64.73 M, fix 20.54 M, pin 150.9 M (fix vs main +0.03%, noise). The PF3272 notch cases were not re-measured (the
+  change adds two comparisons per face vertex and two box spreads per curved face edge, on the used-up reading only).
+- sampled: none. retries: none. slow-downs: none measured (above); the added work is the arithmetic named above.
+  solidcore bugs: none (the pin's failures at Z 25/30 are refusals; its Z 30.9..40 bodies differ from scx's, both
+  valid, pre-existing on main, not judged here). pin-shape: none. Ledger: no pin function (scx's PF835 reading).

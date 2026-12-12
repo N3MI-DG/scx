@@ -788,3 +788,72 @@ fn edge_through(body: &Brep, q: Point3) -> EdgeId {
         .unwrap_or_else(|| panic!("no edge through {q:?}"))
         .id()
 }
+
+/// A prism along `x`, 0..40, over the polygon `p` in (`y`, `z`).
+fn prism_x(p: &[[f64; 2]]) -> Brep {
+    let doc = Document::default();
+    let q = |i: usize| scx_num::vector2d::Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
+    let sides = (0..p.len())
+        .map(|i| made::Segment::line(q(i), q(i + 1)))
+        .collect();
+    let region = made::Region::new(sides, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    made::extrude(&region, &frame, made::Span::new(mm(0.0), mm(40.0)), &doc)
+        .unwrap()
+        .body
+}
+
+/// Review fix of row `PF3272`: a prism along `x` whose profile's side `y` 23, `z` 0..10 is
+/// followed by a slanted side, its front face (`x` 0) running on 42 past the edge's span. The
+/// front edge on that side rounded at 7, the front face's width there: the rail lands on the
+/// front face's far edge (`y` 16), and the front face's far vertex at `z` 52 lies on the
+/// slanted end face's plane (or on its side of the edge, with a further bend). The round's
+/// end there is square to the edge (the region does not run on through the slanted face),
+/// so the front face above `z` 10 stays, and the face is not used up: the round is read as
+/// off it (row `PF835`), not as taking it whole. Main built these Full-clean; the first
+/// PF3272 reading kept a strip of no width on the front face (`EdgesOverlap`). The pin builds
+/// the same volumes, valid: the prism less the round's corner, 10 long.
+#[test]
+fn a_ledge_round_as_wide_as_its_face_beside_a_slanted_end_face_leaves_the_face_above() {
+    let corner = 10.0 * 49.0 * (1.0 - core::f64::consts::FRAC_PI_4);
+    for (p, prism) in [
+        (
+            &[[16.0, 0.0], [23.0, 0.0], [23.0, 10.0], [16.0, 52.0]][..],
+            8680.0,
+        ),
+        (
+            &[
+                [16.0, 0.0],
+                [23.0, 0.0],
+                [23.0, 10.0],
+                [20.0, 29.0],
+                [16.2, 52.0],
+                [16.0, 52.0],
+            ][..],
+            8912.0,
+        ),
+    ] {
+        let body = prism_x(p);
+        let asks = [BlendAsk {
+            edges: vec![edge_at(&body, Point3::new(0.0, 23.0, 5.0))],
+            size: Size::Radius(mm(7.0)),
+            section: Section::Circle,
+        }];
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend(&body, &asks, &mut cx)
+            .unwrap_or_else(|e| panic!("{p:?}: {e:?}"))
+            .done
+            .body;
+        let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{p:?}: {:?}", found.list);
+        let (v, pin) = (volume_of(&out), prism - corner);
+        assert!((v - pin).abs() < 1e-6, "{p:?}: {v} != the pin's {pin}");
+    }
+}

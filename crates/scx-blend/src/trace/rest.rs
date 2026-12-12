@@ -25,7 +25,9 @@
 //! across (row `PF989`: an L-shaped face, the wall's front above the base's). Except on the
 //! edge's side of an end face that is not square to it (row `PF3272`: a notch's wall beside
 //! a floor round that cut into the notch's floor, rounded at the wall's height): the end face
-//! cuts the round there, so that part of the face is the round's too ([`used_up`]).
+//! cuts the round there, so that part of the face is the round's too ([`used_up`]), as far
+//! as the trace runs on past the vertex (a face running on further beside a slanted end face
+//! can keep its part past the round's square end: the review fix of `PF3272`).
 //!
 //! A rail that touches a curved edge of its face where the edge bends into the face (row
 //! `PF1891`: a fin whose far side is a cylinder, rounded at exactly its thickness) is read
@@ -54,7 +56,8 @@ use crate::flat::line_of;
 
 /// The support (0 or 1) whose rail, through `feet` at the edge's middle, lies within the
 /// zone of another sharp straight edge of its face over a length more than the zone, or
-/// touches a sharp curved edge of its face bending into the face ([`touches`]).
+/// touches a sharp curved edge of its face bending into the face ([`touches`]). `runs_to`:
+/// the points on the spine the trace runs on to past the edge's start and end ([`used_up`]).
 ///
 /// The stretch is the part of the rail that the other edge runs beside; past the end of either
 /// there is nothing to rest on. Both are straight, so their distance over the stretch is
@@ -64,6 +67,7 @@ pub(super) fn rests(
     middle: &crate::chain::Reading,
     feet: [Point3; 2],
     rims: &crate::closed::Rims<'_>,
+    runs_to: [Point3; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<usize>, TraceError> {
@@ -80,6 +84,7 @@ pub(super) fn rests(
         return Ok(None);
     };
     let [from, to] = [ta, tb].map(|t| (curve.point(t) - middle.p).dot(d));
+    let runs = runs_to.map(|p| (p - middle.p).dot(d));
     for (k, (face, foot)) in tracer.faces.iter().zip(feet).enumerate() {
         let Some(f) = body.face(*face) else {
             continue;
@@ -90,7 +95,16 @@ pub(super) fn rests(
         // a face that ends at the rail all over, across it and along it, is used up, and the
         // blend takes it whole
         let over = foot - middle.p;
-        let used_up = used_up(tracer, &f, middle.p, (over, d), [from, to], budget, stop)?;
+        let used_up = used_up(
+            tracer,
+            &f,
+            middle.p,
+            (over, d),
+            [from, to],
+            runs,
+            budget,
+            stop,
+        )?;
         // row PF2782: another asked edge of the face at one of this edge's vertices; row
         // PF3151: or an asked edge off the face at one of the face's other vertices, whose
         // round ends on the face; row PF3185: or the face's own edge there (its far edge)
@@ -194,6 +208,16 @@ pub(super) fn rests(
 /// along the edge before the vertex does; and an edge of such an end face counts as
 /// bounded by its vertices along. A face that runs on past the vertex the other way, behind
 /// an end face (row `PF989`'s L-shaped face, a stepped front), is not used up.
+///
+/// The round takes such a part only as far as it runs on past the vertex: the trace marches
+/// no further than `runs` (read along `d` from `middle`, the run past the start and past the
+/// end: the WR-609 reach, a join's or an arc's closing limit), so a part of the face beyond
+/// that is not known to be the round's, and the face is read as main reads it (the round off
+/// it, row `PF835`). A prism's front face running 42 past the edge beside a slanted end face,
+/// rounded at the face's width, keeps its part above the round's square end there; read as
+/// used up, it kept a strip of no width beside the rail. So a vertex past the span counts
+/// only within `runs` (within the zone), and so does an end face's edge that is not a line,
+/// by its enclosure along.
 #[allow(clippy::too_many_arguments)]
 fn used_up(
     tracer: &Tracer<'_>,
@@ -201,6 +225,7 @@ fn used_up(
     middle: Point3,
     (over, d): (Vec3, Vec3),
     [from, to]: [f64; 2],
+    runs: [f64; 2],
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
@@ -209,6 +234,8 @@ fn used_up(
     let width = over.length();
     let across = -zone * width..=(width + zone) * width;
     let along = from - zone..=to + zone;
+    // as far as the trace runs on past either end
+    let reach = runs[0].min(runs[1]).min(from) - zone..=runs[0].max(runs[1]).max(to) + zone;
     let Some(edge) = body.edge(tracer.edge) else {
         return Ok(false);
     };
@@ -231,20 +258,15 @@ fn used_up(
             if !e.fins().any(|fin| is_end_face(fin.face)) {
                 return Ok(false);
             }
+            // within the strip across and within the run along
             let b = curve.enclose_over(interval.min(), interval.max());
-            let lo = (b.x.lo - middle.x) * over.x.max(0.0)
-                + (b.x.hi - middle.x) * over.x.min(0.0)
-                + (b.y.lo - middle.y) * over.y.max(0.0)
-                + (b.y.hi - middle.y) * over.y.min(0.0)
-                + (b.z.lo - middle.z) * over.z.max(0.0)
-                + (b.z.hi - middle.z) * over.z.min(0.0);
-            let hi = (b.x.hi - middle.x) * over.x.max(0.0)
-                + (b.x.lo - middle.x) * over.x.min(0.0)
-                + (b.y.hi - middle.y) * over.y.max(0.0)
-                + (b.y.lo - middle.y) * over.y.min(0.0)
-                + (b.z.hi - middle.z) * over.z.max(0.0)
-                + (b.z.lo - middle.z) * over.z.min(0.0);
-            if !(across.contains(&lo) && across.contains(&hi)) {
+            let [lo, hi] = spread(&b, middle, over);
+            let [a, z] = spread(&b, middle, d);
+            if !(across.contains(&lo)
+                && across.contains(&hi)
+                && reach.contains(&a)
+                && reach.contains(&z))
+            {
                 return Ok(false);
             }
         }
@@ -252,6 +274,9 @@ fn used_up(
             let h = (v.point() - middle).dot(over);
             let s = (v.point() - middle).dot(d);
             if !across.contains(&h) {
+                return Ok(false);
+            }
+            if !reach.contains(&s) {
                 return Ok(false);
             }
             if !along.contains(&s) {
@@ -283,6 +308,23 @@ fn used_up(
         }
     }
     Ok(true)
+}
+
+/// The least and the most of `(q - middle) . w` over the box `b`, at its corners.
+fn spread(b: &Point3<scx_num::interval::Ivl>, middle: Point3, w: Vec3) -> [f64; 2] {
+    let lo = (b.x.lo - middle.x) * w.x.max(0.0)
+        + (b.x.hi - middle.x) * w.x.min(0.0)
+        + (b.y.lo - middle.y) * w.y.max(0.0)
+        + (b.y.hi - middle.y) * w.y.min(0.0)
+        + (b.z.lo - middle.z) * w.z.max(0.0)
+        + (b.z.hi - middle.z) * w.z.min(0.0);
+    let hi = (b.x.hi - middle.x) * w.x.max(0.0)
+        + (b.x.lo - middle.x) * w.x.min(0.0)
+        + (b.y.hi - middle.y) * w.y.max(0.0)
+        + (b.y.lo - middle.y) * w.y.min(0.0)
+        + (b.z.hi - middle.z) * w.z.max(0.0)
+        + (b.z.lo - middle.z) * w.z.min(0.0);
+    [lo, hi]
 }
 
 /// Each end vertex of `edge`: its point, its place along `d` from `middle`, and its end faces
