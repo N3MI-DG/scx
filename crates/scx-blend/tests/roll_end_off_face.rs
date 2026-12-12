@@ -456,13 +456,52 @@ fn a_notch_round_after_a_floor_round_far_from_the_origin_builds_as_at_the_origin
     // union refused `Unsupported(Nurbs { site: AfterFoot })` (the blend `Off`/`Concave`).
     // A root past an end that lies on the surface to rounding is that end's now. Each
     // builds the pin's body (valid, the truth's volume to 1e-6), as at the origin.
-    let cases: [([f64; 3], f64, f64, f64, f64, &[usize]); 3] = [
-        ([0.0, 1.0, 0.0], 18.0, 80.0, 14.0, 6.1, &[0, 1]),
-        ([-2.0, 1.0, 5.0], 18.0, 80.0, 12.0, 8.1, &[0, 1]),
-        ([1.0, 2.0, 3.0], 120.0, 90.0, 15.0, 6.5, &[0, 2, 1]),
+    // (axis, angle, depth, notch floor, notch round, the order by index: the front floor
+    // round 0, the notch round 1, the back floor round 2;
+    // the truth's volume)
+    struct Far(
+        &'static str,
+        [f64; 3],
+        f64,
+        f64,
+        f64,
+        f64,
+        &'static [usize],
+        f64,
+    );
+    let cases = [
+        Far(
+            "y",
+            [0.0, 1.0, 0.0],
+            18.0,
+            80.0,
+            14.0,
+            6.1,
+            &[0, 1],
+            71560.013686,
+        ),
+        Far(
+            "-2,1,5",
+            [-2.0, 1.0, 5.0],
+            18.0,
+            80.0,
+            12.0,
+            8.1,
+            &[0, 1],
+            70462.969012,
+        ),
+        Far(
+            "1,2,3",
+            [1.0, 2.0, 3.0],
+            120.0,
+            90.0,
+            15.0,
+            6.5,
+            &[0, 2, 1],
+            77660.097253,
+        ),
     ];
-    let truth = [71560.013686, 70462.969012, 77660.097253];
-    for ((k, t, d, z0, r, order), want) in cases.into_iter().zip(truth) {
+    for Far(name, k, t, d, z0, r, order, want) in cases {
         let m = Moved {
             k: unit(k),
             t,
@@ -479,6 +518,6 @@ fn a_notch_round_after_a_floor_round_far_from_the_origin_builds_as_at_the_origin
         full_clean(&b);
         assert_eq!(b.faces().count(), 8);
         let v = vol(&b);
-        assert!((v - want).abs() <= 2e-6, "{k:?} {t}: {v} != {want}");
+        assert!((v - want).abs() <= 2e-6, "{name} {t}: {v} != {want}");
     }
 }
