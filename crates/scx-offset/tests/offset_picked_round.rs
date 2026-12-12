@@ -403,9 +403,9 @@ fn a_picked_fillet_moves_with_a_top_a_pad_stands_on_over_its_round() {
 /// back. Picked alone and moved +2, it goes onto its offset surface, the cylinder of radius 8
 /// about the same axis, 2 short of the wall and of the step, and walls close the gaps: in the
 /// square y 30 to 40, z 20 to 30 the body lacks the quarter disc of radius 8 about the axis,
-/// where it lacked the one of 10.
+/// where it lacked the one of 10. The walls along the step meet at the split as a run-on step
+/// mitre (`scx_local`'s steps, row `PF3527`).
 #[test]
-#[ignore = "the face move refuses TopologyChanges on main too, where the pin builds 13 faces: PF3527"]
 fn a_picked_blend_that_cannot_be_put_back_moves_as_a_face() {
     let b = l_prism_with_a_concave_fillet();
     let step = plane(&b, 2, 20.0);
@@ -418,12 +418,16 @@ fn a_picked_blend_that_cannot_be_put_back_moves_as_a_face() {
     .unwrap()
     .body;
     close(vol(&b), l_prism_volume(100.0, 10.0), "split");
+    assert_eq!(counts(&b), [10, 24, 16]);
     let (m, _) = moved(&b, &[the_fillet(&b, 10.0)], 2.0);
     close(
         vol(&m),
         100.0 * (60.0 * 40.0 - 30.0 * 20.0 + 100.0 - 16.0 * PI),
         "moved as a face",
     );
+    // the split prism's 10 faces, a wall closing the gap to the wall y = 30 and one to each
+    // piece of the step, with an edge between the two at the split
+    assert_eq!(counts(&m), [13, 32, 21]);
     round(&m, 8.0, Point3::new(0.0, 40.0, 30.0), Vec3::X);
 }
 
