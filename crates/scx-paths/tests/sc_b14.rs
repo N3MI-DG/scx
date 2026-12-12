@@ -236,9 +236,10 @@ fn a_coil_cut_wider_than_its_pitch_removes_the_union_of_its_turns() {
 /// its point at 7.2, on the XZ plane about the X axis from x = -1, 202 turns of pitch 1.25.
 /// Its top line runs along the axis, so its three walls come in 404 half turns between two
 /// caps; Pappus gives the volume, within the tolerance (a ten-thousandth of the pitch) times
-/// the walls' area.
+/// the walls' area. The mass is asked to 1e-9: past about 100 turns 1e-11 and finer stop
+/// on the cylinder face's step control (docs/88 "PF3298 as built"); 1e-9 is still five
+/// orders inside the bound.
 #[test]
-#[ignore = "PF3069: scx_paths::MAX_TURNS is 200; the pin's app takes 1500 turns"]
 fn a_coil_of_more_than_200_turns_builds() {
     let v = region(
         polygon(&[(-1.5, 8.5), (-0.5, 8.5), (-1.0, 7.2)]),
@@ -254,13 +255,23 @@ fn a_coil_of_more_than_200_turns_builds() {
         turns,
     )
     .unwrap();
+    clean(&b);
     let want = 0.5 * 1.3 * TAU * (7.2 + 8.5 + 8.5) / 3.0 * turns;
     let bound = pitch
         * 1e-4
         * (1.0 + 2.0 * fmath::hypot(0.5, 1.3))
         * fmath::hypot(TAU * 8.5, pitch)
         * turns;
-    let got = volume(&b);
+    let spec = MassSpec::new(RelAccuracy::new(1e-9).unwrap()).with_about(Point3::ORIGIN);
+    let got = mass(
+        &b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume;
     assert!(
         (got - want).abs() <= bound,
         "{got} vs {want} within {bound}"
