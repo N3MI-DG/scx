@@ -93888,3 +93888,51 @@ kronrod call hits its 100 000 pieces. 1e-9 builds 6654.856662062528 at 202 turns
 
 Tests: `scx-make` `long_coil.rs` (40.3 and 202.3 turns: testkit invariants and the Full check
 clean, a solid). The 202.3 case takes about 40 s in the test profile.
+
+## PF3341 as built (12-12, area-defer-shell-1): a Defer check lists a face's skipped fit proof
+
+SolidCraft's shell of its moved Form (box form 160 x 40 x 40, segments [4, 1, 1], committed
+0.02, moved, made a component; shelled 0.8 mm inward, no faces picked, `Rigor::Fast` so
+`Proofs::Defer`, checked by `check_edit` at `Scope::Feature`) built 36 faces, all NURBS nets
+(18 form patches, 18 offset walls), and its Defer check listed nothing in
+`Findings::unchecked`, so the body read as proved.
+
+Each offset wall of a NURBS face goes `meet_surface` -> the procedural offset's net. Under
+Defer the net is fitted by the pin's sampled rule (`approximate_deferred`, row PF2827), its
+proof `OffsetProof::Deferred`, so `join` notes `cx.defer_at(Owed::OffsetFit, face)`: no
+record of the body carries the net's distance from the exact offset (the net is the face;
+proof-later-review-1: OffsetFit is not provable in place, a rerun kind). The note settles on
+the first free edge's own record (`Brep::owe`), where `op::deferred` lists it. But the check's
+gaps never take an edge's own record as stated (defer-review-1: such a record says nothing of
+the edge's distance from its faces), so they proved the edge and listed nothing:
+`Findings::unchecked` held only use gaps. The skipped fit proof was in the body and
+invisible to the check's caller.
+
+Now (scx-check findings.rs `own_deferrals`): a check of an operation's own result
+(`Scope::Feature`, `Scope::Full`) under Defer also lists every edge and vertex whose own
+record is `Basis::Deferred`, with the proof it owes, in `Findings::unchecked` (under Feature
+with a base, the changed edges and their ends, as the gaps are scoped). The edge's own gap is
+still proved as before; listing only reports the proof no question of the check runs, so
+`is_proved` is false for such a body. Under Prove nothing changes (no Deferred record, and the
+listing is not run). No geometry, topology or verdict changes in either mode.
+
+The peer's shell itself (gist input, 106 KB) was not reproduced to the end here: under Defer
+on main 14ce0c0e3 (test profile, one core) it ran 17.3 min CPU without
+returning, all in the offset nets' Defer fit (filed separately as PF3365). So the per-face
+answer is from the route, not a run: the 18 walls are `Meet::Net` with a deferred
+`OffsetFit` each (or `Meet::Revolved` with `FitWithin`, also face-level, also now listed); the
+18 form patches are the input's own faces, not refitted by the shell (their fit is the Form's
+commit at 0.02, outside any proof). None carries a certified bound under Defer.
+
+Tests: `scx-offset` `pin_move_pm1_8c_d::a_deferred_offset_net_is_listed_unchecked_by_a_defer_check`
+(the PF2852 bump wall: under Defer both a Full and a Feature check list `op::deferred`'s
+`OffsetFit` entry and the body is not proved; under Prove nothing is listed; Defer's
+face/edge/vertex counts equal Prove's). Changed: `scx-check`
+`gaps_deferred::a_deferred_edge_record_never_settles_a_face` asserted `unchecked` empty for a
+`Deferred { OffsetFit }` edge record; it now asserts that entry is listed (the fault is still
+found in both modes). Removed: none.
+
+retries: none. slow-downs: one pass over the edges' and vertices' own records per Defer
+own-result check (no geometry read); Prove unchanged. sampled: none new. pin-shape: none.
+solidcore bugs: none (the pin's `unchecked_faces` lists a face whose net was not proved; this
+is that).
