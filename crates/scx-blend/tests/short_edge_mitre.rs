@@ -707,3 +707,84 @@ fn a_stepped_front_upper_edge_with_the_floor_round_at_the_height_builds_a_and_b(
         );
     }
 }
+
+/// [`notched`]'s block with its floor front edge rounded at `r` and the notch's inner edge
+/// (concave, at `x` 10, `z` `nz`) at `s`, asked in `order` (`true`: the floor first): one call
+/// with both asks, or (`apart`) one call each, one after the other, the inner edge found again
+/// on the first's body. The body checked Full-clean.
+fn notched_floor_and_inner(nz: f64, r: f64, s: f64, floor_first: bool, apart: bool) -> Brep {
+    let body = notched(nz);
+    let floor = Point3::new(0.5 * L50, 0.0, 0.0);
+    let inner = Point3::new(10.0, 0.5 * L50, nz);
+    let ask = |b: &Brep, at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_through(b, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut steps = vec![(floor, r), (inner, s)];
+    if !floor_first {
+        steps.reverse();
+    }
+    let what = format!("nz {nz} r {r} s {s} floor first {floor_first} apart {apart}");
+    let out = if apart {
+        let mut at = body;
+        for (p, size) in steps {
+            let asks = [ask(&at, p, size)];
+            at = blend(&at, &asks, &mut cx)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .done
+                .body;
+        }
+        at
+    } else {
+        let asks: Vec<BlendAsk> = steps.iter().map(|&(p, size)| ask(&body, p, size)).collect();
+        blend(&body, &asks, &mut cx)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body
+    };
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+    out
+}
+
+/// Row `PF3272`: on the block notched at 15 the notch's inner round of 5 is exactly as wide as
+/// the notch's wall, so it takes the wall whole. With the floor's front round first (its rail
+/// cuts into the notch's floor, so the wall runs on a little past the inner edge's end there,
+/// beside the floor round), main read the wall as not used up, so the inner round as off it,
+/// and refused (`Unrolled`, `Concave`): the joint ask and the floor round first refused while
+/// the inner round first built. Now every order builds the same body, the pin's one after the
+/// other in either order (its joint ask refuses `TooLarge`, 14.99).
+#[test]
+fn a_notch_round_as_wide_as_its_wall_builds_in_every_order_beside_the_floor_round() {
+    for (r, pin) in [(15.5, 45_190.355_818), (H20, 43_484.566_261)] {
+        for (floor_first, apart) in [(true, false), (false, false), (true, true), (false, true)] {
+            let v = volume_of(&notched_floor_and_inner(15.0, r, 5.0, floor_first, apart));
+            assert!(
+                (v - pin).abs() < 1e-6,
+                "r {r} floor first {floor_first} apart {apart}: {v} != the pin's {pin}"
+            );
+        }
+    }
+}
+
+/// The straight edge of `body` through `q` (within 1e-9), found again on a later body whose
+/// edge may have been cut back at an end.
+fn edge_through(body: &Brep, q: Point3) -> EdgeId {
+    body.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+                let ab = b - a;
+                let t = ((q - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
+                (a + ab * t - q).length() < 1e-9
+                    && (curve.point(interval.mid()) - (a + ab * 0.5)).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap_or_else(|| panic!("no edge through {q:?}"))
+        .id()
+}

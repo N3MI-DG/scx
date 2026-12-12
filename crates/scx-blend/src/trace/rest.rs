@@ -22,7 +22,10 @@
 //! edge), whose round has no face to stand on. A far edge over only part of the rail (the
 //! upper edge of a stepped front) leaves the rest of the face beside it, and does not count.
 //! A face that runs on past the rail's ends along the edge is not used up, however narrow
-//! across (row `PF989`: an L-shaped face, the wall's front above the base's).
+//! across (row `PF989`: an L-shaped face, the wall's front above the base's). Except on the
+//! edge's side of an end face that is not square to it (row `PF3272`: a notch's wall beside
+//! a floor round that cut into the notch's floor, rounded at the wall's height): the end face
+//! cuts the round there, so that part of the face is the round's too ([`used_up`]).
 //!
 //! A rail that touches a curved edge of its face where the edge bends into the face (row
 //! `PF1891`: a fin whose far side is a cylinder, rounded at exactly its thickness) is read
@@ -42,7 +45,7 @@ use scx_num::tol::zone_reach_3d;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::Surface;
+use scx_surface::{Surface, SurfaceError};
 
 use super::Tracer;
 use crate::TraceError;
@@ -84,24 +87,10 @@ pub(super) fn rests(
         if tracer.past.get(k) != Some(&false) || !matches!(f.surface(), Surface::Plane(_)) {
             continue;
         }
-        // a face that ends at the rail all over, across it and along it, is used up, and the blend takes it whole; its
-        // edges are lines, so its vertices bound it (an arc between two of them may not be)
+        // a face that ends at the rail all over, across it and along it, is used up, and the
+        // blend takes it whole
         let over = foot - middle.p;
-        let width = over.length();
-        let used_up = f.uses().all(|u| {
-            body.edge(u.record().edge).is_some_and(|e| {
-                let EdgeShape::Curve { curve, interval } = e.shape() else {
-                    return false;
-                };
-                line_of(curve, *interval, tracer.tol).is_some()
-                    && [e.start(), e.end()].iter().all(|v| {
-                        let h = (v.point() - middle.p).dot(over);
-                        let s = (v.point() - middle.p).dot(d);
-                        (-zone * width..=(width + zone) * width).contains(&h)
-                            && (from - zone..=to + zone).contains(&s)
-                    })
-            })
-        });
+        let used_up = used_up(tracer, &f, middle.p, (over, d), [from, to], budget, stop)?;
         // row PF2782: another asked edge of the face at one of this edge's vertices; row
         // PF3151: or an asked edge off the face at one of the face's other vertices, whose
         // round ends on the face; row PF3185: or the face's own edge there (its far edge)
@@ -186,6 +175,165 @@ pub(super) fn rests(
         }
     }
     Ok(None)
+}
+
+/// Whether the plane face `f` ends at the rail all over, across it and along it, so the blend
+/// takes it whole ([`rests`]): every point of its boundary lies between the edge's line
+/// (through `middle`) and the rail (`over` from it, across), within the zone, and along `d`
+/// within the edge's span `[from, to]` (read from `middle`), within the zone. A line's
+/// vertices bound it; another edge is bounded by its enclosure across, and only an edge of
+/// an end face (below) is taken so.
+///
+/// Row `PF3272`: where the end face at one of the edge's vertices is not square to it (a
+/// floor front round cutting into a notch's floor beside the notch's wall), the face may run
+/// a little past that vertex along the edge, between the end face and the next face on. That
+/// part is the round's too: the end face cuts the round there, and its cut runs across the
+/// face on the round's side. So a vertex past the span counts as within it where it lies on
+/// the edge's side (within the zone) of the tangent plane at that vertex of each end face
+/// there (a face at the vertex that is neither of the edge's), as every point of the face
+/// along the edge before the vertex does; and an edge of such an end face counts as
+/// bounded by its vertices along. A face that runs on past the vertex the other way, behind
+/// an end face (row `PF989`'s L-shaped face, a stepped front), is not used up.
+#[allow(clippy::too_many_arguments)]
+fn used_up(
+    tracer: &Tracer<'_>,
+    f: &scx_brep::Face<'_>,
+    middle: Point3,
+    (over, d): (Vec3, Vec3),
+    [from, to]: [f64; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let body = tracer.body;
+    let zone = body.resolution().zone().mm();
+    let width = over.length();
+    let across = -zone * width..=(width + zone) * width;
+    let along = from - zone..=to + zone;
+    let Some(edge) = body.edge(tracer.edge) else {
+        return Ok(false);
+    };
+    // the end faces at each of the edge's vertices: its faces at the vertex, less the edge's
+    // (read only where an edge is not a line or a vertex is past the span)
+    let ends = std::cell::OnceCell::new();
+    let ends = || ends.get_or_init(|| end_faces(body, &edge, tracer.faces, middle, d));
+    let is_end_face = |g: scx_brep::FaceId| ends().iter().any(|(.., fs)| fs.contains(&g));
+    let mut past = Vec::new();
+    for u in f.uses() {
+        let Some(e) = body.edge(u.record().edge) else {
+            return Ok(false);
+        };
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Ok(false);
+        };
+        if line_of(curve, *interval, tracer.tol).is_none() {
+            // an edge that is not a line: one shared with an end face, its enclosure across
+            // within the strip
+            if !e.fins().any(|fin| is_end_face(fin.face)) {
+                return Ok(false);
+            }
+            let b = curve.enclose_over(interval.min(), interval.max());
+            let lo = (b.x.lo - middle.x) * over.x.max(0.0)
+                + (b.x.hi - middle.x) * over.x.min(0.0)
+                + (b.y.lo - middle.y) * over.y.max(0.0)
+                + (b.y.hi - middle.y) * over.y.min(0.0)
+                + (b.z.lo - middle.z) * over.z.max(0.0)
+                + (b.z.hi - middle.z) * over.z.min(0.0);
+            let hi = (b.x.hi - middle.x) * over.x.max(0.0)
+                + (b.x.lo - middle.x) * over.x.min(0.0)
+                + (b.y.hi - middle.y) * over.y.max(0.0)
+                + (b.y.lo - middle.y) * over.y.min(0.0)
+                + (b.z.hi - middle.z) * over.z.max(0.0)
+                + (b.z.lo - middle.z) * over.z.min(0.0);
+            if !(across.contains(&lo) && across.contains(&hi)) {
+                return Ok(false);
+            }
+        }
+        for v in [e.start(), e.end()] {
+            let h = (v.point() - middle).dot(over);
+            let s = (v.point() - middle).dot(d);
+            if !across.contains(&h) {
+                return Ok(false);
+            }
+            if !along.contains(&s) {
+                past.push((v.point(), s));
+            }
+        }
+    }
+    // a vertex past the span: on the edge's side of each end face at the vertex of that side
+    for (p, s) in past {
+        let near = ends()
+            .iter()
+            .min_by(|a, b| (a.1 - s).abs().total_cmp(&(b.1 - s).abs()));
+        let Some((at, _, faces)) = near else {
+            return Ok(false);
+        };
+        if faces.is_empty() {
+            return Ok(false);
+        }
+        for g in faces {
+            let Some(n) = tangent_normal(body, *g, *at, budget, stop)? else {
+                return Ok(false);
+            };
+            // the edge's side: where the edge's middle lies
+            let side = n.dot(middle - *at);
+            let off = n.dot(p - *at);
+            if !(off * side.signum() >= -zone * n.length()) || side.abs() <= zone * n.length() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Each end vertex of `edge`: its point, its place along `d` from `middle`, and its end faces
+/// (the faces at the vertex that are not the edge's `faces`).
+fn end_faces(
+    body: &scx_brep::Brep,
+    edge: &scx_brep::Edge<'_>,
+    faces: [scx_brep::FaceId; 2],
+    middle: Point3,
+    d: Vec3,
+) -> Vec<(Point3, f64, Vec<scx_brep::FaceId>)> {
+    edge.ends()
+        .iter()
+        .filter_map(|v| body.vertex(*v))
+        .map(|v| {
+            let mut fs: Vec<scx_brep::FaceId> = v
+                .edges()
+                .flat_map(|e| e.fins().map(|fin| fin.face).collect::<Vec<_>>())
+                .filter(|g| !faces.contains(g))
+                .collect();
+            fs.sort_unstable();
+            fs.dedup();
+            (v.point(), (v.point() - middle).dot(d), fs)
+        })
+        .collect()
+}
+
+/// The normal of face `g`'s surface at its point `at` (unit-free, either sense): a plane's,
+/// or a curved surface's at its foot. `None` where no foot or normal is read.
+fn tangent_normal(
+    body: &scx_brep::Brep,
+    g: scx_brep::FaceId,
+    at: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, TraceError> {
+    let Some(s) = body.face(g).map(scx_brep::Face::surface) else {
+        return Ok(None);
+    };
+    if let Surface::Plane(p) = s {
+        return Ok(Some(p.frame().z().into()));
+    }
+    budget.charge(1)?;
+    let uv = match s.invert(at, None, None, budget, stop) {
+        Ok(f) => f.foot().at,
+        Err(SurfaceError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+        Err(SurfaceError::Stopped) => return Err(TraceError::Stopped),
+        Err(_) => return Ok(None),
+    };
+    Ok(s.normal(uv, [Approach::Above; 2])
+        .map(scx_num::math::UnitVec3::as_vec))
 }
 
 /// Row `PF1891`: whether the curved edge `curve` (over `interval`) of a plane face touches
