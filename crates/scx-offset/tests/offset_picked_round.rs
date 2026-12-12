@@ -1,0 +1,426 @@
+// Written for solidcorex. Apache-2.0.
+//! `offset_faces` on a picked round (row `PF3512`, the pin's #25638 `picked_rounds`): a clean
+//! round asked without both faces it rolls on is not moved onto its offset surface; it is
+//! taken off and made again at the radius `r - d` where its outward normals point away from
+//! its section's centre (a round on a convex edge) and `r + d` where they point at it (a
+//! fillet in a concave one), tangent to its faces again, the rounds mitred at its ends coming
+//! off and going back with it at their own sizes. A round asked with both faces it rolls on
+//! moves as a face, about its own axis.
+//!
+//! Ported from the pin's `offset/tests.rs` (#25638):
+//! `a_picked_round_changes_its_radius_with_the_move_and_stays_tangent`,
+//! `a_picked_round_on_a_body_read_from_its_record_changes_its_radius_the_same`,
+//! `a_picked_concave_fillet_changes_its_radius_with_the_move_and_stays_tangent`,
+//! `a_picked_fillet_and_the_end_it_ends_on_move_together`,
+//! `a_picked_fillet_moves_with_both_faces_it_rolls_on_about_its_own_axis` and
+//! `a_picked_fillet_moved_by_its_radius_is_refused` (scx: the round is gone, the edge sharp,
+//! with a warning: the 12-12 sub-resolution ruling), each held to the pin's closed form.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::PI;
+
+use scx_blend::{BlendAsk, Size as AskSize, blend};
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Scope};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, offset_faces};
+use scx_surface::Surface;
+use scx_surface::blend::Section;
+
+fn with_cx<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
+    let d = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&d, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn vol(b: &Brep) -> f64 {
+    volume(
+        b,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+fn close(v: f64, want: f64, what: &str) {
+    assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} != {want}");
+}
+
+/// The edge whose middle is `q`.
+fn edge(b: &Brep, q: Point3) -> EdgeId {
+    b.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                (curve.point(interval.mid()) - q).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// The plane face square to axis `axis` (0, 1, 2) at `at` through `q` (the first such face
+/// whose box holds `q`).
+fn plane(b: &Brep, axis: usize, at: f64) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Plane(s) => {
+                let (n, o) = (s.frame().z().as_vec(), s.frame().origin());
+                [n.x, n.y, n.z][axis].abs() > 1.0 - 1e-12
+                    && ([o.x, o.y, o.z][axis] - at).abs() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// The cylinder face of radius `r` whose axis runs along `along` through `on`.
+fn round(b: &Brep, r: f64, on: Point3, along: Vec3) -> FaceId {
+    b.faces()
+        .find(|f| match f.surface() {
+            Surface::Cylinder(c) => {
+                let z = c.frame().z().as_vec();
+                let off = c.frame().origin() - on;
+                (c.radius().mm() - r).abs() < 1e-9
+                    && z.cross(along).length() < 1e-12
+                    && off.cross(along).length() < 1e-9
+            }
+            _ => false,
+        })
+        .unwrap()
+        .id()
+}
+
+/// `body` with the edges through `mids` rounded at `r` (one ask).
+fn rounded(body: &Brep, mids: &[Point3], r: f64) -> Brep {
+    let ask = BlendAsk {
+        edges: mids.iter().map(|&q| edge(body, q)).collect(),
+        size: AskSize::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    with_cx(|cx| blend(body, &[ask], cx)).unwrap().done.body
+}
+
+fn block(at: [f64; 3], size: [f64; 3]) -> Brep {
+    let frame = Frame::new(Point3::new(at[0], at[1], at[2]), Vec3::Z, Vec3::X).unwrap();
+    scx_make::block(
+        &frame,
+        size.map(Length::from_mm),
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap()
+    .body
+}
+
+fn counts(b: &Brep) -> [usize; 3] {
+    [b.faces().count(), b.edges().count(), b.vertices().count()]
+}
+
+/// `faces` moved by `d`: checked as a solid; the body and its warnings.
+fn moved(b: &Brep, faces: &[FaceId], d: f64) -> (Brep, Vec<WarningKind>) {
+    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::from_mm(d))).collect();
+    let done = with_cx(|cx| offset_faces(b, &asks, Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("d {d}: {e:?}"));
+    let class = with_cx(|cx| scx_check::check(&done.body, cx, Scope::Full).unwrap().class);
+    assert_eq!(class, Class::Solid, "d {d}");
+    let warnings = done.report.warnings.iter().map(|w| w.kind).collect();
+    (done.body, warnings)
+}
+
+/// The pin's block 100 x 60 x 40 whose four top edges are rounded 28: the rounds' axes lie at
+/// z = 12, the top is left 44 x 4, and two rounds meet along a quarter ellipse from a corner
+/// of the top to a corner of the sides at z = 12. Here the block spans x 0..100, y 0..60.
+fn block_with_four_top_rounds() -> Brep {
+    let p = Point3::new;
+    rounded(
+        &block([0.0; 3], [100.0, 60.0, 40.0]),
+        &[
+            p(0.0, 30.0, 40.0),
+            p(50.0, 0.0, 40.0),
+            p(100.0, 30.0, 40.0),
+            p(50.0, 60.0, 40.0),
+        ],
+        28.0,
+    )
+}
+
+/// `f` over `[a, b]` by 5-point Gauss-Legendre on `n` equal panels.
+fn gauss(a: f64, b: f64, n: usize, f: &dyn Fn(f64) -> f64) -> f64 {
+    const X: [f64; 5] = [
+        0.0,
+        0.538_469_310_105_683_1,
+        -0.538_469_310_105_683_1,
+        0.906_179_845_938_664,
+        -0.906_179_845_938_664,
+    ];
+    const W: [f64; 5] = [
+        0.568_888_888_888_888_9,
+        0.478_628_670_499_366_5,
+        0.478_628_670_499_366_5,
+        0.236_926_885_056_189_1,
+        0.236_926_885_056_189_1,
+    ];
+    let h = (b - a) / n as f64;
+    (0..n)
+        .map(|i| {
+            let m = a + h * (i as f64 + 0.5);
+            X.iter()
+                .zip(W)
+                .map(|(x, w)| w * f(m + 0.5 * h * x))
+                .sum::<f64>()
+                * 0.5
+                * h
+        })
+        .sum()
+}
+
+/// The pin's `four_rounds_volume`: [`block_with_four_top_rounds`] with the round along y = 0
+/// of radius `r` in place of 28, tangent to the top and to the side. At height z the body is
+/// the rectangle 2 X by Yp + Ym, X = 50 and Yp = 30 up to z = 12 and 22 + s, 2 + s above it
+/// (s = sqrt(28² - (z - 12)²), the three rounds of 28), and Ym = 30 up to z = 40 - r and
+/// 30 - r + sqrt(r² - (z - 40 + r)²) above it (the round of `r`). Integrated in w, z = 40 - w²,
+/// where both roots are smooth, over the stretches the heights 12 and 40 - r cut.
+fn four_rounds_volume(r: f64) -> f64 {
+    let section = |z: f64| {
+        let s = ((784.0 - (z - 12.0) * (z - 12.0)).max(0.0)).sqrt();
+        let (x, yp) = if z <= 12.0 {
+            (50.0, 30.0)
+        } else {
+            (22.0 + s, 2.0 + s)
+        };
+        let ym = if z <= 40.0 - r {
+            30.0
+        } else {
+            30.0 - r + ((r * r - (z - 40.0 + r) * (z - 40.0 + r)).max(0.0)).sqrt()
+        };
+        2.0 * x * (yp + ym)
+    };
+    let in_w = |w: f64| section(40.0 - w * w) * 2.0 * w;
+    let (lo, hi) = (28.0_f64.min(r).sqrt(), 28.0_f64.max(r).sqrt());
+    gauss(0.0, lo, 400, &in_w) + gauss(lo, hi, 400, &in_w) + gauss(hi, 40.0_f64.sqrt(), 400, &in_w)
+}
+
+/// The round of [`block_with_four_top_rounds`] along y = 0, radius 28 (axis y = 28, z = 12).
+fn the_round(b: &Brep, r: f64) -> FaceId {
+    round(b, r, Point3::new(0.0, 28.0, 12.0), Vec3::X)
+}
+
+/// The pin's `a_picked_round_changes_its_radius_with_the_move_and_stays_tangent`: the round
+/// along y = 0, radius 28, moved by -2 (into the body) becomes the round of radius 30 between
+/// the same top and side, and by +2 (out of it) the round of radius 26; its axis moves with
+/// the radius. The body keeps its 10 faces.
+#[test]
+fn a_picked_round_changes_its_radius_with_the_move_and_stays_tangent() {
+    let b = block_with_four_top_rounds();
+    close(vol(&b), four_rounds_volume(28.0), "before");
+    assert_eq!(counts(&b)[0], 10);
+    let f = the_round(&b, 28.0);
+    for (d, r) in [(-2.0, 30.0), (2.0, 26.0)] {
+        let (m, warnings) = moved(&b, &[f], d);
+        close(vol(&m), four_rounds_volume(r), &format!("d {d}"));
+        assert_eq!(counts(&m)[0], 10, "d {d}");
+        assert!(warnings.is_empty(), "d {d}: {warnings:?}");
+        // the round made again at `r`, on the axis `r` from the top and the side
+        round(&m, r, Point3::new(0.0, r, 40.0 - r), Vec3::X);
+    }
+}
+
+/// The pin's `a_picked_round_on_a_body_read_from_its_record_changes_its_radius_the_same`:
+/// the body read back from its record, as an application holds it, gives the same bodies.
+#[test]
+fn a_picked_round_on_a_body_read_from_its_record_changes_its_radius_the_same() {
+    let bytes = scx_record::encode(&block_with_four_top_rounds()).unwrap();
+    for (d, r) in [(-2.0, 30.0), (2.0, 26.0)] {
+        let b = scx_record::decode(&bytes, &Document::default(), scx_record::Limits::default())
+            .unwrap();
+        let f = the_round(&b, 28.0);
+        let (m, _) = moved(&b, &[f], d);
+        close(vol(&m), four_rounds_volume(r), &format!("d {d}"));
+        assert_eq!(counts(&m)[0], 10, "d {d}");
+    }
+}
+
+/// The pin's L-shaped prism along x, 100 long: the block 100 x 60 x 40 less the corner
+/// y > 30, z > 20, its concave edge (y = 30, z = 20) filleted 10. The fillet's axis is the
+/// line y = 40, z = 30.
+fn l_prism_with_a_concave_fillet() -> Brep {
+    let l = with_cx(|cx| {
+        boolean(
+            &block([0.0; 3], [100.0, 60.0, 40.0]),
+            &block([-1.0, 30.0, 20.0], [102.0, 31.0, 21.0]),
+            BooleanOp::Subtract,
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    rounded(&l, &[Point3::new(50.0, 30.0, 20.0)], 10.0)
+}
+
+/// The volume of [`l_prism_with_a_concave_fillet`] with length `length` and the fillet of
+/// radius `r`: the L's section, 60 x 40 less 30 x 20, plus the fillet's, the r x r square in
+/// the corner less its quarter disc.
+fn l_prism_volume(length: f64, r: f64) -> f64 {
+    length * (60.0 * 40.0 - 30.0 * 20.0 + (1.0 - PI / 4.0) * r * r)
+}
+
+/// The fillet of [`l_prism_with_a_concave_fillet`] at radius `r`, tangent to the step z = 20
+/// and the wall y = 30.
+fn the_fillet(b: &Brep, r: f64) -> FaceId {
+    round(b, r, Point3::new(0.0, 30.0 + r, 20.0 + r), Vec3::X)
+}
+
+/// The pin's `a_picked_concave_fillet_changes_its_radius_with_the_move_and_stays_tangent`:
+/// a fillet in a concave edge goes back at `r + d`, its outward normals pointing at its axis.
+/// Radius 10 by +2 (out of the body) becomes 12, by -2 becomes 8; 9 faces.
+#[test]
+fn a_picked_concave_fillet_changes_its_radius_with_the_move_and_stays_tangent() {
+    let b = l_prism_with_a_concave_fillet();
+    close(vol(&b), l_prism_volume(100.0, 10.0), "before");
+    let before = counts(&b);
+    assert_eq!(before[0], 9);
+    let f = the_fillet(&b, 10.0);
+    for (d, r) in [(2.0, 12.0), (-2.0, 8.0)] {
+        let (m, warnings) = moved(&b, &[f], d);
+        close(vol(&m), l_prism_volume(100.0, r), &format!("d {d}"));
+        assert_eq!(counts(&m), before, "d {d}");
+        assert!(warnings.is_empty(), "d {d}: {warnings:?}");
+        the_fillet(&m, r);
+    }
+}
+
+/// The pin's `a_picked_fillet_and_the_end_it_ends_on_move_together`: the fillet and the end
+/// x = 100 it ends on, by +2: the prism is 102 long and the fillet, which runs on along the
+/// moved end, has radius 12.
+#[test]
+fn a_picked_fillet_and_the_end_it_ends_on_move_together() {
+    let b = l_prism_with_a_concave_fillet();
+    let before = counts(&b);
+    let (f, end) = (the_fillet(&b, 10.0), plane(&b, 0, 100.0));
+    let (m, _) = moved(&b, &[f, end], 2.0);
+    close(vol(&m), l_prism_volume(102.0, 12.0), "fillet and end");
+    assert_eq!(counts(&m), before);
+}
+
+/// The pin's `a_picked_fillet_moves_with_both_faces_it_rolls_on_about_its_own_axis`: picked
+/// with the step z = 20 and the wall y = 30, by +2, the fillet moves as a face: the step at
+/// z = 22, the wall at y = 32 and the fillet of radius 10 - 2 = 8 about the same axis.
+#[test]
+fn a_picked_fillet_moves_with_both_faces_it_rolls_on_about_its_own_axis() {
+    let b = l_prism_with_a_concave_fillet();
+    let before = counts(&b);
+    let (f, step, wall) = (the_fillet(&b, 10.0), plane(&b, 2, 20.0), plane(&b, 1, 30.0));
+    let (m, _) = moved(&b, &[f, step, wall], 2.0);
+    close(
+        vol(&m),
+        100.0 * (60.0 * 40.0 - 28.0 * 18.0 + (1.0 - PI / 4.0) * 8.0 * 8.0),
+        "fillet, step and wall",
+    );
+    assert_eq!(counts(&m), before);
+    round(&m, 8.0, Point3::new(0.0, 40.0, 30.0), Vec3::X);
+}
+
+/// The pin's `a_picked_fillet_moved_by_its_radius_is_refused`, under the 12-12 sub-resolution
+/// ruling: the fillet (radius 10) by -10 has the radius 10 + (-10) = 0, and by -12 less than
+/// zero. The pin refuses it (`OffsetFailure::Collapses`); scx takes the round off and leaves
+/// the edge sharp, the L prism's own volume, and warns that the pick is not honoured.
+#[test]
+fn a_picked_fillet_moved_by_its_radius_leaves_the_edge_sharp() {
+    let b = l_prism_with_a_concave_fillet();
+    let f = the_fillet(&b, 10.0);
+    for d in [-10.0, -12.0] {
+        let (m, warnings) = moved(&b, &[f], d);
+        close(vol(&m), l_prism_volume(100.0, 0.0), &format!("d {d}"));
+        assert_eq!(counts(&m), [8, 18, 12], "d {d}");
+        assert!(
+            warnings.iter().any(|w| matches!(
+                w,
+                WarningKind::PickNotHonoured {
+                    why: scx_brep::op::NotHonoured::RoundCollapses
+                }
+            )),
+            "d {d}: {warnings:?}"
+        );
+    }
+}
+
+/// The pin's `l_prism_with_a_pad_on_its_top_round`: [`l_prism_with_a_concave_fillet`] with
+/// its top edge at y = 0 (between the top z = 40 and the side y = 0) rounded 4, and a pad
+/// 20 x 9, 5 high (x 40 to 60, y 1 to 10, z 40 to 45) standing on the top across the round's
+/// contact line y = 4, its underside overhanging the round from y = 1 to 4.
+fn l_prism_with_a_pad_on_its_top_round() -> Brep {
+    let b = rounded(
+        &l_prism_with_a_concave_fillet(),
+        &[Point3::new(50.0, 0.0, 40.0)],
+        4.0,
+    );
+    with_cx(|cx| {
+        boolean(
+            &b,
+            &block([40.0, 1.0, 40.0], [20.0, 9.0, 5.0]),
+            BooleanOp::Union,
+            cx,
+        )
+    })
+    .unwrap()
+    .body
+}
+
+/// The pin's `a_picked_fillet_moves_with_a_top_a_pad_stands_on_over_its_round`: the pad comes
+/// off before the top's round follows the top and goes back on after, and the picked fillet
+/// changes its radius. The top and the fillet (radius 10) by +2: the top at z = 42 with the
+/// round of 4 along y = 0, the pad standing on z = 42 with its top where it was, 3 high, and
+/// the fillet of radius 12.
+#[test]
+fn a_picked_fillet_moves_with_a_top_a_pad_stands_on_over_its_round() {
+    let spandrel = 1.0 - PI / 4.0;
+    let b = l_prism_with_a_pad_on_its_top_round();
+    let before = 100.0 * (60.0 * 40.0 - 30.0 * 20.0 + spandrel * (100.0 - 16.0)) + 20.0 * 9.0 * 5.0;
+    close(vol(&b), before, "before");
+    let (f, top) = (the_fillet(&b, 10.0), plane(&b, 2, 40.0));
+    let (m, _) = moved(&b, &[top, f], 2.0);
+    let after = 100.0 * (60.0 * 42.0 - 30.0 * 22.0 + spandrel * (144.0 - 16.0)) + 20.0 * 9.0 * 3.0;
+    close(vol(&m), after, "after");
+    assert_eq!(counts(&m), counts(&b));
+}
+
+/// The pin's `a_picked_blend_that_cannot_be_put_back_moves_as_a_face`: the step z = 20 of
+/// [`l_prism_with_a_concave_fillet`] split by the plane x = 50 leaves the fillet's contact
+/// line on it in two pieces on two faces, so the fillet is no clean round to take off and put
+/// back. Picked alone and moved +2, it goes onto its offset surface, the cylinder of radius 8
+/// about the same axis, 2 short of the wall and of the step, and walls close the gaps: in the
+/// square y 30 to 40, z 20 to 30 the body lacks the quarter disc of radius 8 about the axis,
+/// where it lacked the one of 10.
+#[test]
+#[ignore = "the face move refuses TopologyChanges on main too, where the pin builds 13 faces: PF3527"]
+fn a_picked_blend_that_cannot_be_put_back_moves_as_a_face() {
+    let b = l_prism_with_a_concave_fillet();
+    let step = plane(&b, 2, 20.0);
+    let cut = Surface::Plane(scx_surface::Plane::new(
+        Frame::new(Point3::new(50.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap(),
+    ));
+    let b = with_cx(|cx| {
+        scx_boolean::split_faces(&b, &[step], &[scx_boolean::Tool::Surface(&cut)], cx)
+    })
+    .unwrap()
+    .body;
+    close(vol(&b), l_prism_volume(100.0, 10.0), "split");
+    let (m, _) = moved(&b, &[the_fillet(&b, 10.0)], 2.0);
+    close(
+        vol(&m),
+        100.0 * (60.0 * 40.0 - 30.0 * 20.0 + 100.0 - 16.0 * PI),
+        "moved as a face",
+    );
+    round(&m, 8.0, Point3::new(0.0, 40.0, 30.0), Vec3::X);
+}

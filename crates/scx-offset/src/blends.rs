@@ -40,7 +40,11 @@
 //!   ([`scx_blend::blend`]): a G2 round stays G2, a conic keeps its `ρ`.
 //!
 //! A blend face asked with a distance other than both its supports' is
-//! [`BlendWhy::Distance`]: its offset alone is no blend of its supports.
+//! [`BlendWhy::Distance`]: its offset alone is no blend of its supports. Except, where faces
+//! of a body are offset and the rest kept (the pin's `OffsetFacesExecutive`), a clean round
+//! asked without both faces it rolls on (each of them asked at its distance or not at all):
+//! it is taken off and made again at `r - d` on a convex edge, `r + d` in a concave one,
+//! tangent to its faces again (the pin's #25638 picked rounds, row `PF3512`, `picked`).
 //!
 //! **Cost.** The scan for stored blends reads each asked face's neighbours' surface kinds; an
 //! analytic round adds `LO6`'s tangency proofs only when one of its rulings' (or circles')
@@ -50,7 +54,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, Size as AskSize};
-use scx_brep::op::{Cx, Done, Report, record_owed};
+use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, record_owed};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, VertexId};
 use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
@@ -81,6 +85,8 @@ struct Carried {
     route: Route,
     /// One of a chain of rounds, made again in one ask with the others.
     linked: bool,
+    /// A round asked itself, made again at its new radius ([`picked`]).
+    picked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -103,6 +109,27 @@ enum Moves {
     Turned,
 }
 
+/// Whether an asked round is read as a pick ([`picked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Picks {
+    /// Faces of a body offset, the rest kept (the pin's `OffsetFacesExecutive`): a clean round
+    /// asked without both faces it rolls on is made again at its new radius.
+    Read,
+    /// A body offset whole, or faces turned: an asked round is offset as the routes say.
+    Not,
+}
+
+impl Picks {
+    /// The picks' reading for `offsetting`.
+    const fn of(offsetting: Offsetting<'_>) -> Self {
+        if matches!(offsetting, Offsetting::Faces) {
+            Self::Read
+        } else {
+            Self::Not
+        }
+    }
+}
+
 /// The blends `asks` touch, routed (module docs); empty where there are none, so the
 /// executive runs as without blends. Under [`Moves::Turned`] the distances are not read and
 /// an asked face is never carried.
@@ -110,6 +137,7 @@ fn found(
     body: &Brep,
     asks: &[(FaceId, Length)],
     moves: Moves,
+    picks: Picks,
     cx: &mut Cx<'_>,
 ) -> Result<Vec<Carried>, OffsetError> {
     let asked: BTreeMap<FaceId, Length> = asks.iter().copied().collect();
@@ -145,6 +173,12 @@ fn found(
         if moves == Moves::Turned && asked.contains_key(&f) {
             continue;
         }
+        if picks == Picks::Read
+            && let Some(c) = picked(body, f, &asked, &mut linked, cx)?
+        {
+            out.push(c);
+            continue;
+        }
         match (moves == Moves::Offset)
             .then(|| in_place(body, f, &asked, cx))
             .transpose()?
@@ -159,6 +193,7 @@ fn found(
                     section: Section::Circle,
                     route: Route::Moved(d),
                     linked: false,
+                    picked: false,
                 });
                 continue;
             }
@@ -170,11 +205,11 @@ fn found(
                 _ => None,
             },
             Surface::Cylinder(c) => {
-                analytic(body, f, c.radius(), (&asked, moves, &mut linked), cx)?
+                analytic(body, f, c.radius(), (&asked, moves, &mut linked, false), cx)?
             }
             // An asked torus is offset as itself (its offset is a torus), as before #22859.
             Surface::Torus(t) if !asked.contains_key(&f) => {
-                analytic(body, f, t.minor(), (&asked, moves, &mut linked), cx)?
+                analytic(body, f, t.minor(), (&asked, moves, &mut linked, false), cx)?
             }
             // A NURBS round beside a moved face follows it as the pin's offset follows one
             // (row `PF1448`); only under an offset, and never asked itself.
@@ -212,6 +247,7 @@ fn found(
                         section,
                         route: Route::Exact(None),
                         linked: linked.contains(&f),
+                        picked: false,
                     });
                 }
                 continue;
@@ -264,6 +300,7 @@ fn found(
             section,
             route,
             linked: linked.contains(&f),
+            picked: false,
         });
     }
     if let Some(&left) = linked.iter().find(|l| out.iter().all(|c| c.face != **l)) {
@@ -291,6 +328,120 @@ fn found(
         }
     }
     Ok(out)
+}
+
+/// The asked face `f` as a picked round (the pin's `OffsetFacesExecutive::picked_rounds`,
+/// #25638, row `PF3512`), or `None` where the routes read it as before.
+///
+/// A clean round is a cylinder or torus round (`LO6`, alone or in a chain of rounds none of
+/// whose others is asked) or a stored constant circle, between two faces that meet at an
+/// angle (the pin's `at_an_angle`: its normals at its two rails further than the pin's 2
+/// degree tangency from parallel either way; a half round between parallel faces blends no
+/// edge). Asked by `d` without both faces it rolls on, each of them asked by `d` or not at
+/// all, it is not moved onto its offset surface, which keeps its axis and so stops short of
+/// one face and passes through the other: it is taken off and made again at the radius
+/// `r - d` where its outward normals point away from its section's centre (a round on a
+/// convex edge) and `r + d` where they point at it (a fillet in a concave one), tangent to
+/// its faces again, its axis moved along the bisector (the face moves the way it is
+/// dragged). The rounds of its chain come off with it and go back at their own sizes, mitred
+/// to it again (the pin's `with_rounds_at_their_ends`). A new radius under the resolution
+/// (zero or less included, where the pin refuses `Collapses`) leaves no round: the edge is
+/// left sharp and the pick warned [`NotHonoured::RoundCollapses`] (the owner's 12-12
+/// sub-resolution ruling).
+///
+/// `None` (read by the routes, as before picked rounds were read) for a face that is no clean
+/// round, as the pin moves such a face as a face: one `identify` or the read refuses (the
+/// pin's `recognised(..).ok()`, a classification, not a retry), a chord or smooth section, a
+/// NURBS round, and a round asked with both its faces (moved as a face about its own axis)
+/// or with a face at another distance.
+///
+/// **Cost.** Only an asked cylinder, torus or stored blend is read: `identify`'s tangency
+/// proofs, two rail normals and the offset's side.
+fn picked(
+    body: &Brep,
+    f: FaceId,
+    asked: &BTreeMap<FaceId, Length>,
+    linked: &mut BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Carried>, OffsetError> {
+    let (Some(face), Some(&d)) = (body.face(f), asked.get(&f)) else {
+        return Ok(None);
+    };
+    if d.mm() == 0.0 {
+        return Ok(None);
+    }
+    // the chain read with this round, kept only where it is a pick
+    let mut chain = linked.clone();
+    // `s`: the sign of the new radius's change against the distance along the surface's
+    // normal (`r' = r + s along` for a cylinder's or torus's offset, `r - s_0 along` for a
+    // stored round's, `round_radius`; the pick goes the other way)
+    let (read, s) = match face.surface() {
+        Surface::Cylinder(c) => (
+            analytic(
+                body,
+                f,
+                c.radius(),
+                (asked, Moves::Offset, &mut chain, true),
+                cx,
+            ),
+            -c.sense().sign(),
+        ),
+        Surface::Torus(t) => (
+            analytic(
+                body,
+                f,
+                t.minor(),
+                (asked, Moves::Offset, &mut chain, true),
+                cx,
+            ),
+            -t.sense().sign(),
+        ),
+        Surface::Procedural(p) => match p.definition() {
+            Definition::Blend(b) if matches!(b.base().blend().size(), Size::Constant(_)) => {
+                let [s0, _] = b.base().blend().supports();
+                (stored(body, f, b.base().blend()), s0.side().sign())
+            }
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    // (a face the read refuses is not proven a round: it is read by the routes)
+    let Ok(Some((supports, AskSize::Radius(r), Section::Circle))) = read else {
+        return Ok(None);
+    };
+    let at = |g: FaceId| asked.get(&g).map(|e| e.mm());
+    let [a1, a2] = supports.map(at);
+    if (a1.is_some() && a2.is_some()) || [a1, a2].iter().flatten().any(|&e| e != d.mm()) {
+        return Ok(None);
+    }
+    // The pin's `at_an_angle`, as `sampled` reads it.
+    let (Ok(n1), Ok(n2)) = (
+        rail_normal(body, f, supports[0], cx),
+        rail_normal(body, f, supports[1], cx),
+    ) else {
+        return Ok(None);
+    };
+    let limit = fmath::cos(PIN_TANGENCY_DEG.to_radians());
+    let cos = n1.dot(n2);
+    if !(cos > -limit && cos < limit) {
+        return Ok(None);
+    }
+    let along = offsets_by(body, &[(f, d)], cx.stop, |_, along| Ok(along))
+        .map_err(OffsetError::Faces)?
+        .first()
+        .map_or(d, |m| m.2);
+    let radius = r.mm() + s * along.mm();
+    let zone = body.resolution().zone().mm();
+    *linked = chain;
+    Ok(Some(Carried {
+        face: f,
+        supports,
+        size: AskSize::Radius(r),
+        section: Section::Circle,
+        route: Route::Exact((radius >= zone).then(|| Length::from_mm(radius))),
+        linked: linked.contains(&f),
+        picked: true,
+    }))
 }
 
 /// How a round moved alike with its supports is offset in place ([`in_place`]).
@@ -445,11 +596,18 @@ pub(crate) fn stored(body: &Brep, f: FaceId, blend: &Blend) -> Result<Read, Offs
 /// flat that stays instead, and those on no asked face come off and are made again with the
 /// rest (row `PF736`): the body turned first and rounded after, its rounds mitred again where
 /// a turned side meets one that stays.
+/// With `picked`, `f` is read as a round though no face across its rulings is asked: it is
+/// asked itself ([`picked`]).
 fn analytic(
     body: &Brep,
     f: FaceId,
     radius: Length,
-    (asked, moves, linked): (&BTreeMap<FaceId, Length>, Moves, &mut BTreeSet<FaceId>),
+    (asked, moves, linked, picked): (
+        &BTreeMap<FaceId, Length>,
+        Moves,
+        &mut BTreeSet<FaceId>,
+        bool,
+    ),
     cx: &mut Cx<'_>,
 ) -> Result<Read, OffsetError> {
     let Some(face) = body.face(f) else {
@@ -467,7 +625,7 @@ fn analytic(
     // A round of a chain read from another of its rounds comes off with it, on an asked face or
     // not (rows `PF736` under a turn, `PF1381` under an offset).
     let carried = linked.contains(&f);
-    if !carried && !across.iter().any(|g| asked.contains_key(g)) {
+    if !carried && !picked && !across.iter().any(|g| asked.contains_key(g)) {
         return Ok(None);
     }
     // A round of a chain read from another of its rounds is proved already.
@@ -744,7 +902,7 @@ pub(crate) fn with_blends(
     offsetting: Offsetting<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let carried = found(body, asks, Moves::Offset, cx)?;
+    let carried = found(body, asks, Moves::Offset, Picks::of(offsetting), cx)?;
     if carried.is_empty() {
         return Ok(None);
     }
@@ -770,7 +928,12 @@ pub(crate) fn moved_prepared(
     prepare: Prepare<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
-    let carried = found(body, asks, Moves::Offset, cx)?;
+    let carried = found(body, asks, Moves::Offset, Picks::of(offsetting), cx)?;
+    // The pin's move without holes knows no picked rounds (#25638: `offset_faces_editing`
+    // skips it with one): it declines.
+    if carried.iter().any(|c| c.picked) {
+        return Ok(None);
+    }
     carried_offset(body, asks, carried, offsetting, Some(prepare), cx)
 }
 
@@ -855,7 +1018,7 @@ pub(crate) fn turned_with_blends<K>(
     turn: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, OffsetError>,
 ) -> Result<Option<Done<K>>, OffsetError> {
     let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    let carried = found(body, &asks, Moves::Turned, cx)?;
+    let carried = found(body, &asks, Moves::Turned, Picks::Not, cx)?;
     if carried.is_empty() {
         return Ok(None);
     }
@@ -874,7 +1037,7 @@ pub(crate) fn turned_blends(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
     let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    Ok(found(body, &asks, Moves::Turned, cx)?
+    Ok(found(body, &asks, Moves::Turned, Picks::Not, cx)?
         .into_iter()
         .map(|c| c.face)
         .collect())
@@ -894,7 +1057,7 @@ pub(crate) fn turned_rounds(
     cx: &mut Cx<'_>,
 ) -> Result<Vec<TurnedRound>, OffsetError> {
     let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    Ok(found(body, &asks, Moves::Turned, cx)?
+    Ok(found(body, &asks, Moves::Turned, Picks::Not, cx)?
         .into_iter()
         .map(|c| {
             let r = match (&c.section, &c.size) {
@@ -1013,6 +1176,18 @@ fn follow<K>(
     };
     if let Some(warnings) = record_owed(&mut out.body, cx.scratch, mark) {
         out.report.warnings.extend(warnings);
+    }
+    // A picked round whose new radius is under the resolution is gone, its edge sharp
+    // ([`picked`]).
+    for c in carried {
+        if c.picked && c.route == Route::Exact(None) {
+            out.report.warnings.push(Warning {
+                entity: Entity::Face(c.face),
+                kind: WarningKind::PickNotHonoured {
+                    why: NotHonoured::RoundCollapses,
+                },
+            });
+        }
     }
     Ok(out)
 }
