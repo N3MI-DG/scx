@@ -438,3 +438,47 @@ fn a_notch_round_between_two_floor_rounds_far_from_the_origin_is_full_clean() {
         assert!((v - 48767.105488).abs() <= 2e-6, "{v}");
     }
 }
+
+/// The unit vector along `v`.
+fn unit(v: [f64; 3]) -> [f64; 3] {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    v.map(|x| x / n)
+}
+
+#[test]
+fn a_notch_round_after_a_floor_round_far_from_the_origin_builds_as_at_the_origin() {
+    // row PF3516 (order-far-1's sweep): floor round first, then the notch round, the block
+    // turned and moved to (1e5, -3e4, 7e4). The notch round's rim leaves the notch's floor
+    // tangent to it at its start vertex; there its height above the floor plane (1.1e-11 at
+    // 1.17e-5 on) meets the rounding of its coordinates, and the curve-plane search read a
+    // root there, a hair past the reach from the start, as a grazing crossing of its own
+    // (PF1085). That point split the floor's edge but not the notch's, and the region's
+    // union refused `Unsupported(Nurbs { site: AfterFoot })` (the blend `Off`/`Concave`).
+    // A root past an end that lies on the surface to rounding is that end's now. Each
+    // builds the pin's body (valid, the truth's volume to 1e-6), as at the origin.
+    let cases: [([f64; 3], f64, f64, f64, f64, &[usize]); 3] = [
+        ([0.0, 1.0, 0.0], 18.0, 80.0, 14.0, 6.1, &[0, 1]),
+        ([-2.0, 1.0, 5.0], 18.0, 80.0, 12.0, 8.1, &[0, 1]),
+        ([1.0, 2.0, 3.0], 120.0, 90.0, 15.0, 6.5, &[0, 2, 1]),
+    ];
+    let truth = [71560.013686, 70462.969012, 77660.097253];
+    for ((k, t, d, z0, r, order), want) in cases.into_iter().zip(truth) {
+        let m = Moved {
+            k: unit(k),
+            t,
+            o: [1e5, -3e4, 7e4],
+        };
+        let n = m.notched(d, z0);
+        let all = [
+            (m.at(FLOOR_FRONT), 20.0),
+            (m.at([10.0, 0.5 * d, z0]), r),
+            (m.at([25.0, d, 0.0]), 20.0),
+        ];
+        let seq: Vec<_> = order.iter().map(|&i| all[i]).collect();
+        let b = rounds(&n, &seq);
+        full_clean(&b);
+        assert_eq!(b.faces().count(), 8);
+        let v = vol(&b);
+        assert!((v - want).abs() <= 2e-6, "{k:?} {t}: {v} != {want}");
+    }
+}
