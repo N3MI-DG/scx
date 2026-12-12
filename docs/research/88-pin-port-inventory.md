@@ -99391,3 +99391,37 @@ solidcore bugs: none.
   above on every `loft_rails_space` call (not measured alone; no other case reaches a straight
   planar section with a curved neighbour or a non-facing plane in the tests run); the built
   case is 4.4x the pin (existing loft cost).
+
+## PF3076 fix round (12-06, area-loft-line-2): a straight section keeps its drawn plane where a rail misses the turned one
+- **What moved.** loft-review-1 R1: rails leaving a straight bow (one line on y = 0) along +y
+  before turning for the stern built on main from both ends (2951.987, lead 10; 2800.643, lead
+  1) but the PF3076 tip refused them `RailCrossing InPlane`, because the turned plane x = 0 holds
+  both rails' first legs. `space::met_planes` now checks the turned plane before
+  `section_normals`: a straight planar section takes it only if every rail crosses it exactly
+  once (`crossing_at`, sign-free), or if some rail misses the drawn plane too; otherwise it
+  keeps the drawn plane, as main did. The full cure is the pin's departures
+  (`polyline_plane_departures`, PF3556), which meets a rail where it leaves the plane; not
+  ported here.
+- **Result.** The four sideways builds are back to main's areas, Full clean. The pin gives
+  2945.36836 / 2795.39510 there (it meets the rails where they leave x = 0, PF3556). The hull
+  and the rows probes are unchanged.
+- **Tests.** sc_b14 `rails_leaving_a_straight_bow_along_its_drawn_normal_keep_its_plane` (both
+  leads, both orders, Full clean, main's areas); `the_hull_through_the_apps_route_pairs_as_the_pin_does`
+  (`open_space_curves`, pieces matched, the pin's 3660.81689 within 2e-6, both ends); the hull
+  test's comment and area now carry the pin's exact-split 3616.43697 (both ends).
+- **Census.** scx-make, every test program and the lib (debug-opt test profile): 1740 pass, 23
+  skipped, none failed; 0 built->refused, 0 clean->unclean against the PF3076 tip and main.
+- **Costs** (instructions:u, best of 3, one P-core; scx release example, pin release probe on the
+  current pin; op = one loft minus the inputs-only run). Hull stern->bow: PF3076 tip 308.91M ->
+  this tip 308.79M, bow->stern 306.91M -> 306.84M (the added crossings do not show over noise);
+  the pin 89.53M with the bow as one line (3.45x, the existing loft cost, SD412). Sideways lead 10
+  stern->bow: main 255.85M -> 258.64M (+1.09%), bow->stern 256.14M -> 256.31M (+0.07%); the
+  PF3076 tip refused them at 0.12M / 0.75M; the pin 272.60M (stern->bow; scx 0.95x).
+- retries: one route choice, declared: `space::met_planes` asks `crossing_at` of every rail on
+  the turned plane and, where one fails, of the drawn plane, and keeps the drawn plane when every
+  rail crosses it. It is decided once from the geometry before any rail is met, and nothing is
+  re-run after a refusal; the pin has no such step (it meets the rails where they leave the
+  plane, PF3556, which retires this). No Owed tag (the coordinator to rule if it wants ScxRetry).
+- slow-downs: up to two `crossing_at` per rail per straight planar section (`// perf:` at the
+  site); sideways +1.09% / +0.07% over main, hull within noise of the PF3076 tip.
+- sampled: none. pin-shape: none. solidcore bugs: none.
