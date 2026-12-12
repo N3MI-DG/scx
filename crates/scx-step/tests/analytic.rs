@@ -1397,9 +1397,10 @@ fn import_builds_each_body_once_and_lists_the_rest() {
     near(vol(&got.built[0]), 1.0);
 }
 
-/// An edge used by three faces is not a manifold edge: it waits.
+/// An edge three faces of a sheet use: the first two keep it and the third runs on a copy of
+/// its own (row PF3094; it waited, `Waits::NonManifold`, before).
 #[test]
-fn an_edge_of_three_faces_waits() {
+fn an_edge_of_three_faces_of_a_sheet_gives_the_third_a_copy() {
     let mut w = W::default();
     let p = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
     let (va, vb) = ((w.vertex(p[0]), p[0]), (w.vertex(p[1]), p[1]));
@@ -1426,14 +1427,21 @@ fn an_edge_of_three_faces_waits() {
     }
     let shell = w.add(format!("OPEN_SHELL('',({}))", list(&faces)));
     let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-    let e = try_built(&w.file(&[model])).unwrap_err();
+    let b = try_built(&w.file(&[model])).unwrap();
+    assert_eq!(b.kind, SolidOrSheet::Sheet);
+    assert_eq!(b.body.faces().count(), 3);
+    assert_eq!(b.body.edges().count(), 11);
     assert_eq!(
-        e,
-        BuildError::Pending {
-            entity: shared,
-            waits: Waits::NonManifold
-        }
+        b.notes
+            .iter()
+            .filter(|n| matches!(n, Note::SheetEdgeCopied { edge, uses: 3 } if *edge == shared))
+            .count(),
+        1,
+        "{:?}",
+        b.notes
     );
+    // The edge and its copy are both listed for the file's edge.
+    assert_eq!(b.edges.iter().filter(|e| e.0 == shared).count(), 2);
 }
 
 #[test]
