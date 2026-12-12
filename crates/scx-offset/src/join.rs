@@ -1367,8 +1367,9 @@ fn shared_turn(a0: f64, sa: f64, b0: f64, sb: f64) -> f64 {
 }
 
 /// The loops of a plane face as segments in the coordinates `((p - o).x, (p - o).y)` of
-/// orthonormal `x, y` in its plane (lines, arcs and circles), in the face's loop order;
-/// `None` for another edge.
+/// orthonormal `x, y` in its plane (lines, arcs and circles), in the face's loop order, an
+/// arc read through its ends to their records ([`Segment::held_on_circle`]); `None` for
+/// another edge.
 pub(crate) fn plane_loops(
     face: Face<'_>,
     o: Point3,
@@ -1401,7 +1402,14 @@ pub(crate) fn plane_loops(
                     if u.start().id() == u.end().id() {
                         Segment::circle(centre, c.radius().mm(), sense)
                     } else {
-                        Segment::arc(centre, at(s), at(e), sense)
+                        // Read through its ends to their records (ruling A, 12-12).
+                        let acc = |r: Option<&scx_num::Recorded>| {
+                            r.map_or(0.0_f64, |r| r.acc.length().mm())
+                        };
+                        let held = acc(u.edge().accuracy())
+                            .max(acc(u.start().accuracy()))
+                            .max(acc(u.end().accuracy()));
+                        Segment::arc(centre, at(s), at(e), sense).held_on_circle(held)
                     }
                 }
                 _ => return None,

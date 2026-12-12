@@ -120,7 +120,9 @@ mod split;
 mod step;
 mod touch;
 use crate::feet::Feet;
-use crate::loops::{BoxVerdict, Lobes, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
+use crate::loops::{
+    BoxVerdict, Lobes, loops_apart, plane_held_loops, plane_loops, uv_boxes_apart, uv_loops,
+};
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1563,7 +1565,7 @@ fn judged(
             }
             continue;
         }
-        let Some(mut loops) = plane_loops(face) else {
+        let Some(mut loops) = plane_held_loops(face) else {
             unsure(f)?;
             continue;
         };

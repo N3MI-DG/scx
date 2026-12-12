@@ -94313,3 +94313,47 @@ show no rise against review 3's branch column. Tests: `line_join::touching_pins_
 (scx-offset). Check lines: sampled: none. retries: none (`back_on`'s walk is the same bring-back over more of the
 same samples, decided from the geometry, not a retry of a failure). slow-downs: none on the measured ops; the walk
 costs one `place` per extra sample where it runs. pin-shape: none. solidcore bugs: none.
+
+## PF2995/PF3101 review 4 as built (12-12, line-join-9 and line-join-10): run-on stop, tight records, arcs read to their records
+
+Review 4 (linejoin-review-4) asked for three fixes to the crevice reopening. line-join-9 built the first two.
+- `crevice::run_on` stops Newton when a step stops shrinking, and the zone check then decides. Before, a fixed
+  `1e-15 (1 + |t|)` stop was never met away from the origin.
+- `run_on_record` and replace's `kept_record` prove each gap to 1/64 of the zone (`record_aim`) and record
+  that bound; zone x `MAX_ACCURACY_RATIO` is now only the refusal limit (was recorded at 5e-5 where the gap is ~1e-8).
+
+line-join-10 built ruling A (12-12). `scx_planar::Segment::held_on_circle` reads an arc through both of its
+ends where they carry a record. The arc's centre moves along the chord onto the ends' bisector, and only by up
+to the larger record of its ends (the vertex's or the edge's). The region then reads the arc as the body holds it
+to its records, as a fitted edge's spans are already moved onto its vertices (`loops::onto`). Before, Region
+compared the two radii against the zone, and that comparison rounds either way where an end stands just the
+zone off its circle. Two readers use it:
+- scx-local's region reading for `judge_loops` (`plane_held_loops`; also `plane_region_loops` for extend and delete);
+- scx-offset's gate reading (`join::plane_loops`).
+The (100,100,100) repro had refused `LoopsUnchecked` in the judge, and once the judge passed, `TopologyChanges`
+in the gate. It now builds 16.019718602011277, main's volume. The closed crevice 1's foot stands
+1.0000000000000e-5 off pin 2's circle, against a vertex record of 9.99999999998823e-6 (the stand, zone less the
+tilt's reach); the centre moves 5e-6.
+
+Ruling B: not built. Its zone/cos t hypothesis does not hold. Swept over tilt-x (two pins tilted about x through
+the block's bottom), the union builds joined at 0.5-0.68 (in-plane offset 1.14-1.29 zones) and at 0.9 and 1.0
+(1.61, 1.85 zones). It is `Defect(Trace)` only at 0.7-0.8. A trace dump of face 0 shows the cause. At 0.7,
+pin 2's section ellipse is also cut at the touch vertex between the mouth's feet (16 -> 11 -> 15). Its two
+pieces stay as cuts beside pin 1's rim edges 18 and 17, and the walk does not close. At 0.68 the one piece
+16 -> 15 runs through the touch uncut, is judged `Along` the rim by its middle sample, and is dropped.
+The coordinator ruled (a) on 12-12: judge a section piece between a closed crevice's feet as one piece, up front,
+and read it `Along` only where the whole piece is proved within the coincidence of the rim; otherwise keep
+today's answer. That is open for a successor. Note: the piece's in-plane gap to the rim reaches 1.3 zones at the
+feet, so "within the coincidence" over the whole piece will not hold as stated. The proof needs the bound the
+judge actually uses for `Along` (or the mouth's stand, `near`). Tilts 0.7-0.8 are left out of
+`line_join::touching_pins_tilted_across_their_touch_through_a_blocks_face_join_into_one_solid` (now 0.3, 0.5,
+0.68). Also open: 0.9 builds joined but 16.00692823260419 against the exact 16.006934034749662 (5.8e-6 under, past
+its recorded bound 2.1e-9: a wrong result; main and the pin not run on it). 1.0 was not checked against the
+closed form. The successor's sweep should run these against main and the pin.
+
+Tests: `general_segments::an_arc_held_to_its_ends_record_is_read_on_one_circle` (scx-planar);
+`crevice_parting::four_touching_pins_cut_by_a_cylinder_100_from_the_origin` now passes. Check lines: sampled: none.
+retries: none (the read is chosen from the records up front, no fallback). slow-downs: one chord projection per
+arc in the plane readers (a few flops), not measured alone. The Width(zone/64) records' cost (line-join-9) has not
+been measured against main or the pin. pin-shape: none (scx-offset's `join::plane_loops` is a second plane-loop
+reader beside scx-local's, pre-existing; both now share the arc read). solidcore bugs: none.
