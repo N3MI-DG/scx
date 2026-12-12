@@ -31,9 +31,13 @@
 //! in `1 / t` there (Bernstein form, [`bernstein_roots`]) cut the parameter, taken as the angle
 //! `atan t` over `(-pi / 2, pi / 2)`, into spans each wholly in or out of both extents. Where no
 //! span's middle lies in both (to the tolerance), the answer is the generator alone, clipped to
-//! both extents, crossing: the surfaces' normals along it are constant along it on each, so they
-//! cross there at one angle, or are tangent along it, in which case the rest runs along the
-//! generator and is caught by the test above. A rest that reaches the extents, or a crossing not
+//! both extents. The surfaces' normals along it are constant along it on each, so they cross
+//! there at one angle, or are tangent along it: the cylinder lying on the cone's tangent plane
+//! there, its axis off the generator along the cone's normal (`m = +-m'`, `mu_1 = 0`; row PF3335).
+//! The angle is `asin |mu_1|`; where turning the cylinder through it about the generator stays
+//! within the tolerance with the moves above (the same rule), the generator is a tangent line
+//! and the rest, of that turned pair, a conic (the generator is a double line of the quartic).
+//! A rest that reaches the extents, or a crossing not
 //! isolated, is [`Closed::General`]: the general path traces it as before. The pin traces the
 //! whole pair (its quadric intersector has no closed form for it); its generator was a cubic
 //! NURBS, which a blend on that edge could not read as a ruling (`ledger-blend-54`'s probe).
@@ -45,7 +49,7 @@ use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Closed;
 
-use super::Contact::Transversal;
+use super::Contact::{self, Tangent, Transversal};
 use super::Intersection;
 use super::clip::Clip;
 use super::coaxial::{Form, Revolution};
@@ -66,7 +70,7 @@ pub(super) fn shared(
     match class(cone, cyl, tol) {
         Some(g) if !g.rest_inside(clip) => {
             let mut found = Found::default();
-            if found.line(g.apex, g.d, Transversal).is_none() {
+            if found.line(g.apex, g.d, g.contact).is_none() {
                 return Closed::General;
             }
             section::clipped(clip, found, tol)
@@ -83,6 +87,9 @@ struct Generator {
     num: [Vec3; 4],
     /// `den(t) = den * (1 + t^2)`.
     den: f64,
+    /// How the surfaces meet along the generator: [`Tangent`] where the cylinder turned
+    /// about it onto the cone's normal there stays within the tolerance (module docs).
+    contact: Contact,
 }
 
 /// The shared generator and the rest, when moving the cylinder onto the class stays within
@@ -116,7 +123,21 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
     let mp = kp.cross(d);
     let c = d.dot(z);
     let zeta = mp.dot(z);
+    // The surfaces' normals along the generator are constant on each: the cone's is `m'`,
+    // the moved cylinder's `m`. They part by the angle `asin |mu_1|` about it; turning the
+    // cylinder that far about the generator, onto the cone's normal, moves no point of its
+    // extent by more than the angle times its farthest from the generator (the axis's
+    // distance plus the reach). Where that, with the moves above, stays within the
+    // tolerance less the rounding, the pair is tangent along the generator (PF3335) and
+    // is taken as turned: `mu_1 = 0`, the rest a conic.
     let (mu0, mu1) = (m.dot(mp), m.dot(kp));
+    let turn = fmath::asin(mu1.abs().min(1.0)) * (dist + cyl.reach);
+    let tangent = tilt + (dist - ry).abs() + turn <= tol - rounding;
+    let (mu1, contact) = if tangent {
+        (0.0, Tangent)
+    } else {
+        (mu1, Transversal)
+    };
     let v0 = d * (c * c - zeta * zeta) + mp * (2.0 * c * zeta);
     let v1 = kp * (2.0 * c * zeta);
     let v2 = d * (c * c);
@@ -127,7 +148,13 @@ fn class(cone: &Revolution, cyl: &Revolution, tol: f64) -> Option<Generator> {
         v2 * (ry * mu1),
     ];
     let den = c * zeta;
-    (den != 0.0).then_some(Generator { apex, d, num, den })
+    (den != 0.0).then_some(Generator {
+        apex,
+        d,
+        num,
+        den,
+        contact,
+    })
 }
 
 impl Generator {
@@ -202,6 +229,7 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::{Cone, Cylinder, Surface};
 
+    use super::super::Contact;
     use super::super::coaxial::Revolution;
     use super::{bernstein, class};
 
@@ -253,6 +281,68 @@ mod tests {
                 off_rod <= 1e-12 * (1.0 + q.to_vec().length()),
                 "rod {i}: {q:?}"
             );
+        }
+    }
+
+    /// The slope-1/2 cone about `z` from the origin and a rod of radius `ry` along its
+    /// generator through `(5, 0, 10)`, its axis `off` from the generator along `side`.
+    fn rod_on_generator(side: Vec3, ry: f64) -> (Revolution, Revolution, Vec3) {
+        let k = 0.5;
+        let cone = Cone::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, 10.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            Length::from_mm(5.0),
+            fmath::atan(k),
+            Sense::Forward,
+        )
+        .unwrap();
+        let d = *Vec3::new(k, 0.0, 1.0).normalized().unwrap();
+        let x = d.cross(Vec3::new(0.0, 1.0, 0.0));
+        let axis = Point3::new(5.0, 0.0, 10.0) + side * ry;
+        let rod = Cylinder::new(
+            Frame::new(axis, d, x).unwrap(),
+            Length::from_mm(ry),
+            Sense::Forward,
+        )
+        .unwrap();
+        let e = Extent2d::spanning(Point2::new(0.0, 0.0), Point2::new(1.0, 10.0)).unwrap();
+        let (a, b) = (Surface::Cone(cone), Surface::Cylinder(rod));
+        (
+            Revolution::of(&a, &e).unwrap(),
+            Revolution::of(&b, &e).unwrap(),
+            d,
+        )
+    }
+
+    /// PF3335: a rod lying on the cone's tangent plane along a generator, its axis off it
+    /// along the cone's normal (outside or inside), is tangent there; off it along `y` (the
+    /// tangent plane) it crosses at a right angle; a hair off the normal, within the
+    /// tolerance over the rod's reach, still tangent, and a turn past it crossing.
+    #[test]
+    fn a_rod_along_the_normal_is_tangent_along_the_generator() {
+        // The cone's outward normal along the generator through (5, 0, 10).
+        let n = *Vec3::new(1.0, 0.0, -0.5).normalized().unwrap();
+        let y = Vec3::new(0.0, 1.0, 0.0);
+        for (side, want) in [
+            (n, Contact::Tangent),
+            (-n, Contact::Tangent),
+            (y, Contact::Transversal),
+        ] {
+            let (ra, rb, _) = rod_on_generator(side, 2.0);
+            let g = class(&ra, &rb, 1e-8).unwrap();
+            assert_eq!(g.contact, want, "{side:?}");
+        }
+        // Turned about the generator by `w`: the rod's farthest from it is a few tens, so a
+        // turn of 1e-11 moves it under the 1e-8 tolerance and one of 1e-7 past it.
+        for (w, want) in [(1e-11, Contact::Tangent), (1e-7, Contact::Transversal)] {
+            let side = n * fmath::cos(w) + y * fmath::sin(w);
+            let (ra, rb, _) = rod_on_generator(side, 2.0);
+            let g = class(&ra, &rb, 1e-8).unwrap();
+            assert_eq!(g.contact, want, "turn {w}");
         }
     }
 

@@ -245,6 +245,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`seam-split-blend-face`](#seam-split-blend-face): a blend running on across a closed support's seam is split into two faces there, though its surface runs on smoothly.
 
+- [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
+
 **Suspected**
 
 - [`oblique-g2-corner-weight`](#oblique-g2-corner-weight): a curvature-continuous corner where the edges meet at different angles may be slightly off.
@@ -2237,6 +2239,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Evidence: `hell_chamfer.rs` `a_chamfer_round_a_rim_split_at_the_walls_seam_is_one_face_across_the_seam`; `open_shaft_flat.rs` (every build); research 88, "chamfer-beyond-pin slice 2 as built". Beyond the pin by the SolidCraft owner's ruling (12-10); SolidCraft's pin-encoding test becomes a Test change.
 - Seen: current pin.
 
+### `wall-fold-largest-overstated`
+
+**Differs on purpose (row `PF3342`, coordinator ruling 12-12): the pin names the fold's wall as "the largest wall that works"; no wall under it builds on the pin's own run, so scx names it an upper bound.**
+
+- Input: SolidCraft's folding form wall (scx's `folding_form_wall`, a closed body whose face 0 is a 19 x 19 bicubic wall), shelled inward with no face open, walls 12 down to 0.5.
+- Truth: a wall at or past 7.1844 folds face 0's offset (the least radius of curvature on the inward side, 7.18439830925018). Walls from 7.184 down to 2.7 are refused anyway, because the continuation of the face past its sides that the meets need turns back on itself; 2.7 is refused by a crease; 2.6 and thinner build (2.0 is a solid of volume 6531.271).
+- solidcore (ba1011fe0d): `WallFolds.largest` is documented as the largest wall that works, and 7.3 reports 7.18439830925018; every wall tried from 7.184 down to 0.5 is refused too (not supported yet: an offset surface's normal is its base's only where it does not fold).
+- scx: `OffsetError::WallTooThin.room` is "the wall at or past which the offset folds or collapses, an upper bound on any wall that builds" (a fold's is the pin's search, sampled `Owed::FoldWall`), and a wall under it whose continuation is undefined is `OffsetError::ContinuationUndefined` naming the face and the wall. No search below the room (the coordinator's option b) unless asked for.
+- Evidence: scx-offset `folding_form_wall.rs`.
+- Seen: pin ba1011fe0d.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -3252,3 +3265,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: refused with `LoftRefusal::StationFolds` before the warp. main built it with volume 0 and a clean Full check, the upper stations inside out. Two other cases match the pin. The front wall's two diagonals cross on the wall itself: that loft is the box (16000), built by both. Straight rails from opposite corners through the axis are refused by both, as rails in line.
 - Evidence: research 88, "PF3317 (rail-cross-1) as built".
 - Seen: pin ba1011fe0d.
+
+### `solidcore-ratio-drops-proven-stretch`
+
+**Differs on purpose (row `PF3006`, coordinator ruling 12-12), not a pin bug in its own reading: the pin drops a side range that lies within the coincidence of the other patch when its two ends' distances differ by more than 100x; scx keeps a range the search proves within the coincidence over its whole length.**
+
+- Input: the rod run into a thread's first part, the rod moved by `|d|` = 1e-7..3e-6 along y (scx's `rod_into_thread` band). The rod's end rim and the thread's start rim lie within `|d|` of each other over their whole length, touching at one point (distance 1.2e-12) and `|d|` apart at the far end.
+- Truth: the whole rim lies within the coincidence (1e-5) of the other wall, both ends included: it is one place, and the section of the walls there is the rim (Brett 12-10 (a): within the coincidence is the same place).
+- solidcore (ba1011fe0d): `find_boundary_start_points_under` (`p3.rs`) skips the range, `size_ratio > 100 || < 0.01`: the distances are read at its wider approximation tolerance, where a range of uneven ends may run off the patch.
+- scx: where `intersect_curve_ranged` proves the range (not from stations), the ratio is not read and the range is a stretch (`scx_ssi` `rims::Work::one_stretch`); a range answered from stations keeps the pin's rule.
+- Evidence: research 88, "PF3006 (wedge-open-3) as built".
+- Seen: current pin.

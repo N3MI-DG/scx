@@ -1482,42 +1482,51 @@ pub fn blend(body: &Brep, asks: &[BlendAsk], cx: &mut Cx<'_>) -> Result<Blended,
 ///   [`InsertError::Full`], [`InsertError::Lineage`]) when the faces cannot be stitched in.
 /// - [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 ///
-/// A blend of one size refused as [`InsertError::TooLarge`] names its fit only where the
-/// blend builds at it: the fit is built once, every ask at it, and where that build is
-/// refused the refusal names no size (`fits` 0), never one not shown to build (the pin's
-/// `blend_impl`, #27797; [`fit_named_if_built`]).
+/// A blend of one size refused naming a fit (as [`InsertError::TooLarge`], or for a cause
+/// that names the size below which it fits: a face too tight or a ball folding, a ball as
+/// wide as its face or past an end, a rail below the resolution or past its axis, a blend
+/// run on into the part, a run-out rail past its side edge or end face) names it only where
+/// the blend builds at it: the fit is built once, every ask at it, and where that build is
+/// refused the refusal names no size, never one not shown to build (the pin's
+/// `blend_impl`, #27797, whose `TooLarge` carries every one of those causes;
+/// [`fit_named_if_built`], rows `PF3038`, `PF3315`, `PF3343`).
 pub fn blend_with(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    match blend_given(body, asks, opts, cx) {
-        Err(
-            refused @ (InsertError::TooLarge { .. }
-            | InsertError::Plan(PlanError::Trace {
-                cause: crate::TraceError::TooTight { .. },
-                ..
-            })),
-        ) => Err(fit_named_if_built(body, asks, opts, refused, cx)),
-        made => made,
-    }
+    blend_given(body, asks, opts, cx)
+        .map_err(|refused| fit_named_if_built(body, asks, opts, refused, cx))
+}
+
+/// The size an ask of one size is given in, the size a fit is named in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FitIn {
+    /// A round's radius.
+    Radius,
+    /// A round's chord width.
+    ChordWidth,
+    /// An equal chamfer's distance.
+    Distance,
 }
 
 /// The pin's `blend_impl` around a refusal as too large (#27797): where every ask is of
 /// one size, a radius, a chord width or an equal chamfer's distance (the sizes a fit is
-/// named in), and `refused` names a fit under it ([`named_fit`]), the blend is built once
-/// with every ask at that fit (the same options). Where it builds, `refused` stands; where
-/// it is refused for any cause (a ball standing still at the fit included, row `PF3315`),
-/// `refused` names no size ([`unnamed`]), keeping its edge, face and site. Any other
-/// refusal is `refused` as it is. A stop or an exhausted budget of the build is the answer.
+/// named in), and `refused` names a fit under it in that size ([`named_fit`]), the blend is
+/// built once with every ask at that fit (the same options). Where it builds, `refused`
+/// stands; where it is refused for any cause (a ball standing still at the fit included,
+/// row `PF3315`), `refused` names no size ([`unnamed`]), keeping its edge, face and site.
+/// Any other refusal is `refused` as it is. A stop or an exhausted budget of the build is
+/// the answer.
 ///
 /// Not a retry: the answer is always the refusal; the build only decides whether the size
 /// it names is shown to build (the pin's own build, "one blend more for a refusal, never a
 /// search").
 // perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
 // measured in the PF3038 slice report; a TooTight refusal too (PF3315: the foot round of 8
-// on the bulged bar 9.9G -> 13.2G instructions, the pin 11.0G).
+// on the bulged bar 9.9G -> 13.2G instructions, the pin 11.0G); every other cause naming a
+// fit (PF3343), measured in its 88 section.
 fn fit_named_if_built(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1525,18 +1534,18 @@ fn fit_named_if_built(
     refused: InsertError,
     cx: &mut Cx<'_>,
 ) -> InsertError {
-    // the ask's size and the fit's word: a radius, a chord width or a distance
+    // the ask's size and the size its fit is named in
     let one = |s: &crate::Size| match s {
-        crate::Size::Radius(l) => Some((0, l.mm())),
-        crate::Size::ChordWidth(l) => Some((1, l.mm())),
-        crate::Size::Chamfer(crate::Chamfer::Equal(l)) => Some((2, l.mm())),
+        crate::Size::Radius(l) => Some((FitIn::Radius, l.mm())),
+        crate::Size::ChordWidth(l) => Some((FitIn::ChordWidth, l.mm())),
+        crate::Size::Chamfer(crate::Chamfer::Equal(l)) => Some((FitIn::Distance, l.mm())),
         _ => None,
     };
     let first = asks.first().and_then(|a| one(&a.size));
-    let Some((_, asked)) = first.filter(|_| asks.iter().all(|a| one(&a.size) == first)) else {
+    let Some((fit_in, asked)) = first.filter(|_| asks.iter().all(|a| one(&a.size) == first)) else {
         return refused;
     };
-    let Some(fits) = named_fit(&refused, asked) else {
+    let Some(fits) = named_fit(&refused, fit_in, asked) else {
         return refused;
     };
     if !(fits.is_finite() && fits > 0.0 && fits < asked) {
@@ -1546,10 +1555,10 @@ fn fit_named_if_built(
     let each: Vec<BlendAsk> = asks
         .iter()
         .map(|a| BlendAsk {
-            size: match a.size {
-                crate::Size::Radius(_) => crate::Size::Radius(at),
-                crate::Size::ChordWidth(_) => crate::Size::ChordWidth(at),
-                _ => crate::Size::Chamfer(crate::Chamfer::Equal(at)),
+            size: match fit_in {
+                FitIn::Radius => crate::Size::Radius(at),
+                FitIn::ChordWidth => crate::Size::ChordWidth(at),
+                FitIn::Distance => crate::Size::Chamfer(crate::Chamfer::Equal(at)),
             },
             ..a.clone()
         })
@@ -1561,32 +1570,65 @@ fn fit_named_if_built(
     }
 }
 
-/// The size `refused` names in the ask's own size, `asked`: a refusal as too large names
-/// its fit; a face curving tighter than the ball's offset off it
-/// ([`crate::TraceError::TooTight`], the pin's `TooLarge` "the rolling ball does not fit a
-/// face it rolls on") names the largest offset, read in the ask's size by the ratio of the
-/// asked size to the refused offset (a round's offset is its radius; an equal chamfer's
-/// distance per offset is kept at the wedge, as [`ends_past_side_fit`] reads it). `None` for
-/// any other refusal.
-fn named_fit(refused: &InsertError, asked: f64) -> Option<f64> {
-    match *refused {
-        InsertError::TooLarge { fits, .. } => Some(fits),
-        InsertError::Plan(PlanError::Trace {
-            cause: crate::TraceError::TooTight { offset, fits, .. },
-            ..
-        }) => (offset > 0.0).then(|| {
+/// The size `refused` names, read in `fit_in`, the ask's own size `asked`; `None` where it
+/// names none, or names one in another size (as the pin builds a fit only where its kind
+/// is the blend's own size, `blend_impl`'s `sized`):
+/// - a refusal as too large, or a blend run on into the part, names its fit in the ask's
+///   size;
+/// - a face curving tighter than the ball's offset off it ([`crate::TraceError::TooTight`],
+///   the pin's `TooLarge` "the rolling ball does not fit a face it rolls on") names the
+///   largest offset, and a ball folding along its edge ([`crate::TraceError::BallFolds`])
+///   the largest regular radius, each read in the ask's size by the ratio of the asked size
+///   to the refused offset (a round's offset is its radius; an equal chamfer's distance per
+///   offset is kept at the wedge, as [`ends_past_side_fit`] reads it);
+/// - a ball as wide as its face ([`crate::TraceError::OffsetCollapses`]) or past an end
+///   ([`crate::TraceError::RollsPastEnd`]) names a radius: only a radius's own;
+/// - a rail below the resolution or past its arc's axis
+///   ([`crate::TraceError::RailBelowResolution`], [`crate::TraceError::RailPastAxis`])
+///   names the section's offset, a radius or an equal chamfer's distance;
+/// - a run-out rail past its side edge, over a side edge or over its end face
+///   ([`radius_fit`]) names a radius, an equal chamfer's as its distance (named so by
+///   [`blend_turned`]).
+fn named_fit(refused: &InsertError, fit_in: FitIn, asked: f64) -> Option<f64> {
+    let by_offset = |offset: f64, fits: f64| {
+        (offset > 0.0).then(|| {
             if offset == asked {
                 fits
             } else {
                 fits * asked / offset
             }
-        }),
+        })
+    };
+    let not_chord = fit_in != FitIn::ChordWidth;
+    match refused {
+        InsertError::TooLarge { fits, .. }
+        | InsertError::Plan(PlanError::IntoThePart { fits, .. }) => Some(*fits),
+        InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
+            match *cause {
+                crate::TraceError::TooTight { offset, fits, .. } => by_offset(offset, fits),
+                crate::TraceError::BallFolds {
+                    radius,
+                    fits: Some(fits),
+                    ..
+                } => by_offset(radius, fits),
+                crate::TraceError::OffsetCollapses { fits, .. }
+                | crate::TraceError::RollsPastEnd {
+                    fits: Some(fits), ..
+                } => (fit_in == FitIn::Radius).then_some(fits),
+                crate::TraceError::RailBelowResolution { fits, .. }
+                | crate::TraceError::RailPastAxis { fits, .. } => not_chord.then_some(fits),
+                _ => None,
+            }
+        }
+        InsertError::Geom { cause, .. } => radius_fit(cause)
+            .filter(|_| not_chord)
+            .map(|(_, fits)| fits),
         _ => None,
     }
 }
 
-/// `refused` naming no size: its fit 0, its edge, face and site kept ([`named_fit`]'s
-/// refusals; any other as it is).
+/// `refused` naming no size: its fit 0 (or none), its edge, face and site kept
+/// ([`named_fit`]'s refusals; any other as it is).
 fn unnamed(refused: InsertError) -> InsertError {
     match refused {
         InsertError::TooLarge { edge, site, .. } => InsertError::TooLarge {
@@ -1594,27 +1636,76 @@ fn unnamed(refused: InsertError) -> InsertError {
             fits: 0.0,
             site,
         },
-        InsertError::Plan(PlanError::Trace {
-            ask,
-            cause:
-                crate::TraceError::TooTight {
-                    edge,
-                    face,
-                    offset,
-                    sampled,
-                    ..
-                },
-        }) => InsertError::Plan(PlanError::Trace {
-            ask,
-            cause: crate::TraceError::TooTight {
+        InsertError::Plan(PlanError::IntoThePart { edge, vertex, .. }) => {
+            InsertError::Plan(PlanError::IntoThePart {
                 edge,
-                face,
-                offset,
+                vertex,
                 fits: 0.0,
-                sampled,
-            },
+            })
+        }
+        InsertError::Plan(PlanError::Trace { ask, cause }) => InsertError::Plan(PlanError::Trace {
+            ask,
+            cause: unnamed_trace(cause),
         }),
+        InsertError::Plan(PlanError::Read { edge, cause }) => InsertError::Plan(PlanError::Read {
+            edge,
+            cause: unnamed_trace(cause),
+        }),
+        InsertError::Geom { chain, cause } => InsertError::Geom {
+            chain,
+            cause: with_fit(cause, 0.0),
+        },
         refused => refused,
+    }
+}
+
+/// `cause` naming no size ([`unnamed`] of a trace's refusal).
+fn unnamed_trace(cause: crate::TraceError) -> crate::TraceError {
+    use crate::TraceError as T;
+    match cause {
+        T::TooTight {
+            edge,
+            face,
+            offset,
+            sampled,
+            ..
+        } => T::TooTight {
+            edge,
+            face,
+            offset,
+            fits: 0.0,
+            sampled,
+        },
+        T::BallFolds { edge, radius, .. } => T::BallFolds {
+            edge,
+            radius,
+            fits: None,
+        },
+        T::OffsetCollapses { edge, face, .. } => T::OffsetCollapses {
+            edge,
+            face,
+            fits: 0.0,
+        },
+        T::RollsPastEnd { edge, at, .. } => T::RollsPastEnd {
+            edge,
+            at,
+            fits: None,
+        },
+        T::RailBelowResolution {
+            edge,
+            chord,
+            resolution,
+            point_size,
+            ..
+        } => T::RailBelowResolution {
+            edge,
+            chord,
+            resolution,
+            fits: 0.0,
+            point_size,
+        },
+        T::RailPastAxis { edge, .. } => T::RailPastAxis { edge, fits: 0.0 },
+        cause => cause,
     }
 }
 
@@ -18297,5 +18388,192 @@ mod tests {
             along: face,
         });
         assert!(fit(unequal, Section::Chord).is_none());
+    }
+}
+
+#[cfg(test)]
+mod fit_named {
+    use super::{FitIn, InsertError, PlanError, named_fit, unnamed};
+    use crate::{GeomError, TraceError};
+    use scx_brep::{EdgeId, FaceId, VertexId};
+    use scx_num::vector3d::Point3;
+
+    fn trace(cause: TraceError) -> InsertError {
+        InsertError::Plan(PlanError::Trace { ask: 0, cause })
+    }
+
+    /// Every cause that names a fit (row `PF3343`) is read in the ask's own size, and named
+    /// none of it once the build at the fit is refused: its fit 0 or `None`, the rest kept.
+    #[test]
+    fn every_sized_refusal_names_its_fit_and_none_once_unnamed() {
+        let (edge, face, vertex) = (
+            EdgeId::from_raw(3),
+            FaceId::from_raw(2),
+            VertexId::from_raw(1),
+        );
+        let r = FitIn::Radius;
+        let cases = [
+            (
+                trace(TraceError::BallFolds {
+                    edge,
+                    radius: 3.0,
+                    fits: Some(0.6),
+                }),
+                r,
+                3.0,
+                0.6,
+            ),
+            (
+                trace(TraceError::BallFolds {
+                    edge,
+                    radius: 2.0,
+                    fits: Some(1.0),
+                }),
+                FitIn::Distance,
+                4.0,
+                2.0,
+            ),
+            (
+                trace(TraceError::OffsetCollapses {
+                    edge,
+                    face,
+                    fits: 1.9,
+                }),
+                r,
+                2.0,
+                1.9,
+            ),
+            (
+                trace(TraceError::RollsPastEnd {
+                    edge,
+                    at: Point3::new(0.0, 1.0, 2.0),
+                    fits: Some(1.5),
+                }),
+                r,
+                2.0,
+                1.5,
+            ),
+            (
+                trace(TraceError::RailBelowResolution {
+                    edge,
+                    chord: 1e-5,
+                    resolution: 2e-5,
+                    fits: 4.9,
+                    point_size: 5.0,
+                }),
+                FitIn::Distance,
+                4.99,
+                4.9,
+            ),
+            (
+                trace(TraceError::RailPastAxis { edge, fits: 0.7 }),
+                r,
+                1.0,
+                0.7,
+            ),
+            (
+                InsertError::Plan(PlanError::IntoThePart {
+                    edge,
+                    vertex,
+                    fits: 0.19,
+                }),
+                FitIn::Distance,
+                0.2,
+                0.19,
+            ),
+            (
+                InsertError::Geom {
+                    chain: 0,
+                    cause: GeomError::PastSideEdge {
+                        edge,
+                        face,
+                        fits: 0.99,
+                    },
+                },
+                r,
+                1.0,
+                0.99,
+            ),
+            (
+                InsertError::Geom {
+                    chain: 0,
+                    cause: GeomError::OverflowsSideEdge {
+                        edge,
+                        face,
+                        fits: 0.26,
+                    },
+                },
+                r,
+                0.3,
+                0.26,
+            ),
+            (
+                InsertError::Geom {
+                    chain: 0,
+                    cause: GeomError::PassesOverEndFace {
+                        edge,
+                        face,
+                        fits: 0.46,
+                    },
+                },
+                r,
+                0.5,
+                0.46,
+            ),
+        ];
+        for (refused, fit_in, asked, want) in cases {
+            let what = refused.to_string();
+            assert_eq!(named_fit(&refused, fit_in, asked), Some(want), "{what}");
+            let none = unnamed(refused.clone());
+            assert_eq!(
+                named_fit(&none, fit_in, asked).unwrap_or(0.0),
+                0.0,
+                "{none:?}"
+            );
+            assert_eq!(none.name(), refused.name(), "{none:?}");
+            let text = none.to_string();
+            assert!(
+                text.contains("no size shown to build is named")
+                    || text.contains("no smaller")
+                    || matches!(
+                        none,
+                        InsertError::Plan(PlanError::Trace {
+                            cause: TraceError::RollsPastEnd { .. },
+                            ..
+                        })
+                    ),
+                "{text}"
+            );
+        }
+    }
+
+    /// A fit named as a radius is no chord width's, nor (for a ball as wide as its face or
+    /// past an end) an equal chamfer's: it is not built and stands as it is, as the pin
+    /// builds only a fit of the blend's own size (`blend_impl`'s `sized`).
+    #[test]
+    fn a_fit_in_another_size_is_not_read() {
+        let (edge, face) = (EdgeId::from_raw(3), FaceId::from_raw(2));
+        let collapses = trace(TraceError::OffsetCollapses {
+            edge,
+            face,
+            fits: 1.9,
+        });
+        assert_eq!(named_fit(&collapses, FitIn::ChordWidth, 2.0), None);
+        assert_eq!(named_fit(&collapses, FitIn::Distance, 2.0), None);
+        let past = InsertError::Geom {
+            chain: 0,
+            cause: GeomError::PastSideEdge {
+                edge,
+                face,
+                fits: 0.99,
+            },
+        };
+        assert_eq!(named_fit(&past, FitIn::ChordWidth, 1.0), None);
+        let folds_unnamed = trace(TraceError::BallFolds {
+            edge,
+            radius: 3.0,
+            fits: None,
+        });
+        assert_eq!(named_fit(&folds_unnamed, FitIn::Radius, 3.0), None);
     }
 }

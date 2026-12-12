@@ -34,6 +34,10 @@
 //!   derivatives' cross product or scalar product is clear of zero): they meet there only.
 //!   An edge stopping at the vertex with zero speed exactly (a collapsed handle, row
 //!   `PF3223`) has its chords there read from its second derivative instead (`Piece::chord`);
+//! - the whole of the first edge's piece, by the enclosure of its arm from a vertex the two
+//!   share, lies within that vertex's allowance: a crossing there is at the vertex, as one
+//!   found by halving would be read (row `PF3333`: a cavity just past the resolution across,
+//!   its rims wholly beside the seam's end, cut 4096 times without it);
 //! - `D` is clear of zero over the window, or is monotone with one sign at both ends;
 //! - `D` is monotone or bends one way, and the crossings that leaves are no deeper than the
 //!   allowance: the dip between two of them is within it (a tangent contact), or an edge
@@ -77,7 +81,8 @@
 //! **Budget** (74 R6): each face in order gets an equal share of what is left, and each of its
 //! pairs an equal share of that; one unit per piece enclosed, and one per [`A_UNIT`] spans of the
 //! face's edges. A pair that spends its share
-//! or [`PIECES`] pieces is [`Why::Exhausted`]. Each pair has at most one undecided entry.
+//! or [`PIECES`] pieces for each half turn of the longer edge's tangent is
+//! [`Why::Exhausted`]. Each pair has at most one undecided entry.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -105,7 +110,9 @@ use spans::Spans;
 /// An overlap is longer than this many times the distance its edges lie within.
 pub(crate) const LONG: f64 = 10.0;
 
-/// The most piece pairs one pair of edges is cut into.
+/// The most piece pairs one pair of edges is cut into, for each run of the edge of more runs
+/// (its stretches of at most half a turn of tangent, `radial::bends`): a coil's two helices of
+/// hundreds of turns are cut that many times finer than two short edges (row PF3298).
 const PIECES: u32 = 4096;
 
 /// The most times one piece is halved.
@@ -774,24 +781,52 @@ impl Pair<'_, '_> {
         })
     }
 
+    /// Whether edge `e`, from its end `i` to the far end of piece `p`, stays within the
+    /// allowance at a joint of that end, by the enclosure of that arm.
+    fn arm_within(&self, e: &Bound<'_>, p: &Piece, i: usize) -> bool {
+        let (lo, hi) = if i == 0 { (e.lo, p.hi) } else { (p.lo, e.hi) };
+        let at = e.curve.point(e.end(i));
+        let arm = e.spans.jet(lo, hi).point;
+        let off = |x: Ivl, y: f64| x - Ivl::from(y);
+        Vec3::new(off(arm.x, at.x), off(arm.y, at.y), off(arm.z, at.z))
+            .norm()
+            .hi
+            <= self.end
+    }
+
     /// Whether one edge, from a vertex both have to the far end of its piece, stays within the
     /// allowance of the vertex: a crossing there has an arm no longer than that.
     fn by_joint(&self, pa: &Piece, pb: &Piece) -> bool {
-        let short = |e: &Bound<'_>, p: &Piece, i: usize| {
-            let (lo, hi) = if i == 0 { (e.lo, p.hi) } else { (p.lo, e.hi) };
-            let at = e.curve.point(e.end(i));
-            let arm = e.spans.jet(lo, hi).point;
-            let off = |x: Ivl, y: f64| x - Ivl::from(y);
-            Vec3::new(off(arm.x, at.x), off(arm.y, at.y), off(arm.z, at.z))
-                .norm()
-                .hi
-                <= self.end
-        };
         self.joint.iter().enumerate().any(|(i, row)| {
-            row.iter()
-                .enumerate()
-                .any(|(j, hit)| *hit && (short(self.a, pa, i) || short(self.b, pb, j)))
+            row.iter().enumerate().any(|(j, hit)| {
+                *hit && (self.arm_within(self.a, pa, i) || self.arm_within(self.b, pb, j))
+            })
         })
+    }
+
+    /// Whether the whole of `a`'s piece lies within the allowance of a vertex `a` shares with
+    /// `b`, so that every point a crossing of the two pieces could be told at is within that
+    /// vertex's reach ([`Self::at_joint`], read here from the piece's certified enclosure, not
+    /// a point): the pieces hold nothing to report, however finely they are cut (row
+    /// `PF3333`: a cavity just past the resolution, its rim edges wholly beside the seam's end).
+    fn in_joint(&self, pa: &Piece) -> bool {
+        // A piece whose box is wider than the vertex's ball is not read (only work is saved:
+        // a piece left unread is searched as before).
+        if side(&pa.p) > 2.0 * self.end {
+            return false;
+        }
+        self.joint
+            .iter()
+            .enumerate()
+            .any(|(i, row)| row.iter().any(|hit| *hit) && self.arm_within(self.a, pa, i))
+    }
+
+    /// The most piece pairs this pair's search is cut into: [`PIECES`] for each run of the
+    /// edge of more runs.
+    fn most_pieces(&self) -> u32 {
+        let runs = |e: &Bound<'_>| crate::radial::bends(e.curve, e.lo, e.hi).len() + 1;
+        let runs = runs(self.a).max(runs(self.b));
+        PIECES.saturating_mul(u32::try_from(runs).unwrap_or(u32::MAX))
     }
 
     /// The crossings of the two pieces, halved until each pair of parts is told.
@@ -801,6 +836,8 @@ impl Pair<'_, '_> {
         let mut open: Option<(Point3, Why)> = None;
         let mut stack = vec![*start];
         let mut used = 0;
+        // Read only once the first PIECES are spent (`Pair::most_pieces`).
+        let mut most = PIECES;
         while let Some((pa, pb)) = stack.pop() {
             if gap(&pa.p, &pb.p) > self.allowed {
                 continue;
@@ -816,6 +853,10 @@ impl Pair<'_, '_> {
                     }
                 }
             }
+            // Every crossing told here would be within a shared vertex's reach, so dropped.
+            if self.in_joint(&pa) {
+                continue;
+            }
             if let (Some((i, j)), 1) = (shared, joints) {
                 // Directed away from the vertex both have: no chord of one along the other's.
                 let d = pa.chord.dot(pb.chord);
@@ -826,7 +867,10 @@ impl Pair<'_, '_> {
             }
             used += 1;
             let middle = |p: &Piece| p.lo + 0.5 * (p.hi - p.lo);
-            if used > PIECES || budget.charge(2).is_err() {
+            if used > most && most == PIECES {
+                most = self.most_pieces();
+            }
+            if used > most || budget.charge(2).is_err() {
                 open = open.or_else(|| Some((a.curve.point(middle(&pa)), Why::Exhausted)));
                 break;
             }

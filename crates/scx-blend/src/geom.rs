@@ -760,7 +760,8 @@ pub enum GeomError {
         /// The end face.
         face: FaceId,
         /// The size below which the rail reaches the side edge, mm: a round's radius, an
-        /// equal chamfer's distance (named so by [`crate::insert`]).
+        /// equal chamfer's distance (named so by [`crate::insert`]). 0 where none is named: the
+        /// blend was built at it and refused (`insert::blend_with`, row `PF3343`).
         fits: f64,
     },
     /// A concave round's run-out rail crosses no point of its support's side edge on end
@@ -773,7 +774,8 @@ pub enum GeomError {
         edge: EdgeId,
         /// The end face.
         face: FaceId,
-        /// The radius below which the rail ends on the side edge, mm.
+        /// The radius below which the rail ends on the side edge, mm. 0 where none is named: the
+        /// blend was built at it and refused (`insert::blend_with`, row `PF3343`).
         fits: f64,
     },
     /// A run-out rail does not reach end face `face`'s surface: the face falls away under
@@ -784,7 +786,8 @@ pub enum GeomError {
         edge: EdgeId,
         /// The end face.
         face: FaceId,
-        /// The radius below which the rail ends on the face, mm.
+        /// The radius below which the rail ends on the face, mm. 0 where none is named: the
+        /// blend was built at it and refused (`insert::blend_with`, row `PF3343`).
         fits: f64,
     },
     /// A round whose rail stands at a pole (row `BL31b`) ends other than at a join or a
@@ -1037,21 +1040,33 @@ impl fmt::Display for GeomError {
                 "a rail of the round reaches the end face from its far side: the round runs \
                  past the end face before it ends there, into the faces beyond",
             ),
-            Self::PastSideEdge { fits, .. } => write!(
+            Self::PastSideEdge { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the rail along the edge runs past the end of its side edge on the end face, \
                  onto the faces beyond: a size below {fits:e} mm fits"
             ),
-            Self::OverflowsSideEdge { fits, .. } => write!(
+            Self::PastSideEdge { .. } => f.write_str(
+                "the rail along the edge runs past the end of its side edge on the end face, \
+                 onto the faces beyond; no size shown to build is named",
+            ),
+            Self::OverflowsSideEdge { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the rail along the edge passes over its side edge on the end face, an edge \
                  of the other convexity, and the round would run on past that face: a radius \
                  below {fits:e} mm fits"
             ),
-            Self::PassesOverEndFace { fits, .. } => write!(
+            Self::OverflowsSideEdge { .. } => f.write_str(
+                "the rail along the edge passes over its side edge on the end face, an edge \
+                 of the other convexity, and the round would run on past that face; no size shown to build is named",
+            ),
+            Self::PassesOverEndFace { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the rail along the edge passes over the end face, which falls away under the \
                  round: a radius below {fits:e} mm fits"
+            ),
+            Self::PassesOverEndFace { .. } => f.write_str(
+                "the rail along the edge passes over the end face, which falls away under the \
+                 round; no size shown to build is named",
             ),
             Self::RollOn { cause } => write!(f, "{cause}"),
             Self::HandOff { .. } => write!(

@@ -22,11 +22,14 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs_surface::{Net, NurbsSurface};
+use scx_stitch::Want;
 use scx_surface::Surface;
 use scx_surfacing::bridge::{
     Boundary, BoundaryCurve, BridgeError, BridgeUnsupported, Bridged, ChainSide, CurveSource,
-    blend_between, boundary_join, boundary_patch, boundary_surface, loft_blend,
+    blend_between, boundary_gap, boundary_join, boundary_patch, boundary_surface, loft_blend,
+    stitch_blend,
 };
 use scx_testkit::bodies::made::block;
 
@@ -481,6 +484,19 @@ fn two_closed_rims_pair_corner_to_corner_whichever_way_they_run() {
         };
         let out = blend_between(&sa, &sb, [0.0, 0.0], 17, &mut PlainCx::new().cx(&doc())).unwrap();
         assert!(out.closed);
+        // The cubic through the stations cannot turn the rims' corners: the blend is given at
+        // the caller's 17 stations (a chain with a corner is not refined) with its gap reported
+        // past the zone, and is not sewn to the slabs (review of row PF3068).
+        let zone = doc().resolution().zone().mm();
+        assert_eq!(out.stations, 17);
+        assert_eq!(out.gap.exceeds(zone), Some(true), "{:?}", out.gap);
+        assert_eq!(
+            with_cx(|cx| stitch_blend(&sa, &sb, &out, Want::Sheets, cx)).unwrap_err(),
+            BridgeError::GapPastZone {
+                gap: out.gap,
+                stations: 17
+            }
+        );
         // The tube has its sheet, one face with a seam: its area is the ruled strip between the
         // rims. Each side of the square moves by (20, 0, -5), so a side along x adds
         // |x cross d| = 5 a mm and a side along y 20.6155 a mm: 2 * 10 * 5 + 2 * 10 * sqrt(425)
@@ -706,6 +722,11 @@ fn a_blend_between_chains_along_several_faces_builds() {
     )
     .unwrap();
     assert!(!out.closed);
+    // the chains turn corners, which the cubic through the stations overshoots: not refined,
+    // the gap reported past the zone (review of row PF3068)
+    assert_eq!(out.stations, 25);
+    let zone = doc().resolution().zone().mm();
+    assert_eq!(out.gap.exceeds(zone), Some(true), "{:?}", out.gap);
     // The first boundary runs from the chain's start to its end, and meets its partner chain
     // station by station: the chains differ by (20, 16, 0).
     at_point(at(&out.blend, 0.0, 0.0), 0.0, 0.0, 6.0, 1e-6);
@@ -722,6 +743,65 @@ fn a_blend_between_chains_along_several_faces_builds() {
         "{} vs {want}",
         area_of(&made.body)
     );
+}
+
+/// A blend surface of degree 1 along its chains whose boundary rows run through the corners of
+/// the blocks' three-edge chains (`three_faces`), each row going on `past` beyond its chain's
+/// end along the last edge.
+fn rows_through_corners(past: f64) -> NurbsSurface<3> {
+    let row = |x: f64, y: f64| {
+        let mut r = vec![
+            [x, y, 6.0],
+            [x + 10.0, y, 6.0],
+            [x + 10.0, y, 0.0],
+            [x + 10.0, y + 8.0, 0.0],
+        ];
+        if past > 0.0 {
+            r.push([x + 10.0, y + 8.0 + past, 0.0]);
+        }
+        r
+    };
+    let points = [row(0.0, 0.0), row(20.0, 16.0)].concat();
+    let n = points.len() / 2;
+    let mut v = vec![0.0, 0.0];
+    v.extend((1..n - 1).map(|i| i as f64 / (n - 1) as f64));
+    v.extend([1.0, 1.0]);
+    NurbsSurface::new(
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, v).unwrap(),
+        Net::new(2, n, points).unwrap(),
+        None,
+    )
+    .unwrap()
+}
+
+/// The boundary gap is read both ways (review of row PF3068): a row that lies on every edge of
+/// a chain of several edges but goes on 2 past its end is 2 from the chain, though every point
+/// of the chain is on the row; the same row stopped at the chain's end is within the zone.
+#[test]
+fn a_blend_row_past_its_chains_end_is_read_from_the_row_too() {
+    let (a, b) = (box_at(0.0, 0.0), box_at(20.0, 16.0));
+    let (ca, cb) = (three_faces(&a, 0.0, 0.0), three_faces(&b, 20.0, 16.0));
+    let (sa, sb) = (side_of(&a, &ca), side_of(&b, &cb));
+    let zone = doc().resolution().zone().mm();
+    let past = with_cx(|cx| boundary_gap(&sa, &sb, &rows_through_corners(2.0), cx)).unwrap();
+    assert!(
+        past.upper() >= 2.0 - 1e-9 && past.lower() <= 2.0 + 1e-9,
+        "{past:?}"
+    );
+    assert_ne!(past.exceeds(zone), Some(false), "{past:?}");
+    let on = with_cx(|cx| boundary_gap(&sa, &sb, &rows_through_corners(0.0), cx)).unwrap();
+    assert_eq!(on.exceeds(zone), Some(false), "{on:?}");
+}
+
+fn side_of<'a>(body: &'a Brep, chain: &'a [EdgeId]) -> ChainSide<'a> {
+    ChainSide {
+        body,
+        chain,
+        order: EndOrder::G0,
+        align: None,
+        seam: None,
+    }
 }
 
 fn chain_of(body: &Brep, edges: Vec<EdgeId>) -> BoundaryCurve {
@@ -990,7 +1070,7 @@ fn a_held_fit_is_refined_only_where_it_misses() {
     let a = flat(0.0, 10.0, 0.0);
     let ea = held(&a, p(10.0, 3.0, 0.0), EndOrder::G1);
     // x = 20, z = 5, y from 0 to 6, pushed to x = 23 by the middle control point
-    let knots = scx_nurbs::KnotVector::new(
+    let knots = KnotVector::new(
         3,
         vec![0.0, 0.0, 0.0, 0.0, 0.2, 0.25, 0.3, 1.0, 1.0, 1.0, 1.0],
     )
@@ -1115,7 +1195,7 @@ fn curve_side(curve: scx_curve::Curve, lo: f64, hi: f64) -> BoundaryCurve {
 /// The cubic from `(10, y, 0)` to `(20, y, 5)` level at both ends: `x` linear, `z` five
 /// times the smoothstep.
 fn s_curve(y: f64) -> BoundaryCurve {
-    let knots = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
     let third = 10.0 / 3.0;
     let c = scx_nurbs::NurbsCurve::new(
         knots.unwrap(),
@@ -1242,8 +1322,8 @@ fn s_sheet(y0: f64, y1: f64, edge: f64, lean: f64, ends: bool) -> Brep {
     use scx_num::extent1d::Extent1d;
     use scx_num::extent2d::Extent2d;
     use scx_nurbs_surface::{Net, NurbsSurface};
-    let cubic = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
-    let linear = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
+    let cubic = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let linear = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]);
     let third = 10.0 / 3.0;
     let mut points = Vec::new();
     for (i, (x, z)) in [
@@ -1441,7 +1521,7 @@ fn bilinear(p00: [f64; 3], p01: [f64; 3], p10: [f64; 3], p11: [f64; 3]) -> Brep 
     use scx_num::extent1d::Extent1d;
     use scx_num::extent2d::Extent2d;
     use scx_nurbs_surface::{Net, NurbsSurface};
-    let linear = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let linear = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let s = NurbsSurface::new(
         linear(),
         linear(),
@@ -1464,7 +1544,7 @@ fn bilinear(p00: [f64; 3], p01: [f64; 3], p10: [f64; 3], p11: [f64; 3]) -> Brep 
 
 /// The polynomial quadratic through the control points `a`, `b`, `c`.
 fn quadratic(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> BoundaryCurve {
-    let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
     let q = scx_nurbs::NurbsCurve::new(knots, vec![a, b, c], None).unwrap();
     curve_side(scx_curve::Curve::Nurbs(std::sync::Arc::new(q)), 0.0, 1.0)
 }
@@ -2144,7 +2224,7 @@ fn a_single_held_curve_takes_the_curves_across_it() {
 
 /// [`s_curve`] given from its far end.
 fn s_back(y: f64) -> BoundaryCurve {
-    let knots = scx_nurbs::KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
     let third = 10.0 / 3.0;
     let c = scx_nurbs::NurbsCurve::new(
         knots.unwrap(),

@@ -243,3 +243,79 @@ fn a_torus_lying_on_a_box_touches_its_top_along_a_whole_circle_at_one_edge() {
     let want = [built(vb + vt, 1), built(vb, 0), built(0.0, 0), built(vt, 0)];
     case("torus on top", &bx, &t, want, doc);
 }
+
+/// A cone from radius 4 to 1 over height 6 about `z`, and a radius-1 cylinder of length 3
+/// lying on it along the ruling through `(0, 4, 0)`, from 1.5 along it: the cylinder's axis
+/// stands 1 off the ruling along the cone's outward normal there, so the two are tangent
+/// along a piece of the ruling that ends inside both walls (both seams are off it).
+fn cylinder_on_a_cone_ruling(doc: Document) -> (Brep, Brep) {
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    let s5 = 5.0f64.sqrt();
+    let f = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let radii = [Length::from_mm(4.0), Length::from_mm(1.0)];
+    let cone = scx_testkit::bodies::made::cone(&f, radii, Length::from_mm(6.0), &doc)
+        .unwrap()
+        .body;
+    // the ruling's direction and the cone's outward normal along it
+    let (d, n) = ([0.0, -1.0 / s5, 2.0 / s5], [0.0, 2.0 / s5, 1.0 / s5]);
+    let o = [0.0, 4.0 + 1.5 * d[1] + n[1], 1.5 * d[2] + n[2]];
+    (cone, cyl(o, d, X, 1.0, 3.0, doc))
+}
+
+#[test]
+fn a_cylinder_lying_on_a_cone_ruling_unites_at_one_edge() {
+    // PF3335: the cylinder and the cone meet along their shared ruling's piece alone (each
+    // lies on its own side of the cone's tangent plane there), so the union's volume is the
+    // sum, 42 pi + 3 pi, and the contact is an edge of four fins, each wall slit along it as
+    // PF3056 slits two cylinders'. Before, the pair's closed form called the ruling a
+    // crossing, so no slit was made and the full check found the faces crossing on it. The
+    // pin builds the union too (7 faces, valid).
+    let doc = Document::default();
+    let (vcone, vc) = (42.0 * PI, 3.0 * PI);
+    let (cone, c) = cylinder_on_a_cone_ruling(doc);
+    let want = [
+        built(vcone + vc, 1),
+        built(vcone, 0),
+        built(0.0, 0),
+        built(vc, 0),
+    ];
+    case("cylinder on a cone ruling", &cone, &c, want, doc);
+    let want = [
+        built(vcone + vc, 1),
+        built(vc, 0),
+        built(0.0, 0),
+        built(vcone, 0),
+    ];
+    case("cone under a cylinder", &c, &cone, want, doc);
+    for (x, y) in [(&cone, &c), (&c, &cone)] {
+        let joined = result(x, y, UNION, doc);
+        let mut scratch = scx_brep::op::Scratch::new();
+        let (stop, settings) = (scx_num::budget::Stop::new(), scx_brep::op::Settings::new());
+        let mut cx =
+            scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+        let found = scx_check::check(&joined, &mut cx, scx_check::Scope::Full).unwrap();
+        // No finding (before: FacesCross on the ruling, the two shells meeting inside both
+        // faces). The four-fin edge's radial order stays undecided: the full check reads a
+        // tie past the tangent band only where every face is a plane, a cylinder or an
+        // extrusion along the edge (`radial::sections`, the pin's `tangent_sections`), and a
+        // cone's section square to its ruling changes along it (follow-up row).
+        assert!(found.list.is_empty(), "{found:?}");
+        let four = joined.edges().find(|e| e.fins().len() == 4).unwrap().id();
+        assert!(
+            matches!(
+                found.undecided.as_slice(),
+                [scx_check::Undecided::RadialOrder { edge, why: scx_check::Why::Tangent, .. }]
+                    if *edge == four
+            ),
+            "{found:?}"
+        );
+        assert_eq!(joined.regions().filter(|r| r.is_solid()).count(), 2);
+    }
+}

@@ -4,19 +4,20 @@
 //!
 //! The bore of radius 4 runs within the 1e-5 resolution of the tube's wall of radius 5 along
 //! the line `x = 5, y = 0`, a wall 1e-6 thick there. No body of that resolution holds the
-//! wall, and closing it into an edge of four fins (a body touching itself along the line)
-//! would return a different solid from the exact one, a manifold tube: the subtraction is
-//! refused as [`BooleanRefusal::ThinnerThanResolution`] at the two tangent faces. A finer
-//! document builds the tube; a wall of nothing (the bore exactly tangent) is the four-fin
-//! edge D5 has; a wall above the resolution is a manifold tube.
+//! wall: thinner than the resolution, it is gone (Brett 12-12), and the tube is closed along
+//! the line into an edge of four fins (a body touching itself there, D5's form for the bore
+//! exactly tangent), the pinch named and recorded (PF3319, Brett 12-12 ruling (b); refused as
+//! `ThinnerThanResolution`, PF506, until then). A wall the tube's seam
+//! lies on is read along the seam (a lying edge), proved under the zone all along it. A
+//! finer document builds the tube; a wall above the resolution is a manifold tube.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean, manifold};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean, manifold};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
@@ -42,11 +43,16 @@ fn zcyl(c: [f64; 3], r: f64, h: f64, doc: Document) -> Brep {
 
 /// The tube less the bore on the axis `x = off, y = 0`, run past both ends, in `doc`.
 fn bored(off: f64, doc: Document) -> Result<Brep, BooleanError> {
+    bored_done(off, doc).map(|d| d.body)
+}
+
+/// [`bored`]'s whole answer, its warnings and records with it.
+fn bored_done(off: f64, doc: Document) -> Result<Done<NoItems>, BooleanError> {
     let a = zcyl([0.0; 3], R, H, doc);
     let b = zcyl([off, 0.0, -1.0], BORE, H + 2.0, doc);
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    boolean(&a, &b, BooleanOp::Subtract, &mut cx).map(|d| d.body)
+    boolean(&a, &b, BooleanOp::Subtract, &mut cx)
 }
 
 fn volume(b: &Brep) -> f64 {
@@ -63,14 +69,30 @@ fn volume(b: &Brep) -> f64 {
 }
 
 #[test]
-fn a_bore_a_micron_from_the_wall_is_refused_as_thinner_than_the_resolution() {
+fn a_bore_a_micron_from_the_wall_is_pinched_to_an_edge_of_four_fins() {
     let want = PI * (R * R - BORE * BORE) * H;
     let micron = R - BORE - 1e-6;
-    // A wall 1e-6 thick, under the 1e-5 resolution: refused, not pinched to an edge.
-    match bored(micron, Document::default()) {
-        Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })) => {}
-        other => panic!("{other:?}"),
-    }
+    // A wall 1e-6 thick, under the 1e-5 resolution: gone, the tube pinched to an edge of four
+    // fins along the line, named and recorded.
+    let doc = Document::default();
+    let pinched = bored_done(micron, doc).unwrap();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::contract(&pinched.body, &mut cx, scx_check::Contacts::Radial).unwrap();
+    assert_eq!(
+        pinched.body.edges().filter(|e| e.fins().len() == 4).count(),
+        1
+    );
+    crate::x::removal_recorded(&pinched, 0.0, "a micron");
+    let v = volume(&pinched.body);
+    let bound = crate::x::removed_bound(&pinched);
+    assert!(
+        (v - want).abs() <= bound + 1e-9 * want,
+        "{v} against {want}, bound {bound}"
+    );
+    // Past the zone the wall stands: 2e-5 thick is a manifold tube.
+    let past = bored(R - BORE - 2e-5, Document::default()).unwrap();
+    manifold(&past).unwrap();
     // Under a resolution of 1e-7 the wall is a manifold tube of the closed form.
     let fine = Document::with_resolution(Resolution::new(Length::from_mm(1e-7)).unwrap());
     let tube = bored(micron, fine).unwrap();

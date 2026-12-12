@@ -319,6 +319,60 @@ fn a_deferred_offset_net_is_listed_by_op_deferred() {
     );
 }
 
+/// PF3341: a check of the deferred offset's own result under `Proofs::Defer` lists the
+/// deferral `op::deferred` finds (`Owed::OffsetFit`, on the first free edge of the bump's
+/// wall) in `Findings::unchecked`, so the body is not proved; no question of the check runs
+/// that proof (the net is the face). Under Prove the same offset lists nothing and Defer builds Prove's topology.
+#[test]
+fn a_deferred_offset_net_is_listed_unchecked_by_a_defer_check() {
+    let b = plate_with_a_bezier_bump();
+    let wall = bump(&b);
+    let run = |proofs: Proofs| {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (
+            Settings::new().with_proofs(proofs),
+            Scratch::new(),
+            Stop::new(),
+        );
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let asks: Vec<(FaceId, Length)> = wall.iter().map(|&f| (f, mm(0.5))).collect();
+        let done = offset_faces(&b, &asks, Join::Extend, &mut cx).unwrap().body;
+        let full = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
+        let feature = scx_check::check_edit(&done, &b, &mut cx, Scope::Feature).unwrap();
+        (done, full, feature)
+    };
+    let (proved, full, feature) = run(Proofs::Prove);
+    assert!(full.unchecked.is_empty() && feature.unchecked.is_empty());
+    let (deferred, full, feature) = run(Proofs::Defer);
+    let listed = scx_brep::op::deferred(&deferred);
+    assert!(
+        listed.iter().any(|&(_, o)| o == Owed::OffsetFit),
+        "{listed:?}"
+    );
+    for f in [&full, &feature] {
+        assert!(
+            f.unchecked
+                .iter()
+                .any(|&(e, o)| o == Owed::OffsetFit && listed.contains(&(e, o))),
+            "{:?} vs {listed:?}",
+            f.unchecked
+        );
+        assert!(!f.is_proved());
+    }
+    assert_eq!(
+        [
+            deferred.faces().len(),
+            deferred.edges().len(),
+            deferred.vertices().count()
+        ],
+        [
+            proved.faces().len(),
+            proved.edges().len(),
+            proved.vertices().count()
+        ]
+    );
+}
+
 // ------------------------------------------------------------------- #25417
 
 /// The block `[-2, 2]^2 x [0, 1]` with two pins r 0.07 down to z -0.14 about (1.5, -+y).
