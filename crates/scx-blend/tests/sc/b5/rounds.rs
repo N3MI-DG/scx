@@ -1003,3 +1003,35 @@ fn the_disk_notch_on_a_turned_pin_builds_as_the_unturned_one() {
         close_abs(vol(&auto), vol(&flat), 1e-9, &what);
     }
 }
+
+/// Row `PF3422`: the disk-notched pin with its uprights rounded, every edge 0.07, at backs
+/// 0.46 to 0.47. Each arc side's round is a closed-form torus, and its rail on the top, run on
+/// past the back's vertex (the reach past an open end), follows the arc's circle round under
+/// the back and leaves the top across the rim on the notch's far side. That leave lies past
+/// where the arc side's rail and the back's cross on the top (the mitre's end there) and past
+/// the back's far end, so the mitre ends the rail before it and the leave is no overflow: the
+/// plan drops it, as a swept turn's out of its reach (row `PF2594`). Main took it for a rail leaving partway and
+/// refused the crease trim (`Unrolled { Leaves, Corner }`); at back 0.45 the far crossing lay
+/// just past the march's reach, so the case built. The pin builds them all. The bodies are
+/// Full-clean with 19 faces, Auto and the mitre alike (the inner turns are too short to
+/// sweep), and within 2e-6 of the pin's removed volume, as main's r 0.07 builds at back 0.48.
+#[test]
+fn a_disk_notch_rounded_past_its_arc_sides_reach_builds_as_the_pin() {
+    // the notch's back, the pin's removed volume
+    for (back, pin) in [
+        (0.46, 0.003_360_437_930),
+        (0.465, 0.003_341_678_390),
+        (0.47, 0.003_323_391_812),
+    ] {
+        let what = format!("back {back}");
+        let (p, picks) = disk_notched(back, true, false);
+        let mitred = crate::sc::b4::fillet_turn(&p, &picks, 0.07, TurnChoice::Mitre).unwrap();
+        full_clean(&mitred, &what);
+        assert_eq!(mitred.faces().count(), 19, "{what}");
+        super::close(vol(&p) - vol(&mitred), pin, 3e-6, &what);
+        let auto = fillet(&p, &picks, 0.07).unwrap();
+        full_clean(&auto, &what);
+        assert_eq!(auto.faces().count(), 19, "{what}");
+        assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits(), "{what}");
+    }
+}
