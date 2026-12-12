@@ -49,7 +49,7 @@
 use core::fmt;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom};
-use scx_curve::Curve;
+use scx_curve::{Curve, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
 use scx_num::frame::{Frame, Sense};
@@ -386,17 +386,30 @@ fn sweeps(body: &Brep, plan: &Plan, asks: &[BlendAsk], v: scx_brep::VertexId, au
     })
 }
 
-/// The length of line round `e` from `v` where the mitre at its far end crosses its rail
-/// on the plane `common` at or before the swept turn's section through `v` (within `tol`):
-/// that mitre's trim then runs past the turn's section (the pin's Auto falling back to the
-/// mitre for "a round shorter than its radius between a swept turn and a mitre", decided here
-/// up front). [`short_round`]'s radius bound holds for a square line beside it; this reads the
-/// crossing in closed form where the far end has one other round on `common`, a line or a
-/// circle about the plane's normal, both rounds of one bend: the rails lie on the plane
-/// `w = r tan(beta / 2)` in from their edges (`beta` the angle between the edge's faces'
-/// outward normals), a line and a line or a circle. `None` where the far end is no such
-/// mitre (a swept turn there, [`sweeps`], ends on its own section), or the crossing is past
-/// the section.
+/// The distance between the ends of round `e` from `v` where the mitre at its far end
+/// crosses its rail on the plane `common` at or before the swept turn's section through `v`
+/// (within `tol`): that mitre's trim then runs past the turn's section (the pin's Auto falling
+/// back to the mitre for "a round shorter than its radius between a swept turn and a mitre",
+/// decided here up front). [`short_round`]'s radius bound holds for a square line beside it;
+/// this reads the crossing where the far end has one other round `o` on `common`, both rounds
+/// of one bend, `o` one a swept turn's section cuts ([`swept_round`]: a line between planes,
+/// a circle against a cylinder about its axis, or any curve against a wall extruded along the
+/// plane's normal, an ellipse's or a spline's), so the angle between its faces, and with it
+/// its rail's width `w = r tan(beta / 2)` in from its edge (`beta` the angle between the
+/// faces' outward normals), is the same all along it. The mitre is the crossing of the two
+/// rails, and `o`'s rail bounds its band on `common`, the points within `w` of `o`'s edge: so
+/// the crossing lies at or before the section exactly where `e`'s rail there, moved `tol` on
+/// toward the far end, is at most `w` from `o`'s edge toward its face, or beyond the edge
+/// (signed, review N1). Its foot on `o`'s piece gives the line read against: the edge there,
+/// past the far end the edge's tangent line there (the mitre runs `o`'s round on past its
+/// end, review F1: an obtuse far corner with a wider far round), past the other end the
+/// end itself, unsigned. `e`'s rail must run toward that line, and rails parallel within
+/// `tol` over the edge's length (a split edge running on past the far end) are not read,
+/// as main's line-line closed form was guarded. `e` is any round the
+/// turn takes (a line, an arc, a net curve): its rail point at the section is its edge's
+/// point at `v` moved its own width square to it in the plane (PF3352). `None` where the far
+/// end is no such mitre (a swept turn there, [`sweeps`], ends on its own section; two other
+/// rounds there are a ball), or the crossing is past the section.
 fn mitred_past(
     body: &Brep,
     plan: &Plan,
@@ -407,19 +420,14 @@ fn mitred_past(
     auto: bool,
 ) -> Option<f64> {
     let tol = body.resolution().approx().mm();
-    let edge = body.edge(e)?;
-    if !matches!(edge.shape(), EdgeShape::Curve { curve, .. } if curve.as_line().is_some()) {
-        return None;
-    }
     let Surface::Plane(plane) = body.face(common)?.surface() else {
         return None;
     };
     let n = plane.frame().z().as_vec();
-    let [s, t] = edge.ends();
+    let [s, t] = body.edge(e)?.ends();
     let far = if s == v { t } else { s };
     let (a, z) = (body.vertex(v)?.point(), body.vertex(far)?.point());
     let length = (z - a).length();
-    let d = (z - a).normalized()?.as_vec();
     // the one other round at the far end, on `common`, of `e`'s bend
     let mut others = body
         .vertex(far)?
@@ -430,6 +438,7 @@ fn mitred_past(
     if others.next().is_some()
         || !faces_of(body, o).contains(&common)
         || bend_of(plan, o) != bend_of(plan, e)
+        || swept_round(body, o, common).is_none()
         || sweeps(body, plan, asks, far, auto)
     {
         return None;
@@ -451,56 +460,64 @@ fn mitred_past(
         let width = r * nc.cross(nw).length() / (1.0 + nc.dot(nw));
         width.is_finite().then_some((into, width))
     };
-    let (me, we) = rail(e, far)?;
-    // `e`'s rail: `a + me we + d s`, `s` from the section through `v`
-    let p = a + me * we;
-    let cross = match body.edge(o)?.shape() {
-        EdgeShape::Curve {
-            curve: Curve::Circle(c),
-            ..
-        } => {
-            let axis = c.frame().z().as_vec();
-            if axis.cross(n).length() > tol / c.radius().mm() {
-                return None;
-            }
-            let (mo, wo) = rail(o, far)?;
-            let centre = c.frame().origin();
-            let out = z - centre;
-            let out = out - n * n.dot(out);
-            // the rail's circle: the rim's moved in toward the face's side
-            let rho = c.radius().mm() + if mo.dot(out) > 0.0 { wo } else { -wo };
-            // |p + d s - centre|^2 = rho^2 in the plane, the root nearest the far end
-            let q = p - centre;
-            let q = q - n * n.dot(q);
-            let b = q.dot(d);
-            let disc = b * b - (q.dot(q) - rho * rho);
-            if !(disc >= 0.0) {
-                return None;
-            }
-            let root = disc.sqrt();
-            let (s0, s1) = (-b - root, -b + root);
-            if (s0 - length).abs() <= (s1 - length).abs() {
-                s0
-            } else {
-                s1
-            }
-        }
-        EdgeShape::Curve { curve, .. } if curve.as_line().is_some() => {
-            let (mo, wo) = rail(o, far)?;
-            // `o`'s rail: its line moved `wo` along `mo` (square to it in the plane); `e`'s
-            // crosses it where their offsets along `mo` agree. The rails are read to within
-            // `tol`, so the crossing is placed to within `tol / |k|` along `e`: rails parallel
-            // within the tolerance over the edge's length (as [`classify`] reads square within
-            // the tolerance over the radius) have no crossing on it that the reading decides
-            let k = d.dot(mo);
-            if !(k.abs() * length > tol) {
-                return None;
-            }
-            (z + mo * wo - p).dot(mo) / k
-        }
-        _ => return None,
+    // `e`'s rail at the section through `v`, `tol` on toward the far end
+    let (me, we) = rail(e, v)?;
+    let toward = crate::runout::leaving(body, e, v)?;
+    let p = a + me * we + toward * tol;
+    let (mo, wo) = rail(o, far)?;
+    let EdgeShape::Curve { curve, interval } = body.edge(o)?.shape() else {
+        return None;
     };
-    (cross < tol).then_some(length)
+    // the foot on `o`'s piece: in closed form for the analytic kinds, a certified search
+    // over a spline's Bezier pieces (it ends on its own gap, so no budget caps it here; a
+    // spline whose weights are not all positive is not read, as main)
+    // perf: one inversion of `o`'s curve per swept-classified round whose far end is a mitre
+    let Ok(inversion) =
+        curve.invert_within(p, Some(interval), &mut Budget::unlimited(), &Stop::new())
+    else {
+        return None;
+    };
+    let foot = curve.foot_within(interval, p, inversion);
+    // `o`'s parameter at the far end, and the side of `o`'s edge its face lies on at `at`:
+    // square to its tangent in the plane, toward `mo` at the far end
+    let at_far = if body.edge(o)?.start().id() == far {
+        interval.min()
+    } else {
+        interval.max()
+    };
+    let square = |at: f64| -> Option<Vec3> {
+        let side = if at < interval.max() {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let t = Vec3::from(curve.tangent_dir(at, side)?);
+        n.cross(t).normalized().map(scx_num::math::UnitVec3::as_vec)
+    };
+    // `mo` is square to the edge in the plane, so this is +-1: only its sign is read
+    let flip = square(at_far)?.dot(mo);
+    if !(flip != 0.0) {
+        return None;
+    }
+    // the line `o`'s rail is read against near `p`, a point on `o`'s edge and the unit
+    // direction square to it toward its face: at an inside foot the edge there; past the
+    // far end the mitre's extension of `o`'s round, its edge's tangent line there; past the
+    // other end (the round running on away from the mitre) none
+    let (q, m) = match inversion {
+        Inversion::Inside(_) => (foot.point, square(foot.at)? * flip.signum()),
+        Inversion::Outside(_) if foot.at == at_far => (z, mo),
+        Inversion::Outside(_) => return (foot.distance <= wo).then_some(length),
+    };
+    // `e`'s rail runs toward `o`'s edge across that line's band (`k < 0`); it is read to
+    // within `tol`, so rails parallel within the tolerance over the edge's length (a split
+    // edge running on past the far end) have no crossing the reading decides. The crossing
+    // is at or before the section where `p`'s signed offset from `o`'s edge toward its face
+    // is at most `wo`: beyond `o`'s edge (offset below zero) it has already crossed
+    let k = toward.dot(m);
+    if !(-k * length > tol) {
+        return None;
+    }
+    ((p - q).dot(m) <= wo).then_some(length)
 }
 
 /// Whether `point`, known to within `bound`, is proved out of the reach of the swept turn at
@@ -751,9 +768,7 @@ fn net_section(
     let [r0, r1] = &f.rails;
     for ((slot, n), other) in toward.iter_mut().zip(normals).zip([r1, r0]) {
         let foot = match other.curve.invert_within(vertex, None, budget, stop) {
-            Ok(scx_curve::Inversion::Inside(x) | scx_curve::Inversion::Outside(x)) => {
-                other.curve.point(x.at)
-            }
+            Ok(Inversion::Inside(x) | Inversion::Outside(x)) => other.curve.point(x.at),
             Err(scx_curve::CurveError::Exhausted(x)) => return Err(CornerError::Exhausted(x)),
             Err(scx_curve::CurveError::Stopped) => return Err(CornerError::Stopped),
             Err(_) => return Err(CornerError::Shape),
