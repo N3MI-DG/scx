@@ -495,6 +495,7 @@ pub(super) fn entity_name(f: &File, de: &Entity) -> Option<String> {
     let end = match de.typ {
         186 => count(3)?.checked_mul(2)?.checked_add(4)?,
         308 => count(3)?.checked_add(4)?,
+        514 => count(1)?.checked_mul(2)?.checked_add(2)?,
         402 => count(1)?.checked_add(2)?,
         408 => 6,
         _ => p.len(),
