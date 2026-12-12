@@ -1218,6 +1218,42 @@ fn a_floor_round_past_the_height_rounds_the_top_front_edge_it_leaves() {
     );
 }
 
+/// Row `PF3186` (band-review-1 F1): the back top round past the height also takes its face
+/// whole and shares the top with the top front edge, so its tangent rail on the top runs
+/// along the top front's span. Only the floor round, which took the front face, replaced the
+/// top front edge, so the top front ask goes to the floor round's edge on the top whatever
+/// the order of the asks: the body one round after the other, 40888.723861 (the closed form
+/// one after the other at 20.1 and 5, less the back top round's removal), Full-clean. Before,
+/// with the back top round first the ask went to its tangent rail and the call refused
+/// (`Plan(Read { Smooth })`); main carried the top front (`A ∩ B`, 41086.318529).
+#[test]
+fn a_round_sharing_only_a_kept_face_is_not_the_successor() {
+    let body = block(L50, H20);
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let ff = || ask(Point3::new(0.5 * L50, 0.0, 0.0), 20.1);
+    let tf = || ask(Point3::new(0.5 * L50, 0.0, H20), 5.0);
+    let bt = || ask(Point3::new(0.5 * L50, L50, H20), 20.1);
+    let both = BlendAsk {
+        edges: [bt().edges, ff().edges].concat(),
+        size: Size::Radius(mm(20.1)),
+        section: Section::Circle,
+    };
+    for (name, asks) in [
+        ("FF, TF, BT", vec![ff(), tf(), bt()]),
+        ("BT, FF, TF", vec![bt(), ff(), tf()]),
+        ("BT, TF, FF", vec![bt(), tf(), ff()]),
+        ("TF, BT, FF", vec![tf(), bt(), ff()]),
+        ("{BT, FF}, TF", vec![both.clone(), tf()]),
+    ] {
+        let v = volume_of(&built(&body, &asks));
+        assert!((v - 40_888.723_861).abs() < 1e-6, "{name}: {v}");
+    }
+}
+
 /// The 50 x 50 x 20 block with its floor's front edge rounded at `floor` and its top front
 /// edge at `t`, two asks in one call (rows `PF3324`, `PF3325`): the body checked Full-clean.
 fn floor_and_top_front(floor: impl Fn(&Brep, EdgeId) -> Size, t: f64) -> Brep {

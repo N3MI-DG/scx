@@ -6504,7 +6504,11 @@ fn left_of(done: &Done<NoItems>, e: EdgeId) -> Vec<EdgeId> {
 /// continuous with the build where `e` still lives on a strip of its other face.
 ///
 /// Such edges are rails of one face `m` the pass made (a rolled round on a spine of one
-/// curve): edges between `m` and a face of `e` the pass kept (itself or a piece of it), each
+/// curve) that replaced `e`: `m` rolled on a face of `e` the pass took away whole, so a
+/// round that only shares a kept face with `e` (the back top round past the height, beside
+/// the floor front round, shares the top with the top front edge) is not its successor, and
+/// its tangent rail on that face is no edge to round. The rails are edges where `m` cuts a
+/// face of `e` the pass kept (itself or a piece of it, not one of `m`'s supports), each
 /// running some way along `m`'s spine, that together cover `e`'s extent along the spine (each
 /// point read at its station, its foot on the spine). Their shape is free: a law round's
 /// edge on the top is no line and stands at no one offset, a round on a curved plan leaves
@@ -6520,7 +6524,14 @@ fn left_of(done: &Done<NoItems>, e: EdgeId) -> Vec<EdgeId> {
 /// `m`'s foot on `F` under the kept face (`H / 2` for the block's top and floor, which are
 /// parallel). Past it no ball touches the kept face and `m` (the floor round 20.1 with a top
 /// front round over 10), and `e` is carried (`A ∩ B`, as main) rather than asked of an edge
-/// whose round cannot be built. The depth is affine along a straight rail, so its least is
+/// whose round cannot be built. The radius is the limit itself where the kept face is
+/// parallel to `F` or rises away from `m`; where it falls away the ball at the rail is the
+/// far one of the two on `m` and the kept face, and the limit is where those two meet, the
+/// ball tangent inside `m`'s circle (`(R - s) / 2`, `s` the signed depth of `m`'s axis under
+/// the kept face): a little larger (9.0002 against 8.9726 on a block whose top falls from 20
+/// to 15). The radius read is then short of the limit, never past it (its ball lies on both
+/// the kept face's offset and the circle `R - r`, so it is no larger than their tangency), and
+/// a round in between is carried as on main. The depth is affine along a straight rail, so its least is
 /// at an end, and along any other rail it is taken only where it is the same at both ends
 /// and the middle within the body's resolution (parallel planes). Asks other than a round of
 /// one radius ([`ball_of`]: a law, a chamfer, a chord), supports other than planes, or a far
@@ -6542,15 +6553,17 @@ fn along_of(body: &Brep, first: &Blended, e: EdgeId, ask: &BlendAsk) -> Vec<Edge
     let out = &first.done.body;
     let created = &first.done.changes.faces.created;
     let asked: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
-    // a face of `e` the pass kept, or a piece of one
-    let kept = |g: FaceId| {
-        asked.iter().any(|&f| {
-            g == f
-                || created
-                    .iter()
-                    .any(|(p, os)| *p == g && os.contains(Origin::Face(f)))
-        })
+    // whether `g`, a face of the pass's body, is `f` or a piece of it
+    let of = |g: FaceId, f: FaceId| {
+        g == f
+            || created
+                .iter()
+                .any(|(p, os)| *p == g && os.contains(Origin::Face(f)))
     };
+    // the face of `e` the pass kept, of which `g` is the whole or a piece
+    let kept = |g: FaceId| asked.iter().copied().find(|&f| of(g, f));
+    // a face of `e` the pass took away whole
+    let gone = |f: FaceId| !out.faces().any(|g| of(g.id(), f));
     // the faces the pass made: a rail of `m` against one is a seam between rounds (a mitre),
     // no far support
     let made: Vec<FaceId> = first
@@ -6566,10 +6579,19 @@ fn along_of(body: &Brep, first: &Blended, e: EdgeId, ask: &BlendAsk) -> Vec<Edge
         let Some(spine) = m.blend.rolled().and_then(|b| b.spine().single()) else {
             continue;
         };
+        // `m` replaced `e` only where it rolled on a face of `e` the pass took away whole
+        // (the floor round past the height on the front face); a round that only shares a
+        // kept face with `e` (the back top round on the top) left no successor of `e`
+        let supports: Vec<FaceId> = body
+            .edge(m.edge)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect());
+        if !supports.iter().any(|&s| asked.contains(&s) && gone(s)) {
+            continue;
+        }
         let Some(span) = span_on(spine, &ends, tol) else {
             continue;
         };
-        // `m`'s rails: on a face of `e` it kept, and on its far support
+        // `m`'s rails: where it cuts a face of `e` it kept, and on its far support
         let (mut found, mut far) = (Vec::new(), Vec::new());
         for g in out.edges() {
             let fs: Vec<FaceId> = g.fins().map(|f| f.face).collect();
@@ -6581,8 +6603,11 @@ fn along_of(body: &Brep, first: &Blended, e: EdgeId, ask: &BlendAsk) -> Vec<Edge
             let Some(s) = ends_and_middle(g).and_then(|q| span_on(spine, &q, tol)) else {
                 continue;
             };
-            if kept(other) {
-                found.push((g.id(), other, s));
+            if let Some(f) = kept(other) {
+                // `m`'s tangent rail on its own support is no edge to round
+                if !supports.contains(&f) {
+                    found.push((g.id(), other, s));
+                }
             } else if !made.contains(&other) {
                 far.push((g.id(), other));
             }

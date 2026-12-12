@@ -108161,3 +108161,30 @@ Tests: short_edge_mitre a_top_front_round_past_the_room_the_floor_round_leaves_i
 a_floor_round_by_a_law_rounds_the_top_front_edge_it_leaves,
 a_disc_floor_rim_round_past_the_height_rounds_the_top_rim_it_leaves. No pin tests (no pin
 PR: the pin's joint drops the pick).
+
+## PF3186 review fixes as built (12-06, r20-band-4): the successor is the round that took the pick's face
+
+**F1 (band-review-1).** `along_of` took the first made face whose rails on a kept face of the
+pick covered its span, without asking that the face replaced the pick. On the 50 x 50 x 20
+block with the floor front (FF) and back top (BT) edges at 20.1 and the top front (TF) at 5,
+BT also takes its face whole and shares the top with TF; its tangent rail on the top runs
+along TF's span. With BT's face first in the pass's list the TF ask went to that rail and the
+call refused `Plan(Read { Smooth })` (orders BT,FF,TF / BT,TF,FF / TF,BT,FF / {BT,FF}+TF).
+Now a made face is the successor's source only where it rolled on a face of the pick the pass
+took away whole (FF on the front), and only its rails where it cuts a kept face of the pick
+(the kept face not one of its supports). Every order now builds the body one after the other,
+40888.723861 (review closed form: one after the other at 20.1 and 5, less BT's removal),
+Full-clean; main carried TF (`A ∩ B`, 41086.318529).
+
+**F2 (band-review-1, doc).** The room radius `d / (1 - f.k)` is the limit itself only where
+the kept face is parallel to the far support or rises away from the lead. Where it falls away
+(wedge top (0,20)->(50,15)) the limit is the tangency `(R - s) / 2` (9.0002 against 8.9726),
+so rounds between the two are carried as on main (A and B) where one after the other exists.
+Never past the limit (the read ball lies on the offset and the `R - r` circle, so its radius is
+at most their tangency). The doc on `along_of` now says so instead of reading as exact.
+
+retries: none. slow-downs: one face-survival scan per made face asked (faces of the pass's body
+times its created list), only where a pick was swallowed. sampled: none. solidcore bugs: none.
+pin-shape: none.
+Tests: short_edge_mitre a_round_sharing_only_a_kept_face_is_not_the_successor (five orders).
+No pin tests (no pin PR).
