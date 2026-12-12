@@ -39,7 +39,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Definition, Generator, PcurveError, Pole, Revolution, Sphere, Surface, pcurve_of,
+    Closest, Definition, Generator, PcurveError, Pole, Revolution, Sphere, Surface, pcurve_of,
 };
 use std::sync::Arc;
 
@@ -52,6 +52,54 @@ use about::{
 mod about;
 mod bands;
 mod slit;
+
+/// Where `edge` passes within `reach` of one of `poles` of `surface` inside its interval,
+/// more than `eps` in from each end, with both its ends farther than `reach` from that pole:
+/// the edge's own nearest point to the pole, by the curve's closed-form inversion (the pin's
+/// `Assembler::through_at`, `assembly/seams.rs`, which finds it by golden-section search
+/// within the file's tolerance, here the allowance). An end within `reach` of the pole is the
+/// edge ending there, never a pass through it.
+///
+/// The distance is read on the face ([`on_face`]): from the pole to the foot on the surface
+/// of the edge's point. The edge's stand-off from the surface is its own gap, measured and
+/// recorded by the gaps step; counted here as well, a rim a hair off its sphere and a hair
+/// off its plane through the poles (PF3603: `3.3e-5` and `3.4e-5` at an allowance of
+/// `4.7e-5`) would be read as missing a pole that its projection onto the face passes, and
+/// its pcurve would have to turn half a period at the pole between two vertices.
+fn through_pole(
+    edge: &EdgeIn,
+    surface: &Surface,
+    poles: &[Point3],
+    reach: f64,
+    eps: f64,
+) -> Option<f64> {
+    let (lo, hi) = (edge.interval.min(), edge.interval.max());
+    poles.iter().find_map(|&q| {
+        let Ok(Inversion::Inside(foot)) = edge.curve.invert(q, Some(&edge.interval)) else {
+            return None;
+        };
+        let from = |t: f64| on_face(surface, edge.curve.point(t), q);
+        let inside = foot.at > lo + eps && foot.at < hi - eps;
+        (inside && from(foot.at) <= reach && from(lo) > reach && from(hi) > reach)
+            .then_some(foot.at)
+    })
+}
+
+/// The distance from `q`, a point of `surface`, to the surface's nearest point to `p` (its
+/// one foot, in closed form on a sphere, a cone or a torus); from `p` itself where the foot
+/// is not one point (`p` on an axis or at a centre) or the surface has no closed form.
+fn on_face(surface: &Surface, p: Point3, q: Point3) -> f64 {
+    let closest = match surface {
+        Surface::Sphere(s) => s.closest(p),
+        Surface::Cone(c) => c.closest(p),
+        Surface::Torus(t) => t.closest(p),
+        _ => return (p - q).length(),
+    };
+    match closest {
+        Closest::One(f) => (f.point - q).length(),
+        _ => (p - q).length(),
+    }
+}
 
 /// The most splits at poles one face makes: a curve meets a sphere's axis at most twice a
 /// turn, so a few turns' worth; past it the writer refuses with its cause.
@@ -526,6 +574,7 @@ impl Assembler<'_> {
             }
             let surface = f.surface.clone();
             let torus = matches!(surface, Surface::Torus(_));
+            let sphere = matches!(surface, Surface::Sphere(_));
             let pole_points: Vec<Point3> = poles(&surface).iter().map(|q| q.point).collect();
             let reach = self.allowance();
             let mut work: Vec<EdgeId> = Vec::new();
@@ -566,15 +615,7 @@ impl Assembler<'_> {
                 // on it and inside the interval clear of both ends (the pin's `through_at`, by
                 // the curve's closed-form inversion rather than a golden-section search).
                 if torus {
-                    let at = pole_points.iter().find_map(|&q| {
-                        let Ok(Inversion::Inside(foot)) =
-                            edge.curve.invert(q, Some(&edge.interval))
-                        else {
-                            return None;
-                        };
-                        (foot.distance <= reach && foot.at > lo + eps && foot.at < hi - eps)
-                            .then_some(foot.at)
-                    });
+                    let at = through_pole(edge, &surface, &pole_points, reach, eps);
                     if let (Some(at), false, true) = (at, at_end, splits < MAX_SPLITS)
                         && let Some((_, pieces)) = self.split(e, at)?
                     {
@@ -610,17 +651,34 @@ impl Assembler<'_> {
                         continue;
                     }
                 }
-                let at = match first {
-                    Some(at) if at > lo + eps && at < hi - eps => at,
-                    None if !at_end => continue,
+                let crosses = match first {
+                    Some(at) if at > lo + eps && at < hi - eps => Some(at),
+                    None if !at_end => None,
                     _ => {
                         let a = if near_pole(lo) { inward(lo, 1.0) } else { lo };
                         let b = if near_pole(hi) { inward(hi, -1.0) } else { hi };
-                        match Extent1d::new(a, b).and_then(crossing) {
-                            Some(next) if next > lo + eps && next < hi - eps => next,
-                            _ => continue,
+                        Extent1d::new(a, b)
+                            .and_then(crossing)
+                            .filter(|&next| next > lo + eps && next < hi - eps)
+                    }
+                };
+                // The closed form finds a crossing to the resolution; the pin's `through_at`
+                // splits wherever the edge passes within the allowance of a pole clear of its
+                // own ends (a hemisphere's rim on a sphere written a hair off the rim's
+                // plane, PF3603): there the uv must still turn half a period at the pole,
+                // which a pcurve can do only at a vertex. Both are read from the geometry.
+                // On a sphere only: a sphere's pole is a smooth point of its surface that a
+                // curve passes, while a line run past a cone's apex leaves its nappe there
+                // (row PF2928's rulings, refused off the pole past the allowance).
+                let at = match crosses {
+                    Some(at) => at,
+                    None if sphere => {
+                        match through_pole(edge, &surface, &pole_points, reach, eps) {
+                            Some(at) => at,
+                            None => continue,
                         }
                     }
+                    None => continue,
                 };
                 if splits >= MAX_SPLITS {
                     continue;

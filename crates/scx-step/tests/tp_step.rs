@@ -935,6 +935,84 @@ fn a_half_sphere_cap_whose_spline_rim_runs_through_both_poles_is_half_a_ball() {
     }
 }
 
+/// The line of `text` that defines entity `#id`.
+fn entity_line(text: &str, id: &str) -> String {
+    let head = format!("#{id}=");
+    text.lines()
+        .find(|l| l.starts_with(&head))
+        .unwrap_or_else(|| panic!("no #{id}"))
+        .to_string()
+}
+
+/// The `n`th `#` reference in the entity line `line` (0: the entity's own id).
+fn reference(line: &str, n: usize) -> String {
+    line.split('#')
+        .nth(n + 1)
+        .unwrap()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect()
+}
+
+/// PF3603 (SolidCraft's TvcMountC): a hemisphere's rim, a circle on a plane through its
+/// sphere's poles with its one vertex at the north pole, that passes both poles off them in
+/// space by a little more than the allowance and on the face by less. The cap's sphere,
+/// radius `r` plus `3.3e-5`, is centred `3.45e-5` behind the rim's plane, so the poles lie
+/// outside the cap: the rim stands `3.3e-5` off the sphere and passes each pole `4.8e-5`
+/// off in space (the hypotenuse), past the file's `4.69e-5`, while its projection onto the
+/// sphere passes `3.45e-5` off. The pin's `through_at` splits an edge passing a pole within
+/// the file's tolerance. Read without the split, the rim's one pcurve (fitted: the curve is
+/// off the sphere past the resolution) turned half a period at the south pole within that
+/// hair and the check refused the solid (`TrimShape` Sharp at the pole); split there, each
+/// half has its own. The solid is the rod plus the cap, clean under the feature check.
+#[test]
+fn a_half_sphere_cap_whose_rim_passes_a_pole_within_the_allowance_is_split_there() {
+    let (r, h, off, gap, within) = (35.5, 25.0, 3.45e-5, 3.3e-5, 4.69e-5);
+    let (mut w, solid) = capped_rod_written(r, h, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], false);
+    let sphere =
+        w.s.lines()
+            .find(|l| l.contains("=SPHERICAL_SURFACE("))
+            .unwrap()
+            .to_string();
+    let place = entity_line(&w.s, &reference(&sphere, 1));
+    let origin = entity_line(&w.s, &reference(&place, 1));
+    let id = reference(&origin, 0);
+    let moved = format!("#{id}=CARTESIAN_POINT('',({},0.,0.));", real(h - off));
+    w.s = w.s.replace(origin.as_str(), &moved);
+    let wider = sphere.replace(&format!(",{});", real(r)), &format!(",{});", real(r + gap)));
+    assert_ne!(wider, sphere);
+    w.s = w.s.replace(sphere.as_str(), &wider);
+    let s = try_built(&w.file_in(&[solid], within, false))
+        .unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.kind, SolidOrSheet::Solid);
+    assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
+    assert!(s.raised.is_empty(), "{:?}", s.raised);
+    let feature = {
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_check::check(&s.body, &mut cx, scx_check::Scope::Feature).unwrap()
+    };
+    assert!(
+        feature.is_clean(),
+        "{:?} {:?}",
+        feature.list,
+        feature.undecided
+    );
+    // The rim in two halves, split at the south pole; the rod's rim and seam as before.
+    assert_eq!(counts(&s), [2, 2, 3, 4, 3]);
+    // The cap: the sphere's part past the plane `x = h`, `off` in front of its centre.
+    let big = r + gap;
+    let k = big - off;
+    let want = PI * r * r * h + PI * k * k * (3.0 * big - k) / 3.0;
+    assert!(
+        (vol(&s) - want).abs() < 1e-5 * want,
+        "{} against {want}",
+        vol(&s)
+    );
+}
+
 /// A ball octant of radius 5 (the pin's test): one spherical triangle (a quarter of the
 /// equator and two meridians meeting at a vertex on the north pole) and three planar quarter
 /// disks, the sphere's frame turned 15° from the first meridian. The pole vertex is written
