@@ -1,0 +1,110 @@
+// Written for solidcorex. Apache-2.0.
+//! The Full check's work is charged to its caller (rows `PF3426`, `PF3380`): it notes what it
+//! spent on the context's scratch as any operation does, so a caller metering its own budget
+//! across the check is charged it; a budget short of the check leaves it out of budget
+//! (exhausted, or undecided where a share ran out), never clean; and a stop set while it runs
+//! ends it cancelled. On a real record: the loft to a tangent tip, whose pole corners are
+//! proved by the corner reads that polled nothing before.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::trivially_copy_pass_by_ref)]
+
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_check::{CheckError, Findings, Scope, check};
+use scx_num::budget::{Budget, Stop};
+
+fn record(doc: &Document) -> Brep {
+    scx_record::read_text(
+        include_str!("data/loft_tangent_tip.scx.txt"),
+        doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap()
+}
+
+/// The Full check of `body` under `settings` and `stop`, with the work noted on the scratch.
+fn run(
+    body: &Brep,
+    doc: &Document,
+    settings: &Settings,
+    stop: &Stop,
+) -> (Result<Findings, CheckError>, u64) {
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(doc, settings, &mut scratch, stop, &NoTrace);
+    let found = check(body, &mut cx, Scope::Full);
+    (found, scratch.charged())
+}
+
+#[test]
+fn the_check_notes_its_work_and_a_metered_caller_is_charged_it() {
+    let doc = Document::default();
+    let body = record(&doc);
+    let (found, charged) = run(&body, &doc, &Settings::new(), &Stop::new());
+    let found = found.unwrap();
+    assert!(found.is_clean(), "{found:?}");
+    assert!(found.spent.work > 0);
+    assert_eq!(charged, found.spent.work);
+    // a caller holding its own budget across the check is charged what it spent
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut own = Budget::new(u64::MAX / 2);
+    let again = cx
+        .metered(&mut own, |cx| check(&body, cx, Scope::Full))
+        .unwrap();
+    assert_eq!(again, found);
+    assert_eq!(own.used(), found.spent.work);
+}
+
+#[test]
+fn a_budget_short_of_the_check_is_out_of_budget_never_clean() {
+    let doc = Document::default();
+    let body = record(&doc);
+    let full = run(&body, &doc, &Settings::new(), &Stop::new())
+        .0
+        .unwrap()
+        .spent
+        .work;
+    for limit in [10, full / 8, full / 4, full / 2, full - 1] {
+        let (got, charged) = run(
+            &body,
+            &doc,
+            &Settings::new().with_budget(limit),
+            &Stop::new(),
+        );
+        assert!(charged > 0, "{limit}");
+        match got {
+            Err(CheckError::Exhausted { limit: l }) => assert_eq!(l, limit),
+            Err(e) => panic!("{limit}: {e:?}"),
+            // a part whose share ran out is left undecided, never decided clean
+            Ok(f) => {
+                assert!(!f.undecided.is_empty(), "{limit}: {f:?}");
+                assert_eq!(charged, f.spent.work);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_stop_set_while_the_check_runs_cancels_it() {
+    let doc = Document::default();
+    let body = record(&doc);
+    let clean = run(&body, &doc, &Settings::new(), &Stop::new()).0.unwrap();
+    // checks run one after another while another thread sets the stop: each before it is
+    // the clean answer, the one it lands in (or the next) is cancelled, never another answer
+    let stop = Stop::new();
+    let cancelled = std::thread::scope(|s| {
+        let stop = &stop;
+        s.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            stop.set();
+        });
+        loop {
+            match run(&body, &doc, &Settings::new(), stop).0 {
+                Ok(f) => assert_eq!(f, clean),
+                Err(e) => break e,
+            }
+        }
+    });
+    assert_eq!(cancelled, CheckError::Cancelled);
+}
