@@ -79,7 +79,13 @@ const NORMAL_ROUNDING: f64 = 1e-9;
 /// (`PF506`), refused. A component of the same kind kept elsewhere hides a lost one (two separate
 /// overlaps, one thin at a touch): not caught.
 ///
-/// Its work is two foot points per tangent contact, and per asked point of a coincident pair
+/// A straight contact (a tangent line, a lying straight edge) is asked at its two ends as
+/// well as its middle, and its wall decided over the three ([`Along`], PF3385): a wall
+/// standing under the face only toward one end, the contact over it at its middle (a rod
+/// tilted a hair across a block's top), is pinched and named as one under it all along is.
+///
+/// Its work is two foot points per tangent contact (three times on a straight one, where the
+/// cells could make a wall), and per asked point of a coincident pair
 /// (one more than the piece has corners, or the centroid alone on one surface), where the
 /// operation could lose a solid there (an intersection's, or a subtraction's across a
 /// coincident pair) or, at a tangent section, pinch a wall between two voids (a subtraction
@@ -99,24 +105,40 @@ pub(crate) fn thin_at_contacts(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Thin, BooleanError> {
+    // perf: a straight contact's two ends are asked as its middle is (PF3385): two more
+    // cell readings, and where they could be a wall two more foot pairs (rod tilted across a
+    // block's top: 2.108M to 2.214M instructions, +5.0%, 88 PF3385).
     // Each asked place carries how much more than where asked the wall there may be thick
     // along its contact (PF3319): a lying piece's [`line_spread`]; a tangent section's is read
     // per pair below (`spread`); a point has none to read.
     let touches = ff
         .touches
         .iter()
-        .map(|t| (t.faces, t.at, Asked::Point, f64::INFINITY));
+        .map(|t| (t.faces, t.at, Asked::Point, f64::INFINITY, None));
+    // A straight contact (a tangent section that is a line, or a lying edge) is asked at its
+    // ends too (PF3385): its wall can stand on one side of it at an end and on the other at
+    // its middle (a rod tilted a hair across a block's top), so a reading at the middle alone
+    // can miss it. The readings of one contact are taken together ([`Along`]).
     let tangents = ff
         .sections
         .iter()
-        .filter(|s| s.contact == Contact::Tangent)
-        .map(|s| {
-            (
-                s.faces,
-                s.curve.point(s.t.mid()),
-                Asked::Section,
-                f64::INFINITY,
-            )
+        .enumerate()
+        .filter(|(_, s)| s.contact == Contact::Tangent)
+        .flat_map(|(i, s)| {
+            let ts = if s.curve.as_line().is_some() {
+                vec![(0, s.t.min()), (1, s.t.mid()), (2, s.t.max())]
+            } else {
+                vec![(1, s.t.mid())]
+            };
+            ts.into_iter().map(move |(part, t)| {
+                (
+                    s.faces,
+                    s.curve.point(t),
+                    Asked::Section,
+                    f64::INFINITY,
+                    Some(((0, i, s.faces[0]), part)),
+                )
+            })
         });
     // An edge lying on a face of the other side (a cylinder's seam on the ruling where a
     // bore touches the wall) is a tangent line where a face beside it is tangent to that
@@ -127,7 +149,7 @@ pub(crate) fn thin_at_contacts(
     // pin's seam a hair off its hole's) is still asked as a tangent line.
     let paired: BTreeSet<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
     let near = near_faces(ff);
-    let lying = ff.lying.iter().flat_map(|l| {
+    let lying = ff.lying.iter().enumerate().flat_map(|(li, l)| {
         let edge = ops.of(l.side).edge(l.edge);
         let line = edge.and_then(|e| match e.shape() {
             EdgeShape::Curve { curve, .. } => {
@@ -180,35 +202,55 @@ pub(crate) fn thin_at_contacts(
             .filter(|&own| l.along.is_none() && open(own))
             .collect();
         let paired = &paired;
-        beside.into_iter().filter_map(move |(own, own_sense)| {
-            let (at, tangent, curve) = line?;
-            let faces = match l.side {
-                Side::A => [own, l.face],
-                Side::B => [l.face, own],
-            };
-            let beside = along.zip(own_sense).map(|((edge, sense), own)| Beside {
-                side: l.side,
-                own,
-                edge,
-                other: sense,
-            });
-            let inside_pair = paired.contains(&faces);
-            // A pair opened at a pinch (PF2887): an edge lying within the zone of the
-            // plane bounds the mouth, read as one place with it, no contact.
-            if ff.opened.contains(&faces) {
-                return None;
-            }
-            let asked = match along {
-                None => !(inside_pair && opens.contains(&own)),
-                Some(_) => !inside_pair,
-            };
-            // perf: the piece's two ends and two leans, per lying piece asked (PF3319).
-            let more = match (face_of(l.side, own), face_of(l.side.other(), l.face)) {
-                (Some(o), Some(f)) => line_spread(curve, l.t, at, &[o, f]),
-                _ => f64::INFINITY,
-            };
-            asked.then_some((faces, at, Asked::Lying(tangent, beside), more))
-        })
+        beside
+            .into_iter()
+            .filter_map(move |(own, own_sense)| {
+                let (at, tangent, curve) = line?;
+                let faces = match l.side {
+                    Side::A => [own, l.face],
+                    Side::B => [l.face, own],
+                };
+                let beside = along.zip(own_sense).map(|((edge, sense), own)| Beside {
+                    side: l.side,
+                    own,
+                    edge,
+                    other: sense,
+                });
+                let inside_pair = paired.contains(&faces);
+                // A pair opened at a pinch (PF2887): an edge lying within the zone of the
+                // plane bounds the mouth, read as one place with it, no contact.
+                if ff.opened.contains(&faces) {
+                    return None;
+                }
+                let asked = match along {
+                    None => !(inside_pair && opens.contains(&own)),
+                    Some(_) => !inside_pair,
+                };
+                // perf: the piece's two ends and two leans, per lying piece asked (PF3319).
+                let more = match (face_of(l.side, own), face_of(l.side.other(), l.face)) {
+                    (Some(o), Some(f)) => line_spread(curve, l.t, at, &[o, f]),
+                    _ => f64::INFINITY,
+                };
+                if !asked {
+                    return None;
+                }
+                // The piece's ends too where its wall is bounded along it (a straight piece).
+                let mut parts = vec![(1, at)];
+                if more.is_finite() {
+                    parts.push((0, curve.point(l.t.min())));
+                    parts.push((2, curve.point(l.t.max())));
+                }
+                Some(parts.into_iter().map(move |(part, p)| {
+                    (
+                        faces,
+                        p,
+                        Asked::Lying(tangent, beside),
+                        more,
+                        Some(((1, li, own), part)),
+                    )
+                }))
+            })
+            .flatten()
     });
     // A coincident pair is asked at its first polygon's centroid and halfway from it to each
     // of the corners: two planes within coincidence that cross under the piece
@@ -225,8 +267,15 @@ pub(crate) fn thin_at_contacts(
             Some(SharedRegion::InBothFaces(at)) => at.iter().map(|[a, _]| *a).collect(),
             None => Vec::new(),
         };
-        at.into_iter()
-            .filter_map(move |uv| Some((c.faces, surface?.point(uv), Asked::Point, f64::INFINITY)))
+        at.into_iter().filter_map(move |uv| {
+            Some((
+                c.faces,
+                surface?.point(uv),
+                Asked::Point,
+                f64::INFINITY,
+                None,
+            ))
+        })
     });
     let films: BTreeMap<[FaceId; 2], f64> =
         ff.coincident.iter().map(|c| (c.faces, c.film)).collect();
@@ -264,17 +313,70 @@ pub(crate) fn thin_at_contacts(
         let e = spread.entry(sec.faces).or_insert(0.0);
         *e = e.max(more);
     }
-    for (faces, at, asked, more) in touches.chain(tangents).chain(lying).chain(coincident) {
+    let mut along: BTreeMap<(u8, usize, FaceId), Along> = BTreeMap::new();
+    for (faces, at, asked, more, part) in touches.chain(tangents).chain(lying).chain(coincident) {
         stop.check()?;
         let film = films.get(&faces).copied().unwrap_or(0.0);
         let kept = |m| matches!(asked, Asked::Point) && solid_kept(m);
         // An edge lying inside the face of the other side it is a coincident pair with
         // (PF2684): what stands between them is the pair's film.
         let pair = matches!(asked, Asked::Lying(_, None)) && paired.contains(&faces);
-        match lost_sliver(
-            ops, faces, at, asked, pair, film, rule, labels, &kept, budget, stop,
-        )? {
-            Reading::Clear => {}
+        // A straight lying piece's wall is decided over its readings by its leans.
+        let leans = matches!(asked, Asked::Lying(..)) && part.is_some() && more.is_finite();
+        let reading = lost_sliver(
+            ops, faces, at, asked, pair, film, leans, rule, labels, &kept, budget, stop,
+        )?;
+        // The leans only bound a wall along the piece ([`Along::bound`]): anything else is
+        // decided by the piece's middle read as it was before they were read (a wall the
+        // leans alone find and cannot bound under the resolution is not refused).
+        let strict = match reading {
+            Reading::Lost { .. } if leans && part.is_some_and(|(_, p)| p == 1) => lost_sliver(
+                ops, faces, at, asked, pair, film, false, rule, labels, &kept, budget, stop,
+            )?,
+            _ => reading,
+        };
+        // Where the wall stands at this place of a straight contact: its depth if read as a
+        // wall kept elsewhere, else nothing past the film and the feet's rounding.
+        let whole_pair = pair && paired.contains(&faces);
+        if let Some((key, part)) = part.filter(|_| !whole_pair) {
+            let wall = match reading {
+                Reading::Lost { kind, depth } if solid_kept(kind) => Some(depth),
+                _ => None,
+            };
+            // Standing past by `by` the wall's height there is `-by` (thin-review-4 R1: a
+            // middle over the top leaves the ends' walls bounded by the slope between).
+            let beyond = match reading {
+                Reading::Beyond { by } => Some(-by),
+                _ => None,
+            };
+            let clear = || {
+                ops.a
+                    .face(faces[0])
+                    .zip(ops.b.face(faces[1]))
+                    .map_or(f64::INFINITY, |fs| film + feet_rounding([fs.0, fs.1], at))
+            };
+            let at_part = along.entry(key).or_insert(Along {
+                faces,
+                section: matches!(asked, Asked::Section),
+                more,
+                depth: [None; 3],
+                wall: false,
+                mid_wall: false,
+            });
+            if let Some(slot) = at_part.depth.get_mut(part) {
+                *slot = Some(wall.or(beyond).unwrap_or_else(clear));
+            }
+            at_part.wall |= wall.is_some();
+            at_part.mid_wall |=
+                part == 1 && matches!(strict, Reading::Lost { kind, .. } if solid_kept(kind));
+            // The ends were asked only to bound the wall along the contact: what they read
+            // is decided by the middle, as before they were asked.
+            if part != 1 {
+                continue;
+            }
+        }
+        match strict {
+            Reading::Clear | Reading::Beyond { .. } => {}
             // PF3173 (Brett 12-12): a solid of a kind no kept face bounds, proved thinner than
             // the resolution, is gone: the result is built without it and records it. At a
             // tangent section or a lying edge whose solid is kept elsewhere it is a wall
@@ -287,25 +389,21 @@ pub(crate) fn thin_at_contacts(
                 // not shown under the resolution, refused).
                 // An edge lying inside its coincident partner (`pair`) reads the same film.
                 let whole = (matches!(asked, Asked::Point) || pair) && paired.contains(&faces);
-                let depth = if whole { pair_depth(ops, faces) } else { depth };
-                if depth >= zone {
-                    return Err(thinner(faces));
-                }
                 // PF3319 (Brett 12-12, ruling (b): build valid, warn): a wall kept elsewhere,
                 // pinched at a tangent section or a lying edge and proved under the resolution
                 // all along it, is built as the four-fin edge D5 builds for surfaces tangent
                 // within rounding (the pin's answer to the parallel holes a hair apart), named
-                // and recorded. A wall not bounded along its contact stays refused; one read
-                // as a coincident pair's film is bounded over the whole pair already.
-                if !matches!(asked, Asked::Point) && solid_kept(kind) {
-                    let along = match asked {
-                        _ if whole => 0.0,
-                        Asked::Section => spread.get(&faces).copied().unwrap_or(f64::INFINITY),
-                        _ => more,
-                    };
-                    if depth + along >= zone {
-                        return Err(thinner(faces));
-                    }
+                // and recorded: decided over all of the contact's readings below. One read as
+                // a coincident pair's film is bounded over the whole pair already.
+                let walled = !matches!(asked, Asked::Point) && solid_kept(kind);
+                if walled && !whole {
+                    continue;
+                }
+                let depth = if whole { pair_depth(ops, faces) } else { depth };
+                if depth >= zone {
+                    return Err(thinner(faces));
+                }
+                if walled {
                     thin.pinch(faces);
                     continue;
                 }
@@ -313,6 +411,23 @@ pub(crate) fn thin_at_contacts(
             }
             Reading::Pinched { .. } => return Err(thinner(faces)),
             Reading::Film { owner, bound } => thin.film(faces, owner, bound),
+        }
+    }
+    // PF3319, PF3385: a wall kept elsewhere read at a tangent section or a lying edge, proved
+    // under the resolution all along the contact ([`Along::bound`]), is pinched to an edge of
+    // four fins; one whose middle reads the wall and not so proved is refused. A wall read
+    // only at an end and not so proved is left as before the ends were asked: the middle
+    // reads nothing lost there (the corpus's filleted boxes 1e-4 apart build so).
+    for a in along.values().filter(|a| a.wall) {
+        let more = if a.section {
+            spread.get(&a.faces).copied().unwrap_or(f64::INFINITY)
+        } else {
+            a.more
+        };
+        if a.bound(more) < zone {
+            thin.pinch(a.faces);
+        } else if a.mid_wall {
+            return Err(thinner(a.faces));
         }
     }
     // A lying piece that bounds a strip (`classify::strips`) stands off its face by no wall:
@@ -935,6 +1050,43 @@ enum Asked {
     Lying(Vec3, Option<Beside>),
 }
 
+/// The readings of one straight contact (a tangent section, or a lying piece with a face
+/// beside it) at its start, middle and end (PF3385): at each, the depth of the wall kept
+/// elsewhere where read as one; less than nothing (`-by`) where the surfaces stand past each
+/// other by `by` on the side where nothing is lost ([`Reading::Beyond`]); else what may stand
+/// there past the film and the feet's rounding; `None` where not read. `wall` where a wall
+/// was read at one of them, `mid_wall` where at its middle. The heights are signed, so the
+/// slope bound below holds for them as they are.
+struct Along {
+    faces: [FaceId; 2],
+    section: bool,
+    more: f64,
+    depth: [Option<f64>; 3],
+    wall: bool,
+    mid_wall: bool,
+}
+
+impl Along {
+    /// A bound on the wall's depth all along the contact, `more` bounding how much deeper
+    /// than at its middle it may be anywhere along it ([`line_spread`], or a tangent
+    /// section's spread): the middle's depth plus `more`; and, read at both ends too, the
+    /// smaller bound of the two halves. On a half of length `h` the wall's height off the
+    /// face changes by at most `L` per mm, `L h <= more`, so at a point `x` from its end it
+    /// is at most `min(w_end + L x, w_mid + L (h - x))`, whose largest is where the two meet:
+    /// `(w_end + w_mid + L h) / 2`, a bound wherever they meet or not.
+    fn bound(&self, more: f64) -> f64 {
+        let [start, mid, end] = self.depth;
+        let Some(mid) = mid else {
+            return f64::INFINITY;
+        };
+        let whole = mid + more;
+        match (start, end) {
+            (Some(s), Some(e)) => whole.min(0.5 * (s.max(e) + mid + more)),
+            _ => whole,
+        }
+    }
+}
+
 /// An edge lying along a boundary edge of a face of the other side (`PF1647`): the edge's
 /// `side`, the sense of its use by the face beside it on that side (`own`), and the other
 /// face's boundary edge it runs along with the sense of that face's use of it (`other`).
@@ -1022,6 +1174,7 @@ fn lost_sliver(
     asked: Asked,
     pair: bool,
     film: f64,
+    leans: bool,
     rule: &Rule<'_>,
     labels: Labels<'_>,
     kept: &dyn Fn(Membership) -> bool,
@@ -1051,7 +1204,14 @@ fn lost_sliver(
         return Err(defect());
     };
     let zone = ops.a.resolution().zone().mm();
+    // A plane's lean off square to a cylinder's axis is the line leaning off the plane along
+    // it where the caller bounds that (`leans`): the feet's turn about the line decides.
+    let planes = matches!(
+        (face_a.surface(), face_b.surface()),
+        (Surface::Plane(_), Surface::Plane(_))
+    );
     if matches!(asked, Asked::Lying(..))
+        && (!leans || planes)
         && !may_be_tangent(face_a.surface(), face_b.surface(), zone)
     {
         return Ok(Reading::Clear);
@@ -1096,7 +1256,17 @@ fn lost_sliver(
             let (Some(ka), Some(kb)) = (bend(face_a, uv_a), bend(face_b, uv_b)) else {
                 return Ok(Reading::Clear);
             };
-            if na.cross(nb).length() > (ka + kb) * zone + NORMAL_ROUNDING {
+            // Where the caller bounds the wall along a straight piece by its leans (`leans`,
+            // [`Along`]), the normals' turn about the line alone is read: a turn about a
+            // direction square to it is the surfaces leaning apart along the line, a wedge
+            // the bound along it holds (a rod tilted across a block's top, thin-review-4 R1).
+            let turn = na.cross(nb);
+            let turn = if leans {
+                turn.dot(tangent).abs()
+            } else {
+                turn.length()
+            };
+            if turn > (ka + kb) * zone + NORMAL_ROUNDING {
                 return Ok(Reading::Clear);
             }
         }
@@ -1149,10 +1319,16 @@ fn lost_sliver(
     if s.abs() <= film + feet_rounding([face_a, face_b], at) {
         return Ok(Reading::Clear);
     }
+    let rounding = feet_rounding([face_a, face_b], at);
     Ok(match lost_as(s, toward) {
         Some(kind) => Reading::Lost {
             kind,
-            depth: s.abs() + feet_rounding([face_a, face_b], at),
+            depth: s.abs() + rounding,
+        },
+        // On the side where nothing is lost, past where it would be a wall the other way
+        // (PF3385, thin-review-4 R1): by `|s|` less the rounding.
+        None if lost(-s, toward) => Reading::Beyond {
+            by: s.abs() - rounding,
         },
         None => Reading::Clear,
     })
@@ -1163,6 +1339,10 @@ fn lost_sliver(
 enum Reading {
     /// No sliver lost.
     Clear,
+    /// No sliver lost: the surfaces stand at least `by` past each other on the side where
+    /// nothing is lost, where the other way round they would bound a wall (a straight
+    /// contact's wall read over its length, [`Along`], PF3385).
+    Beyond { by: f64 },
     /// A solid sliver of cell `kind` lost, `depth` thick where read (`|s|` and the feet's
     /// rounding): gone where its kind is kept nowhere and it is under the resolution, else a
     /// wall pinched to an edge (PF3173).

@@ -95597,3 +95597,63 @@ slope `a`, its end rim's lowest point `d` under the top (PF3336's probe).
   45,837,165; a 0.1 at -1e-6 2,729,406 / 2,727,491 / 18,246,277; a 0.5 at -1e-6 2,556,593 / 2,551,601 /
   45,892,934. Branch within noise of main (the record is one pass over the edge touches); no refused case
   reaches the new code.
+
+## PF3385 thin-res-5 as built (12-12): a straight contact's wall read at its ends too
+
+PF3385 (thin-res-4's suggested row): a block 20 x 20 x 10 less a rod r 2, 10 long, tilted so its top ruling runs
+from 5e-6 under the block's top to 1e-5 over it (`thin_at_the_zone::tilted_rod(-5e-6, 1.5e-5)`), built on main
+and on thin-res-4 one solid with a four-fin edge along the ruling and no warning and no record. The cause:
+stage 4 reads the rod's seam (its top ruling) as an edge lying on the top, and the guard asked the lying piece only
+at its middle, where the ruling stands 2.5e-6 over the top: the cell there is the rod's cap past the plane, no
+wall, so the reading was clear, and the wall under the top toward the near cap (up to 5e-6 deep) was pinched
+silently.
+
+- **Fix (`guard::thin_at_contacts`, `Along`).** A straight contact (a tangent section that is a line, or a lying
+  piece whose spread along it is bounded, [`line_spread`]) is asked at its two ends as well as its middle, and the
+  wall decided over the three readings. On each half of length `h` the wall's height off the face changes by at
+  most `L` per mm (`L h <= more`, the contact's spread from its middle), so at a point `x` from the end it is at
+  most `min(w_end + L x, w_mid + L (h - x))`, at most `(w_end + w_mid + L h) / 2` wherever the two lines meet;
+  a reading that is no wall counts as the film plus the feet's rounding. The bound is the smaller of that (the
+  larger end) and the old `w_mid + more`, so a wall pinched before is pinched still. Under the zone: pinched to
+  the edge of four fins, named (`FeatureRemoved { Opened }`) and recorded as at a tangent section (PF3319);
+  else refused `ThinnerThanResolution`. A curved contact is read at its middle alone, as before (its spread is
+  not bounded). A coincident pair's film (read over the whole pair) is decided as before.
+- **thin-review-4 R1 (same family).** A lying piece whose middle stands on the side where nothing is lost now
+  reads there as `Reading::Beyond { by }` (the surfaces past each other by `by`), counted as the signed height
+  `-by` in the bound, so a steep lean is not charged twice (L10 (-9e-6, 1e-3): the wall only over the first
+  0.09 mm, bound 9.5e-6 through the middle's 4.9e-4 over the top). And where the piece's spread bounds it
+  (`leans`), the plane-cylinder lean pre-check (`may_be_tangent`) and the feet's normal test read only the
+  normals' turn about the line: a turn about a direction square to it is the surfaces leaning apart along the
+  line, which the spread holds (that case was cleared there as "crossing at an angle"). Two planes keep the
+  pre-check. Probed (release, op alone): L100 r2 and r50 (-9e-6, 1.8e-5), L10 (-9e-6, 1e-3), L10 (-9e-6,
+  1.8e-5): each one solid, one four-fin edge, 2 `FeatureRemoved { Opened }` warnings, recorded (were silent on
+  main except the last, recorded by rounding luck). (-5e-6, 0) at L10 and L100 r50: unchanged (opened mouths).
+- **The ends and the leans only bound (CI, first run).** Asked at the ends and read with the leans, the corpus's
+  `booleans/3012-filleted-boxes-1e-4-apart-cut` (both ways round) and six pin Boolean tests (`pt-08fb8142a21506e8`,
+  `pt-39e634ef87e139e6`, `pt-668ff33adcd65c6f`, `pt-877d4a29c6630400`, `pt-b786bad083503a33`,
+  `pt-fb56e3191a6a4d72`) refused `ThinnerThanResolution` where main builds (the pin builds them too). So an end
+  reading, and a middle read with the leans, feed only the bound along the contact: a wall proved under the zone
+  by it is pinched; anything else (a refusal, a lost sliver of a kind not kept) is decided by the middle read as
+  main reads it. All eight build again.
+- **Tests.** `thin_at_the_zone::a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_within_the_zone`:
+  (-5e-6, 1.5e-5) and (-9e-6, 1e-3) added to the pinched rods (one solid, `Contacts::Radial` clean, one four-fin
+  edge, named and recorded, the volume lost within the record of the rod's 40 pi). No test removed. The pin has
+  no test of these. (-3e-6, 1.5e-5) answers `Defect(Trace { operand 1, face 0 })` on this branch, not yet
+  checked against main (the guard's pinch only names and records, so likely pre-existing): left for a row.
+- **Costs** (instructions:u, one build host, core 3, best of 3, op alone = run minus load-only; scx release probe, debug
+  assertions off; the pin a release probe of `solidcore_ops::boolean`, one op per process):
+
+  | case | base (thin-res-4 on main) | branch | pin |
+  |---|---|---|---|
+  | rod tilted (-5e-6, 1.5e-5) (PF3385) | 2.108M built silently | 2.214M (+5.0%) built, named, recorded | 727.6M built |
+  | rod tilted (-9e-6, 1.5e-5) | 2.211M built, named | 2.220M (+0.4%) the same | 279.5M built |
+
+- retries: none. slow-downs: the two end readings per straight contact (`// perf:` in `thin_at_contacts`): two cell
+  readings each, and two foot pairs where the cells could make a wall; +5.0% and +0.4% on the cases above.
+  sampled: none. solidcore bugs: none. pin-shape: none.
+- **Rig `booleans/3437-revolved-ring-and-extruded-profile` #2: not a weld.** Probed on this branch (every
+  `ThinnerThanResolution` site instrumented, rig run alone): the refusal is `faceface`'s `seam_sliver` (PF1115,
+  the torus's seam sliver), not `weld.rs` or `classify.rs` as thin-res-3 recorded. A ring and the cylinder
+  extruded from its own section touch along the section circle, the torus's seam among it; the pin builds the
+  union (analytic 4127166.2170418). Left for a successor with the weld refusals (`weld.rs` span / `apart`,
+  `classify::welded`, `weld_seams`) and lens collapse (`build/lens.rs`), none of which this slice changes.

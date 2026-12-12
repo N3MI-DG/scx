@@ -917,8 +917,19 @@ fn a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_withi
     // the rod's top ruling is under the zone all along it (its depth at the middle and the
     // ruling's lean to the top over the half length), so it is gone, pinched to an edge of
     // four fins along the ruling, named and recorded (PF3319, Brett 12-12 ruling (b); refused
-    // `ThinnerThanResolution` until then).
-    for (d0, rise) in [(-9e-6, 1.5e-5), (-9.5e-6, 1.5e-5), (-9e-6, 1.8e-5)] {
+    // `ThinnerThanResolution` until then). From (-5e-6, 1.5e-5) the ruling stands over the
+    // top at its middle (2.5e-6) and the wall lies under it only toward the near cap (5e-6
+    // deep there): read at the ruling's ends too, the same pinch, named and recorded (PF3385;
+    // built with no warning or record until then). (-9e-6, 1e-3): the wall only over the
+    // first 0.09 mm, the middle 4.9e-4 over the top, bounded through the middle's signed
+    // height (thin-review-4 R1).
+    for (d0, rise) in [
+        (-9e-6, 1.5e-5),
+        (-9.5e-6, 1.5e-5),
+        (-9e-6, 1.8e-5),
+        (-5e-6, 1.5e-5),
+        (-9e-6, 1e-3),
+    ] {
         let tag = format!("d0 {d0} rise {rise}");
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
