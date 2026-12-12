@@ -99703,7 +99703,7 @@ none.
 - **Test.** scx-boolean `tests/seam_hole.rs`: `a_hatch_cut_across_a_nets_seam_keeps_its_hole`, a rod whose wall is a
   NURBS net with a period, drilled through on its seam, cut by a box (upright and tilted) across the seam: built
   Full clean, volume equal to the analytic rod's cut to 1e-7. It refuses `Defect(Build)` on main. None removed.
-- **Left.** A drill straddling the seam off centre (centred 0.5 mm beside it) refuses
-  `Unsupported(Pcurve)` at imprint on the NURBS twin while the analytic rod builds; another cause, suggested as a row.
+- **Left.** None found: drills straddling the seam off centre (0.5 and 1 mm either side) build on the net with a
+  period as on the analytic rod.
 - retries: none. slow-downs: #478 +0.41% op (refused -> built); one certified area per fitted multi-loop joined face.
   sampled: none. pin-shape: none. solidcore bugs: none.
