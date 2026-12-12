@@ -97678,6 +97678,64 @@ the pin's own IGES/STEP export was not measured on this case.
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
 
+## PF3509 as built (12-12, area-gap-sample-1-1): the pin's sampled edge/face gap as the Sample arm of the check's gap site
+
+Port: the pin's `topology::edgeuse::p1::calc_max_edge_face_gap` (`SmEdgeuse::CalcMaxEdgeFaceGap`,
+its gap function `heal::gap::GapFunction::max_gap_sample` for a curve against a surface, 20
+samples) as `scx_surface::sampled_curve_surface_gap` with its parameters
+`scx_surface::edge_face_sample_params` (20 even samples, both ends exact; on a NURBS curve the
+ends and centre of every knot span, the pin's `samples_per_interval` and `trimmed_span_values`);
+each foot by Newton from the last sample's (`Surface::distances_along`), as the pin seeds each
+drop from the previous one. Not ported: the pin's rail special case (`blend_rail_gap`; scx-check
+proves rails by their certificate), the fit-gap memo, the `own_surface` seed, surface grids, and
+the parameter-tolerance coalescing of knots (no caller).
+
+Site (scx-check `gaps.rs`, `OpenGaps`, `pin_sampled`): one fork at the edge/face gap questions.
+Prove arm: the certified searches, unchanged (`OpenGaps::Undecided` under Prove and Defer; also
+`scx_check::gaps` and `run_on`). Sample arm (`OpenGaps::PinSample`, `Cx::samples()`): a use's
+pcurve gap or a face's curve gap that the certified search leaves open (`Verdict::Open`, any
+`Why`) is decided clean where the pin's sample is within the question's allowance (the pin holds
+the same sample to the edge's tolerance, its test 4); past it, not finite or failing, it stays
+undecided (a sample past the allowance is not a proved finding). The edge is listed in
+`Findings::unchecked` owing `Owed::EdgeFaceGap` (195) as the arm starts (sites-review-1 R1), so
+`is_proved()` is false. Arms: prove+sample.
+
+Cases (before = main / Prove, after = Sample):
+- PF3205 (`tube_fitted_edge_seam_vertex.step`): Prove undecided PcurveOffEdge AtAllowance on
+  edges 1 and 4 (bracket [5.0915861330e-5, 5.0915861382e-5] against 5.0915861377e-5), unchanged;
+  Sample Full-clean, Solid, unchecked lists EdgeFaceGap.
+- PF3098 (`tube_with_fitted_edge_step(0)`): same; Sample Full-clean with EdgeFaceGap; first 6
+  clean under both, owing nothing.
+- PF3159 (opened mouths, psi 0/90, d 5e-6, 1e-9, 0, -1e-9, -5e-6): Prove leaves 9 of 10 bodies
+  undecided, PcurveOffEdge AtAllowance only (gap 1e-5 +- 2e-14 against 1e-5); Sample all 10
+  Full-clean, each undecided edge listed EdgeFaceGap.
+- Not served by this site: PF3413 (its tests read `scx_testkit` violations at `approx`, not
+  scx-check), PF3449 (test 7 edge length, its own Decided site and Owed kind), PF3306
+  (OtherTrimsGap, its own site). Left for their rows.
+
+Tests: `scx-surface` `gap::sampled::tests::{per_span_is_the_pins,
+a_line_is_sampled_twenty_times_ends_exact}`; `scx-step` sc_b18
+`a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_sampled_full_check`
+(also asserts Prove still undecided), sc_b19 rounds
+`a_tube_with_a_fitted_edge_across_its_closed_splines_start_sampled_full_check_decides`;
+`scx-boolean` thin_at_the_zone `an_opened_mouth_passes_the_sampled_full_check` (Sample clean;
+Prove's undecided are only AtAllowance pcurve gaps, each sampled). The Prove tests of PF3205 and
+PF3098 stay ignored (their Prove route is the rows' own fixes). The pin's own tests of
+`calc_max_edge_face_gap` (p1.rs, a kernel B-rep's cached gap) are not portable: they test its
+cache on the edge use and mate, which scx does not have. Removed: none.
+
+Cost (instructions:u, one pinned core, best of 3, test profile): the PF3205 Prove test
+(import + Prove check) 3488.98M on the branch; the Sample test (import + Sample check + Prove
+check) 5051.74M, so the Sample check is 1562.76M. Prove is unchanged by construction (the fork
+is a match on a mode chosen before the questions run; no work is added under Prove or Defer).
+The pin's check of this case was not measured: no pin probe imports STEP into the kernel's
+B-rep and runs `check_brep` within the time box.
+
+retries: none (the Sample arm is chosen up front by the mode, then only when the certified
+search left the question open; not a retry of it). slow-downs: Sample mode only: one sampled gap
+(20 feet, more on a NURBS curve of many spans) per open question; Prove/Defer none.
+sampled: crates/scx-check/src/gaps.rs `pin_sampled`, Owed::EdgeFaceGap, prove+sample; cases
+PF3205, PF3098, PF3159. pin-shape: none. solidcore bugs: none.
 ## PF3513 as built (12-06, area-wind-zone-1): the winding route names the planes it joins
 
 The winding route (`scx-offset` `planar::planar_offset`) joins planes, corners and loop points
