@@ -95114,3 +95114,55 @@ does not give (`tangent_dir` None) return `None` (main's swept route, no second 
 the reviewed tip did for the inversion. slow-downs: two tangent evaluations of `o`'s curve per
 read (+20 k on the line case, within noise); no new search. pin-shape: none. solidcore bugs:
 none.
+## PF3411 as built (12-06, touch-band-2): a rim dipping under a plane inside the coincidence holds the lens at its vertex
+
+Row PF3411 (tier S), with PF3381 re-read under the 12-12 point-touch-vs-crossing ruling (class by the dip's
+depth `d` normal to the plane: inside the coincidence an exact touch, at or above the resolution a true
+crossing; lean and chord do not decide). Case: a block 20 x 20 x 10 and a cylinder of radius 2 leaning at
+slope `a`, its end rim's lowest point `d` under the top (PF3336's probe).
+
+- **Cause.** For `d` inside the coincidence the union is built as PF3336 builds the exact touch (two solids, the
+  rim cut at the point, a lone vertex in the top, 9 / 17 / 11), but the lone vertex held only its own zone,
+  while the rim truly crosses the top `sqrt(2 r d)` either side of the point (6.3e-5 at 1e-9, 2e-3 at 1e-6)
+  and the wall runs on past the plane `d / a` along. The Full check found `ShellsTouch` (1e-9) or `FacesCross`
+  (a 0.1 at 1e-6, depth bracket from 1.0e-5) at the dip's crossings, outside the vertex. This was PF3381's
+  case; by the ruling it is a touch, so PF3381's fix is this record, not a crossing.
+- **Fix.** `scx-boolean` `faceface::lone_lens`, after stage 4's `edge_touches`: a lone touch point of a circle
+  edge on a plane face records the lens's extent as its gap (the vertex's accuracy), from
+  `faceface::touch_lens`: the circle's height over the plane is a sinusoid read at three parameters, the dip
+  `d = M - |h_c|` raised by the rounding of the copies; inside the coincidence the rim passes the plane within the
+  chord `2 r sin(w / 2)`, `w = acos(1 - d / M)`, of the point, the cap's part is the segment under it, and the
+  wall (the cylinder the circle ends, coaxial within the reach) rises from the rim at `s = |z . n|`, so the lens
+  lies within `chord + d / s + d` of the point. Closed form, an upper bound; nothing sampled. Not recorded where
+  a section or lying piece of stage 4 ends within the lens (there the sections already build the dip: a 1e-3 /
+  1e-5 / 2e-6 at -1e-6 and -5e-6, one solid 9 / 19 / 13, as main), nor past the capture distance (a 2e-6 at
+  -1e-5: 5 mm along the wall, which no vertex holds; left as main).
+- **PF3381's closed-form circle-on-plane roots** (touch-band-1's WIP) are not taken: under the ruling none of
+  the probe's dips under the resolution is a crossing, and the true crossings (-2e-5, -1e-4) already build
+  clean on main at every lean but a 2e-6 at -2e-5 (`Defect(Trace)`, as main). Why the WIP broke seeding: it
+  turned the tangent hit into two crossings at every proved dip, including dips inside the coincidence whose
+  wall section stage 4 reads as a touch (no section between the two new points: the components on either side
+  of the rim met with no section between them, `Defect(Seeds)`), and duplicated the crossings stage 4 already
+  places where the section is long (a 1e-3).
+- **Moved** (probe, U/S/I both orders, a in {0.1, 1e-3, 2e-6, 1e-5, 0.5}, lifts 0, +-1e-12, +-1e-9, +-1e-6,
+  -5e-6, -1e-5, -2e-5, -1e-4, 330 runs; main without touch-band-1's PF3366 hold): 10 unions Full NOT -> clean
+  (a 0.1 / 1e-3 / 0.5 at -1e-9, a 0.1 / 0.5 at -1e-6, both orders). Nothing else changes; built -> refused 0.
+- **Left** (as main, rows to file): touches that still refuse: -5e-6 at a 0.1 / 0.5 and -1e-9 at a 2e-6 / 1e-5
+  (`TouchSpread`), a 2e-6 intersect at -1e-6 / -5e-6 (`ThinnerThanResolution`; sub-resolution is gone with a
+  warning, never refused); dips exactly at the resolution (-1e-5): `TouchSpread` at a 0.1 / 0.5, Full
+  undecided at a 1e-3 / 1e-5 / 2e-6; a 2e-6 at -2e-5 `Defect(Trace)`; touches whose lens no vertex holds
+  (a 1e-3 / 1e-5 / 2e-6 at -1e-6, -5e-6: built by main as one solid through the lens, which the ruling reads as
+  a touch; reported to the coordinator). The lifts over the top (1e-12, 1e-9, 1e-6) are PF3366's (touch-band-1).
+- **Tests:** `scx-boolean` `tests/point_touch.rs`
+  `a_rim_dipping_under_the_top_inside_the_coincidence_holds_the_lens_at_its_vertex` (five dips, both orders:
+  two solids, 9 / 17 / 11, closed-form volume, no warning or removal, the vertex's accuracy at least the
+  half-chord and within the capture distance, Full clean). No pin test (the pin builds 9 / 15 / 10, valid).
+  None removed.
+- retries: none. sampled: none. slow-downs: see the cost table in the slice report. pin-shape: none.
+  solidcore bugs: none.
+- **Costs** (op alone, instructions:u, best of 3, one core, main box; scx from the test profile with debug
+  assertions on; pin release; union, block first): a 0.1 at -1e-9 main 2,528,843 / branch 2,523,732 / pin
+  18,262,171; a 1e-3 at -1e-9 2,555,782 / 2,550,156 / 18,449,052; a 0.5 at -1e-9 2,555,212 / 2,553,394 /
+  45,837,165; a 0.1 at -1e-6 2,729,406 / 2,727,491 / 18,246,277; a 0.5 at -1e-6 2,556,593 / 2,551,601 /
+  45,892,934. Branch within noise of main (the record is one pass over the edge touches); no refused case
+  reaches the new code.
