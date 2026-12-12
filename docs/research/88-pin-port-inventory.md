@@ -95637,7 +95637,7 @@ the crossings inside it), and each read's far end and each sample of that row in
 stand within the zone of the place its own width back. A row the face covers once holds
 nothing. Never laxer than before where it matters: a row's own stretch is never wider than
 the widest, and every row with a stretch is now read (before, only the widest row's end and
-the samples inside its `u`), so a real double cover at any row is caught. The cone/rod and
+the samples inside its `u`), so a double cover by the longest stretch of any row is caught. Only the longest stretch of each row is held: a second, narrower-in-`u` stretch in the same rows is not (cross-review-2; PF3453). The cone/rod and
 cap pairs already agreed (the merged vertices are within the tolerance of every face); no
 change to `generator::shared`.
 
