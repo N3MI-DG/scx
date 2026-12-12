@@ -344,9 +344,11 @@ fn found(
 /// convex edge) and `r + d` where they point at it (a fillet in a concave one), tangent to
 /// its faces again, its axis moved along the bisector (the face moves the way it is
 /// dragged). The rounds of its chain come off with it and go back at their own sizes, mitred
-/// to it again (the pin's `with_rounds_at_their_ends`). A new radius under the resolution
-/// (zero or less included, where the pin refuses `Collapses`) leaves no round: the edge is
-/// left sharp and the pick warned [`NotHonoured::RoundCollapses`] (the owner's 12-12
+/// to it again (the pin's `with_rounds_at_their_ends`). A new radius under the least a round
+/// on its new edge builds at (zero or less included, where the pin refuses `Collapses`; the
+/// blend's own floor, [`scx_blend::least_round`]: a round within the edge's accuracy of the
+/// edge, or one whose chord is under its narrowest, read in [`follow`] on the moved edge)
+/// leaves no round: the edge is left sharp and the pick warned [`NotHonoured::RoundCollapses`] (the owner's 12-12
 /// sub-resolution ruling).
 ///
 /// `None` (read by the routes, as before picked rounds were read) for a face that is no clean
@@ -356,7 +358,10 @@ fn found(
 /// or with a face at another distance.
 ///
 /// **Cost.** Only an asked cylinder, torus or stored blend is read: `identify`'s tangency
-/// proofs, two rail normals and the offset's side.
+/// proofs, two rail normals and the offset's side. A cylinder or torus asked with every face
+/// along its sides, or with one of them at another distance, is no pick, decided from the
+/// asks before any read. (A stored blend so asked is read here and again by the routes: its
+/// supports are known only from the read, which compares surfaces and proves nothing.)
 fn picked(
     body: &Brep,
     f: FaceId,
@@ -369,6 +374,23 @@ fn picked(
     };
     if d.mm() == 0.0 {
         return Ok(None);
+    }
+    // The faces along a cylinder's or torus's sides (across its rulings, as `analytic` reads
+    // them): all asked, or one at another distance, and it is no pick.
+    if let Surface::Cylinder(_) | Surface::Torus(_) = face.surface() {
+        let surface = face.surface();
+        let sides: Vec<Option<f64>> = face
+            .uses()
+            .filter(|u| rules(surface, u.edge().shape()))
+            .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+            .filter(|&g| g != f && body.face(g).is_some_and(|n| n.surface() != surface))
+            .map(|g| asked.get(&g).map(|e| e.mm()))
+            .collect();
+        if !sides.is_empty()
+            && (sides.iter().all(Option::is_some) || sides.iter().flatten().any(|&e| e != d.mm()))
+        {
+            return Ok(None);
+        }
     }
     // the chain read with this round, kept only where it is a pick
     let mut chain = linked.clone();
@@ -1102,6 +1124,8 @@ fn follow<K>(
     let mut asks_linked: Vec<bool> = Vec::with_capacity(carried.len());
     // the asks that put back a round read at samples
     let mut asks_sampled: Vec<bool> = Vec::with_capacity(carried.len());
+    // picked rounds whose new radius is under the least their new edge builds at ([`picked`])
+    let mut sharp: Vec<FaceId> = Vec::new();
     for (i, c) in carried.iter().enumerate() {
         let no_edge = || unsupported(c.face, BlendWhy::NoEdge);
         // Blends between the same two faces left their edges there together: alike, one blend
@@ -1136,6 +1160,37 @@ fn follow<K>(
         // A law runs along one edge.
         if edges.is_empty() || (edges.len() > 1 && matches!(size, AskSize::Law(_))) {
             return Err(no_edge());
+        }
+        // A picked round under the blend's own floor on its new edge (too close to the edge
+        // to change the part, or too narrow to build) is gone, the edge left sharp, as one
+        // under the resolution is: decided from the moved edge before the blend is asked.
+        if c.picked
+            && let AskSize::Radius(r) = size
+        {
+            let mut under = false;
+            for &e in &edges {
+                if scx_blend::least_round(&moved, e, r, cx)
+                    .map_err(OffsetError::Reblend)?
+                    .is_some()
+                {
+                    under = true;
+                    break;
+                }
+            }
+            if under {
+                sharp.extend(
+                    carried
+                        .iter()
+                        .filter(|o| {
+                            o.face == c.face
+                                || (alike
+                                    && (o.supports == c.supports
+                                        || o.supports == [c.supports[1], c.supports[0]]))
+                        })
+                        .map(|o| o.face),
+                );
+                continue;
+            }
         }
         // The rounds of a chain are one ask, so that they are mitred where they meet.
         let chained = blend_asks
@@ -1177,10 +1232,10 @@ fn follow<K>(
     if let Some(warnings) = record_owed(&mut out.body, cx.scratch, mark) {
         out.report.warnings.extend(warnings);
     }
-    // A picked round whose new radius is under the resolution is gone, its edge sharp
-    // ([`picked`]).
+    // A picked round whose new radius is under the resolution, or under the least its new
+    // edge builds at, is gone, its edge sharp ([`picked`]).
     for c in carried {
-        if c.picked && c.route == Route::Exact(None) {
+        if c.picked && (c.route == Route::Exact(None) || sharp.contains(&c.face)) {
             out.report.warnings.push(Warning {
                 entity: Entity::Face(c.face),
                 kind: WarningKind::PickNotHonoured {

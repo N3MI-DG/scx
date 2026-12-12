@@ -15,6 +15,8 @@
 //! `a_picked_fillet_moves_with_both_faces_it_rolls_on_about_its_own_axis` and
 //! `a_picked_fillet_moved_by_its_radius_is_refused` (scx: the round is gone, the edge sharp,
 //! with a warning: the 12-12 sub-resolution ruling), each held to the pin's closed form.
+//! The picks under the blend's own floor on shallow and square edges are scx's (review
+//! pick-review-1 F1): the pin refuses them, as it refuses a round too small to put back.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -423,4 +425,108 @@ fn a_picked_blend_that_cannot_be_put_back_moves_as_a_face() {
         "moved as a face",
     );
     round(&m, 8.0, Point3::new(0.0, 40.0, 30.0), Vec3::X);
+}
+
+/// A prism 30 long (z 0 to 30) on the section `p` (counter-clockwise, x-y), its edges sharp.
+fn prism(p: &[[f64; 2]]) -> Brep {
+    use scx_num::vector2d::Point2;
+    use scx_testkit::bodies::made::{self, Region, Segment, Span};
+    let doc = Document::default();
+    let q = |i: usize| Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
+    let sides = (0..p.len())
+        .map(|i| Segment::line(q(i), q(i + 1)))
+        .collect();
+    let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+    let span = Span::new(Length::ZERO, Length::from_mm(30.0));
+    made::extrude(&region, &Frame::WORLD, span, &doc)
+        .unwrap()
+        .body
+}
+
+/// The area of the polygon `p` (counter-clockwise).
+fn area(p: &[[f64; 2]]) -> f64 {
+    let n = p.len();
+    0.5 * (0..n)
+        .map(|i| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1])
+        .sum::<f64>()
+}
+
+/// Whether `warnings` hold the pick's collapse.
+fn collapsed(warnings: &[WarningKind]) -> bool {
+    warnings.iter().any(|w| {
+        matches!(
+            w,
+            WarningKind::PickNotHonoured {
+                why: scx_brep::op::NotHonoured::RoundCollapses
+            }
+        )
+    })
+}
+
+/// A pick whose new radius is above the resolution but under the least a round on its edge
+/// builds at (scx-blend's floor, the pin's `round_too_small`: the round lies within the edge's
+/// accuracy of the edge, `r (sec(turn / 2) - 1)` under the zone, or its chord is under 8
+/// zones) is gone with the edge left sharp and the collapse warned, as one under the
+/// resolution is; it is not refused (review pick-review-1 F1, its `pr1_shallow_small`; the
+/// pin refuses, "too small to put back"). The prism's edge at (0, h) between faces at an
+/// interior angle of 177 or 160 degrees is rounded 3 and the round picked by `3 - r'`; one
+/// above the floor goes back at `r'`, the section less `r'^2 (cot(a / 2) - (pi - a) / 2)`.
+#[test]
+fn a_picked_round_under_the_blends_floor_on_its_edge_leaves_the_edge_sharp() {
+    let cases: [(f64, f64, &[f64], &[f64]); 2] = [
+        (177.0, 1.0, &[0.05], &[0.02, 0.01, 0.001, 1e-4, 2e-5]),
+        (160.0, 4.0, &[0.01], &[1e-4, 2e-5]),
+    ];
+    for (deg, h, built, sharp) in cases {
+        let a = deg.to_radians();
+        let poly = [
+            [0.0, h],
+            [h / scx_num::fmath::tan(a), 0.0],
+            [30.0, 0.0],
+            [30.0, h],
+        ];
+        let poly: Vec<[f64; 2]> = if area(&poly) < 0.0 {
+            poly.iter().rev().copied().collect()
+        } else {
+            poly.to_vec()
+        };
+        let sharp_body = prism(&poly);
+        let b = rounded(&sharp_body, &[Point3::new(0.0, h, 15.0)], 3.0);
+        let f = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let section = area(&poly);
+        let corner = |r: f64| r * r * (1.0 / scx_num::fmath::tan(a / 2.0) - (PI - a) / 2.0);
+        for &rn in built {
+            let (m, warnings) = moved(&b, &[f], 3.0 - rn);
+            close(
+                vol(&m),
+                30.0 * (section - corner(rn)),
+                &format!("a {deg} r' {rn}"),
+            );
+            assert!(!collapsed(&warnings), "a {deg} r' {rn}: {warnings:?}");
+        }
+        for &rn in sharp {
+            let (m, warnings) = moved(&b, &[f], 3.0 - rn);
+            close(vol(&m), 30.0 * section, &format!("a {deg} r' {rn}"));
+            assert_eq!(counts(&m), counts(&sharp_body), "a {deg} r' {rn}");
+            assert!(collapsed(&warnings), "a {deg} r' {rn}: {warnings:?}");
+        }
+    }
+}
+
+/// The square edge of [`l_prism_with_a_concave_fillet`]: its fillet 10 picked by
+/// `-(10 - 2e-5)` would go back at 2e-5, above the resolution but under the least a round
+/// there builds at (its chord under 8 zones): the edge is left sharp, the collapse warned
+/// (review pick-review-1 F1).
+#[test]
+fn a_picked_fillet_under_the_blends_floor_on_a_square_edge_leaves_the_edge_sharp() {
+    let b = l_prism_with_a_concave_fillet();
+    let f = the_fillet(&b, 10.0);
+    let (m, warnings) = moved(&b, &[f], -(10.0 - 2e-5));
+    close(vol(&m), l_prism_volume(100.0, 0.0), "r' 2e-5");
+    assert_eq!(counts(&m), [8, 18, 12]);
+    assert!(collapsed(&warnings), "{warnings:?}");
 }
