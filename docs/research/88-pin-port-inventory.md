@@ -97488,3 +97488,51 @@ calls above, where truth is the closed form; not catalogued (scx builds them).
   runs); the scx-idiom alternative keeps line-line corners as closed-form mitres inside a run and cuts only
   enough corners that no run meets itself, which would save about one cut and union per line-line corner.
   Ledger: no pin function (SolidCraft's `sweep_from_start`/`cornered`/`swept_run` are not in the ledger).
+
+## sweep-review-2 F3 and PF3357 (sweep-reach-3) as built (12-06): a bend's run is cut by its leads' parts past the mitres
+
+- **What was wrong.** Round a closed path with corners whose smooth run through a reached bend ends at two corners
+  close together (the semicircle r 2 on legs closed by its 4-long base: sweep-review-2 F3), each of that run's mitre
+  cutter boxes reached the run's own sweep by its other corner (the foot of the other leg, the bend's sides near the
+  base): cut there, and no other run holds it. 20.276 short at bar 3 for any leg length, Full clean, one solid. The
+  D itself (PF3357, the bend next to both corners) is the same mechanism, which is why it was refused before.
+- **Fix** (`sweep::cornered`). A run swept by sides (module `bent`) is cut not by the boxes but by each lead's part
+  past its mitre plane alone (`Section::lead_cutter`): the box's outline in the corner's plane clipped by the plane
+  through the joint square to the lead and by the section's reach across the lead (padded as the box is, a
+  twentieth of the span and 1e-3 mm), extruded along the corner's axis. Every point of the run itself is a point of
+  the sweep, so only the lead's excess is owed. Every run's route, frame and cutters are decided before any run is
+  swept (`Routed`). `bent::reaches_between_smooth_joints` becomes `bent::reaches_a_bend`: a bend next to a corner is
+  smooth to its lead, so such closed paths (two or more corners) go by smooth runs too. Line runs keep their boxes.
+- **Refused by name:** where one run's two lead cutters would take each other's kept outer corner (separating-axis
+  test on the two convex prisms, `prisms_apart`, with the zone): a bar wider than the short piece between the run's
+  ends (D on legs 6, bar 4.1 and 4.5; conservative from about 3.9 because of the pads). `Refusal::TightArc` at the
+  run's first reached bend (`bent::tight`), before anything is swept. A correct body there needs the leads cut
+  apart from the run (sweep the leads alone, cut, unite), not done here.
+- **Tests** (scx-make `tests/sweep.rs`): `a_closed_path_whose_bend_run_ends_at_both_corners_of_a_short_piece_is_filled`
+  (the D bar 3, D on legs 1 and 6 with bars 2.1 and 3, the V base bar 3; every start both ways; volume against
+  `A + w P + w^2 (pi/2 + sum tan(turn/2))`, Full clean, one solid); `a_sector_with_a_bend_past_its_centre_between_corners_is_filled`
+  (quarter sector r 5, bars 5.5 and 6); `a_bend_run_whose_leads_would_cut_each_others_corners_is_refused` (bars 4.1,
+  4.5). Removed on purpose: `a_closed_path_with_a_bend_past_its_centre_next_to_a_corner_is_refused` (proved the D
+  refused TightArc; the D now builds and is in the first test). scx-make and scx-paths whole: 1860 pass.
+- **Pin** (SolidCraft `kernel-solidcore` `sweep`, release): D 32.684, D on legs bar 3 58.994 (L 1) / 108.994 (L 6),
+  bar 2.1 L 6 88.449, V base 134.321, bar 4.5 L 6 143.602: all wrong (docs/12 `sweep-bend-at-corner-cut-short`);
+  sector bar 6 263.033 (right).
+- **Cost** (instructions:u, one pinned core, best of 3, op = run less load-only run, all on one server; scx with
+  debug assertions off; M = millions). Main refuses every case TightArc.
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | D bar 3 | 0.0 (refused) | 87.9 | 445.3 |
+  | D on legs 1, bar 3 | 0.1 (refused) | 92.5 | 541.2 |
+  | D on legs 6, bar 3 | 0.0 (refused) | 91.4 | 531.1 |
+  | V base, bar 3 | 0.1 (refused) | 108.1 | 600.8 |
+  | sector, bar 6 | 0.2 (refused) | 118.7 | 483.7 |
+  | D on legs 6, bar 4.5 | 0.06 (refused) | 0.17 (refused) | 553.9 (wrong) |
+
+- sampled: none. retries: none. slow-downs: the refused bar 4.5 case costs about 0.1 M more than main (it plans
+  every run's cutters before refusing; still under 0.03% of the pin); built cases 0.16-0.25x the pin; the PF3072
+  rectangle with one bend (by sides, now extruded lead cutters in place of boxes, more of each lead's overlap left
+  to the union): from a sharp corner 98.6 -> 110.4 M (+12.0%), from the bend 98.0 -> 103.5 M (+5.5%), against
+  base 1acb9ebc and the pin's 485.8 / 468.5. solidcore bugs:
+  `sweep-bend-at-corner-cut-short` (extended). pin-shape: none (the cut differs from SolidCraft's boxes on purpose,
+  for the right body).

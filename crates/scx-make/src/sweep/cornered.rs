@@ -1260,6 +1260,7 @@ fn swept(
                 let mut blocks = Vec::with_capacity(boxes.len());
                 if by_sides {
                     // the lead's outline extruded along the corner's axis in place of each box
+                    // perf: the union then meets more of each lead (PF3072's rectangle +5.5-12%)
                     for c in &leads_past {
                         let (frame, outline, height) = (&c.frame, &c.cut, &c.height);
                         let segs: Vec<Segment> = outline
