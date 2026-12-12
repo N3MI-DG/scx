@@ -72,14 +72,16 @@ fn ninety_five_hundredths_of_the_room_is_refused_where_the_continuation_turns_ba
 
 /// Walls between the fold's room and 2.7: the same cause at 5.0 (the wall is under the room,
 /// so not `WallTooThin`, which names a wall at or past it), the room's own upper bound at
-/// 7.3, and a wall that builds at 2.0, a solid of volume 6531.271.
+/// 7.3 (face 0's collapse, 7.184398, less two zones: row PF3061), and a wall that builds at
+/// 2.0, a solid of volume 6531.271.
 #[test]
 fn the_room_bounds_the_walls_that_build_and_the_cause_past_it_is_named() {
     let e = shelled(-7.3).unwrap_err();
+    let zone = Document::default().resolution().zone().mm();
     assert!(
         matches!(e, OffsetError::WallTooThin { face: Some(f), room, asked }
             if f == FaceId::from_raw(0)
-                && (room.mm() - 7.184_398).abs() < 1e-5
+                && (room.mm() + 2.0 * zone - 7.184_398).abs() < 1e-5
                 && (asked.mm() - 7.3).abs() < 1e-12),
         "{e:?}"
     );
