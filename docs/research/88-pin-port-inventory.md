@@ -95186,3 +95186,28 @@ record), the pin 74.27M (empty), 0.54x the pin; the probe r 5.5 + 6e-6 4.27M on 
 unchanged by this branch.
 retries: none. slow-downs: none (one check that the draft holds a face, only on a result with a
 bridged gap). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3412 as built (12-06)
+
+**Row.** `radial::sides::side` widened its certificate by `gamma(32) * size`, `size` the largest
+coordinate of the points. The radius `rho = r + k along` cancels where `|r|` and `|k along|` are
+large against the coordinates (r 1000, k 1000, edge coordinates about 1: the radius rounds by about
+1e-13 against a slack of 4e-15), so the slack was not an enclosure.
+
+**Change.** Each end's allowance now carries the terms' own rounding: `rho` is off by
+`|k|` times the coordinates' allowance (`along` is read from the coordinates) plus `gamma(8)
+(|r| + |k along|)`; the direction `e` is off by `gamma(16) rho`. A radius error moves the point along
+`e`, so it enters the distance and `A` through `|n.e|` and `B` through `|n.f|`; the direction error
+and the coordinates' share enter unprojected. The three allowances (distance `h0`, `A`, `B`) are the
+maxima over the two ends. No new constant (`gamma` of an operation count, as before).
+
+**Test.** `radial::sides::tests::the_band_covers_the_rounding_of_a_radius_that_cancels`: a cone of
+radius 1000 and slope -1000 read near its apex over 400 edge positions; the band is at least the exact
+distance (expansion sum) of the ruling's true points from the plane. Honest note: on this geometry
+the plane's normal is nearly square to `e` (`n.e` about 1e-3), so the radius error shows at about
+6e-17 in the distance and the old slack (4e-15) also covered it; the test guards the enclosure, it
+does not fail on the old code. A radius error shows fully only for a tilted `n.e`, which a ruling of
+a steep cone cannot give.
+
+retries: none. slow-downs: none (a few multiplications per end). sampled: none. solidcore bugs: none.
+pin-shape: none.
