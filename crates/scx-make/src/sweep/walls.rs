@@ -1843,6 +1843,17 @@ fn within(phi: f64, a0: f64, sweep: f64) -> bool {
     off > 0.0 && off < sweep
 }
 
+/// The axis (a point on it and its direction) of an open path's pieces when every one is
+/// an arc about that one axis, as recorded: a turn's caps then both lie in planes through it.
+fn one_axis(runs: &[Run]) -> Option<(Point3, Vec3)> {
+    let Some(&Run::Arc { foot, axis, .. }) = runs.first() else {
+        return None;
+    };
+    runs.iter()
+        .all(|r| matches!(*r, Run::Arc { foot: f, axis: x, .. } if f == foot && x == axis))
+        .then_some((foot, axis))
+}
+
 /// Where each outer vertex that turns in place (`touch`) stands: one vertex for each run of
 /// arc pieces `a..b` keeping it on their axes, by `(a, vertex)`. The pin grows the stitched
 /// vertex to cover the turn's chord and leaves the walls where they are (#23517); here the
@@ -1851,7 +1862,10 @@ fn within(phi: f64, a0: f64, sweep: f64) -> bool {
 /// meet on it exactly (the sharp corner the run's sliver stands in for). Its accuracy covers
 /// its distance from each of its places across the run, with the pin's gap gain 1.1;
 /// recorded only beyond the resolution. A run round the whole of a closed path keeps the
-/// vertex at its place at the start. [`Refusal::TightArc`] when the two lines do not meet
+/// vertex at its place at the start. A run that is the whole of an open path about one axis
+/// (a lone bend) has a cap at each end instead of walls, each cap's plane through the axis:
+/// the vertex is its places' common foot on the axis, on both caps exactly, at the same
+/// spread (PF3274). [`Refusal::TightArc`] when the two lines do not meet
 /// within twice the run's own spread (a run turning the path back on itself).
 fn turns(
     on_axis: &[Vec<bool>],
@@ -1894,8 +1908,14 @@ fn turns(
                 b += 1;
             }
             let at = place(a)?.point(q);
+            // a run that is the whole of an open path about one axis (a lone bend, PF3274)
+            // has a cap at each end, each in a plane through that axis: the vertex is the
+            // foot of its places on the axis, on both caps (their rims end on it exactly)
+            let about = one_axis(runs).filter(|_| !closed && a == 0 && b == n);
             let point = if whole {
                 at
+            } else if let Some((foot, axis)) = about {
+                foot + axis * axis.dot(at - foot)
             } else {
                 let (pa, pb) = (place(a)?, place(b)?);
                 let to = pb.point(q);

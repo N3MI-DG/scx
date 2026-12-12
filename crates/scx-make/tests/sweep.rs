@@ -2015,3 +2015,47 @@ fn a_disc_three_quarters_round_and_two_quarters_a_step_apart_are_clean() {
     assert_full(&b, "two quarters a step apart");
     assert_caps(&b, &faces, "two quarters a step apart");
 }
+
+/// PF3274 (bend-review-1 V4): the 6 x 6 square reaching `e` past (or, `e < 0`, short of) the
+/// axis of a lone quarter bend of radius 2 about `+y`. Within the corner band (`near`, about
+/// `1.41e-5` here) the outer corners there turn in place on the walls route: the two caps
+/// lie in planes through the axis, so the merged vertex is on the axis, on both caps; main
+/// put it off the start cap by `|e|` (Full clean, the pcurves off their edges by `|e|`
+/// below the zone, a Pcurve defect from the zone to `near`). Past the band the bend sweeps
+/// by sides (PF3238). Truth: Pappus side by side, `pi / 2 x 6 x int |r| dr` over the square's
+/// distances `r` from the axis; on the walls route the vertex moves by at most `|e|`, so the
+/// volume by at most the wedge it leaves, `pi |e|^2 x 36`. Every sweep is Full clean.
+#[test]
+fn a_square_within_the_band_about_a_lone_bends_axis_is_full_clean() {
+    for e in [
+        1e-3, 1e-4, 2e-5, 1.4e-5, 1e-5, 5e-6, 1e-6, 1e-7, 1e-8, 1e-9, 0.0, -1e-9, -1e-8, -1e-7,
+        -1e-6, -5e-6, -1e-5, -1.4e-5, -1e-4, -1e-3,
+    ] {
+        let a = 2.0 + e;
+        let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+        let (b, faces) = make(&[sq], &bent(0.0, 2.0, 0.0)[1..]);
+        let (r0, r1) = (2.0 - a, 8.0 - a);
+        let want = FRAC_PI_2 * 3.0 * (r1 * r1 - r0 * r0.abs());
+        let m = measure_to(&b, 1e-9).unwrap();
+        assert_within(
+            m.volume,
+            m.error.volume + PI * e * e * 36.0,
+            want,
+            &format!("e = {e:e}: volume"),
+        );
+        let found =
+            scx_check::check(&b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "e = {e:e}: {found:?}");
+        assert!(
+            found.undecided.is_empty(),
+            "e = {e:e}: {:?}",
+            found.undecided
+        );
+        let bad = violations(&b.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "e = {e:e}: {bad:?}");
+        assert!(
+            !faces.start.is_empty() && !faces.end.is_empty(),
+            "e = {e:e}"
+        );
+    }
+}
