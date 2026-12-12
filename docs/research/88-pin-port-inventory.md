@@ -94441,9 +94441,13 @@ and the crevice's roof goes with the closed crevice.
   bounded by pin 1's rim and pin 2's section) and pin 2's wall sliver between the same two
   curves were kept, a pillow of volume -1.2e-11. Decided from topology, never a width: the
   walls are the opened pair's pieces the selection dropped as one place (`Class::On`); a kept
-  face every vertex of which is a wall vertex, and every edge of which is a wall's or another
-  such face's, is dropped, its uv-box area added to the pair's Closed removal and its
-  `FeatureRemoved` warning. Any edge elsewhere keeps the face.
+  face every edge of which runs between wall vertices, is bounded by pieces of both operands
+  (an edge where they meet), and is a wall's or another such face's edge, is dropped, its
+  uv-box area added to the pair's Closed removal and its `FeatureRemoved` warning. Any edge
+  elsewhere keeps the face. Without the "both operands" clause the rule dropped a cylinder's
+  caps and outer wall too (their rims end at the mouth's feet), so four tests of side-by-side
+  cylinders, a rod in a bore and a block tangent to a cylinder were `Defect(Build)`; with it
+  they pass.
 
 Sweep 0.5-1.0 step 0.02, mirrored and operand-swapped (104 runs):
 - +0.7 to +0.86, both orders: one solid, Full-clean, two fins, the closed form
@@ -94458,6 +94462,18 @@ Sweep 0.5-1.0 step 0.02, mirrored and operand-swapped (104 runs):
 
 The test runs 0.7, 0.76, 0.8 and 0.86 against the closed form and checks each removal reports a
 finite, positive area.
+
+Costs (instructions:u, op only: the second union, run minus load, best of 3, one pinned core;
+scx test binaries with debug assertions off; the pin's release probe, one call per process):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| tilt-x 0.5 | 4.30M (four fins) | 263.9M (2.20x the pin) | 120.1M |
+| tilt-x 0.8 | 4.32M (four fins) | 265.3M (2.19x the pin) | 121.0M |
+| tilt-x 0.9 | 5.10M (two fins, no crevice) | 266.4M (2.28x the pin) | 116.6M |
+
+The lens rule and the roof add nothing measurable at 0.5 and 0.9 against line-join-11's 264.0M
+and 266.6M; the gap to the pin is SD383's, not chased here.
 
 Check lines: sampled: none. retries: none. pin-shape: none. solidcore bugs: none (the pin builds
 every tilt exactly).
