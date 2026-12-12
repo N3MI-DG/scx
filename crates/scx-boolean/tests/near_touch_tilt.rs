@@ -877,3 +877,49 @@ fn a_cap_tilted_past_a_disc_rim_intersects_clean() {
         );
     }
 }
+
+/// PF3261/PF3262 (cap-band-13): a cap tilted 1e-4 (`d` 3.2e-6) over a plate whose hole of
+/// radius 0.02 at `(1.5, 0.12)` lies under the cap's high half, 1.4e-5 inside its rim. The
+/// line of the cap's top and the plate's bottom runs through the hole; the hole's rim lies
+/// within the coincidence of the cap's top, and the cap's rim of the plate's bottom, so no
+/// contact cut the line where it crosses them. Read whole, its middle in the hole, it was
+/// dropped, and the lump below the crossing was counted inverted: the intersection 5.151e-8
+/// (exact 5.45268e-8), the union and both differences 3.0e-9 off, all built clean (main
+/// refused `LoopSense`). The line is now cut where it meets each lying edge: the
+/// intersection and both differences build exact in both orders; the union refuses
+/// rather than build wrong, as on main (the pin refuses all six).
+#[test]
+fn a_cap_over_a_plate_hole_inside_its_rim_cuts_the_line_at_the_hole() {
+    let (d, t) = (3.2e-6, 1e-4);
+    let (pin, holed) = (pin_at(d, t), plate(1.5, 0.12, 0.02));
+    let exact = 5.452_684_020_985_145e-8;
+    let (vp, vh) = (PI * R * R * H, 16.0 - PI * 0.02 * 0.02);
+    for (x, y, order) in [(&holed, &pin, "plate pin"), (&pin, &holed, "pin plate")] {
+        let v = built(x, y, BooleanOp::Intersect, order);
+        assert!((v - exact).abs() <= 1e-6 * exact, "{order}: {v:e}");
+    }
+    for (x, y, whole, order) in [
+        (&holed, &pin, vh, "plate pin"),
+        (&pin, &holed, vp, "pin plate"),
+    ] {
+        let v = built(x, y, BooleanOp::Subtract, order);
+        let want = whole - exact;
+        assert!(
+            (v - want).abs() <= 1e-3 * exact,
+            "{order}: {v:e} vs {want:e}"
+        );
+    }
+    for (x, y, order) in [(&holed, &pin, "plate pin"), (&pin, &holed, "pin plate")] {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        if let Ok(done) = boolean(x, y, BooleanOp::Union, &mut cx) {
+            let v = volume(&done.body);
+            let want = vh + vp - exact;
+            assert!(
+                (v - want).abs() <= 1e-3 * exact,
+                "{order}: union {v:e} vs {want:e}"
+            );
+        }
+    }
+}

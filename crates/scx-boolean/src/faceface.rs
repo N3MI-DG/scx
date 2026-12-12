@@ -5890,6 +5890,41 @@ fn sections(
         beside.extend(end.spans.iter().copied());
         fresh.push(end);
     }
+    // A plane pair's crossing line meets an edge of either face lying within the coincidence
+    // of the other face (a stage-2 span) where that edge truly crosses the other plane: no
+    // contact of stage 2 places it (the span stands for the edge's whole stretch there), so
+    // no merged point cuts the line. Each such crossing is a point of its own, as an open end
+    // on a lying edge is ([`edge_end`], PF1124): the line is cut there (PF3261, PF3262: a
+    // cap tilted 1e-4 over a plate whose hole lies under the cap within the coincidence, the
+    // crossing line through the hole, was read whole, its middle in the hole, and dropped:
+    // the cap's rim lay on the plate all round and the lump below the crossing was counted
+    // inverted, 3.0e-9 short of the exact 5.45e-8).
+    if band.is_none() && matches!(c.curve, Curve::Line(_)) {
+        let held = |p: Point3, cuts: &[(f64, usize)], fresh: &[EdgeEnd]| {
+            near.iter()
+                .chain(cuts.iter().map(|(_, i)| i))
+                .any(|&i| merged(points, i).is_some_and(|m| m.at.distance(p) <= reach + m.gap))
+                || fresh
+                    .iter()
+                    .any(|f| f.point.at.distance(p) <= reach + f.point.gap)
+        };
+        for p in lying_crossings(of, c, spans, ops.a.resolution(), reach, budget, stop)? {
+            if held(p, &cuts, fresh) {
+                continue;
+            }
+            let Some(t) = on_curve.at(p, reach) else {
+                continue;
+            };
+            let Some(end) = edge_end(ops, ix, points, of, (p, None, 0.0), acc, budget, stop)?
+            else {
+                continue;
+            };
+            let [found, added] = points;
+            cuts.push((t, found.len() + added.len() + fresh.len()));
+            beside.extend(end.spans.iter().copied());
+            fresh.push(end);
+        }
+    }
     // A closed section no merged point cuts, beside a tangent point whose dip it crosses: cut at
     // the dip's crossings (PF2250, [`dip_crossings`]).
     if closed && cuts.is_empty() {
@@ -6649,6 +6684,21 @@ fn window_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, GapError> {
+    // the whole window to the reach alone first: a window that lies on the surface is
+    // proved in one search, with no slack wanted at either end. A search it leaves undecided
+    // is no answer: the pieces are asked as before (not a retry: the pieces are the proof).
+    // perf: PF3601 (SD415): one curve-surface gap search per window, the pieces' (up to
+    // three) only where it is not proved within the reach
+    match curve_surface_gap(curve, &over, surface, Aim::Against(reach), budget, stop) {
+        Ok(whole) if whole.exceeds(reach) == Some(false) => return Ok(true),
+        Err(
+            e @ GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            },
+        ) => return Err(e),
+        _ => {}
+    }
     let (lo, hi) = (over.min(), over.max());
     let a = end_stretch(curve, over, ends[0]);
     let b = end_stretch(curve, over, ends[1]).min(over.length() - a);
@@ -7980,6 +8030,126 @@ fn plane_rulings(
                 scx_surface::CurveSurfaceHit::Overlap { .. } => None,
             }));
         }
+    }
+    Ok(out)
+}
+
+/// Where an edge of either plane face of the pair, lying within the coincidence of the other
+/// face (a stage-2 span of `spans`), crosses `c`, the pair's crossing line: the edge over the
+/// span against the plane through the line square to the edge's own face, in closed form (as
+/// [`plane_rulings`] places a band's rims: the edge crosses that plane steeply, where it
+/// meets the line in its face's plane), so the point is the edge's, on the line to the edge's
+/// accuracy. Nothing for a pair that is not two planes.
+///
+/// Only a crossing where the line passes through a gap of the edge's face is one: of two
+/// crossings next along the line on one face's edges, farther apart than twice `reach`, the
+/// line between them off that face (their middle outside it: a hole; only a face with more
+/// than one loop is read, a notch in an outer loop is left as before). Where the line
+/// between them runs on the face, the two are where it leaves the face, its open ends, which
+/// [`edge_end`] places from `judge`'s pieces as before (a cap's rim lying on a plate across
+/// the line: placed here too, the ends stood beside those, two points at one place).
+///
+/// perf: one closed-form curve-plane crossing per stage-2 span of the pair's edges on the
+/// other face, and one face foot per two crossings next along the line, only for a plane
+/// pair's crossing line.
+///
+/// # Errors
+///
+/// The crossing's own, as [`BooleanError::of_surface`] reads them.
+fn lying_crossings(
+    of: &[Of<'_>; 2],
+    c: &IntersectionCurve,
+    spans: &[Span],
+    res: Resolution,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, BooleanError> {
+    let Curve::Line(line) = &c.curve else {
+        return Ok(Vec::new());
+    };
+    let (o, d) = (line.origin(), line.direction());
+    let mut out = Vec::new();
+    for (k, mine) in of.iter().enumerate() {
+        let Some(other) = of.get(1 - k) else {
+            continue;
+        };
+        let (Surface::Plane(own), Surface::Plane(_)) = (mine.face.surface(), other.face.surface())
+        else {
+            return Ok(Vec::new());
+        };
+        // a gap the line can pass through is a hole: a face of one loop has none
+        if mine.face.loops().len() < 2 {
+            continue;
+        }
+        let lying: Vec<&Span> = spans
+            .iter()
+            .filter(|s| s.side == mine.side && s.face == other.face.id())
+            .filter(|s| mine.face.uses().any(|u| u.edge().id() == s.edge))
+            .collect();
+        if lying.is_empty() {
+            continue;
+        }
+        let Some(z) = d.cross(*own.frame().z()).normalized() else {
+            continue;
+        };
+        let Some(frame) = Frame::new(o, *z, d) else {
+            continue;
+        };
+        let cut = Surface::Plane(scx_surface::Plane::new(frame));
+        let Some(x) = mine.face.bounding_box() else {
+            continue;
+        };
+        let size = (x.max() - x.min()).length() + (x.mid() - o).length();
+        let Some(ce) = Extent2d::from_bounds(-size, -size, size, size) else {
+            continue;
+        };
+        let mut hits_here: Vec<Point3> = Vec::new();
+        for s in lying {
+            let Some(ed) = mine.face.uses().map(Use::edge).find(|e| e.id() == s.edge) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve, .. } = ed.shape() else {
+                continue;
+            };
+            let hits = scx_surface::intersect_curve(curve, &s.t, &cut, &ce, res, budget, stop)
+                .map_err(|e| {
+                    BooleanError::of_surface(
+                        e,
+                        mine.side.operand(),
+                        mine.face.id(),
+                        crate::error::NurbsSite::EdgeSurface,
+                    )
+                })?;
+            hits_here.extend(hits.iter().filter_map(|h| match h {
+                scx_surface::CurveSurfaceHit::Point { point, .. } => Some(*point),
+                scx_surface::CurveSurfaceHit::Overlap { .. } => None,
+            }));
+        }
+        hits_here.sort_by(|p, q| (*p - o).dot(d).total_cmp(&(*q - o).dot(d)));
+        let mut keep = vec![false; hits_here.len()];
+        for (i, w) in hits_here.windows(2).enumerate() {
+            let &[p, q] = w else {
+                continue;
+            };
+            let mid = p + (q - p) * 0.5;
+            if p.distance(q) > 2.0 * reach
+                && face_foot(mine.face, mine.side, mid, budget, stop)?.side == Some(UvSide::Outside)
+            {
+                for k in [i, i + 1] {
+                    if let Some(x) = keep.get_mut(k) {
+                        *x = true;
+                    }
+                }
+            }
+        }
+        out.extend(
+            hits_here
+                .into_iter()
+                .zip(keep)
+                .filter(|(_, k)| *k)
+                .map(|(p, _)| p),
+        );
     }
     Ok(out)
 }
