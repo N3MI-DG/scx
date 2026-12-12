@@ -142,6 +142,7 @@ mod sc_round_pads;
 mod sc_section_blend;
 mod sc_sheets_and_sides;
 mod sc_spline_hole;
+mod sc_weld_tack;
 mod screw;
 mod screw_axis;
 mod screw_boolean;
