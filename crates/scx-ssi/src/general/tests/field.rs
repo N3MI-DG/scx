@@ -1903,6 +1903,62 @@ fn a_loop_within_the_coincidence_is_a_touch_and_one_past_it_is_traced() {
     }
 }
 
+/// The loop above, `1.6e-9` deep, with a proved crossing of the plane face's rim on it
+/// (row PF3434, [`crate::general::intersect_crossing`]): a Boolean's edge stage proved the
+/// face's boundary crosses the sphere there, so the loop crosses that boundary and is no one
+/// point; it is traced, as the deeper loop is, and holds the truth. Without the crossing it is
+/// the touch above; with a crossing away from it (off the loop's box) it stays the touch.
+#[test]
+fn a_shallow_loop_through_a_proved_rim_crossing_is_traced() {
+    let z = |o: [f64; 3]| frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let delta = 1.6e-9;
+    let t = tiny_loop(3.0, delta).unwrap();
+    let sphere = Surface::Sphere(Sphere::new(z([0.0; 3]), mm(3.0), Sense::Forward).unwrap());
+    let top = Surface::Plane(Plane::new(z([0.0, 0.0, 3.0 - delta])));
+    let case = truth_case(
+        "tiny loop",
+        [
+            (sphere, rect(0.0, 0.0, 1.0, 1.0)),
+            nurbs(&top, rect(-2.0, -2.0, 2.5, 2.5)),
+        ],
+        &t,
+        |_| true,
+        |p| p,
+    );
+    // the loop's radius, in the plane's uv (its x and y)
+    let r = (2.0 * 3.0 * delta - delta * delta).sqrt();
+    let ask = |at: Point2| {
+        let [(a, ae), (b, be)] = &case.pair;
+        let crossing = [crate::general::RimCrossing { side: 1, uv: at }];
+        crate::general::intersect_crossing(
+            a,
+            ae,
+            b,
+            be,
+            acc(),
+            [Length::ZERO; 2],
+            &crossing,
+            res(),
+            zone(),
+            false,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    let (traced, owed) = ask(Point2::new(r, 0.0));
+    assert!(owed.is_none(), "{owed:?}");
+    assert_eq!(traced.branches.len(), 1, "{traced:?}");
+    assert!(traced.touches.is_empty(), "{traced:?}");
+    // The surfaces meet at a grazing angle (about 3e-5 rad at the loop), so the curve is
+    // placed within its certificate's 1.3e-6, a little past the coincidence: the trace states
+    // what it proves, and the curve is held within that.
+    holds_with(&case, &traced, 2.0 * zone().mm());
+    let (traced, _) = ask(Point2::new(1.0, 1.0));
+    assert!(traced.branches.is_empty(), "{traced:?}");
+    assert_eq!(traced.touches.len(), 1, "{traced:?}");
+}
+
 // --- nodes ------------------------------------------------------------------------------
 
 /// The SM0 figure eights, each with its node: Viviani's curve (an analytic sphere and a

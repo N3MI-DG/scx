@@ -137,6 +137,7 @@ fn a_rim_run_ending_where_the_wall_turns_inside_the_cylinder_leaves_the_box() {
         [&ae, &be],
         found.floor(),
         6.25e-7,
+        &[],
         &mut budget,
         &stop,
     )

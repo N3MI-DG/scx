@@ -4157,6 +4157,9 @@ struct Ask {
     res: Resolution,
     within: Length,
     sampled: bool,
+    /// Stage 3's proved crossings of one face's rim with the other's surface
+    /// ([`rim_crossings`]).
+    crossings: Vec<general::RimCrossing>,
 }
 
 /// Which general intersection a pair is asked.
@@ -4195,6 +4198,43 @@ impl Asked {
             .push((ask, budget.used().saturating_sub(before), answer.clone()));
         Ok(answer)
     }
+}
+
+/// Stage 3's crossings of a rim of the face pair `faces` (`a`'s, `b`'s) with the other face's
+/// surface, for the general intersector (row PF3434, [`general::intersect_crossing`]): each
+/// merged point through both faces, not tangent, inside one face (at its `uv` there) and on
+/// an edge of the other. Such a point is proved where it is: stage 2 placed it on the edge
+/// as a crossing, and two of them farther apart than the reach are two places.
+fn rim_crossings(
+    ix: &Index,
+    (found, added): (&[Point], &[Point]),
+    faces: [FaceId; 2],
+) -> Vec<general::RimCrossing> {
+    let [fa, fb] = faces;
+    let mut out = Vec::new();
+    for i in ix.through(fa, fb) {
+        let Some(p) = found
+            .get(i)
+            .or_else(|| i.checked_sub(found.len()).and_then(|k| added.get(k)))
+        else {
+            continue;
+        };
+        if p.tangent {
+            continue;
+        }
+        let [on_a, on_b] = &p.on;
+        for (side, face, own, other) in [(0, fa, on_a, on_b), (1, fb, on_b, on_a)] {
+            let inside = own.iter().find_map(|o| match *o {
+                On::Face { face: f, uv } if f == face => Some(uv),
+                _ => None,
+            });
+            let on_rim = other.iter().any(|o| matches!(o, On::Edge { .. }));
+            if let (Some(uv), true) = (inside, on_rim) {
+                out.push(general::RimCrossing { side, uv });
+            }
+        }
+    }
+    out
 }
 
 /// What the general intersector reads for `o` over its uv box `uv`, and the gap that adds
@@ -4516,6 +4556,8 @@ fn pairs(
                     _ if sampled => Route::Sampled,
                     _ => Route::Proved,
                 };
+                let crossings =
+                    rim_crossings(&ix, (found.points.as_slice(), added.as_slice()), [fa, fb]);
                 let ask = Ask {
                     faces: [fa, fb],
                     surfaces: [na.clone(), nb.clone()],
@@ -4525,19 +4567,19 @@ fn pairs(
                     res,
                     within,
                     sampled,
+                    crossings: crossings.clone(),
                 };
                 let (traced, owed) = asked
-                    .answer(ask, budget, stop, |budget| match route {
-                        Route::Read(gaps) => general::intersect_read(
-                            na, &wa, nb, &wb, acc, gaps, res, within, sampled, budget, stop,
-                        ),
-                        Route::Sampled => general::intersect_sampled(
-                            na, &wa, nb, &wb, acc, res, within, budget, stop,
-                        ),
-                        Route::Proved => {
-                            general::intersect(na, &wa, nb, &wb, acc, res, within, budget, stop)
-                                .map(|t| (t, None))
-                        }
+                    .answer(ask, budget, stop, |budget| {
+                        let (gaps, sampled) = match route {
+                            Route::Read(gaps) => (gaps, sampled),
+                            Route::Sampled => ([Length::ZERO; 2], true),
+                            Route::Proved => ([Length::ZERO; 2], false),
+                        };
+                        general::intersect_crossing(
+                            na, &wa, nb, &wb, acc, gaps, &crossings, res, within, sampled, budget,
+                            stop,
+                        )
                     })
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
                 out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
