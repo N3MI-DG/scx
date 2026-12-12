@@ -586,7 +586,9 @@ fn selected(
     // least angle bounds the strip's width there. A face whose area cannot be enclosed claims
     // no record: refused [`BooleanUnsupported::Unbounded`].
     let mut corner_slivers: Vec<(f64, Vec<FaceId>)> = Vec::new();
-    for t in &ff.vertex_touches {
+    // PF3444: a reading whose piece stands within the operands' own accuracies removes
+    // nothing, so it is neither recorded nor warned.
+    for t in ff.vertex_touches.iter().filter(|t| t.removes) {
         let mut faces: Vec<FaceId> = ops
             .of(t.side)
             .edge(t.edge)
