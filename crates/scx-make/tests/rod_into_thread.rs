@@ -406,6 +406,91 @@ fn a_rod_moved_up_along_the_rim_reads_its_proven_stretch() {
     }
 }
 
+/// PF3279: the rod seamed aslant ([`SEAMS`]' second) and moved back across the rim by
+/// `1e-10` (or `1e-11`, also seamed as [`SEAMS`]' first). The thread's seam helix then stands `1e-10 - 2.82 theta^2` from the moved rod wall,
+/// so it crosses the wall `3.5e-5` from the rims' corner, and the sections cut there left a
+/// sliver between the seam and the march's last piece, narrower than the zone, with no seed
+/// (refused `Nurbs AfterFoot`). The piece of the seam from the crossing to the corner lies
+/// within the wall's coincidence all the way (proved by enclosure), so the crossing is the
+/// corner's touch and the sliver goes, named `FeatureRemoved` (collapsed) and recorded (the
+/// piece's proved length times its reach; the rims' stretch past the corner records its own
+/// wedge, PF3006): each
+/// answer builds clean with no Full finding, at the moved rod's volume (the pin's union
+/// `8.71815590921153`, rod less thread `0.03290403625288497`, thread less rod
+/// `8.215501084637156` at `-1e-10`). Moved forward by `1e-10` the crescent holds no seam, and
+/// nothing is removed.
+#[test]
+fn a_rod_seamed_aslant_moved_back_reads_the_seams_crossing_as_the_corner() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    for (k, dx) in [(1, -1e-10), (1, -1e-11), (0, -1e-11), (1, 1e-10)] {
+        let common = overlap_at([dx, 0.0]);
+        for (op, a_is_thread, truth) in [
+            (BooleanOp::Union, true, thread + rod - common),
+            (BooleanOp::Union, false, thread + rod - common),
+            (BooleanOp::Subtract, false, rod - common),
+            (BooleanOp::Subtract, true, thread - common),
+        ] {
+            let doc = Document::default();
+            let (seam, rod_x) = SEAMS[k];
+            let (wound, rodb) = bodies(doc, seam, rod_x, [dx, 0.0]);
+            let (a, b) = if a_is_thread {
+                (&wound, &rodb)
+            } else {
+                (&rodb, &wound)
+            };
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let settings = Settings::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{e:?}"));
+            let got = done.body;
+            let mut pcx = PlainCx::new();
+            let full = scx_check::check(&got, &mut pcx.cx(&doc), scx_check::Scope::Full)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            assert!(
+                full.list.is_empty(),
+                "seams {k} dx {dx} {op:?}: {:?}",
+                full.list
+            );
+            let v = volume(&got);
+            assert!(
+                (v - truth).abs() <= 1e-9,
+                "seams {k} dx {dx} {op:?} thread first {a_is_thread}: {v} vs {truth}"
+            );
+            let collapsed = done
+                .report
+                .warnings
+                .iter()
+                .filter(|w| {
+                    w.kind
+                        == WarningKind::FeatureRemoved {
+                            how: Removal::Collapsed,
+                        }
+                })
+                .count();
+            // the sliver along the seam's piece is this reading's record; the rims' stretch
+            // past the corner records its own wedge (PF3006, opened or closed)
+            let removed = got.removed();
+            let slivers: Vec<_> = removed
+                .iter()
+                .filter(|r| r.how == Removal::Collapsed)
+                .collect();
+            if dx < 0.0 {
+                assert!(collapsed > 0, "seams {k} dx {dx} {op:?}: no sliver named");
+                assert!(
+                    slivers.len() == 1 && slivers[0].area > 0.0 && slivers[0].area < 1e-9,
+                    "seams {k} dx {dx} {op:?}: {removed:?}"
+                );
+            } else {
+                assert!(
+                    collapsed == 0 && slivers.is_empty(),
+                    "seams {k} dx {dx} {op:?}: {removed:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The rod's and the thread's common volume by quadrature, apart from the kernel: for each
 /// `(x, z)` the rod holds `y` within `sqrt(0.16 - (x - 5.5)^2)` of `0.5`, the thread (the
 /// point turned back by its angle `t = atan2(-z, x)` about the y axis, risen `t / pi` at

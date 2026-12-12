@@ -368,6 +368,10 @@ pub(crate) struct FaceFace {
     /// merged point no pair's touch names ([`edge_touches`], PF3336): for the build alone to
     /// hold as a lone vertex in that face where both sides keep a piece there.
     pub(crate) edge_touches: Vec<Touch>,
+    /// The crossings of an edge with a face stage 2 read as an end vertex's touch and left
+    /// out (PF3279, [`crate::points::face_touch_of_vertex`]): the sliver each would have cut
+    /// is removed, recorded by the build.
+    pub(crate) vertex_touches: Vec<crate::points::VertexTouch>,
 }
 
 impl FaceFace {
@@ -4051,7 +4055,10 @@ fn pairs(
     let touched = &found.touched;
     let mut ix = Index::of(ops, touched, &found.points);
     let res = ops.a.resolution();
-    let mut out = FaceFace::default();
+    let mut out = FaceFace {
+        vertex_touches: found.touches.clone(),
+        ..FaceFace::default()
+    };
     let mut beside = Vec::new();
     let mut off = Vec::new();
     let mut fresh = Vec::new();

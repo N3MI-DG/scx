@@ -577,6 +577,42 @@ fn selected(
         }
         lenses.push((lens, named));
     }
+    // PF3279: each crossing stage 2 read as an end vertex's touch, with the pieces of its
+    // edge's faces whose uv boxes hold it (every piece of those faces where none does), read
+    // before the selection removes them.
+    let mut corner_slivers: Vec<(crate::points::VertexTouch, Vec<FaceId>)> = Vec::new();
+    for t in &ff.vertex_touches {
+        let mut faces: Vec<FaceId> = ops
+            .of(t.side)
+            .edge(t.edge)
+            .map_or_default(|e| e.fins().map(|f| f.face).collect());
+        faces.sort_unstable();
+        faces.dedup();
+        let mut named = Vec::new();
+        for of in faces {
+            let Some(face) = ops.of(t.side).face(of) else {
+                continue;
+            };
+            let (uv, _, _) = crate::geom::surface_foot(face, t.side, t.at, budget, stop)?;
+            let pieces = m.pieces.get(&(t.side, of)).map_or(&[][..], Vec::as_slice);
+            let holding: Vec<FaceId> = pieces
+                .iter()
+                .copied()
+                .filter(|&p| {
+                    m.draft
+                        .face(p)
+                        .and_then(scx_brep::Face::uv_box)
+                        .is_some_and(|b| b.contains_point(uv, 0.0))
+                })
+                .collect();
+            named.extend(if holding.is_empty() {
+                pieces.to_vec()
+            } else {
+                holding
+            });
+        }
+        corner_slivers.push((*t, named));
+    }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
     // PF2784: each piece on a face of the other side (a coincident pair's) the selection
@@ -982,6 +1018,30 @@ fn selected(
             how,
             area: strip.area,
             bound: strip.area * ops.a.resolution().zone().mm(),
+        });
+    }
+    // PF3279 (route (A) of the coordinator's 12-12 ruling): the sliver between an edge and
+    // the section, cut where the edge crosses the other side's face within that face's
+    // coincidence of its end vertex all the way, is gone with the crossing, read as the
+    // vertex. Its pieces are named and the result records the sliver: every point of it
+    // lies between the piece of the edge and the face, within the reach the piece was proved
+    // within, so its area is at most the piece's proved length times that reach (an upper
+    // bound, not an estimate), with the bound area x zone (Brett's 12-12 sub-resolution
+    // ruling). The crescent's run along the rim past the piece lies within the zone of the
+    // rim, read by the rims' stretch as the unmoved touch's is (main's reading, not this
+    // removal), and is not recorded here.
+    for (t, named) in corner_slivers {
+        let area = t.length * t.reach;
+        warnings.extend(named.into_iter().map(|p| Warning {
+            entity: Entity::Face(p),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Collapsed,
+            },
+        }));
+        m.draft.note_removed(Removed {
+            how: Removal::Collapsed,
+            area,
+            bound: area * ops.a.resolution().zone().mm(),
         });
     }
     let keeps = |faces: [FaceId; 2]| {

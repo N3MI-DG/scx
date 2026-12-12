@@ -386,6 +386,129 @@ pub(crate) fn touch_of_vertex(
     Ok(false)
 }
 
+/// A crossing of an edge with a face that is the touch an end vertex of the edge already
+/// makes on that face ([`face_touch_of_vertex`]): the contact left out, and what it read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct VertexTouch {
+    /// The side of the edge and its vertex.
+    pub(crate) side: Side,
+    /// The edge.
+    pub(crate) edge: EdgeId,
+    /// The vertex the crossing is read as.
+    pub(crate) vertex: VertexId,
+    /// The other side's face.
+    pub(crate) face: FaceId,
+    /// The crossing's point, as found.
+    pub(crate) at: Point3,
+    /// The reach the piece of the edge from the crossing to the vertex was proved within.
+    pub(crate) reach: f64,
+    /// A proved upper bound on the piece's length ([`Curve::length_bracket`]'s upper end;
+    /// infinite where the bracket is not found).
+    pub(crate) length: f64,
+}
+
+/// PF3279, route (A) of the coordinator's 12-12 ruling: the vertex of `side` that the crossing
+/// `c` of `side`'s edge with the other side's face is the touch of, if any. `c` holds an edge
+/// `g` of `side` at `tg` (inside it, not read as an end by [`own_end`]) and a face `f` of the
+/// other side; it is that vertex's touch when an end `v` of `g` is a corner where the two
+/// operands' rims meet (another contact holds `v` on an edge or vertex of `f`'s boundary), and
+/// the piece of `g` from `tg` to `v` is proved within `c`'s reach of `f`'s surface the whole
+/// way ([`piece_near`], an enclosure, not samples). The edge then lies in the face from the
+/// corner through the point within their coincidence, and the section of the two faces ends at
+/// that corner, so the point is no crossing of theirs, only a place along that stretch, as
+/// [`touch_of_vertex`] reads for two edges: a second point there would cut a sliver no body
+/// holds (12-12 sub-resolution ruling). A vertex held on `f`'s inside only is no corner of the
+/// section: the section crosses the rim at the crossing itself, wherever the vertex lies (a
+/// screw a few zones off its hole: the hole's rim crosses the shank's wall `1.5e-5` from the
+/// rim's seam vertex, which lies within the wall's coincidence, and the crescent ends at the
+/// crossing). That reading, not the edge's angle to the face, separates the two (the
+/// coordinator's 12-12 route A criterion (2)). The rod moved `-1e-10` across the
+/// thread's rim with the thread seamed at the touch: the seam helix stands `1e-10 - 2.82
+/// theta^2` from the moved rod wall, so it crosses the wall `3.5e-5` from the corner, the
+/// crescent between the seam and the section narrower than the zone. The reach is the
+/// contact's own (recorded accuracies); nothing is widened. `held_vertices` holds each
+/// vertex some contact has as a member.
+///
+/// perf: per crossing of an edge inside it with a face, a set lookup per end; where an end
+/// is held, a scan of the contacts and the piece's proof (two surface feet and a length bound,
+/// more per halving).
+pub(crate) fn face_touch_of_vertex(
+    ops: Operands<'_>,
+    touched: &Touched,
+    contacts: &[Contact],
+    held_vertices: &BTreeSet<(Side, VertexId)>,
+    c: &Contact,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<VertexTouch>, BooleanError> {
+    if c.tangent {
+        return Ok(None);
+    }
+    for side in Side::BOTH {
+        let other = side.other();
+        let (On::Edge { edge: g, t: tg }, On::Face { face: f, .. }) =
+            (member(c, side).on, member(c, other).on)
+        else {
+            continue;
+        };
+        if own_end(ops, side, c).is_some() {
+            continue;
+        }
+        let (Some(ge), Some(face), Some(parts)) = (
+            ops.of(side).edge(g),
+            ops.of(other).face(f),
+            touched.parts(other, f),
+        ) else {
+            continue;
+        };
+        let EdgeShape::Curve {
+            curve: gc,
+            interval: gi,
+        } = ge.shape()
+        else {
+            continue;
+        };
+        for (v, tv) in ge.ends().into_iter().zip([gi.min(), gi.max()]) {
+            let held = held_vertices.contains(&(side, v))
+                && contacts.iter().any(|k| {
+                    !core::ptr::eq(k, c)
+                        && matches!(member(k, side).on, On::Vertex(w) if w == v)
+                        && match member(k, other).on {
+                            // on the face's inside only: no corner of the section
+                            On::Face { .. } => false,
+                            On::Edge { edge, .. } => parts.edges.contains(&edge),
+                            On::Vertex(u) => parts.vertices.contains(&u),
+                        }
+                });
+            if !held {
+                continue;
+            }
+            let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
+                Ok(surface_foot(face, other, p, budget, stop)?.2)
+            };
+            if piece_near(gc, (tg, tv), c.reach, &near, budget).map_err(|x| match x {
+                PieceError::Boolean(b) => b,
+                PieceError::Curve(x) => curve_error(x, g, side),
+            })? {
+                // the bracket's width is the reach: any upper end bounds the piece
+                let length = Extent1d::new(tg.min(tv), tg.max(tv))
+                    .and_then(|r| gc.length_bracket(r, c.reach).ok())
+                    .map_or(f64::INFINITY, |b| b.upper);
+                return Ok(Some(VertexTouch {
+                    side,
+                    edge: g,
+                    vertex: v,
+                    face: f,
+                    at: member(c, side).point,
+                    reach: c.reach,
+                    length,
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// An enclosure of the squared sine of the angle between `g`'s direction at `tg` (from
 /// `approach` at a knot) and `e`'s over every parameter of `e` within `reach` of `te` along it
 /// (by `e`'s speed at `te`: the stretch a foot on `e` is placed within many times over).
