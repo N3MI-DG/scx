@@ -93319,6 +93319,127 @@ profile, hell-f20-3's figure on the same code). Pin load-only runs spread 6.81-7
 
 retries: none (no code). slow-downs: none (no code). sampled: none. solidcore bugs: none.
 pin-shape: none. Tests: 1 added (runs), 2 ignored under PF3165; none removed.
+## PF3037 + PF3030 as built (12-06, blend-pick-1)
+
+**PF3037: the fit past both faces.** An L bracket's inside bend (both inside faces 35 long)
+rounded 36 was refused `Unrolled { why: OffFace }` naming nothing: `blend_turned` sized only the
+edges whose rail rolls over a smooth edge (`FitScope::Rolled`, the pin's
+`refuse_rollover_past_its_fit`, #16016), and here the ball rolls on the wall's sharp top edge
+(`on_edge::roll`). The pin refuses it `TooLarge { 34.99, RailLeavesFace }`, its
+`note_fit_on_its_faces` of every edge. The scope is now `FitScope::OffKept`: the rolled edges'
+least where some asked edge rolls over (as before), else every edge's (`faces_fit` keeps both
+leasts in one pass; `edge_bound` reports whether the edge rolled). The bracket now names 34.99
+(the pin's figure: the faces' 35 less the pin's fit margin, 1000 of the edge's accuracies), and a
+round of 34.99 builds Full-clean; 35 itself builds (the truth's largest). The stepped bar's
+concave 8 (WR-631, `rails_off_faces`) now names 2.99, the pin's figure read 12-12 (its test doc
+said `ConcaveOverflow`; the current pin says `TooLarge 2.99 RailLeavesFace`).
+
+**PF3030: the notched pin.** The rim and the notch's three edges rounded 0.05 failed
+`CornerSolve { Trim }` at the notch's inner corner: Auto chose the swept turn there (convex
+rounds, concave upright), and the rim round's mitre at the side edge's far end crosses the side
+round's rail on the top 0.0600 back from the rim, past the 0.0564 edge's other end, so the swept
+section's trim had no rail left. `short_round` bounds the far corner's reach by the radius, true
+for a square line beside it, not for the rim's curved rail. The pin builds it because its Auto
+falls back to the mitre after the swept build fails (`blend_impl_in`, "a round shorter than its
+radius between a swept turn and a mitre"); scx decides that up front:
+`corner::swept::mitred_past` reads the far mitre's crossing on the shared plane in closed form
+(the rails `r tan(beta / 2)` in from their edges; a line and a line or a circle about the
+plane's normal, both rounds of one bend, the far end holding exactly one other round on that
+face) and refuses the swept turn `ShortRound` where it lies at or before the turn's section
+(within the approximation tolerance). For a square line it reduces to `short_round`'s rule.
+Every corner is then mitred: 14 faces, as the pin; removed 0.0017080 (pin 0.0017062, the closed
+form's 0.0017122 within its 1 %), Full-clean, bit-identical to every turn mitred.
+
+**Tests.** Un-ignored `sc::b5::rounds::a_small_round_on_a_long_pin_is_not_refused_as_crossed`
+and `sc_sides::an_l_bracket_inside_bend_past_both_faces_names_the_radius_that_fits` (now 34.99 and
+a round of it builds). New `sc::b5::rounds::a_notch_side_shorter_than_the_rims_reach_is_mitred_by_auto`.
+Re-expected (not removed): `edge_contact::an_l_bracket_past_both_faces_is_refused` (Unrolled
+OffFace -> TooLarge 34.99) and `rails_off_faces::a_concave_round_past_both_rims_is_refused`
+(Unrolled OffFace on the wall -> TooLarge 2.99), both the pin's answers; the helper
+`face_on_plane_x` they used went with the old expectation.
+
+**Cost** (instructions:u, op alone, one core, best of 3; scx test profile with debug
+assertions off, the pin's probe release; one host): the bracket at 36 (refused both sides):
+main 2.18 M, branch 10.52 M (4.8x main: the faces' fit is now read to name the size), pin
+176.2 M. The notched pin (main refused at the corner, 126.8 M): branch builds in 513.8 M, pin
+7163.5 M (0.07x). `mitred_past` adds a closed-form read per swept-classified round (not
+measured alone).
+
+Check lines: sampled: none new (the faces' fit is the existing `FIT_BASIS` sampled fit).
+retries: none (the scope and the swept refusal are decided before any build). slow-downs: the
+bracket's refusal 2.18 M -> 10.52 M (named fit); `mitred_past` per swept turn, not measured.
+pin-shape: none.
+solidcore bugs: none.
+
+## PF3037 + PF3030 review fixes as built (12-06, blend-pick-2)
+
+pick-review-1 (FIX narrow) on blend-pick-1's slice.
+
+**`faces_fit` under `FitScope::OffKept` sizes lazily.** blend-pick-1's `edge_bound` ran
+`largest_size_on_its_faces` for every asked edge and kept two leasts, so with rolled and
+non-rolled edges mixed every non-rolled edge's search was wasted (the answer is the rolled
+edges' least, main's). Now `edge_sizing` reads an edge up to the search (`EdgeSizing`: the ball
+on the faces it rolls on, the kind, the rolled sides) and `EdgeSizing::fit` runs the search.
+Under `OffKept` an edge that does not roll is remembered unsized; only if no asked edge rolled
+are the remembered edges sized. On the rolled path the searches are main's again; on the
+no-roll path (the bracket, the stepped bar) the work is blend-pick-1's, with no second read of
+the ball. One `LeastFit`, no second least.
+
+**`mitred_past`: the far corner must be a mitre, and no bare constant.** (a) `classify` is split:
+`turn` holds the turn's own refusals (up to the rounds' far ends) and returns the shared face
+and radius; `classify` adds the far-end checks (`short_round`, `mitred_past`). `mitred_past`
+now returns `None` where the far vertex's corner is itself a swept turn (`sweeps`: `turn` and
+`short_round` pass it), whose trim stays on its own section; `sweeps` does not read that
+corner's far ends, so the check does not recurse. A far corner asked Mitre per edge that would
+otherwise sweep is read as a swept turn there (`classify` has only the `auto` flag, not the
+per-edge rules): that errs toward main's answer, never a wrong build. (b) The line case's
+`k.abs() > 1e-12` (k = d . mo) is now `k.abs() * length > tol`: the rails are read to within
+the approximation tolerance, so the crossing is placed to within `tol / |k|` along the edge;
+rails parallel within the tolerance over the edge's length have no crossing on it that the
+reading decides (the same form as `classify`'s square-within-tol-over-radius). A collinear
+far round (a split edge) now never reads a crossing out of rounding.
+
+**Tests.** New `run_out::a_rolled_rail_among_plain_rounds_names_its_own_fit` (the PF1143
+prism's rolled left bottom edge asked with two edges that do not roll: the refusal names the
+rolled edge's 1.8359 alone). Nothing removed. The existing PF3037/PF3030 tests pass unchanged.
+
+**Cost** (instructions:u, op alone, best of 3 on one P-core, scx test profile with debug
+assertions off, one host; main = main's scx-blend src, branch = blend-pick-1's tip):
+| case | main | blend-pick-1 | this |
+|---|---|---|---|
+| L bracket at 36 (refused; no edge rolls) | 2.00 M | 12.13 M | 12.13 M |
+| stepped bar concave 8 (refused; no edge rolls) | 2.00 M | 11.32 M | 11.32 M |
+| arm and boss at 38 (refused; the one edge rolls) | 62.31 M | 62.30 M | 62.30 M |
+| arm and boss at 38 + two edges at 1 (refused; mixed) | 92.42 M | 94.67 M | 92.41 M |
+| notched pin r 0.05 (main refused, built here) | 120.0 M | 490.28 M | 490.28 M |
+The mixed refusal is back to main's cost (the wasted searches were 2.26 M, 2.4 %); `sweeps`
+adds nothing measurable on the notched pin. The no-roll refusals keep blend-pick-1's cost
+(they name the fit now; pin 176.2 M on the bracket). Pin on the notched pin: 7163.5 M
+(blend-pick-1's figure).
+
+**Fillets count files re-blessed** (separate commit): 22 stale lines on main, all equal or better (three unsupported -> built where the pin refuses, 20176 #8 failed -> built, eighteen lose their sampled tag); none moved by this row.
+
+Check lines: sampled: none. retries: none. slow-downs: none new (the no-roll refusals' named
+fit as declared in blend-pick-1's section). pin-shape: none. solidcore bugs: none.
+## PF3322 as built (12-06, iso-g2-tag-1): the G2 iso fill owes Owed::IsoOrderJump
+
+- **Why.** The general fill (`Fill::Iso`, PF1848) reads `jumps[2]` (the normal curvature across
+  each seam) at its stations from order 2, and holds nothing past the tangent planes to a proof.
+  PF3029 tagged only G3 and G4 (`past_g2`); a G2 iso hole (a crown, or points it holds) read
+  the same figure with no tag, against the record-sampled-fallbacks rule.
+- **Change.** `scx_repair::patch_loop`'s iso branch puts `Owed::IsoOrderJump` on `Placed::owed`
+  when `continuity.order() >= 2` (was `> 2`). `Hole::iso` was already carried at every
+  `Fill::Iso` hole. G0 and G1 iso holes read no order-k jump and owe nothing. The G2 matched
+  patch (`Fill::Matched`) owes nothing here (its own tag is `MatchedFill`).
+- **Docs.** `Continuity::G2` (scx-repair, scx-surfacing), `Hole::iso`, the module notes and
+  `cert/owed/IsoOrderJump.md` now say G2 to G4 (G2: `jumps[2]` only). docs/05 regenerated.
+- **Tests.** `iso_through` (scx-surfacing `tests/fill.rs`) now asserts `Hole::iso` and the tag:
+  G2 (box top through its guide, cylinder end in a ring) owes `IsoOrderJump` with finite
+  `jumps[2]` and zero past it; G0 callers owe nothing and read no jump.
+- sampled: `Owed::IsoOrderJump` at `patch_loop`'s iso branch now also on G2 iso fills (the two
+  PF1848 G2 cases land on it); no proof tried (the seam enclosure is PF3029's open slice).
+  retries: none. slow-downs: none (one tag on G2 iso holes); not measured. solidcore bugs:
+  none. pin-shape: none.
 
 ## PF3315 as built (12-06, fit-name-2): a face too tight for the ball names its fit only where it builds
 
@@ -93422,3 +93543,88 @@ counterpart of scx-check's loops pass (the op is unchanged), so no pin figure.
 
 retries: none. slow-downs: the arm read per joint piece pair, +0.8-0.9% of the check on the 2-zone
 cavities, under 0.02% elsewhere measured. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3006 (wedge-open-3) as built (12-06), WIP: a rim range its pcurves prove within the coincidence is a stretch
+
+**Change.** `scx_ssi` `rims::Work::one_stretch` no longer drops a long side range whose ends' distances from the
+other patch differ by more than 100x (the pin's `size_ratio` in `find_boundary_start_points_under`, p3.rs, ported as
+`is_even`, with scx's `leaves_tangent` exception). Every stretch kept already has a pcurve on each patch whose
+certified gap (`pcurve_edge_gap`, `Work::reach`) is within the coincidence at every parameter: that is the proof the
+whole range, ends included, lies on the other patch, so the ratio is not read (coordinator ruling 12-12 "PF3006";
+docs/12 `solidcore-ratio-drops-proven-stretch`). `is_even` and `leaves_tangent` are removed. The ranged search's own
+flag cannot carry the proof here: on the band's pairs (cylinder image against the screw net) its Overlap is the
+sampled `coincident_drop` answer (flag true, `Owed::CoincidentRange`).
+
+**Band** (wedge-open-2's 144 cases: |d| 1e-7, 1e-6, 3e-6, both signs, x and y, SEAMS[0..3], u/rt/tr; test profile;
+B clean / Bd built with findings / R refused). Main 0ac6962282 vs branch:
+
+| band | axis | main | branch |
+|---|---|---|---|
+| 1e-7 | x | 0/8/16 | 0/3/21 |
+| 1e-7 | y | 15/0/9 | 24/0/0 |
+| 1e-6..3e-6 | x | 0/30/18 | 0/15/33 |
+| 1e-6..3e-6 | y | 2/13/33 | 4/5/39 |
+
+Per case: R->B 11 (y+1e-7 seams 0, 1, 3, all ops; y-1e-6 seam 1 tr/u), B->B 17, R->Bd 1, Bd->Bd 22, R->R 64, **Bd->R 29**
+(x +-1e-7..3e-6 and y-3e-6 bodies that built with Full findings or uv violations now refuse `SsiPair Unresolved`).
+No clean build is lost. rod-rim-2's 160-case census (dx 0..1e-7, SEAMS[0..3], 4 ops): k0 dx 1e-9 refused -> clean (4);
+no clean build lost; Bd -> R 15 (k0 dx 1e-7, 1e-8; k3 dx 1e-10 (with uv violations), 1e-7, 1e-8). The y+-1e-7
+clean bodies read 1.15e-10..1.18e-10 under the moved quadrature: the wedge between rim and section, dropped by
+reading the rim as the section, with no `Brep::removed` record yet (see Left).
+
+**Why the new refusals** (trace, seam 0 y+1e-6, and x+1e-7): `rims` now gives the two stretches of the rod's end rim
+(cut at x = 5.9), `rim_stretch` finds the touch, and the along reading (`Pair::answer`) marches from four starts
+(the section crossing the rod's seam at z = -1.73e-5 = -17|d|, and two on the far caps). The march stalls
+(`Stalled` at (5.9, 0.5000003, -5.0e-6), step 4.9e-7) as the wedge's section runs up into the touch at x = 5.9,
+where the walls are tangent; `along_exit` (PF3008) does not take it (the section stands up to 1.7e-5 from the rim,
+past `NEAR`). This is wedge-open-1/2's step 2: end the wedge's section at the touch side and take the stretch as
+the section there, recording the dropped strip as removed.
+
+**Left (PF3006 not done):** (1) the wedge opening in the along reading (end the section where it enters the
+stretch's coincidence strip, read by wall separation, not point distance); (2) a `Brep::removed` record + warning for
+the dropped wedge (area = rim length x along-wall width, bound area x zone) on every body that drops one, including
+the y+-1e-7 clean ones above; (3) the 29 + 15 Bd -> R cases, which (1) should turn into builds.
+
+Tests: `rod_into_thread::a_rod_moved_up_along_the_rim_reads_its_proven_stretch` (y+1e-7, SEAMS 0, 1, 3, u/rt/tr: clean,
+Full empty, volume within 1e-9). Removed: the four `is_even` assertions in `scx-ssi` `general::tests::rims::the_limits_of_a_stretch`
+(they proved the pin's ratio limits 100x / EFF_ZERO floor; the rule is gone on purpose).
+sampled: none new (stretches stay under their existing tags). solidcore bugs: `solidcore-ratio-drops-proven-stretch`
+(differs on purpose). pin-shape: none. retries: none. slow-downs: uneven ranges now go on to the pcurve fit and its
+gap (were dropped after two feet); not measured in instructions (wall time on the band's y-1e-7 cases, clean on both,
+is lower on the branch, 430-660 ms vs 600-880 ms, test profile, 6-way parallel).
+Ledger: p3.rs `find_boundary_start_points_under` stays as it is (the size_ratio line is a recorded difference).
+
+## PF3006 (wedge-open-4) slice 1 as built (12-06): the wedge a rim stretch stands in for is recorded removed
+
+**Change.** `scx_ssi` `general::rim_curves::Pair::strip`: for each crossing stretch the along reading answers with
+(the side taken as the curve), the sliver between the side and the surfaces' true crossing beside it is measured
+at the touch reading's 65 stations: the side's normal distance `d` from the other surface over the rate the walls
+close across the side (the other normal along the own patch's cross-side derivative), at most the patch's span
+there. Where any station stands off by more than the rounding of that distance's own computation
+(`gamma(8) x (|p| + |q|)`; the rim reading has no exact-coincidence test to reuse and no other threshold is taken,
+coordinator 12-12; without it the touch station reads rounding over rounding, the whole patch), the answer carries a `Strip` (new
+`Traced::strips`: area = chord length x widest station, a uv on each surface). `scx_boolean` carries them per face
+pair (`FaceFace::strips`) and the build records each as `Brep::removed` (Opened, or Closed in a union, as a mouth's),
+bound = area x zone, with `FeatureRemoved` on the kept pieces beside it; the pair owes the new
+`Owed::RimStripWidth` (192; sampled stations, first order, no pin twin).
+
+**Numbers** (rod moved `y + 1e-7`, seams 0, 1, 3, all ops): d at the rim `1.0e-7`, width `1.855e-6` (= `|d| / 0.058`,
+wedge-open-1's prediction) away from the touch. At the touch station the walls close at no rate (tangent) while the
+rim still stands `~1e-12` off, so the first-order width there is the cap, the face's span: the record reads area
+`1.88` (the side's length x span 1), bound `1.9e-5`: a true upper bound, loose by about 1e8. Open (for a ruling): a
+second-order width at a tangent station (`2d / (rate + sqrt(rate^2 + 2 kappa d))` with a certified relative curvature),
+which would bring it to about `4.7e-11`. The wedge itself is about
+`d^2 L / (2 alpha) = 2e-13`. **The `1.15e-10` the y+-1e-7 bodies read over the moved quadrature is not the wedge:** the
+rod not moved at all (dx = 0, census k0) reads `1.158e-10` too; it is the kernel-vs-quadrature baseline of this
+pair. The unmoved rod (rims `1.8e-15` apart, under the rounding `~1e-14`) records nothing.
+
+**Cost** (instructions:u, whole test program run of one test, one pinned core, test profile, best of 3, base eca22d85a vs
+head): unmoved union `7.905e9 -> 7.907e9` (+0.02%), y+1e-7 test (9 ops) `1.00908e11 -> 1.00937e11` (+0.03%),
+x-moves test `1.64583e11 -> 1.64627e11` (+0.03%). Pin not measured on these (time box).
+
+Tests: `rod_into_thread::a_rod_moved_up_along_the_rim_reads_its_proven_stretch` now also asserts the removed record
+(how, bound in `[2e-13, 1e-4]`) and a `FeatureRemoved` warning; `a_rod_run_into_a_threads_first_part_unites` asserts
+no record. None removed. retries: none. slow-downs: 65 stations per crossing stretch in the along reading (a normal,
+a point and a first jet each), measured above. sampled: rim_curves.rs `Pair::strip` / faceface.rs, `Owed::RimStripWidth`,
+lands on every crossing rim stretch standing off its wall at all (y+-1e-7 band, PF3007's x moves); proof owed: an enclosure of the signed separation across the side. pin-shape: none.
+solidcore bugs: none (the pin keeps no removed record). Not yet: the wedge opening at larger moves (slice 2).
