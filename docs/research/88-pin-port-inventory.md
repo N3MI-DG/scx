@@ -102305,3 +102305,65 @@ pin-shape: none. solidcore bugs: none new.
 - retries: none. sampled: none. slow-downs: one atan2 per arc of a dropped plane piece (`// perf:`
   at `plane_off`); costs above. solidcore bugs: none new (the pin's pin-first `Status(1001)` is its
   refusal, not a wrong body). pin-shape: none.
+
+## PF3261/PF3262 cap-band-6 as built (12-06): review fixes (cap-review-3) and PF3331
+
+- **F1, a turned cap's disc.** `guard::pair_depth` bounded a coincident plane pair over the image
+  of each face's uv box, which over-covers a disc by up to 2^(1/2) off its axes: the cap of d +2.9e-6,
+  t 1e-4 (a 9.9e-6 lump) turned 0.7 rad about its axis read 1.28e-5 deep and the intersection refused
+  `ThinnerThanResolution` both orders (unturned: empty + warning). Two planes are now read by the
+  face's boundary, `guard::plane_heights` (lines at their ends, arcs at their ends and the circle's
+  highest and lowest points; exact, with rounding), one-sided where the pair has a side; `plane_off`
+  shares it. The uv box stays only for a boundary with other curves. The turned and the tilted (axis
+  0.6 rad from x) caps now answer empty + warning as the unturned one.
+- **F2 and PF3331, the lens past the band.** Where the cap's rim stands past the resolution beyond
+  the band's far end (d +3.05e-6: 1.005e-5 at its highest; +3.2e-6; +5e-6), the pin's wall keeps a lens
+  between the rim and the block face's trace (an ellipse in the face's plane), joining the band-end
+  vertices. `imprint::next` ordered the two by their end jets (`lens_touch`: the curvatures read a
+  touch that crosses back), put the trace outside the rim, and the walk failed: `Defect(Trace)` in
+  every operation, frame and order (main: built some, `Defect(Loops)` / `Defect(Build)` /
+  `LooseSection` the rest). Ruled (PF3331): where two half-edges join the same two vertices along two
+  edges and one is proved wholly off the plane of the other's circle or ellipse, past rounding, and
+  reaching past the zone there (`Build::lens_apart`; the rim's ends lie on the band-end lines, 4e-14
+  under the zone, its middle past it), they cannot meet between their ends, so the lens's side is read
+  at the two curves' middles: where a candidate ties with the way back, and where two candidates tie.
+  Decided up front from the edges, no retry. Not built on line-join-13's lens rule (not on main).
+- **Results** (block 4 x 4 x 1, pin R 0.07 H 0.14, t 1e-4; frames unturned, spin 0.7, az 0.6; both
+  orders): every I, S and U builds one solid, Full clean, the same in all three frames. d +3.05e-6:
+  I 5.466e-11, S block 16 - I, S pin pin - I, U 16.002155085620 (pin U 16.002155085609, I empty,
+  S block 16, pin-first `Status(1001)`). d +3.2e-6: I 4.455e-10, U 16.002155083311 (pin 16.002155083300).
+  d +5e-6: I 1.4575e-8, U 16.002155055602 (pin 16.002155055591). The intersection is the cap's part
+  past the band; the band's own part (one place with the face, option C) is not in it, so I stands
+  up to the band's area times the resolution under the closed-form lump (5.27e-8, 5.45e-8, 7.81e-8;
+  main built 5.4529e-8 at d +3.2e-6). That is the band's design; flagged for the coordinator.
+- **Costs** (op-only instructions:u, best of 3, taskset one core, release test binaries, one host;
+  main bb86929ce3 / branch / pin ba1011fe0d):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | d +2.9e-6 spin 0.7 I bp | 21,003,975 (built) | 10,538,043 (empty) | n/a (probe has no turned frame) |
+  | d +2.9e-6 spin 0.7 I pb | 20,966,238 (built) | 10,299,244 (empty) | n/a |
+  | d +2.9e-6 I bp | 9,338,276 | 9,340,086 | 64,454,873 |
+  | d +3.05e-6 S pb | 21,193,715 | 17,223,560 | 1,008,893,816 (Status 1001) |
+  | d +3.05e-6 S bp | 18,583,853 (Defect) | 15,417,837 | 77,792,493 |
+  | d +3.2e-6 I bp | 15,063,722 | 13,900,377 | 73,269,825 |
+  | d +3.2e-6 I pb | 15,708,608 | 13,854,215 | 994,082,054 (Status 1001) |
+  | d +3.2e-6 S bp | 15,209,894 | 14,054,492 | 78,308,821 |
+  | d +3.2e-6 S pb | 15,972,522 | 14,421,281 | 1,022,606,905 (Status 1001) |
+  | d +5e-6 I bp | 2,601,600 (LooseSection) | 13,237,685 | 54,019,508 |
+  | d +5e-6 S bp | 2,602,258 (LooseSection) | 13,394,673 | 59,960,223 |
+  | d +5e-6 U bp | 2,601,766 (LooseSection) | 13,707,804 | 75,027,973 |
+  | t 1.4286e-4 I bp | 11,963,861 | 13,393,474 | 28,902,279 |
+  | d -3e-6 I bp | 14,524,008 | 4,144,410 | 30,715,358 |
+
+  Every built case under 0.5x the pin; no case refused on main that now costs more and still refuses.
+- **Tests.** `near_touch_tilt::a_turned_cap_band_intersection_under_the_resolution_is_gone` (F1,
+  three frames, both orders, `x::gone`) and `a_cap_band_lens_past_the_resolution_builds` (F2/PF3331:
+  d +3.05e-6, +3.2e-6, +5e-6, three frames: I both orders equal and within the band's slack of the
+  lump, S = operand - I exactly, U within the slack of the sum less I, all Full clean). `next_tests`
+  passes the new reader. No pin test (none for the band). Removed: none. Whole scx-boolean program
+  passes (1183).
+- retries: none. sampled: none. slow-downs: one boundary walk per planar face of a coincident plane
+  pair (`// perf:` at `pair_depth`), two closed-form height reads per tied lens at a vertex (`// perf:`
+  at `lens_apart`); costs above. solidcore bugs: none new (the pin answers I empty and S block 16
+  past the band, its pin-first `Status(1001)` a refusal). pin-shape: none.
