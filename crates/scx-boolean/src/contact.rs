@@ -1858,7 +1858,7 @@ fn in_band_of(
                     point,
                     Length::from_mm(tol),
                     // The faces read as stage 4 reads them (`geom::rims`).
-                    crate::geom::rims([own, other]),
+                    crate::geom::rims([own, other], body.resolution()),
                 )
             })
         })

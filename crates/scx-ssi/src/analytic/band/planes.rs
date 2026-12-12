@@ -79,6 +79,16 @@ impl Band {
         if !(plane_within(k, se, plane, pe) || plane_within(plane, pe, k, se)) {
             return None;
         }
+        // The faces by their regions where the caller read them (cap-review-5 FIX 1, 2): the
+        // band lies in both faces only where one face's whole region is held in the other's
+        // (a hole under the cap, or a round rim across it, leaves part of the band over no
+        // face), so elsewhere the plain crossing stands, as before this route. The uv boxes
+        // above only stand in for faces no caller read.
+        if let [Some(a), Some(b)] = [rk, rp]
+            && !(a.within || b.within)
+        {
+            return None;
+        }
         let poly = plane_polygon(k, se, plane, pe);
         let (a, b) = (n.dot(*fs.x()), n.dot(*fs.y()));
         let c = n.dot(fs.origin() - fp.origin());
@@ -181,6 +191,12 @@ impl Band {
             sides,
         })
     }
+}
+
+/// Whether the planes `a` and `b` cross under the band's angle bar (`sin phi <=`
+/// [`SMALL_ANGLE_SINE`]), as [`Band::of`] reads it first.
+pub(in crate::analytic) fn under_bar(a: &Plane, b: &Plane) -> bool {
+    a.frame().z().cross(*b.frame().z()).length() <= SMALL_ANGLE_SINE
 }
 
 /// The band of the plane `k` over `se` (the surface `s`) and `plane` over `pe` about their
@@ -497,10 +513,12 @@ mod tests {
             Some(crate::analytic::Rim {
                 heights: [-reach, reach],
                 solid_along_z: face_up,
+                within: false,
             }),
             Some(crate::analytic::Rim {
                 heights: [d - r * s, d + r * s],
                 solid_along_z: cap_up,
+                within: true,
             }),
         ])
     }
@@ -514,6 +532,23 @@ mod tests {
         let (d, t) = (8e-6, 1e-4);
         assert!(band_with(d, t, 0.1, crate::analytic::Rims::default()).is_some());
         assert!(band_with(d, t, 0.1, rims(d, t, 0.07, false, true)).is_none());
+    }
+
+    #[test]
+    fn a_band_only_where_one_face_is_held_in_the_other() {
+        // cap-review-5 FIX 1, 2: the cap of `a_band_only_about_a_crossing_in_the_shared_region_and_a_side_within_twice_the_tolerance`
+        // read by its rims: a band where the cap's region is held in the face's, none where
+        // neither face is proved held in the other (a hole under the cap, a round rim across
+        // it), whatever the boxes say.
+        let (d, t) = (5e-6, 1e-4);
+        let held = rims(d, t, 0.07, false, true);
+        assert!(band_with(d, t, 0.07, held).is_some());
+        let crate::analytic::Rims([face, cap]) = held;
+        let loose = crate::analytic::Rims([
+            face,
+            cap.map(|r| crate::analytic::Rim { within: false, ..r }),
+        ]);
+        assert!(band_with(d, t, 0.07, loose).is_none());
     }
 
     #[test]

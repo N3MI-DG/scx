@@ -535,3 +535,89 @@ fn a_cap_past_a_face_to_the_resolution_refuses_in_both_orders() {
         }
     }
 }
+
+/// The pin of [`pin_turned`] with its cap's middle over `(x, y)` rather than `(1.5, 0.07)`.
+fn pin_over(x: f64, y: f64, d: f64, t: f64, az: f64) -> Brep {
+    let (sa, ca) = fmath::sin_cos(az);
+    let z = Vec3::new(-sa * fmath::sin(t), ca * fmath::sin(t), fmath::cos(t));
+    let x0 = Vec3::new(ca, sa, 0.0);
+    let x0 = x0 - z * (x0.dot(z) / z.dot(z));
+    made::cylinder(
+        &Frame::new(Point3::new(x, y, d - H), z, x0).unwrap(),
+        Length::from_mm(R),
+        Length::from_mm(H),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// [`block`]'s 4 x 4 x 1 plate with one round hole of radius `r` about `(x, y)`.
+fn plate(x: f64, y: f64, r: f64) -> Brep {
+    let mm = Length::from_mm;
+    made::plate(
+        &frame([-2.0, -2.0, 0.0], [0.0, 0.0, 1.0]),
+        [4.0, 4.0],
+        mm(1.0),
+        &[made::Hole {
+            centre: [x + 2.0, y + 2.0],
+            radius: r,
+        }],
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// cap-review-5 FIX 1: a band is one place of two faces only where both faces are there. A
+/// plate's hole of radius 0.09 holding the whole cap (`d` 3.2e-6, `t` 1e-4): the faces share
+/// no region, so nothing is between them; the intersection is empty and names nothing (the
+/// band over the uv boxes refused `ThinnerThanResolution`). A hole of radius 0.07 under the
+/// cap's high half: the intersection is the lump over the plate, built clean (the strip
+/// integral of the cap's gap over cap and plate, 1.42127e-8; the band refused it).
+#[test]
+fn a_cap_over_a_plate_hole_is_no_band_where_the_plate_is_not() {
+    let (d, t) = (3.2e-6, 1e-4);
+    let pin = pin_at(d, t);
+    let held = plate(1.5, 0.07, 0.09);
+    for (x, y, order) in [(&held, &pin, "plate pin"), (&pin, &held, "pin plate")] {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(x, y, BooleanOp::Intersect, &mut cx)
+            .unwrap_or_else(|e| panic!("{order}: {e:?}"));
+        assert_eq!(done.body.faces().count(), 0, "{order}");
+        let (named, recorded) = removals(&done);
+        assert!(named.is_empty() && recorded.is_empty(), "{order}");
+    }
+    let half = plate(1.5, 0.0, 0.07);
+    let exact = 1.421_273_908_455_780e-8;
+    for (x, y, order) in [(&half, &pin, "plate pin"), (&pin, &half, "pin plate")] {
+        let v = built(x, y, BooleanOp::Intersect, order);
+        assert!((v - exact).abs() <= 1e-6 * exact, "{order}: {v:e}");
+    }
+}
+
+/// cap-review-5 FIX 2: a cap on a radius-2 disc face at `(1.4, 1.4)`, inside the disc's uv box
+/// but partly past its round rim (`d` 5e-6, `t` 1e-4 about an axis 0.6 rad from x): the band
+/// would run where the disc is not, so the plain crossing stands and the intersection is the
+/// lump over the disc, built clean (the strip integral, 5.65193e-8; the band answered
+/// `Defect(Trace)`).
+#[test]
+fn a_cap_across_a_disc_faces_rim_is_no_band() {
+    let mm = Length::from_mm;
+    let disc = made::cylinder(
+        &frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        mm(2.0),
+        mm(1.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let pin = pin_over(1.4, 1.4, 5e-6, 1e-4, 0.6);
+    let exact = 5.651_933_729_047_764e-8;
+    for (x, y, order) in [(&disc, &pin, "disc pin"), (&pin, &disc, "pin disc")] {
+        let v = built(x, y, BooleanOp::Intersect, order);
+        assert!((v - exact).abs() <= 1e-6 * exact, "{order}: {v:e}");
+    }
+}

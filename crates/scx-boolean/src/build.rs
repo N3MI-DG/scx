@@ -1748,7 +1748,13 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
     };
     let (s0, s1, a0, a1) = (f0.surface(), f1.surface(), f0.accuracy(), f1.accuracy());
     let coincident = |x| matches!(x, Closed::Solved(Intersection::Coincident(_)));
-    if !coincident(ops.closed_form([s0, s1], [&u0, &u1], a0, a1, crate::geom::rims([f0, f1]))?) {
+    if !coincident(ops.closed_form(
+        [s0, s1],
+        [&u0, &u1],
+        a0,
+        a1,
+        crate::geom::rims([f0, f1], ops.a.resolution()),
+    )?) {
         return Ok(false);
     }
     // Two planes: the closed form finds them one place where either face's box lies on the
@@ -1768,7 +1774,7 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
         [&u1, &u0],
         a1,
         a0,
-        crate::geom::rims([f1, f0]),
+        crate::geom::rims([f1, f0], ops.a.resolution()),
     )?))
 }
 

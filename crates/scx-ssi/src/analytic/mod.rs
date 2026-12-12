@@ -305,6 +305,18 @@ pub struct Rim {
     /// Whether the face's operand's material lies along the face's own plane's frame z
     /// (`false`: against it).
     pub solid_along_z: bool,
+    /// Whether the face's whole region (with no hole of its own), carried onto the other
+    /// face's plane, is proved to lie in the other face's region, holes included: the band
+    /// about the planes' crossing is built only where one face is held in the other, so that
+    /// it lies in both faces (cap-review-5 FIX 1, 2). `false` where not proved.
+    pub within: bool,
+}
+
+/// Whether two planes cross under the angle bar of their band ([`band::planes`]): only such
+/// a pair may have one, so a caller reads what the band needs of its faces for these alone.
+#[must_use]
+pub fn plane_band_angle(a: &Plane, b: &Plane) -> bool {
+    band::planes::under_bar(a, b)
 }
 
 /// Each surface's [`Rim`], where it is a planar face its caller read by its boundary.

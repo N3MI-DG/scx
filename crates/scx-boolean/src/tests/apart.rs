@@ -197,7 +197,7 @@ fn a_coincidence_reach_past_every_accuracy_is_refused_unbounded() {
     let [f0, f1] = [b.faces.bottom, b.faces.top].map(|f| body.face(f).unwrap());
     let [u0, u1] = [f0.uv_box().unwrap(), f1.uv_box().unwrap()];
     let huge = Accuracy::new(Length::from_mm(f64::MAX));
-    let rims = crate::geom::rims([f0, f1]);
+    let rims = crate::geom::rims([f0, f1], body.resolution());
     assert!(ops.coincidence(huge, huge).is_infinite());
     let got = ops.closed_form([f0.surface(), f1.surface()], [&u0, &u1], huge, huge, rims);
     assert_eq!(got.err(), Some(crate::imprint::unbounded()));

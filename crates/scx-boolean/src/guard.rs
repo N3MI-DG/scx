@@ -2586,7 +2586,7 @@ mod tests {
     #[test]
     fn only_readings_that_use_the_feet_distance_bound_the_height() {
         let kept = |m: Membership| m == Membership::A;
-        let lost = |kind| Reading::Lost { kind, depth: 3e-6 };
+        let lost = |kind| Reading::Lost { kind, depth: 3e-6, side: None };
         assert_eq!(Along::height(lost(Membership::A), kept), Some(3e-6));
         assert_eq!(
             Along::height(Reading::Beyond { by: 2e-6 }, kept),
@@ -2623,6 +2623,7 @@ mod tests {
             Reading::Lost {
                 kind: Membership::A,
                 depth: 0.42 * ZONE,
+                side: None,
             },
             Reading::Within { height: 1e-13 },
         ];
