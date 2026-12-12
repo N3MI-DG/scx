@@ -80,7 +80,9 @@ use super::build::LoftCertificate;
 use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
-use super::rails::{Anchor, MAX_RAILS, Parts, Railed, Reach, heading, middle, section_normals};
+use super::rails::{
+    Anchor, MAX_RAILS, Parts, Railed, Reach, centroid, heading, middle, section_normals,
+};
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
 use crate::Made;
@@ -343,10 +345,23 @@ fn held(
         Ok(skin(wires, v, degree, &open)?)
     };
     let plain = skin_of(&compatible, &v)?.surface;
-    let planes: Vec<Option<Vec3>> = sections
+    let on_curves: Vec<Curve> = curves
         .iter()
-        .map(|s| s.plane.map(|(_, n)| n.as_vec()))
+        .map(|c| Curve::Nurbs(Arc::new(c.clone())))
         .collect();
+    let crossed: Vec<Rail> = rails
+        .iter()
+        .map(|r| Rail::Nurbs(Arc::new(r.clone())))
+        .collect();
+    let drawn = met_planes(
+        sections,
+        &curves,
+        &on_curves,
+        &crossed,
+        tolerance.length().mm(),
+        res,
+    )?;
+    let planes: Vec<Option<Vec3>> = drawn.iter().map(|p| p.map(|(_, n)| n)).collect();
     let normals = section_normals(&planes, |k| {
         let vk = v
             .get(k)
@@ -356,19 +371,11 @@ fn held(
     })?;
     let any_space = sections.iter().any(|s| s.plane.is_none());
     let reach = Reach::new(res, tolerance);
-    let crossed: Vec<Rail> = rails
-        .iter()
-        .map(|r| Rail::Nurbs(Arc::new(r.clone())))
-        .collect();
-    let on_curves: Vec<Curve> = curves
-        .iter()
-        .map(|c| Curve::Nurbs(Arc::new(c.clone())))
-        .collect();
     let mut anchors = Vec::with_capacity(rails.len());
     let mut held = Vec::new();
     for (rail, (r, crossing)) in rails.iter().zip(&crossed).enumerate() {
         let mut per: Vec<Anchor> = Vec::with_capacity(sections.len());
-        for (section, ((s, on), (c, n))) in sections
+        for (section, ((drawn, on), (c, n))) in drawn
             .iter()
             .zip(&on_curves)
             .zip(curves.iter().zip(&normals))
@@ -376,7 +383,7 @@ fn held(
         {
             // A planar section is met where the rail crosses its plane, one in space where
             // the rail passes nearest; either within the reach.
-            let hit = if let Some((origin, _)) = s.plane {
+            let hit = if let Some((origin, _)) = *drawn {
                 let unit = n
                     .normalized()
                     .ok_or_else(|| refused(LoftRefusal::StepInPlane))?;
@@ -462,6 +469,104 @@ fn held(
         (true, SpaceEnds::Capped) => Shape::Closed(Some(caps(sections, &done.skinned.surface)?)),
     };
     Ok((done, shape))
+}
+
+/// The pin's floor on the length of a unit facing turned square to a straight section's line
+/// (SolidCraft's `section_planes`): at or under it the facing runs along the line and gives
+/// no plane.
+const SQUARE_TO_LINE: f64 = 1e-6;
+
+/// The planes the rails meet `sections` in (SolidCraft's `section_planes`, #4056), as a
+/// point and a normal, `None` for a section in space. A section whose curve lies along one
+/// line (within `tol`, [`Curve::line_within`]) lies in every plane through that line, so the
+/// plane it was drawn in says nothing about the loft (it may hold a rail, which then never
+/// crosses it): it takes the plane through its line, at its middle, facing most nearly as the
+/// nearest section with a plane that is not straight faces, or along the loft (to the next
+/// section's middle, the last from the one before) when there is none. A curved section's
+/// curve fixes its plane, which is kept as drawn; so is a straight one's where no facing
+/// turns square to its line past [`SQUARE_TO_LINE`], and so is a straight one where some rail
+/// does not cross the turned plane exactly once but every rail crosses the drawn plane (rails
+/// that leave a straight bow along its drawn plane's normal run in the turned plane: the pin
+/// meets them where they leave it, `polyline_plane_departures`, which scx has not yet, PF3556).
+///
+/// `curves` are the sections' curves on `[0, 1]`, `on` the same as [`Curve`]s; `rails` the
+/// rails as crossed, `res` the document's resolution ([`crossing_at`]).
+fn met_planes(
+    sections: &[CurveSection],
+    curves: &[NurbsCurve<3>],
+    on: &[Curve],
+    rails: &[Rail],
+    tol: f64,
+    res: f64,
+) -> Result<Vec<Option<(Point3, Vec3)>>, LoftError> {
+    // Every rail crosses the plane through `p` square to `n` exactly once (the sign of `n`
+    // does not matter to `crossing_at`).
+    let all_cross = |p: Point3, n: Vec3| {
+        n.normalized()
+            .is_some_and(|u| rails.iter().all(|r| crossing_at(r, p, u, res).is_ok()))
+    };
+    let lines: Vec<Option<Vec3>> = on
+        .iter()
+        .zip(curves)
+        .map(|(c, n)| c.line_within(n.domain(), tol).map(|(_, d)| d))
+        .collect();
+    let has_plane = |j: usize| sections.get(j).is_some_and(|s| s.plane.is_some());
+    let curved = |j: usize| lines.get(j).is_some_and(Option::is_none) && has_plane(j);
+    let middle = |j: usize| -> Result<Option<Point3>, LoftError> {
+        let Some(c) = curves.get(j) else {
+            return Ok(None);
+        };
+        // A section of no length is its one point (the pin's `centroid`).
+        let pts = points_of(c);
+        match pts.first() {
+            Some(&p) if pts.iter().all(|&q| q == p) => Ok(Some(p)),
+            _ => centroid(c, j).map(Some),
+        }
+    };
+    let mut met = Vec::with_capacity(sections.len());
+    for (i, s) in sections.iter().enumerate() {
+        let Some((origin, normal)) = s.plane else {
+            met.push(None);
+            continue;
+        };
+        let drawn = Some((origin, normal.as_vec()));
+        let Some(d) = lines.get(i).copied().flatten() else {
+            met.push(drawn);
+            continue;
+        };
+        let mid = middle(i)?.unwrap_or(origin);
+        let nearest = (1..sections.len())
+            .flat_map(|k| [i.checked_sub(k), Some(i + k)])
+            .flatten()
+            .find(|&j| curved(j));
+        let facing = nearest
+            .and_then(|j| sections.get(j))
+            .and_then(|s| s.plane)
+            .map(|(_, n)| n.as_vec());
+        let along = match middle(i + 1)? {
+            Some(q) => Some(q - mid),
+            None => match i.checked_sub(1) {
+                Some(j) => middle(j)?.map(|q| mid - q),
+                None => None,
+            },
+        };
+        // The first way to face that is not along the line itself, turned square to it.
+        let square = [facing, along]
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r.normalized().map(UnitVec3::as_vec))
+            .map(|r| r - d * r.dot(d))
+            .find(|n| n.length() > SQUARE_TO_LINE);
+        // perf: up to two crossings more per rail per straight planar section (the turned plane,
+        // and the drawn one where a rail misses the turned one); the turned plane's are found
+        // again when the rails are met.
+        let kept = match square {
+            Some(n) if all_cross(mid, n) || !all_cross(origin, normal.as_vec()) => (mid, n),
+            _ => (origin, normal.as_vec()),
+        };
+        met.push(Some(kept));
+    }
+    Ok(met)
 }
 
 /// The caps of a closed loft on the planes of its first and last `sections`, each normal
@@ -869,5 +974,57 @@ mod tests {
             clear_seam(&runs, &square()),
             Err(LoftError::Refused(LoftRefusal::RailsRoundLoop))
         );
+    }
+
+    /// A degree-1 curve through `pts` on `[0, 1]`, evenly spaced knots.
+    fn line_through(pts: &[[f64; 3]]) -> NurbsCurve<3> {
+        let n = pts.len() - 1;
+        let mut k = vec![0.0];
+        k.extend((0..=n).map(|i| i as f64 / n as f64));
+        k.push(1.0);
+        NurbsCurve::new(KnotVector::new(1, k).unwrap(), pts.to_vec(), None).unwrap()
+    }
+
+    fn planes_of(sections: &[CurveSection]) -> Vec<Option<(Point3, Vec3)>> {
+        let curves: Vec<NurbsCurve<3>> = sections.iter().map(|s| s.curve.clone()).collect();
+        let on: Vec<Curve> = curves
+            .iter()
+            .map(|c| Curve::Nurbs(Arc::new(c.clone())))
+            .collect();
+        met_planes(sections, &curves, &on, &[], 1e-3, 1e-5).unwrap()
+    }
+
+    /// SolidCraft's `section_planes` (#4056): a straight section drawn on XZ takes the plane
+    /// through its line that the nearest curved section faces (x), through its middle; the
+    /// curved section keeps its plane; with every section straight, the straight ones face
+    /// along the loft; a section in space stays in space.
+    #[test]
+    fn a_straight_section_takes_the_plane_the_loft_meets_it_in() {
+        let curved = CurveSection {
+            curve: line_through(&[[100.0, 0.0, 0.0], [100.0, 30.0, 5.0], [100.0, 40.0, 20.0]]),
+            plane: Some((Point3::new(100.0, 0.0, 0.0), UnitVec3::X)),
+        };
+        let straight = |x: f64| CurveSection {
+            curve: line_through(&[[x, 0.0, 0.0], [x, 0.0, 20.0]]),
+            plane: Some((Point3::new(x, 0.0, 0.0), UnitVec3::Y)),
+        };
+        let met = planes_of(&[straight(0.0), curved.clone()]);
+        let (o, n) = met[0].unwrap();
+        assert!(o.distance(Point3::new(0.0, 0.0, 10.0)) < 1e-12, "{o:?}");
+        assert!((n - Vec3::X).length() < 1e-12, "{n:?}");
+        assert_eq!(met[1], Some((curved.plane.unwrap().0, Vec3::X)));
+        // Both straight, the second along y: each faces along the loft, square to its line.
+        let mut far = straight(0.0);
+        far.curve = line_through(&[[3.0, 50.0, 0.0], [3.0, 50.0, 20.0]]);
+        let met = planes_of(&[straight(0.0), far.clone()]);
+        let along = Vec3::new(3.0, 50.0, 0.0).normalized().unwrap().as_vec();
+        for (k, m) in met.iter().enumerate() {
+            let n = m.unwrap().1;
+            assert!((n - along).length() < 1e-12, "{k}: {n:?}");
+        }
+        // A section in space stays in space.
+        let mut space = straight(0.0);
+        space.plane = None;
+        assert_eq!(planes_of(&[space, curved])[0], None);
     }
 }

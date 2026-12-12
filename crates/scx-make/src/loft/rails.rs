@@ -883,7 +883,7 @@ fn arc_u(turn: f64, phi: f64) -> f64 {
 
 /// The centroid of `c` by length, each knot span by eight-point Gauss-Legendre (the pin's
 /// `centroid`); a station of no length, on `span`, is refused as shrinking.
-fn centroid(c: &NurbsCurve<3>, span: usize) -> Result<Point3, LoftError> {
+pub(super) fn centroid(c: &NurbsCurve<3>, span: usize) -> Result<Point3, LoftError> {
     let (mut sum, mut length) = (Vec3::ZERO, 0.0);
     for w in c.knots().windows(2) {
         let [a, b] = *w else { continue };
