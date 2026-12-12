@@ -805,3 +805,63 @@ fn a_touch_bounds_the_crossing_s_reach_by_the_walls_bend() {
         }
     }
 }
+
+/// PF3006 slice 2 (ruling 12-12, aslant regression option (c)): beside a touch the walls
+/// stand within the tolerance of each other over a strip far wider than it, so a point on
+/// both walls there is judged by its distance to both, not by the first-order crossing, and
+/// records the strip's half-width: here the unit cylinder on its tangent plane `x = 1`, a
+/// point of the plane `y0` off the touch line is `y0^2 / 2` off the cylinder, the first-order
+/// solve reads it past the tolerance, and the sample records at least its true distance `y0`
+/// to the touch (and no more than the bend's few percent over `sqrt(2 gap)`). A point
+/// farther off than the tolerance from a wall is no sample of the strip.
+#[test]
+fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_reach() {
+    use super::super::sampled::{sample_deviation, strip_sample};
+    use scx_num::frame::Sense;
+    use scx_surface::{Cylinder, Plane};
+    let c = Cylinder::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+        mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let p = Plane::new(frame([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+    let (c, p) = (Surface::Cylinder(c), Surface::Plane(p));
+    let tol = 5e-6;
+    for y0 in [1e-4_f64, 1e-3, 3e-3, 5e-3] {
+        let uc = Point2::new(core::f64::consts::FRAC_PI_2 - y0.asin(), 0.0);
+        let on_c = c.point(uc);
+        let up = p.chart_parameters(
+            on_c,
+            None,
+            f64::INFINITY,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        );
+        let up = up.unwrap().unwrap();
+        let at = p.point(up);
+        let gap = at.distance(on_c);
+        assert!(
+            (gap - (1.0 - (1.0 - y0 * y0).sqrt())).abs() < 1e-15,
+            "{gap}"
+        );
+        let along = Vec3::new(0.0, 0.0, 1.0);
+        for (s, uv) in [([&c, &p], [uc, up]), ([&p, &c], [up, uc])] {
+            let first = sample_deviation(at, uv, s).unwrap();
+            let got = strip_sample(at, uv, along, s, tol);
+            if gap <= tol {
+                assert!(first.dev > tol, "y0 {y0}: first order {}", first.dev);
+                let got = got.unwrap();
+                let reach = (2.0 * gap).sqrt();
+                assert!(
+                    got.dev >= y0 && got.dev <= 1.05 * reach,
+                    "y0 {y0}: {} vs {reach}",
+                    got.dev
+                );
+                assert!(!got.tangent);
+            } else {
+                assert!(got.is_none(), "y0 {y0}: gap {gap}");
+            }
+        }
+    }
+}
