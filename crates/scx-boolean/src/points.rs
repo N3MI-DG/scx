@@ -1454,7 +1454,7 @@ pub(crate) fn coincident_corners(
             [&ua, &ub],
             acc_a,
             acc_b,
-            crate::geom::rims([face_a, face_b], ops.a.resolution()),
+            touched.rims(ops, Side::A, face_a, face_b),
         )? {
             same.insert((fa, fb), ops.coincidence(acc_a, acc_b));
         }

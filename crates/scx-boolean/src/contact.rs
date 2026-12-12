@@ -663,9 +663,67 @@ pub(crate) fn face_accuracy_for_edge(
 /// The faces the pairs name on each side, with their parts: built once, read by every
 /// test and by the merge.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Touched([BTreeMap<FaceId, Parts>; 2]);
+pub(crate) struct Touched([BTreeMap<FaceId, Parts>; 2], RimMemo);
+
+/// Each plane pair's rims ([`crate::geom::rims`]) once read, by the pair's face of `a` and of
+/// `b`: stage 2's band tests, stage 4's closed form and the merge's coincident corners all
+/// read the same pair's rims, whose `within` is a planar subtraction (PF3261, PF3262).
+/// A memo of what the operands decide, so no part of what [`Touched`] answers.
+#[derive(Debug, Default)]
+struct RimMemo(std::sync::Mutex<BTreeMap<(FaceId, FaceId), scx_ssi::analytic::Rims>>);
+
+impl RimMemo {
+    fn read(
+        &self,
+    ) -> std::sync::MutexGuard<'_, BTreeMap<(FaceId, FaceId), scx_ssi::analytic::Rims>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Clone for RimMemo {
+    fn clone(&self) -> Self {
+        Self(std::sync::Mutex::new(self.read().clone()))
+    }
+}
+
+impl PartialEq for RimMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
 
 impl Touched {
+    /// The rims of `own`, a face of `side`, and `other`, a face of the other side, in that
+    /// order ([`crate::geom::rims`]), read once per pair for the whole operation.
+    // perf: one map lookup per ask; the rims (two boundary walks, and where the pair may have
+    // a band two planar subtractions) once per plane pair rather than at each of stage 2's
+    // band tests, stage 4's closed form and the coincident corners.
+    pub(crate) fn rims(
+        &self,
+        ops: Operands<'_>,
+        side: Side,
+        own: Face<'_>,
+        other: Face<'_>,
+    ) -> scx_ssi::analytic::Rims {
+        let (a, b) = match side {
+            Side::A => (own, other),
+            Side::B => (other, own),
+        };
+        let key = (a.id(), b.id());
+        let cached = self.1.read().get(&key).copied();
+        let rims = cached.unwrap_or_else(|| {
+            let r = crate::geom::rims([a, b], ops.a.resolution());
+            self.1.read().insert(key, r);
+            r
+        });
+        match side {
+            Side::A => rims,
+            Side::B => rims.swapped(),
+        }
+    }
+
     /// The faces of `pairs` and their parts.
     pub(crate) fn of(ops: Operands<'_>, pairs: &[(FaceId, FaceId)]) -> Self {
         let mut t = Self::default();
@@ -1777,7 +1835,7 @@ fn vf(
             walls_at(ops.of(side), v).into_iter().any(|w| {
                 ops.of(side)
                     .face(w)
-                    .is_some_and(|own| in_plane_band(ops.of(side), own, fc, &oe, p, reach))
+                    .is_some_and(|own| in_plane_band((ops, side, touched), own, fc, &oe, p, reach))
             })
         });
     let reach = if banded {
@@ -1876,7 +1934,7 @@ fn vf(
 /// band that wall is within the tolerance of `other`, so the whole stretch of the edge there
 /// lies in the band.
 fn in_band_of(
-    body: &Brep,
+    (ops, side, touched): (Operands<'_>, Side, &Touched),
     ed: scx_brep::Edge<'_>,
     other: Face<'_>,
     oe: &Extent2d,
@@ -1884,7 +1942,7 @@ fn in_band_of(
     tol: f64,
 ) -> bool {
     ed.fins().any(|fin| {
-        body.face(fin.face).is_some_and(|own| {
+        ops.of(side).face(fin.face).is_some_and(|own| {
             own.uv_box().is_some_and(|ue| {
                 scx_ssi::analytic::in_band(
                     (own.surface(), &ue),
@@ -1892,7 +1950,7 @@ fn in_band_of(
                     point,
                     Length::from_mm(tol),
                     // The faces read as stage 4 reads them (`geom::rims`).
-                    crate::geom::rims([own, other], body.resolution()),
+                    touched.rims(ops, side, own, other),
                 )
             })
         })
@@ -1904,7 +1962,7 @@ fn in_band_of(
 /// do both ends of the edge (PF3261, PF3262): the band is convex in that face's plane, so the
 /// whole edge lies in it.
 fn in_plane_band_end_to_end(
-    body: &Brep,
+    at: (Operands<'_>, Side, &Touched),
     ed: scx_brep::Edge<'_>,
     other: Face<'_>,
     oe: &Extent2d,
@@ -1916,19 +1974,19 @@ fn in_plane_band_end_to_end(
     };
     let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
     ed.fins().any(|fin| {
-        body.face(fin.face).is_some_and(|own| {
+        at.0.of(at.1).face(fin.face).is_some_and(|own| {
             [point, ends[0], ends[1]]
                 .into_iter()
-                .all(|p| in_plane_band(body, own, other, oe, p, tol))
+                .all(|p| in_plane_band(at, own, other, oe, p, tol))
         })
     })
 }
 
-/// Whether `p` lies in the band about the crossing of the plane faces `own` (of `body`) and
+/// Whether `p` lies in the band about the crossing of the plane faces `own` (of `side`) and
 /// `other` (its extent `oe`), as stage 4 reads it ([`scx_ssi::analytic::in_band`] with the
 /// faces' rims, `geom::rims`). `false` unless both are planes.
 fn in_plane_band(
-    body: &Brep,
+    (ops, side, touched): (Operands<'_>, Side, &Touched),
     own: Face<'_>,
     other: Face<'_>,
     oe: &Extent2d,
@@ -1944,7 +2002,7 @@ fn in_plane_band(
             (other.surface(), oe),
             p,
             Length::from_mm(tol),
-            crate::geom::rims([own, other], body.resolution()),
+            touched.rims(ops, side, own, other),
         )
     })
 }
@@ -2717,7 +2775,7 @@ fn ef(
                 // determined place; it lies on that wall over the band (an overlap), and the
                 // band's own pieces and ruling ends (stage 4) place it. No contact is made.
                 if contact == HitContact::Crossing
-                    && in_band_of(ops.of(side), ed, fc, &uv_box, point, reach)
+                    && in_band_of((ops, side, touched), ed, fc, &uv_box, point, reach)
                 {
                     // A straight rim of a plane face inside a plane band end to end (PF3261,
                     // PF3262: a cap's band taking the whole cap, a gap narrower than the
@@ -2726,7 +2784,14 @@ fn ef(
                     // crosses the rim to place it (cap-review-5 FIX 4: the cap's side rims
                     // were placed nowhere, the face it lies on kept whole over the cap).
                     if let Curve::Line(_) = curve
-                        && in_plane_band_end_to_end(ops.of(side), ed, fc, &uv_box, point, reach)
+                        && in_plane_band_end_to_end(
+                            (ops, side, touched),
+                            ed,
+                            fc,
+                            &uv_box,
+                            point,
+                            reach,
+                        )
                     {
                         spans.push(Span {
                             side,

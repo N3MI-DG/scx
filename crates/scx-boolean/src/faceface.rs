@@ -4791,7 +4791,7 @@ fn pairs(
             [&ua, &ub],
             pa_acc,
             pb_acc,
-            crate::geom::rims([face_a, face_b], ops.a.resolution()),
+            touched.rims(ops, Side::A, face_a, face_b),
         )?;
         // A wall the selection pinches at the pair's tangent contact: its mouth instead
         // (PF2786, [`crate::mouth`]).
