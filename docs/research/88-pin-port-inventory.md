@@ -99255,7 +99255,14 @@ The path is confirmed. A probe print in `faceface::traced` and `hermite_spans` (
 
 The pin's kept-sliver unions match the formula to 5e-10, which checks it independently. The scx volume at 2e-5 is therefore not an oddity. It is 2.8e-8 low, which over the sliver's two faces (area about 0.4 mm^2) is a mean offset of about 7e-8 mm, far within the resolution. The "~1e-6" estimate in the row was wrong. The 1.2e-5 Subtract ba stays refused `Defect(Build)`, the same on main and the branch. The pin's answer there (empty) is wrong by the sliver, a sliver thicker than the resolution at its widest (d = 1.2 x res). The Defect is left open under PF3555. The pin is wrong in the same way at 2e-5 (empty). This is a solidcore-bug candidate (slug `ball-on-torus-sliver-subtract-empty`) for docs/12.
 
-**Sweep** (main vs branch, same host, test profile): ball on torus offset along x and y, and two balls offset along x and y, d in {1e-6, 2e-6, 5e-6, 8e-6, 1e-5, 1.2e-5, 1.5e-5, 2e-5, 3e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3}, union, intersect and subtract in both orders. Every line is identical: 0 built->refused, 0 clean->unclean.
+**Sweep** (main vs branch, same host, test profile): ball on torus offset along x and y, and two balls offset along x and y, d in {1e-6, 2e-6, 5e-6, 8e-6, 1e-5, 1.2e-5, 1.5e-5, 2e-5, 3e-5, 5e-5, 1e-4, 2e-4, 5e-4, 1e-3}, union, intersect and subtract in both orders: 331 of 336 lines. Five were not measured: for the ball on the torus at d 5e-6 only Union ab finished, refused `ssi_pair` on both. Both binaries were still in Union ba after 26 minutes and were stopped. Every verdict is identical: 0 built->refused, 0 clean->unclean, the same findings and undecided items. Volumes are bit-identical up to d 5e-5. For the ball on the torus at d 1e-4 and above, the branch's refits have more spans: there the turn test now halves spans the samples had passed. The volumes move within 1e-9 mm^3. Subtract ba against the exact V:
+
+| d | exact | main | branch |
+|---|---|---|---|
+| 1e-4 | 4.0455049e-5 | 4.0454029e-5 (-2.5e-5 rel) | 4.0454970e-5 (-2.0e-6) |
+| 2e-4 | 1.14423507e-4 | 1.14423671e-4 (+1.4e-6) | 1.14422816e-4 (-6.0e-6) |
+| 5e-4 | 4.52290892e-4 | 4.52291028e-4 (+3.0e-7) | 4.52290741e-4 (-3.3e-7) |
+| 1e-3 | 1.27923537e-3 | 1.27923524e-3 (-1.0e-7) | 1.27923525e-3 (-9.5e-8) |
 
 **Costs** (instructions:u, one core, test profile with debug assertions on, one host; the pin is the release probe on ba1011fe0d on another host, op-only = op run minus load-only run):
 
