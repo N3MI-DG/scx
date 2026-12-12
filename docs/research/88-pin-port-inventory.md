@@ -97638,3 +97638,41 @@ calls above, where truth is the closed form; not catalogued (scx builds them).
   for a mirrored section sweep-reach-4's `walls::mitres_meet` after it; cases main builds with such paths were not
   measured alone (the gate batch's case-cost covers them). sampled: none.
   solidcore bugs: none new. pin-shape: none.
+
+## sweep-reach-6 (PF3072/PF3073 sweep-review-5 FIX 1, PF3537) as built (12-06)
+- **Rebase.** area-sweep-reach-5 rebased on main aa8a0151: main's PF3274 closed fin (`Fin::Closed`) caps and the
+  PF3072 rule that a closed path has no end caps are combined in `bent::sides` (caps only on an open path, swapped
+  for a closed fin); main's new private `bent::mirrored` (the fin's mirror region) clashed by name with the branch's
+  mirror test, renamed `bent::mirror_symmetric`; `SweepFaces` gains main's `warnings` on the cornered route.
+- **FIX 1.** On the PF3072/PF3073 routes (a closed path swept in its smooth runs, lines whose mitres meet), a section
+  reaching to within the walls' corner band (`walls::band`) of an arc piece's axis, neither short of it nor past it,
+  is refused `TightArc` before any run is built (`bent::on_axis`, shared with `bent::reached` through `bent::axes`;
+  no new constant). Before, the cut runs built the edge on the axis as a degenerate torus,
+  `Defect(Curve(NotFinite(Direction)))`, where main refused `MitresMeet`.
+- **PF3537 not taken.** The same rule on main's own route (corners next to an arc piece) would fix the D on no legs
+  (Defect on main) and refuse the circular segments 240/300 (main bodies short of the truth), but it also refuses
+  the lens of two radius-3 arcs under bars reaching 3, which main builds exact (R[-3,3], R[-1.2,3], R[-3,1.2], Tri3:
+  10 cases). That route keeps main's answers; PF3537 stays open with that finding.
+- **Mirror test.** Each arc is matched by its centre, its ends and its middle: a half disc or half ring with its flat
+  side on the path is no longer mirrored (sweep-review-5's latent hole; no wrong body was found from it).
+- **Harness** (sweep-review-5's sr6 = sr5 + sr6 probes, against the sweep-reach-5 tip's logs and current
+  main): 11532 inputs as sweep-reach-5; 48 `Defect` -> `TightArc` (D legs 1/6, D slant, V base, D legs 0 at bars
+  2 and 2 +- 1e-6 on those routes), 6 segment 120 R[-3,3] `CornerWallLost` -> `TightArc`. Against main: the 514
+  main-refused builds and the 24 two-lump refusals as sweep-reach-5; zero `Defect` where main gives a typed answer
+  (27 `Defect` remain, all main's own on the old route: D legs 0 in the band, segment 300 Holed3). a = 2.01 builds
+  D legs 0 / D legs 1 / V base at 41.378762 / 49.398762 / 96.135867. The stadium full disc r3 (past the axis, no
+  corner) is now `Unsupported(CornerJoin(Nurbs))` at f0-f2 where sweep-reach-5 built 866.750785: from the rebase on
+  main's PF3274 fin changes (this slice does not touch that route); main refuses it `TightArc`.
+- **Tests.** scx-make `tests/sweep.rs`: `a_bar_reaching_to_a_bends_axis_round_a_closed_path_is_refused`; `bent`
+  unit `a_half_disc_on_the_path_is_not_mirrored_but_the_full_disc_is`. None removed.
+- retries: none. sampled: none. solidcore bugs: none new. pin-shape: none.
+- **Costs** (instructions:u, taskset core 2, best of 3, test profile (optimized, debug assertions on);
+  op = run less load-only). Refused, main vs branch: D legs 1 R[-2,2] f0 44,712 (MitresMeet) / 67,178 (TightArc),
+  +50% op, +2.1% whole process; V base R[-2,2] r1 49,060 / 79,950, +63% op, +3.0% whole; D legs 0 R[-2,2] f0
+  109,610 (Defect) / 80,079 (TightArc), -27%; L R[1.35,4.5] f0 66,524 / 70,490, +6.0% op, +0.4% whole. The rise on
+  the first two is the PF3072/PF3073 route decision (mirror test, `walls::mitres_meet`) plus `bent::on_axis` (one
+  station per arc piece) before the refusal, where main's walls refused `MitresMeet` sooner. Built where main
+  refuses TightArc: D legs 1 R[-3,3] f0 op 97.97M, D legs 0 R[-2.01,2.01] f0 96.68M (pin not measured).
+- slow-downs: the two refusals above (+22.5k and +30.9k instructions per op, declared, not fixed: the route has to
+  be decided before the band test can run); `bent::on_axis` adds one station per arc piece to every sweep on those
+  two routes (not measured alone; under 0.1% of the 97M built op by the refusal figures).
