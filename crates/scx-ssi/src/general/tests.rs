@@ -887,3 +887,99 @@ fn a_seed_beside_a_touched_rim_is_inside_not_on_the_rim() {
         "{got:?}"
     );
 }
+
+/// Row PF3607: a net whose `u` knots hold four distinct values within a few ulps of 0.25
+/// (SolidCraft's aircraft cutter, a loft's joined spans, has such runs) leaves pieces of no
+/// width between them. A plane's curve crossing that knot line passes through them one edge
+/// at a time; every one of their edges is within the slack of the crossing, and the link
+/// took the match across the edge by its line's value, bit for bit, where it refused
+/// `Unresolved` at the crossing (size the port's slack, 1.5e-8 on the cutter).
+#[test]
+fn a_plane_crosses_knots_within_ulps_of_one_another() {
+    crosses_knots_within_ulps(false);
+    crosses_knots_within_ulps(true);
+}
+
+/// [`a_plane_crosses_knots_within_ulps_of_one_another`] with the knots in `u` (the curve
+/// crossing a line of constant `u`), or with the hump turned over its diagonal, the knots in
+/// `v`.
+fn crosses_knots_within_ulps(in_v: bool) {
+    use scx_nurbs::{Approach, KnotVector};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    let clamped = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    // A bicubic hump over 10 x 10, `x = 10 u` and `y = 10 v` exactly.
+    let mut points = Vec::new();
+    for i in 0..4_u32 {
+        for j in 0..4_u32 {
+            let (x, y) = (10.0 * f64::from(i) / 3.0, 10.0 * f64::from(j) / 3.0);
+            let (x, y) = if in_v { (y, x) } else { (x, y) };
+            points.push([
+                x,
+                y,
+                2.0 - 0.04 * (x - 5.0) * (x - 5.0) - 0.02 * (y - 5.0) * (y - 5.0),
+            ]);
+        }
+    }
+    let mut s =
+        NurbsSurface::new(clamped(), clamped(), Net::new(4, 4, points).unwrap(), None).unwrap();
+    for t in [
+        0.249_999_999_999_998_4,
+        0.250_000_000_000_000_83,
+        0.250_000_000_000_001_1,
+        0.250_000_000_000_001_94,
+    ] {
+        s = s
+            .insert_knot(if in_v { ParamAxis::V } else { ParamAxis::U }, t, 1)
+            .unwrap();
+    }
+    let net = Surface::Nurbs(Arc::new(s));
+    let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    // The plane `x = y / 2 + 1/2`, standing on the hump: it crosses `u = 0.25` at `y = 4`.
+    let normal = Vec3::new(1.0, -0.5, 0.0);
+    let plane = Surface::Plane(Plane::new(frame(
+        [0.5, 0.0, 0.0],
+        [1.0, -0.5, 0.0],
+        [0.0, 0.0, 1.0],
+    )));
+    let pe = Extent2d::from_bounds(-100.0, -100.0, 100.0, 100.0).unwrap();
+    let t = intersect(
+        &plane,
+        &pe,
+        &net,
+        &ne,
+        acc(),
+        Resolution::default(),
+        mm(1e-7),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    // One curve, from the hump's `v = 0` rim to its `v = 1` rim, on the plane and the hump.
+    let [b] = t.branches.as_slice() else {
+        panic!("{:?}", t.branches.len());
+    };
+    let d = b.curve.domain();
+    let mut ys = Vec::new();
+    for i in 0..=32 {
+        let at = d.min() + (d.max() - d.min()) * f64::from(i) / 32.0;
+        let side = if i == 32 {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let [x, y, z] = b.curve.point(at, side).unwrap();
+        let off_plane =
+            (Point3::new(x, y, z) - Point3::new(0.5, 0.0, 0.0)).dot(normal) / normal.length();
+        let uv = if in_v { [y, x] } else { [x, y] };
+        let dome = net.point(scx_num::vector2d::Point2::new(uv[0] / 10.0, uv[1] / 10.0));
+        assert!(
+            off_plane.abs() <= 1e-6 && (z - dome.z).abs() <= 1e-6,
+            "{x} {y} {z}"
+        );
+        ys.push(y);
+    }
+    let (lo, hi) = ys
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(l, h), y| (l.min(*y), h.max(*y)));
+    assert!(lo.abs() <= 1e-6 && (hi - 10.0).abs() <= 1e-6, "{lo} {hi}");
+}

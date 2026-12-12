@@ -4038,6 +4038,29 @@ pub(super) fn link(
             if found.is_empty() {
                 return Err(unresolved_at(pi, si));
             }
+            // Knots closer together than the slack (a net whose knot vector holds a few
+            // distinct values within ulps of one knot, e.g. 0.2499999999999984 and
+            // 0.25000000000000083, PF3607) leave cells of no width between them, each with an
+            // arc of no length, and every one of their edges is within the slack and the rim
+            // rounding of the port. The cell across this edge is the one whose edge lies on
+            // the same line: two cells share an edge only at its value, bit for bit, so where
+            // exactly one port is there that is the match, and the curve goes on through
+            // the cells of no width one edge at a time.
+            if found.len() > 1 {
+                let line_of = |p: Point2| if ki.horizontal { p.y } else { p.x };
+                let on_line: Vec<usize> = found
+                    .iter()
+                    .copied()
+                    .filter(|&j| {
+                        info(j).is_some_and(|(_, (pj, _, _))| {
+                            line_of(pj).to_bits() == line_of(pi).to_bits()
+                        })
+                    })
+                    .collect();
+                if on_line.len() == 1 {
+                    found = on_line;
+                }
+            }
             // At a corner of four cells the port lies on two edges, and the cell across
             // the corner has a port on the same line too. Where the curve only grazes a
             // cell at that corner (it touches a knot line at a knot), the cell holds an arc
