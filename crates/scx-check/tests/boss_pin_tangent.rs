@@ -22,7 +22,7 @@ use std::time::Duration;
 use scx_brep::FaceId;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{CheckError, Findings, Scope, Undecided};
+use scx_check::{CheckError, Findings, Scope, Undecided, Why};
 use scx_num::budget::Stop;
 
 fn read(bytes: &[u8]) -> Brep {
@@ -31,8 +31,9 @@ fn read(bytes: &[u8]) -> Brep {
 
 /// The boss/pin crossing, faces 10 and 19, settled and nothing found (row `PF3423`: held
 /// open at the allowance before, while a piece beside an edge added the claim `3 c`; its
-/// curve's own bound `c`, 7e-6, leaves the edge distance under the allowance).
-fn settled(f: &Findings) {
+/// curve's own bound `c`, 7e-6, leaves the edge distance under the allowance). Every pair
+/// left undecided is one of `open`, held at the allowance.
+fn settled(f: &Findings, open: &[(u32, u32)]) {
     assert!(f.list.is_empty(), "{:?}", f.list);
     let (a, b) = (FaceId::from_raw(10), FaceId::from_raw(19));
     assert!(
@@ -43,6 +44,21 @@ fn settled(f: &Findings) {
         "{:?}",
         f.undecided
     );
+    let held: Vec<(FaceId, FaceId)> = open
+        .iter()
+        .map(|&(x, y)| (FaceId::from_raw(x), FaceId::from_raw(y)))
+        .collect();
+    assert_eq!(f.undecided.len(), held.len(), "{:?}", f.undecided);
+    for u in &f.undecided {
+        assert!(
+            matches!(
+                u,
+                Undecided::FacesCross { a: x, b: y, why: Why::AtAllowance, .. }
+                    if held.contains(&(*x, *y))
+            ),
+            "{u:?}"
+        );
+    }
 }
 
 /// `check` on `b` with `Scope::Full`, stopped once `bound` passes: past it the check ends
@@ -76,7 +92,8 @@ fn a_pin_tangent_to_a_turned_boss_settles_the_tangent_crossing() {
     // 11-17 s on the build machines.
     let found = bounded(&b, Duration::from_secs(240));
     let f = found.unwrap();
-    settled(&f);
+    // Faces 10 and 20 stay held open at the allowance, as on main.
+    settled(&f, &[(10, 20)]);
 }
 
 /// Case B: the boss's seam along `+x`, the pin 5e-5 mm into the flap, its seam 1e-4 rad past
@@ -88,5 +105,5 @@ fn a_pin_tangent_to_a_boss_past_its_seam_settles_the_tangent_crossing() {
     // 12-15 s on the build machine.
     let found = bounded(&b, Duration::from_secs(240));
     let f = found.unwrap();
-    settled(&f);
+    settled(&f, &[]);
 }
