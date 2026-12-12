@@ -349,7 +349,18 @@ fn held(
         .iter()
         .map(|c| Curve::Nurbs(Arc::new(c.clone())))
         .collect();
-    let drawn = met_planes(sections, &curves, &on_curves, tolerance.length().mm())?;
+    let crossed: Vec<Rail> = rails
+        .iter()
+        .map(|r| Rail::Nurbs(Arc::new(r.clone())))
+        .collect();
+    let drawn = met_planes(
+        sections,
+        &curves,
+        &on_curves,
+        &crossed,
+        tolerance.length().mm(),
+        res,
+    )?;
     let planes: Vec<Option<Vec3>> = drawn.iter().map(|p| p.map(|(_, n)| n)).collect();
     let normals = section_normals(&planes, |k| {
         let vk = v
@@ -360,10 +371,6 @@ fn held(
     })?;
     let any_space = sections.iter().any(|s| s.plane.is_none());
     let reach = Reach::new(res, tolerance);
-    let crossed: Vec<Rail> = rails
-        .iter()
-        .map(|r| Rail::Nurbs(Arc::new(r.clone())))
-        .collect();
     let mut anchors = Vec::with_capacity(rails.len());
     let mut held = Vec::new();
     for (rail, (r, crossing)) in rails.iter().zip(&crossed).enumerate() {
@@ -477,15 +484,27 @@ const SQUARE_TO_LINE: f64 = 1e-6;
 /// nearest section with a plane that is not straight faces, or along the loft (to the next
 /// section's middle, the last from the one before) when there is none. A curved section's
 /// curve fixes its plane, which is kept as drawn; so is a straight one's where no facing
-/// turns square to its line past [`SQUARE_TO_LINE`].
+/// turns square to its line past [`SQUARE_TO_LINE`], and so is a straight one where some rail
+/// does not cross the turned plane exactly once but every rail crosses the drawn plane (rails
+/// that leave a straight bow along its drawn plane's normal run in the turned plane: the pin
+/// meets them where they leave it, `polyline_plane_departures`, which scx has not yet, PF3556).
 ///
-/// `curves` are the sections' curves on `[0, 1]`, `on` the same as [`Curve`]s.
+/// `curves` are the sections' curves on `[0, 1]`, `on` the same as [`Curve`]s; `rails` the
+/// rails as crossed, `res` the document's resolution ([`crossing_at`]).
 fn met_planes(
     sections: &[CurveSection],
     curves: &[NurbsCurve<3>],
     on: &[Curve],
+    rails: &[Rail],
     tol: f64,
+    res: f64,
 ) -> Result<Vec<Option<(Point3, Vec3)>>, LoftError> {
+    // Every rail crosses the plane through `p` square to `n` exactly once (the sign of `n`
+    // does not matter to `crossing_at`).
+    let all_cross = |p: Point3, n: Vec3| {
+        n.normalized()
+            .is_some_and(|u| rails.iter().all(|r| crossing_at(r, p, u, res).is_ok()))
+    };
     let lines: Vec<Option<Vec3>> = on
         .iter()
         .zip(curves)
@@ -538,7 +557,14 @@ fn met_planes(
             .filter_map(|r| r.normalized().map(UnitVec3::as_vec))
             .map(|r| r - d * r.dot(d))
             .find(|n| n.length() > SQUARE_TO_LINE);
-        met.push(Some(square.map_or((origin, normal.as_vec()), |n| (mid, n))));
+        // perf: up to two crossings more per rail per straight planar section (the turned plane,
+        // and the drawn one where a rail misses the turned one); the turned plane's are found
+        // again when the rails are met.
+        let kept = match square {
+            Some(n) if all_cross(mid, n) || !all_cross(origin, normal.as_vec()) => (mid, n),
+            _ => (origin, normal.as_vec()),
+        };
+        met.push(Some(kept));
     }
     Ok(met)
 }
@@ -965,7 +991,7 @@ mod tests {
             .iter()
             .map(|c| Curve::Nurbs(Arc::new(c.clone())))
             .collect();
-        met_planes(sections, &curves, &on, 1e-3).unwrap()
+        met_planes(sections, &curves, &on, &[], 1e-3, 1e-5).unwrap()
     }
 
     /// SolidCraft's `section_planes` (#4056): a straight section drawn on XZ takes the plane
