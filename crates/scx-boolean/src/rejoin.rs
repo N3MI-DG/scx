@@ -212,46 +212,85 @@ fn split(body: &Brep, out: &[RegionId], cx: &Cx<'_>) -> Result<Vec<Part>, Boolea
     Ok(parts)
 }
 
-/// `c` with operand `k`'s entities read as the edited body's own where `as_own` (a part of
-/// the edited body taken as a step's operand), else kept as operand `k`'s (a part of the
-/// other operand). A coincidence of an own entity onto itself (the line's edge and its ends,
-/// which both parts hold under one id) is no change.
+/// `c` with operand `k`'s entities marked as the edited body's own where `as_own` (a part of
+/// the edited body taken as a step's operand: [`AS_OWN`], read as its own once every step is
+/// composed, [`settled`]), else kept as operand `k`'s (a part of the other operand). A
+/// coincidence of an own entity onto itself (the line's edge and its ends, which both parts
+/// hold under one id) is no change.
 ///
 /// A survivor of the part's own merges ([`Took`]) stands for what it took in too, so every
 /// face a part's merge absorbed is named in the result, for either operand
 /// (crevice-review-3 FIX 3).
 fn own(mut c: Changes, k: Operand, took: &Took, as_own: bool) -> Changes {
-    fn kind<I: Tracked>(e: &mut EntityChanges<I>, k: Operand, took: &Took, as_own: bool) {
+    fn kind<I: Tracked>(
+        e: &mut EntityChanges<I>,
+        k: Operand,
+        as_own: bool,
+        read: &impl Fn(Origin) -> Vec<Origin>,
+    ) {
         for (_, origins) in &mut e.created {
-            let list = origins
-                .iter()
-                .flat_map(|&o| match o {
-                    Origin::Operand(j, x) if j == k => {
-                        let more = took.get(&x).into_iter().flatten().copied();
-                        core::iter::once(x)
-                            .chain(more)
-                            .map(|y| {
-                                if as_own {
-                                    Origin::of(y).unwrap_or(Origin::Free)
-                                } else {
-                                    Origin::Operand(k, y)
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                    }
-                    o => vec![o],
-                })
-                .collect();
-            *origins = Origins::new(list);
+            *origins = Origins::new(origins.iter().flat_map(|&o| read(o)).collect());
+        }
+        // A survivor of the step's own merge that took in a new entity made from the part
+        // names that entity in `taken` (PF3531: the block's face that took in a piece of a
+        // pin part's wall).
+        for m in &mut e.merged {
+            m.taken = m.taken.iter().flat_map(|&o| read(o)).collect();
+            m.taken.sort_unstable();
+            m.taken.dedup();
         }
         if as_own {
             e.coincident.retain(|c| c.operand != k);
         }
     }
-    kind(&mut c.faces, k, took, as_own);
-    kind(&mut c.edges, k, took, as_own);
-    kind(&mut c.vertices, k, took, as_own);
+    let to = if as_own { AS_OWN } else { k };
+    let read = |o: Origin| -> Vec<Origin> {
+        match o {
+            Origin::Operand(j, x) if j == k => core::iter::once(x)
+                .chain(took.get(&x).into_iter().flatten().copied())
+                .map(|y| Origin::Operand(to, y))
+                .collect(),
+            o => vec![o],
+        }
+    };
+    kind(&mut c.faces, k, as_own, &read);
+    kind(&mut c.edges, k, as_own, &read);
+    kind(&mut c.vertices, k, as_own, &read);
     c
+}
+
+/// The operand number a part of the edited body carries as a step's tool until every step
+/// is composed: its ids are the edited body's own, not those of the step's body, so they
+/// may not be resolved against an earlier step's result (PF3531: one face came out as the
+/// block's `FaceId(17)`, a face the block does not have). Never in a result ([`settled`]).
+const AS_OWN: Operand = Operand::from_raw(u32::MAX);
+
+/// `c`, composed over every step, with [`AS_OWN`]'s entities read as the edited body's own,
+/// and its splits found again from those origins ([`Changes::then`] with no next edit).
+fn settled(mut c: Changes, body: &Brep) -> Changes {
+    fn read(o: Origin) -> Origin {
+        match o {
+            Origin::Operand(k, y) if k == AS_OWN => Origin::of(y).unwrap_or(Origin::Free),
+            o => o,
+        }
+    }
+    fn kind<I: Tracked>(e: &mut EntityChanges<I>) {
+        for (_, origins) in &mut e.created {
+            *origins = Origins::new(origins.iter().map(|&o| read(o)).collect());
+        }
+        for m in &mut e.merged {
+            for o in &mut m.taken {
+                *o = read(*o);
+            }
+            m.taken.sort_unstable();
+            m.taken.dedup();
+        }
+        e.coincident.retain(|c| c.operand != AS_OWN);
+    }
+    kind(&mut c.faces);
+    kind(&mut c.edges);
+    kind(&mut c.vertices);
+    c.then(Changes::default(), body, |k| k)
 }
 
 /// The union of `a` and `b` asked a part at a time (module docs), or `None` where neither
@@ -349,5 +388,6 @@ fn steps(
     let (Some(body), Some(changes)) = (body, changes) else {
         return Err(BooleanError::Defect(BooleanDefect::Build));
     };
+    let changes = settled(changes, &body);
     Ok(Done::new(body, changes, report))
 }

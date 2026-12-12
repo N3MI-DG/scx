@@ -960,3 +960,42 @@ fn a_second_operand_taken_apart_names_every_face_it_keeps() {
         assert!(!below || named.contains(&f.id()), "{:?} unnamed", f.id());
     }
 }
+
+/// A block beside one of two touching pins, touching it along a plane-cylinder line, the
+/// three united first (`(W u p1) u p2`: three solids, two lines), then a block they all stand
+/// in: every origin the result's faces name is a face of its operand, the block's faces as
+/// operand 1 and the pins' and the side block's as the edited body's own (PF3531,
+/// crevice-review-3 D3: a part of the first operand taken as a step's tool named its faces
+/// by its own ids, read against the step's body, so one face came out as the block's
+/// `FaceId(17)`, which the block does not have).
+#[test]
+fn a_first_operand_taken_apart_names_only_its_operands_faces() {
+    use scx_brep::{Entity, Operand, Origin};
+    let doc = Document::default();
+    let r = 0.07;
+    let blk = slab([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0], doc);
+    let w = slab([1.3, -1.0, -0.14], [0.4, 1.0 - 2.0 * r, 0.3], doc);
+    let a = union(
+        &union(&w, &pin_at(-r, -0.14, 0.3, doc)),
+        &pin_at(r, -0.14, 0.3, doc),
+    );
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean(&a, &blk, BooleanOp::Union, &mut cx).unwrap();
+    let mut seen = 0;
+    for (id, origins) in &done.changes.faces.created {
+        for o in origins {
+            let ok = match *o {
+                Origin::Operand(k, Entity::Face(f)) => {
+                    k == Operand::from_raw(1) && blk.face(f).is_some()
+                }
+                Origin::Face(f) => a.face(f).is_some(),
+                Origin::Free => true,
+                _ => false,
+            };
+            assert!(ok, "{id:?}: {o:?} names no face of its operand");
+            seen += 1;
+        }
+    }
+    assert!(seen > 0);
+}
