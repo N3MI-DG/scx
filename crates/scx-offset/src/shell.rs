@@ -72,8 +72,10 @@
 //! body returned with a warning on each open face, or on the rod's wall where none is open (row
 //! PF3289, `cavity_gone`); so is a cavity whose walls just meet (flat, its largest ball's
 //! diameter under the zone, row PF3362), the solid region named where no face is open. A rod's
-//! cavity whose diameter is from the zone to two zones stays but is not built: its wall is
-//! refused naming the room.
+//! cavity whose diameter is from the zone to two zones, and whose length along the axis between
+//! the moved ends is at least the zone, stays but is not built: its wall is refused naming the
+//! room. Where the moved ends leave no such length (a disc whose end walls meet) no cavity
+//! stays, and the shell takes its general route.
 //!
 //! **Not built** (listed in research 80 `OF5 as built`): thin features (a pin thinner than
 //! the wall taken off, shelled round and put back), a body already hollow, and everything
@@ -1200,6 +1202,11 @@ pub(crate) fn cavity_gone(
         return None;
     } else if 2.0 * left < zone {
         RodCavity::Gone(f.id())
+    } else if axial_length(body, f.id(), c, opened, t).is_none_or(|len| len < zone) {
+        // "stays but is not built" needs a cavity that stays along the axis too: where the
+        // moved end planes leave the axis a length under the zone (a disc whose end walls meet,
+        // shell-review-3 F1) no cavity stays, and the old route answers
+        return None;
     } else {
         RodCavity::Unbuilt {
             face: f.id(),
@@ -1231,6 +1238,56 @@ pub(crate) fn cavity_gone(
         .then_some(found)
 }
 
+/// The length of the rod's axis (the axis of `c`, the cylinder of the rod's wall `wall`) left
+/// inside every plane face's half-space moved into the material by the wall `|t|`, an open face
+/// not moved (the cavity runs out through it): the sharp cavity's length along the axis, which
+/// bounds the rounded one's. Negative where the moved planes miss each other on the axis (a disc
+/// whose end walls meet), `None` where a plane face is not solid on exactly one side. Read on the
+/// axis itself: the cavity lies within `r - |t|` (at most the intersection tolerance) of it, so
+/// a slanted end moves the length by at most that times its slope; and in floats, so the length
+/// is within rounding of the exact one. Used only to decide whether a cavity stays along the
+/// axis ([`cavity_gone`]'s `Unbuilt` arm, shell-review-3 F1), not as a certificate.
+fn axial_length(
+    body: &Brep,
+    wall: FaceId,
+    c: &scx_surface::Cylinder,
+    opened: &BTreeSet<FaceId>,
+    t: f64,
+) -> Option<f64> {
+    let a = c.frame().origin().to_vec();
+    let z = c.frame().z().as_vec();
+    let (mut lo, mut hi) = (f64::NEG_INFINITY, f64::INFINITY);
+    for g in body.faces().filter(|g| g.id() != wall) {
+        let Surface::Plane(pl) = g.surface() else {
+            return None;
+        };
+        let solid = |side| g.shell(side).region().is_solid();
+        let up = pl.frame().z().as_vec();
+        // the outward normal: away from the material
+        let n = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+            (false, true) => up,
+            (true, false) => -up,
+            _ => return None,
+        };
+        let moved = if opened.contains(&g.id()) {
+            0.0
+        } else {
+            t.abs()
+        };
+        // a point `a + s z` of the axis is inside: `n . (a + s z - o) <= -moved`
+        let room = -moved - n.dot(a - pl.frame().origin().to_vec());
+        let along = n.dot(z);
+        if along > 0.0 {
+            hi = hi.min(room / along);
+        } else if along < 0.0 {
+            lo = lo.max(room / along);
+        } else if room < 0.0 {
+            return Some(f64::NEG_INFINITY);
+        }
+    }
+    Some(hi - lo)
+}
+
 /// What [`cavity_gone`] found of a rod's cavity, a solid cylinder about the axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum RodCavity {
@@ -1238,7 +1295,9 @@ pub(crate) enum RodCavity {
     /// rod's wall named.
     Gone(FaceId),
     /// Its diameter is at least the zone (it stays, the coordinator's 12-12 measure) and at
-    /// most the intersection tolerance (`xsect`, two zones): no face of it stands clear of its
+    /// most the intersection tolerance (`xsect`, two zones), and the moved end planes leave
+    /// the axis a length of at least the zone ([`axial_length`]; without it no cavity stays,
+    /// shell-review-3 F1, and [`cavity_gone`] gives `None`): no face of it stands clear of its
     /// axis by the tolerance the Boolean separates surfaces by, which then keeps or drops it by
     /// the rounding of its points (measured: radius 1 at the origin dropped it silently from
     /// half a zone to one, radius 0.3 at (1000, -700, 300) built it at one; the closed and

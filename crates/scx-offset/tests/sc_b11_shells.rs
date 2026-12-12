@@ -814,6 +814,35 @@ fn a_rounded_wall_s_cavity_within_the_resolution_is_gone_with_a_warning() {
     }
 }
 
+/// A disc of radius 1 and height 0.5 shelled by a wall of 1 less 0.7 zone (shell-review-3 F1):
+/// the cavity's diameter is in the band that stays but is not built, yet the end walls meet at a
+/// wall of 0.25, so no cavity stays and the wall is not refused `WallTooThin` (whose room does
+/// not build either). The shell takes main's route: closed, the moved ends leave no solid;
+/// with the top open the bottom's wall runs past the top and the disc comes back as it was.
+#[test]
+fn a_disc_whose_end_walls_meet_is_not_refused_as_a_rod_too_thin() {
+    let disc = cylinder([0.0; 3], [0.0, 0.0, 1.0], 1.0, 0.5);
+    let zone = disc.resolution().zone().mm();
+    let w = 1.0 - 0.7 * zone;
+    let whole = vol(&disc);
+    let top = face_at(&disc, [0.0, 0.1, 0.5]);
+    match with_cx(|cx| shell(&disc, &[], mm(-w), Join::Extend, cx)) {
+        Err(OffsetError::NoSolid) => {}
+        other => panic!(
+            "closed: {:?}",
+            other.map(|d| (vol(&d.body), d.report.warnings))
+        ),
+    }
+    let open = with_cx(|cx| shell(&disc, &[top], mm(-w), Join::Extend, cx))
+        .unwrap_or_else(|e| panic!("open: {e:?}"));
+    assert!(
+        (vol(&open.body) - whole).abs() < 1e-12,
+        "open: {} vs {whole}",
+        vol(&open.body)
+    );
+    sound("open", &open.body);
+}
+
 /// A rod's wall `w` leaving a cavity from half a zone to one zone from the axis: the cavity stays
 /// (its diameter at least the zone) but is not built, so the wall is refused naming the rod's
 /// wall and its room, the radius less two zones (`room`).

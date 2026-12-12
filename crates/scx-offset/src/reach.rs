@@ -13,7 +13,8 @@
 //!
 //! a linear programme in `(x, t)`. Its optimum is at a vertex where four constraints are
 //! tight; each 4-subset is solved (Gaussian elimination with partial pivoting) and kept when
-//! it satisfies every constraint. Exact and deterministic; the cost is `C(m, 4)` subsets times
+//! it satisfies every constraint. Deterministic, and exact up to the rounding of that solve in
+//! floats (the radius `t` is a float quotient of 4 x 4 determinants, not an enclosure); the cost is `C(m, 4)` subsets times
 //! `m` constraint reads for `m` faces, each read one budget unit. There is no cap: the
 //! budget decides.
 //!
@@ -98,7 +99,12 @@ pub(crate) fn convex_reach(
     }
     // One measure for "thinner than the resolution" (the coordinator's 12-12 ruling, row
     // PF3362): the cavity's full thickness, the inscribed ball's diameter `2 t`, strictly
-    // under the zone. At exactly the zone it stays a solid.
+    // under the zone. At exactly the zone it stays a solid. The test reads the solved `t`, so it
+    // is exact only to rounding of the inscribed radius: a thickness within a few ulps of the
+    // zone may land on either side (shell-review-3 N2: a slab 20 x 20 x 0.7 at z 89 whose
+    // cavity is 1.0000000003 zone thick is read as gone). Unlike the rod's test
+    // (`shell::cavity_gone`, exact on the given floats by Sterbenz), this one claims no
+    // exactness at the boundary.
     let zone = body.resolution().zone().mm();
     Ok(inscribed(&planes, budget)?.map(|t| {
         if 2.0 * t >= zone {
