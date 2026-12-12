@@ -96688,3 +96688,49 @@ booleans and their setup, scx test profile, debug assertions on; base `9787db4ef
 change on it, same host): main 254.5865G, branch 254.5822G (-0.002%, inside the run-to-run
 spread of 3M on main and 29M on the branch). The pin refuses both walls (#23768), so it has no
 op to compare. No other row reads differently: the rod readings keep their records.
+
+## PF3473 / PF3472 as built (12-06, order-far-1)
+
+Follow-ups 1-4 of the order review of OF1 (blend strip order: `own_parts`, `span_along`).
+
+- **PF3473, the far-offset Full finding.** At (1e5, -3e4, 7e4), turned 18 degrees about y, both
+  floor rounds, depth 60: F-I-B and B-I-F built the exact volume (48767.105488) with one Full
+  finding, `CurveShape` test 14 (radius) on the back floor round's crossing with the notch
+  round. That crossing is certified at the origin but loose far away, so the trace refits it
+  with Hermite spans (`Owed::TracedSpan`, already recorded). The march's guide closed on the
+  back face's node with a span 6.4e-12 long whose points were a coordinate rounding apart, so
+  its end derivative was 9.6 times the branch's speed. The last Hermite span overshot the end
+  and came back along the crossing, and every sample still lay on both surfaces. The refit
+  now reads each end's derivative at the knot where the guide leaves such specks
+  (`inside_specks`: spans whose control points are within the tolerance of the end, the bar
+  the refit is already held to). No tolerance or constant was added. All five orders now
+  build the pin's volume Full clean, as the pin does (valid in every order).
+- **PF3472 follow-up 1, a NURBS end.** `span_along` read a NURBS end face on world
+  coordinates, so its box wrapped the turn. With the floor round's cylinder written as its
+  NURBS image over the whole turn and turned 18 degrees about z, the notch round refused
+  `Unrolled`/`Concave`. A NURBS surface is now read in a frame at the edge whose axis is the
+  edge direction, which makes it turn-invariant like the analytic kinds. Depths 50 and 80, about
+  z, y, x and (1,2,3) at 0/18/45 degrees, all build the cylinder's pin volumes (43495.089917 /
+  72162.395677), 8 faces, clean.
+- **Tests.** `roll_end_off_face`: the guard case (floor 7, floor round 8, notch round 13.1;
+  floor first refuses `Unrolled`/`Concave` as the pin refuses `TooLarge`; notch first gives
+  the pin's 53476.778016 / 71531.273461, 9 faces), the NURBS Within end turned four ways, and
+  the far offset in three orders. A unit test for `inside_specks` is in scx-ssi.
+- **Sweep.** The reviewer's sweep was rerun: 2496 runs over 257 shapes, axes z, x, y, (1,2,3),
+  (-2,1,5), offsets 0 and (1e5, -3e4, 7e4), against the reviewer's truth. Compared with main:
+  0 wrong Full-clean, 0 built -> refused, 25 refused -> right, 2 right-unclean -> right (the
+  PF3473 pair). There are no Full findings at the far offset.
+- **Far-offset refusals left (245, main 266), all kept.** None of them comes from `own_parts`,
+  whose joined parts are one lump in every one probed. The `Off`/`Concave` ones (10 whose
+  offset-0 twin builds) fail in the region's Boolean union,
+  `Unsupported(Nurbs { site: AfterFoot })`. The rest are `Leaves` (144), `RibNeedsGeneral`
+  (84), `PassesOverEndFace` (5) and `Crossing` (2), refused before or outside the strip
+  cut. The oblique floor-first refusals are the same union and leave refusals, upstream of
+  `cut_strip`, so they need no strip change: a note, not a fix here.
+- **Costs** (instructions:u, best of 3, one pinned core; scx are dev-profile test builds,
+  optimised with debug assertions on, whole probe runs including each order's Full check):
+  far case, five orders of both floor rounds: main 72.94G, branch 63.10G (the folded curve's
+  check is gone). One floor round, two orders: 10.62G both. The pin's last round, op minus
+  base: F-I-B 772.9M, B-I-F 1426.5M. The NURBS-end case has no pin numbers, because the pin's
+  probe cannot rewrite a face as NURBS. The new work: one frame move per NURBS end face in
+  `span_along`, and one extra jet at a refit end that has a speck.
