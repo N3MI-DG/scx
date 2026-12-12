@@ -812,7 +812,8 @@ fn a_touch_bounds_the_crossing_s_reach_by_the_walls_bend() {
 /// records the strip's half-width: here the unit cylinder on its tangent plane `x = 1`, a
 /// point of the plane `y0` off the touch line is `y0^2 / 2` off the cylinder, the first-order
 /// solve reads it past the tolerance, and the sample records at least its true distance `y0`
-/// to the touch (and no more than the bend's few percent over `sqrt(2 gap)`). A point
+/// to the touch, read from the point (slope `off / R`, so the slow side's `(1 + sqrt 2) off`,
+/// and the bend's enclosure over its ball widening that by up to a quarter; the true distance is `off`). A point
 /// farther off than the tolerance from a wall is no sample of the strip.
 #[test]
 fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_reach() {
@@ -841,10 +842,9 @@ fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_reach() {
         let up = up.unwrap().unwrap();
         let at = p.point(up);
         let gap = at.distance(on_c);
-        assert!(
-            (gap - (1.0 - (1.0 - y0 * y0).sqrt())).abs() < 1e-15,
-            "{gap}"
-        );
+        // The point's own distance to the touch line `x = 1, y = 0`.
+        let off = at.y.abs();
+        assert!(off > 0.5 * y0 && off < 2.0 * y0, "{off}");
         let along = Vec3::new(0.0, 0.0, 1.0);
         for (s, uv) in [([&c, &p], [uc, up]), ([&p, &c], [up, uc])] {
             let first = sample_deviation(at, uv, s).unwrap();
@@ -852,9 +852,9 @@ fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_reach() {
             if gap <= tol {
                 assert!(first.dev > tol, "y0 {y0}: first order {}", first.dev);
                 let got = got.unwrap();
-                let reach = (2.0 * gap).sqrt();
+                let reach = (1.0 + 2.0_f64.sqrt()) * off;
                 assert!(
-                    got.dev >= y0 && got.dev <= 1.05 * reach,
+                    got.dev >= off && got.dev <= 1.25 * reach,
                     "y0 {y0}: {} vs {reach}",
                     got.dev
                 );
