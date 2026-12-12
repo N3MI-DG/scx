@@ -340,10 +340,11 @@ pub(crate) fn thin_at_contacts(
         let whole_pair = pair && paired.contains(&faces);
         if let Some((key, part)) = part.filter(|_| !whole_pair) {
             let height = Along::height(reading, solid_kept);
-            let at_part = along.entry(key).or_insert(Along {
+            let at_part = along.entry(key).or_insert_with(|| Along {
                 faces,
                 section: matches!(asked, Asked::Section),
                 more,
+                bend: contact_bend(ops, ff, key),
                 depth: [None; 3],
                 wall: false,
                 mid_wall: false,
@@ -730,6 +731,103 @@ fn line_spread(
     reach * lean
 }
 
+/// The straight contact `key` names in [`thin_at_contacts`] (a tangent section `(0, i, _)`, or
+/// lying piece `(1, i, own)` with its own side's face `own`), read by [`line_bend`].
+fn contact_bend(ops: Operands<'_>, ff: &FaceFace, (kind, i, own): (u8, usize, FaceId)) -> f64 {
+    let face_of = |side: Side, f: FaceId| ops.of(side).face(f).map(scx_brep::Face::surface);
+    let read =
+        |curve: &scx_curve::Curve, t: scx_num::extent1d::Extent1d, of: [Option<&Surface>; 2]| {
+            match of {
+                [Some(a), Some(b)] => line_bend(curve, t, curve.point(t.mid()), &[a, b]),
+                _ => f64::INFINITY,
+            }
+        };
+    match kind {
+        0 => ff.sections.get(i).map_or(f64::INFINITY, |s| {
+            read(
+                &s.curve,
+                s.t,
+                [face_of(Side::A, s.faces[0]), face_of(Side::B, s.faces[1])],
+            )
+        }),
+        _ => ff.lying.get(i).map_or(f64::INFINITY, |l| {
+            match ops.of(l.side).edge(l.edge).map(scx_brep::Edge::shape) {
+                Some(EdgeShape::Curve { curve, .. }) => read(
+                    curve,
+                    l.t,
+                    [face_of(l.side, own), face_of(l.side.other(), l.face)],
+                ),
+                _ => f64::INFINITY,
+            }
+        }),
+    }
+}
+
+/// How much a straight piece `curve` over `t`'s wall between surfaces `of` may stand above
+/// the straight lines through its readings at its ends and at `at` (PF3439): on a half of
+/// length `h` a height whose second derivative along the line is at most `K` in size stands
+/// at most `K x (h - x) / 2 <= K h^2 / 8` above the chord through its ends' heights. The wall's
+/// height is the difference of the point's distances from the two surfaces, so `K` is the
+/// sum of theirs: a plane's distance is affine along a line (0); a cylinder's is the point's
+/// distance `rho` from the axis less the radius, and with `w` the line's unit direction less
+/// its part along the axis, `rho'' = (|w|^2 - rho'^2) / rho`, between 0 and `|w|^2 / rho`,
+/// largest where the piece passes nearest the axis; a sphere's is the distance from its
+/// centre, `rho'' = (1 - rho'^2) / rho`, at most `1 / rho` there. Exact closed forms: a
+/// certified enclosure, read nowhere sampled. Infinite for a curve that is not a line, a piece
+/// through an axis or centre, or any other surface (the wall's turn along it is not bounded).
+fn line_bend(
+    curve: &scx_curve::Curve,
+    t: scx_num::extent1d::Extent1d,
+    at: Point3,
+    of: &[&Surface],
+) -> f64 {
+    let Some(line) = curve.as_line() else {
+        return f64::INFINITY;
+    };
+    let (p, q) = (line.point(t.min()), line.point(t.max()));
+    let half = at.distance(p).max(at.distance(q));
+    let length = p.distance(q);
+    if length == 0.0 {
+        return 0.0;
+    }
+    let d = (q - p) / length;
+    // The nearest a segment `a + s w` (`s` in [0, 1]) comes to the origin.
+    let nearest = |a: Vec3, w: Vec3| {
+        if w.dot(w) == 0.0 {
+            a.length()
+        } else {
+            (a + w * (-a.dot(w) / w.dot(w)).clamp(0.0, 1.0)).length()
+        }
+    };
+    let mut bend = 0.0;
+    for s in of {
+        bend += match s {
+            Surface::Plane(_) => 0.0,
+            Surface::Cylinder(k) => {
+                let z = k.frame().z().as_vec();
+                let radial = |x: Point3| {
+                    let rel = x - k.frame().origin();
+                    rel - z * rel.dot(z)
+                };
+                let (rp, rq) = (radial(p), radial(q));
+                let rho = nearest(rp, rq - rp);
+                let w = d - z * d.dot(z);
+                // The square of `w`'s length, with the normal's rounding.
+                (w.dot(w) + NORMAL_ROUNDING) / rho
+            }
+            Surface::Sphere(k) => {
+                let o = k.frame().origin();
+                (1.0 + NORMAL_ROUNDING) / nearest(p - o, q - p)
+            }
+            _ => return f64::INFINITY,
+        };
+    }
+    if !bend.is_finite() {
+        return f64::INFINITY;
+    }
+    bend * half * half / 8.0 * (1.0 + 4.0 * EPS_REL)
+}
+
 /// The refusal of a wall pinched to an edge of four fins, or of a solid not proved thinner
 /// than the resolution, at `faces` (`a`'s face, then `b`'s).
 fn thinner(faces: [FaceId; 2]) -> BooleanError {
@@ -1047,6 +1145,8 @@ struct Along {
     faces: [FaceId; 2],
     section: bool,
     more: f64,
+    /// How much the wall may stand above the lines through its readings ([`line_bend`]).
+    bend: f64,
     depth: [Option<f64>; 3],
     wall: bool,
     mid_wall: bool,
@@ -1078,7 +1178,12 @@ impl Along {
     /// smaller bound of the two halves. On a half of length `h` the wall's height off the
     /// face changes by at most `L` per mm, `L h <= more`, so at a point `x` from its end it
     /// is at most `min(w_end + L x, w_mid + L (h - x))`, whose largest is where the two meet:
-    /// `(w_end + w_mid + L h) / 2`, a bound wherever they meet or not.
+    /// `(w_end + w_mid + L h) / 2`, a bound wherever they meet or not. Read at all three, it is
+    /// also at most the largest reading plus `bend` (PF3439, [`line_bend`]): a height bounded
+    /// at the ends of a half stands at most `bend` above the chord between them, which the
+    /// larger end bounds. That holds where the lean does not, a wall that curves along the
+    /// contact (filleted boxes 1e-4 apart: 0 at one end, a quarter at the middle, 2.5e-7 at
+    /// the other, the lean's `more` 5e-4).
     fn bound(&self, more: f64) -> f64 {
         let [start, mid, end] = self.depth;
         let Some(mid) = mid else {
@@ -1086,7 +1191,9 @@ impl Along {
         };
         let whole = mid + more;
         match (start, end) {
-            (Some(s), Some(e)) => whole.min(0.5 * (s.max(e) + mid + more)),
+            (Some(s), Some(e)) => whole
+                .min(0.5 * (s.max(e) + mid + more))
+                .min(s.max(e).max(mid) + self.bend),
             _ => whole,
         }
     }
@@ -1898,6 +2005,7 @@ mod tests {
             faces: [FaceId::from_raw(0), FaceId::from_raw(1)],
             section: false,
             more,
+            bend: f64::INFINITY,
             depth: [None; 3],
             wall: false,
             mid_wall: false,
@@ -1959,5 +2067,81 @@ mod tests {
         // As filled before (the start read as within the rounding): under the true wall.
         a.depth[0] = Some(1e-13);
         assert!(a.bound(more) < 1.02 * ZONE);
+    }
+
+    /// PF3439: a line tangent to a fillet's cylinder (radius 2) square to its axis, as the
+    /// corpus's filleted boxes 1e-4 apart lie, its height off the cylinder `sqrt(4 + x^2) - 2`
+    /// along it. Between the readings at its ends and middle the height stands no more than
+    /// `line_bend` above the chord through them (sampled densely), and not loosely (within
+    /// twice the true largest rise); read as the boxes' 1e-3 piece is (0 at its tangent end,
+    /// a quarter at the middle, 2.5e-7 at the far end, the lean's spread 5e-4 over the zone),
+    /// the wall is bounded under the zone. A piece through the axis, or a cone, bounds nothing.
+    #[test]
+    fn a_wall_curving_along_a_straight_contact_is_bounded_by_its_bend() {
+        use scx_curve::{Curve, Line};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::Length;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::{Cylinder, Plane, Surface};
+        let cyl = Surface::Cylinder(
+            Cylinder::new(
+                Frame::new(
+                    Point3::new(0.0, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                )
+                .unwrap(),
+                Length::from_mm(2.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let plane = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(2.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        let line =
+            Curve::Line(Line::new(Point3::new(2.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap());
+        let height = |x: f64| scx_num::fmath::hypot(2.0, x) - 2.0;
+        for length in [1e-3, 1e-2, 0.5] {
+            let t = Extent1d::new(0.0, length).unwrap();
+            let bend = super::line_bend(&line, t, line.point(t.mid()), &[&plane, &cyl]);
+            let h = 0.5 * length;
+            let mut rise: f64 = 0.0;
+            for (x0, x1) in [(0.0, h), (h, length)] {
+                for k in 0..=200 {
+                    let x = x0 + (x1 - x0) * f64::from(k) / 200.0;
+                    let chord = height(x0) + (height(x1) - height(x0)) * (x - x0) / (x1 - x0);
+                    rise = rise.max(height(x) - chord);
+                }
+            }
+            assert!(rise <= bend, "{length}: rise {rise:e} over bend {bend:e}");
+            assert!(
+                bend <= 2.0 * rise + 1e-15,
+                "{length}: bend {bend:e} loose, rise {rise:e}"
+            );
+        }
+        let t = Extent1d::new(0.0, 1e-3).unwrap();
+        let mut a = along(5e-4);
+        a.bend = super::line_bend(&line, t, line.point(t.mid()), &[&plane, &cyl]);
+        a.depth = [Some(4e-13), Some(6.25e-8), Some(2.5e-7)];
+        let bound = a.bound(5e-4);
+        assert!(bound < ZONE && bound >= 2.5e-7, "{bound:e}");
+        // Read at its middle alone, or without a bend, it stays over the zone, as before.
+        a.depth = [None, Some(6.25e-8), None];
+        assert!(a.bound(5e-4) >= ZONE);
+        a.depth = [Some(4e-13), Some(6.25e-8), Some(2.5e-7)];
+        a.bend = f64::INFINITY;
+        assert!(a.bound(5e-4) >= ZONE);
+        // A piece through the cylinder's axis has no bound on its bend.
+        let across =
+            Curve::Line(Line::new(Point3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let t = Extent1d::new(0.0, 2.0).unwrap();
+        assert!(super::line_bend(&across, t, across.point(t.mid()), &[&cyl]).is_infinite());
     }
 }
