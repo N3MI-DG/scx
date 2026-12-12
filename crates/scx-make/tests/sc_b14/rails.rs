@@ -637,9 +637,12 @@ fn a_sheet_loft_of_lines_follows_its_rail() {
 /// `loft_rails_tests.rs::a_line_section_drawn_in_a_rails_plane_still_takes_the_rail` (#4056): a
 /// section of one straight line lies in every plane through it, so the plane it was drawn in
 /// (here XZ, the keel rail's plane) says nothing: the sheet follows both rails, from either
-/// end, and stays between its two sections.
+/// end, and stays between its two sections. The sheet is Full clean, and its area is the pin's
+/// for the same pairing (no closed form): a section here is one curve, paired across by its
+/// chord-length parameter, so the stern's corner meets the bow's line 12.5569 up; the pin,
+/// given the bow as two lines split there, gives 3616.4418 and 3616.4370 by end (3660.8169
+/// with the bow as one line, which it pairs piece to piece, the corner to the line's middle).
 #[test]
-#[ignore = "PF3076: loft_rails_space refuses a line section drawn in the rail's plane (InPlane)"]
 fn a_line_section_drawn_in_a_rails_plane_still_takes_the_rail() {
     let stern = CurveSection {
         curve: polyline(&[
@@ -662,10 +665,16 @@ fn a_line_section_drawn_in_a_rails_plane_still_takes_the_rail() {
         .collect();
     for s in [[stern.clone(), bow.clone()], [bow.clone(), stern.clone()]] {
         let b = sheet(&s, &[keel.clone(), sheer.clone()], RailFit::Scale).unwrap();
+        clean(&b);
         let w = worst(&b, keel.iter().chain(&sheer));
         assert!(w < 1e-2, "a rail is {w} mm off the sheet");
         let (lo, hi) = bbox(&b);
         assert!(lo.x > -1e-3 && hi.x < 100.0 + 1e-3, "{lo:?} {hi:?}");
+        let a = measure(&b).area;
+        assert!(
+            close(a, 3616.44, 1e-5),
+            "area {a} vs the pin's 3616.437 to 3616.442"
+        );
     }
 }
 

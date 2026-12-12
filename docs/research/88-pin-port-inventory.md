@@ -99351,3 +99351,43 @@ solidcore bugs: none.
   None removed.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: the pin's D on no legs with a bar to the axis
   (above), not yet in docs/12.
+## PF3076 as built (12-06, area-loft-line-1): a straight section takes the plane the rails meet it in
+- **What moved.** `scx_make::loft::loft_rails_space` refused a sheet whose one-line section was
+  drawn on a plane holding a rail (`RailCrossing { rail 0, at Section(1), fault InPlane }`,
+  SolidCraft #4056's hull: stern polyline on x = 100, bow line up z at the origin drawn on XZ,
+  keel and sheer rails). A line lies in every plane through it, so the plane it was drawn on
+  says nothing. Ported SolidCraft's `section_planes` (kernel-solidcore `loft_rails.rs`, with
+  its `line_of` and `centroid`) as `space::met_planes`: a planar section whose curve lies along
+  one line within the loft's tolerance (`Curve::line_within`, the existing helper) takes the
+  plane through its line, at its middle (`rails::centroid`, now `pub(super)`), facing as the
+  nearest planar curved section faces, else along the loft to the next section's middle (the
+  last from the one before), turned square to the line; a curved section, a section in space,
+  and a line no facing turns square to past the pin's `1e-6` keep what they had. The crossing
+  and `section_normals` read these planes; the caps still read the sections' own (closed
+  sections are never straight).
+- **Differences from the pin.** The straightness test is `line_within` (control points within
+  the tolerance of the chord and running one way) where the pin takes the line through the
+  first point and the farthest; a section doubling back on its line keeps its drawn plane.
+  The tolerance is the loft's own (SolidCraft passes `1e-4` of the box diagonal, as the test
+  does).
+- **Result.** Built from either end, Full clean, both rails within 1e-2 of the sheet, x in
+  [0, 100]. Area 3616.435 (scx, both ends). The pin gives 3660.817 for the bow as one line,
+  because SolidCraft pairs the sections piece by piece (the stern's corner meets the bow's
+  middle); scx takes each section as one curve paired by chord length (the corner meets the
+  bow 12.5569 up). Given the bow as two lines split there, the pin gives 3616.442 / 3616.437 by
+  end, within 2e-6 of scx. The piece pairing is the caller's (SolidCraft's adapter builds the
+  curve), not this row.
+- **Tests.** sc_b14 `a_line_section_drawn_in_a_rails_plane_still_takes_the_rail` un-ignored,
+  with a Full check and the pin's area for the same pairing; a unit test
+  `a_straight_section_takes_the_plane_the_loft_meets_it_in` (nearest curved facing, along the
+  loft when all are straight, a section in space unchanged).
+- **Costs** (instructions:u, best of 3, main box P-core; scx release example, pin release
+  probe; op = one loft minus the inputs-only run): stern->bow main 0.21M (refused) -> branch
+  308.8M, pin 70.2M (4.40x); bow->stern main 0.15M (refused) -> branch 306.8M, pin 70.2M
+  (4.37x). The 4.4x is the existing rail loft (MK10 span certificate: Bernstein products and
+  span bounds take most of the profile), not this row's work, which is one `line_within` per
+  section and two centroids per straight planar section.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none. slow-downs: the new work
+  above on every `loft_rails_space` call (not measured alone; no other case reaches a straight
+  planar section with a curved neighbour or a non-facing plane in the tests run); the built
+  case is 4.4x the pin (existing loft cost).
