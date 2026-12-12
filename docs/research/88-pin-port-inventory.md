@@ -95540,7 +95540,8 @@ the test (dev) profile with debug assertions on, the pin's release probe (`solid
   Re-expected: `sc_b11_shells::a_flat_cavity_is_gone_only_under_the_zone`'s slab 20 x 20 x 1 shelled closed to a
   cavity exactly the zone thick now builds the cavity (no warning, volume exact to 1e-12, the check finds nothing
   and may leave the cavity's side edges, the zone long, undecided) where it refused `TopologyChanges`; this is the
-  12-12 measure's "at the zone it stays".
+  12-12 measure's "at the zone it stays". Likewise `ec3_matrix::past_an_edges_end_shell_offset_sweep`'s cell
+  `end 0.00001 shell` (a plate shelled to a cavity exactly the zone thick) moves REFUSED TopologyChanges -> TRUTH.
 - retries: none added; one run of scx's own retry (RD54, smooth carry) no longer needed for the closed cube 1.5.
   slow-downs: none (the open cube's 2.1M more is the cavity it now builds). sampled: none. pin-shape: none.
   solidcore bugs: none (the pin refuses by its room test, a refusal, not a wrong answer).
