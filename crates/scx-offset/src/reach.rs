@@ -36,8 +36,9 @@ pub(crate) enum Reach {
         /// The radius.
         inner: f64,
     },
-    /// The offset leaves no solid: the moved half-spaces miss each other by `short` (mm, at
-    /// least zero; zero is a solid of no thickness).
+    /// The offset leaves no solid at the resolution: the moved half-spaces miss each other by
+    /// `short` (mm, at least zero; zero is a set whose largest inscribed ball has a diameter
+    /// under the zone, thinner than the resolution at every point).
     Empty {
         /// How far short.
         short: f64,
@@ -95,8 +96,12 @@ pub(crate) fn convex_reach(
             }
         }
     }
+    // One measure for "thinner than the resolution" (the coordinator's 12-12 ruling, row
+    // PF3362): the cavity's full thickness, the inscribed ball's diameter `2 t`, strictly
+    // under the zone. At exactly the zone it stays a solid.
+    let zone = body.resolution().zone().mm();
     Ok(inscribed(&planes, budget)?.map(|t| {
-        if t > tol {
+        if 2.0 * t >= zone {
             Reach::Solid { inner: t }
         } else {
             Reach::Empty {

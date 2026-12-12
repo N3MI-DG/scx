@@ -590,13 +590,16 @@ fn a_thin_rod_s_shell_room_builds_wherever_the_rod_stands() {
 }
 
 /// Row PF3289 (the owner's 12-12 ruling: geometry under the resolution does not exist): a
-/// thin rod shelled open at its top with a wall that leaves its cavity a radius of at most
-/// the zone has no cavity at the resolution, so the cavity is gone. The rod comes back whole
+/// thin rod shelled open at its top with a wall that leaves its cavity a diameter under the
+/// zone (the coordinator's 12-12 measure) has no cavity at the resolution, so the cavity is
+/// gone: radius 0, 0.25 and 0.49 zones. The rod comes back whole
 /// and the top, asked open, is named by a `PickNotHonoured` warning naming the rod's wall,
 /// never a silent drop or a `ClosesBand` refusal, wherever the rod stands; just past the zone
 /// the cavity builds, exact, for these rods with ends square to the axis (1.05 and 1.5 zones at
-/// every place here; a slanted end is not Full clean there, row PF3333). At exactly one zone
-/// the float of `r - w` decides, as any bound does. Closed (no face open) the cavity is gone
+/// every place here; a slanted end is not Full clean there, row PF3333). From half a zone to
+/// one (0.51, 0.75, 0.95, 0.99) the cavity stays but is not built: the wall is refused naming
+/// the room, never dropped silently. At exactly half a zone the float of `r - w` decides, as
+/// any bound does. Closed (no face open) the cavity is gone
 /// the same way: the rod comes back whole with one `CavityGone` warning naming its wall, not
 /// a `WallTooThin` refusal. A rod cut by a slanted plane, open there, is gone the same way.
 #[test]
@@ -621,8 +624,15 @@ fn a_thin_rod_s_cavity_within_the_resolution_is_gone_with_a_warning() {
             .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
             .unwrap()
             .id();
-        for k in [0.0, 0.25, 0.5, 0.75, 0.95] {
+        for k in [0.0, 0.25, 0.49, 0.5, 0.51, 0.75, 0.95, 0.99] {
             let w = r - k * zone;
+            if 2.0 * (r - w) >= zone {
+                for open in [vec![top], vec![]] {
+                    let case = format!("r {r} at {o:?}, cavity {k} zone, open {}", open.len());
+                    unbuilt(&case, &rod, &open, w, Join::Extend, side);
+                }
+                continue;
+            }
             let case = format!("r {r} at {o:?} along {axis:?}, cavity {k} zone");
             let done = with_cx(|cx| shell(&rod, &[top], mm(-w), Join::Extend, cx))
                 .unwrap_or_else(|e| panic!("{case}: {e:?}"));
@@ -677,10 +687,12 @@ fn a_thin_rod_s_cavity_within_the_resolution_is_gone_with_a_warning() {
 
 /// Row PF3289 with a slanted end: a rod of radius 1 along (0.6, 0, 0.8), cut by the plane
 /// z = 5 (its top an ellipse, not square to the axis), shelled with a wall that leaves its
-/// cavity at most the zone from the axis, open at the slanted top or closed. The cavity is gone
+/// cavity a diameter under the zone (0 and 0.49 zones from the axis), open at the slanted top or
+/// closed. The cavity is gone
 /// as for a square end: the rod whole, the top named `ShellCavityGone` (open) or the wall
 /// named `CavityGone` (closed), Full clean. Past the zone the slanted cavity is left to row
-/// PF3333 (its body is not Full clean at 1.05 to 1.5 zones).
+/// PF3333 (its body is not Full clean at 1.05 to 1.5 zones); from half a zone to one (0.5,
+/// 0.95) the wall is refused naming the room.
 #[test]
 fn a_slanted_rod_s_cavity_within_the_resolution_is_gone_with_a_warning() {
     let rod = cut(
@@ -697,7 +709,13 @@ fn a_slanted_rod_s_cavity_within_the_resolution_is_gone_with_a_warning() {
         .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
         .unwrap()
         .id();
-    for k in [0.0, 0.5, 0.95] {
+    for k in [0.5, 0.95] {
+        for open in [vec![top], vec![]] {
+            let case = format!("slanted, cavity {k} zone, open {}", open.len());
+            unbuilt(&case, &rod, &open, 1.0 - k * zone, Join::Extend, side);
+        }
+    }
+    for k in [0.0, 0.49] {
         let w = 1.0 - k * zone;
         for (open, entity, kind) in [
             (
@@ -727,10 +745,11 @@ fn a_slanted_rod_s_cavity_within_the_resolution_is_gone_with_a_warning() {
     }
 }
 
-/// Row PF3334: a rod shelled with rounded walls (`Join::Round`) whose cavity is at most the
-/// zone from the axis is gone the same way as with sharp walls (the rounded cavity, the
+/// Row PF3334: a rod shelled with rounded walls (`Join::Round`) whose cavity's diameter is
+/// under the zone (0, 0.25 and 0.49 zones from the axis) is gone the same way as with sharp walls (the rounded cavity, the
 /// rod's erosion, lies inside the sharp one beside a square open end), open at its top or
-/// closed, wherever the rod stands; it refused `ClosesBand` or `TopologyChanges` before.
+/// closed, wherever the rod stands; it refused `ClosesBand` or `TopologyChanges` before. From
+/// half a zone to one (0.51 to 0.99) the wall is refused naming the room, as with sharp walls.
 #[test]
 fn a_rounded_wall_s_cavity_within_the_resolution_is_gone_with_a_warning() {
     let cases = [
@@ -751,8 +770,18 @@ fn a_rounded_wall_s_cavity_within_the_resolution_is_gone_with_a_warning() {
             .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
             .unwrap()
             .id();
-        for k in [0.0, 0.25, 0.5, 0.75, 0.95] {
+        for k in [0.0, 0.25, 0.49, 0.5, 0.51, 0.75, 0.95, 0.99] {
             let w = r - k * zone;
+            if 2.0 * (r - w) >= zone {
+                for open in [vec![top], vec![]] {
+                    let case = format!(
+                        "r {r} at {o:?}, round, cavity {k} zone, open {}",
+                        open.len()
+                    );
+                    unbuilt(&case, &rod, &open, w, Join::Round, side);
+                }
+                continue;
+            }
             for (open, entity, kind) in [
                 (
                     vec![top],
@@ -782,6 +811,38 @@ fn a_rounded_wall_s_cavity_within_the_resolution_is_gone_with_a_warning() {
                 sound(&case, &done.body);
             }
         }
+    }
+}
+
+/// A rod's wall `w` leaving a cavity from half a zone to one zone from the axis: the cavity stays
+/// (its diameter at least the zone) but is not built, so the wall is refused naming the rod's
+/// wall and its room, the radius less two zones (`room`).
+fn unbuilt(
+    case: &str,
+    rod: &scx_brep::Brep,
+    open: &[scx_brep::FaceId],
+    w: f64,
+    join: Join,
+    side: scx_brep::FaceId,
+) {
+    let r = rod
+        .face(side)
+        .and_then(|f| match f.surface() {
+            scx_surface::Surface::Cylinder(c) => Some(c.radius().mm()),
+            _ => None,
+        })
+        .unwrap();
+    let zone = rod.resolution().zone().mm();
+    match with_cx(|cx| shell(rod, open, mm(-w), join, cx)) {
+        Err(OffsetError::WallTooThin { face, room, asked }) => {
+            assert_eq!(face, Some(side), "{case}");
+            assert_eq!(room.mm(), r - 2.0 * zone, "{case}");
+            assert_eq!(asked.mm(), w, "{case}");
+        }
+        other => panic!(
+            "{case}: {:?}",
+            other.map(|d| (vol(&d.body), d.report.warnings))
+        ),
     }
 }
 
@@ -835,4 +896,73 @@ fn the_circle_helpers_are_closed_forms() {
     let half = fmath::asin(1.0 / 20.0);
     let want = 110.0 + 400.0 * (half - fmath::sin(half) * fmath::cos(half));
     assert!(rel(crest_inset_area(0.0), want) < 1e-12);
+}
+
+/// The coordinator's 12-12 measure (rows PF3289, PF3362): a closed shell whose walls just
+/// meet is gone only where the cavity's full thickness is under the zone. A slab 20 x 20 x 1
+/// shelled closed leaving a flat cavity 0.99 zone thick is the slab with one `CavityGone` on
+/// its solid region; at exactly the zone the cavity stays, and is refused (`TopologyChanges`:
+/// the planar offset joins planes within the zone, so it is not built there); 1.01 zones builds
+/// the cavity, exact. A cube 20 shelled 0.99 zone past its room is gone; 1.01 is refused naming
+/// the room.
+#[test]
+fn a_flat_cavity_is_gone_only_under_the_zone() {
+    let slab = block([0.0; 3], [20.0, 20.0, 1.0]);
+    let zone = slab.resolution().zone().mm();
+    let shelled_by =
+        |b: &scx_brep::Brep, w: f64| with_cx(|cx| shell(b, &[], mm(-w), Join::Extend, cx));
+    let gone = |case: &str, b: &scx_brep::Brep, w: f64| {
+        let done = shelled_by(b, w).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        let region = b
+            .regions()
+            .find(|r| r.is_solid())
+            .map(scx_brep::Region::id)
+            .unwrap();
+        assert_eq!(
+            done.report.warnings,
+            [scx_brep::op::Warning {
+                entity: scx_brep::Entity::Region(region),
+                kind: scx_brep::op::WarningKind::CavityGone,
+            }],
+            "{case}"
+        );
+        assert_eq!(vol(&done.body), vol(b), "{case}");
+    };
+    gone("slab 0.99 zone", &slab, (1.0 - 0.99 * zone) / 2.0);
+    let at = shelled_by(&slab, (1.0 - zone) / 2.0);
+    assert!(
+        matches!(
+            at,
+            Err(OffsetError::Unsupported(
+                OffsetUnsupported::TopologyChanges { .. }
+            ))
+        ),
+        "slab at the zone: {:?}",
+        at.map(|d| d.report.warnings)
+    );
+    let w = (1.0 - 1.01 * zone) / 2.0;
+    let done = shelled_by(&slab, w).unwrap_or_else(|e| panic!("slab 1.01 zone: {e:?}"));
+    assert!(
+        done.report.warnings.is_empty(),
+        "{:?}",
+        done.report.warnings
+    );
+    sound("slab 1.01 zone", &done.body);
+    let side = 20.0 - 2.0 * w;
+    let want = 400.0 - side * side * (1.0 - 2.0 * w);
+    assert!(
+        rel(vol(&done.body), want) < 1e-12,
+        "{} vs {want}",
+        vol(&done.body)
+    );
+
+    let cube = block([0.0; 3], [20.0, 20.0, 20.0]);
+    gone("cube 0.99 zone past", &cube, 10.0 + 0.99 * zone);
+    assert!(
+        matches!(
+            shelled_by(&cube, 10.0 + 1.01 * zone),
+            Err(OffsetError::WallTooThin { face: None, .. })
+        ),
+        "cube 1.01 zone past"
+    );
 }
