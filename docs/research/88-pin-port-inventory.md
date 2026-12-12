@@ -94791,3 +94791,41 @@ closing pass (about 2.4M a closed crevice here); a sole link builds on the first
 Check lines: sampled: none. retries: none (the second pass is PF3057's ruled two-pass reading, not a
 retry: the first pass's form is kept where the line is a sole link). slow-downs: +0.87% to +7.7% on the tilt
 rows over line-join-13, +2.9% on main for the free pair, declared. pin-shape: none. solidcore bugs: none.
+## PF3365 as built (12-12, area-defer-fit-1): a deferred offset fit no longer runs across a curve where its base has no normal
+
+SolidCraft's moved form (row PF3341's input: 18 bicubic form patches, 36 edges) shelled 0.8 mm
+in with no face open under `Proofs::Defer` ran past 17 minutes in
+`approximate_deferred::<offset::Source>`. Cause: face 0's fit box runs past the face (its
+margin), where the base's Ruled continuation turns back on itself past the `v = 1` side and its
+normal vanishes along a curve. Under `Prove` that is refused before any fit (row PF3139,
+`defined_past`, `ContinuationUndefined` at a cell outside [0, 1]^2, about 0.1 s); PF3139 left
+`Defer` unchanged. The sampled fit reads points only, so its cells across that curve never take
+an infinite bound, but the offset point jumps there and their sampled distances fall only as
+the cells' widths: traced, 18 fits from 10 x 10 to 440 x 886 spans, the worst stated distance
+2.8 then halving each fit (3.2e-3 at fit 18, aim 5e-6), heading for `MAX_SPANS`. Not a
+sampling or per-point evaluation cost: the search diverges by design on a source that is not
+defined there.
+
+Fix (scx-surface `procedural/offset.rs`, `Offset::capped`): `defined_past` runs under both
+`Proofs`. It decides whether the offset exists past the face (a branch: refuse), not how near
+the net comes to it, so by `Proofs`'s own contract ("a proof whose answer picks a branch runs
+under both") it is not a proof a deferred fit may skip. Defer now refuses this shell as Prove
+does, by the same cause at the same cell. Where it already finished (every existing Defer test)
+nothing changes: the check refuses or passes, and a pass leaves the fit as it was.
+
+The pin refuses the same shell (offset normal folds, 13.7 s, 333.5G, PF3140's measure); scx's
+refusal is the named `ContinuationUndefined { face 0 }` in both modes.
+
+Test: `scx-offset` `moved_form_shell::the_moved_form_is_refused_where_its_continuation_turns_back_in_either_mode`
+(data `moved_form_shell.scx.txt`, the peer's input): Defer refuses `ContinuationUndefined` on
+face 0 at a cell outside its box, equal to Prove's refusal. Removed: none.
+
+retries: none. slow-downs: the PF3139 normal-cone pass now also runs under Defer on a net
+base whose fit box runs past the face (`// perf:` at the call).
+
+Cost (instructions:u, cpu_core, one pinned core, best of 3, test profile, whole test):
+- this shell under Defer: main does not return (more than 17 min CPU); the branch's test (record
+  read, Prove and Defer shells, both refused) 3.622G. The pin refuses in 333.5G (release).
+- Defer cases that build, main -> branch: `pin_move_pm1_8c_d::a_deferred_offset_net_is_listed_by_op_deferred`
+  7.186G -> 7.192G (+0.09%); `..._listed_unchecked_by_a_defer_check` 11.145G -> 11.148G (+0.02%). sampled: none.
+pin-shape: none. solidcore bugs: none (the pin's refusal is PF3139's capability limit).

@@ -21,6 +21,7 @@ mod folding_form_wall;
 mod half_ball_poles;
 mod holed_block_reblend;
 mod holed_plate;
+mod moved_form_shell;
 mod near_records;
 mod nurbs_revolution_route;
 mod offset_apex;
