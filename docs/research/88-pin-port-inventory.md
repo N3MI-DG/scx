@@ -97642,3 +97642,30 @@ Tests:
 - Removed: none.
 
 retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
+
+**Finish (check-gaps-3, rebased on main).** `boss_pin_tangent` case A leaves one pair
+undecided, faces 10 and 20 held open at `AtAllowance`, as on main (main held 10/19 open as
+well); case B leaves none. The test now asserts exactly that set, not 10/19 alone.
+
+Census (a local logger on `scx_check::check`'s results, not committed; base main, head the
+branch) over the `scx-check`, `scx-boolean` and `scx-blend` test programs: 3950 tests on
+main and 3952 on the branch, all pass. No new undecided entry. Three are gone:
+`boss_pin_tangent` A (10/19) and B (10/19), and one `FacesCross/AtAllowance` in
+`round_end_wall_in_two_faces::a_round_ends_on_a_taller_wall_held_as_two_faces`. No
+finding or error changed.
+
+Costs, `instructions:u` (test profile, one core each, cpu_core counter; main vs branch):
+- `a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it`: 15.56e9 (main,
+  fails its Full check) vs 26.13e9 (branch, both bodies Full-clean).
+- `sc_b15::sweeps` (not ignored): 20.21e9 vs 46.33e9, which now includes the test above;
+  20.20e9 without it.
+- `boss_pin_tangent` (both cases): 549.2e9 vs 618.7e9, **+12.6%**. Settling 10/19 costs
+  more than holding it open (slow-down, SD row requested).
+- `scx-boolean` `interference` screws and `sc_b10_props` cylinders: unchanged to 1e-5
+  (`cut_across` 6635.30e9 vs 6635.33e9; `drilled_under` 1748.31e9 vs 1748.32e9; `seam_runs_up`
+  1548.79e9 vs 1548.80e9; cylinders 698.61e9 both).
+- The pin was not run: these are scx check tests; the pin has no Full check on these
+  bodies.
+
+retries: none. slow-downs: boss_pin +12.6% (above). sampled: none. pin-shape: none.
+solidcore bugs: none.
