@@ -99352,6 +99352,25 @@ solidcore bugs: none.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: the pin's D on no legs with a bar to the axis
   (above), not yet in docs/12.
 
+## PF3575 as built (12-06, main-red-1): a cut piece's stand-off is read only within its vertex's reach
+- **Red.** scx-make `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`
+  failed on main from the CJ6 merge (crevice-join-6): the union thread first built, Full-unclean
+  (`CurveShape { edge 12, Radius, at 0.0022 }`), where the test accepts only a Full-clean body or a refusal.
+- **Culprit.** With only `imprint::reaching` (PF3538) switched off on main the test passes (all four answers refuse
+  `Unsupported(Nurbs { site: AfterFoot })`, as before CJ6); with CJ6's `rejoin` or its mouth `held` change switched
+  off it still fails. `reaching` raised one record in that union: a traced section fragment (`TracedSpan`, its curve
+  over `[3.8e-13, 1.8e-5]`) whose end stands `2.86e-5` off an exact vertex (no record). That is the stage-1 arc
+  join's fragment past the seam's crossing (PF3455's ruling: its own S row), not a merge: raised to `2.86e-5`
+  `Measured`, the fragment passed the build and left the edge beside it kinked, which only the check saw.
+- **Fix.** An end counts toward the raise only where it stands off its curve by no more than the zone past its
+  vertex's own record (a merged point stands for points within its gap, each on the curve to the zone). An end past
+  that keeps the piece's record, so the defect stays visible and the build refuses it as main did before CJ6. In
+  `crevice_frames` every raised end is a merged vertex recording about `1e-5`, off by `1e-5` to `1.414e-5` (within
+  `zone + 1e-5`): unchanged. No new constant (the zone and the vertex's record), no tolerance changed.
+- **Cost.** No added work: the distance was already computed; the vertex's record is a field read. slow-downs:
+  none. retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
+- **Tests.** The failing test is the regression test (passes again; no re-expect). `crevice_frames` (3) pass. None
+  added or removed.
 ## PF3080 + PF3091 as built (12-06, area-place-tilt-1): tilted and back-facing profiles are carried as the pin carries them
 
 What the pin does. solidcore's `sweep_along_segments` and `sweep_round_closed_segments`
