@@ -93504,6 +93504,51 @@ is named, the pin's own #27797 build). sampled: none. slow-downs: one blend more
   The pin's `loft_rails` op on the bulging case takes 233.3M (release, op only). scx's op alone was not isolated, and this slice does not change the scx/pin ratio.
 - retries: none. sampled: none. pin-shape: none.
 
+## PF3335 as built (12-06, area-cone-ruling-1): a cylinder lying on a cone's ruling is tangent there
+
+Row PF3335 (tier S), from touch-review-1's probe p5: a cone r 4 to 1 over 6 about z and an r 1
+cylinder of length 3 lying on the ruling through (0, 4, 0), from 1.5 along it (its axis 1 off the
+ruling along the cone's outward normal), so the two touch along a piece of the ruling that ends
+inside both walls.
+
+**Truth.** The cone lies on its side of its tangent plane along the ruling and the cylinder on the
+other, so they meet in the ruling's piece alone: union 45 pi, cone less cylinder 42 pi, cylinder
+less cone 3 pi, intersection empty. The pin (ba1011fe0d, release probe) builds exactly these: the
+union 7 faces, 9 edges, 6 vertices, `check(All)` valid; both differences the operand unchanged;
+the intersection `None`; both orders.
+
+**Main was wrong, not the check.** Main's volumes were right, but the union was the two operands'
+shells meeting inside both faces along the ruling with no edge there: the full check's
+`FacesCross` (witness on the ruling) names that invalid touch, though it is a touch, not a cross.
+The cause is upstream of the slit pass: the cone/cylinder pair takes PF1996's shared-generator
+closed form (`scx_ssi::analytic::generator`), which answered every shared generator
+`Transversal`, so the slit pass (BO31b, PF3056), which reads only `Tangent` sections, never saw it.
+
+**Built.** `generator::class` reads the angle between the two surfaces' normals along the
+generator (constant along it on each: the cone's `m'`, the moved cylinder's `m`; `sin = |mu_1|`).
+Turning the cylinder through it about the generator moves no point of its extent by more than the
+angle times (axis distance + reach); where that, with the tilt and offset moves the class already
+allows, stays within the tolerance less the rounding, the generator is `Tangent` and the rest is
+the turned pair's (`mu_1 = 0`) conic. Derived from the class's own move rule, no new constant.
+With the line tangent, the union slits both walls: two solids sharing one edge of four fins (the
+D5 form, as PF3056's cylinders), summed volume, both orders; S and I unchanged.
+
+**Left (follow-up row asked).** The full check leaves that edge's radial order undecided
+(`RadialOrder`, `Why::Tangent`): `radial::sections::tie_angles` (the pin's `tangent_sections`)
+reads a tie past the tangent band only where every face is a plane, a cylinder or an extrusion
+along the edge, whose section square to the edge is the same all along it. A cone's section square
+to its ruling is a conic that changes along it. The order there is still decided by which side of
+the shared tangent plane each face lies (each face strictly on one side away from the ruling), but
+that is a new certified rule for the check, not built here.
+
+**Tests.** `scx-ssi` `generator::tests::a_rod_along_the_normal_is_tangent_along_the_generator`
+(outside and inside along the normal tangent; along the tangent plane crossing; turns of 1e-11
+and 1e-7 either side of the 1e-8 tolerance). `scx-boolean` `tests::tangent::a_cylinder_lying_on_a_cone_ruling_unites_at_one_edge`
+(U, S, I and the swapped S, both operand orders, volumes to 1e-9; the union's full check has no
+finding and only the four-fin edge's `RadialOrder` Tangent undecided). No pin test (the pin has no
+such case). None removed.
+
+retries: none. sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF3068 as built (12-06, area-tube-bridge-2): the blend between two cylinders stitches into one solid
 
 SolidCraft's `bridge_tests.rs::the_solid_of_two_cylinders_joined_by_a_blend_shells` (PF3018 B11, solidcore#3458's
@@ -93926,3 +93971,50 @@ clean, a solid). The 202.3 case takes about 40 s in the test profile.
 - sampled: none. retries: none. slow-downs: none measured (above); the added work is the arithmetic named above.
   solidcore bugs: none (the pin's failures at Z 25/30 are refusals; its Z 30.9..40 bodies differ from scx's, both
   valid, pre-existing on main, not judged here). pin-shape: none. Ledger: no pin function (scx's PF835 reading).
+## PF3341 as built (12-12, area-defer-shell-1): a Defer check lists a face's skipped fit proof
+
+SolidCraft's shell of its moved Form (box form 160 x 40 x 40, segments [4, 1, 1], committed
+0.02, moved, made a component; shelled 0.8 mm inward, no faces picked, `Rigor::Fast` so
+`Proofs::Defer`, checked by `check_edit` at `Scope::Feature`) built 36 faces, all NURBS nets
+(18 form patches, 18 offset walls), and its Defer check listed nothing in
+`Findings::unchecked`, so the body read as proved.
+
+Each offset wall of a NURBS face goes `meet_surface` -> the procedural offset's net. Under
+Defer the net is fitted by the pin's sampled rule (`approximate_deferred`, row PF2827), its
+proof `OffsetProof::Deferred`, so `join` notes `cx.defer_at(Owed::OffsetFit, face)`: no
+record of the body carries the net's distance from the exact offset (the net is the face;
+proof-later-review-1: OffsetFit is not provable in place, a rerun kind). The note settles on
+the first free edge's own record (`Brep::owe`), where `op::deferred` lists it. But the check's
+gaps never take an edge's own record as stated (defer-review-1: such a record says nothing of
+the edge's distance from its faces), so they proved the edge and listed nothing:
+`Findings::unchecked` held only use gaps. The skipped fit proof was in the body and
+invisible to the check's caller.
+
+Now (scx-check findings.rs `own_deferrals`): a check of an operation's own result
+(`Scope::Feature`, `Scope::Full`) under Defer also lists every edge and vertex whose own
+record is `Basis::Deferred`, with the proof it owes, in `Findings::unchecked` (under Feature
+with a base, the changed edges and their ends, as the gaps are scoped). The edge's own gap is
+still proved as before; listing only reports the proof no question of the check runs, so
+`is_proved` is false for such a body. Under Prove nothing changes (no Deferred record, and the
+listing is not run). No geometry, topology or verdict changes in either mode.
+
+The peer's shell itself (gist input, 106 KB) was not reproduced to the end here: under Defer
+on main 14ce0c0e3 (test profile, one core) it ran 17.3 min CPU without
+returning, all in the offset nets' Defer fit (filed separately as PF3365). So the per-face
+answer is from the route, not a run: the 18 walls are `Meet::Net` with a deferred
+`OffsetFit` each (or `Meet::Revolved` with `FitWithin`, also face-level, also now listed); the
+18 form patches are the input's own faces, not refitted by the shell (their fit is the Form's
+commit at 0.02, outside any proof). None carries a certified bound under Defer.
+
+Tests: `scx-offset` `pin_move_pm1_8c_d::a_deferred_offset_net_is_listed_unchecked_by_a_defer_check`
+(the PF2852 bump wall: under Defer both a Full and a Feature check list `op::deferred`'s
+`OffsetFit` entry and the body is not proved; under Prove nothing is listed; Defer's
+face/edge/vertex counts equal Prove's). Changed: `scx-check`
+`gaps_deferred::a_deferred_edge_record_never_settles_a_face` asserted `unchecked` empty for a
+`Deferred { OffsetFit }` edge record; it now asserts that entry is listed (the fault is still
+found in both modes). Removed: none.
+
+retries: none. slow-downs: one pass over the edges' and vertices' own records per Defer
+own-result check (no geometry read); Prove unchanged. sampled: none new. pin-shape: none.
+solidcore bugs: none (the pin's `unchecked_faces` lists a face whose net was not proved; this
+is that).
