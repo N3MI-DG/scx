@@ -94960,3 +94960,56 @@ Check lines: sampled: none. retries: none of the pin's or scx's; `mitred_past` r
 weights are not all positive), declared here. slow-downs: one curve inversion per
 swept-classified round whose far end is a mitre (+4.9 k / +25.6 k on the built cases); the
 ellipse rim's build 1.52x the pin. pin-shape: none. solidcore bugs: none.
+
+## PF3352 review fix F1 as built (12-06, blend-pick-4): the far round's extension, signed
+
+**Case.** pick-review-3 F1: the PF3352 reading clamped `p`'s foot to `o`'s own piece. At an
+obtuse far corner whose round is wider than `e`'s, the mitre runs `o`'s round on past its
+edge's end, the crossing lies behind the section, but `p`'s foot on `o`'s carrier falls before
+the far end: the clamped distance read "outside the band" and Auto took the swept route,
+refusing `CornerSolve { Apart }` where main built (= Mitre, Full-clean). Phi 135 ro 0.3 L 0.4
+and phi 150 ro 0.2 L 0.35 (top polygon (0,0) (L,0), then a turn of 180 - phi; e and the
+reflex corner's other edge at r 0.02). Truth (phi 150): the rails cross (0.2 - 0.02 cos 30) /
+sin 30 = 0.365 from the far corner along `e`, past L 0.35; the pin builds both (valid, the
+same volumes).
+
+**As built** (`corner::swept::mitred_past`). The band is read against a line through a point
+of `o`'s edge with the unit direction square to it toward its face (`n x tangent`, oriented by
+the rail's `mo` at the far end): at an inside foot the edge there; at a foot clamped to the far
+end, `o`'s tangent line there (the mitre's extension; for a line `o` this is main's line-line
+closed form exactly); at a foot clamped to `o`'s other end, the old distance read (the round
+running on away from the mitre). The test is signed: the crossing is at or before the section
+where `p`'s offset toward the face is at most `wo`, so `p` beyond `o`'s edge counts as crossed
+(review N1). `e`'s rail must run toward `o`'s edge across that line (`k = toward . m < 0`), and
+rails parallel within `tol` over the edge's length (a collinear split edge) are not read: the
+old `k * length` guard, signed. Only the sign of `(n x tangent) . mo` at the far end is read (`mo` is square to the edge). Up to two tangent evaluations more per read, no new search.
+
+**Sweep** (pick-review-3's 272-row probe, main 6ab8b274 vs this tip, every field compared
+including the failing gaps): 4 rows differ, the 4 oval rows main refused `CornerSolve { Trim }`
+now built = Mitre, Full-clean (ellipse and spline, r 0.04 back 0.455; r 0.05 back 0.445). Every
+other row, the two F1 rows among them, is identical to main. Against the reviewed tip the only
+changes are the obtuse family's: the F1 rows build again, the rows that refused on both now
+refuse on the mitre route as main does (same gaps as main).
+
+**Tests.** New `sc::b5::rounds::an_obtuse_far_mitre_past_a_swept_turn_is_read_on_its_extension`
+(the two F1 rows: Auto = Mitre bit for bit, 11 faces, Full-clean, within 1e-9 of the pin's
+volume) and `an_acute_far_mitre_behind_a_swept_turn_is_read_signed` (review N1's family,
+phi 15 ro 0.02 L 0.06: `p` lies 0.033 beyond the far edge, read as crossed; every turn choice
+builds that body alike, 10 faces, Full-clean, so it guards the signed read against a refusal
+only; the pin refuses it `NoRoom`). Nothing removed.
+
+**Cost** (instructions:u, op alone = op run minus load-only run, best of 3 on one core; scx
+test profile with debug assertions off, the pin's probe release; one host, whose load-only
+runs varied by up to 1.4 M between repeats):
+| case | main | this tip | pin |
+|---|---|---|---|
+| obtuse phi 135 ro 0.3 L 0.4 (built all three) | 49.43 M | 43.47 M | 841.43 M |
+| obtuse phi 150 ro 0.2 L 0.35 (built all three) | 43.88 M | 43.90 M (+20 k) | 1010.05 M |
+A repeat of the first row read 48.57 M / 44.71 M; the difference is noise, not saved work.
+The reviewed tip refused both rows (swept route), so it is not costed.
+
+Check lines: sampled: none. retries: none; the inversion's refusal and a tangent the curve
+does not give (`tangent_dir` None) return `None` (main's swept route, no second attempt), as
+the reviewed tip did for the inversion. slow-downs: two tangent evaluations of `o`'s curve per
+read (+20 k on the line case, within noise); no new search. pin-shape: none. solidcore bugs:
+none.

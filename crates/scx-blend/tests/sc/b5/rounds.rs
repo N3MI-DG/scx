@@ -771,3 +771,99 @@ fn a_notch_side_short_of_an_oval_rims_reach_is_mitred_by_auto() {
         super::close(vol(&p) - vol(&auto), pin, 1e-6, what);
     }
 }
+
+/// A prism 3 tall whose top is the polygon (0,0) (L,0), then the edge turning `180 - phi`
+/// left 2 long, back to x = -2 and down to (0,-1): a reflex corner at the origin, where the
+/// edges (0,0)-(L,0) and (0,-1)-(0,0) are rounded 0.02 (a swept turn there), and an obtuse
+/// far corner at (L,0) whose next edge is rounded `ro`, wider.
+fn obtuse_far_corner(phi: f64, ro: f64, l: f64) -> (Brep, Vec<BlendAsk>) {
+    let ang = (180.0 - phi).to_radians();
+    let q = [l + fmath::cos(ang) * 2.0, fmath::sin(ang) * 2.0];
+    let pts = [
+        [0.0, 0.0],
+        [l, 0.0],
+        q,
+        [-2.0, q[1]],
+        [-2.0, -1.0],
+        [0.0, -1.0],
+    ];
+    let b = extrude_on(&super::plane_xy(), super::polygon(&pts), vec![], 0.0, 3.0);
+    let mid = |a: [f64; 2], q: [f64; 2]| p3((a[0] + q[0]) / 2.0, (a[1] + q[1]) / 2.0, 3.0);
+    let asks = vec![
+        round_ask(
+            edges_at(&b, &[mid(pts[0], pts[1]), mid(pts[5], pts[0])]),
+            0.02,
+        ),
+        round_ask(edges_at(&b, &[mid(pts[1], pts[2])]), ro),
+    ];
+    (b, asks)
+}
+
+/// The far mitre's reach past a swept turn read against the far round's extension (row
+/// `PF3352`, review F1): at an obtuse far corner the mitre runs `o`'s round on past its
+/// edge's end, so `e`'s rail at the swept turn's section is read against `o`'s line there,
+/// not its end. Phi 150, `ro` 0.2: the rails cross (0.2 - 0.02 cos 30) / sin 30 = 0.365 from
+/// the far corner along `e`, past its length 0.35, so the mitre's trim runs past the turn's
+/// section and Auto refuses the swept turn up front (`ShortRound`) and mitres: the body every
+/// turn mitred gives, 11 faces and Full-clean, the pin's volume (it builds both, valid; its
+/// Auto falls back to the mitre). Reading the clamped end read 0.39 > 0.2, took the swept
+/// turn and refused `CornerSolve { Apart }`.
+#[test]
+fn an_obtuse_far_mitre_past_a_swept_turn_is_read_on_its_extension() {
+    // phi, ro, L, the pin's volume
+    for (phi, ro, l, pin) in [
+        (135.0, 0.3, 0.4, 19.143_618_769_200),
+        (150.0, 0.2, 0.35, 15.630_818_588_017),
+    ] {
+        let what = format!("phi {phi} ro {ro} L {l}");
+        let (b, asks) = obtuse_far_corner(phi, ro, l);
+        let auto = crate::sc::b4::blend_turn(&b, &asks, TurnChoice::Auto)
+            .unwrap()
+            .done
+            .body;
+        let mitred = crate::sc::b4::blend_turn(&b, &asks, TurnChoice::Mitre)
+            .unwrap()
+            .done
+            .body;
+        full_clean(&auto, &what);
+        assert_eq!(auto.faces().count(), 11, "{what}");
+        assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits(), "{what}");
+        super::close(vol(&auto), pin, 1e-9, &what);
+    }
+}
+
+/// Review N1 of row `PF3352`: an acute far corner (15 degrees) whose round is narrower than
+/// the turn's, top polygon (0,0) (0.06,0) (0.06 - cos 15, sin 15) (.., -1) (0,-1), 1 tall,
+/// the edges at the origin rounded 0.05 and the far edge 0.02. `e`'s rail at the turn's
+/// section lies 0.033 beyond the far round's edge, so the crossing is behind the section:
+/// the signed reading says so (the unsigned one read 0.033 > 0.02 as before it). Every turn
+/// choice builds this body alike (10 faces, Full-clean); the pin refuses it (`NoRoom`).
+#[test]
+fn an_acute_far_mitre_behind_a_swept_turn_is_read_signed() {
+    let (c, s) = (
+        fmath::cos(15f64.to_radians()),
+        fmath::sin(15f64.to_radians()),
+    );
+    let l = 0.06;
+    let pts = [[0.0, 0.0], [l, 0.0], [l - c, s], [l - c, -1.0], [0.0, -1.0]];
+    let b = extrude_on(&super::plane_xy(), super::polygon(&pts), vec![], 0.0, 1.0);
+    let mid = |a: [f64; 2], q: [f64; 2]| p3((a[0] + q[0]) / 2.0, (a[1] + q[1]) / 2.0, 1.0);
+    let asks = vec![
+        round_ask(
+            edges_at(&b, &[mid(pts[0], pts[1]), mid(pts[4], pts[0])]),
+            0.05,
+        ),
+        round_ask(edges_at(&b, &[mid(pts[1], pts[2])]), 0.02),
+    ];
+    let auto = crate::sc::b4::blend_turn(&b, &asks, TurnChoice::Auto)
+        .unwrap()
+        .done
+        .body;
+    let mitred = crate::sc::b4::blend_turn(&b, &asks, TurnChoice::Mitre)
+        .unwrap()
+        .done
+        .body;
+    full_clean(&auto, "acute");
+    assert_eq!(auto.faces().count(), 10);
+    assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits());
+}
