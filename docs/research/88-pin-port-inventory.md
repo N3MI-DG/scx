@@ -96929,3 +96929,37 @@ pieces, over the zone), so these walls, under the resolution, were built with no
   the axis has no bend. No test removed. The pin has no test of this (it has no guard).
 - retries: none. slow-downs: one `contact_bend` per straight contact with a wall reading (a few dozen flops, closed
   forms; not measured as an op count). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3434 step 1 as built (12-06): stage 4 told stage 3's proved rim crossings
+
+Ruling (12-12, PF3434 stage 2 vs stage 4 dip reading): one reading of the dip. A weld tack's ellipsoid tip past a plate's
+end face by e dips into the end face's plane along a closed loop about sqrt(2 e R) across (2e-4 at e = 1e-9). Stage 2
+(PF3434's two-crossing reading of the plate's end edge) proves the two places A, B where the edge crosses the dome; stage 4
+traced the dome against the end face by the field path, whose lens proof (the `lens` module, SS4 thin lens) read the
+loop as one touch when it proved the lens no deeper than the coincidence, and as a curve when the proof did not close.
+Which one depended on the frame's rounding: e = 1e-9 in the moved frame was a touch, 1e-8 a curve. Read as a touch,
+piece AB of the end edge joined the top face's inside piece to the end face's outside one (Defect Seeds).
+
+- **Entry point (`scx_ssi::general::intersect_crossing`, `RimCrossing`).** The general intersection told the caller's
+  proved crossings of a face's rim with the other surface, each at its uv on the surface it crosses inside. In the
+  lens proof (`lens::one`), a crossing on the net side inside the loop's region `G` is a zero of the field there; the
+  loop is the only zero in `G`, so it runs through the crossing, crosses the face's rim, and is no one point: the loop
+  stays traced. With no crossings the answer is the same bits as `intersect_read` / `intersect_sampled` / `intersect`.
+  The crossings ride `moved` -> `intersect_here` -> `traced_here` (their side turned with the operands) -> `field::trace`.
+  TouchEnd stays crate-internal.
+- **Boolean (`faceface::rim_crossings`).** Each traced pair passes the merged points through both faces that are not
+  tangent, inside one face (its `uv` there) and on an edge of the other. One call, `intersect_crossing`, serves the three
+  routes (read gaps, sampled, proved); the stage's answer cache keys on the crossings.
+- **What moves.** On main alone nothing in the tack matrix (stage 2 reads the tip as one tangent point, no crossings
+  pass). On the PF3434 WIP branch (two-crossing reading, net_inside_between_crossings, exact_side): e = 1e-9, sign -1,
+  moved now builds op 0 as the exact 3-face wafer, Full clean, volume 206.8538372734022 (e = 1e-8 gives the same body
+  class): the regression of tack-pole-3/4 is gone, no frame dependence. Op-0 matrix there: 8 of 20 build (main 1);
+  all four ops 0 of 20 (main 1): the unclosed wafer refuses at op 1, step 2's work (close it by the dome's cut with the
+  plate's plane over the strip).
+- **Tests.** `general::tests::field::a_shallow_loop_through_a_proved_rim_crossing_is_traced`: a sphere against a NURBS
+  plane cutting a cap 1.6e-9 deep (the SS4 thin-lens case): with a crossing on the loop it is one branch holding the
+  truth (certificate 1.3e-6, a grazing angle of about 3e-5 rad), with a crossing off the loop's region it stays the
+  touch. No test removed.
+- retries: none. slow-downs: one scan of the points through each traced pair (`rim_crossings`) and a point-in-box test
+  per crossing per closed loop the lens proof reaches; a loop kept traced costs its trace (built cases only). sampled:
+  none. solidcore bugs: none. pin-shape: none.
