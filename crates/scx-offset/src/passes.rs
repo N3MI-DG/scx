@@ -194,7 +194,9 @@ fn stepped(
         return Ok(cut);
     }
     // perf: only where a landing joined across a step under the resolution: one edit that
-    // touches no entity (a record noted, the body finished again), PF3448.
+    // touches no entity (a record noted, the body finished again), after two sums of face
+    // areas over the faces at the landing height (`step_records`): +0.2-0.8% of the op on
+    // the step cases, PF3448.
     let mut draft = cut.body.edit();
     for (faces, removed) in steps {
         draft.note_removed(*removed);
