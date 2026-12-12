@@ -97599,3 +97599,65 @@ the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
+
+## PF3534 + PF3533 as built (12-06, area-ledge-law-1): law carry in the run-out slack; kept ledge pieces settle at consume
+
+**PF3534** (ledge-review-1 S2/G1). PF3452's `crease::section_slack` said the carry along a line
+edge is nothing because the rails are lines. That holds only for a constant size. With a
+varying size law (a `Size::Law` round or law chamfer) and an end plane aslant to the edge,
+the plane cuts sections of stations up to `s` from the end, and their feet stand off the
+end's feet by about `|r'| s`. Now `end_section` passes the run's law (where it varies) and
+the end's parameter, and the slack adds `law_carry`. Along a line between two planes, every
+section is the end's triangle scaled about the edge's point by `L(t') / L(t)`, because each
+foot lies along a fixed direction square to the edge at a distance proportional to the law
+(radius or chord width; cross-section or rolling-ball, since both have their feet in the
+station's plane). A point of that section on the plane lies at most
+`|t' - t| <= (h / L(t)) L_max cos / (sine speed)` from the end's station, and
+`(h / L(t)) |L(t') - L(t)|` square to the edge from the end's section translated there. That
+offset carries onto the plane within itself over `sine`. `|dL|` is bounded by the law's
+`rate` enclosure over the stations reached times `|t' - t|`. Any other sweep or support kind
+with a varying law (a cylinder support, a circle edge, a NURBS line) is proved apart only
+where the plane holds the end's section (every rail's carry exactly zero). Otherwise
+`section_slack` returns `None`, which means not proved apart, so the case takes main's crease
+route. So is a law that is zero at the end, where the ratio has no bound. I chose this option
+over "no proof for any law" because it keeps the plane-plane law proofs.
+
+**PF3533** (ledge-review-1 S1). PF3451's rule (`Insert::reend`: trim instead of collapse when
+the far end is a plan corner listing the edge in `others()`) rested on the proxy that the
+corner re-ends the edge later. Now the rule records `(edge, corner)` in `Insert::kept`, and
+`consume` collapses any kept edge that still ends at that corner with its other end within
+the reach (`left_short`), as `reend` would have collapsed it. That covers the crowded-ends
+skip (PT15g) and `add_cap`'s `SpokeKind::Whole`. No input reaches it: the ledge probe's 456
+exemptions were all re-ended at the corner later (short false in every one).
+
+Census (instrumented, side-channel only, not committed): ledge-review-1's probe gives 1248
+cases, all identical line for line to main (all built, the same counts, volumes and Full
+results). 1140 sections were read with no law and 456 PF3533 kept edges were seen, none of
+them short. In the whole scx-blend program (1979 passed, 39 ignored), 18 law sections reached
+`section_slack`. Every one had its end plane square to the edge (sine 1), so the carry was 0
+and no decision changed. 1336 other sections are unchanged (the same 2 `None` as main). There
+were 32 kept edges, none of them short.
+
+Tests: `crease::tests::a_law_round_aslant_its_end_is_not_proved_apart_from_one_its_region_reaches`
+(a linear radius law from 2 down to 0.5 at the end, the plane 45 degrees aslant, a constant
+0.5 round 0.0707 away along the plane. The old slack proves the pair apart. The true region
+reaches `y = 0.588` past the other's foot at 0.55, so they meet. The carry, 0.424, is at
+least the true excess, 0.125, and the pair is not proved apart. Also checked: a law that
+does not vary carries nothing, a square plane carries nothing, a zero end gives `None`).
+`insert::tests::a_kept_piece_still_ending_at_its_corner_within_the_reach_collapses` (unit
+test on `left_short`: the whole side, trimmed to half the reach, re-ended elsewhere, past the
+reach). Pin tests: none (no pin PR; the pin trims at creases for every section end).
+Removed: none.
+
+retries: none. slow-downs: none measured (below). The added work is one law evaluation, one
+range and one rate enclosure per varying-law run-out section, and one `left_short` per kept
+edge at consume. sampled: none. pin-shape: none. solidcore bugs: none.
+
+Costs (instructions:u, whole test, best of 3, one P-core, test profile, main and branch on
+one host). The pin's op figures are in "PF3451 + PF3452 as built" (ledge 2.99999 141.55 M,
+notch 0 deg 3543.4 M); this change does not touch the pin side.
+| test | main | branch |
+|---|---|---|
+| over_ledge::a_ledge_round_a_zone_short_of_the_wall_keeps_the_piece_between_the_rails | 3229.41 M | 3227.80 M |
+| over_ledge::a_round_under_the_wall_is_built_where_the_walls_round_takes_the_rest | 3759.70 M | 3759.03 M |
+| sc::b5::rounds::a_disk_notch_with_its_upright_edges_rounded_builds_as_the_pin | 48220.16 M | 48219.50 M |
