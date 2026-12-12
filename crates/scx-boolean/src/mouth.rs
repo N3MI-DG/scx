@@ -186,7 +186,8 @@ fn pinched_at(
     // thinner than the resolution) is the wall's twin: closed along the same mouth.
     // perf: a closed crevice pays the mouth's meet as an opened wall does: the line-join union
     // is 4.4-4.6x main's four-fin answer, 0.5x the pin's (88, PF2957 slice 1); two r 5
-    // cylinders side by side 5.0-8.4x main's, 0.05-0.07x the pin's (88, PF2995).
+    // cylinders side by side 2.8-5.0x main's, 0.42-0.72x the pin's per union in steady state
+    // (88, PF2995, linejoin review 2).
     let line = matches!(fa.surface(), Surface::Cylinder(_))
         || matches!(fb.surface(), Surface::Cylinder(_));
     let walled = |s: f64, toward: bool| {

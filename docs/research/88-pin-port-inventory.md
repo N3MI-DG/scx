@@ -94133,11 +94133,15 @@ assertions off, pin release probe:
 | 0 | 2.28M | 14.99M | 283.7M |
 | 5e-6 | 2.69M | 22.59M | 305.1M |
 
-The branch is 5.1-8.4x main (main's is the four-fin answer, not the same work) and 0.05-0.07x the pin: a declared
-slow-down, the mouth's meet, as slice 1's.
+The branch is 5.1-8.4x main (main's is the four-fin answer, not the same work): a declared slow-down, the mouth's
+meet, as slice 1's. Corrected (line-join-7, from linejoin review 2): the pin column above is one union per process,
+mostly the pin's first-use cost (445-568M per first union). Per union in steady state (20 unions per process less a
+load-only run, test profile; the pin release) the branch is 0.42-0.72x the pin and 2.8-5.0x main: r5:r5 g0 4.2M /
+16.7M / 36.0M (main / branch / pin), g 5e-6 5.6M / 15.5M / 21.6M, r10 + r0.1 g0 4.5M / 17.9M / 32.0M, pins r 0.07
+9.3M / 46.3M / 108.7M.
 
 Check lines: sampled: none. retries: none. slow-downs: the closed two-cylinder union 5.1-8.4x main's four-fin union
-(0.05-0.07x the pin). pin-shape: none. solidcore bugs: none new. Ledger: no keys (beyond the pin).
+(one per process; 2.8-5.0x main and 0.42-0.72x the pin per union in steady state, see the correction above). pin-shape: none. solidcore bugs: none new. Ledger: no keys (beyond the pin).
 
 Re-expected tests (line-join-4, Brett's Q4-A and sub-resolution ruling (a): a union's crevice thinner than the
 resolution is closed; the shared volume checks widened by the recorded removal bound only):
@@ -94201,3 +94205,53 @@ branch, two runs each): side moved in past the zone 1.81-1.83G / 2.63-3.09G, bot
 three 1.82-2.43G / 1.87-1.89G; these include PF2995's closed union (5.1-8.4x main's four-fin union, recorded above)
 as well as the re-open; the pin refuses the replay cases (`Argument`), so has no number for them. pin-shape: none. solidcore bugs: none (the pin
 refuses the replay cases with `Argument`).
+
+## PF2995 + PF3101 review fixes as built (12-06, line-join-7)
+
+Linejoin review 2 found three shapes main builds to truth that the closed crevice turned into a defect or a refusal.
+Fixed on the same branch line (probe: block [-2,2]^2 x [0,1], pins r 0.07 about (1.5, +-0.07) touching):
+
+- **Rigid moves** (translate x / y / z, rotate 1e-3 and 0.3 about z through (1.5, 0), asym r 0.07 / r 0.2, rod and
+  bore together, slanted-end pins): the face move carries the mouth lines by its map, and the replacement dropped
+  their record, so the pcurve writer read the zone's miss (1e-5 plus ~1e-17 of the map's rounding) as
+  `Defect(Pcurves(OffSurface))`. `replace::kept_record` (PF3009's certified re-proof of a kept edge) now also takes an
+  edge whose faces the rigid map carries, proving its image against the moved surfaces. All build, Solid, no Full
+  fault, volume the closed form plus at most the closed bound (one AtAllowance undecided on a mouth line, the PF2932
+  family, as every closed union).
+- **Rod r 0.1 in a blind bore r 0.3** (rod offset -0.01, rod moved +y 0.01, bore r 0.31): the reopen ran but its
+  finish failed (`SidesDisagree`): both faces bend the same way at each way out of the touch, so `order_fins`' key
+  tied. The tie is now broken by the signed curvature `s/r`: the sections square to the line are circles tangent to
+  the way out, `s x^2 / 2r` off it to second order, so the angles about the line order as `s/r` (equal ones, one
+  cylinder twice, return `None`). Then the parting refused `GapDoesNotClose`: the rod's top was joined to the plate's
+  top across the crevice, an outer lobe in the plate face's inner loop. `split_lobes` now also makes such an outer
+  lobe a face of its own when the face has one other loop, its outer one (the hole lobe stays). All three build the
+  exact closed form, Full-clean (0 list, 0 undecided).
+- **Slanted crevice ends** (pins from z -0.3 cut below z = -0.2 + 0.2(x - 1.5): one side offset, one side moved, both
+  offset): the ends are ellipse arcs. The reopen now places each end where the touch line meets the plane of the end's
+  arcs, and runs on circle or ellipse arcs (`angle_on` reads either). Exact, Full-clean.
+- `reopen` no longer drops crevices already opened when a later one cannot be opened: that one is left closed (as
+  the whole body was before) and the rest stay open. Not a retry: nothing is tried again; the closed crevice is the
+  union's answer, and the replacement answers it as before.
+
+Still refused, as on main (not regressions): the bore with both radii +0.01 (`NonManifold`); a rigid translate
+(0.3, -0.2) of the pins (branch `EndsPassed`, main `Defect(Pcurves(Winds))`). Remaining shapes the reopen does not
+read (a crevice end on any edge other than a circle or ellipse arc): left closed, and the replacement answers as
+before; no case found in the probe set or the corpus.
+
+Op cost, instructions:u per op (10 ops per process less 0, best of 2, test profile, pinned core; main = the merge
+base's boolean, ssi and local sources, so main's union is the four-fin one):
+
+| op | main | branch | branch/main |
+|---|---|---|---|
+| both pins translate x 0.01 | 2.92M | 2.91M | 1.00x |
+| one pin offset -0.01 | 5.39M | 7.27M | 1.35x |
+| rod in bore offset -0.01 | 8.34M | 10.23M | 1.23x |
+| rod and bore translate x 0.02 | 2.83M | 2.92M | 1.03x |
+
+Pin: not measured for these local ops (the time box went to the fixes; the pin's local move of a touching pair was
+not set up as a probe). The opened-crevice ops pay the reopen draft and its pcurves; the rigid ones a certified
+curve-surface gap per carried recorded edge (`// perf:` at both sites).
+
+Tests: `crevice_parting` (scx-offset): rigid x / y / z / rotate 1e-3 / 0.3 and asym; bore rod in / rod away / bore
+wider / both moved; slanted one side / moved / both / rigid. Check lines: sampled: none. retries: none (see the
+reopen note above). slow-downs: the table above. pin-shape: none. solidcore bugs: none.

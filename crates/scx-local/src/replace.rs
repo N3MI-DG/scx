@@ -1280,9 +1280,11 @@ fn replace_core(
         }
         rec.accuracy = Some(Arc::new(r));
     }
-    // A recorded edge kept on its own curve over a new run: its run proved off its walls
-    // afresh (PF3009).
+    // A recorded edge kept on its own curve over a new run, or carried by the rigid map: its
+    // run proved off its walls afresh (PF3009; a union's closed crevice's mouth line moved
+    // with both its faces, PF2995).
     // perf: one certified curve-surface gap per face of each such edge (a touch's line).
+    let carried = known.carry.as_ref().map(|c| &c.faces);
     for (e, (curve, interval)) in &plan.edges {
         if sampled.contains_key(e) || known.records.contains_key(e) {
             continue;
@@ -1290,7 +1292,7 @@ fn replace_core(
         if let Some(r) = kept_record(
             body,
             *e,
-            (&new, &wide),
+            (&new, &wide, carried),
             (curve, *interval),
             limit,
             &mut budget,
@@ -1720,6 +1722,14 @@ pub(crate) fn touches_hold(f: FaceId, lobes: &Lobes, res: Resolution) -> Result<
     Err(why.into())
 }
 
+/// The replaced faces' new surfaces, the widened ones, and the faces the rigid map carries
+/// ([`kept_record`]).
+type Walls<'a> = (
+    &'a BTreeMap<FaceId, Surface>,
+    &'a BTreeMap<FaceId, Surface>,
+    Option<&'a BTreeSet<FaceId>>,
+);
+
 /// The record of edge `e` of `body` kept on its own curve, none of its faces replaced, where it
 /// has one: a touch the boolean read within the coincidence reach stands off its walls by up
 /// to it (PF1179; a pin the resolution off a rib's flat side leaves its four-fin line on the
@@ -1728,8 +1738,12 @@ pub(crate) fn touches_hold(f: FaceId, lobes: &Lobes, res: Resolution) -> Result<
 /// afresh: [`Claim::CurveOnSurfaces`], the largest certified gap from each of its faces'
 /// surfaces as the replacement reads them (`surfaces`: the replaced faces' new ones, then the
 /// widened ones). The pcurve writer reads it as the edge's reach; without it the edge's
-/// exact miss past the zone was a defect. `None` for an edge with no record, or one a replaced
-/// face holds (its curve is a section met anew, recorded by its own route).
+/// exact miss past the zone was a defect. The same for an edge whose faces the rigid map
+/// moves together (`carried`, [`Carry`]): its curve is the old one's image, which stands off
+/// the new walls as the old did up to the map's rounding, so it is proved afresh against the
+/// new surfaces (a union's closed crevice's mouth line moved with both pins, PF2995). `None`
+/// for an edge with no record, or one a replaced face holds that the map does not carry (its
+/// curve is a section met anew, recorded by its own route).
 ///
 /// # Errors
 ///
@@ -1738,19 +1752,20 @@ pub(crate) fn touches_hold(f: FaceId, lobes: &Lobes, res: Resolution) -> Result<
 fn kept_record(
     body: &Brep,
     e: EdgeId,
-    (new, wide): (&BTreeMap<FaceId, Surface>, &BTreeMap<FaceId, Surface>),
+    (new, wide, carried): Walls<'_>,
     (curve, interval): (&Curve, Extent1d),
     limit: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Arc<Recorded>>, LocalError> {
     let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-    if edge.accuracy().is_none() || edge.fins().any(|f| new.contains_key(&f.face)) {
+    let met = |f: FaceId| new.contains_key(&f) && !carried.is_some_and(|c| c.contains(&f));
+    if edge.accuracy().is_none() || edge.fins().any(|f| met(f.face)) {
         return Ok(None);
     }
     let mut most = 0.0_f64;
     for fin in edge.fins() {
-        let s = match wide.get(&fin.face) {
+        let s = match wide.get(&fin.face).or_else(|| new.get(&fin.face)) {
             Some(s) => s,
             None => body
                 .face(fin.face)
