@@ -2723,7 +2723,7 @@ fn a_hyperbola_revolved_builds_its_hyperboloid_band() {
         &mut cx,
     )
     .unwrap();
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.into_parts().0.text).unwrap().exchange;
     let imp = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     let again = &imp.built[0];

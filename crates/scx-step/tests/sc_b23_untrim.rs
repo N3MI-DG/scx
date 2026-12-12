@@ -86,7 +86,7 @@ fn an_imported_step_face_is_untrimmed() {
         )
     })
     .unwrap();
-    let ex = parse(&w.text).unwrap().exchange;
+    let ex = parse(&w.into_parts().0.text).unwrap().exchange;
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
     assert!(imp.unbuilt.is_empty(), "{:?}", imp.unbuilt);
     assert_eq!(imp.built.len(), 1);

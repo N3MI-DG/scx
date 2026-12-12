@@ -69,6 +69,11 @@ fn at(o: [f64; 3]) -> Frame {
     .unwrap()
 }
 
+/// The model of `w` (its provenance is read by the tests that ask for it).
+fn model(w: &Written) -> Model {
+    w.clone().into_parts().0
+}
+
 fn written(b: &Brep) -> Written {
     run(|cx| write(b, cx)).unwrap()
 }
@@ -96,7 +101,7 @@ fn counts(b: &Brep) -> (usize, usize, usize) {
 /// Writes `b`, reads it, writes that, reads again: the counts and volume agree each time.
 fn round_trip(b: &Brep, want_volume: f64, rel: f64) -> Written {
     let w1 = written(b);
-    let r1 = read_model(&w1.model);
+    let r1 = read_model(&model(&w1));
     let l1 = loaded(&r1);
     assert_eq!(l1.len(), 1);
     assert_eq!(counts(&l1[0].body), counts(b));
@@ -106,7 +111,7 @@ fn round_trip(b: &Brep, want_volume: f64, rel: f64) -> Written {
         "{v1} vs {want_volume}"
     );
     let w2 = written(&l1[0].body);
-    let r2 = read_model(&w2.model);
+    let r2 = read_model(&model(&w2));
     let l2 = loaded(&r2);
     assert_eq!(counts(&l2[0].body), counts(b));
     let v2 = volume(&l2[0].body);
@@ -124,13 +129,13 @@ fn a_box_is_a_solid_body_of_its_closed_form_volume() {
     .unwrap()
     .body;
     let w = round_trip(&b, 24.0, 1e-9);
-    assert_eq!(w.model.bodies.len(), 1);
-    assert_eq!(w.model.bodies[0].kind, BodyKind::Solid);
+    assert_eq!(model(&w).bodies.len(), 1);
+    assert_eq!(model(&w).bodies[0].kind, BodyKind::Solid);
     assert_eq!(
         (
-            w.model.vertices.len(),
-            w.model.edges.len(),
-            w.model.faces.len()
+            model(&w).vertices.len(),
+            model(&w).edges.len(),
+            model(&w).faces.len()
         ),
         (8, 12, 6)
     );
@@ -145,7 +150,7 @@ fn a_cylinder_a_sphere_and_a_cone_are_written_as_their_kinds() {
         .body;
     let w = round_trip(&cyl, PI * 4.0 * 5.0, 1e-9);
     assert!(
-        w.model
+        model(&w)
             .surfaces
             .iter()
             .any(|s| matches!(s.carrier, SurfaceCarrier::Cylinder { .. }))
@@ -156,7 +161,7 @@ fn a_cylinder_a_sphere_and_a_cone_are_written_as_their_kinds() {
         .body;
     let w = round_trip(&sph, 4.0 / 3.0 * PI * 27.0, 1e-9);
     assert!(
-        w.model
+        model(&w)
             .surfaces
             .iter()
             .any(|s| matches!(s.carrier, SurfaceCarrier::Sphere { .. }))
@@ -173,7 +178,7 @@ fn a_cylinder_a_sphere_and_a_cone_are_written_as_their_kinds() {
     let frustum = PI * 4.0 / 3.0 * (9.0 + 3.0 + 1.0);
     let w = round_trip(&cone, frustum, 1e-9);
     assert!(
-        w.model
+        model(&w)
             .surfaces
             .iter()
             .any(|s| matches!(s.carrier, SurfaceCarrier::Cone { .. }))
@@ -193,9 +198,9 @@ fn a_cavity_is_a_second_shell_of_the_one_region() {
         .unwrap()
         .body;
     let w = written(&b);
-    assert_eq!(w.model.regions.len(), 1);
-    assert_eq!(w.model.regions[0].shells.len(), 2);
-    let r = read_model(&w.model);
+    assert_eq!(model(&w).regions.len(), 1);
+    assert_eq!(model(&w).regions[0].shells.len(), 2);
+    let r = read_model(&model(&w));
     let l = loaded(&r);
     assert!((volume(&l[0].body) - (216.0 - 8.0)).abs() < 1e-8);
 }
@@ -238,7 +243,7 @@ fn a_screws_procedural_walls_are_nets_with_a_certified_bound() {
     assert!(w.largest_bound().is_finite());
     assert!(w.largest_bound() <= doc.resolution().zone().mm());
     // Every net is a NURBS carrier, and each face on one carries at least the bound.
-    let r = read_model(&w.model);
+    let r = read_model(&model(&w));
     let l = loaded(&r);
     assert_eq!(l[0].body.faces().len(), b.faces().len());
     let (v0, v1) = (volume(&b), volume(&l[0].body));
@@ -266,11 +271,11 @@ fn every_entity_follows_its_key_through_a_round_trip() {
         let &[k] = wk.key_of(at) else {
             panic!("{at:?}: {:?}", wk.key_of(at))
         };
-        assert_eq!(w.model.id_of(k), Some(id.as_str()));
+        assert_eq!(model(&w).id_of(k), Some(id.as_str()));
         assert_eq!(wk.id_of(k), [at]);
     }
     assert_eq!(wk.pairs().count(), 6 + 12 + 8);
-    let r = read_model(&w.model);
+    let r = read_model(&model(&w));
     let l = loaded(&r);
     let lk = l[0].key_map();
     let mut seen = Vec::new();

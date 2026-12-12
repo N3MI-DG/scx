@@ -40,4 +40,4 @@ pub use scx_cadir_model::{
 };
 /// The finishing step this crate's reader shares with the STEP build.
 pub use scx_step::assemble;
-pub use write::{Approximation, Source, WriteError, Written, write};
+pub use write::{Approximation, Provenance, Source, WriteError, Written, write};

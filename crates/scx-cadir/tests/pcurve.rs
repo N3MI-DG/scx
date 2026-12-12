@@ -60,6 +60,11 @@ fn tilted() -> Frame {
     .unwrap()
 }
 
+/// The model of `w` (its provenance is read by the tests that ask for it).
+fn model(w: &Written) -> Model {
+    w.clone().into_parts().0
+}
+
 fn written(b: &Brep) -> Written {
     run(|cx| write(b, cx)).unwrap()
 }
@@ -182,7 +187,7 @@ fn step_at(s: &SurfaceCarrier, q: [f64; 2]) -> Option<V> {
 
 /// Checks every written pcurve against the body's edge curve; returns (with, without).
 fn check(b: &Brep, w: &Written) -> (usize, usize) {
-    let m = &w.model;
+    let m = &model(w);
     let (mut with, mut without) = (0, 0);
     for c in &m.coedges {
         let Some(p) = &c.pcurve else {
@@ -257,7 +262,7 @@ fn all_written(b: &Brep, what: &str) {
         "{what}: {without} of {} left out",
         with + without
     );
-    reads_the_same(&w.model);
+    reads_the_same(&model(&w));
 }
 
 #[test]
@@ -324,14 +329,14 @@ fn a_hole_through_a_block_writes_circles_on_the_planes() {
     let w = written(&b);
     let (with, without) = check(&b, &w);
     assert!(
-        w.model
+        model(&w)
             .coedges
             .iter()
             .any(|c| matches!(c.pcurve, Some(Pcurve::Circle { .. }))),
         "no circle pcurve"
     );
     assert_eq!(without, 0, "{without} of {} left out", with + without);
-    reads_the_same(&w.model);
+    reads_the_same(&model(&w));
 }
 
 /// The biquadratic NURBS ball (as scx-make's closed-solid tests build it).
@@ -390,7 +395,7 @@ fn a_nurbs_face_writes_its_pcurves_in_its_knots() {
     let w = written(&b);
     let (with, _) = check(&b, &w);
     assert!(with > 0, "no pcurve written on the NURBS face");
-    reads_the_same(&w.model);
+    reads_the_same(&model(&w));
 }
 
 /// The bilinear saddle `(u, v, u v)` over the unit square, one sheet face, its side at `u = 1`
@@ -458,6 +463,7 @@ fn saddle(pcurve: Option<Pcurve>) -> Model {
     Model {
         units: LengthUnit::Millimetre,
         tolerance: None,
+        description: Vec::new(),
         bodies: vec![Body {
             id: s("b"),
             name: None,
@@ -574,7 +580,7 @@ fn a_pcurve_that_is_not_a_curve_is_refused() {
     let b = scx_make::block(&at([0.0; 3]), [mm(1.0); 3], &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
-    let mut m = written(&b).model;
+    let mut m = written(&b).into_parts().0;
     m.coedges[0].pcurve = Some(Pcurve::Line {
         origin: [0.0, f64::NAN],
         direction: [1.0, 0.0],
@@ -596,16 +602,17 @@ fn a_procedural_faces_pcurves_are_left_out() {
     let w = written(&b);
     assert!(!w.approximations.is_empty());
     check(&b, &w);
+    let m = model(&w);
     for a in &w.approximations {
         let (_, fid) = w.faces.iter().find(|(f, _)| *f == a.face).unwrap();
-        let loops: Vec<_> = w.model.loops.iter().filter(|l| l.face == *fid).collect();
-        for c in &w.model.coedges {
+        let loops: Vec<_> = m.loops.iter().filter(|l| l.face == *fid).collect();
+        for c in &m.coedges {
             if loops.iter().any(|l| l.id == c.owner_loop) {
                 assert!(c.pcurve.is_none(), "{} on a net", c.id);
             }
         }
     }
-    reads_the_same(&w.model);
+    reads_the_same(&m);
 }
 
 /// A two-turn screw of a square section about z (its walls procedural, written as nets; its

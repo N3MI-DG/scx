@@ -894,69 +894,90 @@ pub struct Removed {
     pub bound: f64,
 }
 
+/// What one edge or vertex's records owe: the least [`Basis::Sampled`] proof and the least
+/// [`Basis::Deferred`] proof among its own record and (an edge's) its uses' bounds. The one
+/// reading [`sampled_warnings`], [`deferred`] and the writers' provenance share (PF3480), so an
+/// export counts what the body's warnings list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Marks {
+    /// The least Sampled proof owed, if any.
+    pub sampled: Option<Owed>,
+    /// The least Deferred proof skipped, if any.
+    pub deferred: Option<Owed>,
+}
+
+impl Marks {
+    /// The marks of `e`: its own record's and its uses' bounds'.
+    #[must_use]
+    pub fn of_edge(e: crate::Edge<'_>) -> Self {
+        let records = e
+            .accuracy()
+            .into_iter()
+            .chain(e.uses().filter_map(crate::Use::bound));
+        Self::of(records)
+    }
+
+    /// The marks of `v`: its own record's.
+    #[must_use]
+    pub fn of_vertex(v: crate::Vertex<'_>) -> Self {
+        Self::of(v.accuracy())
+    }
+
+    fn of<'r>(records: impl IntoIterator<Item = &'r Recorded>) -> Self {
+        let least = |a: Option<Owed>, b: Option<Owed>| match (a, b) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        records.into_iter().fold(Self::default(), |m, r| Self {
+            sampled: least(m.sampled, r.basis.owed()),
+            deferred: least(m.deferred, r.basis.deferred()),
+        })
+    }
+}
+
 /// One [`WarningKind::Sampled`] warning per edge or vertex of `body` that carries a Sampled
 /// record (an edge's own, or a bound of one of its uses), in entity order, naming the
-/// least owed proof among them. Empty when nothing in `body` is Sampled. An operation that
-/// builds or carries Sampled records adds these to its [`Report`].
+/// least owed proof among them ([`Marks`]). Empty when nothing in `body` is Sampled. An
+/// operation that builds or carries Sampled records adds these to its [`Report`].
 #[must_use]
 pub fn sampled_warnings(body: &Brep) -> Vec<Warning> {
-    let least = |a: Option<Owed>, b: Option<Owed>| match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
-    let mut out = Vec::new();
-    for e in body.edges() {
-        let own = e.accuracy().and_then(|r| r.basis.owed());
-        let owed = e
-            .uses()
-            .filter_map(|u| u.bound().and_then(|r| r.basis.owed()))
-            .fold(own, |a, o| least(a, Some(o)));
-        if let Some(owed) = owed {
-            out.push(Warning {
-                entity: Entity::Edge(e.id()),
-                kind: WarningKind::Sampled { owed },
-            });
-        }
-    }
-    for v in body.vertices() {
-        if let Some(owed) = v.accuracy().and_then(|r| r.basis.owed()) {
-            out.push(Warning {
-                entity: Entity::Vertex(v.id()),
-                kind: WarningKind::Sampled { owed },
-            });
-        }
-    }
+    let mut out: Vec<Warning> = body
+        .edges()
+        .filter_map(|e| Marks::of_edge(e).sampled.map(|o| (Entity::Edge(e.id()), o)))
+        .chain(body.vertices().filter_map(|v| {
+            Marks::of_vertex(v)
+                .sampled
+                .map(|o| (Entity::Vertex(v.id()), o))
+        }))
+        .map(|(entity, owed)| Warning {
+            entity,
+            kind: WarningKind::Sampled { owed },
+        })
+        .collect();
     out.sort();
     out
 }
 
 /// Each edge or vertex of `body` whose record is [`Basis::Deferred`] (an edge's own, or a
-/// bound of one of its uses), with the least skipped proof among them, in entity order: what
-/// a caller that ran under [`Proofs::Defer`] may prove later (research 99 §5). Empty for a body
-/// built under [`Proofs::Prove`]. A record that is also Sampled is Sampled ([`Basis::join`])
-/// and listed by [`sampled_warnings`] instead.
+/// bound of one of its uses), with the least skipped proof among them ([`Marks`]), in entity
+/// order: what a caller that ran under [`Proofs::Defer`] may prove later (research 99 §5).
+/// Empty for a body built under [`Proofs::Prove`]. A record that is also Sampled is Sampled
+/// ([`Basis::join`]) and listed by [`sampled_warnings`] instead.
 #[must_use]
 pub fn deferred(body: &Brep) -> Vec<(Entity, Owed)> {
-    let least = |a: Option<Owed>, b: Option<Owed>| match (a, b) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    };
-    let mut out = Vec::new();
-    for e in body.edges() {
-        let own = e.accuracy().and_then(|r| r.basis.deferred());
-        let owed = e
-            .uses()
-            .filter_map(|u| u.bound().and_then(|r| r.basis.deferred()))
-            .fold(own, |a, o| least(a, Some(o)));
-        if let Some(owed) = owed {
-            out.push((Entity::Edge(e.id()), owed));
-        }
-    }
-    for v in body.vertices() {
-        if let Some(owed) = v.accuracy().and_then(|r| r.basis.deferred()) {
-            out.push((Entity::Vertex(v.id()), owed));
-        }
-    }
+    let mut out: Vec<(Entity, Owed)> = body
+        .edges()
+        .filter_map(|e| {
+            Marks::of_edge(e)
+                .deferred
+                .map(|o| (Entity::Edge(e.id()), o))
+        })
+        .chain(body.vertices().filter_map(|v| {
+            Marks::of_vertex(v)
+                .deferred
+                .map(|o| (Entity::Vertex(v.id()), o))
+        }))
+        .collect();
     out.sort();
     out
 }
