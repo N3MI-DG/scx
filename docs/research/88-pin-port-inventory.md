@@ -96365,3 +96365,50 @@ unchanged on every case run.
   3,420,225 / 24,074,714; 45 wide 0.5 -1e-6 3,387,692 / 3,389,563 / 34,780,108; 60 wide 0.1 -1e-7 4,511,536 /
   4,513,484 / 35,565,274; 30 narrow 1.0 -1e-9 3,434,982 / 3,437,597 / 20,535,335 (branch +0.04..+0.11% of
   main). Refused (15 narrow lean 1e-3 -1e-7, `TouchSpread`): main 894,445 / branch 894,334; the pin builds it.
+## check-cache-1 as built (12-06, PF3429; PF3427 measured, not landed)
+
+Follows "PF3162 as built". Harness as there: `scx-check` `check_record::full_check_of_record`
+on the four SolidCraft records (Full, `with_budget(1 << 30)`, `Proofs::Defer`), release, one
+pinned core per run, instructions:u (both PMU lines summed), best of 3; op only = whole run
+less the load-only run (`SCX_CHECK_LOAD_ONLY`: Fuselage 15.6G, Canopy 1.3G, SweepHatch
+1.1G, TvcMountC 0.2G).
+
+**PF3429, the `Middles` tables' cap.** A side-channel count (local, not committed) on main:
+Canopy's two dense skins summed 1.65M and 1.42M tables with the pin's `1 << 11`
+clear-when-full, of which 0.75M and 0.67M (46%) were tables summed before and emptied;
+SweepHatch's skin summed 2.50M, 1.78M (71%) of them again. Distinct middles: 0.71M-0.90M a
+surface, so no bound sized from the net holds them all (about 1 GB). The re-asks come
+2^11 to 2^14 tables after the first (SweepHatch: 0.35M at 2^11-2^12, 0.11M at 2^12-2^13,
+0.48M at 2^13-2^14, 0.28M at 2^14-2^15). Now the tables are evicted by use: two generations
+of `1 << 14`, a table read from the older kept again in the newer (`Held::put`), at most
+32 MiB a bicubic surface. The boxes' half (`BOXES_CAP`) is unchanged. A table is a function
+of its key, so every enclosure is the same bits.
+
+| record | main (op) | branch (op) | change |
+|---|---|---|---|
+| Fuselage | 3347.0G | 3212.4G | -4.0% |
+| Canopy | 738.8G | 694.9G | -5.9% |
+| SweepHatch | 542.4G | 450.5G | -16.9% |
+| TvcMountC | 242.4G | 242.4G | flat (no NURBS faces) |
+
+Findings, undecided list and charged work identical, main vs branch, on all four records,
+every run (Fuselage 0 / 43, Canopy 0 / 1, SweepHatch 0 / 0, TvcMountC 1 / 1). The pin has
+no face-pair cross check and cannot read SCXB records (as for PF3162), so there is no pin
+number for these records.
+
+**PF3427, `gaps::lift` per use kept across pairs.** Built (branch `area-check-cache-1-lifts`,
+a `gaps::Lifts` memo threaded through the cross check) and measured: Fuselage 3362.6G ->
+3357.7G (-0.15%), Canopy 740.1G -> 740.1G, SweepHatch 543.5G -> 562.1G (main's own runs
+range 543.5G-560.6G); findings identical. On main after PF3162 almost every lift is a use's
+first: the lift's share of the profile (Canopy: `gaps::lift` about 8%, `pcurve_edge_gap`
+13%) is the first search, not a repeat. Not landed: the plumbing buys nothing measurable.
+What would pay is a cheaper first lift (`scx_surface::pcurve_edge_gap` on dense nets).
+
+Tests: `scx-nurbs-surface` `enclose::tests::a_table_asked_again_survives_the_cap` (a table
+asked once per generation survives 4 caps of others, same bits; one never asked again is
+gone; neither generation past the cap); the existing
+`the_memo_of_middles_gives_the_fresh_enclosure_bit_for_bit` and
+`the_memo_of_middles_stays_within_its_cap` still hold. Removed: none.
+
+retries: none. slow-downs: none measured (memory: up to two generations of `1 << 14` tables
+a surface, against one of `1 << 11`). sampled: none. pin-shape: none. solidcore bugs: none.
