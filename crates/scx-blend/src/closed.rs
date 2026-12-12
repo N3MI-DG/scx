@@ -102,7 +102,7 @@ pub(crate) mod still;
 use still::Turned;
 
 /// The share of the tolerance a closed-form run's bound may reach.
-const SHARE: f64 = 1e-3;
+pub(crate) const SHARE: f64 = 1e-3;
 
 /// How far off the radius (relative to it) the middle's foot may be.
 const ON_RADIUS: f64 = 1e-9;
