@@ -96864,6 +96864,17 @@ faces, two shells, Full clean, the closed form 4/3 pi (r^3 - (r-w)^3)). A first 
 0.51-0.99 zone naming the room r - 2 zone; shell-review-1 FIX 1 found main builds those, so the
 ball's band arm was removed.
 
+FIX 1 costs (instructions:u, one pinned core, best of 3, op minus a load-only run, test profile with
+debug assertions on, one host; the pin release, op only, refused so no check):
+
+| ball, closed, cavity 0.75 zone | main | branch | pin |
+|---|---|---|---|
+| r 10 at origin, Extend | 4M built | 4M built | 513M refused |
+| r 10 at origin, Round | 6M built | 6M built | - |
+| r 0.37 at (400, 3, -77) | 4M built | 4M built | 419M refused |
+| r 0.37 at (1000, -700, 300) | 4M built | 4M built | 420M refused |
+| r 10, cavity 0.3 zone (gone) | 14M refused | 0M gone | - |
+
 Tests: `scx-offset` `shell_cavity_certs::{a_cylinder_in_two_faces_is_read_as_one_rod,
 a_ball_s_cavity_under_the_zone_is_gone, a_rounded_rod_s_cavity_under_the_zone_is_gone,
 a_disc_names_the_room_its_end_walls_leave}`. Removed:
