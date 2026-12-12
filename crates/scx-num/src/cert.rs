@@ -16,6 +16,10 @@
 
 use crate::units::{Accuracy, Length};
 
+mod fork;
+
+pub use fork::{Decision, Estimate, Licence, Mark, MarkSampled, NoteId, Site, Stamp, Unproved};
+
 /// What a certificate bounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Claim {
@@ -161,6 +165,17 @@ pub enum Basis {
         /// The skipped proof.
         owed: Owed,
     },
+    /// Made or touched by the sampled arm of a decision site ([`DecisionSite`], research 105,
+    /// row PF3301) under [`Proofs::Sample`]: a branch (how many roots, inside or not, keep or
+    /// split) was picked by the pin's samples, not proved. `owed` names the site's kind. Only a
+    /// re-run of the feature under [`Proofs::Prove`] settles it. Never presented, stored or used
+    /// downstream as proved; an entity computed from a Decided one is Decided
+    /// ([`Basis::join`]). Never refused either: every consumer accepts it and passes it on
+    /// with a typed warning (the owner, 12-12: indicate, never reject).
+    Decided {
+        /// The site's kind.
+        owed: Owed,
+    },
 }
 
 /// Whether an operation proves the refinement-only bounds it records, or defers them
@@ -239,22 +254,49 @@ impl Basis {
         }
     }
 
-    /// The proof missing for the accuracy to be a bound: a [`Basis::Sampled`] record's debt or
-    /// a [`Basis::Deferred`] record's skipped proof.
+    /// The decision site's kind, where the basis is [`Basis::Decided`].
+    #[must_use]
+    pub const fn decided(&self) -> Option<Owed> {
+        match *self {
+            Self::Decided { owed } => Some(owed),
+            _ => None,
+        }
+    }
+
+    /// The proof missing for the accuracy to be a bound: a [`Basis::Sampled`] record's debt,
+    /// a [`Basis::Deferred`] record's skipped proof or a [`Basis::Decided`] record's site
+    /// (research 105 §5.1, R6: so transforms and placement keep a decision's mark).
     #[must_use]
     pub const fn owes(&self) -> Option<Owed> {
         match *self {
-            Self::Sampled { owed } | Self::Deferred { owed } => Some(owed),
+            Self::Sampled { owed } | Self::Deferred { owed } | Self::Decided { owed } => Some(owed),
+            Self::Measured | Self::Certified(_) | Self::Unproven(_) | Self::Stated => None,
+        }
+    }
+
+    /// The proved certificate, where the accuracy is a proved bound: [`Basis::Certified`]
+    /// only.
+    #[must_use]
+    pub const fn proof(&self) -> Option<Cert> {
+        match *self {
+            Self::Certified(c) => Some(c),
             _ => None,
         }
     }
 
     /// The basis of a value computed from two recorded ones, where `self` is the one the
-    /// caller keeps: Sampled dominates, then Deferred, so a value read from a Sampled entity is
-    /// Sampled and one read from a Deferred entity (and none Sampled) is Deferred, each the
-    /// lesser [`Owed`] of two of its kind, for determinism; otherwise `self`.
+    /// caller keeps: Decided dominates, then Sampled, then Deferred, so a value read from a
+    /// Decided entity is Decided, one read from a Sampled entity (and none Decided) is Sampled
+    /// and one read from a Deferred entity (and neither of those) is Deferred, each the lesser
+    /// [`Owed`] of two of its kind, for determinism; otherwise `self`.
     #[must_use]
     pub fn join(self, other: Self) -> Self {
+        match (self.decided(), other.decided()) {
+            (Some(a), Some(b)) => return Self::Decided { owed: a.min(b) },
+            (None, Some(owed)) => return Self::Decided { owed },
+            (Some(_), None) => return self,
+            (None, None) => {}
+        }
         match (self.owed(), other.owed()) {
             (Some(a), Some(b)) => Self::Sampled { owed: a.min(b) },
             (None, Some(owed)) => Self::Sampled { owed },
@@ -269,11 +311,11 @@ impl Basis {
 }
 
 // `Owed` and its maps, from the table in `cert/owed.rs`: one line a kind (its name, its fixed
-// code and word in a body record, and its pin method), its doc in `cert/owed/<Name>.md`, so
+// code and word in a body record, its pin method and its class, research 105 §2.1), its doc in `cert/owed/<Name>.md`, so
 // two branches each adding a kind merge without a conflict (`.gitattributes` merges that
 // file as a union of lines). Nothing here names a kind.
 macro_rules! owed_kinds {
-    ($( $name:ident = $code:literal, $word:literal, $pin:literal; )+) => {
+    ($( $name:ident = $code:literal, $word:literal, $pin:literal, $class:ident $(($how:ident))?; )+) => {
         /// A named missing proof: why a [`Basis::Sampled`] result is not certified yet. A
         /// closed enum, one variant per proof step a port owes, so the ledger (`cargo xtask
         /// sampled-ledger`) counts sites and cases per kind and certification is queued by
@@ -347,7 +389,131 @@ macro_rules! owed_kinds {
                     _ => None,
                 }
             }
+
+            /// Whether the kind is a debt with no certified path yet (class `pending`,
+            /// "certified path pending", research 105 §2.3): its sites write
+            /// [`Basis::Sampled`] under every mode, [`Proofs::Prove`] included, softened, with
+            /// the sampled warning. The pending kinds are exactly where Prove is not strict yet.
+            #[must_use]
+            pub const fn pending(self) -> bool {
+                match self {
+                    $( Self::$name => owed_class!(@pending $class), )+
+                }
+            }
+
+            /// The site of a bound or decision kind; `None` for a debt (`pending`) kind, which
+            /// cannot be forked.
+            #[must_use]
+            pub const fn site(self) -> Option<Site> {
+                match self {
+                    $( Self::$name => owed_class!(@site $name $class), )+
+                }
+            }
         }
+
+        owed_sites! { [] [] $( $name $class $(($how))?; )+ }
+    };
+}
+
+// One kind's class, read by `owed_kinds!`: an unknown class matches no arm and fails the build.
+macro_rules! owed_class {
+    (@pending pending) => {
+        true
+    };
+    (@pending bound) => {
+        false
+    };
+    (@pending decision) => {
+        false
+    };
+    (@site $name:ident pending) => {
+        None
+    };
+    (@site $name:ident bound) => {
+        Some(Site::Bound(BoundSite::$name))
+    };
+    (@site $name:ident decision) => {
+        Some(Site::Decision(DecisionSite::$name))
+    };
+    (@in_place in_place) => {
+        true
+    };
+    (@in_place rerun) => {
+        false
+    };
+}
+
+// The site enums of `owed_kinds!`: the table's lines sorted by class into bound and decision
+// lists, one line a step (the crate's recursion limit covers the table).
+macro_rules! owed_sites {
+    ([$( $b:ident $how:ident; )*] [$( $d:ident; )*]) => {
+        /// A named bound site (B, research 105 §2.1): the sampled arm states its own estimate
+        /// in place of a proved bound, recorded [`Basis::Deferred`]; decisions, topology and
+        /// refusals as Prove. One per `bound(..)` line of `cert/owed.rs`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum BoundSite {
+            $(
+                #[doc = concat!("The site of [`Owed::", stringify!($b), "`].")]
+                $b,
+            )*
+        }
+
+        impl BoundSite {
+            /// Every bound site, in the table's order.
+            pub const ALL: [Self; <[&str]>::len(&[$( stringify!($b) ),*])] = [$( Self::$b ),*];
+
+            /// The site's kind.
+            #[must_use]
+            pub const fn owed(self) -> Owed {
+                match self {
+                    $( Self::$b => Owed::$b, )*
+                }
+            }
+
+            /// Whether F4 can prove the estimate on the body as built (`in_place`), or only a
+            /// re-run settles it (`rerun`: the source is a feature input, proof-later-review-1
+            /// R1).
+            #[must_use]
+            pub const fn in_place(self) -> bool {
+                match self {
+                    $( Self::$b => owed_class!(@in_place $how), )*
+                }
+            }
+        }
+
+        /// A named decision site (C, research 105 §2.1): the sampled arm picks a branch (how
+        /// many roots, inside or not, keep or split) by the pin's samples, recorded
+        /// [`Basis::Decided`]; settled only by a re-run. One per `decision` line of
+        /// `cert/owed.rs`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum DecisionSite {
+            $(
+                #[doc = concat!("The site of [`Owed::", stringify!($d), "`].")]
+                $d,
+            )*
+        }
+
+        impl DecisionSite {
+            /// Every decision site, in the table's order.
+            pub const ALL: [Self; <[&str]>::len(&[$( stringify!($d) ),*])] = [$( Self::$d ),*];
+
+            /// The site's kind.
+            #[must_use]
+            pub const fn owed(self) -> Owed {
+                match self {
+                    $( Self::$d => Owed::$d, )*
+                }
+            }
+        }
+    };
+    ([$( $b:tt )*] [$( $d:tt )*] $name:ident pending; $( $rest:tt )*) => {
+        owed_sites! { [$( $b )*] [$( $d )*] $( $rest )* }
+    };
+    ([$( $b:tt )*] [$( $d:tt )*] $name:ident bound($how:ident); $( $rest:tt )*) => {
+        owed_sites! { [$( $b )* $name $how;] [$( $d )*] $( $rest )* }
+    };
+    ([$( $b:tt )*] [$( $d:tt )*] $name:ident decision; $( $rest:tt )*) => {
+        owed_sites! { [$( $b )*] [$( $d )* $name;] $( $rest )* }
     };
 }
 
@@ -500,6 +666,49 @@ mod tests {
         assert_eq!(rib.deferred(), None);
         assert_eq!(rib.owes(), Some(Owed::RibTrace));
         assert_eq!(Proofs::default(), Proofs::Prove);
+    }
+
+    /// Research 105 §5.1: Decided over Sampled over Deferred over the rest, each the lesser
+    /// kind of two; `owes()` counts Decided (R6), `owed()` and `deferred()` do not.
+    #[test]
+    fn decided_joins_above_sampled() {
+        let cert = Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: Length::from_mm(1.0e-7),
+            method: Method::Krawczyk,
+            reads: Reads::NONE,
+        };
+        let sampled = Basis::Sampled {
+            owed: Owed::RibTrace,
+        };
+        let deferred = Basis::Deferred {
+            owed: Owed::BlendNet,
+        };
+        let [a, b] = [Owed::FitWithin, Owed::OffsetFit].map(|owed| Basis::Decided { owed });
+        let (lo, hi) = if a.decided() < b.decided() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        for kept in [
+            Basis::Measured,
+            Basis::Stated,
+            Basis::Certified(cert),
+            Basis::Unproven(cert),
+            sampled,
+            deferred,
+        ] {
+            assert_eq!(kept.join(a), a);
+            assert_eq!(a.join(kept), a);
+            assert_eq!(kept.decided(), None);
+        }
+        assert_eq!(hi.join(lo), lo);
+        assert_eq!(lo.join(hi), lo);
+        assert_eq!(a.decided(), Some(Owed::FitWithin));
+        assert_eq!(a.owes(), Some(Owed::FitWithin));
+        assert_eq!((a.owed(), a.deferred(), a.proof()), (None, None, None));
+        assert_eq!(Basis::Certified(cert).proof(), Some(cert));
+        assert_eq!(Basis::Unproven(cert).proof(), None);
     }
 
     #[test]
