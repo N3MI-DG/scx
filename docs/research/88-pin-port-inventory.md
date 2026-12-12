@@ -102261,3 +102261,47 @@ Check lines: retries: none. sampled: none. slow-downs: one polygon clip and up t
 half-plane clips per plane pair under the bar (`// perf:` at `planes`); refused d +5e-6 (all
 ops) about 4x main and d -5e-6 I 3x main; built t 1.4286e-4 U +8.4%, S +11.6% (table above).
 pin-shape: none. solidcore bugs: none new.
+
+## PF3261/PF3262 cap-band-5 as built (12-06): the band's intersection lumps are gone, not refused
+
+- **Why.** The 12-12 ruling "PF3261/3262 intersect lumps": with the plane band (cap-band-1..4), the
+  cap's intersection with the block's face refused `ThinnerThanResolution` at d -3e-6 and at t
+  1.4286e-4 d 0 (main built lumps of 5.975e-9 and 3.2656e-8, clean) and at d -5e-6 (main
+  `LooseSection`). After the rebase onto PF3173 (TR3) the guard still could not prove them under the
+  zone, for two reasons.
+- **One side of a crossing.** `guard::pair_depth` bounded a coincident pair's solid by the largest
+  height either way over the other face's box (1.0e-5..1.2e-5 here: the cap parts past the zone
+  below the face). Between two planes the solid lies on one side of their crossing only: the cell
+  between them on the other side is its complement in both operands. Where `lost_sliver` reads that
+  only `b` standing on this side loses a solid (`!lost(-s)`), `Reading::Lost` carries the side and
+  `film_bound` takes only the heights on it for two planes (`toward`); the depth is kept per pair
+  (`Thin::depths`) and proves the dropped sheet in `sheets`.
+- **Arcs.** `guard::plane_off` (a dropped plane piece's offset, thin-review-2) proved straight edges
+  only. A circle's arc (the cap's rim) is now read exactly: `h(t) = A + B cos t + C sin t`, at its
+  ends and at the circle's highest and lowest points (`atan2(C, B)` and half a turn on) where they
+  lie on the arc. This is what proves d -5e-6 (no lost read lands on its lump side).
+- **Results** (block 4 x 4 x 1, pin R 0.07 H 0.14), intersection, both orders: d -5e-6 t 1e-4,
+  d -3e-6 t 1e-4 and d 0 t 1.4286e-4 all answer empty, FeatureRemoved warning, removal record
+  covering the closed-form lump (1.093e-9, 5.975e-9, 3.2656e-8; depth 2.0e-6, 4.0e-6, 9.9988e-6,
+  all under the zone). The pin answers empty block-first and `Status(1001)` pin-first on all three.
+  U/S as cap-band-4 (d -3e-6 U `Defect(Loops)` PF3330; d +5e-6 `Defect(Trace)` PF3331; t 1.45e-4 /
+  2e-4 two-sided as main).
+- **Costs** (op-only instructions:u, best of 3, one core, release test binary, same host;
+  main e62fe10bae / branch / pin ba1011fe0d):
+
+  | case (I) | main | branch | pin |
+  |---|---|---|---|
+  | d -5e-6 block pin | 2,178,698 (LooseSection) | 8,093,804 | 27,415,724 |
+  | d -5e-6 pin block | 2,659,300 (LooseSection) | 8,040,954 | 29,434,683 |
+  | d -3e-6 block pin | 16,733,938 | 4,082,105 | 30,459,432 |
+  | d -3e-6 pin block | 13,704,553 | 4,162,186 | 31,769,838 (Status 1001) |
+  | t 1.4286e-4 block pin | 13,145,643 | 13,305,403 | 27,592,613 |
+  | t 1.4286e-4 pin block | 14,077,683 | 13,306,988 | 28,226,875 (Status 1001) |
+
+  Every built case under 0.5x the pin; d -5e-6 was a defect on main (refused cost not comparable).
+- **Tests.** `near_touch_tilt::a_cap_band_intersection_under_the_resolution_is_gone` (three cases, both
+  orders, `x::gone` against the closed-form lump `cap_lump`). No pin test (the pin has no cap-band
+  test). Removed: none.
+- retries: none. sampled: none. slow-downs: one atan2 per arc of a dropped plane piece (`// perf:`
+  at `plane_off`); costs above. solidcore bugs: none new (the pin's pin-first `Status(1001)` is its
+  refusal, not a wrong body). pin-shape: none.
