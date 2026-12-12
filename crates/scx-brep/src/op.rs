@@ -818,6 +818,16 @@ pub enum NotHonoured {
     /// flat, a set of no volume, so the body less it is the body, returned as it was (row
     /// `PF3129`, research 74 §93).
     ShellWallsMeet,
+    /// The pick (a face asked open) is not opened: the shell's whole cavity lies within the
+    /// resolution of the axis of `face`, a wall whose size the wall leaves at most the
+    /// resolution, so it is thinner than the resolution at every point and gone (the owner's
+    /// 12-12 ruling: geometry under the resolution does not exist). The body is returned as
+    /// it was (row `PF3289`).
+    ShellCavityGone {
+        /// The face whose collapsing size decides: the cavity is within the resolution of
+        /// its axis.
+        face: FaceId,
+    },
     /// The pick (an asked edge) is taken away whole by a round of the same request that is
     /// wider than its faces and goes first, the round asked on `by` (`None` where no asked
     /// edge of that round shares with the pick a face it took away), and its own round adds

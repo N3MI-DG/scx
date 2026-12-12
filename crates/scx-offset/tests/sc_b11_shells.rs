@@ -589,6 +589,84 @@ fn a_thin_rod_s_shell_room_builds_wherever_the_rod_stands() {
     }
 }
 
+/// Row PF3289 (the owner's 12-12 ruling: geometry under the resolution does not exist): a
+/// thin rod shelled open at its top with a wall that leaves its cavity a radius of at most
+/// the zone has no cavity at the resolution, so the cavity is gone. The rod comes back whole
+/// and the top, asked open, is named by a `PickNotHonoured` warning naming the rod's wall,
+/// never a silent drop or a `ClosesBand` refusal, wherever the rod stands; just past the zone
+/// the cavity builds, exact (no rounding band past the zone: measured 1.05 to 2 zones at every
+/// place here). At exactly one zone the float of `r - w` decides, as any bound does. Closed (no face open) the same wall is refused naming the room.
+#[test]
+fn a_thin_rod_s_cavity_within_the_resolution_is_gone_with_a_warning() {
+    let cases = [
+        ([0.0; 3], [0.0, 0.0, 1.0], 1.0),
+        ([1000.0, -700.0, 300.0], [0.0, 0.0, 1.0], 1.0),
+        ([1000.0, -700.0, 300.0], [0.0, 0.0, 1.0], 0.3),
+        ([12.345, 6.789, -3.21], [0.0, 0.0, 1.0], 0.3),
+        ([0.0; 3], [0.6, 0.0, 0.8], 1.0),
+    ];
+    for (o, axis, r) in cases {
+        let rod = cylinder(o, axis, r, 10.0);
+        let zone = rod.resolution().zone().mm();
+        let whole = vol(&rod);
+        let top = face_at(
+            &rod,
+            [o[0] + 10.0 * axis[0], o[1] + 0.1, o[2] + 10.0 * axis[2]],
+        );
+        let side = rod
+            .faces()
+            .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        for k in [0.0, 0.25, 0.5, 0.75, 0.95] {
+            let w = r - k * zone;
+            let case = format!("r {r} at {o:?} along {axis:?}, cavity {k} zone");
+            let done = with_cx(|cx| shell(&rod, &[top], mm(-w), Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert_eq!(vol(&done.body), whole, "{case}: the rod whole");
+            assert_eq!(
+                done.report.warnings,
+                [scx_brep::op::Warning {
+                    entity: scx_brep::Entity::Face(top),
+                    kind: scx_brep::op::WarningKind::PickNotHonoured {
+                        why: scx_brep::op::NotHonoured::ShellCavityGone { face: side },
+                    },
+                }],
+                "{case}"
+            );
+            sound(&case, &done.body);
+            // closed: no wall left but the cavity's, refused naming the room
+            match with_cx(|cx| shell(&rod, &[], mm(-w), Join::Extend, cx)) {
+                Err(OffsetError::WallTooThin { face, room, .. }) => {
+                    assert_eq!(face, Some(side), "{case}, closed");
+                    assert_eq!(room.mm(), r - 2.0 * zone, "{case}, closed");
+                }
+                other => panic!("{case}, closed: {:?}", other.map(|d| vol(&d.body))),
+            }
+        }
+        // just past the zone the cavity is there and builds
+        for k in [1.05, 1.5] {
+            let w = r - k * zone;
+            let case = format!("r {r} at {o:?} along {axis:?}, cavity {k} zone");
+            let done = with_cx(|cx| shell(&rod, &[top], mm(-w), Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert!(
+                done.report.warnings.is_empty(),
+                "{case}: {:?}",
+                done.report.warnings
+            );
+            sound(&case, &done.body);
+            let c = k * zone;
+            let want = whole - PI * c * c * (10.0 - w);
+            assert!(
+                rel(vol(&done.body), want) < 1e-11,
+                "{case}: {} vs {want}",
+                vol(&done.body)
+            );
+        }
+    }
+}
+
 /// SolidCraft `kernel-solidcore/src/modify_history_tests.rs::a_shell_wall_named_under_a_radius_limit_builds_when_used`
 /// (#20781): a post of radius R = 0.8276550758693992 standing on a plate whose rim is 96 flat
 /// faces, shelled 2 open at the post's top. A wall of R itself collapses the post and is

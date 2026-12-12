@@ -95179,5 +95179,45 @@ caller (SolidCraft) names 0.95 of its bound after trying it.
 - retries: none. slow-downs: none (one subtraction on a refusal). sampled: none new (a fold's
   room still reads the sampled `FoldWall` radius). pin-shape: none. solidcore bugs: none.
 - Open: the silent drop of a cavity between half a zone and a zone (a pick not honoured with no
-  warning) and a ball shelled closed past its radius naming room 1.0 while no wall near it
-  builds (`TopologyChanges`) are separate rows.
+  warning; PF3289, below) and a ball shelled closed past its radius naming room 1.0 while no
+  wall near it builds (`TopologyChanges`, PF3290) are separate rows.
+- Margin (12-12 coordinator ruling (a)): the walls that build form an open set ending at
+  `|at| - zone`, so there is no exact largest wall; the second zone keeps the named wall's
+  cavity a full zone clear of the band where rounding decides. It is derived from the
+  resolution, not tuned; the reason is written at `shell::room`.
+
+## PF3289 as built (12-06)
+
+`scx_offset::shell` of a thin rod open at its top, with a wall that leaves the cavity a radius
+`c` of at most the zone (1e-5), refused `ClosesBand` for `c` up to half the zone and returned
+the rod whole with no warning between half a zone and a zone (the Boolean dropped the cavity,
+which side decided by rounding). Per the owner's 12-12 ruling (geometry under the resolution
+does not exist; never a silent drop or a refusal for it) `shell::cavity_gone` now decides once,
+before any offset, from closed forms: a face on a cylinder holding the material inside, not
+open, every other face a plane and every edge of the body an edge of that face (a rod, ends
+square or slanted), so the body is the intersection of its faces' sides and the sharp cavity
+lies in the solid cylinder of radius `c = r - |t|`. Where `0 <= c <= zone` every point of the
+cavity is within the zone of one line: the rod is returned as it was, each open face named by
+`PickNotHonoured { why: NotHonoured::ShellCavityGone { face } }` (new in scx-brep, naming the
+rod's wall). With no face open the same wall is refused `WallTooThin` naming the room
+`r - 2 zone`, as where the walls just meet (PF1439; the body would come back unchanged).
+Measured past the zone: cavities of 1.05, 1.1, 1.25, 1.5 and 2 zones build exact (volume to
+4e-15) at the origin, at (1000, -700, 300) with r 0.3, and tilted: no rounding band past the
+zone, so the rule leaves no knife edge but the float of `r - w` at exactly one zone. Join::Round
+and other bodies (a post on a plate) keep their routes: not decided here.
+- The pin (`solidcore_ops::shell`, rod r1 x 10) refuses every wall from 0.99995 up
+  (`WallLeavesNoRoom`, needs wall + 5 tol) and builds from 0.999: it has no sub-resolution
+  answer to compare; scx's answer differs on purpose (the owner's ruling), not a pin bug.
+- Tests: new `sc_b11_shells::a_thin_rod_s_cavity_within_the_resolution_is_gone_with_a_warning`
+  (5 rods: two radii, off the origin, tilted; cavities 0 to 0.95 zone gone with the warning and
+  Full clean, closed refused with the room; 1.05 and 1.5 zones build exact, no warning). The
+  whole scx-offset program passes (865). No test removed.
+- Costs (instructions:u, one pinned core, best of 3, op = run less load-only; scx: test
+  profile, debug assertions on; pin: release probe, one call per process, volume and check
+  skipped; same host). Rod r1 x 10 open at the top. Built at the named room 0.99998: main
+  4.91M, branch 4.10-4.84M (same within this host's ~0.7M run-to-run noise; the new test reads
+  three faces and three edges); the pin refuses that wall, and at its nearest built wall,
+  0.999, takes 6.71G against scx's 3.7-4.4M. Gone (cavity 0.5 zone): main 8.54M (offset and
+  Boolean, the cavity dropped silently), branch about 0.2M (within noise of load-only).
+- retries: none (one up-front test picks the route). slow-downs: none. sampled: none.
+  pin-shape: none. solidcore bugs: none.
