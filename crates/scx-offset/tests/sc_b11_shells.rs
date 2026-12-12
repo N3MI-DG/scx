@@ -930,9 +930,9 @@ fn the_circle_helpers_are_closed_forms() {
 /// The coordinator's 12-12 measure (rows PF3289, PF3362): a closed shell whose walls just
 /// meet is gone only where the cavity's full thickness is under the zone. A slab 20 x 20 x 1
 /// shelled closed leaving a flat cavity 0.99 zone thick is the slab with one `CavityGone` on
-/// its solid region; at exactly the zone the cavity stays, and is refused (`TopologyChanges`:
-/// the planar offset joins planes within the zone, so it is not built there); 1.01 zones builds
-/// the cavity, exact. A cube 20 shelled 0.99 zone past its room is gone; 1.01 is refused naming
+/// its solid region; at exactly the zone the cavity stays and is built (row PF3361: the
+/// replacement reads an edge the zone long as two ends; it refused `TopologyChanges` before);
+/// 1.01 zones builds the cavity, exact. A cube 20 shelled 0.99 zone past its room is gone; 1.01 is refused naming
 /// the room.
 #[test]
 fn a_flat_cavity_is_gone_only_under_the_zone() {
@@ -958,16 +958,30 @@ fn a_flat_cavity_is_gone_only_under_the_zone() {
         assert_eq!(vol(&done.body), vol(b), "{case}");
     };
     gone("slab 0.99 zone", &slab, (1.0 - 0.99 * zone) / 2.0);
-    let at = shelled_by(&slab, (1.0 - zone) / 2.0);
+    let w = (1.0 - zone) / 2.0;
+    let at = shelled_by(&slab, w).unwrap_or_else(|e| panic!("slab at the zone: {e:?}"));
+    assert!(at.report.warnings.is_empty(), "{:?}", at.report.warnings);
+    let side = 20.0 - 2.0 * w;
+    let want = 400.0 - side * side * (1.0 - 2.0 * w);
     assert!(
-        matches!(
-            at,
-            Err(OffsetError::Unsupported(
-                OffsetUnsupported::TopologyChanges { .. }
-            ))
-        ),
-        "slab at the zone: {:?}",
-        at.map(|d| d.report.warnings)
+        rel(vol(&at.body), want) < 1e-12,
+        "{} vs {want}",
+        vol(&at.body)
+    );
+    // the cavity's side edges are the zone long to rounding: the check finds nothing and may
+    // leave their length against the zone undecided (the knife edge of the measure)
+    let r = with_cx(|cx| scx_check::check(&at.body, cx, scx_check::Scope::Full).unwrap());
+    assert!(
+        r.list.is_empty()
+            && r.class == scx_check::Class::Solid
+            && r.undecided.iter().all(|u| matches!(
+                u,
+                scx_check::Undecided::DegenerateEdge {
+                    why: scx_check::Why::Enclosure,
+                    ..
+                }
+            )),
+        "slab at the zone: {r:?}"
     );
     let w = (1.0 - 1.01 * zone) / 2.0;
     let done = shelled_by(&slab, w).unwrap_or_else(|e| panic!("slab 1.01 zone: {e:?}"));
