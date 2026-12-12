@@ -95751,6 +95751,104 @@ Removed: none.
 
 retries: none. slow-downs: none (memory: one face's whole-span parts while the body is checked).
 sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3344 as built (12-06, order-fix-1): the edge roll's strip cut by an end only within its reach
+
+- **Case.** The 50 x 50 x 20 block notched `x < 10, z > 15`; floor front edge (FF) rounded at 20 (the height),
+  then the notch's inner edge (IN) at 5.01..6, past the wall's height 5, so IN rolls on the wall's top edge
+  (`on_edge`, the edge roll). Floor first built 43437.088476 at IN 5.1 (10 faces), IN first 43495.089917 (8 faces);
+  the pin builds 43495.089917325 (8 faces, valid) in both orders.
+- **Cause** (face by face): floor first, IN's round stopped at `y` 40 on the wall's top edge, with a 3-sided piece
+  of the round and the wall left from `y` 39.36 to the back face. The strip's front end face is FF's cylinder
+  (axis along `x` at `y` 20, `z` 20, not meeting IN's line, so `Reach::Within`, the face's extent along the edge).
+  `cut_strip` split the swept strip by that end's whole surface, and the cylinder crosses the strip a second time
+  behind the floor round (`y` = 20 + sqrt(400 - (z - 20)^2), 39.36..40), off the round's face; the lump holding the
+  strip's middle ended there, short of the back face.
+- **Fix** (`on_edge::cut_strip`, `own_parts`): where the strip's two ends are cut by different faces, one of them
+  `Reach::Within`, and the two reaches leave room along the edge, each end cuts only its own part of the strip
+  (swept from past its end to the middle of the room), and the two parts are joined by one Boolean union (faces on
+  one surface merge across the shared section). A crossing past an end's reach is not on its face, so it is no
+  end. Otherwise unchanged. No retry, no new constant (the room is read from the existing reaches).
+- **Results** (scx floor first / IN first; the pin, both orders): IN 5.01 43485.631076 / same (the pin refuses
+  both orders `TooLarge` 4.99); 5.1 43495.089917 / same (43495.089917325); 5.5 43534.695624 / same
+  (43534.695623915); 6 43579.612403 / same (43579.612402965). All Full clean, 8 faces.
+- **Cost** (instructions:u, op only = FF20 then IN minus FF20 alone, best of 3, one core; scx test profile with
+  debug assertions; the pin release, one call per process): IN 5.1 main 741 M, branch 633 M, pin
+  405 M (1.56x); IN 6 main 732 M, branch 652 M, pin 399 M (1.63x). Over 1.5x the pin, as main already was (1.83x).
+- **Tests.** New `tests/roll_end_off_face.rs`:
+  `a_notch_round_past_the_wall_beside_a_floor_round_at_the_height_builds_in_either_order` (IN 5.1 and 6, both
+  orders, Full clean, 8 faces, the pin's volume to 1e-6). None removed. No pin test covers this (the pin's
+  tangent_rollover tests have no curved end face): test gap noted.
+- retries: none. slow-downs: one extrude more and one Boolean union, only on a strip whose ends are two faces, one
+  `Reach::Within`, with room between their reaches (`// perf:` at the site); on this case it is cheaper than main's
+  (the end cut runs on a shorter part). sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no pin
+  function (scx's edge roll ends, the pin's `end_rail_on_rolled_edge_end` reads its end face locally).
+
+## PF3344 fix as built (12-06, order-fix-2): a Within end's strip part ends at its own reach
+
+- **Review** (order-review-1, FIX): `own_parts` split the strip at the middle of the room between the two reaches, so a
+  `Reach::Within` end's second, off-face crossing was kept out of its part only when it lay past that middle. With the
+  floor round's cylinder (crossing again at `y` about 2R = 40) that failed from depth about 3R: depth 60..100, FF20
+  IN 5.1..6.5 floor first built a Full-clean 12-face body short by 2..114 mm^3 (depth 80: 72104.394208 against the pin's
+  72162.395677). With the back floor edge rounded too, depth 90 floor first was wrong the same way (77374.176952).
+- **Fix** (`on_edge::own_parts`, `cut_strip`): a `Within` end's part runs from past its end to its reach plus a margin,
+  the region's width (its farthest point off the edge: the joint's cap about as wide as long, clear of the face and
+  of the tolerance), or half the room between the reaches where that is less; the part's own point is half way through
+  that margin. The rest of the strip is one part cut by the other end where that is a plane or radial cylinder (its
+  crossing bounded by its reach); with both ends `Within`, an uncut middle between the two margins, or none where the
+  two margins meet half way (two parts, split at the middle as before). The parts are joined by Boolean unions, and a
+  join that is not one lump returns `None` (the routed path) instead of a wrong strip. No new constant: the margin is
+  read from the section and the reaches.
+- **Results** (scx sweep, floor first = IN first in every built case, all Full clean, 8 faces; the pin's or the
+  closed form's volume to 1e-6 / 2e-4): depth 45/55/58/60/62/70/80/100 at FF20 IN 5.1 = the pin (60: 53050.858504,
+  80: 72162.395677, 100: 91273.932850); IN 5.0..6.5 at depth 50 unchanged (= pin; 5.01 still builds the closed form
+  where the pin refuses); depth 70/80 at IN 5.5 and 6.5 = the pin; FF 21, wall z0 14/16 = the pin; FF 16..19.5 floor
+  first still refuses `Unrolled`/`Concave` (the pin `TooLarge`; IN first = pin). Both floor edges rounded (FF20, BK20),
+  four orders: depth 45 34433.452609, 50 39211.336902, 70 58322.874075, 90 77434.411248 (the pin's 77434.411248) in
+  every order; IN 6 at 70/90 the same in every order. Depth 45/50 front-back-notch had built 12 faces short by 56/112
+  on the first version of this fix (the full-width margins left no room and fell back to the whole-strip cut); the
+  half-room margin fixes it.
+- **Tests** (`tests/roll_end_off_face.rs`): new `a_deep_block_s_notch_round_beside_a_floor_round_builds_in_either_order`
+  (depth 80, both orders, the pin's volume to 1e-6, 8 faces, Full clean) and
+  `a_notch_round_between_a_front_and_a_back_floor_round_builds_in_any_order` (depth 50 and 90, four orders, the closed
+  form to 1e-3, 8 faces, Full clean); the depth-50 test kept. None removed.
+- retries: none. slow-downs: per part one extrude, per joint one Boolean union (three parts and two unions with both
+  ends `Within` and room), `// perf:` at the site; costs in the slice report. sampled: none. solidcore bugs: none.
+  pin-shape: none.
+
+## PF3344 fix as built (12-06, order-fix-3): the Within reach turns with the face; the margin guarded
+
+- **Review** (order-review-2, FIX): turned about z, the same deep block went wrong. `end_cut`'s `Reach::Within` was
+  the world box's corners read along the edge, which grows with the turn (20 + 25 sin 2t less 0.64; 44.4 at 45
+  degrees for a face 20 deep). At 18 degrees the joint (reach plus margin) passed the floor cylinder's second
+  crossing (`y` 40.0..40.64), the cut kept a sliver there and the join was still one lump: depth 80 FF20 IN 5.1 floor
+  first built 72161.238695, 11 faces, Full clean (truth 72162.395677); both floor rounds 67876.328698 /
+  67877.485680 (truth 67878.642662). From 19 degrees the reach itself passed the crossing and floor first refused
+  `Unrolled`/`Concave`.
+- **Fix 1** (`on_edge::end_cut`, new `span_along`): the `Within` reach is the face's own extent along the edge, its
+  surface's certified range along the edge over the face's uv box (`Surface::range_along`). An analytic kind is read
+  in its own frame (moved there by its frame's inverse, the edge's direction in its axes): read on world coordinates
+  the interval form wraps a turned surface (the quarter cylinder read 34.06 at 18 degrees, against 19.36 unturned and
+  19.36 true). Now 19.36 at every turn.
+- **Fix 2** (`cut_strip`, `Part::within`): after a `Within` end's own part is cut, a kept face on that end's surface
+  (`scx_surface::same_surface`, the split's faces carry the tool solid's frame) whose span along the edge leaves the
+  end's place give or take its reach is an off-face crossing cut in the margin: `None`, the routed path. It never
+  fires on the sweeps below or the tests (each such face spans 0.64 inside the reach).
+- **Results** (reviewer's or2 probe and truth3, rotation-invariant; turns 0, 5, 10, 15, 17, 18, 19, 20, 25, 30, 45, 60,
+  75, 90, 105, 120, 135 degrees about z, each with: one floor round depth 20.01..110 (14 depths); depth 90 IN 5.0 /
+  5.2 / 5.7 / 6.5; depth 80 FF 16 / 19.5 / 21; wall z0 12 / 14 / 16 / 17; both floor rounds depth 40.01..110 (8
+  depths, 5 orders) and depth 60 / 90 IN 6.5): 1700 runs, 1666 built, every one = truth3 to 1e-6, one lump, Full
+  clean; 34 refused, all depth 80 FF 16 and 19.5 floor first at every turn (as unturned: the pin refuses `TooLarge`).
+  Turn 18 depth 80: 72162.395677 both orders; turn 45: 72162.395677 both orders (refused before).
+- **Cost** (one build host, instructions:u op only, best of 3, one core; scx test profile with debug assertions; main and the
+  pin from order-review-2, same host and probe): D50 IN5.1 one end main 742 M, branch 652 M, pin 321 M (2.03x); D80
+  751 / 675 / 321 (2.10x); D50 IN6 734 / 654 / 328 (1.99x); D90 both ends main refuses (217 M), branch 1296 M, pin
+  434 M (2.99x). The reviewed tip was 652 / 672 / 652 / 1294: the frame move and the guard add under 0.5%.
+- **Tests** (`tests/roll_end_off_face.rs`): new
+  `a_turned_deep_block_s_notch_round_beside_a_floor_round_builds_as_unturned` (depth 80, turns 18 and 45, both orders,
+  the pin's volume to 1e-6, 8 faces, Full clean). None removed. The guard has no reaching case (test gap).
+- retries: none. slow-downs: a surface move and a range per `Within` end, and per such part a range per face on the
+  end's surface (under 0.5% above). sampled: none. solidcore bugs: none. pin-shape: none.
 ## PF3390 (cone-cross-1) as built (12-06): a rod turned a hair about a cone ruling touches along it
 
 Row PF3390 (tier S): the cone r 4 to 1 over 6 about z and a radius-1 rod lying along its ruling

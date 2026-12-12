@@ -207,6 +207,7 @@ mod rim_ring_on_nurbs;
 mod rim_roll_at_plate_corner;
 mod rim_round_off_short_wall;
 mod ring_end;
+mod roll_end_off_face;
 mod roll_on;
 mod roll_over_certified;
 mod roll_over_narrow;
