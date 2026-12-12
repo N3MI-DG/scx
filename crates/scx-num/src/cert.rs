@@ -145,13 +145,18 @@ pub enum Basis {
         /// The missing proof.
         owed: Owed,
     },
-    /// Built under [`Proofs::Defer`] (research 99, fast mode): the construction is the one
-    /// [`Proofs::Prove`] runs, but the refinement-only proof of its bound was skipped at the
-    /// caller's choice, and the accuracy is the bound the construction states (its own
-    /// estimate), not a proved one. `owed` names the skipped proof, which scx has and can run
-    /// later on the same inputs. Unlike [`Basis::Sampled`] it is no parity debt: under
-    /// [`Proofs::Prove`] the same site certifies. Never presented, stored or used downstream
-    /// as a bound; an entity computed from a Deferred one is Deferred ([`Basis::join`]).
+    /// Built where the caller defers ([`Proofs::defers`]: research 99, fast mode): a
+    /// refinement-only proof of the bound was skipped at the caller's choice, and the accuracy
+    /// is the bound the construction states (its own estimate), not a proved one. The
+    /// construction need not be the one [`Proofs::Prove`] runs: a deferred blend net, offset
+    /// net or meridian fit is the pin's sampled fit, with other knots (proof-later-review-1
+    /// R1); what holds is Prove's topology, verdicts and refusals, the geometry within the
+    /// stated estimate. `owed` names the skipped proof, which scx has: for some kinds it can
+    /// run later on the body as built, for others (an offset net, a revolved offset's
+    /// meridian, whose source no record carries) only by re-running the feature. Unlike
+    /// [`Basis::Sampled`] it is no parity debt: under [`Proofs::Prove`] the same site
+    /// certifies. Never presented, stored or used downstream as a bound; an entity computed
+    /// from a Deferred one is Deferred ([`Basis::join`]).
     Deferred {
         /// The skipped proof.
         owed: Owed,
@@ -159,17 +164,58 @@ pub enum Basis {
 }
 
 /// Whether an operation proves the refinement-only bounds it records, or defers them
-/// (research 99, fast mode). Carried per call in the operation's settings, never in a global.
+/// (research 99, fast mode), and whether it may also take the pin's sampled decisions
+/// (research 104, proof-later-design-1). Carried per call in the operation's settings, never
+/// in a global; a document is built under one mode, and a switch rebuilds it from its first
+/// feature (proof-later-review-1 R7).
+///
+/// A site asks the mode by predicate, never by matching a variant: [`Proofs::defers`] where it
+/// skips a refinement-only proof (true under [`Proofs::Defer`] and [`Proofs::Sample`]),
+/// [`Proofs::samples`] where it takes a sampled decision (under [`Proofs::Sample`] only).
+/// `cargo xtask lint` refuses the bare `Proofs::Defer` pattern outside this module and tests,
+/// since it would miss [`Proofs::Sample`].
+///
 /// A deferred proof is only ever one whose answer is a recorded number; a proof whose answer
-/// picks a branch (split, cross, inside, refuse) runs under both.
+/// picks a branch (split, cross, inside, refuse) runs under Defer as under Prove. A decision
+/// may read a deferred estimate only where that estimate lands on a record the body carries
+/// (proof-later-review-1 R3); otherwise the site proves.
+///
+/// A stop is a stop under every mode: an operation that sees its [`Stop`](crate::budget::Stop)
+/// set refuses `Cancelled` ([`Stopped`](crate::budget::Stopped)), never a partial or an
+/// unproved answer (proof-later-review-1 R9).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum Proofs {
     /// Every bound recorded is proved ([`Basis::Certified`] where a site certifies).
     #[default]
     Prove,
-    /// Refinement-only proofs may be skipped: the bound the construction states is recorded
-    /// [`Basis::Deferred`], naming the skipped proof.
+    /// "Proof available": refinement-only proofs may be skipped, the bound the construction
+    /// states recorded [`Basis::Deferred`], naming the skipped proof. Decisions, topology and
+    /// refusals as under [`Proofs::Prove`].
     Defer,
+    /// [`Proofs::Defer`], and at named sites the pin's sampled decision in place of a proved
+    /// one (research 104, row PF3301). Until a site samples, the same as [`Proofs::Defer`].
+    Sample,
+}
+
+impl Proofs {
+    /// Whether every proof runs ([`Proofs::Prove`]).
+    #[must_use]
+    pub const fn proves(self) -> bool {
+        matches!(self, Self::Prove)
+    }
+
+    /// Whether refinement-only proofs are skipped ([`Proofs::Defer`] or [`Proofs::Sample`]):
+    /// the test every deferring site asks.
+    #[must_use]
+    pub const fn defers(self) -> bool {
+        !self.proves()
+    }
+
+    /// Whether the pin's sampled decisions are taken at named sites ([`Proofs::Sample`]).
+    #[must_use]
+    pub const fn samples(self) -> bool {
+        matches!(self, Self::Sample)
+    }
 }
 
 impl Basis {
@@ -454,6 +500,20 @@ mod tests {
         assert_eq!(rib.deferred(), None);
         assert_eq!(rib.owes(), Some(Owed::RibTrace));
         assert_eq!(Proofs::default(), Proofs::Prove);
+    }
+
+    #[test]
+    fn each_mode_answers_its_predicates() {
+        // (mode, proves, defers, samples): Sample includes Defer (proof-later-design-1 §1)
+        for (p, proves, defers, samples) in [
+            (Proofs::Prove, true, false, false),
+            (Proofs::Defer, false, true, false),
+            (Proofs::Sample, false, true, true),
+        ] {
+            assert_eq!(p.proves(), proves, "{p:?}");
+            assert_eq!(p.defers(), defers, "{p:?}");
+            assert_eq!(p.samples(), samples, "{p:?}");
+        }
     }
 
     #[test]

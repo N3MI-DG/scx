@@ -6160,10 +6160,10 @@ impl Ctx<'_> {
         });
         let open = open.ok_or(NetError::Refused)?;
         let owed = self.sampled_net();
-        let build = match (owed, self.proofs) {
-            (Some(_), _) => Blend::to_nurbs_sampled,
-            (None, Proofs::Prove) => Blend::to_nurbs_across,
-            (None, Proofs::Defer) => Blend::to_nurbs_deferred,
+        let build = match owed {
+            Some(_) => Blend::to_nurbs_sampled,
+            None if self.proofs.defers() => Blend::to_nurbs_deferred,
+            None => Blend::to_nurbs_across,
         };
         let net = build(
             self.blend,

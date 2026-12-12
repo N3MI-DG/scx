@@ -581,7 +581,9 @@ fn selected(
     // edge's faces whose uv boxes hold it (every piece of those faces where none does), read
     // before the selection removes them, and a proved bound on the sliver's area: it lies on
     // those faces, so their areas over their uv boxes bound it (rod-review-4 item 2, the
-    // coordinator's 12-12 "PF3279 sliver record" ruling; loose, the tighter bound is PF3409).
+    // coordinator's 12-12 "PF3279 sliver record" ruling), each box cut into cells
+    // ([`crate::removed::area_over_cells`], PF3409: a thread's wall bounded near its own
+    // area, not its largest area element times its box).
     // The faces of the edge are tangent to the other face at the corner, so no certified
     // least angle bounds the strip's width there. A face whose area cannot be enclosed claims
     // no record: refused [`BooleanUnsupported::Unbounded`].
@@ -602,7 +604,7 @@ fn selected(
                 continue;
             };
             area += face.uv_box().map_or(f64::INFINITY, |b| {
-                crate::removed::area_over(face.surface(), b)
+                crate::removed::area_over_cells(face.surface(), b)
             });
             let (uv, _, _) = crate::geom::surface_foot(face, t.side, t.at, budget, stop)?;
             let pieces = m.pieces.get(&(t.side, of)).map_or(&[][..], Vec::as_slice);
@@ -1039,8 +1041,16 @@ fn selected(
     // coincidence of its end vertex all the way, is gone with the crossing, read as the
     // vertex. Its pieces are named and the result records the sliver with the proved bound
     // read above (the area of the faces it lies on), the bound area x zone (Brett's 12-12
-    // sub-resolution ruling).
+    // sub-resolution ruling). Only the named pieces the selection removed are named
+    // (PF3456: a piece the result keeps is not what was removed); where it removed none,
+    // the pieces the sliver lay on stand for it, as a lens's face holding its touch does.
     for (area, named) in corner_slivers {
+        let gone: Vec<FaceId> = named
+            .iter()
+            .copied()
+            .filter(|p| !kept.contains_key(p))
+            .collect();
+        let named = if gone.is_empty() { named } else { gone };
         warnings.extend(named.into_iter().map(|p| Warning {
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved {
