@@ -43,7 +43,9 @@ pub(super) fn plain(
     let doc = *cx.doc;
     let res = doc.resolution();
     if super::bent::takes(profile, plane, path, res.zone().mm(), path.is_closed(res))? {
-        return super::bent::plain(profile, joins, plane, path, cx);
+        // round a closed path only a mirrored section is taken ([`super::bent::mirrored`]):
+        // there its stretches' walls may be buried; on an open path the unions are strict
+        return super::bent::plain(profile, joins, plane, path, path.is_closed(res), cx);
     }
     if super::cornered::takes_region(profile, plane, path, res)? {
         return super::cornered::plain(profile, joins, plane, path, cx);

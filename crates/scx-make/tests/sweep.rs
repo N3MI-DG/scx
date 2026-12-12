@@ -753,8 +753,8 @@ fn a_profile_past_the_axis_of_a_bend_at_an_end_of_the_path_sweeps_by_sides() {
 ///
 /// Each is clean, with both caps named; the bends' walls are named on each piece. A U, a
 /// stretch of 10 on each side of the half turn, overlaps itself: the second stretch buries a
-/// wall of the first whole, named [`Wall::Buried`], and the solid is the 10 x 10 block and
-/// the half disc of radius 5 on it, `6 (100 + 25 pi / 2)`.
+/// wall of the first whole, which no face can name, so it is refused by name (an open path's
+/// unions are strict, sweep-review-4 (b)).
 #[test]
 fn two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides() {
     let quarter = |centre: Point3, axis: UnitVec3, start: Point3| Piece::Arc {
@@ -823,18 +823,13 @@ fn two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides() {
     }
     let mut u = after.to_vec();
     u.push(line(p3(4.0, 0.0, 10.0), p3(4.0, 0.0, 0.0)));
-    let (b, faces) = make(&[square(6.0)], &u);
-    assert_full(&b, "U");
-    assert_volume(&b, 6.0 * (100.0 + 12.5 * PI), "U");
+    let e = refusal(&[square(6.0)], &plain(), &u);
     assert!(
-        faces
-            .walls
-            .iter()
-            .flatten()
-            .flatten()
-            .any(|w| *w == Wall::Buried),
-        "U: {:?}",
-        faces.walls
+        matches!(
+            e,
+            MakeError::Unsupported(Unsupported::CornerWallLost { piece: 0 })
+        ),
+        "{e:?}"
     );
 }
 
@@ -2697,5 +2692,104 @@ fn a_segment_whose_runs_unite_in_two_solids_is_refused() {
                 "{way}, from piece {k}: {e:?}"
             );
         }
+    }
+}
+
+/// The closed polygon through `v` (points `(x, z)` of the plane `y = 0`) with its corner at
+/// each `v[i]` rounded to radius `r[i]` (0 sharp), from vertex 0's way out.
+fn filleted(v: &[[f64; 2]], r: &[f64]) -> Vec<Piece> {
+    let n = v.len();
+    let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let unit2 = |a: [f64; 2]| {
+        let l = fmath::hypot(a[0], a[1]);
+        [a[0] / l, a[1] / l]
+    };
+    let at = |a: [f64; 2]| p3(a[0], 0.0, a[1]);
+    // by vertex: where the path comes in and goes out, and the rounding arc
+    let mut ends = Vec::with_capacity(n);
+    for i in 0..n {
+        let d1 = unit2(sub(v[i], v[(i + n - 1) % n]));
+        let d2 = unit2(sub(v[(i + 1) % n], v[i]));
+        if r[i] == 0.0 {
+            ends.push((v[i], v[i], None));
+            continue;
+        }
+        let phi = fmath::acos((d1[0] * d2[0] + d1[1] * d2[1]).clamp(-1.0, 1.0));
+        let t = r[i] * fmath::tan(0.5 * phi);
+        let t1 = [v[i][0] - d1[0] * t, v[i][1] - d1[1] * t];
+        let t2 = [v[i][0] + d2[0] * t, v[i][1] + d2[1] * t];
+        let s = (d1[0] * d2[1] - d1[1] * d2[0]).signum();
+        let c = [t1[0] - d1[1] * s * r[i], t1[1] + d1[0] * s * r[i]];
+        // turning from d1 to d2 counter-clockwise in (x, z) is a negative turn about +y
+        let arc = Piece::Arc {
+            centre: at(c),
+            axis: unit(0.0, -s, 0.0),
+            start: at(t1),
+            angle: phi,
+        };
+        ends.push((t1, t2, Some(arc)));
+    }
+    let mut out = Vec::new();
+    for i in 0..n {
+        let (_, from, _) = ends[i];
+        let (to, _, arc) = ends[(i + 1) % n];
+        if (from[0] - to[0]).abs() + (from[1] - to[1]).abs() > 1e-12 {
+            out.push(line(at(from), at(to)));
+        }
+        out.extend(arc);
+    }
+    out
+}
+
+/// sweep-review-4 FIX 1 and 2: the routes that sweep a closed path past a bend's centre in
+/// smooth runs (PF3072) or cut a line whose mitres meet (PF3073) take only a section mirrored
+/// about the path with no hole (the notch and cavity semantics are PF3469's). Each of these
+/// came out off the swept set on those routes and is refused as before: the L (concave corner
+/// rounded 1, a convex one 2) and the 40 x 20 rectangle with one corner rounded 2 under a bar
+/// lying to one side of the path; the D on legs 1 and the triangle with one tip rounded 2
+/// under a bar 3 each side holed off its middle, both run the other way (the D's came out
+/// with Full findings in 4 shells).
+#[test]
+fn an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused() {
+    let bar = |a0: f64, a1: f64| polygon(&[[a0, 0.0], [a1, 0.0], [a1, 1.0], [a0, 1.0]]);
+    let holed = vec![
+        bar(-3.0, 3.0),
+        polygon(&[[-1.5, 0.3], [-1.5, 0.7], [0.6, 0.7], [0.6, 0.3]]),
+    ];
+    let l = filleted(
+        &[
+            [0.0, 0.0],
+            [0.0, 12.0],
+            [5.0, 12.0],
+            [5.0, 5.0],
+            [12.0, 5.0],
+            [12.0, 0.0],
+        ],
+        &[0.0, 2.0, 0.0, 1.0, 0.0, 0.0],
+    );
+    let tri = filleted(&[[0.0, 0.0], [5.0, 8.66], [10.0, 0.0]], &[0.0, 2.0, 0.0]);
+    for (what, loops, pieces) in [
+        ("L, bar [1.35, 4.5]", vec![bar(1.35, 4.5)], l),
+        (
+            "one round corner, bar [0.75, 2.5]",
+            vec![bar(0.75, 2.5)],
+            one_round_corner(),
+        ),
+        (
+            "D legs 1 reversed, holed",
+            holed.clone(),
+            reversed(&d_with_legs(1.0, &[])),
+        ),
+        ("rounded tip reversed, holed", holed, reversed(&tri)),
+    ] {
+        let e = refusal(&loops, &at_start(&pieces), &pieces);
+        assert!(
+            matches!(
+                e,
+                MakeError::Refused(Refusal::TightArc { .. } | Refusal::MitresMeet { .. })
+                    | MakeError::Unsupported(Unsupported::CornerWallLost { .. })
+            ),
+            "{what}: {e:?}"
+        );
     }
 }

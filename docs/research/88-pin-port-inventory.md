@@ -97581,3 +97581,60 @@ calls above, where truth is the closed form; not catalogued (scx builds them).
   bar 1.5 both ways: MitresMeet); `a_bend_run_whose_lead_would_cut_its_own_other_leg_is_refused` (D legs 1/5, bars
   2.5, 3, 4, every start both ways: TightArc); `a_segment_whose_runs_unite_in_two_solids_is_refused` (segment 120
   bar 3, every start both ways: CornerWallLost). None removed.
+
+## sweep-review-4 FIX 1-2 (sweep-reach-5) as built (12-06): the PF3072/PF3073 routes take mirrored sections only
+
+- **The class** (`sweep::bent::mirrored`). A section has no hole and its outer loop is mirrored about the path:
+  the reflection across the plane through the path's start spanned by its tangent and the path plane's normal
+  maps every line or arc segment of the loop onto one of the loop's (within the zone), so it reaches as far into
+  each bend as out of it. Not in the class: a hole, a path not in one plane (or all one line), a helix, a section
+  tilted off the start's normal plane, any other segment kind. Decided up front from the section and the path.
+- **Where it gates.** `bent::takes` round a closed path without corners (PF3072), `cornered::bent_runs` (a closed
+  path swept in its smooth runs, PF3072/PF3357) and the meets route (`cornered::takes_region` and `swept`'s
+  `walls::mitres_meet` cut, PF3073) take only that class; any other section goes the way main sends it and is
+  refused as main refuses it (TightArc / MitresMeet / CornerWallLost). The ruling's FIX 1 (D legs 1 Holed3 r, 4
+  shells with Full findings) and FIX 2 (L, rect one r2, tri tip, lens, segment, sector holed, straddling D) are
+  all refused again.
+- **Strict unions outside the class** (sweep-review-4 (b)). `bent::plain` takes `buried`: a wall a union leaves no
+  face of is `Wall::Buried` only round a closed path (reached only for the class) or in a by-sides run of
+  `cornered` (only for the class); on an open path its unions are strict again, as on main (a wall lost is
+  `CornerWallLost`). `cornered`'s bury predicate is unchanged, but `every` and `meet` are now empty outside the
+  class, so it is main's strict union there too.
+- **Cost of a refusal.** `bent::takes` decides a closed path's corners, closing joint and mirror before it
+  measures the bends' reach (as main returns early for a closed path); `cornered::swept` decides the mirror once,
+  and routes runs up front (their cutters before any sweep, sweep-reach-4) only on a path swept in its smooth
+  runs, else each run as it is swept, as main did.
+- **Harness** (sweep-review-3/4's 23 closed paths x bars x 9 profiles x every start and mid-line, both ways, plus
+  sweep-review-4's 8 open paths and the rotated/far frames; truth sweep-review-4's shapely union of the slice's
+  convex pieces and its mitre-cut variant; main = current main, same harness binary). Of the cases main refuses,
+  512 now build, all symmetric bars, all exactly the union of placements: 0 mitre-only, 0 between, 0 below, 0
+  above, 0 Full findings (D legs 1 60, D legs 6 50, L 72, rect two opp r1 56, rect two adj r2 42, V base 36, rect
+  one r2 36, tri tip r2 30, slab 28, segment 120 18, D legs 0 18, sectors 60/90/150 16 each, lens 12, segment 240
+  6). The cases main builds: 4363 unchanged (volume within 1e-9 and Full count equal); 25 now refused
+  `CornerWallLost`, every one a main body in 2 or 3 lumps below the truth (sector 300 one-sided bars 16, D legs 0
+  Tri1.5 r 3, segment 120 Tri2/Tri3 f 6: main 201.245 against 248.559 for sector 300 R[1.65,5.5]), the
+  sweep-reach-4 lump guard (F3), so no built case is lost. Main-refused cases still refused: 5807 with main's
+  cause; 92 with another (44 of them bar = bend radius, `Defect(Curve(NotFinite(Direction)))` where main says
+  MitresMeet, the sweep-reach-4 known open item; the rest TightArc/CornerWallLost swaps). Open paths: all 768 as
+  main (sweep-review-4's 104 open builds are refused CornerWallLost again). Rotated/far frames: 752 of 752 the
+  same status and volume. The harness log lost 8 lines to interleaved writes; each was rerun alone on the final
+  binary and agrees with main (or, for sector 60 R[-6,6] f1, builds the union).
+- **Tests.** scx-make `tests/sweep.rs`: `an_asymmetric_or_holed_section_past_a_bend_round_a_closed_path_is_refused`
+  (L R[1.35,4.5] f, rect one r2 R[0.75,2.5] f, D legs 1 Holed3 r0, tri tip Holed3 r0: each TightArc, as main);
+  `two_bends_in_a_row_a_profile_reaches_past_sweep_by_sides`'s U back to main's CornerWallLost. scx-paths
+  `tests/sc_b14.rs`: the three SolidCraft issue-12126 cases with a bar to one side of the path (keeps its hole,
+  sides meet filled, sharp sides meet filled) ignored again under PF3469 (they refuse TightArc/MitresMeet as main);
+  `a_profile_past_the_centre_of_a_bend_sweeps_round_it` (open path) still builds. None removed.
+- **Costs** (main box, instructions:u, test profile (optimized, debug assertions on), atom and core summed, one
+  P-core, best of 3; op = the sweep less the load-only run). Refused, main vs branch, whole process: rect one r2
+  R[0.75,2.5] f0 1,403,419 / 1,407,225 (+0.27%; op 43,923 / 44,772); L R[1.35,4.5] f0 1,442,137 / 1,446,267
+  (+0.29%; op 62,676 / 67,465, +7.6%: the mirror test); D legs 1 Holed3 r0 1,487,174 / 1,487,462 (+0.02%); tri tip
+  Holed3 r0 1,489,529 / 1,490,062 (+0.04%). Built where main refuses (TightArc), op against the pin: rect one r2
+  R[-3,3] from a sharp corner 108.1M, from the bend 107.3M (pin 485.8M / 468.5M, sweep-reach-3's release probe
+  figures, not re-run: 0.22x / 0.23x); D legs 1 R[-3,3] f0 95.4M (pin not measured). sweep-reach-4's figures on the
+  same rect cases were 107.4M / 106.5M (sweep-review-3) and 108.7M / 107.9M (sweep-review-4).
+- retries: none. slow-downs: the mirror test runs once per plain sweep of a region along a path with a corner or a
+  closed one (O(n^2) over the outer loop's segments, plus one pass over the path; measured above on refusals), and
+  for a mirrored section sweep-reach-4's `walls::mitres_meet` after it; cases main builds with such paths were not
+  measured alone (the gate batch's case-cost covers them). sampled: none.
+  solidcore bugs: none new. pin-shape: none.

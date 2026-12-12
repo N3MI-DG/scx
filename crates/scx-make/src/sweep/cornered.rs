@@ -228,14 +228,18 @@ pub(super) fn takes(path: &Path, res: Resolution) -> bool {
 /// counted ([`bent::closing_smooth`]). Such a run is cut by its leads' parts past the mitres
 /// alone ([`Section::lead_cutter`]). Round a closed path without a corner the bends are
 /// module `bent`'s alone. A path with one corner only would be one run meeting itself at that
-/// corner: left to the walls, which refuse the bend ([`Refusal::TightArc`]).
+/// corner: left to the walls, which refuse the bend ([`Refusal::TightArc`]). Only a section
+/// mirrored about the path with no hole ([`bent::mirrored`], sweep-review-4 FIX 1-2); any
+/// other is refused as before.
+/// `mirror`: whether the section is so, decided once by the caller.
 fn bent_runs(
     profile: &Region,
     plane: &Frame,
     path: &Path,
     res: Resolution,
+    mirror: bool,
 ) -> Result<bool, MakeError> {
-    if !path.is_closed(res) {
+    if !mirror || !path.is_closed(res) {
         return Ok(false);
     }
     let corners = path.corners().count() + usize::from(!bent::closing_smooth(path));
@@ -245,8 +249,10 @@ fn bent_runs(
 /// Whether the plain sweep of `profile` placed in `plane` along `path` goes this way: a
 /// corner next to an arc piece, or a corner of a line piece whose mitres meet inside the
 /// section (the walls' [`Refusal::MitresMeet`], SolidCraft's `cornered` mitres and unites
-/// such runs, the sides of a closed path filling what they meet round: PF3073). Decided up
-/// front from the path and the section's reach.
+/// such runs, the sides of a closed path filling what they meet round: PF3073), for a
+/// section mirrored about the path with no hole only ([`bent::mirrored`]: any other is
+/// refused [`Refusal::MitresMeet`] as before, sweep-review-4 FIX 2). Decided up front from the
+/// path and the section's reach.
 ///
 /// # Errors
 ///
@@ -257,10 +263,16 @@ pub(super) fn takes_region(
     path: &Path,
     res: Resolution,
 ) -> Result<bool, MakeError> {
-    if takes(path, res) || bent_runs(profile, plane, path, res)? {
+    // neither route without a corner on an open path: no section test there
+    let arcs = takes(path, res);
+    if arcs || (path.corners().next().is_none() && !path.is_closed(res)) {
+        return Ok(arcs);
+    }
+    let mirror = bent::mirrored(profile, plane, path, res.zone().mm());
+    if bent_runs(profile, plane, path, res, mirror)? {
         return Ok(true);
     }
-    if path.corners().next().is_none() {
+    if !mirror || path.corners().next().is_none() {
         return Ok(false);
     }
     let meet = walls::mitres_meet(profile, plane, path, res.zone().mm())?;
@@ -918,14 +930,20 @@ fn swept(
     let doc = *cx.doc;
     let res = doc.resolution();
     let zone = res.zone().mm();
+    // the section mirrored about the path ([`bent::mirrored`]), decided once: only then a
+    // line whose mitres meet is cut, or the path swept in its smooth runs
+    let mirror = match profile {
+        Profile::Region(r) => bent::mirrored(r, plane, path, zone),
+        Profile::Chain(_) => false,
+    };
     let meet = match profile {
-        Profile::Region(r) if path.corners().next().is_some() => {
+        Profile::Region(r) if mirror && path.corners().next().is_some() => {
             walls::mitres_meet(r, plane, path, zone)?
         }
         _ => Vec::new(),
     };
     let every = match profile {
-        Profile::Region(r) => bent_runs(r, plane, path, res)?,
+        Profile::Region(r) => bent_runs(r, plane, path, res, mirror)?,
         Profile::Chain(_) => false,
     };
     let Some(c) = cuts(path, res, &meet, every) else {
@@ -1228,13 +1246,24 @@ fn swept(
             leads_past,
         })
     };
-    let prepared = planned
-        .iter()
-        .map(routed)
-        .collect::<Result<Vec<Routed>, MakeError>>()?;
+    // only a path swept in its smooth runs has runs swept by sides, whose cutters may refuse
+    // it: routed up front then; any other run is routed as it is swept, so a run the walls
+    // refuse costs no later run's cutters (as on main)
+    let prepared = if every {
+        planned
+            .iter()
+            .map(|p| routed(p).map(Some))
+            .collect::<Result<Vec<Option<Routed>>, MakeError>>()?
+    } else {
+        planned.iter().map(|_| None).collect()
+    };
     let mut parts = Vec::new();
     let mut basis = None;
-    for (p, routed) in planned.into_iter().zip(prepared) {
+    for (p, ready) in planned.into_iter().zip(prepared) {
+        let routed = match ready {
+            Some(r) => r,
+            None => routed(&p)?,
+        };
         let Planned {
             entry,
             exit,
@@ -1267,7 +1296,7 @@ fn swept(
                 .unwrap_or(s)
         };
         let made = match profile {
-            Profile::Region(r) if by_sides => bent::plain(r, joins, &frame, &route, cx),
+            Profile::Region(r) if by_sides => bent::plain(r, joins, &frame, &route, true, cx),
             _ => walls::built(profile, joins, &frame, &route, doc),
         }
         .map_err(|e| renamed(e, index))?;

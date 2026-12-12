@@ -814,6 +814,7 @@ fn a_sweep_clear_of_its_bends_is_swept_whole() {
 /// from 3 mm corners, past their centres; a 30 mm square hole stays (the inward offset of the
 /// path has sharp corners).
 #[test]
+#[ignore = "PF3469: a bar to one side of a closed path past its bends or across lines whose mitres meet is refused until the notch semantics are settled (PF3072, sweep-review-4)"]
 fn a_sweep_round_a_closed_path_past_its_corners_keeps_its_hole() {
     let (pl, bar) = bar_across(40.0, 5.0);
     let b = swept(&bar, &pl, rounded_square(40.0, 3.0)).unwrap();
@@ -844,6 +845,7 @@ fn flats_at(b: &Brep, z: f64) -> usize {
 /// the result is the solid inside the path's 1 mm outward offset, `2 A(42, 4)`, with one flat
 /// face on top and one underneath. (SolidCraft's face-origin strings are the app's history.)
 #[test]
+#[ignore = "PF3469: a bar to one side of a closed path past its bends or across lines whose mitres meet is refused until the notch semantics are settled (PF3072, sweep-review-4)"]
 fn a_sweep_round_a_closed_path_whose_sides_meet_comes_out_filled() {
     let (pl, bar) = bar_across(40.0, 25.0);
     let b = swept(&bar, &pl, rounded_square(40.0, 3.0)).unwrap();
@@ -862,6 +864,7 @@ fn a_sweep_round_a_closed_path_whose_sides_meet_comes_out_filled() {
 /// `issue_12126_tests.rs::a_sweep_round_a_sharp_closed_path_whose_sides_meet_comes_out_filled`:
 /// the same round a sharp-cornered square: the filled 42 mm square, 2 high.
 #[test]
+#[ignore = "PF3469: a bar to one side of a closed path past its bends or across lines whose mitres meet is refused until the notch semantics are settled (PF3073, sweep-review-4)"]
 fn a_sweep_round_a_sharp_closed_path_whose_sides_meet_comes_out_filled() {
     let (pl, bar) = bar_across(40.0, 25.0);
     let b = swept(&bar, &pl, rounded_square(40.0, 0.0)).unwrap();
