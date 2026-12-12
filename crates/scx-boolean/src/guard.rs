@@ -2071,8 +2071,8 @@ mod tests {
 
     /// PF3439: a line tangent to a fillet's cylinder (radius 2) square to its axis, as the
     /// corpus's filleted boxes 1e-4 apart lie, its height off the cylinder `sqrt(4 + x^2) - 2`
-    /// along it. Between the readings at its ends and middle the height stands no more than
-    /// `line_bend` above the chord through them (sampled densely), and not loosely (within
+    /// along it. Between the readings at its ends and middle the height (signed either way)
+    /// stands no more than `line_bend` off the chord through them (sampled densely), and not loosely (within
     /// twice the true largest rise); read as the boxes' 1e-3 piece is (0 at its tangent end,
     /// a quarter at the middle, 2.5e-7 at the far end, the lean's spread 5e-4 over the zone),
     /// the wall is bounded under the zone. A piece through the axis, or a cone, bounds nothing.
@@ -2112,12 +2112,14 @@ mod tests {
             let t = Extent1d::new(0.0, length).unwrap();
             let bend = super::line_bend(&line, t, line.point(t.mid()), &[&plane, &cyl]);
             let h = 0.5 * length;
+            // The height off the cylinder curves one way, the signed wall either way (which
+            // surface it is measured from): its rise over the chord either way.
             let mut rise: f64 = 0.0;
             for (x0, x1) in [(0.0, h), (h, length)] {
                 for k in 0..=200 {
                     let x = x0 + (x1 - x0) * f64::from(k) / 200.0;
                     let chord = height(x0) + (height(x1) - height(x0)) * (x - x0) / (x1 - x0);
-                    rise = rise.max(height(x) - chord);
+                    rise = rise.max((height(x) - chord).abs());
                 }
             }
             assert!(rise <= bend, "{length}: rise {rise:e} over bend {bend:e}");
