@@ -120,7 +120,8 @@ pub enum TraceError {
     /// station of the pin's scan (`ball_is_regular`, row `PF1292`) a point of its section is
     /// not progressive, `|c'|^2 - (p - c) . c'' <= 0`, so its touch circles move back and the
     /// balls' envelope folds on itself. `fits` is the largest radius regular along the edge
-    /// (`None`: no smaller ball is regular there either).
+    /// (`None`: no smaller ball is regular there either, or the blend was built at it and
+    /// refused, `insert::blend_with`, the pin's #27797, row `PF3343`).
     BallFolds {
         /// The edge.
         edge: EdgeId,
@@ -135,7 +136,8 @@ pub enum TraceError {
     /// centre, or the edge ends on a side face that holds the ball's one touch on the other
     /// face, so no round ends there (the pin's `ball_zone_open_at_an_end`, row `PF952`).
     /// Refused before the march; `fits` is the face's radius less the fit margin, below which
-    /// the ball rolls.
+    /// the ball rolls; 0 where none is named: the blend was built at it and refused
+    /// (`insert::blend_with`, the pin's #27797, row `PF3343`).
     OffsetCollapses {
         /// The edge.
         edge: EdgeId,
@@ -164,7 +166,8 @@ pub enum TraceError {
     /// section between the edge's ends, its rail leaving the face it rolls on before either
     /// end (the pin's `ball_past_an_end`, `NoRoomReason::EndRollsIntoSmoothEnd`, #14846).
     /// Refused before the march; `fits` is the largest radius whose round has a section
-    /// there less the fit margin, where that one is not refused too.
+    /// there less the fit margin, where that one is not refused too and the blend builds at
+    /// it (`insert::blend_with`, row `PF3343`).
     RollsPastEnd {
         /// The edge.
         edge: EdgeId,
@@ -178,7 +181,9 @@ pub enum TraceError {
     /// `chord` apart, within the resolution (two of the part's zones, the check's least
     /// reach at a pole): its two end vertices would be one (the pin's `RailBelowResolution`, #2546,
     /// [`crate::meridian`]). Refused before the run; `fits` is the largest size whose rail
-    /// the part resolves (open), and at `point_size` the rail closes to a point on the axis.
+    /// the part resolves (open), 0 where none is named (the blend was built at it and
+    /// refused, `insert::blend_with`, row `PF3343`), and at `point_size` the rail closes to a
+    /// point on the axis.
     RailBelowResolution {
         /// The edge.
         edge: EdgeId,
@@ -194,7 +199,8 @@ pub enum TraceError {
     /// A rail of a round or chamfer about an arc's axis would lie on the far side of the
     /// axis from the edge, its section through the axis: no blend of the edge (the pin's
     /// `RailPastAxis`, #2546). `fits` is the size at which the rail closes to a point, the
-    /// largest that keeps it on the edge's side.
+    /// largest that keeps it on the edge's side; 0 where none is named (the blend was built
+    /// at it and refused, `insert::blend_with`, row `PF3343`).
     RailPastAxis {
         /// The edge.
         edge: EdgeId,
@@ -582,13 +588,19 @@ impl fmt::Display for TraceError {
                 )?;
                 match fits {
                     Some(fits) => write!(f, ": a radius below {fits} fits"),
-                    None => write!(f, ": no smaller ball fits there either"),
+                    None => write!(f, "; no size shown to build is named"),
                 }
             }
-            Self::OffsetCollapses { fits, .. } => write!(
+            Self::OffsetCollapses { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the ball is as wide as a face it rolls on: its centre does not move along \
                  the edge, and at an end of the edge no round ends: a radius below {fits} fits"
+            ),
+            Self::OffsetCollapses { .. } => write!(
+                f,
+                "the ball is as wide as a face it rolls on: its centre does not move along \
+                 the edge, and at an end of the edge no round ends; no size shown to build is \
+                 named"
             ),
             Self::StandsStill { .. } => write!(
                 f,
@@ -615,17 +627,33 @@ impl fmt::Display for TraceError {
                 fits,
                 point_size,
                 ..
-            } => write!(
+            } if *fits > 0.0 => write!(
                 f,
                 "a rail of the blend would be an arc whose ends are {chord} apart, within the \
                  part's resolution {resolution}: they would be one vertex. The part resolves \
                  the rail below {fits}, and at exactly {point_size} it closes to a point"
             ),
-            Self::RailPastAxis { fits, .. } => write!(
+            Self::RailBelowResolution {
+                chord,
+                resolution,
+                point_size,
+                ..
+            } => write!(
+                f,
+                "a rail of the blend would be an arc whose ends are {chord} apart, within the \
+                 part's resolution {resolution}: they would be one vertex. At exactly \
+                 {point_size} it closes to a point; no size shown to build is named"
+            ),
+            Self::RailPastAxis { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "a rail of the blend would lie on the far side of its arc's axis, its section \
                  through the axis: a size of at most {fits} keeps the rail on the edge's side, \
                  closing it to a point at that size"
+            ),
+            Self::RailPastAxis { .. } => write!(
+                f,
+                "a rail of the blend would lie on the far side of its arc's axis, its section \
+                 through the axis; no size shown to build is named"
             ),
             Self::Stalled { t, step, .. } => write!(
                 f,
@@ -782,7 +810,9 @@ pub enum PlanError {
     /// The blend of `edge` run on past its end runs into the part (#24528): its contact
     /// line on a face whose side runs on smoothly past the end reaches the corner `vertex`,
     /// where a concave edge stands over it. `fits` is the largest size of `edge`'s ask
-    /// ([`crate::Size::scale`]) whose line stays short of `vertex` by the fit margin, in mm.
+    /// ([`crate::Size::scale`]) whose line stays short of `vertex` by the fit margin, in mm;
+    /// 0 where none is named (the blend was built at it and refused, `insert::blend_with`,
+    /// row `PF3343`).
     IntoThePart {
         /// The asked edge.
         edge: EdgeId,
@@ -860,9 +890,13 @@ impl fmt::Display for PlanError {
                 f,
                 "the edge is neither convex nor concave: a face bounds no material"
             ),
-            Self::IntoThePart { fits, .. } => write!(
+            Self::IntoThePart { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the blend of the edge runs on into the part at the vertex; the largest size that fits is {fits}"
+            ),
+            Self::IntoThePart { .. } => f.write_str(
+                "the blend of the edge runs on into the part at the vertex; no size shown to \
+                 build is named",
             ),
             Self::Read { cause, .. } => write!(f, "reading the edge: {cause}"),
             Self::Trace { ask, cause } => write!(f, "a chain of ask {ask}: {cause}"),

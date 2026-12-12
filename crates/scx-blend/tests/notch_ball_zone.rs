@@ -115,4 +115,6 @@ fn a_round_at_a_notch_s_radius_ending_on_a_side_through_its_axis_names_the_size_
     let class = with_cx(|cx| scx_check::check(&made, cx, Scope::Import).unwrap().class);
     assert_eq!(class, Class::Solid);
     assert!(vol(&made) > before);
+    // named because it builds, Full clean (row PF3343)
+    crate::sc::b3::full_clean(&made, "the named fit");
 }

@@ -191,6 +191,9 @@ fn a_round_at_a_pin_on_a_slope_folds_past_two() {
             assert!((radius - 2.2).abs() <= 1e-12, "{radius}");
             let fits = fits.unwrap();
             assert!((fits - 2.0).abs() <= 1e-6, "{fits} vs closed form 2");
+            // named because it builds, Full clean (row PF3343)
+            let built = round(&b, vec![e], fits).unwrap_or_else(|x| panic!("{fits}: {x}"));
+            crate::sc::b3::full_clean(&built.done.body, "the named fit");
         }
         got => panic!("{:?}", got.map(|_| ())),
     }

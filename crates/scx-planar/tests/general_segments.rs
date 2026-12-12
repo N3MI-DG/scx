@@ -1182,3 +1182,29 @@ fn a_conic_that_is_a_circle_s_arc_is_read_as_the_arc() {
     let hyperbola = held(3.0, PI / 3.0, 1.5);
     assert_eq!(hyperbola.exact_form(zone), hyperbola);
 }
+
+/// An arc whose end stands off its circle within the end's record is read through both ends
+/// (`Segment::held_on_circle`, ruling A 12-12): a closed crevice's mouth foot 100 from the
+/// origin stood the zone off its arc's circle, and the region's comparison of the two radii
+/// rounded it into `EndOffCircle`. Here the end stands 1.5 zones off: as given it is
+/// refused; held to a record of 1.5 zones its centre moves 0.75 zones along the chord and
+/// the half disc builds. No record, or a record smaller than the centre's move, leaves it.
+#[test]
+fn an_arc_held_to_its_ends_record_is_read_on_one_circle() {
+    let (c, r, off) = (p(100.0, 100.0), 0.07, 1.5e-5);
+    let (s, e) = (p(100.0, 100.0 - r), p(100.0, 100.0 + r + off));
+    let arc = Segment::arc(c, s, e, Sense::Forward);
+    let disc = |a: Segment| vec![a, Segment::line(e, s)];
+    let err = Region::new(disc(arc), vec![], res(1e-5)).unwrap_err();
+    assert_eq!(err.name(), "Degenerate.EndOffCircle", "{err}");
+    let held = arc.held_on_circle(off);
+    let Segment::Arc { centre, .. } = held else {
+        panic!("{held:?}");
+    };
+    assert!((centre.distance(c) - 0.5 * off).abs() < 1e-12, "{centre:?}");
+    assert!((centre.distance(s) - centre.distance(e)).abs() < 1e-12);
+    let region = Region::new(disc(held), vec![], res(1e-5)).unwrap();
+    assert!((region.area() - PI * (r + 0.5 * off) * (r + 0.5 * off) / 2.0).abs() < 1e-9);
+    assert_eq!(arc.held_on_circle(0.0), arc);
+    assert_eq!(arc.held_on_circle(0.4 * off), arc);
+}

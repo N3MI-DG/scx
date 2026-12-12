@@ -382,15 +382,18 @@ fn a_block_touching_a_cylinder_along_its_whole_seam_joins_it() {
     }
 }
 
-/// `BO31b`, the shape of corpus case `3665-join-extrude-column-on-floor-and-curved-walls#6`: a
+/// The shape of corpus case `3665-join-extrude-column-on-floor-and-curved-walls#6`: a
 /// 60 x 60 x 20 housing less an annular channel r 16..24, 10 deep, joined to a column r 4
 /// standing 6 on the channel's floor on its mid circle, tangent to both walls. Each touch is a
 /// ruling from the floor's rim to inside a wall, and of the column's side from its foot to
-/// its top: material on both sides, so an edge of four fins wherever the walls' seams lie
-/// (the column at 0, 22.5, 90 and 180 degrees from them). One solid, the radial contract,
-/// and `72000 - 3104 pi` (the housing less `pi (24^2 - 16^2) 10`, plus `pi 4^2 6`).
+/// its top, material on both sides: the crevice beside each, thinner than the resolution
+/// between two solids, is closed (PF2995, Brett's Q4-A and sub-resolution ruling (a)), the
+/// inner wall's side by side and the outer's from within its bore, wherever the walls' seams
+/// lie (the column at 0, 22.5, 90 and 180 degrees from them). One manifold solid, `72000 -
+/// 3104 pi` (the housing less `pi (24^2 - 16^2) 10`, plus `pi 4^2 6`) plus at most the recorded
+/// bound. Before PF2995 an edge of four fins at each touch (`BO31b`) under the radial contract.
 #[test]
-fn a_column_touching_both_channel_walls_is_four_fins_wherever_the_seams_lie() {
+fn a_column_touching_both_channel_walls_closes_both_crevices_wherever_the_seams_lie() {
     let doc = Document::default();
     let up = [0.0, 0.0, 1.0];
     let ex = [1.0, 0.0, 0.0];
@@ -420,25 +423,6 @@ fn a_column_touching_both_channel_walls_is_four_fins_wherever_the_seams_lie() {
         let what = format!("phase {phase}");
         let body = outcome(&channel, &column, BooleanOp::Union)
             .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        assert_eq!(
-            body.edges().filter(|e| e.fins().len() == 4).count(),
-            2,
-            "{what}: edges of four fins"
-        );
-        assert_eq!(
-            body.regions().filter(|r| r.is_solid()).count(),
-            1,
-            "{what}: solids"
-        );
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let settings = Settings::new();
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        scx_check::contract(&body, &mut cx, Contacts::Radial)
-            .unwrap_or_else(|e| panic!("{what}: contract with radial edges {e:?}"));
-        let got = volume(&body);
-        assert!(
-            (got - want).abs() <= 1e-9 * want,
-            "{what}: volume {got} against {want}"
-        );
+        joined(&body, want, &what);
     }
 }

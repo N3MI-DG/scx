@@ -150,6 +150,7 @@ fn issue_2546_chamfers_just_short_of_the_rounds_build_at_the_closed_form() {
 fn issue_2546_chamfers_within_the_resolution_of_the_rounds_are_refused_naming_the_limit() {
     let b = rounded_cube();
     let limit = 5.0 - RESOLUTION / SQRT_2;
+    let mut named = Vec::new();
     for d in [limit + 1e-7, 4.999986, 4.99999, 4.999995, 4.999999] {
         let err = chamfered(&b, d).unwrap_err();
         let (chord, resolution, fits, point_size) = match &err {
@@ -170,6 +171,7 @@ fn issue_2546_chamfers_within_the_resolution_of_the_rounds_are_refused_naming_th
         assert!((chord - SQRT_2 * (5.0 - d)).abs() < 1e-9, "d {d}: {chord}");
         assert_eq!(resolution, RESOLUTION, "d {d}");
         assert!((fits - limit).abs() < 1e-12, "d {d}: {fits} vs {limit}");
+        named.push(fits);
         assert!((point_size - 5.0).abs() < 1e-12, "d {d}: {point_size}");
         let text = err.to_string();
         assert!(
@@ -179,6 +181,12 @@ fn issue_2546_chamfers_within_the_resolution_of_the_rounds_are_refused_naming_th
             )),
             "d {d}: {text}"
         );
+    }
+    // named because it builds (row PF3343). At the limit, an open bound, the arcs' ends are
+    // the resolution apart and the Full check finds the corner vertices not manifold, as on
+    // main (a test gap, coord/test-gaps.md): not asserted clean here
+    for fits in named {
+        chamfered(&b, fits).unwrap_or_else(|e| panic!("the named {fits}: {e:?}"));
     }
 }
 

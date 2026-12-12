@@ -211,6 +211,10 @@ fn a_round_passing_over_the_face_it_ends_on_names_the_radius_that_fits() {
                 ..
             }) => {
                 assert!(fits < 0.5 && fits > 0.45, "{r}: {fits}");
+                // named because it builds (row PF3343); its Full check leaves an SSI pair
+                // and a loop crossing undecided, as on main (a test gap, coord/test-gaps.md)
+                blend(&body, &[round_ask(chain.clone(), fits)])
+                    .unwrap_or_else(|e| panic!("{r}: the named {fits}: {e}"));
             }
             other => panic!(
                 "{r}: not refused as too large: {:?}",

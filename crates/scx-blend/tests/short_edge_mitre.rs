@@ -707,3 +707,153 @@ fn a_stepped_front_upper_edge_with_the_floor_round_at_the_height_builds_a_and_b(
         );
     }
 }
+
+/// [`notched`]'s block with its floor front edge rounded at `r` and the notch's inner edge
+/// (concave, at `x` 10, `z` `nz`) at `s`, asked in `order` (`true`: the floor first): one call
+/// with both asks, or (`apart`) one call each, one after the other, the inner edge found again
+/// on the first's body. The body checked Full-clean.
+fn notched_floor_and_inner(nz: f64, r: f64, s: f64, floor_first: bool, apart: bool) -> Brep {
+    let body = notched(nz);
+    let floor = Point3::new(0.5 * L50, 0.0, 0.0);
+    let inner = Point3::new(10.0, 0.5 * L50, nz);
+    let ask = |b: &Brep, at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_through(b, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mut steps = vec![(floor, r), (inner, s)];
+    if !floor_first {
+        steps.reverse();
+    }
+    let what = format!("nz {nz} r {r} s {s} floor first {floor_first} apart {apart}");
+    let out = if apart {
+        let mut at = body;
+        for (p, size) in steps {
+            let asks = [ask(&at, p, size)];
+            at = blend(&at, &asks, &mut cx)
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+                .done
+                .body;
+        }
+        at
+    } else {
+        let asks: Vec<BlendAsk> = steps.iter().map(|&(p, size)| ask(&body, p, size)).collect();
+        blend(&body, &asks, &mut cx)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body
+    };
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{what}: {:?}", found.list);
+    out
+}
+
+/// Row `PF3272`: on the block notched at 15 the notch's inner round of 5 is exactly as wide as
+/// the notch's wall, so it takes the wall whole. With the floor's front round first (its rail
+/// cuts into the notch's floor, so the wall runs on a little past the inner edge's end there,
+/// beside the floor round), main read the wall as not used up, so the inner round as off it,
+/// and refused (`Unrolled`, `Concave`): the joint ask and the floor round first refused while
+/// the inner round first built. Now every order builds the same body, the pin's one after the
+/// other in either order (its joint ask refuses `TooLarge`, 14.99).
+#[test]
+fn a_notch_round_as_wide_as_its_wall_builds_in_every_order_beside_the_floor_round() {
+    for (r, pin) in [(15.5, 45_190.355_818), (H20, 43_484.566_261)] {
+        for (floor_first, apart) in [(true, false), (false, false), (true, true), (false, true)] {
+            let v = volume_of(&notched_floor_and_inner(15.0, r, 5.0, floor_first, apart));
+            assert!(
+                (v - pin).abs() < 1e-6,
+                "r {r} floor first {floor_first} apart {apart}: {v} != the pin's {pin}"
+            );
+        }
+    }
+}
+
+/// The straight edge of `body` through `q` (within 1e-9), found again on a later body whose
+/// edge may have been cut back at an end.
+fn edge_through(body: &Brep, q: Point3) -> EdgeId {
+    body.edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => {
+                let (a, b) = (curve.point(interval.min()), curve.point(interval.max()));
+                let ab = b - a;
+                let t = ((q - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0);
+                (a + ab * t - q).length() < 1e-9
+                    && (curve.point(interval.mid()) - (a + ab * 0.5)).length() < 1e-9
+            }
+            EdgeShape::Collapsed => false,
+        })
+        .unwrap_or_else(|| panic!("no edge through {q:?}"))
+        .id()
+}
+
+/// A prism along `x`, 0..40, over the polygon `p` in (`y`, `z`).
+fn prism_x(p: &[[f64; 2]]) -> Brep {
+    let doc = Document::default();
+    let q = |i: usize| scx_num::vector2d::Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
+    let sides = (0..p.len())
+        .map(|i| made::Segment::line(q(i), q(i + 1)))
+        .collect();
+    let region = made::Region::new(sides, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    )
+    .unwrap();
+    made::extrude(&region, &frame, made::Span::new(mm(0.0), mm(40.0)), &doc)
+        .unwrap()
+        .body
+}
+
+/// Review fix of row `PF3272`: a prism along `x` whose profile's side `y` 23, `z` 0..10 is
+/// followed by a slanted side, its front face (`x` 0) running on 42 past the edge's span. The
+/// front edge on that side rounded at 7, the front face's width there: the rail lands on the
+/// front face's far edge (`y` 16), and the front face's far vertex at `z` 52 lies on the
+/// slanted end face's plane (or on its side of the edge, with a further bend). The round's
+/// end there is square to the edge (the region does not run on through the slanted face),
+/// so the front face above `z` 10 stays, and the face is not used up: the round is read as
+/// off it (row `PF835`), not as taking it whole. Main built these Full-clean; the first
+/// PF3272 reading kept a strip of no width on the front face (`EdgesOverlap`). The pin builds
+/// the same volumes, valid: the prism less the round's corner, 10 long.
+#[test]
+fn a_ledge_round_as_wide_as_its_face_beside_a_slanted_end_face_leaves_the_face_above() {
+    let corner = 10.0 * 49.0 * (1.0 - core::f64::consts::FRAC_PI_4);
+    for (p, prism) in [
+        (
+            &[[16.0, 0.0], [23.0, 0.0], [23.0, 10.0], [16.0, 52.0]][..],
+            8680.0,
+        ),
+        (
+            &[
+                [16.0, 0.0],
+                [23.0, 0.0],
+                [23.0, 10.0],
+                [20.0, 29.0],
+                [16.2, 52.0],
+                [16.0, 52.0],
+            ][..],
+            8912.0,
+        ),
+    ] {
+        let body = prism_x(p);
+        let asks = [BlendAsk {
+            edges: vec![edge_at(&body, Point3::new(0.0, 23.0, 5.0))],
+            size: Size::Radius(mm(7.0)),
+            section: Section::Circle,
+        }];
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend(&body, &asks, &mut cx)
+            .unwrap_or_else(|e| panic!("{p:?}: {e:?}"))
+            .done
+            .body;
+        let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{p:?}: {:?}", found.list);
+        let (v, pin) = (volume_of(&out), prism - corner);
+        assert!((v - pin).abs() < 1e-6, "{p:?}: {v} != the pin's {pin}");
+    }
+}

@@ -8,7 +8,9 @@
 //! ruling that ends inside a face (short of its rims) where both sides of it are kept is
 //! the same edge of four fins, the face slit along it (`BO31b`), except where a union's
 //! crevice beside a cylinder lying along a plane is thinner than the resolution: it is
-//! closed instead (PF2957); a whole circle inside a
+//! closed instead (PF2957), as beside a parallel cylinder where the two sides are joined
+//! elsewhere (PF2995; two free cylinders keep the edge, its line their sole link, PF3356);
+//! a whole circle inside a
 //! face cuts it in two and is a circular edge of four fins with no slit. A point touch
 //! inside a face is a point loop (BO25). Where the wall between a cavity and the outside is
 //! thinner than the resolution beside a ruling, it is opened instead (PF2887). An

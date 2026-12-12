@@ -875,7 +875,10 @@ pub struct Findings {
     /// [`Proofs::Defer`](scx_num::cert::Proofs::Defer) takes one, where the record's accuracy
     /// is within the question's allowance and a screen sees no more than it (row `PF3242`).
     /// Empty under [`Proofs::Prove`](scx_num::cert::Proofs::Prove) and in every other scope.
-    /// Such a body is valid as far as the check went but not proved ([`Findings::is_proved`]).
+    /// Such a check also lists each edge or vertex whose own record the operation marked
+    /// [`Basis::Deferred`] (a face's skipped fit proof, `Cx::defer_at`, which no question of
+    /// the check proves; row `PF3341`). Such a body is valid as far as the check went but not
+    /// proved ([`Findings::is_proved`]).
     pub unchecked: Vec<(Entity, Owed)>,
 }
 
@@ -1149,6 +1152,39 @@ pub fn faces_cross_pairs(
 /// [`CheckError::Cancelled`] when `cx.stop` is set. Neither says anything about the body.
 pub fn check(body: &Brep, cx: &mut Cx<'_>, scope: Scope) -> Result<Findings, CheckError> {
     check_proved(body, &[], cx, scope)
+}
+
+/// The proofs an operation deferred onto an edge's or a vertex's own record
+/// ([`Basis::Deferred`]), by entity: a face- or body-level deferral (`Cx::defer_at`, a fitted
+/// net's distance from the exact surface it stands for, `Owed::OffsetFit`, `Owed::FitWithin`)
+/// goes on the first free edge's record (`Brep::owe`), and no question of the check proves
+/// it (an edge's own gap is proved whatever its basis, so it says nothing of the face's fit).
+/// A check of the operation's own result under `Proofs::Defer` lists them in
+/// [`Findings::unchecked`] beside the use gaps it took as stated (row `PF3341`): the same
+/// entities `scx_brep::op::deferred` lists for own records. Under [`Scope::Feature`] with a
+/// base, only on the edges the edit changed (`only`) and their ends, as the gaps are scoped.
+fn own_deferrals(body: &Brep, only: Option<&[EdgeId]>) -> Vec<(Entity, Owed)> {
+    let mut out = Vec::new();
+    let mut ends: BTreeSet<VertexId> = BTreeSet::new();
+    for e in body.edges() {
+        if only.is_some_and(|only| !only.contains(&e.id())) {
+            continue;
+        }
+        if let Some(owed) = e.accuracy().and_then(|r| r.basis.deferred()) {
+            out.push((Entity::Edge(e.id()), owed));
+        }
+        ends.insert(e.start().id());
+        ends.insert(e.end().id());
+    }
+    for v in body.vertices() {
+        if only.is_some() && !ends.contains(&v.id()) {
+            continue;
+        }
+        if let Some(owed) = v.accuracy().and_then(|r| r.basis.deferred()) {
+            out.push((Entity::Vertex(v.id()), owed));
+        }
+    }
+    out
 }
 
 /// The gaps alone of [`check`] (the pin's `Bad Gap` tests, `SmBrep::Test #0` to `#4`, as
@@ -1554,6 +1590,9 @@ fn checked(
         .iter()
         .map(|&(e, owed)| (Entity::Edge(e), owed))
         .collect();
+    if !cx.proves() && scope.own_result() {
+        unchecked.extend(own_deferrals(body, only.as_deref()));
+    }
     unchecked.sort();
     unchecked.dedup();
     let clear = clearance::run(body, &mut budget, cx.stop)?;

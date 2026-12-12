@@ -353,6 +353,10 @@ pub(crate) struct FaceFace {
     /// their opened mouth instead (PF2786, [`crate::mouth`]): an edge of one lying on the
     /// other there lies inside the mouth and is no contact.
     pub(crate) opened: BTreeSet<[FaceId; 2]>,
+    /// The pairs of [`FaceFace::opened`] whose mouth closes a union's crevice, a void between
+    /// two solids (PF2957), rather than opening a wall: their pieces between the mouth's lines
+    /// go as one place ([`crate::classify`]).
+    pub(crate) crevices: BTreeSet<[FaceId; 2]>,
     /// The face pairs at an exact line touch whose wall the mouth would open, kept at their
     /// tangent answer for the touch to be read (PF3057, [`crate::mouth::sole_links`]).
     pub(crate) touching: BTreeSet<[FaceId; 2]>,
@@ -4187,8 +4191,11 @@ fn pairs(
                 stop,
             )?;
             closed = answer;
-            if mouth == crate::mouth::Answer::Opened {
+            if let crate::mouth::Answer::Opened { crevice } = mouth {
                 out.opened.insert([fa, fb]);
+                if crevice {
+                    out.crevices.insert([fa, fb]);
+                }
             } else if mouth == crate::mouth::Answer::Touching {
                 out.touching.insert([fa, fb]);
             } else if pinch.unites()
@@ -6657,7 +6664,8 @@ fn is_ruling(c: &IntersectionCurve) -> bool {
 /// The open end `end` of the kept piece of `curve` over `t`, brought back onto both faces: where
 /// the end stands outside a face (farther than coincidence from it, [`Place::Outside`]), the
 /// last place, by bisection from `judge`'s last sample before the end, that is not outside it
-/// (PF2858). `end` itself where it is outside neither face, or where that sample is outside too.
+/// (PF2858), walking back over `judge`'s samples to the first that is not outside. `end`
+/// itself where it is outside neither face, or where no sample is.
 ///
 /// A closed form clips its curves to the faces' uv boxes ([`analytic::intersect`]), and a
 /// boundary edge that is no iso line of its face leaves the box loose by as much as the edge
@@ -6693,13 +6701,10 @@ fn back_on(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, BooleanError> {
-    // `judge`'s last sample before the end (as [`ends_beside`] reads it).
-    let step = t.length() / f64::from(1_u32 << REFINE);
-    let from = if end > t.mid() {
-        end - step
-    } else {
-        end + step
-    };
+    // `judge`'s samples before the end (as [`ends_beside`] reads them), back from it.
+    let n = 1_u32 << REFINE;
+    let step = t.length() / f64::from(n);
+    let back = if end > t.mid() { -step } else { step };
     let mut at = end;
     let [a, b] = *of;
     for o in [a, b] {
@@ -6709,10 +6714,30 @@ fn back_on(
                 Place::Outside
             ))
         };
-        if !outside(at, budget)? || outside(from, budget)? {
+        if !outside(at, budget)? {
             continue;
         }
-        at = last(from, at, |x| Ok::<_, BooleanError>(!outside(x, budget)?))?;
+        // The first sample back from the end that is not outside, and the one after it: a
+        // boundary edge leaning far across the iso lines leaves the box loose by more than
+        // one sample (linejoin review 3: touching pins tilted 0.5 rad through a block's
+        // face, the mouth line's box end 0.044 past the face's ellipse rim, a sample 0.025).
+        // perf: one place per sample walked past, only where the last sample is outside.
+        let (start, mut after, mut found) = (at, at, None);
+        for k in 1..=n {
+            let x = start + back * f64::from(k);
+            if !t.contains_value(x, 0.0) {
+                break;
+            }
+            if !outside(x, budget)? {
+                found = Some(x);
+                break;
+            }
+            after = x;
+        }
+        let Some(from) = found else {
+            continue;
+        };
+        at = last(from, after, |x| Ok::<_, BooleanError>(!outside(x, budget)?))?;
     }
     Ok(at)
 }

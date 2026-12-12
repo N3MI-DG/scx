@@ -221,6 +221,40 @@ impl Segment {
         }
     }
 
+    /// This arc read on one circle through both its ends, where they carry a record `held`
+    /// (the larger of its ends' certified distances from its circle, from the body that
+    /// holds it): its centre moved along the chord onto the ends' bisector, so both ends
+    /// stand at one radius, where that move is no larger than `held`. That is the arc as the
+    /// body holds it, to its records; read as given, the two radii are compared against the
+    /// zone ([`crate::Degenerate::EndOffCircle`]), which rounds either way where an end
+    /// stands just the zone off its circle (a closed crevice's mouth foot 100 from the
+    /// origin: ruling A, 12-12). Any other segment, no record (`held` zero) or a larger move
+    /// returns it as it is.
+    #[must_use]
+    pub fn held_on_circle(self, held: f64) -> Self {
+        let Self::Arc {
+            centre,
+            start,
+            end,
+            sense,
+        } = self
+        else {
+            return self;
+        };
+        let chord = end - start;
+        let len = chord.length();
+        if !(len > 0.0 && held > 0.0) {
+            return self;
+        }
+        let u = chord * (1.0 / len);
+        let along = (centre - (start + chord * 0.5)).dot(u);
+        if along.abs() <= held {
+            Self::arc(centre - u * along, start, end, sense)
+        } else {
+            self
+        }
+    }
+
     /// The whole circle about `centre` of `radius`, counter-clockwise when `sense` is
     /// [`Sense::Forward`].
     #[must_use]

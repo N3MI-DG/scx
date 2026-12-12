@@ -6,6 +6,7 @@ mod ball_pin;
 mod cavity_past_zone;
 mod cavity_rim_chamfer;
 mod chamfers_consumed;
+mod crevice_parting;
 mod crossing_lenses;
 mod crossing_loops;
 mod draft_edge_flip;

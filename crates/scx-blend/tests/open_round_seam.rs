@@ -213,8 +213,8 @@ fn fits_of(refusal: &str) -> Option<f64> {
 /// 6.507705955322056 at r 8, 8.367404633726965 at r 12 and 19.63589651123333 at r 30. scx
 /// refuses all three, typed, with the same part's seam put anywhere (turned at 125 and -125
 /// degrees, left where it is at 180, in the gap's middle), and at r 8 names the pin's fit to
-/// 1e-9; at r 12 it refuses `Unrolled` where the pin names a fit; at r 30 it names a fit
-/// 0.01 above the pin's.
+/// 1e-9, which builds; at r 12 it refuses `Unrolled` where the pin names a fit; at r 30 its
+/// fit, 0.01 above the pin's, is refused when built, so it names none (row `PF3343`).
 #[test]
 fn a_round_too_large_for_the_boss_is_refused_with_the_seam_turned_or_not() {
     let pin = [(8.0, 6.507_705_955_322_056), (30.0, 19.635_896_511_233_33)];
@@ -239,12 +239,13 @@ fn a_round_too_large_for_the_boss_is_refused_with_the_seam_turned_or_not() {
             "{seam}: {fit8} vs {}",
             pin[0].1
         );
-        let fit30 = fits_of(r30).unwrap();
-        assert!(
-            (fit30 - pin[1].1).abs() <= 0.011,
-            "{seam}: {fit30} vs the pin's {}",
-            pin[1].1
-        );
+        // the fit at r 8 builds, Full clean (row PF3343)
+        let built =
+            rounded(&body, edge, fit8).unwrap_or_else(|e| panic!("{seam}: the named {fit8}: {e}"));
+        crate::sc::b3::full_clean(&built, &format!("{seam}: r {fit8}"));
+        // at r 30 scx's fit, 0.01 above the pin's, is refused when built (the overflow of a
+        // round on an edge that is no line, row BL16): no size is named (row PF3343)
+        assert_eq!(fits_of(r30), None, "{seam}: {r30}");
     }
 }
 
