@@ -1241,30 +1241,47 @@ fn touches(uv: [Point2; 2], surfaces: [&Surface; 2]) -> Option<bool> {
     Some(along.dot(along) <= SAMPLED_PARALLEL)
 }
 
-/// Whether the walls' crossing at end `e` is defined only to a strip wider than `tol`: the
-/// half-width about it of the strip where the walls stand within `tol` of each other
-/// ([`crossing_reach`], along the end's derivative) exceeds `tol`, so a point within `tol` of
-/// both walls there may stand farther than `tol` from the crossing the first-order solve
-/// seeks (ruling 12-12 "PF3006 slice 2 aslant regression", option (c)). `false` where the
-/// strip is not enclosed ([`crossing_reach`] has no answer). Read at the end only: sampled,
-/// as the strip ([`crossing_reach`], `Owed::NetGap`).
+/// Whether end `e` lies where the walls' crossing is defined no finer than `tol`: the
+/// half-width of the strip where the walls stand within the end's own distances to them of
+/// each other ([`strip_reach`]) exceeds `tol`, so the end, on both walls to those distances,
+/// may stand farther than `tol` from the crossing the first-order solve seeks (ruling 12-12
+/// "PF3006 slice 2 aslant regression", option (c)). `false` where the strip is not enclosed.
+/// Read at the end only: sampled, as the strip ([`crossing_reach`], `Owed::NetGap`).
 fn strip_wide(e: &Ends3, surfaces: [&Surface; 2], tol: f64) -> bool {
-    let [x, y, z] = e.space.d1;
+    let v3 = |[x, y, z]: [f64; 3]| Vec3::new(x, y, z);
+    let [x, y, z] = e.space.at;
     let uv = [e.uv.0.at, e.uv.1.at].map(|[u, v]| Point2::new(u, v));
-    crossing_reach(surfaces, uv, Vec3::new(x, y, z), tol).is_some_and(|w| w > tol)
+    strip_reach(Point3::new(x, y, z), uv, v3(e.space.d1), surfaces).is_some_and(|(_, w)| w > tol)
+}
+
+/// For the curve's point `p`, each pcurve's point `uv` on its surface and the curve's
+/// direction `along` there: the pin's measure (the largest of `p`'s distances from the two
+/// surface points and theirs from each other) and the half-width of the strip where the walls
+/// stand within `p`'s distances from them (in all) of each other ([`crossing_reach`]): `p` is a
+/// crossing of the walls each moved by its distance, and the walls' own crossing lies within
+/// that half-width of it. The distances in all are taken at least the rounding of the points'
+/// size (a point on both walls to the rounding). `None` where the strip is not enclosed.
+fn strip_reach(
+    p: Point3,
+    uv: [Point2; 2],
+    along: Vec3,
+    surfaces: [&Surface; 2],
+) -> Option<(f64, f64)> {
+    let [sa, sb] = surfaces;
+    let [qa, qb] = [sa.point(uv[0]), sb.point(uv[1])];
+    let (da, db) = (qa.distance(p), qb.distance(p));
+    let on = da.max(db).max(qa.distance(qb));
+    let gap = (da + db).max(16.0 * f64::EPSILON * p.max_dimension());
+    Some((on, crossing_reach(surfaces, uv, along, gap)?))
 }
 
 /// One sample inside a crossing strip ([`hermite_spans`]): the curve's point `p`, each
 /// pcurve's point `uv` on its surface and the curve's direction `along` there. Judged by its
 /// distance to both walls (ruling 12-12 "PF3006 slice 2 aslant regression", option (c)): the
-/// pin's measure, the largest of `p`'s distances from the two surface points and theirs from
-/// each other, within `tol`; `None` otherwise. The deviation recorded is at least the
-/// half-width of the strip where the walls stand within those distances (in all) of each
-/// other ([`crossing_reach`]): `p` is a crossing of the walls each moved by its distance, and
-/// the walls' own crossing lies within that half-width of it. The distances in all are taken
-/// at least the rounding of the points' size (a sample on both walls to the rounding). `None`
-/// where the strip is not enclosed. Sampled: at the samples, the strip read at `p`'s feet
-/// ([`crossing_reach`], `Owed::NetGap`). Marked `tangent` where the normals are parallel, as
+/// pin's measure within `tol`; `None` otherwise. The deviation recorded is at least the
+/// strip's half-width there ([`strip_reach`]). `None` where the strip is not enclosed.
+/// Sampled: at the samples, the strip read at `p`'s feet ([`crossing_reach`],
+/// `Owed::NetGap`). Marked `tangent` where the normals are parallel, as
 /// [`sample_deviation`] marks it.
 pub(super) fn strip_sample(
     p: Point3,
@@ -1273,15 +1290,10 @@ pub(super) fn strip_sample(
     surfaces: [&Surface; 2],
     tol: f64,
 ) -> Option<Sample> {
-    let [sa, sb] = surfaces;
-    let [qa, qb] = [sa.point(uv[0]), sb.point(uv[1])];
-    let (da, db) = (qa.distance(p), qb.distance(p));
-    let on = da.max(db).max(qa.distance(qb));
+    let (on, w) = strip_reach(p, uv, along, surfaces)?;
     if !(on <= tol) {
         return None;
     }
-    let gap = (da + db).max(16.0 * f64::EPSILON * p.max_dimension());
-    let w = crossing_reach(surfaces, uv, along, gap)?;
     Some(Sample {
         dev: on.max(w),
         tangent: touches(uv, surfaces)?,
