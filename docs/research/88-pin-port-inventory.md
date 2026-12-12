@@ -96583,3 +96583,19 @@ PF3310 ruling's structure is sample-sites-design-1's): Sample is Defer to the bi
   `ledger::tests::a_mode_tested_by_the_defer_variant_is_an_error` (7 caught, 5 passing forms).
   Lint checked by hand: reverting plan.rs to main's match gives the error at plan.rs:61.
   No test removed.
+- Bit-identical under Prove and Defer, shown on the fast job's corpus (the seven
+  `_progress` tests, rig included): a local-only side channel (not committed) hashed the
+  scx-record bytes (`scx_record::encode`) of every body the drivers check
+  (`checks::checked`/`checked_from`), 4890 bodies a run; the sorted digests' sha256 compared.
+  Main c51d865064 vs the slice's commit on it (d71728c3b1), main box, test profile:
+
+  | run | main | branch | outcome |
+  |---|---|---|---|
+  | `SCX_DIFFTEST_PROOFS=prove` | 94dc5d9ac247931f | 94dc5d9ac247931f (same) | 7/7 pass both |
+  | `defer` | d38134098e522e05 | d38134098e522e05 (same) | 7/7 pass both |
+  | `sample` | - | d38134098e522e05 (= Defer) | 7/7 pass |
+
+  CI (rebased tip, run named `fast-mode` so the fast job ran under Defer): PASS, every job.
+- Costs: none added. Each rewritten site is the same two-way choice (a predicate in place of
+  a variant match); the digest table shows the same bodies, and no op gains work.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
