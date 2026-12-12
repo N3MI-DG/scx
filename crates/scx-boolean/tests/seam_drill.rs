@@ -191,22 +191,16 @@ fn a_drill_beside_either_torus_seam_builds_at_the_closed_form() {
         for (seam, yc, zc) in [("meridian", off, 0.6), ("equator", 1.2, off)] {
             let want = whole - disc(yc, zc, reach);
             let what = format!("torus {seam} d {d:e} side {s}");
-            // Crossing the meridian on the `+y` side's wall (the wall dips into `y < 0`) by
-            // under three zones, the volume is high by about a third of the crossed segment
-            // (1.1e-8 at one zone, 7 edges for the crossing's 8, PF3521): held below.
-            let open = seam == "meridian" && s > 0.0 && d < 0.0 && d > -3e-5;
-            let want = (!open).then_some(want);
-            drilled(&ring, &drill(x0, yc, zc, doc), want, &what, doc);
+            drilled(&ring, &drill(x0, yc, zc, doc), Some(want), &what, doc);
         }
     });
 }
 
-/// The meridian crossings the sweep above holds to build and contract only: the wall at
-/// `y = rd + d`, `d` one zone to a tenth of a micron inside the seam, crosses it into `y < 0`.
-/// The pin builds them with the crossing's 8 edges at the closed form (within 1.4e-12);
-/// here 7 edges and up to 1.1e-8 over it, with no removal named (PF3521).
+/// The meridian crossings the wall at `y = rd + d` makes, `d` one zone to a tenth of a micron
+/// inside the seam, into `y < 0`: two crossings a few thousandths apart, each a vertex of its
+/// own, at the closed form as the pin builds them (PF3521: read as the seam's dip spread, the
+/// two were one vertex 3.45e-3 wide and the volume high by up to 1.1e-8).
 #[test]
-#[ignore = "torus meridian crossing on the +y side under three zones: volume high by up to 1.1e-8 (PF3521)"]
 fn a_drill_crossing_a_torus_meridian_by_under_three_zones_is_at_the_closed_form() {
     let doc = Document::default();
     let (big, small, x0) = (4.0, 1.5, 4.5);

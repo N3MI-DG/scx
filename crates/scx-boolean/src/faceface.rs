@@ -6239,6 +6239,16 @@ fn spread_end(
                 let Some(ed) = ops.of(side).edge(edge) else {
                     continue;
                 };
+                // A seam of the face bounds no material (the pin's docs/booleans.md, "Seams
+                // and poles"): its dip across the other face is no touch, and a section
+                // crossing it there crosses it at a point of its own, as the pin makes a
+                // vertex at each crossing (`edge_solutions`: a seam's tolerance adds nothing
+                // to a contact). PF3521: a drill's wall 1e-5 across a torus's meridian
+                // crosses it twice 6.9e-3 apart; read as the dip's spread, both crossings
+                // were joined into the seam's tangent point, a vertex 3.45e-3 wide.
+                if ed.fins().filter(|f| f.face == mine.face.id()).count() >= 2 {
+                    continue;
+                }
                 let EdgeShape::Curve { curve: e, .. } = ed.shape() else {
                     continue;
                 };

@@ -97599,3 +97599,44 @@ the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
+
+## PF3521 as built (12-06, torus-seam-1): a seam's dip is no touch
+
+Cause. The drill's wall at `y = d` (d -1e-5 .. -1e-7, side +1) crosses the torus's meridian seam
+twice, 6.9e-3 apart at d -1e-5. Stage 2 reads the seam's stretch beside the wall as a dip
+within the coincidence of the wall, and stage 3 merges it into one tangent point on the seam
+(5.3747727, 0, 0.6). Stage 4 cut the section there and at both crossings, and `spread_end` read
+each crossing as the open end of a piece in that dip: a proved touch (the depth rule), so both
+pieces ended at the tangent point, which recorded the spread (3.45e-3) as its gap. Both
+crossings became that one vertex, 3.45e-3 wide, with no warning: 7 edges, the volume high by
+1.1e-8. On side -1 the drill's own seam ends at the dip, so a merged point sat there and the
+crossings stayed points of their own.
+
+Fix (faceface.rs `spread_end`): an edge through the tangent point that is a seam of the face
+(the face on both of its uses) is skipped. A seam bounds no material, so its dip across the
+other face is no contact; a section crossing it there ends at a point of its own (`edge_end`,
+PF3419's seam route). This is the pin's rule (docs/booleans.md "Seams and poles";
+`edge_solutions` in `intersect/curve_class/p9.rs`: a seam's tolerance adds nothing to a contact,
+a curve meets it only within its own reach). The pin makes a vertex at each crossing (tol 4e-5),
+the seam piece between them standing for the section's crossed piece.
+
+Result, side +1: d -1e-5 9 edges (pin 8: scx keeps the dip's tangent point as a vertex on the
+seam, accuracy 5e-6), d -1e-6 8 edges; volumes at the closed form (177.010908641684,
+177.010909308157, within 1e-12). Side -1: 8 edges at the closed form, as before; its crossings
+are vertices with no recorded accuracy, the dip's point a vertex of 5e-6 (|d| / 2).
+
+Costs (op alone, instructions:u, best of 3, one core, test profile with debug assertions, one
+call minus the operands-only run), d -1e-5 side +1: main 262.4M, branch 291.5M (+11%: the two
+crossings are made as points of their own, `edge_end`, where main joined them into the dip's
+point). Pin 0.51G (release, one call per process). Over main, under the pin.
+
+retries: none. slow-downs: +11% on the case above (the crossings' own points). sampled: none.
+pin-shape: none. solidcore bugs: none new (the pin is invalid on tmer -1e-7 side +1, PF3467's
+section).
+
+Mapping: pin `intersect/curve_class/p9.rs::edge_solutions` (seam reach) -> scx
+`faceface::spread_end` (partial: the dip-spread site only; `place` still reads a seam within
+the edge's coincidence, as `runs_along_seam` reads such a run on the seam).
+
+Tests: `a_drill_crossing_a_torus_meridian_by_under_three_zones_is_at_the_closed_form`
+un-ignored; the torus sweep no longer holds PF3521's sub-case to build only. Removed: none.
