@@ -299,31 +299,29 @@ pub fn fit_within_under<const D: usize>(
     stop: &Stop,
 ) -> Result<Fitted<D>, FitError> {
     let polynomial = source.as_nurbs().is_some_and(|c| !c.is_rational());
-    match proofs {
-        Proofs::Prove => search(source, aim, MAX_CONTROL_POINTS, budget, stop),
-        // FT1's hull reads a polynomial source's control points once: cheaper than the
-        // estimate's evaluations, so nothing is deferred.
-        Proofs::Defer if polynomial => search(source, aim, MAX_CONTROL_POINTS, budget, stop),
-        Proofs::Defer => {
-            let mut seen = Seen {
-                source,
-                p: aim.degree,
-            };
-            let plug = Plug::Estimate(&mut seen);
-            let mut fitted = search_by(
-                source,
-                aim,
-                MAX_CONTROL_POINTS,
-                Work::Verdict,
-                plug,
-                budget,
-                stop,
-            )?;
-            fitted.deferred = Some(Basis::Deferred {
-                owed: Owed::FitWithin,
-            });
-            Ok(fitted)
-        }
+    // FT1's hull reads a polynomial source's control points once: cheaper than the
+    // estimate's evaluations, so nothing is deferred.
+    if !proofs.defers() || polynomial {
+        search(source, aim, MAX_CONTROL_POINTS, budget, stop)
+    } else {
+        let mut seen = Seen {
+            source,
+            p: aim.degree,
+        };
+        let plug = Plug::Estimate(&mut seen);
+        let mut fitted = search_by(
+            source,
+            aim,
+            MAX_CONTROL_POINTS,
+            Work::Verdict,
+            plug,
+            budget,
+            stop,
+        )?;
+        fitted.deferred = Some(Basis::Deferred {
+            owed: Owed::FitWithin,
+        });
+        Ok(fitted)
     }
 }
 

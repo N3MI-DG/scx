@@ -496,7 +496,14 @@ fn extend_resolved_gated(
             Ok(banded(&pre.body, &rest, offsetting, cx)?.after(|done| {
                 let work = pre.report.work.saturating_add(done.report.work);
                 let changes = pre.changes.then(done.changes, &done.body, |o| o);
-                Done::new(done.body, changes, Report::empty(work))
+                // The landing's warnings (a step under the resolution joined across,
+                // `crate::passes`) stand with the rest of the move's.
+                let mut report = Report::empty(work);
+                report.warnings = pre.report.warnings;
+                report.warnings.extend(done.report.warnings);
+                report.warnings.sort();
+                report.warnings.dedup();
+                Done::new(done.body, changes, report)
             }))
         }
         None => banded(body, asks, offsetting, cx),
