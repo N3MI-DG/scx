@@ -9,9 +9,12 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use scx_brep::op::PlainCx;
+use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_make::{Screw, ScrewAxis, screw};
+use scx_mass::{RelAccuracy, volume};
+use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -45,7 +48,30 @@ fn coil(turns: f64) -> Brep {
         .body
 }
 
-fn clean(b: &Brep) {
+/// The volume by Pappus: the V's area times the path of its centroid, `A tau r_c turns`
+/// (exact for a fractional turn too, the screw's pitch lifting the section without changing
+/// its swept area), at the mass's 1e-9 (past about 100 turns finer asks stop on a step
+/// control: docs/88 "PF3298 as built").
+fn pappus(turns: f64) -> f64 {
+    0.5 * 1.3 * core::f64::consts::TAU * (7.2 + 8.5 + 8.5) / 3.0 * turns
+}
+
+fn clean(b: &Brep, turns: f64) {
+    let got = volume(
+        b,
+        RelAccuracy::new(1e-9).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    let want = pappus(turns);
+    assert!(
+        (got - want).abs() <= 2e-9 * want,
+        "{got} vs {want} at {turns} turns"
+    );
+
     let bad = violations(&b.edit(), Tolerance::default());
     assert!(bad.is_empty(), "{bad:?}");
     let doc = Document::default();
@@ -57,11 +83,11 @@ fn clean(b: &Brep) {
 /// 40 turns: the caps' planes hold a wall ruling at every whole turn, 250 radians on.
 #[test]
 fn a_coil_of_forty_turns_checks_clean() {
-    clean(&coil(40.3));
+    clean(&coil(40.3), 40.3);
 }
 
 /// 202 turns, SolidCraft's count: each helix edge runs 1269 radians, over 400 half turns.
 #[test]
 fn a_coil_of_202_turns_checks_clean() {
-    clean(&coil(202.3));
+    clean(&coil(202.3), 202.3);
 }

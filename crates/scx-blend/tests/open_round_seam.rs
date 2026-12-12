@@ -207,14 +207,15 @@ fn fits_of(refusal: &str) -> Option<f64> {
 /// Pin #24782, row `PF897`: a round the part refuses stays refused with the seam turned. The
 /// pin runs the round on the body as it is, and only where that is refused places the seam
 /// and rounds once in that chart, giving that refusal; scx turns first, so its refusal must be
-/// the same. Radii past what the boss and plate leave (the boss's radius is 6): the pin, run
-/// on the same part with the root rounded at each (its recorder, on the part with the seam at
-/// 125 degrees), refuses all three as too large, naming the largest radius that fits as
-/// 6.507705955322056 at r 8, 8.367404633726965 at r 12 and 19.63589651123333 at r 30. scx
-/// refuses all three, typed, with the same part's seam put anywhere (turned at 125 and -125
-/// degrees, left where it is at 180, in the gap's middle), and at r 8 names the pin's fit to
-/// 1e-9, which builds; at r 12 it refuses `Unrolled` where the pin names a fit; at r 30 its
-/// fit, 0.01 above the pin's, is refused when built, so it names none (row `PF3343`).
+/// the same. Radii past what the boss and plate leave (the boss's radius is 6): the pin (at
+/// ba1011fe0d, on the corpus case's own body, its seam at 125 degrees, the root rounded at
+/// each) refuses all three as too large, naming 6.507705955322056 at r 8 (it builds) and no
+/// size at r 12 (`RailLeavesFace`) or r 30 (`BallsFold`): since #27797 it builds an estimate
+/// before naming it, and its older estimates there (8.3674 at r 12, 19.6359 at r 30) are
+/// refused when built. scx refuses all three, typed, with the same part's seam put anywhere
+/// (turned at 125 and -125 degrees, left where it is at 180, in the gap's middle), names the
+/// pin's fit at r 8 to 1e-9, which builds, and no size at r 12 (`Unrolled`) or r 30
+/// (`BallFolds`; rows `PF3343`, `PF3395`).
 #[test]
 fn a_round_too_large_for_the_boss_is_refused_with_the_seam_turned_or_not() {
     let pin = [(8.0, 6.507_705_955_322_056), (30.0, 19.635_896_511_233_33)];
@@ -474,5 +475,52 @@ fn a_bore_rim_round_beside_the_seam_builds_the_pin_s_body() {
                 }),
             "{seam}: the bore's seams at {seams:?}"
         );
+    }
+}
+
+/// Row `PF3395`: scx builds and refuses the root round at the same radii as the pin. The pin
+/// (at ba1011fe0d, on the corpus case's own body, the seam at 125 degrees), swept from r 3 to
+/// r 30: builds up to 6.507705955322056 (Full valid, 10 faces, 21 edges, 14 vertices) and
+/// refuses every radius above it; it names 6.5077 up to r 8.37 and no size from r 8.5 on
+/// (`RailLeavesFace` to r 19.645, `BallsFold` from r 19.6459). scx gives the same split at
+/// each: built to the pin's volume (r 6.5: 39300.11418931988, the pin's), then
+/// `OverflowsSideEdge` naming the pin's 6.5077 to 1e-9, then `Unrolled` and `BallFolds`
+/// naming none, at the same radii. No closed form is known past r 1.5; the volume is the pin's.
+#[test]
+fn the_root_round_builds_and_refuses_at_the_pin_s_radii() {
+    const FIT: f64 = 6.507_705_955_322_056;
+    let body = part(125.0);
+    let edge = root(&body);
+    let built = rounded(&body, edge, 6.5).unwrap_or_else(|e| panic!("r 6.5: {e}"));
+    crate::sc::b3::full_clean(&built, "r 6.5");
+    let got = vol(&built);
+    let pin = 39_300.114_189_319_88;
+    assert!(
+        (got - pin).abs() <= 1e-9 * pin,
+        "r 6.5: {got} vs the pin's {pin}"
+    );
+    assert_eq!(
+        [
+            built.faces().count(),
+            built.edges().count(),
+            built.vertices().count()
+        ],
+        [10, 21, 14]
+    );
+    // (radius, the refusal's kind, whether it names the pin's fit)
+    for (r, kind, named) in [
+        (6.6, "OverflowsSideEdge", true),
+        (8.37, "OverflowsSideEdge", true),
+        (8.5, "Unrolled", false),
+        (19.645, "Unrolled", false),
+        (19.6459, "BallFolds", false),
+    ] {
+        let got = rounded(&body, edge, r).expect_err(&format!("r {r} built"));
+        assert!(got.contains(kind), "r {r}: {got}");
+        match fits_of(&got) {
+            Some(fit) if named => assert!((fit - FIT).abs() <= 1e-9, "r {r}: {fit} vs {FIT}"),
+            None if !named => {}
+            other => panic!("r {r}: names {other:?}: {got}"),
+        }
     }
 }

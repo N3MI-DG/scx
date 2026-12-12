@@ -176,6 +176,7 @@ pub(crate) fn classify(
         on.entry(pa).or_insert(Class::On { same });
         on.entry(pb).or_insert(Class::On { same });
     }
+    mouth_walls(ops, ff, m, &mut on, budget, stop)?;
     // Where the operands meet: an edge with fins of both, a cut, or an edge
     // of a piece on the other operand (it lies on the other operand too: the max rule's one
     // place, even where stage 4 left it no cut, as for a lying curve dropped as a touch).
@@ -492,6 +493,77 @@ fn welded(
         }
     }
     Ok(out)
+}
+
+/// Marks [`Class::On`] each piece of a pair whose mouth closes a union's crevice
+/// ([`FaceFace::crevices`], [`crate::mouth`]) that one of the pair's own sections (a mouth
+/// line) bounds and whose inside point lies on the pair's other face: a wall of the crevice,
+/// between its lines, where the two faces lie within the zone of each other and are one place
+/// ([`lies_on`], as the fallback reads such a piece, PF2787). Decided before the seeds: within
+/// the zone of the other's boundary, a section of a third face that bounds the wall reads a
+/// side of it no point test is sure of. A wall's mouth (a subtraction's) is not read here:
+/// its pieces between the lines are the wall the selection leaves out, by their seeds.
+///
+/// The walls are mostly one strip already ([`strips`]: both bounded by the same edges).
+/// Where a third face cuts them, their ends differ: two pins tilted across their touch through
+/// a block's bottom (PF2995, tilt -0.7 to -0.86), whose crevice walls end at the first pin's
+/// rim on one and at the second pin's own section of the bottom on the other, 1.3 zones
+/// apart. There the second pin's section seeded its wall out of the first operand and the
+/// mouth line seeded it in (`Defect(Seeds)`).
+// perf: one inside point and one point query per piece of a crevice's pair a mouth line
+// bounds, only in a union that closed a crevice.
+fn mouth_walls(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    m: &Imprint,
+    on: &mut BTreeMap<FaceId, Class>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    for &pair in &ff.crevices {
+        let mouth: BTreeSet<EdgeId> = ff
+            .sections
+            .iter()
+            .zip(&m.sections)
+            .filter(|(s, _)| s.faces == pair)
+            .map(|(_, &e)| e)
+            .collect();
+        if mouth.is_empty() {
+            continue;
+        }
+        for side in Side::BOTH {
+            let (mine, theirs) = match side {
+                Side::A => (pair[0], pair[1]),
+                Side::B => (pair[1], pair[0]),
+            };
+            let Some(pieces) = m.pieces.get(&(side, mine)) else {
+                continue;
+            };
+            for &p in pieces {
+                if on.contains_key(&p) {
+                    continue;
+                }
+                let bounded = m.draft.face(p).is_some_and(|f| {
+                    f.uses()
+                        .any(|u| u.edge().is_some_and(|e| mouth.contains(&e.id())))
+                });
+                if !bounded {
+                    continue;
+                }
+                stop.check()?;
+                let q = inside(ops, m, side, p)?;
+                let other = ops.of(side.other());
+                let pc = classify_point(other, q, budget, stop).map_err(|e| bodyq(e, side, p))?;
+                if pc != PointClass::On(Entity::Face(theirs)) {
+                    continue;
+                }
+                if let Some(c) = lies_on(ops, m, side, mine, p, theirs, budget, stop)? {
+                    on.insert(p, c);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Gives the component of `f` the class `c`: [`BooleanDefect::Seeds`] if it has another.

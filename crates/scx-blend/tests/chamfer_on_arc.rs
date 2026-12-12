@@ -10,9 +10,10 @@
 //!   closed-form chord).
 //! - Where the corner arcs come within the part's resolution (two of its zones, `2e-5` at
 //!   the default: the check's least reach at the cones' apexes, which the arcs come as near
-//!   as their ends come to each other; the pin's is `8e-5`, two of its approximation
-//!   tolerances), the chamfer is refused naming the largest size whose arcs the part
-//!   resolves, `5 - 2e-5 / sqrt(2)`, and that it closes to a point at 5
+//!   as their ends come to each other, and no less than the insert's vertex reach, `2e-5 +
+//!   5e-9`, row `PF3396`; the pin's is `8e-5`, two of its approximation tolerances), the
+//!   chamfer is refused naming the largest size whose arcs the part resolves, `5 - (2e-5 +
+//!   5e-9) / sqrt(2)`, which builds Full clean, and that it closes to a point at 5
 //!   (`TraceError::RailBelowResolution`).
 //! - Past the rounds' radius the R5 rounds curve tighter than the chamfer's offset: refused
 //!   naming 5 (`TraceError::TooTight`).
@@ -39,8 +40,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
 /// The resolution within which a rail's two end vertices are one: two of the part's zones
-/// at the default (the check's least reach at a cone's apex, row `PF1834`).
-const RESOLUTION: f64 = 2e-5;
+/// at the default (the check's least reach at a cone's apex, row `PF1834`), and no less than
+/// the reach within which the insert holds two new vertices as one, four of the plan's
+/// tolerances (half a zone) and the largest bound a closed-form run keeps, a thousandth of
+/// one (row `PF3396`): `2e-5 + 5e-9`.
+const RESOLUTION: f64 = 4.0 * 5e-6 + 1e-3 * 5e-6;
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -182,12 +186,51 @@ fn issue_2546_chamfers_within_the_resolution_of_the_rounds_are_refused_naming_th
             "d {d}: {text}"
         );
     }
-    // named because it builds (row PF3343). At the limit, an open bound, the arcs' ends are
-    // the resolution apart and the Full check finds the corner vertices not manifold, as on
-    // main (a test gap, coord/test-gaps.md): not asserted clean here
+    // named because it builds (row PF3343), Full clean at the closed form (row PF3396: with
+    // two zones alone the limit was an open bound the insert's vertex reach passed, the arcs'
+    // two ends made one vertex, the corners not manifold)
     for fits in named {
-        chamfered(&b, fits).unwrap_or_else(|e| panic!("the named {fits}: {e:?}"));
+        assert_builds(&b, fits);
+        full_clean(&b, fits);
     }
+}
+
+/// Row `PF3396`: about the limit the chamfer builds Full clean at the closed form or is
+/// refused naming it, never builds a body that is not one. Two zones alone named
+/// `5 - 2e-5 / sqrt(2)`, and from about `1.5e-11` under that the insert's vertex reach,
+/// `2e-5` and the runs' bound (`2.1e-11` here), made each corner arc's two ends one vertex:
+/// the draft was no body, or at the named size the corners were not manifold.
+#[test]
+fn issue_2546_about_the_limit_the_chamfer_builds_clean_or_is_refused_naming_it() {
+    let b = rounded_cube();
+    let limit = 5.0 - RESOLUTION / SQRT_2;
+    let two_zones = 5.0 - 2e-5 / SQRT_2;
+    for d in [
+        two_zones + 1e-12,
+        two_zones,
+        two_zones - 1e-11,
+        two_zones - 1e-9,
+        limit + 1e-12,
+    ] {
+        match chamfered(&b, d) {
+            Err(InsertError::Plan(PlanError::Trace {
+                cause: TraceError::RailBelowResolution { fits, .. },
+                ..
+            })) => assert!((fits - limit).abs() < 1e-12, "d {d}: {fits} vs {limit}"),
+            other => panic!("d {d}: {:?}", other.map(|_| ())),
+        }
+    }
+    for d in [limit - 1e-12, limit - 1e-10, limit - 3e-9] {
+        assert_builds(&b, d);
+        full_clean(&b, d);
+    }
+}
+
+/// The chamfer of `b` by `d` checks clean at [`Scope::Full`].
+fn full_clean(b: &Brep, d: f64) {
+    let got = chamfered(b, d).unwrap().done.body;
+    let found = with_cx(|cx| scx_check::check(&got, cx, Scope::Full)).unwrap();
+    assert!(found.is_clean(), "d {d}: {found:?}");
 }
 
 /// #2546 (WR-739): past the rounds' radius the cones' apexes are above the bottom face and

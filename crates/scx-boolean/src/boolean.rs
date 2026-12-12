@@ -404,17 +404,20 @@ pub(crate) fn meet(
     let (mut ff, mut imprinted, mut classes) =
         stages_4_to_6(ops, &given, &mut found, doc, proofs, budget, stop)?;
     // PF3057: an exact line touch whose wall the mouth would open is kept at its tangent
-    // answer on this pass (`ff.touching`). Its line is read on this arrangement: where it is
-    // the sole link between the material either side (two posts meeting along it), it stays
-    // the edge of four fins; every other is opened, stages 4 to 6 again with it.
+    // answer on this pass (`ff.touching`), and so is a two cylinders' crevice (PF3356). Its
+    // line is read on this arrangement: where it is the sole link between the material
+    // either side (two posts meeting along it, two free cylinders), it stays the edge of
+    // four fins; every other is opened (the crevice closed), stages 4 to 6 again with it.
     // perf: stages 4 to 6 twice, only where an exact line touch's wall is opened: a hole
     // tangent to a wall's end 12.24M to 14.23M instructions, a rod touching a block's top
     // from inside 14.01M to 14.79M (pin 97.7M, 115.7M; 88, PF3057). A sole link builds on
-    // the first pass (the split refusals' 13-20M to 5.8-7.1M).
+    // the first pass (the split refusals' 13-20M to 5.8-7.1M). A closed crevice of two
+    // tilted pins on a block pays the first pass too: +2.4M, 32.28M to 34.69M at tilt -0.8,
+    // 265.19M to 267.50M at 0.5 (pin 118.8M, 120.1M; 88, PF3356).
     if let Some(pinch) = pinch
         && !ff.touching.is_empty()
     {
-        let links = crate::mouth::sole_links(ops, &ff, &imprinted, &classes, pinch)?;
+        let links = crate::mouth::sole_links(ops, &ff, &imprinted, &classes, pinch, budget, stop)?;
         if links != ff.touching {
             found.links = Some(links);
             (ff, imprinted, classes) =

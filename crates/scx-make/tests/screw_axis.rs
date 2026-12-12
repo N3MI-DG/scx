@@ -100,10 +100,7 @@ fn make(region: &Region, plane: &Frame, m: &Screw) -> Brep {
     });
     assert!(made.faces.basis == want, "{:?}", made.faces.basis);
     let b = made.body;
-    let tol = Tolerance {
-        space: Document::default().resolution().approx().mm(),
-        ..Tolerance::default()
-    };
+    let tol = Tolerance::default();
     let bad = violations(&b.edit(), tol);
     assert!(bad.is_empty(), "{bad:?}");
     b

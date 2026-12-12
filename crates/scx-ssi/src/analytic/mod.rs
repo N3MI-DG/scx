@@ -569,8 +569,9 @@ pub fn intersect(
     }
 }
 
-/// Where `a` over `ae` and `b` over `be`, a plane and a cylinder along it or a plane and a
-/// sphere, part by no more than [`intersect`]'s tolerance at their nearest: the opened mouth
+/// Where `a` over `ae` and `b` over `be`, a plane and a cylinder along it, a plane and a
+/// sphere, or two cylinders on parallel axes (PF2995), part by no more than [`intersect`]'s
+/// tolerance at their nearest: the opened mouth
 /// in place of the one tangent line or touch point `intersect` answers by the depth rule
 /// (PF2786, PF2787; [`section::mouth`]). The exact section where the quadric passes the plane,
 /// else the section where the surfaces part by the zone, its curves recording that as their
@@ -595,6 +596,9 @@ pub fn opened(
         (Surface::Plane(p), _) => {
             section::mouth::opened(b, be, p, ae, tol, zone, Order::PlaneFirst)
                 .map(|c| c.map(Intersection::swapped))
+        }
+        (Surface::Cylinder(_), Surface::Cylinder(_)) => {
+            section::mouth::cylinders(a, ae, b, be, tol, zone)
         }
         _ => None,
     }

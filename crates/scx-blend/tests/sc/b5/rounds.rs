@@ -703,3 +703,167 @@ fn a_notch_side_shorter_than_the_rims_reach_is_mitred_by_auto() {
     assert_eq!(auto.faces().count(), 14);
     assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits());
 }
+
+/// An oval pin 10 tall, its section the ellipse of semi-axes 0.6 along x and 0.5 along y,
+/// held as four exact quarter conics (an ellipse rim, its wall an elliptic extrusion) or as
+/// four cubic Beziers, the usual quarter-circle fit stretched (a spline rim), with a notch
+/// 0.12 wide cut 0.5 deep into its top from the rim at +y back to `y = back`; and the picks of
+/// its four rim edges, the notch's back edge and its two side edges on the top.
+fn notched_oval(spline: bool, back: f64) -> (Brep, Vec<Point3>) {
+    let (a, b, h) = (0.6, 0.5, 10.0);
+    let ends = [(a, 0.0), (0.0, b), (-a, 0.0), (0.0, -b)];
+    let quarters = (0..4)
+        .map(|i| {
+            let (p, q) = (ends[i], ends[(i + 1) % 4]);
+            // the quarter's apex, its bounding box's corner
+            let apex = if p.1 == 0.0 { (p.0, q.1) } else { (q.0, p.1) };
+            if spline {
+                let k = 0.552_284_749_8;
+                let c1 = p2(p.0 + k * (apex.0 - p.0), p.1 + k * (apex.1 - p.1));
+                let c2 = p2(q.0 + k * (apex.0 - q.0), q.1 + k * (apex.1 - q.1));
+                Segment::cubic(p2(p.0, p.1), c1, c2, p2(q.0, q.1))
+            } else {
+                Segment::conic(
+                    p2(p.0, p.1),
+                    p2(apex.0, apex.1),
+                    p2(q.0, q.1),
+                    core::f64::consts::FRAC_1_SQRT_2,
+                )
+                .unwrap()
+            }
+        })
+        .collect();
+    let pin = extrude_on(&super::plane_xy(), quarters, vec![], 0.0, h);
+    let p = cut(&pin, &block([-0.06, back, h - 0.5], [0.06, 0.6, h]));
+    let rim = b * (1.0 - (0.06 / a) * (0.06 / a)).sqrt();
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let picks = vec![
+        p3(a * s, b * s, h),
+        p3(-a * s, b * s, h),
+        p3(-a * s, -b * s, h),
+        p3(a * s, -b * s, h),
+        p3(0.0, back, h),
+        p3(-0.06, (back + rim) / 2.0, h),
+        p3(0.06, (back + rim) / 2.0, h),
+    ];
+    (p, picks)
+}
+
+/// [`a_notch_side_shorter_than_the_rims_reach_is_mitred_by_auto`] on an oval pin whose rim is
+/// an ellipse or a spline (row `PF3352`): the notch's side edges are 0.0525 long, more than the
+/// radius 0.05, but the rim round's rail on the top lies 0.0459 from the rim at the swept
+/// turn's section through the notch's inner corner, within its 0.05 band, so the rim's mitre
+/// crosses the side round's rail before that section. Auto refuses the swept turn up front
+/// (`SweptRefusal::ShortRound`) and mitres every corner: the same body as every turn mitred,
+/// 17 faces and Full-clean, as the pin builds it (its Auto falls back to the mitre after the
+/// swept turn fails). Main refused `CornerSolve { Trim }`.
+#[test]
+fn a_notch_side_short_of_an_oval_rims_reach_is_mitred_by_auto() {
+    // the pin's removed volume: the ellipse's, the spline's
+    for (spline, pin) in [(false, 0.001_875_157_131), (true, 0.001_875_476_450)] {
+        let what = if spline { "spline rim" } else { "ellipse rim" };
+        let (p, picks) = notched_oval(spline, 0.445);
+        let auto = fillet(&p, &picks, 0.05).unwrap();
+        let mitred = crate::sc::b4::fillet_turn(&p, &picks, 0.05, TurnChoice::Mitre).unwrap();
+        full_clean(&auto, what);
+        assert_eq!(auto.faces().count(), 17, "{what}");
+        assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits(), "{what}");
+        super::close(vol(&p) - vol(&auto), pin, 1e-6, what);
+    }
+}
+
+/// A prism 3 tall whose top is the polygon (0,0) (L,0), then the edge turning `180 - phi`
+/// left 2 long, back to x = -2 and down to (0,-1): a reflex corner at the origin, where the
+/// edges (0,0)-(L,0) and (0,-1)-(0,0) are rounded 0.02 (a swept turn there), and an obtuse
+/// far corner at (L,0) whose next edge is rounded `ro`, wider.
+fn obtuse_far_corner(phi: f64, ro: f64, l: f64) -> (Brep, Vec<BlendAsk>) {
+    let ang = (180.0 - phi).to_radians();
+    let q = [l + fmath::cos(ang) * 2.0, fmath::sin(ang) * 2.0];
+    let pts = [
+        [0.0, 0.0],
+        [l, 0.0],
+        q,
+        [-2.0, q[1]],
+        [-2.0, -1.0],
+        [0.0, -1.0],
+    ];
+    let b = extrude_on(&super::plane_xy(), super::polygon(&pts), vec![], 0.0, 3.0);
+    let mid = |a: [f64; 2], q: [f64; 2]| p3((a[0] + q[0]) / 2.0, (a[1] + q[1]) / 2.0, 3.0);
+    let asks = vec![
+        round_ask(
+            edges_at(&b, &[mid(pts[0], pts[1]), mid(pts[5], pts[0])]),
+            0.02,
+        ),
+        round_ask(edges_at(&b, &[mid(pts[1], pts[2])]), ro),
+    ];
+    (b, asks)
+}
+
+/// The far mitre's reach past a swept turn read against the far round's extension (row
+/// `PF3352`, review F1): at an obtuse far corner the mitre runs `o`'s round on past its
+/// edge's end, so `e`'s rail at the swept turn's section is read against `o`'s line there,
+/// not its end. Phi 150, `ro` 0.2: the rails cross (0.2 - 0.02 cos 30) / sin 30 = 0.365 from
+/// the far corner along `e`, past its length 0.35, so the mitre's trim runs past the turn's
+/// section and Auto refuses the swept turn up front (`ShortRound`) and mitres: the body every
+/// turn mitred gives, 11 faces and Full-clean, the pin's volume (it builds both, valid; its
+/// Auto falls back to the mitre). Reading the clamped end read 0.39 > 0.2, took the swept
+/// turn and refused `CornerSolve { Apart }`.
+#[test]
+fn an_obtuse_far_mitre_past_a_swept_turn_is_read_on_its_extension() {
+    // phi, ro, L, the pin's volume
+    for (phi, ro, l, pin) in [
+        (135.0, 0.3, 0.4, 19.143_618_769_200),
+        (150.0, 0.2, 0.35, 15.630_818_588_017),
+    ] {
+        let what = format!("phi {phi} ro {ro} L {l}");
+        let (b, asks) = obtuse_far_corner(phi, ro, l);
+        let auto = crate::sc::b4::blend_turn(&b, &asks, TurnChoice::Auto)
+            .unwrap()
+            .done
+            .body;
+        let mitred = crate::sc::b4::blend_turn(&b, &asks, TurnChoice::Mitre)
+            .unwrap()
+            .done
+            .body;
+        full_clean(&auto, &what);
+        assert_eq!(auto.faces().count(), 11, "{what}");
+        assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits(), "{what}");
+        super::close(vol(&auto), pin, 1e-9, &what);
+    }
+}
+
+/// Review N1 of row `PF3352`: an acute far corner (15 degrees) whose round is narrower than
+/// the turn's, top polygon (0,0) (0.06,0) (0.06 - cos 15, sin 15) (.., -1) (0,-1), 1 tall,
+/// the edges at the origin rounded 0.05 and the far edge 0.02. `e`'s rail at the turn's
+/// section lies 0.033 beyond the far round's edge, so the crossing is behind the section:
+/// the signed reading says so (the unsigned one read 0.033 > 0.02 as before it). Every turn
+/// choice builds this body alike (10 faces, Full-clean); the pin refuses it (`NoRoom`).
+#[test]
+fn an_acute_far_mitre_behind_a_swept_turn_is_read_signed() {
+    let (c, s) = (
+        fmath::cos(15f64.to_radians()),
+        fmath::sin(15f64.to_radians()),
+    );
+    let l = 0.06;
+    let pts = [[0.0, 0.0], [l, 0.0], [l - c, s], [l - c, -1.0], [0.0, -1.0]];
+    let b = extrude_on(&super::plane_xy(), super::polygon(&pts), vec![], 0.0, 1.0);
+    let mid = |a: [f64; 2], q: [f64; 2]| p3((a[0] + q[0]) / 2.0, (a[1] + q[1]) / 2.0, 1.0);
+    let asks = vec![
+        round_ask(
+            edges_at(&b, &[mid(pts[0], pts[1]), mid(pts[4], pts[0])]),
+            0.05,
+        ),
+        round_ask(edges_at(&b, &[mid(pts[1], pts[2])]), 0.02),
+    ];
+    let auto = crate::sc::b4::blend_turn(&b, &asks, TurnChoice::Auto)
+        .unwrap()
+        .done
+        .body;
+    let mitred = crate::sc::b4::blend_turn(&b, &asks, TurnChoice::Mitre)
+        .unwrap()
+        .done
+        .body;
+    full_clean(&auto, "acute");
+    assert_eq!(auto.faces().count(), 10);
+    assert_eq!(vol(&auto).to_bits(), vol(&mitred).to_bits());
+}

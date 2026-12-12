@@ -456,7 +456,8 @@ fn a_coil_with_an_edge_on_the_axis_builds() {
     .unwrap()
     .body;
     // The walls' paths are the net's rows, within the screw's certified gap (the resolution's
-    // `approx`) of the definition, so the check reads at that.
+    // `approx`) of the definition, so the check reads at that (a path on the axis: PF3338
+    // leaves the on-axis reads at `approx`).
     let tol = Tolerance {
         space: doc().resolution().approx().mm(),
         ..Tolerance::default()

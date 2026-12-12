@@ -107,7 +107,9 @@ fn union(a: &Brep, b: &Brep, swap: bool) -> Result<Brep, String> {
     run(a, b, BooleanOp::Union)
 }
 
-/// What is wrong with `made`, its volume to be `want`, or within `slack` of it.
+/// What is wrong with `made`, its volume to be `want`, or within `slack` of it, beyond what it
+/// records it removed (a crevice under a zone between two solids closed, PF2957: at most the
+/// recorded bound more).
 fn fault(made: &Result<Brep, String>, want: f64, slack: f64) -> Option<String> {
     let body = match made {
         Ok(b) => b,
@@ -126,7 +128,12 @@ fn fault(made: &Result<Brep, String>, want: f64, slack: f64) -> Option<String> {
     )
     .unwrap()
     .value;
-    let off = (v - want).abs();
+    let bound: f64 = body.removed().iter().map(|r| r.bound).sum();
+    let off = if v > want {
+        (v - want - bound).max(0.0)
+    } else {
+        want - v
+    };
     (off > 1e-12 * want + slack).then(|| format!("{v} against {want}, off {off:e}"))
 }
 

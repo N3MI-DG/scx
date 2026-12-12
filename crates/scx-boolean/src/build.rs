@@ -117,7 +117,7 @@ pub(crate) struct Built {
 /// too near its boundary to tell). Where the pieces of `of` round `e` are all dropped (a
 /// cell's wall, or a face coincident with a kept face of the other side, in a walls
 /// build), the result has no face of `of` there to lose the contact in.
-fn loses(
+pub(crate) fn loses(
     m: &Imprint,
     e: EdgeId,
     side: Side,
@@ -374,6 +374,109 @@ pub(crate) fn other_kinds(s: &Surface, t: &Surface) -> bool {
     rank(s).zip(rank(t)).is_some_and(|(a, b)| a != b)
 }
 
+/// The pieces of a union's closed crevice roof (PF2995's tilt band, the 12-12 ruling: the
+/// roof goes with the closed crevice), each with its opened pair, its side and an upper bound
+/// on its area ([`crate::removed::area_over`] its uv box), removed from `m`'s draft. Decided from topology alone,
+/// never a width: for each pair stage 4 opened, its walls between the mouth's lines are the
+/// pair's pieces the selection dropped as lying on each other ([`Class::On`]); the crevice's
+/// vertices are theirs. A kept face every edge of which runs between crevice vertices where
+/// the operands meet (pieces of both bound it), and is an edge of a wall or of another such
+/// face, lies inside the closed crevice: a
+/// face of a third operand face across it (a block's bottom between two tilted pins, from a
+/// mouth's foot to the touch), or a sliver of a wall between a section and the other wall's
+/// rim, which together bound nothing but the void the closing fills. Any edge elsewhere keeps
+/// the piece, and with it every piece it alone joins to the walls.
+// perf: one pass over the kept faces per opened pair, only in a union that opened one.
+fn crevice_roof(
+    m: &mut Imprint,
+    cls: &Classes,
+    kept: &BTreeMap<FaceId, Kept>,
+    ff: &FaceFace,
+    face_edges: &BTreeMap<FaceId, Vec<EdgeId>>,
+    edge_faces: &BTreeMap<EdgeId, Vec<(Side, FaceId)>>,
+) -> Vec<([FaceId; 2], FaceId, Side, f64)> {
+    // An edge where the operands meet: pieces of both bound it.
+    let met = |e: EdgeId| {
+        edge_faces
+            .get(&e)
+            .is_some_and(|fs| Side::BOTH.iter().all(|&s| fs.iter().any(|x| x.0 == s)))
+    };
+    let mut out = Vec::new();
+    for &pair in &ff.opened {
+        let on_pair = |side: Side, of: FaceId| match side {
+            Side::A => of == pair[0],
+            Side::B => of == pair[1],
+        };
+        // The walls: the pair's pieces dropped as one place.
+        let walls: Vec<FaceId> = cls
+            .owner
+            .iter()
+            .filter(|&(f, &(side, of))| {
+                on_pair(side, of)
+                    && !kept.contains_key(f)
+                    && matches!(cls.class.get(f), Some(Class::On { .. }))
+            })
+            .map(|(&f, _)| f)
+            .collect();
+        let wall_edges: BTreeSet<EdgeId> = walls
+            .iter()
+            .flat_map(|f| face_edges.get(f).into_iter().flatten().copied())
+            .collect();
+        if wall_edges.is_empty() {
+            continue;
+        }
+        let ends = |e: EdgeId| m.draft.edge(e).map(|v| v.geometry().ends);
+        let crevice: BTreeSet<VertexId> = wall_edges
+            .iter()
+            .filter_map(|&e| ends(e))
+            .flatten()
+            .collect();
+        let mut roof: BTreeSet<FaceId> = kept
+            .keys()
+            .copied()
+            .filter(|f| {
+                face_edges.get(f).is_some_and(|es| {
+                    !es.is_empty()
+                        && es.iter().all(|&e| {
+                            met(e) && ends(e).is_some_and(|v| v.iter().all(|x| crevice.contains(x)))
+                        })
+                })
+            })
+            .collect();
+        // Each face keeps its place only while every edge of it is a wall's or another's.
+        loop {
+            let held = |f: &FaceId, roof: &BTreeSet<FaceId>| {
+                face_edges.get(f).is_some_and(|es| {
+                    es.iter().all(|e| {
+                        wall_edges.contains(e)
+                            || roof
+                                .iter()
+                                .any(|g| g != f && face_edges.get(g).is_some_and(|x| x.contains(e)))
+                    })
+                })
+            };
+            let next: BTreeSet<FaceId> = roof.iter().copied().filter(|f| held(f, &roof)).collect();
+            if next.len() == roof.len() {
+                break;
+            }
+            roof = next;
+        }
+        for f in roof {
+            let Some(&(side, _)) = cls.owner.get(&f) else {
+                continue;
+            };
+            let area = m.draft.face(f).map_or(f64::INFINITY, |face| {
+                face.uv_box().map_or(f64::INFINITY, |b| {
+                    crate::removed::area_over(face.surface(), b)
+                })
+            });
+            m.draft.remove_face(f);
+            out.push((pair, f, side, area));
+        }
+    }
+    out
+}
+
 /// [`build`], a defect as it is.
 #[allow(clippy::too_many_arguments)]
 fn selected(
@@ -493,6 +596,16 @@ fn selected(
             }
         }
     }
+    // Each draft face's edges, read before the selection removes any (the crevice roof
+    // below reads the walls it dropped).
+    let face_edges: BTreeMap<FaceId, Vec<EdgeId>> = if unites && !ff.opened.is_empty() {
+        m.draft
+            .faces()
+            .map(|fc| (fc.id(), fc.uses().map(|u| u.record().edge).collect()))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     for (&f, &(side, of)) in order.chain(lone_last) {
         let c = cls.class.get(&f).copied().ok_or_else(defect)?;
         // A sheet's piece (PF2252): no material side to add the tool on; kept by the cell
@@ -559,7 +672,7 @@ fn selected(
             // is, whether stage 5 read it as lying on the other face or not: a hole tilted a
             // hair into a wall's side passes the plane, so the piece between its mouth's
             // lines is not `On`, and the split the opening made went unseen.
-            let mouth = crate::mouth::opened_piece(ff, &m, side, of, f);
+            let mouth = crate::mouth::opened_piece(ops, ff, &m, side, of, f);
             let solid = match (c, sides) {
                 (Class::On { .. }, Some(sides)) => Some((rule.solid)(sides[0])),
                 _ => mouth.filter(|_| !unites).map(|_| false),
@@ -602,6 +715,13 @@ fn selected(
                 mouth_pieces.push((pair, side, f, area));
             }
             m.draft.remove_face(f);
+        }
+    }
+    if unites {
+        for (pair, f, side, area) in crevice_roof(&mut m, cls, &kept, ff, &face_edges, &edge_faces)
+        {
+            kept.remove(&f);
+            mouth_pieces.push((pair, side, f, area));
         }
     }
     // PF2783: a coincident pair's film that the selection leaves out (a wall between two

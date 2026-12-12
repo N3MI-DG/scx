@@ -35,6 +35,7 @@
 
 mod beyond;
 pub mod blend;
+mod crevice;
 mod crossing;
 mod cvs;
 mod defeature;

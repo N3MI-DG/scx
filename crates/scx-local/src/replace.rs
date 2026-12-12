@@ -120,7 +120,9 @@ mod split;
 mod step;
 mod touch;
 use crate::feet::Feet;
-use crate::loops::{BoxVerdict, Lobes, loops_apart, plane_loops, uv_boxes_apart, uv_loops};
+use crate::loops::{
+    BoxVerdict, Lobes, loops_apart, plane_held_loops, plane_loops, uv_boxes_apart, uv_loops,
+};
 
 /// Nothing is skipped by a replacement: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -776,14 +778,36 @@ pub(crate) fn replace_open(
     if replaced.is_empty() || body.resolution() != cx.doc.resolution() {
         return replace_core(body, with, &mut known, cx);
     }
+    // A union's closed crevice that the replacement parts is opened into its touch first
+    // (PF3101, [`crate::crevice`]), decided from the geometry; the opening is kept.
+    // perf: one look at each replaced cylinder face's line edges; an opened crevice is one
+    // draft more.
+    let opened = crate::crevice::reopen(body, with, &replaced, cx);
+    let body = opened.as_ref().map_or(body, |(b, _)| b);
+    let (done, touched) = replace_placed(body, with, &replaced, &mut known, cx)?;
+    let Some((_, first)) = opened else {
+        return Ok((done, touched));
+    };
+    let changes = first.then(done.changes, &done.body, |o| o);
+    Ok((Done::new(done.body, changes, done.report), touched))
+}
+
+/// [`replace_open`] past its crevice step.
+fn replace_placed(
+    body: &Brep,
+    with: &[(FaceId, Surface)],
+    replaced: &BTreeSet<FaceId>,
+    known: &mut Known,
+    cx: &mut Cx<'_>,
+) -> Result<(Done<Replaced>, BTreeSet<FaceId>), LocalError> {
     // A sphere cap whose pole a moved plane leaves is placed about its rim's axis first
     // (the pin's `clear_sphere_poles`); the placement is kept.
-    let placed = crate::seams::poles::clear(body, with, &replaced, cx);
+    let placed = crate::seams::poles::clear(body, with, replaced, cx);
     let body = placed.as_ref().map_or(body, |(b, _)| b);
-    let (done, touched) = match crate::seams::clear(body, with, &replaced, cx) {
-        None => replace_parting(body, with, &mut known, cx)?,
+    let (done, touched) = match crate::seams::clear(body, with, replaced, cx) {
+        None => replace_parting(body, with, known, cx)?,
         Some(cleared) => {
-            let (done, touched) = replace_parting(&cleared.body, with, &mut known, cx)?;
+            let (done, touched) = replace_parting(&cleared.body, with, known, cx)?;
             (crate::seams::back(cleared, done, cx), touched)
         }
     };
@@ -1258,9 +1282,11 @@ fn replace_core(
         }
         rec.accuracy = Some(Arc::new(r));
     }
-    // A recorded edge kept on its own curve over a new run: its run proved off its walls
-    // afresh (PF3009).
+    // A recorded edge kept on its own curve over a new run, or carried by the rigid map: its
+    // run proved off its walls afresh (PF3009; a union's closed crevice's mouth line moved
+    // with both its faces, PF2995).
     // perf: one certified curve-surface gap per face of each such edge (a touch's line).
+    let carried = known.carry.as_ref().map(|c| &c.faces);
     for (e, (curve, interval)) in &plan.edges {
         if sampled.contains_key(e) || known.records.contains_key(e) {
             continue;
@@ -1268,7 +1294,7 @@ fn replace_core(
         if let Some(r) = kept_record(
             body,
             *e,
-            (&new, &wide),
+            (&new, &wide, carried),
             (curve, *interval),
             limit,
             &mut budget,
@@ -1539,7 +1565,7 @@ fn judged(
             }
             continue;
         }
-        let Some(mut loops) = plane_loops(face) else {
+        let Some(mut loops) = plane_held_loops(face) else {
             unsure(f)?;
             continue;
         };
@@ -1698,6 +1724,14 @@ pub(crate) fn touches_hold(f: FaceId, lobes: &Lobes, res: Resolution) -> Result<
     Err(why.into())
 }
 
+/// The replaced faces' new surfaces, the widened ones, and the faces the rigid map carries
+/// ([`kept_record`]).
+type Walls<'a> = (
+    &'a BTreeMap<FaceId, Surface>,
+    &'a BTreeMap<FaceId, Surface>,
+    Option<&'a BTreeSet<FaceId>>,
+);
+
 /// The record of edge `e` of `body` kept on its own curve, none of its faces replaced, where it
 /// has one: a touch the boolean read within the coincidence reach stands off its walls by up
 /// to it (PF1179; a pin the resolution off a rib's flat side leaves its four-fin line on the
@@ -1706,8 +1740,12 @@ pub(crate) fn touches_hold(f: FaceId, lobes: &Lobes, res: Resolution) -> Result<
 /// afresh: [`Claim::CurveOnSurfaces`], the largest certified gap from each of its faces'
 /// surfaces as the replacement reads them (`surfaces`: the replaced faces' new ones, then the
 /// widened ones). The pcurve writer reads it as the edge's reach; without it the edge's
-/// exact miss past the zone was a defect. `None` for an edge with no record, or one a replaced
-/// face holds (its curve is a section met anew, recorded by its own route).
+/// exact miss past the zone was a defect. The same for an edge whose faces the rigid map
+/// moves together (`carried`, [`Carry`]): its curve is the old one's image, which stands off
+/// the new walls as the old did up to the map's rounding, so it is proved afresh against the
+/// new surfaces (a union's closed crevice's mouth line moved with both pins, PF2995). `None`
+/// for an edge with no record, or one a replaced face holds where the map does not carry every
+/// face of it (its curve is a section met anew, recorded by its own route).
 ///
 /// # Errors
 ///
@@ -1716,26 +1754,34 @@ pub(crate) fn touches_hold(f: FaceId, lobes: &Lobes, res: Resolution) -> Result<
 fn kept_record(
     body: &Brep,
     e: EdgeId,
-    (new, wide): (&BTreeMap<FaceId, Surface>, &BTreeMap<FaceId, Surface>),
+    (new, wide, carried): Walls<'_>,
     (curve, interval): (&Curve, Extent1d),
     limit: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Arc<Recorded>>, LocalError> {
     let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-    if edge.accuracy().is_none() || edge.fins().any(|f| new.contains_key(&f.face)) {
+    // A replaced face's edge is kept here only where the map carries every face of it (as
+    // `carries_edge`): an edge between a carried face and an unmoved one is a section met
+    // anew, recorded by its own route.
+    let met = edge.fins().any(|f| new.contains_key(&f.face))
+        && !edge
+            .fins()
+            .all(|f| carried.is_some_and(|c| c.contains(&f.face)));
+    if edge.accuracy().is_none() || met {
         return Ok(None);
     }
     let mut most = 0.0_f64;
     for fin in edge.fins() {
-        let s = match wide.get(&fin.face) {
+        let s = match wide.get(&fin.face).or_else(|| new.get(&fin.face)) {
             Some(s) => s,
             None => body
                 .face(fin.face)
                 .ok_or_else(|| absent(fin.face.into()))?
                 .surface(),
         };
-        match curve_surface_gap(curve, &interval, s, Aim::near(limit), budget, stop) {
+        let aim = record_aim(body.resolution().zone().mm());
+        match curve_surface_gap(curve, &interval, s, aim, budget, stop) {
             Ok(gap) if gap.exceeds(limit) == Some(false) => most = most.max(gap.upper()),
             Err(GapError::Undecided {
                 why: Short::Exhausted(x),
@@ -1761,6 +1807,14 @@ fn kept_record(
             reads: Reads::NONE,
         }),
     })))
+}
+
+/// The aim a kept or run-on edge's record is proved to: a width of 1/64 of the zone `zone`
+/// (as the boolean's lens records, scx-boolean `build::lens`), so the record states the
+/// edge's own gap to within that, not the first bound under the refusal limit (zone times
+/// [`MAX_ACCURACY_RATIO`]), which later ops would read as the edge's reach.
+pub(crate) fn record_aim(zone: f64) -> Aim {
+    Aim::Width(zone / 64.0)
 }
 
 /// Whether face `f`'s pcurves need the fitting writer: its surface is not analytic, or one

@@ -1526,7 +1526,9 @@ enum FitIn {
 // perf: one blend more on a sized refusal of one size (the pin's same build, #27797),
 // measured in the PF3038 slice report; a TooTight refusal too (PF3315: the foot round of 8
 // on the bulged bar 9.9G -> 13.2G instructions, the pin 11.0G); every other cause naming a
-// fit (PF3343), measured in its 88 section.
+// fit (PF3343), measured in its 88 section; a strip below the resolution and a grazing cap
+// reaching here as itself (PF3394: the bridged block's round 1e-5 under its bound 46.8M ->
+// 85.6M instructions, the pin 376.9M), measured in its 88 section.
 fn fit_named_if_built(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1588,7 +1590,11 @@ fn fit_named_if_built(
 ///   names the section's offset, a radius or an equal chamfer's distance;
 /// - a run-out rail past its side edge, over a side edge or over its end face
 ///   ([`radius_fit`]) names a radius, an equal chamfer's as its distance (named so by
-///   [`blend_turned`]).
+///   [`blend_turned`]);
+/// - a crest's cap with no thickness ([`GeomError::Grazes`]) names a radius: only a
+///   radius's own (row `PF3394`);
+/// - a strip left below the resolution ([`RollWhy::StripBelowResolution`]) names the least
+///   asked size less the pin's margin, so in the ask's own size (row `PF3394`).
 fn named_fit(refused: &InsertError, fit_in: FitIn, asked: f64) -> Option<f64> {
     let by_offset = |offset: f64, fits: f64| {
         (offset > 0.0).then(|| {
@@ -1602,7 +1608,13 @@ fn named_fit(refused: &InsertError, fit_in: FitIn, asked: f64) -> Option<f64> {
     let not_chord = fit_in != FitIn::ChordWidth;
     match refused {
         InsertError::TooLarge { fits, .. }
-        | InsertError::Plan(PlanError::IntoThePart { fits, .. }) => Some(*fits),
+        | InsertError::Plan(PlanError::IntoThePart { fits, .. })
+        | InsertError::Unrolled {
+            why: RollWhy::StripBelowResolution {
+                fits: Some(fits), ..
+            },
+            ..
+        } => Some(*fits),
         InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
             match *cause {
                 crate::TraceError::TooTight { offset, fits, .. } => by_offset(offset, fits),
@@ -1620,6 +1632,12 @@ fn named_fit(refused: &InsertError, fit_in: FitIn, asked: f64) -> Option<f64> {
                 _ => None,
             }
         }
+        // a crest's cap with no thickness that reached here as itself, not as too large
+        // ([`blend_turned`] reads it so; the other routes do not)
+        InsertError::Geom {
+            cause: GeomError::Grazes { fits, .. },
+            ..
+        } => (fit_in == FitIn::Radius).then_some(*fits),
         InsertError::Geom { cause, .. } => radius_fit(cause)
             .filter(|_| not_chord)
             .map(|(_, fits)| fits),
@@ -1651,9 +1669,34 @@ fn unnamed(refused: InsertError) -> InsertError {
             edge,
             cause: unnamed_trace(cause),
         }),
+        InsertError::Geom {
+            chain,
+            cause: GeomError::Grazes {
+                edge, face, gap, ..
+            },
+        } => InsertError::Geom {
+            chain,
+            cause: GeomError::Grazes {
+                edge,
+                face,
+                gap,
+                fits: 0.0,
+            },
+        },
         InsertError::Geom { chain, cause } => InsertError::Geom {
             chain,
             cause: with_fit(cause, 0.0),
+        },
+        InsertError::Unrolled {
+            overflow,
+            why: RollWhy::StripBelowResolution { edge, strip, .. },
+        } => InsertError::Unrolled {
+            overflow,
+            why: RollWhy::StripBelowResolution {
+                edge,
+                strip,
+                fits: None,
+            },
         },
         refused => refused,
     }
@@ -18394,7 +18437,7 @@ mod tests {
 #[cfg(test)]
 mod fit_named {
     use super::{FitIn, InsertError, PlanError, named_fit, unnamed};
-    use crate::{GeomError, TraceError};
+    use crate::{GeomError, Overflow, RollWhy, TraceError};
     use scx_brep::{EdgeId, FaceId, VertexId};
     use scx_num::vector3d::Point3;
 
@@ -18520,6 +18563,54 @@ mod fit_named {
                 0.5,
                 0.46,
             ),
+            (
+                InsertError::Geom {
+                    chain: 0,
+                    cause: GeomError::Grazes {
+                        edge,
+                        face,
+                        gap: 2e-3,
+                        fits: 0.498,
+                    },
+                },
+                r,
+                0.5,
+                0.498,
+            ),
+            (
+                InsertError::Unrolled {
+                    overflow: Box::new(Overflow::Off {
+                        chain: 0,
+                        edge,
+                        face,
+                    }),
+                    why: RollWhy::StripBelowResolution {
+                        edge,
+                        strip: EdgeId::from_raw(5),
+                        fits: Some(4.98),
+                    },
+                },
+                FitIn::Distance,
+                4.99,
+                4.98,
+            ),
+            (
+                InsertError::Unrolled {
+                    overflow: Box::new(Overflow::Off {
+                        chain: 0,
+                        edge,
+                        face,
+                    }),
+                    why: RollWhy::StripBelowResolution {
+                        edge,
+                        strip: EdgeId::from_raw(5),
+                        fits: Some(7.8),
+                    },
+                },
+                FitIn::ChordWidth,
+                7.81,
+                7.8,
+            ),
         ];
         for (refused, fit_in, asked, want) in cases {
             let what = refused.to_string();
@@ -18575,5 +18666,16 @@ mod fit_named {
             fits: None,
         });
         assert_eq!(named_fit(&folds_unnamed, FitIn::Radius, 3.0), None);
+        let grazes = InsertError::Geom {
+            chain: 0,
+            cause: GeomError::Grazes {
+                edge,
+                face,
+                gap: 2e-3,
+                fits: 0.498,
+            },
+        };
+        assert_eq!(named_fit(&grazes, FitIn::ChordWidth, 0.5), None);
+        assert_eq!(named_fit(&grazes, FitIn::Distance, 0.5), None);
     }
 }
