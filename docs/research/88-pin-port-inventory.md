@@ -94027,7 +94027,7 @@ raises a tolerance:
   stations). It now allows the use's own recorded bound where it states one (as scx-check's
   `by_record` does); uses without a record keep 1e-7.
 
-Not fixed here (own row): mass at RelAccuracy 1e-11 and finer fails `StepControl` on the
+Not fixed here (row PF3351): mass at RelAccuracy 1e-11 and finer fails `StepControl` on the
 cylinder face (its exact OnChart pcurves) from about 100 turns: the outer rule meets a jump of
 about 1e-10 relative at u ~ 322 (100 turns) that halving to 1e-13 does not pass, and the
 kronrod call hits its 100 000 pieces. 1e-9 builds 6654.856662062528 at 202 turns (pin, 1e-12:

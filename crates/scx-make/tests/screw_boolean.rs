@@ -33,7 +33,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
-use scx_testkit::bodies::check::{Invariant, Tolerance, violations};
+use scx_testkit::bodies::check::{Tolerance, violations};
 
 fn frame(o: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Frame {
     Frame::new(
@@ -1120,7 +1120,9 @@ fn a_block_touching_the_inner_wall_unites_in_either_order() {
                     uv: 1e-9,
                 },
             );
-            assert!(!bad.contains(&Invariant::UvGap), "{turns} {what}: {bad:?}");
+            // Each use is read at its own recorded bound (PF3364): the plane face's pcurves
+            // stand 1.0e-5 and 1.4e-5 off, past the 1e-5 resolution, inside what they state.
+            assert!(bad.is_empty(), "{turns} {what}: {bad:?}");
         }
     }
 }
