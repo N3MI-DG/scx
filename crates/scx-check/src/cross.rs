@@ -3886,8 +3886,13 @@ impl Pair<'_> {
         let Some(over) = Extent1d::new(s0, s1) else {
             return Ok((f64::INFINITY, None));
         };
-        // Rounded down, so that the bound added back, rounded up by the caller, stays within
-        // the allowance. A bound past the allowance settles nothing at any distance.
+        // Rounded down, so that a distance decided at or under `left`, with `c` added back and
+        // rounded up by the caller (`up_sum`), stays within the allowance: `left + c` is at
+        // most `allowed (1 - 8 eps)` to its own rounding, the caller's sum and product round
+        // it up by at most 5 eps more, and `(1 - 8 eps)(1 + 5 eps) < 1`. Without that margin
+        // the sum lands a few ulps past the allowance, at every cut of the piece alike, and
+        // the search cuts it to the budget (row `PF3423`). A bound past the allowance settles
+        // nothing at any distance.
         let left = (self.allowed * (1.0 - 8.0 * f64::EPSILON) - c) * (1.0 - 4.0 * f64::EPSILON);
         let allowance = if c > 0.0 && left > 0.0 {
             left
@@ -4584,7 +4589,7 @@ impl Pair<'_> {
         if self.offset == 0.0 && upper > self.allowed && lower <= self.allowed {
             let c = claim / 3.0;
             let (beside, each) = self.beside(it.curve, (s0, s1), near, c, budget, stop)?;
-            upper = upper.min((beside + c) * (1.0 + 4.0 * f64::EPSILON));
+            upper = upper.min(up_sum(beside, c));
             edges = each;
         }
         // A piece wholly outside a plane face, apart from its boundary (row PF1931).
@@ -5143,6 +5148,17 @@ fn box_far(p: Point3, bx: &[Ivl; 3]) -> f64 {
     let [fx, fy, fz] = [far(p.x, *x), far(p.y, *y), far(p.z, *z)];
     let d = (fx * fx + fy * fy + fz * fz).sqrt();
     d * (1.0 + 4.0 * f64::EPSILON)
+}
+
+/// `d + c` rounded up, for [`Pair::piece`]'s bound beside an edge: `d` itself where `c` is
+/// zero (an exact curve), so the distance [`Pair::beside`] decides at the allowance is not
+/// lifted past it by a rounding no sum made.
+fn up_sum(d: f64, c: f64) -> f64 {
+    if c > 0.0 {
+        (d + c) * (1.0 + 4.0 * f64::EPSILON)
+    } else {
+        d
+    }
 }
 
 #[cfg(test)]
