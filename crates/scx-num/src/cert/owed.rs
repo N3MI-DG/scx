@@ -119,4 +119,6 @@ owed_kinds! {
     HeightFieldRoute = 190, "height_field_route", "crates/geom/src/fill.rs::check_projectable";
     IsoOrderJump = 191, "iso_order_jump", "crates/geom/src/fill_iso.rs::measure";
     RimStripWidth = 192, "rim_strip_width", "none";
+    UvGridStart = 193, "uv_grid_start", "solidcore::eval::plan::uv::project_with";
+    EdgeFaceGap = 195, "edge_face_gap", "solidcore::topology::edgeuse::p1::calc_max_edge_face_gap";
 }

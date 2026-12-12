@@ -354,25 +354,25 @@ fn rounded_rectangle() -> Vec<Piece> {
 /// rectangle centred on the path with `w` = 2.1 or 3 reaches past the corner centres and is
 /// refused at the first corner (piece 1) with reach `w` and radius 2; with `w` = 1.9 it is
 /// the solid of `2 w L`, `L = 2 (40 - 4) + 2 (20 - 4) + 4 pi` (Pappus: the centroid on the
-/// path).
+/// path). solidcore refuses `w` = 2.1 and 3; SolidCraft sweeps them plain by the sides of
+/// each corner (#12126, PF3072), and so does scx, kept upright too (square to the path's
+/// plane the upright frame turns as the plain one): the frame between the outward offset,
+/// corners of radius `2 + w`, and the inward one, sharp (SolidCraft's figure for both).
 #[test]
-fn an_upright_section_reaching_past_a_closed_paths_corner_centres_is_refused() {
+fn a_section_reaching_past_a_closed_paths_corner_centres_is_swept_by_sides() {
     let at = plane(p3(0.0, -10.0, 0.0), Vec3::X, Vec3::Y);
     let length = 2.0 * (40.0 - 4.0) + 2.0 * (20.0 - 4.0) + 4.0 * PI;
     for frame in [PLAIN, upright(UnitVec3::Z), upright(-UnitVec3::Z)] {
         for w in [2.1, 3.0] {
-            let e = swept(&across(w), &at, &rounded_rectangle(), &frame).unwrap_err();
-            let MakeError::Refused(Refusal::TightArc {
-                piece,
-                radius,
-                reach,
-            }) = e
-            else {
-                panic!("{frame:?}, half width {w}: {e:?}");
-            };
-            assert_eq!(piece, 1, "{frame:?}, half width {w}");
-            assert!((radius - 2.0).abs() <= 1e-12, "{radius}");
-            assert!((reach - w).abs() <= 1e-12, "{reach} vs {w}");
+            let (b, _) = swept(&across(w), &at, &rounded_rectangle(), &frame)
+                .unwrap_or_else(|e| panic!("{frame:?}, half width {w}: {e:?}"));
+            let [v, _] = measure(&b);
+            let outer = (40.0 + 2.0 * w) * (20.0 + 2.0 * w) - (4.0 - PI) * (2.0 + w) * (2.0 + w);
+            let want = outer - (40.0 - 2.0 * w) * (20.0 - 2.0 * w);
+            assert!(
+                (v - want).abs() <= 1e-9 * want,
+                "{frame:?}, half width {w}: {v} vs {want}"
+            );
         }
         let w = 1.9;
         let (b, _) = swept(&across(w), &at, &rounded_rectangle(), &frame)

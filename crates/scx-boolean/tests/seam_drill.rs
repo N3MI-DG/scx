@@ -77,6 +77,18 @@ fn disc(yc: f64, zc: f64, h: impl Fn(f64, f64) -> f64) -> f64 {
 
 /// `body` less `tool` builds one solid, contract-clean, at `want` when it is given.
 fn drilled(body: &Brep, tool: &Brep, want: Option<f64>, what: &str, doc: Document) {
+    drilled_within(body, tool, want, 1e-8, what, doc);
+}
+
+/// `drilled` with the volume bound `tol` given.
+fn drilled_within(
+    body: &Brep,
+    tool: &Brep,
+    want: Option<f64>,
+    tol: f64,
+    what: &str,
+    doc: Document,
+) {
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let done = boolean(body, tool, BooleanOp::Subtract, &mut cx)
@@ -99,7 +111,7 @@ fn drilled(body: &Brep, tool: &Brep, want: Option<f64>, what: &str, doc: Documen
     };
     // The volumes are a few hundred mm^3; the bound is far under a zone over the drill's
     // wall (about 1e-5 * 3), so a lost or doubled sliver at the seam shows.
-    assert!((v - want).abs() <= 1e-8, "{what}: {v} against {want}");
+    assert!((v - want).abs() <= tol, "{what}: {v} against {want}");
 }
 
 /// Each `d` and side of the seam at `y = 0`, the drill's axis at `y = s (rd + d)`.
@@ -191,22 +203,16 @@ fn a_drill_beside_either_torus_seam_builds_at_the_closed_form() {
         for (seam, yc, zc) in [("meridian", off, 0.6), ("equator", 1.2, off)] {
             let want = whole - disc(yc, zc, reach);
             let what = format!("torus {seam} d {d:e} side {s}");
-            // Crossing the meridian on the `+y` side's wall (the wall dips into `y < 0`) by
-            // under three zones, the volume is high by about a third of the crossed segment
-            // (1.1e-8 at one zone, 7 edges for the crossing's 8, PF3521): held below.
-            let open = seam == "meridian" && s > 0.0 && d < 0.0 && d > -3e-5;
-            let want = (!open).then_some(want);
-            drilled(&ring, &drill(x0, yc, zc, doc), want, &what, doc);
+            drilled(&ring, &drill(x0, yc, zc, doc), Some(want), &what, doc);
         }
     });
 }
 
-/// The meridian crossings the sweep above holds to build and contract only: the wall at
-/// `y = rd + d`, `d` one zone to a tenth of a micron inside the seam, crosses it into `y < 0`.
-/// The pin builds them with the crossing's 8 edges at the closed form (within 1.4e-12);
-/// here 7 edges and up to 1.1e-8 over it, with no removal named (PF3521).
+/// The meridian crossings the wall at `y = rd + d` makes, `d` one zone to a tenth of a micron
+/// inside the seam, into `y < 0`: two crossings a few thousandths apart, each a vertex of its
+/// own, at the closed form as the pin builds them (PF3521: read as the seam's dip spread, the
+/// two were one vertex 3.45e-3 wide and the volume high by up to 1.1e-8).
 #[test]
-#[ignore = "torus meridian crossing on the +y side under three zones: volume high by up to 1.1e-8 (PF3521)"]
 fn a_drill_crossing_a_torus_meridian_by_under_three_zones_is_at_the_closed_form() {
     let doc = Document::default();
     let (big, small, x0) = (4.0, 1.5, 4.5);
@@ -222,6 +228,10 @@ fn a_drill_crossing_a_torus_meridian_by_under_three_zones_is_at_the_closed_form(
         let yc = RD + d;
         let want = whole - disc(yc, 0.6, reach);
         let what = format!("torus meridian d {d:e} side 1");
-        drilled(&ring, &drill(x0, yc, 0.6, doc), Some(want), &what, doc);
+        // 1e-10: the volume meets the closed form to 1e-12, and the PF3521 fault (the two
+        // crossings read as one vertex, 3.45e-3 wide at -1e-5) put it high by 1.1e-8,
+        // 3.9e-9 and 3.5e-10 at -1e-5, -5e-6 and -1e-6, so each of those fails on it.
+        let tight = drill(x0, yc, 0.6, doc);
+        drilled_within(&ring, &tight, Some(want), 1e-10, &what, doc);
     }
 }
