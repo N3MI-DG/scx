@@ -236,35 +236,30 @@ fn proved(body: &Brep, what: &str) {
     }
 }
 
-/// A union whose operands touch along a line within the resolution, material on both sides:
-/// the crevice beside it, thinner than the resolution between two solids, is closed (PF2957;
-/// Brett's Q4-A and sub-resolution ruling (a)). One manifold solid the default contract
-/// proves, each removal recorded `Closed`, and the volume `want` (the exact union's) plus at
-/// most their bound, read to 1e-9 of itself.
-fn closed_into_one(body: &Brep, want: f64, what: &str) {
-    assert_eq!(solids(body), 1, "{what}: solids");
-    assert!(
-        body.edges().all(|e| e.fins().len() == 2),
-        "{what}: manifold"
+/// A union of two free solids touching along a line within the resolution, the line the sole
+/// link between them (PF3404, by PF3356's rule): two solids sharing the line's edge of four
+/// fins (D5), valid under the radial contract, nothing removed, the volumes' sum `sum`
+/// within `lens` (the sliver an overlap inside the coincidence shares, read as a touch) and
+/// 2e-9 of itself.
+fn at_line(body: &Brep, sum: f64, lens: f64, what: &str) {
+    assert_eq!(solids(body), 2, "{what}: solids");
+    assert_eq!(
+        body.edges().filter(|e| e.fins().len() == 4).count(),
+        1,
+        "{what}: edges of four fins"
     );
     let doc = Document::default();
     let settings = Settings::new();
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    scx_check::contract(body, &mut cx, Contacts::Refused)
+    scx_check::contract(body, &mut cx, Contacts::Radial)
         .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
-    let removed = body.removed();
-    assert!(!removed.is_empty(), "{what}: nothing recorded");
-    assert!(
-        removed.iter().all(|r| r.how == Removal::Closed),
-        "{what}: {removed:?}"
-    );
-    let bound: f64 = removed.iter().map(|r| r.bound).sum();
+    assert!(body.removed().is_empty(), "{what}: {:?}", body.removed());
     let v = volume(body);
     assert!(
-        v >= want - 2e-9 * want && v <= want + bound + 2e-9 * want,
-        "{what}: volume {v} against {want}, bound {bound}"
+        (v - sum).abs() <= lens + 2e-9 * sum,
+        "{what}: volume {v} against {sum}, lens {lens}"
     );
 }
 
@@ -433,7 +428,7 @@ fn a_large_cylinder_resting_on_a_block_edge_unites_to_one_solid_cases(strict: bo
         {
             let label = format!("k {k} order {order}");
             if let Some(u) = log.ans(&label, &a, &b, BooleanOp::Union) {
-                closed_into_one(&u, want, &label);
+                at_line(&u, want, 0.0, &label);
             }
             if let Some(i) = log.ans(&label, &a, &b, BooleanOp::Intersect) {
                 assert!(is_empty(&i), "{label}");
@@ -443,10 +438,10 @@ fn a_large_cylinder_resting_on_a_block_edge_unites_to_one_solid_cases(strict: bo
     log.expect(&REST_REFUSED, strict);
 }
 
-/// The union closes the crevice beside the line into one solid at every size (PF2957: the
-/// mouth's width grows with the radius, the crevice stays thinner than the resolution); the
-/// intersections are empty. Two solids meeting at an edge of four fins before PF2957 (the
-/// pin builds two solids sharing nothing, docs/12 near-touch-union-two-lumps).
+/// The line is the sole link between the two at every size, so the union is two solids
+/// sharing its edge of four fins ([`at_line`], PF3404; one solid, the crevice closed, from
+/// PF2957 to PF3407); the intersections are empty. The pin builds two solids sharing
+/// nothing, docs/12 near-touch-union-two-lumps.
 // Every union was `NonManifold` before BO31b: the cylinder's side is slit along the line.
 const REST_REFUSED: [&str; 0] = [];
 
@@ -521,10 +516,10 @@ fn two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching() {
 }
 
 /// A cylinder of radius 9 lying along x on a block's top face (z = 0), sunk `d` into it, joined.
-/// Up to the resolution (1e-5) the crevice beside the line is thinner than the resolution
-/// between two solids and is closed: one solid ([`closed_into_one`], PF2957; Brett's Q4-A,
-/// an overlap of exactly the resolution joins). Past it (2e-5) one solid, the exact union, as
-/// before. The exact union is the two less the lens they share, a circular segment of depth
+/// Up to the resolution (1e-5) the overlap lies inside the coincidence: a line touch (12-12
+/// depth ruling), the line the sole link between the free cylinder and the block, so two
+/// solids sharing its edge of four fins ([`at_line`], PF3404; one solid, the crevice closed,
+/// from PF2957 to PF3407). Past it (2e-5) one solid, the exact union, as before. The exact union is the two less the lens they share, a circular segment of depth
 /// `d` over the length. Each with the cylinder's seam off the line (along +y) and on it
 /// (along -z, the pin's frame). Before PF2957 up to 1e-5 the top face was slit along the line
 /// (`BO31b`): two solids meeting at an edge of four fins (the pin builds two solids sharing
@@ -534,18 +529,17 @@ fn a_cylinder_sunk_a_hair_into_a_flat_face_joins_it() {
     let (r, len) = (9.0, 30.0);
     let whole = 40.0 * 40.0 * 10.0 + PI * r * r * len;
     let mut log = Log::default();
-    for (d, closed) in [(1e-6, true), (5e-6, true), (1e-5, true), (2e-5, false)] {
+    for (d, touch) in [(1e-6, true), (5e-6, true), (1e-5, true), (2e-5, false)] {
         let lens = (r * r * scx_num::fmath::acos((r - d) / r)
             - (r - d) * (2.0 * r * d - d * d).sqrt())
             * len;
-        let want = whole - lens;
         for (seam, x) in [("off", [0.0, 1.0, 0.0]), ("on", [0.0, 0.0, -1.0])] {
             let b = blk([-20.0, -20.0, -10.0], [40.0, 40.0, 10.0]);
             let c = cyl_on(&frame([-15.0, 0.0, r - d], [1.0, 0.0, 0.0], x), r, len);
             let label = format!("d {d} seam {seam}");
             if let Some(u) = log.ans(&label, &b, &c, BooleanOp::Union) {
-                if closed {
-                    closed_into_one(&u, want, &label);
+                if touch {
+                    at_line(&u, whole, lens, &label);
                 } else {
                     proved(&u, &label);
                     assert_eq!(solids(&u), 1, "{label}");

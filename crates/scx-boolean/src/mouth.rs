@@ -455,7 +455,7 @@ pub(crate) enum Answer {
     /// between two solids, not a wall of one operand's material between two voids.
     Opened { crevice: bool },
     /// Its closed form, the tangent line of an exact touch whose wall the mouth would open
-    /// (`PF3057`), or of two cylinders whose crevice it would close (PF3356), kept for the
+    /// (`PF3057`), or of a crevice it would close (PF3356, PF3404), kept for the
     /// line to be read ([`sole_links`]).
     /// `crevice` for a crevice's line.
     Touching { crevice: bool },
@@ -465,11 +465,11 @@ pub(crate) enum Answer {
 /// pair's opened mouth where its tangent contact pinches a wall between two voids under
 /// `pinch` (module docs), with how it was answered.
 ///
-/// A wall at an exact line touch ([`exact_line_touch`]), or a union's crevice between two
-/// cylinders (PF3356), keeps its tangent answer, as [`Answer::Touching`], where `links` is
-/// `None` (stage 4's first ask) or names the pair (its line the sole link between the
-/// material either side, [`sole_links`]); it is opened (the crevice closed) where `links`
-/// does not name it.
+/// A wall at an exact line touch ([`exact_line_touch`]), or a union's crevice (two cylinders,
+/// PF3356, or a cylinder along a plane, PF3404), keeps its tangent answer, as
+/// [`Answer::Touching`], where `links` is `None` (stage 4's first ask) or names the pair (its
+/// line the sole link between the material either side, [`sole_links`]); it is opened (the
+/// crevice closed) where `links` does not name it.
 ///
 /// Its work is nothing for an answer with no tangent contact or a pair of other kinds; else a
 /// foot on each surface, and the mouth's closed form where the wall is pinched.
@@ -519,14 +519,11 @@ pub(crate) fn open(
             // keeps its tangent answer until the first pass's arrangement shows whether the
             // line is the sole link between the two sides: two free cylinders touching only
             // along it stay two solids at an edge of four fins (D5, PF3056); a crevice whose
-            // sides are joined elsewhere (pins standing on one block) is closed. A cylinder
-            // along a plane is not held yet (PF3404: its sole link would keep the line).
+            // sides are joined elsewhere (pins standing on one block) is closed. A cylinder's
+            // crevice along a plane is held the same way (PF3404: a free cylinder lying on a
+            // block's top, the line its sole link, keeps the four-fin edge).
             let crevice = kind == Pinched::Crevice;
-            let held = if crevice {
-                two_cylinders(fa.surface(), fb.surface())
-            } else {
-                exact_line_touch(faces)
-            };
+            let held = crevice || exact_line_touch(faces);
             if held && links.is_none_or(|l| l.contains(&pair)) {
                 Ok((answer, Answer::Touching { crevice }))
             } else {
@@ -727,18 +724,31 @@ pub(crate) fn sole_links(
     // the two faces bound one material, so join them (`PF3057` F1, linemeet-review-1).
     // A line between two solids leaves a material sector on each side of it, each between
     // the fins of one solid, and still parts them.
+    // Only the kept fins' order matters: two kept fins bound the same two sectors in either
+    // order, so the radial order is read only where three or more are kept. The pieces a
+    // strip pair stands for (one place, PF2751) are never kept, and their fins may tie with
+    // each other (a cylinder's seam on the chord end of a block face crossing it at a small
+    // angle, PF3404): they bound no sector of the result.
     // perf: the radial order of each touch line's fins, only where a line parts the
-    // pieces.
+    // pieces and three or more of its fins are kept.
     let zone = ops.a.resolution().zone().mm();
     for &e in lines.keys() {
         // A crevice's line inside both walls has no fins yet: no sector to join.
-        if m.draft.edge(e).is_none_or(|x| x.fins().len() == 0) {
+        let Some(edge) = m.draft.edge(e).filter(|x| x.fins().len() > 0) else {
             continue;
-        }
-        let mine: Vec<scx_brep::Fin> = crate::pinch::radial_order(&m.draft, e, zone)?
-            .into_iter()
+        };
+        let on: Vec<scx_brep::Fin> = edge
+            .fins()
             .filter(|fin| kept.contains_key(&fin.face))
             .collect();
+        let mine: Vec<scx_brep::Fin> = if on.len() < 3 {
+            on
+        } else {
+            crate::pinch::radial_order(&m.draft, e, zone)?
+                .into_iter()
+                .filter(|fin| kept.contains_key(&fin.face))
+                .collect()
+        };
         for (i, fin) in mine.iter().enumerate() {
             let Some(next) = mine.get((i + 1) % mine.len()) else {
                 continue;
