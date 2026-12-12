@@ -99407,6 +99407,56 @@ solidcore bugs: none.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: the pin's D on no legs with a bar to the axis
   (above), not yet in docs/12.
 
+## PF3559, PF3560 (pole-imprint-1) as built (12-06)
+
+- **Case.** Two r5 balls, A at (0, 0, 5) and B offset d along y, at resolution 1e-5. The brief's closed forms
+  "U 523.6003464, I 523.5972048 at 1.2e-5" are the 2e-5 values. The 1.2e-5 values are U 523.5997180761,
+  I 523.5978331205 and S 0.000942455.
+- **Cause.** The crossing circle lies in the plane `y = d / 2` and passes d/2 from each of the four poles. The
+  two north poles are d apart, past the reach of each other, so stage 3 kept them as two merged points. Both
+  cut the circle at the same parameter, so each half ran from A's pole to B's pole. The fans at the poles did
+  not close (`imprint_loops`, `build`, `non_manifold`), or the cells were read across them, which built a whole
+  ball for I and one ball for U.
+- **Fix** (`scx_boolean::pole_join`, called from `faceface::sections` and `faceface::stage`). Take two adjacent
+  cuts of a section whose points are anchored at vertices of opposite operands. If each point lies within
+  reach plus its gap of the curve's point at the other's cut, the curve's point there holds both. That makes
+  them one place, as two contacts within reach of a third are one merged point. This is the pin's proto vertex
+  holding both classifications (`find_or_create_proto_vertex_crossing`, `find_proto_vertex_holding`).
+  - The pair is joined into one merged point at the vertices' midpoint, its gap the members' spread from it,
+    and stage 4 runs again from the start, as it does for seeds.
+  - `imprint::Build::vertices` moves A's vertex there and records the spread as `Measured`. Recording it
+    alone left B's collapsed pole edge at its allowance: `PcurveOffEdge`, undecided at 2e-5.
+  - The spread is capped at twice the reach (clause (f)), else `SpreadPastCoincidence`. A point in two pairs,
+    or a join found again after the join, is `Defect(LooseSection)`.
+  - No new tolerance or constant.
+- **Census** (8 seam frames: 1:0:0, 0:+-1:0, 1:+-1:0, and the mixed pairs 1:0:0/0:1:0, 0:-1:0/1:0:0 and
+  0:1:0/0:-1:0; d 1e-6, 5e-6, 1e-5, 1.1e-5, 1.6e-5, 3e-5, 5e-5, 1e-4 and 1e-3; U, I and S in both orders;
+  432 runs).
+
+  | | Full clean | dirty | refused | wrong |
+  |---|---|---|---|---|
+  | main | 170 | 44 | 196 | 22 (at 1.1e-5 and 1.6e-5) |
+  | branch | 232 | 36 | 164 | 0 |
+
+  - Fixed: 36 `imprint_loops`, 20 wrong bodies, 4 `non_manifold` and 2 `build` refusals now build Full-clean
+    at the closed form.
+  - 2 wrong bodies (mixed frame, S) are now refused `ThinnerThanResolution`.
+  - In the default frame at 1.1e-5 and 1.6e-5, 8 bodies that were right but Full-dirty on main (EdgesOverlap)
+    are now `Defect(Trace)`, and 4 `ThinnerThanResolution` refusals are now `Defect(Trace)`. There both seams
+    run along the circle's x>0 half, d/2 from it. B's seam lies on A's face and leaves the joined pole in the
+    same direction as A's, so the trace cannot order them. The pin uses A's seam as that half of the circle
+    (2 vertices, 2 edges): PF3599.
+  - Still refused at 1.1e-5 in the 1:+-1:0 frames (`imprint_trace`, `ThinWall`), and in some mixed frames
+    (`Build`, `ThinnerThanResolution`, 3 bodies undecided on `PcurveOffEdge` at 2e-5): PF3600.
+  - From 3e-5 to 1e-3, the default and mixed frames refuse on main and branch alike. That is not this cause.
+- **Pin** (ba1011fe0d, default frame): wrong at 1.2e-5 (I), at 1.6e-5 and at 3e-5 (all three ops), and invalid
+  at 5e-5 and 1e-4 (`hair-apart-balls-whole-ball` in docs/12).
+- **Cost.** A section that joins pays one more pass of stage 4. Elsewhere the only cost is the adjacent-cut scan
+  (two curve points per adjacent pair of opposite-vertex cuts).
+- **Test.** `crates/scx-boolean/tests/close_balls.rs`:
+  `balls_a_hair_past_the_resolution_join_their_poles_on_the_circle` (5 frames, 1.2e-5 and 2e-5, U, I and S in
+  both orders, Full-clean at the closed form). None removed.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: `hair-apart-balls-whole-ball`.
 ## PF3111 + PF3555 as built (12-06, span-turn-1): the pin's span turn on every refit span; the ball-on-torus sliver measured
 
 **PF3111.** `scx_ssi::general::sampled::hermite_spans` tested the pin's tangent turn (`test_span_accuracy`'s `this_ang_tol_rad`, 20 degrees, `PIN_SPAN_TURN`) only on a span with an end or a sample where the surfaces touch. The pin tests it first on every span (for a step over `100 * SM_EFF_ZERO`). Now every span whose chord is longer than `tol` is halved when its ends' tangents turn more than 20 degrees, as in the pin. Test `tests::sampled_span::every_span_of_a_refit_turns_no_more_than_the_pins_bound` (scx-boolean lib): a crossing circle of radius 0.01 (a plane and a cylinder, 4096 chords). On main the samples alone pass 16 spans of 22.5 degrees and the test fails; on the branch each is halved, 32 spans, each within 20 degrees.

@@ -550,6 +550,20 @@ impl Build<'_> {
             let [on_a, on_b] = &p.on;
             let v = match p.anchor {
                 Some((Side::A, va)) => {
+                    // A point joining two operands' vertices across a section
+                    // (`faceface::joins`, PF3559) stands between them: `a`'s vertex moves to
+                    // it, recording the members' spread, as a vertex made at a merged point
+                    // records its gap. Every other anchored point is at its vertex.
+                    if let Some(rec) = self.draft.vertex_mut(va)
+                        && rec.point != p.at
+                    {
+                        rec.point = p.at;
+                        let had = rec.accuracy.as_ref().map_or(0.0, |r| r.acc.length().mm());
+                        let size = p.at.x.abs().max(p.at.y.abs()).max(p.at.z.abs());
+                        if p.gap.is_nan() || (p.gap > gamma(64) * size && p.gap > had) {
+                            rec.accuracy = Some(measured(p.gap).ok_or_else(unbounded)?);
+                        }
+                    }
                     for on in on_b {
                         if let On::Vertex(vb) = *on {
                             self.draft.coincident(one, vb, va).map_err(draft_defect)?;
