@@ -1016,12 +1016,15 @@ fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
         .loops()
         .flat_map(scx_brep::Loop::uses)
         .map(|u| Some(u.edge().shape()));
-    plane_off(of, f.surface(), edges, zone)
+    plane_off(of, f.surface(), edges, zone, false)
 }
 
 /// [`within_plane`] for a face of the Boolean's draft (a piece the selection drops,
 /// thin-review-2: its offset proved where it lies, not over its operand face's extent); an
-/// edge the draft does not hold yet is not proved.
+/// edge the draft does not hold yet is not proved. A piece of a cylinder or a cone, and one
+/// bounded by circle arcs, is read too (PF3435, [`plane_off`]): a cylinder's end rim
+/// leaning `2e-6`, `1e-6` under a block's top, intersected, drops the lens's wall piece and
+/// its cap piece, bounded by the rim's arc.
 pub(crate) fn piece_within_plane(
     of: &Surface,
     f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
@@ -1031,31 +1034,76 @@ pub(crate) fn piece_within_plane(
         .loops()
         .flat_map(scx_brep::Loop::uses)
         .map(|u| u.edge().and_then(scx_brep::Edge::shape));
-    plane_off(of, f.surface(), edges, zone)
+    plane_off(of, f.surface(), edges, zone, true)
 }
 
 /// The most the planar `surface`, bounded by `edges`, stands off the plane `of`, read at the
 /// edges' ends, with rounding, where under `zone` ([`within_plane`]).
+///
+/// `wide` ([`piece_within_plane`], PF3435) reads a cylinder's or a cone's piece too, and
+/// circle and ellipse arcs among the edges. Each such surface is ruled by lines that cross the piece
+/// from boundary to boundary, along which the height over the plane is affine, so the
+/// height is largest in size on the boundary, as a plane's is. Along a circle or an ellipse
+/// arc (each at angle `t`) the
+/// height is the sinusoid `h_c + M cos(t - phi)` (read at `0`, `pi / 2` and `pi`, as
+/// `touch_lens` reads it), largest in size at the arc's ends or at `phi` or `phi + pi` where
+/// the arc holds them.
 fn plane_off<'e>(
     of: &Surface,
     surface: &Surface,
     edges: impl Iterator<Item = Option<&'e EdgeShape>>,
     zone: f64,
+    wide: bool,
 ) -> Option<f64> {
-    let (Surface::Plane(p), Surface::Plane(_)) = (of, surface) else {
+    let Surface::Plane(p) = of else {
         return None;
     };
+    match surface {
+        Surface::Plane(_) => {}
+        Surface::Cylinder(_) | Surface::Cone(_) if wide => {}
+        _ => return None,
+    }
     let (n, o) = (p.frame().z().as_vec(), p.frame().origin());
     let (mut far, mut reach) = (0.0_f64, 0.0_f64);
+    let mut read = |q: Point3| {
+        far = far.max((q - o).dot(n).abs());
+        reach = reach.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
+    };
     for shape in edges {
         let Some(EdgeShape::Curve { curve, interval }) = shape else {
             return None;
         };
-        let line = curve.as_line()?;
-        for t in [interval.min(), interval.max()] {
-            let q = line.point(t);
-            far = far.max((q - o).dot(n).abs());
-            reach = reach.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
+        if let Some(line) = curve.as_line() {
+            read(line.point(interval.min()));
+            read(line.point(interval.max()));
+            continue;
+        }
+        let point = |t: f64| match curve {
+            scx_curve::Curve::Circle(c) => Some(c.point(t)),
+            scx_curve::Curve::Ellipse(c) => Some(c.point(t)),
+            _ => None,
+        };
+        if !wide || point(0.0).is_none() {
+            return None;
+        }
+        let at = |t: f64| point(t).unwrap_or(o);
+        let h = |t: f64| (at(t) - o).dot(n);
+        let (h0, h1, h2) = (
+            h(0.0),
+            h(0.5 * core::f64::consts::PI),
+            h(core::f64::consts::PI),
+        );
+        let hc = 0.5 * (h0 + h2);
+        let phi = scx_num::fmath::atan2(h1 - hc, h0 - hc);
+        read(at(interval.min()));
+        read(at(interval.max()));
+        let turn = 2.0 * core::f64::consts::PI;
+        for top in [phi, phi + core::f64::consts::PI] {
+            // the turn of `top` at or after the arc's start
+            let t = interval.min() + (top - interval.min()).rem_euclid(turn);
+            if t <= interval.max() {
+                read(at(t));
+            }
         }
     }
     // The corners' heights are each a few roundings at the coordinates' magnitude.
@@ -1570,6 +1618,92 @@ impl Dropped {
     }
 }
 
+/// How far the solid a dropped piece `d` bounds can stand off the plane of `d`'s own face
+/// (PF3435), where the piece is a wall's (void both sides) on a planar face: that solid is
+/// inside `d`'s operand, so on its face's material side, and it lies between the piece and
+/// the faces of the other side the piece shares edges with ([`Dropped::across`]), so no
+/// deeper into that side than the deepest of their boxes (each holds its face). `None` for a
+/// gap's piece, a face not a plane, or one whose material side is not one side alone.
+/// A cylinder's rim leaning 2e-6, 1e-8 to 5e-6 under a block's top, intersected block first:
+/// the top's dropped piece faces the wall and the cap, no planes it lies within, and nothing
+/// of theirs is dropped; their boxes reach no deeper than the dip under the top.
+fn facing_bound(ops: Operands<'_>, d: &Dropped) -> Option<f64> {
+    if d.solid {
+        return None;
+    }
+    let face = ops.of(d.side).face(d.of)?;
+    let Surface::Plane(p) = face.surface() else {
+        return None;
+    };
+    let solid = |s| face.shell(s).region().is_solid();
+    let n = p.frame().z().as_vec();
+    let into = match (
+        solid(scx_brep::FaceSide::Front),
+        solid(scx_brep::FaceSide::Back),
+    ) {
+        (true, false) => n,
+        (false, true) => -n,
+        _ => return None,
+    };
+    let o = p.frame().origin();
+    let mut deep = 0.0_f64;
+    for &g in &d.across {
+        deep = deep.max(deepest(ops.of(d.side.other()).face(g)?, o, into)?);
+    }
+    Some(deep)
+}
+
+/// How far past the plane through `o` with unit normal `into` the face `f` reaches, toward
+/// `into`, with rounding ([`facing_bound`]): a cylinder's piece by its axis's heights at the
+/// ends of its uv box along the axis plus its radius times the normal's sine to the axis; a
+/// planar face by its boundary edges (a plane's region reaches farthest on its boundary),
+/// a line's by its ends and a circle's by its centre's height plus its radius times the
+/// normal's sine to the circle's own normal. `None` for any other face or edge.
+fn deepest(f: scx_brep::Face<'_>, o: Point3, into: Vec3) -> Option<f64> {
+    let mut reach = o.x.abs().max(o.y.abs()).max(o.z.abs());
+    let mut deep = f64::NEG_INFINITY;
+    let mut read = |q: Point3, more: f64, reach: &mut f64| {
+        deep = deep.max((q - o).dot(into) + more);
+        *reach = reach
+            .max(q.x.abs() + more)
+            .max(q.y.abs() + more)
+            .max(q.z.abs() + more);
+    };
+    let sine = |axis: Vec3| (into - axis * into.dot(axis)).length();
+    match f.surface() {
+        Surface::Cylinder(k) => {
+            let uv = f.uv_box()?;
+            let (c, z) = (k.frame().origin(), k.frame().z().as_vec());
+            let r = k.radius().mm() * sine(z);
+            for v in [uv.min().y, uv.max().y] {
+                read(c + z * v, r, &mut reach);
+            }
+        }
+        Surface::Plane(_) => {
+            for u in f.loops().flat_map(scx_brep::Loop::uses) {
+                let EdgeShape::Curve { curve, interval } = u.edge().shape() else {
+                    return None;
+                };
+                match curve {
+                    scx_curve::Curve::Line(_) => {
+                        read(curve.point(interval.min()), 0.0, &mut reach);
+                        read(curve.point(interval.max()), 0.0, &mut reach);
+                    }
+                    scx_curve::Curve::Circle(c) => {
+                        let r = c.radius().mm() * sine(c.frame().z().as_vec());
+                        read(c.frame().origin(), r, &mut reach);
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        _ => return None,
+    }
+    // Each height is a few roundings at the coordinates' magnitude, as [`plane_off`] reads.
+    deep.is_finite()
+        .then_some(deep.max(0.0) + COORD_ROUNDINGS * f64::EPSILON * reach)
+}
+
 /// One connected sheet of what the build drops between coincident pairs (PF2784, Brett's
 /// sub-resolution ruling (c)): a wall thinner than the resolution between two voids
 /// (`wall`), or a gap thinner than it between two solids, collapsed onto the pair. `faces` is
@@ -1652,6 +1786,7 @@ pub(crate) fn sheets(
                     .find(|f| f.faces == p)
                     .map(|f| f.bound)
                     .or_else(|| d.off.get(&other).copied())
+                    .or_else(|| facing_bound(ops, d))
                     .unwrap_or_else(|| pair_depth(ops, p));
                 bound < zone
             });
