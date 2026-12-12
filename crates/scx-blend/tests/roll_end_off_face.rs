@@ -15,16 +15,21 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Size, blend};
+use std::sync::Arc;
+
+use scx_blend::{BlendAsk, InsertError, RollWhy, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 use scx_testkit::bodies::made;
 
@@ -227,5 +232,209 @@ fn a_turned_deep_block_s_notch_round_beside_a_floor_round_builds_as_unturned() {
             let v = vol(&b);
             assert!((v - pin).abs() <= 1e-6, "turn {t}: {v} != the pin's {pin}");
         }
+    }
+}
+
+/// A rigid motion: `q` turned by `t` degrees about the unit axis `k`, then moved by `o`.
+struct Moved {
+    k: [f64; 3],
+    t: f64,
+    o: [f64; 3],
+}
+
+impl Moved {
+    /// The direction `v` turned (Rodrigues).
+    fn dir(&self, v: [f64; 3]) -> [f64; 3] {
+        let (s, c) = scx_num::fmath::sin_cos(self.t.to_radians());
+        let k = self.k;
+        let kv = k[0] * v[0] + k[1] * v[1] + k[2] * v[2];
+        let x = [
+            k[1] * v[2] - k[2] * v[1],
+            k[2] * v[0] - k[0] * v[2],
+            k[0] * v[1] - k[1] * v[0],
+        ];
+        [0, 1, 2].map(|i| v[i] * c + x[i] * s + k[i] * kv * (1.0 - c))
+    }
+
+    /// The point `q` moved.
+    fn at(&self, q: [f64; 3]) -> [f64; 3] {
+        let r = self.dir(q);
+        [r[0] + self.o[0], r[1] + self.o[1], r[2] + self.o[2]]
+    }
+
+    /// The block from `lo` of `size`, moved.
+    fn block(&self, lo: [f64; 3], size: [f64; 3]) -> Brep {
+        let (o, z, x) = (
+            self.at(lo),
+            self.dir([0.0, 0.0, 1.0]),
+            self.dir([1.0, 0.0, 0.0]),
+        );
+        let frame = Frame::new(
+            Point3::new(o[0], o[1], o[2]),
+            Vec3::new(z[0], z[1], z[2]),
+            Vec3::new(x[0], x[1], x[2]),
+        )
+        .unwrap();
+        made::block(&frame, size.map(Length::from_mm), &Document::default())
+            .unwrap()
+            .body
+    }
+
+    /// A `50 x d x 20` block notched `x < 10, z > z0` through its depth, moved.
+    fn notched(&self, d: f64, z0: f64) -> Brep {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let cut = self.block([-1.0, -1.0, z0], [11.0, d + 2.0, 21.0 - z0]);
+        boolean(
+            &self.block([0.0; 3], [50.0, d, 20.0]),
+            &cut,
+            BooleanOp::Subtract,
+            &mut cx,
+        )
+        .unwrap()
+        .body
+    }
+}
+
+/// No motion.
+const STILL: Moved = Moved {
+    k: [0.0, 0.0, 1.0],
+    t: 0.0,
+    o: [0.0; 3],
+};
+
+/// `b` with the edge at `q` rounded at `r`, or the blend's refusal.
+fn try_round(b: &Brep, q: [f64; 3], r: f64) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: vec![edge_at(b, q)],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    blend(b, &[ask], &mut cx).map(|x| x.done.body)
+}
+
+#[test]
+fn a_notch_round_past_a_low_floor_round_reaching_into_its_face_is_refused_floor_first() {
+    // row PF3472 (order-review-3 (c)): the notch's floor at 7 and the floor round at 8, so
+    // the notch round (13.1, past the wall's height 13) has its strip's front end on the
+    // floor round's cylinder, and the strip's part on that end keeps a face on the cylinder
+    // spanning y 44..60 against the end's window 52..67.87 at depth 80: the margin guard
+    // (`Part::within`) sends it to the routed path, which refuses as the pin does
+    // (`TooLarge` 0.99999). Without the guard it built 51989.090767 / 69389.090767, 10
+    // faces, Full clean, short of the notch-first body. Notch first builds the pin's
+    // (53476.778016 / 71531.273461, 9 faces, valid)
+    for (d, pin) in [(60.0, 53476.778016), (80.0, 71531.273461)] {
+        let n = STILL.notched(d, 7.0);
+        let (front, inner) = (FLOOR_FRONT, [10.0, 0.5 * d, 7.0]);
+        let floor = round(&n, front, 8.0);
+        let refused = try_round(&floor, inner, 13.1);
+        let Err(InsertError::Unrolled { why, .. }) = &refused else {
+            panic!("depth {d}: {:?}", refused.map(|b| vol(&b)));
+        };
+        assert!(matches!(why, RollWhy::Concave), "depth {d}: {why:?}");
+        let b = round(&round(&n, inner, 13.1), front, 8.0);
+        full_clean(&b);
+        assert_eq!(b.faces().count(), 9, "depth {d}");
+        let v = vol(&b);
+        assert!((v - pin).abs() <= 1e-6, "depth {d}: {v} != the pin's {pin}");
+    }
+}
+
+#[test]
+fn a_notch_round_beside_a_floor_round_written_as_nurbs_builds_turned_as_unturned() {
+    // row PF3472: the floor round's cylinder written as its exact NURBS image over the
+    // whole turn, so the notch round's front end is a NURBS face (`Reach::Within`) whose
+    // surface crosses the strip again behind the round, off the face, as the cylinder's
+    // does. Its reach is read in a frame along the edge (`span_along`), the same whatever
+    // the turn: on world coordinates, turned 18 degrees about z, it read too far and the
+    // notch round refused `Unrolled`/`Concave`. Depth 80: the pin's volume for the
+    // cylinder (72162.395677), 8 faces, Full clean, each turn
+    let (d, r, pin) = (80.0, 5.1, 72162.395677);
+    for (k, t) in [
+        ([0.0, 0.0, 1.0], 0.0),
+        ([0.0, 0.0, 1.0], 18.0),
+        ([0.0, 0.0, 1.0], 45.0),
+        ([0.6, 0.0, 0.8], 37.0),
+    ] {
+        let m = Moved { k, t, o: [0.0; 3] };
+        let floor = round(&m.notched(d, 15.0), m.at(FLOOR_FRONT), 20.0);
+        let cyl: Vec<_> = floor
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 20.0).abs() < 1e-9))
+            .map(|f| (f.id(), f.uv_box().unwrap()))
+            .collect();
+        assert_eq!(cyl.len(), 1);
+        let mut draft = floor.into_draft();
+        let doc = Document::default();
+        for (id, uv) in &cyl {
+            // the face's quarter turn (u is the arc length, radius 20) widened to the whole
+            let tau = 20.0 * std::f64::consts::TAU;
+            let whole = Extent2d::from_corners(
+                Point2::new(uv.min().x - 0.125 * tau, uv.min().y),
+                Point2::new(uv.max().x + 0.625 * tau, uv.max().y),
+            )
+            .unwrap();
+            let face = draft.face_mut(*id).unwrap();
+            let image = face.surface.to_nurbs(&whole).unwrap();
+            face.surface = Surface::Nurbs(Arc::new(image));
+            draft
+                .write_pcurves_fitting(
+                    *id,
+                    &doc,
+                    Proofs::Prove,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+        }
+        let floor = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let b = round(&floor, m.at([10.0, 0.5 * d, 15.0]), r);
+        full_clean(&b);
+        assert_eq!(b.faces().count(), 8, "turn {t} about {k:?}");
+        let v = vol(&b);
+        assert!(
+            (v - pin).abs() <= 1e-6,
+            "turn {t} about {k:?}: {v} != the pin's {pin}"
+        );
+    }
+}
+
+#[test]
+fn a_notch_round_between_two_floor_rounds_far_from_the_origin_is_full_clean() {
+    // row PF3473 (order-review-3 (b)): the depth-60 block with both floor rounds turned 18
+    // degrees about y and moved to (1e5, -3e4, 7e4). The back floor round's crossing with
+    // the notch round, traced loose there, is refitted by Hermite spans (`Owed::TracedSpan`);
+    // its guide closed on the back face's node with a speck span 6.4e-12 long whose
+    // derivative was a coordinate rounding over that length (9.6 times the branch's speed),
+    // and the last Hermite span overshot the end and came back along the crossing: the right
+    // volume but a `CurveShape` (test 14, radius) finding. The refit now reads the end's
+    // derivative where the guide leaves the speck. The pin's (48767.105488, valid) in every
+    // order, as at the origin
+    let m = Moved {
+        k: [0.0, 1.0, 0.0],
+        t: 18.0,
+        o: [1e5, -3e4, 7e4],
+    };
+    let d = 60.0;
+    let n = m.notched(d, 15.0);
+    let (front, back, inner) = (
+        (m.at(FLOOR_FRONT), 20.0),
+        (m.at([25.0, d, 0.0]), 20.0),
+        (m.at([10.0, 0.5 * d, 15.0]), 5.1),
+    );
+    for seq in [
+        [front, inner, back],
+        [back, inner, front],
+        [inner, front, back],
+    ] {
+        let b = rounds(&n, &seq);
+        full_clean(&b);
+        assert_eq!(b.faces().count(), 8);
+        let v = vol(&b);
+        assert!((v - 48767.105488).abs() <= 2e-6, "{v}");
     }
 }

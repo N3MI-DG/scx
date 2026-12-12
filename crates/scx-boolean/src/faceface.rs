@@ -5388,7 +5388,58 @@ fn sections(
     // perf: one curve point per near merged point, and the beside test per widened cut.
     widened.retain(|&cut| !stands_beside(cut, &cuts));
     cuts.extend(widened);
-    cuts.extend(oblique);
+    // An oblique cut at a tangent point whose dip the curve crosses is not where the curve
+    // meets the point's edge: the edge dips across the other face and the curve meets it at
+    // the dip's two crossings, one either side of the cut (PF3458: a frustum's rim leaning
+    // 1e-3, 1e-7 under a block's top; the top's section of the wall runs 1e-4 from the rim's
+    // lowest point, the crossings 6.4e-4 either side, and the cut there ended both halves of
+    // the section at the point, a touch spread no vertex proves, `TouchSpread`; 1e-6 under,
+    // no oblique cut, the section's ends are points of their own and the union is built
+    // through them, as the pin builds both). There the curve is cut at the crossings, as a
+    // closed section is ([`dip_crossings`], PF2250), each certified on the curve and on the
+    // edge.
+    // perf: one curve-surface intersection per edge through a tangent point cut obliquely.
+    let mut crossed: Vec<(f64, EdgeEnd)> = Vec::new();
+    let mut kept_oblique = Vec::with_capacity(oblique.len());
+    for (t, i) in oblique {
+        if let Some(q) = merged(points, i).filter(|q| q.tangent) {
+            // The crossings made points already (a seeded pass): cuts on the curve at points
+            // of an edge through the tangent point, one either side.
+            let on_its_edge = |&&(_, j): &&(f64, usize)| {
+                merged(points, j).is_some_and(|p| j != i && shares_edge(p, q))
+            };
+            let made = cuts.iter().filter(on_its_edge).any(|&(u, _)| u < t)
+                && cuts.iter().filter(on_its_edge).any(|&(u, _)| u > t);
+            if made {
+                continue;
+            }
+            let ends = dip_crossings(
+                ops,
+                ix,
+                points,
+                &[i],
+                of,
+                &on_curve,
+                reach,
+                acc,
+                budget,
+                stop,
+            )?;
+            let across = ends.iter().any(|(u, _)| *u < t) && ends.iter().any(|(u, _)| *u > t);
+            if across {
+                crossed.extend(ends);
+                continue;
+            }
+        }
+        kept_oblique.push((t, i));
+    }
+    cuts.extend(kept_oblique);
+    for (t, end) in crossed {
+        let [found, added] = points;
+        cuts.push((t, found.len() + added.len() + fresh.len()));
+        beside.extend(end.spans.iter().copied());
+        fresh.push(end);
+    }
     // A closed section no merged point cuts, beside a tangent point whose dip it crosses: cut at
     // the dip's crossings (PF2250, [`dip_crossings`]).
     if closed && cuts.is_empty() {
@@ -6669,6 +6720,19 @@ fn through(mine: Of<'_>, on: &[On]) -> Vec<(EdgeId, f64)> {
         }
     }
     out
+}
+
+/// Whether `p` and `q` are both on one edge of one side (PF3458).
+fn shares_edge(p: &Point, q: &Point) -> bool {
+    p.on.iter().zip(&q.on).any(|(ps, qs)| {
+        ps.iter().any(|a| {
+            let On::Edge { edge, .. } = *a else {
+                return false;
+            };
+            qs.iter()
+                .any(|b| matches!(*b, On::Edge { edge: e, .. } if e == edge))
+        })
+    })
 }
 
 /// A kept piece's open end made a merged point of its own on a boundary edge ([`edge_end`]).

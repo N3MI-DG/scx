@@ -48,7 +48,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_along};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeShape, FaceId, RegionId};
 use scx_local::TANGENT_ANGLE;
 use scx_local::blend::stored_supports;
 use scx_num::units::Length;
@@ -59,7 +59,7 @@ use crate::blends::{PIN_TANGENCY_DEG, rail_normal, round_radius, rules};
 use crate::error::{OffsetError, OffsetSurfaceError, Part};
 use crate::faces::offsets_by;
 use crate::join::{Join, Offset, offset_body_by};
-use crate::shell::{Shelled, by_boolean, wall};
+use crate::shell::{Shelled, by_boolean, decided, wall};
 use crate::surface::offset_over;
 
 /// The faces of `asks` whose offsets collapse whole, each edge of each proved tangent (module
@@ -312,8 +312,27 @@ fn source_offset(
     distance: Length,
     cx: &mut Cx<'_>,
 ) -> Result<(scx_brep::Changes, Done<Offset>), OffsetError> {
+    let source = delete(body, dropped, cx)?;
+    offset_source(source, opened, distance, cx)
+}
+
+/// `delete(body, dropped)`, the cavity's source.
+fn delete(
+    body: &Brep,
+    dropped: &BTreeSet<FaceId>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<scx_local::Deleted>, OffsetError> {
     let faces: Vec<FaceId> = dropped.iter().copied().collect();
-    let source = scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local)?;
+    scx_local::delete_faces(body, &faces, cx).map_err(OffsetError::Local)
+}
+
+/// [`source_offset`] past the deletion.
+fn offset_source(
+    source: Done<scx_local::Deleted>,
+    opened: &BTreeSet<FaceId>,
+    distance: Length,
+    cx: &mut Cx<'_>,
+) -> Result<(scx_brep::Changes, Done<Offset>), OffsetError> {
     let deleted = source.report.work;
     let asks: Vec<(FaceId, Length)> = source
         .body
@@ -343,12 +362,26 @@ fn source_offset(
 pub(crate) fn hollow_dropped(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    region: RegionId,
     dropped: &BTreeSet<FaceId>,
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
-    let (_, other) = source_offset(body, opened, dropped, thickness, cx)
-        .map_err(|e| wall(e, thickness, body))?;
+    let source = delete(body, dropped, cx).map_err(|e| wall(e, thickness, body))?;
+    // The cavity is the source's offset, so where the source is a rod or a ball its cavity is
+    // decided up front as the body's would be (`cavity_gone`; a rod with rounded ends, PF3417).
+    if let Some(answer) = decided(
+        &source.body,
+        body,
+        opened,
+        region,
+        thickness.mm(),
+        Join::Extend,
+    ) {
+        return answer;
+    }
+    let (_, other) =
+        offset_source(source, opened, thickness, cx).map_err(|e| wall(e, thickness, body))?;
     let work = other.report.work;
     by_boolean(body, &other, opened, thickness.mm(), work, cx)
 }

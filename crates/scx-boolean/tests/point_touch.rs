@@ -401,3 +401,99 @@ fn a_cone_rim_dipping_under_the_top_inside_the_coincidence_holds_the_lens_at_its
         }
     }
 }
+
+/// PF3457: a frustum's end rim resting exactly on the top at one point (lift 0). The top's
+/// section of the cone's wall is a conic (an ellipse where the axis stands steeper than the
+/// generators, a hyperbola's branch where not) tangent to the rim at the vertex, leaving the
+/// rim's plane away from the wall's face either side but within the allowance of the top
+/// for a while: the Full check found the shells touching there (`ShellsTouch` about `1.5e-4`
+/// from the vertex), as it did for a cylinder's section before PF3366. The check now holds a
+/// conic beside a cone's wall too: two solids, 9 / 17 / 11, the frustum's volume, Full clean.
+#[test]
+fn a_cone_rim_resting_exactly_on_the_top_unites_clean() {
+    let bx = top_block();
+    for (half, widens, lean) in [
+        (5.0, true, 1e-3),
+        (5.0, false, 1e-3),
+        (15.0, true, 0.1),
+        (15.0, false, 1e-3),
+        (5.0, false, 1.0),
+        (30.0, false, 0.1),
+        (45.0, false, 0.5),
+        (60.0, false, 0.1),
+    ] {
+        let (c, h, far) = frustum(half, widens, lean, 0.0);
+        let want = 2000.0 * 2.0 + PI * h / 3.0 * (R * R + R * far + far * far);
+        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cone first")] {
+            let tag = format!("half {half} widens {widens} lean {lean} {order}");
+            let done = boolean(
+                x,
+                y,
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let b = &done.body;
+            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
+            assert!(done.report.warnings.is_empty(), "{tag}");
+            assert!(b.removed().is_empty(), "{tag}");
+            assert_eq!(
+                [b.faces().len(), b.edges().len(), b.vertices().count()],
+                [9, 17, 11],
+                "{tag}"
+            );
+            let v = volume(b);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
+            full_clean(b, &tag);
+        }
+    }
+}
+
+/// PF3458: a frustum's rim leaning `1e-3`, `1e-7` under the top. Stage 2 reads the rim's dip as
+/// one tangent point (the dip is under the reach), and the top's section of the wall, which
+/// runs `1e-4` from that point, was cut obliquely there: both halves of the section ended at
+/// the point, a spread no vertex proves (`TouchSpread`), though the section crosses the rim
+/// at the dip's two crossings `6.4e-4` either side. It is cut at those crossings now
+/// (`dip_crossings`, as a closed section is), and the union is built through them as at
+/// `1e-6` under: one solid, the pin's 9 / 19 / 13, the frustum's volume, Full clean. The
+/// subtraction and intersection build too (as at `1e-6`).
+#[test]
+fn a_cone_rim_leaning_a_little_dipping_under_the_top_unites_through_the_crossings() {
+    let bx = top_block();
+    for (half, widens) in [(5.0, true), (15.0, false), (45.0, true), (60.0, false)] {
+        let (c, h, far) = frustum(half, widens, 1e-3, -1e-7);
+        let want = 2000.0 * 2.0 + PI * h / 3.0 * (R * R + R * far + far * far);
+        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cone first")] {
+            let tag = format!("half {half} widens {widens} {order}");
+            let done = boolean(
+                x,
+                y,
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let b = &done.body;
+            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "{tag}");
+            assert!(done.report.warnings.is_empty(), "{tag}");
+            assert_eq!(
+                [b.faces().len(), b.edges().len(), b.vertices().count()],
+                [9, 19, 13],
+                "{tag}"
+            );
+            let v = volume(b);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
+            full_clean(b, &tag);
+            for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+                let done = boolean(x, y, op, &mut PlainCx::new().cx(&Document::default()))
+                    .unwrap_or_else(|e| panic!("{tag} {op:?}: {e:?}"));
+                full_clean(&done.body, &tag);
+            }
+        }
+    }
+}

@@ -96838,6 +96838,102 @@ change on it, same host): main 254.5865G, branch 254.5822G (-0.002%, inside the 
 spread of 3M on main and 29M on the branch). The pin refuses both walls (#23768), so it has no
 op to compare. No other row reads differently: the rod readings keep their records.
 
+## PF3473 / PF3472 as built (12-06, order-far-1)
+
+Follow-ups 1-4 of the order review of OF1 (blend strip order: `own_parts`, `span_along`).
+
+- **PF3473, the far-offset Full finding.** At (1e5, -3e4, 7e4), turned 18 degrees about y, both
+  floor rounds, depth 60: F-I-B and B-I-F built the exact volume (48767.105488) with one Full
+  finding, `CurveShape` test 14 (radius) on the back floor round's crossing with the notch
+  round. That crossing is certified at the origin but loose far away, so the trace refits it
+  with Hermite spans (`Owed::TracedSpan`, already recorded). The march's guide closed on the
+  back face's node with a span 6.4e-12 long whose points were a coordinate rounding apart, so
+  its end derivative was 9.6 times the branch's speed. The last Hermite span overshot the end
+  and came back along the crossing, and every sample still lay on both surfaces. The refit
+  now reads each end's derivative at the knot where the guide leaves such specks
+  (`inside_specks`: spans whose control points are within the tolerance of the end, the bar
+  the refit is already held to). No tolerance or constant was added. All five orders now
+  build the pin's volume Full clean, as the pin does (valid in every order).
+- **PF3472 follow-up 1, a NURBS end.** `span_along` read a NURBS end face on world
+  coordinates, so its box wrapped the turn. With the floor round's cylinder written as its
+  NURBS image over the whole turn and turned 18 degrees about z, the notch round refused
+  `Unrolled`/`Concave`. A NURBS surface is now read in a frame at the edge whose axis is the
+  edge direction, which makes it turn-invariant like the analytic kinds. Depths 50 and 80, about
+  z, y, x and (1,2,3) at 0/18/45 degrees, all build the cylinder's pin volumes (43495.089917 /
+  72162.395677), 8 faces, clean.
+- **Tests.** `roll_end_off_face`: the guard case (floor 7, floor round 8, notch round 13.1;
+  floor first refuses `Unrolled`/`Concave` as the pin refuses `TooLarge`; notch first gives
+  the pin's 53476.778016 / 71531.273461, 9 faces), the NURBS Within end turned four ways, and
+  the far offset in three orders. A unit test for `inside_specks` is in scx-ssi.
+- **Sweep.** The reviewer's sweep was rerun: 2496 runs over 257 shapes, axes z, x, y, (1,2,3),
+  (-2,1,5), offsets 0 and (1e5, -3e4, 7e4), against the reviewer's truth. Compared with main:
+  0 wrong Full-clean, 0 built -> refused, 25 refused -> right, 2 right-unclean -> right (the
+  PF3473 pair). There are no Full findings at the far offset.
+- **Far-offset refusals left (245, main 266), all kept.** None of them comes from `own_parts`,
+  whose joined parts are one lump in every one probed. The `Off`/`Concave` ones (10 whose
+  offset-0 twin builds) fail in the region's Boolean union,
+  `Unsupported(Nurbs { site: AfterFoot })`. The rest are `Leaves` (144), `RibNeedsGeneral`
+  (84), `PassesOverEndFace` (5) and `Crossing` (2), refused before or outside the strip
+  cut. The oblique floor-first refusals are the same union and leave refusals, upstream of
+  `cut_strip`, so they need no strip change: a note, not a fix here.
+- **Costs** (instructions:u, best of 3, one pinned core; scx are dev-profile test builds,
+  optimised with debug assertions on, whole probe runs including each order's Full check):
+  far case, five orders of both floor rounds: main 72.94G, branch 63.10G (the folded curve's
+  check is gone). One floor round, two orders: 10.62G both. The pin's last round, op minus
+  base: F-I-B 772.9M, B-I-F 1426.5M. The NURBS-end case has no pin numbers, because the pin's
+  probe cannot rewrite a face as NURBS. The new work: one frame move per NURBS end face in
+  `span_along`, and one extra jet at a refit end that has a speck.
+## PF3457 + PF3458 as built (12-06, rim-cone-2): cone-rim touches at lift 0 and a shallow dip at a small lean
+
+Rows PF3457 and PF3458 (tier S, left by PF3441). Both are cone-frustum rims on a block's top. In the 1446-run
+matrix, 32 exact touches (lift 0) united as two solids that Full read `ShellsTouch` about 6e-6 from the vertex
+(PF3457). At lean 1e-3 and 1e-7 under, all 60 runs refused `TouchSpread` (PF3458). The pin builds both.
+
+- **PF3457 (check side, scx-check `cross`).** `Pair::tangent_hold` (PF2062 disc, PF3366 cylinder wall) holds a
+  contact item tangent to a rim circle at the shared vertex. It took only a cylinder wall with an ellipse item.
+  A cone wall's section by the top is any conic. The ellipse-only `EllipseAt` is replaced by `cross::conic_at::
+  ConicAt`, which takes an ellipse, a hyperbola (`centre + a cosh t x + b sinh t y`) or a parabola
+  (`vertex + F t^2 x + 2F t y`) through one basis. The rise bounds are closed form: the extreme of the second
+  term over the span, `cosh(|t| + span / |b|)` for a hyperbola and `2 F` for a parabola. The ellipse's
+  numbers are unchanged. The wall is now a cylinder or a cone (axis `frame.z * sense`, radius `r + k v` at the
+  rim's height, which must match the rim within the reach). Nothing is sampled. The build is unchanged.
+- **PF3458 (build side, scx-boolean `faceface` stage 4).** Stage 3 reads the rim's dip, 5e-8 deep and shallower
+  than the reach, as one tangent merged point. The top's section of the wall runs 1e-4 from that point, so it
+  is past the reach plus the gap but within the capture distance. It was therefore cut obliquely there
+  (`oblique_cut`, the pin's crossing region). Both halves of the section then ended at the point, which is a
+  spread that no vertex proves (`TouchSpread`). The section really crosses the rim at the dip's two crossings,
+  6.4e-4 either side. Now, an oblique cut at a tangent point is replaced by the cuts at the point's edge
+  crossings (`dip_crossings`, the PF2250 reading for closed sections, each crossing certified on the curve and
+  the edge) when those crossings lie on both sides of it. It is also dropped when a seeded pass has already
+  made points of the same edge on both sides (`shares_edge`). Without that second check the made points and
+  the fresh ones doubled the cuts, and Trace failed. At 1e-6 under, which already built, nothing changes
+  (there is no oblique cut). At 1e-9 the cut is a regular one inside the reach, the PF3441 lens record, and
+  it is unchanged.
+- **Probe** (`zz_cone_probe`, not merged; rim-cone-1's 1446 runs, main 9787db4ef6 against the branch, test
+  profile): 1354 clean -> clean with identical geometry, 32 NOT -> clean with identical geometry (all the
+  lift-0 cone unions), and 60 refused -> built clean. Nothing went from built to refused or from clean to NOT.
+  The 60 at lean 1e-3, 1e-7 under (half-angles 5 / 15 / 30 / 45 / 60, both ends down, U / S / I, both
+  orders) give the following. U is one solid, 9 / 19 / 13, with the frustum's volume, as the pin gives
+  (pin 4096.919047389352 / 4057.340108454171 / 4152.246949839386 / 4031.015431287155 / 4014.394311754563 /
+  4008.310559766296 / 4004.798103918188 against scx's same digits to 1e-12). S and I build as at 1e-6:
+  block-minus-cone 7 / 15 / 11 (volume 4000), cone-minus-block 4 / 7 / 5, and I a 2 / 3 / 3 lens of about
+  4e-15. The pin gives S 6 / 12 / 8 (block whole) and I empty.
+- **Cost** (op only, instructions:u, best of 3 on one pinned core, release; main f9c95e2e60 / branch / pin
+  ba1011fe0d, one call per process): 15 wide lean 0.1 lift 0 U 3,035,307 / 3,035,289 / 18,393,787 (the build
+  is unchanged; the PF3457 change is in Full's check only, which this does not count). 15 narrow lean 1e-3
+  -1e-7 U: main refuses at 897,536; the branch builds at 11,653,772; the pin at 1,042,051,380. For reference,
+  1e-6 under, which already built: 12,788,388 / 12,791,323. The added work is one curve-surface intersection
+  for each edge through a tangent point that is cut obliquely (`// perf:` at the site); in the 1446 runs, only
+  the 60 at -1e-7 take it.
+- **Open.** S and I at a dip under the resolution build a sub-resolution dent or lens, at 1e-7 as at 1e-6
+  (unchanged from main at 1e-6). The PF3381 ruling (operand whole or empty, plus a warning and a record)
+  reads them as sub-resolution leftovers, and so does the 12-12 sub-resolution ruling. That is for the
+  coordinator to row.
+- **Tests.** `point_touch::a_cone_rim_resting_exactly_on_the_top_unites_clean` covers PF3457: eight frusta at
+  lift 0 in both orders, 2 solids 9 / 17 / 11, volume within 1e-12, Full clean.
+  `point_touch::a_cone_rim_leaning_a_little_dipping_under_the_top_unites_through_the_crossings` covers PF3458:
+  four frusta at lean 1e-3, 1e-7 under, both orders. U is one solid 9 / 19 / 13 with the volume within 1e-12,
+  and U, S and I are all Full clean.
 ## ledger-stale-1 (12-12, ledger only): repin3 rows filed under done or closed PFs, re-stated
 
 repin-map-1 (12-08) filed the rows of changed or new pin functions under the PF of the area they touch, whatever that row built. PF1050, PF1051, PF1277, PF875, PF2428 and PF2082 are done or closed for their own work, so 29 rows pointing at them were stale or mis-filed. Each was read against the pin function and scx code; no code changed.
@@ -97089,3 +97185,125 @@ Probe (the reviewer's 85 cases x 3 frames, rerun on this tip): vs main 38 clean 
 frame Full undecided, as before), 3 dirty -> dirty, 3 Refused -> Refused; zero clean -> dirty, zero
 built-clean -> refused. Vs area-bend-band-3 only the 15 C-L rows move (9 over-filled "clean" and 6 dirty ->
 Refused); every other built volume is bit-identical (222 rows). No closed build adds volume outside the crevice.
+
+## PF3415 to PF3418 as built (12-06, shell-gone-1): the shell's up-front cavity certificates widened
+
+`scx_offset::shell::cavity_gone` decides a rod's cavity before any offset (PF3289). It now reads:
+
+- **a cylinder in several faces** (PF3416): every non-plane face on one cylinder (radii equal and
+  one axis, decided exactly with `cross_is_zero`), each holding the material inside, every edge on
+  one of them. An extrude of two arcs is a rod: under the zone gone with the warning, the band
+  refused naming the room. Before, open came back whole with no warning (a silent drop up to two
+  zones across), closed was `NoSolid`, and far off r 0.3 at one zone it built a body Full could not
+  decide (`LoopsCross`).
+- **a ball** (PF3417): every face on one sphere, material inside, closed. The cavity is the ball
+  of radius r - |t|: a diameter under the zone is gone (`CavityGone` on the solid region, as
+  main already names it at a wall of the radius); at or above the zone across it is left to the
+  offset, which builds it as main does (no band for the ball: shell-review-1 FIX 1). Before:
+  `TopologyChanges` under half a zone of radius.
+- **a rod with rounded ends** (PF3417): where the wall drops rounds from the cavity's source
+  (`crate::drop`), `hollow_dropped` decides on the source (the sharp rod), answering for the body.
+  The deletion is shared with the source's offset (no second delete). Before: `ClosesBand` under
+  half a zone, `TopologyChanges` to one zone.
+- **square ends** (PF3415, PF3418): with every plane face square to the axis the cavity is a
+  cylinder of radius r - |t| and length `len` between the ends (closed ends moved in by |t|).
+  A wall leaving no such cylinder (past the radius or past where the end walls meet) is refused
+  `WallTooThin` naming the room of the lesser of the radius and the walls' meeting (face `None`
+  where the meeting sets it, as for a convex body of planes); `len` under the zone is gone as
+  where walls meet (`ShellWallsMeet` / `CavityGone` on the region). `len` is read in floats
+  (within rounding, as the convex reach's thickness), the radial test stays exact.
+
+Disc r 1, h 0.5 (truth and pin):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| closed, w 2 | WallTooThin room 0.99998 (does not build) | WallTooThin room 0.24998, face None | WallLeavesNoRoom deepest 0.25 |
+| closed, w 0.3 / 1 - 0.7 zone | NoSolid | WallTooThin room 0.24998 | WallLeavesNoRoom deepest 0.25 |
+| closed, room 0.24998 | - | builds, exact (pi (1-w)^2 (0.5-2w)) | refused (needs 0.25003, the pin's 5 tol) |
+| open, w 0.6 / 0.999985 | the disc back, no warning | WallTooThin room 0.49998 | WallLeavesNoRoom deepest 0.4999998 |
+| open, room 0.49998 | - | builds, exact (pi (1-w)^2 (0.5-w)) | refused (needs 0.50003) |
+| open, w 0.5 - 0.4 zone | not probed | gone, ShellWallsMeet on the top | refused (WallLeavesNoRoom) |
+
+Ball r 10 at the origin and r 0.37 at (400, 3, -77) and (1000, -700, 300), closed: pin refuses
+`WallLeavesNoRoom` for every wall from r - 2 zone to r - 0.3 zone (its 5 tol margin). scx: under
+the zone gone; at 0.51 / 0.75 / 0.99 / 2 zone of radius built, Extend and Round, as on main (two
+faces, two shells, Full clean, the closed form 4/3 pi (r^3 - (r-w)^3)). A first cut refused
+0.51-0.99 zone naming the room r - 2 zone; shell-review-1 FIX 1 found main builds those, so the
+ball's band arm was removed.
+
+FIX 1 costs (instructions:u, one pinned core, best of 3, op minus a load-only run, test profile with
+debug assertions on, one host; the pin release, op only, refused so no check):
+
+| ball, closed, cavity 0.75 zone | main | branch | pin |
+|---|---|---|---|
+| r 10 at origin, Extend | 4M built | 4M built | 513M refused |
+| r 10 at origin, Round | 6M built | 6M built | - |
+| r 0.37 at (400, 3, -77) | 4M built | 4M built | 419M refused |
+| r 0.37 at (1000, -700, 300) | 4M built | 4M built | 420M refused |
+| r 10, cavity 0.3 zone (gone) | 14M refused | 0M gone | - |
+
+Tests: `scx-offset` `shell_cavity_certs::{a_cylinder_in_two_faces_is_read_as_one_rod,
+a_ball_s_cavity_under_the_zone_is_gone, a_rounded_rod_s_cavity_under_the_zone_is_gone,
+a_disc_names_the_room_its_end_walls_leave}`. Removed:
+`sc_b11_shells::a_disc_whose_end_walls_meet_is_not_refused_as_a_rod_too_thin` (it pinned main's
+`NoSolid` closed and the disc back unchanged with no warning open, at w 1 - 0.7 zone; both are
+now the named room, on purpose; the case is in `a_disc_names_the_room_its_end_walls_leave`).
+Re-expected: `offset_shell::a_round_ending_on_the_opening_drops_out_past_the_wall`'s closed wall
+2.5 on the rounded puck (r 6, h 4): `TopologyChanges` -> `WallTooThin { face: None, room 2 - 2 zone }`,
+the room asserted to build to the closed form pi 36 4 - 2 cut - pi (6-w)^2 (4-2w).
+
+Knife edges: exactly half a zone and one zone of cavity radius are decided by the float of
+r - w; at one zone a hair over, far off (two-face rod r 0.3 at (500, -300)), the cavity is
+dropped silently on main and branch alike (the band's upper edge; PF3398's band).
+
+Not done: PF3417's slanted rod open Round under half a zone (`ClosesBand`): the rounded cavity
+beside a slanted open face is not within r - |t| of the axis (beside the face it reaches about
+sqrt(r zone) out), so the rod certificate does not hold there and its thickness needs its own
+bound; left open.
+
+retries: none. slow-downs: none expected (closed-form reads per face before any offset; the
+dropped route's delete is shared, not repeated); cases that now refuse or go up front skip the
+offset. sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses every case here
+with its 5 tol margin; scx builds the room).
+
+## PF3467 as built (12-06, seam-drill-1): seam drills locked by a sweep; the Defect was already fixed
+
+A radial r 0.5 drill whose wall crossed a seam by one zone (d = -1e-5) returned
+`Defect(Build)` at e8f030609d: the ball on one side and the cone frustum on both. Found by
+seam-review-1. Bisected: the parent ddb4564d8f still fails and 2f89e49ca5 builds (PF3390, merged as
+CC2: the draft's face check holds each row to its own stretch, not to the widest stretch's
+width). That fix reads as the cause: a face cut by a section that dips a hair past its seam
+covers a sub-zone sliver past the seam, and the old check held every row to that width. This is
+inferred from the bisect and the commit; the error was not traced in these cases. Main
+(33ba29e5) builds every case, so this slice adds tests and no code.
+
+Sweep on main: d at -3, -1, -0.5, -0.1, -0.01 and 0 zones and the same past the seam, both sides.
+It covers a cylinder (r 5), a ball (r 5, drill at z 1), a frustum (r 5 to 4) and a torus
+(R 4, r 1.5). The torus is drilled beside its meridian (z 0.6) and beside its outer equator
+(y 1.2). 190 calls in all. There is no Defect and no refusal; every result is one solid and
+contract-clean (`Contacts::Refused`), at the polar-Simpson closed form within 1e-12. The one
+exception is PF3521, below.
+
+PF3521 (filed for this, S): beside the torus meridian on the +y side, with the wall crossing
+into y < 0 by 1e-7 to 1e-5, scx builds 7 edges for the crossing's 8. No warning or removal is
+named, and the volume is high by up to 1.1e-8 (3.9e-9 at -5e-6, 3.5e-10 at -1e-6). The pin builds
+8 edges at the closed form within 1.4e-12. On the -y side the volume is exact, but two edges
+carry Measured accuracy 1.004e-5 (just over a zone). The fault is older than PF3419 (it is the same
+at e8562db857).
+
+Pin (ba1011fe0d), same sweep: it refuses Status(1001) on cyl -1e-6 / -1e-7 side -1, cone -1e-6
+side -1 and tmer -1e-7 side -1. It is invalid (check failures 1) on tmer -1e-7 side +1 and tequ
++1e-5 side -1. The other 104 calls build valid at the closed form. scx builds all of them.
+
+Tests (scx-boolean `tests/seam_drill.rs`): `a_drill_beside_a_cylinder_seam_builds_at_the_closed_form`,
+`a_drill_beside_a_ball_seam_...`, `a_drill_beside_a_cone_seam_...` and
+`a_drill_beside_either_torus_seam_...`. The torus test holds PF3521's sub-case to build and contract
+only. `a_drill_crossing_a_torus_meridian_by_under_three_zones_is_at_the_closed_form` is
+`#[ignore]`d on PF3521. Removed: none. Costs: no code change, so main = branch. Pin op alone,
+instructions:u, one P-core, best of 3, release, one call minus load-only: ball -1e-5 side -1 0.80G,
+cone -1e-5 side -1 2.03G, cone -1e-5 side +1 1.81G, tmer -1e-5 side +1 0.51G. scx's op was not
+measured alone (a test-only slice).
+
+retries: none. slow-downs: none (no code); the new tests add about 30 s of test time (the torus
+sweep 17 s). sampled: none. pin-shape: none. solidcore bugs: the pin refuses or is invalid on the six
+calls above, where truth is the closed form; not catalogued (scx builds them).
