@@ -23,8 +23,8 @@ mod space_path;
 pub use error::Caused;
 pub use fold::{Fold, SweepFold, combine_folded};
 pub use helix::{
-    ApexLoft, Helix, HelixCause, MAX_PITCH, MAX_TURNS, MESH_CORNERS, MESH_STATIONS, loft_to_point,
-    loft_to_point_with_rails, sweep_helix, sweep_helix_mesh,
+    ApexLoft, Helix, HelixCause, MAX_PITCH, MAX_TURNS, MESH_CORNERS, MESH_STATIONS, MESH_TURNS,
+    loft_to_point, loft_to_point_with_rails, sweep_helix, sweep_helix_mesh,
 };
 pub use path_shape::{ArcPath, LinePath, path_as_arc, path_as_line};
 pub use path_sweep::{

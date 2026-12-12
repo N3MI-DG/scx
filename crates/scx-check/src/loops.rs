@@ -81,7 +81,8 @@
 //! **Budget** (74 R6): each face in order gets an equal share of what is left, and each of its
 //! pairs an equal share of that; one unit per piece enclosed, and one per [`A_UNIT`] spans of the
 //! face's edges. A pair that spends its share
-//! or [`PIECES`] pieces is [`Why::Exhausted`]. Each pair has at most one undecided entry.
+//! or [`PIECES`] pieces for each half turn of the longer edge's tangent is
+//! [`Why::Exhausted`]. Each pair has at most one undecided entry.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -109,7 +110,9 @@ use spans::Spans;
 /// An overlap is longer than this many times the distance its edges lie within.
 pub(crate) const LONG: f64 = 10.0;
 
-/// The most piece pairs one pair of edges is cut into.
+/// The most piece pairs one pair of edges is cut into, for each run of the edge of more runs
+/// (its stretches of at most half a turn of tangent, `radial::bends`): a coil's two helices of
+/// hundreds of turns are cut that many times finer than two short edges (row PF3298).
 const PIECES: u32 = 4096;
 
 /// The most times one piece is halved.
@@ -818,6 +821,14 @@ impl Pair<'_, '_> {
             .any(|(i, row)| row.iter().any(|hit| *hit) && self.arm_within(self.a, pa, i))
     }
 
+    /// The most piece pairs this pair's search is cut into: [`PIECES`] for each run of the
+    /// edge of more runs.
+    fn most_pieces(&self) -> u32 {
+        let runs = |e: &Bound<'_>| crate::radial::bends(e.curve, e.lo, e.hi).len() + 1;
+        let runs = runs(self.a).max(runs(self.b));
+        PIECES.saturating_mul(u32::try_from(runs).unwrap_or(u32::MAX))
+    }
+
     /// The crossings of the two pieces, halved until each pair of parts is told.
     fn search(&self, start: &(Piece, Piece), budget: &mut Budget) -> Told {
         let (a, b) = (self.a, self.b);
@@ -825,6 +836,8 @@ impl Pair<'_, '_> {
         let mut open: Option<(Point3, Why)> = None;
         let mut stack = vec![*start];
         let mut used = 0;
+        // Read only once the first PIECES are spent (`Pair::most_pieces`).
+        let mut most = PIECES;
         while let Some((pa, pb)) = stack.pop() {
             if gap(&pa.p, &pb.p) > self.allowed {
                 continue;
@@ -854,7 +867,10 @@ impl Pair<'_, '_> {
             }
             used += 1;
             let middle = |p: &Piece| p.lo + 0.5 * (p.hi - p.lo);
-            if used > PIECES || budget.charge(2).is_err() {
+            if used > most && most == PIECES {
+                most = self.most_pieces();
+            }
+            if used > most || budget.charge(2).is_err() {
                 open = open.or_else(|| Some((a.curve.point(middle(&pa)), Why::Exhausted)));
                 break;
             }

@@ -382,7 +382,7 @@ fn helical_sweeps_are_refused_by_cause() {
         HelixCause::Axis
     );
     assert_eq!(
-        go(z(), helix(8.0, 201.0, &[])).unwrap_err(),
+        go(z(), helix(8.0, scx_paths::MAX_TURNS + 1.0, &[])).unwrap_err(),
         HelixCause::Motion
     );
     assert_eq!(

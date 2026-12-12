@@ -102,8 +102,10 @@ use crate::gaps::{Found, reach_mm};
 mod kinked;
 mod sections;
 
-/// The most pieces one edge's certificate is cut into; past it the edge is
-/// [`Why::Exhausted`].
+/// The most pieces each run of one edge's certificate (the stretch between two kinks or
+/// bends, [`bends`]) is cut into, in all over the edge; past it the edge is
+/// [`Why::Exhausted`]. Per run, so a coil's edge of hundreds of turns, cut every half turn of
+/// its tangent, gets the pieces a short one gets for each half turn (row PF3298).
 pub(crate) const MAX_PIECES: usize = 4096;
 
 /// The narrowest piece, relative to the interval: past it a piece is not halved.
@@ -325,6 +327,7 @@ impl<'a> Edgewise<'a> {
                 stack.push((a, a, ask.clone(), 0));
             }
         }
+        let most = MAX_PIECES.saturating_mul(ends.len().saturating_sub(1).max(1));
         let mut pieces = 0usize;
         // Per pair, the stretches from each end that its first-order term proves (see
         // [`Edgewise::tie_stretch`]), found when the pair first fails a piece.
@@ -337,7 +340,7 @@ impl<'a> Edgewise<'a> {
                 continue;
             }
             pieces += 1;
-            if pieces > MAX_PIECES {
+            if pieces > most {
                 return open(a, b, Why::Exhausted);
             }
             let at = match self.enclose(a, b, &todo, budget) {
@@ -836,7 +839,7 @@ fn kinks(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
 ///
 /// The cuts only seed the certificate's pieces: every piece is still proved on its own, so a
 /// loose bound costs pieces, never soundness.
-fn bends(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
+pub(crate) fn bends(curve: &Curve, lo: f64, hi: f64) -> Vec<f64> {
     match curve {
         Curve::Circle(_) => {
             let n = ((hi - lo) / RUN_TURN).ceil();
