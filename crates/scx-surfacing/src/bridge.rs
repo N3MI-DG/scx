@@ -21,7 +21,7 @@
 //! | `bridge::support_faces` (a face per edge) | [`scx_make::section_frames`]'s one support face bounding every chain edge (partial: a chain along several faces is Open) |
 //! | `bridge::blend_between` | [`blend_between`] and [`stitch_blend`] |
 //! | `bridge::bridge_round` (closed) | [`scx_make::section_blend_closed`]: the periodic cubic along closed chains (#3458) |
-//! | `bridge::boundary_gap` | [`Between::through`]: the certified miss of the stations, not the pin's sampled distance to the chain (partial) |
+//! | `bridge::boundary_gap` | [`boundary_gap`]: the certified distance from the chains to the sheet's open edges, not the pin's 257 samples; [`blend_between`] refines its stations until it is within the zone and [`stitch_blend`] sews within it (row PF3068) |
 //! | `boundary::boundary_patch`, `check_input`, `boundary_length` | [`boundary_patch`] (whole) |
 //! | `loft_blend::loft_blend` | [`loft_blend`] over [`scx_make::section_blend`] (replaced by scx design: interior sections are interpolated by the skin, not given finite-difference rows) |
 //! | `loft_blend::section_frames` | [`scx_make::section_frames`] (duplicate) |
@@ -50,13 +50,14 @@ use scx_make::{
 use scx_num::cert::Basis;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::fit::{End, Param, interpolate, parameters};
 use scx_nurbs_surface::NurbsSurface;
 use scx_planar::{CurveRegionsError, region_of_curves};
-use scx_stitch::{StitchError, Want, stitch};
-use scx_surface::partials_flat;
+use scx_stitch::{StitchError, Want, gather, open_edges, sew_within, stitch};
+use scx_surface::{Aim, Bracket, GapError, curve_curve_gap, partials_flat};
 
 /// The most stations a boundary of a patch may carry (the pin's `MAX_SAMPLES`).
 pub const MAX_SAMPLES: usize = 512;
@@ -175,6 +176,8 @@ pub enum BridgeError {
     Make(MakeError),
     /// The stitch was refused.
     Stitch(StitchError),
+    /// A distance between the blend's boundary and its chain could not be bounded.
+    Gap(GapError),
     /// A curve fit through points failed.
     Fit(scx_nurbs::fit::FitError),
 }
@@ -202,6 +205,7 @@ impl BridgeError {
             Self::Patch(e) => e.kind(),
             Self::Make(e) => e.kind(),
             Self::Stitch(e) => e.kind(),
+            Self::Gap(e) => e.kind(),
             Self::Fit(e) => e.kind(),
             Self::Region(e) => e.kind(),
             _ => ErrorKind::Refused,
@@ -289,6 +293,7 @@ impl fmt::Display for BridgeError {
             Self::Patch(e) => write!(f, "the patch: {e}"),
             Self::Make(e) => write!(f, "the sheet: {e}"),
             Self::Stitch(e) => write!(f, "the stitch: {e}"),
+            Self::Gap(e) => write!(f, "the blend's boundary gap: {e}"),
             Self::Fit(e) => write!(f, "the fit: {e}"),
         }
     }
@@ -497,6 +502,12 @@ pub struct Between {
     pub blend: Bridged,
     /// Whether the chains are closed.
     pub closed: bool,
+    /// The stations the blend took along the chains: the caller's count, or more where the
+    /// blend's boundaries strayed past the zone from the chains between them.
+    pub stations: usize,
+    /// How far the sheet's open edges stray from the chains ([`boundary_gap`], certified);
+    /// `None` where no sheet was made.
+    pub gap: Option<Bracket>,
 }
 
 fn middle(frames: &[SectionFrame], closed: bool) -> Option<Point3> {
@@ -647,10 +658,19 @@ fn pair(
 /// The stations are even in arc length along each chain; a closed chain's seam and pairing
 /// are chosen among them (the pin refines the start continuously between stations).
 ///
+/// The blend passes through its stations only, so between them its boundaries stray from a
+/// curved chain (a rim of radius 25 at the pin's 41 stations by 2 to 5 zones). Where the
+/// certified gap ([`boundary_gap`]) is past the document's zone, the stations are refined
+/// before the blend is given back (as a tessellation refines to its stated bound): their
+/// spacing is divided by the fourth root of the gap over the zone, rounded up, since a
+/// cubic fit through even stations strays as the fourth power of their spacing; each step is
+/// decided by the certified gap of the blend it read, up to [`BETWEEN_STATIONS`]'s most (row
+/// PF3068). The pin keeps its count and sews within the gap it samples.
+///
 /// # Errors
 ///
 /// [`BridgeError`]: the stations count, `align` and `seam`, chains of different closure, the
-/// chains' frames, the blend's and the sheet's refusals.
+/// chains' frames, the blend's and the sheet's refusals, and [`boundary_gap`]'s.
 pub fn blend_between(
     a: &ChainSide<'_>,
     b: &ChainSide<'_>,
@@ -666,6 +686,41 @@ pub fn blend_between(
             return Err(BridgeError::AlignSeam);
         }
     }
+    let zone = cx.doc.resolution().zone().mm();
+    let most = *BETWEEN_STATIONS.end();
+    let mut stations = samples;
+    loop {
+        let mut between = blend_at(a, b, crown, stations, cx)?;
+        let Ok(made) = &between.blend.made else {
+            return Ok(between);
+        };
+        let gap = boundary_gap(a, b, &made.body, cx)?;
+        between.gap = Some(gap);
+        // decided within the zone, or not decided past it (within `NEAR` of it), or no more
+        // stations to take
+        if gap.exceeds(zone) != Some(true) || stations >= most {
+            return Ok(between);
+        }
+        // perf: a blend refined past its stations is built and its gap read again
+        // the spacing over the fourth root of how far past the zone the gap is at least (and
+        // at least halved): the stations stay where they were, more between them
+        let split = scx_num::fmath::powf(gap.lower() / zone, 0.25)
+            .ceil()
+            .max(2.0);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let split = split.min(most as f64) as usize;
+        stations = ((stations - 1) * split + 1).min(most);
+    }
+}
+
+/// [`blend_between`] at `samples` stations, its input checked.
+fn blend_at(
+    a: &ChainSide<'_>,
+    b: &ChainSide<'_>,
+    crown: [f64; 2],
+    samples: usize,
+    cx: &mut Cx<'_>,
+) -> Result<Between, BridgeError> {
     // the chains' own points, for their closure and middles: the leave directions need them
     // before the frames can be read
     let (pa, closed_a) = chain_points(a.body, a.chain, samples)?;
@@ -718,6 +773,8 @@ pub fn blend_between(
     Ok(Between {
         blend: sheet(blended, cx),
         closed,
+        stations: samples,
+        gap: None,
     })
 }
 
@@ -771,22 +828,101 @@ fn chain_points(
 }
 
 /// The blend sewn to the two bodies it leaves, where their edges meet its boundaries (the
-/// pin's `stitch` option of `blend_between`): [`scx_stitch::stitch`] of `[a, b, blend]` as
-/// sheets. The pin sews within the blend's sampled gap; here the edges meet within the zone,
-/// which the blend's boundary does to its [`Bridged::through`].
+/// pin's `stitch` option of `blend_between`): the three gathered ([`scx_stitch::gather`]) and
+/// sewn ([`scx_stitch::sew_within`]) within the blend's certified boundary gap to its chains
+/// ([`Between::gap`]), as the pin sews within its `boundary_gap`. The blend passes through its
+/// stations only, so its boundaries stray from a curved chain between them, by no more than
+/// the zone once [`blend_between`] has refined them (up to its most stations); the sew is given
+/// what they stray, so a real gap between the bodies is still left open. `want`
+/// [`Want::Solid`] closes the three into a solid (two cylinders less their facing caps and the
+/// blend between their rims).
 ///
 /// # Errors
 ///
-/// [`BridgeError::Stitch`].
+/// [`BridgeError::Make`] where `between` has no sheet; [`BridgeError::Stitch`].
 pub fn stitch_blend(
-    a: &Brep,
-    b: &Brep,
-    blend: &Brep,
+    a: &ChainSide<'_>,
+    b: &ChainSide<'_>,
+    between: &Between,
+    want: Want,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, BridgeError> {
-    stitch(&[a, b, blend], Want::Sheets, cx)
+    let blend = &between
+        .blend
+        .made
+        .as_ref()
+        .map_err(|e| BridgeError::Make(e.clone()))?
+        .body;
+    let gap = match between.gap {
+        Some(gap) => gap,
+        None => boundary_gap(a, b, blend, cx)?,
+    }
+    .upper();
+    // the pin's own allowance over its gap (`gap * 1.05 + 1e-9`, bridge.rs `blend_between`):
+    // the sew proves each pair it joins within it, so a pair a little past the one-sided gap
+    // read here still joins
+    let reach = Length::from_mm(gap * 1.05 + 1e-9);
+    let gathered = gather(&[a.body, b.body, blend], cx).map_err(BridgeError::Stitch)?;
+    sew_within(&gathered.body, reach, want, cx)
         .map(|s| s.done.body)
         .map_err(BridgeError::Stitch)
+}
+
+/// How far the blend sheet's open edges stray from the two chains it was built on (the pin's
+/// `boundary_gap`, there sampled at 257 points of each boundary row): for each chain edge,
+/// the certified one-sided distance from it to the nearest of the sheet's open edges
+/// ([`scx_surface::curve_curve_gap`]), and for a chain of one edge the other way too; the
+/// largest of these, as a bracket. Each distance is searched until it is decided against the
+/// document's zone ([`Aim::near`]): a bracket wholly within the zone, or wholly past it.
+///
+/// # Errors
+///
+/// [`BridgeError::Coincide`] for a chain edge that is not a curve or a sheet with no open
+/// edge; [`BridgeError::Gap`] when a distance cannot be bounded.
+pub fn boundary_gap(
+    a: &ChainSide<'_>,
+    b: &ChainSide<'_>,
+    blend: &Brep,
+    cx: &mut Cx<'_>,
+) -> Result<Bracket, BridgeError> {
+    let curve_of = |body: &Brep, e: EdgeId| -> Option<(Curve, Extent1d)> {
+        match body.edge(e)?.shape() {
+            EdgeShape::Curve { curve, interval } => Some((curve.clone(), *interval)),
+            EdgeShape::Collapsed => None,
+        }
+    };
+    let rows: Vec<(Curve, Extent1d)> = open_edges(blend)
+        .into_iter()
+        .filter_map(|e| curve_of(blend, e))
+        .collect();
+    if rows.is_empty() {
+        return Err(BridgeError::Coincide);
+    }
+    let aim = Aim::near(cx.doc.resolution().zone().mm());
+    let mut budget = cx.budget();
+    // the largest over the chain edges of the distance to the nearest row: each edge's
+    // nearest lies between the least lower and the least upper bound over the rows
+    let mut worst = [0.0_f64; 2];
+    for side in [a, b] {
+        let single = side.chain.len() == 1;
+        for &e in side.chain {
+            let (c, over) = curve_of(side.body, e).ok_or(BridgeError::Coincide)?;
+            let mut nearest = [f64::INFINITY; 2];
+            for (r, r_over) in &rows {
+                let to = curve_curve_gap(&c, &over, r, r_over, aim, &mut budget, cx.stop)
+                    .map_err(BridgeError::Gap)?;
+                let mut gap = [to.lower(), to.upper()];
+                if single && gap[0] < nearest[1] {
+                    let from = curve_curve_gap(r, r_over, &c, &over, aim, &mut budget, cx.stop)
+                        .map_err(BridgeError::Gap)?;
+                    gap = [gap[0].max(from.lower()), gap[1].max(from.upper())];
+                }
+                nearest = [nearest[0].min(gap[0]), nearest[1].min(gap[1])];
+            }
+            worst = [worst[0].max(nearest[0]), worst[1].max(nearest[1])];
+        }
+    }
+    Bracket::new(worst[0], worst[1]).ok_or(BridgeError::Coincide)
 }
 
 /// Where a curve of a boundary surface comes from.

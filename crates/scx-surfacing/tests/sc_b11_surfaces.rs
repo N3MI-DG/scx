@@ -559,6 +559,12 @@ fn a_blend_between_offset_tubes_reads_stations_on_the_walls_seams() {
         )
         .unwrap_or_else(|e| panic!("{order:?}: {e:?}"));
         assert!(out.closed, "{order:?}");
+        // the rims stray past the zone between 41 stations; the blend refines them until its
+        // certified boundary gap is within the zone (row PF3068)
+        let zone = doc().resolution().zone().mm();
+        let gap = out.gap.unwrap().upper();
+        assert!(gap <= zone, "{order:?}: gap {gap} past the zone {zone}");
+        assert!(out.stations > 41, "{order:?}: {} stations", out.stations);
         for i in 0..=40 {
             let w = f64::from(i) / 40.0;
             let (q0, q1) = (at(&out.blend, 0.0, w), at(&out.blend, 1.0, w));
