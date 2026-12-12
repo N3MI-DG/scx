@@ -7160,7 +7160,10 @@ mod tests {
                 assert!(matches!(got, Ok(Outcome::Clean)), "{off} a off: {got:?}");
             } else {
                 assert!(pp.upper > a, "{off} a off: upper {}", pp.upper);
-                assert!(pair.futile(&items, &pp), "{off} a off: set aside");
+                assert!(
+                    pair.futile(&items, &pp, &mut budget, &stop),
+                    "{off} a off: set aside"
+                );
             }
         }
     }
