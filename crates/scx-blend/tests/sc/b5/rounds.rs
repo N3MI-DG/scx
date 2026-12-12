@@ -872,15 +872,31 @@ fn an_acute_far_mitre_behind_a_swept_turn_is_read_signed() {
 /// conics, with a disk notch 0.5 deep in its top: the disk of radius `rho` about (0, 0.6), cut
 /// by `y >= back` so that its back is a chord 0.12 wide; and the picks of the rim's four
 /// quarters, the notch's back, its two arc sides on the top and, with `uprights`, the notch's
-/// two outer upright edges, where its wall leaves the pin's.
-fn disk_notched(back: f64, uprights: bool) -> (Brep, Vec<Point3>) {
+/// two outer upright edges, where its wall leaves the pin's. With `turned` the quarters are
+/// turned 45 degrees about the axis, so that no seam vertex of the wall lies under the notch
+/// (the quarter about +y runs whole along the notch's floor) and the rim has five arcs.
+fn disk_notched(back: f64, uprights: bool, turned: bool) -> (Brep, Vec<Point3>) {
     let (a, h, c) = (0.5f64, 10.0f64, 0.6f64);
-    let ends = [(a, 0.0), (0.0, a), (-a, 0.0), (0.0, -a)];
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let ends = if turned {
+        [
+            (a * s, a * s),
+            (-a * s, a * s),
+            (-a * s, -a * s),
+            (a * s, -a * s),
+        ]
+    } else {
+        [(a, 0.0), (0.0, a), (-a, 0.0), (0.0, -a)]
+    };
     let quarters = (0..4)
         .map(|i| {
             let (p, q) = (ends[i], ends[(i + 1) % 4]);
-            // the quarter's apex, its bounding box's corner
-            let apex = if p.1 == 0.0 { (p.0, q.1) } else { (q.0, p.1) };
+            // the quarter's apex, where its end tangents meet
+            let apex = match (turned, p.1 == 0.0) {
+                (true, _) => [(0.0, a / s), (-a / s, 0.0), (0.0, -a / s), (a / s, 0.0)][i],
+                (false, true) => (p.0, q.1),
+                (false, false) => (q.0, p.1),
+            };
             Segment::conic(
                 p2(p.0, p.1),
                 p2(apex.0, apex.1),
@@ -900,16 +916,21 @@ fn disk_notched(back: f64, uprights: bool) -> (Brep, Vec<Point3>) {
     let t0 = fmath::asin(0.06 / rho);
     let t1 = fmath::asin((a * a - rim * rim).sqrt() / rho);
     let t = (t0 + t1) / 2.0;
-    let s = core::f64::consts::FRAC_1_SQRT_2;
-    let mut picks = vec![
-        p3(a * s, a * s, h),
-        p3(-a * s, a * s, h),
-        p3(-a * s, -a * s, h),
-        p3(a * s, -a * s, h),
+    let on_rim = |deg: f64| {
+        let r = deg.to_radians();
+        p3(a * fmath::cos(r), a * fmath::sin(r), h)
+    };
+    let rims: &[f64] = if turned {
+        &[60.0, 120.0, 180.0, 270.0, 0.0]
+    } else {
+        &[45.0, 135.0, 225.0, 315.0]
+    };
+    let mut picks: Vec<Point3> = rims.iter().map(|&d| on_rim(d)).collect();
+    picks.extend([
         p3(0.0, back, h),
         p3(-rho * fmath::sin(t), c - rho * fmath::cos(t), h),
         p3(rho * fmath::sin(t), c - rho * fmath::cos(t), h),
-    ];
+    ]);
     if uprights {
         let x = (a * a - rim * rim).sqrt();
         picks.extend([p3(x, rim, h - 0.25), p3(-x, rim, h - 0.25)]);
@@ -919,8 +940,8 @@ fn disk_notched(back: f64, uprights: bool) -> (Brep, Vec<Point3>) {
 
 /// The disk-notched pin with the notch's two outer upright edges rounded too, every edge 0.05
 /// (row `PF3369`): each upright round runs out on the notch's floor, its rail on the pin's
-/// wall still on that face, and the two ends lie apart on the floor (no edge of it joins
-/// their vertices), so each is capped on the floor's plane as a lone run-out; three rounds
+/// wall still on that face, and the two ends lie apart on the floor (their sections there
+/// are proved apart), so each is capped on the floor's plane as a lone run-out; three rounds
 /// meet at each corner where the arc side reaches the rim, closed by a sphere. Main took the
 /// two run-outs for the meeting ends of row `PF978` and refused the crease trim
 /// (`Unrolled { End, Corner }`) under Auto and the mitre alike. Mitred, the body is the pin's
@@ -938,7 +959,7 @@ fn a_disk_notch_with_its_upright_edges_rounded_builds_as_the_pin() {
         (0.47, 0.001_715_871_508),
     ] {
         let what = format!("back {back}");
-        let (p, picks) = disk_notched(back, true);
+        let (p, picks) = disk_notched(back, true, false);
         let mitred = crate::sc::b4::fillet_turn(&p, &picks, 0.05, TurnChoice::Mitre).unwrap();
         full_clean(&mitred, &what);
         assert_eq!(mitred.faces().count(), 19, "{what}");
@@ -948,5 +969,37 @@ fn a_disk_notch_with_its_upright_edges_rounded_builds_as_the_pin() {
         let swept = back < 0.46;
         assert_eq!(auto.faces().count(), if swept { 21 } else { 19 }, "{what}");
         super::close(vol(&p) - vol(&auto), pin, 3e-5, &what);
+    }
+}
+
+/// Row `PF3369`: the same pin with its quarters turned 45 degrees, so that the quarter about +y
+/// runs whole along the notch's floor (no seam vertex there, one edge of the floor's boundary
+/// between the two upright rounds' run-out vertices). The two run-outs are apart all the same
+/// (rounds of 0.05 about 0.2 apart on the floor), which is what decides it, not how the floor's
+/// boundary is cut into edges: each is capped on the floor's plane as a lone run-out and the
+/// body is the unturned one's. Main took the two for row `PF978`'s meeting ends and refused
+/// (`Unrolled { End { chain 4 }, Crowded }`). The pin builds it (22 faces) with the unturned
+/// pin's removed volume; scx's bodies have the unturned ones' volumes (within 1e-12 as
+/// measured), mitred and Auto.
+#[test]
+fn the_disk_notch_on_a_turned_pin_builds_as_the_unturned_one() {
+    for (back, pin) in [
+        (0.43, 0.001_800_278_278),
+        (0.445, 0.001_767_520_215),
+        (0.47, 0.001_715_871_508),
+    ] {
+        let what = format!("back {back}");
+        let (p, picks) = disk_notched(back, true, true);
+        let (q, unturned) = disk_notched(back, true, false);
+        let mitred = crate::sc::b4::fillet_turn(&p, &picks, 0.05, TurnChoice::Mitre).unwrap();
+        full_clean(&mitred, &what);
+        super::close(vol(&p) - vol(&mitred), pin, 1e-6, &what);
+        let flat = crate::sc::b4::fillet_turn(&q, &unturned, 0.05, TurnChoice::Mitre).unwrap();
+        close_abs(vol(&mitred), vol(&flat), 1e-9, &what);
+        let auto = fillet(&p, &picks, 0.05).unwrap();
+        full_clean(&auto, &what);
+        super::close(vol(&p) - vol(&auto), pin, 3e-5, &what);
+        let flat = fillet(&q, &unturned, 0.05).unwrap();
+        close_abs(vol(&auto), vol(&flat), 1e-9, &what);
     }
 }
