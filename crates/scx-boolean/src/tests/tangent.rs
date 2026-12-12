@@ -417,3 +417,38 @@ fn a_rod_turned_a_hair_about_a_cone_ruling_still_unites_at_one_edge() {
         }
     }
 }
+
+#[test]
+fn a_rod_turned_about_a_cone_ruling_through_both_ends_unites_either_way() {
+    // PF3390 (cross-review-1): turned by 5e-6 or 6e-6 either way, the rest of the pair's
+    // quartic stands up to 8.2e-6 off the ruling at the cone's base (radius 4) and 5.3e-6 at
+    // its top (radius 1), inside the tolerance: the pair touches along the ruling. The rims'
+    // vertices merge midway between the ruling's and the rest's feet, so the cone's face,
+    // cut along the ruling, covers its top end twice over about 3e-6 mm of it and its base
+    // end not at all. The face check held the base rim to the top's width in `u`, four times
+    // as long there (a zone past), and refused the union's draft (`Defect(Build)`) wherever
+    // the top's width was the wider; the pin builds all four, valid.
+    let doc = Document::default();
+    let vcone = 42.0 * PI;
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    for (from, len) in [(-2.0, 10.0), (-1.0, 9.0)] {
+        for w in [-6e-6, -5e-6, 5e-6, 6e-6] {
+            let rod = rod_turned_on_a_cone_ruling(from, len, w, doc);
+            let vrod = len * PI;
+            let want = [
+                built(vcone + vrod, 1),
+                built(vcone, 0),
+                built(0.0, 0),
+                built(vrod, 0),
+            ];
+            case(&format!("rod {len} turned {w:e}"), &cone, &rod, want, doc);
+            let body = result(&cone, &rod, UNION, doc);
+            let mut scratch = scx_brep::op::Scratch::new();
+            let (stop, settings) = (scx_num::budget::Stop::new(), scx_brep::op::Settings::new());
+            let mut cx =
+                scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &scx_brep::op::NoTrace);
+            let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(found.list.is_empty(), "{len} {w:e}: {found:?}");
+        }
+    }
+}

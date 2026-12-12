@@ -95575,3 +95575,62 @@ Cost (instructions:u, one pinned core): the pin's op alone, union w 3e-6: 407.6 
 retries: none. slow-downs: none known (the rest's cuts are the old `rest_inside`'s; `reach` is
 a few multiplies per span); not measured op-only. sampled: none. pin-shape: none. solidcore
 bugs: `cone-ruling-turned-rod-loses-rod`.
+
+## PF3390 slice 1 fix (cone-cross-2) as built (12-06): the face check holds each row to its own stretch
+
+Reviewer finding (cross-review-1, FIX 1): PF3335's cone and `rod_turned_on_a_cone_ruling(-2, 10,
+w)` / `(-1, 9, w)` at w -5e-6, -5.5e-6, -6e-6: the union refused `Defect(Build)` on slice 1,
+where main built it (52 pi / 51 pi). The band is w -4.8e-6 to -6e-6; w -4.5e-6 and every
+positive w built.
+
+**Cause.** Not the shared-generator reading. Slice 1 reads the pair `Near` there (the rest's
+chord 8.17e-6 at the cone's base, radius 4, and 5.28e-6 at its top, radius 1, against a slack
+of 1.0e-5), and it reads +w the same, mirror for mirror. The cap pairs see both feet; their
+crossings with the rims merge, each rim's vertex midway between the ruling's foot and the
+rest's (half the chord off the ruling, within the tolerance). The cone's face, cut along the
+ruling, then covers its top end twice over 4.67e-7 of a turn (2.9e-6 mm at radius 1, 0.29
+zones) and its base end not at all (its rim stops 1.8e-7 of a turn short of the ruling).
+The draft's face check (`scx_brep::check::geometry::one_place`, run by `finish_unoriented`
+in `pinch::nest`) took the widest stretch's width in `u` and held every sample whose `u` fell
+in it to that width, in whatever row: the base rim's first sample, four times the radius,
+stood 1.06e-5 from the place that width back, past the 1e-5 zone: `FaceWraps` on face 0, the
+draft refused. At -4.5e-6 the same reading gave 0.95 zones (built); +w built at every turn
+(not traced which samples its reading held).
+
+**Fixed.** `one_place` holds each row to its own stretch: `overlaps` (the old
+`widest_overlap`'s walk) keeps the longest stretch at every row it reads (each gap's ends and
+the crossings inside it), and each read's far end and each sample of that row inside it must
+stand within the zone of the place its own width back. A row the face covers once holds
+nothing. Never laxer than before where it matters: a row's own stretch is never wider than
+the widest, and every row with a stretch is now read (before, only the widest row's end and
+the samples inside its `u`), so a real double cover at any row is caught. The cone/rod and
+cap pairs already agreed (the merged vertices are within the tolerance of every face); no
+change to `generator::shared`.
+
+Sweep (cross-review-1's boolean sweep, both rulings (mid, seam), positions (1.5, 3), (-2,
+10), (0.2, 2), (4, 1.5), w +-1e-7 .. 1e-5 (26 values incl. +-4.8e-6, 5.5e-6, 6e-6, 6.2e-6),
+U, A-B, I, B-A + Full, 832 results): main (9cc0b689bb) 760 built / 72
+refused, branch 760 / 72, built -> refused 0, refused -> built 0; volumes right in every built
+result on both; Full findings 124 -> 36, undecided 166 -> 46 (every change a main finding gone:
+`EdgesWithinCoincidence` on the mid ruling's U and B-A at lengths 3, 2, 1.5, w +-2e-6 .. 7e-6,
+slice 1's reading); no finding new. The 72 refusals are the seam ruling's `Defect(Loops)` at w
++-6.2e-6 .. 1e-5 (PF3430, on main too); the 36 findings left are the seam ruling's too.
+
+Tests: `scx-brep` `check::geometry::tests::a_cone_cut_along_a_ruling_is_held_row_by_row` (the
+union's face's ring, the feet 1.8e-7 / 4.7e-7 of a turn: no wrap; feet a zone at both ends
+within / past: no wrap / wrap). `scx-boolean`
+`tests::tangent::a_rod_turned_about_a_cone_ruling_through_both_ends_unites_either_way` (w
++-5e-6, +-6e-6, rods (-2, 10) and (-1, 9): all four volumes, the union Full clean). Removed:
+none.
+
+Cost (instructions:u, one pinned core, best of 3, op-only = run with the op less the run
+without; scx in the test profile, debug assertions on; the pin release, one call per process):
+union, rod (-2, 10): w -5e-6: main 3617.4 M (traced), branch 84.2 M (main refused nothing
+here; slice 1 refused), pin 657.3 M. w +5e-6: main 3389.8 M, slice 1 84.544 M, branch 84.542 M
+(the check's row reads: no measurable change), pin 351.4 M. Branch under the pin on both.
+
+retries: none (checked the diff: no fallback; the check reads more rows, decides the same way).
+slow-downs: the face check reads every row's stretch instead of the widest one, only on a face
+whose loops span more than a period and cover a stretch twice (rare: seam-cut faces); one
+sorted list of reads and a binary search per sample there. sampled: none (the check's row reads
+are the same samples as before). pin-shape: none. solidcore bugs: none.
