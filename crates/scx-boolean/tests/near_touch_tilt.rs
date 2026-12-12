@@ -159,3 +159,94 @@ fn two_touching_pins_one_tilted_under_the_resolution_unite_with_a_block() {
         );
     }
 }
+
+/// `op` of `a` and `b`: the body, or the error's name.
+fn op_of(a: &Brep, b: &Brep, op: BooleanOp) -> Result<Brep, String> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(a, b, op, &mut cx)
+        .map(|o| o.body)
+        .map_err(|e| format!("{e:?}"))
+}
+
+/// The pin of [`pin`] at `y = 0.07`, its foot moved `d` along z: the cap's middle stands
+/// about `d` off the face, its rim `d -+ R sin t`.
+fn pin_at(d: f64, t: f64) -> Brep {
+    made::cylinder(
+        &frame([1.5, 0.07, d - H], [0.0, fmath::sin(t), fmath::cos(t)]),
+        Length::from_mm(R),
+        Length::from_mm(H),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// `op` of `a` and `b`, built clean as one solid; its volume.
+fn built(a: &Brep, b: &Brep, op: BooleanOp, what: &str) -> f64 {
+    let body = op_of(a, b, op).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{what}");
+    contract(&body, Contacts::Refused).unwrap_or_else(|e| panic!("{what}: {e}"));
+    volume(&body)
+}
+
+/// PF3261, PF3262: a cap tilted 1e-4 whose rim runs from within the resolution of the face to
+/// past it on one side only (`d` -5e-6: 1.2e-5 under the face at its lowest), or past it by a
+/// sliver narrower than the resolution in the plane (`d` -3e-6: 7e-10 past, folded into the
+/// band). The band about the crossing is one place with the face (the 12-12 ruling, option
+/// C): the union and the subtraction build clean, within the band's area times the
+/// resolution of the volumes the cap meeting the face flush would give (main: `LooseSection`
+/// at -5e-6; the pin's union 16.002155131466786 there). The intersection, a lump under the
+/// resolution, is PF3173's.
+#[test]
+fn a_cap_past_the_tolerance_on_one_side_unites_and_subtracts() {
+    let slack = PI * R * R * 1e-5;
+    let pin_volume = PI * R * R * H;
+    for (d, union_too) in [(-5e-6, true), (-3e-6, false)] {
+        let (a, b) = (block(), pin_at(d, 1e-4));
+        let mut want = vec![
+            ((&a, &b, BooleanOp::Subtract, "block less pin"), 16.0),
+            ((&b, &a, BooleanOp::Subtract, "pin less block"), pin_volume),
+        ];
+        if union_too {
+            want.push((
+                (&a, &b, BooleanOp::Union, "block and pin"),
+                16.0 + pin_volume,
+            ));
+            want.push((
+                (&b, &a, BooleanOp::Union, "pin and block"),
+                16.0 + pin_volume,
+            ));
+        }
+        for ((x, y, op, order), v) in want {
+            let what = format!("d {d:e} {order}");
+            let got = built(x, y, op, &what);
+            assert!((got - v).abs() <= slack, "{what}: volume {got} against {v}");
+        }
+    }
+}
+
+/// Not built yet (PF3261/PF3262's two-sided band): a cap tilted at 0, its rims parting past
+/// the resolution either side of the crossing by under twice it, keeps the plain crossing as
+/// main does: the subtraction and the intersection build clean, the intersection the wedge
+/// over the face, `tan t` times the half disc's first moment less the cap's drop
+/// `H (1 - cos t)` over the half disc.
+#[test]
+fn a_cap_past_the_tolerance_on_both_sides_keeps_the_crossing() {
+    for t in [1.45e-4, 2e-4] {
+        let (a, b) = (block(), pin_at(0.0, t));
+        let (s, c) = fmath::sin_cos(t);
+        let wedge = 2.0 * R * R * R / 3.0 * (s / c) - H * (1.0 - c) * PI * R * R / 2.0;
+        for (x, y, order) in [(&a, &b, "block pin"), (&b, &a, "pin block")] {
+            let what = format!("t {t:e} {order}");
+            let got = built(x, y, BooleanOp::Intersect, &what);
+            assert!(
+                (got - wedge).abs() <= 1e-12,
+                "{what}: {got} against {wedge}"
+            );
+        }
+        let got = built(&a, &b, BooleanOp::Subtract, &format!("t {t:e}"));
+        assert!((got - (16.0 - wedge)).abs() <= 1e-11, "t {t:e}: {got}");
+    }
+}

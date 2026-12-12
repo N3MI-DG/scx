@@ -40,6 +40,8 @@ use super::coaxial::{Revolution, on_axis};
 use super::overlap::{Map1, Span1, rectangles, spans};
 use super::{IntersectionCurve, Overlap};
 
+pub(super) mod planes;
+
 /// The largest sine of the angle two walls cross at for which the band about the crossing
 /// is read as one place: `2 / OBLIQUE`, stage 4's small-angle bar (scx-boolean's
 /// `faceface::OBLIQUE`, 16, about 7 degrees), the coordinator's amended PF670 ruling. The

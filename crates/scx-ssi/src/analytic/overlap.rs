@@ -40,23 +40,62 @@ pub(super) fn planes(
     be: &Extent2d,
     tol: f64,
 ) -> Option<Overlap> {
-    let uv_on = |k: &Plane, q: Point3| {
-        let f = k.frame();
-        let d = q - f.origin();
-        Point2::new(d.dot(*f.x()), d.dot(*f.y()))
-    };
-    let start: Vec<Point2> = corners(be).iter().map(|&p| uv_on(a, b.point(p))).collect();
+    let start = carried(a, b, be);
     // The exact overlap first; failing it, a touch within the tolerance.
     let poly = [0.0, tol]
         .into_iter()
         .map(|slack| clip(&start, ae, slack))
         .find(|p| !p.is_empty())?;
+    Some(on_both(a, ae, b, be, &poly))
+}
+
+/// The exact overlap of two planes' rectangles as a polygon in `a`'s uv, `b`'s rectangle
+/// carried in and cut to `ae` with no slack: empty where they share no region. The shallow
+/// crossing's band reads the gap over it ([`super::band::planes`]).
+pub(super) fn plane_polygon(a: &Plane, ae: &Extent2d, b: &Plane, be: &Extent2d) -> Vec<Point2> {
+    clip(&carried(a, b, be), ae, 0.0)
+}
+
+/// Whether `b`'s rectangle `be`, carried into `a`'s uv, lies wholly inside `ae`: a face held
+/// inside the other's extent (a cap on a face), where a shallow crossing's band is bounded by
+/// the one face's rim alone.
+pub(super) fn plane_within(a: &Plane, ae: &Extent2d, b: &Plane, be: &Extent2d) -> bool {
+    carried(a, b, be).iter().all(|&p| ae.contains_point(p, 0.0))
+}
+
+/// `poly`, a polygon of [`plane_polygon`]'s, as the overlap piece: each vertex clamped into
+/// `ae`, and its point carried onto `b`'s uv and clamped into `be`.
+pub(super) fn on_both(
+    a: &Plane,
+    ae: &Extent2d,
+    b: &Plane,
+    be: &Extent2d,
+    poly: &[Point2],
+) -> Overlap {
     let on_a: Vec<Point2> = dedup(poly.iter().map(|&p| clamp(p, ae)).collect());
     let on_b = on_a
         .iter()
         .map(|&p| clamp(uv_on(b, a.point(p)), be))
         .collect();
-    Some(Overlap { on_a, on_b })
+    Overlap { on_a, on_b }
+}
+
+/// The convex polygon `poly` cut to `g u + h v + c <= 0`, an affine function of uv (a
+/// half-plane): the shallow crossing's band is the polygon between two of them.
+pub(super) fn half_plane(poly: &[Point2], [g, h, c]: [f64; 3]) -> Vec<Point2> {
+    half(poly, |p| g * p.x + h * p.y + c)
+}
+
+/// `q`'s coordinates in `k`'s uv (the foot of `q` on `k`).
+fn uv_on(k: &Plane, q: Point3) -> Point2 {
+    let f = k.frame();
+    let d = q - f.origin();
+    Point2::new(d.dot(*f.x()), d.dot(*f.y()))
+}
+
+/// `b`'s rectangle `be` carried into `a`'s uv, its corners in turn.
+fn carried(a: &Plane, b: &Plane, be: &Extent2d) -> Vec<Point2> {
+    corners(be).iter().map(|&p| uv_on(a, b.point(p))).collect()
 }
 
 /// The overlap of two patches of one NURBS net, over `ae` and `be` (row PF935): the rectangles

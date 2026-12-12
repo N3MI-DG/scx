@@ -170,11 +170,12 @@ pub(super) fn section(
     }
     let mut found = Found::default();
     let solved = match s {
-        Surface::Plane(k) => match plane_plane(k, se, plane, pe, tol, &mut found) {
+        Surface::Plane(k) => match plane_plane(s, k, se, plane, pe, tol, &clip, &mut found) {
             Some(PlanePlane::Coincident(o)) => {
                 // The surface is first here; plane-first swaps it back.
                 return Closed::Solved(Intersection::Coincident(vec![o]));
             }
+            Some(PlanePlane::Banded(answer)) => return answer,
             Some(PlanePlane::Other) => Some(()),
             None => None,
         },
@@ -261,16 +262,24 @@ fn apart(d: f64, nz: f64, s: f64, rims: [(f64, f64); 2], tol: f64) -> bool {
 
 enum PlanePlane {
     Coincident(super::Overlap),
+    /// The band about a shallow crossing ([`super::band::planes`]).
+    Banded(Closed<Intersection>),
     Other,
 }
 
 /// Two planes: a line, coincident over an overlap, or apart.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pair, the tolerance and the clip"
+)]
 fn plane_plane(
+    s: &Surface,
     k: &Plane,
     se: &Extent2d,
     plane: &Plane,
     pe: &Extent2d,
     tol: f64,
+    clip: &Clip<'_>,
     found: &mut Found,
 ) -> Option<PlanePlane> {
     let (fs, fp) = (k.frame(), plane.frame());
@@ -300,6 +309,11 @@ fn plane_plane(
     }
     if fc.iter().all(|&x| x >= tol) || fc.iter().all(|&x| x <= -tol) {
         return Some(PlanePlane::Other);
+    }
+    // Under the small-angle bar, where the exact route cannot decide a side of the crossing,
+    // the band about it is one place (PF3261, PF3262; [`super::band::planes`]).
+    if let Some(answer) = super::band::planes::planes(s, (k, se), (plane, pe), tol, clip) {
+        return Some(PlanePlane::Banded(answer));
     }
     let m = se.mid();
     let fm = f(m.x, m.y);

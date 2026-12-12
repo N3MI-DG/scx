@@ -4946,16 +4946,29 @@ fn pairs(
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };
         // Two cylinders answered partly coincident: the closed form's bands (PF670), whose
         // rulings' ends [`edge_end`] takes from the band.
+        // Two planes likewise (PF3261, PF3262): the band about their shallow crossing.
+        let planes = matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_)));
         let banded = !found_here.coincident.is_empty()
-            && matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_)));
+            && (planes || matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_))));
         // The ends of the bands' rulings (a band's ruling: a line the closed form placed off
         // both walls), from which [`edge_end`] takes the stretch of a rim inside a band.
-        let rulings: Vec<Point3> = found_here
+        let mut rulings: Vec<Point3> = found_here
             .curves
             .iter()
             .filter(|(c, _)| banded && is_ruling(c))
             .flat_map(|(c, _)| [c.curve.point(c.span.min()), c.curve.point(c.span.max())])
             .collect();
+        // A plane band's ruling ends on its faces' rims, not at their boxes' edges (a wall's
+        // ruling runs the wall's whole box, a cap's band-end line crosses its rim inside the
+        // box): where each rim crosses the ruling.
+        // perf: one closed-form curve-plane crossing per rim edge per band-end line.
+        let mut band_rims: Vec<Point3> = Vec::new();
+        if banded && planes {
+            for (c, _) in found_here.curves.iter().filter(|(c, _)| is_ruling(c)) {
+                band_rims.extend(plane_rulings([face_a, face_b], c, res, budget, stop)?);
+            }
+            rulings.extend(band_rims.iter().copied());
+        }
         let shared: Vec<SharedRegion> = found_here
             .coincident
             .into_iter()
@@ -5016,6 +5029,38 @@ fn pairs(
                 near.push(i);
                 added.push(p);
             }
+        }
+        // A plane band's rims enter it where they cross a band-end line, at no contact of
+        // stage 2's (inside the band the rim crosses the other face at no determined place,
+        // [`analytic::in_band`]): each crossing is a merged point of its own, as an open end
+        // on a rim is ([`edge_end`]), so the band-end line is cut there (PF3261, PF3262).
+        for &q in &band_rims {
+            let points = [found.points.as_slice(), added.as_slice()];
+            if near
+                .iter()
+                .any(|&i| merged(points, i).is_some_and(|m| m.at.distance(q) <= reach + m.gap))
+            {
+                continue;
+            }
+            let Some(end) = edge_end(
+                ops,
+                &ix,
+                points,
+                &of,
+                (q, Some(&rulings), 0.0),
+                worst,
+                budget,
+                stop,
+            )?
+            else {
+                continue;
+            };
+            beside.extend(end.spans.iter().copied());
+            let i = found.points.len() + added.len();
+            ix.add(i, &end.point);
+            near.push(i);
+            added.push(end.point.clone());
+            made.push(end);
         }
         for (((((c, closed), given), sampled), stated), defs) in found_here
             .curves
@@ -7791,6 +7836,68 @@ fn mouth_ends(
                     spans: Vec::new(),
                 },
             ));
+        }
+    }
+    Ok(out)
+}
+
+/// Where the rims of two plane faces cross `c`, a band-end line of the band about their
+/// shallow crossing (PF3261, PF3262): each rim edge against the plane through the line square
+/// to its face, in closed form (the line stands within its `near` of each face, so the
+/// crossing is the rim's point under the line).
+///
+/// # Errors
+///
+/// The crossing's own, as [`BooleanError::of_surface`] reads them.
+fn plane_rulings(
+    faces: [Face<'_>; 2],
+    c: &IntersectionCurve,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, BooleanError> {
+    let Curve::Line(line) = &c.curve else {
+        return Ok(Vec::new());
+    };
+    let (o, d) = (line.origin(), line.direction());
+    let mut out = Vec::new();
+    for (face, side) in faces.into_iter().zip([Side::A, Side::B]) {
+        let Surface::Plane(k) = face.surface() else {
+            continue;
+        };
+        let Some(z) = d.cross(*k.frame().z()).normalized() else {
+            continue;
+        };
+        let Some(frame) = Frame::new(o, *z, d) else {
+            continue;
+        };
+        let cut = Surface::Plane(scx_surface::Plane::new(frame));
+        // The cutting plane over the face's reach: its box's size about the line's origin.
+        let Some(x) = face.bounding_box() else {
+            continue;
+        };
+        let size = (x.max() - x.min()).length() + (x.mid() - o).length();
+        let Some(ce) = Extent2d::from_bounds(-size, -size, size, size) else {
+            continue;
+        };
+        for u in face.uses() {
+            let ed = u.edge();
+            let EdgeShape::Curve { curve, interval } = ed.shape() else {
+                continue;
+            };
+            let hits = scx_surface::intersect_curve(curve, interval, &cut, &ce, res, budget, stop)
+                .map_err(|e| {
+                    BooleanError::of_surface(
+                        e,
+                        side.operand(),
+                        face.id(),
+                        crate::error::NurbsSite::EdgeSurface,
+                    )
+                })?;
+            out.extend(hits.iter().filter_map(|h| match h {
+                scx_surface::CurveSurfaceHit::Point { point, .. } => Some(*point),
+                scx_surface::CurveSurfaceHit::Overlap { .. } => None,
+            }));
         }
     }
     Ok(out)

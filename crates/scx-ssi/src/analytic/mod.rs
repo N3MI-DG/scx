@@ -292,7 +292,7 @@ impl Overlap {
 }
 
 /// Whether `p`, a point on both surfaces, lies in a band of two nested parallel cylinders
-/// crossing at a small angle (PF670 R2, [`band`]): there the walls are one surface to within
+/// crossing at a small angle (PF670 R2, [`band`]), or of two planes (PF3261, PF3262): there the walls are one surface to within
 /// the band's bound, so a curve of either crossing the other there meets it at no determined
 /// place (edge-level R2, the coordinator's 12-06 ruling for boolean48's slice 2). The one
 /// decision `intersect` makes its bands by. `false` for every other pair.
@@ -304,6 +304,10 @@ pub fn in_band(
     tol: Length,
 ) -> bool {
     let tol = tol.mm();
+    // Two planes crossing under the bar: their band (PF3261, PF3262; [`band::planes`]).
+    if let (Surface::Plane(ka), Surface::Plane(kb)) = (a, b) {
+        return band::planes::holds(a, (ka, ae), (kb, be), p, tol);
+    }
     let (Some(ra), Some(rb)) = (
         coaxial::Revolution::of(a, ae),
         coaxial::Revolution::of(b, be),
