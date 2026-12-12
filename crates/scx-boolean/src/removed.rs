@@ -332,6 +332,47 @@ pub(crate) fn area_over(surface: &Surface, b: Extent2d) -> f64 {
     })
 }
 
+/// The cells a side of the uv box is cut into by [`area_over_cells`]: a bound on the work
+/// (`CELLS^2` normal enclosures), not a tolerance; the sum is a proved upper bound for any
+/// count.
+const CELLS: usize = 16;
+
+/// An upper bound on the area of `surface` over the uv box `b`, tighter than [`area_over`]:
+/// the box cut into [`CELLS`] by [`CELLS`] cells, each bounded by [`area_over`], the sum
+/// rounded up; never more than [`area_over`] of the whole box. One enclosure of the area
+/// element over a whole face's box takes the element's largest value anywhere on it, and
+/// the interval arithmetic widens it further where the surface is turned away from the axes
+/// (rod-review-5 (d): a round thread's wall, `43.5` mm^2, bounded `420.9` in the plain frame
+/// and `1213` turned; PF3409). Infinite where an element cannot be enclosed.
+///
+/// perf: `CELLS^2` normal enclosures of the surface, besides the whole box's one.
+pub(crate) fn area_over_cells(surface: &Surface, b: Extent2d) -> f64 {
+    let whole = area_over(surface, b);
+    let (x, y) = (b.x_interval(), b.y_interval());
+    // The cells share their computed sides, so they cover the box whatever the rounding.
+    #[expect(clippy::cast_precision_loss, reason = "a small count")]
+    let at = |e: scx_num::extent1d::Extent1d, i: usize| {
+        if i == CELLS {
+            e.max()
+        } else {
+            e.min() + e.length() * (i as f64) / (CELLS as f64)
+        }
+    };
+    let mut total = 0.0;
+    for i in 0..CELLS {
+        for j in 0..CELLS {
+            let Some(cell) = Extent2d::from_corners(
+                Point2::new(at(x, i), at(y, j)),
+                Point2::new(at(x, i + 1), at(y, j + 1)),
+            ) else {
+                return whole;
+            };
+            total += area_over(surface, cell);
+        }
+    }
+    (total * (1.0 + gamma(CELLS * CELLS))).min(whole)
+}
+
 /// The largest area element `|S_u x S_v|` of `surface` over the uv box `b`, rounded up.
 fn element(surface: &Surface, b: Extent2d) -> Option<f64> {
     surface.normal_over(b).map(|n| {
@@ -713,5 +754,46 @@ fn closed_bend(surface: &Surface, p: Point3, d: Vec3) -> Option<f64> {
             Some(k.sense().sign() * (along_tube * (1.0 - c * c) + around * c * c))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::f64::consts::TAU;
+
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_surface::Cylinder;
+
+    use super::*;
+
+    /// PF3409: a cylinder's wall (radius 2, `u` its arc length) over one turn and `3` of its
+    /// axis, `2 pi r h` exactly, in its own frame and turned off the axes. The cells' sum
+    /// bounds it from above and comes near it (1.30 and 1.47 times), where the whole box's
+    /// one enclosure of the area element is 3.07 and 4.46 times it.
+    #[test]
+    fn a_walls_cells_bound_its_area_near_it() {
+        let exact = TAU * 2.0 * 3.0;
+        for (z, x) in [
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ([0.3, -0.5, 0.8], [0.7, 0.6, 0.1]),
+        ] {
+            let frame = Frame::new(
+                Point3::new(1.0, -2.0, 0.5),
+                Vec3::new(z[0], z[1], z[2]),
+                Vec3::new(x[0], x[1], x[2]),
+            )
+            .unwrap();
+            let s = Surface::Cylinder(
+                Cylinder::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap(),
+            );
+            let b =
+                Extent2d::from_corners(Point2::new(0.0, 0.0), Point2::new(TAU * 2.0, 3.0)).unwrap();
+            let (whole, cells) = (area_over(&s, b), area_over_cells(&s, b));
+            assert!(
+                exact <= cells && cells <= 1.6 * exact && 2.0 * exact < whole,
+                "z {z:?}: exact {exact} cells {cells} whole {whole}"
+            );
+        }
     }
 }
