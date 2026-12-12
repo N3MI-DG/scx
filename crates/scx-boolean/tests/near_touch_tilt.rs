@@ -770,3 +770,110 @@ fn a_triangle_cap_band_taking_the_whole_cap_unites() {
         }
     }
 }
+
+/// A cap of [`pin_turned`]'s shape, its foot at `(at, d - H)`.
+fn pin_turned_at(at: [f64; 2], d: f64, t: f64, az: f64, spin: f64) -> Brep {
+    let (sa, ca) = fmath::sin_cos(az);
+    let z = Vec3::new(-sa * fmath::sin(t), ca * fmath::sin(t), fmath::cos(t));
+    let x0 = Vec3::new(ca, sa, 0.0);
+    let x0 = x0 - z * (x0.dot(z) / z.dot(z));
+    let x0 = x0 * (1.0 / x0.dot(x0).sqrt());
+    let y0 = z.cross(x0) * (1.0 / z.dot(z).sqrt());
+    let (ss, cs) = fmath::sin_cos(spin);
+    made::cylinder(
+        &Frame::new(Point3::new(at[0], at[1], d - H), z, x0 * cs + y0 * ss).unwrap(),
+        Length::from_mm(R),
+        Length::from_mm(H),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// The cylinder of radius 2 standing on `z = 0` over the origin, height 1: its bottom a disc.
+fn disc_base() -> Brep {
+    made::cylinder(
+        &frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        Length::from_mm(2.0),
+        Length::from_mm(1.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// The parameters `r` at which the line `c + r p` (`p` a unit vector) meets the circle of
+/// radius `rho` about `o`, in order; `None` where it misses.
+fn chord(c: [f64; 2], p: [f64; 2], o: [f64; 2], rho: f64) -> Option<(f64, f64)> {
+    let q = [c[0] - o[0], c[1] - o[1]];
+    let b = q[0] * p[0] + q[1] * p[1];
+    let disc = b * b - (q[0] * q[0] + q[1] * q[1] - rho * rho);
+    (disc > 0.0).then(|| (-b - disc.sqrt(), -b + disc.sqrt()))
+}
+
+/// The intersection of [`pin_turned_at`]'s cap (`at`, `d`, `t`, `az`) with [`disc_base`]: the
+/// cap's height past the face, `d - H (1 - cos t) - s tan t` at `s` along the tilt's
+/// gradient, over the cap's disc within the base's, summed by strips square to the gradient
+/// (each strip's chord exact; the midpoint rule across them, to about 1e-7 of the whole).
+fn disc_lump(at: [f64; 2], d: f64, t: f64, az: f64) -> f64 {
+    let (sa, ca) = fmath::sin_cos(az);
+    let (st, ct) = fmath::sin_cos(t);
+    // the cap's centre, on the axis H up from the foot
+    let c = [at[0] - sa * st * H, at[1] + ca * st * H];
+    let (u, p) = ([-sa, ca], [ca, sa]);
+    let (mid, slope) = (d - H * (1.0 - ct), st / ct);
+    let n = 40_000;
+    let ds = 2.0 * R / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let s = -R + (f64::from(i) + 0.5) * ds;
+            let g = mid - slope * s;
+            let w = [c[0] + s * u[0], c[1] + s * u[1]];
+            let len = match (chord(w, p, c, R), chord(w, p, [0.0, 0.0], 2.0)) {
+                (Some(a), Some(b)) => (a.1.min(b.1) - a.0.max(b.0)).max(0.0),
+                _ => 0.0,
+            };
+            g.max(0.0) * len * ds
+        })
+        .sum()
+}
+
+/// PF3261/PF3262 (cap-review-6 FIX 1): a cap tilted 1e-4 (`d` 3.2e-6) past the circular rim
+/// of a disc base's bottom (the cap at 1.95 from the axis, its rim out to 2.02). The cap's
+/// rim crosses the bottom at a small angle twice, the crossings' vertices holding gaps of
+/// 4.1e-6 and 1e-5; between them, round most of a turn, it stands up to 1.02e-5 off the
+/// bottom, past the coincidence. That window was proved within the coincidence plus the
+/// larger end's gap over its whole length, so the rim lay on the bottom there: an extra lens
+/// and an edge of four fins (`NonManifoldEdge`) where main refused. Each end's gap now covers
+/// only the stretch next to it: the intersection is the lump past the face, one solid, clean,
+/// in both orders and both frames of the cap.
+#[test]
+fn a_cap_tilted_past_a_disc_rim_intersects_clean() {
+    let (at, d, t) = ([1.95, 0.0], 3.2e-6, 1e-4);
+    let exact = disc_lump(at, d, t, 0.0);
+    for spin in [0.0, 0.7] {
+        let (a, b) = (disc_base(), pin_turned_at(at, d, t, 0.0, spin));
+        for (x, y, order) in [(&a, &b, "base pin"), (&b, &a, "pin base")] {
+            let what = format!("spin {spin} {order}");
+            let v = built(x, y, BooleanOp::Intersect, &what);
+            assert!(
+                (v - exact).abs() <= 1e-6 * exact,
+                "{what}: {v:e} vs {exact:e}"
+            );
+        }
+    }
+    // The cap partly outside the disc at 45 degrees round it, tilted about axes 0.6 rad and
+    // pi/4 from x: the base and the pin. (The pin and the base refuse `Defect(Build)` here, as
+    // on main: PF3261's G10 pb rows.)
+    let at = [1.4, 1.4];
+    for (az, spin) in [(0.6, 0.0), (PI / 4.0, 1.9)] {
+        let exact = disc_lump(at, d, t, az);
+        let (a, b) = (disc_base(), pin_turned_at(at, d, t, az, spin));
+        let what = format!("at 1.4 az {az} spin {spin}");
+        let v = built(&a, &b, BooleanOp::Intersect, &what);
+        assert!(
+            (v - exact).abs() <= 1e-6 * exact,
+            "{what}: {v:e} vs {exact:e}"
+        );
+    }
+}
