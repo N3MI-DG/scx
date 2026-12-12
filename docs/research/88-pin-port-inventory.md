@@ -97363,3 +97363,48 @@ refused `BlendWhy::Distance`).
 - **Cost** (instructions:u, release without debug assertions, one call a process, op less load,
   best of 3, one pinned core): block round by -2: pin 5276.7M, main 5304.6M (refuses), branch
   196.1M; L-prism fillet by +2: pin 261.4M, main 6.8M (the old moved-face body), branch 4.7M.
+
+## PF3512 fix round as built (12-06, round-pick-2): picks under the blend's floor, the pre-read
+
+Review pick-review-1 (second header) found two things on round-pick-1 (ce22291792); both fixed on
+top of it.
+
+- **F1, the collapse threshold.** A pick whose new radius was above the zone but under scx-blend's
+  own floor on its new edge (`too_small`, the pin's `round_too_small`: the round lies
+  `r (sec(turn/2) - 1)` inside the edge, under the edge's accuracy, or its chord is under 8 zones)
+  refused `Reblend(TooSmall)`, so answers were not monotone in `d` (177 degree wedge r' 0.02 .. 2e-5,
+  160 degree r' 1e-4 and 2e-5, the L prism's square edge r' 2e-5). Now `follow` reads the floor on
+  the moved edge before it asks the blend (`scx_blend::least_round`, the same `smallest_radius` the
+  blend refuses with, made public; no second derivation): a picked round under it is gone, its edge
+  left sharp, and the pick warned `PickNotHonoured { RoundCollapses }`, as one under the resolution
+  is (the 12-12 sub-resolution ruling). Decided from the geometry before the ask: not a retry. The
+  pin refuses these (Unsupported, too small to put back). The zone test in `picked` stays for zero
+  and below.
+- **F2, the pre-read.** `picked` ran `identify` on every asked cylinder or torus round before the
+  support test. It now collects the faces across the rulings first (as `analytic` and `in_place`
+  read them) and returns `None`, before any read, where every one is asked or one is at another
+  distance: only a round with an unasked support pays `identify`. A stored blend asked with its
+  supports is still read in `picked` and again by the routes (its supports are known only from the
+  read, which compares surfaces and proves nothing).
+- **Tests** (`offset_picked_round`): `a_picked_round_under_the_blends_floor_on_its_edge_leaves_the_edge_sharp`
+  (the reviewer's `pr1_shallow_small`: 177 degree wedge r' 0.05 built at the closed form, 0.02,
+  0.01, 0.001, 1e-4, 2e-5 sharp + warning at the sharp prism's volume; 160 degree r' 0.01 built,
+  1e-4 and 2e-5 sharp) and `a_picked_fillet_under_the_blends_floor_on_a_square_edge_leaves_the_edge_sharp`
+  (L prism r' 2e-5). scx-offset `all`: 898 passed.
+- **Cost** (instructions:u, test profile (debug assertions on), one call a process, op less load,
+  best of 3, one pinned core; main = 66d53be126's blends.rs, pre = ce22291792, fix = this tip; the
+  pin release, op less load):
+
+| case | main | pre | fix | pin |
+|---|---|---|---|---|
+| four-round block, all faces +2 | 24.57M | 29.65M | 24.58M | 328.2M (refuses ReachUncertified) |
+| same, all but bottom -1 | 24.45M | 29.47M | 24.46M | 352.9M (refuses ReachUncertified) |
+| block with 4 vertical rounds, all but top -1 | 17.97M | 19.23M | 17.98M | 21083.0M |
+| same, all faces +1 | 18.51M | 19.78M | 18.52M | 21288.0M |
+| four-round block, the pick by +2 | 0.51M (refuses) | 338.12M | 338.12M | - |
+
+  fix vs main +0.03..0.05 %. The pick path adds `least_round`'s five edge readings per picked edge
+  (inside the 338.12M; pre and fix equal to the noise).
+- retries: none. slow-downs: none over main on the four rows (+0.05 % at most); `least_round` adds
+  five normal readings per edge of a picked round (measured above). sampled: none. solidcore bugs:
+  none. pin-shape: none.
