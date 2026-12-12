@@ -604,7 +604,8 @@ fn the_middle_edge_r1_75_rolls_over_onto_the_top_face_before_its_end() {
 }
 
 /// At r 2, the R2 round's own radius, the ball's offset of the R2 round collapses onto its
-/// axis: refused as such (`OffsetCollapses`), naming 2 less the fit margin.
+/// axis: refused as such (`OffsetCollapses`). 2 less the fit margin, 1.99, is refused when
+/// built (a station not proved), so no size is named (row `PF3343`).
 #[test]
 fn the_middle_edge_at_the_front_round_s_radius_is_refused_as_a_collapsed_offset() {
     let b = front_rounded();
@@ -612,9 +613,10 @@ fn the_middle_edge_at_the_front_round_s_radius_is_refused_as_a_collapsed_offset(
         Err(InsertError::Plan(PlanError::Trace {
             cause: TraceError::OffsetCollapses { fits, .. },
             ..
-        })) => assert!(fits < 2.0 && fits > 1.95, "{fits}"),
+        })) => assert_eq!(fits, 0.0, "names no size"),
         got => panic!("{got:?}"),
     }
+    assert!(middle(&b, 1.99).is_err(), "2 less the fit margin");
 }
 
 /// Just short of r 42/23 the ball's foot on the R2 round at P would be 90 degrees past T
