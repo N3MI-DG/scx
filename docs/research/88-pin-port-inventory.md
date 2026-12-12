@@ -96947,9 +96947,11 @@ piece AB of the end edge joined the top face's inside piece to the end face's ou
   stays traced. With no crossings the answer is the same bits as `intersect_read` / `intersect_sampled` / `intersect`.
   The crossings ride `moved` -> `intersect_here` -> `traced_here` (their side turned with the operands) -> `field::trace`.
   TouchEnd stays crate-internal.
-- **Boolean (`faceface::rim_crossings`).** Each traced pair passes the merged points through both faces that are not
-  tangent, inside one face (its `uv` there) and on an edge of the other. One call, `intersect_crossing`, serves the three
-  routes (read gaps, sampled, proved); the stage's answer cache keys on the crossings.
+- **Boolean (`faceface::rim_crossings`).** Each traced pair passes stage 3's merged points through both faces that are
+  not tangent, inside one face (its `uv` there) and on an edge of the other. One call, `intersect_crossing`, serves the
+  three routes (read gaps, sampled, proved); the stage's answer cache keys on the crossings. Only stage 3's points, not
+  the seeds stage 4 adds: with the seeds a pair asked again after seeding missed the cache and was traced twice
+  (SolidCraft `tacks_build_from_their_record` 58.918G -> 61.554G instructions, +4.5%); without, 58.926G (+0.013%).
 - **What moves.** On main alone nothing in the tack matrix (stage 2 reads the tip as one tangent point, no crossings
   pass). On the PF3434 WIP branch (two-crossing reading, net_inside_between_crossings, exact_side): e = 1e-9, sign -1,
   moved now builds op 0 as the exact 3-face wafer, Full clean, volume 206.8538372734022 (e = 1e-8 gives the same body
@@ -96960,6 +96962,10 @@ piece AB of the end edge joined the top face's inside piece to the end face's ou
   plane cutting a cap 1.6e-9 deep (the SS4 thin-lens case): with a crossing on the loop it is one branch holding the
   truth (certificate 1.3e-6, a grazing angle of about 3e-5 rad), with a crossing off the loop's region it stays the
   touch. No test removed.
-- retries: none. slow-downs: one scan of the points through each traced pair (`rim_crossings`) and a point-in-box test
-  per crossing per closed loop the lens proof reaches; a loop kept traced costs its trace (built cases only). sampled:
-  none. solidcore bugs: none. pin-shape: none.
+- **Cost** (main box, instructions:u, one pinned core, best of 3, test profile): scx-make
+  `sc_weld_tack::tacks_build_from_their_record` (48 Booleans, the SolidCraft tacks) main a03acce047 58,917,889,970,
+  branch 58,925,621,756 (+0.013%; the crossings pass in 10 asks there and the lens rule never fires). The pin was not
+  run on it (time box; the tack matrix's pin figures are owed with step 2).
+- retries: none. slow-downs: one scan of stage 3's points through each traced pair (`rim_crossings`) and a point-in-box
+  test per crossing per lens the proof reaches; a loop kept traced costs its trace (built cases only); +0.013% measured
+  above. sampled: none. solidcore bugs: none. pin-shape: none.

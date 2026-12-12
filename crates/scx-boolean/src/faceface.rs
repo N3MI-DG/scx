@@ -4202,21 +4202,16 @@ impl Asked {
 
 /// Stage 3's crossings of a rim of the face pair `faces` (`a`'s, `b`'s) with the other face's
 /// surface, for the general intersector (row PF3434, [`general::intersect_crossing`]): each
-/// merged point through both faces, not tangent, inside one face (at its `uv` there) and on
-/// an edge of the other. Such a point is proved where it is: stage 2 placed it on the edge
-/// as a crossing, and two of them farther apart than the reach are two places.
-fn rim_crossings(
-    ix: &Index,
-    (found, added): (&[Point], &[Point]),
-    faces: [FaceId; 2],
-) -> Vec<general::RimCrossing> {
+/// of stage 3's merged points (`found`; not the points this stage adds) through both faces,
+/// not tangent, inside one face (at its `uv` there) and on an edge of the other. Such a point
+/// is proved where it is: stage 2 placed it on the edge as a crossing, and two of them
+/// farther apart than the reach are two places. A pair asked again with seeds added asks
+/// with the same crossings, so the stage's kept answer serves it.
+fn rim_crossings(ix: &Index, found: &[Point], faces: [FaceId; 2]) -> Vec<general::RimCrossing> {
     let [fa, fb] = faces;
     let mut out = Vec::new();
     for i in ix.through(fa, fb) {
-        let Some(p) = found
-            .get(i)
-            .or_else(|| i.checked_sub(found.len()).and_then(|k| added.get(k)))
-        else {
+        let Some(p) = found.get(i) else {
             continue;
         };
         if p.tangent {
@@ -4556,8 +4551,7 @@ fn pairs(
                     _ if sampled => Route::Sampled,
                     _ => Route::Proved,
                 };
-                let crossings =
-                    rim_crossings(&ix, (found.points.as_slice(), added.as_slice()), [fa, fb]);
+                let crossings = rim_crossings(&ix, &found.points, [fa, fb]);
                 let ask = Ask {
                     faces: [fa, fb],
                     surfaces: [na.clone(), nb.clone()],
