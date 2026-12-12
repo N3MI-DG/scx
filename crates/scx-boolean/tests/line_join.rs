@@ -999,3 +999,194 @@ fn a_first_operand_taken_apart_names_only_its_operands_faces() {
     }
     assert!(seen > 0);
 }
+
+/// A frame for a scene: a rotation `m` (rows) and an origin `o`, so a scene is built the same
+/// in the axis frame and turned and moved far off (where rounding is 1e-11).
+struct Placed {
+    m: [[f64; 3]; 3],
+    o: [f64; 3],
+}
+
+impl Placed {
+    /// The axis frame.
+    const AXES: Self = Self {
+        m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        o: [0.0; 3],
+    };
+
+    /// Turned 0.7 about (1, 2, 3) and moved to (1e5, -1e5, 1e5).
+    fn far() -> Self {
+        let n = 14f64.sqrt();
+        let k = [1.0 / n, 2.0 / n, 3.0 / n];
+        let (c, s) = (scx_num::fmath::cos(0.7), scx_num::fmath::sin(0.7));
+        let kx = [[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]];
+        let mut m = [[0.0; 3]; 3];
+        for (i, row) in m.iter_mut().enumerate() {
+            for (j, x) in row.iter_mut().enumerate() {
+                *x = if i == j { c } else { 0.0 } + (1.0 - c) * k[i] * k[j] + s * kx[i][j];
+            }
+        }
+        Self {
+            m,
+            o: [1e5, -1e5, 1e5],
+        }
+    }
+
+    fn turn(&self, v: [f64; 3]) -> [f64; 3] {
+        [0, 1, 2].map(|i| self.m[i][0] * v[0] + self.m[i][1] * v[1] + self.m[i][2] * v[2])
+    }
+
+    fn frame(&self, at: [f64; 3]) -> Frame {
+        let (p, z, x) = (
+            self.turn(at),
+            self.turn([0.0, 0.0, 1.0]),
+            self.turn([1.0, 0.0, 0.0]),
+        );
+        Frame::new(
+            Point3::new(self.o[0] + p[0], self.o[1] + p[1], self.o[2] + p[2]),
+            Vec3::new(z[0], z[1], z[2]),
+            Vec3::new(x[0], x[1], x[2]),
+        )
+        .unwrap()
+    }
+
+    fn block(&self, at: [f64; 3], size: [f64; 3]) -> Brep {
+        made::block(
+            &self.frame(at),
+            size.map(Length::from_mm),
+            &Document::default(),
+        )
+        .unwrap()
+        .body
+    }
+
+    fn cylinder(&self, at: [f64; 3], r: f64, h: f64) -> Brep {
+        made::cylinder(
+            &self.frame(at),
+            Length::from_mm(r),
+            Length::from_mm(h),
+            &Document::default(),
+        )
+        .unwrap()
+        .body
+    }
+}
+
+/// `body` with the edges where `tool`'s faces cross it imprinted: a user's split.
+fn split_by(body: &Brep, tool: &Brep) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_boolean::imprint(body, tool, scx_boolean::Imprint::Edges, &mut cx)
+        .unwrap()
+        .body
+}
+
+/// The edges of `body` between two faces on one surface: a user's split kept.
+fn splits(body: &Brep) -> usize {
+    body.edges()
+        .filter(|e| {
+            let faces: Vec<_> = e.fins().filter_map(|f| body.face(f.face)).collect();
+            matches!(faces.as_slice(), [a, b] if a.id() != b.id() && a.surface() == b.surface())
+        })
+        .count()
+}
+
+/// A rod of radius 0.5 lying along a block's face `x = 0.5` (an exact line touch), a bridge
+/// over both: the union closes the crevice (PF3404, PF3407). Here the user first split the
+/// face along the touch line (as long as the rod, or past its end), or across it
+/// (PF3561, PF3562; crevice-review-4 `SP B4 par`, `SP B4 perp`). The split face closes the
+/// crevice as the unsplit one does, in every order, in the axis frame and far off: one solid,
+/// Full clean, the exact volume within the closed crevice's bound; the rod and the block
+/// alone still share the line (D5). The split's pieces off the closed strip are kept. Main
+/// kept the four-fin edge in one solid (along) or refused `Defect(Build)` far off (across).
+#[test]
+fn a_crevice_along_a_face_the_user_split_closes_in_every_order() {
+    let r = 0.5;
+    // The rod's disc within the bridge's width |y| <= 0.2.
+    let band = 4.0 * (0.1 * 0.21f64.sqrt() + 0.125 * scx_num::fmath::asin(0.4));
+    for place in [Placed::AXES, Placed::far()] {
+        for (lh, bz) in [(2.0, 1.9), (1.5, 1.4)] {
+            let rod = place.cylinder([0.0, 0.0, 0.0], r, lh);
+            let side = place.block([0.5, -1.0, 0.0], [1.0, 2.0, 2.0]);
+            let bridge = place.block([-1.2, -0.2, bz], [2.2, 0.4, 0.5]);
+            let pi = core::f64::consts::PI;
+            let alone = pi * r * r * lh + 4.0;
+            let want = alone + 0.44 - 0.5 * 0.4 * (2.0 - bz).min(0.5) - band * (lh - bz);
+            for (how, cut) in [
+                ("along", place.block([0.4, 0.0, -1.0], [2.0, 3.0, 4.0])),
+                ("across", place.block([0.4, -2.0, 1.0], [2.0, 4.0, 3.0])),
+            ] {
+                let s = split_by(&side, &cut);
+                let what = format!("{:?} lh {lh} {how}", place.o);
+                assert_at_line_any(&union(&rod, &s), alone, &format!("{what} rod u side"));
+                let pair = union(&rod, &s);
+                let mut faces = Vec::new();
+                for (order, body) in [
+                    ("(rod u side) u bridge", union(&pair, &bridge)),
+                    ("bridge u (rod u side)", union(&bridge, &pair)),
+                    ("rod bridge side", in_turn(&[&rod, &bridge, &s])),
+                    ("side bridge rod", in_turn(&[&s, &bridge, &rod])),
+                ] {
+                    let what = format!("{what} {order}");
+                    assert_joined(&body, want, &what);
+                    assert!(splits(&body) > 0, "{what}: the user's split is gone");
+                    faces.push(body.faces().count());
+                }
+                assert!(faces.windows(2).all(|w| w[0] == w[1]), "{what}: {faces:?}");
+            }
+        }
+    }
+}
+
+/// [`assert_at_line`] for a line that may lie along an edge already there (a split face on
+/// the line holds its pieces' fins too): two solids, edges of four fins along the line only,
+/// valid under `Contacts::Radial`, nothing removed, the volumes' sum `sum`.
+fn assert_at_line_any(body: &Brep, sum: f64, what: &str) {
+    assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 2, "{what}");
+    assert!(
+        body.edges().any(|e| e.fins().len() == 4),
+        "{what}: no edge of four fins"
+    );
+    contract(body, Contacts::Radial).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(body.removed().is_empty(), "{what}");
+    let got = volume(body);
+    assert!(
+        (got - sum).abs() <= 1e-9 * sum,
+        "{what}: volume {got} against {sum}"
+    );
+}
+
+/// Two touching pins through a block's bottom and a post `5e-6` off the first pin's wall
+/// (a crevice under the resolution), the post's face split by the user along the crevice's
+/// line and past the pin's ends (PF3561; crevice-review-4 `SP C1 qy`): every order closes
+/// both crevices, one solid, Full clean, the exact volume within the bound, in the axis frame
+/// and far off. Main kept the post's line as an edge of four fins in one solid.
+#[test]
+fn a_post_split_along_a_pins_crevice_closes_it_in_every_order() {
+    let (r, g) = (0.07, 5e-6);
+    let want = 16.0 + 0.14 * 2.0 * core::f64::consts::PI * r * r + 0.1 * 0.1 * 0.2;
+    for place in [Placed::AXES, Placed::far()] {
+        let blk = place.block([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]);
+        let p1 = place.cylinder([1.5, -r, -0.14], r, 0.3);
+        let p2 = place.cylinder([1.5, r, -0.14], r, 0.3);
+        let x = 1.5 + r + g;
+        let post = split_by(
+            &place.block([x, -r - 0.05, -0.2], [0.1, 0.1, 0.4]),
+            &place.block([x - 0.05, -r, -1.0], [1.0, 1.0, 2.0]),
+        );
+        let p1q = union(&p1, &post);
+        let a = union(&p1q, &p2);
+        for (order, body) in [
+            ("A u blk", union(&a, &blk)),
+            ("blk u A", union(&blk, &a)),
+            ("blk (p1 u q) p2", in_turn(&[&blk, &p1q, &p2])),
+            ("blk q p1 p2", in_turn(&[&blk, &post, &p1, &p2])),
+            ("blk p1 p2 q", in_turn(&[&blk, &p1, &p2, &post])),
+        ] {
+            let what = format!("{:?} {order}", place.o);
+            assert_joined(&body, want, &what);
+            assert!(splits(&body) > 0, "{what}: the user's split is gone");
+        }
+    }
+}
