@@ -849,8 +849,29 @@ fn end_section(
     {
         return None;
     }
-    let slack = section_slack(curve, *interval, tol, [s0, s1], p, d, n, rails)?;
+    // a size that varies along the edge (row PF3534): the sections the plane cuts are not
+    // translates of the one at the end
+    let law = match run.blend().size() {
+        scx_surface::blend::Size::Law(l) if l.varies() => Some(l),
+        _ => None,
+    };
+    let ends = Ends {
+        t,
+        interval: *interval,
+        law: law.as_ref(),
+    };
+    let slack = section_slack(curve, ends, tol, [s0, s1], p, d, n, rails)?;
     Some(EndSection { tri, slack })
+}
+
+/// Where a run-out section stands on its edge ([`section_slack`]): the edge's parameter `t`
+/// at the end, the edge's `interval`, and the round's size law where it varies (row
+/// PF3534), read on the same parameter as the rails.
+#[derive(Debug, Clone, Copy)]
+struct Ends<'a> {
+    t: f64,
+    interval: Extent1d,
+    law: Option<&'a Law>,
 }
 
 /// How the region of a round about a straight edge or a circle sweeps past its section at
@@ -879,11 +900,18 @@ enum Sweep {
 ///   `|d.n| - s / rho` along that turn, moves by at most that over the sine; plus the rails'
 ///   points' distance off the end's meridian half-plane, times `s / rho`.
 ///
+/// Both terms hold for a size that does not vary. A size law that varies (row PF3534) moves
+/// the feet of the sections the plane cuts off those of the end's section: along a line
+/// between two planes every section is the end's scaled about the edge's point by the law's
+/// ratio, which [`law_carry`] bounds; any other sweep or support kind with a varying law is
+/// proved only where the plane holds the end's section (every rail's carry `s` is zero),
+/// and `None` otherwise.
+///
 /// Rounded up: sixteen units of rounding of the points ([`rounding`]) on top.
 #[allow(clippy::too_many_arguments)]
 fn section_slack(
     curve: &Curve,
-    interval: Extent1d,
+    ends: Ends<'_>,
     tol: f64,
     supports: [&Support; 2],
     p: Point3,
@@ -891,6 +919,7 @@ fn section_slack(
     n: Vec3,
     rails: [Point3; 2],
 ) -> Option<f64> {
+    let interval = ends.interval;
     let sine = d.dot(n).abs();
     let par =
         |a: Vec3, b: Vec3| a.cross(b).length() <= 16.0 * f64::EPSILON * a.length() * b.length();
@@ -906,7 +935,9 @@ fn section_slack(
         par(f.z().as_vec(), z) && off.cross(z).length() <= rounding(f.origin()) + rounding(o)
     };
     let mut bulge = 0.0_f64;
+    let mut planes = true;
     for (s, r) in supports.into_iter().zip(rails) {
+        planes &= matches!(s.surface(), Surface::Plane(_));
         let side = (r - p) - d * (r - p).dot(d);
         let b = match (sweep, s.surface()) {
             (Sweep::Prism, Surface::Plane(pl)) => {
@@ -956,9 +987,59 @@ fn section_slack(
         }
         slack += s * s / (2.0 * rho) / turn + off * s / rho / sine;
     }
+    if let Some(law) = ends.law {
+        let speed = match (sweep, curve) {
+            (Sweep::Prism, Curve::Line(l)) if planes => Some(l.direction().length()),
+            _ => None,
+        };
+        slack += match speed {
+            Some(speed) => {
+                let h = rails
+                    .iter()
+                    .map(|&r| ((r - p) - d * (r - p).dot(d)).length())
+                    .fold(0.0_f64, f64::max);
+                law_carry(law, ends.t, interval, speed, sine, h)?
+            }
+            // the plane holds the end's section: it cuts no other station
+            None if rails.iter().all(|&r| (r - p).dot(n) == 0.0) => 0.0,
+            None => return None,
+        };
+    }
     let round = rounding(p) + rails.iter().map(|&r| rounding(r)).fold(0.0, f64::max);
     let slack = (slack + round) * (1.0 + 16.0 * f64::EPSILON);
     slack.is_finite().then_some(slack)
+}
+
+/// How far the sections a plane (at sine `sine` to a line edge) cuts from the round of a
+/// varying size `law` between two planes cross outside the end's section carried onto it
+/// (row PF3534). The end at the edge's parameter `t` in `interval`, the line's speed `speed`
+/// (length per unit of `t`), and `h` the end's farthest foot from the edge.
+///
+/// Between two planes along a line every station's section is the triangle of the edge's
+/// point and its feet, each foot along a fixed direction square to the edge at a distance
+/// proportional to the law's value, so the section at `t'` is the end's scaled about the
+/// edge's point by `L(t') / L(t)`. A point of it on the plane stands `|t' - t| speed` along
+/// the edge from the end's station, at most `(h / L(t)) L_max cos / sine` (its offset in the
+/// section times the plane's slope, `L_max` the law's largest value over the edge), and
+/// lies `(h / L(t)) |L(t') - L(t)|` square to the edge from the end's section translated
+/// there, which carries onto the plane within that over `sine`. `|L(t') - L(t)|` is at most
+/// the law's largest rate over the stations reached ([`Law::rate`], an enclosure) times
+/// `|t' - t|`. `None` where the law is zero at the end (its ratio unbounded) or a figure is
+/// not finite.
+fn law_carry(law: &Law, t: f64, interval: Extent1d, speed: f64, sine: f64, h: f64) -> Option<f64> {
+    let at = law.at(t);
+    if !(at > 0.0 && speed > 0.0 && sine > 0.0) {
+        return None;
+    }
+    let ratio = h / at;
+    let largest = law.range(interval.min(), interval.max())?.hi;
+    let cos = (1.0 - sine * sine).max(0.0).sqrt();
+    let dt = ratio * largest * cos / sine / speed;
+    let lo = (t - dt).max(interval.min()).min(t);
+    let hi = (t + dt).min(interval.max()).max(t);
+    let rate = law.rate(Ivl::new(lo, hi));
+    let carry = ratio * rate.lo.abs().max(rate.hi.abs()) * dt / sine;
+    carry.is_finite().then_some(carry)
 }
 
 /// Whether two end sections on one plane (normal `n`) are proved apart by more than `gap`:
@@ -6079,5 +6160,72 @@ mod tests {
         // end to end
         assert!(!is(10.0, 1.5));
         assert!(is(10.0 + 2.0 * gap, 1.5));
+    }
+
+    /// Row PF3534: two rounds' run-out ends on the plane `x + y = 0`, 45 degrees aslant to
+    /// their edges along x. A: the edge from `(-10, 0, 0)` to the origin between the planes
+    /// `z = 0` and `y = 0`, a cross-section radius law from 2 at `x = -10` to 0.5 at its end,
+    /// its feet towards +y and -z. B: a round of 0.5 about the edge through `(-1.05, 1.05,
+    /// 0)` its feet towards -y. Their end sections carried onto the plane stand
+    /// `0.05 sqrt 2 = 0.0707` apart, so the constant-size slack proved them apart, but A's
+    /// region crosses the plane out to `y = 0.5 / (1 - 0.15) = 0.588` (the station at
+    /// `x = -y` has radius `0.5 + 0.15 y`), past B's foot at `y = 0.55`: they meet. The
+    /// law's carry is at least that excess (0.088 in y, 0.125 along the plane), so the pair
+    /// is not proved apart.
+    #[test]
+    fn a_law_round_aslant_its_end_is_not_proved_apart_from_one_its_region_reaches() {
+        let gap = scx_brep::Document::default().resolution().zone().mm();
+        let law = Law::new(
+            Measure::Radius,
+            LawRound::CrossSection,
+            &[2.0, 0.5],
+            -10.0,
+            0.1,
+        )
+        .unwrap();
+        let interval = Extent1d::new(-10.0, 0.0).unwrap();
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let n = Vec3::new(h, h, 0.0);
+        let carry = law_carry(&law, 0.0, interval, 1.0, h, 0.5).unwrap();
+        assert!(carry >= (0.5 / 0.85 - 0.5) / h, "{carry}");
+        let a = |slack| EndSection {
+            tri: [
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(-0.5, 0.5, 0.0),
+                Point3::new(0.0, 0.0, -0.5),
+            ],
+            slack,
+        };
+        let b = EndSection {
+            tri: [
+                Point3::new(-1.05, 1.05, 0.0),
+                Point3::new(-0.55, 0.55, 0.0),
+                Point3::new(-1.05, 1.05, -0.5),
+            ],
+            slack: 0.0,
+        };
+        assert!(apart_on(&a(0.0), &b, n, gap));
+        assert!(!apart_on(&a(carry), &b, n, gap));
+        // a law that does not vary carries nothing (to its rate enclosure's rounding); a plane square to the edge cuts only
+        // the end's station; a law zero at the end gives no bound
+        let flat = Law::new(
+            Measure::Radius,
+            LawRound::CrossSection,
+            &[0.5, 0.5],
+            -10.0,
+            0.1,
+        )
+        .unwrap();
+        assert!(law_carry(&flat, 0.0, interval, 1.0, h, 0.5).unwrap() < 1e-290);
+        assert_eq!(law_carry(&law, 0.0, interval, 1.0, 1.0, 0.5), Some(0.0));
+        let zero = Law::new(
+            Measure::Radius,
+            LawRound::CrossSection,
+            &[2.0, 0.0],
+            -10.0,
+            0.1,
+        )
+        .unwrap();
+        assert_eq!(law_carry(&zero, 0.0, interval, 1.0, h, 0.0), None);
     }
 }

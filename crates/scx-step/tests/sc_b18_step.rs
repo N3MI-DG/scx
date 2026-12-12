@@ -265,6 +265,37 @@ fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_full_c
     full_solid(&b.body, "tube");
 }
 
+/// The same tube under `Proofs::Sample` (row `PF3509`): the two pcurve gaps the Prove check
+/// leaves undecided at their allowance are decided by the pin's sampled edge/face gap, as
+/// SMLib's check decides them, and the check lists each such edge owing `EdgeFaceGap`.
+#[test]
+fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_sampled_full_check() {
+    use scx_num::cert::{Owed, Proofs};
+    let b = solid(
+        include_str!("data/tube_fitted_edge_seam_vertex.step"),
+        "tube",
+    );
+    let (doc, stop) = (Document::default(), Stop::new());
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let r = scx_check::check(&b.body, &mut cx, Scope::Full).unwrap();
+    assert!(r.is_clean() && r.class == Class::Solid, "tube: {r:?}");
+    assert!(!r.is_proved(), "tube: a sampled decision is not proved");
+    let sampled = r
+        .unchecked
+        .iter()
+        .filter(|(_, o)| *o == Owed::EdgeFaceGap)
+        .count();
+    assert!(sampled >= 1, "tube: {:?}", r.unchecked);
+    // Prove still leaves them undecided: the certified search alone.
+    let r = run(|cx| scx_check::check(&b.body, cx, Scope::Full)).unwrap();
+    assert!(
+        !r.undecided.is_empty() && r.unchecked.is_empty(),
+        "tube prove: {r:?}"
+    );
+}
+
 /// `a_closed_edge_whose_vertex_is_half_way_round_its_spline_imports_whole` (#16930): a
 /// cylinder (radius 5, height 10) whose bottom rim is a closed rational spline circle from
 /// (5, 0, 0), its one vertex half way round. V = 250π, A = 150π.

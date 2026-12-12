@@ -351,31 +351,31 @@ fn a_slot_moved_in_but_its_round_end_keeps_the_round_up_to_its_inner_walls() {
     }
 }
 
-/// PF70: [`rounded_block`]'s faces but its top moved in by 1 (the cavity of
-/// [`open_top`]'s shell). Past r 1 the round's offset (r - 1) is tangent to a plane apart from
-/// the top: a step wall closes it up to the top (the pin's `is_step_across_edge` and
-/// `create_step_wall`). At r 1 or under the round collapses, and the moved end wall meets the
-/// top at a sharp edge (the extended join).
+/// PF70, re-read by PF3512: [`rounded_block`]'s faces but its top moved in by 1 is an Offset
+/// Face of the round with one of its faces (the end wall), the other (the top) staying: the
+/// round is a pick and goes back at r + 1, tangent to the top and the moved end wall (the
+/// pin's #25638 `picked_rounds`; probed at ba1011fe0d: 1292.137166941 at r 0.5, 1268.530964915
+/// at r 3, [7, 15, 10]). The shell's cavity, where the round's offset steps up to the top or
+/// collapses, is [`a_block_with_a_rounded_edge_open_at_its_top_ends_the_wall_flat`].
 #[test]
-fn a_rounded_block_moved_in_but_its_top_steps_up_or_drops_the_round() {
+fn a_rounded_block_moved_in_but_its_top_grows_its_round() {
     let cut = |r: f64| r * r * (1.0 - PI / 4.0);
     for r in [0.5, 0.999, 1.0, 1.001, 3.0] {
         let b = rounded_block(r);
         let got = vol(&moved_in_but(&b, &level(&b, 10.0)));
-        let q = (r - 1.0).max(0.0);
-        near(got, 8.0 * (162.0 - q - cut(q)), &format!("{r}"));
+        near(got, 8.0 * (162.0 - cut(r + 1.0)), &format!("{r}"));
     }
 }
 
-/// PF1284: a cylinder r 5, 10 high, its bottom rim rounded r 2, with every face but its
-/// bottom moved in by 1 (the cavity of the shell open at its bottom). The round's offset, the
-/// torus of minor radius 1 about the same circle, is tangent to the plane z = 1 along its
-/// trough, apart from the bottom that stays: a ring step wall, the cylinder r 3 from z = 0 to
-/// z = 1, closes it down to the bottom (the pin's `is_step_across_edge` and
-/// `create_step_wall` on the two trimmed circles). The rest is the cylinder r 4 from z = 1 to
-/// z = 9 less its bottom rim rounded r 1.
+/// PF1284, re-read by PF3512: a cylinder r 5, 10 high, its bottom rim rounded r 2, with every
+/// face but its bottom moved in by 1, is an Offset Face of the round with one of its faces
+/// (the side), the bottom staying: the round is a pick and goes back at minor radius 3,
+/// tangent to the bottom and to the cylinder r 4 (the pin's #25638 `picked_rounds`; probed at
+/// ba1011fe0d: 411.979560275, [4, 5, 3]). The cylinder r 4 from z = 0 to z = 9 less its
+/// bottom rim rounded r 3. The shell's cavity, where the round's offset torus steps down to
+/// the bottom, is [`a_cylinder_rounded_at_its_bottom_shelled_open_there_steps_down_round_the_torus`].
 #[test]
-fn a_cylinder_rounded_at_its_bottom_moved_in_but_its_bottom_steps_down_round_the_torus() {
+fn a_cylinder_rounded_at_its_bottom_moved_in_but_its_bottom_grows_its_round() {
     // What rounding the rim r by q takes off.
     let off = |r: f64, q: f64| {
         2.0 * PI * (q * q * (r - 0.5 * q) - 0.25 * PI * q * q * (r - q) - q * q * q / 3.0)
@@ -385,11 +385,7 @@ fn a_cylinder_rounded_at_its_bottom_moved_in_but_its_bottom_steps_down_round_the
             p.z.abs() < 1e-9
         });
         let got = vol(&moved_in_but(&b, &level(&b, 0.0)));
-        near(
-            got,
-            9.0 * PI + 128.0 * PI - off(4.0, 1.0),
-            &format!("seam {seam}"),
-        );
+        near(got, 144.0 * PI - off(4.0, 3.0), &format!("seam {seam}"));
     }
 }
 

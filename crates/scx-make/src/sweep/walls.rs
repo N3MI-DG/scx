@@ -46,7 +46,11 @@
 //!   for an arc centred on the axis, the pin's half disc turned about its diameter, #24082).
 //!   Other arcs and holes must keep `near` off the axis.
 //! - **Refused.** An arc piece the profile passes through the axis of by more than `near`,
-//!   or touches other than as above ([`Refusal::TightArc`]); a line piece too short for
+//!   or touches other than as above, or whose axis an arc's circle passes by more than the
+//!   zone at a vertex turning in place (where the profile passes it too, its lens past the
+//!   axis turns back through the rest; where only the circle does, away from the arc, the
+//!   spindle wall's pole is not the vertex; PF3346), or where a turning vertex's reach over
+//!   its turn passes the capture distance (`turns`) ([`Refusal::TightArc`]); a line piece too short for
 //!   its two mitres ([`Refusal::MitresMeet`]); an arc of a whole turn or more on a path that
 //!   is not that one turn ([`Refusal::ArcTurn`]); a closed path that brings the profile back
 //!   turned ([`Refusal::ClosedTurned`], a twist law's case); a frame not at the path's start
@@ -66,28 +70,30 @@
 //! in the pin.
 
 use core::f64::consts::{PI, SQRT_2, TAU};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::{Removal, Removed, Warning, WarningKind};
-use scx_brep::{Document, EdgeId, EdgeUse, Entity, FaceId, LoopRecord, ShellId, UseGeom, VertexId};
+use scx_brep::{
+    Document, EdgeId, EdgeUse, Entity, FaceId, Given, LoopRecord, ShellId, UseGeom, VertexId,
+};
 use scx_curve::arcs::Arcs;
 use scx_curve::nurbs_form::FormMap;
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, Ellipse, Line2};
-use scx_num::cert::Basis;
+use scx_num::cert::{Basis, Recorded};
 use scx_num::certified::{Bounded, UNDERFLOW_ROOT, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::tol::zone_for_size;
-use scx_num::units::{Length, Resolution};
+use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{LoopId, Polycurve, Region, Segment, SegmentRef};
 use scx_surface::{
     Cone, Cylinder, Plane, Procedural, ProceduralError, Revolution, Sphere, Surface, SurfaceError,
-    Torus,
+    Torus, pcurve_of,
 };
 
 use crate::Made;
@@ -105,6 +111,12 @@ use crate::screw::arc_nurbs;
 /// Merged vertices by (section, outer-loop vertex): the place and its accuracy (mm) when
 /// past the zone, and what its turning in place collapses (PF3345, [`collapsed`]).
 type Turns = BTreeMap<(usize, usize), (Point3, Option<f64>, Option<Removed>)>;
+
+/// By `(piece, outer-loop vertex)`: the arc pieces of a turning run whose place there is short
+/// of the axis by less than the zone, between two arcs, where the exact ring tori's reach over
+/// the turn passes the capture distance (`turns`): their walls at the vertex snap to the horn
+/// torus, the sliver between left out (PF3346, the 12-12 sub-resolution ruling).
+type Snaps = BTreeSet<(usize, usize)>;
 
 /// The faces of a [`sweep`](crate::sweep), by role.
 #[derive(Debug, Clone, PartialEq)]
@@ -138,12 +150,14 @@ pub struct SweepFaces {
     /// rails or along a helix (module `skin`): nothing bounds the skin between the stations.
     /// `None` where the walls carry the law exactly.
     pub basis: Option<Basis>,
-    /// What the sweep says of its result: a profile vertex turned in place on an arc
-    /// piece's axis collapses what the profile holds within the band about the axis (its
-    /// strip past it, or its crease short of it), a feature thinner than the resolution
-    /// there ([`WarningKind::FeatureRemoved`] with [`Removal::Collapsed`] on the vertex,
-    /// its area and bound on the body's [`Brep::removed`](scx_brep::Brep::removed), PF3345).
-    /// Empty where nothing is left out.
+    /// What the sweep says of its result, each feature it left out as thinner than the
+    /// resolution named by a [`WarningKind::FeatureRemoved`], its area and bound on the
+    /// body's [`Brep::removed`](scx_brep::Brep::removed): a profile vertex turned in place on
+    /// an arc piece's axis collapses what the profile holds within the band about the axis
+    /// (its strip past it, or its crease short of it; [`Removal::Collapsed`] on the vertex,
+    /// PF3345); a wall turning in place at a half turn, short of the axis by less than the
+    /// zone, snapped to the horn torus (its sliver over the bend, [`Removal::Collapsed`]
+    /// on the face beside it, PF3346). Empty where nothing is left out.
     pub warnings: Vec<Warning>,
 }
 
@@ -377,6 +391,7 @@ pub(super) fn built(
     } else {
         (vec![build.cap(false)?], vec![build.cap(true)?])
     };
+    let warnings = core::mem::take(&mut build.warnings);
     Ok(Made {
         body: build.asm.finish()?,
         faces: SweepFaces {
@@ -385,7 +400,7 @@ pub(super) fn built(
             walls,
             corners: Vec::new(),
             basis: None,
-            warnings: build.warnings,
+            warnings,
         },
     })
 }
@@ -772,6 +787,13 @@ struct Plan {
     /// axes starts: the one vertex it is across them, and its accuracy beyond the
     /// resolution (`turns`).
     turns: Turns,
+    /// By `(piece, loop, segment)`: a wall snapped to the horn torus (`Snaps`), the sliver it
+    /// leaves out.
+    removed: BTreeMap<(usize, usize, usize), Removed>,
+    /// By `(section, loop, segment)`: how far a rim of a wall snapped to the horn torus
+    /// (`removed`) stands off that torus at most (`horn_sliver`), recorded as the rim edge's
+    /// accuracy (PF3526).
+    rim_gaps: BTreeMap<(usize, usize, usize), f64>,
     /// Whether the section is tilted from the path (an open chain, kc-make6 and kc-make7): its
     /// arcs' walls and rims on line pieces are their exact rational forms ([`oblique_wall`]),
     /// every wall on an arc piece the revolution of the segment's form ([`nurbs_rim`]).
@@ -785,6 +807,124 @@ struct Plan {
 }
 
 /// The unit bisector of `a` and `b`.
+/// The room a line piece of `length` along the unit `t` leaves between its mitres, the
+/// profile's `outer` loop placed rigidly by `place` at its start: its length less how far
+/// the section reaches along the difference of its mitre planes' normals `[into, out of]`
+/// it (each slanted to meet `t` at one; `None` square to the line, no corner there). At
+/// most the zone, the two mitres meet inside the section ([`Refusal::MitresMeet`]).
+fn line_room(
+    length: f64,
+    place: &Place,
+    t: Vec3,
+    [into, out]: [Option<Vec3>; 2],
+    outer: &[Segment],
+    zone: f64,
+) -> f64 {
+    let slant = |m: Option<Vec3>| m.map_or(t, |m| m * (1.0 / t.dot(m)));
+    length - reach(outer, place.coords(slant(out) - slant(into)), zone)
+}
+
+/// For each piece of `path`, whether it is a line whose two mitres meet inside the section
+/// of `profile` (the outer loop placed by `plane`, as the plain sweep carries it), the test
+/// [`build`] refuses by ([`Refusal::MitresMeet`]); a closed path's closing corner counts
+/// where it has one (the walls' G1 rule). Lines joined with no corner are one line, their
+/// mitres its two ends' (a closed path started mid-line: its split is no corner). Decided
+/// before anything is swept, for the routes that cut such a path at its corners and unite
+/// the runs (module `cornered`, PF3073).
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place or a corner has no bisector.
+pub(super) fn mitres_meet(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<Vec<bool>, MakeError> {
+    let joints: Vec<(Piece, f64, Option<Corner>)> =
+        path.joints().map(|(p, f, c)| (*p, f, c.copied())).collect();
+    let n = joints.len();
+    let mut stops: Vec<Stop> = joints.iter().map(|j| Stop::At(j.1)).collect();
+    stops.push(Stop::At(1.0));
+    let stations =
+        crate::frames::frames(path, &stops).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
+    let station = |k: usize| {
+        stations
+            .get(k)
+            .copied()
+            .ok_or(MakeError::Defect(Defect::Interval))
+    };
+    let (t_start, t_end) = (station(0)?.tangent.as_vec(), station(n)?.tangent.as_vec());
+    let closing =
+        if path.is_closed(profile.resolution()) && (t_end - t_start).length() > G1_TANGENTS {
+            Some(bisector(t_end, t_start)?)
+        } else {
+            None
+        };
+    let normals = joints
+        .iter()
+        .enumerate()
+        .map(|(i, (_, _, c))| match c {
+            Some(c) => bisector(c.from.as_vec(), c.to.as_vec()).map(Some),
+            None if i == 0 => Ok(closing),
+            None => Ok(None),
+        })
+        .collect::<Result<Vec<_>, MakeError>>()?;
+    let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
+    let outer = profile.outer().segments();
+    let closed = path.is_closed(profile.resolution());
+    let line = |k: usize| match joints.get(k) {
+        Some((Piece::Line { from, to }, ..)) => Some(from.distance(*to)),
+        _ => None,
+    };
+    // joint `k` (piece `k`'s start) joins two lines with no corner: one straight line goes on
+    // through it, as a closed path started mid-line does through its start (sweep-review-3
+    // F2): a split is not a joint, its square end no end of the line
+    let straight_through = |k: usize| {
+        (k > 0 || closed)
+            && normals.get(k).copied().flatten().is_none()
+            && line(k).is_some()
+            && line((k + n - 1) % n).is_some()
+    };
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let Some(mut length) = line(i) else {
+            out.push(false);
+            continue;
+        };
+        // the whole straight line piece `i` is part of: back to its first piece, on to its last
+        let (mut first, mut last) = (i, i);
+        let mut steps = 1;
+        while steps < n && straight_through(first) {
+            first = (first + n - 1) % n;
+            length += line(first).unwrap_or(0.0);
+            steps += 1;
+        }
+        while steps < n && straight_through((last + 1) % n) {
+            last = (last + 1) % n;
+            length += line(last).unwrap_or(0.0);
+            steps += 1;
+        }
+        let s = station(i)?;
+        let into = normals.get(first).copied().flatten();
+        let out_of = if last + 1 == n {
+            closing
+        } else {
+            normals.get(last + 1).copied().flatten()
+        };
+        let room = line_room(
+            length,
+            &Place::station(&s, x, y),
+            s.tangent.as_vec(),
+            [into, out_of],
+            outer,
+            zone,
+        );
+        out.push(room.is_nan() || room <= zone);
+    }
+    Ok(out)
+}
+
 fn bisector(a: Vec3, b: Vec3) -> Result<Vec3, MakeError> {
     (a + b)
         .normalized()
@@ -1125,15 +1265,19 @@ impl Plan {
                 .get(i)
                 .copied()
                 .ok_or(MakeError::Defect(Defect::Interval))?;
-            let slant = |m: Option<Vec3>| m.map_or(t, |m| m * (1.0 / t.dot(m)));
-            let n_in = slant(corner_normals.get(i).copied().flatten());
-            let n_out = slant(if i + 1 == n {
+            let n_out = if i + 1 == n {
                 closing_normal
             } else {
                 corner_normals.get(i + 1).copied().flatten()
-            });
-            let g = n_out - n_in;
-            let room = from.distance(to) - reach(outer, place.coords(g), zone);
+            };
+            let room = line_room(
+                from.distance(to),
+                &place,
+                t,
+                [corner_normals.get(i).copied().flatten(), n_out],
+                outer,
+                zone,
+            );
             if room.is_nan() || room <= zone {
                 return Err(MakeError::Refused(Refusal::MitresMeet { piece: i }));
             }
@@ -1223,14 +1367,22 @@ impl Plan {
             }
         }
 
-        let mut turns = turns(&on_axis, &runs, &sections, outer, (closed, lone), zone)?;
+        let (mut turns, mut snaps) =
+            turns(&on_axis, &runs, &sections, outer, (closed, lone), zone)?;
 
         // Every check above read the segments as given; a run joined into one wall is the
         // same point set, so only its inner vertices go (PF2611).
-        join_runs(&mut loops, (&mut on_axis, &mut turns), open, zone)?;
+        join_runs(
+            &mut loops,
+            (&mut on_axis, &mut turns, &mut snaps),
+            open,
+            zone,
+        )?;
 
         // Every wall's surface.
         let mut surfaces = Vec::with_capacity(n);
+        let mut removed = BTreeMap::new();
+        let mut rim_gaps = BTreeMap::new();
         for (p, (&run, &(place, t))) in runs.iter().zip(&rigid).enumerate() {
             let axis = on_axis.get(p).map_or(&[][..], Vec::as_slice);
             let ends = [
@@ -1248,10 +1400,32 @@ impl Plan {
                     // a line between two vertices on the axis lies on it; an arc between
                     // two (a half circle turned about its diameter, PF1530) sweeps its wall
                     let line = matches!(s, Segment::Line { .. });
+                    // an end whose wall snaps to the horn torus there (`Snaps`)
+                    let snap = |j: usize| on(j) && snaps.contains(&(p, j % m.max(1)));
                     walls.push(if line && on(i) && on(i + 1) {
                         None
+                    } else if snap(i) || snap(i + 1) {
+                        // the horn torus's wall (`wall` takes it for a circle within the
+                        // zone of the axis that is not kept exact), the sliver recorded
+                        let form = (s, lp.form(i), Turning::Snapped);
+                        let surface = wall(run, (&place, oblique), ends, t, form, lp.at(i), zone)?;
+                        if let Some((r, gap)) = horn_sliver(run, &place, s, &surface) {
+                            removed.insert((p, l, i), r);
+                            // the wall's rims in its two sections stand off it by `gap`
+                            for k in [p, (p + 1) % count] {
+                                let at = rim_gaps.entry((k, l, i)).or_insert(0.0_f64);
+                                *at = at.max(gap);
+                            }
+                        }
+                        Some(surface)
                     } else {
-                        let form = (s, lp.form(i));
+                        // the piece, where an end turns in place about its axis (`touch`)
+                        let turning = if on(i) || on(i + 1) {
+                            Turning::InPlace(p)
+                        } else {
+                            Turning::No
+                        };
+                        let form = (s, lp.form(i), turning);
                         Some(wall(run, (&place, oblique), ends, t, form, lp.at(i), zone)?)
                     });
                 }
@@ -1266,6 +1440,8 @@ impl Plan {
             surfaces,
             on_axis,
             turns,
+            removed,
+            rim_gaps,
             oblique,
             tangents: [t_start, t_end],
             closed,
@@ -1368,7 +1544,7 @@ fn wall(
     (place, oblique): (&Place, bool),
     [from, to]: [&Place; 2],
     t: Vec3,
-    (s, form): (&Segment, Option<&NurbsCurve<3>>),
+    (s, form, turning): (&Segment, Option<&NurbsCurve<3>>, Turning),
     at: SegmentRef,
     zone: f64,
 ) -> Result<Surface, MakeError> {
@@ -1466,20 +1642,40 @@ fn wall(
                 (_, Some(g)) => {
                     let (cr, ch) = rh(g.centre);
                     let r = g.radius;
-                    if cr.abs() <= zone {
+                    // An arc ending at a vertex that turns in place (`touch`, PF3346) whose
+                    // circle keeps off the axis keeps its exact wall, the ring torus `cr - r`
+                    // from it, its end's side a collapsed edge whose accuracy covers that gap.
+                    // Snapping it to the horn torus between moved the whole wall by half the
+                    // gap, and the volume with it (`e / 2` of the tube). A circle on the axis
+                    // to `cr`'s rounding (the placed centre's offset from the foot and its dot
+                    // with `u`, within `gamma_8` of the magnitudes they are made of) is the
+                    // horn torus; one crossing the axis by less than the zone stays on it.
+                    // A wall `turns` snapped (`Snaps`) is the horn torus by that one decision
+                    // (PF3539: not read again from `cr - r` here, which could straddle the
+                    // zone where the place's own distance did not).
+                    let snapped = matches!(turning, Turning::Snapped);
+                    let ring = matches!(turning, Turning::InPlace(_))
+                        && keeps_off_axis(
+                            cr - r,
+                            (place.point(g.centre) - Point3::ORIGIN).length()
+                                + (foot - Point3::ORIGIN).length()
+                                + r,
+                        );
+                    let horn = snapped || ((cr - r).abs() <= zone && !ring);
+                    if cr.abs() <= zone && !snapped {
                         Ok(Surface::Sphere(Sphere::new(
                             axial(ch)?,
                             Length::from_mm(r),
                             g.sense,
                         )?))
-                    } else if cr > r + zone {
+                    } else if (cr > r + zone || ring) && !snapped {
                         Ok(Surface::Torus(Torus::new(
                             axial(ch)?,
                             Length::from_mm(cr),
                             Length::from_mm(r),
                             g.sense,
                         )?))
-                    } else if (cr - r).abs() <= zone {
+                    } else if horn {
                         Ok(Surface::Torus(Torus::horn(
                             axial(ch)?,
                             Length::from_mm(0.5 * (cr + r)),
@@ -1489,6 +1685,24 @@ fn wall(
                         // An end on the axis would be the revolution's pole, which this
                         // wall's loop does not pass (only a torus's, sphere's or cone's).
                         Err(MakeError::Unsupported(Unsupported::SpindleTorus { at }))
+                    } else if let Turning::InPlace(piece) = turning {
+                        // A circle past the axis by more than the zone at a vertex that turns
+                        // in place there (PF3346): the profile's lens past the axis turns the
+                        // other way round it, through what the rest of the profile sweeps (on
+                        // a lone bend the start and end caps both hold the axis chord across
+                        // the lens, `2 sqrt(2 r e)` long, and cross there), a body no wall at
+                        // the vertex mends. The pin refuses every circle past a lone bend's
+                        // axis. Within the zone the horn torus stands in (above). The same
+                        // where only the arc's circle crosses the axis, away from the arc,
+                        // at a profile corner turning in place on it: that wall is a spindle
+                        // torus's piece whose pole the vertex does not hold, so its side
+                        // there would be no collapsed edge either.
+                        let radius = rh(Point2::ORIGIN).0;
+                        Err(MakeError::Refused(Refusal::TightArc {
+                            piece,
+                            radius,
+                            reach: radius + (r - cr),
+                        }))
                     } else {
                         // A spindle torus's arc (its circle crosses the axis outside the
                         // arc; the profile is kept off the axis above, so the arc is clear
@@ -1947,19 +2161,47 @@ pub(super) fn past_band(gap: f64, near: f64, lone: bool) -> bool {
     if lone { gap <= -near } else { gap < -near }
 }
 
+/// How a wall's segment ends at a vertex on its arc piece's axis ([`wall`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turning {
+    /// Neither end turns in place there.
+    No,
+    /// An end turns in place about piece `.0`'s axis (`touch`).
+    InPlace(usize),
+    /// `turns` snapped the wall at that end to the horn torus (`Snaps`, PF3346).
+    Snapped,
+}
+
+/// Whether a point `radial` from an arc piece's axis (along the run's `u`, positive on the
+/// path's side) keeps off the axis by more than that offset's rounding: `gamma_8` of the
+/// `magnitudes` it is made of (the placed points' and the foot's distances from the origin,
+/// and an arc's radius taken off its centre's offset). Otherwise it is on the axis: the horn
+/// torus's pole for a wall (PF3346), a place turning on no circle for a vertex (`turns`).
+fn keeps_off_axis(radial: f64, magnitudes: f64) -> bool {
+    radial > gamma(8) * magnitudes
+}
+
 /// Where each outer vertex that turns in place (`touch`) stands: one vertex for each run of
 /// arc pieces `a..b` keeping it on their axes, by `(a, vertex)`. The pin grows the stitched
 /// vertex to cover the turn's chord and leaves the walls where they are (#23517); here the
 /// vertex is where the profile's paths into and out of the run meet, the lines through its
 /// places at sections `a` and `b` along the path there, so the straight walls either side
 /// meet on it exactly (the sharp corner the run's sliver stands in for). Its accuracy covers
-/// its distance from each of its places across the run, with the pin's gap gain 1.1;
+/// its distance from each of its places across the run and from the whole circle each
+/// place turns on about its piece's axis (`rho + e`, PF3346), with the pin's gap gain 1.1;
 /// recorded only beyond the resolution. A run round the whole of a closed path keeps the
 /// vertex at its place at the start. A run that is the whole of an open path about one axis
 /// (a lone bend) has a cap at each end instead of walls, each cap's plane through the axis:
 /// the vertex is its places' common foot on the axis, on both caps exactly, at the same
 /// spread (PF3274). [`Refusal::TightArc`] when the two lines do not meet
-/// within twice the run's own spread (a run turning the path back on itself).
+/// within twice the run's own spread (a run turning the path back on itself), or that
+/// reach passes the capture distance ([`Resolution::capture`]; a turn near a half one).
+///
+/// Where it passes only because of places short of the axis by less than the zone between
+/// two arcs, those arcs' walls snap to the horn torus there instead (the 12-12 ruling: a gap
+/// under the resolution is removed with a warning, never refused), so the places turn on no
+/// circle (`rho + e`, as a place on the axis): returned as [`Snaps`]. The reach is read
+/// first, so the route is chosen from the geometry before any wall is made.
 fn turns(
     on_axis: &[Vec<bool>],
     runs: &[Run],
@@ -1967,10 +2209,11 @@ fn turns(
     outer: &[Segment],
     (closed, lone): (bool, Option<(Point3, Vec3)>),
     zone: f64,
-) -> Result<Turns, MakeError> {
+) -> Result<(Turns, Snaps), MakeError> {
     let mut out = BTreeMap::new();
+    let mut snaps = BTreeSet::new();
     if on_axis.is_empty() {
-        return Ok(out);
+        return Ok((out, snaps));
     }
     let n = runs.len();
     let flag = |p: usize, j: usize| on_axis.get(p).and_then(|f| f.get(j)).copied() == Some(true);
@@ -1979,6 +2222,10 @@ fn turns(
             continue;
         }
         let q = s.start();
+        // between two arcs (a circle split at its touch, or two arcs meeting there): walls
+        // that may snap to the horn torus
+        let before = outer.get((j + outer.len() - 1) % outer.len().max(1));
+        let between_arcs = arc2(s).is_some() && before.and_then(arc2).is_some();
         let place = |k: usize| {
             sections
                 .get(k % sections.len().max(1))
@@ -2013,14 +2260,20 @@ fn turns(
                 let (pa, pb) = (place(a)?, place(b)?);
                 let to = pb.point(q);
                 let (u, v) = (pa.ex.cross(pa.ey), pb.ex.cross(pb.ey));
-                // The closest points of `at + s u` and `to + r v`, their midpoint.
+                // The closest points of `at + s u` and `to + r v`, their midpoint. Over a half
+                // turn the lines are parallel and have no closest points (`den` zero): a place
+                // on the axis there is the same point at both sections (the D on no legs, its
+                // semicircle closed by the diameter through its axis, PF3537), and the vertex
+                // is the places midpoint, as the pin grows the vertex over the turns chord
+                // (#23517); places apart are a turn the capture test below refuses.
                 let w = at - to;
                 let (uu, uv, vv, uw, vw) = (u.dot(u), u.dot(v), v.dot(v), u.dot(w), v.dot(w));
                 let den = uu * vv - uv * uv;
                 let s = (uv * vw - vv * uw) / den;
                 let r = (uu * vw - uv * uw) / den;
                 let (m1, m2) = (at + u * s, to + v * r);
-                m1 + (m2 - m1) * 0.5
+                let met = m1 + (m2 - m1) * 0.5;
+                if met.is_finite() { met } else { to + w * 0.5 }
             };
             let mut spread = 0.0_f64;
             let mut size = 0.0_f64;
@@ -2029,7 +2282,8 @@ fn turns(
                 spread = spread.max((point - p).length());
                 size = size.max((at - p).length());
             }
-            if spread.is_nan() || spread > 2.0 * size + zone {
+            // `max` drops a NaN: the point itself is read (no finite vertex is a tight arc)
+            if !point.is_finite() || spread > 2.0 * size + zone {
                 let run = runs.get(a).copied().unwrap_or(Run::Line);
                 let radius = match run {
                     Run::Arc { foot, u, .. } => (place(a)?.at - foot).dot(u),
@@ -2041,7 +2295,79 @@ fn turns(
                     reach: radius + spread,
                 }));
             }
-            let acc = 1.1 * spread;
+            // The walls' sides at the vertex image the whole of `q`'s turn about each piece's
+            // axis, an arc of the circle of `q`'s distance `e` from it (a ring torus's inner
+            // circle, written as its `u` line, PF3346), which reaches `rho + e` from the
+            // vertex: `rho` its distance from the axis, the two lines meeting at
+            // `e / |cos(theta / 2)|` over a turn of `theta`, read from the lines' own
+            // directions (`|u + v| = 2 |cos(theta / 2)|`, well conditioned where they meet
+            // well) and never less than the meeting computed above. A reach past the
+            // capture distance is no vertex: the lines barely meet (a half turn, where
+            // they are parallel) and the vertex would hold the turn's places only that far
+            // off, so the arc is too tight for its profile.
+            let (u, v) = (
+                place(a)?.ex.cross(place(a)?.ey),
+                place(b)?.ex.cross(place(b)?.ey),
+            );
+            let half = 0.5 * (u * (1.0 / u.length()) + v * (1.0 / v.length())).length();
+            // A place on the axis to its rounding (`keeps_off_axis`, the test `wall` takes
+            // for its horn torus there) turns on no circle: its `e` is rounding, and over
+            // `|cos(theta / 2)|` (rounding too at a half turn) it would read as any distance.
+            // Its reach is `e` past the meeting itself (PF3346); the spread test above still
+            // guards the meeting.
+            // (exact, snapped): the reach with every place off the axis on its ring's inner
+            // circle, and with those under the zone snapped onto the horn torus's pole
+            let (mut far, mut snapped) = (0.0_f64, 0.0_f64);
+            let mut under = Vec::new();
+            for k in a..b {
+                let Some(&Run::Arc { foot, axis, u, .. }) = runs.get(k % n) else {
+                    continue;
+                };
+                let p = place(k)?.point(q);
+                let centre = foot + axis * (p - foot).dot(axis);
+                let e = (p - centre).length();
+                let off = keeps_off_axis(
+                    (p - foot).dot(u),
+                    (p - Point3::ORIGIN).length() + (foot - Point3::ORIGIN).length(),
+                );
+                let rho = (point - centre).length();
+                far = far.max(if off { rho.max(e / half) } else { rho } + e);
+                let snaps_here = off && between_arcs && e < zone;
+                snapped = snapped.max(
+                    if off && !snaps_here {
+                        rho.max(e / half)
+                    } else {
+                        rho
+                    } + e,
+                );
+                if snaps_here {
+                    under.push(k % n);
+                }
+            }
+            let capture = Resolution::new(Length::from_mm(zone))
+                .ok_or(MakeError::Defect(Defect::Interval))?
+                .capture()
+                .mm();
+            if (far.is_nan() || far > capture) && !under.is_empty() && snapped <= capture {
+                // PF3346 (12-12 ruling): the ring tori would need a vertex past the capture
+                // distance, but every place that puts it there is short of the axis by less
+                // than the zone: those walls snap to the horn torus (main's route) and the
+                // sliver goes, warned and recorded (`horn_sliver`)
+                snaps.extend(under.into_iter().map(|k| (k, j)));
+                far = snapped;
+            }
+            if far.is_nan() || far > capture {
+                let radius = match runs.get(a).copied().unwrap_or(Run::Line) {
+                    Run::Arc { foot, u, .. } => (place(a)?.at - foot).dot(u),
+                    Run::Line => 0.0,
+                };
+                return Err(MakeError::Refused(Refusal::TightArc {
+                    piece: a,
+                    radius,
+                    reach: radius + far,
+                }));
+            }
+            let acc = 1.1 * spread.max(far);
             let removed = if spread > 0.0 {
                 let theta = (a..b)
                     .map(|k| match runs.get(k % n) {
@@ -2062,7 +2388,50 @@ fn turns(
             out.insert((a, j), (point, (acc > zone).then_some(acc), removed));
         }
     }
-    Ok(out)
+    Ok((out, snaps))
+}
+
+/// The sliver a wall snapped to the horn torus leaves out (`Snaps`, PF3346): `surface` the
+/// horn torus [`wall`] made for the arc `s` of the profile placed by `place` on the arc
+/// piece `run`, whose circle (radius `r`, centre `cr` from the axis) keeps off the axis by
+/// `d = cr - r`, under the zone. The horn torus's circle (radius and centre `(cr + r) / 2`)
+/// shares the circle's far point and is within `d` of it everywhere (its centre and radius
+/// each `d / 2` off), so the region between the two lies in the annulus of half-width `d`
+/// about the circle, of area `4 pi r d`, at most `cr + r + d` from the axis: over the piece's
+/// angle `theta` it holds at most `theta (cr + r + d) 4 pi r d` (Pappus), the bound. The
+/// area is the ring torus's whole tube over `theta`, `2 pi r theta (cr + r)` at most.
+/// `None` where `surface` is no horn torus or the circle is on the axis (`d <= 0`).
+///
+/// With it, how far the circle (a rim of the wall in each of the piece's sections) stands
+/// off the horn torus at most: `d`, the same-angle points of the two circles being
+/// `(d / 2) |x - dir(phi)| <= d` apart (`x` away from the axis), plus `d`'s rounding,
+/// `gamma_8` of the magnitudes it is made of (as `keeps_off_axis` reads them). PF3526: the
+/// rim edge records it as its accuracy, and its use on the wall is the horn's own circle at
+/// the same angle ([`Build::horn_rim`]).
+fn horn_sliver(run: Run, place: &Place, s: &Segment, surface: &Surface) -> Option<(Removed, f64)> {
+    let (Run::Arc { foot, u, angle, .. }, Some(g), Surface::Torus(t)) = (run, arc2(s), surface)
+    else {
+        return None;
+    };
+    t.pole()?;
+    let centre = place.point(g.centre);
+    let (cr, r) = ((centre - foot).dot(u), g.radius);
+    let d = cr - r;
+    if d.is_nan() || d <= 0.0 {
+        return None;
+    }
+    let theta = angle.abs();
+    let area = TAU * r * theta * (cr + r);
+    let gap =
+        d + gamma(8) * ((centre - Point3::ORIGIN).length() + (foot - Point3::ORIGIN).length() + r);
+    Some((
+        Removed {
+            how: Removal::Collapsed,
+            area,
+            bound: theta * (cr + r + d) * 2.0 * TAU * r * d,
+        },
+        gap,
+    ))
 }
 
 /// What outer vertex `j` turning in place over a run of arc pieces turning `theta` in all
@@ -2378,7 +2747,7 @@ fn mark_joins(loops: &mut [Lp], joins: &[Vec<bool>]) {
 /// The joining's refusal ([`MakeError::Loft`]) for a run whose pieces cannot be one B-spline.
 fn join_runs(
     loops: &mut [Lp],
-    (on_axis, turns): (&mut [Vec<bool>], &mut Turns),
+    (on_axis, turns, snaps): (&mut [Vec<bool>], &mut Turns, &mut Snaps),
     open: bool,
     zone: f64,
 ) -> Result<(), MakeError> {
@@ -2445,6 +2814,10 @@ fn join_runs(
             *turns = core::mem::take(turns)
                 .into_iter()
                 .filter_map(|((k, i), v)| renumber.get(&i).map(|&j| ((k, j), v)))
+                .collect();
+            *snaps = core::mem::take(snaps)
+                .into_iter()
+                .filter_map(|(k, i)| renumber.get(&i).map(|&j| (k, j)))
                 .collect();
         }
         lp.segments = segments;
@@ -2553,7 +2926,9 @@ struct Build<'p, 'd> {
     rails: BTreeMap<(usize, usize, usize), (EdgeId, Sense)>,
     /// By loop: the shells in front of and behind its walls.
     sides: Vec<[ShellId; 2]>,
-    /// What the sweep says of its result ([`SweepFaces::warnings`]).
+    /// What the sweep says of its result ([`SweepFaces::warnings`]): each vertex turned in
+    /// place that collapses a feature and each wall snapped to the horn torus, named as left
+    /// out.
     warnings: Vec<Warning>,
 }
 
@@ -2813,7 +3188,21 @@ impl<'p, 'd> Build<'p, 'd> {
                         interval,
                     )
                 };
-                (self.asm.edge(curve.0, curve.1, ends)?, g.sense)
+                // a rim of a wall snapped to the horn torus records how far it stands off
+                // it (`Plan::rim_gaps`, PF3526)
+                let accuracy = self
+                    .plan
+                    .rim_gaps
+                    .get(&(k, l, i))
+                    .and_then(|&gap| Accuracy::new(Length::from_mm(gap)))
+                    .map(|acc| Recorded {
+                        acc,
+                        basis: Basis::Measured,
+                    });
+                (
+                    self.asm.edge_within(curve.0, curve.1, ends, accuracy)?,
+                    g.sense,
+                )
             }
         };
         self.rims.insert((k, l, i), e);
@@ -2896,6 +3285,13 @@ impl<'p, 'd> Build<'p, 'd> {
                 let mut halves: BTreeMap<usize, [Option<FaceId>; 2]> = BTreeMap::new();
                 for i in 0..n {
                     let face = self.wall(p, l, i)?;
+                    if let (Some(&r), Wall::Face(f)) = (self.plan.removed.get(&(p, l, i)), face) {
+                        self.asm.note_removed(r);
+                        self.warnings.push(Warning {
+                            entity: Entity::Face(f),
+                            kind: WarningKind::FeatureRemoved { how: r.how },
+                        });
+                    }
                     let (at, part) = self
                         .plan
                         .loops
@@ -3039,11 +3435,81 @@ impl<'p, 'd> Build<'p, 'd> {
             let v = self.vertex(p, l, i)?;
             uses.push((self.asm.collapsed(v)?, Sense::Forward));
         }
+        if self.plan.removed.contains_key(&(p, l, i)) {
+            // A wall snapped to the horn torus (PF3526): its rims stand off it by their
+            // recorded accuracy, each use the horn's circle at the rim's own angle.
+            let mut given = Vec::with_capacity(2);
+            for (k, at) in [(p, 0), (p + 1, 2)] {
+                let &(edge, sense) = uses.get(at).ok_or(MakeError::Defect(Defect::Interval))?;
+                if let Some(g) = self.horn_rim(k, l, i, &surface, (edge, sense))? {
+                    given.push(g);
+                }
+            }
+            return Ok(Wall::Face(self.asm.face_given_between(
+                surface,
+                &[uses],
+                &given,
+                sides,
+            )?));
+        }
         Ok(Wall::Face(self.asm.face_between(
             surface,
             &[uses],
             sides,
         )?))
+    }
+
+    /// The use on the horn torus `surface` of segment `i`'s rim in section `k` (PF3526): the
+    /// pcurve of the torus's own circle in the rim's plane, in the rim circle's frame turned
+    /// onto the torus's tube (same axes, its centre and radius the tube's), so at each
+    /// parameter it lifts to the point at the rim's own angle about the tube's centre, within
+    /// the rim's recorded accuracy of it (`horn_sliver`). The writer certifies the gap
+    /// ([`Draft::fitted_loops`](scx_brep::Draft::fitted_loops)'s given bound). `None` where
+    /// the rim is no circle (a placement that does not keep the profile square) or the
+    /// surface no horn torus.
+    fn horn_rim(
+        &self,
+        k: usize,
+        l: usize,
+        i: usize,
+        surface: &Surface,
+        (edge, sense): (EdgeId, Sense),
+    ) -> Result<Option<Given>, MakeError> {
+        let Surface::Torus(t) = surface else {
+            return Ok(None);
+        };
+        let (_, place) = self.section(k)?;
+        let (Some(g), true) = (arc2(&self.segment(l, i)?), place.rigid) else {
+            return Ok(None);
+        };
+        let frame = t.frame();
+        let w = place.point(g.centre) - frame.origin();
+        let h = w.dot(frame.z().as_vec());
+        let radial = (w - frame.z().as_vec() * h)
+            .normalized()
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        let tube = t.major().mm();
+        let centre = frame.origin() + frame.z().as_vec() * h + radial.as_vec() * tube;
+        let at = Frame::new(centre, place.ex.cross(place.ey), place.dir(g.from))
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
+        let circle = Circle::new(at, Length::from_mm(tube), Sense::Forward)?;
+        let interval = Extent1d::new(0.0, g.sweep).ok_or(MakeError::Defect(Defect::Interval))?;
+        // no exact form of the tube's own circle: the writer meets the rim as before
+        let Ok(pcurve) = pcurve_of(
+            &Curve::Circle(circle),
+            surface,
+            interval,
+            self.asm.doc().resolution(),
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(Given {
+            edge,
+            sense,
+            pcurve,
+            interval,
+            bound: None,
+        }))
     }
 
     /// The wall of a general segment (its surface from [`wall`]), with its pcurves written out:

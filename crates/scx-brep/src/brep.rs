@@ -23,7 +23,7 @@ use crate::view::{At, Body, Edge, Face, Finished, Region, Shell, Stage, Vertex};
 
 /// Whether a record owes no proof.
 fn free(r: Option<&Arc<Recorded>>) -> bool {
-    r.is_none_or(|r| r.basis.owed().is_none())
+    r.is_none_or(|r| r.basis.owed().is_none() && r.basis.decided().is_none())
 }
 
 /// A finished body.
@@ -439,8 +439,10 @@ impl Brep {
     }
 
     /// Records that `at` owes the proof `note` names ([`crate::op::settle`]): `note` is
-    /// [`Basis::Sampled`] for a retry or [`Basis::Deferred`] for a proof skipped under
-    /// `Proofs::Defer`. An edge or vertex takes it joined to its record ([`Basis::join`]), its
+    /// [`Basis::Sampled`] for a retry, [`Basis::Deferred`] for a proof skipped under
+    /// `Proofs::Defer` or [`Basis::Decided`] for a sampled decision under `Proofs::Sample`. A
+    /// decision is placed on `at` (a face's: its first edge) whatever it owes, the join raising
+    /// the record to Decided (research 105 §3.4). An edge or vertex takes it joined to its record ([`Basis::join`]), its
     /// accuracy kept, where it owes no proof of that sort yet; a face, on the first edge of its
     /// loops that owes none. Where `at` is gone, a region, a shell, a face with no edge or
     /// `None`, the note is the whole body's: it goes on the body's first edge that owes none
@@ -454,8 +456,11 @@ impl Brep {
     pub(crate) fn owe(&mut self, at: Option<Entity>, note: Basis) -> bool {
         // A retry's note goes where no Sampled debt is; a deferral's where nothing is owed
         // (by the join order a Sampled record absorbs it).
+        // A decision goes on its entity whatever it owes (research 105 §3.4): the join raises
+        // the record to Decided, so a decision is never dropped for want of a free edge.
         let free = |r: Option<&Arc<Recorded>>| match note {
             Basis::Deferred { .. } => r.is_none_or(|r| r.basis.owes().is_none()),
+            Basis::Decided { .. } => true,
             _ => free(r),
         };
         let edges: Vec<EdgeId> = match at {

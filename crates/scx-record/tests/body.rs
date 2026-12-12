@@ -135,6 +135,44 @@ fn deferred_records_round_trip_with_their_skipped_proof() {
     }
 }
 
+/// Research 105 §5.1 (row PF3301): a Decided record round-trips, binary and text, with its
+/// site's kind (`decided <owed>`, basis byte 6), apart from Sampled and Deferred ones.
+#[test]
+fn decided_records_round_trip_with_their_site() {
+    let base = body(Kind::Cylinder, 0, 3);
+    let mut d = base.edit();
+    let edges: Vec<EdgeId> = d.edges().map(|e| e.id()).collect();
+    let decided = Basis::Decided {
+        owed: Owed::FitWithin,
+    };
+    for &e in &edges {
+        d.edge_mut(e).unwrap().accuracy = recorded(1e-6, decided);
+    }
+    let vertices: Vec<VertexId> = d.vertices().map(|v| v.id()).collect();
+    if let Some(&v) = vertices.first() {
+        d.vertex_mut(v).unwrap().accuracy = recorded(2e-6, decided);
+    }
+    let b = d
+        .finish(&doc())
+        .unwrap_or_else(|u| panic!("{:?}", u.cause))
+        .0;
+    round_trip(&b, "decided");
+    let text = write_text(&b).unwrap();
+    assert!(text.contains(" decided fit_within"), "{text}");
+    assert!(
+        !text.contains(" sampled ") && !text.contains(" deferred "),
+        "{text}"
+    );
+    let back = dec(&encode(&b).unwrap()).unwrap();
+    for &e in &edges {
+        assert_eq!(back.edge(e).unwrap().accuracy().unwrap().basis, decided);
+    }
+    let back = dec_text(&text).unwrap();
+    if let Some(&v) = vertices.first() {
+        assert_eq!(back.vertex(v).unwrap().accuracy().unwrap().basis, decided);
+    }
+}
+
 #[test]
 fn the_stored_radial_order_is_the_order_read_back() {
     // A rotation of a four-fin edge's fins is the same cyclic order, and valid; the faces

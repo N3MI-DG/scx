@@ -12,7 +12,8 @@
 //!   joins the pieces at the pole.
 //! - **Seams.** On a face with no edge used twice, each loop's pcurves are lifted into one
 //!   chain about the surface's natural normal and its turns counted per periodic direction.
-//!   A sphere bounded by points alone is given a meridian from pole to pole; one loop that
+//!   A sphere bounded by points alone, or by points at its poles and loops that wind round
+//!   nothing (holes), is given a meridian from pole to pole clear of them; one loop that
 //!   winds once round a sphere's or a cone's axis is joined to the pole on the face's side;
 //!   two loops that wind once each, opposite ways in one direction, are joined to each
 //!   other along an iso line (split at the crossing where the second has no vertex there).
@@ -1399,7 +1400,17 @@ impl Assembler<'_> {
                 return Ok(());
             }
             [] if nat.is_empty() && matches!(surface, Surface::Sphere(_)) => {
-                self.whole_sphere(&surface, &mut points)?
+                self.whole_sphere(&surface, &mut points, 0.0)?
+            }
+            // A sphere less holes that all miss its seam, as OpenCASCADE writes a ball with
+            // holes: a `VERTEX_LOOP` at a pole and one loop per rim, none winding round the
+            // axis (PF3089). The face holds the pole, so it is the outside of every rim: a
+            // meridian from pole to pole clear of them all is its outer bound.
+            [] if matches!(surface, Surface::Sphere(_)) && self.at_poles(&points, &ps) => {
+                match self.clear_meridian(&surface, &nat, &points) {
+                    Some(u) => self.whole_sphere(&surface, &mut points, u)?,
+                    None => return wait(Waits::VertexLoop),
+                }
             }
             [] => return wait(Waits::VertexLoop),
             [a] => {
@@ -1824,11 +1835,38 @@ impl Assembler<'_> {
         ])
     }
 
-    /// A sphere bounded by points alone: a meridian from the south pole to the north.
+    /// Whether every point of `points` is at one of the poles `ps`.
+    fn at_poles(&self, points: &[VertexId], ps: &[Pole]) -> bool {
+        let reach = self.allowance();
+        points.iter().all(|&v| {
+            self.point_of(v)
+                .is_some_and(|p| ps.iter().any(|q| (p - q.point).length() <= reach))
+        })
+    }
+
+    /// The `u` of a meridian of a sphere clear of every loop of `loops` (none winding round
+    /// its axis): the middle of the widest range of angles about the axis none of their
+    /// pieces reaches, read from the edges' exact forms ([`Self::hull`]); `None` where the
+    /// loops leave no angle free.
+    fn clear_meridian(
+        &self,
+        surface: &Surface,
+        loops: &[Vec<(EdgeId, Sense)>],
+        points: &[VertexId],
+    ) -> Option<f64> {
+        // No loop is the seam's own.
+        let none = loops.len();
+        let (frame, blocked) = self.hull(surface, loops, points, [none, none])?;
+        blocked.widest_clear().map(|a| frame.u_at(a))
+    }
+
+    /// A sphere bounded by points alone, or by points and loops a meridian at `u` misses: that
+    /// meridian, from the south pole to the north.
     fn whole_sphere(
         &mut self,
         surface: &Surface,
         points: &mut Vec<VertexId>,
+        u: f64,
     ) -> Result<Option<Seam>> {
         let Surface::Sphere(s) = surface else {
             return Ok(None);
@@ -1836,8 +1874,8 @@ impl Assembler<'_> {
         let [south, north] = s.poles();
         let Some((curve, interval)) = seam_curve(
             surface,
-            Point2 { x: 0.0, y: south.v },
-            Point2 { x: 0.0, y: north.v },
+            Point2 { x: u, y: south.v },
+            Point2 { x: u, y: north.v },
         ) else {
             return Ok(None);
         };

@@ -171,6 +171,18 @@ impl Resolution {
     pub fn approx(self) -> Length {
         self.0 * 0.5
     }
+
+    /// The capture distance: the farthest one vertex may hold a place off its point, the
+    /// pin's `intersect_insert_relate` capture distance before its clamp below half the
+    /// nearest vertex pair (upstream's [B669] constants: 0.01 mm, and at least 2000
+    /// approximation tolerances).
+    #[must_use]
+    pub fn capture(self) -> Length {
+        // upstream's [B669] constants
+        const CAPTURE: f64 = 0.01;
+        const PER_APPROX: f64 = 2000.0;
+        Length::from_mm(CAPTURE.max(PER_APPROX * self.approx().mm()))
+    }
 }
 
 impl Default for Resolution {

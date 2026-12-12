@@ -40,6 +40,8 @@
 //!   is moved by whole periods into `(0, period]`, a zero gap being a whole turn. A pcurve
 //!   never runs along a pole's line itself (no dog-leg) and never passes a pole inside a
 //!   use (`pcurve_of` refuses a meridian across one, [`PcurveWriteError::CrossesPole`]).
+//!   A ring torus's inner circle is one too where the collapsed edge's vertex holds all of
+//!   it within its reach (`inner_circle_reach`, PF3346), as a horn torus's pole would.
 //!   A NURBS net that has its period has such poles too, where a side across it is one
 //!   point; the segment runs along that side, `v` as well as `u`. A collapsed edge elsewhere
 //!   is the point where the loop stands.
@@ -1007,11 +1009,12 @@ impl Draft {
             }
             EdgeShape::Collapsed => {
                 let pole = start.and_then(|(p, rv)| {
-                    poles(surface)
+                    (poles(surface)
                         .into_iter()
                         .flatten()
                         .any(|pole| (pole.point - p).length() <= zone + re + rv)
-                        .then_some(ParamAxis::U)
+                        || inner_circle_reach(surface, p).is_some_and(|d| d <= zone + re + rv))
+                    .then_some(ParamAxis::U)
                 });
                 match given {
                     Some(g) if pole.is_none() => Kind::Curve {
@@ -1067,7 +1070,11 @@ pub fn turns_past_check(
 fn off_surfaces(r: Option<&Recorded>) -> Option<&Recorded> {
     r.filter(|r| match &r.basis {
         Basis::Certified(c) | Basis::Unproven(c) => !matches!(c.claim, Claim::EndsAtVertex(_)),
-        Basis::Measured | Basis::Stated | Basis::Sampled { .. } | Basis::Deferred { .. } => true,
+        Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. } => true,
     })
 }
 
@@ -2270,6 +2277,28 @@ pub(crate) fn poles(surface: &Surface) -> [Option<Pole>; 2] {
         },
         _ => [None, None],
     }
+}
+
+/// How far `p` is from the farthest point of a ring torus's inner circle (its `v = 1/2`
+/// iso line about the axis), `None` on any other surface: `sqrt(h^2 + (d + a)^2)` for `p` at
+/// height `h` over the torus's plane, `d` from its axis, and the circle's radius `a`
+/// (`major - minor`), exact up to rounding. A collapsed edge whose vertex holds the whole
+/// circle within its reach images any arc of it (PF3346: a turned arc whose circle keeps
+/// a hair off the bend's axis), so the writer runs it along `u` as at a pole: from where
+/// the loop arrives to where it leaves, past a half turn too.
+fn inner_circle_reach(surface: &Surface, p: Point3) -> Option<f64> {
+    let Surface::Torus(t) = surface else {
+        return None;
+    };
+    if t.pole().is_some() {
+        return None;
+    }
+    let frame = t.frame();
+    let w = p - frame.origin();
+    let h = w.dot(frame.z().as_vec());
+    let d = (w - frame.z().as_vec() * h).length();
+    let a = t.major().mm() - t.minor().mm();
+    Some(scx_num::fmath::hypot(h, d + a))
 }
 
 /// How far `p` is, at most, from the nearest pole of `surface` ([`poles`]): the farthest it

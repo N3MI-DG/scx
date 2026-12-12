@@ -169,11 +169,12 @@ tags! {
         Stated = 3, "stated";
         Sampled = 4, "sampled";
         Deferred = 5, "deferred";
+        Decided = 6, "decided";
     }
 }
 
-/// [`Owed`] on the wire: the proof a [`Basis::Sampled`] record owes, or a [`Basis::Deferred`]
-/// one skipped. Each kind's byte and word
+/// [`Owed`] on the wire: the proof a [`Basis::Sampled`] record owes, a [`Basis::Deferred`]
+/// one skipped, or the site a [`Basis::Decided`] one was decided at. Each kind's byte and word
 /// are fixed in `scx-num`'s table of kinds (`Owed::record_code`, `Owed::record_word`), so a new
 /// kind needs nothing here.
 impl Tag for Owed {
@@ -376,6 +377,10 @@ fn put_recorded<S: Sink>(w: &mut S, rec: Option<&Recorded>) -> Result<(), WriteE
         }
         Basis::Deferred { owed } => {
             w.tag(BasisKind::Deferred);
+            w.tag(owed);
+        }
+        Basis::Decided { owed } => {
+            w.tag(BasisKind::Decided);
             w.tag(owed);
         }
     }
@@ -627,6 +632,7 @@ fn take_recorded<R: Source>(r: &mut R) -> Result<Option<Arc<Recorded>>, ReadErro
         BasisKind::Unproven => Basis::Unproven(take_cert(r)?),
         BasisKind::Sampled => Basis::Sampled { owed: r.tag()? },
         BasisKind::Deferred => Basis::Deferred { owed: r.tag()? },
+        BasisKind::Decided => Basis::Decided { owed: r.tag()? },
     };
     Ok(Some(Arc::new(Recorded { acc, basis })))
 }

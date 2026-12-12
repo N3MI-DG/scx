@@ -260,6 +260,35 @@ fn joined(body: &Brep, want: f64, what: &str) {
     );
 }
 
+/// `body`, a union of two free solids touching along a line within the resolution, the line
+/// the sole link between them (PF3404, by PF3356's rule): two solids sharing the line's edge
+/// of four fins (D5), valid under the radial contract, nothing removed, the summed volume
+/// `want` read to 1e-9 of itself.
+fn at_line(body: &Brep, want: f64, what: &str) {
+    assert_eq!(
+        body.regions().filter(|r| r.is_solid()).count(),
+        2,
+        "{what}: two solids"
+    );
+    assert_eq!(
+        body.edges().filter(|e| e.fins().len() == 4).count(),
+        1,
+        "{what}: edges of four fins"
+    );
+    let doc = Document::default();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let settings = Settings::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_check::contract(body, &mut cx, Contacts::Radial)
+        .unwrap_or_else(|e| panic!("{what}: contract {e:?}"));
+    assert!(body.removed().is_empty(), "{what}: {:?}", body.removed());
+    let got = volume(body);
+    assert!(
+        (got - want).abs() <= 1e-9 * want,
+        "{what}: volume {got} against {want}"
+    );
+}
+
 /// BO31, PF2887: a hole whose flat end lies on the bore's tangent plane touches the bore along
 /// a ruling 6 long, with material on both sides of it. The wall between the hole and the
 /// bore is thinner than the resolution beside the ruling, so it is opened (Brett's
@@ -325,13 +354,13 @@ fn a_hole_whose_flat_end_touches_the_bore_along_a_line_opens_its_mouth_wherever_
 }
 
 /// BO31's sibling outside: a boss whose flat end lies on the drum's tangent plane, joined to
-/// it, touches the drum along a ruling wherever the ruling lies: the crevice beside it is
-/// closed, one solid ([`joined`], PF2957). Before PF2957 an edge of four fins along the
-/// ruling under the radial contract (`BO31b`; the pin builds two solids sharing nothing,
-/// docs/12 near-touch-union-two-lumps). Cut instead, only the drum is kept round the touch:
-/// the annulus, manifold.
+/// it, touches the drum along a ruling wherever the ruling lies. The ruling is the sole link
+/// between the two, so two solids sharing its edge of four fins under the radial contract
+/// ([`at_line`], PF3404; one solid, the crevice closed, from PF2957 to PF3407; the pin builds
+/// two solids sharing nothing, docs/12 near-touch-union-two-lumps). Cut instead, only the
+/// drum is kept round the touch: the annulus, manifold.
 #[test]
-fn a_boss_whose_flat_end_touches_the_drum_along_a_line_joins_it_wherever_the_seam_lies() {
+fn a_boss_whose_flat_end_touches_the_drum_along_a_line_shares_it_wherever_the_seam_lies() {
     let drum = bored();
     let annulus = PI * (DRUM.r * DRUM.r - DRUM.bore * DRUM.bore) * DRUM.h;
     let boss_v = PI * DRUM.hole * DRUM.hole * 5.0;
@@ -344,7 +373,7 @@ fn a_boss_whose_flat_end_touches_the_drum_along_a_line_joins_it_wherever_the_sea
         );
         let what = format!("phase {phase}");
         let u = outcome(&drum, &boss, BooleanOp::Union).unwrap_or_else(|e| panic!("{what}: {e:?}"));
-        joined(&u, annulus + boss_v, &what);
+        at_line(&u, annulus + boss_v, &what);
         let cut = outcome(&drum, &boss, BooleanOp::Subtract).unwrap();
         assert!(cut.edges().all(|e| e.fins().len() <= 2), "{what}");
         let got = volume(&cut);
@@ -354,10 +383,11 @@ fn a_boss_whose_flat_end_touches_the_drum_along_a_line_joins_it_wherever_the_sea
 
 /// The same touch rim to rim: a block whose face lies on a cylinder's tangent plane along
 /// the cylinder's seam, over its whole height, so the ruling ends on the rims of both. The
-/// union closes the crevice beside it: one solid ([`joined`], PF2957). Before PF2957 an edge
-/// of four fins (D5) under the radial contract, with the summed volume.
+/// ruling is the sole link between the two: two solids sharing its edge of four fins (D5)
+/// under the radial contract, with the summed volume ([`at_line`], PF3404; one solid, the
+/// crevice closed, from PF2957 to PF3407).
 #[test]
-fn a_block_touching_a_cylinder_along_its_whole_seam_joins_it() {
+fn a_block_touching_a_cylinder_along_its_whole_seam_shares_its_line() {
     let doc = Document::default();
     let c = cyl(
         &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
@@ -378,7 +408,7 @@ fn a_block_touching_a_cylinder_along_its_whole_seam_joins_it() {
     let want = PI * 64.0 * 20.0 + 4.0 * 10.0 * 20.0;
     for (x, y, order) in [(&c, &b, "c b"), (&b, &c, "b c")] {
         let u = outcome(x, y, BooleanOp::Union).unwrap_or_else(|e| panic!("{order}: {e:?}"));
-        joined(&u, want, order);
+        at_line(&u, want, order);
     }
 }
 

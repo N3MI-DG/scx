@@ -1,19 +1,18 @@
 // Written for solidcorex. Apache-2.0.
 //! A block meeting a cylinder tangent to it (#18639): the block's face lies `d` off the
-//! cylinder's wall. Within the resolution (an overlap up to it, an exact touch, a gap under
-//! it) the crevice beside the line, thinner than the resolution between two solids, is closed
-//! and the union is one solid (PF2957; Brett's Q4-A and sub-resolution ruling (a)). Before
-//! PF2957 the union's line edge carried four fins, and this test read their radial order
-//! (bodyq port slice 14). A gap of exactly the resolution is not closed (clause (e)): the line
-//! edge of four fins stands, two of them (the block's face and the cylinder's) leaving it in
-//! one direction, and the check reads that tie past the tangent faces' contact band, as the
-//! pin's `tangent_sections` does, and finds the order kept: no finding and no undecided order,
-//! where the tie was left `Why::Tangent` before.
+//! cylinder's wall. Within the resolution (an overlap up to it, inside the coincidence, an
+//! exact touch, a gap under it) the line is the sole link between the two free solids, so the
+//! union keeps the line edge of four fins (D5, PF3404 by PF3356's rule; one solid, the
+//! crevice closed, from PF2957 to PF3407), and at a gap of exactly the resolution too (clause
+//! (e)). Two of the fins (the block's face and the cylinder's) leave it in one direction, and
+//! the check reads that tie past the tangent faces' contact band, as the pin's
+//! `tangent_sections` does, and finds the order kept: no finding and no undecided order (bodyq
+//! port slice 14; the tie was left `Why::Tangent` before).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Contacts, Finding, Scope, Undecided, check};
 use scx_num::budget::{Budget, Stop};
@@ -39,7 +38,7 @@ fn pair(d: f64, doc: Document) -> (Brep, Brep) {
 }
 
 #[test]
-fn a_block_tangent_to_a_cylinder_within_the_resolution_joins_it() {
+fn a_block_tangent_to_a_cylinder_within_the_resolution_keeps_its_order_round_their_line_edge() {
     let doc = Document::default();
     let settings = Settings::new();
     let stop = Stop::new();
@@ -51,21 +50,15 @@ fn a_block_tangent_to_a_cylinder_within_the_resolution_joins_it() {
         let u = boolean(&drum, &brick, BooleanOp::Union, &mut cx)
             .unwrap_or_else(|e| panic!("d {d}: {e:?}"))
             .body;
-        assert_eq!(u.regions().filter(|r| r.is_solid()).count(), 1, "d {d}");
-        assert!(u.edges().all(|e| e.fins().len() == 2), "d {d}: manifold");
-        scx_check::contract(&u, &mut cx, Contacts::Refused)
+        assert_eq!(u.regions().filter(|r| r.is_solid()).count(), 2, "d {d}");
+        assert_line_kept(&u, &mut cx, &format!("d {d}"));
+        scx_check::contract(&u, &mut cx, Contacts::Radial)
             .unwrap_or_else(|e| panic!("d {d}: contract {e:?}"));
-        let removed = u.removed();
-        assert!(!removed.is_empty(), "d {d}: nothing recorded");
-        assert!(
-            removed.iter().all(|r| r.how == Removal::Closed),
-            "d {d}: {removed:?}"
-        );
-        let bound: f64 = removed.iter().map(|r| r.bound).sum();
-        // The exact union: the two less the lens of depth `d` they share over the height 1.
+        assert!(u.removed().is_empty(), "d {d}: {:?}", u.removed());
+        // The summed volume, within the lens of depth `d` the two share over the height 1.
         let o = d.max(0.0);
         let lens = scx_num::fmath::acos(1.0 - o) - (1.0 - o) * (2.0 * o - o * o).sqrt();
-        let want = core::f64::consts::PI + 1.0 - lens;
+        let sum = core::f64::consts::PI + 1.0;
         let got = scx_mass::volume(
             &u,
             scx_mass::RelAccuracy::new(1e-12).unwrap(),
@@ -76,10 +69,36 @@ fn a_block_tangent_to_a_cylinder_within_the_resolution_joins_it() {
         .unwrap()
         .value;
         assert!(
-            got >= want - 1e-11 * want && got <= want + bound + 1e-11 * want,
-            "d {d}: volume {got} against {want}, bound {bound}"
+            (got - sum).abs() <= lens + 1e-11 * sum,
+            "d {d}: volume {got} against {sum}, lens {lens}"
         );
     }
+}
+
+/// One edge of four fins in `u`, whose radial order the check finds kept: no finding and no
+/// undecided order.
+fn assert_line_kept(u: &Brep, cx: &mut Cx<'_>, what: &str) {
+    let fins: Vec<usize> = u
+        .edges()
+        .map(|e| e.fins().len())
+        .filter(|&n| n > 2)
+        .collect();
+    assert_eq!(fins, [4], "{what}: one four-fin edge");
+    let f = check(u, cx, Scope::Import).unwrap();
+    assert!(
+        !f.list
+            .iter()
+            .any(|x| matches!(x, Finding::RadialOrder { .. })),
+        "{what}: {:?}",
+        f.list
+    );
+    assert!(
+        !f.undecided
+            .iter()
+            .any(|x| matches!(x, Undecided::RadialOrder { .. })),
+        "{what}: {:?}",
+        f.undecided
+    );
 }
 
 #[test]
@@ -93,25 +112,5 @@ fn a_block_the_resolution_off_a_cylinder_keeps_its_order_round_their_line_edge()
     let u = boolean(&drum, &brick, BooleanOp::Union, &mut cx)
         .unwrap()
         .body;
-    let fins: Vec<usize> = u
-        .edges()
-        .map(|e| e.fins().len())
-        .filter(|&n| n > 2)
-        .collect();
-    assert_eq!(fins, [4], "one four-fin edge");
-    let f = check(&u, &mut cx, Scope::Import).unwrap();
-    assert!(
-        !f.list
-            .iter()
-            .any(|x| matches!(x, Finding::RadialOrder { .. })),
-        "{:?}",
-        f.list
-    );
-    assert!(
-        !f.undecided
-            .iter()
-            .any(|x| matches!(x, Undecided::RadialOrder { .. })),
-        "{:?}",
-        f.undecided
-    );
+    assert_line_kept(&u, &mut cx, "d -1e-5");
 }

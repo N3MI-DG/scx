@@ -658,6 +658,13 @@ impl Draft {
         self.t.removed.push(r);
     }
 
+    /// Forgets the features left out so far: the draft is one part of a body taken apart,
+    /// and another part answers for them, so a result made from all the parts lists each
+    /// once.
+    pub fn forget_removed(&mut self) {
+        self.t.removed.clear();
+    }
+
     /// Records every feature `body` left out ([`Brep::removed`]), in its order, after those
     /// noted so far: an operation whose result is not a draft of `body` (built afresh, or a
     /// draft of another operand) reads `body`, so its result answers for them too (PF2821).

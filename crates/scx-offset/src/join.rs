@@ -826,9 +826,11 @@ fn resolve(
             Err(_) => OffsetError::Exhausted,
         }),
         Ok(Some(Planar::Solid(built))) => {
-            let (brep, changes) = *built;
+            let (brep, changes, warnings) = *built;
             gate(&brep, cx)?;
-            Ok(Done::new(brep, changes, Report::empty(budget.used())))
+            let mut report = Report::empty(budget.used());
+            report.warnings = warnings;
+            Ok(Done::new(brep, changes, report))
         }
         // The winding path's own refusal hides no more telling cause.
         Err(e) if changes(&e) && !changes(&refused) => Err(refused),
