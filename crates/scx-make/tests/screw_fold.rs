@@ -107,13 +107,7 @@ fn a_disc_square_to_the_axis_sweeps_a_ramp_with_its_ridges_as_edges() {
         "the disc's wall in two pieces"
     );
     let res = Document::default().resolution();
-    let bad = violations(
-        &b.edit(),
-        Tolerance {
-            space: res.approx().mm(),
-            ..Tolerance::default()
-        },
-    );
+    let bad = violations(&b.edit(), Tolerance::default());
     assert!(bad.is_empty(), "{bad:?}");
     for f in b.faces() {
         if let Surface::Procedural(p) = f.surface() {
@@ -212,13 +206,7 @@ fn the_ramp_far_from_the_origin_keeps_its_azimuths_inside_the_turn() {
     let b = &m.body;
     assert_eq!(b.faces().len(), 4, "two walls and two caps");
     let res = Document::default().resolution();
-    let bad = violations(
-        &b.edit(),
-        Tolerance {
-            space: res.approx().mm(),
-            ..Tolerance::default()
-        },
-    );
+    let bad = violations(&b.edit(), Tolerance::default());
     assert!(bad.is_empty(), "{bad:?}");
     let want = PI * PITCH * TURNS;
     let area = TAU * (TAU * TURNS) * fmath::hypot(11.0, PITCH / TAU);

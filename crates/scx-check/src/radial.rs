@@ -101,6 +101,7 @@ use crate::gaps::{Found, reach_mm};
 #[cfg(test)]
 mod kinked;
 mod sections;
+mod sides;
 
 /// The most pieces each run of one edge's certificate (the stretch between two kinks or
 /// bends, [`bends`]) is cut into, in all over the edge; past it the edge is
@@ -1194,7 +1195,11 @@ fn one(edge: Edge<'_>, zone: f64, contact: Length, budget: &mut Budget, out: &mu
         if two {
             return;
         }
-        let Some(read) = sections::tie_angles(&w, edge, zone, contact) else {
+        // Faces whose sections change along the edge (a cone's on its ruling) are read by
+        // the sides of their shared tangent plane instead (PF3355).
+        let read = sections::tie_angles(&w, edge, zone, contact)
+            .or_else(|| sides::tie_angles(&w, contact));
+        let Some(read) = read else {
             out.undecided.push(Undecided::RadialOrder {
                 edge: id,
                 at: w.interval(),

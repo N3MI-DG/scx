@@ -171,10 +171,7 @@ fn closed_walls(body: &Brep, doc: Document) -> Result<([usize; 3], f64), String>
             return Err(format!("{:?} sides", face.id()));
         }
     }
-    let tol = Tolerance {
-        space: doc.resolution().approx().mm(),
-        ..Tolerance::default()
-    };
+    let tol = Tolerance::default();
     let bad = violations(&body.edit(), tol);
     if !bad.is_empty() {
         return Err(format!("{bad:?}"));

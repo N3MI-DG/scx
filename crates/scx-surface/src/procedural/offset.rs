@@ -55,7 +55,7 @@
 //!
 //! Where the net is fitted over more than the fold check reads ([`Offset::regular_on`]: a
 //! face's box grown by its margin, over its base continued past the face), the offset need
-//! not be regular past `regular`, but under [`Proofs::Prove`] it must be defined there: before
+//! not be regular past `regular`, but it must be defined there: before
 //! the fit a net base's normal is proved nonzero over the rest of `over` (a pole's band aside:
 //! its factor gives the normal there)
 //! ([`Surface::normal_unproved_in`]), else the offset is refused
@@ -63,8 +63,13 @@
 //! that turns back on itself (a Ruled row of SolidCraft's form wall, run on along its end
 //! tangent, flips its normal across a curve) leaves the fit cells with no finite enclosure at
 //! any size: each fit halved them again, past 300 s, before it ended with that same cause.
-//! Decided from the geometry, once, before the fit; no retry. Under [`Proofs::Defer`] the
-//! pin's sampled fit reads points only and is left as it was.
+//! Decided from the geometry, once, before the fit; no retry. The same under
+//! [`Proofs::Defer`] (row PF3365): the pin's sampled fit reads points only, so across such a
+//! curve its cells never take an infinite bound, but their sampled distances fall only as the
+//! cells' widths (the offset point jumps across the curve), and each fit halved them again
+//! towards the cap (SolidCraft's moved form shelled 0.8 mm in: 18 fits, 440 x 886 spans,
+//! still 3e-3 past an aim of 5e-6, past 17 minutes). The check decides whether the offset
+//! exists there, not how near a net comes to it, so it is no proof a deferred fit may skip.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -351,7 +356,7 @@ impl Offset {
     /// # Errors
     ///
     /// As [`Offset::new`]; [`ProceduralError::Fit`] with [`ApproximateError::Domain`] also
-    /// where `regular` and `over` do not overlap with width; under [`Proofs::Prove`],
+    /// where `regular` and `over` do not overlap with width; under either [`Proofs`],
     /// [`ProceduralError::Unbounded`] where the base's normal is not proved nonzero over
     /// `over` past `regular`, before any fit (module docs, "The box past the face").
     pub fn regular_on(
@@ -452,8 +457,9 @@ impl Offset {
         let poles = poles_of(&base);
         let fold = fold(&base, &poles, d, (regular, region), cap, budget, stop)?;
         // perf: one normal-cone pass over the fit box past the face (PF3139), at most +0.03%
-        // on the margin cases measured (docs/research/88, "PF3139 as built").
-        if matches!(proofs, Proofs::Prove) && over != regular && net_of(&base).is_some() {
+        // on the margin cases measured under Prove (docs/research/88, "PF3139 as built"),
+        // under Defer too since PF3365 ("PF3365 as built").
+        if over != regular && net_of(&base).is_some() {
             defined_past(&base, &poles, over, regular, budget, stop)?;
         }
         let def = Def {
