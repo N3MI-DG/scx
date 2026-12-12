@@ -19,7 +19,7 @@ use std::f64::consts::PI;
 
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_iges::{Body, IgesError, WriteOptions, import, read, to_step, write_bodies};
+use scx_iges::{Body, IgesError, WriteOptions, Written, import, read, to_step, write_bodies};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::Stop;
 use scx_num::frame::Frame;
@@ -27,6 +27,13 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_step::ReadOptions;
 use scx_step::write::Colour;
+
+/// The text of a certified body's write: its provenance is empty (research 105 §5.3).
+fn certified(w: Written) -> String {
+    let (text, p) = w.into_parts();
+    assert!(p.is_certified(), "{p:?}");
+    text
+}
 
 type V = [f64; 3];
 
@@ -87,7 +94,9 @@ fn close(a: f64, b: f64, rel: f64) {
 }
 
 fn write(body: &Brep, name: &str) -> String {
-    run(|cx| write_bodies(&[Body::new(name, body)], &WriteOptions::default(), cx)).unwrap()
+    certified(
+        run(|cx| write_bodies(&[Body::new(name, body)], &WriteOptions::default(), cx)).unwrap(),
+    )
 }
 
 /// Imports `text`: the bodies built, with their names.
@@ -1064,23 +1073,25 @@ fn colour_definitions_are_unnamed_independent_definitions() {
         Colour::opaque([1.0, 0.5, 0.0]).unwrap(),
         Colour::opaque([0.0, 0.25, 1.0]).unwrap(),
     );
-    let text = run(|cx| {
-        write_bodies(
-            &[
-                Body {
-                    colour: Some(&ca),
-                    ..Body::new("A", &a)
-                },
-                Body {
-                    colour: Some(&cb),
-                    ..Body::new("B", &b)
-                },
-            ],
-            &WriteOptions::default(),
-            cx,
-        )
-    })
-    .unwrap();
+    let text = certified(
+        run(|cx| {
+            write_bodies(
+                &[
+                    Body {
+                        colour: Some(&ca),
+                        ..Body::new("A", &a)
+                    },
+                    Body {
+                        colour: Some(&cb),
+                        ..Body::new("B", &b)
+                    },
+                ],
+                &WriteOptions::default(),
+                cx,
+            )
+        })
+        .unwrap(),
+    );
     let defs = entries_of(&text, "314");
     assert_eq!(defs.len(), 2);
     for (d, params) in &defs {
@@ -1106,18 +1117,20 @@ fn face_colours_and_named_body_colours_round_trip() {
     let top = body.faces().nth(2).unwrap().id();
     let steel = Colour::new([0.5, 0.5, 0.5], 1.0, "Steel").unwrap();
     let faces = [(top, Colour::opaque([1.0, 0.0, 0.0]).unwrap())];
-    let text = run(|cx| {
-        write_bodies(
-            &[Body {
-                colour: Some(&steel),
-                faces: &faces,
-                ..Body::new("Box", &body)
-            }],
-            &WriteOptions::default(),
-            cx,
-        )
-    })
-    .unwrap();
+    let text = certified(
+        run(|cx| {
+            write_bodies(
+                &[Body {
+                    colour: Some(&steel),
+                    faces: &faces,
+                    ..Body::new("Box", &body)
+                }],
+                &WriteOptions::default(),
+                cx,
+            )
+        })
+        .unwrap(),
+    );
     assert_eq!(entries_of(&text, "314").len(), 2);
     let (imp, tr) = import_all(&text);
     let looks = looks(&tr);
@@ -1245,7 +1258,7 @@ fn an_empty_author_or_organization_is_a_null_global_field() {
     };
     let written = |author: &[&str], organization: &[&str]| {
         let opts = WriteOptions::default().with_file_name(header(author, organization));
-        run(|cx| write_bodies(&[Body::new("A", &body)], &opts, cx)).unwrap()
+        certified(run(|cx| write_bodies(&[Body::new("A", &body)], &opts, cx)).unwrap())
     };
     let empty = written(&[], &[]);
     let g = global_text(&empty);
@@ -1271,4 +1284,81 @@ fn an_empty_author_or_organization_is_a_null_global_field() {
     let half = read(&written(&[], &["Engines"]), 1 << 30).unwrap();
     assert_eq!(half.global.author, "");
     assert_eq!(half.global.organization, "Engines");
+}
+
+/// `b` with every edge's and vertex's own record `basis` (a ported sampled method's records).
+fn all_marked(b: &Brep, basis: scx_num::cert::Basis) -> Brep {
+    use scx_num::cert::Recorded;
+    use scx_num::units::Accuracy;
+    let rec = || {
+        Some(std::sync::Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(2.0e-6)).unwrap(),
+            basis,
+        }))
+    };
+    let mut d = b.edit();
+    for e in b.edges().map(|e| e.id()).collect::<Vec<_>>() {
+        d.edge_mut(e).unwrap().accuracy = rec();
+    }
+    for v in b.vertices().map(|v| v.id()).collect::<Vec<_>>() {
+        d.vertex_mut(v).unwrap().accuracy = rec();
+    }
+    d.finish(&doc()).unwrap().0
+}
+
+/// Research 105 §5.3 (the owner 12-12: export indicates, never rejects): a sampled body writes,
+/// its provenance counts what `sampled_warnings` lists (a sphere's collapsed pole edge, which
+/// IGES has no form for, included), and the start section's `not certified` lines read back;
+/// a certified body's start section is the one line it always was.
+#[test]
+fn a_sampled_body_is_written_and_marked_in_the_start_section() {
+    use scx_brep::op::{WarningKind, sampled_warnings};
+    use scx_num::cert::{Basis, Owed};
+    use scx_step::write::Provenance;
+    let block = scx_make::block(
+        &at([0.0; 3]),
+        [mm(1.0), mm(2.0), mm(3.0)],
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap()
+    .body;
+    let sphere = scx_make::sphere(&at([0.0; 3]), mm(2.0), &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    // certified: unchanged, one start line, nothing to read
+    let text = write(&block, "B");
+    let f = read(&text, 1 << 30).unwrap();
+    assert_eq!(f.start, ["solidcorex IGES export"]);
+    assert_eq!(Provenance::read(&f.start), Ok(None));
+    for b in [&block, &sphere] {
+        let b = all_marked(
+            b,
+            Basis::Sampled {
+                owed: Owed::RibTrace,
+            },
+        );
+        let n = sampled_warnings(&b)
+            .iter()
+            .filter(|w| {
+                w.kind
+                    == WarningKind::Sampled {
+                        owed: Owed::RibTrace,
+                    }
+            })
+            .count();
+        assert_eq!(n, b.edges().count() + b.vertices().count());
+        let (text, p) = run(|cx| write_bodies(&[Body::new("S", &b)], &WriteOptions::default(), cx))
+            .unwrap()
+            .into_parts();
+        assert!(!p.is_certified());
+        assert_eq!(p.sampled.get(&Owed::RibTrace), Some(&n));
+        for (i, line) in text.lines().enumerate() {
+            assert_eq!(line.chars().count(), 80, "line {}: {line:?}", i + 1);
+        }
+        let f = read(&text, 1 << 30).unwrap();
+        assert_eq!(f.start.len(), 2, "{:?}", f.start);
+        assert_eq!(Provenance::read(&f.start), Ok(Some(p)));
+        // the terminator counts the start lines
+        assert!(text.lines().last().unwrap().starts_with("S      2G"));
+    }
 }

@@ -56,6 +56,7 @@ fn empty(units: LengthUnit) -> Model {
     Model {
         units,
         tolerance: None,
+        description: Vec::new(),
         bodies: vec![],
         regions: vec![],
         shells: vec![],
@@ -856,6 +857,8 @@ fn a_cube_read_here_reads_back_from_step_face_for_face() {
         )
     })
     .unwrap()
+    .into_parts()
+    .0
     .text;
     let ex = scx_p21::parse(&text).unwrap().exchange;
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();

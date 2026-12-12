@@ -37,6 +37,8 @@ fn step_of(bodies: &[&Brep]) -> String {
     let items: Vec<Body<'_>> = bodies.iter().map(|b| Body::new("body", b)).collect();
     run(|cx| write_bodies("part", &items, &WriteOptions::default(), cx))
         .unwrap()
+        .into_parts()
+        .0
         .text
 }
 

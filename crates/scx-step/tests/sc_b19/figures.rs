@@ -47,6 +47,8 @@ fn step_of(b: &Brep) -> String {
         )
     })
     .unwrap()
+    .into_parts()
+    .0
     .text
 }
 

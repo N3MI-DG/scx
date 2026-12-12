@@ -243,7 +243,7 @@ fn written(bodies: &[(&str, &Brep)]) -> Result<Written, WriteError> {
 }
 
 fn step_text(b: &Brep) -> String {
-    written(&[("body", b)]).unwrap().text
+    written(&[("body", b)]).unwrap().into_parts().0.text
 }
 
 fn exchange(text: &str) -> Exchange {
@@ -1624,7 +1624,13 @@ fn placed_box(b: &Brep, a: &Affine) -> (V, V) {
 fn repeated_items_are_shared_and_one_use_items_are_not() {
     let a = box_solid([0.0; 3], [10.0, 10.0, 10.0]);
     let b = box_solid([20.0, 0.0, 0.0], [30.0, 10.0, 10.0]);
-    let flat = import_text(&written(&[("a", &a), ("b", &b)]).unwrap().text);
+    let flat = import_text(
+        &written(&[("a", &a), ("b", &b)])
+            .unwrap()
+            .into_parts()
+            .0
+            .text,
+    );
     clean(&flat, "flat");
     assert_eq!(flat.built.len(), 2);
     assert!(flat.built.iter().all(|b| b.kind == SolidOrSheet::Solid));
@@ -1663,7 +1669,13 @@ fn repeated_items_are_shared_and_one_use_items_are_not() {
 fn several_bodies_and_names() {
     let a = box_solid([0.0; 3], [10.0, 10.0, 10.0]);
     let b = box_solid([20.0, 0.0, 0.0], [30.0, 10.0, 10.0]);
-    let imp = import_text(&written(&[("first", &a), ("second", &b)]).unwrap().text);
+    let imp = import_text(
+        &written(&[("first", &a), ("second", &b)])
+            .unwrap()
+            .into_parts()
+            .0
+            .text,
+    );
     clean(&imp, "two boxes");
     let names: Vec<&str> = imp.built.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(names, ["first", "second"]);
@@ -1916,7 +1928,7 @@ fn revolved_faces_skewed_never_panic_on_export() {
         let b = scaled(&three_quarter_ring(), 1.5, 1.0, 1.0)?;
         assert!(rel(vol(&b), RING_VOLUME * 1.5) < 1e-9, "{}", vol(&b));
         let w = written(&[("ring", &b)]).map_err(|e| format!("{e:?}"))?;
-        Ok::<_, String>((b, w.text))
+        Ok::<_, String>((b, w.clone().into_parts().0.text))
     });
     match r.expect("never a panic") {
         Err(e) => assert!(!e.is_empty()),
@@ -2181,7 +2193,7 @@ fn exported_face_ids_find_the_same_faces_after_import() {
     let w = written(&[("box", &body)]).unwrap();
     let ids = &w.faces[0][0];
     assert_eq!(ids.len(), 6);
-    let imp = import_text(&w.text);
+    let imp = import_text(&w.clone().into_parts().0.text);
     let read = the_solid(&imp, "box");
     for &(face, entity) in ids {
         let Surface::Plane(made) = body.face(face).unwrap().surface() else {
@@ -2363,8 +2375,14 @@ fn assembly_names_colours_round_trip() {
         },
     ];
     let w = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
-    assert_eq!(count(&w.text, "NEXT_ASSEMBLY_USAGE_OCCURRENCE"), 2);
-    let ex = exchange(&w.text);
+    assert_eq!(
+        count(
+            &w.clone().into_parts().0.text,
+            "NEXT_ASSEMBLY_USAGE_OCCURRENCE"
+        ),
+        2
+    );
+    let ex = exchange(&w.clone().into_parts().0.text);
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
     clean(&imp, "assembly");
     let names: Vec<&str> = imp.built.iter().map(|b| b.name.as_str()).collect();
@@ -2786,21 +2804,23 @@ mod dimensions {
             lower: -0.25f64.to_radians(),
         });
         for (value, selection) in [(FRAC_PI_2, "SMALL"), (PI, "EQUAL"), (1.5 * PI, "LARGE")] {
-            let w = export(&b, vec![angle(&b, value, dev.clone())]).unwrap();
-            let (_, loc) = w
+            let (file, _provenance) = export(&b, vec![angle(&b, value, dev.clone())])
+                .unwrap()
+                .into_parts();
+            let (_, loc) = file
                 .exchange
                 .instances()
                 .find(|(_, e)| e.name() == "ANGULAR_LOCATION")
                 .unwrap();
             assert_eq!(loc.params()[4].as_enum(), Some(selection), "{value}");
-            assert_eq!(import_text(&w.text).built.len(), 1);
+            assert_eq!(import_text(&file.text).built.len(), 1);
         }
         for value in [0.0, -FRAC_PI_2, 2.0 * PI, f64::NAN] {
             let e = export(&b, vec![angle(&b, value, dev.clone())]);
             assert!(
                 matches!(e, Err(WriteError::Pmi { .. })),
                 "{value}: {:?}",
-                e.map(|w| w.text.len())
+                e.map(|w| w.clone().into_parts().0.text.len())
             );
         }
         let fit = Some(Limits::Fit {
@@ -2844,7 +2864,7 @@ mod dimensions {
         let w = export(&b, vec![from_corner(&b, v)]).unwrap();
         assert_eq!(w.vertices[0][0].len(), b.vertices().count());
         let written = w.vertices[0][0].iter().find(|x| x.0 == v).unwrap().1;
-        let ex = &w.exchange;
+        let ex = &w.clone().into_parts().0.exchange;
         let (_, loc) = ex
             .instances()
             .find(|(_, e)| e.name() == "DIMENSIONAL_LOCATION")
@@ -2872,7 +2892,7 @@ mod dimensions {
             ex.get(*rep).unwrap().name(),
             "ADVANCED_BREP_SHAPE_REPRESENTATION"
         );
-        assert_eq!(import_text(&w.text).built.len(), 1);
+        assert_eq!(import_text(&w.clone().into_parts().0.text).built.len(), 1);
     }
 
     /// SolidCraft `kernel-solidcore/src/step_out.rs::dimensions_that_cannot_be_written_refuse_the_export`: a
@@ -2910,7 +2930,10 @@ mod dimensions {
             let e = export(&b, vec![d]);
             match e {
                 Err(WriteError::Pmi { cause, .. }) => eprintln!("{what}: {}", cause.name()),
-                other => panic!("{what}: {:?}", other.map(|w| w.text.len())),
+                other => panic!(
+                    "{what}: {:?}",
+                    other.map(|w| w.clone().into_parts().0.text.len())
+                ),
             }
         }
     }
