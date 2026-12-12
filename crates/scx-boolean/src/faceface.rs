@@ -8843,6 +8843,7 @@ mod asked_tests {
             res: Resolution::new(Length::from_mm(1e-5)).unwrap(),
             within: Length::from_mm(within),
             sampled: false,
+            crossings: Vec::new(),
         }
     }
 
