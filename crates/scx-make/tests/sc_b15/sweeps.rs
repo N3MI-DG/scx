@@ -7,6 +7,7 @@
 use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_brep::op::PlainCx;
+use scx_check::{Class, Finding, Scope, check};
 use scx_make::loft::{Loft, LoftEnd, Section, loft, loft_to_point};
 use scx_make::{
     Dimension, MakeError, PathFrame, Rail, RailFit, Rails, Refusal, Screw, ScrewAxis, Shape, Span,
@@ -678,7 +679,7 @@ fn triangle() -> scx_planar::Region {
 /// the path is there) travels 5 ahead of the path all along: its box runs from y = -10 to
 /// `15 + sqrt(7^2 + 5^2)` and out to x = -10.
 #[test]
-#[ignore = "PF3082: Full check leaves FacesCross AtAllowance undecided on the triangle swept along a line and an arc"]
+#[ignore = "PF3082: Full leaves FacesCross 0/1, 1/3, 1/4 AtAllowance: the beside bound adds 3c not c, and the band proof reads the line leg past the joint"]
 fn a_sweep_follows_the_whole_path_from_a_profile_drawn_part_way_along_it() {
     let pieces = [
         line(p3(-20.0, -15.0, 0.0), p3(-20.0, 15.0, 0.0)),
@@ -895,15 +896,24 @@ fn fast_torus_rejects_invalid_inputs() {
 }
 
 /// `fast_torus_rejects_invalid_inputs`, its horn torus (minor radius equal to the major): the
-/// tube meets itself at the axis, a point no solid's boundary may pinch to. SolidCraft refuses
-/// it; scx must refuse it or build a body its Full check passes.
+/// tube meets itself at the axis. SolidCraft and the pin refuse it; scx builds it (`MK4b`), a
+/// closed solid whose one pinch is the pole, and its Full check names exactly that: one
+/// `VertexNotManifold` of two pieces at the frame's origin, nothing else and nothing
+/// undecided (12-06 pinched pole; recorded difference `check-passes-non-manifold-vertex`,
+/// docs/12; PF3079 ruling 12-12). Refusing here would leave torus, revolve and offset
+/// disagreeing on one solid.
 #[test]
-#[ignore = "PF3079: a horn torus builds with a non-manifold vertex at its pole"]
-fn a_horn_torus_is_refused_or_valid() {
-    match torus(&xy(0.0), mm(5.0), mm(5.0), &mut PlainCx::new().cx(&doc())) {
-        Err(e) => assert!(matches!(e, MakeError::Refused(_)), "{e:?}"),
-        Ok(m) => solid(&m.body),
-    }
+fn a_horn_torus_builds_with_its_pole_named() {
+    let d = doc();
+    let m = torus(&xy(0.0), mm(5.0), mm(5.0), &mut PlainCx::new().cx(&d)).unwrap();
+    let r = check(&m.body, &mut PlainCx::new().cx(&d), Scope::Full).unwrap();
+    assert_eq!(r.class, Class::Solid, "{r:?}");
+    assert!(r.undecided.is_empty(), "{r:?}");
+    let [Finding::VertexNotManifold { vertex, pieces: 2 }] = r.list[..] else {
+        panic!("{r:?}");
+    };
+    let pole = m.body.vertex(vertex).unwrap().point();
+    assert!(pole.distance(Point3::ORIGIN) < 1e-12, "{pole:?}");
 }
 
 /// `a_piece_in_halves_stays_in_halves_at_a_matched_tangent_joint`: each section a rectangle
