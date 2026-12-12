@@ -774,6 +774,14 @@ pub enum WarningKind {
         /// How it was left out.
         how: Removal,
     },
+    /// A shell with no face asked open (a closed hollow) whose cavity is thinner than the
+    /// resolution at every point, so the cavity does not exist (the owner's 12-12 ruling:
+    /// geometry under the resolution is gone, never refused): the body is returned as it was.
+    /// No pick names it, so the entity says what decides: a face of the operand within the
+    /// resolution of whose axis the whole cavity lies (a rod's wall), or the solid region
+    /// whose walls just meet, the cavity flat (row `PF3289`). With a face open, each open
+    /// face is named instead ([`NotHonoured::ShellCavityGone`], [`NotHonoured::ShellWallsMeet`]).
+    CavityGone,
     /// The entity is a pick of the operation's ask (an entity of the operand, its id kept in
     /// the result where it survives) that no geometry honours: the operation built the rest
     /// of the ask, as if the pick had not been made, and says so here (12-12 pick-warnings

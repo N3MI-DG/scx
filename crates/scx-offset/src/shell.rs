@@ -67,10 +67,10 @@
 //! search, `Owed::FoldWall`); a convex body of planes whose offsets miss each other gives the
 //! reach's overshoot. A wall under a fold's room can still be refused where the face's
 //! continuation the meets need is undefined at it: [`OffsetError::ContinuationUndefined`],
-//! naming the face and the wall.
-//! A rod whose wall leaves its cavity a radius of at most the zone has no cavity at the
-//! resolution: it is gone, the body returned with a warning on each open face (row PF3289,
-//! `cavity_gone`).
+//! naming the face and the wall. A rod whose wall leaves its cavity a radius of at most the
+//! zone has no cavity at the resolution: it is gone, the body returned with a warning on each
+//! open face, or on the rod's wall where none is open (row PF3289, `cavity_gone`); so is a
+//! cavity whose walls just meet (flat), the solid region named where no face is open.
 //!
 //! **Not built** (listed in research 80 `OF5 as built`): thin features (a pin thinner than
 //! the wall taken off, shelled round and put back), a body already hollow, and everything
@@ -94,6 +94,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_surface::{Definition, OffsetError as SurfaceOffsetError, ProceduralError, Surface};
 
 use crate::consumed::shell_without_consumed;
@@ -160,13 +161,15 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 /// docs). A negative thickness puts the wall inside the body (the usual hollow), a positive
 /// one outside it; `join` joins the wall's faces as [`offset_faces`](crate::offset_faces) does.
 ///
-/// The work in the report is the offset's. Where the walls just meet (the cavity flat, no
-/// thicker than the zone) and some face is open, the body is returned as it was and each open
-/// face is named by a [`WarningKind::PickNotHonoured`] warning,
-/// [`NotHonoured::ShellWallsMeet`] (07 §12 rule 4, row `PF3129`). Where the whole cavity lies
-/// within the resolution of a face's axis (a rod's wall left at most the zone), the cavity is
-/// gone: the body is returned as it was and each open face is named the same way,
-/// [`NotHonoured::ShellCavityGone`] with the face (row `PF3289`, [`cavity_gone`]).
+/// The work in the report is the offset's. A cavity thinner than the resolution at every
+/// point is gone (the owner's 12-12 ruling), and the body is returned as it was: where the
+/// walls just meet (the cavity flat, no thicker than the zone), each open face is named by a
+/// [`WarningKind::PickNotHonoured`] warning, [`NotHonoured::ShellWallsMeet`] (07 §12 rule 4,
+/// row `PF3129`); where the whole cavity lies within the resolution of a face's axis (a rod's
+/// wall left at most the zone), each open face is named the same way,
+/// [`NotHonoured::ShellCavityGone`] with the face (row `PF3289`, [`cavity_gone`]). With no
+/// face open, one [`WarningKind::CavityGone`] names the solid region where the walls meet,
+/// or the rod's wall (row `PF3289`; the pin refuses the first, `NoRoom`, PF1439).
 ///
 /// # Errors
 ///
@@ -176,8 +179,7 @@ fn pair(body: &Brep) -> Result<Pair, OffsetError> {
 ///   body or given twice;
 /// - [`OffsetError::ContinuationUndefined`] for a wall under a fold's room whose continuation
 ///   past a face is not defined at it; [`OffsetError::WallTooThin`] when the wall does not
-///   fit, with the room it has (with no face open, also a wall exactly as thick as the
-///   room: it would leave no cavity);
+///   fit, with the room it has;
 ///   [`OffsetError::NoSolid`] when the cavity vanishes where the room is not measured (a
 ///   body that is not convex, or one read in a plane whose faces are not all planes: a
 ///   prism with an arc in its section, PF1699); [`OffsetError::VoidsTouch`] with no face
@@ -419,30 +421,15 @@ pub(crate) fn hollow(
         return Err(OffsetError::AllOpen);
     }
     // A cavity within the resolution of its axis is gone, decided once from the cavity's size
-    // against the resolution, before any offset (row PF3289).
-    if join == Join::Extend
-        && let Some((face, radius)) = cavity_gone(body, &opened, t)
-    {
-        // With no face open the body would come back unchanged: refused naming the room, as
-        // where the walls just meet (above, PF1439).
-        if opened.is_empty() {
-            return Err(OffsetError::WallTooThin {
-                face: Some(face),
-                room: room(radius, body),
-                asked: Length::from_mm(t.abs()),
-            });
-        }
-        let mut report = Report::empty(0);
-        report.warnings = opened
-            .iter()
-            .map(|&f| Warning {
-                entity: Entity::Face(f),
-                kind: WarningKind::PickNotHonoured {
-                    why: NotHonoured::ShellCavityGone { face },
-                },
-            })
-            .collect();
-        return Ok(Done::new(body.clone(), Changes::default(), report));
+    // against the resolution, before any offset (row PF3289), for either join (PF3334).
+    if let Some(face) = cavity_gone(body, &opened, t, join) {
+        // With no face open no pick names it: the rod's wall does (`CavityGone`).
+        return Ok(cavity_left_out(
+            body,
+            &opened,
+            Entity::Face(face),
+            NotHonoured::ShellCavityGone { face },
+        ));
     }
     // An inward wall past a round's radius drops the round from the cavity's source, decided
     // from the faces' closed forms (the pin's collapsed-face drop, the `drop` module).
@@ -465,26 +452,19 @@ pub(crate) fn hollow(
     let source = lensed.as_ref().unwrap_or(body);
     let other = match crate::join::offset_faces_opened(source, &asks, &opened, join, cx) {
         Ok(gated) => gated,
-        // The walls just meet: the cavity is flat, a set of no volume, and the body less it
-        // is the body (research 74 §93). With no face open there is no wall left but the
-        // cavity's, so the body would come back unchanged: the wall is refused as the pin's
-        // room test refuses it (`NoRoom`, `shell_wall_room` shows no cavity; PF1439).
+        // The walls just meet: the cavity is flat, a set of no volume, thinner than the
+        // resolution at every point, and the body less it is the body (research 74 §93; the
+        // owner's 12-12 ruling: geometry under the resolution is gone). Each face asked open
+        // is named: no geometry opens it (row `PF3129`). With no face open the solid region
+        // is named (row `PF3289`): the pin refuses it (`NoRoom`, `shell_wall_room` shows no
+        // cavity; PF1439), and scx no longer does.
         Err(OffsetError::Collapses { short }) if short <= body.resolution().zone().mm() => {
-            if opened.is_empty() {
-                return Err(wall(OffsetError::Collapses { short }, thickness, body));
-            }
-            // each face asked open is named: no geometry opens it (row `PF3129`)
-            let mut report = Report::empty(0);
-            report.warnings = opened
-                .iter()
-                .map(|&f| Warning {
-                    entity: Entity::Face(f),
-                    kind: WarningKind::PickNotHonoured {
-                        why: NotHonoured::ShellWallsMeet,
-                    },
-                })
-                .collect();
-            return Ok(Done::new(body.clone(), Changes::default(), report));
+            return Ok(cavity_left_out(
+                body,
+                &opened,
+                Entity::Region(pair.region),
+                NotHonoured::ShellWallsMeet,
+            ));
         }
         // The offsets change the topology (a wall sealing below an opening, a cone past
         // its apex): a body that is the intersection of its faces' sides is shelled in one
@@ -1137,7 +1117,7 @@ fn room(at: f64, body: &Brep) -> Length {
     Length::from_mm((at - 2.0 * body.resolution().zone().mm()).max(0.0))
 }
 
-/// The face, with its radius, within the resolution of whose axis the whole cavity of the
+/// The face within the resolution of whose axis the whole cavity of the
 /// inward shell by `t < 0` lies, so the cavity is thinner than the resolution at every point
 /// and gone (row PF3289, the owner's 12-12 ruling: geometry under the resolution does not
 /// exist); `None` where no face shows it. One decision from the cavity's size against the
@@ -1154,8 +1134,23 @@ fn room(at: f64, body: &Brep) -> Length {
 /// point. Under the zone the moved radius is no surface at the resolution (the offset's
 /// section closes to a point under half of it, `ClosesBand`, and the Boolean leaves no
 /// cavity up to about it, by rounding: the silent drop this replaces). A wall past `r` is
-/// the offset's collapse, the room refusal ([`wall`]).
-pub(crate) fn cavity_gone(body: &Brep, opened: &BTreeSet<FaceId>, t: f64) -> Option<(FaceId, f64)> {
+/// the offset's collapse, the room refusal ([`wall`]). The rounded wall's cavity
+/// ([`Join::Round`]) is the body's erosion by `|t|`, every point at least `|t|` from each
+/// closed face. Every point `p` of the rod at a distance `rho` from the axis has the point of
+/// the cylinder `r - rho` away square to the axis; the segment to it leaves the body through
+/// a closed face unless it crosses an open one, which it cannot where every open face is a
+/// plane square to the axis (the segment runs parallel to it). So such a `p` with
+/// `rho > r - |t|` is nearer than the wall to a closed face, and the rounded cavity too lies
+/// within `r - |t|` of the axis (row PF3334; the Round route refused `ClosesBand` or
+/// `TopologyChanges` there). An open face slanted to the axis is not read for that join (the
+/// erosion reaches further from the axis beside it); with no face open it holds as for the
+/// sharp cavity, which holds the erosion.
+pub(crate) fn cavity_gone(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    t: f64,
+    join: Join,
+) -> Option<FaceId> {
     if t >= 0.0 {
         return None;
     }
@@ -1176,9 +1171,56 @@ pub(crate) fn cavity_gone(body: &Brep, opened: &BTreeSet<FaceId>, t: f64) -> Opt
     if !(0.0..=zone).contains(&left) || !holds_inside(f, c) {
         return None;
     }
+    if join == Join::Round {
+        // every open face a plane square to the axis: its normal along it, decided exactly
+        let z = c.frame().z().as_vec();
+        let square = |id: &FaceId| {
+            body.face(*id).is_some_and(|g| match g.surface() {
+                Surface::Plane(p) => {
+                    let n = p.frame().z().as_vec();
+                    scx_num::predicates::cross_is_zero(
+                        Point3::ORIGIN,
+                        Point3::new(n.x, n.y, n.z),
+                        z,
+                    )
+                }
+                _ => false,
+            })
+        };
+        if !opened.iter().all(square) {
+            return None;
+        }
+    }
     body.edges()
         .all(|e| e.fins().any(|fin| fin.face == f.id()))
-        .then_some((f.id(), r))
+        .then_some(f.id())
+}
+
+/// `body` returned as it was, its shell's cavity gone as thinner than the resolution (rows
+/// `PF3129`, `PF3289`): each face of `opened` named by a [`WarningKind::PickNotHonoured`]
+/// warning for `why`, or, with no face open, `closed` named by a [`WarningKind::CavityGone`].
+fn cavity_left_out(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    closed: Entity,
+    why: NotHonoured,
+) -> Done<Shelled> {
+    let mut report = Report::empty(0);
+    report.warnings = if opened.is_empty() {
+        vec![Warning {
+            entity: closed,
+            kind: WarningKind::CavityGone,
+        }]
+    } else {
+        opened
+            .iter()
+            .map(|&f| Warning {
+                entity: Entity::Face(f),
+                kind: WarningKind::PickNotHonoured { why },
+            })
+            .collect()
+    };
+    Done::new(body.clone(), Changes::default(), report)
 }
 
 /// Whether the cylinder face `face` (on `c`) holds its material inside the cylinder: its

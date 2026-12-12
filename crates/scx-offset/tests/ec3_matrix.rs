@@ -11,10 +11,11 @@
 //!
 //! Two cells are `TRUTH` only within the tolerance zone, by decision of the code: a boolean tool
 //! that ends within the zone of a face is snapped to it (volume off by at most zone x area), and a
-//! shell with an open face whose cavity has an inscribed ball no larger than the zone returns the
-//! body (the walls just meet, research 74 section 93; volume off by at most cavity area x two
-//! zones). With no face open such a shell is refused, `WallTooThin`, as the pin's room test
-//! refuses it (PF1439: the plate's `end 1e-7` and `end 1e-5` shells).
+//! shell whose cavity has an inscribed ball no larger than the zone returns the body (the walls
+//! just meet, research 74 section 93; volume off by at most cavity area x two zones), open or
+//! closed: the cavity is thinner than the resolution and gone (the owner's 12-12 ruling, row
+//! PF3289; the plate's `end 1e-7` and `end 1e-5` shells, which the pin's room test refuses,
+//! PF1439, and scx refused `WallTooThin` before).
 #![allow(
     clippy::disallowed_methods,
     clippy::unwrap_used,
@@ -276,10 +277,10 @@ const EXPECT: &[(&str, &str)] = &[
     ("end 0.00001 boolean tool past", "TRUTH"),
     ("end 0.001 boolean tool short", "TRUTH"),
     ("end 0.001 boolean tool past", "TRUTH"),
-    ("end 0.0000001 shell", "REFUSED WallTooThin"),
+    ("end 0.0000001 shell", "TRUTH"),
     ("end 0.0000001 offset", "TRUTH"),
     ("end 0.0000001 sweep", "REFUSED Piece"),
-    ("end 0.00001 shell", "REFUSED WallTooThin"),
+    ("end 0.00001 shell", "TRUTH"),
     ("end 0.00001 offset", "TRUTH"),
     ("end 0.00001 sweep", "REFUSED ShortPiece"),
     ("end 0.001 shell", "TRUTH"),
