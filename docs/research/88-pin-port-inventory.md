@@ -97599,3 +97599,38 @@ the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
 pin-shape: none. solidcore bugs: none.
+
+## PF3088 + PF3089 as built (12-06, exch-read-1): free IGES sheet shells, a holed sphere seamed at its pole
+
+Two SolidCraft reader fixes the pin does not carry (B17, PF3018 imported their tests ignored).
+
+- **PF3088** (`scx-iges` `to_step`): a shell (514) no manifold solid B-rep (186) holds, as
+  `write_bodies` writes a sheet (514 form 2), is read as its own body: `free_shell` restates it
+  through the same `brep_shell` the 186 path uses, as a `SHELL_BASED_SURFACE_MODEL` (a
+  `MANIFOLD_SOLID_BREP` where the shell closes, as `sew_surfaces` does), named and coloured as
+  a solid is. `held_shells` names the shells 186s hold (outer and voids); the rest are free.
+  Bodies are numbered (`Body{n}` when unnamed) in file order over 186s and free 514s together,
+  so a file with only 186s numbers as before. `entity_name` now finds a 514's name property
+  past its 1 + 2N parameters. The pin's `iges_in.rs` reads only 186 (free shells give
+  `NoGeometry` there too); SolidCraft fixed it in its own reader (#29769).
+- **PF3089** (`scx-step` `assemble::seam`): a sphere face bounded by `VERTEX_LOOP`s at its
+  poles and rim loops none of which winds round the axis (OpenCASCADE's ball with holes clear
+  of its seam) was `Pending { VertexLoop }`. The face holds the pole, so it is the outside of
+  every rim: `clear_meridian` places a meridian from pole to pole at the middle of the widest
+  range of angles about the axis no rim's piece reaches (`hull`'s blocked arcs, read from the
+  edges' exact NURBS forms, not samples), and `whole_sphere` (now given that `u`; 0 as before
+  for a sphere of points alone) makes it the outer bound, taking the pole vertices. Only
+  reached where every point is at a pole; any other point still waits. SolidCraft #7075.
+
+Tests: `scx-iges/tests/sc_b17_iges.rs` `a_surface_body_round_trips_through_iges_as_an_open_body`
+and `scx-step/tests/sc_b17_step.rs`
+`a_ball_with_holes_clear_of_its_seam_written_with_a_pole_vertex_loop_imports_whole` (9 cases)
+un-ignored; both pass with no findings. Removed: none.
+
+retries: none (no fallback added; a sphere with no free angle waits as before).
+slow-downs: `held_shells` is one extra pass over the file's 186s per IGES read; a file with
+free 514s beside its 186s now reads those shells too (more output, by design). The seam arm
+runs only where main waited. sampled: none (the blocked arcs come from exact forms).
+pin-shape: none. solidcore bugs: none known. The pin was not run on these inputs: its `iges_in.rs`
+reads only 186 (so free shells cannot read there), and its STEP reader carries neither
+SolidCraft test; neither case is in the pin record.
