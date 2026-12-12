@@ -27,6 +27,14 @@
 //!   height, or a line along a length). Everything else is left out, never fitted: a fitted
 //!   pcurve, a procedural face's, and a pcurve no line in that chart.
 //!
+//! - **Provenance** (research 105 §5.3, PF3480). A body carrying sampled, deferred or decided
+//!   records is written as a certified one is, and so is a net with no proved bound: a
+//!   [`NetProof::Deferred`] net with its estimate ([`Approximation::basis`] says so), one with
+//!   no finite bound at all with an infinite [`Approximation::bound`]. The write says so:
+//!   [`Written::into_parts`] hands back the model with its [`Provenance`] (counted as scx-step's
+//!   writer counts), and the model's description gains a `not certified: ..` line that
+//!   [`Provenance::read`] gives back. A certified body's model has no such line.
+//!
 //! The model is in millimetres. Ids are `b`, `r`, `sh`, `f`, `l`, `ce`, `e`, `v`, `c` and `s`
 //! (body, region, shell, face, loop, coedge, edge, vertex, curve, surface) and a count, in the
 //! order written.
@@ -37,17 +45,19 @@ mod pcurve;
 
 use std::collections::BTreeMap;
 
-use scx_brep::op::{Cx, Scratch};
+use scx_brep::op::{Cx, Marks, Scratch};
 use scx_brep::{
     Brep, Edge as BrepEdge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId,
     Shell as BrepShell, UseGeom, VertexId,
 };
 use scx_mass::{Sign, volume_sign};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Basis;
 use scx_num::frame::Sense as Way;
 use scx_surface::{Definition, NetProof, Procedural, Surface};
 
 pub use error::WriteError;
+pub use scx_step::write::Provenance;
 
 use crate::geometry::{Curve, Surface as ModelSurface, SurfaceCarrier};
 use crate::keys::KeyMap;
@@ -85,19 +95,29 @@ pub struct Approximation {
     /// What the surface is a net of.
     pub of: Source,
     /// Every point of the net over its knots' box is within this many millimetres of the
-    /// definition at the same parameters, rounding included.
+    /// definition at the same parameters, rounding included; where [`Self::basis`] is `Some`,
+    /// the construction's estimate of that distance instead, not a bound. Infinite for a net
+    /// that states no finite bound ([`Provenance::unbounded`]).
     pub bound: f64,
     /// Whether the bound came within the net's own aim ([`NetProof::Certified`]), or is the
-    /// certificate reached where the fit's search stopped ([`NetProof::Unproven`]).
+    /// certificate reached where the fit's search stopped ([`NetProof::Unproven`]) or an
+    /// estimate ([`NetProof::Deferred`]).
     pub within_aim: bool,
+    /// `None` where `bound` is the net's certificate; the net's own [`Basis`] (Deferred or
+    /// Sampled) where it is an estimate.
+    pub basis: Option<Basis>,
 }
 
-/// A body written.
+/// A body written. The model comes out only with what in it is not certified
+/// ([`Written::into_parts`], research 105 §5.3).
 #[derive(Clone, Debug)]
 #[non_exhaustive]
+#[must_use = "a written body says whether it is certified: take its provenance with into_parts"]
 pub struct Written {
     /// The model, in millimetres.
-    pub model: Model,
+    model: Model,
+    /// What in the model is not certified; empty for a certified body.
+    provenance: Provenance,
     /// Each procedural surface written as a net, in the order its first face is written.
     pub approximations: Vec<Approximation>,
     /// Each face written and its id.
@@ -109,6 +129,17 @@ pub struct Written {
 }
 
 impl Written {
+    /// The model and what in it is not certified: the only way to the model.
+    pub fn into_parts(self) -> (Model, Provenance) {
+        (self.model, self.provenance)
+    }
+
+    /// What in the model is not certified.
+    #[must_use]
+    pub const fn provenance(&self) -> &Provenance {
+        &self.provenance
+    }
+
     /// The largest bound of any [`Approximation`]: 0 where every surface is exact.
     #[must_use]
     pub fn largest_bound(&self) -> f64 {
@@ -135,13 +166,27 @@ impl Written {
 ///
 /// # Errors
 ///
-/// [`WriteError`]: a curve or surface the model has no carrier for, a procedural net with no
-/// finite certified bound, a solid region with no single outer shell, or a body not finished.
+/// [`WriteError`]: a curve or surface the model has no carrier for, a solid region with no
+/// single outer shell, or a body not finished. A body that is not certified is written, and
+/// [`Written::provenance`] says so.
 pub fn write(b: &Brep, cx: &mut Cx<'_>) -> Result<Written, WriteError> {
     let mut budget = cx.budget();
     let mut w = Writer::new(b);
     w.body(&mut budget, cx.stop)?;
-    Ok(w.out)
+    let mut out = w.out;
+    // What the written edges and vertices owe (each once: the writer writes each once).
+    for &(e, _) in &out.edges {
+        if let Some(edge) = b.edge(e) {
+            out.provenance.mark(Marks::of_edge(edge));
+        }
+    }
+    for &(v, _) in &out.vertices {
+        if let Some(vertex) = b.vertex(v) {
+            out.provenance.mark(Marks::of_vertex(vertex));
+        }
+    }
+    out.model.description.extend(out.provenance.line());
+    Ok(out)
 }
 
 /// The face and shell state of one write.
@@ -184,6 +229,7 @@ impl<'a> Writer<'a> {
         let model = Model {
             units: LengthUnit::Millimetre,
             tolerance: Some(b.resolution().zone().mm()),
+            description: Vec::new(),
             bodies: Vec::new(),
             regions: Vec::new(),
             shells: Vec::new(),
@@ -199,6 +245,7 @@ impl<'a> Writer<'a> {
             b,
             out: Written {
                 model,
+                provenance: Provenance::default(),
                 approximations: Vec::new(),
                 faces: Vec::new(),
                 edges: Vec::new(),
@@ -446,24 +493,25 @@ impl<'a> Writer<'a> {
         if let Some(c) = exact {
             return Ok((c, true, 0.0));
         }
-        let (bound, within_aim) = match p.proof() {
-            NetProof::Certified { bound } => (bound, true),
-            NetProof::Unproven { bound, .. } => (bound, false),
-            // a net built under `Proofs::Defer` states an estimate, not a bound: as a
-            // sampled net's, refused below (the caller proves the body first, research 99 §7)
-            NetProof::Deferred { .. } => (f64::INFINITY, false),
+        let proof = p.proof();
+        let (bound, within_aim, basis) = match proof {
+            NetProof::Certified { bound } => (bound, true, None),
+            NetProof::Unproven { bound, .. } => (bound, false, None),
+            // a net built under `Proofs::Defer` states an estimate, not a bound: written with
+            // it and its basis, and counted (research 105 §5.3, the owner 12-12)
+            NetProof::Deferred { estimate, basis } => (estimate, false, Some(basis)),
         };
-        if !bound.is_finite() {
-            return Err(WriteError::Unbounded { face });
-        }
         let c = carrier::net(p).ok_or(WriteError::Surface {
             at: Entity::Face(face),
         })?;
+        // a net with no finite bound is written too, counted unbounded
+        self.out.provenance.net(proof);
         self.out.approximations.push(Approximation {
             face,
             of,
             bound,
             within_aim,
+            basis,
         });
         Ok((c, true, bound))
     }
@@ -554,7 +602,8 @@ impl<'a> Writer<'a> {
         // the model already allows every face.
         let own = face.accuracy().map(|a| a.length().mm());
         let floor = self.out.model.tolerance.unwrap_or(0.0);
-        let tolerance = match (own, bound > floor) {
+        // (an infinite bound, a net that states none, widens nothing: the provenance counts it)
+        let tolerance = match (own, bound.is_finite() && bound > floor) {
             (own, true) => Some(own.unwrap_or(0.0).max(bound)),
             (own, false) => own,
         };

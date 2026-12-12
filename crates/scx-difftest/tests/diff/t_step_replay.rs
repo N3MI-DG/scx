@@ -184,7 +184,7 @@ fn round_trip(bodies: &[(&str, &Brep)], want: &Want) -> Out {
             return Out::Unsupported(format!("write_{}", after(&s, "cause: ")));
         }
     };
-    let ex = match scx_p21::parse(&w.text) {
+    let ex = match scx_p21::parse(&w.into_parts().0.text) {
         Ok(p) => p.exchange,
         Err(_) => return Out::Differs("reparse".to_owned()),
     };
@@ -409,7 +409,7 @@ fn reversed_bounds(body: &Brep, want_volume: f64, n: usize) -> Out {
         )
     });
     let text = match written {
-        Ok(w) => w.text,
+        Ok(w) => w.into_parts().0.text,
         Err(e) => {
             return Out::Unsupported(format!("write_{}", after(&format!("{e:?}"), "cause: ")));
         }
@@ -517,7 +517,7 @@ fn edited_box(edit: impl Fn(&mut Vec<String>) -> Option<()>, want: &Edited) -> O
     let Ok(w) = written else {
         return Out::Unsupported("write_box".to_owned());
     };
-    let mut lines: Vec<String> = w.text.lines().map(str::to_owned).collect();
+    let mut lines: Vec<String> = w.into_parts().0.text.lines().map(str::to_owned).collect();
     if edit(&mut lines).is_none() {
         return Out::Differs("edit_not_applied".to_owned());
     }
@@ -1454,7 +1454,7 @@ fn assembly(placements: usize, distinct: bool) -> Out {
         Ok(w) => w,
         Err(e) => return Out::Unsupported(format!("write_{}", after(&format!("{e:?}"), ""))),
     };
-    let Ok(ex) = scx_p21::parse(&w.text).map(|p| p.exchange) else {
+    let Ok(ex) = scx_p21::parse(&w.into_parts().0.text).map(|p| p.exchange) else {
         return Out::Differs("reparse".to_owned());
     };
     let imp = match with_cx(|cx| import(&ex, &ReadOptions::default(), cx)) {

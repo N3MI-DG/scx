@@ -97307,3 +97307,63 @@ measured alone (a test-only slice).
 retries: none. slow-downs: none (no code); the new tests add about 30 s of test time (the torus
 sweep 17 s). sampled: none. pin-shape: none. solidcore bugs: the pin refuses or is invalid on the six
 calls above, where truth is the closed form; not catalogued (scx builds them).
+
+## PF3480 + PF3474 as built (12-06, area-export-prov-1): sampled bodies export, and say so
+
+Research 105 rev 2 §5.3, export part only (the owner 12-12: "exporting sampled results",
+"indicate, never reject"). Not built here: `Proved` / `write_certified` (PF3481) and the fork
+plumbing (PF3301).
+
+- **Both writers write what the body carries.** `scx_cadir::write` writes a
+  `NetProof::Deferred` net with its estimate: `Approximation { bound: estimate, within_aim:
+  false, basis: Some(basis) }` (`basis` is new, `None` where the bound is the net's
+  certificate). A net with no finite bound (Unproven at infinity, or a Deferred estimate that
+  is not finite) is written with `bound: INFINITY`, widens no face's tolerance, and is counted
+  `Provenance::unbounded`. `WriteError::Unbounded` is removed (`cadir_write_unbounded` gone).
+  `scx_step::write` already wrote every net (PF1477).
+- **`Provenance`** (`scx_step::write::Provenance`, re-exported as `scx_cadir::Provenance`):
+  `sampled`, `deferred`, `decided`, `export` (`BTreeMap<Owed, usize>`) and `unbounded`,
+  `is_certified()`. Counted from the written entities: each written edge and vertex once by
+  `scx_brep::op::Marks` (new: the least Sampled and least Deferred proof among an edge's own
+  record and its uses' bounds, or a vertex's record), the one reading `sampled_warnings` and
+  `deferred` now share, so the counts are theirs; each face written on a net once by its
+  `NetProof` (Deferred by its basis; not finite -> unbounded). `decided` stays empty until
+  `Basis::Decided` exists (PF3301); the field is there so the API and the file line do not
+  change then.
+- **PF3474.** scx-step's `cx.scratch.owe(Owed::ExportNetGap, ..)` for a STEP face written on
+  its net past the file's accuracy is gone: the write counts it in `Provenance::export`.
+  Nothing in either writer writes to the scratch now (the STEP writer's mass integrals still
+  use it as their memo).
+- **`Written`** (both) is `#[must_use]`; the output comes out only through `into_parts()`:
+  `(scx_step::write::File { exchange, text }, Provenance)` and `(Model, Provenance)`.
+  `provenance()` reads it; ids, approximations, accuracies, validation stay public fields.
+- **In the file.** Where not certified the STEP writer adds one `FILE_DESCRIPTION` line after
+  the caller's, `not certified: sampled rib_trace 3; deferred blend_net 12; unbounded 1` (the
+  kinds' record words); scx-cadir puts the same line in the new `Model::description`
+  (`Vec<String>`, the model's free-text lines, which an application carries as STEP carries
+  its header). `Provenance::read(lines)` gives the provenance back from either (the
+  re-read). A certified body's output is unchanged.
+
+Byte checks, main vs branch (test profile): STEP text of a block, a cylinder, the
+screw, SolidCraft's slab and the slab rounded under Prove identical byte for byte; the cadir
+models identical but for the new empty `description: []` field.
+
+Cost (a large export: the slab rounded under Prove, 621 kB of STEP; instructions:u, one
+pinned core, best of 3, 10 writes less 0 writes, test profile): STEP write 943.26M -> 943.09M
+per write (flat, noise); cadir write 4.42M -> 4.45M per write (+0.6%, the Marks walk over
+written edges and vertices; run-to-run spread about 0.1M on the 10-write sum). The pin has no
+equivalent (its writers count no provenance), so no pin number.
+
+Tests (`scx-cadir/tests/provenance.rs`, both writers): a certified block (empty provenance, no
+line, the caller's lines only); Sampled records (counts = `sampled_warnings` per proof, line,
+re-read equal); Deferred records (counts = `op::deferred`); SolidCraft's slab rounded under
+`Proofs::Defer` (its deferred blend nets written with their estimates, `basis` set, never within
+aim, counts = `op::deferred` plus one per deferred-net face; on main the model writer refused
+it `Unbounded`). `scx-step` `write::provenance::tests::the_line_reads_back` (line format,
+unbounded, unknown word refused). No Decided test: no such basis yet (PF3301). Callers of the
+removed fields (scx-step, scx-cadir, scx-difftest replays, scx-bench corpus example) take
+`into_parts`. Removed: none.
+
+retries: none. slow-downs: cadir write +0.6% on the large export (above). sampled: none new
+(`Owed::ExportNetGap` site unchanged in place, now counted in `Provenance::export`).
+pin-shape: none. solidcore bugs: none.

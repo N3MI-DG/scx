@@ -21,19 +21,26 @@
 //!   in any part, share one `PRESENTATION_LAYER_ASSIGNMENT` (the pin's
 //!   `solidcore_step::write::product`; [`crate::presentation`] reads them back).
 //!
+//! - **Provenance** (research 105 §5.3, PF3480). A body carrying sampled, deferred or decided
+//!   records, or nets with no proved bound, is written as any other, and the write says so:
+//!   [`Written::into_parts`] hands back the file with its [`Provenance`], and the file's
+//!   `FILE_DESCRIPTION` gains a `not certified: ..` line ([`Provenance::line`]) that a reader
+//!   gives back ([`Provenance::read`]). A certified body's file is unchanged.
+//!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
 
 mod error;
 pub mod geometry;
 mod pmi;
+mod provenance;
 mod style;
 mod topology;
 mod validation;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Marks};
 use scx_brep::{Brep, EdgeId, Entity, FaceId, VertexId};
 use scx_mass::{MassError, RelAccuracy};
 use scx_num::cert::Owed;
@@ -46,6 +53,7 @@ use scx_p21::{P21Error, Writer};
 use crate::pmi::{On, Pmi};
 
 pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
+pub use provenance::Provenance;
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, layout, sheet};
 pub use validation::Validation;
@@ -211,14 +219,28 @@ pub struct EntityAccuracy {
     pub accuracy: f64,
 }
 
-/// What a write gives.
-#[derive(Clone, Debug)]
+/// The file a write gives.
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
-pub struct Written {
+pub struct File {
     /// The file as an exchange structure.
     pub exchange: Exchange,
     /// The file as text.
     pub text: String,
+}
+
+/// What a write gives. The file comes out only with what in it is not certified
+/// ([`Written::into_parts`], research 105 §5.3): a sampled, deferred or decided body is written,
+/// and says so.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+#[must_use = "a written body says whether it is certified: take its provenance with into_parts"]
+pub struct Written {
+    /// The file.
+    file: File,
+    /// What in the file is not certified; empty for a certified body, whose file has no
+    /// `not certified` line.
+    provenance: Provenance,
     /// The distance uncertainty the context states, mm.
     pub uncertainty: f64,
     /// Each face written and its `ADVANCED_FACE`, by part and body in the input's order.
@@ -238,6 +260,19 @@ pub struct Written {
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
     /// part's.
     pub pmi_owed: Option<Owed>,
+}
+
+impl Written {
+    /// The file and what in it is not certified: the only way to the file.
+    pub fn into_parts(self) -> (File, Provenance) {
+        (self.file, self.provenance)
+    }
+
+    /// What in the file is not certified.
+    #[must_use]
+    pub const fn provenance(&self) -> &Provenance {
+        &self.provenance
+    }
 }
 
 /// Why a part's validation properties are not written.
@@ -483,8 +518,11 @@ pub fn write(
     }
     let n = parts.len();
     let mut out = Written {
-        exchange: Exchange::default(),
-        text: String::new(),
+        file: File {
+            exchange: Exchange::default(),
+            text: String::new(),
+        },
+        provenance: Provenance::default(),
         uncertainty,
         faces: vec![Vec::new(); n],
         edges: vec![Vec::new(); n],
@@ -604,13 +642,36 @@ pub fn write(
                 }
             }
             // A procedural face written as its net past the resolution (PF1477, the pin's
-            // `as_form`): listed with the net's gap, and the write owes its certificate.
+            // `as_form`): listed with the net's gap, and the write owes its certificate, in
+            // the provenance it hands back (PF3474).
             for &(f, gap) in &written.loose {
                 let entity = written.faces.iter().find(|w| w.0 == f).map(|w| w.1);
                 if let (Some(entity), Some(accuracy)) = (entity, gap) {
                     out.accuracies.push(EntityAccuracy { entity, accuracy });
                 }
-                cx.scratch.owe(Owed::ExportNetGap, Some(Entity::Face(f)));
+                out.provenance.export(Owed::ExportNetGap);
+            }
+            // What the body's written entities and nets owe, each entity once (an edge may be
+            // written once per sector, a face once per solid): research 105 §5.3.
+            let mut seen = BTreeSet::new();
+            for &(e, _, _) in &written.edges {
+                if seen.insert(Entity::Edge(e))
+                    && let Some(edge) = b.body.edge(e)
+                {
+                    out.provenance.mark(Marks::of_edge(edge));
+                }
+            }
+            for &(v, _, _) in &written.vertices {
+                if seen.insert(Entity::Vertex(v))
+                    && let Some(vertex) = b.body.vertex(v)
+                {
+                    out.provenance.mark(Marks::of_vertex(vertex));
+                }
+            }
+            for &(f, proof) in &written.nets {
+                if seen.insert(Entity::Face(f)) {
+                    out.provenance.net(proof);
+                }
             }
             if let Some(v) = out.faces.get_mut(pi) {
                 v.push(written.faces);
@@ -784,14 +845,18 @@ pub fn write(
             vec![s(name), s(""), refs(assigned)],
         ))?;
     }
+    // A body not certified says so in the file, beside the caller's own lines (research 105
+    // §5.3); a certified body's file is unchanged.
+    let mut lines = opts.description.clone();
+    lines.extend(out.provenance.line());
     let description = FileDescription {
-        description: opts.description.clone(),
+        description: lines,
         implementation_level: "2;1".to_owned(),
     };
     let schema = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }";
     let header = Header::new(&description, &opts.file_name, &[schema.to_owned()]);
-    out.exchange = Exchange::new(header, w.finish(None));
-    out.text = scx_p21::write(&out.exchange)?;
+    out.file.exchange = Exchange::new(header, w.finish(None));
+    out.file.text = scx_p21::write(&out.file.exchange)?;
     Ok(out)
 }
 
