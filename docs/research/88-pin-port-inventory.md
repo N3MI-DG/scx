@@ -95419,6 +95419,30 @@ unchanged by this branch.
 retries: none. slow-downs: none (one check that the draft holds a face, only on a result with a
 bridged gap). sampled: none. pin-shape: none. solidcore bugs: none.
 
+## PF3412 as built (12-06)
+
+**Row.** `radial::sides::side` widened its certificate by `gamma(32) * size`, `size` the largest
+coordinate of the points. The radius `rho = r + k along` cancels where `|r|` and `|k along|` are
+large against the coordinates (r 1000, k 1000, edge coordinates about 1: the radius rounds by about
+1e-13 against a slack of 4e-15), so the slack was not an enclosure.
+
+**Change.** Each end's allowance now carries the terms' own rounding: `rho` is off by
+`|k|` times the coordinates' allowance (`along` is read from the coordinates) plus `gamma(8)
+(|r| + |k along|)`; the direction `e` is off by `gamma(16) rho`. A radius error moves the point along
+`e`, so it enters the distance and `A` through `|n.e|` and `B` through `|n.f|`; the direction error
+and the coordinates' share enter unprojected. Review fix (coordinator, 12-12): the first build added the coordinates' share to the distance only, so `A` and `B` lost it wherever the radius terms are small (k = 0 cylinders, small r), narrowing the band below the old one; the share `gamma(32) size` is now in all three (`end_slack`), so each is at least the old allowance. The three allowances (distance `h0`, `A`, `B`) are the
+maxima over the two ends. No new constant (`gamma` of an operation count, as before).
+
+**Test.** `radial::sides::tests::every_slack_keeps_the_coordinate_share` asserts each of the three allowances is at least the old `gamma(32) size` on a cylinder (k = 0) and the cone. `radial::sides::tests::the_band_covers_the_rounding_of_a_radius_that_cancels`: a cone of
+radius 1000 and slope -1000 read near its apex over 400 edge positions; the band is at least the exact
+distance (expansion sum) of the ruling's true points from the plane. Honest note: on this geometry
+the plane's normal is nearly square to `e` (`n.e` about 1e-3), so the radius error shows at about
+6e-17 in the distance and the old slack (4e-15) also covered it; the test guards the enclosure, it
+does not fail on the old code. A radius error shows fully only for a tilted `n.e`, which a ruling of
+a steep cone cannot give.
+
+retries: none. slow-downs: none (a few multiplications per end). sampled: none. solidcore bugs: none.
+pin-shape: none.
 ## PF3162 as built (12-06, check-cost-1): the Full check keeps per-face work across a body's pairs
 
 SolidCraft's save runs `scx_check::check` at `Scope::Full` on every body (167 bodies, about
