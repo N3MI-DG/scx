@@ -2015,3 +2015,331 @@ fn a_disc_three_quarters_round_and_two_quarters_a_step_apart_are_clean() {
     assert_full(&b, "two quarters a step apart");
     assert_caps(&b, &faces, "two quarters a step apart");
 }
+
+/// PF3274 and PF3345 (bend-review-1): the 6 x 6 square reaching `e` past (or, `e < 0`, short
+/// of) the axis of a lone quarter bend of radius 2 about `+y`. Truth: Pappus side by side,
+/// `theta x 3 (r1^2 + sign(r0) r0^2)` over the square's distances from the axis, `r0 = -e`
+/// to `r1 = 6 - e`. Under the zone (`1e-5`) the corners there turn in place, on the axis
+/// (both caps' planes hold it): the strip past the axis (a wedge `theta x 6 e^2 / 2`) is
+/// left out, or the crease short of it filled by the same, so the body is exactly
+/// `theta x 3 r1^2`; the sweep warns on each turned vertex and the body records the
+/// collapse, its bound covering the wedge. From the zone on nothing is left out (12-10
+/// ruling (e)): past the axis by sides (PF3238), short of it as it lies, exactly the
+/// truth, with no warning and no record; exactly at the zone past it, refused by name.
+/// Every sweep built is Full clean.
+#[test]
+fn a_square_within_the_band_about_a_lone_bends_axis_is_full_clean() {
+    let zone = doc().resolution().zone().mm();
+    for e in [
+        1e-3, 1e-4, 2e-5, 1.4e-5, 1e-5, 5e-6, 1e-6, 1e-7, 1e-8, 1e-9, 0.0, -1e-9, -1e-8, -1e-7,
+        -1e-6, -5e-6, -1e-5, -1.4e-5, -1e-4, -1e-3,
+    ] {
+        let a = 2.0 + e;
+        let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+        let made = sweep(
+            &region(&[sq]),
+            &plain(),
+            &path(&bent(0.0, 2.0, 0.0)[1..]),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        );
+        // exactly at the zone past the axis the side past it is a strip of the resolution's
+        // width: kept (ruling (e)), its own edges not provably longer than the zone, so the
+        // cut refuses by name before anything is swept, rather than collapse it
+        // (bend-review-3; the sides' union refused it, `CornerJoin`, before)
+        if e == zone {
+            assert!(
+                matches!(
+                    made,
+                    Err(MakeError::Unsupported(Unsupported::BendCut(
+                        scx_planar::RegionBooleanError::Undecided
+                    )))
+                ),
+                "e = {e:e}: {made:?}"
+            );
+            continue;
+        }
+        let m = made.unwrap_or_else(|err| panic!("e = {e:e}: {err:?}"));
+        let (b, faces) = (m.body, m.faces);
+        let (r0, r1) = (-e, 6.0 - e);
+        let truth = FRAC_PI_2 * 3.0 * (r1 * r1 - r0 * r0.abs());
+        let wedge = FRAC_PI_2 * 6.0 * e * e / 2.0;
+        let collapsed = e.abs() < zone && e != 0.0;
+        let want = if collapsed {
+            FRAC_PI_2 * 3.0 * r1 * r1
+        } else {
+            truth
+        };
+        let mass = measure_to(&b, 1e-12).unwrap();
+        let off = (mass.volume - want).abs();
+        assert!(
+            off <= mass.error.volume,
+            "e = {e:e}: volume {} vs {want} (off {off:e}, measured to {:e})",
+            mass.volume,
+            mass.error.volume
+        );
+        let bound: f64 = b.removed().iter().map(|r| r.bound).sum();
+        if collapsed {
+            assert_eq!(faces.warnings.len(), 2, "e = {e:e}: {:?}", faces.warnings);
+            assert_eq!(b.removed().len(), 2, "e = {e:e}");
+            assert!(
+                wedge <= bound && bound <= 5.0 * wedge,
+                "e = {e:e}: {wedge:e} vs {bound:e}"
+            );
+        } else {
+            assert!(faces.warnings.is_empty(), "e = {e:e}: {:?}", faces.warnings);
+            assert!(b.removed().is_empty(), "e = {e:e}: {:?}", b.removed());
+        }
+        let found =
+            scx_check::check(&b, &mut PlainCx::new().cx(&doc()), scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "e = {e:e}: {found:?}");
+        assert!(
+            found.undecided.is_empty(),
+            "e = {e:e}: {:?}",
+            found.undecided
+        );
+        let bad = violations(&b.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "e = {e:e}: {bad:?}");
+        assert!(
+            !faces.start.is_empty() && !faces.end.is_empty(),
+            "e = {e:e}"
+        );
+    }
+}
+
+/// A lone arc of `theta` about `+y` through the centre `(rho, 0, 0)`, from the origin.
+fn lone_arc(rho: f64, theta: f64) -> Vec<Piece> {
+    vec![Piece::Arc {
+        centre: p3(rho, 0.0, 0.0),
+        axis: unit(0.0, 1.0, 0.0),
+        start: Point3::ORIGIN,
+        angle: theta,
+    }]
+}
+
+/// The swept body is Full clean, testkit clean, and within its records' bound of `truth`;
+/// each record is `how`, and the sweep warns.
+fn assert_recorded(
+    b: &Brep,
+    faces: &SweepFaces,
+    truth: f64,
+    how: scx_brep::op::Removal,
+    what: &str,
+) {
+    assert_full(b, what);
+    let bad = violations(&b.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{what}: {bad:?}");
+    assert!(!b.removed().is_empty(), "{what}: no record");
+    assert!(
+        b.removed().iter().all(|r| r.how == how),
+        "{what}: {:?}",
+        b.removed()
+    );
+    assert!(!faces.warnings.is_empty(), "{what}: no warning");
+    let bound: f64 = b.removed().iter().map(|r| r.bound).sum();
+    let mass = measure_to(b, 1e-13).unwrap();
+    let off = (mass.volume - truth).abs();
+    assert!(
+        off <= bound + mass.error.volume,
+        "{what}: volume {} vs truth {truth} (off {off:e}, bound {bound:e})",
+        mass.volume
+    );
+}
+
+/// bend-review-3 F1: the 6 x 6 square reaching `e` past the axis of a lone bend turning
+/// 1 rad, `e` from the zone to `zone / sin 1`: the side past the axis is a fin of radius `e`
+/// that lies within `e sin 1` of either cap's plane, thinner than the resolution at every
+/// point, so it is gone (`Removal::Opened`, warned), the body the near side exactly
+/// (`theta x 3 (6 - e)^2`), its record's bound covering the fin `theta x 6 e^2 / 2` (Pappus).
+/// Before, the fin built and Full found its edges within the zone (`EdgeAlongChain`,
+/// `DegenerateEdge`). At `zone / sin 1` on it stands, exactly the truth. Short of the axis by
+/// `1.01e-5` the inner wall's edges are `9.68e-6` across (an arc of 1 rad at that radius):
+/// refused by name, `ShortPiece`, as at the zone.
+#[test]
+fn a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone() {
+    for rho in [0.5, 2.0] {
+        for e in [1.01e-5, 1.05e-5, 1.1e-5, 1.2e-5] {
+            let a = rho + e;
+            let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+            let (b, faces) = make(&[sq], &lone_arc(rho, 1.0));
+            let r1 = 6.0 - e;
+            let truth = 3.0 * (r1 * r1 + e * e);
+            let what = format!("rho {rho} e {e:e}");
+            if e * fmath::sin(1.0) < 1e-5 {
+                assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Opened, &what);
+                let mass = measure_to(&b, 1e-13).unwrap();
+                let near = 3.0 * r1 * r1;
+                assert!(
+                    (mass.volume - near).abs() <= mass.error.volume + 1e-12,
+                    "{what}: {} vs {near}",
+                    mass.volume
+                );
+            } else {
+                assert_full(&b, &what);
+                assert!(b.removed().is_empty(), "{what}");
+                let mass = measure_to(&b, 1e-13).unwrap();
+                assert!(
+                    (mass.volume - truth).abs() <= mass.error.volume + 1e-12,
+                    "{what}"
+                );
+            }
+        }
+        let a = rho - 1.01e-5;
+        let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+        let err = refusal(&[sq], &plain(), &lone_arc(rho, 1.0));
+        assert!(
+            matches!(err, MakeError::Refused(Refusal::ShortPiece { .. })),
+            "rho {rho}: {err:?}"
+        );
+    }
+}
+
+/// bend-review-3 F2: the square reaching `e` past the axis of a lone bend turning `3 pi / 4`:
+/// the fin past the axis stands (it is `e` across), but each of its caps comes within
+/// `e sin(pi / 4)` of the near side's cap across the axis. Under the zone that crevice is
+/// a gap thinner than the resolution, closed (`Removal::Closed`, warned): the side past the
+/// axis turns from the near side's end cap round to its start cap, so the body is the near
+/// side and the whole turn of the strip, `theta x 3 r1^2 + (2 pi - theta) x 3 e^2`, within
+/// its record of the truth `theta x 3 (r1^2 + e^2)`. Before, the sides' union closed it
+/// with no warning, and testkit found `UvGap`, `PcurveOffEdge` and `VertexOffEdge`.
+#[test]
+fn a_crevice_past_a_lone_bends_axis_thinner_than_the_resolution_is_closed() {
+    let theta = 0.75 * PI;
+    for rho in [0.5, 2.0] {
+        for e in [1.01e-5, 1.2e-5, 1.4e-5, 2e-5] {
+            let a = rho + e;
+            let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+            let (b, faces) = make(&[sq], &lone_arc(rho, theta));
+            let r1 = 6.0 - e;
+            let truth = theta * 3.0 * (r1 * r1 + e * e);
+            let what = format!("rho {rho} e {e:e}");
+            let mass = measure_to(&b, 1e-13).unwrap();
+            if e * fmath::sin(0.25 * PI) < 1e-5 {
+                assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Closed, &what);
+                let closed = theta * 3.0 * r1 * r1 + (TAU - theta) * 3.0 * e * e;
+                assert!(
+                    (mass.volume - closed).abs() <= mass.error.volume + 1e-12,
+                    "{what}: {} vs {closed}",
+                    mass.volume
+                );
+            } else {
+                assert_full(&b, &what);
+                assert!(b.removed().is_empty(), "{what}");
+                assert!(
+                    (mass.volume - truth).abs() <= mass.error.volume + 1e-12,
+                    "{what}"
+                );
+            }
+            assert!(!faces.start.is_empty() && !faces.end.is_empty(), "{what}");
+        }
+    }
+}
+
+/// bendband-review-1 FIX 1: an L whose near side reaches only `w` short of a lone bend's axis
+/// over its top half (`0 < y < 3`) and `6` over its bottom half, its far side `e` past the
+/// axis all along, turned so its crevice is under the zone. Only where both caps stand
+/// opposite across the axis is the gap the crevice; past the near side's reach (`w < e` on
+/// the top half) the far side's caps face the outside. The near side mirrored across the
+/// axis does not cover the far side, so the crevice is not closed by turning the far side
+/// round to the near side's caps (that added `(pi - theta)(e^2 - w^2) 3` outside the crevice,
+/// and at `3 pi / 4`, `e 1.3e-5`, `w 2e-6` built testkit-dirty): refused by name,
+/// `TightArc`, or `BendCut` where the cut itself is undecided. Main built these testkit-dirty
+/// (`UvGap`, `VertexOffEdge`) or failed.
+#[test]
+fn a_crevice_the_near_side_does_not_cover_across_the_axis_is_refused() {
+    let rho = 2.0;
+    for (theta, e, w) in [
+        (0.99 * PI, 2e-4, 1e-4),
+        (0.99 * PI, 3e-4, 5e-5),
+        (PI - 1e-3, 5e-3, 1e-3),
+        (0.75 * PI, 1.3e-5, 2e-6),
+        (0.99 * PI, 2e-4, 0.0),
+    ] {
+        let a = rho + e;
+        let p = [
+            [rho - 6.0, -3.0],
+            [a, -3.0],
+            [a, 3.0],
+            [rho - w, 3.0],
+            [rho - w, 0.0],
+            [rho - 6.0, 0.0],
+        ];
+        let err = refusal(&[polygon(&p)], &plain(), &lone_arc(rho, theta));
+        // the 3 pi / 4 fin's own points stand within the zone of a cap's plane: the cut
+        // leaves it undecided before the crevice is read (`Fin::of`)
+        let ok = if e < 1e-4 {
+            matches!(err, MakeError::Unsupported(Unsupported::BendCut(_)))
+        } else {
+            matches!(err, MakeError::Refused(Refusal::TightArc { .. }))
+        };
+        assert!(ok, "theta {theta} e {e:e} w {w:e}: {err:?}");
+    }
+}
+
+/// `theta` times the integral of the distance from the line `x = rho` over the polygon `p`
+/// (Pappus, each side of the line clipped on its own: the volume `p` sweeps turning
+/// `theta` about that line, each side its own way round).
+fn pappus(p: &[[f64; 2]], rho: f64, theta: f64) -> f64 {
+    let clip = |left: bool| -> Vec<[f64; 2]> {
+        let inside = |q: [f64; 2]| if left { q[0] <= rho } else { q[0] >= rho };
+        let mut out = Vec::new();
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            if inside(a) {
+                out.push(a);
+            }
+            if inside(a) != inside(b) {
+                let t = (rho - a[0]) / (b[0] - a[0]);
+                out.push([rho, a[1] + t * (b[1] - a[1])]);
+            }
+        }
+        out
+    };
+    // the polygon's area and first moment about `x = rho`
+    let moment = |q: &[[f64; 2]]| -> f64 {
+        let mut m = 0.0;
+        for i in 0..q.len() {
+            let (a, b) = (q[i], q[(i + 1) % q.len()]);
+            let c = a[0] * b[1] - b[0] * a[1];
+            m += ((a[0] + b[0]) / 6.0 - rho / 2.0) * c;
+        }
+        m
+    };
+    let (l, r) = (clip(true), clip(false));
+    theta * (moment(&r) - moment(&l))
+}
+
+/// bend-review-3 F3: a tip whose edges run almost along the axis's normal (6 long, 0.05 or
+/// 0.005 off it at their far ends) reaching `1.2e-5` past a lone quarter bend's axis: its two
+/// crossings of the axis are `2e-7` (or `2e-8`) apart, one place at the resolution, so the
+/// cut keeps nothing past it and its crossing stands on the axis, as if the tip were moved
+/// square onto it. The slivers that leaves out, under `1e-7` thick, are recorded
+/// (`Removal::Collapsed`, bound `theta R l x |sin a|` for each edge, covering the truth's
+/// loss) and warned. Before, the body lost `1.9e-6` (`1.9e-7`) with no record.
+#[test]
+fn a_tip_past_a_lone_bends_axis_its_crossings_one_place_is_recorded() {
+    let (rho, e, l) = (2.0, 1.2e-5, 6.0);
+    for w in [0.05, 0.005] {
+        let a = rho + e;
+        let p = [
+            [a - l, -w],
+            [a, 0.0],
+            [a - l, w],
+            [a - l - 4.0, w],
+            [a - l - 4.0, -w],
+        ];
+        let (b, faces) = make(&[polygon(&p)], &lone_arc(rho, FRAC_PI_2));
+        let what = format!("w {w}");
+        let truth = pappus(&p, rho, FRAC_PI_2);
+        assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Collapsed, &what);
+        let mut moved = p;
+        moved[1][0] = rho;
+        let want = pappus(&moved, rho, FRAC_PI_2);
+        let mass = measure_to(&b, 1e-13).unwrap();
+        assert!(
+            (mass.volume - want).abs() <= mass.error.volume + 1e-12,
+            "{what}: {} vs {want}",
+            mass.volume
+        );
+    }
+}

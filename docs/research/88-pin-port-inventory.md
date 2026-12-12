@@ -96974,6 +96974,217 @@ pieces, over the zone), so these walls, under the resolution, were built with no
   the axis has no bend. No test removed. The pin has no test of this (it has no guard).
 - retries: none. slow-downs: one `contact_bend` per straight contact with a wall reading (a few dozen flops, closed
   forms; not measured as an op count). sampled: none. solidcore bugs: none. pin-shape: none.
+## PF3274 as built (12-06): a lone bend's turning vertex on the axis (bend-band-1)
+
+- **The case** (bend-review-1 V4): the 6 x 6 square reaching `e` past a lone quarter bend's axis (radius 2 about
+  `+y`), inside the corner band `near = zone_for_size(2) sqrt 2 = 1.41e-5`, takes the walls route: the two corners
+  there turn in place and merge into one vertex each. The review's PcurveOffEdge was the testkit oracle (fixed
+  1e-7), not Full: on main, Full is clean for `|e| < zone` (the cap pcurves miss their edges by `|e|`, inside the
+  zone), but for `zone <= |e| < near`, past or short, main refuses `Defect(Pcurve(OffSurface))` (miss = `|e|`).
+- **Cause.** `turns` put the merged vertex where the path's tangent lines through its two places meet: for a
+  lone bend `(2 + e, y, -e)`, off the start cap's plane by `|e|`; the cap's rim (a line between vertices) then
+  leaves the cap's plane by `|e|`.
+- **Fix.** A run that is the whole of an open path about one axis (every piece an arc about the same recorded
+  foot and axis: a lone bend) has a cap at each end and no walls beyond; both caps lie in planes through the axis,
+  so the vertex is its places' common foot on the axis, at the same spread (`|e|`; accuracy 1.1 x spread recorded
+  beyond the zone as before). Every rim ends on it exactly. Exact geometric choice, no new constant.
+- **Sweep of the band** (lone quarter bend; Full = `scx_check` Full; kit = testkit oracle):
+
+  | e (past +, short -) | main | branch |
+  |---|---|---|
+  | 1e-3 .. 1.5e-5 | by sides, Full + kit clean | same |
+  | 1.4e-5, 1e-5 | Defect Pcurve OffSurface | walls, Full + kit clean |
+  | 5e-6 .. 5e-7 | walls, Full clean, kit PcurveOffEdge | Full + kit clean |
+  | 1e-7 .. -1e-8, 0 | Full + kit clean | same |
+  | -1e-7, -1e-6 | Full clean, kit PcurveOffEdge (-1e-7 at radius 2 only) | Full + kit clean |
+  | -1e-5 | Defect Pcurve OffSurface | Full + kit clean |
+  | -1e-4, -1e-3 | outside the band, clean | same |
+
+  Volumes (corrected by bend-band-2, bend-review-1 item 3): on the walls route the body is not the true sweep. The
+  vertex on the axis drops the profile's strip past the axis (`e > 0`) or fills its crease short of it (`e < 0`),
+  a wedge of `theta x 6 e^2 / 2`: the body is exactly `theta x 3 r1^2` either way, truth `-+` the wedge (the
+  "5.4e-12 relative" first written here was that wedge, not an error). At `|e|` from the zone up to `near` that
+  removed a region at or above the resolution; bend-band-2 (below) takes the collapse only under the zone.
+- **Not fixed (follow-up row asked of the coordinator):** the same band with the bend at one end of the path and a
+  stretch at the other (bend then 10 along `+x`, or 10 along `+z` then the bend). There the stretch's wall beside
+  the merged vertex is parallel to the cap's plane, `|e|` apart, so no vertex lies on both; main and branch alike
+  refuse `Defect(Pcurve(OffSurface))` at `|e|` in `[zone, near)` (and `NeedsFit` at -1e-5 stretch-first) and are
+  Full clean below the zone (kit PcurveOffEdge). Tried and dropped: a cap rim between the section's own places
+  (the merged vertex off its end within its accuracy): still the Defect at the zone, and kit UvGap/VertexOffEdge
+  below it. A bend between two stretches is clean across the band.
+- **Tests.** scx-make `sweep.rs`: `a_square_within_the_band_about_a_lone_bends_axis_is_full_clean` (20 offsets from
+  1e-3 past to 1e-3 short: Full clean with nothing undecided, kit clean, both caps named; its volume bound is
+  re-stated by bend-band-2 below). No pin test (the pin refuses a lone bend past its axis, 1025). No test removed.
+- **Cost** (instructions:u, op only, best of 3, one core, test profile, one host): `e = 1e-6`: main 1.514 M,
+  branch 1.083 M (-28%); `e = 1e-5`: main 0.260 M (the Defect), branch 1.102 M (built). Pin not measured (time
+  box; the pin refuses a lone bend reaching past its axis, 1025, lone-bend-1).
+- sampled: none. retries: none. slow-downs: none (one projection replaces a closest-points solve per turning
+  vertex). solidcore bugs: none. pin-shape: none.
+
+## PF3274 review fixes and PF3345 as built (12-06): a lone bend collapses only under the zone, and says so (bend-band-2)
+
+bend-review-1 (FIX): the walls route on a lone bend is not the true sweep. A profile vertex turned onto the axis
+drops the strip past the axis (`e > 0`) or fills the crease short of it (`e < 0`), a wedge `theta x w x e^2 / 2`
+over the bend, and `near = zone_for_size(radius) sqrt 2` can exceed the zone (14x at radius 1000), so from the
+zone up to `near` it removed geometry at or above the resolution, with no record and no warning (12-10 ruling (d),
+(e); 12-12 Brett: sub-resolution geometry is gone, and the result says so).
+
+- **(a) Band.** `walls::lone_axis`: an open path whose pieces are all arcs about one centre and axis line. Its band
+  (`walls::band`, read by both the walls route and `bent::reached`) is the zone, open at the zone
+  (`walls::past_band`): a vertex turns in place only `|gap| < zone`; from the zone on the bend sweeps by sides past
+  the axis (PF3238) and as it lies short of it. Other paths keep the pin's band (#23517).
+- **(b) Record and warning.** Every vertex `turns` turns in place (lone bend or not) carries a `Removed`
+  (`Removal::Collapsed`) noted on the body (`Assembly::note_removed`) and a `FeatureRemoved` warning on the vertex.
+  `walls::collapsed` bounds it: each segment ending at the vertex moves by a sliver no thicker than
+  `spread |sin a|`, swept through the run's turn `theta` at most `R + spread` from the axis, so
+  `area = sum theta (R + spread) l |sin a| w` (`w` 1/2 where the far end turns too) and `bound = area x spread`
+  (spread < zone on a lone bend). Lone-bend square: `bound = theta 6 e^2 = 2 x` the wedge. Made has no warning
+  channel (coordinator 12-12: the Made-wide channel is its own row); the sweep's record carries them,
+  `SweepFaces::warnings`. Only the walls route (and `sweep_path_reaching`'s carry-through, which drops them, see
+  Open) can turn a vertex in place.
+- **(c) Test.** `a_square_within_the_band_about_a_lone_bends_axis_is_full_clean` now asserts the volume to the
+  measurement's own error: `theta 3 r1^2` (truth less the dropped wedge, or plus the filled crease) for
+  `0 < |e| < zone`, the truth for `e = 0` and `|e| >= zone`; two warnings and two records under the zone, their
+  bound between the wedge and 5x it; none otherwise. `e = +zone` exactly refuses `Unsupported(CornerJoin(
+  VerticesWithinCoincidence))`: the side past the axis is a strip exactly the resolution wide, kept (ruling (e)),
+  whose corners sit within coincidence of each other.
+- **The pin** (`sweep_placed`, `Follow`, rotational route, release): builds `|e| < zone` with the same collapsed
+  volume as scx (e = 5e-6: 169.6457205506278 vs scx 169.6457205506279; truth 169.6457205507456), refuses
+  `NotSolidBecause(NotManifold)` for `zone <= |e| < near` and 1025 past the band. The 88 PF3274 note "the pin
+  refuses a lone bend past its axis" holds only past the zone.
+- **Probe** (bend-review-1's, 10 offsets; main = 3683026b's walls; base = bend-band-1):
+
+  | case | main | bend-band-1 | this branch |
+  |---|---|---|---|
+  | square q2/half2/tq2, rect, split2, flip, `e` 1.2e-5, 1.4e-5 | Defect Pcurve/Curve | collapsed, wedge dropped silently | by sides, exact (1e-16 rel), Full + kit clean |
+  | same, `e = +1e-5` (= zone) | Defect | collapsed | `Unsupported(CornerJoin)` |
+  | squares, `0 < |e| < zone` | collapsed, silent (q2 kit flags) | collapsed, silent | collapsed, 2 warnings + records |
+  | square q2, rect, flip, `e` -1e-5 .. -1.4e-5 | Defect | collapsed (crease filled) | exact, Full + kit clean |
+  | half2, tq2, `e` -1e-5 .. -1.4e-5 | Defect(Curve NotFinite) | collapsed | exact, Full clean, 1 undecided |
+  | split2 `e` -1e-5, -1.2e-5 | Defect | collapsed | `Refused(ShortPiece)` (the vertex's arc 7.9e-6, 9.4e-6) |
+  | tri/kite, `e >= zone` | Defect Pcurve | Defect Pcurve | `Unsupported(BendCut(Undecided))` |
+  | tri/kite, `e <= -zone` | Defect Pcurve | Defect Pcurve | Defect(Finish DogLeg) |
+  | circle, `e` 1e-5 .. 1.4e-5 | built, Full VertexNotManifold | same | `Unsupported(CornerJoin / BendCut)` |
+  | circle, `e = -1e-5` | built, Full VertexNotManifold | same | Defect(Pcurve NeedsFit) |
+  | circle, `e` -1.2e-5, -1.4e-5 | Full clean, kit 2 | same | Full + kit clean |
+  | r1000 bend 0.01 rad, `|e|` 2e-5 .. 1.3e-4 | built (e>0 Full FacesCross) | TightArc | `Refused(Turn)` past, `Refused(ShortPiece)` short |
+
+  No case main built Full clean is refused; main's Full-finding builds (circle, r1000 past) now refuse by name, the
+  circle at `-zone` with a Defect where main built a body with a Full finding (see Open).
+- **Open (rows asked of the coordinator):** (1) the pin's band on paths with stretches (`near` up to 14x the zone)
+  still collapses at and above the resolution, now recorded and warned but against ruling (e); (2) half/three-
+  quarter bends short of the axis by the zone build with one Full undecided; (3) tri/kite cones at `|e| >= zone`
+  and the circle at `-zone` end in Defects; (4) `sweep_path_reaching`'s re-wrap (sweep `mod.rs`) and the Boolean
+  joins of `ends`/`cornered`/`bent` start their record with no warnings (the bodies' `Removed` carries through
+  the Booleans, the vertex warnings do not); (5) `Removal` has no turned-in-place kind (`Collapsed` reused).
+- **Tests:** changed `a_square_within_the_band_about_a_lone_bends_axis_is_full_clean` (as above). No pin test (the
+  pin's sweep tests have no lone bend within the zone). No test removed. scx-make's whole program: 1703 passed.
+- **Cost** (instructions:u, op only: op run less load-only run, best of 3, one core, scx test profile with debug
+  assertions; pin release, its `sweep_placed` op less a skip run; same host). Main `3683026b3c`, pin `ba1011fe0d`:
+
+  | lone quarter bend, square, e | main | branch | pin |
+  |---|---|---|---|
+  | 1e-6 (collapsed) | 1.453 M built | 1.031 M built + record (-29%) | 119.6 M built |
+  | -1e-6 (collapsed) | 1.455 M built | 1.033 M built + record (-29%) | 119.1 M built |
+  | 1.2e-5 (past, by sides) | 0.209 M Defect | 16.91 M built exact | 181.0 M refused NotManifold |
+  | -1.2e-5 (short, exact) | 0.207 M Defect | 1.783 M built exact | 56.0 M refused NotManifold |
+
+  The record adds a few hundred instructions per turned vertex; the -29% is bend-band-1's projection. No case
+  refused on main changes its refusal cost (main's Defects there now build).
+- slow-downs: none (Defect -> built only). - sampled: none. retries: none. solidcore bugs: none (the pin's sub-zone collapse is the sub-resolution ruling's
+  answer, unrecorded). pin-shape: none.
+
+## PF3274, PF3345 review fixes as built (12-06): a lone bend's fin past the axis (bend-band-3)
+
+bend-review-3 FIX (notes/bend-review-3), on the by-sides route the zone-wide lone-bend band reaches for
+`zone <= e < 1.41e-5`. Every case was a Defect on main. In `scx-make` `sweep/bent.rs` (`Fin`, `dropped`) and
+`sweep/walls.rs` (`rail_width`):
+
+- **F1 (fin thinner than the resolution).** The side past the axis of a lone bend turned less than half
+  way is a fin of the part past the axis, within its reach `e` of the axis (its cut's segment boxes, never
+  smaller than the curves). Turned `theta <= pi/2` it lies within `e sin theta` of either cap's plane; under the
+  zone it is thinner than the resolution at every point and is gone (12-12 ruling): not revolved,
+  `Removal::Opened` recorded (area `e h`, its projection on a cap, `h` its extent along the axis; bound that
+  times `e sin theta`), `FeatureRemoved` warned on the caps. Square, 1 rad, `e` 1.01e-5 .. 1.1e-5, radius 0.5,
+  2, 1000: was Full `EdgeAlongChain` / `DegenerateEdge`; now Full + testkit clean, exactly the near side
+  (`theta 3 (6 - e)^2`), the bound covering the fin. From `zone / sin theta` (1.19e-5) it stands, exact.
+- **F1 (short of the axis).** An arc piece's edge is as wide as its chord, `2 r sin(theta/2)`
+  (`2r` past a half turn), which is what the check's `DegenerateEdge` reads; `rail_width` certifies it beside
+  `rail_length`, and an edge not provably wider than the zone refuses `ShortPiece` by name, as a short one did.
+  Square 1.01e-5 short at 1 rad (9.68e-6 across): was built with Full `DegenerateEdge`; now refused. Every
+  path's arc pieces see this check; it fires only where Full finds the edge degenerate.
+- **F2 (crevice under the zone).** Turned `pi/2 < theta < pi`, the fin's caps stand `e sin(pi - theta)` from
+  the near side's caps across the axis. Under the zone that crevice is a gap thinner than the resolution,
+  closed (clause (a), 12-12): the side past the axis turns from the near side's end cap round to its start cap
+  (`from theta - pi`, `to pi`), meeting it face to face in both cap planes, so the union is one solid
+  (`Removal::Closed`, area `2 e h`, bound that times `e sin(pi - theta)`, warned). Square, 3pi/4, `e` 1.01e-5
+  .. 1.4e-5: was Full clean, testkit `UvGap`/`PcurveOffEdge`/`VertexOffEdge`, two unwarned records from the
+  sides' Boolean join, volume +3e-10..5.9e-10; now Full + testkit clean, exactly near side + the strip's whole
+  turn, one record, warned. The removal is proved under the zone (the crevice's slab) before it is made.
+- **Fin at the zone.** Where the fin's own points (nine per segment) stand within the placement's rounding of the
+  zone though its box is past it, its edges are not provably longer: `Unsupported(BendCut(Undecided))` up front
+  (square at `+zone`, radius 2, quarter and 3pi/4: was `CornerJoin` / a new `Finish(EdgeTooShort)` Defect).
+  `a_square_within_the_band_about_a_lone_bends_axis_is_full_clean` re-expects `+zone` from `CornerJoin` to
+  `BendCut(Undecided)` (named either way).
+- **F3 (cut keeps nothing past the axis).** Where the cut along the axis returns no piece past it (the tip's
+  two crossings 2e-7 apart, one place), the near piece's crossing stands on the axis as if each vertex past it
+  moved square onto it. `dropped` records that (`Removal::Collapsed`, as `walls::collapsed`): each segment
+  ending at such a vertex (`x` past) moves by a sliver at most `x |sin a|` thick, area `turn R l |sin a|`,
+  bound that times `x`; a sliver not under the zone is `BendCut(Undecided)` by name. Tips l 6, w 0.05 / 0.005,
+  1.2e-5 past a quarter bend: was -1.9e-6 / -1.9e-7 with no record; now recorded (bound 1.13e-5 / 1.13e-6),
+  warned, Full clean.
+- **Tests (scx-make `sweep.rs`):** `a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone`,
+  `a_crevice_past_a_lone_bends_axis_thinner_than_the_resolution_is_closed`,
+  `a_tip_past_a_lone_bends_axis_its_crossings_one_place_is_recorded` (Pappus truths, Full + testkit oracle,
+  record kind, warning, bound covers the truth). No pin test (the pin collapses or refuses these, below). No
+  test removed. scx-make's whole program passes.
+- **The pin** (`sweep_placed`, Follow, release `ba1011fe0d`): refuses `NotSolidBecause(NotManifold)` on every square case below; builds the tip (volume 6.9114906432084, its cut collapsed, unrecorded).
+- **Open:** a fin past the axis that touches neither condition but whose far piece is several pieces is read
+  by one box (sound, coarse); PF3388 (lone_axis tolerance) left; the warnings still name the caps, not an
+  entity of the removed fin (it is gone).
+- **Cost** (instructions:u, op only: op run less load-only run, best of 3, one core, scx test profile with
+  debug assertions off; pin release, `sweep_placed` less a skip run; same host). Main `526e4219e2`:
+
+  | case (radius 2, square 6x6 unless tip) | main | branch | pin |
+  |---|---|---|---|
+  | 1 rad, e 1.1e-5 (fin gone) | 0.204 M Defect | 2.129 M built + record | 122.8 M refused |
+  | 1 rad, e 1.01e-5 (fin gone) | 0.201 M Defect | 2.124 M built + record | 123.6 M refused |
+  | 1 rad, e -1.01e-5 (chord short) | 0.201 M Defect | 0.036 M refused ShortPiece | 108.6 M refused |
+  | 3pi/4, e 1.2e-5 (crevice closed) | 0.201 M Defect | 16.37 M built + record | 621.3 M refused |
+  | quarter, tip w 0.05, e 1.2e-5 | 0.069 M Defect | 4.715 M built + record | 328.6 M built |
+  | quarter, e 1.2e-5 (stands, exact) | 0.201 M Defect | 16.43 M built | 180.9 M refused |
+
+  Every main row was a Defect; the branch builds or names the refusal. The records' `edit`/`finish` is inside
+  the built figures. `rail_width` is one sine per arc piece on every path.
+- slow-downs: none (Defect -> built or named refusal). sampled: none. retries: none. solidcore bugs: none (the
+  pin refuses these squares and collapses the tip unrecorded, the sub-resolution ruling's answer). pin-shape: none.
+
+## PF3274, PF3345 bendband-review-1 FIX 1 as built (12-06)
+
+A closed fin (`Fin::Closed`, a lone bend turned past a right angle whose crevice across the axis is under the
+zone) now closes only where the near side, mirrored across the axis, covers the far side
+(`sweep::bent::covered`: one planar `Subtract` of the mirrored mapped profile from the cut's far pieces, empty
+or not; `mirrored` flips lines, arcs and circles in closed form and maps any other curve through
+`skin::mapped`). Where it does not cover (an L whose near side is narrower than its far side over part of its
+height), turning the whole far side round to the near side's caps added material outside the crevice (review
+FIX 1: `(pi - theta)(e^2 - w^2) 3`), so the sweep now refuses by name, `Refusal::TightArc` (or the cut's own
+`BendCut(Undecided)` first at 3pi/4 e 1.3e-5 w 2e-6). Main built those inputs testkit-dirty (`UvGap`,
+`VertexOffEdge`) or gave a Defect.
+
+Tried first and not kept: fill only the covered part (far ∩ mirrored near) through the two sectors. Each sector
+alone is no revolve (its far point turns less than the resolution: `Refusal::Turn`); revolving that part over
+`[theta - pi, pi]` and uniting it with the far side over `[0, theta]` gives exactly the crevice-only volume
+(to 3e-13) and Full clean, but the union of the coincident revolves is testkit-dirty (`UvGap`,
+`PcurveOffEdge`, `VertexOffEdge`). Building that cleanly is a follow-up row (suggested in the hand-back).
+
+Test: `sweep::a_crevice_the_near_side_does_not_cover_across_the_axis_is_refused` (the reviewer's four L inputs
+plus w = 0). The squares' Closed test is unchanged and passes (covered, one revolve as before).
+
+Probe (the reviewer's 85 cases x 3 frames, rerun on this tip): vs main 38 clean -> clean, 126 Defect -> clean,
+39 dirty -> clean, 14 Refused -> clean, 17 Defect -> Refused, 13 dirty -> Refused, 2 Defect -> dirty (far
+frame Full undecided, as before), 3 dirty -> dirty, 3 Refused -> Refused; zero clean -> dirty, zero
+built-clean -> refused. Vs area-bend-band-3 only the 15 C-L rows move (9 over-filled "clean" and 6 dirty ->
+Refused); every other built volume is bit-identical (222 rows). No closed build adds volume outside the crevice.
 
 ## PF3415 to PF3418 as built (12-06, shell-gone-1): the shell's up-front cavity certificates widened
 
