@@ -96599,3 +96599,282 @@ PF3310 ruling's structure is sample-sites-design-1's): Sample is Defer to the bi
 - Costs: none added. Each rewritten site is the same two-way choice (a predicate in place of
   a variant match); the digest table shows the same bodies, and no op gains work.
 - retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3447 + PF3448 as built (12-06, replace-wrap-1)
+
+Rows PF3447 and PF3448 (tier S, shell-review-4's two follow-ups to PF3361).
+
+- **PF3447 (no code change: already covered).** shell-review-4 noted that scx-local `Work::edge` cannot refuse
+  crossed ends on a periodic curve (`t1` is read on from `t0` within a period), so a crossed arc 1-2 zones long
+  would build the long way round now that PF3361 lowered the ends' limit to the zone. Probe: a cylinder r 10 x 10
+  cut by the flats `x <= 8`, `y <= 8` (a short arc from 36.9 to 53.1 degrees between them), the flat `x = 8`
+  moved (`move_faces`) and offset (`offset_faces`) so the arc is `k` zones long, and the body shelled 3.17 so the
+  inner arc is. Instrumented at the line (not committed): for `k` -1.02, -1.5, -1.98, -3, -10 the call does reach
+  it with a periodic circle, ends 1.02-10 zones apart, the new run against the old (dot < 0), and returns the long
+  way (run 2 pi less the arc). The passed-ends test right after every replacement edge (`Work::passed_ends`,
+  PF1747, the pin's `Winds`) then refuses `EndsPassed` before anything is built: move, offset and open shell
+  alike. The closed shell builds the crossed cavity's corner exact (11 faces). So no second direction test
+  (one implementation per behaviour); `step_landing::a_short_arc_whose_ends_cross_is_never_built_the_long_way_round`
+  pins it. The only other caller of `Work::edge`, `delete::extend` (spokes run on as a face is deleted), does not
+  run `passed_ends` and its doc reads "None when one would run backwards": a crossed periodic spoke would run the
+  long way there. No input reaches it yet (filed as a row suggestion). Op disagreement noted, not changed: the
+  open shell refuses the crossed inner arc (`EndsPassed`) where the closed shell builds it.
+- **PF3448 (fixed).** `offset_faces` of a step's tread (riser 3 zones) by `3 - k` zones, `|k|` under the zone:
+  the route is `passes::landing` (the pin's `join_across_closed_walls`): the moved plane lands on the top within
+  the tolerance and the tread and riser are deleted, the top extended over them (6 faces). The riser left (or
+  overshot) was dropped silently: volume off by 100 mm^2 x `|k|` zones (2.5e-7 relative at 0.5). Now the landing
+  reads the gap `| |h| - |d| |` against what the inputs cannot tell apart (`Closing::told`: the far vertices'
+  recorded accuracies, their heights' rounding and `rounding_of_copies` of their coordinates, no zone floor); past
+  it, the closing face (the riser) gets `FeatureRemoved { how: Collapsed }` and the body records
+  `Removed { area: the moved face's uv-box area (rounded up), bound: area x (gap + told) }`. An exact landing
+  (`k = 0`) says nothing. A moved face whose area bound is not finite does not land (a record must bound what it
+  removes); every plane face has a uv box, so no case reaches that. The landing's warnings now also survive a
+  partial landing (`Squeezed::Closed`, `join::extend_resolved_gated`) and `passes::then`, which kept only work.
+  `move_faces` of the same tread refuses `GapDoesNotClose` at every `|k|` under 2 zones as on main (no landing
+  route there; op disagreement, pre-existing, unchanged).
+- Pin (release probe, current pin): refuses every case of the step family (k 1.5..-1.5: `OffsetRefused`
+  `Unsound` check failures; k 3 is a zero distance, `Argument`), so scx builds where the pin refuses.
+
+Costs: op alone (case run less load-only run), instructions:u, best of 3, one pinned core; scx test profile
+(debug assertions on) on one host, main = the same tree with main's passes.rs/join.rs; the pin's release probe on
+another host (P-core).
+
+| case | main | branch | pin |
+|---|---|---|---|
+| step tread offset, riser 0.5 zone left (built, now warns) | built 3.05M | built 2.73M / 2.90M (two runs) | refused 293.1M |
+| step tread offset, exact landing (k 0) | built 2.76M | built 2.72M | refused 764.8M |
+
+The load-only runs of this harness spread by about 0.3M between runs, so main and branch are the same within
+noise; the added work is one uv box and one record edit that touches no entity, only where a step is removed.
+The arc family (PF3447) has no code change.
+
+- Tests: scx-offset `step_landing` (new): `a_step_left_under_the_zone_is_gone_with_a_warning` (k 3, 1.5, 1.02,
+  0.5, 0.2, 0, -0.5, -1.5; warning, record bound vs volume moved, `area x zone` cap, exact landing silent, Full
+  clean) and `a_short_arc_whose_ends_cross_is_never_built_the_long_way_round`. No pin test (the pin refuses both
+  families). scx-offset whole test program 885/885 on the branch.
+- retries: none. slow-downs: none measured (within the harness noise above; `// perf:` at `passes::stepped`). sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses).
+
+## PF3448 fix round as built (12-06, replace-wrap-2)
+
+wrap-review-1 FIX on replace-wrap-1 (`e4900eaa2`), both items.
+
+- **The record bounds the region replaced.** `passes::landing` recorded the moved face's own uv box, which is
+  short where the staying face is extended over more than the tread: a tread whose end neighbour slopes out
+  (slope 1; the region at the top's height is `(10 + hr) x 10`, the tread 10 x 10) and a tread beside a second
+  closing face (a 3:2 slope up to the end wall, 10 x 10 filled, tread 8 x 10). Now the record is made after the
+  deletion, from both bodies: the area the plane faces facing the moved plane's way at the landing height gained
+  (`passes::replaced_area`: the upper bound of the landed body's sum less the lower bound of the input's; each
+  face line-bounded by a shoelace sum about its first vertex with its rounding and its vertices' recorded
+  accuracies, any other by `(0, uv box)`). One record per landed moved face, bound = area x (largest gap +
+  told) over its closing faces. Every closing face deleted with a height left past `told` is named by a
+  `FeatureRemoved` warning (the slope too, not only the face meeting the top). Where an area has no bound the
+  landing is not taken (as before). Probes now: slope hr 1 and 5, k 0.5 / 0.2 / -0.5, and the second closing
+  face at the same k: area equals the region (110, 150, 100), bound >= volume moved in every case.
+- **Strictly under the zone.** A landing needs `gap + told < tolerance` (was `gap <= tolerance`): a step of the
+  zone itself is no landing (12-12: at the zone it stays). `k = +1` was never a landing (8 faces, Full not
+  clean, as on main); `k = -1` is no longer one: the face-by-face join refuses `TopologyChanges` and the
+  winding route (`planar::planar_offset`) builds it with 6 faces, no warning, volume off by area x zone, as main
+  does through the landing. The winding route reads two planes one zone apart as one (`<=` the zone throughout
+  `planar.rs`): row suggestion, not this slice.
+
+Costs: op alone (case run less load-only run), instructions:u, best of 3, one pinned core, scx test profile
+(debug assertions on), one host; main and replace-wrap-1 = this tree with their `passes.rs`/`join.rs`.
+
+| case | main | replace-wrap-1 | branch | pin |
+|---|---|---|---|---|
+| step, riser 0.5 zone left (built, warns) | 2.779M | 2.795M | 2.802M (+0.8%) | refused 293.1M (replace-wrap-1's probe) |
+| step, exact landing (k 0) | 2.780M | 2.787M | 2.787M (+0.2%) | refused 764.8M (replace-wrap-1's probe) |
+| step, k -1 (built, 6 faces) | 2.780M (landing) | 2.795M | 4.083M (1.47x, winding route) | not run |
+| slope 1, hr 5, k 0.5 (built, warns) | 2.797M | 2.812M | 2.820M (+0.8%) | not run |
+| second closing face, k 0.5 (built, warns) | 2.865M | 2.878M | 2.887M (+0.8%) | not run |
+
+- Tests: `step_landing::a_landing_bounds_the_region_it_replaces` (new: both profiles, hr 1 and 5, k 0.5, 0.2,
+  -0.5; warnings on every deleted closing face, area = the region, bound >= moved, bound <= area x zone, Full
+  clean); `a_step_left_under_the_zone_is_gone_with_a_warning` gains k = +-1.0 (no landing, no removal). Removed:
+  none. scx-offset whole test program 886/886.
+- retries: none. slow-downs: k = -1 step 1.47x main (2.780M -> 4.083M: the refused face-by-face join, then the
+  winding route, where main landed); landings +0.2-0.8% (two face-area sums over the faces at the landing height,
+  only where a step is removed; `// perf:` at `passes::stepped`). Pin not run on the new profiles or k -1.
+  sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses the step family).
+## PF3453 (face-stretch-1) as built (12-06): the face check holds every stretch a row covers twice
+
+Row PF3453 (tier S, from the PF3390 cross-review): `scx_brep::check::geometry::overlap_at` kept only the
+longest covered-twice stretch of each row read, so `one_place` held only that one. A folded face covering a
+row twice in two stretches, on a surface whose step along the closed direction varies along the row, could
+hide a real double cover behind a longer-in-`u` stretch that is within the zone on the wall.
+
+- **Change.** `overlap_at` returns every stretch over the slack (the one open at the period's start still
+  joins the one open at its end); `overlaps` records each as a read, so `one_place` holds each stretch of a
+  row to its own width. Docs on `one_place`, `Overlaps::reads` and `overlaps` now say "every stretch"; the
+  PF3390 wording ("each row keeps its own longest stretch") is superseded.
+- **Failing input** (the reviewer's, now a test): an ellipse 3 x 0.1 extruded 3 along z, a serpentine face
+  of four legs covering its rows twice in two stretches: A at the slowest `u`, 0.5 zones on the wall and the
+  longer in `u`; B at the fastest `u`, narrower in `u` and `zones` on the wall. Main passes B at 3.0 and
+  1.01 zones; the branch reads `FaceWraps` (direction 0) there and passes 0.99 and 0.5.
+- **Census** (side-channel build, never committed: at every `one_place` call, the main rule (longest stretch
+  per row) on the same rings, and a dense truth: every stretch at 64 fractions of each row gap plus its
+  crossings, its end chord and the back chord at 17 points; nextest over scx-brep, scx-boolean, scx-make,
+  scx-blend and scx-difftest, 6289 passed, none failed). 170 checks reached `one_place` (cone 44, cylinder
+  102, sphere 12, NURBS 8, procedural 4); 57 of them hold more than one stretch in some row. Main vs branch
+  verdicts differ in 2, both from the new test (B 3.0 and 1.01 zones: main passed, truth and branch
+  refuse). Branch = truth in all 170. No verdict outside the new test changed; nothing went from refused to
+  passing. (The main-rule replay keeps one stretch per distinct row value, so a row two gaps share is read
+  once: the same set main reads, since both gaps' sides meet at that row.)
+- **Tests.** New `check::geometry::tests::every_stretch_a_folded_face_covers_twice_in_a_row_is_held`
+  (fails on main at 3.0 and 1.01 zones). `two_stretches_meeting_where_their_sides_cross_are_one` now checks
+  the parted case returns both stretches (0.2 and 0.3) instead of the longest alone. No pin test (the check
+  has no pin counterpart). None removed.
+- retries: none. sampled: unchanged (same samples, more stretches held at them). pin-shape: none. solidcore
+  bugs: none.
+- slow-downs: work added, measured as surface-point evaluations in `one_place` (side-channel count over the
+  170 checks): 1680 -> 2666 in all (+59%), at most 102 -> 202 on one face (`seam_band`
+  `a_seam_touching_the_opening_turns_off_it`, 21 rows with a second stretch); faces with one stretch per row
+  are unchanged. Plus one small Vec per row read in `overlap_at`. Only faces past a period reach this. Op
+  instruction counts not measured: the check alone has no pin counterpart, and the added evaluations are
+  the count above.
+## PF3409, PF3456 as built (12-12, rod-frame-1): the corner sliver's record and names
+
+Follows "PF3279 as built, review fixes (12-12, rod-stage4-4)" above; rod-review-5 (d) and its
+minor note.
+
+- PF3409: the record of a crossing read as its corner's touch bounded the sliver by
+  `area_over` of each edge face's whole uv box: one enclosure of the area element over the
+  box, its largest value anywhere and widened by the interval arithmetic where the surface is
+  turned off the axes (thread wall `43.46` mm^2: `420.9` plain, `1213` turned).
+  `removed::area_over_cells` cuts the box into `16 x 16` cells, each bounded by `area_over`,
+  and sums them, rounded up and never above the whole box's bound. Still a proved upper
+  bound on the face's area over its box, so on the sliver: `74.80` plain (1.72 times the
+  wall), `147.09` turned (3.38 times). scx-mass's `removed` bound on these bodies goes from
+  `4.2e-3 .. 1.2e-2` to `7.5e-4 .. 1.5e-3` mm^3. The cell count is a bound on the work (256
+  normal enclosures), not a tolerance: the sum is a proved bound for any count. The tight
+  bound PF3409 named (the gap over the sine, closed form at the corner) is not built; this
+  is the face-area bound the 12-12 ruling allowed.
+- PF3456: the sliver's `FeatureRemoved` warnings named the holding piece (which the result
+  keeps) beside the pieces the selection removed. They now name only the named pieces the
+  selection did not keep; where it kept them all, the pieces the sliver lay on stand for it,
+  as a lens's face holding its touch does (`WarningKind::FeatureRemoved`'s doc). On every
+  rod row measured the removed set is non-empty, so no kept face is named.
+- PF3455 (not built here): the turned frame at `dx -1e-10` still refuses `Nurbs EdgeFoot`. Traced:
+  the reading fires as in the plain frame, but the turned frame's section of the thread wall
+  with the rod wall is not one march to the corner. In the plain frame the curve runs from its
+  far end straight to the corner vertex (span `[0, 1.1043841]`, cuts at both ends), crossing
+  the seam within its rounding. Turned, the march ends at the seam crossing `M` (span
+  `[0, 1.1043489]`, `3.516e-5` from the corner), the seam cutting it as any edge does
+  (`faceface::seams`: the face keeps its seam edge, so no rim join). The part past `M` comes
+  back as a string of short traced arcs along the shared rim (`2.2e-3`, `1.1e-3`, `1.1e-3`
+  long, one passing `2.86e-5` from the corner). With `M` read as the corner, the long piece's
+  end at `M` has no point, `spread_end` finds none, and `seam_sliver`'s certified edge foot
+  on the seam helix refuses. So making it frame-robust means joining the arcs across the seam
+  at a crossing read as a vertex's touch (as `rim_join` does for a seam a Boolean dropped),
+  and dropping or absorbing the rim fragments past it. That is stage-1 arc assembly, not the
+  post-reading build. Left open.
+
+Tests: `removed::tests::a_walls_cells_bound_its_area_near_it` (a cylinder wall, plain and
+turned: the cells bound `2 pi r h` from above within 1.30 and 1.47 times it, the whole box 3.07
+and 4.46 times); `rod_into_thread::a_rod_seamed_aslant_moved_back_reads_the_seams_crossing_as_the_corner`
+now checks the record against the wall's quadrature area (at least it, at most twice) and
+the names (`gone_named`); new
+`rod_into_thread::a_turned_rod_moved_back_reads_the_seams_crossing_as_the_corner` (turned
+frame, `dx -1e-11`, the four answers: Full clean, the moved volume to `1e-9`, one collapsed
+record within 4 times the wall, names gone). `bodies` became `bodies_in` with a frame (the
+plain frame gives the same bodies). Removed: none.
+
+Cost (instructions:u, op minus load-only, best of 3, core 5, scx test profile with debug
+assertions on, one server, base 798e721382 vs branch, union thread first): seam 1 `-1e-10`
+9.376G / 9.072G; seam 0 `-1e-10` 8.192G / 7.850G; turned seam 0 `-1e-11` 16.784G / 17.498G
+(+4.3%); seam 0 `dx 0` (no reading, the new code not reached) 7.760G / 8.084G (+4.2%). So
+the host's noise on these runs is about 4%, and no figure moved past it. The added work is
+256 normal enclosures per face of a read crossing's edge. The pin: 3.878G on seam 1 `-1e-10`
+(rod-stage4-2's release probe, not this build profile). The pin was not measured on seam 0 or
+the turned frame.
+
+retries: none. slow-downs: none past the 4% noise (256 normal enclosures per read crossing's
+face; `// perf:` at `area_over_cells`). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3444 as built (12-06, groove-rec-1)
+
+The screwed disc touching a groove (`screw_boolean.rs`,
+`a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact`) kept one PF3279 corner reading
+at wall 0.5 with a `Collapsed` record (area 28.56 mm^2, bound 2.9e-4 mm^3) and a FeatureRemoved
+warning, on a body main builds the same.
+
+**The geometry.** The reading is side A's (the cut's) exact edge from the corner
+`(4.5, 7.79, 0.583)` on the sector's end face, where the groove's corner helix (r = 9, top wall)
+ends. The disc's sweep's section on that face is the lens `|z - z_top| <= lead delta(r) / 2 pi`,
+`r >= 9`. Exactly, it meets the edge only at the corner, tangent to it there. The fitted sweep
+crosses the edge `1.66e-5` from the corner, with the corner `1.33e-7` off the sweep face. That
+face records an accuracy of `4.393661e-6` (its pcurve bound near the piece), and the edge and
+the vertex record none. Instrumented, the piece from the crossing to the corner is proved within
+`4.3937e-6` (the face's accuracy near it plus `4.26e-14` rounding). So the crossing is the
+fitted walls' own disagreement, inside what the inputs cannot tell apart: an exact touch by the
+coordinator's 12-12 "inside the coincidence" ruling. Nothing is removed. Wall -0.5, the mirror
+case, reads nothing at all.
+
+**The change** (`points.rs`, `build.rs`). Where `face_touch_of_vertex` reads a crossing as the
+corner, `own_accuracies` gives what the operands cannot tell apart on that piece: the larger of
+the edge's and the vertex's recorded accuracies, plus the face's `accuracy_near` over the box
+within the piece's proved length of the crossing, plus the rounding of copies at the
+operation's size. It is not the coincidence reach, which is at least the resolution. The same
+piece proof (`piece_near`) runs at that reach. If it holds, the reading stands (the crossing is
+the corner's), but `VertexTouch::removes` is false, so no record or warning is written. If it
+fails, the record and warning stay as before. The route is decided by one proof up front, with
+no fallback.
+
+**The rod readings are unchanged.** Every rod reading in `rod_into_thread.rs` has own reach
+`2.1e-14..2.2e-14` against gaps of 1e-11 and 1e-10. Each piece fails the tight proof, so they
+still record, as thin-res-6 requires: dips past the inputs' accuracies warn.
+
+**Tests.** Changed: `a_cut_by_a_screwed_disc_touching_a_groove_is_refused_or_exact` now
+expects no collapsed record and no warning at both walls (the wall 0.5 allowance is gone). The
+screw_boolean and rod_into_thread groups (31 tests) pass. No test removed. The pin case is
+#23768 (the pin refuses both walls), and its test was ported earlier. No test-gaps line.
+
+Check lines: retries: none. sampled: none. solidcore bugs: none. pin-shape: none. slow-downs:
+where a reading fires (only where the PF3279 read already holds), one `accuracy_near` pass over
+the face's uses and one more `piece_near` proof at the tighter reach. Measured below.
+
+**Costs** (instructions:u, one pinned core, best of 3; the whole groove test alone, its four
+booleans and their setup, scx test profile, debug assertions on; base `9787db4ef6` against this
+change on it, same host): main 254.5865G, branch 254.5822G (-0.002%, inside the run-to-run
+spread of 3M on main and 29M on the branch). The pin refuses both walls (#23768), so it has no
+op to compare. No other row reads differently: the rod readings keep their records.
+
+## ledger-stale-1 (12-12, ledger only): repin3 rows filed under done or closed PFs, re-stated
+
+repin-map-1 (12-08) filed the rows of changed or new pin functions under the PF of the area they touch, whatever that row built. PF1050, PF1051, PF1277, PF875, PF2428 and PF2082 are done or closed for their own work, so 29 rows pointing at them were stale or mis-filed. Each was read against the pin function and scx code; no code changed.
+
+- **Re-stated, 23 rows.** PF1051 deltas (#27473, #28090; 12 rows): `sphere_distance_lower_bound` and `BezierPatches::distance_lower_bound` ported (`Surface::distance_floor`: sphere arm and hull splitting); `bare_room` replaced by `shell::wall`; `Margin::resolution` replaced by `shell::room` (the zone rule, PF3061/PF3289); `Margin::wall_fraction` and `feature_wall_room` replaced by `thin::thin_pins` (a certificate, no witness); `Patches::bound`, `face_least` replaced by `distance_floor`; `wall_room`, `least`, `certified` partial -> replaced by `shell::shell` (scx runs no witness search). `Length` Display replaced by typed causes. PF1050 (#27699; 4): replaced by `read_nets`, which swaps the surface and keeps every pcurve (no re-drop), the net's bound owed as `Owed::FitNetRead`. PF875 (#25602; 4): replaced by `closes::without_band` (PF2167). PF2082 (2): `Tracer::on_curve_side` and `sided_end` replaced by the certified scx-ssi plane section like their siblings. PF2428 (1): `lipschitz_or_why` not needed, as the rest of the refit family.
+- **Kept, with the note corrected, 6 rows: a real gap.** The PF1277 rows `recognised`, `follow_with_picked`, `picked_rounds`, `with_rounds_at_their_ends` (not-ported) and `follow`, `move_onto_without` (partial). Pin #25638 moves a round picked alone (supports unasked) by the distance and puts it back at r -/+ d, tangent. scx refuses it `BlendWhy::Distance` (`blends::found`: asked distance differs from both supports'). PF1277 (done) did not cover it and no row exists yet.
+- Not touched: the other partial rows that name these PFs only in prose (offset_face_prefix, collect, offset_faces_editing, take_off, record_extension_reach, rims_by_end, move_without_features, ops offset_faces); they are partial for their own reasons.
+- `cargo xtask pin-ledger --check`: no new flag beyond the existing `Surface::distance_floor` method-path form already used by `face_distance_lower_bound`.
+## PF3439 as built (12-06, area-thin-res-7-1): a straight contact's wall bounded by its bend
+
+PF3439 (thin-review-5): the corpus's `booleans/3012-filleted-boxes-1e-4-apart-cut` (both ways round) lays a box's straight
+edge 1e-4 from the other box's fillet, square to the fillet's axis. The wall between them is read at the piece's start,
+middle and end as 0, a quarter and all of its depth (4e-13, 6.25e-8, 2.5e-7 on the 1e-3 pieces; 2.5e-9 and 2.5e-5 on
+others): a height that curves along the contact. `Along::bound`'s slope bound reads only the lean (`more` 5e-4 on the 1e-3
+pieces, over the zone), so these walls, under the resolution, were built with no warning and no record.
+
+- **Fix (`guard::line_bend`, `Along::bound`).** On a half of length `h`, a height whose second derivative along the line
+  is at most `K` in size stands at most `K h^2 / 8` off the chord through its readings at the half's ends. The wall's
+  height is the difference of the point's distances from its two surfaces, so `K` is the sum of theirs, each a closed
+  form: a plane's distance is affine along a line (0); a cylinder's is `rho - r`, `rho'' = (|w|^2 - rho'^2) / rho` with
+  `w` the line's unit direction less its part along the axis, between 0 and `|w|^2 / rho`, largest where the piece passes
+  nearest the axis (read exactly from the piece's ends); a sphere's `rho'' <= 1 / rho` the same way. A curve that is not
+  a line, a piece through an axis or centre, and any other surface give no bend (infinite). Read at all three places, the
+  bound is also the largest reading plus that bend; the lean's bounds stand beside it (the smallest is taken). The
+  readings are upper bounds on the signed height where taken, so the chord bound holds for them as they are. Computed
+  once per straight contact (`contact_bend`, from the contact's key).
+- **What moves.** Only walls read at all three places: the 3012 pieces under the zone (2.5e-7, 2.5e-9 at the far end)
+  are now pinched as at a tangent section (`FeatureRemoved { Opened }`, area x zone record, PF3319); the 2.5e-5 ones
+  stay as built (at or past the resolution, ruling (e)). The pinch names and records only; the body is unchanged.
+- **Census** (every `Along` decision logged, as thin-res-6): scx-boolean's whole program 15 pinch, 55 refuse, the same
+  as thin-res-6's; difftest `t_booleans` (10 pass): 29 pinch, 8 none (thin-res-6: 5 pinch, 32 none); the 24 that moved are the 3012
+  pieces with far-end walls of 2.5e-7 (bound 2.66e-7) and 2.5e-9 (bound 2.66e-9), each with every slot filled; the 8 left
+  are the 2.5e-5 ones (at or past the resolution). No refusal added, no built case refused, no other decision changed.
+- **Tests.** `guard::tests::a_wall_curving_along_a_straight_contact_is_bounded_by_its_bend`: a line tangent to a radius-2
+  cylinder square to its axis, lengths 1e-3, 1e-2, 0.5: the height (either sign) stays within `line_bend` of the chords
+  through its readings (201 samples per half) and the bend is within twice the true largest rise; the 3012 readings with
+  the lean's 5e-4 are bounded under the zone, and stay over it read at the middle alone or with no bend; a piece through
+  the axis has no bend. No test removed. The pin has no test of this (it has no guard).
+- retries: none. slow-downs: one `contact_bend` per straight contact with a wall reading (a few dozen flops, closed
+  forms; not measured as an op count). sampled: none. solidcore bugs: none. pin-shape: none.
