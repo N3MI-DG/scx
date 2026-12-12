@@ -523,6 +523,7 @@ fn a_nurbs_round_is_read_to_a_share_of_the_tolerance() {
 /// `ball_zone_open_at_an_end`). Where just below that radius every ball on the middle edge's
 /// faces still lies past an end (the crown's front corner), the size named is the one at
 /// which the round first has a section between the ends, the past-an-end refusal's (#14846).
+/// Either is named only where the round builds at it, Full clean, else none (row `PF3343`).
 /// Joined there, and open only at the other end, whose plane holds the centre, the zone is
 /// closed, the closed form (which needs both ends joined) does not build it, and it is
 /// refused before the march as standing still (row `PF3263`).
@@ -547,13 +548,26 @@ fn an_open_end_at_the_still_ball_is_refused() {
                 continue;
             }
             match got {
+                // a size is named only where the round builds at it (row PF3343): the
+                // past-an-end size, or the face's radius less the fit margin, 1.99
                 Err(InsertError::Plan(PlanError::Trace {
                     cause: TraceError::OffsetCollapses { fits, .. },
                     ..
-                })) => match past {
-                    Some(p) => assert!((fits - p).abs() <= 1e-12, "{what}: {fits} against {p}"),
-                    None => assert!(fits < 2.0 && fits > 1.95, "{what}: {fits}"),
-                },
+                })) if fits > 0.0 => {
+                    if let Some(p) = past {
+                        assert!((fits - p).abs() <= 1e-12, "{what}: {fits} against {p}");
+                    }
+                    let built = round(&one, picks, fits)
+                        .unwrap_or_else(|e| panic!("{what}: the named {fits}: {e}"));
+                    crate::sc::b3::full_clean(&built, &what);
+                }
+                Err(InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::OffsetCollapses { .. },
+                    ..
+                })) => {
+                    let fit = past.unwrap_or(1.99);
+                    assert!(round(&one, picks, fit).is_err(), "{what}: {fit} built");
+                }
                 got => panic!("{what}: {got:?}"),
             }
         }

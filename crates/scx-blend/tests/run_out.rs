@@ -300,10 +300,11 @@ fn a_rail_s_end_past_its_side_edge_s_vertex_is_proved_as_far_as_it_was_traced() 
 /// instead: the round of radius 2 has its wall rail at `y = 12`, above the cylinder's highest
 /// line `y = 10.5`, so that rail never meets the end face's surface and the round would run
 /// on past it. It is refused `PassesOverEndFace` (the pin's
-/// `largest_ball_ending_on_end_face`) with the radius whose wall rail still meets the
-/// cylinder, `0.5` less the fit margin.
+/// `largest_ball_ending_on_end_face`). The radius whose wall rail still meets the cylinder,
+/// `0.5` less the fit margin, is not named: the round at it is refused (passing over the end
+/// face again, its own fit a rounding above it), so no size is (row `PF3343`).
 #[test]
-fn a_rail_passing_over_its_end_face_is_refused_with_the_radius_that_ends_on_it() {
+fn a_rail_passing_over_its_end_face_is_refused_naming_no_size() {
     let wall = [(-100.0, 0.0), (100.0, 0.0), (100.0, 20.0), (-100.0, 20.0)];
     let wall = extrude(poly(&wall), 8.0, 16.0);
     let (c, rad) = (q(40.0, 0.0), 10.5);
@@ -320,7 +321,7 @@ fn a_rail_passing_over_its_end_face_is_refused_with_the_radius_that_ends_on_it()
         size: Size::Radius(mm(2.0)),
         section: Section::Circle,
     };
-    let got = run(&body, &[ask]);
+    let got = run(&body, core::slice::from_ref(&ask));
     let Err(InsertError::Geom {
         cause: GeomError::PassesOverEndFace { fits, .. },
         ..
@@ -328,8 +329,24 @@ fn a_rail_passing_over_its_end_face_is_refused_with_the_radius_that_ends_on_it()
     else {
         panic!("{:?}", got.err());
     };
-    // the wall rail at the cylinder's top line, less a thousand of the zone
-    assert!((fits - 0.49).abs() <= 1e-6, "fits {fits}");
+    assert_eq!(fits, 0.0, "names no size");
+    // the wall rail at the cylinder's top line, less a thousand of the zone: refused
+    let at_fit = BlendAsk {
+        size: Size::Radius(mm(0.490_000_000_000_622_94)),
+        ..ask
+    };
+    let fit = run(&body, &[at_fit]);
+    assert!(
+        matches!(
+            fit,
+            Err(InsertError::Geom {
+                cause: GeomError::PassesOverEndFace { .. },
+                ..
+            })
+        ),
+        "{:?}",
+        fit.err()
+    );
 }
 
 /// The same past the vertex of a circle (the pin's `556` fillet): the round of radius 0.5 in
@@ -413,7 +430,7 @@ fn both_rails_past_their_side_edges_name_the_least_fit() {
                 size: Size::Radius(mm(r)),
                 section: Section::Circle,
             };
-            let got = run(&body, &[ask]);
+            let got = run(&body, core::slice::from_ref(&ask));
             let Err(InsertError::Geom {
                 cause: GeomError::PastSideEdge { fits, .. },
                 ..
@@ -425,6 +442,13 @@ fn both_rails_past_their_side_edges_name_the_least_fit() {
                 (fits - a.min(b)).abs() <= 1e-6,
                 "a {a} b {b} r {r}: fits {fits}"
             );
+            // named because it builds, Full clean (row PF3343)
+            let at_fit = BlendAsk {
+                size: Size::Radius(mm(fits)),
+                ..ask
+            };
+            let built = run(&body, &[at_fit]).unwrap_or_else(|e| panic!("a {a} b {b}: {e}"));
+            crate::sc::b3::full_clean(&built.done.body, &format!("a {a} b {b} r {fits}"));
         }
         // at 1.5 one rail ends on its side edge and the round is the straight one, its
         // section swept 20 along the edge (the pin builds more than the block:

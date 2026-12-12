@@ -11,8 +11,9 @@
 //!   (8, 8, -2), and the part is the same as on the exact cylinder.
 //! - **Along part of the edge.** A control point just under the top edge, in the first half
 //!   of the turn, is pushed out: the wall's radius across the top edge is 2 over part of it
-//!   only. Refused (`OffsetCollapses`), naming the face's least radius across the edge less
-//!   the fit margin: just under 2, as the push twists the wall a little there.
+//!   only. Refused (`OffsetCollapses`). The face's least radius across the edge less the
+//!   fit margin, just under 2 as the push twists the wall a little there, is not named: the
+//!   round at it is refused (its rails cross a knot line), so no size is (row `PF3343`).
 //! - **Nowhere.** The bulged wall at 1.5 rounds as the exact cylinder's block does.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
@@ -193,9 +194,10 @@ fn the_round_over_a_nurbs_round_of_its_radius_is_the_ball_s_piece() {
     assert!((got - want).abs() <= 1e-9 * want, "{got} against {want}");
 }
 
-/// Along part of the top edge only: refused, naming the least radius less the fit margin.
+/// Along part of the top edge only: refused. The least radius less the fit margin,
+/// 1.98982816548069, is refused when built, so no size is named (row `PF3343`).
 #[test]
-fn a_ball_as_wide_as_the_nurbs_along_part_of_the_edge_is_refused_with_its_fit() {
+fn a_ball_as_wide_as_the_nurbs_along_part_of_the_edge_is_refused_naming_no_size() {
     // a point a quarter of the way round, clear of the columns that keep the wall tangent
     // to its neighbours at the turn's ends, pushed out along its radius
     let (c, s) = (fmath::cos(FRAC_PI_8), fmath::sin(FRAC_PI_8));
@@ -211,9 +213,12 @@ fn a_ball_as_wide_as_the_nurbs_along_part_of_the_edge_is_refused_with_its_fit() 
         Err(InsertError::Plan(PlanError::Trace {
             cause: TraceError::OffsetCollapses { fits, .. },
             ..
-        })) => assert!(fits < 2.0 && fits > 1.98, "{fits}"),
+        })) => assert_eq!(fits, 0.0, "names no size"),
         got => panic!("{got:?}"),
     }
+    // the fit the face's radius gives, refused when built
+    let fit = round(&part, top_outline(&part), 1.989_828_165_480_69);
+    assert!(fit.is_err(), "the face's fit: {:?}", fit.map(|_| ()));
 }
 
 /// Narrower than the wall everywhere: the round is the exact block's.

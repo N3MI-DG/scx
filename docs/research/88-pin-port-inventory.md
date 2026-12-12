@@ -93963,6 +93963,88 @@ kronrod call hits its 100 000 pieces. 1e-9 builds 6654.856662062528 at 202 turns
 
 Tests: `scx-make` `long_coil.rs` (40.3 and 202.3 turns: testkit invariants and the Full check
 clean, a solid). The 202.3 case takes about 40 s in the test profile.
+## PF3343 as built (12-06, fit-name-3): every sized blend refusal names its fit only where it builds
+
+**Row.** After PF3038 (`TooLarge`) and PF3315 (`TooTight`), the other blend refusals that name a
+size still named it without building it: `TraceError::BallFolds`, `OffsetCollapses`,
+`RollsPastEnd`, `RailBelowResolution`, `RailPastAxis`, `PlanError::IntoThePart` and the
+`GeomError` run-out family `PastSideEdge`, `OverflowsSideEdge`, `PassesOverEndFace`. Each is a
+`TooLarge` in the pin (`RoomReason` `BallsFold`, `OffsetCollapses`, `RunsIntoMaterial`,
+`EndPassesOverEndFace`, ...), so the pin's `blend_impl` (#27797) builds every one of their
+estimates once and names it only where that build succeeds.
+
+**Change.** `scx_blend::blend_with` sends every refusal to `insert::fit_named_if_built` (it
+returns any refusal that names no fit as it is, before building anything). `insert::named_fit`
+reads the fit in the ask's own size, `FitIn` (a radius, a chord width or an equal chamfer's
+distance), following the pin's `sized` (a fit is built only where its kind is the blend's own
+size):
+- `TooLarge` and `IntoThePart`: the fit is the ask's size;
+- `TooTight` and `BallFolds`: by the ratio of the asked size to the refused offset or radius;
+- `OffsetCollapses`, `RollsPastEnd`: a radius, so only for a radius ask;
+- `RailBelowResolution`, `RailPastAxis`: the section's offset, so not for a chord width;
+- the run-out family: a radius, or an equal chamfer's distance as `blend_turned` names it, so
+  not for a chord width.
+Where the build at the fit is refused for any cause, `insert::unnamed` (and `unnamed_trace`)
+returns the refusal naming no size: `fits` 0, or `None` for `BallFolds` and `RollsPastEnd`,
+keeping its edge, face, vertex, chord and point size. Each Display names no size at 0 / `None`
+("no size shown to build is named"). A fit in another size than the ask's is not built and
+stands, as in the pin.
+
+**Fits that change** (whole scx-blend program run on the branch: 2341 of 2346 passed before the
+re-expectations below, every failure one of them):
+- `bspline_ball::a_ball_as_wide_as_the_nurbs_along_part_of_the_edge_is_refused_naming_no_size`
+  (was `..._with_its_fit`): `OffsetCollapses` 1.98982816548069 is refused when built (its rails
+  cross a NURBS knot line); none is named.
+- `end_rail_rollover::the_middle_edge_at_the_front_round_s_radius_is_refused_as_a_collapsed_offset`:
+  1.99 is refused when built (a station not proved); none is named.
+- `still_ball::an_open_end_at_the_still_ball_is_refused`: the same 1.99 on the hollow and crown
+  walls; the test now asserts a named size builds Full clean, else that main's named size is
+  refused.
+- `open_round_seam::a_round_too_large_for_the_boss_is_refused_with_the_seam_turned_or_not`:
+  r 30's `BallFolds` fit 19.6459 (0.01 above the pin's 19.6359) is refused when built (the
+  overflow of a round on an edge that is no line, BL16); none is named. r 8's
+  `OverflowsSideEdge` fit 6.5077 (the pin's to 1e-9) builds, Full clean.
+- `run_out::a_rail_passing_over_its_end_face_is_refused_naming_no_size` (was
+  `..._with_the_radius_that_ends_on_it`): `PassesOverEndFace` 0.49000000000062 is refused when
+  built, again `PassesOverEndFace`, naming 0.49000000000017 (its own fit a rounding under it).
+- Count files (blessed alone): `fillets` `21936-chamfer-slot-edge-runs-on-into-slot-end-wall-0-4#2`
+  and `21936-chamfer-slot-edge-just-short-of-slot-corner-0-2076#2` stay `plan_into_the_part`,
+  naming 0 (were 0.2076210 and 0.1940107; the corpus's own 0.2076 case is that fit, refused);
+  `fillets_pin_tests` `pt-c968874193b59312#0` stays `geom_passes_over_end_face`, naming 0 (was
+  0.9870467). Every pin answer there is a refusal too.
+
+**Tests.** New unit tests `insert::fit_named::every_sized_refusal_names_its_fit_and_none_once_unnamed`
+(every kind, `RailPastAxis` included: blend never reaches it, `meridian.rs`'s tests) and
+`insert::fit_named::a_fit_in_another_size_is_not_read`. A named size is built, Full clean, in
+`ball_regular::a_round_at_a_pin_on_a_slope_folds_past_two` (`BallFolds` 2),
+`notch_ball_zone::a_round_at_a_notch_s_radius_..._names_the_size_below` (`OffsetCollapses`),
+`run_out` `PastSideEdge` (`a {a} b {b}` cases), `open_round_seam` r 8 (`OverflowsSideEdge`);
+`t_past_end::the_size_the_past_an_end_refusal_names_builds` already builds `RollsPastEnd`'s. Two
+named sizes build but are not Full clean, as on main (test gaps, coord/test-gaps.md): the
+`RailBelowResolution` limit in `chamfer_on_arc::issue_2546_..._naming_the_limit` (4 corner
+vertices not manifold: the limit is an open bound, the arc ends the resolution apart) and
+`sc_size::a_round_passing_over_the_face_it_ends_on_names_the_radius_that_fits` (an SSI pair and a
+loop crossing undecided); those tests assert the build only. `IntoThePart` has no scx-blend test
+(the 21936 corpus rows; test gap). No pin test to port: #27797's test is PF3038's. No test
+removed.
+
+**Costs** (instructions:u, best of 3 on one core, op = the blend less a run that builds the body
+only; scx test profile, debug assertions on, both on one host; probe tests local only):
+- `OffsetCollapses`, front-rounded middle edge r 2 (none named now): main 3.5M, branch 31.4M
+  (the build at 1.99, refused early).
+- `RailBelowResolution`, rounded cube chamfer 4.99999 (named, builds): main 7.9M, branch 144.5M.
+- `OverflowsSideEdge`, boss root r 8 (named, builds): main 2.74G, branch 23.93G (8.7x: the
+  build at 6.5077 is the whole round with its overflow).
+- `BallFolds`, boss root r 30 (none named now): main 0.92G, branch 3.17G (3.4x).
+- Built cases are untouched (the new code runs only on a refusal naming a fit, of one size).
+- The pin's ops were not measured in this slice; the pin pays the same one build of every such
+  estimate (#27797's `blend_impl`).
+
+Check lines: sampled: none. retries: none (the build always ends in the refusal; it only decides
+whether the size is named, the pin's own #27797 build; declared at the site). slow-downs: one
+blend more on every one-size refusal naming a fit (above; the site's `// perf:` comment; an SD
+row is asked of the coordinator for the r 8 boss's 8.7x). pin-shape: none. solidcore bugs: none
+new (the pin's own fits on these bodies were not probed).
 
 
 ## PF3272 as built, PF3271 checked (12-06, r20-order-1): a notch round as wide as its wall, in every order
