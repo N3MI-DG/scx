@@ -95532,3 +95532,35 @@ sampled: none. pin-shape: none. solidcore bugs: none.
   `Reach::Within`, with room between their reaches (`// perf:` at the site); on this case it is cheaper than main's
   (the end cut runs on a shorter part). sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no pin
   function (scx's edge roll ends, the pin's `end_rail_on_rolled_edge_end` reads its end face locally).
+
+## PF3344 fix as built (12-06, order-fix-2): a Within end's strip part ends at its own reach
+
+- **Review** (order-review-1, FIX): `own_parts` split the strip at the middle of the room between the two reaches, so a
+  `Reach::Within` end's second, off-face crossing was kept out of its part only when it lay past that middle. With the
+  floor round's cylinder (crossing again at `y` about 2R = 40) that failed from depth about 3R: depth 60..100, FF20
+  IN 5.1..6.5 floor first built a Full-clean 12-face body short by 2..114 mm^3 (depth 80: 72104.394208 against the pin's
+  72162.395677). With the back floor edge rounded too, depth 90 floor first was wrong the same way (77374.176952).
+- **Fix** (`on_edge::own_parts`, `cut_strip`): a `Within` end's part runs from past its end to its reach plus a margin,
+  the region's width (its farthest point off the edge: the joint's cap about as wide as long, clear of the face and
+  of the tolerance), or half the room between the reaches where that is less; the part's own point is half way through
+  that margin. The rest of the strip is one part cut by the other end where that is a plane or radial cylinder (its
+  crossing bounded by its reach); with both ends `Within`, an uncut middle between the two margins, or none where the
+  two margins meet half way (two parts, split at the middle as before). The parts are joined by Boolean unions, and a
+  join that is not one lump returns `None` (the routed path) instead of a wrong strip. No new constant: the margin is
+  read from the section and the reaches.
+- **Results** (scx sweep, floor first = IN first in every built case, all Full clean, 8 faces; the pin's or the
+  closed form's volume to 1e-6 / 2e-4): depth 45/55/58/60/62/70/80/100 at FF20 IN 5.1 = the pin (60: 53050.858504,
+  80: 72162.395677, 100: 91273.932850); IN 5.0..6.5 at depth 50 unchanged (= pin; 5.01 still builds the closed form
+  where the pin refuses); depth 70/80 at IN 5.5 and 6.5 = the pin; FF 21, wall z0 14/16 = the pin; FF 16..19.5 floor
+  first still refuses `Unrolled`/`Concave` (the pin `TooLarge`; IN first = pin). Both floor edges rounded (FF20, BK20),
+  four orders: depth 45 34433.452609, 50 39211.336902, 70 58322.874075, 90 77434.411248 (the pin's 77434.411248) in
+  every order; IN 6 at 70/90 the same in every order. Depth 45/50 front-back-notch had built 12 faces short by 56/112
+  on the first version of this fix (the full-width margins left no room and fell back to the whole-strip cut); the
+  half-room margin fixes it.
+- **Tests** (`tests/roll_end_off_face.rs`): new `a_deep_block_s_notch_round_beside_a_floor_round_builds_in_either_order`
+  (depth 80, both orders, the pin's volume to 1e-6, 8 faces, Full clean) and
+  `a_notch_round_between_a_front_and_a_back_floor_round_builds_in_any_order` (depth 50 and 90, four orders, the closed
+  form to 1e-3, 8 faces, Full clean); the depth-50 test kept. None removed.
+- retries: none. slow-downs: per part one extrude, per joint one Boolean union (three parts and two unions with both
+  ends `Within` and room), `// perf:` at the site; costs in the slice report. sampled: none. solidcore bugs: none.
+  pin-shape: none.

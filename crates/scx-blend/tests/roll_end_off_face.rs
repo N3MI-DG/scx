@@ -42,12 +42,17 @@ fn block(lo: [f64; 3], size: [f64; 3]) -> Brep {
 
 /// The block notched `x < 10, z > 15` through its depth.
 fn notched() -> Brep {
+    notched_at(50.0)
+}
+
+/// A `50 x d x 20` block notched `x < 10, z > 15` through its depth `d`.
+fn notched_at(d: f64) -> Brep {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let cut = block([-1.0, -1.0, 15.0], [11.0, 52.0, 6.0]);
+    let cut = block([-1.0, -1.0, 15.0], [11.0, d + 2.0, 6.0]);
     boolean(
-        &block([0.0; 3], [50.0, 50.0, 20.0]),
+        &block([0.0; 3], [50.0, d, 20.0]),
         &cut,
         BooleanOp::Subtract,
         &mut cx,
@@ -126,6 +131,64 @@ fn a_notch_round_past_the_wall_beside_a_floor_round_at_the_height_builds_in_eith
             assert_eq!(b.faces().count(), 8, "IN {r}");
             let v = vol(b);
             assert!((v - pin).abs() <= 1e-6, "IN {r}: {v} != the pin's {pin}");
+        }
+    }
+}
+
+/// Each edge `(q, r)` rounded in turn.
+fn rounds(b: &Brep, seq: &[([f64; 3], f64)]) -> Brep {
+    seq.iter().fold(b.clone(), |b, (q, r)| round(&b, *q, *r))
+}
+
+#[test]
+fn a_deep_block_s_notch_round_beside_a_floor_round_builds_in_either_order() {
+    // depth 80: the floor round's cylinder crosses the notch round's strip again at y about
+    // 40, short of the middle of the strip's room (the old split station, 50); that crossing
+    // ended the floor-first strip there and built 72104.394208. The pin's either way, and
+    // the closed form's (72162.3957, composite Gauss quadrature)
+    let (d, r, pin) = (80.0, 5.1, 72162.395677);
+    let inner = [10.0, 0.5 * d, 15.0];
+    let n = notched_at(d);
+    for seq in [
+        [(FLOOR_FRONT, 20.0), (inner, r)],
+        [(inner, r), (FLOOR_FRONT, 20.0)],
+    ] {
+        let b = rounds(&n, &seq);
+        full_clean(&b);
+        assert_eq!(b.faces().count(), 8);
+        let v = vol(&b);
+        assert!((v - pin).abs() <= 1e-6, "{v} != the pin's {pin}");
+    }
+}
+
+#[test]
+fn a_notch_round_between_a_front_and_a_back_floor_round_builds_in_any_order() {
+    // the floor's front and back edges rounded at the block's height: with both first, both
+    // ends of the notch round's strip are cylinders whose surfaces cross the strip again off
+    // their faces. Depth 90: two cut ends and an uncut middle (floor first built 77374.176952);
+    // depth 50: the reaches 10 apart, the two ends meet half way. The closed form's (composite
+    // Gauss quadrature, to about 2e-4)
+    for (d, truth) in [(50.0, 39211.337029), (90.0, 77434.411371)] {
+        let (front, back, inner) = (
+            (FLOOR_FRONT, 20.0),
+            ([25.0, d, 0.0], 20.0),
+            ([10.0, 0.5 * d, 15.0], 5.1),
+        );
+        let n = notched_at(d);
+        for seq in [
+            [front, back, inner],
+            [inner, front, back],
+            [front, inner, back],
+            [back, inner, front],
+        ] {
+            let b = rounds(&n, &seq);
+            full_clean(&b);
+            assert_eq!(b.faces().count(), 8, "depth {d}");
+            let v = vol(&b);
+            assert!(
+                (v - truth).abs() <= 1e-3,
+                "depth {d}: {v} != the closed form's {truth}"
+            );
         }
     }
 }
