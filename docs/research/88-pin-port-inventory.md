@@ -93127,3 +93127,40 @@ profile, hell-f20-3's figure on the same code). Pin load-only runs spread 6.81-7
 
 retries: none (no code). slow-downs: none (no code). sampled: none. solidcore bugs: none.
 pin-shape: none. Tests: 1 added (runs), 2 ignored under PF3165; none removed.
+
+## PF3298 as built (12-12, helix-coil-1)
+
+A long screw coil (SolidCraft's V section, `helix.rs::a_coil_of_more_than_200_turns_builds`)
+checked clean only up to about 35 turns. Three causes, bisected on turn counts 10 to 500; none
+raises a tolerance:
+
+- **Cap planes and rulings far round the turn** (`scx-ssi` `analytic/screw_plane.rs::cut`).
+  A meridian cap's plane holds a wall ruling at every whole turn. The test "on the plane"
+  read the rows' rounding as 64 roundings of their reach, but the rows turn their points by
+  the angle itself, rounded to its own size: at 30 turns (188 rad) a ruling stood 1.8e-13 off
+  against an allowance of 1.4e-13, so from about 35 turns the closed form gave up ("within
+  the tolerance, not on it") and the pair fell to the nets, where the walls' pads left no room
+  (`SsiRefused { Procedural }`, faces 1-3, 2-3, then 1-4, 2-4). The rounding is now
+  `rounding_at(reach) * (1 + max |t|)` over the window, the precedent of
+  `scx_surface::procedural::screw::turn_slack` (64 roundings of the turn's largest end).
+- **Pieces per edge** (`scx-check` `radial.rs::Edgewise::certify`, `loops.rs::Pair::search`).
+  Both capped one edge (or pair) at 4096 pieces whatever its length; a 202-turn helix ran out
+  at 1211 of 1269 rad (`RadialOrder`, `LoopsCross` `Exhausted`). The radial cap is now per run
+  (the stretches between kinks and half-turn bends the certificate already cuts), the loops cap
+  per run of the edge of more runs, read only once the first 4096 are spent. A one-run edge
+  keeps 4096 exactly; the check's budget still bounds the work.
+- **Testkit lift check** (`scx-testkit` `bodies/check.rs`, `Invariant::PcurveOffEdge`). It
+  sampled 9 points at 1e-7 mm; a screw wall's net row is its recorded bound (4.8e-6 here) off
+  the wall's definition between stations, so the invariant failed wherever a sample missed a
+  station (10.3, 16, 25, 32, 85, 90, 100 turns; "clean at 80" was samples landing on
+  stations). It now allows the use's own recorded bound where it states one (as scx-check's
+  `by_record` does); uses without a record keep 1e-7.
+
+Not fixed here (own row): mass at RelAccuracy 1e-11 and finer fails `StepControl` on the
+cylinder face (its exact OnChart pcurves) from about 100 turns: the outer rule meets a jump of
+about 1e-10 relative at u ~ 322 (100 turns) that halving to 1e-13 does not pass, and the
+kronrod call hits its 100 000 pieces. 1e-9 builds 6654.856662062528 at 202 turns (pin, 1e-12:
+6654.856662050221). 80 turns builds at 1e-12.
+
+Tests: `scx-make` `long_coil.rs` (40.3 and 202.3 turns: testkit invariants and the Full check
+clean, a solid). The 202.3 case takes about 40 s in the test profile.
