@@ -4,7 +4,8 @@
 //! as stated and lists it in `Findings::unchecked` (never proved, so `is_proved` is false),
 //! once a screen sees its image no farther than the record states. A use the screen sees past
 //! its record, a record wider than its edge's reach, any other scope and every check under
-//! `Proofs::Prove` are proved as before: the same findings in both modes. The bodies are the
+//! `Proofs::Prove` are proved as before: the same findings in both modes. A deferral on an
+//! edge's own record (a face's, `Brep::owe`) is listed too, never taken for the edge's gaps. The bodies are the
 //! NURBS cavity of `gaps_since`, so every use is searched on a NURBS face.
 
 #![allow(
@@ -217,7 +218,9 @@ fn a_deferred_edge_record_never_settles_a_face() {
         assert!(off_face(&prove), "{:?}", prove.list);
         same_verdicts(&prove, &defer);
         assert!(off_face(&defer) && !defer.is_clean());
-        assert!(defer.unchecked.is_empty(), "{:?}", defer.unchecked);
+        // The face-level deferral is listed, not proved (row `PF3341`): no question of the
+        // check proves a face's fit.
+        assert_eq!(defer.unchecked, vec![(Entity::Edge(e), Owed::OffsetFit)]);
         assert_eq!(defer.spent.work, prove.spent.work);
     }
 }
