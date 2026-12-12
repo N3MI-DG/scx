@@ -99673,3 +99673,37 @@ retries: none (the mirror is decided from the first plan's sign). slow-downs: a 
 oblique region builds its first plan for the sign only (`// perf:`). sampled: the
 `lawful_tilt` skin is under the existing `Owed::PathSkin`. pin-shape: none. solidcore bugs:
 none.
+
+## PF3609 as built (12-06): BattHatchCut, a fitted merged face written hole first (batt-hatch-1 slice 1)
+
+- **Case.** SolidCraft aircraft row D #478 `BattHatchCut`: `boolean(a, b, Intersect)`, `a` a 230 x 96 x 13.5 box, `b`
+  the 616-face body (a fuselage skin whose NURBS wall records a period round the fuselage, its seam along the
+  bottom). Main: `Err(Defect(Build))`, "the result's draft did not close".
+- **Cause.** The box keeps the skin's bottom piece across the seam, and the piece holds a notch that the skin's
+  boundary reaches through the seam (two seam stretches, nose to notch and notch to the next notch). Imprint leaves
+  the piece as two faces, one each side of the seam; `build::merge` joins them across it (a period apart, so no
+  seam is needed), and the notch becomes a hole. The cut's edges have no exact pcurve on the net, so `spliced`
+  wrote the joined face through the fitter, and that branch returned the loops in the walk's order: here the hole
+  first. `Draft::finish` then refused `LoopOrientation { lp: 0 }`. The exact branch already put a proved outer loop
+  first (EC2, the loop's certified signed area); the fitted branch did not.
+- **Fix** (`build::spliced`). The fitted branch fits each loop alone (`fitted_loops_alone`), moves the first loop
+  proved counter-clockwise to the front where the first is proved a hole, and places the others from it
+  (`pcurve::placed`), as `fitted_loops` places them. One rule for both branches: `outer_to_front`. Nothing else
+  changes: where the first loop is not a proved hole the loops are exactly as before.
+- **Result.** #478 builds, 19 faces, no warnings, Full check clean (0 findings, 0 undecided).
+- **Census.** `t_booleans` blessed (`SCX_BLESS_BOOLEANS=1`): `booleans_count.txt` and
+  `booleans_pin_tests_count.txt` unchanged (0 built->refused, 0 clean->unclean, 0 moves).
+- **Cost** (#478 op alone, instructions:u, one core, best of 3, test profile with debug assertions; run minus
+  load-only run): main 20,076.5M (refused) -> branch 20,158.5M (built, +0.41%: the finish and guard past the old
+  refusal). Pin: cannot run this case (the operands exist only as scx records; the pin reads no scx record).
+  Added work on cases that built before: one certified signed area of the first loop for each fitted joined face
+  of two or more loops (as the exact branch already pays).
+- **Pin.** The pin's faces hold their loops as a list with no first-loop rule (`insert_loop` links a loop use into
+  the face use's list), so it has no counterpart to this refusal; parity is the build.
+- **Test.** scx-boolean `tests/seam_hole.rs`: `a_hatch_cut_across_a_nets_seam_keeps_its_hole`, a rod whose wall is a
+  NURBS net with a period, drilled through on its seam, cut by a box (upright and tilted) across the seam: built
+  Full clean, volume equal to the analytic rod's cut to 1e-7. It refuses `Defect(Build)` on main. None removed.
+- **Left.** A drill straddling the seam off centre (centred 0.5 mm beside it) refuses
+  `Unsupported(Pcurve)` at imprint on the NURBS twin while the analytic rod builds; another cause, suggested as a row.
+- retries: none. slow-downs: #478 +0.41% op (refused -> built); one certified area per fitted multi-loop joined face.
+  sampled: none. pin-shape: none. solidcore bugs: none.
