@@ -2368,6 +2368,22 @@ impl Procedural {
         }
     }
 
+    /// The lines strictly inside `lo..hi` across `axis` where the surface's first partials
+    /// step (row `PF3424`): a sweep's kinks in `u`, its path's joints (a line leg meeting an
+    /// arc, whose `S_u` differs either side) or a screw's stations where `theta'` steps. Empty
+    /// for every other definition and across `v`, where none is recorded.
+    #[must_use]
+    pub fn kinks_inside(&self, axis: ParamAxis, lo: f64, hi: f64) -> Vec<f64> {
+        let Definition::Sweep(Sweep { motion, .. }) = &self.def else {
+            return Vec::new();
+        };
+        if axis != ParamAxis::U {
+            return Vec::new();
+        }
+        let (_, kinks) = path::motion_joints(motion);
+        kinks.into_iter().filter(|&k| lo < k && k < hi).collect()
+    }
+
     /// The arcs a path sweep's uv is cut at for its own formula ([`Procedural::eval`]) where
     /// each part is one smooth formula: its path one piece (no arcs in `u`), or a screw
     /// smooth across its stations ([`Screw::smooth_across_stations`], row PF1756: a straight

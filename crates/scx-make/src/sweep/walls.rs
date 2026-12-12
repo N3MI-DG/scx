@@ -785,6 +785,124 @@ struct Plan {
 }
 
 /// The unit bisector of `a` and `b`.
+/// The room a line piece of `length` along the unit `t` leaves between its mitres, the
+/// profile's `outer` loop placed rigidly by `place` at its start: its length less how far
+/// the section reaches along the difference of its mitre planes' normals `[into, out of]`
+/// it (each slanted to meet `t` at one; `None` square to the line, no corner there). At
+/// most the zone, the two mitres meet inside the section ([`Refusal::MitresMeet`]).
+fn line_room(
+    length: f64,
+    place: &Place,
+    t: Vec3,
+    [into, out]: [Option<Vec3>; 2],
+    outer: &[Segment],
+    zone: f64,
+) -> f64 {
+    let slant = |m: Option<Vec3>| m.map_or(t, |m| m * (1.0 / t.dot(m)));
+    length - reach(outer, place.coords(slant(out) - slant(into)), zone)
+}
+
+/// For each piece of `path`, whether it is a line whose two mitres meet inside the section
+/// of `profile` (the outer loop placed by `plane`, as the plain sweep carries it), the test
+/// [`build`] refuses by ([`Refusal::MitresMeet`]); a closed path's closing corner counts
+/// where it has one (the walls' G1 rule). Lines joined with no corner are one line, their
+/// mitres its two ends' (a closed path started mid-line: its split is no corner). Decided
+/// before anything is swept, for the routes that cut such a path at its corners and unite
+/// the runs (module `cornered`, PF3073).
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place or a corner has no bisector.
+pub(super) fn mitres_meet(
+    profile: &Region,
+    plane: &Frame,
+    path: &Path,
+    zone: f64,
+) -> Result<Vec<bool>, MakeError> {
+    let joints: Vec<(Piece, f64, Option<Corner>)> =
+        path.joints().map(|(p, f, c)| (*p, f, c.copied())).collect();
+    let n = joints.len();
+    let mut stops: Vec<Stop> = joints.iter().map(|j| Stop::At(j.1)).collect();
+    stops.push(Stop::At(1.0));
+    let stations =
+        crate::frames::frames(path, &stops).map_err(|e| MakeError::Defect(Defect::Station(e)))?;
+    let station = |k: usize| {
+        stations
+            .get(k)
+            .copied()
+            .ok_or(MakeError::Defect(Defect::Interval))
+    };
+    let (t_start, t_end) = (station(0)?.tangent.as_vec(), station(n)?.tangent.as_vec());
+    let closing =
+        if path.is_closed(profile.resolution()) && (t_end - t_start).length() > G1_TANGENTS {
+            Some(bisector(t_end, t_start)?)
+        } else {
+            None
+        };
+    let normals = joints
+        .iter()
+        .enumerate()
+        .map(|(i, (_, _, c))| match c {
+            Some(c) => bisector(c.from.as_vec(), c.to.as_vec()).map(Some),
+            None if i == 0 => Ok(closing),
+            None => Ok(None),
+        })
+        .collect::<Result<Vec<_>, MakeError>>()?;
+    let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
+    let outer = profile.outer().segments();
+    let closed = path.is_closed(profile.resolution());
+    let line = |k: usize| match joints.get(k) {
+        Some((Piece::Line { from, to }, ..)) => Some(from.distance(*to)),
+        _ => None,
+    };
+    // joint `k` (piece `k`'s start) joins two lines with no corner: one straight line goes on
+    // through it, as a closed path started mid-line does through its start (sweep-review-3
+    // F2): a split is not a joint, its square end no end of the line
+    let straight_through = |k: usize| {
+        (k > 0 || closed)
+            && normals.get(k).copied().flatten().is_none()
+            && line(k).is_some()
+            && line((k + n - 1) % n).is_some()
+    };
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let Some(mut length) = line(i) else {
+            out.push(false);
+            continue;
+        };
+        // the whole straight line piece `i` is part of: back to its first piece, on to its last
+        let (mut first, mut last) = (i, i);
+        let mut steps = 1;
+        while steps < n && straight_through(first) {
+            first = (first + n - 1) % n;
+            length += line(first).unwrap_or(0.0);
+            steps += 1;
+        }
+        while steps < n && straight_through((last + 1) % n) {
+            last = (last + 1) % n;
+            length += line(last).unwrap_or(0.0);
+            steps += 1;
+        }
+        let s = station(i)?;
+        let into = normals.get(first).copied().flatten();
+        let out_of = if last + 1 == n {
+            closing
+        } else {
+            normals.get(last + 1).copied().flatten()
+        };
+        let room = line_room(
+            length,
+            &Place::station(&s, x, y),
+            s.tangent.as_vec(),
+            [into, out_of],
+            outer,
+            zone,
+        );
+        out.push(room.is_nan() || room <= zone);
+    }
+    Ok(out)
+}
+
 fn bisector(a: Vec3, b: Vec3) -> Result<Vec3, MakeError> {
     (a + b)
         .normalized()
@@ -1125,15 +1243,19 @@ impl Plan {
                 .get(i)
                 .copied()
                 .ok_or(MakeError::Defect(Defect::Interval))?;
-            let slant = |m: Option<Vec3>| m.map_or(t, |m| m * (1.0 / t.dot(m)));
-            let n_in = slant(corner_normals.get(i).copied().flatten());
-            let n_out = slant(if i + 1 == n {
+            let n_out = if i + 1 == n {
                 closing_normal
             } else {
                 corner_normals.get(i + 1).copied().flatten()
-            });
-            let g = n_out - n_in;
-            let room = from.distance(to) - reach(outer, place.coords(g), zone);
+            };
+            let room = line_room(
+                from.distance(to),
+                &place,
+                t,
+                [corner_normals.get(i).copied().flatten(), n_out],
+                outer,
+                zone,
+            );
             if room.is_nan() || room <= zone {
                 return Err(MakeError::Refused(Refusal::MitresMeet { piece: i }));
             }
