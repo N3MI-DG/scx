@@ -162,3 +162,164 @@ fn a_saddle_whose_node_is_on_a_knot_line_has_four_arms() {
         );
     }
 }
+
+/// A polynomial in `u` and `v` of degree at most 3 in each: `c[i][j]` multiplies `u^i v^j`.
+type Poly = [[f64; 4]; 4];
+
+/// The product of `a` and `b`, of degree at most 3 in each of `u` and `v`.
+fn times(a: &Poly, b: &Poly) -> Poly {
+    let mut r = [[0.0; 4]; 4];
+    for (i, row) in a.iter().enumerate() {
+        for (j, x) in row.iter().enumerate() {
+            for (k, brow) in b.iter().enumerate() {
+                for (l, y) in brow.iter().enumerate() {
+                    if *x != 0.0 && *y != 0.0 {
+                        r[i + k][j + l] += x * y;
+                    }
+                }
+            }
+        }
+    }
+    r
+}
+
+/// `a X + b Y + c`, with `X = u - 0.25` and `Y = v - 0.5` (the node's offsets).
+fn line(a: f64, b: f64, c: f64) -> Poly {
+    let mut p = [[0.0; 4]; 4];
+    p[0][0] = c - 0.25 * a - 0.5 * b;
+    p[1][0] = a;
+    p[0][1] = b;
+    p
+}
+
+/// The bicubic net of `z = f(u, v)` over the unit square, `x = 10 u`, `y = 10 v`, with the
+/// knots `ku` in `u` and `kv` in `v` inserted.
+fn poly_net(f: &Poly, ku: &[(f64, usize)], kv: &[(f64, usize)]) -> Surface {
+    // Power to cubic Bernstein coefficients: b_k = sum over i <= k of C(k, i) / C(3, i) a_i.
+    const W: [[f64; 4]; 4] = [
+        [1.0, 0.0, 0.0, 0.0],
+        [1.0, 1.0 / 3.0, 0.0, 0.0],
+        [1.0, 2.0 / 3.0, 1.0 / 3.0, 0.0],
+        [1.0, 1.0, 1.0, 1.0],
+    ];
+    let bern = |a: [f64; 4]| -> [f64; 4] {
+        core::array::from_fn(|k| (0..4).map(|i| W[k][i] * a[i]).sum())
+    };
+    let rows: Vec<[f64; 4]> = f.iter().map(|r| bern(*r)).collect();
+    let cols: Vec<[f64; 4]> = (0..4)
+        .map(|j| bern(core::array::from_fn(|i| rows[i][j])))
+        .collect();
+    let clamped = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut points = Vec::new();
+    for i in 0..4 {
+        for (j, col) in cols.iter().enumerate() {
+            points.push([10.0 * i as f64 / 3.0, 10.0 * j as f64 / 3.0, col[i]]);
+        }
+    }
+    let mut s =
+        NurbsSurface::new(clamped(), clamped(), Net::new(4, 4, points).unwrap(), None).unwrap();
+    for &(t, m) in ku {
+        s = s.insert_knot(ParamAxis::U, t, m).unwrap();
+    }
+    for &(t, m) in kv {
+        s = s.insert_knot(ParamAxis::V, t, m).unwrap();
+    }
+    Surface::Nurbs(Arc::new(s))
+}
+
+/// The plane `z = 0` against `net`.
+fn against_plane(net: &Surface) -> Result<Traced, crate::SsiError> {
+    let plane = Surface::Plane(Plane::new(frame(
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    )));
+    let pe = Extent2d::from_bounds(-100.0, -100.0, 100.0, 100.0).unwrap();
+    let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    intersect(
+        &plane,
+        &pe,
+        net,
+        &ne,
+        acc(),
+        scx_num::units::Resolution::default(),
+        mm(1e-7),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+}
+
+/// How many branch ends meet each node.
+fn arms(t: &Traced) -> Vec<usize> {
+    let mut per = vec![0; t.nodes.len()];
+    for b in &t.branches {
+        if let Ends::Open { start, end } = b.ends {
+            for e in [start, end] {
+                if let End::Node(k) = e {
+                    per[k] += 1;
+                }
+            }
+        }
+    }
+    per
+}
+
+/// Three lines on a net with no knot, two through the node at 20 and 80 degrees and the third
+/// at 140 degrees offset from it by `1e-6` and `1e-4` (in `uv`): three crossings within a
+/// few thousandths of a millimetre, each proved a node with four arms. Main traced 2 of the
+/// 6 arms at `1e-6` (13.06 of 31.84 mm), and at `1e-4` one node of 6 arms with two of none.
+/// A crossing node reached by other than four arm ends is refused (row PF3656, knot-review-1
+/// fix 2), never answered with the arms found.
+#[test]
+fn three_crossings_within_thousandths_refuse_rather_than_lose_arms() {
+    for delta in [1e-6, 1e-4] {
+        let dir = |deg: f64| {
+            let t = f64::to_radians(deg);
+            (scx_num::fmath::sin(t), -scx_num::fmath::cos(t))
+        };
+        let f =
+            [20.0, 80.0, 140.0]
+                .iter()
+                .enumerate()
+                .fold(line(0.0, 0.0, 1.0), |acc, (k, deg)| {
+                    let (a, b) = dir(*deg);
+                    times(&acc, &line(a, b, if k == 2 { -delta } else { 0.0 }))
+                });
+        let r = against_plane(&poly_net(&f, &[], &[]));
+        assert!(
+            matches!(r, Err(crate::SsiError::Unresolved { .. })),
+            "delta {delta}: {r:?}"
+        );
+    }
+}
+
+/// The saddle times `X - 1e-3`: the saddle's node on the knot line `u = 0.25` (none, simple,
+/// and a corner with `v = 0.5`), and a straight crossing `1e-3` (0.01 mm) beside it, parallel
+/// to the knot line, meeting the saddle's two lines at two more nodes. Nine branches, three
+/// nodes of four arms each, the saddle's length plus the line's 10. Main refused the knotted
+/// layouts (row PF3656, knot-review-1).
+#[test]
+fn a_saddle_beside_a_crossing_line_on_its_knot_line_has_three_four_arm_nodes() {
+    // 4 X^2 - 2 Y^2.
+    let x2 = times(&line(1.0, 0.0, 0.0), &line(1.0, 0.0, 0.0));
+    let y2 = times(&line(0.0, 1.0, 0.0), &line(0.0, 1.0, 0.0));
+    let sad: Poly =
+        core::array::from_fn(|i| core::array::from_fn(|j| 4.0 * x2[i][j] - 2.0 * y2[i][j]));
+    let f = times(&sad, &line(1.0, 0.0, -1e-3));
+    let layouts: [(&str, Knots, Knots); 3] = [
+        ("none", vec![], vec![]),
+        ("simple", vec![(0.25, 1)], vec![]),
+        ("corner", vec![(0.25, 1)], vec![(0.5, 1)]),
+    ];
+    for (name, ku, kv) in layouts {
+        let t = against_plane(&poly_net(&f, &ku, &kv)).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(t.branches.len(), 9, "{name}");
+        assert_eq!(arms(&t), [4, 4, 4], "{name}");
+        let len = traced_length(&t);
+        let truth = length() + 10.0;
+        assert!(
+            (len - truth).abs() < 1e-5,
+            "{name}: length {len} against {truth}"
+        );
+    }
+}

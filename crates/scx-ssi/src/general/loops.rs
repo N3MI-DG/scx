@@ -1603,20 +1603,28 @@ impl<'s> Survey<'s> {
                     // A box at the resolution whose line lies within `NEAR` coincidences of a
                     // node the critical solve proved on the edge (row PF3656: a saddle's node
                     // on a knot line, the edge's double root there, or the two near roots of
-                    // branches passing within the coincidence): its roots are the node's
-                    // arms, which the march leaves the node along, so the node stands for
-                    // the box and no seed is taken from it. A crossing there is within
+                    // branches passing within the coincidence): its roots are taken as the
+                    // node's arms, which the march leaves the node along, so the node stands
+                    // for the box and no seed is taken from it. A crossing there is within
                     // `NEAR` coincidences of the node, where the march takes an end as at it
                     // ([`super::march::NEAR`]).
+                    let reach = super::march::NEAR * tol;
                     let near = |at: Point3| {
                         sys.curve_jet(x[0])
-                            .is_some_and(|c| within_of(c.p, at, super::march::NEAR * tol))
+                            .is_some_and(|c| within_of(c.p, at, reach))
                     };
-                    if let Some((n, _)) = on_edge.iter().find(|(_, at)| near(*at)) {
+                    if let Some((n, at)) = on_edge.iter().find(|(_, at)| near(*at)) {
                         at_node.push(*n);
+                        // The node stands for the whole box about it whose images on both
+                        // surfaces lie within the same reach ([`Iso::node_region`]), so the
+                        // solve skips the other boxes there rather than halving each down to
+                        // the floor to be taken here one by one.
+                        // perf: an edge solve that refused here on main (the pair then taken
+                        // whole) now finishes and the march leaves the node: +24.3% on
+                        // cyl_torus `a_square_pair_at_its_node_gap_...` (SD428).
                         return Ok(Some(ProvedRoot {
                             root: *n,
-                            region: *x,
+                            region: sys.node_region(n, x, *at, reach),
                         }));
                     }
                     sys.floor_box(x, &start, floor, [tol, size], budget, stop)
@@ -2543,6 +2551,33 @@ impl Iso<'_> {
             *w = Ivl::new(m - r, m + r).hull(*w);
         }
         Some(near)
+    }
+
+    /// The region a node `n` (a root of this system, the critical solve's node on the edge)
+    /// stands for when it takes the floor box `x` ([`Survey::edges`], row PF3656): the box
+    /// about `n` whose sides reach half of `reach` in space ([`Iso::reach_box`]: each side a
+    /// quarter from the middle, so the other surface's image over both of its directions
+    /// stays within half of `reach` of the node's own), hulled with `x`, when the line's
+    /// image over it and the other surface's both lie within `reach` of the node's point
+    /// `at` along each axis. Every root there is then within `reach` of the node on both
+    /// surfaces, as a floor box the node takes is. Else `x` alone: the same node, only a
+    /// smaller region (the choice is read from the geometry, nothing is re-run).
+    fn node_region(&self, n: &[Ivl; 3], x: &[Ivl; 3], at: Point3, reach: f64) -> [Ivl; 3] {
+        let held = |r: &[Ivl; 3]| {
+            self.curve_jet(r[0])
+                .is_some_and(|c| within_of(c.p, at, reach))
+                && self
+                    .other
+                    .jet1(r[1], r[2])
+                    .is_some_and(|o| within_of(o.p, at, reach))
+        };
+        match self.reach_box(n, 0.5 * reach) {
+            Some(r) => {
+                let r = [r[0].hull(x[0]), r[1].hull(x[1]), r[2].hull(x[2])];
+                if held(&r) { r } else { *x }
+            }
+            None => *x,
+        }
     }
 
     /// Whether the line crosses the other surface over all of `x`: its tangent is proved off
