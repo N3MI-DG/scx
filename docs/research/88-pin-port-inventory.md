@@ -109090,6 +109090,65 @@ Costs (instructions:u, op alone = case less load-only, best of 3, one pinned cor
 
 Tests: `passes_with_ball::a_ball_beyond_a_sloped_run_on_never_builds_unclean` (g 121.5, 122.5, 125, 130: refuse or Full clean; built unclean at 122.5 on the fix-1 tip). No pin tests. Removed tests: none.
 Retries: none (the decline is decided from the deleted body before the move, not after a failure). Slow-downs: declined landings now pay for the deletion: +76-81% of main's op on the refused tread-and-ball cases (above, `// perf:` at the site); otherwise one box per neighbour of the deleted faces. Sampled: none. Pin-shape: none. Solidcore bugs: `offset-ball-and-landing-tread-drops-bar` (the run-on case too).
+## PF3484 as built (12-06, area-step-fillet-1)
+
+Row PF3484 (tier S, wrap-review-1): a round on a step's tread, the tread then offset onto the top (`offset_faces`,
+riser 3 zones, tread raised `3 - k` zones, `|k|` under the zone) refused `Unsupported(Blend { NoEdge })` on main.
+A fillet on the landed body itself builds (the edge is there); the refusal is the offset's blends route
+(`blends::follow`: the round taken off, the move made, the round made again on its supports' new edge).
+
+- **Cause.** The landing (`passes::landing`, the pin's `join_across_closed_walls`) joins the moved tread with the top
+  it meets, one face, but makes it as the deletion of the tread and the riser, so its `Changes` listed the tread
+  removed: the top that took its place had no lineage from it. `blends::made_between` then found no face for the
+  tread and so no edge. **Fix, at the landing:** `Closing` keeps the faces that stay that the moved plane meets
+  (`staying`, in place of `meets_staying: bool`), and `passes::joined` records each landed moved face as merged into
+  the one face that stays (`Merge { survivor: top, absorbed: [tread] }`; a moved face meeting several, or a survivor
+  the deletion did not keep, stays removed). Every lineage consumer (app data through `carry` too) now follows the
+  tread into the top. `made_between` reads a support's successors through `Changes::kept` (merges, splits, new faces
+  made from it).
+- **Back and front edges (PF3859, Brett's ruling (a), 12-13).** The tread's back edge (`z = 10`, `x` 10..20)
+  is, after the landing, one edge with the top's own sharp back edge: 20 long. Made again whole, the round would
+  round the top's half too (0.54 mm^3 more at r 0.5), material nobody picked. Now `blends::follow` finds the
+  input's sharp edges the new edge is or took in (`blends::runs_on`), cuts the new edge where they end inside it
+  (`blends::own_stretch`, `scx_local::split_edge`, straight edges only, the cut point read within the vertex's
+  reach) and asks the round on the pieces off them alone: it ends where its edge runs on into the sharp half
+  (scx-blend's `EndKind::AtSmooth`, a flat end wall), the shape it had, moved by the landing alone. Where the cut is
+  not told exactly (an edge not a line, no sharp end inside, pieces not parting), it is refused
+  `Blend { RunsOn { edge } }`, naming the edge (was `NoEdge`).
+- **Sweep** (r 0.5 and 2; k 1.5, 1.02, 0.5, 0.2, 0, -0.5, -1.5): end edge builds at every k (7 faces landed, the step
+  gone with its `FeatureRemoved` warning and record, none at k 0; 9 faces standing), Full clean, volume = box less
+  the round to 1e-9 (landed) and step less the round (standing). Back/front (k 1.5, 0.5, 0.2, 0, -0.5) build at
+  every k: landed, volume = landed bar less a round 10 long to 1e-9, within the tread's area times (move + step
+  left) of the rounded step's, the top's half of the edge one sharp edge on `x` 0..10, Full clean. Pre-existing and
+  unchanged (same on main): back/front r 2 at k 1 `WallsTouch`, back/front at k -1.5 `Reblend(RunOut)`, a round on
+  the top's left edge at k -1.5 `TopologyChanges`.
+- **Pin.** Refuses the offset of every case (`OffsetRefused Unsound`, with or without the round, as PF3448 found). The
+  landed shape built directly (a 20 x top x 10 bar) and its edge filleted by the pin: 7 faces, volumes equal to scx's
+  landed end-edge results to 1e-12 (end r 0.5 1999.46950, r 2 1991.42193). The back edge has no pin answer on
+  this shape (filleting the landed bar's whole back edge is not the asked shape).
+- **Census.** scx-offset whole test program 921/921; scx-difftest `t_offset*`, `t_local`, `t_blend_replay` 49/49
+  (no landing ranked lower). Fillet corpora untouched (no scx-blend change).
+Costs: op alone (case run less load-only run, the load building the step and its round), instructions:u, best of
+3, one pinned core, scx test profile (debug assertions on), one host; main = the same tree with main's
+`passes.rs`/`blends.rs`/`error.rs`. The pin's release probe (another host, P-core): the round made, then
+`offset_faces` of the tread, op alone.
+
+| case (r 0.5) | main | branch | pin |
+|---|---|---|---|
+| end edge, k 0.5 | refused 3.58M | built 8.19M | refused 384.5M |
+| end edge, k 0 | refused 3.57M | built 8.18M | refused 773.4M |
+| end edge, k 1.5 (standing) | built 10.07M | built 10.08M (+0.1%) | not run |
+| back edge, k 0.5 | refused 3.53M | built 10.22M | refused 357.9M |
+| no round, k 0.5 (landing only) | built 2.739M | built 2.748M (+0.3%) | refused (PF3448) |
+| no round, k 0 | built 2.726M | built 2.733M (+0.3%) | refused (PF3448) |
+
+The built cases add the round made again and the gate, as a standing step does (10.07M); the landing alone adds
+the merge record (+0.3%, near the harness's noise).
+
+- Tests: scx-offset `step_fillet::a_round_on_the_treads_end_edge_lands_with_the_tread`,
+  `step_fillet::a_round_on_the_treads_back_edge_keeps_its_own_stretch` (new). No pin test (the pin refuses). Removed: none.
+- retries: none. slow-downs: landings without a round +0.3% (the merge record; `// perf:` not added, within noise).
+  sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses; not a wrong answer).
 
 ## PF3760 as built, PF3759 held (12-13, f24-march-sample-2): the march's knot-line cuts under the sampled rule
 

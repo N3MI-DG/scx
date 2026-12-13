@@ -1102,9 +1102,9 @@ fn follow<K>(
     let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
     let removed: Done<K> = removed.kind();
     let Done {
-        body: moved,
-        changes,
-        report,
+        body: mut moved,
+        mut changes,
+        mut report,
     } = match step(&removed.body, cx)? {
         None => removed,
         Some(done) => removed.then(done),
@@ -1145,6 +1145,33 @@ fn follow<K>(
                 .map(|o| o.face)
                 .collect();
             edges = own_piece(body, &moved, (c, &rivals), &gone, &edges).ok_or_else(no_edge)?;
+        }
+        // An edge the input already had beside neither the blend nor its supports' meet (a
+        // sharp edge the move ran a support's edge on into: a tread raised flush with the top
+        // beside it, its back edge now one with the top's, rows PF3484, PF3859) would take the
+        // round past the stretch it was asked on, onto an edge nobody picked. The new edge is
+        // cut where that sharp edge ended, and the round goes on its own stretch alone, ending
+        // where its edge runs on into the sharp one (scx-blend's `EndKind::AtSmooth`, a flat
+        // end wall): the shape it had. Where that cut is not made exactly, refused, naming it.
+        let running: Vec<EdgeId> = edges
+            .iter()
+            .copied()
+            .filter(|&e| !runs_on(body, &changes, c.face, e).is_empty())
+            .collect();
+        for e in running {
+            let olds = runs_on(body, &changes, c.face, e);
+            let own = if blend_asks.iter().any(|a| a.edges.contains(&e)) {
+                None
+            } else {
+                own_stretch(body, &moved, e, &olds, cx)?
+            };
+            let Some((cut, pieces)) = own else {
+                return Err(unsupported(c.face, BlendWhy::RunsOn { edge: e }));
+            };
+            let done = Done::new(moved, changes, report).then(cut);
+            (moved, changes, report) = (done.body, done.changes, done.report);
+            edges.retain(|&x| x != e);
+            edges.extend(pieces);
         }
         // A law runs along one edge.
         if edges.is_empty() || (edges.len() > 1 && matches!(size, AskSize::Law(_))) {
@@ -1241,20 +1268,18 @@ fn made_between(body: &Brep, moved: &Brep, changes: &Changes, [a, b]: [FaceId; 2
             .is_some_and(|e| e.fins().any(|n| n.face == a) && e.fins().any(|n| n.face == b))
     };
     // A support is itself in `moved`, or the faces made from it where the move built it
-    // anew (a contracting draft's sweep, whose inner wall is the drafted face by lineage).
+    // anew (a contracting draft's sweep, whose inner wall is the drafted face by lineage), or
+    // the face that took it in (a floor raised onto the top beside it, one face there:
+    // `passes::joined`, row PF3484).
     let now = |f: FaceId| -> Vec<FaceId> {
         if moved.face(f).is_some() {
             return vec![f];
         }
-        moved
-            .faces()
-            .map(scx_brep::Face::id)
-            .filter(|&g| {
-                changes
-                    .faces
-                    .origins(g)
-                    .is_some_and(|o| o.iter().any(|o| matches!(o, Origin::Face(x) if *x == f)))
-            })
+        changes
+            .faces
+            .kept(f)
+            .into_iter()
+            .filter(|&g| moved.face(g).is_some())
             .collect()
     };
     let (a_now, b_now) = (now(a), now(b));
@@ -1275,6 +1300,112 @@ fn made_between(body: &Brep, moved: &Brep, changes: &Changes, [a, b]: [FaceId; 2
         }
     }
     found
+}
+
+/// The edges of `body` that the edge `e` of the moved body is or took in and that do not
+/// border the blend face `blend` there: sharp edges of the input the blend's new edge runs
+/// on into ([`BlendWhy::RunsOn`]). Empty where there are none.
+fn runs_on(body: &Brep, changes: &Changes, blend: FaceId, e: EdgeId) -> Vec<EdgeId> {
+    let absorbed = changes
+        .edges
+        .merged
+        .iter()
+        .filter(|m| m.survivor == e)
+        .flat_map(|m| m.absorbed.iter().copied());
+    core::iter::once(e)
+        .chain(absorbed)
+        .filter(|&o| {
+            body.edge(o)
+                .is_some_and(|old| old.fins().all(|n| n.face != blend))
+        })
+        .collect()
+}
+
+/// The straight edge `e` of `moved` cut at the ends of the straight sharp edges `olds` of
+/// `body` that lie inside it ([`scx_local::split_edge`]), and the pieces of it that lie on
+/// none of them: the stretch the blend was asked on (row PF3859). A sharp edge's end lies
+/// inside `e` where it is within its own reach (its recorded accuracy, at least the zone) of
+/// the line, strictly between `e`'s ends; a piece lies on a sharp edge where its middle is
+/// within the zone of it. `None` where `e` or a sharp edge is not a line, no end lies inside,
+/// or the pieces do not part into some on the sharp edges and some off them: the stretch is
+/// not told exactly.
+#[allow(clippy::type_complexity)]
+fn own_stretch<K>(
+    body: &Brep,
+    moved: &Brep,
+    e: EdgeId,
+    olds: &[EdgeId],
+    cx: &mut Cx<'_>,
+) -> Result<Option<(Done<K>, Vec<EdgeId>)>, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    let line_of = |b: &Brep, x: EdgeId| match b.edge(x).map(|g| g.geometry().shape.clone()) {
+        Some(EdgeShape::Curve {
+            curve: Curve::Line(l),
+            interval,
+        }) => Some((l, interval)),
+        _ => None,
+    };
+    let Some((line, interval)) = line_of(moved, e) else {
+        return Ok(None);
+    };
+    let mut cuts: Vec<f64> = Vec::new();
+    let mut sharp = Vec::with_capacity(olds.len());
+    for &o in olds {
+        let (Some(old), Some(on)) = (body.edge(o), line_of(body, o)) else {
+            return Ok(None);
+        };
+        sharp.push(on);
+        for v in old.ends().into_iter().filter_map(|v| body.vertex(v)) {
+            let reach = v.accuracy().map_or(zone, |r| r.acc.length().mm().max(zone));
+            let foot = line.closest(v.point());
+            if foot.distance <= reach
+                && foot.at > interval.min()
+                && foot.at < interval.max()
+                && cuts
+                    .iter()
+                    .all(|&t| (line.point(t) - foot.point).length() > reach)
+            {
+                cuts.push(foot.at);
+            }
+        }
+    }
+    if cuts.is_empty() {
+        return Ok(None);
+    }
+    // from the far end back, so `e` keeps the start and each cut makes one new piece
+    cuts.sort_by(|a, b| b.total_cmp(a));
+    let mut done: Option<Done<K>> = None;
+    let mut pieces = vec![e];
+    for t in cuts {
+        let at = done.as_ref().map_or(moved, |d| &d.body);
+        let split = scx_local::split_edge(at, e, t, cx).map_err(OffsetError::Local)?;
+        if let scx_local::SplitAt::Made { edge, .. } = split.at {
+            pieces.push(edge);
+        }
+        let next: Done<K> = split.done.kind();
+        done = Some(match done {
+            None => next,
+            Some(d) => d.then(next),
+        });
+    }
+    let Some(done) = done else {
+        return Ok(None);
+    };
+    let on_sharp = |x: EdgeId| {
+        let Some((l, i)) = line_of(&done.body, x) else {
+            return true;
+        };
+        let mid = l.point(0.5 * (i.min() + i.max()));
+        sharp.iter().any(|(s, si)| {
+            let f = s.closest(mid);
+            f.distance <= zone && f.at > si.min() && f.at < si.max()
+        })
+    };
+    let own: Vec<EdgeId> = pieces.iter().copied().filter(|&x| !on_sharp(x)).collect();
+    if own.is_empty() || own.len() == pieces.len() {
+        return Ok(None);
+    }
+    Ok(Some((done, own)))
 }
 
 /// Of `edges`, the pieces of a parted edge of `moved` that the rounds `rivals` of `body` left,
