@@ -547,7 +547,11 @@ impl Rules {
     /// whose middle in `uv` is a point of `surface` farther than the chord from its chord's
     /// middle (the lens of two balls, its rim from a hair off a pole). On a ring torus under a
     /// turning bound, so is a side its normal turns past the bound along
-    /// ([`Rules::side_turns_within`], PF1697).
+    /// ([`Rules::side_turns_within`], PF1697). On a ruled surface under a turning bound, so is
+    /// a side spanning more angle than the bound at the wider of its corners' radii: a triangle
+    /// on it spans at least that angle, at a widest radius at least that wide (PF3934, Z Chain
+    /// Lower Mount's face 99, whose rim edge was sampled at the 3 degree bound in its own
+    /// reading and the side at the corner read 1.5e-12 of the bound past it in the face's).
     fn side_fails(&self, surface: &Surface, c: &Corners, i: usize, j: usize) -> bool {
         let at = |k: usize| Some((*c.uv.get(k)?, *c.at.get(k)?, *c.pole.get(k)?));
         let (Some(a), Some(b), Some(third)) = (at(i), at(j), at(3 - i - j)) else {
@@ -573,6 +577,13 @@ impl Rules {
                     return true;
                 }
                 let (ra, rb) = ((r0 + slope * a.0.y).abs(), (r0 + slope * b.0.y).abs());
+                // The turn as [`Rules::bound`] reads it, at the widest corner's radius.
+                let widest = if self.floor > 0.0 { ra.max(rb) } else { 0.0 };
+                if let Some(turn) = self.angle_at(widest)
+                    && span > turn * (1.0 + SLACK)
+                {
+                    return true;
+                }
                 let within = !third.2 && {
                     let pk = self.u.angle(third.0.x);
                     pa.min(pb) <= pk && pk <= pa.max(pb)
@@ -4109,6 +4120,51 @@ mod tests {
             rim: [false; 3],
         };
         (Rules::of(&surface, &spec).unwrap(), c, surface)
+    }
+
+    /// PF3934: on a ruled face under a turning bound, a side spanning more angle than the bound
+    /// fails alone, as every triangle on it fails [`Rules::bound`] wherever its third corner
+    /// is; one within the bound does not, and a triangle on it holds. Z Chain Lower Mount's
+    /// face 99 at SolidCraft's Fine display, 4 halvings (chord 1.18e-3, 3 degrees): a quarter
+    /// round of a 1 mm cylinder whose rim edge's side at the corner spans the bound and 1.5e-12
+    /// of it more, read in the face's `uv`. Not cut, its triangles' centroids closed in on the
+    /// side for 19 rounds and the face was refused folded.
+    #[test]
+    fn a_ruled_side_past_the_turn_fails_alone() {
+        let surface: Surface = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward)
+            .unwrap()
+            .into();
+        let turn = 12.0 * PI / 180.0 / 4.0;
+        let spec = TessSpec::new(
+            Length::from_mm(1.183_911e-3),
+            scx_num::units::Resolution::DEFAULT,
+        )
+        .unwrap()
+        .with_angle(turn)
+        .unwrap();
+        let rules = Rules::of(&surface, &spec).unwrap();
+        let on = |span: f64, third: [f64; 2]| {
+            let uv = [[FRAC_PI_4 - span, 0.0], [FRAC_PI_4, 0.0], third]
+                .map(|[phi, v]| Point2::new(rules.u.parameter(phi), v));
+            Corners {
+                uv,
+                at: uv.map(|q| surface.point(q)),
+                pole: [false; 3],
+                rim: [false; 3],
+            }
+        };
+        let thirds = [1e-8, 1e-4, 0.03, 0.5].map(|v| [FRAC_PI_4 - 0.5 * turn, v]);
+        let over = turn * (1.0 + 1.52e-12);
+        for third in thirds {
+            let c = on(over, third);
+            assert!(rules.bound(&surface, &c).is_none(), "{third:?}");
+            assert!(rules.side_fails(&surface, &c, 0, 1), "{third:?}");
+            assert!(!rules.side_fails(&surface, &c, 1, 2) && !rules.side_fails(&surface, &c, 2, 0));
+        }
+        let within = turn * (1.0 - 3.8e-13);
+        let c = on(within, [FRAC_PI_4 - 0.5 * turn, 0.03]);
+        assert!(!rules.side_fails(&surface, &c, 0, 1));
+        assert!(rules.bound(&surface, &c).is_some());
     }
 
     /// PF1558: a ball's side half round its pole in `uv` fails alone though it is short in

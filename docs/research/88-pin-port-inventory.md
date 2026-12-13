@@ -110401,3 +110401,57 @@ the joint's frame, does not.
   37.90M; half at -1.2e-5 2.03M vs 2.03M (pin 210.2M); three-quarter at -1.4e-5 2.07M vs 2.07M (pin refuses).
 - retries: none. slow-downs: none (a mapping per warning; see costs). sampled: none. pin-shape: none.
   solidcore bugs: none.
+
+## PF3934 as built (12-06, area-rim-fold-1): a ruled side past the turn fails alone
+
+After PF3880, Z Chain Lower Mount's face 99 (a quarter round of a 1 mm cylinder, its rim cut by a
+plane tilted about 2e-7) was still refused `Folded` at SolidCraft's Fine display, 4 halvings
+(chord 1.18e-3, angle 3 degrees), under Prove, Defer and Sample. Cause: the rim edge is
+sampled at the 3 degree turn in its own reading, 30 sides over the quarter. Read back in the
+face's `uv` (the arcs' angle map), 29 sides span 3.8e-13 of the turn less and the side at the
+`u` = pi/4 corner 1.5e-12 of it more, past `SLACK` (1e-12). `Rules::bound` refuses every
+triangle on that side, whatever its third corner, but `Rules::side_fails` read only the
+side's length and sag on a ruled face, not its angle, so the side was never cut: each round
+added the failing triangle's centroid, the centroids closed in on the side's middle, and at
+round 19 the next centroid repeated a point (the PF727 repeated-point stop), `Folded`. It
+was not the display lattice: Prove, with no node rows, folded the same way.
+
+Fix (`curved::Rules::side_fails`, ruled arm): a side spanning more angle than the turn
+`Rules::bound` reads at the wider of its corners' radii fails alone. Exact: a triangle on it
+spans at least that angle, at a widest radius at least that wide (`turn_at` only gains a
+bound as the radius grows), so no third corner holds. The side is then cut where the edges
+may be cut (PF713's route), else the face is refused `Refinement` at once rather than after
+the rounds. No new constant, no tolerance raised; `SLACK` unchanged.
+
+Results on the body, SolidCraft's ladder (Normal / Fine / Ultra, 4 halvings each, 15 rungs),
+Prove / Defer / Sample: face 99 meshes on every rung under all three. The same cause also
+refused faces 22, 58, 90, 121 and 75 at some rungs (main: Normal k3 121, Normal k4 90, Fine
+k4 22/58/90/99, Ultra k4 75); all now mesh. Prove meshes every face on every rung. Left:
+face 100 under Defer/Sample only, `Refinement` at Fine k4 and Ultra k2-k4, as on main
+(a separate cause, not looked into; follow-up row). New unmeshed faces: 0.
+
+Cost (instructions:u, plan minus record read, best of 3, one core, dev profile, debug
+assertions on in both):
+
+| rung | mode | main | branch |
+|---|---|---|---|
+| Normal k0 | Prove | 278.60M (6152 tris) | 278.67M (6152) |
+| Normal k0 | Defer | 174.98M (6158) | 175.05M (6158) |
+| Normal k0 | Sample | 98.00M (6132) | 98.03M (6132) |
+| Fine k4 | Prove | 36.98G (209784, 4 faces refused) | 31.43G (238294, none) |
+| Fine k4 | Defer | 62.80G (224026, 5 refused) | 59.75G (229892, face 100) |
+| Fine k4 | Sample | 63.21G (224898, 5 refused) | 60.22G (230764, face 100) |
+
+The pin was not run on this body: it is an scx record of a third-party extract, which the pin
+does not read. 71-body display corpus (SolidCraft display tolerance, release build, op-only
+instructions:u summed): Defer 5.0605G main, 5.0598G branch; Sample 2.2656G main, 2.2657G
+branch; the pin 4.1045G. Triangle counts are the same on every body and both modes, 0
+unmeshed on either; no body moved past noise (one 17M case read 6% lower on the branch).
+
+Test: `curved::tests::a_ruled_side_past_the_turn_fails_alone` (a 1 mm cylinder at face 99's
+spec: a side 1.52e-12 of the turn past it fails `bound` for every third corner, from 1e-8 to
+0.5 off the side, and `side_fails` alone; a side 3.8e-13 under it does neither). It fails on
+main. The record is not checked in. No test removed.
+
+Check lines: sampled: none. retries: none. slow-downs: none (Normal +0.03%, Fine k4 faster).
+pin-shape: none. solidcore bugs: none.
