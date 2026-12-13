@@ -965,7 +965,8 @@ fn selected(
     // face is kept: each piece left out is named, and the result records the film's area
     // and its bound on the volume.
     let mut warnings: Vec<Warning> = Vec::new();
-    let left_out = crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)?;
+    let (left_out, dents) =
+        crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)?;
     // The pairs whose film is recorded here: a wall opened at a pinch of the same pair is
     // that film (below).
     let mut filmed: BTreeSet<[FaceId; 2]> = BTreeSet::new();
@@ -989,6 +990,59 @@ fn selected(
             bound: film.area * ops.a.resolution().zone().mm(),
         });
         filmed.insert(film.faces);
+    }
+    // PF3875 (the 12-12 sub-resolution rule: a dent thinner than the resolution is gone, named
+    // and recorded): a pair whose surfaces cross under its patch, read as one place, with the
+    // result's face on one operand's and the exact solid bounded by the other's where the
+    // cells beside the lump differ in kind (a cap dipping a hair under a face, subtracted
+    // from it or from a pin). The operand's pieces on the pair the build drops are named and
+    // the result records them, as a film's (closed: the void the lump would make is filled);
+    // an operand with a piece kept bounds the result there, so nothing is left out.
+    let zone = ops.a.resolution().zone().mm();
+    for dent in &dents {
+        for (i, side) in dent.owner.iter().enumerate() {
+            let Some(side) = *side else {
+                continue;
+            };
+            let face = match side {
+                Side::A => dent.faces[0],
+                Side::B => dent.faces[1],
+            };
+            let on: Vec<FaceId> = m
+                .pieces
+                .get(&(side, face))
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|p| matches!(cls.class.get(p), Some(Class::On { .. })))
+                .collect();
+            if on.is_empty() || on.iter().any(|p| kept.contains_key(p)) {
+                continue;
+            }
+            // The lump on this side of the crossing is no thicker than the resolution (else
+            // it is no film of the pair).
+            let toward = dent.normal.map(|n| if i == 0 { n } else { -n });
+            if crate::guard::pair_depth(ops, dent.faces, toward) >= zone {
+                continue;
+            }
+            let named = |p: &FaceId| warnings.iter().any(|w| w.entity == Entity::Face(*p));
+            let fresh: Vec<FaceId> = on.iter().copied().filter(|p| !named(p)).collect();
+            if fresh.is_empty() {
+                continue;
+            }
+            recorded.push((dent.faces, Place::Pieces(on)));
+            warnings.extend(fresh.into_iter().map(|p| Warning {
+                entity: Entity::Face(p),
+                kind: WarningKind::FeatureRemoved {
+                    how: Removal::Closed,
+                },
+            }));
+            m.draft.note_removed(Removed {
+                how: Removal::Closed,
+                area: dent.area,
+                bound: dent.area * zone,
+            });
+        }
     }
     // PF2786: each wall opened at a pinch ([`crate::mouth`]): the plane's pieces between its
     // mouth's edges the selection leaves out are named, and the result records their area
