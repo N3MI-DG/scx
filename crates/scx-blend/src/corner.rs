@@ -5483,6 +5483,7 @@ fn shares_support(all: &mut [Vec<BlendFace>], [a, b]: [At; 2]) -> Result<bool, C
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mitre(
     body: &Brep,
+    plan: &Plan,
     all: &mut [Vec<BlendFace>],
     v: VertexId,
     reach: f64,
@@ -5513,8 +5514,18 @@ pub(crate) fn mitre(
             Ok(!((xa - xb).length() <= reach))
         };
         if crate::turn::share_no_support(all, [a, b])? || apart()? {
-            return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop)
-                .map(|()| None);
+            return crate::turn::stepped_mitre(
+                body,
+                plan,
+                all,
+                v,
+                [a, b],
+                reach,
+                res,
+                budget,
+                stop,
+            )
+            .map(|()| None);
         }
         return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop, proofs);
     }
@@ -5553,7 +5564,7 @@ pub(crate) fn mitre(
                 proofs,
             );
         }
-        return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop)
+        return crate::turn::stepped_mitre(body, plan, all, v, [a, b], reach, res, budget, stop)
             .map(|()| None);
     }
     // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,

@@ -8,9 +8,7 @@
     clippy::panic
 )]
 
-use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, Size, TraceError, blend_with,
-};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
@@ -150,17 +148,14 @@ const F21_PICKS: [[f64; 3]; 3] = [
 /// and adds three faces (43 -> 46).
 const PIN_F21_REMOVED: f64 = 54.521_967_830;
 
-/// Row PF3165, F21 on scx's F20. The rounds of 128 and 130 meet across F20's rib (edge 134),
-/// whose faces are tangent at V89 but open to 6.2e-3 rad where the rounds' feet meet it: no
-/// one section holds both balls (1.1e-4 mm apart in the pin's plane), so the joint is not
-/// joined (`join_gap::feet_within`) and F21 refuses. The pin's Join on its own F20 is that
-/// approximation. Open: the true corner, a fourth face where the ball pivots over the convex
-/// rib (row PF3731), and the pin's `FilletXSideFace` turn (row PF3732).
-#[test]
-#[ignore = "PF3731: the ball pivoting over F20's rib between the rounds of 128 and 130"]
-fn f21_rounds_the_chamfers_inner_rim_as_the_pin() {
+/// F21 on F20, as built (row PF3781): its corners V88/V89 are turns whose rounds of 128 and
+/// 132 (130) share the elliptic support F47 and overlap past the convex rib (edge 134), so the
+/// truth is their crease, built by the stepped mitre: the rounds of 130 and 132 run on past
+/// each turn to a stall the plan settles there, and the round of 128 is cut by each at the
+/// seam marched from the rails' crossing on F47 (where the two rounds touch) to F20's chamfer
+/// face beside the rib.
+fn f21_built() -> (Brep, Brep) {
     let b = f20(&before_f20());
-    let before = vol(&b);
     let ask = BlendAsk {
         edges: F21_PICKS.iter().map(|p| edge_near(&b, *p)).collect(),
         size: Size::Radius(Length::from_mm(6.1)),
@@ -170,35 +165,67 @@ fn f21_rounds_the_chamfers_inner_rim_as_the_pin() {
         .unwrap_or_else(|e| panic!("{e} {e:?}"))
         .done
         .body;
-    let (f0, _, _) = counts(&b);
-    assert_eq!(counts(&body).0, f0 + 3);
-    let found = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
-    assert!(found.is_clean(), "{found:?}");
-    let removed = before - vol(&body);
-    assert!(
-        (removed - PIN_F21_REMOVED).abs() <= 1e-6 * PIN_F21_REMOVED,
-        "{removed}"
-    );
+    (b, body)
 }
 
-/// Row PF3165: F21 is refused, typed, not joined at V89 (the rib's faces open past the
-/// first-order angle where the rounds' feet meet it, `join_gap::feet_within`): with the joint
-/// read as a turn the march of edge 130 stalls past V89 (row PF3732), not the Join's
-/// `JoinUncrossed` it gave on a section no plane holds.
+/// Row PF3781: F21 builds its two corners as creases, three faces more (43 -> 46, the pin's
+/// count), removing 54.522350930 against the pin's 54.521967830: the pin joins each corner
+/// across one section, about 1e-4 mm off, where the crease follows both balls. Each
+/// crease lies on both rounds' own surfaces (their definitions, not their nets).
+/// Full finds nothing wrong and leaves three pairs undecided, all along the slowly parting
+/// joints of the round of 128: its creases with 130 and 132 (row PF3808: they part at 3.4e-3
+/// rad, read as smooth joints, and the marched seam's accuracy leaves no room in the
+/// allowance) and its joint with F20's chamfer face beside the rib (row PF3809: the rail's
+/// pcurve on that face is bounded at 9.83e-6 of the 1e-5 allowance). PF3808/PF3809 make this
+/// Full-clean.
 #[test]
-fn f21_is_refused_not_joined_across_the_opening_rib() {
-    let b = f20(&before_f20());
-    let ask = BlendAsk {
-        edges: F21_PICKS.iter().map(|p| edge_near(&b, *p)).collect(),
-        size: Size::Radius(Length::from_mm(6.1)),
-        section: Section::Circle,
-    };
-    match with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx)) {
-        Err(InsertError::Plan(PlanError::Trace {
-            cause: TraceError::Stalled { edge, .. },
-            ..
-        })) => assert_eq!(edge, EdgeId::from_raw(130)),
-        Err(e) => panic!("{e} {e:?}"),
-        Ok(_) => panic!("built"),
+fn f21_rounds_the_chamfers_inner_rim_with_creases() {
+    let (b, body) = f21_built();
+    let (f0, _, _) = counts(&b);
+    assert_eq!(counts(&body).0, f0 + 3);
+    let removed = vol(&b) - vol(&body);
+    assert!((removed - 54.522_350_930).abs() <= 1e-6, "{removed}");
+    assert!((removed - PIN_F21_REMOVED).abs() <= 1e-3, "{removed}");
+    let found = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    let pairs: Vec<(u32, u32)> = found
+        .undecided
+        .iter()
+        .map(|u| match u {
+            scx_check::Undecided::SsiRefused { a, b, .. } => (a.raw(), b.raw()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    // undecided until PF3809 (51, 54: the round of 128 on F20's chamfer face) and PF3808
+    // (54, 55 and 54, 56: its creases); any other pair, or any finding, fails
+    assert_eq!(pairs, [(51, 54), (54, 55), (54, 56)], "{found:?}");
+    // the creases: edges between the round of 128 and those of 130 and 132, both of whose
+    // surfaces hold every point within the resolution's zone
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let zone = body.resolution().zone().mm();
+    let mut creases = 0;
+    for e in body.edges() {
+        let faces: Vec<_> = e.fins().map(|f| f.face.raw()).collect();
+        if !(faces.contains(&54) && (faces.contains(&55) || faces.contains(&56))) {
+            continue;
+        }
+        creases += 1;
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            panic!("{:?}", e.id())
+        };
+        for k in 0..=32 {
+            let t = interval.min() + interval.length() * f64::from(k) / 32.0;
+            let p = curve.point(t);
+            for &f in &faces {
+                let s = body.face(scx_brep::FaceId::from_raw(f)).unwrap().surface();
+                let d = s
+                    .invert(p, None, None, &mut budget, &stop)
+                    .unwrap()
+                    .into_foot()
+                    .distance;
+                assert!(d <= zone, "edge {:?} face {f} at {t}: {d}", e.id());
+            }
+        }
     }
+    assert_eq!(creases, 2);
 }

@@ -2636,14 +2636,24 @@ fn plan_body(
                     // there onto the next link's face ([`onto_links`]), is settled by that
                     // roll-on's piece, marched from the crossing to the join on the face
                     // beyond ([`crate::trace::roll_on`]), which refuses by name where it does
-                    // not reach it
+                    // not reach it; row PF3781: one past a turn of two asked rounds (a vertex
+                    // of three edges, two of them asked, [`turn_of_two`]) is that run's run-on
+                    // past the turn, which the turn's solve cuts back at the rails' crossing
+                    // before the stall (F21's corners: the side rail on the shared support never
+                    // leaves it, the other's sections close on a limit point), so it is settled
+                    // as run out there
                     for end in 0..2 {
                         let rolls_on = rolled
                             .as_ref()
                             .is_some_and(|on| on.iter().any(|l| l.end() == end && l.smooth()));
+                        let turn_end = match ev.get(end) {
+                            Some(&v) => turn_of_two(body, v, run.edge(), &order)?,
+                            None => false,
+                        };
                         if let Some(stalled) = run.stall(end)
                             && !to_ends.iter().any(|(l, _)| l.end() == end)
                             && !rolls_on
+                            && !turn_end
                         {
                             return Err(PlanError::trace(ask, stalled));
                         }
@@ -3378,6 +3388,15 @@ pub(crate) fn open_at(body: &Brep, v: VertexId) -> bool {
         x.edges()
             .any(|e| e.fins().nth(1).is_none() && matches!(e.shape(), EdgeShape::Curve { .. }))
     })
+}
+
+/// Whether `v` is a turn of two asked rounds (row `PF3781`): a vertex of three edges, `e`
+/// and one other of `asked` among them.
+fn turn_of_two(body: &Brep, v: VertexId, e: EdgeId, asked: &[EdgeId]) -> Result<bool, PlanError> {
+    let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
+    let at: Vec<EdgeId> = vertex.edges().map(scx_brep::Edge::id).collect();
+    let others = at.iter().filter(|&&x| x != e && asked.contains(&x)).count();
+    Ok(at.len() == 3 && others == 1)
 }
 
 /// The edges at `v` besides the `blended` ones, each once. A collapsed edge (a pole of a
