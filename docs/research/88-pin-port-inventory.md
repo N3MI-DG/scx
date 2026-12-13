@@ -100889,3 +100889,225 @@ pin-shape: none. solidcore bugs: none.
   - The added work is one closed-form inversion per pole per edge on sphere faces where the chart walk
     finds no crossing. Per pole piece, it is one `near_form` and one certified gap.
 - retries: none. slow-downs: none. sampled: none new. pin-shape: none. solidcore bugs: none new.
+## PF3120 as built (12-06, round-pair-1): two rounds whose rails cross go to the crease trim up front
+
+**Report.** Two rounds asked together, #18563's part (the block cut by the sphere) drilled r 0.1 at (x, 15.6), its
+`x = 30` top edge rounded r and the drill's top rim 0.05, were refused `BandsCross` erratically: r 0.9 at x = 29 refused
+where r 1 built, r 1 at x = 28.9 refused where r 1.1 built.
+
+**Cause.** The round's rail on the top face is the line `x = 30 - r`. Where it runs through the drill (r 0.95 and 1 at 29)
+it leaves its face, the plan gets `Overflow::Leaves` and the crease trim (`crease::crease`, the body less both rounds'
+regions, the two single rounds' intersection, ruling PF2689) builds the pair. r 1.1 at 28.9 is not taken that way: its
+plan rolls, and the insert builds it with the rolled plan: the crossing the first pre-search found lies on a face the
+roll removes, which the insert's own meetings do not read (fix round, below: with that face left out it is no longer
+found and the case costs exactly main's). Where it only crosses the
+rim's rail, or is tangent to the drill (r 0.9 at 29, rail x = 29.1; r 1 at 28.9, rail x = 29), nothing overflows, the
+insert runs, and `touch::meetings` (the pin's `refuse_overlapping_bands`) refuses the crossing: `BandsCross`.
+
+**Pin, first.** Probe on the pin's `blend` (ba1011fe0d, release): every pair is `NoRoom` in both orders at y 15.6 and 15.3;
+each round alone builds (r 0.9 at 29: 59820.819610792532; r 1 at 29: 59819.534076637210; r 1 at 28.9:
+59819.534056977798; r 1.1 at 28.9: 59818.105323552780; the rim alone 59826.190379379877). docs/12
+`crossing-bands-refused-ridge-valid` already lists this refusal (row PF3011's entry); the new cases are the same bug.
+
+**Change.** For a plan of two or more chains, every one convex, constant radius, circular, along lines and circles (or
+NURBS proved lines: `crease::crease_shaped`, shared with `met_ends`), with every corner route built, `once_routed` now
+searches the rails' meetings before the insert (`insert::crossing_meetings`, the same `touch::meetings` call and
+past-ends closure as `touch_knots`). A crossing of two chains' rails on a face they share, short of free ends of both
+edges, hands the plan to the crease trim as `Overflow::Crosses { chain, other, face, at }`. Otherwise the result is kept
+on the `Insert` (`met`) and `touch_knots` takes it, so no search is made twice. Where the trim does not build (a Boolean
+it needs unsupported: two hole rims' tori, `bands_cross.rs`), the crossing is refused `BandsCross` at the fork (fix
+round below). Plans outside that shape are unchanged.
+
+**Results.** Truth: `both_rounds_volume` (the pin's #18563 closed form for the round, less the drill where the round
+has not taken it, less the rim's spandrel by Pappus, plus what both take, by polar midpoint quadrature). Full clean in
+both orders at y 15.6 and 15.3, within 1e-11 relative (about 3e-10 absolute):
+
+| case | main | branch | truth |
+|---|---|---|---|
+| r 0.9 at 29 | BandsCross | 59820.819237674747 | 59820.819237674550 |
+| r 1 at 29 | 59819.533745902016 | same | 59819.533745901674 |
+| r 1 at 28.9 | BandsCross | 59819.533683727255 | 59819.533683726993 |
+| r 1.1 at 28.9 | 59818.104989876098 | same | 59818.104989876025 |
+| r 0.85 at 29 (rails touch) | BandsCross | 59821.408765482491 | 59821.408765482440 |
+| r 1.1 at 29, rim first | BandsCross | 59818.105246362407 | 59818.105246362269 |
+
+The A∩B Boolean of the two single rounds agrees where it builds (2e-11; at r 0.85 it refuses `SsiPair Cylinder×Torus
+Unresolved`). r 1.1 at 29: rim first builds (main refused `BandsCross`, the round alone refuses `Consumed`);
+edge first, the trim refuses its end cap and the insert refuses `BandsCross` as on main: an order dependence for row
+PF3121, not asserted.
+
+The roof of #21345 (`roof_cap.rs`, four slope edges converging on a cap 4 wide) at R3 and R4, past `w L / 57` where
+the top rails cross before the cap: main refused `TooLarge` naming that size (the pin refuses `BandsOverlap`); the
+branch builds Full clean at the test's mitred closed form (561.924077 and 1003.164795 taken, to 5e-8). The mitre at
+`x = 0` is the union of the rounds' regions: past it every point is nearer the other slope, whose round takes more.
+
+**Census** (branch vs base, the count files blessed on the branch): `fillets_corpus_progress`, `pin_tests_fillets_progress`,
+`bt_fillets_progress`, `blend_replay_progress`, `rig_corpus_progress`: one line moved, `pt-51030db325ff29be#0` (the
+roof above at R3) refused -> built; 0 built -> refused, 0 clean -> unclean. scx-blend's suite passes whole.
+
+**Costs** (op-only instructions:u, best of 3, one call per process, the run that blends minus the run that only builds
+the part; scx release with debug assertions off; the pin's probe release ba1011fe0d, its count includes the probe's
+volume and validity check):
+
+| case (drill x, r), order | main | branch | pin |
+|---|---|---|---|
+| 29, 0.9, er / re | 321M / 318M (BandsCross) | 1352M / 1321M (builds) | 874M (NoRoom); round alone 3745M |
+| 29, 1, er / re | 1393M / 1114M | 1393M / 1114M | 1971M (NoRoom); round alone 4163M |
+| 28.9, 1, er / re | 320M / 315M (BandsCross) | 1368M / 2057M (builds) | 563M (NoRoom); round alone 7866M |
+| 28.9, 1.1, er / re | 1406M / 1126M | 2092M / 1902M | 565M (NoRoom); round alone 5101M |
+| 29, 1.1, er / re | 322M / 316M (BandsCross) | 1377M (BandsCross) / 2877M (builds) | not measured |
+| 29, 0.85, er / re | 229M / 225M (BandsCross) | 500M / 491M (builds) | not measured |
+
+(Superseded by the fix round below.) One slow-down: r 1.1 at 28.9 built on main by the insert with the rolled plan
+(the rail through the drill) and is now taken by the crease trim, which finds the crossing first: +49% (er) and +69% (re), same volume to 1e-11. Skipping
+the search when the plan rolls kept that case at main's cost but sent r 0.9 er to a refused first pass and a second
+(2087M): not kept. Filed as an SD row (number from the coordinator). r 1.1 at 29 edge first pays the failed trim
+(1377M against main's 322M) before the same refusal. The new builds cost what the crease trim costs, about the pin's
+round alone or less.
+
+**Tests** (`crates/scx-blend/tests/bands_past_end.rs`): `a_rim_whose_rail_crosses_a_rounds_rail_builds_whether_or_not_the_rail_runs_through_the_drill`
+(both sides of both flips, both orders, two drill places), `a_rim_whose_rail_touches_a_rounds_rail_builds_both_rounds`,
+`a_rim_first_with_a_round_tangent_to_its_drill_builds_at_both_rounds_volume`. `mitred_sphere_block_volume`
+(`pin_move_pm1_3cbd.rs`) is now `pub(crate)` for the truth. None removed.
+
+retries: none (the route is chosen before the insert). slow-downs: see costs. sampled: none. pin-shape: none.
+solidcore bugs: `crossing-bands-refused-ridge-valid` (existing entry; the pin refuses these pairs `NoRoom`).
+
+### PF3120 fix round (12-13, round-pair-2): the insert's own supports, the refusal at the fork
+
+Review rp-review-1 (FIX F1-F4).
+
+**F1, the pre-search sees what the insert sees.** `crossing_meetings` read every support from the input body, while
+`touch_knots` reads them from the draft after `OverflowPlan::clear` has removed each face a roll with no open end rolled
+off (`touch::judge` skips a crossing on a support with no surface). On a rolled plan the pre-search could therefore find
+a crossing the insert never sees: r 1.1 at 28.9 went to the trim (+49-69%), and where the trim refused, the reused
+crossing would have refused `BandsCross` a plan main built. `crossing_meetings` now takes the plan's rolls and gives
+`touch::meetings` no surface for the faces `clear` removes (`OverflowPlan::removes_face`, the same `Roll::removes_off`
+test `clear` now uses), so the two searches read the same supports and answer alike (no other draft edit before
+`touch_knots` changes a surface: `drop_short_seams` and the slivers only take edges out of loops, `whole_spokes` writes
+no face). r 1.1 at 28.9 is back on main's route at main's cost in both orders (1423M / 1134M, equal to main on the same
+host), so PF3682/SD426's case is closed. No rolled plan whose trim refuses and that main built could be made from these
+parts; the equivalence above is the guard.
+
+**F2, the refusal at the fork.** A trim that does not build (other than `Stopped`/`Exhausted`, passed on) now returns
+the crossing's refusal directly, `insert::bands_cross`, the `BandsCross` (with `near_ends`) that `touch_knots` builds
+from the same crossing, now one shared function. The insert is not entered; `bands_fit` and `crossing_in_turns` read the
+refusal as before. A step between the fork and `touch_knots` that refused first on main (a run-out check, a roll's
+clear) would now be named `BandsCross` instead; none of the census cases does.
+
+**F3, costs** (op-only instructions:u, best of 3, one call per process, the run that blends minus the run that only
+builds the part; scx release with debug assertions off, main and branch on one host; the pin's probe release
+ba1011fe0d, its count includes the probe's volume and validity check):
+
+| case, order | main | branch | pin |
+|---|---|---|---|
+| bands_past_end r 1.1 at 28.9, er / re | 1423M / 1134M (builds) | 1423M / 1134M (builds) | 565M (NoRoom) |
+| r 1.1 at 29, er | 334M (BandsCross) | 819M (BandsCross: the trim's cap refuses first) | 588M (NoRoom) |
+| r 1.1 at 29, re | 328M (BandsCross) | 2152M (builds) | 588M (NoRoom) |
+| r 0.9 at 29, er / re | 333M / 329M (BandsCross) | 1371M / 1339M (builds) | 874M (NoRoom) |
+| r 1 at 28.9, er / re | 332M / 326M (BandsCross) | 1386M / 1353M (builds) | 563M (NoRoom) |
+| r 0.9 at (29, 14.5), er / re | 333M / 328M (BandsCross) | 1356M / 1324M (builds) | 496M (NoRoom) |
+| bands_cross two hole rims r 2, 9.5 apart | 347M (TooLarge 1.75) | 3347M (TooLarge 1.75) | 8332M (TooLarge, BandsOverlap) |
+| the same, 9.99 apart | 349M (TooLarge 1.995) | 4406M (TooLarge 1.995) | 380M (NoRoom) |
+
+Refused cases over main, declared with a `// perf:` comment at the fork: r 1.1 at 29 edge first 2.45x (the trim's cap
+refuses), the tori 9.6x and 12.6x (the trim's Boolean refuses `SsiPair Torus x Torus Unresolved`). No exact early test
+was found in a short try: the cap and the Boolean are what decide. For the SD row (PF3682/SD426 retargeted, or a new
+one, the coordinator's call).
+
+**F4.** The Cause paragraph above no longer says r 1.1 at 28.9 reached the trim through `Overflow::Leaves`.
+
+**Test** (`bands_past_end.rs`): `a_rim_whose_rail_crosses_a_rounds_rail_near_its_edges_free_end_builds_both_rounds`,
+the drill at (29, 14.5) inside the edge's run, the crossing's feet within its distance of the edge's free end (near,
+not past; the rim has none): built Full clean in both orders at `both_rounds_volume`. None removed.
+
+retries: none (the trim's failure is a decided refusal at the fork, not a fallback to the insert). slow-downs: the
+refused cases in the table. sampled: none. pin-shape: none. solidcore bugs: `crossing-bands-refused-ridge-valid`
+(existing entry).
+## PF3668 as built (12-06)
+
+- **The gap.** An edge a face uses twice is a seam only where its two pcurves lie a whole
+  period apart. PF3648's wrong body (main 8935fdc397: shaft r 10 h 40 less the box
+  `[-3,-11,10]..[13,11,30]`, its pocket floor at x = -3 deleted; a "Solid" of `2000 pi`)
+  held its side face as two bands joined along one line edge used twice with the same
+  pcurve (u = 38.0129 both ways), and Full called it clean: the radial pass reads a
+  same-surface, opposite-sense pair as a seam (`opposed`), and the Euler count is even.
+- **The check.** `scx_check::Finding::Slit { face, edge, offset }` (`crates/scx-check/src/slits.rs`),
+  under `Scope::Full` and `Scope::Feature` (not Import or Stitched). For each face, each edge it
+  uses twice: the two pcurves are enclosed at the edge's middle and their uv offset taken
+  along each direction. A direction's wrap is its period, the width of a domain with two ends
+  (a closed NURBS net not marked periodic), or unbounded. The pair is a slit where the offset
+  is certified under half the wrap along both directions. A seam's offset is a period along
+  one direction and is never a finding; an offset neither near zero nor near a period is a
+  use off its edge, which the gaps own (`PcurveOffEdge`). Exact up to the enclosure's rounding,
+  read from the edge's own record (no search, no allowance). Not in the pin.
+- **Truth.** A slit is a face lying on both sides of one of its edges: not the closure of its
+  interior, so no valid solid holds one. The recorded PF3648 body (truth: the round shaft or a
+  refusal; main now refuses) is the found case.
+- **Tests** (`crates/scx-check/tests/slits.rs`): `the_pocket_floor_bodys_slit_is_found` (the
+  PF3648 body recorded from 8935fdc397, `tests/data/pf3648_pocket_floor_slit.scxr`: its side
+  face uses three edges twice, the two bands' seams and the slit; exactly the slit is found,
+  offset zero, and nothing else under Full and Feature); `a_spur_into_a_plane_face_is_a_slit`
+  (a plane face with a spur from its corner: found; without it: clean; Import does not ask);
+  `seams_are_not_slits` (cylinder, tilted cylinder, cone, cone to an apex, sphere, torus and
+  their closed NURBS twins but the apex cone's: Full and Feature clean). None removed.
+- **Contacts are not slits.** Where a body touches itself along a line (an edge of four fins
+  or more: a cylinder lying on a cone's ruling, cylinders touching along a line), a face that
+  runs on across the line uses its edge twice with one pcurve, the other face's fins between
+  the two. That is a contact the radial pass orders, so only an edge every use of which is the
+  face's own is asked. The first CI run, without that, failed six scx-boolean line-contact
+  tests and 30 booleans pin cases on it; with it they pass.
+- **Census.** Full over the difftest suites (every result checked through `checks.rs`), the rig
+  and the scx-check tests, on the branch's CI run. One real slit found: the rig's
+  `surfaces/cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring` #1 stitch, whose plane
+  ring keeps its stitched cut as an edge used twice with one pcurve (the pin builds the same;
+  truth has no edge there): solidcore bug `stitch-own-cut-left-as-slit`, row PF3689 (P), rig
+  row now `check-fails #1 stitch Slit PF3689` (was `built rig`).
+- **Costs** (instructions:u, Full on the PF3327 F24 result body, 46 faces, test profile
+  (optimized, debug assertions on), one pinned core, best of 3, the body's read included on
+  both sides, about 0.29G): main 268e33789a 143.267G -> branch
+  143.273G (+6M, +0.004%) with the first form; with the contact rule (final), a second round
+  of three each: main 143.306G -> branch 143.296G (-10M). Both inside the 40M spread of the
+  runs: no measurable change. The pass walks each face's uses
+  once and encloses two pcurve points per edge used twice. The pin has no counterpart (no
+  slit test), so no pin figure.
+- **retries:** none. A non-finite enclosure counts as no slit (the gaps list the edge as
+  `NotFinite`). **slow-downs:** the per-face walk above, within noise on F24. **sampled:** none.
+  **pin-shape:** none. **solidcore bugs:** `stitch-own-cut-left-as-slit` (above).
+## PF3546 as built (12-06, area-lying-wall-2): a curved lying piece's wall at the face's rim bounded by its certified distance
+
+- Ruling: Brett's 12-12 sub-resolution rule (thinner than the resolution is removed with a warning, never refused). `guard::thin_at_contacts` bounds a lying piece's wall along it by its leans (`line_spread`), which bound straight pieces only. On an arc `more` was infinite, `Along::bound` was infinite, and `mid_wall` refused `ThinnerThanResolution`. `pinched_corner` had the same gap: its depth adds `line_spread`, infinite on an arc, so it refused at its `Some((faces, _))` arm.
+- What it does: `guard::lying_cap` gives a certified bound on the wall's depth all along a lying piece, where the pinch route (PF3319) can build it. At a point of the piece the depth is `|s|` (the offset between the two surfaces' feet) plus their rounding; the feet lie within the point's distance from each surface, so `|s|` is at most the edge's record plus the piece's distance from the other face's surface. That distance is bounded by the piece's one-sided distance from a rim edge of the face (`scx_surface::curve_curve_gap`) plus that edge's record (a rim edge's points lie on the face's surface within its record), asked only of rim edges whose box comes within the allowance of the piece's ends and middle (an edge farther than that from one of them is farther from the piece somewhere, so its one-sided gap cannot be under the allowance); for a piece stage 4 proved running along a boundary edge (`along`), also by its `curve_surface_gap`. The rounding is read at the far corner of the edge's box. It runs only where the code would otherwise refuse: in the along loop for a curved lying piece whose middle reads the wall, and in `pinched_corner` when `line_spread` is infinite. A bound under the zone takes the existing PF3319 pinch route: pieces named `FeatureRemoved` (opened), the result records area x zone.
+- Why only at the rim (the gate; lying-wall-1's first version, aa446f36, bounded every curved piece by its surface gap and failed three suites main passes): the pinch builds the edge closed onto the face, an edge of four fins, which is the body only where the wall ends at the piece, the sliver between the edge and the face's own rim. A piece inside the face away from its boundary stands a wall that runs on past it, and the pinch cannot build it:
+  - `counterbore_off_axis` o = 6e-6, seams 75..285 (and 8e-6..2e-5): the bore's bottom rim (and the plate's top hole rim) lies within the zone of the other wall over a window only (surface-gap bound 7.55e-6 over the piece, true depth `o (1 + cos)`), and the walls stand up to 1.2e-5 apart beyond it. Bounded by the surface gap the pinch built Full-unclean bodies (`FacesCross` 9/18, volume off by up to 8e-6). The rim route is not proved under the zone there (the rims of the hole's wall are 1 mm away): refused `ThinnerThanResolution` as on main.
+  - `tilted_bore` (a, w) = (8e-6, 0), (8e-6, 2e-6), (1.5e-5, 0): the floor rim lies within 4e-6..8e-6 of the hole's wall between the crossings, but the crescent above it grows past the zone (to `1.5 a + w`); the pinch gave `NonManifold`. (3e-5, 7.5e-6): the pinch built an 11-face body the test (and Brett's ruling (b), (c)) refuses. All four refused `ThinnerThanResolution` again, as on main.
+  - The rod's pieces lie at the thread wall's start rim (or the rod's rim), 1e-9 off: proved within the zone of the rim (9.7e-9 for the piece just past the thread wall's seam, `along` pieces by their surface gap, 1.01e-9).
+- Rod matrix (both frames, SEAMS 0/1, dx `-1e-9`, `-1e-10`, `-1e-11`, 4 ops; 48 rows), main vs branch, same host and build, run on a99dade027 and again after the rebase on ae71f7ea91 (same outcome on both): 44 rows identical line for line (answers, findings, volumes, records). 4 refused -> built: plain and turned SEAMS[0] dx `-1e-9` rt and tr, each Full clean at the moved quadrature volume (dv 1.16e-10), the wall recorded (opened, area 7.73 plain / 11.21 turned) and named `FeatureRemoved`. 0 built -> refused, 0 clean -> unclean (by construction too: `lying_cap` runs only where main refuses). The pin builds plain rt and tr (its probe has no turned frame). The turned SEAMS[0] dx `-1e-10` rows are main's answers, unchanged (on a99dade027 3 Full-unclean `CurveShape` and tr `ThinnerThanResolution`; on ae71f7ea91, after main's PF3575 work, `Unsupported(Nurbs, AfterFoot)` for all 4).
+- PF3514 (SEAMS[1], dx `-1e-9`, `SsiPair Unresolved`) is out of scope: the rim stretch's march exits `Uncertified` about 3e-5 from the rims' other touch (PF3008 family); lying-wall-1's trace stands.
+- Tests: `rod_into_thread::a_rod_moved_back_a_nanometre_leaves_its_lying_walls_out` covers both frames, rt and tr, dx `-1e-9`: built, Full clean, at volume, `FeatureRemoved` opened named, an opened record with bound <= area x zone (fails on main with the refusals). The gate is held by the existing `tilted_bore::*` (3) and `counterbore_off_axis::*` (2), green. None removed. No pin function is mapped (the guard is scx's), so no ledger keys move.
+- Cost (instructions:u, op only, best of 3, one P-core, test profile without debug assertions; main a99dade027 vs the branch on it, same host and build):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | rod plain SEAMS[0] dx -1e-9 rt | 7.83G refused | 8.09G built | 6.15G |
+  | rod plain SEAMS[0] dx -1e-9 tr | 8.20G refused | 9.02G built | 3.50G |
+  | rod plain SEAMS[0] dx -1e-10 rt (built on both) | 7.32G | 7.32G | - |
+  | rod plain SEAMS[0] dx -1e-10 tr (built on both) | 7.42G | 7.42G | - |
+  | rod turned SEAMS[0] dx -1e-9 rt | refused | 16.72G built | (no turned frame) |
+  | rod turned SEAMS[0] dx -1e-9 tr | refused | 17.58G built | (no turned frame) |
+  | tilted_bore (8e-6, 0), refused | 56.76M | 56.76M (+2.9k) | - |
+  | tilted_bore (3e-5, 7.5e-6), refused | 33.46M | 33.47M (+4.3k) | - |
+  | counterbore 6e-6 psi 75, refused | 72.39M | 72.39M (+3.3k) | - |
+  | counterbore 6e-6 psi 90, refused | 54.10M | 54.10M (+3.5k) | - |
+
+  The box gate keeps the refused cases flat: without any gate the rim search cost them +2.7% to +12% (curve-curve gaps against far rims), and a gate on the whole edge's box +0.4% to +2.6%. Rows that do not reach `lying_cap` are unchanged (dx -1e-10 above). The four moved rows now finish the op past main's refusal (+0.26G rt, +0.82G tr plain): the build they were refused. The rod at this size costs scx 1.2x to 2.6x the pin on main already (the -1e-10 rows, built on both); that gap is not from this change and is suggested as an SD row, not held.
+- retries: none. slow-downs: per curved lying piece whose wall would otherwise be refused, one curve-surface gap where it runs along a boundary edge and one curve-curve gap per rim edge until one is under the allowance (`// perf:` at `lying_cap`); on refused cases the added work is measured above. sampled: none (certified closed forms and enclosures only). solidcore bugs: none. pin-shape: none.
+
+### PF3546 fix round (lw-review-1, area-lying-wall-2)
+
+- FIX 1 (the rim gate was a size test): with the pilot hole stepped at the counterbore's floor (radius 1.4 or 1.49 below, the step at 1.5 or `3e-6` either side), the floor's rim lies within the zone of the hole's upper wall's bottom rim, so `lying_cap` bounded the tilted (8e-6, 0) and (1.5e-5, 0) pieces under the zone (4.0e-6, 7.5e-6) and the pinch failed `Unsupported(NonManifold)` where main refuses `ThinnerThanResolution`. The crescent there stands on the plate under the step: the wall does not end at the piece. `guard::wall_ends` now proves it does before a rim edge's gap is asked: the two faces within the smooth angle of each other at the piece's middle, and the place past both rims not solid. Past its rim each operand's face runs on into its material where its edge is concave and out of it where convex (`w . m` against minus/plus the sine of the smooth angle, `w` the face's normal across the edge's run in its use, `m` the edge's other face's inward normal, read from the faces' own normals at the feet so a procedural screw wall reads as a closed form; `scx_bodyq::convex_at_param` gives the same answers on the stepped plates but refuses the thread's procedural wall `Unsupported(Nurbs)`). The union of the two cells is judged by the Boolean's rule. Not proved: refused, as on main. A route decided from the geometry before any build; nothing is re-run after a failure. Read at the piece's middle and the rim's nearest point to it, as `pinched_corner` reads its convexity.
+- FIX 2: an edge the face uses twice (its seam) is no rim: left out of the rim loop and of the `along` surface-gap arm (the rod's trace asked its seam, 2.8e-5, never the minimum; no case moves).
+- Census, one host, same build (debug test profile), main 6c0bb40139 guard vs branch: rod matrix 48 rows, 44 identical, the 4 PF3546 rows (plain and turned SEAMS[0] dx `-1e-9` rt, tr) still built Full clean at the moved volume with the same records; the four stepped plates x (6 tilted + 9 counterbore) = 60 rows identical to main (tilted (8e-6, 0) and (1.5e-5, 0) refuse `ThinnerThanResolution`; counterbore o 2e-6 on the `+-3e-6` plates stays main's `Defect(Build)`, PF3680). 0 built -> refused, 0 clean -> unclean.
+- Test: `tilted_bore::a_tilted_bore_over_a_stepped_hole_whose_crescent_is_thinner_at_the_floor_is_refused` (4 plates x 2 tilts, `ThinnerThanResolution`; fails on the first fix-round-less branch with `NonManifold`). None removed.
+- Cost (instructions:u, op only, best of 3, one core, debug test profile; main guard vs branch, same build): stepped tilted refused, main -> branch: step1.4 8e-6 185.456M -> 185.477M (+21k), 1.5e-5 308.180M -> 308.201M (+21k); step1.49 260.638M -> 260.662M (+24k), 360.325M -> 360.343M (+18k); step +3e-6 193.037M -> 193.058M (+21k), 332.862M -> 332.884M (+22k); step -3e-6 350.911M -> 350.932M (+21k), 280.555M -> 280.576M (+21k): all under 0.013% (the reading of one rim edge before its gap is skipped; asking the gap first cost +0.06-0.12%). Rod plain SEAMS[0] dx -1e-9 vs the first PF3546 tip: rt 8.6520G -> 8.6534G (+1.4M, +0.017%), tr 9.6294G -> 9.6357G (+6.3M, +0.065%), from `wall_ends` per rim edge asked. Pin (release probe, earlier figures): rt 6.15G, tr 3.50G; scx's rod cost relative to the pin is main's and unchanged here.
+- retries: none (the `unwrap_or(false)` on `wall_ends` is "not proved, refused", no second attempt). slow-downs: the rod figures above; refused cases +18k to +24k. sampled: none. pin-shape: none. solidcore bugs: none.

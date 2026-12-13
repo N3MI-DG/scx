@@ -153,8 +153,11 @@ fn rounded(body: &Brep, edges: &[EdgeId], r: f64) -> Result<Brep, scx_blend::Ins
 /// (`BandsOverlap`): 0.0061957732 on the issue's cap 2w = 0.0158 wide, 1.59663 on a cap 4
 /// wide. scx builds them mitred at x = 0, each round cut by the cap or the mitre, to the
 /// closed form [`mitred`], as at the apex of the pentagon (w = 0), where the pin builds 2 to
-/// 37100.642. On the wide cap scx refuses a size past `w L / 57`, where the top rail's end
-/// on the cap reaches the mitre, naming that size, which builds.
+/// 37100.642. On the wide cap past `w L / 57` the top rails cross before the cap (row
+/// `PF3120`): the crease trim takes the four rounds' regions from the body, which is the same
+/// mitred body (each point beyond the mitre is nearer the other slope, whose round takes
+/// more there), Full clean at R3 and R4. Before the row scx refused it (`TooLarge`, naming
+/// `w L / 57`).
 #[test]
 fn rounds_converging_onto_a_narrow_cap_build_mitred() {
     let thin = 45.0 * 0.01 / 57.01;
@@ -182,13 +185,15 @@ fn rounds_converging_onto_a_narrow_cap_build_mitred() {
     let v = vol(&rounded(&apex, &edges, 2.0).unwrap());
     assert!((v - 37_100.642).abs() < 1e-3, "{v}");
     let (wide, edges) = roof(2.0);
-    let limit = 2.0 * slope(2.0) / 57.0;
-    match rounded(&wide, &edges, 3.0) {
-        Err(scx_blend::InsertError::TooLarge { fits, .. }) => {
-            assert!((fits - limit).abs() < 1e-6, "{fits} vs {limit}");
-            let made = rounded(&wide, &edges, fits).unwrap();
-            assert_eq!(class(&made), Class::Solid);
-        }
-        other => panic!("w 2 r 3: {other:?}"),
+    let before = vol(&wide);
+    for r in [3.0, 4.0] {
+        let made = rounded(&wide, &edges, r).unwrap_or_else(|e| panic!("w 2 r {r}: {e:?}"));
+        let full = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+        assert!(full.is_clean(), "w 2 r {r}: {full:?}");
+        let (took, want) = (before - vol(&made), mitred(2.0, r));
+        assert!(
+            (took - want).abs() < 1e-6,
+            "w 2 r {r}: took {took}, want {want}"
+        );
     }
 }
