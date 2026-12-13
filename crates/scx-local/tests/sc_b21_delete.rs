@@ -391,9 +391,58 @@ fn a_flat_on_a_shaft_deleted_gives_the_round_shaft() {
 /// `deleting_a_flat_past_the_axis_gives_the_round_shaft` (kernel `delete_face.rs`): the flat
 /// at x = -3, past the axis, deleted: the cylinder grows back round more than half a turn.
 #[test]
-#[ignore = "PF3099: the flat past the axis is refused, GapDoesNotClose NoMeet"]
 fn a_flat_past_the_axis_deleted_gives_the_round_shaft() {
     round_shaft_back("flat at -3", &flatted_shaft(-3.0, 11.0), -3.0);
+}
+
+/// PF3099's class: flats ever further past the axis, to a sliver of the shaft left at
+/// x = -9.99; each deleted, the cylinder grows back round its whole turn but the sliver's.
+#[test]
+fn flats_further_past_the_axis_deleted_give_the_round_shaft() {
+    for x in [-1.0, -5.0, -9.99] {
+        round_shaft_back(&format!("flat at {x}"), &flatted_shaft(x, 11.0), x);
+    }
+}
+
+/// PF3099's guard: a slot across the shaft's top (y from -1 to 1, z from 30), its wall at
+/// y = -1 deleted. The shaft's side would have to run round the far side through the other
+/// wall's rulings, so the side does not close round over the gap (the pin's `wraps_loops`)
+/// and the delete is refused, as the pin refuses it.
+#[test]
+fn a_slot_wall_across_a_shaft_stays_refused() {
+    let slotted = minus(
+        &cylinder([0.0; 3], [0.0, 0.0, 1.0], 10.0, 40.0),
+        &block([-11.0, -1.0, 30.0], [11.0, 1.0, 41.0]),
+    );
+    let wall = on_plane(&slotted, [0.0, 1.0, 0.0], -1.0);
+    assert_eq!(wall.len(), 1, "{wall:?}");
+    let e = refused("slot wall", &slotted, &wall);
+    assert!(
+        matches!(e, LocalError::Refused(_) | LocalError::Unsupported(_)),
+        "{e:?}"
+    );
+}
+
+/// PF3099's cone analogue (the pin's `delete_faces` builds both): a frustum, radius 10 at
+/// z = 0 to 6 at z = 40, flatted at x = 5 (short of the axis) and at x = -3 (past it), each
+/// flat deleted: the frustum back, `pi 40 (10^2 + 10 6 + 6^2) / 3`, its area the side
+/// `pi (10 + 6) sqrt(4^2 + 40^2)` and the caps `pi (10^2 + 6^2)`, three faces.
+#[test]
+fn a_flat_on_a_frustum_deleted_gives_the_round_frustum() {
+    let frustum = turned(&[[0.0, 0.0], [10.0, 0.0], [6.0, 40.0], [0.0, 40.0]]);
+    for x in [5.0, -3.0] {
+        let what = format!("frustum flat at {x}");
+        let flatted = minus(&frustum, &block([x, -11.0, -1.0], [13.0, 11.0, 41.0]));
+        let flat = on_plane(&flatted, [1.0, 0.0, 0.0], x);
+        assert_eq!(flat.len(), 1, "{what}: {flat:?}");
+        let back = healed(&what, &flatted, &flat, PI * 40.0 * 196.0 / 3.0);
+        close(
+            &what,
+            total_area(&back),
+            PI * (16.0 * (16.0f64 + 1600.0).sqrt() + 136.0),
+        );
+        assert_eq!(back.faces().len(), 3, "{what}");
+    }
 }
 
 /// `deleting_a_flat_away_from_the_seam_gives_the_round_shaft` (kernel `delete_face.rs`): the
@@ -668,4 +717,40 @@ fn a_box_top_replaced_by_a_plane_just_above_moves_to_it() {
     close("replaced top", vol(&done.body), 6012.0);
     sound("replaced top", &done.body);
     assert_eq!(class(&done.body), Class::Solid);
+}
+
+/// PF3648: a pocket across a shaft (the box `x0 <= x`, `z0 <= z <= z1`), its floor at
+/// `x = x0` deleted. The shaft's side meets the gap along both of its rulings, but the
+/// pocket's end walls stand inside the solid, so the side neither closes round over the gap
+/// nor fuses the short way, round the strip it keeps past the floor (main laid the walls over
+/// that strip and dropped it: a clean "Solid" of `2000 pi`). Refused, as the pin refuses
+/// every one (`healing this selection requires planar neighbours`); the pocketed shaft is
+/// left whole.
+#[test]
+fn a_pocket_floor_on_a_shaft_is_refused_not_its_strip_dropped() {
+    for (x0, z0, z1) in [
+        (-3.0, 10.0, 30.0),
+        (-1.0, 10.0, 30.0),
+        (-5.0, 10.0, 30.0),
+        (3.0, 10.0, 30.0),
+        (8.0, 10.0, 30.0),
+        (-3.0, 10.0, 41.0),
+        (-3.0, -1.0, 30.0),
+    ] {
+        let what = format!("pocket floor at x = {x0}, z {z0}..{z1}");
+        let pocketed = minus(
+            &cylinder([0.0; 3], [0.0, 0.0, 1.0], 10.0, 40.0),
+            &block([x0, -11.0, z0], [13.0, 11.0, z1]),
+        );
+        let floor = on_plane(&pocketed, [1.0, 0.0, 0.0], x0);
+        assert_eq!(floor.len(), 1, "{what}: {floor:?}");
+        let e = refused(&what, &pocketed, &floor);
+        assert!(
+            matches!(
+                e,
+                LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose { .. }))
+            ),
+            "{what}: {e:?}"
+        );
+    }
 }

@@ -3,9 +3,11 @@
 //! makes a sheet into a solid of one thickness.
 //!
 //! **Built:** a connected, orientable sheet of any number of faces on any surface
-//! `offset_surfaces` offsets. The faces' natural normals are made one side ("up") by
-//! turning each face to agree with its neighbour across every edge two faces share; `Out`
-//! is up as the lowest face's natural normal reads it. The solid is the sheet swept along
+//! `offset_surfaces` offsets, whose faces face one way: neighbours run along every edge they
+//! share in opposite senses, so the faces' natural normals are one side ("up"), which `Out`
+//! names. A sheet whose faces face different ways is refused, naming two of them
+//! ([`SheetWhy::FacingApart`], the pin's `thicken`, row `PF3086`): a one-way growth honours
+//! only one of their sides. The solid is the sheet swept along
 //! up between two heights, built as two layers and the walls between them:
 //!
 //! - each layer's faces are the sheet's faces offset (in closed form for the analytic
@@ -79,8 +81,8 @@ use crate::stations::{Far, sampled_record, station_meet};
 use crate::surface::{clamped, fold_on, offset_over};
 use crate::sweep;
 
-/// Which way, and how far, a sheet is thickened: along its up side (`Out`: the lowest
-/// face's natural normal, the other faces turned to agree), against it (`In`), or both.
+/// Which way, and how far, a sheet is thickened: along its up side (`Out`: the faces'
+/// natural normals, which face one way), against it (`In`), or both.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Thicken {
     /// The solid on the natural normal's side of the sheet, this thick.
@@ -263,7 +265,7 @@ pub fn thicken(
             .filter(|(_, pair)| pair.iter().any(|f| group.contains(f)))
             .map(|(&e, _)| e)
             .collect();
-        swept_owed.extend(read.sweep(
+        swept_owed.extend(Read::sweep(
             sheet_body,
             group,
             [lo, hi],
@@ -278,11 +280,9 @@ pub fn thicken(
     // the collapse is the refusal.
     let mut layer = |d: f64, budget: &mut Budget| match read.layer(sheet_body, d, budget, stop) {
         Ok(l) => Ok(Moved::Layer(l)),
-        Err(e @ OffsetError::Faces(_)) => {
-            crate::thick_section::revolved(sheet_body, &read.sigma, [lo, hi], cx)
-                .map(|done| Moved::Whole(Box::new(done)))
-                .ok_or(e)
-        }
+        Err(e @ OffsetError::Faces(_)) => crate::thick_section::revolved(sheet_body, [lo, hi], cx)
+            .map(|done| Moved::Whole(Box::new(done)))
+            .ok_or(e),
         Err(e) => Err(e),
     };
     let kept_layer = if kept == 0.0 {
@@ -443,8 +443,6 @@ impl Chain {
 /// What the thicken reads off the sheet, the same for every layer.
 struct Read {
     faces: Vec<FaceId>,
-    /// `+1` where the face's natural normal is up, `-1` where it is down.
-    sigma: BTreeMap<FaceId, f64>,
     /// The up direction at each vertex on each face round it.
     ups: BTreeMap<VertexId, Vec<(FaceId, Vec3)>>,
     kinds: BTreeMap<EdgeId, Kind>,
@@ -474,10 +472,6 @@ struct Layer {
     /// The record of each crease image traced and taken by the pin's sampled span test
     /// ([`traced_meet`]), for its edge.
     records: BTreeMap<EdgeId, Arc<Recorded>>,
-}
-
-fn sigma_of(sigma: &BTreeMap<FaceId, f64>, f: FaceId) -> Result<f64, OffsetError> {
-    sigma.get(&f).copied().ok_or_else(defect)
 }
 
 /// The natural normal of `s` at its point nearest `p`.
@@ -546,7 +540,7 @@ fn spline_groups(body: &Brep) -> Vec<Vec<FaceId>> {
 impl Read {
     fn of(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Self, OffsetError> {
         let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
-        let sigma = orient(body, &faces)?;
+        one_way(body, &faces)?;
         let single_plane = faces.len() == 1
             && body
                 .faces()
@@ -564,7 +558,7 @@ impl Read {
                     }
                     let face = body.face(fin.face).ok_or_else(defect)?;
                     let n = normal_at(face.surface(), v.point(), budget, stop)?;
-                    round.push((fin.face, n * sigma_of(&sigma, fin.face)?));
+                    round.push((fin.face, n));
                 }
             }
             ups.insert(v.id(), round);
@@ -602,13 +596,12 @@ impl Read {
                             body.face(a.face).ok_or_else(defect)?,
                             body.face(b.face).ok_or_else(defect)?,
                         );
-                        let (sa, sb) = (sigma_of(&sigma, a.face)?, sigma_of(&sigma, b.face)?);
                         let mut agree = [false; 3];
                         for (k, at) in agree.iter_mut().enumerate() {
                             let t = interval.min() + interval.length() * k as f64 / 2.0;
                             let p = curve.point(t);
-                            let na = normal_at(fa.surface(), p, budget, stop)? * sa;
-                            let nb = normal_at(fb.surface(), p, budget, stop)? * sb;
+                            let na = normal_at(fa.surface(), p, budget, stop)?;
+                            let nb = normal_at(fb.surface(), p, budget, stop)?;
                             *at = same_dir(na, nb);
                         }
                         match agree {
@@ -658,7 +651,6 @@ impl Read {
         }
         let mut read = Self {
             faces,
-            sigma,
             ups,
             kinds,
             places,
@@ -676,7 +668,6 @@ impl Read {
     /// ([`fold_on`] over the face's box, as each layer's offset reads it). A face with no box
     /// is left to the sweep's refusal.
     fn folds(
-        &self,
         body: &Brep,
         group: &[FaceId],
         [lo, hi]: [f64; 2],
@@ -694,14 +685,13 @@ impl Read {
             else {
                 continue;
             };
-            let sigma = sigma_of(&self.sigma, f)?;
             for h in [lo, hi] {
                 if h == 0.0 {
                     continue;
                 }
                 fold_on(
                     face.surface(),
-                    Length::from_mm(h * sigma),
+                    Length::from_mm(h),
                     over,
                     &WholeBox,
                     budget,
@@ -717,7 +707,6 @@ impl Read {
     /// up side over `span` (`crate::sweep`). Faces on other surfaces are checked against them
     /// on the built solid (`gate`).
     fn sweep(
-        &self,
         body: &Brep,
         group: &[FaceId],
         [lo, hi]: [f64; 2],
@@ -782,12 +771,7 @@ impl Read {
                 None => {}
             }
         }
-        let heights = if sigma_of(&self.sigma, first)? > 0.0 {
-            [lo, hi]
-        } else {
-            [-hi, -lo]
-        }
-        .map(|h| h + moved);
+        let heights = [lo, hi].map(|h| h + moved);
         if sweep::one_to_one(net, closed, heights, budget, stop)? {
             return Ok(owed);
         }
@@ -797,7 +781,7 @@ impl Read {
         // curvature on a face is refused as that fold (row `PF2686`). A sweep that passes
         // leaves the fold to each layer's own offset, the same test over the same box, so
         // which refusal is made does not depend on the order.
-        self.folds(body, group, [lo, hi], budget, stop)?;
+        Self::folds(body, group, [lo, hi], budget, stop)?;
         Err(OffsetError::Unsupported(
             OffsetUnsupported::TopologyChanges {
                 faces: group.to_vec(),
@@ -887,14 +871,12 @@ impl Read {
     fn chains(&mut self, body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<(), OffsetError> {
         let mut out_of: BTreeMap<VertexId, Rim> = BTreeMap::new();
         for (&edge, kind) in &self.kinds {
-            let Kind::Rim(f) = *kind else { continue };
+            if !matches!(kind, Kind::Rim(_)) {
+                continue;
+            }
             let e = body.edge(edge).ok_or_else(defect)?;
             let fin = e.fins().next().ok_or_else(defect)?;
-            let travel = if sigma_of(&self.sigma, f)? > 0.0 {
-                fin.sense
-            } else {
-                fin.sense.reversed()
-            };
+            let travel = fin.sense;
             let [a, b] = e.ends();
             let (from, to) = if travel == Sense::Forward {
                 (a, b)
@@ -1026,7 +1008,6 @@ impl Read {
         let Some(Kind::Rim(f)) = self.kinds.get(&rim.edge).copied() else {
             return Err(defect());
         };
-        let s = sigma_of(&self.sigma, f)?;
         let surface = body.face(f).ok_or_else(defect)?.surface().clone();
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             return Err(defect());
@@ -1043,7 +1024,7 @@ impl Read {
         if let Some(place) = self.places.get(&rim.edge) {
             for (u, &t) in ups.iter_mut().zip(&ts) {
                 let n = surface.normal(place.uv(t), [Approach::Above; 2]);
-                *u = n.ok_or_else(fail)?.as_vec() * s;
+                *u = n.ok_or_else(fail)?.as_vec();
             }
             let at = ts.iter().copied().zip(ups);
             return match spline_rim::plane(curve, *interval, from, sign, at, SAME) {
@@ -1053,7 +1034,7 @@ impl Read {
             };
         }
         for (u, &t) in ups.iter_mut().zip(&ts) {
-            *u = normal_at(&surface, curve.point(t), budget, stop)? * s;
+            *u = normal_at(&surface, curve.point(t), budget, stop)?;
         }
         match curve {
             Curve::Line(l) => {
@@ -1090,7 +1071,7 @@ impl Read {
                 }
                 let mid_t = interval.min() + interval.length() / 2.0;
                 let mid = curve.point(mid_t);
-                let mid_up = normal_at(&surface, mid, budget, stop)? * s;
+                let mid_up = normal_at(&surface, mid, budget, stop)?;
                 let mid_along = turn.cross((mid - o) * (1.0 / r)) * sign;
                 let outward = mid_along.cross(mid_up);
                 let x = from - o;
@@ -1196,7 +1177,7 @@ impl Read {
             return Err(defect());
         };
         let surface = body.face(f).ok_or_else(defect)?.surface();
-        let up = normal_at(surface, near.point, budget, stop)? * sigma_of(&self.sigma, f)?;
+        let up = normal_at(surface, near.point, budget, stop)?;
         let distance = (point - near.point).dot(up);
         if !distance.is_finite() || distance.abs() <= body.resolution().zone().mm() {
             Err(OffsetError::SideOnPlane { distance })
@@ -1225,7 +1206,7 @@ impl Read {
         let ended = self.tangent_ended(body)?;
         for &f in &self.faces {
             let face = body.face(f).ok_or_else(defect)?;
-            let along = h * sigma_of(&self.sigma, f)?;
+            let along = h;
             if ended.iter().any(|(_, pair)| pair.contains(&f)) {
                 let (surface, offset) = extended_offset(face.surface(), along, aim, budget, stop)
                     .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
@@ -1593,41 +1574,53 @@ impl Read {
     }
 }
 
-/// Every face's sign (`+1` where its natural normal is up), spread from the lowest face
-/// across every edge two faces share: a face that uses the edge in the other's sense is
-/// turned the other way.
-fn orient(body: &Brep, faces: &[FaceId]) -> Result<BTreeMap<FaceId, f64>, OffsetError> {
-    let mut sigma: BTreeMap<FaceId, f64> = BTreeMap::new();
+/// That the sheet's faces face one way, in one piece. Two faces that run along an edge they
+/// share the same way face apart: refused, naming them ([`SheetWhy::FacingApart`]; the pin's
+/// `thicken` through `record_check::faces_facing_apart`, row `PF3086`, which takes the first
+/// such edge), not turned to agree: a stitched sheet already faces one way (the stitch turns
+/// its faces, row `PF3566`), and a sheet given with a face turned on purpose keeps it. A seam
+/// whose two fins on one face run one way is [`SheetWhy::NotOrientable`]; faces not joined
+/// across their edges are [`SheetWhy::Pieces`].
+fn one_way(body: &Brep, faces: &[FaceId]) -> Result<(), OffsetError> {
+    let twins = |e: &scx_brep::Edge<'_>| match e.fins().collect::<Vec<Fin>>().as_slice() {
+        [a, b] => Some((*a, *b)),
+        _ => None,
+    };
+    for e in body.edges() {
+        if let Some((a, b)) = twins(&e)
+            && a.face != b.face
+            && a.sense == b.sense
+        {
+            return Err(sheet(SheetWhy::FacingApart {
+                faces: [a.face.min(b.face), a.face.max(b.face)],
+            }));
+        }
+    }
+    for e in body.edges() {
+        if let Some((a, b)) = twins(&e)
+            && a.face == b.face
+            && a.sense == b.sense
+        {
+            return Err(sheet(SheetWhy::NotOrientable { edge: e.id() }));
+        }
+    }
+    let mut seen: BTreeSet<FaceId> = BTreeSet::new();
     let mut pieces = 0;
     for &first in faces {
-        if sigma.contains_key(&first) {
+        if !seen.insert(first) {
             continue;
         }
         pieces += 1;
-        sigma.insert(first, 1.0);
         let mut stack = vec![first];
         while let Some(f) = stack.pop() {
-            let s = sigma_of(&sigma, f)?;
             let face = body.face(f).ok_or_else(defect)?;
             for lp in face.loops() {
                 for u in lp.uses() {
-                    let e = u.edge();
-                    let fins: Vec<Fin> = e.fins().collect();
-                    let [a, b] = fins.as_slice() else { continue };
-                    let other = if a.face == f && a.sense == u.sense() {
-                        b
-                    } else {
-                        a
-                    };
-                    let want = if other.sense == u.sense() { -s } else { s };
-                    match sigma.get(&other.face) {
-                        Some(&had) if had != want => {
-                            return Err(sheet(SheetWhy::NotOrientable { edge: e.id() }));
-                        }
-                        Some(_) => {}
-                        None => {
-                            sigma.insert(other.face, want);
-                            stack.push(other.face);
+                    if let Some((a, b)) = twins(&u.edge()) {
+                        for other in [a.face, b.face] {
+                            if seen.insert(other) {
+                                stack.push(other);
+                            }
                         }
                     }
                 }
@@ -1637,7 +1630,7 @@ fn orient(body: &Brep, faces: &[FaceId]) -> Result<BTreeMap<FaceId, f64>, Offset
     if pieces != 1 {
         return Err(sheet(SheetWhy::Pieces { count: pieces }));
     }
-    Ok(sigma)
+    Ok(())
 }
 
 /// Whether the offset of `s` is an affine map of space on it (a plane's a translation, a
@@ -1707,13 +1700,17 @@ fn crease_meet(
     stop: &Stop,
 ) -> Result<Option<Met>, OffsetError> {
     use scx_ssi::analytic::{Contact, Intersection, intersect};
+    // Each hint's foot, turned by whole periods to lie nearest the face's box (a face turned
+    // over has its box in another period than the foot the inversion gives: a torus run the
+    // other way along v, row `PF3566`).
     let extent = |s: &Surface, uv_box: Option<scx_num::extent2d::Extent2d>, budget: &mut Budget| {
+        let near = uv_box.map(|b| b.mid());
         let feet = hints
             .iter()
             .map(|&p| {
-                s.invert(p, None, None, budget, stop)
+                s.chart_parameters(p, near, f64::INFINITY, budget, stop)
                     .ok()
-                    .map(|i| i.foot().at)
+                    .flatten()
             })
             .collect::<Option<Vec<_>>>()?;
         let hull = scx_num::extent2d::Extent2d::hull(feet)?;
@@ -2479,13 +2476,14 @@ fn build(
     };
     let (low, high) = if kept_low { (kept, new) } else { (new, kept) };
     let outer_low = closed && low.size() > high.size();
-    let sides = |is_low: bool, sigma: f64| {
+    let sides = |is_low: bool| {
         let (out, mat) = if closed && is_low != outer_low {
             (cavity, material)
         } else {
             (outside, solid)
         };
-        let front_out = if is_low { sigma < 0.0 } else { sigma > 0.0 };
+        // The faces' natural normals are up: the high layer's fronts face out.
+        let front_out = !is_low;
         if front_out { [out, mat] } else { [mat, out] }
     };
     let mut nv: BTreeMap<VertexId, VertexId> = BTreeMap::new();
@@ -2518,7 +2516,6 @@ fn build(
     }
     for face in body.faces() {
         let f = face.id();
-        let sigma = sigma_of(&read.sigma, f)?;
         let surface = new.faces.get(&f).ok_or_else(defect)?.clone();
         let records = if is_spline(&surface) {
             new.spline_loops(
@@ -2561,14 +2558,14 @@ fn build(
             records
         };
         let id = draft
-            .add_face(FaceRecord::new(surface, sides(!kept_low, sigma), records))
+            .add_face(FaceRecord::new(surface, sides(!kept_low), records))
             .map_err(table)?;
         nf.insert(f, id);
         draft
             .derive(id, Origin::Offset(Entity::Face(f)))
             .map_err(lineage)?;
         work += 1;
-        draft.face_mut(f).ok_or_else(defect)?.sides = sides(kept_low, sigma);
+        draft.face_mut(f).ok_or_else(defect)?.sides = sides(kept_low);
     }
     let low_v = |v: VertexId| {
         if kept_low {

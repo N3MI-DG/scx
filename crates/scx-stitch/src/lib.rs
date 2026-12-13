@@ -23,6 +23,8 @@
 //! classification (its ray certified against NURBS faces too, research 77 RY2/RY3 and 88 PT400;
 //! a procedural face with no net within the zone is still refused). An open edge is refused
 //! ([`StitchRefusal::NotSolid`]), or unsupported when the edge stage left it undecided.
+//! A result left as sheets has each connected set of its faces turned to face one way, as
+//! the pin's stitch orients what it sews (row `PF3566`).
 //! Everything is deterministic: the same sheets give the same bits, and the merged points
 //! and kept curves do not depend on the sheets' order.
 

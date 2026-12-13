@@ -19,7 +19,11 @@
 //! 3. **Outward.** A trial body gives each unit its own solid region on the side parity
 //!    chose from the least face's back, and MA4's certified sign of the region's shell
 //!    ([`solid_sign`]) decides: negative means the material is on the other side. A shell
-//!    proved within ±zone × its area / 6 of no volume is refused (PF2313).
+//!    proved within ±zone × its area / 6 of no volume is refused (PF2313). Under
+//!    [`Proofs::Sample`](scx_num::cert::Proofs::Sample) the decision site
+//!    [`Owed::VolumeSign`] (PF3500) reads the side as the pin's stitch does, by its ray
+//!    fire ([`scx_bodyq::outside_of_shell`]): no thin test, recorded `Basis::Decided` on
+//!    each unit's least face.
 //! 4. **Nesting.** A unit whose box holds another's may hold it: a point of the inner
 //!    unit is classified ([`classify_point`]) against a body of the outer unit alone, made
 //!    solid on its outward side. Each unit's parent is its deepest container. Units at
@@ -31,18 +35,23 @@
 //!
 //! The trial body is the answer when no sign is negative and nothing nests, so the common
 //! case finishes once; otherwise the stitched draft is labelled again and finished.
+//!
+//! A result left as sheets is oriented too, without regions ([`Build::face_one_way`], row
+//! `PF3566`): each connected set of sheet faces labelled by the same parity, and the smaller
+//! set facing differently turned over, as the pin's stitch unifies a sheet's normals.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_algo::box_tree::BoxTree;
 use scx_bodyq::{BodyqError, BodyqUnsupported, PointClass, classify_point};
-use scx_brep::op::Scratch;
+use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
-    Brep, Changes, Document, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId, ShellId,
-    ShellRecord, VertexId,
+    Brep, Changes, Document, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId,
+    ReverseError, ShellId, ShellRecord, TransformError, VertexId,
 };
 use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{DecisionSite, Owed};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Axis;
 
@@ -94,19 +103,20 @@ fn lost() -> StitchError {
 
 impl Build<'_> {
     /// The stitched draft as solids: checked closed, labelled by parity, made outward by
-    /// the certified volume sign, and nested. `left` is the edge stage's report.
+    /// the certified volume sign (the pin's ray fire under `Proofs::Sample`), and nested.
+    /// `left` is the edge stage's report.
     pub(crate) fn solid(
         &mut self,
         left: &[Left],
-        doc: Document,
+        cx: &mut Cx<'_>,
         budget: &mut Budget,
-        stop: &Stop,
     ) -> Result<(Brep, Changes), StitchError> {
+        let doc = *cx.doc;
         let units = self.units(left)?;
         let mut trial = self.draft.clone();
         let made = label(&mut trial, &units, &Plan::trivial(units.len()))?;
         let (body, changes) = trial.finish_unoriented(&doc).map_err(finish_defect)?;
-        let plan = self.plan(&body, &units, &made, doc, budget, stop)?;
+        let plan = self.plan(&body, &units, &made, cx, budget)?;
         if plan.is_trivial() {
             return Ok((body, changes));
         }
@@ -232,22 +242,42 @@ impl Build<'_> {
         body: &Brep,
         units: &[Unit],
         made: &[(RegionId, ShellId)],
-        doc: Document,
+        cx: &mut Cx<'_>,
         budget: &mut Budget,
-        stop: &Stop,
     ) -> Result<Plan, StitchError> {
+        let (doc, stop) = (*cx.doc, cx.stop);
         let mut plan = Plan::trivial(units.len());
         // A closed sheet thinner than the zone throughout is no solid (PF2313).
         let zone = doc.resolution().zone().mm();
-        for ((u, &(_, shell)), flipped) in units.iter().zip(made).zip(&mut plan.flipped) {
+        for ((u, &(region, shell)), flipped) in units.iter().zip(made).zip(&mut plan.flipped) {
             stop.check()?;
-            *flipped = match solid_sign(body, shell, zone, &mut Scratch::new(), budget, stop) {
-                Ok(Sign::Positive) => false,
-                Ok(Sign::Negative) => true,
-                // Every face of a closed unit has its new shell on one side only.
-                Ok(Sign::Zero) => return Err(lost()),
-                Err(e) => return Err(self.sign_error(e, u)),
-            };
+            // Which side is material: (whether parity's side is the wrong one, whether the
+            // pin's ray fire took its retry). `None`: no ray of the pin's decided.
+            let (unit, ray) = ((shell, region), |e| self.ray_error(e, u));
+            let side = cx.fork_decision(
+                DecisionSite::VolumeSign,
+                &mut *budget,
+                |_, budget| {
+                    match solid_sign(body, shell, zone, &mut Scratch::new(), budget, stop) {
+                        Ok(Sign::Positive) => Ok((Some(false), false)),
+                        Ok(Sign::Negative) => Ok((Some(true), false)),
+                        // Every face of a closed unit has its new shell on one side only.
+                        Ok(Sign::Zero) => Err(lost()),
+                        Err(e) => Err(self.sign_error(e, u)),
+                    }
+                },
+                |_, licence, budget| sampled::side(licence, body, unit, budget, stop, ray),
+            )?;
+            // The mark goes on the unit's least face (its first edge): the shell holding it
+            // is the face set decided, and its orientation as built the side taken, which
+            // `scx_check::contract`'s outward test (a certified volume sign) proves or refutes.
+            let at = u.faces.first().map(|&(f, _)| Entity::Face(f));
+            let (side, retried) = cx.settle(side, at);
+            if retried {
+                // The pin's own retry: its first ray decided nothing (`find_infinite_region`); RD91, PF3632.
+                cx.scratch.owe(Owed::PinRetry, at);
+            }
+            *flipped = side.ok_or_else(|| self.sign_pending(u, SignPending::Undecided))?;
         }
         if units.len() < 2 {
             return Ok(plan);
@@ -358,6 +388,136 @@ impl Build<'_> {
         }))
     }
 
+    /// The stitched sheets made to face one way (row `PF3566`), for a result left as sheets
+    /// ([`Want::Sheets`](crate::Want::Sheets), or [`Want::Closed`](crate::Want::Closed)
+    /// when the joins do not close it): the pin's stitch orients every body it sews
+    /// (`OrientTrimmedSurfaces` with `just_unify_normals` where lamina edges are left, in
+    /// `solidcore_ops::stitch::stitch_with`).
+    ///
+    /// Each connected set of sheet faces (across edges of two fins on two faces, both sheet
+    /// faces) is labelled by parity from its least face, as the pin's vote seeds the first
+    /// face it has not reached: two uses of an edge in opposite senses face one way, two in
+    /// one sense face apart. Then, as the pin, the smaller set of faces facing differently is
+    /// turned over ([`Draft::turn_over`], the pin's `SmFace::SwapUV`); on a tie, the faces
+    /// facing apart from the least face.
+    ///
+    /// A set the labelling cannot make face one way is left as it is: one with a
+    /// contradiction (a one-sided sheet, or a seam used twice in one sense) or an edge of more
+    /// than two fins. The pin there gathers both sides of a face, collects again within
+    /// 165 degrees across each edge, and refuses (`GatheredBothSides`) where that still
+    /// gathers both; scx keeps the stitched sheet, whose faces keep their own sides.
+    pub(crate) fn face_one_way(&mut self, doc: Document) -> Result<(), StitchError> {
+        let turn = self.facing_apart()?;
+        if turn.is_empty() {
+            return Ok(());
+        }
+        self.draft.turn_over(&doc, &turn).map_err(|e| match e {
+            ReverseError::Pcurve(
+                TransformError::Pcurve { face, .. }
+                | TransformError::PcurveKind { face, .. }
+                | TransformError::Surface { face, .. },
+            ) => {
+                let (operand, face) = self.name_face(face);
+                StitchError::Unsupported(StitchUnsupported::Turn { operand, face })
+            }
+            // Only sheet faces of edges of at most two fins are listed, on a draft whose
+            // edges all have their curves.
+            _ => lost(),
+        })
+    }
+
+    /// The faces [`Build::face_one_way`] turns over, ascending.
+    fn facing_apart(&self) -> Result<Vec<FaceId>, StitchError> {
+        let d = &self.draft;
+        let sheet = |sides: [ShellId; 2]| {
+            sides[0] == sides[1]
+                && d.shell(sides[0])
+                    .and_then(|s| d.region(s.record().region))
+                    .is_some_and(|r| !r.record().solid)
+        };
+        let faces: BTreeSet<FaceId> = d
+            .faces()
+            .filter(|f| sheet(f.record().sides))
+            .map(scx_brep::Face::id)
+            .collect();
+        // Whether each face faces apart from its set's least face.
+        let mut apart: BTreeMap<FaceId, bool> = BTreeMap::new();
+        let mut turn = Vec::new();
+        for &seed in &faces {
+            if apart.contains_key(&seed) {
+                continue;
+            }
+            apart.insert(seed, false);
+            let mut unit = vec![seed];
+            let mut queue = VecDeque::from([seed]);
+            let mut one_way = true;
+            while let Some(f) = queue.pop_front() {
+                let mine = apart.get(&f).copied().ok_or_else(lost)?;
+                let rec = d.face(f).ok_or_else(lost)?.record();
+                let mut edges: Vec<EdgeId> = rec
+                    .loops
+                    .iter()
+                    .flat_map(|l| &l.uses)
+                    .map(|u| u.edge)
+                    .collect();
+                edges.sort_unstable();
+                edges.dedup();
+                for e in edges {
+                    let edge = d.edge(e).ok_or_else(lost)?;
+                    if matches!(edge.shape(), Some(EdgeShape::Collapsed)) {
+                        continue;
+                    }
+                    let fins: Vec<_> = edge.fins().collect();
+                    let (a, b) = match fins.as_slice() {
+                        [a, b] => (a, b),
+                        [_] => continue,
+                        _ => {
+                            one_way = false;
+                            continue;
+                        }
+                    };
+                    // One sense: the two uses face apart.
+                    let flip = a.sense == b.sense;
+                    if a.face == b.face {
+                        one_way &= !flip;
+                        continue;
+                    }
+                    let other = if a.face == f { b.face } else { a.face };
+                    if !faces.contains(&other) {
+                        continue;
+                    }
+                    let want = mine ^ flip;
+                    if let Some(&has) = apart.get(&other) {
+                        one_way &= has == want;
+                    } else {
+                        apart.insert(other, want);
+                        unit.push(other);
+                        queue.push_back(other);
+                    }
+                }
+            }
+            if !one_way {
+                continue;
+            }
+            let mut against = Vec::new();
+            let mut with = Vec::new();
+            for f in unit {
+                if apart.get(&f).copied().ok_or_else(lost)? {
+                    against.push(f);
+                } else {
+                    with.push(f);
+                }
+            }
+            turn.extend(if against.len() > with.len() {
+                with
+            } else {
+                against
+            });
+        }
+        turn.sort_unstable();
+        Ok(turn)
+    }
+
     /// The sheet and sheet edge a draft edge stands for (a piece names the edge it was
     /// cut from).
     fn name_edge(&self, e: EdgeId) -> (Operand, EdgeId) {
@@ -399,6 +559,30 @@ impl Build<'_> {
             operand,
             at: Entity::Face(face),
         })
+    }
+
+    /// Unit `u`'s side waiting on `why`, named by the sheet's least face.
+    fn sign_pending(&self, u: &Unit, why: SignPending) -> StitchError {
+        match u.faces.first() {
+            Some(&(f, _)) => {
+                let (operand, face) = self.name_face(f);
+                StitchError::Unsupported(StitchUnsupported::Sign { operand, face, why })
+            }
+            None => lost(),
+        }
+    }
+
+    /// A ray fire error on unit `u` (the Sample arm of [`Owed::VolumeSign`]).
+    fn ray_error(&self, e: BodyqError, u: &Unit) -> StitchError {
+        match e {
+            BodyqError::Exhausted { limit } => StitchError::Exhausted { limit },
+            BodyqError::Cancelled => StitchError::Cancelled,
+            BodyqError::Unsupported(_) => self.sign_pending(u, SignPending::Undecided),
+            _ => match u.faces.first() {
+                Some(&(f, _)) => self.face_query(f),
+                None => lost(),
+            },
+        }
     }
 
     /// A volume sign error on unit `u`, named by the sheet's face.
@@ -577,4 +761,31 @@ fn label(
         }
     }
     Ok(made)
+}
+
+/// The Sample arm of [`Owed::VolumeSign`] (research 105 §4).
+mod sampled {
+    use scx_bodyq::{BodyqError, outside_of_shell};
+    use scx_brep::{Brep, RegionId, ShellId};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Licence, Unproved};
+
+    use crate::StitchError;
+
+    /// Which side of `shell` is material by the pin's ray fire: (whether parity's side, the
+    /// unit's solid `region`, is the wrong one, whether the pin's retry was taken); `None`
+    /// when no ray of the pin's decided. The outside is the region on the ray start's side,
+    /// so the unit's own solid region there means parity put the material outside.
+    pub(super) fn side(
+        licence: &Licence<'_>,
+        body: &Brep,
+        (shell, region): (ShellId, RegionId),
+        budget: &mut Budget,
+        stop: &Stop,
+        err: impl FnOnce(BodyqError) -> StitchError,
+    ) -> Result<Unproved<(Option<bool>, bool)>, StitchError> {
+        outside_of_shell(licence, body, shell, budget, stop)
+            .map(|o| o.map(|o| (o.region.map(|r| r == region), o.retried)))
+            .map_err(err)
+    }
 }

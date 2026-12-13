@@ -255,8 +255,10 @@ fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_stays_on_its_piec
 }
 
 /// The same test's last assertion: the tube passes the full check (SolidCraft: SMLib's check).
+/// Its two fitted uses (edges 1 and 4) lie at their own proved bound: the import records each
+/// lift at most 5.091586137675491e-5 and the check brackets it at [5.09158613297e-5,
+/// 5.09158613824e-5], so the use's own certificate decides it (rows `PF3205`, `PF3098`).
 #[test]
-#[ignore = "PF3205: the full check is undecided at the edge accuracy the import sets"]
 fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_full_check() {
     let b = solid(
         include_str!("data/tube_fitted_edge_seam_vertex.step"),
@@ -265,35 +267,32 @@ fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_full_c
     full_solid(&b.body, "tube");
 }
 
-/// The same tube under `Proofs::Sample` (row `PF3509`): the two pcurve gaps the Prove check
-/// leaves undecided at their allowance are decided by the pin's sampled edge/face gap, as
-/// SMLib's check decides them, and the check lists each such edge owing `EdgeFaceGap`.
+/// The same tube in every proof mode (rows `PF3509`, `PF3098`): the two pcurve gaps at their
+/// own proved bound are decided by the certified search and the use's record alike, so no mode
+/// samples them; before `PF3098` Prove and Defer left them undecided and Sample decided them by
+/// the pin's sampled edge/face gap, owing `EdgeFaceGap`.
 #[test]
 fn a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_sampled_full_check() {
-    use scx_num::cert::{Owed, Proofs};
+    use scx_num::cert::Proofs;
     let b = solid(
         include_str!("data/tube_fitted_edge_seam_vertex.step"),
         "tube",
     );
-    let (doc, stop) = (Document::default(), Stop::new());
-    let settings = Settings::new().with_proofs(Proofs::Sample);
-    let mut scratch = Scratch::default();
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let r = scx_check::check(&b.body, &mut cx, Scope::Full).unwrap();
-    assert!(r.is_clean() && r.class == Class::Solid, "tube: {r:?}");
-    assert!(!r.is_proved(), "tube: a sampled decision is not proved");
-    let sampled = r
-        .unchecked
-        .iter()
-        .filter(|(_, o)| *o == Owed::EdgeFaceGap)
-        .count();
-    assert!(sampled >= 1, "tube: {:?}", r.unchecked);
-    // Prove still leaves them undecided: the certified search alone.
-    let r = run(|cx| scx_check::check(&b.body, cx, Scope::Full)).unwrap();
-    assert!(
-        !r.undecided.is_empty() && r.unchecked.is_empty(),
-        "tube prove: {r:?}"
-    );
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let (doc, stop) = (Document::default(), Stop::new());
+        let settings = Settings::new().with_proofs(proofs);
+        let mut scratch = Scratch::default();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let r = scx_check::check(&b.body, &mut cx, Scope::Full).unwrap();
+        assert!(
+            r.is_clean() && r.class == Class::Solid,
+            "tube {proofs:?}: {r:?}"
+        );
+        assert!(
+            r.undecided.is_empty() && r.unchecked.is_empty(),
+            "tube {proofs:?}: {r:?}"
+        );
+    }
 }
 
 /// `a_closed_edge_whose_vertex_is_half_way_round_its_spline_imports_whole` (#16930): a
