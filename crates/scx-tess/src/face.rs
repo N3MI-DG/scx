@@ -26,6 +26,7 @@ use scx_tess_model::EdgeIndex;
 
 use crate::boundary::{Cut, Reach, faulty, hopeful, mendable, repair};
 use crate::cdt::{CdtError, Lenient, triangulate_as};
+use crate::chart::Chart;
 pub(crate) use crate::curved::Written;
 use crate::curved::{
     CornerPole, Corners, Held, Lines, Points, Rules, SLACK, Split, TriCorners, curved_face, folds,
@@ -1936,7 +1937,7 @@ fn grid_face(
         mesh,
         face,
         s,
-        grid.mesh,
+        &grid.chart(),
         chord,
         bound,
         &side,
@@ -2102,7 +2103,7 @@ fn shaped_plane_face(
         mesh,
         face,
         points,
-        (1.0, 1.0),
+        &Chart::Scaled(1.0, 1.0),
         chord,
         // A plane holds any chord; a side longer than the size field asks at its middle
         // gets a point.

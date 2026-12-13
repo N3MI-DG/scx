@@ -106747,3 +106747,59 @@ Cost (release, debug-assertions off, instructions:u on one core, cpu_core + cpu_
 
 Census: scx-taper's tests (all programs) pass; difftest `t_taper` (3 tests) and `t_rig` (every test, including `rig_corpus_progress`, the gate against `rig_count.txt`) pass: built to refused 0, clean to unclean 0.
 Retries: none. Slow-downs: none (a clone of the ridge's vertex list per wall top at a ridge). Sampled: none. Pin-shape: none (the pin merges collinear lines always; scx keeps them apart unless joined, PF3213). Solidcore bugs: none.
+
+## PF3816 as built (12-13, lattice-1): the sampled lattice's lines divided per direction
+
+3604 under Sample spent 0.785G (the pin 0.041G) meshing face 8, a swept face whose `v` runs a
+quarter round of radius 0.8 into a flat band 0.2 mm wide: its speed along `v` varies tenfold,
+and its `u` iso-lines bend in the band's plane. The sampled lattice laid one even step per
+face, so its columns bent in the plane more than the band's rows were apart and the triangles
+flipped in space (folds, not sag): 7 outer cut rounds and up to 23 centroid rounds, 1878
+triangles on face 8 against the pin's 130.
+
+- `scx_tess::sampled::Reads` (new): the pin's `mesher::uv::divide` / `split` / `limits`, one
+  direction at a time. Each interval is halved, depth first (`DIVIDE_DEPTH` 20, `MAX_LINES`
+  8192, the pin's caps), until along 5 iso-lines across it: chord no longer than the face's
+  side and the edge length; sag at its quarters and middle, as the 3D distance to the chord,
+  within the chord (so a bend in the plane divides as one out of it); at most a quarter turn
+  of the iso-line; and the normal turning no more than the angle where the sag passes the
+  floor. Each point is read once (a halved interval's ends and middle are its parent's) and
+  kept for the lines' lengths; the normal only where the sag passes the floor.
+- `scx_tess::sampled::thin`: the pin's `mesher::grid::thin` (150 000 crossings at most).
+- `Grid::sampled` keeps the lines; `Grid::lattice` lays their inner crossings inside the face,
+  clear of the boundary by `CLEAR` of the least gap beside them, and none in a direction with
+  no inner line (a strip, the boundary's points alone).
+- `scx_tess::chart::Chart` (new): the plane `refine` triangulates in. Proved grids and
+  quadric faces keep their per-axis scale (`Chart::Scaled`, no change); a sampled lattice's is
+  warped through its lines (`Chart::Warped`): each interval as long as its iso-lines' mean
+  chord across it, so the band is thin in the plane as in space and its Delaunay triangles
+  join neighbouring lines. `Placed` and shaping read the same chart.
+- Deviation from the pin: an interval ending on a collapsed side (a pole, every iso-line point
+  within 1e-6 of the chord of one) is not split for its normal turn. The pin reads the normal
+  just inside the pole, which halves the end interval to depth 8 on a round closed to a point
+  (`tests/poles.rs` "both ends"); the pin's structured grid fans those lines into the pole, but
+  scx's triangulation crowds them into slivers it cannot refine (Refinement on face 6). Chord,
+  sag and quarter-turn tests still apply there.
+- Every certified (Prove) bound is as it was: a proved grid has no lines and the chart is its
+  scale. Sample and Defer route through the existing `Owed::SampledDisplayMesh`; no new tag, no
+  new retry.
+
+Cost, display mesh, 71 bodies, instructions:u op-only (run minus a load run), release, one
+host: Sample 2.805G -> 2.236G, Defer 5.529G -> 5.031G, Prove 24.961G -> 24.875G; the pin
+4.104G. 3604: Sample 0.785G -> 0.050G (pin 0.041G), Defer 1.327G -> 0.667G, 2442 -> 608
+triangles under Sample (pin 500). Cheaper too: 017 part-rounds 0.031G -> 0.025G, 012 loft ribs
+0.098G -> 0.083G. Slower under Sample (`// perf:` at the site; the lines are read on every
+sampled face): 4542 fluted wall 0.170G -> 0.231G (pin 0.281G, same mesh), 4431 tapered text
+0.498G -> 0.574G (pin 0.444G), 003 threaded flange 0.145G -> 0.185G (pin 0.300G), 011 pleated
+loft 0.165G -> 0.174G (pin 0.113G). Oracle (`pinched_violations`) totals unchanged (Sample 524,
+Defer 476, Prove 2394); unmeshed faces unchanged (Sample 0, Defer 0, Prove 1).
+
+Tests: `sampled::tests::divide_splits_the_turn_but_not_the_straight_direction`,
+`divide_keeps_quarter_turns_and_its_ends_exactly` (the pin's three `uv.rs` tests),
+`a_flat_bands_lines_follow_its_bend_in_the_plane` (an annulus quarter 0.2 wide, flat: its arc
+divides, its width does not), `thin_keeps_the_ends_and_the_cap`;
+`chart::tests::a_warp_maps_its_lines_to_their_lengths_and_back`. No test removed.
+
+retries: none. slow-downs: 4542, 4431, 003, 011 under Sample, above. sampled: the lines are
+read under `Owed::SampledDisplayMesh` (no new site). pin-shape: none (one reader struct, no
+out-params). solidcore bugs: none new.
