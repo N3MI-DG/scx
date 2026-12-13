@@ -70,6 +70,15 @@ pub(super) fn reach(recorded: Option<&Arc<Recorded>>, res: Resolution) -> f64 {
     recorded.map_or(zone, |r| r.acc.length().mm().max(zone))
 }
 
+/// The least distance within which the check reads a use's end as at a surface's pole: the
+/// use's budget plus its edge's (`rb + re` in [`use_check`]'s call of [`pole_check`]), each
+/// at least the zone, so two zones when neither carries a recorded accuracy above it. A
+/// pcurve ending nearer a pole than this runs along the pole's line as far as the check can
+/// tell, which it reads as a dog-leg; a constructor keeps such a use off the pole.
+pub fn least_pole_reach(res: Resolution) -> f64 {
+    2.0 * reach(None, res)
+}
+
 /// `SEGMENTS + 1` parameters evenly across `over`, its ends exact.
 fn params(over: Extent1d) -> [f64; SEGMENTS + 1] {
     let (lo, hi) = (over.min(), over.max());

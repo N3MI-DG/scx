@@ -222,6 +222,15 @@ pub(super) fn solve(blend: &Blend, t: f64) -> Result<Station, StationError> {
     solve_from(blend, t, [r1.x, r1.y, r2.x, r2.y])
 }
 
+/// [`solve`] as the pin's sampled fit solves a station (`blend::fillet_solver`, in `f64`):
+/// Newton's root seeded at the rails, with no proof ([`feet_from`]). For the sampled arms
+/// only, whose results are marked sampled by their own sites (row `PF3856`).
+pub(super) fn sampled(blend: &Blend, t: f64) -> Result<FeetNear, StationError> {
+    let [s1, s2] = blend.supports();
+    let [r1, r2] = [s1.rail().point(t), s2.rail().point(t)];
+    feet_from(blend, t, [r1.x, r1.y, r2.x, r2.y])
+}
+
 /// Newton's root of the station's system at `t`, started at the feet's parameters `start`;
 /// `c` and `d` are the spine's point and derivative there.
 fn root_near(

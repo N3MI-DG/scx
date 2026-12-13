@@ -66,7 +66,7 @@ use super::nurbs::{PcurveOnNurbs, kept_to};
 use super::{Aim, Bracket, Field, Short, norm};
 
 /// The largest degree of the composed difference.
-const MOST: usize = 40;
+pub(super) const MOST: usize = 40;
 
 /// The most cells of the surface one piece is composed over.
 const CELLS: usize = 4;

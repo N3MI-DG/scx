@@ -49,7 +49,7 @@ use scx_brep::{
     FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
     ShellRecord, UseGeom, UvSide, VertexId, VertexRecord,
 };
-use scx_curve::{Curve, ParamShift};
+use scx_curve::{Curve, CurveError, ParamShift};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::certified::gamma;
@@ -57,7 +57,7 @@ use scx_num::domain::Clamp;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::fmath::atan2;
+use scx_num::fmath::{atan2, cos};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
@@ -312,9 +312,11 @@ pub(crate) fn imprint(
     b.split(found)?;
     b.sections(ff)?;
     b.lying(ff)?;
-    b.doubled(ff)?;
-    b.alike()?;
+    // Each new edge's record holds how far its curve ends from its vertices before a section
+    // is matched against a lying piece by the two edges' coincidence (PF3671).
     b.reach()?;
+    b.doubled(ff, budget, stop)?;
+    b.alike()?;
     let shells = b.shells()?;
     for side in Side::BOTH {
         for face in ops.of(side).faces() {
@@ -2385,6 +2387,7 @@ impl Build<'_> {
         }
         // The cycles.
         let zone = self.doc.resolution().zone().mm();
+        let apart = self.lenses_apart(halves, &normals, zone, stop)?;
         let mut used = vec![false; halves.len()];
         let mut cycles: Vec<Vec<usize>> = Vec::new();
         for start in 0..halves.len() {
@@ -2414,7 +2417,10 @@ impl Build<'_> {
                         n,
                         zone,
                         &|x, out, d, within| self.chord_at(x, out, d, within),
-                        &|p, q| self.crevice_walls(p, q),
+                        &|p, q| {
+                            apart.contains(&if p < q { [p, q] } else { [q, p] })
+                                || self.crevice_walls(p, q)
+                        },
                         &|x, r| self.lens_apart(x, r, zone),
                     ),
                     (None, Some(fan)) => fan_next(halves, h, cand, &lead, &trail, fan),
@@ -2431,6 +2437,132 @@ impl Build<'_> {
             cycles.push(cycle);
         }
         Ok(Some(cycles))
+    }
+
+    /// The pairs of edges among `halves` that bound a lens whose two sides never cross
+    /// (`PF3671`, [`next`]'s lens rule), each pair ascending: they join the same two vertices,
+    /// their own end points stand apart by more than the zone across each one's direction at
+    /// both vertices (across, not only along), each on one side of the other at both (about
+    /// each vertex's normal), and
+    /// their curves are proved to share no point ([`Curve::proved_disjoint`]). Each then keeps
+    /// to that side of the other all along the lens, so the side their end points stand on at
+    /// either vertex is the side they lie on beyond it: one order at both ends. A merge that
+    /// joined two curves apart by more than the zone at both ends leaves such a pair
+    /// (`TvcMountC`'s face 60: a section `3e-5` to `4.3e-5` beside a NURBS edge between the
+    /// edge's two vertices, its direction a hair across the edge's at one end and not at the
+    /// other). Two disjoint curves whose ends stand on opposite sides (one passes the other's
+    /// end, as a short section past a corner does) are no lens, nor are curves that meet.
+    // perf: added work (PF3671): per pair of edges joining the same two vertices in a traced
+    // face (a lens; few), four dot products, and where the sides agree one disjointness proof,
+    // which halves box pairs up to its own depth and piece limits.
+    fn lenses_apart(
+        &self,
+        halves: &[Half],
+        normals: &BTreeMap<VertexId, Vec3>,
+        zone: f64,
+        stop: &Stop,
+    ) -> Result<BTreeSet<[EdgeId; 2]>, BooleanError> {
+        // Each edge once, by its two vertices `[a, b]` ascending, as it runs from `a` to `b`:
+        // its own point and direction leaving `a`, its point and direction arriving at `b`.
+        let mut by_ends: BTreeMap<[VertexId; 2], Vec<Run>> = BTreeMap::new();
+        for h in halves {
+            let run = match h.from.cmp(&h.to) {
+                core::cmp::Ordering::Less => Run {
+                    edge: h.edge,
+                    a: h.start,
+                    leave: h.out,
+                    b: h.end,
+                    arrive: -h.back,
+                },
+                core::cmp::Ordering::Greater => Run {
+                    edge: h.edge,
+                    a: h.end,
+                    leave: h.back,
+                    b: h.start,
+                    arrive: -h.out,
+                },
+                core::cmp::Ordering::Equal => continue,
+            };
+            let at = by_ends
+                .entry([h.from.min(h.to), h.from.max(h.to)])
+                .or_default();
+            if !at.iter().any(|x| x.edge == h.edge) {
+                at.push(run);
+            }
+        }
+        let mut out = BTreeSet::new();
+        for (&[a, b], hs) in by_ends.iter().filter(|(_, hs)| hs.len() > 1) {
+            let (Some(&na), Some(&nb)) = (normals.get(&a), normals.get(&b)) else {
+                continue;
+            };
+            for (i, p) in hs.iter().enumerate() {
+                for q in hs.iter().skip(i + 1) {
+                    // How far `q`'s own end point stands across `p` leaving `a` and arriving at
+                    // `b`, about each vertex's normal.
+                    let across = |n: Vec3, dir: Vec3, at: Point3, other: Point3| {
+                        n.cross(dir)
+                            .normalized()
+                            .map(|c| (other - at).dot(c.as_vec()))
+                    };
+                    let (Some(ga), Some(gb)) = (
+                        across(na, p.leave, p.a, q.a),
+                        across(nb, p.arrive, p.b, q.b),
+                    ) else {
+                        continue;
+                    };
+                    if ga.abs() <= zone || gb.abs() <= zone || (ga > 0.0) != (gb > 0.0) {
+                        continue;
+                    }
+                    // And `p`'s across `q`, on the other side: the ends stand apart across both
+                    // directions, not along them. An arc and its chord meeting at a wide angle,
+                    // their ends a merge apart along the chord, are no lens: across the arc's
+                    // direction that offset reads as a side, across the chord's it does not
+                    // (cap-review-8's cap rim and crossing line in `near_touch_tilt`).
+                    let (Some(ha), Some(hb)) = (
+                        across(na, q.leave, q.a, p.a),
+                        across(nb, q.arrive, q.b, p.b),
+                    ) else {
+                        continue;
+                    };
+                    if ha.abs() <= zone
+                        || hb.abs() <= zone
+                        || (ha > 0.0) == (ga > 0.0)
+                        || (hb > 0.0) == (gb > 0.0)
+                    {
+                        continue;
+                    }
+                    let (Some(gp), Some(gq)) = (self.geometry(p.edge), self.geometry(q.edge))
+                    else {
+                        continue;
+                    };
+                    let (
+                        EdgeShape::Curve {
+                            curve: cp,
+                            interval: tp,
+                        },
+                        EdgeShape::Curve {
+                            curve: cq,
+                            interval: tq,
+                        },
+                    ) = (&gp.shape, &gq.shape)
+                    else {
+                        continue;
+                    };
+                    // A proof that fails otherwise proves nothing: no lens.
+                    let disjoint = match cp.proved_disjoint(*tp, cq, *tq, stop) {
+                        Ok(d) => d,
+                        Err(CurveError::Exhausted(x)) => return Err(BooleanError::of_budget(x)),
+                        Err(CurveError::Stopped) => return Err(BooleanError::Cancelled),
+                        Err(_) => false,
+                    };
+                    if disjoint {
+                        let (x, y) = (p.edge, q.edge);
+                        out.insert(if x < y { [x, y] } else { [y, x] });
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The operand faces the draft edge `e` lies on: the faces a section or lying cut was
@@ -2873,6 +3005,18 @@ pub(crate) fn certified(
     Ok(())
 }
 
+/// An edge as it runs from the lower of its two vertices to the higher ([`Build::lenses_apart`]):
+/// its own end points there and its unit directions leaving the first and arriving at the
+/// second.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    edge: EdgeId,
+    a: Point3,
+    leave: Vec3,
+    b: Point3,
+    arrive: Vec3,
+}
+
 /// A half-edge: a draft edge in one sense, with its directions at both ends.
 #[derive(Debug, Clone, Copy)]
 struct Half {
@@ -2944,11 +3088,21 @@ fn turn_tie(a: f64, b: f64) -> bool {
 /// curvatures agree with the directions the order is the same either way. A plane's trace
 /// on a rim leaves a vertex a hair off the tangent of the rim's arc there (the pocket
 /// grazing a slanted face).
+///
+/// Only two curves leaving within a right angle of each other (`cos(angle) > 0`) share a
+/// direction the curvatures can order them about: the reading is the second-order term of
+/// the angle about that common direction. Two leaving apart past it are ordered by their
+/// directions, however sharply they turn (PF3316: a tilted hole's section of a block's side
+/// is an ellipse whose tip, radius of curvature 3e-6, sits on the bottom edge; its two
+/// branches leave the tip along the edge both ways, `angle` pi, and turn up into the face
+/// within the zone; read as one touch, the curvatures ordered the branch leaving the other
+/// way round as the next one, and the walk of the side's pieces crossed the slot,
+/// `Defect(Trace)`).
 fn lens_touch(angle: f64, a: Option<f64>, b: Option<f64>, zone: f64) -> bool {
     let (Some(a), Some(b)) = (a, b) else {
         return false;
     };
-    !turn_tie(a, b) && angle * angle <= 2.0 * zone * (a - b).abs()
+    cos(angle) > 0.0 && !turn_tie(a, b) && angle * angle <= 2.0 * zone * (a - b).abs()
 }
 
 /// The cycles of a boundary with no cut, `halves` in its loops' order, split at each of
@@ -3428,6 +3582,9 @@ impl ChordFrame {
 }
 
 mod doubled;
+
+#[cfg(test)]
+mod lens_tests;
 
 #[cfg(test)]
 mod next_tests;

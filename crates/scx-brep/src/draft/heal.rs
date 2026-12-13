@@ -57,7 +57,7 @@ use super::curve_join;
 use crate::document::Document;
 use crate::error::Absent;
 use crate::id::{EdgeId, Entity, FaceId, VertexId};
-use crate::pcurve::{ExactLoop, PcurveWriteError, placed, pole_segment, use_ends};
+use crate::pcurve::{ExactLoop, KeptUses, PcurveWriteError, placed, pole_segment, use_ends};
 use crate::record::{EdgeGeom, EdgeShape, EdgeUse, Fin, LoopRecord, UseGeom};
 use crate::tables::Tables;
 
@@ -1015,6 +1015,32 @@ impl Draft {
         vertex: VertexId,
         doc: &Document,
     ) -> Result<EdgeJoin, Refusal> {
+        self.join_curves_at_kept(vertex, doc, Proofs::Prove, &mut BTreeMap::new())
+    }
+
+    /// [`Draft::join_curves_at`], each face's uses resolved through `kept`
+    /// ([`Draft::exact_loops_kept`]), a face new to it under `proofs` ([`KeptUses::under`]):
+    /// under [`Proofs::Prove`] the same join and the same records, but a use `kept`
+    /// already holds for the face is not resolved again. The two joined edges' uses are taken
+    /// out of `kept` for every face they bound before the faces are written, and again when
+    /// the join is refused (the draft put back). A caller making several joins on the same
+    /// faces passes one `kept`, so each use of an edge that stays as it is is resolved once
+    /// (row PF3842); each other change it makes to an edge (its curve, interval or ends) it
+    /// takes out of `kept` itself ([`KeptUses::forget`]). Under [`Proofs::Sample`] a joined
+    /// curve standing near its face's surface has its gap measured as the pin measures it
+    /// with certification off where that is well within the reach (bound site
+    /// `PcurveEdgeGap`, recorded Sampled on the use), not searched to a proof.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::join_curves_at`]. The draft is unchanged.
+    pub fn join_curves_at_kept(
+        &mut self,
+        vertex: VertexId,
+        doc: &Document,
+        proofs: Proofs,
+        kept: &mut BTreeMap<FaceId, KeptUses>,
+    ) -> Result<EdgeJoin, Refusal> {
         if self.t.vertices.get(vertex).is_none() {
             return Err(Absent {
                 entity: vertex.into(),
@@ -1040,10 +1066,23 @@ impl Draft {
         let faces: Vec<FaceId> = plan.faces.iter().map(|(f, _)| *f).collect();
         let backup = before.unwrap_or_else(|| self.clone());
         let join = self.apply_join(plan, &mut stars);
-        if faces.iter().all(|&f| self.write_pcurves(f, doc).is_ok()) {
+        let changed = |kept: &mut BTreeMap<FaceId, KeptUses>| {
+            for f in &faces {
+                if let Some(k) = kept.get_mut(f) {
+                    k.forget(join.survivor);
+                    k.forget(join.absorbed);
+                }
+            }
+        };
+        changed(kept);
+        if faces.iter().all(|&f| {
+            let k = kept.entry(f).or_insert_with(|| KeptUses::under(proofs));
+            self.write_pcurves_kept(f, doc, k).is_ok()
+        }) {
             return Ok(join);
         }
         *self = backup;
+        changed(kept);
         Err(Refusal::Left(Why::Uses))
     }
 
