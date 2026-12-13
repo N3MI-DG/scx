@@ -14,6 +14,7 @@
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Licence, Unproved};
 use scx_num::extent1d::Extent1d;
 use scx_num::units::Length;
 
@@ -109,6 +110,26 @@ pub fn sampled_curve_surface_gap(
         most = most.max(d);
     }
     Ok(Some(Length::from_mm(most)))
+}
+
+/// The sampled arm of `BoundSite::PcurveEdgeGap` ([`super::pcurve_gap_under`], row PF3744):
+/// the value the caller states for a use `seen` at most that far from its curve at the pin's
+/// samples ([`super::pcurve_trim_seen_gap`]), from twice the distance seen (the pin's
+/// `sampled_trim_raise_distance` leaves `2 s`); `reach` where nothing was seen, which the
+/// fork's gate never lets through.
+///
+/// # Errors
+///
+/// None: a sampled estimate is stated, never refused.
+// the fork's sampled arm is one call of this function (site lint L7), in the fork's `Result`
+#[allow(clippy::unnecessary_wraps)]
+pub(super) fn trim_stated<T, E>(
+    lic: &Licence<'_>,
+    seen: Option<Length>,
+    reach: Length,
+    stated: impl FnOnce(Length) -> T,
+) -> Result<Unproved<T>, E> {
+    Ok(lic.unproved(stated(seen.map_or(reach, |s| s * 2.0))))
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ mod extrusion_hits;
 mod facing_trough;
 mod fit_over;
 mod gap_curves_tp;
+mod gap_sample_site;
 mod gap_truth;
 mod geodesic_offset;
 mod helix_wall;

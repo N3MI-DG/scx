@@ -15,11 +15,12 @@
 
 use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean_with};
-use scx_brep::op::{Cx, PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Face};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -309,4 +310,57 @@ fn cut_near_the_end_builds_a_lens_past_the_end() {
             assert_eq!(pgot, n, "{}", map.name);
         }
     }
+}
+
+/// The arc rounded under `proofs`.
+fn blended_under(body: &Brep, edges: Vec<EdgeId>, proofs: Proofs) -> Blended {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(body, &round(edges), &mut cx).unwrap_or_else(|e| panic!("{proofs:?} {e:?}"))
+}
+
+/// The uses of `b` whose bound is recorded `Deferred { PcurveEdgeGap }`.
+fn seen_gaps(b: &Brep) -> usize {
+    b.edges()
+        .flat_map(|e| e.uses().collect::<Vec<_>>())
+        .filter(|u| {
+            u.bound().is_some_and(|r| {
+                r.basis
+                    == Basis::Deferred {
+                        owed: Owed::PcurveEdgeGap,
+                    }
+            })
+        })
+        .count()
+}
+
+/// Row PF3744: under `Proofs::Sample` the gaps of the round's new spline edges from their
+/// faces are read at samples, as the pin's trim with "Certify geometry" off
+/// (`sampled_trim_raise_distance`), and recorded `Deferred { PcurveEdgeGap }` (here the
+/// certified search was 73% of the op). Under Prove and Defer none is (the brief keeps them as
+/// they were). The sampled body has the proved body's counts and the case's volume, and the
+/// Full check, which runs under Prove and proves each deferred gap in place, finds nothing and
+/// leaves undecided only what it leaves on the proved body.
+#[test]
+fn sample_reads_the_new_edges_gaps_at_samples() {
+    let body = part();
+    let edges = arc_edges(&body);
+    let prove = blended_under(&body, edges.clone(), Proofs::Prove);
+    let defer = blended_under(&body, edges.clone(), Proofs::Defer);
+    let sample = blended_under(&body, edges, Proofs::Sample);
+    let (p, d, s) = (&prove.done.body, &defer.done.body, &sample.done.body);
+    assert_eq!((seen_gaps(p), seen_gaps(d)), (0, 0));
+    assert!(seen_gaps(s) > 0);
+    assert_eq!(counts(s), counts(p));
+    let v = vol(s);
+    assert!((v - ANALYTIC).abs() <= 1e-6 * ANALYTIC, "{v}");
+    let full = |b: &Brep| with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+    let (report, proved) = (full(s), full(p));
+    assert_eq!(report.class, Class::Solid, "{report:?}");
+    assert!(report.list.is_empty(), "{report:?}");
+    // what the check leaves undecided on the proved body (an intersection with the round's
+    // procedural face it does not run), and nothing more
+    assert_eq!(report.undecided, proved.undecided);
 }

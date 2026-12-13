@@ -104765,6 +104765,62 @@ reading needs the edge's convexity); on the face beside it, it enters.
 
 retries: none. slow-downs: NURBS/blend/cone/tilted-torus entry faces +6.0% op-only (NURBS probe), ball +1.5%. sampled: none. pin-shape: none. solidcore bugs: none.
 
+## PF3744 (fillet-sample-3) as built (12-13)
+
+`BoundSite::PcurveEdgeGap` (`Owed::PcurveEdgeGap`, 179) has a Sample arm, built where every
+caller can reach it: `scx_surface::pcurve_gap_under` is the fork. Under `Proofs::Sample` it
+samples the use as the pin's Certify Geometry off trim does (`pcurve_trim_seen_gap`, the port
+of `edgeuse::p3::trim_gap_parameters`: 32 even pieces, 4 a knot span of the trim and of a
+NURBS edge curve, at most 4096, past that the even pieces only) and, where the largest
+same-parameter distance `s` seen is at most half the reach, states `2 s` (the pin's
+`sampled_trim_raise_distance`) as an `Unproved` value stamped Deferred. Anything else, and every
+use under Prove and Defer, runs the caller's proof as before. The arm is one call of
+`gap/sampled.rs`'s `trim_stated` (site lint L7); the fork reads `samples()` itself (listed in
+`MODE_READERS`, since the brief kept Defer as it was).
+
+The first caller is the blend insert's `owe_between` (`Insert::gap_between`): a new edge's use
+seen within the reach records `Recorded { acc: max(2 s, zone / 1024), basis: Deferred }`. The
+floor is the fine width an exact use is searched to; a record of the whole zone widened the
+face's accuracy and turned the touching pipes' Full check undecided (an `SsiRefused`), which
+the floor avoids. `pcurve_seen_gap` (16 points a span, none past 512 spans) is unchanged in
+result and now shares `largest_seen` with the trim sampler.
+
+- retries: none.
+- slow-downs: none over 0.4G a case (largest +0.37G on pt-df526fda, 1.2%); Prove and Defer
+  unchanged by construction.
+- sampled: `scx_surface::pcurve_gap_under` (PcurveEdgeGap 179), prove + sample; callers:
+  `scx_blend` `Insert::gap_between`.
+- solidcore bugs: none.
+- pin-shape: none (one fork, the sampled value typed `Unproved`, the record's basis Deferred).
+
+Costs (Sample, scx op counts, Ginstr; pin with Certify Geometry off alongside):
+
+| case | before | after | pin off |
+|---|---|---|---|
+| pt-8d024e2f | 137.47 | 0.72 | 9.22 |
+| 16654 tube joint r1#16 | 11.98 | 11.98 | 1.04 |
+| cylinders touching at a point r1#3 | 16.65 | 16.66 | 3.78 |
+| pt-2c52c2af | 9.76 | 9.76 | 1.13 |
+| pt-6354e707 | 9.62 | 9.64 | 1.12 |
+| pt-5ba3e9d1 | 15.53 | 15.53 | 0.83 |
+| corpus (2264 fillet calls) | 4788.3 | 4646.1 | 2470.2 |
+
+Only pt-8d02's excess was this proof. The other named cases' traces seen on their 2891-knot
+edges read 0 to 2e-10 and now take the arm, but their cost did not move: a profile of the
+touching pipes puts it in the blend net's interval series (`blend::net::ser`, the tracer), not
+in the gap; that is PF3742's ground.
+
+Census (`fillets`, `fillets_bt`, `fillets_pin_tests`, `rig`, all under Sample, blessed before
+and after): no line changed; built to refused 0, clean to unclean 0.
+
+Folds: PF1081 (the rib certificate's `pcurve_edge_gap` under Prove) is not this site and its
+cost is unchanged (peg-step 1.665G both); it stays open. PF2560 and SD289 (re-marching the
+joined seam run, rewriting the whole face) are a different site and are not touched.
+
+For PF3758 (the boolean's imprint write, `pcurve::standing_off -> surface::gap::pcurve_edge_gap`):
+pass the mode to the imprint writer (it has no `Cx` today), wrap its proof in
+`pcurve_gap_under(proofs, (surface, pcurve, curve, &over), reach, prove, stated)`, and record the
+stamp's basis on the use as the blend insert does.
 ## PF3130 pick warnings for draft as built (12-06): a face with no draft among others is named, the rest drafted
 
 - **Rule.** 07 §12 rule 4 (row `PF3114`'s audit, item 5): a pick nothing honours is named by a warning and the rest
