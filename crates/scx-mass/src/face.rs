@@ -952,18 +952,25 @@ fn polygon_rounding(net: &NurbsSurface<3>, axis: ParamAxis, range: (f64, f64)) -
     Polygon::of(net).map_or(f64::INFINITY, |p| p.along(net, axis, range))
 }
 
-/// Where along `u` a line of `net` at `u` read from above is evaluated, as a range for
-/// [`Polygon::along`]: just above `u`, and at or past either end of the domain the end span,
-/// which the line reads there. No span lies past an end, and over none the bound would read
-/// nothing: the last attempt then stopped at a blend net's end at 1e-12, the rounding of its
-/// short spans' partials unread.
-fn read_span(net: &NurbsSurface<3>, u: f64) -> (f64, f64) {
+/// Where along `u` a line of `net` at `u` read from `side` is evaluated, as a range for
+/// [`Polygon::along`]: just above `u`, or just below it read from below, and at or past
+/// either end of the domain the end span, which the line reads there. No span lies past an
+/// end, and over none the bound would read nothing: the last attempt then stopped at a blend
+/// net's end at 1e-12, the rounding of its short spans' partials unread. A line read from
+/// below on a knot is the span that ends there (`Cell::read`): read from above it took the
+/// next span's gap, and a sliver span below (a shrunk fold's cut 3e-8 short of a knot,
+/// PF3666) rounded at its own polygon over its gap unread, its inner rules apart by that
+/// to the piece bound.
+fn read_span(net: &NurbsSurface<3>, u: f64, side: Approach) -> (f64, f64) {
     let d = net.domain();
     let (first, last) = (d.min().x, d.max().x);
     if u >= last {
         (last.next_down(), last)
+    } else if u <= first {
+        (first, first.next_up())
+    } else if side == Approach::Below {
+        (u.next_down(), u)
     } else {
-        let u = u.max(first);
         (u, u.next_up())
     }
 }
@@ -1320,7 +1327,7 @@ impl Inner<'_> {
         let terms = match self.polygon {
             Some((net, polygon)) => {
                 self.terms
-                    .with_du(polygon.along(net, ParamAxis::U, read_span(net, u)))
+                    .with_du(polygon.along(net, ParamAxis::U, read_span(net, u, side)))
             }
             None => self.terms,
         };
@@ -2285,9 +2292,40 @@ mod tests {
             1.0,
             1.0_f64.next_up(),
         ] {
-            let span = read_span(&surface, u);
-            assert_eq!(polygon_rounding(&surface, ParamAxis::U, span), whole, "{u}");
+            for side in [Approach::Above, Approach::Below] {
+                let span = read_span(&surface, u, side);
+                assert_eq!(polygon_rounding(&surface, ParamAxis::U, span), whole, "{u}");
+            }
         }
+    }
+
+    /// PF3666: a line read from below on a knot is the span that ends there. A net with a
+    /// sliver span `3e-8` wide below its knot at `0.5` (a fold shrunk 3e-8 short of it) reads,
+    /// from below at `0.5`, the sliver's gap: its polygon bound is the sliver's, ten million
+    /// times the next span's, which reading from above took.
+    #[test]
+    fn a_line_read_from_below_on_a_knot_reads_the_span_that_ends_there() {
+        let lo = 0.5 - 3e-8;
+        let points: Vec<[f64; 3]> = (0..5)
+            .flat_map(|i| (0..2).map(move |j| [10.0 + 0.1 * f64::from(i), f64::from(j), 7.8]))
+            .collect();
+        let ku = KnotVector::new(2, vec![lo, lo, lo, 0.5, 0.5, 0.75, 0.75, 0.75]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(5, 2, points).unwrap();
+        let surface = NurbsSurface::new(ku, kv, net, None).unwrap();
+        let below = polygon_rounding(
+            &surface,
+            ParamAxis::U,
+            read_span(&surface, 0.5, Approach::Below),
+        );
+        let above = polygon_rounding(
+            &surface,
+            ParamAxis::U,
+            read_span(&surface, 0.5, Approach::Above),
+        );
+        assert!(below >= 1e6 * above, "{below} against {above}");
+        let sliver = polygon_rounding(&surface, ParamAxis::U, (lo, 0.5));
+        assert_eq!(below, sliver);
     }
 
     /// A net of short spans far out (a blend's net traced at the floor): its `u` derivative

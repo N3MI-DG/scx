@@ -42,6 +42,7 @@ mod imprint_curves;
 mod interference;
 mod intersect;
 mod join;
+mod join_slit;
 mod lens_near_pole;
 mod line_join;
 mod lumps;

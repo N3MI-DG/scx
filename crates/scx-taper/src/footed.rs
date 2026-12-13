@@ -18,7 +18,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_planar::{Region, SegmentRef};
 
-use crate::{Taper, TaperError, extrude};
+use crate::{Taper, TaperError, extrude_joined};
 
 /// The faces of a footed tapered extrusion, by role.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub enum FootedError {
     Lost(Entity),
 }
 
-/// Extrudes `region` in `frame`'s `x, y` plane along `span` as [`extrude`] does, its walls
+/// Extrudes `region` in `frame`'s `x, y` plane along `span` as [`crate::extrude`] does, its walls
 /// first standing straight for `foot` from the start (module docs).
 ///
 /// # Errors
@@ -72,6 +72,26 @@ pub fn extrude_footed(
     foot: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Made<FootedFaces>, FootedError> {
+    extrude_footed_joined(region, &[], frame, span, taper, foot, cx)
+}
+
+/// [`extrude_footed`] with the region's segments known by the sides they were drawn as,
+/// `joins` as [`extrude_joined`] reads them: the foot is [`scx_make::extrude_joined`]'s prism
+/// and the slope [`extrude_joined`]'s, so a joined straight run has one foot wall and one
+/// sloped wall.
+///
+/// # Errors
+///
+/// As [`extrude_footed`].
+pub fn extrude_footed_joined(
+    region: &Region,
+    joins: &[Vec<bool>],
+    frame: &Frame,
+    span: Span,
+    taper: Taper,
+    foot: Length,
+    cx: &mut Cx<'_>,
+) -> Result<Made<FootedFaces>, FootedError> {
     let zone = cx.doc.resolution().zone().mm();
     let (start, end) = (span.start.mm(), span.end.mm());
     let length = (end - start).abs();
@@ -81,12 +101,13 @@ pub fn extrude_footed(
     }
     let way = if end > start { 1.0 } else { -1.0 };
     let knee = Length::from_mm(start + way * f);
-    let prism = scx_make::extrude(region, frame, Span::new(span.start, knee), cx)
+    let prism = scx_make::extrude_joined(region, joins, frame, Span::new(span.start, knee), cx)
         .map_err(FootedError::Prism)?;
     // the far end where the taper over the whole span puts it (SolidCraft's `lean`)
     let angle = fmath::atan(length * fmath::tan(taper.angle) / (length - f));
-    let slope = extrude(
+    let slope = extrude_joined(
         region,
+        joins,
         frame,
         Span::new(knee, span.end),
         Taper::new(angle, taper.corner),

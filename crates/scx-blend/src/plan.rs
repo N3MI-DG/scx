@@ -55,6 +55,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
+use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::units::Length;
 use scx_surface::blend::{Section, Side};
@@ -1878,6 +1879,37 @@ pub fn plan(
         TracePast::No,
         None,
         &[],
+        Proofs::Prove,
+    )
+    .0
+}
+
+/// [`plan`] under the caller's `proofs` (row PF3742): under `Proofs::Sample` each chain is
+/// traced by the pin's sampled trace (the decision site `SampledTrace`).
+///
+/// # Errors
+///
+/// As [`plan`].
+pub(crate) fn plan_under(
+    body: &Brep,
+    asks: &[BlendAsk],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+    proofs: Proofs,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        false,
+        false,
+        TracePast::No,
+        None,
+        &[],
+        proofs,
     )
     .0
 }
@@ -1896,6 +1928,7 @@ pub(crate) fn plan_after(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
+    proofs: Proofs,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -1908,6 +1941,7 @@ pub(crate) fn plan_after(
         TracePast::No,
         None,
         earlier,
+        proofs,
     )
     .0
 }
@@ -1921,6 +1955,7 @@ pub(crate) fn plan_past(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
+    proofs: Proofs,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -1933,6 +1968,7 @@ pub(crate) fn plan_past(
         TracePast::Off,
         None,
         &[],
+        proofs,
     )
     .0
 }
@@ -1949,6 +1985,7 @@ pub(crate) fn plan_continuing(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
+    proofs: Proofs,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -1961,6 +1998,7 @@ pub(crate) fn plan_continuing(
         TracePast::Faces(faces, to),
         None,
         &[],
+        proofs,
     )
     .0
 }
@@ -2021,6 +2059,7 @@ pub fn plan_across_seams(
         TracePast::No,
         None,
         &[],
+        Proofs::Prove,
     )
     .0
 }
@@ -2035,6 +2074,7 @@ pub(crate) fn plan_across_seams_after(
     before: &Plan,
     budget: &mut Budget,
     stop: &Stop,
+    proofs: Proofs,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -2047,6 +2087,7 @@ pub(crate) fn plan_across_seams_after(
         TracePast::No,
         Some(before),
         &[],
+        proofs,
     )
     .0
 }
@@ -2064,6 +2105,7 @@ pub(crate) fn plan_run_out(
     before: &Plan,
     budget: &mut Budget,
     stop: &Stop,
+    proofs: Proofs,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -2076,6 +2118,7 @@ pub(crate) fn plan_run_out(
         TracePast::No,
         Some(before),
         &[],
+        proofs,
     )
     .0
 }
@@ -2092,10 +2135,12 @@ fn plan_ends(
     past: TracePast,
     before: Option<&Plan>,
     earlier: &[FaceId],
+    proofs: Proofs,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
     let plan = plan_body(
-        body, asks, tolerance, budget, stop, run_out, neighbours, past, before, earlier, &mut tried,
+        body, asks, tolerance, budget, stop, run_out, neighbours, past, before, earlier, proofs,
+        &mut tried,
     );
     (plan, tried)
 }
@@ -2114,6 +2159,7 @@ fn plan_body(
     past: TracePast,
     before: Option<&Plan>,
     earlier: &[FaceId],
+    proofs: Proofs,
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
     // The asked edges in first-appearance order, each with its ask and convexity.
@@ -2308,7 +2354,8 @@ fn plan_body(
         .asked(&order)
         .rolled(rolled_over.clone())
         .rolling_to(to_ends)
-        .settling_stalls();
+        .settling_stalls()
+        .under(proofs);
     for &first in &order {
         if placed.contains(&first) {
             continue;

@@ -2291,6 +2291,13 @@ fn removal_cases(cs: &mut Vec<Case>) {
                         v
                     }
                 };
+                if kind == 2 {
+                    // A face picked twice is one pick (docs/07 section 12 rule 5): the eight
+                    // rim rounds come off as picked once each, where the pin's fillet removal
+                    // refuses (docs/12 `repeated-pick-refused`).
+                    let want = Want::vol(8.0 * (204.0 + 9.0 * PI)).area(728.0 + 66.0 * PI);
+                    return Ok(judge(delete(&b, &sel), &want));
+                }
                 // The pin's assertion: an error and the block intact.
                 Ok(judge(delete(&b, &sel), &Want::refuses()))
             },

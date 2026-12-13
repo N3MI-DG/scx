@@ -530,7 +530,6 @@ impl fmt::Display for DeleteRefusal {
             }
             Self::GapDoesNotClose { .. } => "the faces' gap does not close by its neighbours alone",
             Self::NoNeighbours => "the faces share an edge with no face left",
-            Self::RepeatedFace { .. } => "a face is named twice",
             Self::IncompleteChain { .. } => {
                 "the faces are rounds of a tangent chain that runs on into a round left in the body"
             }
