@@ -293,6 +293,27 @@ fn the_mitre_is_continuous_through_the_height() {
     }
 }
 
+/// Row `PF3679` (from `PF3138`): both rounds at `r` from 8.5e-6 to the zone short of the
+/// height. The crease trim's Boolean leaves the front face a strip under the zone wide, whose
+/// ends main built as edges shorter than the resolution and refused (`ShorterThanResolution`,
+/// 9e-6 to 1e-5 short); the strip is gone with a warning now, and the two rounds' `A ∩ B` is
+/// the mitre (7 faces, the closed form), as just within the zone.
+#[test]
+fn a_mitre_short_of_the_height_by_the_zone_builds_without_the_strip() {
+    for d in [-1e-5, -9.9e-6, -9.5e-6, -9e-6, -8.5e-6] {
+        let r = H + d;
+        let both = round_on(L, H, H, r, Pick::Both);
+        let (v, truth) = (volume_of(&both), mitred(r));
+        assert!((v - truth).abs() < 1e-6, "r 3{d:+e}: {v} != {truth}");
+        assert_eq!(both.faces().count(), 7, "r 3{d:+e}");
+        let r = H20 + d;
+        let both = round_on(L50, H20, 0.0, r, Pick::Both);
+        let (v, truth) = (volume_of(&both), mitred_on(L50, H20, r));
+        assert!((v - truth).abs() < 1e-6, "R20{d:+e}: {v} != {truth}");
+        assert_eq!(both.faces().count(), 7, "R20{d:+e}");
+    }
+}
+
 /// The 50 x 50 x 20 block with its floor's front edge rounded at `r` and its left face's top
 /// edge at 5, two asks in one call (row `PF3151`): the body checked Full-clean, or the
 /// refusal.

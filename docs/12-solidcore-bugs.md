@@ -94,6 +94,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`coons-spline-fold-missed-by-grid`](#coons-spline-fold-missed-by-grid): a control-net edit of a shallow dart-shaped plane face builds a folded face; raising its reflex corner gives a negative volume.
 - [`sheet-sweep-drops-leg-along-path`](#sheet-sweep-drops-leg-along-path): an L-shaped chain swept along a straight spline, in a plane a hair off holding the path, comes back as the band of one leg: the other leg, along the path, is dropped with no error.
 - [`tilted-touch-cut-fails-check`](#tilted-touch-cut-fails-check): a hole tilted a ten-millionth of a radian into a block's side, where untilted it would touch the side along a line, cuts the block into a body that fails solidcore's own check.
+- [`strip-corner-intersect-wrong-volume`](#strip-corner-intersect-wrong-volume): a box intersected with a triangular prism, the box's side a strip 1.5e-5 to 1.8e-5 wide, gives a body 10% too big.
 
 **Wrong intersections, projections and sections**
 
@@ -3414,4 +3415,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Third input (depart-fix-1): the second rail with its departure 5e-7, 2e-6 or 5e-5 off the edge (either way), and the rail (-8, -8, -3) -> (-5, -5, 0) -> (0, -5, 0) -> (0, -10, 10) that comes up from below to the corner, runs along the edge and leaves upward. The pin folds each (1973.319..1973.338; the last 1973.329). The truth is the frustum where the departure lies on the section: within the loft's tolerance of it, which is the pin's own rule for "on the section" (`rail`, `d > tol` refused).
 - scx: builds the frustum each time (2333.333, Full clean, no wall normal flipped). A rail that meets a section's plane more than once, or lies in it along a run, is met at the one place on the section within the loft's tolerance (`sweep::rail::meeting_at`, `loft::rails::met_on`); where more than one lies on it, the departure that leaves toward the loft, and a refusal (`RailCrossing Twice`) where there is no one such. A departure within the tolerance of the section counts as on it. A departure past the tolerance is not on the section: the rail is met at its own end, but its run to the departure then lies in the section's plane off the section, between its meetings with the two sections, so scx refuses it `RailCrossing InPlane` up front (the departures 2e-6 and 5e-5 off, either way, at the tolerance 1e-6; ld-review-2 G1, `loft::rails::in_slab`), as main did, where the pin folds it.
 - Evidence: research 88, "PF3556 (loft-depart-1) as built".
+- Seen: pin ba1011fe0d.
+
+### `strip-corner-intersect-wrong-volume`
+
+**A pin bug: a box intersected with a triangular prism whose upright edge stands 1.5e-5 to 1.8e-5 past the box's side builds a body 400 mm³ too big; at 2e-5 it refuses.**
+
+- Input: A = box x [0, 20 - w], y [-1, 21], z [0, 20 - w]; B = the prism over (-1, -1), (20, 20), (-1, 20), z [-1, 22]; A ∩ B (scx-boolean `tests::merge_reach`, row `PF3679`).
+- Truth: the plan (0, 0), (s, s), (s, 20), (0, 20) over height s, s = 20 - w, so s (20 s - s²/2): 3999.996999998 at w = 1.5e-5 (closed form).
+- solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`): w 1.5e-5, 1.6e-5, 1.8e-5: 6 faces, volume 4399.996400 / 4399.996160 / 4399.995680 (about s² more than the truth); w 2e-5: `Status(1001)`. w 1.9e-5 and 3e-5 and up are right; w 1.4e-5 and under build the triangle (5 faces), its volume within the strip's of the truth.
+- scx: past the zone (1.0001e-5 and up) the strip is a face, 6 faces at the closed form; at the zone and under it is gone with a `FeatureRemoved` warning and a removed record (5 faces).
+- Evidence: research 88, "PF3679 (merge-reach-1) as built".
 - Seen: pin ba1011fe0d.
