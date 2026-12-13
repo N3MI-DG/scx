@@ -147,7 +147,7 @@ fn sphere_trimmed_block_at(s: f64) -> (Brep, [EdgeId; 4]) {
 /// `rho(z)`; the area of an axis-aligned rectangle in a centred disc is closed form, and the
 /// volume its integral over `z` by Simpson's rule in 20 000 steps, below the rounds in `z`
 /// and across them in `t` with `z = 25 - r + r sin t`.
-fn mitred_sphere_block_volume(r: f64, rounded: [bool; 4]) -> f64 {
+pub(crate) fn mitred_sphere_block_volume(r: f64, rounded: [bool; 4]) -> f64 {
     // the area under the circle y = sqrt(rho^2 - x^2) from 0 to x
     let f = |x: f64, rho: f64| {
         let x = x.clamp(-rho, rho);
