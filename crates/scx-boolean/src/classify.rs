@@ -379,6 +379,7 @@ fn classify_pieces(
         }
         put(&mut answer, &owner, &mut set, root, c)?;
     }
+    let copies = copies(ops, m, &owner, &comps, &lying, &answer, &mut set);
     let mut class = BTreeMap::new();
     for &f in owner.keys() {
         let c = answer
@@ -386,6 +387,10 @@ fn classify_pieces(
             .copied()
             .ok_or_else(|| seeds(&owner, f))?;
         class.insert(f, c);
+    }
+    for (p, g, c) in copies {
+        class.insert(p, c);
+        lying.insert(p, g);
     }
     Ok(Classes {
         owner,
@@ -632,6 +637,67 @@ fn put(
             Ok(())
         }
     }
+}
+
+/// The pieces of the other side that are copies of a piece found lying on a plane face of
+/// theirs by its point ([`by_point`], [`lies_on`]): a piece of that plane face, a component
+/// of its own, bounded by exactly the same edges. Each comes with the lying piece's own face
+/// and its class.
+///
+/// The two bound one closed region: the lying piece within its reach of the plane (what
+/// [`lies_on`] proved of its box), the copy on the plane, so the region, whose boundary lies
+/// in the slab of that reach on the plane's side, lies in the slab too (a bounded region lies
+/// in the convex hull of its boundary). No solid thicker than the reach is between them: they
+/// are one place, as two pieces each found on the other's face are, and each goes by the
+/// coincident pair's rule. A face of another kind gives no slab, so no copy.
+///
+/// Where a lens under the resolution is cut from both operands, one side's piece can find
+/// no clear side along its section and be placed by its point, while the other's is seeded
+/// across the same section by a crossing a hair deep (PF3434: a weld tack's tip 1e-9 past a
+/// stem's end face; the dome's quarter-lens is read on the end face, the end face's
+/// quarter-lens, 2.2e-9 at its deepest, was seeded inside the dome, and the selection kept
+/// it alone, its rim with one face).
+// perf: one edge-set comparison per piece of the plane face, for each piece placed lying by
+// its point on a plane face (rare).
+fn copies(
+    ops: Operands<'_>,
+    m: &Imprint,
+    owner: &BTreeMap<FaceId, (Side, FaceId)>,
+    comps: &BTreeMap<FaceId, Vec<FaceId>>,
+    lying: &BTreeMap<FaceId, FaceId>,
+    answer: &BTreeMap<FaceId, Class>,
+    set: &mut Joins,
+) -> Vec<(FaceId, FaceId, Class)> {
+    let edges = |f: FaceId| -> BTreeSet<EdgeId> {
+        m.draft
+            .face(f)
+            .map_or_default(|v| v.uses().map(|u| u.record().edge).collect())
+    };
+    let mut out = Vec::new();
+    for (&f, &g) in lying {
+        let Some(&(side, mine)) = owner.get(&f) else {
+            continue;
+        };
+        let other = side.other();
+        let plane = ops
+            .of(other)
+            .face(g)
+            .is_some_and(|face| matches!(face.surface(), Surface::Plane(_)));
+        let Some(&c @ Class::On { .. }) = answer.get(&set.root(f)) else {
+            continue;
+        };
+        if !plane {
+            continue;
+        }
+        let bounds = edges(f);
+        for &p in m.pieces.get(&(other, g)).into_iter().flatten() {
+            let alone = comps.values().any(|v| v.as_slice() == [p]);
+            if alone && !lying.contains_key(&p) && edges(p) == bounds {
+                out.push((p, mine, c));
+            }
+        }
+    }
+    out
 }
 
 /// The class of a component of `side` with `faces`, by [`classify_point`] against the
@@ -1036,6 +1102,7 @@ fn lies_on(
         && !near(far_from(gb.surface(), &corners))
         && !near(turned_far(m, f, gb.surface()))
         && !near(slice_far(view.surface(), uv_box, gb.surface()))
+        && !near(plane_far(view.surface(), uv_box, gb.surface()))
     {
         return Ok(None);
     }
@@ -1147,6 +1214,42 @@ fn slice_far(s: &Surface, uv: Extent2d, g: &Surface) -> Option<f64> {
         (w.x.mag() * w.x.mag() + w.y.mag() * w.y.mag() + w.z.mag() * w.z.mag()).sqrt()
     };
     let far = (gap + speed(j.su) * over_u + speed(j.sv) * over_v) * (1.0 + gamma(8));
+    far.is_finite().then_some(far)
+}
+
+/// The farthest any point of `s` over `uv` can lie from the plane `g`, certified, by the
+/// mean value over the box: the height off `g` at the box's middle, plus the most the height
+/// can change along `u` and `v` (`g`'s normal against the partials over the box) times the
+/// box's half widths. `None` where `g` is no plane or `s` gives no partials over `uv`.
+///
+/// Unlike [`far_from`], which bounds the box over the piece in the world's axes, it does not
+/// depend on how the plane is turned in the world: a sliver lying on a turned plane within
+/// the resolution is near it in any frame (PF3434: a weld tack's quarter-lens on a stem's end
+/// face, 1e-9 off it, read 8.4e-5 off by its world box once the parts were turned).
+// perf: one partials box and one point box over the piece, where the readings before it
+// did not place it.
+fn plane_far(s: &Surface, uv: Extent2d, g: &Surface) -> Option<f64> {
+    let Surface::Plane(plane) = g else {
+        return None;
+    };
+    let frame = plane.frame();
+    let n = frame.z();
+    let along = |w: Vec3<Ivl>| w.x.times_point(n.x) + w.y.times_point(n.y) + w.z.times_point(n.z);
+    let mid = uv.mid();
+    let at = s.jet1_over(Extent2d::from_point(mid)?)?.p;
+    let o = frame.origin();
+    let d = Vec3::new(
+        at.x - Ivl::from(o.x),
+        at.y - Ivl::from(o.y),
+        at.z - Ivl::from(o.z),
+    );
+    let j = s.jet1_over(uv)?;
+    let half_u = scx_num::interval::round_up((mid.x - uv.x_min()).max(uv.x_max() - mid.x));
+    let half_v = scx_num::interval::round_up((mid.y - uv.y_min()).max(uv.y_max() - mid.y));
+    let scale = (d.x.mag() * d.x.mag() + d.y.mag() * d.y.mag() + d.z.mag() * d.z.mag()).sqrt();
+    let slack = 16.0 * f64::EPSILON * scale;
+    let far = (along(d).mag() + along(j.su).mag() * half_u + along(j.sv).mag() * half_v + slack)
+        * (1.0 + gamma(8));
     far.is_finite().then_some(far)
 }
 

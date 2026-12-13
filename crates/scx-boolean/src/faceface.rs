@@ -5754,20 +5754,32 @@ fn sections(
     };
     let all: Vec<(f64, usize)> = cuts.iter().chain(&widened).copied().collect();
     oblique.retain(|&cut| !stands_beside(cut, &all));
-    // A tangent point cut only obliquely where another point lies on the curve within the
-    // reach is not that crossing: the curve's place there is the other point's (PF2234: the
-    // graze's edge touch, 2.1e-5 below the cap's top on the sphere's seam, read the top as its
-    // oblique cut beside the seam's own point there).
+    // A point cut only obliquely where another point lies on the curve within the reach, at
+    // the cut or nearer it than the point itself, is not that crossing: the curve's place
+    // there is the other point's, and the cut would join the curve to a point it does not
+    // pass through (PF2234: the graze's edge touch, 2.1e-5 below the cap's top on the sphere's
+    // seam, read the top as its oblique cut beside the seam's own point there). Tangent or not
+    // (PF3434: the rim of a lens 8.9e-5 across, where a dome grazes a stem's end face, cut at
+    // the stem's corner, the rim's centre, 8.9e-5 off it and held only by the capture
+    // distance, 9e-6 to 1.01e-5 from the wafer corner that lies on the rim; the faces meet at
+    // 1.3e-3 degrees there, so the oblique bound reaches past the whole rim).
     oblique.retain(|&(t, i)| {
         let at = c.curve.point(t);
-        !merged(points, i).is_some_and(|p| p.tangent && p.at.distance(at) > reach + p.gap)
-            || !cuts.iter().any(|&(u, j)| {
-                j != i
-                    && merged(points, j).is_some_and(|q| {
-                        let on = c.curve.point(u);
-                        q.at.distance(on) <= reach && on.distance(at) <= reach + q.gap
-                    })
-            })
+        let Some(p) = merged(points, i) else {
+            return true;
+        };
+        let off = p.at.distance(at);
+        if off <= reach + p.gap {
+            return true;
+        }
+        !cuts.iter().any(|&(u, j)| {
+            j != i
+                && merged(points, j).is_some_and(|q| {
+                    let on = c.curve.point(u);
+                    let near = on.distance(at);
+                    q.at.distance(on) <= reach && (near <= reach + q.gap || near < off)
+                })
+        })
     });
     // So is a point that cuts the curve only through its gap (its own place farther than the
     // reach off the curve, its members spread), beside a cut of a point within the reach on
