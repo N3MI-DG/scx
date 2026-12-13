@@ -64,11 +64,18 @@ const FORKS: &[&str] = &[
 pub(crate) const UNCONVERTED: &[&str] = &["BlendNet", "PcurveEdgeGap", "OffsetFit"];
 
 /// Readers of the mode that are not forks, by file and function, each with its reason (L3).
-pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[(
-    "scx-check/src/findings.rs",
-    "checked",
-    "the edge/face gap's Sample arm (Owed::EdgeFaceGap), a DecisionSite fork by row PF3592",
-)];
+pub(crate) const MODE_READERS: &[(&str, &str, &str)] = &[
+    (
+        "scx-check/src/findings.rs",
+        "checked",
+        "the edge/face gap's Sample arm (Owed::EdgeFaceGap), a DecisionSite fork by row PF3592",
+    ),
+    (
+        "scx-surface/src/gap.rs",
+        "pcurve_gap_under",
+        "PcurveEdgeGap's fork gated to Sample only, Defer kept as it was (row PF3744's brief)",
+    ),
+];
 
 /// Modules named `sampled` that hold debt (A) code, no site's arm, by file (L8): their
 /// functions run under every mode, as `pending` kinds' code does (research 105 §2.3).

@@ -78,6 +78,7 @@ use std::collections::BinaryHeap;
 use scx_curve::arcs::Arcs;
 use scx_curve::{AngleAxis, Curve, Curve2, CurveError};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::{BoundSite, Estimate, MarkSampled, Proofs};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::expansion::Expansion;
@@ -2613,20 +2614,157 @@ pub fn pcurve_seen_gap(
     if breaks.len() > SEEN_SPANS + 1 {
         return None;
     }
-    let mut most = 0.0_f64;
-    for w in breaks.windows(2) {
-        let &[a, b] = w else { continue };
-        for i in 1..=SEEN_PER_SPAN {
+    let ts = breaks.windows(2).flat_map(|w| {
+        let (a, b) = (
+            w.first().copied().unwrap_or(lo),
+            w.last().copied().unwrap_or(hi),
+        );
+        (1..=SEEN_PER_SPAN).map(move |i| {
             let s = (f64::from(i) - 0.5) / f64::from(SEEN_PER_SPAN);
-            let t = a * (1.0 - s) + b * s;
-            let d = (surface.point(pcurve.point(t)) - curve.point(t)).length();
-            if !d.is_finite() {
-                return None;
-            }
-            most = most.max(d);
+            a * (1.0 - s) + b * s
+        })
+    });
+    largest_seen(surface, pcurve, curve, ts)
+}
+
+/// The largest same-parameter distance `|S(p(t)) - C(t)|` at the parameters `ts`; `None` for
+/// one not finite.
+fn largest_seen(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    ts: impl IntoIterator<Item = f64>,
+) -> Option<Length> {
+    let mut most = 0.0_f64;
+    for t in ts {
+        let d = (surface.point(pcurve.point(t)) - curve.point(t)).length();
+        if !d.is_finite() {
+            return None;
         }
+        most = most.max(d);
     }
     Some(Length::from_mm(most))
+}
+
+/// How many equal pieces of the interval [`pcurve_trim_seen_gap`] samples at, at least (the
+/// pin's `TRIM_GAP_SAMPLES`, `topology::edgeuse::p3`).
+const TRIM_GAP_SAMPLES: u32 = 32;
+
+/// How many equal pieces of each knot span of the pcurve and of a NURBS curve
+/// [`pcurve_trim_seen_gap`] samples besides (the pin's `TRIM_GAP_SPAN_SAMPLES`).
+const TRIM_GAP_SPAN_SAMPLES: u32 = 4;
+
+/// The most parameters [`pcurve_trim_seen_gap`] samples at: a curve whose spans would pass it
+/// is sampled by the even pieces only (the pin's `TRIM_GAP_MAX_SAMPLES`).
+const TRIM_GAP_MAX_SAMPLES: usize = 4096;
+
+/// The pin's measure of a trim with "Certify geometry" off (`sampled_trim_gap` and its
+/// `trim_gap_parameters`, `solidcore::topology::edgeuse::p3`): the largest distance seen
+/// between `pcurve`'s image on `surface` and `curve` at the ends of [`TRIM_GAP_SAMPLES`]
+/// equal pieces of `over`, and of [`TRIM_GAP_SPAN_SAMPLES`] equal pieces of each knot span of
+/// the pcurve and of the curve, each of the two only where its spans keep the samples within
+/// [`TRIM_GAP_MAX_SAMPLES`]. Unlike [`pcurve_seen_gap`] it never gives up on a curve of many
+/// spans: a traced edge of thousands of knots is seen at the even pieces, as the pin sees it.
+/// The distance is at the same parameter (a pcurve shares its edge's), where the pin takes
+/// the nearest of a few Newton steps from it toward the curve: never less than the pin's.
+/// MEASURED, not a bound: the sampled arm of [`pcurve_gap_under`]. `None` for an interval or
+/// a distance not finite.
+#[must_use]
+pub fn pcurve_trim_seen_gap(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    over: &Extent1d,
+) -> Option<Length> {
+    let (lo, hi) = (over.min(), over.max());
+    if !(lo.is_finite() && hi.is_finite()) {
+        return None;
+    }
+    let mut ts: Vec<f64> = (0..=TRIM_GAP_SAMPLES)
+        .map(|i| {
+            let s = f64::from(i) / f64::from(TRIM_GAP_SAMPLES);
+            lo * (1.0 - s) + hi * s
+        })
+        .collect();
+    let knots = [
+        match pcurve {
+            Curve2::Nurbs(n) => Some(n.knots()),
+            _ => None,
+        },
+        match curve {
+            Curve::Nurbs(n) => Some(n.knots()),
+            _ => None,
+        },
+    ];
+    for k in knots.into_iter().flatten() {
+        let mut breaks = vec![lo];
+        breaks.extend(k.iter().copied().filter(|&t| t > lo && t < hi));
+        breaks.push(hi);
+        breaks.dedup();
+        let span = TRIM_GAP_SPAN_SAMPLES as usize;
+        if ts.len() + breaks.len() * span > TRIM_GAP_MAX_SAMPLES {
+            continue;
+        }
+        for w in breaks.windows(2) {
+            let &[a, b] = w else { continue };
+            for j in 1..TRIM_GAP_SPAN_SAMPLES {
+                ts.push(a + (b - a) * f64::from(j) / f64::from(TRIM_GAP_SPAN_SAMPLES));
+            }
+            ts.push(b);
+        }
+    }
+    ts.retain(|t| t.is_finite());
+    ts.sort_by(f64::total_cmp);
+    ts.dedup();
+    largest_seen(surface, pcurve, curve, ts)
+}
+
+/// The sample site [`BoundSite::PcurveEdgeGap`] for a caller that bounds a use's gap
+/// `|S(p(t)) - C(t)|` of `pcurve` on `surface` from `curve` over `over` to `reach` (row
+/// PF3744; the Boolean's imprint write takes it next, row PF3758).
+///
+/// - Prove arm: `prove`, the caller's certified search ([`pcurve_edge_gap`] or a reading of
+///   it), run as it is.
+/// - Sampled arm, under [`Proofs::Sample`] only: the pin's trim with "Certify geometry" off
+///   (`solidcore::topology::edgeuse::p3::sampled_trim_raise_distance`). The gap is seen at
+///   the pin's samples ([`pcurve_trim_seen_gap`], its `sampled_trim_gap`) and the use is
+///   left covering twice the largest distance seen, `2 s`, which `stated` turns into the
+///   caller's value; the [`Estimate`] carries the mark, and its stamp
+///   ([`Estimate::into_parts`]) is `Deferred { PcurveEdgeGap }` for the record the value lands
+///   on. It is measured, not a bound.
+/// - The gate, decided up front from the samples: a use not seen ([`pcurve_trim_seen_gap`] gives
+///   `None`) or seen with `2 s` past `reach` takes the Prove arm (the pin's
+///   `sampled_trim_raise_distance` gives `None` past the edge tolerance limit and its caller
+///   proves the trim), so a refusal for a gap past the reach is always proved. Not a retry:
+///   nothing runs twice.
+///
+/// [`Proofs::Defer`] keeps the Prove arm here, although a bound site's sampled arm may run
+/// under it: the callers' Defer results stay as they were (row PF3744's brief).
+///
+/// # Errors
+///
+/// `prove`'s, where it runs.
+pub fn pcurve_gap_under<T, E: MarkSampled>(
+    proofs: Proofs,
+    (surface, pcurve, curve, over): (&Surface, &Curve2, &Curve, &Extent1d),
+    reach: Length,
+    prove: impl FnOnce() -> Result<T, E>,
+    stated: impl FnOnce(Length) -> T,
+) -> Result<Estimate<T>, E> {
+    proofs.fork_bound_when(
+        BoundSite::PcurveEdgeGap,
+        &mut None::<Length>,
+        (),
+        |seen, ()| {
+            *seen = proofs
+                .samples()
+                .then(|| pcurve_trim_seen_gap(surface, pcurve, curve, over))
+                .flatten();
+            Ok(seen.is_some_and(|s| s * 2.0 <= reach))
+        },
+        |_, ()| prove(),
+        |seen, lic, ()| sampled::trim_stated(lic, *seen, reach, stated),
+    )
 }
 
 /// The largest distance `|S(p(t)) - C(t)|` over `over` between a pcurve's image on

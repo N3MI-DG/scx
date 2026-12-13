@@ -85,7 +85,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2, CurveError, Inversion, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -99,7 +99,7 @@ use scx_surface::blend::Blend;
 use scx_surface::certificate::SpanBound;
 use scx_surface::{
     Aim, GapError, PcurveAim, PcurveError, PcurveFit, PcurveFitError, Short, Surface,
-    curve_curve_gap, is_projection, pcurve_of, spline_pcurve, vertex_curve_gap,
+    curve_curve_gap, is_projection, pcurve_gap_under, pcurve_of, spline_pcurve, vertex_curve_gap,
 };
 
 use crate::corner::{self, At, Cap, CornerFace, SidesFrom, Spoke, SpokeKind, TakenWhole};
@@ -8198,6 +8198,7 @@ fn once_routed(
         planar: Vec::new(),
         stepped: Vec::new(),
         met,
+        proofs: cx.settings.proofs,
         stop: cx.stop,
         limit: cx.budget().limit(),
     };
@@ -9085,6 +9086,9 @@ struct Insert<'a> {
     /// The rails' meetings, found before the insert where [`crossing_meetings`] reads them
     /// (row `PF3120`); [`Insert::touch_knots`] searches them itself otherwise.
     met: Option<Result<crate::touch::Met, TouchError>>,
+    /// The operation's proofs mode: under [`Proofs::Sample`] a new edge's gap from a face it
+    /// is written on is read at samples ([`Insert::owe_between`], row PF3744).
+    proofs: Proofs,
     stop: &'a Stop,
     /// The work limit of the operation's settings: each inversion that is not metered by a
     /// caller's budget starts from it (PF1489).
@@ -13867,6 +13871,7 @@ impl Insert<'_> {
         let zone = self.res.zone();
         let mut owed = Vec::new();
         let mut stands = Vec::new();
+        let mut seen = Vec::new();
         for &edge in new {
             // an edge an earlier step removed has nothing to check
             let Some(e) = self.draft.edge(edge) else {
@@ -13895,36 +13900,44 @@ impl Insert<'_> {
                     continue;
                 }
                 let reach = if joined { self.res.xsect() } else { zone };
-                // an edge that is not joined reads only whether it is within the reach
-                let between = if !spline {
-                    // a Join's line or conic section, the first face's: on that face it is
-                    // its own form, exact where made, but the second face ends on its own
-                    // section, which meets it only within the reach where the two rounds'
-                    // sections differ (row PF2725: a round run on over a crease it does not
-                    // resolve). Its gap is searched where the ends or the middle show one
-                    // past the fine width of an exact use (a thousandth of the zone)
-                    if !stands_apart(face.surface(), pc, curve, *interval, zone) {
-                        continue;
+                // a Join's line or conic section, the first face's: on that face it is its
+                // own form, exact where made, but the second face ends on its own section,
+                // which meets it only within the reach where the two rounds' sections differ
+                // (row PF2725: a round run on over a crease it does not resolve). Its gap is
+                // read where the ends or the middle show one past the fine width of an exact
+                // use (a thousandth of the zone)
+                if !spline && !stands_apart(face.surface(), pc, curve, *interval, zone) {
+                    continue;
+                }
+                let surface = face.surface();
+                let (between, stamp) = self
+                    .gap_between(surface, (pc, curve, *interval), joined, reach)
+                    .into_parts();
+                match (between, stamp.into_basis()) {
+                    // seen at samples (BoundSite::PcurveEdgeGap): recorded as seen, Deferred
+                    (Between::Within(gap), Some(basis)) => {
+                        if let Some(acc) = Accuracy::new(gap) {
+                            seen.push((face.id(), edge, Arc::new(Recorded { acc, basis })));
+                        }
                     }
-                    between_sections(face.surface(), pc, curve, *interval, zone, reach)
-                } else if joined {
-                    between_samples(face.surface(), pc, curve, *interval, zone, reach)
-                } else {
-                    within_reach(face.surface(), pc, curve, *interval, zone, reach)
-                };
-                match between {
-                    Between::Within(gap) if joined => stands.push((face.id(), edge, gap.mm())),
-                    // an edge not joined, read only against the zone
-                    Between::Exact | Between::Within(_) | Between::NotHere => {}
-                    Between::Off(_) => {
-                        let face = face.id();
-                        return Err(InsertError::Unbounded { edge, face });
-                    }
-                    // recorded to the reach the search ran to (row PF2878: a Join's section,
-                    // searched to the intersection tolerance, was recorded to the zone alone)
-                    Between::Undecided => owed.push((face.id(), edge, reach)),
+                    (between, _) => match between {
+                        Between::Within(gap) if joined => stands.push((face.id(), edge, gap.mm())),
+                        // an edge not joined, read only against the zone
+                        Between::Exact | Between::Within(_) | Between::NotHere => {}
+                        Between::Off(_) => {
+                            let face = face.id();
+                            return Err(InsertError::Unbounded { edge, face });
+                        }
+                        // recorded to the reach the search ran to (row PF2878: a Join's
+                        // section, searched to the intersection tolerance, was recorded to the
+                        // zone alone)
+                        Between::Undecided => owed.push((face.id(), edge, reach)),
+                    },
                 }
             }
+        }
+        for (face, edge, rec) in seen {
+            self.bound_use(face, edge, &rec)?;
         }
         for (face, edge, reach) in owed {
             let bound = undecided(reach);
@@ -13942,6 +13955,52 @@ impl Insert<'_> {
             self.stands_off(face, edge, gap)?;
         }
         Ok(())
+    }
+
+    /// How a new edge's `curve` over `interval` stands from its pcurve `pc` on `surface`, for
+    /// [`Insert::owe_between`]: the sample site [`scx_num::cert::BoundSite::PcurveEdgeGap`]
+    /// ([`pcurve_gap_under`], row PF3744).
+    ///
+    /// - Prove arm: the certified search, [`between_sections`] for a Join's line or conic
+    ///   section, [`between_samples`] for a joined spline and [`within_reach`] otherwise.
+    /// - Sampled arm, under [`Proofs::Sample`] only: the pin's trim with "Certify geometry"
+    ///   off (`sampled_trim_raise_distance`): a use seen within `reach` at samples states
+    ///   twice the largest distance seen, at least the fine width of an exact use (a
+    ///   thousandth of the zone), as [`Between::Within`], stamped
+    ///   `Deferred { PcurveEdgeGap }`. One not seen within `reach` is searched as under Prove,
+    ///   so an [`InsertError::Unbounded`] refusal is always proved.
+    fn gap_between(
+        &self,
+        surface: &Surface,
+        (pc, curve, interval): (&Curve2, &Curve, Extent1d),
+        joined: bool,
+        reach: Length,
+    ) -> scx_num::cert::Estimate<Between> {
+        let zone = self.res.zone();
+        let spline = matches!(curve, Curve::Nurbs(_));
+        let est = pcurve_gap_under(
+            self.proofs,
+            (surface, pc, curve, &interval),
+            reach,
+            || {
+                Ok::<_, core::convert::Infallible>(if !spline {
+                    between_sections(surface, pc, curve, interval, zone, reach)
+                } else if joined {
+                    between_samples(surface, pc, curve, interval, zone, reach)
+                } else {
+                    within_reach(surface, pc, curve, interval, zone, reach)
+                })
+            },
+            // at least the fine width of an exact use, a thousandth of the zone (the width
+            // [`Between::Exact`] is searched to): a record of the zone itself would widen the
+            // face's accuracy and narrow the Full check's rim strips by it
+            |twice| {
+                let fine = zone / 1024.0;
+                Between::Within(if twice < fine { fine } else { twice })
+            },
+        );
+        let Ok(est) = est;
+        est
     }
 
     /// Continues end face `face`'s surface over the box `rib`'s cut ran on to past its
