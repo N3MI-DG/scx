@@ -1065,8 +1065,18 @@ fn hermite_spans(
     let at_chord = |e: &Ends3, side: Approach, from: &Ends3, to: &Ends3| {
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
         let c = v(to.space.at) - v(from.space.at);
-        ends_at(curve, uv, e.t, side)
-            .and_then(|f| onto(f, contact, surfaces, tol, Some(c), side, strip, in_walls(e.t)))
+        ends_at(curve, uv, e.t, side).and_then(|f| {
+            onto(
+                f,
+                contact,
+                surfaces,
+                tol,
+                Some(c),
+                side,
+                strip,
+                in_walls(e.t),
+            )
+        })
     };
     let Some(mut last) = end_at(lo, Approach::Above, fixed[0]) else {
         return Ok(None);
