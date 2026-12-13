@@ -130,6 +130,11 @@ fn start_plane(pieces: &[Piece]) -> Frame {
 /// The sweep of the unit disc along `pieces` (the path's G1 rule `1e-5`, as recorded) under
 /// `proofs`.
 fn swept(pieces: &[Piece], proofs: Proofs) -> Brep {
+    swept_on(pieces, &start_plane(pieces), proofs)
+}
+
+/// [`swept`] with the profile on `plane`.
+fn swept_on(pieces: &[Piece], plane: &Frame, proofs: Proofs) -> Brep {
     let doc = doc();
     let path = Path::with_smooth(pieces, doc.resolution(), 1e-5).unwrap();
     assert_eq!(path.corners().count(), 0, "every joint is tangent");
@@ -137,9 +142,7 @@ fn swept(pieces: &[Piece], proofs: Proofs) -> Brep {
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    sweep(&disc(), &start_plane(pieces), &path, &PLAIN, &mut cx)
-        .unwrap()
-        .body
+    sweep(&disc(), plane, &path, &PLAIN, &mut cx).unwrap().body
 }
 
 fn volume(b: &Brep) -> f64 {
@@ -186,7 +189,7 @@ fn tight_sides(d: f64, angle: f64) -> (f64, f64) {
 /// arcs' union, `2.1559285` (to `5e-7`), is a slice integration (the disc's sections square to the path
 /// at each height, each slice's union of segments measured by scanlines), so the whole is
 /// `pi L` along the first seven arcs plus that. Built under Prove and Defer; the Full check
-/// finds nothing (it leaves the cap of the bend's end against a wall undecided: PF3147 slice 2).
+/// finds nothing (it leaves two walls' touch at a tube's bottom undecided: PF3695).
 #[test]
 fn ten_tangent_arcs_one_tighter_than_the_disc_sweep_the_swept_disc() {
     let all = route(0, 10);
@@ -220,6 +223,31 @@ fn ten_tangent_arcs_one_tighter_than_the_disc_sweep_the_swept_disc() {
             "{what}: the record: {got} vs {want}"
         );
         no_findings(&whole, &what);
+    }
+}
+
+/// The record's last two arcs (PF3147): the tight bend starts the path and the next arc
+/// carries its end section on. That arc's tube meets the bend's near side along the end
+/// section's arc outside the axis and holds its far side (the lens past the axis, turned onto
+/// the arc's side), touching it along the lens's arc; before, the far side's union refused
+/// (`SsiPair { Torus, Procedural }` Unresolved, or with the disc's seam up the path's plane
+/// normal, the section circle against the far side undecided at the bend's axis). Under
+/// Prove and Defer, with the profile's `x` in the path's plane and along `+z`: the volume is
+/// `1.2322381` (a slice integration, as for the record, converging to `2e-7`) to `1e-6`, Full
+/// clean, nothing undecided.
+#[test]
+fn a_tight_bend_starting_the_path_then_a_tangent_arc_sweep_the_swept_disc() {
+    let pieces = route(8, 10);
+    let flat = start_plane(&pieces);
+    let up = Frame::new(flat.origin(), flat.z().as_vec(), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+    for (plane, seam) in [(flat, "x in the path's plane"), (up, "x along +z")] {
+        for proofs in [Proofs::Prove, Proofs::Defer] {
+            let what = format!("{seam}, {proofs:?}");
+            let b = swept_on(&pieces, &plane, proofs);
+            let got = volume(&b);
+            assert!((got - 1.232_238_1).abs() <= 1e-6, "{what}: {got}");
+            assert_eq!(no_findings(&b, &what), 0, "{what}");
+        }
     }
 }
 

@@ -194,6 +194,46 @@ impl<'a> Tube<'a> {
     }
 }
 
+/// Whether the ring torus `t` over `e` starts on the plane through `m` square to `e1` (one
+/// end of its angle about the axis on the half-plane through `m`, within `tol` along the
+/// surface) and turns less than half a turn from it, to the side `e1` times `side` points to
+/// ([`super::spindle::end_torus`], PF3147).
+pub(super) fn ring_starts_on(
+    t: &Torus,
+    e: &Extent2d,
+    m: Point3,
+    e1: Vec3,
+    side: f64,
+    tol: f64,
+) -> bool {
+    let tube = Tube::Ring { t, e };
+    if !tube.on_side(m, e1, side, tol) {
+        return false;
+    }
+    let (axes, u, _) = Tube::ring(t, e);
+    let [mx, my, _] = axes.local_vec(m - axes.o);
+    let at = fmath::atan2(my, mx);
+    let slack = tol / (t.major().mm() + t.minor().mm());
+    let gap = |x: f64| {
+        let d = (x - at).rem_euclid(TAU);
+        d.min(TAU - d)
+    };
+    u[1] - u[0] < PI && (gap(u[0]) <= slack || gap(u[1]) <= slack)
+}
+
+/// How far the ring torus `t` over `e` turns about its axis, radians
+/// ([`super::spindle::end_torus`]).
+pub(super) fn ring_turn(t: &Torus, e: &Extent2d) -> f64 {
+    let (_, u, _) = Tube::ring(t, e);
+    u[1] - u[0]
+}
+
+/// The tube-angle sides of the ring torus `t` over `e` on its meridian about `m`
+/// ([`Tube::tube_sides`]), for [`super::spindle::end_torus`].
+pub(super) fn ring_tube_sides(t: &Torus, e: &Extent2d, m: Point3, raw: &mut Raw) {
+    Tube::Ring { t, e }.tube_sides(m, raw);
+}
+
 /// The unit direction of `w`'s part square to the axes' `z` (the zero vector on the axis).
 fn horizontal(axes: &Axes, w: Vec3) -> Vec3 {
     let flat = w - axes.z * w.dot(axes.z);

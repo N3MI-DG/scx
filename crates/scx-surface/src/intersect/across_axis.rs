@@ -52,9 +52,11 @@
 //! rounding, on both sides of the axis (so it passes the axis, where the surface's net
 //! collapses to its pole and its patch search cannot decide the band), or a circle in such a
 //! plane centred off the axis, placed by its NURBS form over the whole turn, where the whole
-//! generator turned into the circle's half is proved an arc of it within the resolution, as
-//! above (PF3573: that arc is tangent to the surface all along, which the net cannot decide;
-//! a circle centred on the axis is `meridian`'s). Any other circle takes the net as before:
+//! generator turned into the circle's half, or else into the other half, is proved an arc of
+//! it within the resolution, as above (PF3573: that arc is tangent to the surface all along,
+//! which the net cannot decide; a circle centred on the axis is `meridian`'s; the other half
+//! is a lemon's, whose generator lies past the axis from its circle's centre, PF3147: a
+//! section circle at a tight bend's end, read from a seam square to the path's plane). Any other circle takes the net as before:
 //! the meetings would read one lying within the tolerance of the wall along a stretch, but
 //! not on its generator's circle, as two crossings where the net reads the stretches
 //! (edge-review-1). Any other pair takes the surface's net as before.
@@ -153,7 +155,7 @@ impl<'a> AcrossAxis<'a> {
         // The generator in one half-plane, along `g`.
         let g = revolution.half_plane(&generator, slack)?;
         // The curve in the plane through the axis along `e`, on both sides of the axis.
-        let e = cp
+        let mut e = cp
             .iter()
             .map(|&p| radial(p - o, a))
             .max_by(|p, q| p.length().total_cmp(&q.length()))?
@@ -170,18 +172,33 @@ impl<'a> AcrossAxis<'a> {
         let taken = match c {
             // A circle centred on the axis is a meridian: the generator against its sphere
             // decides it (`meridian`), a touch at a tip included. One off it is taken only
-            // where the generator turned into its half (`e`, the side of its centre) is
-            // proved an arc of it; any other circle keeps the net (module docs).
+            // where the generator turned into one half is proved an arc of it: its centre's
+            // (an apple's rim), else the other (a lemon's, whose generator lies past the axis
+            // from its circle's centre, PF3147), which `e` then names; any other circle keeps
+            // the net (module docs).
             Curve::Circle(k) => {
                 radial(k.frame().origin() - o, a).length() > slack && {
-                    let turned = revolution.turned_curve(&generator, revolution.turn_to(g, e))?;
-                    arc_on(
-                        k,
-                        &Curve::Nurbs(Arc::new(turned)),
-                        revolution.range(),
-                        res.zone().mm(),
-                    )
-                    .is_some()
+                    let on = |e: Vec3| -> Option<bool> {
+                        let turned =
+                            revolution.turned_curve(&generator, revolution.turn_to(g, e))?;
+                        Some(
+                            arc_on(
+                                k,
+                                &Curve::Nurbs(Arc::new(turned)),
+                                revolution.range(),
+                                res.zone().mm(),
+                            )
+                            .is_some(),
+                        )
+                    };
+                    if on(e)? {
+                        true
+                    } else if on(-e)? {
+                        e = -e;
+                        true
+                    } else {
+                        false
+                    }
                 }
             }
             _ => beyond,

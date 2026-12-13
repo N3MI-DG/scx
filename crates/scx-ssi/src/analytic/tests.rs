@@ -893,6 +893,125 @@ fn a_leg_on_a_spindle_toruss_end_meridian_touches_it_along_the_meridian() {
     }
 }
 
+/// A ring torus carrying an end meridian of a spindle torus part on round a parallel axis in
+/// that meridian's plane, as the next arc of a path after a bend tighter than its section
+/// (PF3147), meets the part along that meridian alone, tangent: an apple's with the torus
+/// turning away from it, a lemon's with the torus turning onto its side far enough to hold it
+/// (the module docs' containment), the torus's axis either side of the meridian, at either
+/// end of the wedge, in either order. A torus reaching back across the plane, of another
+/// radius, off the meridian, on an apple's side, or round a lemon too short to hold it is not
+/// read so.
+#[test]
+fn a_ring_torus_on_a_spindle_toruss_end_meridian_touches_it_along_the_meridian() {
+    use scx_surface::{SpindlePart, Torus, TorusPart};
+    let tilted = frame([2.0, 0.6, -0.1], [0.1, 0.2, 1.0], [1.0, 0.0, 0.0]);
+    let world = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for f in [world, tilted] {
+        let (o, z) = (f.origin(), f.z().as_vec());
+        for (p, lemon) in [(TorusPart::Apple, false), (TorusPart::Lemon, true)] {
+            let s = SpindlePart::new(&f, Length::from_mm(0.6), Length::from_mm(1.0), p).unwrap();
+            let part = Surface::Procedural(Arc::new(s.surface().clone()));
+            let over = s.over();
+            let wedge = Extent2d::from_bounds(0.1, over.y_min(), 0.32, over.y_max()).unwrap();
+            for (u, away) in [(0.1, -1.0), (0.32, 1.0)] {
+                // The meridian's half-plane, the way away from the part there, and its circle.
+                let q = part.point(Point2::new(u, 0.5 * (over.y_min() + over.y_max())));
+                let w = q - o;
+                let radial = (w - z * w.dot(z)).normalized().unwrap().as_vec();
+                let along = z.cross(radial) * away;
+                let m = if lemon {
+                    o - radial * 0.6
+                } else {
+                    o + radial * 0.6
+                };
+                // A torus of tube radius `small` about an axis parallel to the part's, `big`
+                // from `m` along `across` times the plane's radial direction and `gap` off the
+                // plane, turning `from..to` radians from the plane towards `side` times `along`.
+                let ring =
+                    |big: f64, small: f64, across: f64, gap: f64, side: f64, turn: [f64; 2]| {
+                        let c = m + radial * (across * big) + along * gap;
+                        let x = (m + along * gap - c).normalized().unwrap().as_vec();
+                        let zt = if z.cross(x).dot(along * side) > 0.0 {
+                            z
+                        } else {
+                            -z
+                        };
+                        let fr = Frame::new(c, zt, x).unwrap();
+                        let t = Torus::new(
+                            fr,
+                            Length::from_mm(big),
+                            Length::from_mm(small),
+                            Sense::Forward,
+                        )
+                        .unwrap();
+                        let lo = t.from_step(Point2::new(turn[0], 0.0));
+                        let hi = t.from_step(Point2::new(turn[1], TAU));
+                        let e = Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y).unwrap();
+                        (Surface::Torus(t), e)
+                    };
+                // The way the torus turns: away from an apple, onto a lemon.
+                let on = if lemon { -1.0 } else { 1.0 };
+                for across in [1.0, -1.0] {
+                    let (tor, te) = ring(3.0, 1.0, across, 0.0, on, [0.0, 0.5]);
+                    for first in [true, false] {
+                        let got = if first {
+                            intersect(&part, &wedge, &tor, &te, acc(), res())
+                        } else {
+                            intersect(&tor, &te, &part, &wedge, acc(), res())
+                        };
+                        let Closed::Solved(Intersection::Pieces { curves, points }) = got else {
+                            panic!("{got:?}");
+                        };
+                        assert!(points.is_empty(), "{points:?}");
+                        assert_eq!(curves.len(), 1, "{curves:?}");
+                        let c = &curves[0];
+                        assert_eq!(c.contact, super::Contact::Tangent);
+                        let mut hs = [c.span.min(), c.span.max()].map(|t| {
+                            let p = c.curve.point(t);
+                            assert!((p - (o + z * (p - o).dot(z))).length() < 1e-9, "{p:?}");
+                            (p - o).dot(z)
+                        });
+                        hs.sort_by(f64::total_cmp);
+                        assert!(
+                            (hs[0] + 0.8).abs() < 1e-9 && (hs[1] - 0.8).abs() < 1e-9,
+                            "{hs:?}"
+                        );
+                        for k in 0..=8 {
+                            let t =
+                                c.span.min() + (c.span.max() - c.span.min()) * f64::from(k) / 8.0;
+                            let p = c.curve.point(t);
+                            // on the meridian circle, and on the part's side of the axis
+                            assert!(((p - m).length() - 1.0).abs() < 1e-12, "{p:?}");
+                            assert!((p - o).dot(along).abs() < 1e-12, "{p:?}");
+                            assert!((p - o).dot(radial) > -1e-12, "{p:?}");
+                        }
+                    }
+                    // across the plane, off the meridian, another radius, the other side, too
+                    // short to hold a lemon: not this route
+                    let mut not = vec![
+                        (3.0, 1.0, 0.0, on, [-0.1, 0.5]),
+                        (3.0, 1.0, 0.1, on, [0.0, 0.5]),
+                        (3.0, 1.1, 0.0, on, [0.0, 0.5]),
+                    ];
+                    if lemon {
+                        not.push((3.0, 1.0, 0.0, on, [0.0, 0.1]));
+                    } else {
+                        not.push((3.0, 1.0, 0.0, -on, [0.0, 0.5]));
+                    }
+                    for (big, small, gap, side, turn) in not {
+                        let (tor, te) = ring(big, small, across, gap, side, turn);
+                        let got = super::spindle::end_torus(&part, &wedge, &tor, &te, 1e-6);
+                        assert!(
+                            got.is_none(),
+                            "{big} {small} {gap} {side} {turn:?}: {got:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A cylinder on a spindle torus part's axis meets it in circles about the axis where their
 /// meridians meet (row PF1647, the pin's #15049 cusp): the lemon's widest circle touches a
 /// cylinder of radius `r - R`, tangent, also with the radius a tenth of the resolution either

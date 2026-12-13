@@ -13,8 +13,13 @@
 //! square to the meridian's plane through the circle's centre, of the tube's radius, ending
 //! on the plane away from the part, as a straight leg on a bend) meets the part along that
 //! meridian alone, tangent (PF1551).
+//!
+//! A ring torus of the tube's radius that carries one end meridian of a part on round a
+//! parallel axis in that meridian's plane ([`end_torus`]: the next arc of a path after a bend
+//! tighter than its section, or the arc before one) meets the part along that meridian alone,
+//! tangent, by the same argument (PF3147).
 
-use core::f64::consts::{PI, TAU};
+use core::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -256,6 +261,116 @@ pub(super) fn end_cylinder(
         };
         let mut found = Found::default();
         found.raws.push(meridian(&part, out, Contact::Tangent));
+        return Some(apexes_once(clipped(&clip, found, tol), &part, tol));
+    }
+    None
+}
+
+/// `a` over `ae` against `b` over `be`, when one is a part of a spindle torus within `tol`
+/// (a procedural revolution read as [`Tube`] reads it) and the other a ring torus carrying
+/// one end meridian of the part's extent on (row PF3147, SolidCraft's motion sweep: the arc
+/// after a bend tighter than its section): its axis parallel to the part's and in that
+/// meridian's plane, its centre circle through the meridian circle's centre, its tube radius
+/// the part's, and its extent starting on the plane on the side away from the part. The two
+/// meet along that end meridian, tangent, and nowhere else.
+///
+/// As in [`end_cylinder`], the part turns less than half a turn from the end, so it lies on
+/// one side of the meridian's plane, touching it only along that meridian. The ring torus
+/// turns less than half a turn about its own axis, which lies in the plane, from the plane:
+/// each of its points stands `rho sin phi` off the plane, `rho >= R - r > 0`, on the other
+/// side, touching it only along its start meridian, which is the part's meridian circle. So
+/// the pair meets only where both touch the plane: the meridian arc, as far as both extents
+/// reach. Both normals lie in the plane along it, square to the circle, so the contact is
+/// tangent there. Decided up front from the shapes, before any solve.
+///
+/// The lemon part of such a bend (the lens past the axis) turns the other way, onto the
+/// torus's side of the plane, and the torus starts with the whole section there, lens and
+/// all. Take the plane as `y = 0`, the section's centre at the origin, the bend's axis at
+/// `x = d` (`d` the part's `R < r`) and the torus's at `x = c`, `|c| = R'`. A point of the part
+/// stands `s` off the bend's axis at angle `phi` from the plane, `(d + s)^2 + z^2 <= r^2`, so
+/// its distance from the torus's axis squared is `(R' ± d)^2 ± 2 (R' ± d) s cos phi + s^2`
+/// (the sign by the side `c` is on). Between `(R' ± d) - s` and `(R' ± d) + s`, so off the
+/// torus's centre circle by at most `d + s <= sqrt(r^2 - z^2)` in-plane, with equality only at
+/// `phi = 0`: every point of the part off the plane is inside the torus's section, at a
+/// positive angle about its axis below `atan2(y_max, R' - r)` (`y_max` the part's farthest
+/// reach off the plane, `(r - d)` times the sine of its turn, capped at a quarter turn), so
+/// strictly inside the torus once it turns past that. The surfaces meet only along the lens's
+/// meridian (its apexes included), tangent as before. Checked from the shapes as well.
+///
+/// `None` for any other pair, a part or a torus turning half a turn or more, a torus off the
+/// meridian, a horn or spindle torus, or one not starting on the plane or reaching across it.
+pub(super) fn end_torus(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    tol: f64,
+) -> Option<Closed<Intersection>> {
+    let (spindle_first, s, se, t, ts, te) = match (a, b) {
+        (Surface::Procedural(_), Surface::Torus(t)) => (true, a, ae, t, b, be),
+        (Surface::Torus(t), Surface::Procedural(_)) => (false, b, be, t, a, ae),
+        _ => return None,
+    };
+    let tube = Tube::of(s, se, tol)?;
+    let part = part_over(s, se, &tube, tol)?;
+    let [a0, a1] = part.u;
+    if a1 - a0 >= PI {
+        return None;
+    }
+    let axes = part.axes;
+    let (big, small) = (part.big, part.small);
+    let (tz, to) = (t.frame().z().as_vec(), t.frame().origin());
+    let tbig = t.major().mm();
+    // a ring torus of the tube's radius on a parallel axis: off it by at most `tol` over the
+    // reach of both
+    let reach = tbig + 2.0 * small + big;
+    if (t.minor().mm() - small).abs() > tol
+        || tbig <= small + tol
+        || tz.cross(axes.z).length() * reach > tol
+    {
+        return None;
+    }
+    for (alpha, toward) in [(a0, 1.0), (a1, -1.0)] {
+        let (sn, cs_) = fmath::sin_cos(alpha);
+        // The end meridian's half-plane and the way the part turns from it.
+        let radial = axes.vec([cs_, sn, 0.0]);
+        let inward = axes.vec([-sn, cs_, 0.0]) * toward;
+        let out = if part.lemon { -radial } else { radial };
+        let m = axes.o + out * big;
+        // the meridian circle's centre on the torus's centre circle, the torus's axis in the
+        // meridian's plane
+        let w = m - to;
+        let h = w.dot(tz);
+        let rho = (w - tz * h).length();
+        if h.abs() > tol || (rho - tbig).abs() > tol || (to - m).dot(inward).abs() > tol {
+            continue;
+        }
+        // away from the part, starting on the plane, less than half a turn; or, past the
+        // axis, over the lens and on round far enough to hold it
+        let away = super::bend::ring_starts_on(t, te, m, inward, -1.0, tol);
+        let holds = part.lemon && super::bend::ring_starts_on(t, te, m, inward, 1.0, tol) && {
+            let reach = (small - big)
+                * if a1 - a0 >= FRAC_PI_2 {
+                    1.0
+                } else {
+                    fmath::sin(a1 - a0)
+                };
+            let slack = tol / (tbig + small);
+            super::bend::ring_turn(t, te) >= fmath::atan2(reach, tbig - small) + slack
+        };
+        if !(away || holds) {
+            return None;
+        }
+        let torus = Part::of(ts, te)?;
+        let clip = if spindle_first {
+            Clip::new(Part::spindle(part), torus, tol)
+        } else {
+            Clip::new(torus, Part::spindle(part), tol)
+        };
+        let mut raw = meridian(&part, out, Contact::Tangent);
+        super::bend::ring_tube_sides(t, te, m, &mut raw);
+        let mut found = Found::default();
+        found.raws.push(raw);
         return Some(apexes_once(clipped(&clip, found, tol), &part, tol));
     }
     None
