@@ -256,6 +256,7 @@ pub(crate) fn plan_with(
         guides,
         Capture::default(),
         Quality::Proved,
+        Quality::Proved,
         budget,
         stop,
     )?;
@@ -280,7 +281,8 @@ pub(crate) struct Capture {
     pub(crate) corners: bool,
 }
 
-/// [`plan_with`], its NURBS faces held to the chord as `quality` asks ([`Quality`]), and with
+/// [`plan_with`], its NURBS faces held to the chord as `quality` asks ([`Quality`]), its NURBS
+/// edges as `edges` asks, and with
 /// `uv` what [`Capture`] asks: the triangles the faces' meshing wrote,
 /// each with its corners' `uv` ([`Written`]), for the display isoparm lines
 /// ([`crate::isoparms`]); each mesh triangle's corners, for a display plan ([`crate::plan`]).
@@ -292,12 +294,13 @@ pub(crate) fn plan_run(
     guides: &[FaceGuides],
     uv: Capture,
     quality: Quality,
+    edges: Quality,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Mesh, PlanStats, Captured), TessError> {
     let mut stats = PlanStats::default();
     let mut keep = vec![false; body.face_slots()];
-    let grids = Grids::of_quality(body, spec, quality);
+    let grids = Grids::of_quality(body, spec, quality, edges);
     let mut jobs = Vec::with_capacity(body.faces().len());
     for face in body.faces() {
         let guided = guides

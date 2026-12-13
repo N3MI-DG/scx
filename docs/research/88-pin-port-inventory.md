@@ -105349,6 +105349,52 @@ Census (local-only hook logging every `Done::new`'s warnings, never committed; b
 #779 (TvcMountC, the drop's operands, PF3671's fold applied locally only): see the hand-back.
 
 Retries: none added; the `settle` sites record the same notes as before. Slow-downs: `Done::new` now walks every edge and vertex of the result and their records once (see the cost line in the hand-back). Sampled: none added. Pin-shape: none. Solidcore bugs: none.
+
+## PF3519 as built (12-13, mesh-sample-1): the display plan's Sample arm for NURBS edges
+
+`scx_tess::display_plan` under `Proofs::Sample` now samples a NURBS edge the pin's way
+(`solidcore_tess::mesher::edges::bisect_at`) instead of by interval enclosures:
+`scx_tess::edge::bisected`. Prove and Defer keep the enclosure path unchanged. Lines and conics
+keep their closed forms in every mode.
+
+- The arm: from even segments (four on a closed edge, as the pin; two on an open one, scx's
+  floor for a curve), each segment is halved at its parameter middle, depth first, until its
+  sag at the quarter points and middle is within the chord, it is no longer than the faces' and
+  spec's lengths (the pin's 1e-9 room), it holds the angle where it sags above the floor, and
+  its doubled half-chord turn is at most a quarter turn. Caps: 24 halvings, 20000 segments (the
+  pin's). The plan's chord for such an edge is the largest sag measured, not a bound.
+- One scx addition over the pin (truth over pin): a sampled segment is also no longer than the
+  side across each analytic face's sharpest bend (`Rules::bend_side`: the display cap before its
+  aspect stretch and its body-size floor). Without it, case 021 (corner-three-sequential
+  r5-r3-r2, slot b12) refused face 7: the r5 fillet's NURBS edge ran round the r3 cylinder in
+  1.65 mm segments, the triangulation put a sliver on two of them whose long side sagged past
+  the chord on the cylinder, and no point inside mended it (Refinement, rounds exhausted).
+  The rule is computed only for NURBS edges under Sample.
+- Debt: `Owed::SampledEdgeChord` (202, class pending). `PlanStats::sampled_edges` names the
+  edges, and `PlanStats::edges_owe` gives the kind. The arm is gated by the `MODE_READERS`
+  listing of `display_plan` (PF3592 precedent), not a decision fork; PF3773 (P) turns it into a
+  fork later.
+- Types: `Grids` carries an `edges: Quality`; a Sampled plan lists its sampled edges, so a
+  reader cannot take their chord as proved.
+- Cost, display mesh, 71 bodies, instructions:u op-only (run minus a load run in the same
+  mode), release, one host: Sample 23.598G before (main's Sample, edges by enclosures) -> 3.306G
+  after; Defer 23.598G and Prove 42.58G unchanged; the pin 4.081G on the same cases. 3604 (G2
+  swept cut): Sample 8.749G -> 0.811G (pin 0.041G). 015/019 G2 corner patches: 5.10G ->
+  0.024G/0.028G. No case slower by more than noise.
+- Oracle (`scx_testkit::mesh::pinched_violations`) totals: Prove 2398 (1 unmeshed face),
+  Defer 476 (0), Sample 524 (0). Sample differs from Defer only on 015 and 019 (144 -> 168 each):
+  those are Boundary/NonManifoldVertex pairs on the patches' open edges, present in every mode
+  (Prove 330), and the rise matches the extra edge points (176 -> 188 and 170 -> 182).
+- Tests: `edge::tests::a_sampled_circle_sags_within_the_chord`,
+  `a_sampled_straight_spline_is_two_and_a_closed_curve_four`,
+  `a_sampled_edge_keeps_the_angle_the_length_and_the_breaks` (the pin's `curve.rs` tests on the
+  arm, plus the bend side), and `tests/display_plan.rs`
+  `a_sampled_plan_names_its_sampled_edges`. No test removed.
+
+retries: none (a zero-length half chord turns nothing: the pin's value, not a retry).
+slow-downs: none. sampled: `scx-tess/src/edge.rs` `bisected`, `Owed::SampledEdgeChord`,
+pending. pin-shape: none. solidcore bugs: none recorded (the pin's own mesher passes case 021;
+the sliver came from scx's face refinement with pin-spaced edge points).
 ## PF3758 (imprint-gap-1) as built (12-13)
 
 The pcurve writer's record of a use whose edge curve stands off its exact form by more than

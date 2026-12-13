@@ -148,6 +148,8 @@ pub struct EdgePolyline {
     pub points: Vec<u32>,
     /// The proved bound on the distance between the polyline and the edge's curve, each
     /// way; zero for a line or a collapsed edge, but for a line's distance from a vertex inside it.
+    /// For an edge a display plan names in [`crate::stats::PlanStats::sampled_edges`], the
+    /// largest sag measured at its sample points instead: not a bound.
     pub chord: Length,
 }
 

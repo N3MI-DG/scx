@@ -55,11 +55,15 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, sqrt};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{CurveKind, Surface, SurfaceKind};
+use scx_tess_model::EdgeIndex;
 
+use crate::cap::to_segment;
 use crate::curved::Rules;
 use crate::error::{GuideFault, TessDefect, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{self, Cells, Grid, Grids, Step};
-use crate::ids::{edge_index, face_index};
+use crate::ids::{edge_id, edge_index, face_index};
+use crate::mesh::Mesh;
+use crate::sampled::Quality;
 use crate::spec::{Ask, SpecAsk as _, TessSpec};
 
 /// The most segments one edge may have: what a mesh's `u32` indices leave room for, with
@@ -114,7 +118,10 @@ impl EdgeSamples {
         &self.points
     }
 
-    /// The proved bound on the distance between the polyline and the curve, each way.
+    /// The proved bound on the distance between the polyline and the curve, each way. (The
+    /// public samplers prove it; only a display plan under
+    /// [`Proofs::Sample`](scx_num::cert::Proofs::Sample) samples a NURBS edge, where this is
+    /// the largest sag measured and the plan names the edge, [`sampled_edges`].)
     #[must_use]
     pub const fn chord(&self) -> Length {
         self.chord
@@ -250,6 +257,7 @@ pub(crate) fn sample_edge_for(
     };
     let id = edge.id();
     let mut face_len = f64::INFINITY;
+    let mut bend_len = f64::INFINITY;
     let mut param_steps = Vec::new();
     let mut breaks = Vec::new();
     for u in edge.uses().filter(|u| meshed(u.face().id())) {
@@ -264,6 +272,20 @@ pub(crate) fn sample_edge_for(
                     len
                 };
                 face_len = face_len.min(along.max(len));
+                // The Sample arm's segments on the face: no longer than the side across its
+                // sharpest bend (the display cap before its stretch along a straight direction
+                // and its floor from the body's size). A sampled edge running round a small
+                // cylinder's axis otherwise leaves two of its segments a sliver whose long side
+                // sags past the chord on the face, and no point inside mends it (PF3519, a
+                // fillet's r5 edge on an r3 corner's cylinder).
+                if grids.is_some_and(|g| sampled(curve, g.edges()))
+                    && let Some(side) = Rules::of(u.face().surface(), spec).and_then(|r| {
+                        let (lo, hi) = crate::curved::v_range(u.face());
+                        r.bend_side([lo, hi])
+                    })
+                {
+                    bend_len = bend_len.min(side);
+                }
                 // A display mesh: the pin's size of the face (`mesher::size::face_size`), so
                 // the edge takes the smaller of its two faces' (the pin's `edge_h`) and the
                 // face's lattice meets its edges at about its own spacing.
@@ -328,6 +350,7 @@ pub(crate) fn sample_edge_for(
     breaks.sort_unstable_by(f64::total_cmp);
     breaks.dedup();
     let need = Need {
+        edges: grids.map_or(Quality::Proved, Grids::edges),
         breaks,
         chord: spec.chord().mm(),
         angle: spec.angle(),
@@ -335,6 +358,7 @@ pub(crate) fn sample_edge_for(
         edge_length: spec.edge_length().map(Length::mm),
         slope: 0.0,
         face_len,
+        bend_len,
         param_steps,
         least: if start == end { 3 } else { 2 },
         zone: spec.resolution().zone().mm(),
@@ -613,6 +637,7 @@ fn samples(
             let (a, b) = (h.semi_x().mm(), h.semi_y().mm());
             open_conic(id, Open::Hyperbola(a, b), lo, hi, need)?
         }
+        Curve::Nurbs(_) if sampled(curve, need.edges) => bisected(curve, lo, hi, need, budget)?,
         Curve::Nurbs(n) => nurbs(id, n, lo, hi, need, budget)?,
         other => {
             return Err(TessError::Unsupported(TessUnsupported::EdgeKind {
@@ -733,6 +758,9 @@ fn chord_need(surface: &Surface, spec: &TessSpec) -> f64 {
 
 /// What one edge's segments must hold.
 struct Need {
+    /// How a NURBS curve is held to the chord: by its enclosures ([`nurbs`]) or, the Sample
+    /// arm, by the sag measured ([`bisected`]).
+    edges: Quality,
     chord: f64,
     angle: Option<f64>,
     /// The sag below which `angle` does not bind a conic ([`TessSpec::angle_floor`]); `0.0`
@@ -743,6 +771,9 @@ struct Need {
     /// merged).
     slope: f64,
     face_len: f64,
+    /// The longest a Sample arm's segment may be ([`bisected`]): the side across its sampled
+    /// faces' sharpest bends ([`Rules::bend_side`]); infinite for none, and on the other arms.
+    bend_len: f64,
     /// The longest parameter steps a NURBS face's `uv` allows, each over its interval
     /// ([`grid::steps`]); none for no NURBS face.
     param_steps: Vec<Step>,
@@ -752,6 +783,155 @@ struct Need {
     least: u64,
     /// The resolution's zone: points closer are one.
     zone: f64,
+}
+
+/// Whether `curve` is sampled, not proved, where edges are held to the chord as `edges` says:
+/// the Sample arm takes NURBS curves alone (the lines and conics keep their closed forms, which
+/// cost no more than a sample).
+fn sampled(curve: &Curve, edges: Quality) -> bool {
+    edges == Quality::Sampled && matches!(curve, Curve::Nurbs(_))
+}
+
+/// The edges of `mesh`, a plan of `body` whose edges were held to the chord by the sag
+/// measured ([`Quality::Sampled`]), that [`bisected`] sampled: its NURBS edges, in edge order,
+/// each owing [`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord).
+pub(crate) fn sampled_edges(body: &Brep, mesh: &Mesh) -> Vec<EdgeIndex> {
+    let mut edges: Vec<EdgeIndex> = mesh
+        .edges
+        .iter()
+        .map(|line| line.edge)
+        .filter(|&e| {
+            body.edge(edge_id(e)).is_some_and(|edge| {
+                matches!(edge.shape(), EdgeShape::Curve { curve, .. } if sampled(curve, Quality::Sampled))
+            })
+        })
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    edges
+}
+
+/// Deepest bisection of one segment by [`bisected`] (the pin's `mesher::edges::MAX_DEPTH`).
+const SAMPLED_DEPTH: u32 = 24;
+
+/// Most segments [`bisected`] makes of one edge (the pin's `mesher::edges::MAX_EDGE_NODES`).
+const SAMPLED_SEGMENTS: usize = 20_000;
+
+/// The most of its curve's turn one sampled segment may span: a quarter turn, with the pin's
+/// rounding room (`mesher::edges::QUARTER_TURN`).
+const QUARTER_TURN: f64 = HALF_PI * (1.0 + 1e-9);
+
+/// The Sample arm of a NURBS edge's samples (PF3519,
+/// [`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord)): the pin's
+/// `solidcore_tess::mesher::edges::bisect_at`. From even segments (four on a closed edge, as
+/// the pin's; two on an open one, scx's floor for a curve), each is halved at the middle of its
+/// parameters, depth first, until its chord is within the chord of the curve at its quarter
+/// points and middle, no longer than `need`'s face and edge lengths, turns no more than the
+/// angle where it sags above the angle's floor, and spans at most a quarter turn (its two half
+/// chords' turn, doubled). Past [`SAMPLED_DEPTH`] halvings or [`SAMPLED_SEGMENTS`] segments a
+/// segment is kept as it is (the pin's caps). The curve between the points read is not looked
+/// at: the plan's chord is the largest sag measured, not a bound. Every segment is its own
+/// piece, so a NURBS face's steps and creases still cut it ([`samples`]).
+///
+/// Charges one unit per segment checked.
+fn bisected(
+    curve: &Curve,
+    lo: f64,
+    hi: f64,
+    need: &Need,
+    budget: &mut Budget,
+) -> Result<Plan, TessError> {
+    struct Seg {
+        a: f64,
+        b: f64,
+        pa: Point3,
+        pb: Point3,
+        mid: Option<Point3>,
+        depth: u32,
+    }
+    let initial: u32 = if need.least >= 3 { 4 } else { 2 };
+    let longest = need
+        .face_len
+        .min(need.bend_len)
+        .min(need.edge_length.unwrap_or(f64::INFINITY));
+    let t_at = |i: u32| lo + (hi - lo) * f64::from(i) / f64::from(initial);
+    let mut stack: Vec<Seg> = Vec::with_capacity(64);
+    let mut pb = curve.point(hi);
+    for i in (0..initial).rev() {
+        let a = t_at(i);
+        let pa = if i == 0 {
+            curve.point(lo)
+        } else {
+            curve.point(a)
+        };
+        stack.push(Seg {
+            a,
+            b: if i + 1 == initial { hi } else { t_at(i + 1) },
+            pa,
+            pb,
+            mid: None,
+            depth: 0,
+        });
+        pb = pa;
+    }
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut worst: f64 = 0.0;
+    while let Some(sg) = stack.pop() {
+        budget.charge(1)?;
+        let Seg { a, b, pa, pb, .. } = sg;
+        let m = 0.5 * (a + b);
+        let pm = sg.mid.unwrap_or_else(|| curve.point(m));
+        let (q1, q3) = (
+            curve.point(a + 0.25 * (b - a)),
+            curve.point(a + 0.75 * (b - a)),
+        );
+        let sag = [q1, pm, q3]
+            .iter()
+            .map(|&q| to_segment(q, pa, pb))
+            .fold(0.0, f64::max);
+        // A half chord of no length turns nothing: the pin's `mesher::edges::turn` (not a
+        // retry, the value the pin gives there).
+        let bend = 2.0 * (pm - pa).angle_between(pb - pm).unwrap_or(0.0);
+        // The pin's rounding room on the longest side.
+        let short = pa.distance(pb) <= longest * (1.0 + 1e-9);
+        let straight = need
+            .angle
+            .is_none_or(|angle| !(sag > need.floor && bend > angle));
+        let fine = short && straight && bend <= QUARTER_TURN && sag <= need.chord;
+        let capped = sg.depth >= SAMPLED_DEPTH || pieces.len() + stack.len() >= SAMPLED_SEGMENTS;
+        if fine || capped {
+            worst = worst.max(sag);
+            pieces.push(Piece {
+                lo: a,
+                hi: b,
+                count: 1,
+                m2: 0.0,
+                kink: 0.0,
+            });
+        } else {
+            let depth = sg.depth + 1;
+            stack.push(Seg {
+                a: m,
+                b,
+                pa: pm,
+                pb,
+                mid: Some(q3),
+                depth,
+            });
+            stack.push(Seg {
+                a,
+                b: m,
+                pa,
+                pb: pm,
+                mid: Some(q1),
+                depth,
+            });
+        }
+    }
+    Ok(Plan {
+        pieces,
+        chord: worst,
+    })
 }
 
 /// A run of equal parameter steps.
@@ -1716,12 +1896,14 @@ mod tests {
 
     fn need(chord: f64, least: u64) -> Need {
         Need {
+            edges: Quality::Proved,
             chord,
             angle: None,
             floor: 0.0,
             edge_length: None,
             slope: 0.0,
             face_len: f64::INFINITY,
+            bend_len: f64::INFINITY,
             param_steps: Vec::new(),
             breaks: Vec::new(),
             least,
@@ -2567,5 +2749,104 @@ mod tests {
         // The torus's meridian bounds it: 1/r = 1/3 against 1/(R - r) = 1/7 and the sphere's
         // 1/4; the angle bound 0.3 * 3 = 0.9 is above 2 sqrt(0.01 (6 - 0.01)) = 0.49.
         assert_eq!(all, 0.8 * sqrt(3.0) * sqrt(0.01 * (2.0 * 3.0 - 0.01)));
+    }
+
+    fn sampled_need(chord: f64, least: u64) -> Need {
+        Need {
+            edges: Quality::Sampled,
+            ..need(chord, least)
+        }
+    }
+
+    /// The pin's `curve_points` test (`solidcore-tess` `curve.rs`), on the Sample arm: a
+    /// quarter of a rational circle sampled at three chords keeps every point on the circle
+    /// and every chord's middle within the chord; the measured sag it reports is the largest
+    /// at the points read, so within the chord. More segments than the closed form's need
+    /// only where the pin's quarter-point test asks them.
+    #[test]
+    fn a_sampled_circle_sags_within_the_chord() {
+        let quarter = rational_circle(10.0);
+        for c in [0.1, 0.01, 0.001] {
+            let s = run(&quarter, 0.0, 1.0, &sampled_need(c, 2)).unwrap();
+            assert!(s.chord().mm() <= c, "{c}: {:?}", s.chord());
+            let poly = polyline(&quarter, 0.0, 1.0, &s);
+            for p in &poly {
+                assert!((p.distance(Point3::ORIGIN) - 10.0).abs() < 1e-9);
+            }
+            assert!(circle_gap(Point3::ORIGIN, 10.0, &poly) <= c * 1.0001, "{c}");
+            assert!(s.params().windows(2).all(|w| w[0] < w[1]));
+            let exact = run(&circle(10.0), 0.0, HALF_PI, &need(c, 2)).unwrap();
+            assert!(s.segments() <= 2 * exact.segments(), "{c}");
+        }
+    }
+
+    /// The pin's straight-spline test: a straight spline is its fewest segments however fine
+    /// the chord (two, scx's floor for a curve, where the pin's open curve starts whole), and a
+    /// closed curve starts from four (the pin's `a_closed_curve_starts_from_four_segments`).
+    #[test]
+    fn a_sampled_straight_spline_is_two_and_a_closed_curve_four() {
+        let k = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let p = vec![[0.0; 3], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]];
+        let line = Curve::Nurbs(Arc::new(
+            NurbsCurve::new(KnotVector::new(2, k).unwrap(), p, None).unwrap(),
+        ));
+        for c in [0.1, 1e-9] {
+            let s = run(&line, 0.0, 1.0, &sampled_need(c, 2)).unwrap();
+            assert_eq!(s.segments(), 2, "{c}");
+            assert_eq!(s.chord(), Length::ZERO);
+        }
+        let s = run(&rational_circle(10.0), 0.0, 4.0, &sampled_need(100.0, 3)).unwrap();
+        assert_eq!(s.segments(), 4);
+    }
+
+    /// The Sample arm keeps the spec's angle and the faces' longest side, as the pin's
+    /// `bisect_at` does, the side across a face's bend, and its quarter-turn floor where no
+    /// angle is asked; a NURBS face's crease is still a sample.
+    #[test]
+    fn a_sampled_edge_keeps_the_angle_the_length_and_the_breaks() {
+        let curve = rational_circle(10.0);
+        let turn = |s: &EdgeSamples| {
+            let poly = polyline(&curve, 0.0, 4.0, s);
+            poly.windows(3)
+                .map(|w| {
+                    let (u, v) = (w[1] - w[0], w[2] - w[1]);
+                    atan2(u.cross(v).length(), u.dot(v))
+                })
+                .fold(0.0, f64::max)
+        };
+        // A huge chord: only the quarter turn binds (four segments, each turning a quarter).
+        let loose = run(&curve, 0.0, 4.0, &sampled_need(100.0, 3)).unwrap();
+        assert!(turn(&loose) <= HALF_PI * (1.0 + 1e-6));
+        let angled = Need {
+            angle: Some(0.2),
+            ..sampled_need(100.0, 3)
+        };
+        let s = run(&curve, 0.0, 4.0, &angled).unwrap();
+        assert!(turn(&s) <= 0.2 + 1e-9, "{}", turn(&s));
+        let short = Need {
+            face_len: 1.0,
+            ..sampled_need(100.0, 3)
+        };
+        let s = run(&curve, 0.0, 4.0, &short).unwrap();
+        let poly = polyline(&curve, 0.0, 4.0, &s);
+        assert!(poly.windows(2).all(|w| w[0].distance(w[1]) <= 1.0 + 1e-9));
+        // The side across a sampled face's bend binds the same way (PF3519's slivers).
+        let bent = Need {
+            bend_len: 0.5,
+            ..sampled_need(100.0, 3)
+        };
+        let s = run(&curve, 0.0, 4.0, &bent).unwrap();
+        let poly = polyline(&curve, 0.0, 4.0, &s);
+        assert!(poly.windows(2).all(|w| w[0].distance(w[1]) <= 0.5 + 1e-9));
+        let broken = Need {
+            breaks: vec![1.3],
+            ..sampled_need(100.0, 3)
+        };
+        assert!(
+            run(&curve, 0.0, 4.0, &broken)
+                .unwrap()
+                .params()
+                .contains(&1.3)
+        );
     }
 }
