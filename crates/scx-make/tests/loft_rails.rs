@@ -1035,3 +1035,35 @@ fn a_rail_off_the_apex_is_held_within_the_tolerance_and_refused_past_it() {
     let m = to_point(&square(10.0), apex, &rails(0.0), 2e-3).unwrap();
     assert!(m.faces.certificate.held.is_empty());
 }
+
+// PF3556: a rail whose first leg lies in the first section's plane is met at the end of that
+// run on the section, not refused `InPlane`. Along the bottom square's edge from its corner to
+// the middle of that edge, then up to the middle of the top square's edge: both ends of the
+// leg lie on the square, and scx meets it where it leaves the plane, the edge's middle, so the
+// leg lies on the bottom cap's edge, the rest of the rail on the sheet, and every station is
+// the frustum's row: the frustum. (The pin meets it at its first point, the corner, and folds
+// its sheet back over the leg: volume 1973.328947; docs/12 rail-leg-inside-a-section.) A first
+// leg inside the bottom square, from (-3, -3) to its corner, then the frustum's corner line:
+// the rail's own end is 2 from the square and its departure on the corner, which meets it;
+// again the frustum, the inner leg on its bottom cap (the pin refuses it, the rail's first
+// point 2 from the square).
+#[test]
+fn a_rail_running_in_a_sections_plane_is_met_at_the_end_of_its_run_on_it() {
+    let sections = [
+        Section::new(level(0.0), square(5.0)),
+        Section::new(level(10.0), square(10.0)),
+    ];
+    let edge = polyline(&[[-5.0, -5.0, 0.0], [0.0, -5.0, 0.0], [0.0, -10.0, 10.0]]);
+    let want = 10.0 * (100.0 + 400.0 + 200.0) / 3.0;
+    let m = railed(&sections, core::slice::from_ref(&edge), 1e-6).unwrap();
+    assert_valid(&m.body);
+    assert_certified(&m, 1, 1e-6);
+    let v = volume_of(&m.body);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
+    let inner = polyline(&[[-3.0, -3.0, 0.0], [-5.0, -5.0, 0.0], [-10.0, -10.0, 10.0]]);
+    let m = railed(&sections, core::slice::from_ref(&inner), 1e-6).unwrap();
+    assert_valid(&m.body);
+    assert_certified(&m, 1, 1e-6);
+    let v = volume_of(&m.body);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
+}

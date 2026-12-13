@@ -75,7 +75,7 @@ use super::space::nearest;
 use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
 use crate::Made;
 use crate::error::MakeError;
-use crate::sweep::rail::{Rail, crossing_at};
+use crate::sweep::rail::{Meeting, Rail, crossing_at, meeting_at};
 use crate::sweep::{RailFit, apply, rail_map};
 
 mod side_planes;
@@ -232,7 +232,9 @@ pub(super) struct Crossing {
     pub(super) hit: Point3,
 }
 
-/// Where each of the `rails` crosses the plane of each section, by rail.
+/// Where each of the `rails` crosses the plane of each section, by rail; a rail lying in the
+/// plane along a run is met at the end of the run on the section ([`meeting_at`],
+/// [`run_end`]).
 pub(super) fn crossings(
     placed: &[Placed],
     rails: &[Rail],
@@ -249,18 +251,59 @@ pub(super) fn crossings(
                 let unit =
                     p.n.normalized()
                         .ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?;
-                let (t, hit) = crossing_at(r, p.origin, unit, res).map_err(|fault| {
+                let met = meeting_at(r, p.origin, unit, res).map_err(|fault| {
                     LoftError::Refused(LoftRefusal::RailCrossing {
                         rail,
                         at: WireAt::Section(section),
                         fault,
                     })
                 })?;
+                let (t, hit) = match met {
+                    Meeting::Crosses(t, hit) => (t, hit),
+                    Meeting::Runs(ends) => {
+                        let at = |q| Ok::<_, LoftError>((on_section(p, q).2, ()));
+                        let (t, hit, ()) = run_end(ends, res, at)?;
+                        (t, hit)
+                    }
+                };
                 Ok(Crossing { t, hit })
             })
             .collect()
     };
     rails.iter().enumerate().map(on).collect()
+}
+
+/// Where a rail lying in a section's plane along a run ([`Meeting::Runs`](crate::sweep::rail::Meeting::Runs)) meets the section:
+/// the run's end nearest it by `distance` (the distance and what else it reads), where both
+/// lie on it within `res` a departure (where the rail leaves the plane) before the rail's own
+/// end. The pin takes an open rail's first point on the plane (`rail_crossing`, its rail
+/// turned to start nearest the first section) and opens a closed rail, which has no end, at
+/// its first departure on the section (`opened`, `plane_departures`, SolidCraft's
+/// `loft_rails.rs`); both are an end of such a run on the section, and scx, whose rails run
+/// either way, reads which from the section (PF3556). Where both ends lie on the section (a
+/// first leg drawn along a section's edge) the pin takes the rail's own end, and its sheet
+/// folds back over the leg between the section and the first station off it; scx takes the
+/// departure, so the leg lies on the section's edge and the sheet holds the rest of the rail
+/// (docs/12 `rail-leg-inside-a-section`).
+///
+/// # Errors
+///
+/// `distance`'s.
+pub(super) fn run_end<T, E>(
+    ends: [(f64, Point3, bool); 2],
+    res: f64,
+    mut distance: impl FnMut(Point3) -> Result<(f64, T), E>,
+) -> Result<(f64, Point3, T), E> {
+    let [(ta, pa, da), (tb, pb, db)] = ends;
+    let (d0, x0) = distance(pa)?;
+    let (d1, x1) = distance(pb)?;
+    // on the section within the resolution counts as on it, then a departure first
+    let rank = |d: f64, departure: bool| (if d <= res { 0.0 } else { d }, !departure);
+    if rank(d1, db) < rank(d0, da) {
+        Ok((tb, pb, x1))
+    } else {
+        Ok((ta, pa, x0))
+    }
 }
 
 /// The pin's bar (SolidCraft's `section_normals`, #12031) on `|n . m|` for two sections' unit

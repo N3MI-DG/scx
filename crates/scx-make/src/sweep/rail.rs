@@ -330,6 +330,109 @@ pub(crate) fn crossing_at(
     }
 }
 
+/// How a loft's rail meets a section's plane ([`meeting_at`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Meeting {
+    /// It crosses the plane exactly once ([`crossing_at`]): the parameter and the point.
+    Crosses(f64, Point3),
+    /// It lies in the plane along one run of its spans, and meets it nowhere else: the run's
+    /// two ends, by parameter and point, each a departure (where the rail leaves the plane,
+    /// the pin's `plane_departures`) or the rail's own end, `true` for a departure.
+    Runs([(f64, Point3, bool); 2]),
+}
+
+/// Where `rail` meets the plane through `p` square to the unit `t`, `tiny` the document's
+/// resolution: [`crossing_at`]'s one crossing, or the ends of the one run of its spans that
+/// lies in the plane (each of its control points within its rounding, as [`crossing_at`]
+/// reads a zero). A run is a meeting as a crossing is where the rail meets the plane nowhere
+/// else (no root off the run but at its ends) and either reaches one of the rail's own ends or
+/// arrives from one side and leaves to the other. The section's point then picks the end it
+/// is met at (a planar loft section that holds a rail's first leg, the pin's
+/// `rail_crossing` taking a rail's first point on the plane and `opened` the departures on
+/// the section, SolidCraft's `loft_rails.rs`, PF3556). Which spans lie in the plane is read
+/// once, before either.
+///
+/// # Errors
+///
+/// [`crossing_at`]'s where no span lies in the plane; with one that does,
+/// [`RailFault::Twice`] for two runs or a root off the run, [`RailFault::TooNear`] where a
+/// span off it cannot be read, and [`RailFault::Touches`] for an inner run that arrives and
+/// leaves on one side.
+pub(crate) fn meeting_at(
+    rail: &Rail,
+    p: Point3,
+    t: UnitVec3,
+    tiny: f64,
+) -> Result<Meeting, RailFault> {
+    let spans = rail.spans()?;
+    let last_span = spans.len().saturating_sub(1);
+    let tv = t.as_vec();
+    // perf: one pass of the spans' coefficients more than `crossing_at`'s, per rail and
+    // planar section (PF3556).
+    let coefficients: Vec<Vec<f64>> = spans
+        .iter()
+        .enumerate()
+        .map(|(k, span)| distances(span, k, last_span, p, tv, tiny))
+        .collect();
+    let lying = |k: usize| {
+        coefficients
+            .get(k)
+            .is_some_and(|c| c.iter().all(|x| *x == 0.0))
+    };
+    let Some(first) = (0..spans.len()).find(|&k| lying(k)) else {
+        let (x, at) = crossing_at(rail, p, t, tiny)?;
+        return Ok(Meeting::Crosses(x, at));
+    };
+    let last = (first..spans.len())
+        .take_while(|&k| lying(k))
+        .last()
+        .unwrap_or(first);
+    if (last + 1..spans.len()).any(lying) {
+        return Err(RailFault::Twice);
+    }
+    // Off the run the distance has no root but at the run's own ends, so it keeps one sign
+    // there, read at the middle of the span beside the run.
+    let mut sides = [None, None];
+    for (k, c) in coefficients.iter().enumerate() {
+        if (first..=last).contains(&k) {
+            continue;
+        }
+        let found = bernstein_roots(c, 0.0, 1.0, RootLimits::DEFAULT);
+        if !found.isolated {
+            return Err(RailFault::TooNear);
+        }
+        let at_run = |s: f64| (k + 1 == first && s == 1.0) || (k == last + 1 && s == 0.0);
+        if found.places.iter().any(|&s| !at_run(s)) {
+            return Err(RailFault::Twice);
+        }
+        if k + 1 == first || k == last + 1 {
+            let span = spans.get(k).ok_or(RailFault::Shape)?;
+            let q = point_at(&span.hom, 0.5).ok_or(RailFault::Shape)?;
+            let side = (q - p).dot(tv);
+            if side == 0.0 {
+                return Err(RailFault::TooNear);
+            }
+            if let Some(at) = sides.get_mut(usize::from(k > last)) {
+                *at = Some(side > 0.0);
+            }
+        }
+    }
+    if let [Some(a), Some(b)] = sides
+        && a == b
+    {
+        return Err(RailFault::Touches);
+    }
+    let (Some(a), Some(b)) = (spans.get(first), spans.get(last)) else {
+        return Err(RailFault::Shape);
+    };
+    let start = point_at(&a.hom, 0.0).ok_or(RailFault::Shape)?;
+    let end = point_at(&b.hom, 1.0).ok_or(RailFault::Shape)?;
+    Ok(Meeting::Runs([
+        (a.lo, start, first > 0),
+        (b.hi, end, last < last_span),
+    ]))
+}
+
 /// Where a walk along the path stands on a rail: the rail's parameter at the station before's
 /// crossing, and which way along the rail the walk goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -516,7 +619,6 @@ struct Met {
 /// cannot read.
 fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Result<Met, RailFault> {
     let t = t.as_vec();
-    let floor = gamma(5) * (1.0 + gamma(6));
     let last_span = spans.len().saturating_sub(1);
     let mut roots: Vec<(f64, usize, f64)> = Vec::new();
     let mut ends: Option<(f64, f64)> = None;
@@ -533,25 +635,7 @@ fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Resul
         if (!from.back && span.hi < from.at) || (from.back && span.lo > from.at) {
             continue;
         }
-        let n = span.hom.len();
-        let c: Vec<f64> = span
-            .hom
-            .iter()
-            .enumerate()
-            .map(|(i, &[x, y, z, w])| {
-                let d = (x - p.x * w) * t.x + (y - p.y * w) * t.y + (z - p.z * w) * t.z;
-                let size = (x.abs() + p.x.abs() * w) * t.x.abs()
-                    + (y.abs() + p.y.abs() * w) * t.y.abs()
-                    + (z.abs() + p.z.abs() * w) * t.z.abs();
-                let rail_end = (k == 0 && i == 0) || (k == last_span && i + 1 == n);
-                let reaches = rail_end && (d / w).abs() <= tiny;
-                if d.abs() <= floor * size || reaches {
-                    0.0
-                } else {
-                    d
-                }
-            })
-            .collect();
+        let c = distances(span, k, last_span, p, t, tiny);
         if c.iter().all(|x| *x == 0.0) {
             blocked = Some((k, RailFault::InPlane));
             break;
@@ -588,6 +672,31 @@ fn met(spans: &[Span], p: Point3, t: UnitVec3, tiny: f64, from: Walked) -> Resul
         ends,
         blocked,
     })
+}
+
+/// The Bernstein coefficients of the signed distance of span `k` of a rail (of `last_span + 1`)
+/// from the plane through `p` square to the unit `t` (module docs): one within its rounding is
+/// 0, and so is the rail's own end within `tiny` of the plane.
+fn distances(span: &Span, k: usize, last_span: usize, p: Point3, t: Vec3, tiny: f64) -> Vec<f64> {
+    let floor = gamma(5) * (1.0 + gamma(6));
+    let n = span.hom.len();
+    span.hom
+        .iter()
+        .enumerate()
+        .map(|(i, &[x, y, z, w])| {
+            let d = (x - p.x * w) * t.x + (y - p.y * w) * t.y + (z - p.z * w) * t.z;
+            let size = (x.abs() + p.x.abs() * w) * t.x.abs()
+                + (y.abs() + p.y.abs() * w) * t.y.abs()
+                + (z.abs() + p.z.abs() * w) * t.z.abs();
+            let rail_end = (k == 0 && i == 0) || (k == last_span && i + 1 == n);
+            let reaches = rail_end && (d / w).abs() <= tiny;
+            if d.abs() <= floor * size || reaches {
+                0.0
+            } else {
+                d
+            }
+        })
+        .collect()
 }
 
 /// How far a rail's own corner may lie from the plane halving the path's corner, relative to
@@ -695,5 +804,90 @@ impl super::Rails {
                 (Self::Two(a0, b0), Self::Two(a1, b1))
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scx_nurbs::KnotVector;
+
+    /// The polyline through `points` as a degree-1 rail.
+    fn polyline(points: &[[f64; 3]]) -> Rail {
+        let n = points.len();
+        let mut knots = vec![0.0];
+        knots.extend((0..n).map(|i| i as f64));
+        knots.push((n - 1) as f64);
+        let c = NurbsCurve::new(KnotVector::new(1, knots).unwrap(), points.to_vec(), None);
+        Rail::Nurbs(Arc::new(c.unwrap()))
+    }
+
+    fn meets(rail: &Rail, x: f64) -> Result<Meeting, RailFault> {
+        meeting_at(rail, Point3::new(x, 0.0, 0.0), UnitVec3::X, 1e-7)
+    }
+
+    // PF3556: a rail is met where it crosses the plane, or at the ends of its one run in it.
+    #[test]
+    fn a_rail_lying_in_a_plane_meets_it_at_the_ends_of_its_run() {
+        let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+        // crosses once
+        let r = polyline(&[[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        assert_eq!(meets(&r, 0.0), Ok(Meeting::Crosses(0.5, p(0.0, 0.0))));
+        // a first leg in the plane, then on: its start (the rail's end) and its departure
+        let r = polyline(&[[0.0, 0.0, 0.0], [0.0, 10.0, 0.0], [100.0, 10.0, 0.0]]);
+        assert_eq!(
+            meets(&r, 0.0),
+            Ok(Meeting::Runs([
+                (0.0, p(0.0, 0.0), false),
+                (1.0, p(0.0, 10.0), true)
+            ]))
+        );
+        // the whole rail in the plane: both its ends
+        let r = polyline(&[[0.0, 0.0, 0.0], [0.0, 10.0, 0.0]]);
+        assert_eq!(
+            meets(&r, 0.0),
+            Ok(Meeting::Runs([
+                (0.0, p(0.0, 0.0), false),
+                (1.0, p(0.0, 10.0), false)
+            ]))
+        );
+        // an inner run, arriving from one side and leaving to the other
+        let r = polyline(&[
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [1.0, 3.0, 0.0],
+        ]);
+        assert_eq!(
+            meets(&r, 0.0),
+            Ok(Meeting::Runs([
+                (1.0, p(0.0, 1.0), true),
+                (2.0, p(0.0, 2.0), true)
+            ]))
+        );
+        // an inner run that turns back to the side it came from touches
+        let r = polyline(&[
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [-1.0, 3.0, 0.0],
+        ]);
+        assert_eq!(meets(&r, 0.0), Err(RailFault::Touches));
+        // a run, then a crossing elsewhere, or two runs: met more than once
+        let r = polyline(&[
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [-1.0, 3.0, 0.0],
+        ]);
+        assert_eq!(meets(&r, 0.0), Err(RailFault::Twice));
+        let r = polyline(&[
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [0.0, 3.0, 0.0],
+            [0.0, 4.0, 0.0],
+        ]);
+        assert_eq!(meets(&r, 0.0), Err(RailFault::Twice));
     }
 }

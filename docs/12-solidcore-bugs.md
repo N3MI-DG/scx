@@ -3381,3 +3381,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds the same body (`scx_stitch::own`, PF1467, the pin's route); the full check reports it as `Finding::Slit` (PF3668), and the rig row is `check-fails #1 stitch Slit PF3689`. The fix (merge the face across the edge and drop it) is row PF3689.
 - Evidence: research 88, "PF3668 as built".
 - Seen: pin ba1011fe0d.
+
+### `rail-leg-inside-a-section`
+
+**An answer that differs on purpose: a guide rail whose first leg runs in a planar section's plane, inside the section or along its edge, is refused by the pin, or folded back over the leg, and built by scx with the leg on the section.**
+
+- Input: squares of half-side 5 at z = 0 and 10 at z = 10, one rail (-3, -3, 0) -> (-5, -5, 0) -> (-10, -10, 10): a first leg on the bottom square's plane, inside it, to its corner, then the frustum's corner line (scx-make `loft_rails::a_rail_running_in_a_sections_plane_is_met_at_the_end_of_its_run_on_it`, PF3556).
+- Second input: the same squares, one rail (-5, -5, 0) -> (0, -5, 0) -> (0, -10, 10): a first leg along the bottom square's edge from its corner to the edge's middle, then up to the middle of the top square's edge (same test).
+- Truth: each rail meets the bottom section where it leaves the section's plane (the corner; the edge's middle); every station is the frustum's row, so both lofts are the frustum, 10 (100 + 400 + 200) / 3 = 2333.333, the first leg on its bottom cap (inside it, or along its edge).
+- solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `loft_with_rails`, release): the first refused, "a guide rail crosses section 1's plane 2.000 mm from its curves"; the second built at volume 1973.329 (area 1228.155), the rail met at the corner and the sheet folded back along the edge to the first station off the plane. Its `rail` takes an open rail's first point on the plane (either way round) and does not read where the rail leaves the plane; only a closed rail is opened at its departures (`opened`, `plane_departures`).
+- scx: builds the frustum both times (2333.333, Full clean). A rail lying in a section's plane along a run is met at the end of the run on the section (`sweep::rail::meeting_at`, `loft::rails::run_end`): the end nearest the section, a departure where both are on it.
+- Evidence: research 88, "PF3556 (loft-depart-1) as built".- Seen: pin ba1011fe0d.

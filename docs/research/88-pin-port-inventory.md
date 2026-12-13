@@ -103861,3 +103861,66 @@ pin-shape: none. solidcore bugs: none new.
   face feet on each face per plane pair's line with lying-hole crossings outside unions, and per
   union piece dropped across one; one set lookup per noted pair at the build. solidcore bugs:
   none new. pin-shape: none.
+
+## PF3556 (loft-depart-1) as built (12-06): a rail lying in a section's plane is met at the end of its run
+- **What moved.** The pin meets an open rail at its first point on a section's plane, walking
+  from the end nearest the first section (`rail_crossing`), and opens a closed rail at its first
+  departure on the section (`opened`, `plane_departures`: where a polyline crosses the plane or
+  a run of it along the plane ends). scx refused any rail with a span lying in the plane
+  (`RailCrossing InPlane`). `sweep::rail::meeting_at` now reads the whole rail against the
+  plane: it crosses once (`Meeting::Crosses`, as `crossing_at`), or lies in it along one run of
+  spans and meets it nowhere else (`Meeting::Runs`: the run's two ends, each the rail's own end
+  or a departure); a second run or crossing is `Twice`, a run touched from one side `Touches`.
+  `loft::rails::run_end` picks the run's end on the section: the nearest (within the resolution
+  counts as on it), a departure before the rail's own end where both are on it. Both loft paths
+  use it (`rails::crossings` for planar `loft_rails`, the planar section hits of
+  `loft_rails_space`). Spans of any degree and weight (Bernstein coefficients), not polylines.
+  `space::met_planes` loses loft-line-2's route choice (a straight section kept its drawn plane
+  where a rail missed the turned one, ruled temporary 12-12): the turned plane is always taken,
+  and a rail lying in it is met at its run's end.
+- **Result.** The sideways bow (rails leaving a straight bow along +y before turning for the
+  stern; PF3076 R1) now builds on the turned plane x = 0, the rails met at the bow, Full clean
+  from either end and from the bow drawn on x = 0: lead 10 2942.96516, lead 1 2800.52655 (main
+  and loft-line-2 kept the drawn plane, 2951.987 / 2800.643). The pin gives 2945.36836 /
+  2795.39510, but it pairs the bow (one line) with the stern's middle corner; given the bow split
+  where scx pairs it (z = 10.669757), it gives 2938.96072 / 2788.81670: scx is 1.4e-3 / 4.2e-3
+  over. Off the bow the stations land `lead` along y, so each sheet folds back along the rails'
+  first legs, and how the kernels span that jump sets the gap (the pin's lead 10 sheet swings
+  1.18 behind the bow, scx's stays within 1e-5). A curved bow drawn in the keel's plane (y = 0)
+  builds where main refused it: at 2 and 10 tolerances scx is within 2.2e-6 of the split pin
+  (3610.38068; 3609.57404 / 3609.56883); at 1.01 the pin's split halves are within tolerance of
+  a line and it turns their plane, so there is no like-for-like figure. The hull is unchanged
+  (3616.43697 both ends).
+- **Departs from the pin.** A first leg drawn along a section's edge (both run ends on it) is met
+  at the departure, so the leg lies on the section's edge and every station is the frustum's
+  row; the pin meets it at the rail's first point and folds its sheet back over the leg (volume
+  1973.329 where scx builds the frustum 2333.333). A first leg inside a section to its outline
+  builds the frustum where the pin refuses it ("2.000 mm from its curves"). Both in docs/12
+  `rail-leg-inside-a-section`. Closed rails are still refused by scx (rails covering a tube's
+  loop), so the pin's `opened` has no scx caller yet.
+- **Tests.** sweep::rail `a_rail_lying_in_a_plane_meets_it_at_the_ends_of_its_run` (crossing, a
+  first leg, a whole rail, an inner run, a run turning back, a run and a crossing, two runs);
+  loft_rails `a_rail_running_in_a_sections_plane_is_met_at_the_end_of_its_run_on_it` (edge leg
+  and inner leg, both the frustum, certified); sc_b14 `rails_leaving_a_straight_bow_along_its_plane_are_met_at_the_bow`
+  (replaces `rails_leaving_a_straight_bow_along_its_drawn_normal_keep_its_plane`, which pinned
+  loft-line-2's drawn-plane areas that the route choice gave; both leads, three orders) and
+  `a_curved_bow_drawn_in_the_keels_plane_meets_the_keel_at_its_start` (1.01, 2, 10 tolerances,
+  both orders, split-pin areas).
+- **Census.** scx-make, every test program and the lib (debug-opt test profile): 1749 pass, 20
+  skipped, 1 failed (`rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`,
+  red on main, PF3575); 0 built->refused, 0 clean->unclean against the base (loft-line-2's tip).
+- **Costs** (instructions:u, best of 3, one core; scx release example, base and tip built in one
+  target; pin release probe on the current pin, one call per process). Hull stern->bow 330.97M ->
+  331.44M (+0.14%), bow->stern 327.89M -> 329.71M (+0.55%); the pin 90.19M / 97.26M (the
+  existing loft cost, SD412). Sideways lead 10 stern->bow 260.91M -> 265.52M (+1.8%), bow->stern
+  243.16M -> 261.00M (+7.3%); lead 1 stern->bow 132.43M -> 169.96M (+28%): the base built these
+  on the drawn plane, the tip on the turned plane, where the sheet folds back over the rails'
+  first legs and needs more stations. The pin: lead 10 273.30M / 186.30M (scx 0.97x / 1.40x),
+  lead 1 153.60M (1.11x). Curved bow at 2 tolerances (refused on the base): 420.66M / 419.13M;
+  the pin 103.12M (stern->bow, 4.08x, as the hull).
+- retries: none (the route choice of loft-line-2 is removed; each rail's meeting is read once
+  from the whole rail, and its run's end decided from the section before anything is built).
+- slow-downs: one coefficient pass more per rail per planar section (`// perf:` in
+  `meeting_at`); the sideways bow costs more on the turned plane (+1.8% to +28%, a different
+  sheet), the hull within 0.6%.
+- sampled: none. pin-shape: none. solidcore bugs: `rail-leg-inside-a-section` (docs/12).
