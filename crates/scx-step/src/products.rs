@@ -239,6 +239,7 @@ pub(crate) fn tree(ps: &ProductStructure, lengths: &Lengths) -> Result<ProductTr
     // mapped items (bounded by TEMPLATE_WORK); +0.74M instructions (+7.9% of the test) on a
     // solid mapped three times in a part (PF3209).
     let templates = walk.templates();
+    // Relies on every node's `parent` being `None` for a root: a placed child is never a template.
     let nodes: Vec<_> = nodes
         .into_iter()
         .filter(|n| n.parent.is_some() || !templates.contains(&n.definition))

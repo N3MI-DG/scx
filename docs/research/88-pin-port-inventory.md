@@ -106442,3 +106442,22 @@ span jets.
   past a period; a never-failing test gives `jet1_over`'s bits, and a width threshold gives
   up exactly where the whole hull fails it), `spread_reads_every_index_once_ends_first`.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## step-note-1 as built (12-06): PF3814, PF3815 (step-review-1 follow-ups to step-import-3 slice 1)
+
+- **PF3814** (`assemble/pieces.rs::pieces`, `import.rs`): an open shell split into sheet pieces
+  (PF3207) now pushes `Note::SheetSplit { shell, pieces, within_uncertainty }`. The flag is true
+  where the pieces link by vertices within `Assembler::allowance()` (the file's stated
+  uncertainty, never below the zone), so the note can point the user to `close_gaps`; the same
+  sweep as the solid touching test (`parts_touch`, now with an optional fixed reach), no second
+  pass. No new refusal; the body is as built. The template-root filter in `products.rs` carries
+  a comment that it relies on a root's `parent` being `None`.
+- **PF3815**: the reviewer's probes (`sr_cone_seam_loop` 490 pi/3, `sr_cylinder_seam_loop_off_ref`
+  250 pi, `sr_torus_seam_loop` 45 pi^2 / area 30 pi^2 + 18 pi, `sr_sphere_band_tilted_placement`
+  pi (175 - 91/3) / area 95 pi) are in `tests/sc_b20_step.rs`, asserts as written.
+
+Tests: `a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps` now asserts one
+`SheetSplit { pieces: 6, within_uncertainty: true }` (gaps 1e-3, uncertainty 0.01);
+`periodic_knot_tubes_read_and_mesh` asserts `SheetSplit { pieces: 2, within_uncertainty: false }`
+for the one-shell tubes 700 mm apart and no note for the two-shell file. retries: none.
+slow-downs: none added (the extra sweep runs only for a sheet already split). sampled: none.

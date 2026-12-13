@@ -492,6 +492,20 @@ pub enum Note {
         /// How many face uses it had.
         uses: usize,
     },
+    /// An open shell (an `OPEN_SHELL` or a sheet's `CONNECTED_FACE_SET`) whose faces share no
+    /// vertex with the rest fell into `pieces` sheet bodies, one per connected face set, as
+    /// ISO 10303-42 asks a face set to be connected (row PF3207, PF3814). Nothing is refused
+    /// and the body stays as built. `within_uncertainty`: the pieces' vertices lie within the
+    /// file's stated uncertainty of one another, so they are likely one sheet written with
+    /// gaps, and [`ReadOptions::close_gaps`](crate::ReadOptions::close_gaps) sews them.
+    SheetSplit {
+        /// The shell's entity.
+        shell: u64,
+        /// How many sheet bodies it fell into.
+        pieces: usize,
+        /// Whether the gaps between the pieces are within the file's stated uncertainty.
+        within_uncertainty: bool,
+    },
     /// The face's spline patch ended a little short of its edges: it is continued past its
     /// knot range by its end pieces' own polynomials (the same surface on the old range) to
     /// put them on it.
