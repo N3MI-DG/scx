@@ -108986,3 +108986,76 @@ Costs (instructions:u, op alone = case less load-only, best of 3, one pinned cor
 
 Tests: `passes_with_ball::a_ball_beyond_a_sloped_run_on_never_builds_unclean` (g 121.5, 122.5, 125, 130: refuse or Full clean; built unclean at 122.5 on the fix-1 tip). No pin tests. Removed tests: none.
 Retries: none (the decline is decided from the deleted body before the move, not after a failure). Slow-downs: declined landings now pay for the deletion: +76-81% of main's op on the refused tread-and-ball cases (above, `// perf:` at the site); otherwise one box per neighbour of the deleted faces. Sampled: none. Pin-shape: none. Solidcore bugs: `offset-ball-and-landing-tread-drops-bar` (the run-on case too).
+
+## PF3760 as built, PF3759 held (12-13, f24-march-sample-2): the march's knot-line cuts under the sampled rule
+
+Row PF3760 (F24 under Sample, from PF3721's profile). It extends `DecisionSite::MarchCert`'s
+Sample arm (Owed 194, PF3302); no new Owed kind. Finishes f24-march-sample-1's WIP (its notes were
+not merged). That WIP's binary search over the knot lines is not taken: main's PF3762 already
+finds the lines by search (`breakpoints_from`/`breakpoints_down_from`). PF3759 (no thirds under
+the sampled rule) is held, below.
+
+- **The cuts under the sampled rule (PF3760).** `March::cuts_at` (certify.rs) says at which knot
+  lines of a side's net the march cuts spans (`straddle`, `lines_on`) and bounds the velocity
+  limits' cell (`cell`). Under Prove and Defer it is unchanged: every line where the net is less
+  than three times differentiable (the residual's enclosure reads fourth derivatives). Under the
+  sampled rule only the lines where the net's first partials may jump (multiplicity = degree):
+  the pin's span test reads samples, never derivatives, and its trace (`trace_curve_with`) meets
+  a knot line only where the surface turns a corner (`turn_corner_at_stall`).
+- **Why an analytic side's net keeps its lines (the WIP's blocker).** The WIP read only a NURBS
+  side's own lines under Sample, so it never built an analytic side's net. That made pin cases
+  pt-2140cdd3a4a96456#0 and pt-6c290c44f1f2ed28#0 (the controlled sweep's opposite axial twists,
+  `controlled_sweep.rs::opposite_axial_twists_cut_a_profile_touching_the_cylinder` and its
+  sibling) go built -> exhausted under Sample. Bisected on main b7353e396d: the thirds skip alone
+  builds both; the WIP's line rule alone leaves 2140 exhausted after 20 s; the line rule with the
+  analytic side's net read (multiplicity = degree there too) builds it. In the failing run's
+  profile 29% or more of the samples sit in `faceface::proved_apart`'s curve-curve gap search
+  (`meet_sampling`), the along-edge proof of the sweep's edge on the cylinder, which ran out the
+  op's budget. A cylinder's own uv is four quarter arcs (`scx_surface::Cylinder`, the pin's
+  layout), and its net's double knots are those joins, where its partials may jump as a NURBS
+  side's do. Reading them adds no constant or tolerance, and the net is made as on main (no lazy
+  net: the WIP measured no F24 saving from it).
+- **PF3759 held: the thirds stay under the sampled rule.** Skipping `through_thirds` when the
+  rule samples (the WIP's change) builds the two twist cases, but under Sample it turns fillet case
+  `1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3` from warned to failing SolidCraft's check
+  (TrimShape:Sharp), while the line rule alone leaves that case as main has it (warned). The span
+  test alone accepts a span there that the thirds would cut. Not taken; PF3759 stays open with
+  that case as its guard.
+
+Cost, instructions:u of the op (mode run minus load-only run), best of 3, release with line tables,
+one pinned core, server-class host (no hybrid cores); main b7353e396d vs this branch, the pin
+ba1011fe0d's probe on the same host and core (STEP operands, one call per process):
+
+| case | mode | main | branch | change | pin |
+|---|---|---|---|---|---|
+| F24 (PF3327 a less the tube) | Sample | 9.727G | 8.913G | -0.814G (-8.4%) | certify off 11.023G |
+| F24 | Prove | 55.839G | 55.584G | -0.5% (same record) | certify on 24.214G |
+| F24 | Defer | 54.270G | 54.157G | -0.2% (same record) | certify off 11.023G |
+| pt-2140cdd3a4a96456#0 | Sample | 3.965G | 3.669G | -7.5% (same record) | not run (pin-test bodies, no STEP probe) |
+| pt-2140cdd3a4a96456#0 | Prove | 5.067G | 5.068G | 0 (same record) | not run |
+| pt-6c290c44f1f2ed28#0 | Sample | 3.860G | 3.563G | -7.7% (same record) | not run |
+| pt-6c290c44f1f2ed28#0 | Prove | 4.970G | 4.968G | 0 (same record) | not run |
+
+Prove and Defer take the same route by construction (`cuts_at` differs only under the sampled
+rule); their records are main's bit for bit on every case measured, and their small differences
+are code generation. F24 under Sample: 46 faces, 111 edges as main, a different record (fewer
+cuts), main's decided list. Sample F24 is now 0.81x the pin's certify-off figure.
+With the thirds skip as well (not landed) F24 Sample was 8.928G: the skip saved nothing there.
+
+- Census under Sample (`SCX_DIFFTEST_PROOFS=sample`, the seven `*_progress` tests, main
+  b7353e396d vs this branch): the same 134 lines of differences from the count files on both
+  (every suite already differs under Sample on main), the same check tallies and the same rig
+  tally: 0 built -> refused, 0 clean -> unclean. Prove and Defer: same route by construction (CI's
+  default and `fast` jobs run them).
+- Tests: `scx-ssi` `march::certify::tests::the_sampled_rule_cuts_only_where_a_net_may_crease`
+  (a bicubic/biquadratic NURBS side's C2/C1 lines bound a span's cell under Prove only; a roof's
+  C0 ridge and a cylinder's quarter joins under both) and
+  `a_branch_across_a_crease_turns_there_under_the_sampled_rule` (the ball over the roof under the
+  sampled rule: one triple knot at the ridge, the curve on both surfaces within 4 tol). The two
+  pin cases guard the analytic-net lines (pin_tests_booleans_progress under Sample). Removed:
+  none. Pin tests: none (a speed row; the pin's trace has no test of its knot handling beyond
+  #26561's, covered by `curve_kind::a_curve_turning_at_a_fold_is_marched_through_it`).
+- sampled: no new site; MarchCert (194) at `intersect_crossing_under` as before, Sample only;
+  arms prove+sample.
+- retries: none. slow-downs: none measured (every case above is cheaper or equal).
+- pin-shape: none. solidcore bugs: none.

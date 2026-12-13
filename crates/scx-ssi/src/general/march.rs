@@ -184,13 +184,14 @@ mod certify;
 /// [`DecisionSite::MarchCert`](scx_num::cert::DecisionSite::MarchCert) (row PF3302, research 104
 /// SP-S3, research 99 §9.1a option (c)). [`Rule::CERTIFIED`] (the Prove arm): every span proved
 /// (`certify`, module docs, "The answer"). [`Rule::sampled`] (the sampled arm, under
-/// [`Proofs::Sample`](scx_num::cert::Proofs::Sample) only): the marched vertices, the knot-line
-/// and turn cuts and the velocity limits as under Prove, but a span is taken where the pin's span
-/// test passes on it (`SurfaceIntersector::test_span_accuracy`, its samples within the bars and
-/// its tangent turn within 20 degrees) and halved where it fails, as the pin's
-/// `SurfaceIntersector::trace_curve` halves a step: no residual enclosure, no Krawczyk test, no
-/// bracket. The certificate then states what the samples read, and the caller records the
-/// branch `Basis::Decided` owing `Owed::MarchCert`.
+/// [`Proofs::Sample`](scx_num::cert::Proofs::Sample) only): the marched vertices, the turn cuts
+/// and the velocity limits as under Prove, the knot-line cuts only where a net may crease (row
+/// PF3760, `certify`'s `cuts_at`), but a span is taken where the pin's span test passes on it
+/// (`SurfaceIntersector::test_span_accuracy`, its samples within the bars and its tangent turn
+/// within 20 degrees) and halved where it fails, as the pin's `SurfaceIntersector::trace_curve`
+/// halves a step: no residual enclosure, no Krawczyk test, no bracket. The certificate then
+/// states what the samples read, and the caller records the branch `Basis::Decided` owing
+/// `Owed::MarchCert`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Rule {
     sampled: bool,
