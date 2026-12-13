@@ -1200,3 +1200,87 @@ fn a_rail_crossing_the_sections_planes_again_away_from_them_is_met_on_them() {
     let v = volume_of(&m.body);
     assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
 }
+
+/// The cause of `e`, a rail's refusal on a section: `(section, fault)`.
+fn crossing_refused(e: &LoftError) -> Option<(usize, RailFault)> {
+    match e {
+        LoftError::Refused(LoftRefusal::RailCrossing {
+            at: WireAt::Section(s),
+            fault,
+            ..
+        }) => Some((*s, *fault)),
+        _ => None,
+    }
+}
+
+// ld-review-2 G1, G2: a rail met on a section must keep to the slab between that section and
+// the next: it may not meet either section's plane strictly between its meetings with the two
+// (a crossing, or an end of a run in the plane), and its meetings run one way along it. Each
+// refuses up front, with main's cause, before any station is cut.
+// - The edge leg whose departure is past the tolerance (2e-6 and 5e-5 off the edge, either way,
+//   at 1e-6) is met at the corner, its one place on the section, but its run to the departure
+//   lies in the section's plane, off the section: refused `InPlane` (the sheet through the
+//   corner folds back over the leg: flipped walls, no mass).
+// - A rail through three squares that passes the middle section's plane off it, reaches the top
+//   section, then loops back down through the middle section's corner: met there, out of
+//   order, and its first pass lies between: refused `Twice` on the middle section.
+// - A rail along the bottom square's edge from outside it whose one departure on the section
+//   leaves away from the loft, crossing the plane again off the section on its way up:
+//   refused `InPlane`.
+#[test]
+fn a_rail_leaving_the_slab_between_two_sections_is_refused_up_front() {
+    let two = [
+        Section::new(level(0.0), square(5.0)),
+        Section::new(level(10.0), square(10.0)),
+    ];
+    for off in [2e-6, -2e-6, 5e-5, -5e-5] {
+        let rail = polyline(&[
+            [-5.0, -5.0, 0.0],
+            [0.0, -5.0 - off, 0.0],
+            [0.0, -10.0, 10.0],
+        ]);
+        let e = railed(&two, core::slice::from_ref(&rail), 1e-6).unwrap_err();
+        assert_eq!(
+            crossing_refused(&e),
+            Some((0, RailFault::InPlane)),
+            "{off}: {e:?}"
+        );
+    }
+    let three = [
+        Section::new(level(0.0), square(5.0)),
+        Section::new(level(10.0), square(5.0)),
+        Section::new(level(20.0), square(5.0)),
+    ];
+    let rail = polyline(&[
+        [-5.0, -5.0, 0.0],
+        [-8.0, -8.0, 10.0],
+        [-5.0, -5.0, 20.0],
+        [-5.0, -5.0, 25.0],
+        [-20.0, -20.0, 25.0],
+        [-20.0, -20.0, 15.0],
+        [-5.0, -5.0, 10.0],
+        [-5.0, -5.0, 8.0],
+    ]);
+    for tol in [1e-6, 1e-3] {
+        let e = railed(&three, core::slice::from_ref(&rail), tol).unwrap_err();
+        assert_eq!(
+            crossing_refused(&e),
+            Some((1, RailFault::Twice)),
+            "{tol}: {e:?}"
+        );
+    }
+    let away = polyline(&[
+        [-20.0, -5.0, 0.0],
+        [0.0, -5.0, 0.0],
+        [0.0, -5.0, -3.0],
+        [0.0, -10.0, 10.0],
+    ]);
+    for tol in [1e-6, 1e-3] {
+        let e = railed(&two, core::slice::from_ref(&away), tol).unwrap_err();
+        assert_eq!(
+            crossing_refused(&e),
+            Some((0, RailFault::InPlane)),
+            "{tol}: {e:?}"
+        );
+    }
+}

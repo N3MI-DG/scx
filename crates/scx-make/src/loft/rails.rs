@@ -243,7 +243,8 @@ pub(super) struct Crossing {
 /// Where each of the `rails` crosses the plane of each section, by rail; a rail that meets the
 /// plane more than once, or lies in it along a run, is met at the place on the section
 /// ([`meeting_at`], [`met_on`]) within `within` ([`Reach::within`]), `apex` the point the loft
-/// runs on to after the last section, if any.
+/// runs on to after the last section, if any. The meetings then must keep to the slab between
+/// each two sections ([`in_slab`]).
 pub(super) fn crossings(
     placed: &[Placed],
     rails: &[Rail],
@@ -257,7 +258,7 @@ pub(super) fn crossings(
     // A plane's crossing does not depend on which way its normal faces.
     let on = |(rail, r): (usize, &Rail)| {
         let sections = placed.iter().enumerate();
-        sections
+        let met = sections
             .map(|(section, p)| {
                 let unit =
                     p.n.normalized()
@@ -269,23 +270,126 @@ pub(super) fn crossings(
                         fault,
                     })
                 };
-                let (t, hit) = match meeting_at(r, p.origin, unit, res).map_err(refused)? {
-                    Meeting::Crosses(t, hit) => (t, hit),
-                    Meeting::Several(meets) => {
+                let met = match meeting_at(r, p.origin, unit, res).map_err(refused)? {
+                    Meeting::Crosses(t, hit) => (Crossing { t, hit }, Met::once(t)),
+                    Meeting::Several { meets, lies } => {
                         let prev = section.checked_sub(1).and_then(|k| placed.get(k));
                         let next = placed.get(section + 1).map(Placed::centre).or(apex);
                         let side = loft_side(prev.map(Placed::centre), next, p.origin, unit);
                         let at = |q| Ok::<_, LoftError>((on_section(p, q).2, ()));
                         let twice = || refused(RailFault::Twice);
                         let (t, hit, ()) = met_on(&meets, within, side, at, twice)?;
-                        (t, hit)
+                        (Crossing { t, hit }, Met::of(t, &meets, lies))
                     }
                 };
-                Ok(Crossing { t, hit })
+                Ok(met)
             })
-            .collect()
+            .collect::<Result<Vec<_>, LoftError>>()?;
+        let order: Vec<Met> = met.iter().map(|(_, m)| m.clone()).collect();
+        in_slab(&order, false).map_err(|a| a.refusal(rail))?;
+        Ok(met.into_iter().map(|(c, _)| c).collect())
     };
     rails.iter().enumerate().map(on).collect()
+}
+
+/// A rail's meeting with one section, for [`in_slab`]: the parameter it is met at, and the
+/// parameters of every place it meets the section's plane ([`meeting_at`]; only `t` where it
+/// crosses it once, none for a section in space), `lies` where a run of the rail lies in the
+/// plane.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Met {
+    pub(super) t: f64,
+    pub(super) places: Vec<f64>,
+    pub(super) lies: bool,
+}
+
+impl Met {
+    /// Met at `t`, the plane's one crossing (or a section in space's nearest point).
+    pub(super) fn once(t: f64) -> Self {
+        Self {
+            t,
+            places: Vec::new(),
+            lies: false,
+        }
+    }
+
+    /// Met at `t`, one of the places `meets` of [`Meeting::Several`].
+    pub(super) fn of(t: f64, meets: &[Meet], lies: bool) -> Self {
+        Self {
+            t,
+            places: meets.iter().map(|m| m.t).collect(),
+            lies,
+        }
+    }
+}
+
+/// How a rail's meetings with the sections leave the slab the stations cut ([`in_slab`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Astray {
+    /// The rail meets `section`'s plane again between its meetings with it and a section
+    /// beside it: `fault` is [`RailFault::InPlane`] where a run of it lies in the plane,
+    /// else [`RailFault::Twice`] (the refusal [`crate::sweep::rail::crossing_at`] gives).
+    Plane { section: usize, fault: RailFault },
+    /// Its meetings' parameters do not run one way along it.
+    TurnsBack,
+}
+
+impl Astray {
+    /// The refusal for rail `rail`.
+    pub(super) fn refusal(self, rail: usize) -> LoftError {
+        LoftError::Refused(match self {
+            Self::Plane { section, fault } => LoftRefusal::RailCrossing {
+                rail,
+                at: WireAt::Section(section),
+                fault,
+            },
+            Self::TurnsBack => LoftRefusal::RailTurnsBack { rail },
+        })
+    }
+}
+
+/// Whether a rail met at `met` on each section, in order, keeps to the slab between each two
+/// sections, as each station between them (a plane cut of the sheet, met at its one crossing
+/// between the sections', [`crate::sweep::rail::crossing_between`]) needs (ld-review-2 G2):
+/// the rail meets neither section's plane strictly between its meetings with the two (a
+/// crossing, or an end of a run in it: there it leaves the slab, or runs along a section's
+/// plane off the section), and the meetings' parameters run one way along it. The pin walks a
+/// cursor along the rail from section to section (`rail_crossing`) and refuses a crossing
+/// behind it ("not reached"). `strict`: two sections met at one parameter turn back too (a
+/// loft with a section in space, as before).
+///
+/// # Errors
+///
+/// The first [`Astray::Plane`] by pairs of sections in order, then [`Astray::TurnsBack`].
+pub(super) fn in_slab(met: &[Met], strict: bool) -> Result<(), Astray> {
+    for (i, w) in met.windows(2).enumerate() {
+        let [a, b] = w else { continue };
+        let (lo, hi) = if a.t <= b.t { (a.t, b.t) } else { (b.t, a.t) };
+        for (section, m) in [(i, a), (i + 1, b)] {
+            if m.places.iter().any(|&x| lo < x && x < hi) {
+                let fault = if m.lies {
+                    RailFault::InPlane
+                } else {
+                    RailFault::Twice
+                };
+                return Err(Astray::Plane { section, fault });
+            }
+        }
+    }
+    let steps = met.windows(2).filter_map(|w| match w {
+        [a, b] => Some(b.t - a.t),
+        _ => None,
+    });
+    let (mut up, mut down, mut level) = (false, false, false);
+    for d in steps {
+        up |= d > 0.0;
+        down |= d < 0.0;
+        level |= d.is_nan() || d == 0.0;
+    }
+    if (up && down) || (strict && level) {
+        return Err(Astray::TurnsBack);
+    }
+    Ok(())
 }
 
 /// The side of a section's plane through `origin` square to the unit `n` that the loft lies on

@@ -344,8 +344,14 @@ pub(crate) enum Meeting {
     Crosses(f64, Point3),
     /// It meets the plane more than once, or lies in it along runs of its spans: each place it
     /// meets it, in the rail's order (a crossing, or an end of a run), for the section to pick
-    /// the one on it.
-    Several(Vec<Meet>),
+    /// the one on it, and whether a run of its spans lies in the plane (`lies`, where
+    /// [`crossing_at`] refuses [`RailFault::InPlane`]).
+    Several {
+        /// The places, in the rail's order.
+        meets: Vec<Meet>,
+        /// A run of the rail's spans lies in the plane.
+        lies: bool,
+    },
 }
 
 /// A place a rail meets a section's plane, one of [`Meeting::Several`].
@@ -398,7 +404,8 @@ pub(crate) fn meeting_at(
             .get(k)
             .is_some_and(|c| c.iter().all(|x| *x == 0.0))
     };
-    if !(0..spans.len()).any(lying) {
+    let lies = (0..spans.len()).any(lying);
+    if !lies {
         match crossing_at(rail, p, t, tiny) {
             Ok((x, at)) => return Ok(Meeting::Crosses(x, at)),
             Err(RailFault::Twice) => {}
@@ -522,7 +529,7 @@ pub(crate) fn meeting_at(
     match meets.as_slice() {
         [] if touched => Err(RailFault::Touches),
         [] => Err(RailFault::Short),
-        _ => Ok(Meeting::Several(meets)),
+        _ => Ok(Meeting::Several { meets, lies }),
     }
 }
 
@@ -558,7 +565,7 @@ pub(crate) fn crossing_between(
     };
     let meets = match meeting_at(rail, p, t, tiny)? {
         Meeting::Crosses(x, at) => return Ok((x, at)),
-        Meeting::Several(meets) => meets,
+        Meeting::Several { meets, .. } => meets,
     };
     let mut inside = meets
         .iter()
@@ -974,7 +981,12 @@ mod tests {
     // its crossings and the ends of its runs in it, a departure with the side it leaves to.
     #[test]
     fn a_rail_lying_in_a_plane_meets_it_at_the_ends_of_its_run() {
-        let several = |m: &[Meet]| Ok(Meeting::Several(m.to_vec()));
+        let several = |m: &[Meet], lies: bool| {
+            Ok(Meeting::Several {
+                meets: m.to_vec(),
+                lies,
+            })
+        };
         // crosses once
         let r = polyline(&[[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
         assert_eq!(
@@ -984,11 +996,11 @@ mod tests {
         // a first leg in the plane, then on: its start (the rail's end) and its departure
         let r = polyline(&[[0.0, 0.0, 0.0], [0.0, 10.0, 0.0], [100.0, 10.0, 0.0]]);
         let want = [at(0.0, 0.0, None), at(1.0, 10.0, Some(true))];
-        assert_eq!(meets(&r, 0.0), several(&want));
+        assert_eq!(meets(&r, 0.0), several(&want, true));
         // the whole rail in the plane: both its ends
         let r = polyline(&[[0.0, 0.0, 0.0], [0.0, 10.0, 0.0]]);
         let want = [at(0.0, 0.0, None), at(1.0, 10.0, None)];
-        assert_eq!(meets(&r, 0.0), several(&want));
+        assert_eq!(meets(&r, 0.0), several(&want, true));
         // an inner run, arriving from one side and leaving to the other
         let r = polyline(&[
             [-1.0, 0.0, 0.0],
@@ -997,7 +1009,7 @@ mod tests {
             [1.0, 3.0, 0.0],
         ]);
         let want = [at(1.0, 1.0, Some(false)), at(2.0, 2.0, Some(true))];
-        assert_eq!(meets(&r, 0.0), several(&want));
+        assert_eq!(meets(&r, 0.0), several(&want, true));
         // an inner run that turns back to the side it came from touches
         let r = polyline(&[
             [-1.0, 0.0, 0.0],
@@ -1018,7 +1030,7 @@ mod tests {
             at(1.0, 1.0, Some(true)),
             at(2.5, 2.5, None),
         ];
-        assert_eq!(meets(&r, 0.0), several(&want));
+        assert_eq!(meets(&r, 0.0), several(&want, true));
         let r = polyline(&[
             [0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0],
@@ -1032,9 +1044,9 @@ mod tests {
             at(3.0, 3.0, Some(true)),
             at(4.0, 4.0, None),
         ];
-        assert_eq!(meets(&r, 0.0), several(&want));
+        assert_eq!(meets(&r, 0.0), several(&want, true));
         let r = polyline(&[[0.0, 0.0, 0.0], [-1.0, 1.0, 0.0], [1.0, 2.0, 0.0]]);
         let want = [at(0.0, 0.0, None), at(1.5, 1.5, None)];
-        assert_eq!(meets(&r, 0.0), several(&want));
+        assert_eq!(meets(&r, 0.0), several(&want, false));
     }
 }

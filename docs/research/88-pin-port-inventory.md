@@ -103985,3 +103985,41 @@ meets the section within the tolerance, as the pin's `rail_crossing` cursor (fir
   plane at one place (`// perf:` in `met_planes`); within 0.2% on the hull and leads.
 - sampled: none. pin-shape: none. solidcore bugs: `rail-leg-inside-a-section` (docs/12; the
   departure within tolerance counts as on the section).
+
+## PF3556 fix round 2 (loft-depart-3) as built (12-13): a rail keeps to the slab between two sections
+
+ld-review-2's FIX verdict (G1, G2) on depart-fix-1. One rule, after each section's meeting is
+picked (`loft::rails::in_slab`, for both the section lofts' `crossings` and `loft_rails_space`'s
+`held`): a rail may not meet either section's plane strictly between its meetings with two
+sections in a row (a crossing, or an end of a run in the plane: there it leaves the slab the
+stations cut, or runs along a section's plane off the section), and its meetings' parameters
+must run one way along it. The first failure refuses up front with main's cause:
+`RailCrossing` on that section, `InPlane` where a run of the rail lies in its plane, else
+`Twice` (what `crossing_at` gives); then `RailTurnsBack` (strict, two sections at one parameter
+too, only with a section in space, as before). The pin walks a cursor from section to section
+(`rail_crossing`) and refuses a crossing behind it ("not reached").
+
+- **G1.** The edge leg with its departure 2e-6 / 5e-5 off the edge (either way) at the tolerance
+  1e-6 is met at the corner, but its run to the departure lies in the section's plane between
+  its meetings: refused `InPlane` on section 0, as main (depart-fix-1 built a fold there).
+- **G2.** Out-of-order rail through three squares: refused `Twice` on section 1, as main. Lone
+  departure leaving away from the loft: refused `InPlane` on section 0, as main. Curved bow F3
+  (bulge +-4, f 0.5 / 3, both orders): refused `Twice` on the bow, as main; no skin Defect, no
+  station cap.
+- **met_planes.** `all_meet` is replaced by the same test: a straight section takes its turned
+  plane unless the rails met on it fail `in_slab` against the planes beside it (those before as
+  taken, those after turned or drawn) and met on the drawn plane pass it (`Beside::keeps_to_slab`,
+  decided once, in section order, before the rails are met; not a retry). F3 keeps the drawn
+  plane, areas unchanged (2923.594704 / 2964.238368). The sideways bow (rails' first legs `lead`
+  along the turned plane x = 0, off the bow) fails it on the turned plane, like G1, so it is back
+  on its drawn plane with main's areas 2951.987 / 2800.643 (depart-fix-1 had 2942.96516 /
+  2800.52655 on the turned plane); the bow drawn on x = 0 has no other plane and is refused
+  `InPlane` up front, as main (depart-fix-1 built it). The sc_b14 test is main's again
+  (`rails_leaving_a_straight_bow_along_its_drawn_normal_keep_its_plane`), plus that refusal.
+- **Tests.** loft_rails `a_rail_leaving_the_slab_between_two_sections_is_refused_up_front` (G1 four
+  departures; out of order at 1e-6 and 1e-3; away at 1e-6 and 1e-3); sc_b14
+  `a_sheer_flaring_forward_of_a_curved_bow_is_refused_on_the_bow`; the sideways test as above. The
+  edge-leg, within-tolerance, from-below, loop-back, F3 straight and curved-keel tests unchanged.
+  Removed: sc_b14 `rails_leaving_a_straight_bow_along_its_plane_are_met_at_the_bow` (depart-fix-1's;
+  it proved the turned-plane sheet and the x = 0 drawing building; on purpose, replaced by main's
+  test as above, because the same rule that refuses G1 refuses that meeting).
