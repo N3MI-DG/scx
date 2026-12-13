@@ -130,4 +130,5 @@ owed_kinds! {
     VolumeSign = 196, "volume_sign", "solidcore::topology::brep::p9::find_infinite_region", decision;
     SurfaceFoot = 197, "surface_foot", "solidcore::surface::surface::p4::Surface::global_point_solve", decision;
     CoincidenceCheck = 198, "coincidence_check", "solidcore::surface::surface::p6::Surface::simple_coincidence_checker", decision;
+    CurveSurfaceSeeds = 200, "curve_surface_seeds", "solidcore::surface::surface::p8::Surface::global_curve_intersect", decision;
 }
