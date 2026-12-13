@@ -108839,3 +108839,54 @@ retries: none. slow-downs: Sample pt-2ed1184276428415 2.59 -> 7.42G and pt-c9688
 - **Census.** scx-boolean count files and the rod test: see the hand-back.
 - retries: none. slow-downs: none added; `proved_near_by` does the same work as `proved_near` (one flag set).
   sampled: none new. pin-shape: none. solidcore bugs: none.
+
+## PF3857 as built (12-06, fold-circle-1): a spline that is exactly a circle never folds
+
+After PF3825, 82% of pt-93fc under Sample (5.86G) was `trace::planes_may_fold` on edge 3, a
+quarter circle stored as a rational quadratic NURBS: the fold route decision skipped its search
+only for `Curve::Line` and `Curve::Circle`, so for this edge it ran the zero search of `κ far - 1`
+and the piece-by-piece Krawczyk proof (`pieces_hold`) on a curve whose curvature does not change.
+
+Built: `trace::of_one_curvature` (a line, a circle, or a rational spline that
+`scx_surface::spline_circle` proves a circle) decides the route as for a circle, before the centre
+distances are read. `spline_circle` is the existing recognition (the pin's
+`topology::swept::spline_circle`, PF1123, used by the STEP reader and the swept surfaces): the
+circle through three of the spline's points, the whole spline proved on it from its control
+points and weights (`certificate::on_circle`, 1e-9 of the spline's size, the pin's constant), a
+monotone sweep, and a sagitta past 1e-6 of its size. A spline it does not prove a circle (out of
+budget included) is decided as before. No new constant, no Owed: it is a route choice certified
+in every mode, and the run on the route is certified by its own march as before. The pin takes
+the centre route here always; scx's edge march on the circle builds the same counts.
+
+Test: `trace::tests::a_spline_that_is_exactly_a_circle_is_of_one_curvature`: a circle's quarter
+as its rational quadratic form is of one curvature; the same spline with its middle weight moved
+1% (an ellipse's arc), the 2 x 1 ellipse and its spline form, and the polynomial spline on the
+circle's control points are not.
+
+Census, base (main fec988a4c9) vs branch, all three fillet corpora, release, harness checks on:
+count files identical under Prove, Defer and Sample; checks identical (Prove 1422/80/0,
+154/5/0, 298/24/0; Defer 1410/92/0, 153/6/0, 297/25/0; Sample 1407/94/1, 153/6/0, 295/26/1,
+the one fail being 1207-fillet-bar-top-edge-after-boss-arc-round#3 on base too).
+
+Cost (release, op only, instructions:u on one P-core; pin figures from PF3825, same pin):
+
+| Case, mode | Main | Branch | Pin, certify off | Pin, certify on |
+|---|---|---|---|---|
+| pt-93fc, Sample | 5.86G | 1.11G | 0.318G | 1.81G |
+| pt-93fc, Defer | 62.06G | 57.34G | | |
+| pt-93fc, Prove | 62.07G | 57.34G | | |
+| pt-6a74, Sample / Defer / Prove | 0.376G / 75.57G / 75.57G | same | 0.313G | 0.562G |
+| concave-arc + front top edge r7 #5, Sample / Defer / Prove | 8.24G / 87.46G / 91.73G | 8.24G / 87.46G / 91.74G | 8.14G | 12.9G |
+| concave-arc + front top edge r5 #5, Sample / Defer / Prove | 8.99G / 88.76G / 93.11G | same | 8.59G | 12.1G |
+| concave-arc + front top edge #5, Sample / Defer / Prove | 5.23G / 54.86G / 58.20G | 5.23G / 55.02G / 58.11G | 6.94G | 9.9G |
+| census (2264 calls), Sample | 1800.9G | 1795.8G | 2443.7G | - |
+| census, Defer | 4587.4G | 4583.8G | | |
+| census, Prove | 7328.2G | 7324.3G | | |
+
+Defer repeats differ by up to about 1.4% between runs of one binary (r7: 86.67G and 87.46G on
+main); the r7 Defer row is a repeat on both sides. pt-93fc under Sample is now 3.5x the pin
+with certify off and 0.62x with it on. What is left of it under Prove and Defer is the certified
+trace's Taylor nets (`blend::net::ser`), not this decision.
+
+retries: none. slow-downs: none (a spline_circle per rational-spline link decided, none for a
+polynomial one; census lower in every mode). sampled: none. pin-shape: none. solidcore bugs: none.
