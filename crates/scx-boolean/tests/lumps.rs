@@ -290,3 +290,24 @@ fn a_lump_under_a_removed_one_stays_in_the_cavity_around_it() {
     );
     assert_eq!(around(RegionId::OUTSIDE), 1);
 }
+
+/// A lump with many coplanar faces (a comb: a plate with nine teeth, their tops in one
+/// plane) is no thin lump: the lump check reads the one top normal once, finds the vertices
+/// span the whole height and the width, and keeps both lumps (PF3835).
+#[test]
+fn a_comb_of_coplanar_tops_is_kept_beside_a_far_cube() {
+    let mut comb = cube([0.0, 0.0, 0.0], [7.0, 7.0, 1.0]);
+    for i in 0..3 {
+        for j in 0..3 {
+            let (x, y) = (1.0 + 2.0 * f64::from(i), 1.0 + 2.0 * f64::from(j));
+            let tooth = cube([x, y, 0.5], [x + 1.0, y + 1.0, 1.5]);
+            comb = op(&comb, &tooth, BooleanOp::Union);
+        }
+    }
+    let body = op(
+        &comb,
+        &cube([100.0, 0.0, 0.0], [101.0, 1.0, 1.0]),
+        BooleanOp::Union,
+    );
+    near(&volumes(&body), &[1.0, 49.0 + 9.0 * 0.5]);
+}
