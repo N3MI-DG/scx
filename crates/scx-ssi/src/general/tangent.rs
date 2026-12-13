@@ -828,6 +828,7 @@ fn branch(
         on_surface: [OnSurface::Within(within); 2],
         away: None,
         definitions: None,
+        walls: None,
     };
     let b = hermite_branch(&pts, ends, r.closed, certificate, swap).map_err(cut)?;
     debug_assert_eq!(r.closed, b.ends == Ends::Closed);

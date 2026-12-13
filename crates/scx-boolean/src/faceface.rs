@@ -69,7 +69,7 @@ use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
 use scx_ssi::general::{
     self, Certificate, CurveBound, Definitions, End, Ends, NodeKind, OnSurface, SharedRegion,
-    Taken, Traced, refit,
+    Taken, Traced, refit_keeping,
 };
 use scx_surface::{
     Aim, Closed, GapError, Short, Surface, SurfaceKind, curve_surface_gap, one_period, read_as,
@@ -350,6 +350,10 @@ pub(crate) struct FaceFace {
     /// [`Owed::NetGap`](scx_num::cert::Owed::NetGap), widened by the gaps' sampled shift of
     /// the crossing (row PF2656).
     pub(crate) nets: BTreeMap<[FaceId; 2], [NetGap; 2]>,
+    /// The surfaces [`FaceFace::nets`]' pairs were traced on (each side's net, or its face's
+    /// surface where read as itself), by the same key: what the section's walls are, where
+    /// stage 5 bounds the gaps' shift of their crossing (row PF3006, `Imprint::net_shift`).
+    pub(crate) net_reads: BTreeMap<[FaceId; 2], [Surface; 2]>,
     /// The face pairs whose tangent contact pinched a wall between two voids, answered by
     /// their opened mouth instead (PF2786, [`crate::mouth`]): an edge of one lying on the
     /// other there lies inside the mouth and is no contact.
@@ -672,7 +676,8 @@ fn seams_only(ops: Operands<'_>, of: Of<'_>, edges: &[(EdgeId, f64)]) -> bool {
     })
 }
 
-/// Where `p` (on an entity of accuracy `acc` of the other side) lies against `of`.
+/// Where `p` (on an entity of accuracy `acc` of the other side) lies against `of`. An edge
+/// placed by a sampled foot is recorded as owed ([`Index::feet`]).
 fn place(
     ops: Operands<'_>,
     ix: &Index,
@@ -680,6 +685,29 @@ fn place(
     p: Point3,
     acc: Option<Accuracy>,
     want: Want<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Place, BooleanError> {
+    let mut owed = Vec::new();
+    let place = place_owing(ops, ix, of, p, acc, want, &mut owed, budget, stop);
+    ix.feet
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(owed);
+    place
+}
+
+/// [`place`], with each edge placed by a sampled foot pushed to `owed` instead of recorded:
+/// for a caller that records them only where it acts on the place.
+#[allow(clippy::too_many_arguments)]
+fn place_owing(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: Of<'_>,
+    p: Point3,
+    acc: Option<Accuracy>,
+    want: Want<'_>,
+    owed: &mut Vec<(Side, EdgeId)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Place, BooleanError> {
@@ -709,10 +737,7 @@ fn place(
                     && f.distance <= reach
                 {
                     if f.owed.is_some() {
-                        ix.feet
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .insert((of.side, e));
+                        owed.push((of.side, e));
                     }
                     on.push((e, f.distance));
                     if pass == 1 && !matches!(want, Want::All) {
@@ -1972,6 +1997,64 @@ fn across(
     if let Some(v) = collapsed(ops, faces, curve, t, ends, middle, acc) {
         return Ok(v);
     }
+    // A middle on a rim of one face, within the rounding of the copies (`rounding_of_copies`),
+    // and within coincidence of a rim of every other: the uv test there reads which side of
+    // the rim the point is on, a rounding's choice (PF3006: a thread's rim 1e-13 under a
+    // piece's middle read Outside, and Inside 3e-12 along, where the march's end moved; kept,
+    // the piece doubled the rod's own edge and the imprint's trace refused the rod's wall).
+    // Such a piece is that rim, not a section, and is read along it. In practice that is a
+    // Drop: stage 2's spans carry the rim, so the consumer's stretch of it adds nothing (on
+    // every piece the rule was seen to take, wedge-review-2: 94 of 94). A stretch would
+    // stand for the piece only where stage 2 left none of the rim, which no known case
+    // reaches. A middle merely within coincidence of both rims (a sliver from rim to rim)
+    // is a section, decided by its uv as before. The feet the rims are read by are recorded
+    // as owed only where the rule takes the piece; else the piece goes to the uv test as if
+    // the rule had not looked.
+    // perf: one place per face, only for a piece no end decides that reaches its middle.
+    let size = [middle.x, middle.y, middle.z]
+        .into_iter()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    let rounding = scx_num::tol::rounding_of_copies(size).mm();
+    let mut rims: Option<(Side, EdgeId, f64)> = None;
+    let mut owed = Vec::new();
+    for of in faces {
+        let placed = place_owing(
+            ops,
+            ix,
+            *of,
+            middle,
+            acc,
+            Want::All,
+            &mut owed,
+            budget,
+            stop,
+        );
+        if placed.is_err() {
+            // a refusal after a foot reads that foot's edge, as [`place`] records it
+            ix.feet
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(owed.drain(..));
+        }
+        let Place::Boundary(edges) = placed? else {
+            rims = None;
+            break;
+        };
+        for (e, d) in edges {
+            if rims.is_none_or(|(_, _, n)| d < n) {
+                rims = Some((of.side, e, d));
+            }
+        }
+    }
+    if let Some((side, e, d)) = rims
+        && d <= rounding
+    {
+        ix.feet
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(owed);
+        return Ok(Verdict::Along(side, e));
+    }
     let mut on = None;
     for of in faces {
         match face_foot(of.face, of.side, middle, budget, stop)?.side {
@@ -3118,10 +3201,14 @@ impl Found {
             });
             let speck = loose && pcurves_hold && is_speck(&b.curve, tol.mm());
             let sampled = if loose && !speck {
-                let Some((curve, pcurves, dev)) = refit(
+                // Spans proved against the walls in a crossing strip stay as traced (PF3006,
+                // ruling 12-12 option (A)); the rest is re-traced between them.
+                let walls = c.walls.clone();
+                let Some((curve, pcurves, dev)) = refit_keeping(
                     &b.curve,
                     &b.pcurves,
                     b.contact(),
+                    walls.as_deref().unwrap_or(&[]),
                     surfaces,
                     tol.mm(),
                     budget,
@@ -4850,6 +4937,7 @@ fn pairs(
                     .extend(traced.strips.iter().map(|&t| ([fa, fb], t)));
                 if read {
                     out.nets.insert([fa, fb], gaps);
+                    out.net_reads.insert([fa, fb], [na.clone(), nb.clone()]);
                 }
                 Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?

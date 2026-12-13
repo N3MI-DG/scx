@@ -98204,6 +98204,42 @@ of the written ones (the same sets but for pole edges). The pin's writers count 
 the pin's own IGES/STEP export was not measured on this case.
 
 retries: none. slow-downs: IGES write +0.26%, STEP +0.02% (above), declared. sampled: none new.
+
+## PF3006 (wedge-open-14/15) slice 2 strip samples as built (12-06): an end-distance bound takes the end's own residual
+
+**Change.** `scx_ssi` `general::sampled::strip_sample`: where `branch_reach` proves no crossing on the sample's own
+side (beside a tangent node, where the walls turn apart before they cross, or where the bend is not enclosed with one
+sign), the sample records its distance to a span end plus that end's recorded residual (coordinator 12-12 "PF3006
+slice 2 strip samples where `branch_reach` proves nothing", amending ruling (b)). wedge-open-14 padded the distance by
+`tol / 16` (an arbitrary constant); that pad is gone. Each span end now carries its residual (`Ends3::residual`,
+`Span3::residual`): for a point `onto` solved, the middle's distance to either surface point at the settled step (the
+Newton step's or the contact solve's); for a kept span's end, the span's proved bound from `Certificate::walls` (its
+residuals on both surfaces, rounding included). Read the same way by `hermite_spans` and by `deviation_except`'s walled
+spans. The bound is the least over the ends with a residual recorded; with neither recorded the sample is refused.
+Every end the refit makes records one, so the refusal is not reached on the band.
+
+**Rows** (band 144 = seams 0-3 x {x, y} x {+-1e-7, +-1e-6, +-3e-6} x {u, rt, tr}; scx-make test profile):
+this tip = wedge-open-14 rebased on main `33ba29e5b6` (`3dc18873d6`), row for row (0 moved). Against wedge-open-14's
+old run (on main `408ee771b4`), 4 rows moved, all from main's PF3279 commits, not this change: seam 0 x -1e-6 u/rt
+`B[F:EdgesOverlap+WideEdge]`/`B[F:WideEdge]` -> `R:Nurbs/AfterFoot`; seam 3 x -1e-6 u/tr likewise ->
+`R:Nurbs/Imprint` (rt `AfterFoot` -> `Imprint`). Main refuses all six (`R:SsiPair`), and the wo14 bodies were
+Full-unclean. Band B/Bd/R: x 1e-6..3e-6 3/13/32, x 1e-7 12/3/9, y 1e-6..3e-6 2/7/39, y 1e-7 24/0/0 (main 1/15/32,
+0/3/21, 4/5/39, 24/0/0). vs main, 0 built -> refused; seam 1 y -1e-6 u/tr/rt gain `F:WideEdge` (the wo12 rows, as
+wedge-open-14 reported). `rod_into_thread::` 12/12 (the micron test, ignored, still refuses Uncertified at
+`(5.1, 0.5000007, 0)`: slice 3). `scx-ssi rims::` 20/20.
+
+**Cost** (instructions:u, op only = mode 1 - mode 0, best of 3, one pinned core, test profile, debug assertions
+on; pin figures are wedge-open-14's release probe of the same pin, another host), u / rt / tr, G:
+seam 0 x +1e-7 main refuses 2.66/2.66/2.66, branch builds 12.13/11.83/12.13, pin 9.61/17.66/9.64 (1.26/0.67/1.26x);
+seam 3 x -1e-7 main refuses 2.89/2.89/2.89, branch builds 12.49/12.33/12.48, pin 10.62/16.33/10.67 (1.18/0.75/1.17x);
+seam 1 y -1e-6 main 11.36/9.62/10.45 -> branch 14.73/12.79/13.82 (+29.7/+32.9/+32.3%, all of slice 2), pin
+4.95/2.77/4.98 (2.98/4.62/2.78x), SD407. This change's own work: one distance per settled `onto` step and two surface
+points per contact solve; not separately measured.
+
+Tests: `rims::a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_crossing` now asserts distance +
+the end's residual (was `1e-3 + tol / 16`), that an end without a residual bounds nothing (the farther end's bound is
+taken), and that with neither recorded the sample is refused. None removed. retries: none. slow-downs: as above (SD407).
+sampled: `strip_sample` (`branch_reach` at the feet) stays `Owed::NetGap`; the end-distance bound itself is not sampled.
 pin-shape: none. solidcore bugs: none.
 
 
@@ -101188,6 +101224,165 @@ refused cases in the table. sampled: none. pin-shape: none. solidcore bugs: `cro
 - Test: `tilted_bore::a_tilted_bore_over_a_stepped_hole_whose_crescent_is_thinner_at_the_floor_is_refused` (4 plates x 2 tilts, `ThinnerThanResolution`; fails on the first fix-round-less branch with `NonManifold`). None removed.
 - Cost (instructions:u, op only, best of 3, one core, debug test profile; main guard vs branch, same build): stepped tilted refused, main -> branch: step1.4 8e-6 185.456M -> 185.477M (+21k), 1.5e-5 308.180M -> 308.201M (+21k); step1.49 260.638M -> 260.662M (+24k), 360.325M -> 360.343M (+18k); step +3e-6 193.037M -> 193.058M (+21k), 332.862M -> 332.884M (+22k); step -3e-6 350.911M -> 350.932M (+21k), 280.555M -> 280.576M (+21k): all under 0.013% (the reading of one rim edge before its gap is skipped; asking the gap first cost +0.06-0.12%). Rod plain SEAMS[0] dx -1e-9 vs the first PF3546 tip: rt 8.6520G -> 8.6534G (+1.4M, +0.017%), tr 9.6294G -> 9.6357G (+6.3M, +0.065%), from `wall_ends` per rim edge asked. Pin (release probe, earlier figures): rt 6.15G, tr 3.50G; scx's rod cost relative to the pin is main's and unchanged here.
 - retries: none (the `unwrap_or(false)` on `wall_ends` is "not proved, refused", no second attempt). slow-downs: the rod figures above; refused cases +18k to +24k. sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3006 slice 2 wedge-review-1 fixes, wedge-open-18 (12-06): walls spans out of the local frame; onto keeps its best iterate
+
+**Cause of the moved-frame built->refused rows (review item 1).** `Certificate::walls` (the spans the march proved
+against the walls inside a crossing strip) named the curve's knots by end points in the intersector's local frame,
+while `Local::traced` moved the curve's control points out of it. In a frame far from the origin (far, rotfar) no
+walls span matched a knot (points about 1.26e3 apart), `refit_keeping` kept none, and the loose branch was refitted
+through the strip by the plain route, where its ends' Newton solves land on either of two crossings 5e-4 apart and
+the halving stalls (wedge-open-17's cause B). Fix: `general::local::Local::traced` moves each walls span's end
+points by `+c` exactly as the control points (same bits) and grows its bound by the curve's own move. Test
+`general::local::tests::the_walls_spans_move_out_of_the_frame_with_the_curve`. Ruling option (ii) holds unchanged:
+the strip judgement still runs only where kept walls spans exist; in a moved frame they now exist where they do in
+place.
+
+**onto (ruling item 1, its own commit).** Once an iterate is within the bar, a step that grows the residual ends
+the solve at that iterate (the pin's `LocalSolveNd` keeps its best). Band hL (walls fix alone) -> h3 (both): plain
+no row moves; rotfar 9 rt rows R -> B clean, 2 B[V] -> B, 1 R -> B[V F:WideEdge] (seam 1 y -1e-6 rt, item 4),
+0 built->refused, 0 clean->unclean.
+
+**Bands, tip vs main 25baac1f80, B/Bd/R for x1e-6..3e-6 / x1e-7 / y1e-6..3e-6 / y1e-7.**
+plain 1/15/32, 0/3/21, 4/5/39, 24/0/0 -> 3/13/32, 12/3/9, 2/7/39, 24/0/0. rot 3/14/31, 0/6/18, 4/3/39, 24/0/0 ->
+5/12/31, 8/9/7, 4/2/39 (seam 2 y -3e-6 still running at the cut), 24/0/0. far 0/10/38, 0/2/22, 2/3/41, 14/2/8 ->
+2/8/38, 9/5/10, 6/3/36, 21/3/0. rotfar 1/13/34, 0/2/22, 2/3/41, 13/2/9 -> 3/10/35, 9/2/13, 4/4/37, 18/0/6.
+
+**Bar not met; rows left.**
+- built->refused, rotfar: seam 1 x -3e-6 u (main B[F:EdgesOverlap] -> R:Nurbs/Imprint); seam 3 y +1e-7 u, tr (main
+  B[V F:CurveShape+TrimShape] -> R:SsiPair/Uncertified). Main's three bodies are Full-unclean.
+- clean->unclean: seam 1 y -1e-6 u, tr in plain and rotfar (B -> B[F:WideEdge]), item 4. The wide record is not a
+  strip sample (no strip sample bound above 1e-4 there, traced): it is `Imprint::net_shift`'s angle form (8.09e-2)
+  added to a TracedSpan record, where main's refit owed TangentContact for that branch and took the contact form.
+  Which span lost the tangent mark is not yet traced.
+- refused -> built with Full findings: rot seam 0 x +1e-7 u/rt/tr (CurveShape+TrimShape, item 3, not traced); far
+  seam 1 x +1e-7 u/rt/tr (TrimShape+WideEdge(+EdgesOverlap)); far seam 1 y -1e-6 / +1e-7 / +3e-6 rt (B[V]); plain
+  and rotfar seam 1 y -1e-6 rt (B[V F:WideEdge]).
+
+retries: none (the onto change stops a solve, it tries nothing again). slow-downs: not measured (instructions:u);
+the walls move is a few point additions per walls span; the onto change ends some solves earlier. sampled: no new
+site; strip_sample under Owed::NetGap as before (pending). pin-shape: none. solidcore bugs: none.
+
+## PF3006 slice 2 finished, wedge-open-19/20 (12-06): folded strip spans re-traced; a piece on both faces' rims runs along them
+
+**Fold (wedge-open-19).** `scx_ssi` `general::sampled::kept_spans`: a walls-proved strip span whose control polygon
+turns back against its own chord at an end (the first or last leg's dot with the chord not positive, or a zero
+chord) is not kept; it is re-traced as any other span. In the rot frame the first span of a section leaving the touch
+hooked back (a `CurveShape` and a `Sharp` trim on the body). Test
+`rod_into_thread::a_turned_and_moved_rod_a_tenth_of_a_micron_across_keeps_no_folded_strip_span`.
+
+**Rotfar seam 1 x -3e-6 u built -> refused (review bar item 1).** Bisected to the slice's walls-span split (spans
+with node ends included, split at a wall point): the march's arc into the rod's rim now ends 8.1e-8 from main's
+place. A piece of the thread's rim stretch, from the touch to that end, has every sample on both faces' rims (the
+thread's 1e-13 under it, the rod's within 2e-6), so `faceface::judge` sends it to `across`, where the uv of its
+middle against the thread's face decided it: Outside on main, Inside with the middle 3e-12 along. Kept, it doubled
+the rod's own edge (the edge's stage-2 spans carry it already) and the imprint's trace refused the rod's wall. The
+rounding decided main's drop as much as the branch's keep. Fix, `scx_boolean` `faceface::across`: a middle within
+coincidence of a rim of every face, the nearest of those rims within the rounding of the copies of it
+(`rounding_of_copies`), runs along that rim (`Verdict::Along`, its stretch standing for it only where stage 2 left
+none) instead of the uv test. The first form, any middle within coincidence of both rims, failed CI: a sliver from
+rim to rim is that too, and is a section (`pf48_49`, `run_along`, `seam_hair`, `thin_lens`, `crossed_cylinders`,
+`ops_cases` and three corpus cases refused `ThinnerThanResolution`). The bands are row for row the same under both
+forms. Test
+`rod_into_thread::a_far_turned_rod_moved_three_microns_back_keeps_no_piece_along_both_rims` (the union, Full clean
+at the moved rod's volume); the frame runs of both tests share `turned_builds_clean`.
+
+**UvGap rows (review bar item 2).** The far/rotfar rt rows refused -> `B[V]` (far seam 0 y +1e-6, seam 1 y -1e-6,
++1e-7, +1e-6, +3e-6; rotfar seam 1 y +-1e-6, +3e-6; plain and rot seam 1 y +3e-6 with the fix) carry only the
+testkit's UvGap, no Full finding. Traced on far and rotfar: one gap, on the thread-side face at the end of the
+sampled `NurbsEdgeFoot` edge's pcurve, 8.84e-7 in uv (the testkit's joint bar is 7e-7) and 2.0e-6 in space (1.26e-6
+for far seam 1 x +1e-7), under the 1e-5 resolution. Main builds the same rows in the plain frame with the identical
+gap on the same face and edges. The moved frames now build main's plain-frame body; the gap is within the recorded
+accuracy.
+
+**Bands, tip vs main a99dade027, B/Bd/R for x1e-6..3e-6 / x1e-7 / y1e-6..3e-6 / y1e-7.**
+plain 1/15/32, 3/0/21, 4/2/39, 24/0/0 -> 7/11/30, 15/0/9, 6/3/36, 24/0/0. rot 3/14/31, 3/3/18, 4/2/39, 24/0/0 ->
+9/10/29, 14/3/7, 6/3/36, 24/0/0. far 0/10/38, 0/2/22, 2/3/40, 14/2/8 -> 5/5/38, 9/5/10, 8/5/32, 21/3/0. rotfar
+2/12/34, 2/0/22, 2/3/40, 13/2/9 -> 7/7/34, 11/0/13, 8/4/33, 18/0/6. Seam 2 y -3e-6 left out (PF3594, a timeout on
+main too). 0 clean -> unclean in every frame; 0 built -> refused but rotfar seam 3 y +1e-7 u/tr (main's bodies
+`B[V F:CurveShape+TrimShape]`, Full-unclean; coordinator ruling). The fix alone (against wedge-open-19's tip)
+moves only refused rows to built: seam 1 x -3e-6 u (plain, rot, rotfar), seam 1 y +3e-6 u/tr/rt (plain, rot),
+seam 1 x -3e-6 rt (plain, rot: `B[V F:RadialOrder]`, the body main builds in the rotfar frame, same volume).
+
+**Left.** Far seam 1 x +1e-7 u/rt/tr build with a `Sharp` trim (6.34e-5 against 7.03e-5) where main refuses
+(PF3593). Seam 1 x -3e-6 rt carries main's rotfar `RadialOrder` finding into plain and rot.
+
+**Cost** (instructions:u, op only = mode 1 - mode 0, best of 3, one pinned core, test profile, debug assertions on;
+pin figures are wedge-open-14's release probe), u / rt / tr, G: seam 0 x +1e-7 main refuses 2.66/2.66/2.66, branch
+builds 11.96/11.68/11.95, pin 9.61/17.66/9.64; seam 3 x -1e-7 main refuses 2.89/2.89/2.89, branch builds
+12.32/12.19/12.32, pin 10.62/16.33/10.67; seam 1 y -1e-6 main 11.36/9.63/10.46 -> 14.38/12.63/13.47 (+26.5/+31.2/
++28.8%, SD407), pin 4.95/2.77/4.98; rotfar seam 1 x -3e-6 main 20.17/18.21/19.11 (tr refuses on both) -> 29.71/
+27.75/28.62 (+47.2/+52.4/+49.8%), no pin figure in that frame. The `across` change adds one place per face for a
+piece no end decides that reaches its middle; not separately measured.
+
+retries: none. slow-downs: as above (SD407; the rotfar rise is the slice's). sampled: no new site; `strip_sample`
+under `Owed::NetGap` as before. pin-shape: none. solidcore bugs: none.
+
+## PF3006 slice 2 review fixes, wedge-open-20 (12-06): a stretch's end is the touch it ends at (PF3593); owed feet only where the rims rule takes the piece
+
+Fixes from wedge-review-2 (verdict MERGE; PF3593 a blocker by the 12-13 ruling, N1 and N2 notes, C1 the census).
+
+**PF3593 (far seam 1 x +1e-7 u/rt/tr refused -> `B[F:TrimShape]`).** The thread's rim stretch ends where the walls
+touch, and `march::stretch_touch` finds a touch as a sign change of `g = (n_A x n_B) . C'` (the sine of the normals'
+angle about the curve, times its speed) on steps out from the exit. At the stretch's end `g` is its rounding:
+`-4.7e-15` in the plain frame, the sign the other side of the touch has, and `+2.8e-14` in the far frame, the sign
+the stretch has inside. In the far frame the scan found no sign change, so the walk ran on along the stretch (inside
+its strip, the walls within the coincidence) to a node in its middle (curve parameter 1.572 of 2.199, where the
+march's exit landed `1.8e-10` off it). The section from there through the bend at the stretch's end (a 123 degree
+turn of radius about `5e-4`) came out as one edge of 92 spans, 75 kept walls-proved spans whose pcurves turn about
+10 degrees either way at each knot. The thread's trim read a radius of `6.34e-5` at a knot against the `7.03e-5` bar
+(`Sharp`). In the plain, rot and rotfar frames the section ends at the stretch's end and the bend is a vertex.
+Fix, `scx_ssi` `general::march::stretch_touch`: at an end of the curve where the scan finds no sign change, the end
+is the touch when `g`, carried on at its slope from the last step, reaches zero within the resolution past the end
+(`|g| * ds * speed <= tol * |dg|`). That reads the end as the touch only where the sine's own root cannot be told
+from it; a stretch that ends at a face's edge with the walls apart keeps `|g|` well off zero there and is untouched.
+The rule is tried after the sign-change test. Tried first, it took the end where a real sign change lay `5e-15`
+inside it (the turned rod moved back `1e-11`, `a_turned_rod_moved_back_reads_the_seams_crossing_as_the_corner`,
+which then refused `Uncertified`). Test
+`rod_into_thread::a_far_rod_moved_a_tenth_of_a_micron_across_ends_its_section_at_the_stretch_s_end`: all three
+answers are Full clean at the moved rod's volume. Without the fix it fails with the `TrimShape` finding.
+
+**N1, N2 (`scx_boolean` `faceface::across`).** The rims rule placed the piece's middle with `Want::All`, which
+recorded an owed `NurbsEdgeFoot` foot in `ix.feet` whether or not the rule then fired. `place` now wraps
+`place_owing`, which collects the feet; `across` keeps them only where the rule returns `Along`, or where placing
+fails (as `place` records them). The comment now says what the rule is in practice: a Drop, since stage 2's spans
+carry the rim in all 94 firings the review logged. A stretch would stand for the piece only where stage 2 left none,
+which no known case reaches. The bands do not move under N1/N2 alone (checked on rot seam 3 x +3e-6, below).
+
+**Census, corrected (wedge-review-2 C1).** The "+40 built" figure was wrong. Built (`B` +
+`Bd`), main -> wedge-open-19's tip: plain 49 -> 66, rot 53 -> 69, far 33 -> 61, rotfar 36 -> 55, which is +80 over
+the four frames; the Full-clean `B` count rises by 91.
+
+**Bands, this tip against main b5af94715 (4 frames x 47 cases x 3 ops, seam 2 y -3e-6 left out as before), B/Bd/R
+for x1e-6..3e-6 / x1e-7 / y1e-6..3e-6 / y1e-7.** plain 1/15/32, 3/0/21, 4/2/39, 24/0/0 -> 7/11/30, 15/0/9, 6/3/36,
+24/0/0. rot 3/14/31, 3/3/18, 4/2/39, 24/0/0 -> 7/9/32, 14/3/7, 6/3/36, 24/0/0. far 0/10/38, 0/2/22, 2/3/40, 14/2/8
+-> 5/5/38, 12/2/10, 8/5/32, 24/0/0. rotfar 2/12/34, 2/0/22, 2/3/40, 13/2/9 -> 7/7/34, 14/0/10, 8/4/33, 24/0/0.
+Built 171 -> 257 (+86): plain 49 -> 66, rot 53 -> 66, far 33 -> 61, rotfar 36 -> 64. Full-clean `B` 101 -> 205
+(+104). 0 clean -> unclean in every frame. Refused -> built with findings: only the ruled rows (seam 1 x -3e-6 rt
+`B[V F:RadialOrder]` in plain and rot, PF3636; the UvGap-only `B[V]` rt rows, far seam 0 y +1e-6, far and rotfar
+seam 1 y -1e-6, +1e-6, +3e-6, plain and rot seam 1 y +3e-6). Against wedge-open-19's tip this round moves: far
+seam 1 x +1e-7 u/rt/tr `B[F:TrimShape]` -> B (PF3593); far seam 1 y +1e-7 u/rt/tr `B[V]` -> B; rotfar seam 1
+y +1e-7, seam 3 x -1e-7 and seam 3 y +1e-7 u/rt/tr refused -> B (seam 3 y +1e-7 u/tr were the ruled built ->
+refused rows; they now build Full clean where main's bodies are `B[V F:CurveShape+TrimShape]`); and rot seam 3 x
++3e-6 u/rt/tr B, B, `B[V F:RadialOrder]` -> refused `SsiPair Unresolved`.
+
+**Rot seam 3 x +3e-6 built -> refused.** The same rule: that stretch also ends at the touch, `g` there `-1.2e-16`
+against `-2.1e-4` one step in (the root `8.6e-16` past the end). On main and on wedge-open-19's tip the rot frame
+missed the touch, as the far frame did in PF3593, and the walk ran on. The plain, far and rotfar frames refuse
+`SsiPair Unresolved` at the same point (plain `(5.1085, 0.4179, 0)`) on main and on this tip.
+The three rot bodies were the frame's rounding, not a route the other frames have; all four frames now give the
+same answer. Left for a ruling (the refusal at that point is main's in three frames).
+
+**Cost** (instructions:u, op only = mode 1 - mode 0, best of 3, one pinned core, test profile, debug assertions on;
+main b5af94715 and this tip measured on the same host; the pin's release probe on the same host, `ba1011fe0d`), u /
+rt / tr, G: far seam 1 x +1e-7 main refuses 6.32/6.32/6.32, branch builds 14.91/13.82/14.90, pin (scene moved by
+the same distance, rod seam not aslant) 11.86/21.09/11.87; seam 1 y -1e-6 (plain) main 11.20/9.47/10.29 ->
+13.94/12.21/13.03 (+24.5/+28.9/+26.7%, SD407), pin 4.95/2.77/4.98; rotfar seam 1 x -3e-6 main 19.89/17.94/18.84
+(tr refuses on both) -> 28.94/26.99/27.84 (+45.5/+50.5/+47.8%, SD407), the pin refuses the nearest case it has
+(plain frame, rod seam not aslant) at 2.47/2.36/2.33. This round's own work: in a touch scan that reaches an end of
+the curve, one product and two comparisons; in `across`, one vector of owed feet per call.
+
+retries: none. slow-downs: SD407 as above (the rotfar rise is the slice's, unchanged by this round). sampled: no new
+site. pin-shape: none. solidcore bugs: none.
 
 ## PF3599 (pole-seam-1) as built (12-06): two seams along the crossing circle are one edge
 
