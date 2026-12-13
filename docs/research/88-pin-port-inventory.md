@@ -108088,3 +108088,21 @@ the same way.
   thousandth of the gap met in at most 200 pieces; a budget of 3 gives `Undecided` with a
   bracket holding the truth), `a_part_of_the_curve_is_bracketed_on_that_part_alone` (three
   sub-ranges, each bracket the part's own gap), `a_cubic_beside_a_torus_parallel_is_bracketed_to_the_width`.
+  Added after CI's first run failed 20 difftests: `a_span_its_bernstein_form_cannot_bound_is_halved_until_it_can`
+  (a piece the Bernstein form of `rho^2` cannot bound is halved until it can; fails on the first
+  commit with `Undecided [0, inf] Precision`), `a_torus_edge_too_high_a_degree_to_bound_is_left_to_the_field_search`.
+
+**Fix after CI (12-06).** The first run failed 18 concave n-by-n corner tests of `t_blend_replay`,
+`blend_replay_progress` and `pin_tests_fillets_progress` with `PcurveOffEdge` undecided `[0, inf]`:
+`Ctx::bound` gave `None` on a long piece and the search stopped. A piece it cannot bound is now
+treated as unbounded (cut first), and an end without an enclosed value raises neither end. That
+alone hung the corner tests (killed at 240 s): the edge is a degree-11 B-spline on a torus, whose
+bound (`torus_bound`) composes forms of degree `4p` = 44, above the composed forms' size
+(`MOST` = 40), so no piece of it is ever bounded and the search halved to denormal pieces
+(340,000 pieces, heap of about 1,070) until the budget. `OnOwnChart::of` now returns `None` for a
+torus edge with `4p > MOST`, from the inputs alone before any piece is bounded, so the field search
+decides it exactly as on main (not a retry). Checks on the final code: the three corner tests
+(about 160-175 s each, as on main) and all 36 `t_blend_replay` tests plus `pin_tests_fillets_progress`
+pass under Prove; under Sample the two progress tests fail on main's binary as well (count files are
+blessed under Prove), and the head's failing lines are a subset of main's; op-only costs unchanged
+(3850 0.41G, 4280 0.46G, Sample, release, `instructions:u`).
