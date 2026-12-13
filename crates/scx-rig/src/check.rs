@@ -22,13 +22,16 @@
 //! the operation's [`Changes`] leave those entities as they were, or (ruled 12-06) left a
 //! trim's pcurve bit-identical or only trimmed a wide edge's curve (PF2140, PF2144).
 //! Anything new, refit, or otherwise touched still fails. [`verdict_from`] is [`verdict`] with that subtraction.
+//! [`verdict_feature`] is SolidCraft's check after each feature (row PF3765, ruled 12-13): Full
+//! under Prove; under Defer and Sample the pairs of the feature's faces, every other face pair
+//! owed ([`FeatureRead::owed_faces`]), read as "Full except owed pairs", never as Full.
 
 use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, EntityChanges, FaceId, Origin, Touch, Tracked, UseGeom,
-    VertexId,
+    Brep, Changes, CrossProof, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Origin, Touch,
+    Tracked, UseGeom, VertexId,
 };
-use scx_check::{CheckError, Finding, Findings, Scope};
+use scx_check::{CheckError, FeatureScope, Finding, Findings, PAIRS_OWED, Scope};
 use scx_num::frame::Sense;
 
 /// How a result reads by SolidCraft's rule.
@@ -74,6 +77,65 @@ pub fn verdict(body: &Brep, cx: &mut Cx<'_>) -> Result<Verdict, CheckError> {
         }),
         Err(e) => Err(e),
     }
+}
+
+/// How a feature's result reads by SolidCraft's rule ([`verdict_feature`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureRead {
+    /// The verdict on what the check asked.
+    pub verdict: Verdict,
+    /// What was asked: [`FeatureScope::Full`] under Prove; under Defer and Sample
+    /// [`FeatureScope::FullExceptOwedPairs`], never plain Full.
+    pub scope: FeatureScope,
+    /// The faces whose pairs were left unasked, owing [`PAIRS_OWED`]'s kind (row PF3765): not
+    /// checked. Empty under [`FeatureScope::Full`].
+    pub owed_faces: Vec<FaceId>,
+}
+
+/// A feature's result `body`, built from `base` with the operation's cross proofs `cross`,
+/// checked as SolidCraft checks each feature ([`scx_check::check_feature`]: [`Scope::Full`]
+/// under Prove; under Defer and Sample the pairs of the faces the feature made or changed,
+/// every other pair owed, row PF3765, ruled 12-13) and read by SolidCraft's rule ([`read`]).
+/// The owed pairs are named in [`FeatureRead::owed_faces`] and never read as checked.
+///
+/// # Errors
+///
+/// [`CheckError::Cancelled`] when `cx.stop` is set. Running out of budget is not an error: it
+/// reads as undecided ([`Verdict::Warned`]).
+pub fn verdict_feature(
+    body: &Brep,
+    base: &Brep,
+    cross: &[CrossProof],
+    cx: &mut Cx<'_>,
+) -> Result<FeatureRead, CheckError> {
+    let scope = FeatureScope::of(cx);
+    let (verdict, owed_faces) = match scx_check::check_feature(body, base, cross, cx) {
+        Ok(found) => {
+            let owed = found
+                .unchecked
+                .iter()
+                .filter_map(|&(e, o)| match e {
+                    Entity::Face(f) if Some(o) == PAIRS_OWED.deferred() => Some(f),
+                    _ => None,
+                })
+                .collect();
+            (read(&found), owed)
+        }
+        Err(CheckError::Exhausted { .. }) => (
+            Verdict::Warned {
+                undecided: 0,
+                non_manifold: 0,
+                exhausted: true,
+            },
+            Vec::new(),
+        ),
+        Err(e) => return Err(e),
+    };
+    Ok(FeatureRead {
+        verdict,
+        scope,
+        owed_faces,
+    })
 }
 
 /// `found` read by SolidCraft's rule.

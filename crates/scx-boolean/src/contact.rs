@@ -1966,6 +1966,75 @@ fn in_band_of(
     })
 }
 
+/// PF3410: where the circle edge `ed`, touching the face `other` (its extent `oe`) at `t`, meets
+/// the generator one of `ed`'s own faces shares with `other` where the pair is one touch along
+/// it across the crescent beside it ([`scx_ssi::analytic::crescent_generator`]). The
+/// intersector reads the edge's two crossings with `other`, on the generator and on the rest
+/// of the pair's quartic, as one touch between them (the edge lies in the crescent there,
+/// within a few 1e-11 of `other`), but the pair's answer, the generator, ends where it
+/// meets the edge, so the touch is placed there: the generator's crossing with the circle's
+/// plane, on the circle within `reach`, at its angle nearest `t` inside `interval`. `None`
+/// for any other edge or pair.
+// perf: the pair's class and the rest's spans, once per tangent hit of a circle edge on a cone
+// or cylinder.
+#[allow(clippy::too_many_arguments)]
+fn on_crescent_generator(
+    (ops, side): (Operands<'_>, Side),
+    ed: scx_brep::Edge<'_>,
+    other: Face<'_>,
+    oe: &Extent2d,
+    (curve, interval): (&Curve, Extent1d),
+    t: f64,
+    reach: f64,
+    over: &Extent2d,
+) -> Option<CurveSurfaceHit> {
+    let Curve::Circle(c) = curve else {
+        return None;
+    };
+    if !matches!(other.surface(), Surface::Cone(_) | Surface::Cylinder(_)) {
+        return None;
+    }
+    let (apex, d, _) = ed.fins().find_map(|fin| {
+        let own = ops.of(side).face(fin.face)?;
+        let ue = own.uv_box()?;
+        scx_ssi::analytic::crescent_generator(
+            (own.surface(), &ue),
+            (other.surface(), oe),
+            Length::from_mm(reach),
+        )
+    })?;
+    let f = c.frame();
+    let (o, z) = (f.origin(), *f.z());
+    let den = d.dot(z);
+    if den == 0.0 {
+        return None;
+    }
+    let x = apex + d * ((o - apex).dot(z) / den);
+    let w = x - o;
+    let angle = fmath::atan2(w.dot(*f.y()) * c.sense().sign(), w.dot(*f.x()));
+    let turn =
+        (angle - t + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+    let s = t + turn;
+    if !(interval.min() <= s && s <= interval.max()) {
+        return None;
+    }
+    let point = c.point(s);
+    if point.distance(x) > reach {
+        return None;
+    }
+    let uv = match other.surface() {
+        Surface::Cone(k) => k.invert(point, Some(over)).foot().at,
+        Surface::Cylinder(k) => k.invert(point, Some(over)).foot().at,
+        _ => return None,
+    };
+    Some(CurveSurfaceHit::Point {
+        t: s,
+        uv,
+        point,
+        contact: HitContact::Tangent,
+    })
+}
+
 /// Whether `point`, where the line edge `ed` crosses the plane face `other` (its extent `oe`),
 /// lies in the band about the crossing of `other` with one of `ed`'s own plane faces, and so
 /// do both ends of the edge (PF3261, PF3262): the band is convex in that face's plane, so the
@@ -2774,6 +2843,25 @@ fn ef(
                         })
                     })
                     .collect()
+            }
+            // PF3410: a circle edge of a cone or cylinder touching the other across the
+            // crescent the pair is one touch over meets it where it meets their generator.
+            CurveSurfaceHit::Point {
+                t,
+                contact: HitContact::Tangent,
+                ..
+            } if let Some(at) = on_crescent_generator(
+                (ops, side),
+                ed,
+                fc,
+                &uv_box,
+                (curve, *interval),
+                t,
+                reach,
+                &over,
+            ) =>
+            {
+                vec![at]
             }
             h => vec![h],
         })

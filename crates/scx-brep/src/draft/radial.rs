@@ -27,8 +27,7 @@ use crate::record::{EdgeShape, Fin, UseGeom};
 /// Two faces leaving an edge closer than this, in radians, leave it in one direction.
 const TIED: f64 = 1e-9;
 
-/// The relative rounding of a curvature from an analytic surface's second partials.
-const CURVATURE_SLACK: f64 = 1e-9;
+use crate::radial_tie::CURVATURE_SLACK;
 
 /// Why [`Draft::order_fins`] left an edge's fins as they were.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,10 +201,25 @@ impl Draft {
             // it matters: where a direction gap `a` and a bend gap `b` disagree, the faces
             // stand at most `a^2 / 2b` apart, and with `a <= 2 (kx + ky) rho` and `b` past
             // the slack below that is within `rho`.
-            if leaving
-                .get(i + 1)
-                .is_some_and(|m| m.angle - l.angle <= TIED + 2.0 * (l.kmax + m.kmax) * rho)
-            {
+            // Directions further apart, among three or more fins, whose bends order them
+            // against their directions and whose faces part by no more than `rho` between
+            // their two crossings (a lens under the reach, [`crate::radial_tie`], PF3410) are
+            // ordered by bend too: the one rule every radial reader calls.
+            if leaving.get(i + 1).is_some_and(|m| {
+                let gap = m.angle - l.angle;
+                let spread = TIED + 2.0 * (l.kmax + m.kmax) * rho;
+                gap <= spread
+                    || n > 2
+                        && m.bend < l.bend
+                        && crate::radial_tie::lens_tied(
+                            gap + spread,
+                            [l, m].map(|v| crate::radial_tie::Leave {
+                                bend: v.bend,
+                                kmax: v.kmax,
+                            }),
+                            rho,
+                        )
+            }) {
                 continue;
             }
             run.sort_by(|x, y| x.bend.total_cmp(&y.bend));

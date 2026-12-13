@@ -1757,6 +1757,35 @@ fn a_square_prism_passes_solidcraft_s_check_clean() {
     assert_eq!(v, scx_rig::check::Verdict::Clean);
 }
 
+/// PF3765: SolidCraft's check after each feature (`scx_rig::check::verdict_feature`). The
+/// prism read as an edit of itself: under Prove it is asked at `Scope::Full`, clean, nothing
+/// owed; under Defer and Sample no face moved, so every pair of its faces is owed, read as
+/// "Full except owed pairs" and never as Full, though the verdict on what was asked is clean.
+#[test]
+fn a_feature_s_verdict_names_the_pairs_it_owes() {
+    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+    use scx_check::FeatureScope;
+    let b = go("extrude", &extrude(&square(0.0, 10.0, 0.0), 5.0), &[]).unwrap();
+    let doc = Document::default();
+    let read = |proofs| {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::default(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        scx_rig::check::verdict_feature(&b, &b, &[], &mut cx).unwrap()
+    };
+    let prove = read(Proofs::Prove);
+    assert_eq!(prove.verdict, scx_rig::check::Verdict::Clean);
+    assert_eq!(prove.scope, FeatureScope::Full);
+    assert!(prove.owed_faces.is_empty());
+    let all: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
+    for proofs in [Proofs::Defer, Proofs::Sample] {
+        let r = read(proofs);
+        assert_eq!(r.verdict, scx_rig::check::Verdict::Clean);
+        assert_eq!(r.scope, FeatureScope::FullExceptOwedPairs);
+        assert_eq!(r.owed_faces, all, "{proofs:?}");
+    }
+}
+
 /// The circle of radius `r` about `(0, cy, z)`, from `start` to `end` radians, as an arc.
 fn arc_at(cy: f64, z: f64, r: f64, start: f64, end: f64) -> String {
     format!(

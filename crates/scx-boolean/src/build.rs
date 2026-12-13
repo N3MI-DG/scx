@@ -65,6 +65,7 @@ use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::pinch;
 
+mod caps;
 mod handles;
 mod lens;
 mod run_on;
@@ -830,8 +831,36 @@ fn selected(
     } else {
         BTreeMap::new()
     };
+    // PF3843: an opposite coincident pair whose outlines part across a cap ([`caps`]) is
+    // read by its walls' exact sides; where the rule keeps the common part only, the film
+    // between them is gone and its caps with it.
+    let common_only = !(rule.solid)(Membership::A) && !(rule.solid)(Membership::B);
+    let mut exact: BTreeMap<FaceId, Class> = BTreeMap::new();
+    let mut gone_caps: BTreeSet<FaceId> = BTreeSet::new();
+    for capped in caps::capped(&m, cls, ff) {
+        if common_only {
+            gone_caps.extend(capped.caps);
+            continue;
+        }
+        for (side, (piece, of), (_, g)) in [
+            (Side::A, capped.walls[0], capped.walls[1]),
+            (Side::B, capped.walls[1], capped.walls[0]),
+        ] {
+            let q = crate::classify::inside(ops, &m, side, piece)?;
+            if let Some(c) = crate::classify::exact_side(ops, side, q, of, g, budget, stop)? {
+                exact.insert(piece, c);
+            }
+        }
+    }
+    // PF3843: a coincident pair of one piece a side whose outlines part past the zone (a
+    // cone and one a hair taller to its apex): the copy the selection drops takes its reach
+    // past the other with it, recorded below.
+    let parted = caps::parted_copies(&m, cls, ff, ops.a.resolution().zone().mm());
     for (&f, &(side, of)) in order.chain(lone_last) {
-        let c = cls.class.get(&f).copied().ok_or_else(defect)?;
+        let c = match exact.get(&f) {
+            Some(&c) => c,
+            None => cls.class.get(&f).copied().ok_or_else(defect)?,
+        };
         // A sheet's piece (PF2252): no material side to add the tool on; kept by the cell
         // it lies in.
         if let Some((cell, own)) = labels.sheet_cell(ops, side, of, c)? {
@@ -879,7 +908,9 @@ fn selected(
             },
             _ => labels.sides(ops, side, of, c, back)?,
         };
-        let picked = sides.and_then(|sides| Some((sides, pick(rule, sides, back)?)));
+        let picked = sides
+            .filter(|_| !gone_caps.contains(&f))
+            .and_then(|sides| Some((sides, pick(rule, sides, back)?)));
         if let Some((sides, p)) = picked {
             kept.insert(
                 f,
@@ -965,6 +996,20 @@ fn selected(
     // face is kept: each piece left out is named, and the result records the film's area
     // and its bound on the volume.
     let mut warnings: Vec<Warning> = Vec::new();
+    let solid_alone = [Membership::A, Membership::B].map(|x| (rule.solid)(x));
+    for copies in &parted {
+        if let Some((piece, how, area)) = copies.removed(|p| kept.contains_key(&p), solid_alone) {
+            warnings.push(Warning {
+                entity: Entity::Face(piece),
+                kind: WarningKind::FeatureRemoved { how },
+            });
+            m.draft.note_removed(Removed {
+                how,
+                area,
+                bound: area * ops.a.resolution().zone().mm(),
+            });
+        }
+    }
     let (left_out, dents) =
         crate::removed::films(ops, ff, &lone_pieces, rule, labels, budget, stop)?;
     // The pairs whose film is recorded here: a wall opened at a pinch of the same pair is

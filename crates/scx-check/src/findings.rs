@@ -126,7 +126,7 @@ use scx_brep::{
 };
 use scx_curve::{PropertyError, ShapeTest, Undecided as CurveUndecided};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, BoundSite, Owed};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -202,6 +202,12 @@ pub enum Scope {
     ///
     /// A caller that holds the body the feature started from asks [`check_edit`]: the same
     /// questions, with the gaps asked only of the edges the feature changed (`PF2822`).
+    ///
+    /// In a cx that does not prove ([`Proofs::Defer`](scx_num::cert::Proofs::Defer),
+    /// [`Proofs::Sample`](scx_num::cert::Proofs::Sample)) the pairs it leaves unasked are
+    /// owed: each face of such a pair is listed in [`Findings::unchecked`] as
+    /// [`Owed::CrossPairs`] (row `PF3765`). Under Prove they are not listed; a caller that
+    /// must know them asks [`Scope::Full`], as [`check_feature`] does under Prove.
     Feature,
 }
 
@@ -914,6 +920,9 @@ pub struct Findings {
     /// proved ([`Findings::is_proved`]). Under every mode, every scope, each edge or vertex
     /// whose record is [`Basis::Decided`](scx_num::cert::Basis::Decided) (a sampled
     /// decision's, research 105 §5.2) is listed too: accepted and checked as usual, not proved.
+    /// A check at [`Scope::Feature`] in a cx that does not prove also lists each face of a
+    /// face pair it left unasked, owing [`Owed::CrossPairs`] (row `PF3765`): whether those
+    /// faces cross is not known, and never taken as checked.
     pub unchecked: Vec<(Entity, Owed)>,
 }
 
@@ -1021,14 +1030,20 @@ pub fn faces_cross_new(
 /// resolutions. Decided from the records before any pair is asked.
 #[must_use]
 pub fn pairs_since(body: &Brep, base: &Brep) -> Vec<(FaceId, FaceId)> {
+    split_since(body, base).0
+}
+
+/// [`pairs_since`], and the pairs of [`faces_cross`] it leaves out (two faces the edit left
+/// as they were), from one pass over the boxes. Nothing is left out when the two bodies have
+/// different resolutions.
+fn split_since(body: &Brep, base: &Brep) -> (Vec<FacePair>, Vec<FacePair>) {
     let all = cross::pairs(body);
     let Some(since) = body.changed_since(base) else {
-        return all;
+        return (all, Vec::new());
     };
     let moved: BTreeSet<FaceId> = crate::touched_faces(body, &since).into_iter().collect();
     all.into_iter()
-        .filter(|(a, b)| moved.contains(a) || moved.contains(b))
-        .collect()
+        .partition(|(a, b)| moved.contains(a) || moved.contains(b))
 }
 
 /// The face-pair part of [`check`] at [`Scope::Full`] ([`Finding::FacesCross`],
@@ -1229,6 +1244,26 @@ fn own_deferrals(body: &Brep, only: Option<&[EdgeId]>) -> Vec<(Entity, Owed)> {
     }
     out
 }
+
+/// Each face of `unasked`, the face pairs a check at [`Scope::Feature`] did not ask, owing
+/// [`Owed::CrossPairs`] (row PF3765): whether it crosses the other face of each such pair is
+/// unproved, never taken as checked. The pairs owed are those of [`faces_cross`] whose two
+/// faces are both listed and that the check did not ask.
+fn owed_pairs(unasked: &[FacePair]) -> Vec<(Entity, Owed)> {
+    let Some(owed) = PAIRS_OWED.deferred() else {
+        return Vec::new();
+    };
+    let faces: BTreeSet<FaceId> = unasked.iter().flat_map(|&(a, b)| [a, b]).collect();
+    faces.into_iter().map(|f| (Entity::Face(f), owed)).collect()
+}
+
+/// The basis of the face pairs a check at [`Scope::Feature`] leaves unasked in a cx that does
+/// not prove (row PF3765): a bound site, deferred, owing [`Owed::CrossPairs`], which the
+/// face-pair part of [`Scope::Full`] proves later on the body as built. Its kind is what
+/// [`Findings::unchecked`] lists each face of such a pair under.
+pub const PAIRS_OWED: Basis = Basis::Deferred {
+    owed: Owed::CrossPairs,
+};
 
 /// The gaps alone of [`check`] (the pin's `Bad Gap` tests, `SmBrep::Test #0` to `#4`, as
 /// its `heal::bad_gaps` asks them): each edge against its faces, its uses and its vertices
@@ -1456,6 +1491,12 @@ pub fn check_proved(
 /// surfaces, are taken as decided without being asked ([`pairs_taken`], research 101). Under
 /// every other scope it is [`check`]. Reads only.
 ///
+/// In a cx that does not prove, a pair taken as [`CrossWhy::Inherited`] is not taken: it
+/// stands on the operand's own check having passed it, and under Defer and Sample that check
+/// ([`check_feature`]) owed its untouched pairs rather than asking them. Such a pair is owed
+/// ([`Owed::CrossPairs`]) like the pairs of two untouched faces; [`CrossWhy::Met`] and tube
+/// pairs stay taken (row PF3765). [`pairs_taken`] reads the proofs alone and still names it.
+///
 /// The gaps (an edge against its ends, its uses and its faces) are scoped the same way under
 /// [`Scope::Feature`] (row `PF2822`): asked of the edges [`Brep::edges_since`] lists, those
 /// whose curve, accuracy, ends, fins, end points or accuracies, or faces' surfaces or own
@@ -1519,6 +1560,91 @@ pub fn check_edit(
     checked(body, &[], Some(Edit { base, pairs: None }), cx, scope)
 }
 
+/// The check of a feature's result, `body`, built from `base` with the operation's cross
+/// proofs `cross`, at the scope `cx`'s proofs call for (row `PF3765`, ruled 12-13): under
+/// [`Proofs::Prove`](scx_num::cert::Proofs::Prove) the whole body at [`Scope::Full`]; under
+/// [`Proofs::Defer`](scx_num::cert::Proofs::Defer) and
+/// [`Proofs::Sample`](scx_num::cert::Proofs::Sample) [`check_since`] at [`Scope::Feature`],
+/// which asks every pair with a face the feature made or changed and lists the faces of each
+/// pair of two untouched faces as owed ([`Owed::CrossPairs`] in [`Findings::unchecked`]), so
+/// [`Findings::is_proved`] is false while any is owed. A pair a proof in `cross` names as
+/// [`CrossWhy::Inherited`] is owed too: it stands on the operand's own check, which under
+/// Defer and Sample owed its pairs (review F1). Every deferral the body carries
+/// ([`scx_brep::op::deferred`]) is listed, on untouched edges too, so the owed list is the
+/// one [`Scope::Full`] would give (review F2). [`FeatureScope::of`] names which was
+/// asked. Reads only. The operation does not check its own result: the caller asks this,
+/// once per feature (SolidCraft's per-feature check).
+///
+/// # Errors
+///
+/// As [`check`].
+pub fn check_feature(
+    body: &Brep,
+    base: &Brep,
+    cross: &[CrossProof],
+    cx: &mut Cx<'_>,
+) -> Result<Findings, CheckError> {
+    // The site's one fork: Prove asks every pair; Defer and Sample owe the untouched ones.
+    let estimate = cx
+        .settings
+        .proofs
+        .fork_bound(
+            BoundSite::CrossPairs,
+            &mut (),
+            (),
+            |(), ()| Ok(FeatureScope::Full),
+            |(), lic, ()| crate::sampled::owed_pairs_scope(lic),
+        )
+        .unwrap_or_else(|never| match never {});
+    let (scope, stamp) = estimate.into_parts();
+    // the owed pairs are listed by the check itself (`PAIRS_OWED`), one entry per face
+    debug_assert_eq!(
+        stamp.is_deferred(),
+        scope == FeatureScope::FullExceptOwedPairs
+    );
+    match scope {
+        FeatureScope::Full => check(body, cx, Scope::Full),
+        FeatureScope::FullExceptOwedPairs => {
+            let mut found = check_since(body, base, cross, cx, Scope::Feature)?;
+            // The body's whole owed list, as `Scope::Full` lists it (PF3765 review F2):
+            // `check_since` lists deferrals only on the edges the feature changed (PF2822),
+            // so the ones carried on untouched edges and their ends are relisted here.
+            let listed: BTreeSet<Entity> = found.unchecked.iter().map(|&(e, _)| e).collect();
+            found.unchecked.extend(
+                scx_brep::op::deferred(body)
+                    .into_iter()
+                    .filter(|(e, _)| !listed.contains(e)),
+            );
+            found.unchecked.sort();
+            Ok(found)
+        }
+    }
+}
+
+/// What [`check_feature`] asks under a cx's proofs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FeatureScope {
+    /// [`Scope::Full`] of the whole body (under Prove).
+    Full,
+    /// Every test of [`Scope::Full`], with the face pairs asked only where a face the feature
+    /// made or changed is one of the two; the faces of every other pair are owed
+    /// ([`Owed::CrossPairs`]), not checked (under Defer and Sample).
+    FullExceptOwedPairs,
+}
+
+impl FeatureScope {
+    /// The scope [`check_feature`] asks in `cx` (its fork takes the sampled arm wherever the
+    /// cx does not prove).
+    #[must_use]
+    pub const fn of(cx: &Cx<'_>) -> Self {
+        if cx.proves() {
+            Self::Full
+        } else {
+            Self::FullExceptOwedPairs
+        }
+    }
+}
+
 /// The body an edit started from, for [`check_edit`] and [`check_since`]: the gaps are scoped
 /// against `base`, and with `pairs` (the operation's cross proofs) the face pairs of
 /// [`pairs_since`] are asked too.
@@ -1552,6 +1678,15 @@ pub fn pairs_taken(
     base: &Brep,
     cross: &[CrossProof],
 ) -> (Vec<FacePair>, Vec<(FacePair, Taken)>) {
+    sort_taken(body, cross, pairs_since(body, base))
+}
+
+/// [`pairs_taken`] of the pairs `since` ([`pairs_since`]).
+fn sort_taken(
+    body: &Brep,
+    cross: &[CrossProof],
+    since: Vec<FacePair>,
+) -> (Vec<FacePair>, Vec<(FacePair, Taken)>) {
     let live: Vec<(&CrossProof, BTreeSet<FaceId>)> = cross
         .iter()
         .filter_map(|p| {
@@ -1560,7 +1695,7 @@ pub fn pairs_taken(
         })
         .collect();
     let (mut asked, mut taken) = (Vec::new(), Vec::new());
-    for (a, b) in pairs_since(body, base) {
+    for (a, b) in since {
         let proved = live.iter().find_map(|(p, moved)| {
             (!moved.contains(&a) && !moved.contains(&b))
                 .then(|| p.why(a, b))
@@ -1678,14 +1813,42 @@ fn checked(
         let mut knees = Vec::new();
         let mut vanishing_touches = Vec::new();
         if scope.own_result() {
-            let pairs = match edit {
-                _ if scope.face_pairs() => Some(cross::pairs(body)),
+            // Under `Scope::Feature` in a cx that does not prove, the pairs left unasked are
+            // owed, never taken as checked (row PF3765, ruled 12-13): `check_since` leaves the
+            // pairs of two faces the edit left as they were and those an `Inherited` proof
+            // names, `check` and `check_edit` every pair.
+            let owes = scope == Scope::Feature && !cx.proves();
+            let (pairs, unasked) = match edit {
+                _ if scope.face_pairs() => (Some(cross::pairs(body)), Vec::new()),
                 Some(Edit {
                     base,
                     pairs: Some(cross),
-                }) => Some(pairs_taken(body, base, cross).0),
-                _ => None,
+                }) => {
+                    let (since, mut rest) = split_since(body, base);
+                    let (asked, taken) = sort_taken(body, cross, since);
+                    // An `Inherited` pair stands on the operand's own check having passed it,
+                    // which under Defer/Sample (`check_feature`) owed its pairs rather than
+                    // proving them: owed here too, never taken (PF3765 review F1). `Met`
+                    // (the op asked it) and `Tube` (re-proved here) stay taken.
+                    if owes {
+                        rest.extend(
+                            taken
+                                .into_iter()
+                                .filter(|&(_, w)| w == Taken::Proof(CrossWhy::Inherited))
+                                .map(|(p, _)| p),
+                        );
+                    }
+                    (Some(asked), rest)
+                }
+                // perf: the boxes of every face are met once more, only where the pairs are owed
+                _ if owes => (None, cross::pairs(body)),
+                _ => (None, Vec::new()),
             };
+            if owes && !unasked.is_empty() {
+                unchecked.extend(owed_pairs(&unasked));
+                unchecked.sort();
+                unchecked.dedup();
+            }
             if let Some(pairs) = pairs {
                 let crossed = cross::run_pairs(body, &pairs, true, budget, cx.stop)?;
                 list.extend(crossed.list);
