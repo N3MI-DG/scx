@@ -388,6 +388,7 @@ impl<'s> Shared<'s> {
                     away: None,
                     definitions: None,
                     walls: None,
+                    read: None,
                 },
             });
         }

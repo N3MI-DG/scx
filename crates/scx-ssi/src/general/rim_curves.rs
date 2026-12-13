@@ -774,6 +774,7 @@ impl Pair<'_> {
                 away: None,
                 definitions: None,
                 walls: None,
+                read: None,
             },
         })
     }

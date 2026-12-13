@@ -107516,3 +107516,143 @@ empty, 0 refusals. Pin: empty block first, status 1001 pin first (x1 1.5, 1.52, 
 Op cost (instructions:u, one call, op minus load): scx 9.77e6 block first, 8.80e6 pin first (test profile, debug
 assertions on); pin 10.82e6, 13.61e6 (release). retries: none. slow-downs: none (test-only). sampled: none.
 pin-shape: none. solidcore bugs: none new (pin first refuses status 1001, as for the full-block hanging pin).
+## PF3824 as built (12-06, sample-knee-2, from sample-knee-1's WIP): honest sampled-span bounds, judged by the pin's reading
+
+The row: under Sample, 24512-round-end-misses-tangency-by-1e-4-rad#5's decided rib (MarchCert,
+PF3784) recorded a bound the sampled march's curve passed at the knee: the record was the pin
+span test's own reading (`test_span_accuracy`, five inner samples), which passes over a peak
+between its samples and over the span's ends.
+
+Built:
+- `scx-ssi` `general::sampled::span_reading` (the decision site MarchCert's sampled arm, Owed 194,
+  `prove+sample`) reads the span's two ends with the pin's five inner samples (`SPAN_POINTS`).
+  The pin's test (`on`, `dist`, inner samples only) still decides accept and aim. The record
+  (`bound`) is the largest reading over all seven points plus the sag read from their second
+  differences (`m + M h^2 / 8`). A reading, not a proof: the record stays `Decided`. An end with
+  no normal (a pole) reads the surface points alone.
+- `march::certify` records a taken span within `bound` (`Proved::on`, `dist`) and keeps the pin's
+  reading beside it (`Proved::read`). The branch's certificate carries the reading of its taken
+  spans as `Certificate::read` (`traced::Reading`; `None` where every span was proved or another
+  method built the branch). It moves with the certificate: `Certificate::turned` (both swap
+  sites), the local frame's move (`local.rs`) and compaction (`compact.rs`: grown by the same
+  move and window searches).
+- Ruling 12-13 (A): `Certificate::judged(zone)` gives the reading where the recorded bounds stay
+  within the zone, else the bounds. The rib cut's loose check (`scx-blend` `geom::Ctx::cut_pieces`),
+  the Boolean's loose check (`faceface` `traced`, the same MarchCert arm under Sample, PF3302) and
+  compaction's gates (`compact::compacted`, `compact`) judge by it, so the body is the one the pin
+  builds and the edge records the honest bound, even over `within`. A branch recorded past the
+  zone is loose whatever the pin read, and takes the certified route (the march). Prove and Defer
+  never set `read`: bit for bit as before.
+
+Tests: `sampled::tests::a_span_record_covers_a_peak_between_its_samples_and_its_ends` (a hump
+between two inner samples and a rise to the span's end are recorded within their peaks though the
+inner samples read under them); `traced::tests::a_taken_branch_is_judged_by_its_reading_within_the_zone`;
+`compact::tests::the_re_proof_searches_only_the_refitted_windows` (a source recorded past the bar but
+read within it is judged by the reading, each carried alike). `round_end_near_tangent` not extended:
+its Sample test already passes on main, and the crossing has no truth short of a probe's own solve;
+24512#5 itself is in the Sample census below.
+
+Census (test profile, Sample, all three fillet corpora, count files and a side-channel probe of every
+`Decided { MarchCert }` edge, not committed):
+- the WIP alone (honest bound judged by itself): 15 decided edges went loose and re-marched
+  certified (pt-10898 x9, 16654-drum-rim r0-5#12, report-fillet-concave-arc solver-residues,
+  bar-top-into-cylinder, edge-tangent-at-one-end, peg-front-round), one owed changed in the count
+  file (16654#12 RailEnd -> RibTrace);
+- this branch: the same 864 decided MarchCert edges as main (body route unchanged on all, the 15
+  included); 752 records raised (largest 1.23x, pt-34cddf E27), none lowered; count files vs a base census on e0634719f4 (its one diff, cov-junction-boss-tilt-20-root-round#3, refused both sides, is main's own since):
+  built->refused 0, clean->unclean 0, 16654#12 back to RailEnd. 24512#5: Full check clean, its knee
+  passed over (reading 9.87e-5 vs radius 9.83e-5).
+- understatements left (probe's Newton dev over the record): pt-3ccb98 E21 2.0x, pt-34cddf E27 1.23x,
+  pt-9f34 E22, 17991-neck r8#8 E7. All four are probe artefacts at near-tangent places: at the worst
+  parameter the curve lies on both surfaces through its pcurves within 2e-14 (pt-3ccb98, at the
+  edge's end), 1e-12 (pt-34cddf, its start, inside a 4.5e-6 span), 1.6e-14 and 7e-15 mm, so it is on
+  the intersection there; the probe's solve (pinned to the plane across `n_a x n_b`, which degenerates
+  where the surfaces nearly touch) lands on another point of it (6-7 mm off on 17991). No cause to fix.
+
+Costs (release, op only, Sample, instructions:u, best of 3, one pinned core; main c671b9c4dc vs this
+branch, same tree and host; pin certify off from the PF3784 table):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| pt-6a74 | 0.38679G | 0.38734G (+0.14%) | 0.313G |
+| pt-93fc | 15.4360G | 15.4360G (0) | 0.318G |
+| concave-arc + front top edge r7 #5 | 8.28495G | 8.28801G (+0.04%) | 8.14G |
+| concave-arc + front top edge r5 #5 | 9.02500G | 9.02058G (-0.05%) | 8.59G |
+| concave-arc + front top edge #5 | 5.66991G | 5.67144G (+0.03%) | 6.94G |
+| 24512-round-end-misses-tangency-by-1e-4-rad#5 | 0.51274G | 0.51262G (-0.02%) | pin refuses |
+
+The added work is two more readings per taken span (its ends) and three second differences.
+pt-93fc stays 49x the pin (PF3742's trace, not this row).
+
+sampled: `scx-ssi/src/general/sampled.rs` `span_reading` and `march/certify.rs` sampled span,
+decision site MarchCert (194), prove+sample, record now honest; no new site. retries: none.
+slow-downs: +0.14% pt-6a74, +0.04% r7, +0.03% concave #5 (two end readings per taken span).
+pin-shape: none. solidcore bugs: none.
+## PF3808 + PF3809 as built (12-06)
+
+Both rows are scx-check's Full check on F21 (`hell_rim_chamfer`, the radius 6.1 round of three
+rib edges, built as a mitre of round 128 against rounds 130 and 132 by row PF3781): three pairs
+were left `SsiRefused { Procedural }`, each a smooth joint between two procedural faces whose
+band no count proved, and such a pair with no band is refused before anything is asked.
+
+- PF3808, F54/F55 and F54/F56 along edges 143 and 142: creases parting 3.4e-3 rad short of a
+  straight angle, so read as smooth joints (`crate::SMOOTH`). Both edges are marched seams
+  recorded at 3.47e-6, so each side's accuracy is 3.50e-6 and the least bound through the edge,
+  `2 acc + acc'`, is 1.05e-5 against the allowance 1e-5: no count can prove a band through the
+  edge, and `band_of` returned before any search (a smooth joint's tubes are not linked through
+  the images). The images are 5.47e-6 apart (certified, `images_apart`).
+- PF3809, F51/F54 along edge 137: round 128's rail on the rib round; its pcurve on F51 has the
+  recorded bound 9.83e-6 and F54's is exact, so the least bound is 9.83e-6, under the allowance by
+  1.7e-7, no room for any count, and the refit (`fitted`) does not find more. The images are
+  6.75e-6 apart.
+
+Route taken (the brief's "tubes before band_of gives up", no tolerance or constant moved): where a
+face is procedural (`refused_unbanded`), a smooth joint's tubes are linked through the images
+(`Images::of`, the certified link the side bands and creases already use): up front where the
+least bound reaches the allowance (no count can prove through the edge, so nothing proved before
+changes), and after every other search (full width, plane, narrow tubes) where it does not, so
+every band proved before is proved as it was. Not taken where neither face is procedural: there
+the pair asked whole may decide what a linked band's dropped runs leave open (`split_invariance`
+`dprism_none_round`, the reason the link is not taken at smooth joints). The other route, a
+crease test reading the edge's recorded accuracy, was not taken: the same link decides the
+pairs, and calling a 3.4e-3 rad parting a crease changes the band's reach, grading and balls on
+every near-smooth edge, a wider change for the same result. The producer refit for PF3809 (a
+tighter rail pcurve on the rib round) was not needed once the check links the images; the rail
+is in f21-mitre-1's area (PF3781).
+
+Census (fillets, fillets_bt, fillets pin tests, booleans, booleans pin tests progress suites,
+base 5b1e6facfd vs branch, every body the suites check): warned 202 -> 200, clean -> warned 0,
+fail 0 both, count files unchanged (no built -> refused). Moved: fillets pin tests
+`pt-c74a6bf134757d2c` and its twin `pt-df526fda97704212` (eight smooth joints, edges 40 to 47,
+between the blend's procedural faces, decided by the link after the other searches). F21 (record
+of f21-mitre-1's build, not yet on main): 3 undecided -> Full-clean.
+
+Tests: `t_fillets::a_mitre_net_s_smooth_joint_with_a_round_is_decided_through_the_images` (the
+two pin test cases build, Solid, no finding, nothing undecided; undecided on base). F21's own
+test (f21-mitre-1's, asserting three undecided pairs) flips to Full-clean when PF3781 lands
+(fix round 12-13: it is not on main yet, so nothing to flip here). Fix round: `band::tests::procedural_tubes_at_a_smooth_joint_are_linked_up_front_where_no_count_proves_them`
+reaches PF3808's up-front route directly (two coplanar tube sides, acc 4.13e-6 at an allowance
+of 1e-5, `refused_unbanded` set as procedural faces would): `band_of` proves the band where the
+images coincide and gives `None` where they lie 8.2e-6 apart; with `&& !refused_unbanded` taken
+off the early return it gives `None` for the first too (checked by hand). The fallback (PF3809)
+is unchanged.
+Removed tests: none.
+
+Cost (instructions:u, one build host, one pinned core, best of 3, test profile; base 5b1e6facfd):
+
+| case | base | branch |
+|---|---|---|
+| F21 Full check (record read + check) | 151.6e9, 3 undecided | 516.1e9 (+240%), clean |
+| pin test `a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bodies` (two rounds + Full checks) | 57.86e9 | 57.84e9 (-0.03%) |
+
+The F21 growth is the general intersector's asks on the three newly banded pairs (perf: band
+proofs under 0.1% of the samples; NURBS enclosures and interval products in the SSI dominate):
+work where the pairs were refused at once. The pin cannot read scx's record; its own Full check
+of its F21 body was not measured. SD row asked of the coordinator.
+
+Check lines: sampled: none. retries: one, declared: the linked search runs after every other
+band search fails on a procedural pair (PF3809), a proof search over a stated sizing in the
+PF2563 (narrow tubes) and PF2846 (plane) pattern, not a retry of an operation; no Owed tag (no
+pin retry). slow-downs: F21 Full +240% (decided where refused), ordinary fillet check
+unchanged; `// perf:` at both sites. pin-shape: none (scx-check has no pin counterpart). solidcore
+bugs: none.

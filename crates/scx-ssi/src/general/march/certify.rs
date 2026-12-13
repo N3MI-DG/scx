@@ -8,7 +8,7 @@ use scx_num::jet::SurfaceJet;
 use scx_nurbs_surface::ParamAxis;
 
 use super::super::sampled;
-use super::super::traced::{Away, CurveBound, Definitions};
+use super::super::traced::{Away, CurveBound, Definitions, Reading};
 use super::{
     Approach, Arc, Certificate, Corr, CutAt, Fix, Hermite, Ivl, Length, March, OnSurface, Point2,
     Point3, SsiError, State, Vec2, Vec3, Vert, coord, frame, gamma, node_reach, set_coord, solve4,
@@ -319,6 +319,10 @@ struct Proved {
     /// has their gaps (`March::gaps`) and the Krawczyk test proved it with them (row PF2656);
     /// `None` otherwise.
     def: Option<f64>,
+    /// Where the march's sampled arm took the span by the pin's span test (row PF3824): what
+    /// the test read of it (`on`, then `dist`), which `on` and `dist`, the span's record, may
+    /// pass ([`Certificate::read`]). `None` for a proved span: its bounds are what is read.
+    read: Option<([f64; 2], f64)>,
 }
 
 /// What re-solving a vertex on a second knot line decided ([`March::on_both_lines`],
@@ -772,6 +776,28 @@ impl March<'_, '_> {
             },
         );
         let [oa, ob] = on;
+        // What the pin's span test read where the sampled arm took a span (row PF3824,
+        // `Certificate::read`): the proved spans' bounds and the taken spans' readings.
+        let taken = spans
+            .iter()
+            .filter_map(|s| s.proved)
+            .any(|p| p.read.is_some());
+        let read = taken.then(|| {
+            let ([ra, rb], rd) = spans.iter().filter_map(|s| s.proved).fold(
+                ([0.0_f64; 2], 0.0_f64),
+                |([a, b], d), p| {
+                    let ([pa, pb], pd) = p.read.unwrap_or((p.on, p.dist));
+                    ([a.max(pa), b.max(pb)], d.max(pd))
+                },
+            );
+            Reading {
+                curve: Length::from_mm(up(rd + round)),
+                on_surface: [
+                    Length::from_mm(up(ra + round)),
+                    Length::from_mm(up(rb + round)),
+                ],
+            }
+        });
         let definitions = self.gaps.and_then(|_| definitions(&vs, &spans, round));
         // The spans proved against the walls, as the refit of a loose branch keeps them
         // (ruling 12-12, option (A)): the same choice from where the ends lie as their proof.
@@ -817,6 +843,7 @@ impl March<'_, '_> {
                 away,
                 definitions,
                 walls,
+                read,
             },
         ))
     }
@@ -1228,6 +1255,7 @@ impl March<'_, '_> {
                         on: [direct; 2],
                         dist: direct,
                         def: None,
+                        read: None,
                     }),
                     stuck: false,
                 };
@@ -1259,6 +1287,7 @@ impl March<'_, '_> {
                 on,
                 dist: oa.max(ob),
                 def: None,
+                read: None,
             };
             // Looser than the caller's aim, or the strip's (ruling 12-12 option (i)): split
             // as a Krawczyk bound is (below), at wall points; but only a span ending at no
@@ -1311,7 +1340,12 @@ impl March<'_, '_> {
             .reduce(f64::min);
         let dist = k.unwrap_or(f64::INFINITY).min(direct);
         if dist <= DISTANCE * self.tol {
-            let proved = Proved { on, dist, def };
+            let proved = Proved {
+                on,
+                dist,
+                def,
+                read: None,
+            };
             // Proved to the march's own bar but looser than the caller needs (`aim`): split,
             // keeping this bound should the split not close, and from `NODE_DEPTH` splits
             // keep it (a bound its vertices' own errors dominate no split shrinks), as the
@@ -1335,7 +1369,12 @@ impl March<'_, '_> {
         let late = s.depth >= NODE_DEPTH;
         let retry =
             late && stuck && k.is_none() && !s.stuck && a.node.is_none() && b.node.is_none();
-        let conceded = (k.is_some() || direct <= cap || gap).then_some(Proved { on, dist, def });
+        let conceded = (k.is_some() || direct <= cap || gap).then_some(Proved {
+            on,
+            dist,
+            def,
+            read: None,
+        });
         // A span beside a node whose bound by the node is past the caller's aim is split on
         // past `NODE_DEPTH` (row PF2451): its half away from the node may close the test, and
         // the half beside it is bounded by its own, shorter reach. It stops where the
@@ -1389,11 +1428,19 @@ impl March<'_, '_> {
         nodes: &[(Point3, f64)],
     ) -> Verdict {
         let [ba, bb] = pc;
-        let samples = (1..=sampled::SPAN_SAMPLES).map(|i| {
-            let t = f64::from(i) / f64::from(sampled::SPAN_SAMPLES + 1);
-            (c.point(t), [eval2(ba, t), eval2(bb, t)])
-        });
-        let read = sampled::span_reading(samples, [self.side(0).s, self.side(1).s]);
+        // the ends and the pin's inner samples (`span_reading`); the ends are the vertices
+        let mut points = [(a.p, a.uv); sampled::SPAN_POINTS];
+        for (i, pt) in points.iter_mut().enumerate().skip(1) {
+            // usize to f64: a point's index, exact
+            #[allow(clippy::cast_precision_loss)]
+            let t = i as f64 / (sampled::SPAN_POINTS - 1) as f64;
+            *pt = if i == sampled::SPAN_POINTS - 1 {
+                (b.p, b.uv)
+            } else {
+                (c.point(t), [eval2(ba, t), eval2(bb, t)])
+            };
+        }
+        let read = sampled::span_reading(&points, [self.side(0).s, self.side(1).s]);
         let (direct, _) = by_node(c, nodes);
         let bar = RESIDUAL * self.tol;
         let turned = (b.p - a.p).length() > self.tol
@@ -1403,10 +1450,14 @@ impl March<'_, '_> {
             && r.on.iter().all(|&o| o <= bar)
             && r.dist <= DISTANCE * self.tol
         {
+            // recorded within what the span's points read with the sag between them (row
+            // PF3824), taken by the pin's test of its inner samples
+            let (on, dist) = r.bound;
             let proved = Proved {
-                on: r.on,
-                dist: r.dist,
+                on,
+                dist,
                 def: None,
+                read: Some((r.on, r.dist)),
             };
             let [oa, ob] = r.on;
             let wide = self.aim.is_some_and(|aim| r.dist.max(oa).max(ob) > aim);
@@ -1429,14 +1480,16 @@ impl March<'_, '_> {
         let gap = gap_span(a, b);
         let conceded = match read {
             Some(r) if r.on.iter().all(|&o| o <= bar) => Some(Proved {
-                on: r.on,
-                dist: r.dist.min(direct),
+                on: r.bound.0,
+                dist: r.bound.1.min(direct),
                 def: None,
+                read: Some((r.on, r.dist.min(direct))),
             }),
             _ if gap && direct.is_finite() => Some(Proved {
                 on: [direct; 2],
                 dist: direct,
                 def: None,
+                read: None,
             }),
             _ => None,
         };

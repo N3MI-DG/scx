@@ -3363,3 +3363,40 @@ fn chamfer_group_with_a_member_read_against_its_edge_builds_one_face() {
     assert_eq!(faces, 21);
     assert!((4961.5659..=4961.5719).contains(&volume), "volume {volume}");
 }
+
+/// Rows PF3808, PF3809: the pin's test case `pt-c74a6bf134757d2c` (and its twin
+/// `pt-df526fda97704212`, the same input and call), whose rounds meet at a mitre the pin
+/// refuses (`corner_edges_not_computed`) and scx builds (Sampled, `MitreNet`). Eight smooth
+/// joints between the blend's procedural faces (edges 40 to 47 of the body, a ring of faces 10
+/// to 17) were left undecided by the Full check: no count proved their bands through the
+/// edges, and a procedural pair without a band is refused before anything is asked. The two
+/// faces' images along each edge, linked directly once no other search proves the band
+/// (`scx-check` `band` module doc, "Linked where nothing else proves"), prove all eight: the
+/// body is a solid with no finding and nothing undecided.
+#[test]
+fn a_mitre_net_s_smooth_joint_with_a_round_is_decided_through_the_images() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    for name in ["pt-c74a6bf134757d2c", "pt-df526fda97704212"] {
+        let cs = calls_in(&dir, |n| n == name);
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let read = scx_built(c, |body, _, _, cx, _| {
+            let found = scx_check::check(&body, cx, scx_check::Scope::Full)
+                .map_err(|e| format!("check {e:?}"))?;
+            if found.class != scx_check::Class::Solid || !found.list.is_empty() {
+                return Err(format!("{}: {:?}", found.class.name(), found.list));
+            }
+            if !found.undecided.is_empty() {
+                return Err(format!("undecided {:?}", found.undecided));
+            }
+            Ok(())
+        });
+        match read {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => panic!("{name}: {why}"),
+            Err(land) => panic!("{name}: {} {}", land.category(), land.why()),
+        }
+    }
+}
