@@ -107404,3 +107404,68 @@ Built: a regression test only, no kernel change. `crates/scx-boolean/tests/crevi
 Pin (ba1011fe0d, probe, the same scene moved by `Body::transform`): unturned every order 22 faces, 16.005710265120726, its level-2 check failing (Face Loops must be disjoint); turned about z `p1 u q` volume -0.0016181 (Bad Inner shells), every order using it refused or empty; general turn near the origin right, check clean; far off two orders 16.0081732736 and 16.0035551324. docs/12 `pins-beside-block-union-turned-frame-wrong`. The pin keeps both crevices open (the exact union's volume); scx closes them by the sub-resolution ruling (docs/12 `near-touch-union-two-lumps`).
 
 retries: none (no code). slow-downs: none (no code; test adds about 0.3 s to scx-boolean's test program). sampled: none. pin-shape: none.
+
+## PF3316 slice 1 as built (12-06, area-tilt-touch-3-1): the ellipse tip at a block's edge is walked by its branches' directions
+
+**Before.** tilt-touch-2's r1 family: a block 6 x 4 x 10 less a disc of radius 1 about (3, 3),
+tilted `t` about x at the bottom pivot (z = 0) leaning into the side y = 4 (or at the top
+pivot leaning the other way). The side's section is an ellipse whose tip lies on the edge:
+the edge dips `r t^2 / 2` (5e-13 to 4.5e-12) into the hole, its two crossings `2 r t` apart
+(2e-6 to 6e-6), under the coincidence, so one vertex V. The tip's
+radius of curvature is 3e-6: the two branches leave V along the edge both ways and turn up
+into the side within the zone. All of t 1e-6, 1.5e-6, 2e-6, 3e-6 (pivot 0) and -1.5e-6, -2e-6,
+-3e-6 (pivot 10) failed `Defect(Trace)` on the side face (imprint `walked_cycles`).
+
+**Cause** (`scx-boolean` imprint `next`/`lens_touch`). Arriving at V along the edge, the walk
+took the branch turning back along the edge (angle 0, the right choice by direction and
+curvature), then the branch leaving the other way (angle pi) beat it: `lens_touch` read the
+two as one touch because the lens bound `angle^2 <= 2 zone |k_a - k_b|` holds at pi when
+`|k| = 3.3e5`, and the curvatures then ordered it first. The walk crossed the slot, merged
+the left piece, slot and right piece, and reused a half-edge.
+
+**Fix.** `lens_touch` only for two curves leaving within a right angle of each other
+(`cos(angle) > 0`): the curvature ordering is the second-order term of the angle about a
+common direction, which two curves leaving apart past a right angle do not share. Past it,
+the directions order them (as they did before `lens_touch`). No constant added (a right
+angle is where the common direction ends), no tolerance changed.
+
+**Results** (closed-form volume by integrating the ellipse-rectangle sections; the pin
+ba1011fe0d refuses these, `Status(1001)`, tilt-touch-2):
+
+| case | main | branch |
+|---|---|---|
+| r1 t 1e-6 pivot 0 | Defect(Trace) | 1 solid, 8 faces, Full: only VertexNotManifold{2} at V, 208.58407370260002 (closed form 208.584073702600) |
+| r1 t 1.5e-6 / 2e-6 / 3e-6 pivot 0 | Defect(Trace) | same form, volumes to 4e-16 of the closed form |
+| r1 t -1e-6 / -1.5e-6 / -2e-6 / -3e-6 pivot 10 | Defect(Trace) | same form at the top edge |
+| r10, r25 (all tilts, pivot 0) | built clean / refused | unchanged |
+
+The body is the vertex contact in scx's shared-vertex form (04 D5/BO7, as cubes touching at a
+vertex: one `VertexNotManifold { pieces: 2 }`, class Solid). Open for the coordinator: (1)
+whether this form is accepted for one solid touching itself at a vertex; (2) the edge's dip
+(`r t^2 / 2`, past rounding, under the resolution) is merged into V with no warning or record;
+under the 12-12 point-touch ruling a dip past the coincidence is a sub-resolution lens to
+warn and record (the PF3435 `Dip::Under` route does not run on this edge-cylinder touch).
+
+**Left** (unchanged from main): the PF2937 knife edge, a lean over the half height of exactly
+half the zone (t = +-1e-6 over a height of 10 from an edge pivot): r10 t -1e-6 pivot 0
+`Defect(LooseSection)`, r1 t -1e-6 pivot 0 and r1 t 1e-6 pivot 10 `Defect(Trace)`. There
+`analytic::opened` places the lines the zone off at the far end and `zone - 2 lean` (a few
+1e-12) at the near one, so its half width `sqrt(r^2 - delta^2)` is ~1e-5: two lines on the
+tangent ruling, the bottom end of one at (15.49999, 29, 0) beside the pivot, where `edge_end`
+finds no point. Tried: reading such a wall mouth as `too_narrow` (no mouth, the depth rule's
+answer): the three refuse `ThinnerThanResolution` by name (as the r25 twin on main), but
+thin_at_the_zone's `a_hole_tilted_through_a_walls_end_opens_or_builds_exactly` (t +-2.5e-6,
+its knife edge) went built -> ThinnerThanResolution, so it was dropped. The true opening at
+that lean is not two lines but the triangle where the side stands within the zone of the
+hole (the section by the plane moved the zone, a conic whose tip is where the moved plane
+is tangent); building it is the remaining PF3316 work.
+
+**Tests.** `tilted_touch_split::a_small_hole_leaning_into_a_blocks_side_from_its_edge_builds_the_vertex_touch`:
+six tilts (pivot 0 and 10), one solid, Full lists exactly one `VertexNotManifold { pieces: 2 }`
+at the pivot, nothing undecided, volume to 1e-11 of the closed form. None removed. No pin
+test (a review case; the pin refuses).
+
+Check lines: sampled: none. retries: none (the order is chosen up front from directions and
+curvatures). slow-downs: one `cos` per tied candidate in `next` (not measured on its own;
+see the hand-back). pin-shape: none. solidcore bugs: none new (the pin refuses, Status(1001)).
+Ledger: no pin function (scx's own imprint walk).

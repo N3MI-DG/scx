@@ -24,8 +24,8 @@
     clippy::indexing_slicing
 )]
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
+use scx_brep::op::{Done, PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_mass::RelAccuracy;
@@ -204,6 +204,84 @@ fn a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall() {
         assert!(
             (v - pin).abs() <= 1e-10 * pin,
             "t {t:e}: volume {v} vs the pin's {pin}"
+        );
+    }
+}
+
+/// The block 6 x 4 x 10 less a disc of radius 1 about (3, 3) tilted `t` about x at height
+/// `pivot`, tangent to the side y = 4 there, z -1 to 11 (tilt-touch-2's r1 family).
+fn small_cut(t: f64, pivot: f64) -> Result<Done<NoItems>, BooleanError> {
+    let plate = block(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        [6.0, 4.0, 10.0].map(Length::from_mm),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let disc = cylinder(
+        &frame([3.0, 3.0 - t * (pivot + 1.0), -1.0], [0.0, t, 1.0]),
+        Length::from_mm(1.0),
+        Length::from_mm(12.0 * (1.0 + t * t).sqrt()),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    boolean(
+        &plate,
+        &disc,
+        BooleanOp::Subtract,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+}
+
+/// PF3316: the small hole tangent to the side at the bottom edge (pivot 0) and leaning into
+/// it, or at the top edge (pivot 10) leaning into it the other way: the side's section is an
+/// ellipse whose tip lies on the edge, the two crossings of the edge `2 r t` apart
+/// (under the coincidence: one vertex), so the slot it cuts up the side meets the face's
+/// edge at a point and the solid touches itself there. The ellipse's tip turns with a radius
+/// of curvature of a few microns: its two branches leave the vertex along the edge both
+/// ways and turn up into the side within the zone. The walk of the side's pieces read the
+/// two, pi apart, as one touch ordered by their curvatures (`lens_touch`) and crossed the
+/// slot: `Defect(Trace)`. The cut builds the exact body: one solid, its only Full finding
+/// the vertex contact at the tip (`VertexNotManifold` of two pieces, the shared-vertex form
+/// of a vertex contact, 04 D5/BO7), at the closed-form volume. The pin refuses these
+/// (`Status(1001)`).
+#[test]
+fn a_small_hole_leaning_into_a_blocks_side_from_its_edge_builds_the_vertex_touch() {
+    for (t, pivot, z, want) in [
+        (1e-6, 0.0, 0.0, 208.584_073_702_600),
+        (1.5e-6, 0.0, 0.0, 208.584_073_902_244),
+        (2e-6, 0.0, 0.0, 208.584_074_138_657),
+        (3e-6, 0.0, 0.0, 208.584_074_703_312),
+        (-1.5e-6, 10.0, 10.0, 208.584_073_902_244),
+        (-2e-6, 10.0, 10.0, 208.584_074_138_657),
+    ] {
+        let got = small_cut(t, pivot).unwrap_or_else(|e| panic!("t {t:e} pivot {pivot}: {e:?}"));
+        let b = &got.body;
+        assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "t {t:e}");
+        let r =
+            scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full).unwrap();
+        assert!(r.undecided.is_empty(), "t {t:e}: {r:?}");
+        let [scx_check::Finding::VertexNotManifold { vertex, pieces: 2 }] = r.list[..] else {
+            panic!("t {t:e} pivot {pivot}: {:?}", r.list);
+        };
+        let at = b.vertex(vertex).unwrap().point();
+        assert!(
+            at.distance(Point3::new(3.0, 4.0, z)) < 1e-9,
+            "t {t:e}: the touch at {at:?}"
+        );
+        let v = scx_mass::volume(
+            b,
+            RelAccuracy::new(1e-12).unwrap(),
+            &mut Scratch::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!(
+            (v - want).abs() <= 1e-11 * want,
+            "t {t:e}: volume {v} vs {want}"
         );
     }
 }
