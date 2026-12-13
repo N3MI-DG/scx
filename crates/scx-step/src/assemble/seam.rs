@@ -53,49 +53,43 @@ mod about;
 mod bands;
 mod slit;
 
-/// Where `edge` passes within `reach` of one of `poles` of `surface` inside its interval,
+/// Where `edge` passes within `reach` of one of `poles` of `sphere` inside its interval,
 /// more than `eps` in from each end, with both its ends farther than `reach` from that pole:
-/// the edge's own nearest point to the pole, by the curve's closed-form inversion (the pin's
-/// `Assembler::through_at`, `assembly/seams.rs`, which finds it by golden-section search
-/// within the file's tolerance, here the allowance). An end within `reach` of the pole is the
-/// edge ending there, never a pass through it.
+/// the edge's own nearest point to the pole, by the curve's closed-form inversion, and the
+/// pole (the pin's `Assembler::through_at`, `assembly/seams.rs`, which finds it by
+/// golden-section search within the file's tolerance, here the allowance). An end within
+/// `reach` of the pole is the edge ending there, never a pass through it.
 ///
-/// The distance is read on the face ([`on_face`]): from the pole to the foot on the surface
-/// of the edge's point. The edge's stand-off from the surface is its own gap, measured and
-/// recorded by the gaps step; counted here as well, a rim a hair off its sphere and a hair
-/// off its plane through the poles (PF3603: `3.3e-5` and `3.4e-5` at an allowance of
-/// `4.7e-5`) would be read as missing a pole that its projection onto the face passes, and
-/// its pcurve would have to turn half a period at the pole between two vertices.
+/// The distance is read on the face ([`on_sphere`]): from the pole to the foot on the
+/// sphere of the edge's point. The edge's stand-off from the surface is its own gap,
+/// measured and recorded by the gaps step; counted here as well, a rim a hair off its
+/// sphere and a hair off its plane through the poles (PF3603: `3.3e-5` and `3.4e-5` at an
+/// allowance of `4.7e-5`) would be read as missing a pole that its projection onto the face
+/// passes, and its pcurve would have to turn half a period at the pole between two
+/// vertices.
 fn through_pole(
     edge: &EdgeIn,
-    surface: &Surface,
+    sphere: &Sphere,
     poles: &[Point3],
     reach: f64,
     eps: f64,
-) -> Option<f64> {
+) -> Option<(f64, Point3)> {
     let (lo, hi) = (edge.interval.min(), edge.interval.max());
     poles.iter().find_map(|&q| {
         let Ok(Inversion::Inside(foot)) = edge.curve.invert(q, Some(&edge.interval)) else {
             return None;
         };
-        let from = |t: f64| on_face(surface, edge.curve.point(t), q);
+        let from = |t: f64| on_sphere(sphere, edge.curve.point(t), q);
         let inside = foot.at > lo + eps && foot.at < hi - eps;
         (inside && from(foot.at) <= reach && from(lo) > reach && from(hi) > reach)
-            .then_some(foot.at)
+            .then_some((foot.at, q))
     })
 }
 
-/// The distance from `q`, a point of `surface`, to the surface's nearest point to `p` (its
-/// one foot, in closed form on a sphere, a cone or a torus); from `p` itself where the foot
-/// is not one point (`p` on an axis or at a centre) or the surface has no closed form.
-fn on_face(surface: &Surface, p: Point3, q: Point3) -> f64 {
-    let closest = match surface {
-        Surface::Sphere(s) => s.closest(p),
-        Surface::Cone(c) => c.closest(p),
-        Surface::Torus(t) => t.closest(p),
-        _ => return (p - q).length(),
-    };
-    match closest {
+/// The distance from `q`, a point of `sphere`, to the sphere's nearest point to `p` (its
+/// one foot, in closed form); from `p` itself at the centre, where every point is a foot.
+fn on_sphere(sphere: &Sphere, p: Point3, q: Point3) -> f64 {
+    match sphere.closest(p) {
         Closest::One(f) => (f.point - q).length(),
         _ => (p - q).length(),
     }
@@ -574,7 +568,10 @@ impl Assembler<'_> {
             }
             let surface = f.surface.clone();
             let torus = matches!(surface, Surface::Torus(_));
-            let sphere = matches!(surface, Surface::Sphere(_));
+            let sphere = match &surface {
+                Surface::Sphere(s) => Some(*s),
+                _ => None,
+            };
             let pole_points: Vec<Point3> = poles(&surface).iter().map(|q| q.point).collect();
             let reach = self.allowance();
             let mut work: Vec<EdgeId> = Vec::new();
@@ -615,9 +612,17 @@ impl Assembler<'_> {
                 // on it and inside the interval clear of both ends (the pin's `through_at`, by
                 // the curve's closed-form inversion rather than a golden-section search).
                 if torus {
-                    let at = through_pole(edge, &surface, &pole_points, reach, eps);
+                    let at = pole_points.iter().find_map(|&q| {
+                        let Ok(Inversion::Inside(foot)) =
+                            edge.curve.invert(q, Some(&edge.interval))
+                        else {
+                            return None;
+                        };
+                        (foot.distance <= reach && foot.at > lo + eps && foot.at < hi - eps)
+                            .then_some(foot.at)
+                    });
                     if let (Some(at), false, true) = (at, at_end, splits < MAX_SPLITS)
-                        && let Some((_, pieces)) = self.split(e, at)?
+                        && let Some((_, pieces)) = self.split(e, at, None)?
                     {
                         splits += 1;
                         work.extend(pieces);
@@ -667,23 +672,25 @@ impl Assembler<'_> {
                 // own ends (a hemisphere's rim on a sphere written a hair off the rim's
                 // plane, PF3603): there the uv must still turn half a period at the pole,
                 // which a pcurve can do only at a vertex. Both are read from the geometry.
-                // On a sphere only: a sphere's pole is a smooth point of its surface that a
-                // curve passes, while a line run past a cone's apex leaves its nappe there
-                // (row PF2928's rulings, refused off the pole past the allowance).
-                let at = match crosses {
-                    Some(at) => at,
-                    None if sphere => {
-                        match through_pole(edge, &surface, &pole_points, reach, eps) {
-                            Some(at) => at,
-                            None => continue,
-                        }
-                    }
-                    None => continue,
+                // As the pin's `split_at_poles` does, the new vertex is the pole itself, its
+                // gap from the pieces' ends measured and recorded by the gaps step (a raise
+                // where past the allowance): the pieces then meet at the pole, where the
+                // loop gets its collapsed edge, so neither piece's pcurve turns about the
+                // pole inside it. Sphere faces only here: the pin's `axis()` gives a cone's
+                // apex as a pole too, so its `through_at` splits a pass within its tolerance
+                // of an apex; that parity is row PF3678.
+                let (at, onto) = match (crosses, &sphere) {
+                    (Some(at), _) => (at, None),
+                    (None, Some(sp)) => match through_pole(edge, sp, &pole_points, reach, eps) {
+                        Some((at, pole)) => (at, Some(pole)),
+                        None => continue,
+                    },
+                    (None, None) => continue,
                 };
                 if splits >= MAX_SPLITS {
                     continue;
                 }
-                if let Some((_, pieces)) = self.split(e, at)? {
+                if let Some((_, pieces)) = self.split(e, at, onto)? {
                     splits += 1;
                     work.extend(pieces);
                 }
@@ -708,7 +715,14 @@ impl Assembler<'_> {
 
     /// Splits edge `id` at its curve's parameter `at` into two pieces of its entity, in every
     /// face that uses it, and gives the new vertex and the pieces in the edge's direction.
-    fn split(&mut self, id: EdgeId, at: f64) -> Result<Option<(VertexId, [EdgeId; 2])>> {
+    /// The new vertex is at `onto` where given (a pole the edge passes off it, within the
+    /// allowance: the pin's `split_at_poles` puts it there), else the curve's point at `at`.
+    fn split(
+        &mut self,
+        id: EdgeId,
+        at: f64,
+        onto: Option<Point3>,
+    ) -> Result<Option<(VertexId, [EdgeId; 2])>> {
         let Some(k) = self.edges.iter().position(|e| e.id == id) else {
             return Ok(None);
         };
@@ -727,11 +741,16 @@ impl Assembler<'_> {
         else {
             return Ok(None);
         };
-        let point = curve.point(at);
+        let point = onto.unwrap_or_else(|| curve.point(at));
         let v = self.draft.add_vertex(VertexRecord::new(point))?;
         // Measured by the gaps step as a vertex of the file's is: a seam that ends there ends on
-        // the surface, which the split edge need not be.
+        // the surface, which the split edge need not be; a vertex put on a pole stands off
+        // the pieces' ends by the pass's distance, recorded there (the pin raises the
+        // vertex's tolerance to 1.5 times it).
         self.vertices.push((entity, v, point));
+        if onto.is_some() {
+            self.pole_vertices.push(v);
+        }
         let piece = |draft: &mut Draft, interval: Extent1d, ends: [VertexId; 2]| {
             draft.add_edge(EdgeGeom::new(
                 EdgeShape::Curve {
@@ -2111,7 +2130,7 @@ impl Assembler<'_> {
                 } else if (t - iv.max()).abs() <= eps {
                     e1
                 } else {
-                    let Some((v, _)) = self.split(edge, t)? else {
+                    let Some((v, _)) = self.split(edge, t, None)? else {
                         continue;
                     };
                     v
@@ -2298,7 +2317,7 @@ impl Assembler<'_> {
         if (t - iv.max()).abs() <= eps {
             return Ok(Some(e1));
         }
-        Ok(self.split(edge, t)?.map(|(v, _)| v))
+        Ok(self.split(edge, t, None)?.map(|(v, _)| v))
     }
 
     /// [`Self::band`]'s seam on the iso line `k = c`: from where loop `a` meets it to where
@@ -2766,7 +2785,7 @@ impl Assembler<'_> {
         let mut now: Vec<(EdgeId, EdgeId)> = Vec::new();
         for (e, t, i) in cuts {
             let id = now.iter().rev().find(|x| x.0 == e).map_or(e, |x| x.1);
-            let Some((v, [lower, _])) = self.split(id, t)? else {
+            let Some((v, [lower, _])) = self.split(id, t, None)? else {
                 return seamless();
             };
             now.push((e, lower));

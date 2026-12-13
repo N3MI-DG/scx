@@ -26,7 +26,9 @@ use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::{Exchange, parse};
-use scx_step::{BuildError, Built, Note, ReadOptions, SolidOrSheet, Waits, build, import, read};
+use scx_step::{
+    BuildError, Built, GapKind, Note, ReadOptions, SolidOrSheet, Waits, build, import, read,
+};
 
 type V = [f64; 3];
 
@@ -954,21 +956,18 @@ fn reference(line: &str, n: usize) -> String {
         .collect()
 }
 
-/// PF3603 (SolidCraft's TvcMountC): a hemisphere's rim, a circle on a plane through its
-/// sphere's poles with its one vertex at the north pole, that passes both poles off them in
-/// space by a little more than the allowance and on the face by less. The cap's sphere,
-/// radius `r` plus `3.3e-5`, is centred `3.45e-5` behind the rim's plane, so the poles lie
-/// outside the cap: the rim stands `3.3e-5` off the sphere and passes each pole `4.8e-5`
-/// off in space (the hypotenuse), past the file's `4.69e-5`, while its projection onto the
-/// sphere passes `3.45e-5` off. The pin's `through_at` splits an edge passing a pole within
-/// the file's tolerance. Read without the split, the rim's one pcurve (fitted: the curve is
-/// off the sphere past the resolution) turned half a period at the south pole within that
-/// hair and the check refused the solid (`TrimShape` Sharp at the pole); split there, each
-/// half has its own. The solid is the rod plus the cap, clean under the feature check.
-#[test]
-fn a_half_sphere_cap_whose_rim_passes_a_pole_within_the_allowance_is_split_there() {
-    let (r, h, off, gap, within) = (35.5, 25.0, 3.45e-5, 3.3e-5, 4.69e-5);
-    let (mut w, solid) = capped_rod_written(r, h, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], false);
+/// The capped rod of radius `r` and length `h` with its cap's sphere written off the rim:
+/// radius `r + gap`, centred `off` behind the rim's plane (at `x = h - off`), its axis along
+/// `axis`, read at the file's uncertainty `within`. The body must read as a clean solid
+/// (build and feature check), and its volume, at `RelAccuracy` 1e-10, must be the rod plus
+/// the sphere's part past the plane `x = h` (within `1e-5` of it: the cap's rim is not
+/// quite the sphere's circle there). Every raise is the split vertex's gap from the rim's
+/// ends or the pole meridian's from the rim, none past 1.5 times the rim's distance from
+/// the pole in space (the stand-off and the pass together; the pin raises its split
+/// vertex's tolerance to 1.5 times its gap). Gives the counts.
+fn cap_off_its_rim(off: f64, gap: f64, axis: V) -> [usize; 5] {
+    let (r, h, within) = (35.5, 25.0, 4.69e-5);
+    let (mut w, solid) = capped_rod_written(r, h, axis, [1.0, 0.0, 0.0], false);
     let sphere =
         w.s.lines()
             .find(|l| l.contains("=SPHERICAL_SURFACE("))
@@ -986,7 +985,6 @@ fn a_half_sphere_cap_whose_rim_passes_a_pole_within_the_allowance_is_split_there
         .unwrap_or_else(|e| panic!("{e} ({})", e.name()));
     assert_eq!(s.kind, SolidOrSheet::Solid);
     assert!(s.findings.list.is_empty(), "{:?}", s.findings.list);
-    assert!(s.raised.is_empty(), "{:?}", s.raised);
     let feature = {
         let doc = Document::default();
         let (settings, stop) = (Settings::new(), Stop::new());
@@ -1000,8 +998,6 @@ fn a_half_sphere_cap_whose_rim_passes_a_pole_within_the_allowance_is_split_there
         feature.list,
         feature.undecided
     );
-    // The rim in two halves, split at the south pole; the rod's rim and seam as before.
-    assert_eq!(counts(&s), [2, 2, 3, 4, 3]);
     // The cap: the sphere's part past the plane `x = h`, `off` in front of its centre.
     let big = r + gap;
     let k = big - off;
@@ -1011,6 +1007,53 @@ fn a_half_sphere_cap_whose_rim_passes_a_pole_within_the_allowance_is_split_there
         "{} against {want}",
         vol(&s)
     );
+    let pass = fmath::hypot(off, gap);
+    for r in &s.raised {
+        assert!(
+            matches!(r.gap, GapKind::VertexToEdge | GapKind::PcurveToEdge) && r.after <= 1.5 * pass,
+            "{r:?} past {pass}"
+        );
+    }
+    counts(&s)
+}
+
+/// PF3603 (SolidCraft's TvcMountC): a hemisphere's rim, a circle on a plane through its
+/// sphere's poles with its one vertex at the north pole, that passes both poles off them in
+/// space by a little more than the allowance and on the face by less. The cap's sphere,
+/// radius `r` plus `3.3e-5`, is centred `3.45e-5` behind the rim's plane, so the poles lie
+/// outside the cap: the rim stands `3.3e-5` off the sphere and passes each pole `4.8e-5`
+/// off in space (the hypotenuse), past the file's `4.69e-5`, while its projection onto the
+/// sphere passes `3.45e-5` off. The pin's `through_at` splits an edge passing a pole within
+/// the file's tolerance, and its `split_at_poles` puts the new vertex on the pole. Read
+/// without the split, the rim's one pcurve (fitted: the curve is off the sphere past the
+/// resolution) turned half a period at the south pole within that hair and the check
+/// refused the solid (`TrimShape` Sharp at the pole); split there, each half has its own,
+/// and the loop turns along the pole's line at the new vertex.
+#[test]
+fn a_half_sphere_cap_whose_rim_passes_a_pole_within_the_allowance_is_split_there() {
+    // The rim in two halves, split at the south pole, with the pole's collapsed edge; the
+    // rod's rim and seam as before.
+    let c = cap_off_its_rim(3.45e-5, 3.3e-5, [0.0, 0.0, 1.0]);
+    assert_eq!(c, [2, 2, 3, 5, 3]);
+}
+
+/// As [`a_half_sphere_cap_whose_rim_passes_a_pole_within_the_allowance_is_split_there`],
+/// the sphere's frame tilted out of the rim's plane (axis `(0, 0.6, 0.8)` and
+/// `(0, 0.8, 0.6)`), and a smaller stand-off (`1e-5` behind, `1e-5` wider). With the split
+/// vertex left on the rim's own point (off the pole), each half's pcurve turned a quarter
+/// period inside it within `1e-7` of the pole's `v`, where the mass integrator's step
+/// control failed at `RelAccuracy` 1e-10 (and at 1e-8 for the smaller stand-off), on
+/// bodies the reader built cleanly unsplit. The split vertex on the pole gives each half
+/// its end on the pole's line, as an exact meridian would.
+#[test]
+fn a_tilted_half_sphere_cap_passing_a_pole_off_it_keeps_its_volume() {
+    for (off, gap, axis) in [
+        (3.45e-5, 3.3e-5, [0.0, 0.6, 0.8]),
+        (3.45e-5, 3.3e-5, [0.0, 0.8, 0.6]),
+        (1e-5, 1e-5, [0.0, 0.6, 0.8]),
+    ] {
+        cap_off_its_rim(off, gap, axis);
+    }
 }
 
 /// A ball octant of radius 5 (the pin's test): one spherical triangle (a quarter of the
