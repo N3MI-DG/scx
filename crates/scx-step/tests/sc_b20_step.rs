@@ -615,7 +615,6 @@ fn one_solid_mapped_several_times_in_a_part_comes_in_at_each_placement() {
 /// product owning the mapped shape is the template of the copies, not a cube of its own: the
 /// placements stay at x = 0, 30 and 60, and the one root is `row`.
 #[test]
-#[ignore = "PF3209: the template product 'cube' is read as a second root with a fifth placement"]
 fn mapped_template_product_adds_no_standalone_cube() {
     let (imp, xs, n) = mapped_cube_xs(&mapped_cube_row(MAPPED_CUBE_PRODUCT));
     assert_eq!(xs, [0.0, 30.0, 60.0]);
