@@ -10,7 +10,7 @@
 //!   (`crates/engine/tests/unit/hole_face_tests.rs`), with
 //!   `plates_sketch_normal_away_from_the_gap_drills_the_plate_it_touches` from the same file
 //!   and the run-on cases PF3220 adds (a wall beside the hole, a datum inside the plate, and
-//!   material no plane can part from the entry);
+//!   material no plane can part from the entry, cut out of the tool since PF3183);
 //! - `extrude_to_a_slanted_face_in_another_moved_component`
 //!   (`crates/engine/src/tests/component_frames.rs`).
 //!
@@ -259,12 +259,15 @@ fn a_datum_inside_the_plate_runs_on_to_its_face_and_no_further() {
     assert!(solid_at(&b, [20.0, 20.0, 17.0]), "the upper plate is whole");
 }
 
-/// PF3220: a datum inside a step's low part (z = 3, the step 10 high at x < 20 and 4 high
-/// beyond), with a separate block (z = 6 to 8) floating over the low part inside the run-on's
-/// column: the entry material behind the datum rises to z = 10 at the step, above the floating
-/// block's floor, so no plane across the axis parts them. Refused, not drilled.
+/// PF3183 (refused `RunOnBlocked` before): a datum inside a step's low part (z = 3, the step
+/// 10 high at x < 20 and 4 high beyond), with a separate block (z = 6 to 8) floating over the
+/// low part inside the run-on's column. The entry material behind the datum rises to z = 10
+/// at the step, above the floating block's floor, so no plane across the axis parts them:
+/// the block's piece in the column is cut out of the tool. The hole takes `pi 25 2`, the
+/// column up to the low part's top (z = 4) and the step's segment of it (x < 20, `25 acos
+/// 0.2 - sqrt 24`) on up to z = 10; the floating block stays whole.
 #[test]
-fn material_no_plane_parts_from_the_entry_is_refused() {
+fn material_no_plane_parts_from_the_entry_is_cut_out_of_the_tool() {
     let tall = cuboid([0.0; 3], [20.0, 40.0, 10.0]);
     let low = cuboid([20.0, 0.0, 0.0], [20.0, 40.0, 4.0]);
     let float = cuboid([22.0, 10.0, 6.0], [8.0, 20.0, 2.0]);
@@ -279,17 +282,54 @@ fn material_no_plane_parts_from_the_entry_is_refused() {
         shape: Shape::Simple { diameter: 10.0 },
         depth: Depth::Blind(2.0),
     };
-    let e = run(|cx| hole(&body, &h, cx)).expect_err("refused");
-    assert!(
-        matches!(
-            e,
-            FeatureError::Op {
-                cause: CutCause::RunOnBlocked,
-                ..
-            }
-        ),
-        "{e}"
+    let b = drilled(&body, &h);
+    sound("step", &b);
+    let segment = 25.0 * scx_num::fmath::acos(0.2) - 24.0_f64.sqrt();
+    near(
+        vol(&body) - vol(&b),
+        PI * 25.0 * 3.0 + 6.0 * segment,
+        "removed",
     );
+    near(
+        vol(&b),
+        vol(&body) - PI * 25.0 * 3.0 - 6.0 * segment,
+        "kept",
+    );
+    assert!(!solid_at(&b, [17.0, 20.0, 9.0]) && !solid_at(&b, [21.0, 20.0, 1.5]));
+    assert!(solid_at(&b, [21.0, 20.0, 0.5]) && solid_at(&b, [15.0, 20.0, 9.0]));
+    assert!(
+        solid_at(&b, [24.0, 20.0, 7.0]) && solid_at(&b, [25.9, 20.0, 6.1]),
+        "the floating block stays whole"
+    );
+}
+
+/// PF3183, SolidCraft's `opposite_bore_wall_sharing_entry_region_stays_uncut` itself: a Ø8
+/// hole 4 deep drilled outward (+x) from the Ø8 bore of the tube at (4, 0, 20), its column as
+/// wide as the bore. The column's piece of the opposite wall touches the entry's only at the
+/// two points on the bore's rim at x = 0, at the entry's own height, so no plane parts them
+/// (refused `RunOnBlocked` before): it is cut out of the tool. The hole takes `pi 16 4`
+/// ahead and the column from x = 0 to 4 less the bore's share of it, `pi 16 4 - int 2 (16 -
+/// y^2) dy` over `|y| < 4` = `pi 64 - 512 / 3`; the opposite wall stays. Both seam places.
+#[test]
+fn a_bore_wall_across_a_bore_as_wide_as_the_hole_is_left() {
+    for seam in SEAMS {
+        let body = tube(seam);
+        let h = Hole {
+            at: frame([4.0, 0.0, 20.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            shape: Shape::Simple { diameter: 8.0 },
+            depth: Depth::Blind(4.0),
+        };
+        let b = drilled(&body, &h);
+        sound("bore as wide", &b);
+        near(
+            vol(&body) - vol(&b),
+            PI * 16.0 * 8.0 - 512.0 / 3.0,
+            "removed",
+        );
+        assert!(!solid_at(&b, [6.0, 0.0, 20.0]) && !solid_at(&b, [2.0, 3.9, 20.0]));
+        assert!(solid_at(&b, [-4.5, 0.0, 20.0]), "the opposite wall stays");
+        assert!(solid_at(&b, [-2.0, 3.9, 20.0]), "its rim stays");
+    }
 }
 
 /// A Ø3 hole through the 40 x 30 x 20 slab at (20, 15): a pilot already drilled on the axis
@@ -537,7 +577,7 @@ fn turn_sum(n: u32, f: impl Fn(f64, f64) -> f64) -> f64 {
 /// tube's seams on the datum and turned off it (the datum is read by the bore's normal, not
 /// by its seam). (SolidCraft's own case, a column as wide as the bore, touches the opposite
 /// wall only at two points on the bore's rim: two lumps meeting at the parting height,
-/// refused `RunOnBlocked` as on main; cutting such material out of the tool is PF3183.)
+/// whose kept one is cut out of the tool since PF3183, below.)
 #[test]
 fn a_bore_wall_across_the_bore_from_the_entry_is_left() {
     // y = 4 sin t over a whole turn counts each y twice: half of it.
@@ -832,4 +872,62 @@ fn extrude_to_a_slanted_face_in_another_moved_component() {
         sound("leg", leg);
         near(vol(leg), want, "leg");
     }
+}
+
+/// PF3184: a countersink (Ø4, Ø10 at the datum, 90 degrees) 4 deep from a datum inside the
+/// slotted part's lower plate (z = 5, a mm under its top face): its cone's rim runs on as a
+/// cylinder up to the plate's top, `pi 25 1`, over the frustum `pi / 3 3 (25 + 10 + 4)` and
+/// the hole `pi 4 1`, and stops short of the upper plate across the gap (main started the
+/// cone at the datum plane and left the plate's top mm over it).
+#[test]
+fn a_countersink_from_a_datum_inside_the_plate_runs_on_to_its_face() {
+    let part = slotted_part();
+    let h = Hole {
+        at: down(20.0, 20.0, 5.0),
+        shape: Shape::Countersink {
+            diameter: 4.0,
+            sink_diameter: 10.0,
+            angle: PI / 2.0,
+        },
+        depth: Depth::Blind(4.0),
+    };
+    let b = drilled(&part, &h);
+    sound("countersink inside", &b);
+    near(
+        vol(&part) - vol(&b),
+        PI * 25.0 + PI * 39.0 + PI * 4.0,
+        "removed",
+    );
+    assert!(!solid_at(&b, [24.5, 20.0, 5.5]) && solid_at(&b, [24.5, 20.0, 4.0]));
+    assert!(!solid_at(&b, [21.9, 20.0, 1.5]) && solid_at(&b, [20.0, 20.0, 0.5]));
+    assert!(solid_at(&b, [20.0, 20.0, 15.0]), "the upper plate is whole");
+}
+
+/// PF3184: the same countersink on the slotted part's top face with its axis 30 degrees off
+/// -z. The face rises behind the datum plane on one side; the cone's rim, run on as a
+/// cylinder, takes that rise, so the face is opened round the cone's rim: a point just under
+/// the face over the rim's highest side, 0.5 behind the datum plane, is air (main left it).
+#[test]
+fn a_tilted_countersink_takes_the_faces_rise_over_its_rim() {
+    let part = slotted_part();
+    let (s, c) = scx_num::fmath::sin_cos(PI / 6.0);
+    let h = Hole {
+        at: frame([20.0, 20.0, 20.0], [s, 0.0, -c], [c, 0.0, s]),
+        shape: Shape::Countersink {
+            diameter: 4.0,
+            sink_diameter: 10.0,
+            angle: PI / 2.0,
+        },
+        depth: Depth::Blind(5.0),
+    };
+    let b = drilled(&part, &h);
+    sound("tilted countersink", &b);
+    // 4 along the frame's -x (up the rise) and 0.5 behind the datum plane: under the top face.
+    let p = [20.0 - 4.0 * c - 0.5 * s, 20.0, 20.0 - 4.0 * s + 0.5 * c];
+    assert!(p[2] < 20.0, "{p:?} under the face");
+    assert!(!solid_at(&b, p), "the rise over the rim is drilled");
+    assert!(
+        solid_at(&b, [20.0 - 8.0 * c, 20.0, 19.5]),
+        "past the rim stays"
+    );
 }

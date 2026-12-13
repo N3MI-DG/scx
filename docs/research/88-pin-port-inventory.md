@@ -104945,3 +104945,48 @@ extruded, a two-distance chamfer: still Behind),
 retries: none. slow-downs: none (a Behind candidate adds two edge readings, two side-edge
 inversions and two side readings, once per joint at plan time). sampled: none. pin-shape:
 none. solidcore bugs: none (the pin's Join here is within its own looser tolerance).
+
+## PF3183 + PF3184 hole-runon-1 as built (12-13): kept material no plane parts is cut out of the tool; the countersink runs on
+
+Site: `scx-prismatic` `hole.rs` (`tool`, `run_on`, `profile`). The pin has no hole feature: no
+pin figures, no ledger keys.
+
+- PF3183. Where a kept lump of the body met with the run-on's column reaches down to within two
+  zones of the entry's top, no plane across the axis parts it from the entry; main refused
+  `CutCause::RunOnBlocked`. Now those lumps (exact pieces of the body, taken with
+  `Brep::part`) are subtracted from the tool, as SolidCraft's `hole_run_on` cuts its near
+  pieces out of its tools, and the run-on reaches halfway to the remaining (parted) kept lumps'
+  lowest point, or across the box. One more Boolean, only on such holes. `RunOnBlocked` stays
+  for a re-entry below another entry lump's top, and for kept material filling a cavity of the
+  entry (`PartError::Uncontained`).
+- PF3184. The countersink's profile gains the run-on: its first wall is the cone's rim,
+  continued behind the datum plane as a cylinder, under the same `run_on` rule as the plain
+  hole and the counterbore. On a flat face with nothing behind the datum plane the result is
+  unchanged (`cuts::a_countersink_is_a_frustum_over_a_cylinder`, same volumes).
+
+Tests (`tests/sc_b25_hole.rs`): `material_no_plane_parts_from_the_entry_is_refused` became
+`material_no_plane_parts_from_the_entry_is_cut_out_of_the_tool` (same step + floating block,
+now built: removed `pi 25 3 + 6 (25 acos 0.2 - sqrt 24)`, the block whole, Full clean; it
+proved the refusal, which is what this row removes); added
+`a_bore_wall_across_a_bore_as_wide_as_the_hole_is_left` (SolidCraft's
+`opposite_bore_wall_sharing_entry_region_stays_uncut` case itself: Ø8 from a Ø8 bore, lumps
+touching at two points; removed `pi 128 - 512/3`, both seam places),
+`a_countersink_from_a_datum_inside_the_plate_runs_on_to_its_face` (`pi (25 + 39 + 4)`; main
+`pi 43`), `a_tilted_countersink_takes_the_faces_rise_over_its_rim` (point check). scx-prismatic
+109 tests pass.
+
+Cost (instructions:u, one build host, one pinned core, best of 3, test profile; op = probe with the
+hole less the body-only run; main 13b10828df vs branch; no pin hole feature):
+
+| case | main | branch |
+|---|---|---|
+| countersink on a slab (nothing behind the datum) | 19.48M | 19.70M (+1.1%, the run-on's prefilter) |
+| countersink from a datum 1 under the plate's top | 31.00M (cover left) | 35.89M (+15.8%, the run-on Intersect) |
+| step + floating block (Ø10) | 9.40M refused | 49.12M built |
+| Ø8 from a Ø8 bore | 604.0M refused | 2011.2M built (tangent lumps: Intersect, part, tool subtract) |
+
+Check lines: sampled: none. retries: none (the cut-out is decided up front from the lumps'
+certified heights). slow-downs: countersink +1.1% where nothing lies behind the datum, +15.8%
+where the run-on meets material (the same Intersect plain holes pay); refused -> built cases
+pay one more Boolean (`// perf:` at `hole.rs::tool`). pin-shape: none (no pin hole). solidcore
+bugs: none.
