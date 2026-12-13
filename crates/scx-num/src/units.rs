@@ -172,26 +172,6 @@ impl Resolution {
         self.0 * 0.5
     }
 
-    /// The net goal, a third of the zone rounded down: the bound a procedural surface's net
-    /// is built within from its definition (a screw's stations, a path sweep's fit), so a
-    /// face read on that net can still be read. Such a face records the bound as its
-    /// accuracy, and a reader of the net (the full check's strips, bands and claims) takes the
-    /// face's accuracy plus twice the bound, one pad at each end of a distance it reads: three
-    /// bounds, which must stay under the zone, the least coincidence reach of any pair of
-    /// faces (row PF3083). A third is the largest share that does: at the approximation
-    /// tolerance, half the zone, three bounds passed it and every pair of such a face was
-    /// refused before anything was asked. Eight ulps under, so three goals read in intervals stay
-    /// under the zone. Not upstream: the pin's screw sweep fits at the tolerance its caller asks
-    /// (SolidCraft's adapter asks `1e-4` of the pitch), and its twisted or scaled path sweep
-    /// skins a station per degree of turn, neither held to a bound of its own.
-    #[must_use]
-    pub fn net_goal(self) -> Length {
-        // a reader rounds its three bounds outward (`acc + 2 pad` in intervals, each step
-        // widened by about one ulp): eight ulps under a third keeps that read under the zone
-        // wherever the intervals' absolute widening (1e-300) is negligible
-        Length(self.0.mm() / 3.0 * (1.0 - 8.0 * f64::EPSILON))
-    }
-
     /// The capture distance: the farthest one vertex may hold a place off its point, the
     /// pin's `intersect_insert_relate` capture distance before its clamp below half the
     /// nearest vertex pair (upstream's [B669] constants: 0.01 mm, and at least 2000
@@ -270,28 +250,5 @@ mod tests {
         assert_eq!(coincident(res, small, small), res.zone());
         assert_eq!(coincident(res, big, small), big.length());
         assert_eq!(coincident(res, small, big), big.length());
-    }
-
-    /// Row PF3083: a face held to the net goal and read on its net, its accuracy and twice its
-    /// pad, the three bounds summed as the full check rounds them up, stays under the zone
-    /// (the check holds a face at or past the zone and the copies' rounding); and the goal is
-    /// a third of the zone to within its last bits.
-    #[test]
-    fn three_net_goals_stay_under_the_zone() {
-        use crate::interval::Ivl;
-        for zone in [1e-5, 3e-5, 3.0 / 1_048_576.0, 1e-3, 0.1, 7.0, 1e-280] {
-            let res = Resolution::new(Length::from_mm(zone)).unwrap_or(Resolution::DEFAULT);
-            let g = res.net_goal().mm();
-            let read = (Ivl::from(g) + Ivl::from(2.0) * Ivl::from(g)).hi;
-            assert!(read < zone, "{zone:e}: {read:e}");
-            assert!(
-                g > 0.0 && zone / 3.0 - g <= 16.0 * f64::EPSILON * zone,
-                "{zone:e}: {g:e}"
-            );
-        }
-        // under the widening the read cannot be under the zone; the goal is still a third
-        let tiny = Resolution::new(Length::from_mm(1e-300)).unwrap_or(Resolution::DEFAULT);
-        let g = tiny.net_goal().mm();
-        assert!(g > 0.0 && g < 1e-300 / 3.0, "{g:e}");
     }
 }

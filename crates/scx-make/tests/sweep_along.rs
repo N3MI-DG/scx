@@ -213,10 +213,10 @@ fn a_twisted_square_has_the_prism_volume() {
     assert_near(measure(&made.body).volume, 4000.0, "volume");
 }
 
-/// The twisted square at each accuracy: its walls' net rows stand off the walls by the nets'
-/// bound (within the document's net goal, row PF3083), and its uses record that, so the
-/// volume's stated error holds the closure's tube at every accuracy asked (SD252): it still
-/// covers the prism's 4000, and never falls below the tube.
+/// The twisted square at each accuracy: its walls' net rows stand 4.757e-6 off the walls
+/// (the nets' bound at the document's tolerance), and its uses record that, so the volume's
+/// stated error holds the closure's tube, about 2.4e-8, at every accuracy asked (SD252): it
+/// still covers the prism's 4000, and never falls below the tube.
 #[test]
 fn a_twisted_square_s_error_covers_the_prism_at_each_accuracy() {
     let r = region(square(5.0), Vec::new());
@@ -645,11 +645,13 @@ fn a_tilted_square_s_procedural_walls_are_banded_on_their_definitions() {
 
 /// Row PF2671: the square of half-width 5 twisted a quarter turn round the quarter bend of
 /// radius 30 (`tw`, research 88 "sweep-fit-cost-4 slice 1"): Cavalieri's `100 * 15 pi`. Its
-/// walls are fitted within the net goal, a third of the zone, of their definitions, so every
-/// wall's accuracy on its net (its own plus twice the pad) stays under the allowance and the
-/// full check decides every pair clean (row PF3083: fitted within half the zone, the third
-/// wall's pad was 4.65e-6 and its pairs with the two caps stayed refused, `SsiRefused` for
-/// the procedural operand).
+/// walls are fitted within the aim `5e-6` of their definitions, the third with a pad of
+/// 4.65e-6, so that wall's accuracy on its net (its own plus twice the pad) is past the
+/// allowance. Its pair with the opposite wall shares no edge and no vertex, and its pads
+/// together are within the ask's coincidence: it is asked on the nets and decided clean
+/// (scx-check `cross` module doc, "Procedural faces as their nets"). Its pairs with the two
+/// caps share an edge, and nothing read on its net there can settle the claims under the
+/// allowance: they stay refused, `SsiRefused` for the procedural operand (before, three).
 #[test]
 fn a_twisted_square_round_a_bend_is_decided_by_the_full_check() {
     let made = sweep(
@@ -669,7 +671,22 @@ fn a_twisted_square_round_a_bend_is_decided_by_the_full_check() {
     )
     .unwrap();
     assert!(found.list.is_empty(), "{found:?}");
-    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+    let left: Vec<(usize, usize, &str)> = found
+        .undecided
+        .iter()
+        .map(|u| match u {
+            scx_check::Undecided::SsiRefused { a, b, cause } => {
+                (a.index(), b.index(), cause.name())
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        left,
+        [(2, 4, "ssi_procedural"), (2, 5, "ssi_procedural")],
+        "{:?}",
+        found.undecided
+    );
 }
 
 /// A circle of radius `r` about the plane's origin.
