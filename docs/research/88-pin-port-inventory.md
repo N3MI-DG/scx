@@ -109064,3 +109064,58 @@ Check lines: retries: none. slow-downs: none (built where refused; 1e6 instructi
 sampled: none (closed forms; the cavity's existence is the rod certificate's exact decision).
 pin-shape: none (the pin has no closed-form cavity). solidcore bugs: none new (the pin refuses
 a cavity at or above the resolution, a capability gap, not a wrong result).
+
+## PF3398 fix round (12-06, shell-cavity-fix-1): the band's rims by their true distance
+
+**F1 (shell-cavity-review-1).** The band writer's guard read the gap between the moved ends
+along a generator of the cavity's cylinder, and `cavity_gone` read the length along the axis.
+Beside an end slanted to the axis both overstate how far apart the rims stand: a rod of
+radius 1 along (0.8, 0, 0.6) cut by two planes square to z (`|n . z| = 0.6`), its rims 0.7 or
+0.9 zones apart square to the planes (1.17 and 1.5 zones along a generator), was built, the
+top-open 0.9 one failing Full (`FacesCross`); a 45-degree wedge with 1.05 to 1.4 zones along
+the generator (0.74 to 0.99 zones apart) was built too. Now `band::apart` gives the rims'
+least distance, the least gap along a generator times the lesser `|n . z|` of the two ends
+(a rim's point on a generator lies `g |n . z|` from the other end's plane, which holds the
+other rim), and `cavity_gone` decides the band from it once: at least the zone apart, the
+band is written (as before); from 0 to under the zone the cavity is thinner than the zone
+between its ends and gone with a warning, `RodCavity::Flat`, the slanted counterpart of a
+square disc under the zone (12-12 sub-resolution ruling: never refused, never built thin);
+where the moved ends cross inside the cavity's cylinder the old axial gate stays (refused
+naming the room). The band writer keeps the same guard through the same function.
+
+**F2.** Rims one to two zones apart build exact; Full may leave one `LoopsCross` undecided
+at its precision between them (PF3867 decides it). `write()`'s doc now says so, and the new
+short-rod tests pin it.
+
+**Tests added** (`crates/scx-offset/tests/band_rims.rs`):
+`slanted_parallel_ends_under_the_zone_apart_are_gone` (cavity 0.6/0.75/0.95 zone, rims
+0.7/0.9 zone apart: gone + warning, Full clean; 1.05/1.5: built, volume `pi c^2 D / 0.6`),
+`a_wedge_under_the_zone_apart_is_gone` (rims 0.7/0.9 zone apart and 1.05/1.2/1.4 zone along
+the generator: gone; 1.05/1.5 apart: built, volume closed form),
+`short_band_cavities_build_exact` (cavity 0.75 zone, rims 1.05/1.2/1.5/2.1 zones apart,
+open and closed, square and slanted, rod r 1 and r 50 zones where the cavity's volume shows:
+built, volume closed form to 1e-5 of the cavity, Full nothing found, undecided only
+`LoopsCross{Precision}` and only under two zones). No test removed or changed.
+
+**Census.** scx-offset 922/922 pass; t_rig over the 249 lines whose key holds "shell" equal to `rig_count.txt`
+(0 built->refused, 0 clean->unclean).
+
+**Costs** (instructions:u, op only = shell run minus body-only run, best of 3, release, one
+P-core, main box; cavity radius 0.75 zone, rod r 1). The rods are made by two Booleans, whose
+run-to-run spread (about 1e6) is larger than the op on main, so small and negative figures are
+noise:
+
+| case | pin (refuses `WallLeavesNoRoom`) | main (refuses `WallTooThin`) | before fix | fix |
+|---|---|---|---|---|
+| slanted, rims 0.9 zone, open | 5362e6 | noise (-1.1e6) | built, -0.4e6 | gone, 0.03e6 |
+| slanted, rims 0.9 zone, closed | 7705e6 | 0.01e6 | built, 2.0e6 | gone, 0.14e6 |
+| slanted, rims 1.5 zone, open | 5458e6 | noise (-0.2e6) | built, 1.86e6 | built, 1.85e6 |
+| slanted, rims 1.5 zone, closed | 7411e6 | noise (-0.5e6) | built, 1.71e6 | built, 1.70e6 |
+| wedge, 1.2 zone along generator, open | 4369e6 (knife at 0.6/0.8, not 45 degrees: the pin's transform takes no inexact rotation) | 0.02e6 | refused `WallTooThin`, 0.01e6 | gone, 0.007e6 |
+| wedge, 1.2 zone along generator, closed | 7086e6 | 0.01e6 | built, 1.35e6 | gone, 0.03e6 |
+
+The fix adds one closed-form distance per band decision (a few dot products); built cases cost
+as before, the newly gone ones less (nothing is written). Retries: none. Slow-downs: none
+(measured above). Sampled: none (closed forms, decided exactly from the moved planes up to
+rounding). Pin-shape: none. Solidcore bugs: none (the pin refuses every case here, a capability
+gap, not a wrong result).

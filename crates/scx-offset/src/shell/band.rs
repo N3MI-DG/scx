@@ -22,9 +22,11 @@
 //! direct writer then copies it in, each copy the offset of the rod's entity of its id, an
 //! open end gaining the cavity's rim as its hole, as for any cavity the offset builds.
 //!
-//! Written only where each end is bounded by one closed edge and the moved ends stay at least
-//! the zone apart along every generator of the cavity's cylinder (otherwise its rims would
-//! come within the zone of each other); elsewhere the wall is refused naming the room, as
+//! Written only where each end is bounded by one closed edge and the rims stand at least the
+//! zone apart ([`apart`]: the least gap along a generator times the lesser `|n . z|` of the
+//! ends, not the gap along the generator alone, which overstates it beside a slanted end);
+//! a band cavity whose rims stand closer is thinner than the zone between its ends and gone
+//! ([`cavity_gone`](super::cavity_gone)); elsewhere the wall is refused naming the room, as
 //! before. A rim in several edges is not written: two half-circles of a diameter under
 //! `sqrt 2` zones lie within the zone of each other both ways (the check reads them as one
 //! edge held twice), so the cavity's wall would have to be one face, not the rod's faces.
@@ -67,7 +69,10 @@ pub(super) fn built(
 /// cavity's rim on it as a hole: the direct writer's inward arm. Not gated: no two faces
 /// pass through each other by construction (the cavity lies `w` inside every closed face and
 /// its rim `r - c` inside an open face's), and the gate's planar read of a loop the zone
-/// across, as the Boolean's, takes it for a point (`TopologyChanges`).
+/// across, as the Boolean's, takes it for a point (`TopologyChanges`). The full check finds
+/// nothing on what is written; where the rims stand under two zones apart (the intersection
+/// tolerance) it may leave the pair of them on the cavity's wall undecided at its precision
+/// (one `LoopsCross`, row PF3867), from two zones on it decides them apart.
 fn write(
     body: &Brep,
     cavity: &Brep,
@@ -105,48 +110,18 @@ fn cavity(
     let o = c.frame().origin();
     let z = c.frame().z().as_vec();
     let cr = c.radius().mm() - w;
-    let mut ends: BTreeMap<FaceId, End> = BTreeMap::new();
-    for g in body.faces().filter(|g| !walls.contains(&g.id())) {
-        let Surface::Plane(pl) = g.surface() else {
-            return None;
-        };
-        let solid = |side| g.shell(side).region().is_solid();
-        let up = pl.frame().z().as_vec();
-        let n = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
-            (false, true) => up,
-            (true, false) => -up,
-            _ => return None,
-        };
-        let fr = pl.frame();
-        let moved = if opened.contains(&g.id()) {
-            *fr
-        } else {
-            Frame::from_axes(fr.origin() - n * w, fr.x().as_vec(), up).ok()?
-        };
-        // one closed edge round the end
-        if !matches!(g.record().loops.as_slice(), [l] if l.uses.len() == 1) {
-            return None;
-        }
-        ends.insert(g.id(), End { n, moved });
+    let ends = end_planes(body, walls, opened, w)?;
+    // one closed edge round each end
+    let one_edge = |g: &FaceId| {
+        body.face(*g)
+            .is_some_and(|g| matches!(g.record().loops.as_slice(), [l] if l.uses.len() == 1))
+    };
+    if !ends.keys().all(one_edge) {
+        return None;
     }
-    // One end each way along the axis.
-    let [a, b] = <[End; 2]>::try_from(ends.values().copied().collect::<Vec<_>>()).ok()?;
-    let (top, bottom) = match (a.n.dot(z) > 0.0, b.n.dot(z) > 0.0) {
-        (true, false) => (a, b),
-        (false, true) => (b, a),
-        _ => return None,
-    };
-    // Along the generator at the radial direction `e` an end stands at the height
-    // `(n . (O - o) - c n . e) / (n . z)`; the gap between the ends is least where `e` runs
-    // along the difference of their slopes.
-    let rise = |end: End| {
-        let nz = end.n.dot(z);
-        let tilt = (end.n - z * nz) * (1.0 / nz);
-        (end.n.dot(end.moved.origin() - o) / nz, tilt)
-    };
-    let ((h_top, s_top), (h_bot, s_bot)) = (rise(top), rise(bottom));
-    let gap = h_top - h_bot - cr * (s_top - s_bot).length();
-    if gap.is_nan() || gap < zone {
+    // the rims at least the zone apart ([`cavity_gone`](super::cavity_gone) reads a cavity
+    // whose rims stand closer as gone)
+    if !apart(&ends, c, cr).is_some_and(|d| d >= zone) {
         return None;
     }
     // Each vertex where its generator, `cr` from the axis, meets its end's moved plane.
@@ -237,6 +212,83 @@ fn cavity(
         rec.loops = records;
     }
     draft.finish(cx.doc).ok().map(|(b, _)| b)
+}
+
+/// The rod's end planes (every face of `body` not in `walls`), each with its outward normal
+/// and its plane moved in by the wall `w` (unmoved where open); `None` where one is not a
+/// plane solid on exactly one side.
+fn end_planes(
+    body: &Brep,
+    walls: &[FaceId],
+    opened: &BTreeSet<FaceId>,
+    w: f64,
+) -> Option<BTreeMap<FaceId, End>> {
+    let mut ends = BTreeMap::new();
+    for g in body.faces().filter(|g| !walls.contains(&g.id())) {
+        let Surface::Plane(pl) = g.surface() else {
+            return None;
+        };
+        let solid = |side| g.shell(side).region().is_solid();
+        let up = pl.frame().z().as_vec();
+        let n = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+            (false, true) => up,
+            (true, false) => -up,
+            _ => return None,
+        };
+        let fr = pl.frame();
+        let moved = if opened.contains(&g.id()) {
+            *fr
+        } else {
+            Frame::from_axes(fr.origin() - n * w, fr.x().as_vec(), up).ok()?
+        };
+        ends.insert(g.id(), End { n, moved });
+    }
+    Some(ends)
+}
+
+/// How far apart the rims of the cavity of radius `cr` about `c`'s axis stand, at least, on
+/// the rod's moved end planes `ends` (one each way along the axis, else `None`): the least gap
+/// along a generator of the cavity's cylinder times the lesser `|n . z|` of the two planes.
+/// Along the generator at the radial direction `e` an end stands at the height
+/// `(n . (O - o) - cr n . e) / (n . z)`, so the gap `g(e)` between the ends is least where `e`
+/// runs along the difference of their slopes. A rim's point on that generator lies `g(e)
+/// |n . z|` from the other end's plane (the generator meets that plane at the other rim's
+/// point, `g(e)` away along `z`), which holds the other rim: so the rims stand at least the
+/// least gap times the lesser `|n . z|` apart, the true distance where the planes are
+/// parallel (shell-cavity-review-1 F1: the gap along a generator alone overstates it beside a
+/// slanted end). Negative where the moved planes cross inside the cylinder.
+fn apart(ends: &BTreeMap<FaceId, End>, c: &Cylinder, cr: f64) -> Option<f64> {
+    let o = c.frame().origin();
+    let z = c.frame().z().as_vec();
+    let [a, b] = <[End; 2]>::try_from(ends.values().copied().collect::<Vec<_>>()).ok()?;
+    let (top, bottom) = match (a.n.dot(z) > 0.0, b.n.dot(z) > 0.0) {
+        (true, false) => (a, b),
+        (false, true) => (b, a),
+        _ => return None,
+    };
+    let rise = |end: End| {
+        let nz = end.n.dot(z);
+        let tilt = (end.n - z * nz) * (1.0 / nz);
+        (end.n.dot(end.moved.origin() - o) / nz, tilt)
+    };
+    let ((h_top, s_top), (h_bot, s_bot)) = (rise(top), rise(bottom));
+    let gap = h_top - h_bot - cr * (s_top - s_bot).length();
+    let d = gap * top.n.dot(z).abs().min(bottom.n.dot(z).abs());
+    (!d.is_nan()).then_some(d)
+}
+
+/// [`apart`] for the cavity of the rod `body` (its wall faces `walls` on `c`) shelled by the
+/// wall `w`: how far apart its rims stand at least, read by
+/// [`cavity_gone`](super::cavity_gone) to tell a band cavity that stays from one thinner than
+/// the zone between its ends.
+pub(super) fn rims_apart(
+    body: &Brep,
+    walls: &[FaceId],
+    c: &Cylinder,
+    opened: &BTreeSet<FaceId>,
+    w: f64,
+) -> Option<f64> {
+    apart(&end_planes(body, walls, opened, w)?, c, c.radius().mm() - w)
 }
 
 /// The rim of the cavity on `end`'s moved plane, once round from `q0`: the plane's section of the cylinder of radius `cr` about the axis `o`, `z`, a

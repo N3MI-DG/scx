@@ -1238,14 +1238,21 @@ pub(crate) fn decided(
 /// convex reach's thickness is (`crate::reach`), not exact on the given floats as the radial
 /// test is.
 ///
-/// **Band.** A diameter from the zone to the intersection tolerance (two zones) with a length
-/// of at least the zone along the axis ([`axial_length`]; without it no cavity stays,
-/// shell-review-3 F1, and the general route answers) stays but is not built: no face of it
-/// stands clear of its axis by the tolerance the Boolean separates surfaces by, which then
-/// keeps or drops it by the rounding of its points (measured: radius 1 at the origin dropped
-/// it silently from half a zone to one, radius 0.3 at (1000, -700, 300) built it at one; the
-/// closed and rounded routes refused `NoSolid` and `TopologyChanges`). Refused naming the room,
-/// [`RodCavity::Room`] (row PF3289, shell-room-4).
+/// **Band.** A diameter from the zone to the intersection tolerance (two zones) stays, but no
+/// face of it stands clear of its axis by the tolerance the Boolean separates surfaces by,
+/// which then keeps or drops it by the rounding of its points (measured: radius 1 at the
+/// origin dropped it silently from half a zone to one, radius 0.3 at (1000, -700, 300) built
+/// it at one; the closed and rounded routes refused `NoSolid` and `TopologyChanges`). So it is
+/// decided here from the moved end planes ([`band::rims_apart`]): where its rims stand at
+/// least the zone apart it is [`RodCavity::Band`], written in closed form ([`band`], row
+/// PF3398) or else refused naming the room; where they stand closer the cavity is thinner
+/// than the zone between its ends, gone as a square disc's under the zone is
+/// ([`RodCavity::Flat`], shell-cavity-review-1 F1). The rims' distance is the least gap along
+/// a generator times the lesser `|n . z|` of the ends, not the gap along the generator or the
+/// axis, which overstates it beside a slanted end. Where the moved ends cross inside the
+/// cavity's cylinder the band is refused where its length along the axis ([`axial_length`])
+/// is at least the zone, and otherwise (no cavity stays, shell-review-3 F1) the general route
+/// answers.
 ///
 /// **Ball certificate** (PF3417). Every face on one sphere of radius `r` (equal radii and one
 /// centre, exactly), holding the material inside, none open: the body is the ball, and the
@@ -1335,18 +1342,28 @@ pub(crate) fn cavity_gone(
     {
         return Some(RodCavity::Flat);
     }
-    // up to the intersection tolerance it stays but is not built, where it stays along the
-    // axis too (shell-review-3 F1: where the moved end planes leave the axis a length under
-    // the zone no cavity stays, and the general route answers)
-    if left <= 0.5 * xsect
-        && axial_length(body, &walls, &c, opened, t).is_some_and(|len| len >= zone)
-    {
-        return Some(RodCavity::Band {
-            face,
-            at: ends.map_or(r, |(_, meet)| r.min(meet)),
-        });
+    // up to the intersection tolerance: written in closed form where its rims stand at least
+    // the zone apart (shell-cavity-review-1 F1: the true distance, not the gap along a
+    // generator); gone where they stand closer, the cavity thinner than the zone between its
+    // ends as a square disc's under the zone is (`Flat`, the 12-12 sub-resolution ruling)
+    if left > 0.5 * xsect {
+        return None;
     }
-    None
+    let band = RodCavity::Band {
+        face,
+        at: ends.map_or(r, |(_, meet)| r.min(meet)),
+    };
+    match band::rims_apart(body, &walls, &c, opened, w) {
+        Some(d) if d >= zone => Some(band),
+        Some(d) if d >= 0.0 => Some(RodCavity::Flat),
+        // the moved ends cross inside the cavity's cylinder, or no single end each way: it
+        // stays where it stays along the axis (shell-review-3 F1: where the moved end planes
+        // leave the axis a length under the zone no cavity stays, and the general route
+        // answers), and is refused naming the room
+        _ => axial_length(body, &walls, &c, opened, t)
+            .is_some_and(|len| len >= zone)
+            .then_some(band),
+    }
 }
 
 /// The faces of `body` on one cylinder (the first's), holding its material inside, none of them
@@ -1661,7 +1678,8 @@ fn ends(
 /// axis itself: the cavity lies within `r - |t|` (at most the intersection tolerance) of it, so
 /// a slanted end moves the length by at most that times its slope; and in floats, so the length
 /// is within rounding of the exact one. Used only to decide whether a cavity stays along the
-/// axis ([`cavity_gone`]'s `Unbuilt` arm, shell-review-3 F1), not as a certificate.
+/// axis where its moved ends cross inside its cylinder ([`cavity_gone`]'s band, shell-review-3 F1),
+/// not as a certificate.
 fn axial_length(
     body: &Brep,
     walls: &[FaceId],
@@ -1711,7 +1729,9 @@ pub(crate) enum RodCavity {
     Gone(FaceId),
     /// Gone as where the offset finds the walls meeting, the solid region named where no face
     /// is open (rows PF3129, PF3418): a rod with square ends whose end walls just meet (the
-    /// cavity a disc thinner than the zone), or a ball's cavity under the zone across (PF3417).
+    /// cavity a disc thinner than the zone), a band cavity whose rims stand under the zone
+    /// apart (PF3398, the slanted counterpart), or a ball's cavity under the zone across
+    /// (PF3417).
     Flat,
     /// Refused naming the room ([`room`]) of the wall `at` which a rod's cavity vanishes (mm):
     /// a cavity from the zone to two zones across, which stays but is not built (`at` the
