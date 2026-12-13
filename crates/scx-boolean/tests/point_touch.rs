@@ -955,7 +955,7 @@ fn a_shared_vertexs_record_does_not_hide_a_touch_away_from_it() {
             f.bounding_box()
                 .is_some_and(|bx| bx.min().x > 4.0 && bx.max().x < 16.0)
         })
-        .map(|f| f.id())
+        .map(scx_brep::Face::id)
         .collect();
     assert!(
         body.faces()
@@ -966,7 +966,7 @@ fn a_shared_vertexs_record_does_not_hide_a_touch_away_from_it() {
     let edges: BTreeSet<_> = body
         .edges()
         .filter(|e| e.fins().all(|fin| faces.contains(&fin.face)))
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect();
     let shared = body
         .vertices()
