@@ -1941,7 +1941,7 @@ fn an_oblique_profile_is_carried_along_a_coil_seam() {
 /// PF2693: an oblique profile whose walls would not cross its plane one way is refused as
 /// the exact sweep refuses one (`LawFault::Crossing`): the coil's radial plane holds the
 /// helix's tangent (the spans' to rounding), so the bend carries its points back across it. A plane holding a straight
-/// span's tangent is `Refusal::Placement`, as before; laws still need a square profile.
+/// span's tangent is `Refusal::Placement`, as before.
 #[test]
 fn an_oblique_profile_that_would_fold_is_refused() {
     let path = coil_seam();
@@ -1982,14 +1982,19 @@ fn an_oblique_profile_that_would_fold_is_refused() {
         twist: 1.0,
         ..Shape::PLAIN
     };
-    let e = sweep(&circle(0.5), &leaning, &path, twisted).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            PathSweepCause::Make(MakeError::Refused(Refusal::Placement { .. }))
-        ),
-        "{e:?}"
+    // PF3565: a twist turns the leaning circle about the start's tangent, through its
+    // centre, as the pin's `controlled_stations` does: each section turns about the path in
+    // its own plane's lean, so the volume is the plain sweep's (no longer `Placement`).
+    let (plain, ..) = sweep(&circle(0.5), &leaning, &path, Shape::PLAIN).unwrap();
+    let (body, basis, _) = sweep(&circle(0.5), &leaning, &path, twisted).unwrap();
+    solid(&body);
+    assert_eq!(
+        basis,
+        Some(Basis::Sampled {
+            owed: Owed::PathSkin
+        })
     );
+    near(volume(&body), volume(&plain), 1e-6, "twisted leaning");
 }
 
 /// PF2805 on the skin route: cs-review-1's back-loop as Bezier spans (up 10, round a half

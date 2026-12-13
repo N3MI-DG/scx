@@ -610,7 +610,28 @@ fn swept(
     // closed path take the skin below (PF1275), decided up front; but a region translated
     // round corners, run by run on the exact walls (PF1961 pinched, PF1973 any region).
     // A chain likewise takes `sweep_open`'s walls (KC-18 items 1, 2 and 4).
-    let exact = match (free, profile) {
+    // A profile tilted from the path's start, turned or sized by a twist or an end scale
+    // (PF3565), takes the skin below, decided up front: the pin's `controlled_stations`
+    // carries it from where it lies, turning and sizing it about the start's tangent, and the
+    // exact walls carry only a plain profile tilted (PF1046). One square to the start but
+    // facing back stays on the exact walls, which take it as facing on; with no twist or
+    // scale the route is as before.
+    let tilted_laws = match frame {
+        PathFrame::Shaped(shape) => {
+            let start = segs.first().and_then(PathSeg::tangents).map(|(t, _)| t);
+            (shape.twist != 0.0 || shape.end_scale != 1.0)
+                && !matches!(shape.orientation, scx_make::Orientation::Parallel { .. })
+                && start.and_then(Vec3::normalized).is_some_and(|t| {
+                    let n = plane.z().as_vec();
+                    let facing = if n.dot(t.as_vec()) < 0.0 { -n } else { n };
+                    // a plane holding the tangent is refused on the exact walls by name
+                    (facing - t.as_vec()).length() > G1_TANGENTS
+                        && n.dot(t.as_vec()).abs() > gamma(8)
+                })
+        }
+        PathFrame::Railed { .. } => false,
+    };
+    let exact = match (free || tilted_laws, profile) {
         (false, Carried::Region(region)) => {
             let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
             scx_make::has_region_walls(&p, frame, res).then_some(p)
@@ -1505,23 +1526,33 @@ impl<'a> Walk<'a> {
             && matches!(laws, Laws::Shaped(shape) if **shape == Shape::PLAIN)
             && !self.closed
             && self.corners.is_empty();
-        // A profile not square to the path by guide rails or kept upright to a direction, with
-        // no twist or end scale (PF3091: SolidCraft's square and circle drawn flat at a dense
-        // polyline's start, half a step off its first line), is carried from where it lies,
-        // as the pin's `controlled_stations` and `railed_stations` place it: every station's
-        // map, taken from the start's frame to its own, moves the profile as drawn. Its
-        // plane must cross the path (the pin's `crossing_check`, refused as a plain one's
-        // is, `|n . t0|` past its rounding). A twist or end scale is not ported tilted: the
-        // pin turns and sizes about the start's tangent, these laws about the plane's normal.
+        // A profile not square to the path by guide rails, kept upright to a direction, or
+        // turned or sized by a twist or an end scale (PF3091: SolidCraft's square and circle
+        // drawn flat at a dense polyline's start, half a step off its first line; PF3565) is
+        // carried from where it lies, as the pin's `controlled_stations` and
+        // `railed_stations` place it: every station's map, taken from the start's frame to
+        // its own, moves the profile as drawn, the twist turning and the scale sizing it about
+        // the start's tangent (`scx_make::placement_at`). Its plane must cross the path (the
+        // pin's `crossing_check`, refused as a plain one's is, `|n . t0|` past its rounding).
+        // A twist and an end scale together through corners stay refused tilted: the skin
+        // there fails Full for a square profile too (PF3672), and a tilted one is not built
+        // with the same findings.
         let lawful_tilt = tilt > G1_TANGENTS
             && plane.z().dot(*t0).abs() > gamma(8)
             && match laws {
                 Laws::Railed { .. } => true,
-                Laws::Shaped(shape) => {
-                    matches!(shape.orientation, scx_make::Orientation::Direction { .. })
-                        && shape.twist == 0.0
-                        && shape.end_scale == 1.0
+                Laws::Shaped(shape)
+                    if shape.twist != 0.0 && shape.end_scale != 1.0 && !self.corners.is_empty() =>
+                {
+                    false
                 }
+                Laws::Shaped(shape) => match shape.orientation {
+                    scx_make::Orientation::Direction { .. } => true,
+                    scx_make::Orientation::Perpendicular => {
+                        shape.twist != 0.0 || shape.end_scale != 1.0
+                    }
+                    _ => false,
+                },
             };
         if !(offset <= zone && (!square || oblique || lawful_tilt || tilt <= G1_TANGENTS)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }).into());

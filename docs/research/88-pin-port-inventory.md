@@ -102017,3 +102017,62 @@ solidcore bugs: none.
 - retries: none. slow-downs: +5% on segment 300 `R[-2.5, 2.5]` (a planar union of two outlines), others faster;
   fix round +0.002% on built rows (two reaches per short lead), refused rows cheaper.
   sampled: none. pin-shape: none. solidcore bugs: `arc-corner-box-cut-short` (existing; the far-end case added).
+
+## place-tilt port slice 3 as built (PF3565)
+
+- **Twist and end scale act about the start's tangent, `scx_make::sweep::law`.** SolidCraft's
+  `controlled_stations` (solidcraft#12337) turns a profile about the path's start tangent
+  `t0` and sizes only the part square to `t0`, whatever plane the profile was drawn in. scx
+  did both about the plane's normal, so a tilted profile under a twist or an end scale was
+  refused `Placement`. The law now takes `t0` as its axis when the profile is tilted past
+  `G1_TANGENTS` and a twist or a scale acts. A square profile, or one with neither law, reads
+  as before, bit for bit. A parallel profile keeps its normal, because its plane does not
+  turn with the path. Open question: the pin also twists a parallel profile about `t0`, and
+  scx keeps its normal there.
+- **Tilted laws take the skin, `scx_paths` `swept` and `Walk::stations`.** A tilted profile
+  (not facing back, its plane crossing the path past `gamma(8)`) under a twist or an end
+  scale takes the skin, decided up front. `lawful_tilt` now admits `Perpendicular` with a
+  twist or scale, and `Direction` with any twist. The exact walls (`along`) carry only a
+  plain profile tilted. Both laws together through corners stay refused `Placement` tilted:
+  the skin there already fails Full `FacesCross` for a square profile on main (PF3672).
+- **Still refused `Placement` as on main: a profile by laws square to the start but facing
+  back along it on the procedural walls.** Taken as facing on, it builds, but up a line into
+  an arc it fails Full CurveShape Kink at the joint, as main's facing-on build already does
+  (PF3673). So it is left refused. Up a line with a twist only it was already built by the
+  screw route, unchanged.
+
+Truth. A square of side 6 tilted by `a` about x, swept 40 up z with an end scale `e`, maps
+`(u, v, s)` to `(k x, k y, z + s)` with `k = 1 + (e - 1) s / 40`. Its Jacobian is
+`k^2 cos(a)` plus a term odd in `v`. A twist adds a term odd in the centroid's offset, which
+is zero here. So `V = 36 cos(a) 40 (e^2 + e + 1) / 3`. The probe meets it to 2.3e-10 with a
+twist (the skin) and 4e-16 without one (exact). The sections' top stays at
+`40 + 3 |sin a|`, since the scale leaves the part along the axis. The leaning circle of the
+coil-seam test, twisted, sweeps the plain sweep's volume.
+
+Tests: `sc_b16_sweep::a_tilted_profile_turns_and_grows_about_the_path_s_start` (new) and
+`path_sweep::an_oblique_profile_that_would_fold_is_refused`. Its last case, the twisted
+leaning circle, was asserted refused `Placement` (the gap this row closes). It now asserts a
+valid solid of the plain sweep's volume, changed on purpose. Removed: none.
+
+Census (scx-make and scx-paths tests plus the probe, 132 cases; main 58345a8171 against both
+slices on 69a3307b88): probe 93 same, 37 refused->built Full-clean, 2 built-unclean->refused
+(slice 1's `chain_yz_*_poly`, PF3579); 0 built->built changed, 0 clean->unclean, 0
+refused->built with Full findings. The refused->built ones are tilted laws on lines, arcs and polylines, facing back
+tilted on polylines, and SolidCraft's flat-drawn squares under a twist or scale
+(`face_fwd_perp_tw_poly`, `_sc_poly`). The probe's twist-and-scale polylines (`tilt*_twsc_qpoly`)
+and facing-back bends stay refused as on main. Test diffs outside these rows are main's
+(tests new since 58345a8171, and the closed-spline skins' signed zeros from PF3568).
+
+Cost (instructions:u as above; main 58345a8171 vs this slice):
+
+| case | main | slice |
+| --- | --- | --- |
+| square tilted 0.3, quarter twist, end scale 2, 40 up z | refused Placement, 0.22M | built (skin), 6 faces, 17.64M |
+| the same square drawn square to z | built (exact), 411.29M | built (exact), 411.29M |
+
+The pin has no op for shape laws: they are SolidCraft's app-side `controlled_stations`, not
+`solidcore_ops`, so there is no pin number. No case that built before takes a different path,
+and the added work is one tilt test per law placement.
+
+retries: none. slow-downs: none. sampled: the tilted-law skin is under the existing
+`Owed::PathSkin`. pin-shape: none. solidcore bugs: none.

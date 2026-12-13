@@ -549,6 +549,114 @@ fn direction_orientation_follows_the_vector_drawn_flat() {
     upright_square(&xy(), FRAC_PI_2 / 120.0);
 }
 
+/// A twist and an end scale act about the path where it leaves the profile, whatever plane
+/// the profile is drawn in (PF3565, SolidCraft's `controlled_stations`, solidcraft#12337): a
+/// 6 x 6 square tilted `tilt` about x off square to the z axis, swept 40 up it with a quarter
+/// turn and an end scale of 2, turns and grows about the axis. The map from the square's
+/// `(u, v)` and the height `s` is `(k x, k y, z + s)`, `k = 1 + s / 40`, whose Jacobian is
+/// `k^2 cos(tilt)` plus a term odd in `v` (the twist adds one odd in the centroid's offset,
+/// here zero), so the volume is `36 cos(tilt) 40 (e^2 + e + 1) / 3` with `e = 2`. These
+/// refused `Placement` before and take the skin, Sampled (`Owed::PathSkin`), held to the
+/// application's bound. Still refused, as before: the square drawn facing back down the
+/// axis (flat on the plane `-z`) under both laws, or twisted up a line into a bend (PF3673),
+/// and a tilted one twisted and scaled through a polyline's corners (PF3672).
+#[test]
+fn a_tilted_profile_turns_and_grows_about_the_path_s_start() {
+    let laws = shaped(Orientation::Perpendicular, FRAC_PI_2, 2.0);
+    let grown = 40.0 * (4.0 + 2.0 + 1.0) / 3.0;
+    for tilt in [0.3f64, -0.6] {
+        let plane = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, -tilt.sin(), tilt.cos()),
+            Vec3::X,
+        )
+        .unwrap();
+        let b = solid_by(&square(3.0), &plane, &up(40.0), &laws).unwrap();
+        checked(&b, scx_check::Class::Solid);
+        near(
+            measure(&b).volume,
+            36.0 * tilt.cos() * grown,
+            2e-3,
+            "tilted volume",
+        );
+        let (_, hi) = edge_box(&b);
+        // the top section grows square to the axis only: its rise along it is kept
+        near(hi.z, 40.0 + 3.0 * tilt.sin().abs(), 2e-3, "top");
+    }
+    // the square facing back, twisted and scaled on the procedural walls: still refused, as
+    // the walls' line-arc joint fails Full when they take it (PF3673)
+    let back = Frame::new(Point3::ORIGIN, -Vec3::Z, Vec3::X).unwrap();
+    let e = solid_by(&square(3.0), &back, &up(40.0), &laws).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(MakeError::Refused(Refusal::Placement { .. }))
+        ),
+        "{e:?}"
+    );
+    // facing back up a line into a bend, twisted: still refused (PF3673)
+    let bend = segs(vec![
+        PathSeg::Line {
+            a: Point3::ORIGIN,
+            b: p3(0.0, 0.0, 10.0),
+        },
+        PathSeg::Arc {
+            a: p3(0.0, 0.0, 10.0),
+            centre: p3(10.0, 0.0, 10.0),
+            axis: Vec3::Y,
+            angle: FRAC_PI_2,
+        },
+    ]);
+    let twisted = shaped(Orientation::Perpendicular, FRAC_PI_2, 1.0);
+    let e = solid_by(&square(3.0), &back, &bend, &twisted).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(MakeError::Refused(Refusal::Placement { .. }))
+        ),
+        "{e:?}"
+    );
+    // a twist and an end scale together through a polyline's corners, tilted: refused, as
+    // the skin there fails Full for the square profile too (PF3672)
+    let tilted = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -0.3f64.sin(), 0.3f64.cos()),
+        Vec3::X,
+    )
+    .unwrap();
+    let e = solid_by(&square(3.0), &tilted, &polyline(arc_xz(FRAC_PI_2)), &laws).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            PathSweepCause::Make(MakeError::Refused(Refusal::Placement { .. }))
+        ),
+        "{e:?}"
+    );
+    // a direction kept upright, twisted, as drawn tilted
+    let upright = shaped(
+        Orientation::Direction {
+            along: unit(Vec3::Y),
+            least_sine: 1e-3,
+        },
+        FRAC_PI_4,
+        1.0,
+    );
+    let plane = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -0.3f64.sin(), 0.3f64.cos()),
+        Vec3::X,
+    )
+    .unwrap();
+    let b = solid_by(&square(3.0), &plane, &up(40.0), &upright).unwrap();
+    checked(&b, scx_check::Class::Solid);
+    near(
+        measure(&b).volume,
+        36.0 * 0.3f64.cos() * 40.0,
+        2e-3,
+        "upright twisted volume",
+    );
+}
+
 /// The polyline z axis from 0 to 40 (the rails tests' `up`).
 fn up_points() -> PointPath {
     polyline(vec![Point3::ORIGIN, p3(0.0, 0.0, 40.0)])
