@@ -106443,6 +106443,81 @@ span jets.
   up exactly where the whole hull fails it), `spread_reads_every_index_once_ends_first`.
 - sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF3269/PF3270 thin-lens-1 as built (12-06)
+
+A pin (radius 0.07, height 0.14) hanging under a block's bottom face, its cap's centre at
+height `d`, its axis tilted `t`, intersected with the block (`thin_intersect.rs`,
+`hanging_pin`).
+
+- **PF3269.** At `d` 3e-6, `t` 1e-4 the rim's highest point is 9.99999998833e-6 into the
+  block, a hair under the resolution. Block first was refused `loop_sense`; pin first was
+  refused `imprint_trace`. The rim lies whole within the coincidence of the block's face. The
+  wall's section with that face is an ellipse; at the rim's top sample it stands
+  1.0000000038e-5 from the rim along the leaning wall, just past the reach. So the section
+  judge kept a closed section 7e-10 beside the rim's lying piece on the face.
+  - Fix, `faceface::ruled_to_rim`. A section sample that `place` puts inside a cylinder's or a
+    cone's face, against a plane, is on the face's rim where four things hold: the rim edge
+    lies whole within the plane's coincidence (its exact heights, `guard::plane_heights`); the
+    sample's foot on the wall and its foot on the rim lie on one ruling (within rounding); and
+    both stand within the reach of the plane. The wall's height over the plane is affine along
+    a ruling, so the stretch between them lies within the coincidence too.
+  - Without the whole-rim condition it also caught a frustum's rim dipping 1e-6 under a top
+    (PF3458, `point_touch`). There the section parts from the rim at the dip's crossings, and
+    the union came out as two solids.
+  - Now `d` 2.9e-6 and 3e-6 are gone in both orders, named and recorded (bound 3.92e-7 against
+    the lens's 5.2e-8). `d` 3.1e-6 builds the same body in both orders, as before. That body is the part past the
+    resolution (3 faces, 1.58e-10), and the rest is recorded as removed (bound 1.95e-7 against
+    the lump's 5.33e-8).
+  - Open, not this row: other lumps past the resolution also keep only a small part and
+    record the rest (`t` 1e-4 `d` 3.1e-6 to 6e-6; 1.4e-4, 1e-6 to 7e-6; 2e-4, 4e-6 to 6e-6).
+    Each record's bound covers the missing volume.
+- **PF3270.** A new module, `lump::remove_thin`, runs in `build::selected` after the sampled
+  record and before `finish`, on non-cellular builds.
+  - What it reads: a solid region whose every face has void on its other side, whose shells
+    hold no wire or lone vertex, and whose void-side shells hold only its own faces.
+  - The proof: every face of the region lies within a slab thinner than the resolution over
+    the plane of one of its planar faces. The heights are read exactly on the boundary
+    (`guard::piece_heights_over`): lines' ends and circle and ellipse arcs' extremes. A plane's
+    height is affine on a plane, and along each ruling of a cylinder or a cone. So nothing is
+    sampled and no tolerance is raised. Each try stops at the first face past the zone.
+  - When proved, the region is removed with its faces, the edges and vertices only it uses,
+    and its shells. Each face is named `FeatureRemoved { Opened }`. The removal is recorded as
+    `Removed { Opened, area, area x zone }`, where `area` is half the sum of the faces' uv-box
+    area bounds.
+  - Case: `d` -8e-6, `t` 2e-4 (rim 6e-6 in) was built as a 2-face lump of 5.93e-9. It is now
+    gone in both orders (bound 3.45e-8). `d` -2e-6 (rim 1.2e-5 in) is kept at its closed
+    form, in both orders.
+  - A lump of other surfaces, or one at or past the resolution, is kept (clause (e)).
+- **Changed expectation.** `near_touch_tilt::a_cap_over_a_plate_hole_is_no_band_where_the_plate_is_not`,
+  the half-hole case. The lump over the plate is at most 3.2e-6 + 0.035 sin 1e-4 = 6.7e-6
+  deep, under the resolution. It was built clean (1.42127e-8); it is now gone, named and
+  recorded, as the 12-12 ruling asks.
+- **Pin (ba1011fe0d, release probe, one call per process).** Block first, every case above
+  is empty. Pin first, every case is refused `Status(1001)`. The probed cases were `d` 2.9e-6,
+  3e-6 and 3.1e-6 at `t` 1e-4, and `d` -8e-6 and -2e-6 at `t` 2e-4. At 3.1e-6 and -2e-6 the
+  truth is a lump past the resolution, so the pin is wrong there in both orders.
+- **Census.** The scx-boolean test program passes, with the one changed expectation above.
+  The `t_booleans` corpus and pin-test progress and the whole `t_rig` (slow cases skipped)
+  were blessed on the branch: no count file moved.
+- **Cost (instructions:u, test program, debug assertions off, op less a no-op run).** The
+  pin's numbers are from a release probe on the same shapes.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| block 1e-3 into a 10 mm cube, union | 3.094M | 3.130M (+35.6k, +1.2%) | 28.7M |
+| cylinder round 1e-3 into a cube, subtract | 4.018M | 4.053M (+34.4k, +0.9%) | 138.2M |
+| pin 1e-2 into the block, union | 2.555M | 2.594M (+39.0k, +1.5%) | 173.2M |
+| pin 1e-2 into the block, subtract | 2.553M | 2.593M (+39.4k, +1.5%) | 171.1M |
+| PF3269 block first | 2.935M refused | 3.188M gone | 61.5M empty |
+| PF3269 pin first | 2.293M refused | 5.027M gone | 456.4M, 1001 |
+| PF3270 block first | 13.35M built (wrong) | 13.17M gone | 29.0M empty |
+
+  The lump check's work on an ordinary Boolean is about 3k instructions per face of the
+  result (11 faces: 35.6k). Per result piece it makes one pass over the shells and faces.
+  Then, for each planar face tried as the slab's plane, it reads the faces' boundary heights
+  until the first face past the zone; at a block's side faces that is the second face.
+- sampled: none. retries: none. slow-downs: the lump pass, `// perf:` in `lump.rs` (+0.9 to
+  1.5% on ordinary Booleans). pin-shape: none.
 ## PF3353, PF3359 and PF3360 as built (12-06, area-shell-cavity-1): sub-resolution shell cavities
 
 The owner's 12-12 ruling (thinner than the resolution is gone with a warning, never refused) for
@@ -106794,3 +106869,58 @@ Retries: none. Slow-downs: none (a clone of the ridge's vertex list per wall top
   alone (pin_tests_booleans, booleans, booleans_corpus, rig_corpus, fillets, fillets_corpus, blend_replay)
   all pass: 0 built->refused, 0 clean->unclean. ecf clean; f2, B15 470, threaded_rim 7, rod_into_thread 18
   (1 ignored), near_touch_tilt 20, fusion_arc 3 pass.
+## PF3816 as built (12-13, lattice-1): the sampled lattice's lines divided per direction
+
+3604 under Sample spent 0.785G (the pin 0.041G) meshing face 8, a swept face whose `v` runs a
+quarter round of radius 0.8 into a flat band 0.2 mm wide: its speed along `v` varies tenfold,
+and its `u` iso-lines bend in the band's plane. The sampled lattice laid one even step per
+face, so its columns bent in the plane more than the band's rows were apart and the triangles
+flipped in space (folds, not sag): 7 outer cut rounds and up to 23 centroid rounds, 1878
+triangles on face 8 against the pin's 130.
+
+- `scx_tess::sampled::Reads` (new): the pin's `mesher::uv::divide` / `split` / `limits`, one
+  direction at a time. Each interval is halved, depth first (`DIVIDE_DEPTH` 20, `MAX_LINES`
+  8192, the pin's caps), until along 5 iso-lines across it: chord no longer than the face's
+  side and the edge length; sag at its quarters and middle, as the 3D distance to the chord,
+  within the chord (so a bend in the plane divides as one out of it); at most a quarter turn
+  of the iso-line; and the normal turning no more than the angle where the sag passes the
+  floor. Each point is read once (a halved interval's ends and middle are its parent's) and
+  kept for the lines' lengths; the normal only where the sag passes the floor.
+- `scx_tess::sampled::thin`: the pin's `mesher::grid::thin` (150 000 crossings at most).
+- `Grid::sampled` keeps the lines; `Grid::lattice` lays their inner crossings inside the face,
+  clear of the boundary by `CLEAR` of the least gap beside them, and none in a direction with
+  no inner line (a strip, the boundary's points alone).
+- `scx_tess::chart::Chart` (new): the plane `refine` triangulates in. Proved grids and
+  quadric faces keep their per-axis scale (`Chart::Scaled`, no change); a sampled lattice's is
+  warped through its lines (`Chart::Warped`): each interval as long as its iso-lines' mean
+  chord across it, so the band is thin in the plane as in space and its Delaunay triangles
+  join neighbouring lines. `Placed` and shaping read the same chart.
+- Deviation from the pin: an interval ending on a collapsed side (a pole, every iso-line point
+  within 1e-6 of the chord of one) is not split for its normal turn. The pin reads the normal
+  just inside the pole, which halves the end interval to depth 8 on a round closed to a point
+  (`tests/poles.rs` "both ends"); the pin's structured grid fans those lines into the pole, but
+  scx's triangulation crowds them into slivers it cannot refine (Refinement on face 6). Chord,
+  sag and quarter-turn tests still apply there.
+- Every certified (Prove) bound is as it was: a proved grid has no lines and the chart is its
+  scale. Sample and Defer route through the existing `Owed::SampledDisplayMesh`; no new tag, no
+  new retry.
+
+Cost, display mesh, 71 bodies, instructions:u op-only (run minus a load run), release, one
+host: Sample 2.805G -> 2.236G, Defer 5.529G -> 5.031G, Prove 24.961G -> 24.875G; the pin
+4.104G. 3604: Sample 0.785G -> 0.050G (pin 0.041G), Defer 1.327G -> 0.667G, 2442 -> 608
+triangles under Sample (pin 500). Cheaper too: 017 part-rounds 0.031G -> 0.025G, 012 loft ribs
+0.098G -> 0.083G. Slower under Sample (`// perf:` at the site; the lines are read on every
+sampled face): 4542 fluted wall 0.170G -> 0.231G (pin 0.281G, same mesh), 4431 tapered text
+0.498G -> 0.574G (pin 0.444G), 003 threaded flange 0.145G -> 0.185G (pin 0.300G), 011 pleated
+loft 0.165G -> 0.174G (pin 0.113G). Oracle (`pinched_violations`) totals unchanged (Sample 524,
+Defer 476, Prove 2394); unmeshed faces unchanged (Sample 0, Defer 0, Prove 1).
+
+Tests: `sampled::tests::divide_splits_the_turn_but_not_the_straight_direction`,
+`divide_keeps_quarter_turns_and_its_ends_exactly` (the pin's three `uv.rs` tests),
+`a_flat_bands_lines_follow_its_bend_in_the_plane` (an annulus quarter 0.2 wide, flat: its arc
+divides, its width does not), `thin_keeps_the_ends_and_the_cap`;
+`chart::tests::a_warp_maps_its_lines_to_their_lengths_and_back`. No test removed.
+
+retries: none. slow-downs: 4542, 4431, 003, 011 under Sample, above. sampled: the lines are
+read under `Owed::SampledDisplayMesh` (no new site). pin-shape: none (one reader struct, no
+out-params). solidcore bugs: none new.

@@ -1443,6 +1443,12 @@ fn selected(
     record_bridged(&mut m, doc, &mut warnings, &mut raised, budget, stop)?;
     record_mouth_corners(ops, ff, &mut m, doc, budget, stop)?;
     m.record_sampled();
+    // PF3270: a lump the build kept as faces of its own, proved thinner than the resolution,
+    // is removed whole, named and recorded ([`crate::lump`]); a cellular build keeps its
+    // regions.
+    if !cellular {
+        crate::lump::remove_thin(&mut m.draft, ops.a.resolution().zone().mm(), &mut warnings);
+    }
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this
     // document cannot hold, as a sliver thinner than it is: refused, not a defect. A piece

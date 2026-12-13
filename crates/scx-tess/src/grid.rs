@@ -85,6 +85,7 @@ use scx_num::vector3d::{Point3, sqrt};
 use scx_nurbs_surface::{About, Boundary, Net, NurbsSurface, ParamAxis};
 use scx_surface::{Procedural, Surface};
 
+use crate::chart::{Chart, Warp};
 use crate::curved::{
     CLEAR, Corners, Held, Points, ROW, SIDE, SLACK, enclosing_squared, inside, leans, middle,
 };
@@ -204,6 +205,10 @@ pub(crate) struct Grid {
     /// the pin's one size per face); `None` for a proved grid and a flat net. A cap on the
     /// lattice and the edges' steps only: no triangle is held to it.
     cap: Option<f64>,
+    /// A sampled grid's lattice lines along `u` and along `v`, each direction divided on its
+    /// own by the sag in space ([`crate::sampled::Reads::divide`], the pin's `mesher::uv::divide`):
+    /// its lattice is their crossings ([`Grid::lattice`]). `None` for a proved grid.
+    lines: Option<Box<Laid>>,
     /// While the grid is built ([`Grid::on`]), the reads of a pole's grown boxes, each span
     /// once a row ([`reach`], PF2626); `None` after, but kept by a grid whose cells are
     /// bounded when asked.
@@ -211,6 +216,35 @@ pub(crate) struct Grid {
     /// What a cell not yet bounded is bounded from ([`Cells::OnAsk`]); `None` once every cell
     /// is.
     asked: Option<Box<Asked>>,
+}
+
+/// A sampled lattice's lines ([`crate::sampled::Reads::divide`]) and the plane it is triangulated
+/// in, each axis warped through its lines by their lengths ([`crate::chart::Warp`]).
+#[derive(Clone, Debug)]
+struct Laid {
+    /// The lines along `u` and along `v`, each from the box's edge to its edge.
+    lines: [Vec<f64>; 2],
+    chart: Chart,
+}
+
+impl Laid {
+    /// `lines` read by `reads` (each direction's), the chart warped through them, an
+    /// interval of no length taking the even `scale` there. `None` where a direction's lines
+    /// do not rise (a box of no area).
+    fn of(
+        reads: [&mut crate::sampled::Reads<'_>; 2],
+        lines: [Vec<f64>; 2],
+        scale: (f64, f64),
+    ) -> Option<Self> {
+        let [ru, rv] = reads;
+        let [us, vs] = &lines;
+        let wu = Warp::of(us.clone(), &ru.lengths(us), scale.0)?;
+        let wv = Warp::of(vs.clone(), &rv.lengths(vs), scale.1)?;
+        Some(Self {
+            chart: Chart::Warped(Box::new([wu, wv])),
+            lines,
+        })
+    }
 }
 
 /// When a proved grid's cells are bounded ([`Grid::of`]).
@@ -1437,6 +1471,29 @@ impl Grid {
             r: b.r,
             reached: b.m,
         };
+        let cap = (!flat).then(|| crate::sampled::side_cap(&b, spec, most));
+        // Each direction's lines on its own (the pin's `mesher::uv::divide`), no longer than the
+        // face's side (none on a flat net, as the pin's) or the spec's edge length.
+        let limits = crate::sampled::Lines {
+            chord,
+            longest: cap.unwrap_or(f64::INFINITY).min(
+                spec.edge_length()
+                    .map_or(f64::INFINITY, scx_num::units::Length::mm),
+            ),
+            angle: spec.angle(),
+            floor: spec.angle_floor().map_or(0.0, scx_num::units::Length::mm),
+        };
+        // perf: the lines are read on every sampled face, flat or not, and cost reads even
+        // where the mesh is the old even lattice's: 4542's fluted wall +0.06G, 4431's
+        // tapered text +0.08G, 003's thread +0.04G under Sample (71 bodies: 2.81G -> 2.24G).
+        let mut ru = crate::sampled::Reads::new(surface, ParamAxis::U, (lo.y, hi.y));
+        let mut rv = crate::sampled::Reads::new(surface, ParamAxis::V, (lo.x, hi.x));
+        let mut lines = [
+            ru.divide((lo.x, hi.x), &limits),
+            rv.divide((lo.y, hi.y), &limits),
+        ];
+        let [us_, vs_] = &mut lines;
+        crate::sampled::thin(us_, vs_);
         let mut grid = Self {
             chord,
             zone: spec.resolution().zone().mm(),
@@ -1459,9 +1516,10 @@ impl Grid {
             fine: vec![OnceCell::from(bend)],
             own: None,
             sampled: true,
-            cap: (!flat).then(|| crate::sampled::side_cap(&b, spec, most)),
+            cap,
             reach: Memo::none(),
             asked: None,
+            lines: Laid::of([&mut ru, &mut rv], lines, scale).map(Box::new),
         };
         let widths = [((hi.x - lo.x) * scale.0, (hi.y - lo.y) * scale.1)];
         let aspect = grid.aspect_of(&[bend], &[f64::INFINITY], &widths, 1);
@@ -1596,6 +1654,7 @@ impl Grid {
             cap: None,
             reach: if own { Memo::of(net) } else { Memo::none() },
             asked: None,
+            lines: None,
         };
         // The spans' own bounds, then each span cut so a cell is about `CELL` lattice sides
         // across at that bound, and each cell bounded on its own.
@@ -2228,6 +2287,14 @@ impl Grid {
             .map_or(1.0, |t| t.0)
     }
 
+    /// The plane the face is triangulated in: its mesh frame ([`Grid::mesh`]), or a sampled
+    /// lattice's, warped through its lines.
+    pub(crate) fn chart(&self) -> Chart {
+        self.lines
+            .as_deref()
+            .map_or(Chart::Scaled(self.mesh.0, self.mesh.1), |l| l.chart.clone())
+    }
+
     /// Whether the grid's bounds are sampled ([`Grid::sampled`], a display mesh only): its
     /// triangles' boundary sides are marked for [`crate::sampled::sag`] ([`Corners::rim`]).
     pub(crate) const fn is_sampled(&self) -> bool {
@@ -2709,6 +2776,9 @@ impl Grid {
         s: &mut Points,
         budget: &Budget,
     ) -> Result<(), f64> {
+        if let Some(laid) = self.lines.as_deref() {
+            return Self::crossings(&laid.lines, surface, s, budget);
+        }
         let most = (budget.remaining() as f64).min(MAX_POINTS);
         let (su, sv) = self.mesh;
         let mut count = 0.0;
@@ -2784,6 +2854,72 @@ impl Grid {
                         k += 1.0;
                     }
                     row += 1.0;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A sampled grid's lattice ([`Grid::lattice`]): the inner crossings of its lines
+    /// inside the face, each clear of the boundary by [`CLEAR`] of the
+    /// lines' least gap beside it each way (the pin's grid of `mesher::uv::divide`'s lines).
+    /// A direction with no inner line (a strip narrower than a side across) lays none: the
+    /// face is its boundary's points, refined where the surface leaves them (the pin's strip).
+    ///
+    /// # Errors
+    ///
+    /// As [`Grid::lattice`].
+    fn crossings(
+        [us, vs]: &[Vec<f64>; 2],
+        surface: &Surface,
+        s: &mut Points,
+        budget: &Budget,
+    ) -> Result<(), f64> {
+        let most = (budget.remaining() as f64).min(MAX_POINTS);
+        let inner = |xs: &[f64]| xs.len().saturating_sub(2) as f64;
+        let count = inner(us) * inner(vs);
+        if count.is_nan() || count > most {
+            return Err(count);
+        }
+        let (Some(&v0), Some(&v1)) = (vs.first(), vs.last()) else {
+            return Ok(());
+        };
+        if count == 0.0 {
+            return Ok(());
+        }
+        // The least gap beside each line, for its clearance.
+        let gaps = |xs: &[f64]| -> Vec<f64> {
+            (1..xs.len().saturating_sub(1))
+                .map(|i| match (xs.get(i - 1), xs.get(i), xs.get(i + 1)) {
+                    (Some(a), Some(b), Some(c)) => (b - a).min(c - b),
+                    _ => 0.0,
+                })
+                .collect()
+        };
+        let (gu, gv) = (gaps(us), gaps(vs));
+        let mut near: Vec<[u32; 2]> = Vec::new();
+        for &[a, b] in &s.segments {
+            let (Some(p), Some(q)) = (s.uv.get(a as usize), s.uv.get(b as usize)) else {
+                continue;
+            };
+            if p.y.max(q.y) >= v0 && p.y.min(q.y) <= v1 {
+                near.push([a, b]);
+            }
+        }
+        let mut index = Rows::default();
+        index.build(&s.uv, &near, v0, v1);
+        for (&y, &dv) in vs.iter().skip(1).zip(&gv) {
+            let cv = CLEAR * dv;
+            for (c, yy) in [y - cv, y, y + cv].into_iter().enumerate() {
+                if let Some(buf) = s.cross.get_mut(c) {
+                    buf.clear();
+                }
+                crossings_of(s, index.at(yy), yy, c);
+            }
+            for (&x, &du) in us.iter().skip(1).zip(&gu) {
+                if s.cross.iter().all(|xs| inside(xs, x, CLEAR * du)) {
+                    let uv = Point2::new(x, y);
+                    s.push(uv, surface.point(uv), None, false);
                 }
             }
         }
@@ -4032,6 +4168,7 @@ mod tests {
             cap: None,
             reach: Memo::none(),
             asked: None,
+            lines: None,
         };
         (surface, grid)
     }
