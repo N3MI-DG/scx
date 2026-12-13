@@ -997,3 +997,97 @@ fn a_floor_round_within_the_reach_of_a_leaning_face_builds_both_rounds_alone() {
         assert!((v - w).abs() < 1e-6, "d {d}: {v} != A ∩ B {w}");
     }
 }
+
+/// The 50 x 50 x 20 block less a notch 10 x 10 through its front, x from 20 to 30 (its front
+/// face two pieces, the left one 20 wide, ending at the notch's left wall), its floor front
+/// edge from 0 to 20 rounded at `r` and, at `s`, the upright through `at`, two asks in one call
+/// (row `PF3138`, review fix): the body checked Full-clean.
+fn notched_front_floor_and(r: f64, at: Point3, s: f64) -> Brep {
+    let doc = Document::default();
+    let p = [
+        [0.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 10.0],
+        [30.0, 10.0],
+        [30.0, 0.0],
+        [50.0, 0.0],
+        [50.0, 50.0],
+        [0.0, 50.0],
+    ];
+    let q = |i: usize| scx_num::vector2d::Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
+    let sides = (0..p.len())
+        .map(|i| made::Segment::line(q(i), q(i + 1)))
+        .collect();
+    let region = made::Region::new(sides, vec![], doc.resolution()).unwrap();
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let body = made::extrude(&region, &frame, made::Span::new(mm(0.0), mm(H20)), &doc)
+        .unwrap()
+        .body;
+    let asks = [(Point3::new(10.0, 0.0, 0.0), r), (at, s)].map(|(at, r)| BlendAsk {
+        edges: vec![edge_through(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    });
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(&body, &asks, &mut cx)
+        .unwrap_or_else(|e| panic!("r {r}, {s} at {at:?}: {e:?}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found.list.is_empty(),
+        "r {r}, {s} at {at:?}: {:?}",
+        found.list
+    );
+    out
+}
+
+/// Row `PF3138` (review fix): within the insert's vertex reach of 20 (1e-5 to 2e-5 short) the
+/// floor round leaves the left piece of a notched front a strip that narrow, ending at the
+/// notch's wall, and the upright beside it (the front-left one at 5, or the notch's convex
+/// side edge at 3) a piece as short, tangent at its foot to the floor round's cylinder. The
+/// floor round goes first; the upright's piece is read as taken away and its round alone
+/// carried, as within the zone: both build their single rounds' `A ∩ B` (by scx Boolean, to
+/// 1e-6), Full-clean, continuous with either side, as main's insert built them. The slice
+/// before the fix refused the band (`ThinnerThanResolution` on the upright's region, and
+/// `Corner { End(RunsOut) }`: its rail on the notch wall ran out short of the cylinder).
+#[test]
+fn a_floor_round_within_the_reach_of_a_notched_front_builds_both_rounds_alone() {
+    let left = Point3::new(0.0, 0.0, 10.0);
+    let side = Point3::new(20.0, 0.0, 10.0);
+    for (d, up, by_side) in [
+        (-2.001e-5, 46_251.472_732_735, 46_274.273_004_565),
+        (-2e-5, 46_251.472_731_064, 46_274.273_002_865),
+        (-1.5e-5, 46_251.471_895_357, 46_274.272_152_974),
+        (-1.2e-5, 46_251.471_393_932, 46_274.271_643_040),
+        (-1e-5, 46_251.471_059_649, 46_274.271_303_083),
+    ] {
+        let r = H20 + d;
+        let v = volume_of(&notched_front_floor_and(r, left, 5.0));
+        assert!((v - up).abs() < 1e-6, "R20{d:+e} with 5: {v} != A ∩ B {up}");
+        let v = volume_of(&notched_front_floor_and(r, side, 3.0));
+        assert!(
+            (v - by_side).abs() < 1e-6,
+            "R20{d:+e} with the notch side 3: {v} != A ∩ B {by_side}"
+        );
+    }
+}
+
+/// Row `PF3138` (review): within the insert's vertex reach of 20 the floor round is read off
+/// the front face beside the asked top front edge too (row `PF3185`'s reading): main refused
+/// the band (`BandsCross`); the floor round now goes first and the two build the body one
+/// after the other, continuous with 20 - 1e-6 ([`a_floor_round_as_high_as_the_block_with_the_top_front_round_goes_first`]).
+#[test]
+fn a_floor_round_within_the_reach_of_the_height_with_the_top_front_round_goes_first() {
+    for r in [H20 - 2e-5, H20 - 1.5e-5, H20 - 1.2e-5, H20 - 1.001e-5] {
+        let v = volume_of(&front_and_top_front(r).unwrap_or_else(|e| panic!("r {r}: {e:?}")));
+        let truth = front_then_top_front(r);
+        assert!((v - truth).abs() < 1e-8, "r {r}: {v} != {truth}");
+    }
+}

@@ -5903,8 +5903,23 @@ fn overflow_first(
         Some((off, turned)) => blend_turned_back(off, &turned, opts, blend_once, cx)?,
         None => blend_once(body, &lead_asks, opts, cx)?,
     };
-    // what the lead left of each other asked edge (the pin reads it by the edge's tag)
-    let left = |e: EdgeId| left_of(&first.done, e);
+    // what the lead left of each other asked edge (the pin reads it by the edge's tag); row
+    // PF3138 (review fix): where the lead cut an edge longer than the reach at which the
+    // insert makes two new vertices one down to pieces each within it ([`short_of_reach`]),
+    // nothing is left of it
+    let reach = vertex_reach(cx.doc.resolution().approx().mm(), 0.0);
+    let left = |e: EdgeId| {
+        let pieces = left_of(&first.done, e);
+        if !short_of_reach(body, e, reach)
+            && pieces
+                .iter()
+                .all(|&p| short_of_reach(&first.done.body, p, reach))
+        {
+            Vec::new()
+        } else {
+            pieces
+        }
+    };
     // the asked edges the lead took away whole, carried after (row PF2798)
     let mut swallowed = Vec::new();
     let (mut second, mut places) = (Vec::new(), Vec::new());
@@ -6319,6 +6334,35 @@ fn carry_swallowed(
         Blended::new(Done::new(at, changes, report), made, fills),
         empty,
     ))
+}
+
+/// Row `PF3138` (review fix): whether the edge `e` of `body` lies within `reach` across (its
+/// curve's enclosure), the reach at which the insert makes two new vertices one
+/// ([`vertex_reach`], row `BL33`), with the coordinates' rounding past it
+/// ([`scx_num::tol::zone_reach_3d`]). [`overflow_first`] reads an asked edge that is not
+/// such an edge, and whose every piece the lead left is, as taken away whole, and carries
+/// its round alone
+/// ([`carry_swallowed`]): the lead (a floor round as high as its face less a zone or two)
+/// leaves the upright at the face's end a piece that short, standing on the strip it left
+/// and tangent at its foot to the lead's cylinder, whose round the second pass cannot end
+/// (its rail on the end face runs out short of the cylinder, `Corner { End(RunsOut) }`),
+/// where the pieces within the zone are gone and the round alone is carried, `A ∩ B`. The
+/// edge is read from its geometry before the second pass, not after a refusal.
+fn short_of_reach(body: &Brep, e: EdgeId, reach: f64) -> bool {
+    match body.edge(e).map(scx_brep::Edge::shape) {
+        Some(EdgeShape::Curve { curve, interval }) => {
+            let b = curve.enclose_over(interval.min(), interval.max());
+            let (dx, dy, dz) = (b.x.hi - b.x.lo, b.y.hi - b.y.lo, b.z.hi - b.z.lo);
+            // the coordinates' rounding past the reach, as two places are read one
+            let size = [b.x.lo, b.x.hi, b.y.lo, b.y.hi, b.z.lo, b.z.hi]
+                .iter()
+                .fold(0.0_f64, |m, c| m.max(c.abs()));
+            let within = scx_num::tol::zone_reach_3d(Length::from_mm(reach), size).mm();
+            (dx * dx + dy * dy + dz * dz).sqrt() <= within
+        }
+        Some(EdgeShape::Collapsed) => true,
+        None => false,
+    }
 }
 
 /// What a first pass `done` left of the edge `e` of the body it was run on: the edge itself
