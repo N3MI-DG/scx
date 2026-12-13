@@ -102222,3 +102222,62 @@ Check lines: sampled: none. retries: none (the route is chosen from the face's w
 front). slow-downs: unchanged builds +0.04% to +0.07% (above); refused cases now build at
 their neighbours' cost. pin-shape: none. solidcore bugs: none (the pin refuses; no wrong
 answer). Ledger: no pin function (the pin refuses before any such face).
+
+## PF3138 review fix (12-06, near-face-round-2): a notched front within the vertex reach
+
+**Case** (review FIX 1). The 50 x 50 x 20 block less a 10 x 10 notch through its front
+(plan (0,0) (20,0) (20,10) (30,10) (30,0) (50,0) (50,50) (0,50)); its floor front edge 0..20
+at R = 20 - 2e-5 .. 20 - 1.2e-5, with the front-left upright at 5 or the notch's convex side
+edge (20, 0, z) at 3. Main built both (`A ∩ B`, through its insert route); the slice above
+read the strip used up and refused the band, a refused hole between two builds:
+`Crease Boolean ThinnerThanResolution` and `Corner { End(RunsOut) }`.
+
+**Cause.** With the face used up the floor round goes first (`overflow_first`, `PF1271`) and
+leaves the upright a piece 1.2e-5 to 2e-5 long (the strip's width), standing on the strip and
+tangent at its foot to the floor round's cylinder. The second pass rounds that piece: for the
+front-left upright the crease trim's end wall reads the cylinder at a touching chord and its
+Boolean refuses the sliver; for the notch side edge the rail on the notch wall runs out at
+the march reach (about 3 x 3) short of the cylinder.
+
+**Change.** `overflow_first` reads an asked edge that the lead cut down to pieces each within
+the insert's vertex reach (`vertex_reach(approx, 0)`, the same 4 x approx as the reading, with
+the coordinates' rounding past it, `zone_reach_3d`), the edge itself being longer, as taken
+away whole: its round is carried alone (`carry_swallowed`, `PF2798`), `A ∩ B`, as within the
+zone. Decided from the pieces' geometry before the second pass; no retry. An edge already that
+short before the lead keeps the old route.
+
+**Results** (all Full-clean, 13 faces; truth: the single rounds' `A ∩ B` by scx Boolean):
+
+| case, R short of 20 | main | slice above | this fix = truth | pin |
+|---|---|---|---|---|
+| notched, + front-left upright 5, 2e-5 / 1.5e-5 / 1.2e-5 | built = truth | ThinnerThanResolution | 46251.472731 / .471895 / .471394 | builds 46283.1887 (the floor round alone's volume: the upright round lost) |
+| notched, + notch side edge 3, same | built = truth | Corner End(RunsOut) | 46274.273003 / .272153 / .271643 | 1001 (CalcFilletIntSideFace) |
+| PF3185: 50 x 50 x 20, floor front R + top front 5, 2e-5 / 1.5e-5 / 1.2e-5 / 1.001e-5 | BandsCross | built | built, = `front_then_top_front` to 1e-9 (45271.516422 at 2e-5) | (not probed) |
+
+Both band edges unchanged (2.001e-5: 13 faces; 1e-5: 12 faces), so the band is continuous.
+The review's probe set (`nfr_variants`, `nfr_shapes`, `nfr_more`, 279 cells) run on the slice
+and on this fix: only the six cells above change. The PF3185 top-front row was built by the
+slice above and is now recorded and tested. Upright 25 at 1.5e-5 short (`Swallowed Boolean
+Defect(Trace)`) is row `PF3687`, unchanged. The pin's front-left result equals the floor
+round alone on both sides of the band too (a standing pin difference, not this band).
+
+**Measured** (instructions:u, one pinned core, best of 3, op only; scx test profile with debug
+assertions off, the slice above vs this fix in one tree; pin: its release probe, `fillet_radii`):
+
+| case | slice above | this fix | pin |
+|---|---|---|---|
+| notched + upright 5, 1.5e-5 short | 128.87M (refused) | 113.08M | 334.71M |
+| notched + notch side 3, 1.5e-5 short | 94.60M (refused) | 111.93M | 1262.94M (refused) |
+| notched + upright 5, 2.001e-5 / 1e-5 (unchanged) | 69.038M / 165.635M | 69.038M / 165.640M | 339.72M / 335.84M |
+| notched + notch side 3, 2.001e-5 / 1e-5 (unchanged) | 70.842M / 159.211M | 70.844M / 159.215M | 1219.56M / 1219.38M |
+
+**Tests.** `short_edge_mitre.rs`: new
+`a_floor_round_within_the_reach_of_a_notched_front_builds_both_rounds_alone` (both uprights,
+2.001e-5 to 1e-5 short) and
+`a_floor_round_within_the_reach_of_the_height_with_the_top_front_round_goes_first` (`PF3185`
+band, to 1e-8). No test removed or changed. No pin test (the pin refuses or loses a round).
+
+retries: none (decided from geometry before the second pass). slow-downs: none (the changed
+cells were refusals; unchanged cells within 0.003%). sampled: none. pin-shape: none.
+solidcore bugs: none new (the pin's lost upright round on the notched front noted above,
+not catalogued here). Ledger: no pin function.
