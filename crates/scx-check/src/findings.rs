@@ -924,6 +924,9 @@ pub struct Findings {
     /// A check at [`Scope::Feature`] in a cx that does not prove also lists each face of a
     /// face pair it left unasked, owing [`Owed::CrossPairs`] (row `PF3765`): whether those
     /// faces cross is not known, and never taken as checked.
+    /// Each edge whose curve's or trims' radius reading was passed as a true knee
+    /// ([`Findings::knees`]) on a [`Basis::Sampled`] record owing `Owed::TracedSpan` (row
+    /// PF3845) is listed too: its accuracy is a sampled deviation, not a bound.
     pub unchecked: Vec<(Entity, Owed)>,
 }
 
@@ -1380,6 +1383,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
         let mut undecided = shaped.undecided;
         list.sort_by_key(gaps::finding_key);
         undecided.sort_by_key(gaps::undecided_key);
+        let unchecked = crate::knee::sampled_knees(body, &knees);
         Ok(Findings {
             list,
             undecided,
@@ -1389,7 +1393,7 @@ pub fn shapes(body: &Brep, edges: &[EdgeId], cx: &mut Cx<'_>) -> Result<Findings
             },
             knees,
             vanishing_touches: Vec::new(),
-            unchecked: Vec::new(),
+            unchecked,
         })
     })
 }
@@ -1885,6 +1889,10 @@ fn checked(
             list.extend(shaped.list);
             undecided.extend(shaped.undecided);
         }
+        // a knee passed on a sampled crossing's record leaves that edge unproved (PF3845)
+        unchecked.extend(crate::knee::sampled_knees(body, &knees));
+        unchecked.sort();
+        unchecked.dedup();
         list.sort_by_key(gaps::finding_key);
         undecided.sort_by_key(gaps::undecided_key);
         Ok(Findings {
