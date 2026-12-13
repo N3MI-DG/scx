@@ -105700,7 +105700,12 @@ Tests: `sc_b24_taper::a_tapered_hole_that_closes_builds_its_blind_cone` (was the
 A new refusal `TaperRefusal::Runs` names a merged profile that is not a region (not met by any case: the merged line is the run's chord, within the pin's straightness bar).
 Tests: `sc_b24_taper::collinear_profile_lines_taper_into_one_side_face_and_one_wall` (was ignored): the split 20 x 10 rectangle with its run joined has the whole side's faces and edges, one wall for both pieces, the next side's wall where the whole one has it, and its volume; given clockwise (the region turns the loop) the run is found by its given indices; not joined, the pieces keep two walls; footed, one foot and one slope for both pieces, the faces and volume of the whole side.
 
-Pin (SolidCraft kernel-solidcore at the pin, release probe, one call per process, instructions:u, best of 3, op = case minus load-only): ring refused "the taper closes the profile", 3.34M; split 6 faces, volume 1066.8922086853681, 87.6M; whole 96.2M; split with a foot of 1 from -1: 10 faces, 1248.3460926433586.
+Pin (SolidCraft kernel-solidcore at the pin, release probe, one call per process): ring refused "the taper closes the profile"; split 6 faces, volume 1066.8922086853681 (as whole); split with a foot of 1 from -1: 10 faces, 1248.3460926433586.
 
 Ledger: no keys (the pin's taper route is SolidCraft's `kernel-solidcore`, which the ledger does not list).
-Retries: none. Slow-downs: see the cost line in the hand-back. Sampled: none. Pin-shape: none. Solidcore bugs: `taper-closing-hole-refused`.
+Cost (release, debug-assertions off, instructions:u on one P-core, best of 5, op = case minus load-only; scx probe on main 43f481bb37 vs this branch, the pin's probe as above):
+- ring (PF3212): main fails Defect at 0.353M; branch builds at 2.079M; the pin refuses at 3.340M.
+- split, joined (PF3213): 0.504M (6 faces); not joined: 0.554M on main and branch (7 faces); the pin 87.55M.
+- whole 20 x 10 side, 5 degrees (an ordinary taper): 0.444M main, 0.447M branch (+0.7%, the joins check); the 20 square: 0.446M main, 0.446M branch. The pin's whole: 87.55M.
+
+Retries: none (the chain's choice among the uses leaving a vertex is a route, not a retry). Slow-downs: an ordinary taper +0.7% or less (above); `join_bands` keeps a face set per edge (staged builds only). Sampled: none. Pin-shape: none. Solidcore bugs: `taper-closing-hole-refused`.
