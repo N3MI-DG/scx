@@ -1795,6 +1795,40 @@ fn net_data<T: Trig>(
     }
 }
 
+/// Each pole of revolution `r` ([`Revolution::poles`]: an end of the generator on the axis)
+/// made one point of its net `f`: the column of that end, every turned copy of the end's
+/// control point, takes its first row's point (row PF3210). Turned in `f64`, an end that is on
+/// the axis only to within rounding gives copies spread by that rounding (2e-11 at 2e5 mm), a
+/// net whose side is nearly but not one point, which a reader of the net (a STEP file of
+/// the body) takes for a nearly singular side. The copies' spread is within the pole's own
+/// test of the first ([`Revolution::poles`]), so no point moves past it, and the gap from the
+/// exact net that [`build`] bounds holds the move. A column whose copies are further apart
+/// (a generator whose first control point is not its end) is left as it is.
+fn joined_poles(r: &Revolution, f: &mut NetData<f64>) {
+    let (range, cols) = (r.profile.range, f.cols);
+    for pole in r.poles() {
+        let col = if pole.v == range.min() {
+            Some(0)
+        } else if pole.v == range.max() {
+            cols.checked_sub(1)
+        } else {
+            None
+        };
+        let Some(first) = col.and_then(|c| f.pts.get(c).copied()) else {
+            continue;
+        };
+        let reach = 1e-9 * (1.0 + (first - r.origin).length());
+        let rows = || f.pts.chunks(cols.max(1)).filter_map(|row| col.and_then(|c| row.get(c)));
+        if rows().all(|p| (*p - first).length() <= reach) {
+            for row in f.pts.chunks_mut(cols.max(1)) {
+                if let Some(p) = col.and_then(|c| row.get_mut(c)) {
+                    *p = first;
+                }
+            }
+        }
+    }
+}
+
 /// The net in `f64` and the bound of its gap from the exact net, over the given quarter
 /// arcs (`None`: the range).
 ///
@@ -1818,7 +1852,10 @@ fn build(
         Definition::Blend(b) => return Ok((Arc::clone(b.shared_net()), b.bound())),
         _ => {}
     }
-    let f = net_data::<f64>(def, FRAC_1_SQRT_2, uq, vq);
+    let mut f = net_data::<f64>(def, FRAC_1_SQRT_2, uq, vq);
+    if let (Definition::Revolution(r), None) = (def, vq) {
+        joined_poles(r, &mut f);
+    }
     let x = net_data::<Ivl>(def, Ivl::from(0.5).sqrt(), uq, vq);
     let rational = f.w.iter().any(|&w| w != 1.0);
     let (mut d2, mut eps) = (Ivl::from(0.0), 0.0_f64);
