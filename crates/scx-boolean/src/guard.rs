@@ -2561,6 +2561,26 @@ pub(crate) fn sheets_held(
     Ok(())
 }
 
+/// A cylinder's or cone's axis (its origin and the direction `v` runs along), its radius at
+/// `v = 0` and its slope (`0` for a cylinder); `None` for any other surface.
+fn round_axis(s: &Surface) -> Option<(Point3, Vec3, f64, f64)> {
+    match s {
+        Surface::Cylinder(c) => Some((
+            c.frame().origin(),
+            c.frame().z().as_vec(),
+            c.radius().mm(),
+            0.0,
+        )),
+        Surface::Cone(c) => Some((
+            c.frame().origin(),
+            c.frame().z().as_vec() * c.sense().sign(),
+            c.radius().mm(),
+            c.slope(),
+        )),
+        _ => None,
+    }
+}
+
 /// What [`film_bound`] reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct FilmBound {
@@ -2571,17 +2591,24 @@ struct FilmBound {
 }
 
 /// The largest distance from any point of `b`'s surface inside `within` to `a`'s surface,
-/// with rounding, where the two are cylinders, balls or planes; `None` for any other pair, whose
-/// film is not bounded here.
+/// with rounding, where the two are cylinders or cones, balls or planes; `None` for any other
+/// pair, whose film is not bounded here.
 ///
-/// Two cylinders (axes `LA`, `LB`, radii `rA`, `rB`): a point `q` of `b`'s at `rB` from `LB`
-/// is within `rB + |c LA|` of `LA` (`c` its foot on `LB`) and at least `rB - |f LB|` (`f`
-/// its foot on `LA`), so off `a`'s surface by at most `|rA - rB|` plus the larger of the two
-/// lines' distances from each other over the heights `within` spans on each; a point's
-/// distance from a line is convex along another line, so those are read at the heights'
-/// ends. Two planes: `a`'s height of `within`'s corners, an affine function's largest over
-/// the box; with `toward` (a direction off `a`'s plane), only the heights on that side.
-/// `toward` is read for two planes only.
+/// Two cylinders or cones (PF3318; axes `LA`, `LB` along the directions `v` runs, radii
+/// `rX + kX vX` at the heights `vX` along them, `k = 0` for a cylinder): a point `q` of `b`'s
+/// is `rB + kB vB` from `LB`, so within `rB + kB vB + |c LA|` of `LA` (`c` its foot on `LB`)
+/// and at least `rB + kB vB - |f LB|` (`f` its foot on `LA`). So `rho - rA - kA vA`, `rho`
+/// its distance from `LA`, is at most the larger of the two lines' distances from each other
+/// over the heights `within` spans on each (a point's distance from a line is convex along
+/// another line, so read at the heights' ends) plus `|(rB + kB vB) - (rA + kA vA)|`, affine in
+/// `q`, so largest at a corner of `within`. Times `cos aA = 1 / (1 + kA^2)^(1/2)`, that bounds
+/// `q`'s distance from `a`'s generator line in `q`'s half-plane, which lies in `a`'s surface
+/// where `q` is on the apex's open side; past the apex's plane by `d` (`(rA + kA vA) / |kA|`
+/// below zero at a corner, or at `b`'s apex where all of `b`'s nappe climbs from it along
+/// `a`'s opening) the nearest point of the nappe is at most `d` farther. Two cylinders:
+/// `|rA - rB|` plus the lines' distance. Two planes: `a`'s height of `within`'s corners, an
+/// affine function's largest over the box; with `toward` (a direction off `a`'s plane), only
+/// the heights on that side. `toward` is read for two planes only.
 fn film_bound(
     a: &Surface,
     b: &Surface,
@@ -2603,9 +2630,11 @@ fn film_bound(
             })
     };
     match (a, b) {
-        (Surface::Cylinder(ca), Surface::Cylinder(cb)) => {
-            let line = |c: &scx_surface::Cylinder| (c.frame().origin(), c.frame().z().as_vec());
-            let ((oa, za), (ob, zb)) = (line(ca), line(cb));
+        (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_) | Surface::Cone(_)) => {
+            let (Some((oa, za, ra, ka)), Some((ob, zb, rb, kb))) = (round_axis(a), round_axis(b))
+            else {
+                return None;
+            };
             let off = |o: Point3, z: Vec3, (p, d): (Point3, Vec3)| {
                 let (lo, hi) = height(o, z);
                 [lo, hi]
@@ -2614,8 +2643,53 @@ fn film_bound(
                     .fold(0.0_f64, f64::max)
             };
             let apart = off(ob, zb, (oa, za)).max(off(oa, za, (ob, zb)));
+            // The radii's difference at `within`'s corners (affine), the least radius of `a`'s
+            // there (below zero past its apex), and the terms' magnitude for their rounding.
+            let (mut wider, mut least, mut size) = (0.0_f64, f64::INFINITY, reach);
+            for c in &corners {
+                let (va, vb) = ((*c - oa).dot(za), (*c - ob).dot(zb));
+                let (at_a, at_b) = (ra + ka * va, rb + kb * vb);
+                wider = wider.max((at_b - at_a).abs());
+                least = least.min(at_a);
+                // A cylinder's radius is read as stored: the lines' rounding only.
+                for (r, k, v) in [(ra, ka, va), (rb, kb, vb)] {
+                    if k != 0.0 {
+                        size = size.max(r.abs() + (k * v).abs() + v.abs());
+                    }
+                }
+            }
+            // `within` holds `b`'s face grown by its records, so its corners may stand past
+            // `a`'s apex where no point of `b`'s does: where every generator of a cone `b`
+            // climbs along `a`'s opening direction (their least climb, `cos(aB + t)` with `t`
+            // the angle between the openings, past the normal's rounding), `a`'s radius at
+            // `b`'s apex is the least it takes over all of `b`'s nappe, and so bounds `least`
+            // from below too: the smaller depth past the apex holds.
+            if ka != 0.0 && kb != 0.0 {
+                let (open_a, open_b) = (za * ka.signum(), zb * kb.signum());
+                let cos_b = 1.0 / scx_num::fmath::hypot(kb, 1.0);
+                let climb = cos_b * (open_a.dot(open_b) - kb.abs() * open_a.cross(open_b).length());
+                if climb > NORMAL_ROUNDING {
+                    let apex_b = ob + zb * (-rb / kb);
+                    let va = (apex_b - oa).dot(za);
+                    least = least.max(ra + ka * va);
+                    let inf = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
+                    size = size.max(inf(apex_b) + (rb / kb).abs() + ra.abs() + (ka * va).abs());
+                }
+            }
+            let rounding = COORD_ROUNDINGS * f64::EPSILON * size * 4.0;
+            let cos = 1.0 / scx_num::fmath::hypot(ka, 1.0);
+            // A cylinder has no apex; a cone's corners past it by `-least / |kA|`, read with
+            // the rounding of that quotient.
+            let (past, rounding) = if ka == 0.0 {
+                (0.0, rounding)
+            } else {
+                (
+                    (-least / ka.abs()).max(0.0),
+                    rounding * (1.0 + 1.0 / ka.abs()),
+                )
+            };
             Some(FilmBound {
-                bound: (ca.radius().mm() - cb.radius().mm()).abs() + apart + rounding,
+                bound: cos * (wider + apart) + past + rounding,
                 rounding,
             })
         }
