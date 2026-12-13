@@ -13,7 +13,7 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, Fin, RegionId,
     ShellRecord, VertexId, VertexRecord,
 };
-use scx_curve::{Curve, Line};
+use scx_curve::{Circle, Curve, Line};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -25,7 +25,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_record::{Limits, read_text, write_text};
-use scx_surface::{Plane, Surface};
+use scx_surface::{Cylinder, Plane, Surface};
 use scx_tess::{Mesh, TessDefect, TessError, TessSpec, plan, tessellate, tessellate_faces};
 use scx_testkit::bodies::made::{Span, extrude};
 use scx_testkit::mesh as oracle;
@@ -782,4 +782,169 @@ fn a_near_miss_on_a_curved_face_is_cut_where_the_chords_cross_and_the_mesh_is_wh
 
 fn close_to(a: f64, b: f64, rel: f64) {
     assert!((a - b).abs() <= rel * b.abs(), "{a} vs {b}");
+}
+
+/// Two round bars of radius 1 and height 1 standing side by side, overlapping by 8e-6 (under
+/// the resolution) about the line `x = y = 0`, in one body: each wall's seam is that line
+/// (4e-6 off it), so its edge has four uses (each wall's twice), and the two walls stand back
+/// to back across it (PF3144, the class of SolidCraft's almost-overlapping bosses, whose union
+/// keeps the overlap as one such line). Bars exactly tangent are refused (`RadialOrder`).
+fn bars_tangent_along_a_line() -> Brep {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let cell = d.add_region(true).unwrap();
+    let solid = d.add_shell(ShellRecord::new(cell)).unwrap();
+    let foot = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 0.0)))
+        .unwrap();
+    let head = d
+        .add_vertex(VertexRecord::new(Point3::new(0.0, 0.0, 1.0)))
+        .unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let seam = d
+        .add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), up).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            },
+            [foot, head],
+        ))
+        .unwrap();
+    for side in [-1.0, 1.0] {
+        let centre = side * (1.0 - 4e-6);
+        // The frame's x points from the axis to the line: each wall's seam is there.
+        let x = Vec3::new(0.0, -side, 0.0);
+        let axis = Frame::new(Point3::new(0.0, centre, 0.0), up, x).unwrap();
+        let mut rim = |z: f64, v: VertexId| {
+            let frame = Frame::new(Point3::new(0.0, centre, z), up, x).unwrap();
+            let circle = Circle::new(frame, mm(1.0), Sense::Forward).unwrap();
+            let turn = Extent1d::new(0.0, core::f64::consts::TAU).unwrap();
+            let shape = EdgeShape::Curve {
+                curve: Curve::Circle(circle),
+                interval: turn,
+            };
+            (d.add_edge(EdgeGeom::new(shape, [v, v])).unwrap(), frame)
+        };
+        let (low, at_foot) = rim(0.0, foot);
+        let (high, at_head) = rim(1.0, head);
+        let wall = Surface::Cylinder(Cylinder::new(axis, mm(1.0), Sense::Forward).unwrap());
+        let caps = [
+            (
+                Frame::new(at_foot.origin(), -up, x).unwrap(),
+                (low, Sense::Reversed),
+            ),
+            (at_head, (high, Sense::Forward)),
+        ];
+        let loops = [vec![
+            (low, Sense::Forward),
+            (seam, Sense::Forward),
+            (high, Sense::Reversed),
+            (seam, Sense::Reversed),
+        ]];
+        let faces = core::iter::once((wall, loops.to_vec()))
+            .chain(caps.map(|(frame, use_)| (Surface::Plane(Plane::new(frame)), vec![vec![use_]])));
+        for (surface, loops) in faces {
+            let loops = d.exact_loops(&surface, &loops, &doc).unwrap();
+            d.add_face(FaceRecord::new(surface, [outside, solid], loops))
+                .unwrap();
+        }
+    }
+    d.order_fins(seam, doc.resolution().zone().mm()).unwrap();
+    d.finish(&doc).unwrap().0
+}
+
+/// Row `PF3144`: two faces that stand back to back across an edge with four uses (two bars
+/// tangent along a line) mesh. A triangle folds back only on the one beside it about the edge,
+/// which runs the side the other way; the other wall's triangle that runs it the same way is
+/// across the line from it, its normal opposite by the bars' shape. Taken for a fold, every
+/// round halved the line's segments until the cut rounds ran out (31559 points, about 40 s on
+/// SolidCraft's bosses, then `Folded`). Every chord here meshes, closed but for the line's
+/// four uses, within the chord of the volume `2 pi`, and the triangles beside each other about
+/// the line stand back to back as the walls do (a knife edge), not turned over. A plan holds the same triangles.
+#[test]
+fn walls_back_to_back_across_a_line_with_four_uses_mesh() {
+    let b = bars_tangent_along_a_line();
+    let volume = 2.0 * core::f64::consts::PI;
+    let area = 2.0 * 4.0 * core::f64::consts::PI;
+    for chord in [0.4, 0.1, 0.01, 0.001] {
+        let s = TessSpec::new(mm(chord), b.resolution()).unwrap();
+        let m = mesh(&b, &s).unwrap_or_else(|e| panic!("chord {chord}: {e:?}"));
+        let (p, _) = scx_tess::display_plan(
+            &b,
+            &s,
+            scx_num::cert::Proofs::Prove,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap_or_else(|e| panic!("chord {chord}: {e:?}"));
+        assert_eq!(p.mesh().triangles, m.triangles, "chord {chord}");
+        let o = plain(&m);
+        let on = oracle::Surfaces {
+            face: m.face_of.iter().map(|f| f.index()).collect(),
+            normals: m
+                .normals
+                .iter()
+                .map(|n| n.map(|n| [n.x, n.y, n.z]))
+                .collect(),
+        };
+        // Each segment of the line has four triangles, and its two ends are where the walls'
+        // fans meet; nothing else.
+        let line: Vec<u32> = (0..m.positions.len() as u32)
+            .filter(|&i| {
+                let q = m.positions[i as usize];
+                q.x == 0.0 && q.y == 0.0
+            })
+            .collect();
+        for v in oracle::body_violations(&o, &on, oracle::Limits::default()) {
+            match v {
+                oracle::Violation::NonManifoldEdge { edge, uses: 4 } => {
+                    assert!(
+                        edge.iter().all(|i| line.contains(i)),
+                        "chord {chord}: {v:?}"
+                    );
+                }
+                oracle::Violation::NonManifoldVertex { vertex } => {
+                    assert!(line.contains(&vertex), "chord {chord}: {v:?}");
+                }
+                _ => panic!("chord {chord}: {v:?}"),
+            }
+        }
+        // Beside each other about the line: two triangles of the two walls running a side of
+        // it opposite ways. They stand back to back as the walls do (a knife edge), each
+        // corner of one in front of the other's plane: never turned over each other.
+        let front = |k: usize, of: usize| {
+            let [a, b, c] = m.triangles[of].map(|i| m.positions[i as usize]);
+            let n = (b - a).cross(c - a);
+            m.triangles[k]
+                .iter()
+                .all(|&i| n.dot(m.positions[i as usize] - a) >= 0.0)
+        };
+        let mut pairs = 0;
+        for (i, (&t, f)) in m.triangles.iter().zip(&m.face_of).enumerate() {
+            for (p, q) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                if !(line.contains(&p) && line.contains(&q)) {
+                    continue;
+                }
+                for (k, _) in m
+                    .triangles
+                    .iter()
+                    .zip(&m.face_of)
+                    .enumerate()
+                    .filter(|(_, (u, g))| *g != f && runs(**u, q, p))
+                {
+                    assert!(front(k, i) && front(i, k), "chord {chord}: {i} {k}");
+                    pairs += 1;
+                }
+            }
+        }
+        assert!(pairs >= 2, "chord {chord}: {pairs}");
+        let gap = oracle::volume_gap(&o, volume, oracle::chord_bound(chord, area));
+        assert!(gap.holds(), "chord {chord}: {gap:?}");
+    }
+}
+
+/// Whether triangle `t` runs from `p` to `q`.
+fn runs(t: [u32; 3], p: u32, q: u32) -> bool {
+    [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])].contains(&(p, q))
 }

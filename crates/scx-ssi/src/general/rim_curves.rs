@@ -51,7 +51,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Aim, Surface, point_curve_gap};
 
 use super::loops::{Seed, Side, Site, Survey};
-use super::march::{Along, march};
+use super::march::{Along, Rule, march};
 use super::net::{Net, up};
 use super::pieces::PiecePair;
 use super::region::Region;
@@ -560,6 +560,7 @@ impl Pair<'_> {
             &[],
             None,
             None,
+            Rule::CERTIFIED,
             budget,
             stop,
         )
@@ -636,6 +637,9 @@ impl Pair<'_> {
             None,
             None,
             self.swap,
+            // The along reading's own march is proved in every mode (sampled already: the
+            // answer owes `Owed::BoundaryCurve`); MarchCert is the general route's.
+            Rule::CERTIFIED,
             budget,
             stop,
         )

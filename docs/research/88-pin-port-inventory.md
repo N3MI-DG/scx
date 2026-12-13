@@ -104050,3 +104050,219 @@ too, only with a section in space, as before). The pin walks a cursor from secti
   which the cause does not allow: the pick is what puts the other places between).
 - sampled: none. pin-shape: none. solidcore bugs: `rail-leg-inside-a-section` (docs/12: the
   departure past the tolerance is now refused, as main).
+## PF3144 as built (12-06)
+
+**Cause.** SolidCraft's union of two almost-overlapping bosses (gate-753 record 8: two r 0.18
+cylinders 1e-5 into each other on a r 1.5 base, 7 faces) keeps the overlap as one straight
+edge that is both bosses' seam: four uses, the two walls back to back across it. The tess
+fold check (`face::folded`) paired every leaning triangle with every other face's triangle on
+the side. Across such an edge a wall's triangle meets two of the other wall's: the one beside
+it about the edge, which runs the side the other way, and the one across the line from it,
+which runs it the same way and whose normal is opposite by the bars' shape. That second pair
+was taken for a fold, so every cut round halved the line's segments (34 points to 31559 over
+the 16 rounds) and the last refused `Folded { face 9 }`, about 40 s.
+
+**Fix.** `Beside` records which way its triangle runs the side in the mesh (`up`, turned for a
+flipped face). Where a side has more than two triangles (counted once, lazily, the first time
+a pair runs a side the same way), a pair running it the same way is not compared: they are
+not neighbours about the edge. Two-triangle sides are compared as before, both ways (a sheet
+whose faces run an edge the same way is unchanged). No tolerance or constant added.
+
+**Result.** The record meshes at every chord tried (0.0735 to 1e-4, Prove and Defer, plan and
+`tessellate`); the oracle's only findings are the line's four-use edge and its two ends,
+which are the body's own topology; volumes are within the chord bound of 28.347620956.
+
+**Cost** (instructions:u, op = run less load-only, test profile, one P-core, best of 3; main
+box): record 8 at chord 0.0735 Prove: main 1152.84e9 (refuses `Folded`), branch 0.61e6
+(66 triangles). Pin, same body through STEP (it reads it: 7 faces, 9 edges), `plan` at
+`MeshTolerance::chord(0.0735)`, release: 9.79e6 (162 triangles; it does not check folds).
+A body without crowded sides is unchanged: lofted tube display plan at 0.01, 3.207e9 -> 3.214e9
+(+0.2%); at 0.002, 14.502e9 -> 14.497e9 (-0.03%), both within noise.
+
+**Tests.** `mend::walls_back_to_back_across_a_line_with_four_uses_mesh`: two r 1 bars 8e-6
+into each other (exactly tangent bars are refused by the draft's radial order), the line their
+shared seam; chords 0.4, 0.1, 0.01, 0.001 mesh and plan (plan triangles = mesh triangles), only
+the line's four uses reported by the oracle, the triangles beside each other about the line
+stand back to back (no corner behind the other's plane), volume within the chord of 2 pi. On
+main it refuses `Folded { face 3 }` at chord 0.4 after 214 s. The unit test
+`face::tests::a_fold_across_an_edge_is_found_against_the_other_face_alone` gains the new field.
+No test removed; no pin test (the pin does not check folds).
+
+retries: none. slow-downs: none (the side count runs only where a pair runs a side the same
+way). sampled: none. pin-shape: none. solidcore bugs: none (the pin meshes the body without a
+fold check; scx's mesh holds no fold).
+
+## PF3302 as built (12-06, march-cert-1): the pin's span acceptance as MarchCert's Sample arm
+
+Row PF3302; research 104 SP-S3, research 105 §8.1. `DecisionSite::MarchCert` (Owed 194) gets its
+fork. The design follows the Proofs rule in `cert.rs`: a decision runs as Prove under Defer, so only
+`Proofs::Sample` takes the sampled arm. SP-S3 (c), a pending certificate recorded under Defer, was
+not taken, because a certificate the march skips cannot be written down as pending: nothing would
+be left to check except the whole trace, and that is the decision's own re-run.
+
+- **The rule** (`scx-ssi` `general/march.rs`): `Rule` is either `CERTIFIED` or `sampled(&Licence)`, so
+  only a fork's sampled arm can build the sampled form. The rule is carried by `march`, `through` and
+  `through_in` and by the field route (`field::trace_by`, `Out.rule`). The certified form is the old
+  path unchanged.
+- **The sampled span** (`march/certify.rs` `sampled_span`, `general/sampled.rs` `span_reading`) is the
+  pin's `SurfaceIntersector::test_span_accuracy`.
+  - The knot-line and turn cuts, the sides and the limit are kept as before.
+  - At the five inner samples, the curve point must lie within `RESIDUAL` x tol of both surfaces and
+    within `DISTANCE` x tol of the intersection.
+  - The tangent must turn by at most 20 degrees (`PIN_SPAN_TURN`) on a span longer than tol.
+  - A span that fails is halved, as the pin halves a step.
+  - A span whose split finds no middle keeps a concession only where the Prove arm keeps its own
+    (march-cert-2): its reading where the samples read both surfaces within the residual's bar,
+    or a gap span's bound by its node (`gap_span`, shared with `span`). Otherwise the run is
+    refused as under Prove and takes Prove's existing fallback (the `ScxRetry` dense cubic,
+    PF1216). march-cert-1 kept every
+    reading: on two NURBS cylinders whose seams meet the sections (`nurbs.rs` "bicylinder nurbs
+    both"), the field route offered the march a run through vertices of the two different loops,
+    whose samples read the surfaces 2 mm off. Keeping that built a 2 mm "section", and the
+    imprint refused it (`SsiPair` `Uncertified` at (2, 0, 1.5)), where Prove builds.
+  - `sample_deviation` now reads through the shared `parts` helper, bit for bit as before.
+- **The fork** (`general::intersect_crossing_under`) is called by the Boolean's face-face stage
+  (`faceface.rs` `pairs`).
+  - It is `proofs.fork_decision(MarchCert, ..)`, and its sampled arm is `sampled::march_spans`.
+  - A refusal carries the site it was sampled at (`scx_ssi::Refusal`).
+  - Every other caller of the march passes `Rule::CERTIFIED`: the blend, offset and sweep crossings,
+    the rim and tangent routes, and the algebraic route.
+- **The record.** A decided branch is `Measured { acc: stated, basis: Decided(MarchCert) }`.
+  - The imprint records its edges and its pcurves with the section's stated readings and the same
+    basis. `proof.rs` lists the pair as unmet.
+  - Where the branch's route owes a proof besides (a sampled answer: `CoincidentPatches`,
+    `BoundaryCurve`, ...), the section keeps that debt's name. The decision is recorded beside it,
+    never in its place (PF3627 D, march-cert-2): `record_decided` places it as `record_pair` and
+    `Brep::owe` place a note, on the pair's first edge that owes nothing, else the draft's first
+    such edge, and only where every edge owes a proof does it join over one. march-cert-1 joined
+    the decision over the debt (`Basis::join` puts Decided first), which lost `CoincidentPatches`
+    and `BoundaryCurve` from `sampled_warnings` (`nurbs.rs` `..._under_sample` tests).
+  - The edge curve is fitted to the accepted march points, and it carries its two faces and their
+    pcurves. Each has an accuracy reading, which is what a later check needs.
+  - Taking the stated readings for the pcurves of decided sections keeps the bound search and the
+    refit out of the imprint. Before that change Sample cost more than Defer (61.10G).
+- **What proves it later.** The scx-check Full stages `gaps` and `cross` prove or refute a decided trace.
+  - `gaps` checks the edge curve against both faces within its recorded accuracy, and checks the uses'
+    pcurves.
+  - `cross` re-intersects the face pairs with the certified `scx_ssi::general::intersect`, which finds
+    a missed or misplaced branch.
+  - On F24's Sample result, Full check lists nothing (0 findings, 0 undecided).
+  - A re-run under `Proofs::Prove` replaces the branches.
+- **F24 boolean** (SolidCraft hell.sc, SD309 operands; instructions:u for the op, load subtracted;
+  release build, one core):
+
+| mode | base 7232c5cf9d | PF3302 | pin certify off | pin certify on |
+|---|---|---|---|---|
+| Prove | 59.19G | 59.19G | - | 23.60G |
+| Defer | 57.68G | 57.62G | 10.68G | - |
+| Sample | 57.58G | 53.05G (-7.9%, 5 branches decided) | 10.68G | - |
+
+  The result is 46 faces, 111 edges and 63 vertices in every mode. Prove and Defer run the same code
+  as before: Prove moves by +0.7M instructions (0.001%) and Defer by -54M (0.09%), the same faces, edges and vertices, which is codegen and not method.
+
+  Re-measured on the fix round (march-cert-2, 12-13), rebased on main 58b3fbc04a, which carries
+  PF3627's sampled stage-2 feet. Same operands and probe, release build, `instructions:u` on the
+  P-cores only (`cpu_core`, pinned to one core; the `cpu_atom` line reads 0% running there), op
+  minus load-only, all on one host:
+
+| mode | main 58b3fbc04a | march-cert-1 rebased | march-cert-2 | pin certify off | pin certify on |
+|---|---|---|---|---|---|
+| Prove | 56.084G | 56.083G | 56.081G | - | 23.60G |
+| Defer | 54.560G | 54.558G | 54.561G | 10.68G | - |
+| Sample | 29.875G (7 decided) | 25.559G (11 decided) | 25.555G (11 decided, -14.5%) | 10.68G | - |
+
+  The pin's figures are perf-sample-1's (pin ba1011fe0d, gated to the call, on another host). In
+  every mode the result is 46 faces, 111 edges and 63 vertices. The Sample result is Full-check
+  clean (0 findings, 0 undecided). The fix round costs nothing measurable here: F24 has no span
+  whose split finds no middle, and no section of a pair owing another proof. Sample is still
+  2.39x the pin's certify-off figure. The rest is the certified work Sample still does outside
+  this site (perf-sample-review §1).
+- **Census.** Prove and Defer take `Rule::CERTIFIED` at every call, so nothing changes between built
+  and refused, or between clean and unclean (CI). In Sample, F24's five face-face branches and the
+  twin test are decided. No other Sample result was re-run.
+- Test (march-cert-2): `march_cert::a_span_with_no_middle_is_conceded_only_as_under_prove` intersects
+  two NURBS cylinders whose seams meet the sections. It fails without the concession rule, with
+  `SsiPair` `Uncertified` at (2, 0, 1.5). It builds the closed-form bicylinder in every mode, marks
+  MarchCert under Sample only, and the Sample answer is Full-check clean. The Full check takes
+  about 30 s in a test build, so only the Sample answer is checked. The `nurbs.rs` tests
+  `stage_two_feet_are_sampled_decisions_under_sample_only`,
+  `curved_walls_that_coincide_over_part_of_each_under_sample` and
+  `walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under_sample` pass again.
+- Test: `scx-boolean` `tests/march_cert.rs` `the_march_decides_its_spans_under_sample_only` (the twin)
+  checks a NURBS ball less an analytic ball under Prove, Defer and Sample. Each result must be
+  Full-check clean and have the same topology. Its volume must be within 1e-6 of the closed form.
+  Decided records must appear under Sample only.
+- Ledger: `p1::SurfaceIntersector::test_span_accuracy` and `p4::trace_curve_with` notes name the Sample arm
+  (`march::certify` `sampled_span`, `sampled::span_reading`, `intersect_crossing_under`).
+- sampled: MarchCert (Owed 194) at `intersect_crossing_under`, Sample only. solidcore bugs: none.
+- Fix round (march-cert-2): retries: no new site. A run whose span is now refused under Sample
+  reaches the existing `Owed::ScxRetry` fallback (PF1216, `march::through_in`: the field path's
+  dense cubic), exactly where Prove reaches it. The bicylinder in the new test is one such run. slow-downs: none measured on F24 (above). The
+  added work is a per-pair scan of the draft's edges for a free one, only where a decision is
+  recorded and no edge of the pair is free. pin-shape: none.
+## PF3608 as built (12-06, area-squeeze-ssi-1): two bands stacked on one oblique section plane
+
+SolidCraft's fin joins #737 (JoinFinBands) and #756 (JoinFinSlotBands) refused `SsiPair` `Unresolved`. Both join
+a lofted fin with a thin band under it to a lofted band above.
+
+- **Cause.** The squeezed face's geometry is fine. Operand a's thin band (0.6 along the normal, degree 1 across,
+  its top section started at another point of the outline than its bottom) and operand b's wall share their
+  section: the same closed curve to 1e-13, on one plane oblique to the axes, with the seams 0.003 apart in
+  parameter. The walls leave that rim nearly in line, so the two solids meet only along it. Stage 2's edge-face
+  tests answer the rim, and `tangent_along::stands_clear` (PF2714) is meant to skip the face pair. It bounded how
+  far the other wall reaches past the rim plane by the corners of its pieces' boxes. An oblique wall's
+  axis-aligned box reaches past the plane by the wall's slant, so nothing was proved. The general intersector
+  then traced the two near-tangent walls along the rim and refused at seam and knot points (residual about 8e-6).
+- **Fix.** For a NURBS face, `stands_clear` also bounds that reach by its Bezier patches' control points along the
+  plane's normal (`NurbsSurface::hulls_over`, kept on the surface; a patch with positive weights lies in its
+  control hull), in interval arithmetic, and takes the tighter of the box and hull bounds. Nothing else changes:
+  the same proof, with a sharper input.
+- **Results.** #737: 5 faces, volume 26146.745095132, which is the operands' sum (truth: they touch only on
+  the plane). #756: volume 27414.78113, also the sum. Both orders build. The pin builds both with 5 faces and a
+  volume 1.5e-8 relative above the sum. The Full check finds only what the operands carry (CurveShape,
+  TrimShape: PF3602's class). It also leaves one undecided pair (`SsiRefused` `Unresolved`, 8.7e-6 / 9.6e-6) at
+  b's seam vertex on the joined walls: the check's own crossing search on a near-tangent shared rim, filed
+  as PF3699.
+- **Cost** (instructions:u, one P-core, the union alone: the run less the record read; scx is the test
+  profile with debug assertions off, the pin is release). #737: main 22.33e9 (refused) against 16.07e9 built
+  (-28%). #756: 35.71e9 against 17.50e9 (-51%). The refusals spent their time tracing the rim. **Pin:** 3.77e9
+  and 3.89e9 on the same records read from STEP. The hulls are built once per surface, and only when the box
+  bound is reached.
+- **Tests.** `tangent_along` `a_wall_leaving_an_oblique_rim_plane_is_bounded_by_its_hulls`: degree-2 walls on an
+  oblique plane. The box bound reads more than 0.1 past the plane, the hull bound 0, and a wall that does
+  poke past gives no proof. `scx-make` `loft_stacked_bands`: three thin-ellipse band pairs on the fin's plane
+  with different seam starts. All three refuse on main (`SsiPair` `Unresolved`), and now build Full clean with the
+  volume of the sum. No SolidCraft data is checked in. None removed.
+- retries: none. slow-downs: none (both records are faster). sampled: none. pin-shape: none. solidcore bugs:
+  none.
+## PF3727 as built (12-13, blend-kinds-1): scx-blend trace causes, kind by the input-or-route rule
+
+SolidCraft asked that refusals of the input read as `Refused` and only routes scx has not built
+read as `Unsupported`. Rule audited: **Refused** = the input cannot be built as asked (a correct,
+lasting answer; the user changes the input). **Unsupported** = scx lacks the route or the proof
+(the pin or another kernel would build it; a row should name it).
+
+Changes (scx-blend only; Display texts unchanged):
+
+| `TraceError` | old | new | why |
+|---|---|---|---|
+| `Osculating` | Unsupported | Refused | a cusp whose faces agree to second order has no sector to blend, like `Smooth` (already Refused); the pin's `sector_sides` refuses both (`EdgeFacesTangent`, InvalidInput) |
+| `KnifeEdge` | Unsupported | Refused | a wedge with no angle or non-finite or negative setbacks gives no first station; in a cusp only a radius round and an equal chamfer are defined (the pin's `other_sizes_stay_refused`) |
+| `LeavesWedge { turns: true }` (new field) | Unsupported | Refused | `(n1 x n2) . T` proved one sign at one end of the span and the other sign at the other end: the wedge turns over (convexity flips), so no held-setback chamfer follows it. Read only on the refusal path (`Tracer::wedge_turns`). The ends' normals are enclosed over the rail end padded by `RailSpan::deviation` |
+| `LeavesWedge { turns: false }` | Unsupported | Unsupported | the enclosure is too wide to settle the sign: a proof gap |
+
+Kept `Unsupported` after the audit, though the row named some as plainly geometric:
+- `RoundFades`: the pin's own `TraceFailure::RoundFades` is `Unsupported` ("not built yet"), and other kernels build a round that fades to a point.
+- `TangentEnd`: the pin runs the blend out where the faces turn tangent; that run-out is not built.
+- `AtSeam` (row BL45f), `RollOn` (BL47b), `CreaseOnClosed` (PF2115 past the zone): pieces not built.
+- `Folds`: a fold of the stations' planes is about parametrising by sections square to the spine (the centre-spine route takes over where it can); a ball's real fold is `BallFolds`, which is already Refused.
+- `Grazing`, `NoCrossing`, `Undecided`, `Procedural`, `JoinUncrossed`, `NoFoot`, `RegionUnproved`, `Station`, `Rail`, `Stalled`, `WedgeUnbounded`: these are certification or march gaps, not proofs that the input is wrong.
+- Everything else was already `Refused`.
+
+Names and rows: `PlanError::name()` gives the trace cause's own name for `Read` and `Trace` (`trace_*`; `plan_read` and `plan_trace` are gone), and `InsertError::Plan` passes it through. New `TraceError::row()` (AtSeam BL45f, RollOn BL47b, CreaseOnClosed past the zone PF2115, else None), `PlanError::row()` passes it through, and `InsertError::row()` takes it for `Plan`. The difftest labels in `t_fillets` and `t_blend_replay` no longer repeat the cause name. Count files were re-blessed for names only.
+
+Routing: `insert.rs` branches on `kind() == Unsupported` in `others_then_trimmed`, `flattened` and the end-face/setback wrapper. A reclassified cause in those passes now propagates instead of falling back. The re-blessed difftests are the check on this; see the census below.
+
+Tests: `tests/error_kinds.rs` checks every cause's kind, the plan/insert name and row pass-through, the rows, and that the plan's own names are unchanged. `law_turn` now expects `trace_size`. Gap: no geometric case hits `LeavesWedge { turns: true }` (test-gaps line).
+
+Census (re-blessed `fillets`, `fillets_bt`, `fillets_pin_tests`, `blend_replay`, `rig`): 64 rows changed. Each one changes only its name (`plan_trace trace_x` or `plan_read trace_x` to `trace_x`, and rig's `plan_trace` to the trace cause). No outcome, bucket or pin column moved: 0 built->refused, 0 refused->built. No corpus row reaches the three reclassified causes. Retries: none. Slow-downs: `wedge_turns` runs only on the `LeavesWedge` refusal path (two normal enclosures and one spine jet), and no corpus case reaches it. Sampled: none. Pin-shape: none.

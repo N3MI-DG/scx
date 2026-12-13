@@ -1182,6 +1182,9 @@ pub(crate) struct Beside {
     pub(crate) side: [u32; 2],
     pub(crate) normal: Vec3,
     pub(crate) face: FaceId,
+    /// Whether the triangle runs the side from its lower index to its higher in the mesh (its
+    /// corners as the mesh holds them, turned over on a flipped face).
+    pub(crate) up: bool,
 }
 
 /// A boundary segment asked to be cut: its edge's points as mesh indices `from, to`, cut at the
@@ -2557,6 +2560,8 @@ pub(crate) fn refine(
                             side,
                             normal,
                             face: id,
+                            // The mesh holds a flipped face's corners turned over (below).
+                            up: (p < q) != flip,
                         });
                     }
                 }
