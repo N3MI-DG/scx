@@ -804,15 +804,15 @@ fn a_plane_cylinder_cap_deleted_is_refused_as_not_enclosed() {
     ));
 }
 
+/// A face picked twice is one pick (docs/07 section 12 rule 5, PF3201): the step comes off as
+/// it does with each face listed once.
 #[test]
-fn a_face_listed_twice_is_refused() {
+fn a_face_listed_twice_is_one_pick() {
     let (body, gone) = stepped(false);
     let mut twice = gone.clone();
     twice.push(gone[0]);
-    assert_eq!(
-        refusal(&body, &twice),
-        DeleteRefusal::RepeatedFace { face: gone[0] }
-    );
+    let done = healed(&body, &twice, 2640.0 + 40.0 * std::f64::consts::PI);
+    assert_eq!(counts(&done.body), [10, 24, 16]);
 }
 
 /// `region` extruded `h` along the normal of a frame at `origin` with normal `n` and x

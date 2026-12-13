@@ -104945,7 +104945,138 @@ extruded, a two-distance chamfer: still Behind),
 retries: none. slow-downs: none (a Behind candidate adds two edge readings, two side-edge
 inversions and two side readings, once per joint at plan time). sampled: none. pin-shape:
 none. solidcore bugs: none (the pin's Join here is within its own looser tolerance).
+## PF3664 + PF3665 + PF3666 as built (12-13, dense-stations-1): the pin's stations under Sample
 
+PF3626 (station-joint-1) gave the free-form path skin the pin's station rule as its Sample
+arm (`scx_paths::pin_stations`). Under that arm, run across the whole scx-paths suite, there
+were three failures that the turn rule's even stations never hit. Each fix below holds for Prove and Defer: those
+stations build as before (scx-paths 156/156 and scx-make's 567 sweep tests unchanged).
+
+- **PF3664, self-clearance pairs.** `Stretches::clear_of_itself` ran out of its pair
+  budget (`MOST_PAIRS`) on three oblique sweeps: 42,912 to 188,552 pairs tried through 261
+  to 513 stations. Pairs of long parts whose carried planes stay apart could only be settled
+  stretch by stretch. Each tree node now carries the cone of its stretches' normals (about
+  the first one's, out to the farthest one's plus its own turn, widened by the angles'
+  rounding), and the planes-apart rule reads two parts by their cones and boxes. The same
+  sweeps now take 469 to 9,702 pairs and build. Test: `scx-make`
+  `stretches_dense::a_near_fold_ring_is_clear_of_itself_however_finely_it_is_cut` (a quarter
+  ring at 60 degrees of lean cut into up to 2048 stretches; the old guard refuses it at 256).
+- **PF3665, drift at a run joint.** Walk::ramp was not the cause. The pin skins each
+  straight and curved run of the path on its own (`sweep_scale`). One scx loft through the
+  pin's stations across such a joint (a few long chords beside hundreds of short ones)
+  strayed: a line of 3 run into a quarter arc of radius 5, disc 1.54, lost 1.2e-5 of its
+  volume. `PinStations::cuts` now lists where one pin run ends and the next begins. The
+  Sample arm creases the skin there (`loft_sheet_with_corners`); a run that closes on its
+  own corner, whose skin cannot be creased where it comes back onto its first section, is
+  split at the cuts into runs stitched there. Each run's wall is one face, as in the pin.
+  Under Sample, the line-and-arc tube has 4 faces (pin 4). The four drift cases are within
+  1e-8 to 1e-6 of truth. Left: a closed smooth path ignores the cuts (the `joined` route, and the smooth closed skin of PF3568, `loft_sheet_round`, which cannot be creased).
+  Tests: `pin_stations_sample::sample_cuts_the_wall_where_the_pins_runs_meet`,
+  `sample_splits_a_run_closing_on_its_corner_at_the_pins_run_joint`. Under Sample, three
+  face-count asserts written for the turn rule change by one face per cut: `path_sweep`
+  "line, arc 0" 4 against 3, `joined_path` 8 against 6 and 3 against 2.
+- **PF3666 (a), StepControl on a shrunk fold.** fold_cut's r 2.2 rim cut failed in mass
+  on the tube's shrunk face. The pin's 517 stations make that face's surface a u span
+  3e-8 wide below the knot at 0.5: the fold's trim reaches 2.9e-8 below the knot, past
+  the snap to knots (`EPS_PARAM`). The face integral reads lines on that knot from below, in
+  the sliver, where the derivatives round at the polygon over a 3e-8 gap. The last attempt
+  (`InnerError::Noise`, 88 PF99) bounds that rounding from the polygon, but `read_span`
+  took the span above whatever the side. It now honours the side, and the face integrates
+  on that attempt (owing ScxRetry, as before). Test: `scx-mass`
+  `face::tests::a_line_read_from_below_on_a_knot_reads_the_span_that_ends_there`.
+- **PF3666 (b), the half-rim hang, in part.** `nurbs_hits::Search::parts` found a knot's
+  multiplicity by a pass over every knot at each span it walked. Against a skin of 907
+  stations that was 90% of the boolean. It now finds it by halving (same answers). One
+  half-rim boolean: over 1000 s before, 143 s after (test build). Not fixed: the Full check's
+  face-pair crossing (`cross::run_pairs`) on that body takes 799 s of the check's 802 s
+  (the stack is in `boundary::halve` over pcurve enclosures on the dense net). Filed for a
+  row in the hand-back.
+- **Costs** (instructions:u, op alone, load subtracted, best of 3, release, one pinned core;
+  before = ecff1b2ff6, after = this branch; pin ba1011fe0d release probe, same circle and
+  path):
+
+| case | Prove before / after | Sample before / after | pin |
+| --- | --- | --- | --- |
+| ring 60 deg lean, r 4.9 | 1351M / 1345M | 5777M refused / 5786M built | 1725M |
+| hairpin 70 deg, r 1 | 1983M / 1984M | 5658M / 5619M | 2405M |
+| hairpin 80 deg, r 0.6 | 1999M / 2000M | 5669M / 5629M | 2559M |
+| S curve 70 deg, r 1.54 | 2519M / 2509M | 6089M refused / 6088M built | 2837M |
+| line into arc 70 deg, r 1.54 | 1276M / 1273M | 3152M / 3095M | 1264M |
+| line into arc square, r 1.54 | 1019M / 1019M | 2501M (3 faces) / 2503M (4 faces) | 1115M |
+| F24 (`sweep_point_path_joined`) | 32795M / 32795M | 5519M / 5516M | 10394M |
+
+  No slow-down from these rows. The Sample arm's cost over Prove on the small cases is the
+  pin's station count (PF3626's), not these fixes.
+- **retries:** none new. The face in (a) integrates on the existing third attempt (ScxRetry,
+  PF1222). **slow-downs:** none. **sampled:** none new (the cuts are the Sample arm's).
+  **pin-shape:** none. **solidcore bugs:** none.
+
+### PF3626 fix round (12-13, dense-stations-2): the decision is marked only where the pin's rule places the stations
+
+Review (dense-review-1) found `swept()` ran the `PathStations` fork unconditionally, so every
+body reaching it under Sample carried a false `Owed::PathStations` mark and warning, though
+`Walk::stations` takes the pin's rule only for a path with a free-form span by shape laws with
+no twist and no end scale. That test is now one method, `Walk::pins_stations(laws)`, read by
+`stations` and by the fork's gate (`Cx::fork_decision_when`), so the decision is noted exactly
+where the pin's stations are used. Test:
+`pin_stations_sample::the_decision_is_not_marked_where_the_pins_rule_does_not_place_the_stations`
+(a twisted free-form sweep and a lines-and-arcs sweep by shape laws through a corner, Prove
+and Sample, no `PathStations`; the existing positive case still marked). `PathSwept::retried`
+doc: Sample only. No cost change (a boolean test per sweep). **retries:** none new.
+**slow-downs:** none. **sampled:** none new. **pin-shape:** none. **solidcore bugs:** none.
+
+## PF3770 as built (12-13)
+
+- **The regression.** SolidCraft round 10 on gate 784: a cylinder (r 20, `z` -10..20) touching a
+  100 x 100 x 10 slab along one line, joined (`face_tests::a_face_attachment_follows_its_face_into_the_piece_a_join_splits_off`, d = 40),
+  is refused by the per-feature check with `Slit { face 7, edge 17, offset +-2.8e-14 }`. Rebuilt in scx
+  on main 7ac99d74 with the same ids. The union itself is clean: it is two solids sharing the line's
+  edge of four fins (PF3404), and the cylinder's side face uses the edge twice, as an inner loop
+  `[e17+, e17-]` parted by the slab's two faces. SolidCraft gives each lump its own body through
+  `Brep::part`. The part of the cylinder lump removed the slab's faces and kept the loop, which left a
+  real slit: the face lies on both sides of an edge that bounds nothing, where the cylinder alone has
+  no edge. SL1's check (PF3668) is right about that body. Before 784 nothing asked, so the defect
+  passed. It is not a slit-check regression, so the check is unchanged and its contact exception (an
+  edge another face also uses) stays as SL1 built it.
+- **The fix** (`crates/scx-brep/src/part.rs`, `close_parted_slits`). `part` now takes out an edge that
+  meets all of these:
+  - it had a fin on a removed face;
+  - every fin left is one kept face's, used twice in opposite senses;
+  - its two pcurves name one place of the surface at the edge's middle: under half the surface's wrap
+    along both directions, so not a seam a period apart (the same test as `scx_check::slits`).
+  Its uses come out where they run out and back: a loop made only of such uses, or two such uses side
+  by side at a spur's end. The edge and its unused ends then go with the other unused entities. An
+  edge comes out whole or not at all. A slit that runs across a loop from side to side is left as it
+  is (taking it out would join two loops), and the check names it. Pre-existing slits (no removed
+  fin) are not touched.
+- **Truth.** The cylinder's part is the cylinder: 3 faces, 3 edges, volume 12000 pi, clean under
+  Feature and Full. Before the fix it was 3 faces, 4 edges and refused by Slit.
+- **Tests** (`crates/scx-boolean/tests/part_slit.rs`):
+  - `a_cylinder_parted_from_a_slab_it_touched_along_a_line_keeps_no_slit`: seam at +x, both orders.
+    The cylinder's part has 3 faces and only its seam used twice. The slab's part has the slab's
+    volume. Both are Feature and Full clean. It fails on main with the Slit.
+  - `a_cylinder_whose_seam_was_the_touch_line_keeps_its_seam`: seam at -x, on the line. The edge is
+    the seam (a period apart), so it stays, in three edges, clean.
+  None removed.
+- **Census** (the parts the fix changes). A temporary print in the take-out was run over every test
+  program that calls `Brep::part`: scx-boolean split/lumps/part_slit (47 tests), scx-make
+  sc_b16_loft/sc_b25_lumps/sc_b9_make (25), scx-paths sc_b9_wavy (1), scx-step sc_b17_step (13),
+  and all of scx-prismatic (106, extrude_to_next). It fired only in part_slit's +x case (both
+  orders). Every other part goes through the unchanged path, so its faces and volumes are the same.
+  Full CI covers the rest.
+- **Costs** (instructions:u, test profile, one pinned core, best of 3; 1000 x both lumps' parts of
+  the union, toggled in one build):
+  - seam case (nothing taken out): 1.03432G -> 1.04578G, +1.1%, about +5.7k instructions per part
+    (the walk over the removed faces' uses and their edges' fins);
+  - slit case: 1.03011G -> 0.99856G, -3.1%, because the finish has fewer entities.
+  - Pin: not measured. The pin's union of this case is two solids that share nothing (PF3404), so
+    there is no comparable part.
+- **retries:** none (no fallback; an edge that cannot come out whole is left for the check). **slow-downs:**
+  +1.1% per part where nothing is closed (above). **sampled:** none. **pin-shape:** none. **solidcore bugs:** none.
+- **PF3771** (trough-floor box joins, 1 feature error) is not reproduced. A minimal rebuild is clean
+  on main: the cradle (block less the trough cylinder, two horns touching on the floor line, with or
+  without an end lip) joined, cut and intersected with the box in both orders, parts included. It is
+  waiting on the peer's records and error text (drop/PF3771).
 ## PF3679 as built (12-13, merge-reach-1): crossings of one edge within the reach merge, and the strip they bound is gone with a warning
 
 - **Repro.** A = box x [0, 20 - w], y [-1, 21], z [0, 20 - w]; B = triangular prism over (-1, -1), (20, 20),
@@ -105749,3 +105880,306 @@ once per lump and reused by the plane test. Test `a_pilot_on_a_bore_wall_does_no
 Not in scope: seam at +x or a crease (PF3800), the slot strip (PF3801). Cost (instructions:u,
 test profile, best of 3, one core): the enclosing-path tests within noise of the first round
 (counterbore on a slope 169.4M / 173.8M, bore tests +0% to +3%, base noise itself up to 7%).
+## PF3212 + PF3213 (area-taper-port-1) as built (12-13): a tapered hole closing builds its blind cone; joined straight runs taper into one wall
+
+**PF3212.** A disc r 5 with a hole r 0.3, up 2 leaning 10 degrees out (SolidCraft's sign), closes the hole at `0.3 / tan 10` = 1.70: the offset's event is the hole's circle reaching radius 0 (`WallsMeet`, one segment), the section above is the disc alone, and the staged build goes on from there. It failed `Defect(Build(Pcurve(Winds)))` because of two faults in `scx_taper`'s joining of one wall's bands across stages (the outer cone is one whole circle in both stages, which no earlier staged case had):
+- `join_bands` dropped every edge used once each way by the joined faces, so each stage's own seam (used up and down by its one band) went with the rim between the bands; the joined cone had two circles and no seam. Only an edge between two different bands now goes.
+- `Writer::chain` could turn back down the seam it had just come up, closing a loop of seam and base alone. It now never turns back along the edge just taken while another use leaves the vertex (a choice among the uses at a vertex, not a retry).
+Truth (the SolidCraft test's closed form): the body is a valid solid, the frustum less the hole's cone, `pi ((5 + 2t)^3 - 125) / (3t) - pi 0.3^3 / (3t)`; scx builds it, Full-clean, four faces (start ring, outer cone, the hole's cone to its apex, a whole disc on top), to 1e-12. Built rather than refused because the body model holds the apex honestly (a cone face ending at a vertex with a collapsed edge, as the taper's own apex closings already are) and because it is what a user expects: the pin builds the same closing for a slot (the first half of the same SolidCraft test) and refuses it only for a hole ("the taper closes the profile"). Solidcore bug: `taper-closing-hole-refused` (to add to docs/12): the pin refuses a valid solid.
+Tests: `sc_b24_taper::a_tapered_hole_that_closes_builds_its_blind_cone` (was the ignored `..._or_is_refused_by_name`): the ring up (volume, faces, the apex vertex at 1.70, the top disc's area), the same down, and the hole in a 10 square.
+
+**PF3213.** `scx_taper::extrude_joined` and `extrude_footed_joined` take `joins` as `scx_make::extrude_joined` reads them. Each joined run of lines that carry on one another straight (`continues_straight`, the pin's bar, #1788) is drafted as the one line it is: `scx_make::straight_runs` (new, scx-make `straight_runs.rs`) merges such runs and keeps the way back to the segments as given, so `TaperFaces::walls` gives each segment its run's wall and a corner at a run's end names the run's last segment along the loop. Arcs, circles and free-form pieces keep their own walls, as the pin's taper keeps them (`kernel-solidcore` `smlib_tapered`: `merged_lines(continues_straight)` only; it joins no free-form pieces). At angle 0 the joins reach `scx_make::extrude_joined`. `extrude` and `extrude_footed` are the joined forms with no joins, so every existing caller builds as before. Difference from the pin, on purpose and as the straight extrusion does: the pin's taper merges straight-on lines always; scx merges where the caller joins them.
+A new refusal `TaperRefusal::Runs` names a merged profile that is not a region (not met by any case: the merged line is the run's chord, within the pin's straightness bar).
+Tests: `sc_b24_taper::collinear_profile_lines_taper_into_one_side_face_and_one_wall` (was ignored): the split 20 x 10 rectangle with its run joined has the whole side's faces and edges, one wall for both pieces, the next side's wall where the whole one has it, and its volume; given clockwise (the region turns the loop) the run is found by its given indices; not joined, the pieces keep two walls; footed, one foot and one slope for both pieces, the faces and volume of the whole side.
+
+Pin (SolidCraft kernel-solidcore at the pin, release probe, one call per process): ring refused "the taper closes the profile"; split 6 faces, volume 1066.8922086853681 (as whole); split with a foot of 1 from -1: 10 faces, 1248.3460926433586.
+
+Ledger: no keys (the pin's taper route is SolidCraft's `kernel-solidcore`, which the ledger does not list).
+Cost (release, debug-assertions off, instructions:u on one P-core, best of 5, op = case minus load-only; scx probe on main 43f481bb37 vs this branch, the pin's probe as above):
+- ring (PF3212): main fails Defect at 0.353M; branch builds at 2.079M; the pin refuses at 3.340M.
+- split, joined (PF3213): 0.504M (6 faces); not joined: 0.554M on main and branch (7 faces); the pin 87.55M.
+- whole 20 x 10 side, 5 degrees (an ordinary taper): 0.444M main, 0.447M branch (+0.7%, the joins check); the 20 square: 0.446M main, 0.446M branch. The pin's whole: 87.55M.
+
+Retries: none (the chain's choice among the uses leaving a vertex is a route, not a retry). Slow-downs: an ordinary taper +0.7% or less (above); `join_bands` keeps a face set per edge (staged builds only). Sampled: none. Pin-shape: none. Solidcore bugs: `taper-closing-hole-refused`.
+## PF3745 as built (12-13, fillet-foot-1): the fits' feet through decision site FitFoot
+
+The fillet fits (`insert::corners_fit`, `faces_fit`, `reaching_fit`: the sizing behind a
+too-large refusal) drop points and ball centres on the balls' supports with
+`Surface::invert`. On NURBS supports that certified search was 72-83% of the op on the four
+pin-refused cases fillet-perf-1 named (R4). Two changes:
+
+1. **The pin's far test (#27610, solidcore#3553)**, missed at repin3 (its ledger row read the
+   change as speed or naming only): `fit::ball_through` first drops `q` on the other support,
+   and where it lies further than `2 max (|ratio_k| + |ratio_j|) + zone` no ball up to `max`
+   touches both faces, so there is none after that one drop (the search made up to
+   `STEPS + 62`). It is a geometric bound decided before the search, in every mode: under
+   Prove and Defer the foot is the certified nearest, so it removes only searches that find no
+   ball. A test covers it: `fit::tests::a_point_past_the_reach_of_every_ball_takes_one_drop`
+   (one drop's work far off, more than 30 near).
+2. **Decision site `FitFoot` (Owed 208, class decision)**: one fork per fit
+   (`fit::fit_feet`), gated up front on whether any of the balls' supports is NURBS. Under
+   Sample the fit's feet are the pin's global point solve (`Feet::Sampled`,
+   `Surface::invert_in_arm`: `nurbs_invert::sampled_invert`, as `Surface::invert_sampled`
+   gives the Boolean's `SurfaceFoot`). The fit's answer comes out `Unproved` through
+   `fit::sampled::fit` and is settled at body level (`Basis::Decided`, warned). Prove and Defer
+   keep the certified feet. Not routed: `room_on_asked_faces`' edge fit, `taken_whole`, and
+   `ball_gap` keep certified feet in every mode. Neither are band_cut's section feet: they lie
+   inside the tracer (`trace::contacts_along` -> `ball_regular::seed_at`, `face_normals_at`,
+   `closed::still`), PF3742's ground, and are left for a later row.
+
+Costs (op-only instructions:u, G; release, one core; whole fillet corpus, 2,267 calls,
+before = e1e6beb6e; the pin's are certify-off and certify-on from fillet-perf-1's run on
+another host):
+
+| case | Sample before -> after | Prove before -> after | Defer before -> after | pin off / on |
+|---|---|---|---|---|
+| pt-7250ec28 | 34.19 -> 3.61 | 34.19 -> 4.11 | 34.19 -> 4.11 | 3.77 / 4.61 |
+| pt-c74a6bf1 | 28.19 -> 5.70 | 34.47 -> 14.88 | 28.41 -> 8.81 | 1.35 / 14.52 |
+| pt-df526fda | 28.19 -> 5.70 | 34.25 -> 14.82 | 28.19 -> 8.77 | 1.36 / 14.51 |
+| pt-31897917 | 23.05 -> 3.46 | 23.05 -> 3.80 | 23.05 -> 3.80 | 2.51 / 3.27 |
+| corpus total | 4,719.4 -> 4,597.3 | 7,510.8 -> 7,422.5 | 4,726.2 -> 4,639.6 | |
+
+The largest increase is at noise level: pt-6a74df5e under Defer read +1.94 in the corpus run,
+and 75.637 both before and after when run alone, twice each. All four cases stay refused, as
+the pin refuses them. c74a and df52 under Sample remain 4.3 G above the pin's certify-off
+figure. Their remaining fit work is the band_cut sections inside the tracer (above).
+
+Census, every mode, before against after: built -> refused 0, refused -> built 0, outcome text
+changed 0 (warning counts aside), check classes identical (Sample/Defer 1,858 clean, 123
+warned, 0 failed; Prove 1,872 clean, 109 warned). Prove and Defer differ on the same one call
+before and after (pt-b407e343, a `RailEnd` verdict).
+
+Tests: `fit::tests::a_fit_takes_sampled_feet_only_under_sample_on_a_nurbs_surface` (the
+site's twin) and the far test's unit test above. From the pin's #3553 test,
+`tests/crease_strip_fit.rs` ports the part (plate, crease loop, fifteen holes). scx builds
+the 0.5 crease round that the pin refuses: it rolls past the strip onto the side, giving a
+valid solid. So the pin's poll count on that refusal has nothing to count here; the far
+test's unit test bounds the same work. scx refuses the crease round at exactly 0.4
+(`Unrolled`, `Crowded` at a vertex). That size is not part of this row.
+
+Check lines: sampled: FitFoot (Owed 208), Sample arm `fit::sampled::fit` (the pin's global
+point solve), Prove and Defer arm the certified `Surface::invert`. retries: none (the gate is
+read up front from the surface kinds; the far test is a bound before the search). slow-downs:
+none (the largest corpus increase, above, is noise). pin-shape: none (`Feet` is an enum of the
+two arms, not a flag). solidcore bugs: none.
+## PF3214 (area-draft-1) as built (12-06): drafted sides that close exactly on the top
+
+SolidCraft B24 (`a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid`): a block's four sides drafted `atan 0.8` about the bottom, pull `+z`. On 60 x 40 x 25 they meet in a ridge 20 long and on 40 x 40 x 25 in an apex, both exactly at the top's height (`20 / 0.8 = 25`). Both refused `Local(Replace(GapDoesNotClose))`.
+
+Cause: the replacement cannot drop a face whose loop shrinks to nothing (the top), so it refuses `GapDoesNotClose`; the draft then tries the roof route (CO30, `scx-local` `roof.rs`), which runs the floor polygon's straight-skeleton wavefront and writes the roof when every ridge lies under the top. Its test was `h >= top - zone` -> not this route, so a front whose last event is *at* the top (the top's area going to zero exactly there) fell back to the replacement's refusal.
+
+Fix (`roof_draft`): an event within the zone of the top's height is taken when it closes the whole front (no loop left after it): the top then has no area and goes, the ridge or apex on it. An event a little above the top (within the zone) is taken only where every front vertex at the top's height lies within the zone of its point at the event in 3D (`Skel::within_zone`), so the remnant the top would keep is the ridge or apex to the resolution: a coincidence, nothing removed, no warning owed. An event past the top by more than the zone, or one that leaves front at the top, is still not this route's (the replacement's frustum, or its refusal, as on main). No new constant: the zone is the one the route already reads.
+
+Cases: 60 x 40 x 25 refused -> built 23333.3333333333 (truth `40 20 25 / 2 + 40^2 25 / 3`, to 1e-9), [5, 9, 6], full check clean (the pin: the same volume and counts, check clean). 40 x 40 x 25 refused -> built the pyramid 13333.33 (`40^2 25 / 3`), [5, 8, 5], full check clean: beyond the pin, which refuses `OffsetRefused EdgeVanishes`; SolidCraft's expectation (12-13 do-what-users-expect).
+
+Tests: `sc_b24_draft::a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid` and `..._in_a_ridge_at_the_top_makes_a_roof` un-ignored (scx-offset). `draft_roof::sides_that_close_on_the_top_end_in_its_apex_or_ridge` (scx-local: 10 x 10 x 5 at 45 deg, apex on the top; 30 x 10 x 5, ridge on the top; volume, area, counts, class, bytes of a second run) and `draft_roof::sides_that_close_just_past_the_top_keep_it` (closing 1e-3 above the top: the replacement's frustum, 6 faces, closed form). No test removed.
+
+Census: scx-local + scx-offset tests 1519 passed. Only cases the replacement refused `GapDoesNotClose` can reach the change; difftest draft rows (4, all built) do not. `t_rig` with `SCX_RIG_ONLY=draft`: 11 passed (every draft line as blessed). Built -> refused 0, clean -> unclean 0.
+
+Cost: op alone (op run minus load-only run), `instructions:u`, best of 3, one pinned core, release with debug assertions off, both sides on the same host:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 60 x 40 x 25 (ridge) | 1.101M refused | 1.418M built | 804.49M built |
+| 40 x 40 x 25 (apex) | 1.103M refused | 1.386M built | 747.04M refused |
+| 40 x 30 x 20, side x = 40 at 5 deg (ordinary) | 1.1320M | 1.1318M | not run |
+
+Built cases are 0.002x the pin. The ordinary draft never reaches the roof route: unchanged.
+
+Check lines: sampled: none. retries: none added; the draft's existing replacement -> roof route on `GapDoesNotClose` (CO30, `scx-local` `draft.rs`) is unchanged and now also takes these two cases (it was there before this row; not tagged, listed here for the vet). slow-downs: none measured (the ordinary draft is unchanged; the two cases were refused, now built at the roof's cost; `within_zone` runs only for an event inside the zone above the top). pin-shape: none (the pin has no roof route; it builds the ridge by its offset engine's vanishing face and refuses the apex). solidcore bugs: none (the pin's apex refusal is a limit, not a wrong answer).
+
+## delete-heal-1 slice 1 as built (12-13): PF3201 a face picked twice is one pick; PF3200 a split shaft's flat
+
+- **PF3201.** `delete_faces` (through `delete_facing`), `remove_round_junction` and `remove_crossing_pair` take a
+  face listed twice as one pick (docs/07 section 12 rule 5, PF3132) instead of refusing `RepeatedFace`; the variant
+  is gone (nothing else made it). SolidCraft's `[r1, r0, r1]` on the half ball's rim rounds builds 250 pi / 3
+  (`scx-blend` `sc_b21_delete::a_round_picked_twice_heals_as_picked_once`, un-ignored). The pin's fillet removal
+  refuses a repeated selection (`fillet_removal_check.rs`
+  `incomplete_and_repeated_selections_leave_the_rounded_block_intact#repeated`): that replay row moves
+  refused-by-name -> match-truth (the eight rim rounds off, `8 (204 + 9 pi)`), docs/12 `repeated-pick-refused`.
+  `delete::a_face_listed_twice_is_refused` became `a_face_listed_twice_is_one_pick` (it proved the refusal; now
+  the step heals as with each face once, 2640 + 40 pi, counts [10, 24, 16]); `junction::the_pins_preconditions_are_refused_by_name`
+  asks that the repeated pick answers as the single pick.
+- **PF3200.** A flat across a shaft whose side was split across the flat has a cycle of 2n + 2 runs: a cap, the
+  side's n pieces up one edge of the flat, the other cap, the same pieces back down. `collapse` took 3 or 4 runs
+  only (`NeighbourCount { count: 6 }`). A **stack** (`stack_at`, from the faces alone) now goes to `fuse_stack`,
+  the four-run self fuse of `fuse_pair` for n faces: each piece fuses with itself the short way round (or past
+  half a turn where `closes_round`), the same refusals as a self pair (`past_half_turn`, `on_own_face`); its rungs
+  run on along the spokes (`straight`): the caps' rims (as before) and, between two pieces, their split, carried
+  across the gap as a new edge the heal does not merge across (`Plan::splits`), so the side stays in its pieces.
+  Truth: the round shaft, pi 10^2 40, four faces, the side in two (`scx-local`
+  `sc_b21_delete::a_split_on_a_shaft_stays_through_deleting_its_flat`, un-ignored). The four-run path is unchanged.
+- **PF3200 fix round (delete-heal-2, 12-13).** Review found a stack that does not fuse gave the wrong error class.
+  `collapse` now runs its body as `collapse_runs`; where the cycle is a stack, any non-build other than a stop or an
+  exhausted budget is `NeighbourCount { count: k }`, the error at base, so `plan` routes it on to a band and the
+  extended-surface rebuild as before (a route, not a retry). `straight` takes a NURBS spoke of degree 2 or more
+  (no closed-form inversion) as unknown reach, `None`, instead of a `NurbsInversion` defect. Tests
+  (`sc_b21_delete`): `a_split_that_does_not_fuse_is_unsupported_not_refused_or_defect` (tilted plane at x = -3,
+  y cylinder r15 at x = 8 and -3: Unsupported) and the guard `a_tilted_split_on_a_shaft_stays_through_deleting_its_flat`
+  (tilted plane, x = 8, builds pi 10^2 40).
+- **PF3200 fix round 2 (delete-heal-3, 12-13).** Review asked that a stack's attempt be all or nothing: what
+  `collapse_runs` writes before it fails must not reach the route on. Read of the code: on a stack no candidate is
+  ever found, so the "Into the plan" block (merges, points, ridges, spokes, edits, `NewEdge::write`) is not reached;
+  the stack's writes are `fuse_stack`'s, all after its last refusal (only a defect can follow them), and
+  `continue_nurbs`'s continued surfaces in `Work::wide`, written before anything is tried. The last was live:
+  `Work::surface` reads `wide`, so the route on saw a NURBS piece continued by the abandoned stack. Instrumented
+  locally (not committed) over `sc_b21_delete`, `delete`, `junction`: no remapped stack changed the plan; the NURBS
+  variants below changed `wide` (0 -> 1..3 surfaces). Fixes: (1) `Plan` (and its parts) are `Clone`; `collapse`
+  copies the plan and `wide` before a stack's attempt and puts both back when it remaps the failure to
+  `NeighbourCount` (`// perf:` at the site: one copy per stack cycle, no other cycle). (2) A stack's faces must all be
+  analytic, as a four-run wrap's must (`curved_wrap`): with one piece of the split shaft's side given as its exact
+  NURBS image, the flat at x = 8 fused on the NURBS piece and failed in the heal with `Defect(Pcurves(Fit ..
+  OffSurface))`, where main gave `Unsupported(NeighbourCount)`; it is main's answer again. Test (`sc_b21_delete`):
+  `a_stack_with_a_nurbs_piece_is_the_neighbour_counts` (x = 8 and -3, one and two levels, each piece NURBS in turn:
+  NeighbourCount; before the fix the x = 8 rows were the pcurve defect). Retries: none. Slow-downs: the copy above.
+  Sampled: none. Pin-shape: none. Solidcore bugs: none. Other callers: `collapse` has one caller (`plan`); its
+  count-2 route on can carry a stray `plan.edges` entry from `tips::close` (pushed before its last `Ok(None)`), and
+  its count >= 5 and count 1 routes leave `collapse` before any write. The count-2 one is older than PF3200, not on
+  the new path; left as is and reported.
+## PF3771 as built (12-13)
+
+- **The take-out is shared** with PF3770 (above): `crate::slit` holds the seam/slit test and the
+  loop split, and a part now also takes out a slit whose uses have an out-and-back run between them
+  (a spur that leads on to a contact edge), as the union does.
+- **The regression.** SolidCraft on gate 784: the cradle's Extrude3 (join) is refused by the
+  per-feature check with `Slit { face 10, edge 22 }`. Rebuilt from the peer's operand records
+  (read as data, not checked in) on main 7ac99d74: `scx_boolean` gives 13 + 7 -> 14 faces with the
+  same Slit. The cradle's trough reaches its floor along one line (`x` 109, `y` 2 to 90): the floor
+  runs on across it and uses its edge twice, the trough's two faces parting the uses (an edge of
+  four fins, a spur from the floor's edge). The tool is a 2 mm rib laid in the trough over `y` 88 to
+  90, its lower faces on the trough's and its own edge on the line. Over the rib the trough's faces
+  go, so the line's piece there (e22) bounds nothing but the floor on both sides: a real slit, the
+  same defect as PF3770 reached through a union instead of a part. The line's piece past the rib
+  (e40) keeps its four fins. SL1's check is right; Slit is unchanged.
+- **The fix** (`crates/scx-brep/src/slit.rs`, `Draft::take_out_slits`; called from the Boolean's
+  `edges` in `crates/scx-boolean/src/build.rs`). An edge whose only two fins are one face's,
+  used once each way with pcurves at one place (under half the wrap, so not a seam), is taken out of
+  the face. Its two uses part the loop into two runs; where one run is out-and-back only (every
+  edge in it once each way: a spur, or nothing), the loop keeps the other run and the spur run
+  becomes a loop of its own (e40's `[e40+, e40-]`, as PF3404's contacts are held) or goes. A slit
+  whose runs both enclose something is left, and the check names it. A face's slits come out whole or
+  none does (`crate::slit::without`, below);
+  the ends of those taken out join the Boolean's joinable vertices.
+- **Truth.** The floor runs on under the rib; the union is clean under Feature and Full, one lump,
+  its volume the cradle's plus the rib's, and the line past the rib keeps one four-fin edge.
+- **Test** (`crates/scx-boolean/tests/join_slit.rs`,
+  `a_rib_filling_part_of_a_cradles_zero_thickness_line_leaves_no_slit`): a minimal cradle (two
+  triangular ridges meeting on the floor along a line from `y` 2 to the end, a 2 mm wall across their
+  start) and a rib whose V sits on the ridges' faces over `y` 80 to 100, both orders. It fails on
+  main with the Slit. (A cradle cut by a cylinder tangent to its floor does not show it in scx: the
+  sub-resolution sliver at the tangent is removed, leaving a slot.)
+- **Where it was measured.** The Slit was reproduced on the PF3770 tip b80d77a64a (on 6fa6c1b448),
+  not on a bare main: with the take-out switched off there (a local toggle, not committed) the
+  record union gives exactly the refused body (14 faces, 38 edges, `Slit { face 10, edge 22 }`);
+  with it on, 14 faces and 36 edges, Feature-clean (e22 out, e36 joined into e38 at the freed
+  vertex, `[e40+, e40-]` a loop of its own). Main since then changes nothing on the path (the
+  Boolean's `edges`, part's take-out, scx-check's slits); on the rebased tip join_slit fails with
+  the Slit when the take-out call is removed.
+- **Census.** In a whole-workspace run the take-out fired only in join_slit, part_slit, two
+  line_join tests, the record probe and six unnamed threads of scx-boolean's algebra laws. In the
+  algebra laws (`absorption`, `de_morgan_in_a_box::part_1`,
+  `distributivity_of_intersection_over_union::part_1`/`part_2`, `partition_as_a_union`; 1108
+  Boolean results checked under Feature with the take-out on and off) exactly those six results
+  change, each from a real `Slit` (five with a `VertexNotManifold` at the slit's end) to
+  Feature-clean, one edge fewer, the same volume to 12 digits. 24 other results there carry a
+  Slit both ways (a sphere's or a single-face operand's edge the take-out does not reach: neither
+  run between the uses is out-and-back); they are as on main, and a row for them is asked of the
+  coordinator. In the two line_join
+  tests (`a_pin_below_a_block_touching_two_pins_in_it_keeps_both_lines_in_every_order`,
+  `an_operand_taken_apart_carries_its_records_once`) every union's result, intermediates
+  included, is the same with the take-out on and off: Feature-clean, the same face, edge and
+  vertex counts and the same volume to 16 digits (the old route took those edges out later).
+  `booleans_corpus_progress` and `pin_tests_booleans_progress` pass against their count files:
+  built->refused 0, clean->unclean 0, no row moved.
+- **rig_corpus_progress.** Its SIGKILL at 1020 s in the whole-workspace run was the test lane's
+  30 GB memory cap (the lane log shows the run at the cap with one OOM kill; every other test ran in
+  the same scope). Run alone with the take-out it passes in 170 s, peak 13.8 GB for the three
+  progress tests together, no row moved, and the take-out never fires in the rig, booleans or
+  pin-test booleans corpora.
+- **Cost** (instructions:u, the op alone, best of 3, one pinned core, test profile, take-out on
+  against off in one build): the PF3771 record union 58.91e6 -> 58.96e6 (+0.10%); the join_slit
+  rib union 15.93e6 -> 16.07e6 (+0.88%); a block with a cylinder 4.3688e6 -> 4.3691e6 (+0.008%);
+  two crossing cylinders 595.4314e6 -> 595.4324e6 (+0.0002%). The off build still collects the
+  twice-used edges (one push each), so main is at most that much cheaper. On most curved results
+  the added work is the seam test (a seam edge is used twice by one face: two pcurve
+  evaluations). No pin figure: the inputs are scx-record bodies the pin cannot read, and the
+  pin's cradle (built in SolidCraft) has no slit to take out.
+- **PF3770 review follow-ups** (slitreview-1, carried into the shared code):
+  - *Whole or nothing.* `crate::slit::without` gives a face's loops with all its slits out, or
+    `None`, and both the part's and the union's take-out use it. Before, the part's guard skipped
+    a face only where a slit was left with one use; a slit left with both uses (no run between
+    them out-and-back) was still added to the closed set and its edge deleted while the face used
+    it. Not reached by any test today (it needs a slit joining a face's outer loop to a hole);
+    two unit tests in `slit.rs` hold it: `a_slit_leading_to_a_spur_leaves_the_spur_its_own_loop`,
+    `a_slit_joining_two_runs_that_enclose_stays_and_keeps_the_face_whole`.
+  - *Cost guard.* The part's walk keeps only edges of three fins or more (a removed fin and two
+    kept ones), filtered before they go into the set. The PF3770 case, 1000 x both lumps' parts,
+    instructions:u, test profile, one pinned core, best of 3, all four builds on this tip:
+
+    | case | no take-out | PF3770 as merged | `>= 3` after the set | `>= 3` before the set (built) |
+    |---|---|---|---|---|
+    | seam (nothing taken out) | 1.03579G | 1.04709G (+1.09%) | 1.04399G (+0.79%) | 1.03905G (+0.31%) |
+    | slit (taken out) | 1.03166G | 0.99930G (-3.1%) | 0.99633G | 0.99128G (-3.9%) |
+
+    The rest of the seam case's cost, about 1.6k instructions a part, is the walk over the removed
+    faces' uses itself.
+- **retries:** none. **slow-downs:** as above, under 1% where a slit is taken out, under 0.01%
+  elsewhere; a part where nothing is taken out +0.31% (was +1.09%). **sampled:** none. **pin-shape:** none. **solidcore bugs:** none.
+## PF3742 as built (12-13, fillet-sample-1): the pin's sampled trace as SampledTrace's Sample arm
+
+Under `Proofs::Sample` a blend run is traced the way the pin traces it with certification off:
+knots solved and spans measured in `f64` (`Tracer::sampled`, the rails' `rail_knot_sampled` /
+`rail_span_sampled`, the net's sampled fit; pin method `FilletIntersector::test_span_accuracy`).
+It is the Sample arm of the named decision site `SampledTrace` (`Owed` code 199, class
+`decision`), one `fork_decision_when` in scx-blend `trace.rs` (`run`); Prove and Defer never
+take the site and run as before. The sampled arm is `sampled::tracer`, which takes the
+`Licence` and writes the licence's own site's kind on the tracer, so only that arm can mark a
+run; the run's faces record `Basis::Decided { owed: SampledTrace }` (geom's `sampled_net`
+reads a decision kind off the run; crease_ring's re-trace takes such a run as it takes a
+certified one). Results are never refused for being sampled, only marked.
+
+The `when` (asked before either arm, only where the mode takes the site; no retry): a run
+already sampled for its own reason keeps that kind, and a chain is traced certified
+throughout where scx finishes any of its links by a certified step the sampled march does not
+feed: toward an end where its faces meet tangentially (the closing piece, research 80
+`BL52d`), into a corner (another asked edge's blend at an end that is no join of its chain),
+or on past a net's open end (the PF997 lens). The chain rule (`ChainSamples`, asked once at
+the chain's first fork and kept) stops a sampled link's net being joined to a certified one:
+with a per-link rule `pt-5c7dea35bcda192d#0` lost its loop (`blend_too_large`).
+
+- retries: none.
+- slow-downs (Sample only): `1207-fillet-bar-top-edge-after-boss-arc-round#3` 8.6G -> 133.0G,
+  `pt-a424ae5842aa9378#0` 6.7G -> 22.0G, `pt-859a93d35e74df8c#0` 227.3G -> 234.0G, four
+  pin tests +0.47G each (`pt-fcf2`, `pt-ca38`, `pt-5a14`, `pt-7f6f`). The time is in the
+  general surface intersection's zero cells against the sampled net; open.
+- sampled: `trace.rs` `run`, site `SampledTrace`: arms prove (the certified march, unchanged)
+  + sample (`sampled::tracer`).
+- pin-shape: none; the sampled march is the existing `Tracer::sampled` path, now reached by the
+  fork instead of a hard-coded kind.
+- solidcore bugs: none.
+
+Cost (instructions, op only, release, Sample; pin certify off from the fillet-perf join):
+
+| case | before | after | pin off |
+|---|---|---|---|
+| `pt-f3e98520707d64ab#0` | 98.26G | 98.24G | 3.46G |
+| `pt-053cbd96a6325a8a#0` | 67.89G | 0.17G | 0.25G |
+| `pt-514127052d1e7f52#0` | 67.84G | 0.18G | 0.26G |
+| `20516-fillet-edge-beside-a-boss-foot-round-r2#8` | 262.61G | 0.34G | 0.50G |
+| `pt-c968874193b59312#0` | 220.49G | 2.62G | 0.89G |
+| `pt-13a20d764d5c5b14#0` | 170.67G | 0.37G | 0.21G |
+| `pt-f42bab1c55cb5bed#0` | 170.65G | 0.49G | 3.90G |
+| corpus (2264 cases) | 4717G | 3065G | 2470G |
+
+`pt-f3e9` is unchanged: its chain has a vanishing end (`VanishingNet`), so the chain rule keeps
+it certified, and its cost is in that closing piece.
+
+Census (the three fillet progress tests): Prove and Defer pass unchanged (the site is not
+taken). Sample: 0 built->refused, 0 clean->unclean; three causes moved at the same rank, judged
+and left unblessed (the count files are Prove's): `cov-junction-boss-tilt-20-root-round#3`
+(refused truth, `fits` 0.2625 -> 0.0), `pt-13a2` and `pt-2ed1` (unsupported, pin refused:
+`trace_stalled` -> `trace_rail`, Krawczyk proves no box).
+
+Tests: `slant_rim::a_round_is_traced_by_samples_under_sample_only` (the site's twin): under
+Prove and Defer nothing is decided, under Sample the round's edges owe `SampledTrace`; each
+body has the Prove body's faces and counts, passes the import check, areas within tolerance.

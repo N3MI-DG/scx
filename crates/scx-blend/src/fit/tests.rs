@@ -2,7 +2,7 @@
 //! Where the largest size on a blend's faces is bound (#24997).
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use super::{FitKind, largest_size_on_its_faces};
+use super::{Feet, FitKind, largest_size_on_its_faces};
 use scx_brep::op::PlainCx;
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_make::{Span, extrude};
@@ -61,6 +61,7 @@ fn the_fit_names_the_face_and_the_boundary_point_its_rail_reaches() {
         .unwrap()
         .unwrap();
     let (fit, site) = largest_size_on_its_faces(
+        Feet::Proved,
         &b,
         e,
         &ball,
@@ -104,6 +105,7 @@ fn only_one_face_sizes_only_the_rail_on_it() {
     let side = *ball.faces.iter().find(|f| **f != top).unwrap();
     let mut sized = |only| {
         largest_size_on_its_faces(
+            Feet::Proved,
             &b,
             e,
             &ball,
@@ -175,6 +177,7 @@ fn a_seam_cut_by_a_hole_bounds_nothing() {
         .unwrap()
         .unwrap();
     let fit = largest_size_on_its_faces(
+        Feet::Proved,
         &b,
         e,
         &ball,
@@ -188,4 +191,120 @@ fn a_seam_cut_by_a_hole_bounds_nothing() {
     )
     .unwrap();
     assert!(fit.as_ref().is_none_or(|(f, _)| *f >= 0.3), "{fit:?}");
+}
+
+/// The face of `ball` whose surface holds `q`, and the other.
+fn rails_at(ball: &super::Ball<'_>, q: Point3) -> (usize, usize) {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let k = (0..2)
+        .find(|&k| {
+            let inv = ball.surfaces[k]
+                .invert(q, None, None, &mut budget, &stop)
+                .unwrap();
+            inv.foot().distance < 1e-9
+        })
+        .unwrap();
+    (k, 1 - k)
+}
+
+/// The pin's far test (#27610, solidcore#3553): a point of one face whose foot on the other
+/// face's surface lies past twice the farthest a ball up to the largest radius reaches has no
+/// ball, found after that one drop (the budget charged one foot, as one drop of it charges),
+/// where the search would make up to 94; a point within reach is searched as before, and the
+/// ball found is the one through it.
+#[test]
+fn a_point_past_the_reach_of_every_ball_takes_one_drop() {
+    let b = wall();
+    let e = edge_at(&b, Point3::new(15.0, 2.0, 10.0));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (ball, _) = crate::insert::edge_ball(&b, e, 3.0, &mut budget, &stop)
+        .unwrap()
+        .unwrap();
+    // on the top's plane, 52 from the back's (y = 2): past 2 x (3 + 3) and the zone
+    let far = Point3::new(15.0, -50.0, 10.0);
+    let (k, j) = rails_at(&ball, far);
+    let mut one = Budget::unlimited();
+    super::foot(ball.surfaces[j], far, None, &mut one, &stop)
+        .unwrap()
+        .unwrap();
+    let mut spent = Budget::unlimited();
+    let through = super::ball_through(
+        Feet::Proved,
+        &ball,
+        k,
+        far,
+        3.0,
+        [1.0, 1.0],
+        &mut spent,
+        &stop,
+    )
+    .unwrap();
+    assert!(through.is_none());
+    assert_eq!(spent.used(), one.used());
+    // on the top 2 from the back: the ball of radius 2, after the search's drops
+    let near = Point3::new(15.0, 0.0, 10.0);
+    let mut spent = Budget::unlimited();
+    let through = super::ball_through(
+        Feet::Proved,
+        &ball,
+        k,
+        near,
+        3.0,
+        [1.0, 1.0],
+        &mut spent,
+        &stop,
+    )
+    .unwrap()
+    .unwrap();
+    assert!((through.rho - 2.0).abs() < 1e-9, "{}", through.rho);
+    assert!(
+        spent.used() > 30 * one.used(),
+        "{} {}",
+        spent.used(),
+        one.used()
+    );
+}
+
+/// Row PF3745: a fit's feet run through decision site `FitFoot`. Under Sample with a NURBS
+/// surface among the balls' the fit gets the sampled feet and its answer is marked decided
+/// (`Owed::FitFoot`); under Prove and Defer, or with no NURBS surface, the certified feet
+/// and no mark.
+#[test]
+fn a_fit_takes_sampled_feet_only_under_sample_on_a_nurbs_surface() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings, decided, settle};
+    use scx_num::cert::{Owed, Proofs};
+    use scx_num::extent2d::Extent2d;
+    use scx_surface::Surface;
+    let b = wall();
+    let face = b.faces().next().unwrap();
+    let plane = face.surface().clone();
+    let over = Extent2d::from_corners(Point2::new(-1.0, -1.0), Point2::new(1.0, 1.0)).unwrap();
+    let nurbs = Surface::Nurbs(plane.to_nurbs(&over).unwrap().into());
+    for (proofs, with_nurbs, sampled) in [
+        (Proofs::Prove, true, false),
+        (Proofs::Defer, true, false),
+        (Proofs::Sample, false, false),
+        (Proofs::Sample, true, true),
+    ] {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let stop = Stop::default();
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mark = cx.scratch.owed_mark();
+        let surfaces = if with_nurbs {
+            vec![&plane, &nurbs]
+        } else {
+            vec![&plane]
+        };
+        let took = super::fit_feet(&mut cx, &surfaces, 1e-5, |feet, _| {
+            Ok(matches!(feet, Feet::Sampled(..)))
+        })
+        .unwrap();
+        assert_eq!(took, sampled, "{proofs:?} {with_nurbs}");
+        let mut out = b.clone();
+        let _ = settle(&mut out, &mut scratch, mark);
+        let marked = decided(&out).iter().any(|(_, o)| *o == Owed::FitFoot);
+        assert_eq!(marked, sampled, "{proofs:?} {with_nurbs}");
+    }
 }

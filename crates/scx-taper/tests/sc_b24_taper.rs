@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! SolidCraft's tapered-extrude tests of batch B24 (row PF3018, SolidCraft 3ca17ff6e4),
-//! restated on [`extrude`] and [`extrude_footed`]: each held to its closed form (an integral
+//! restated on [`scx_taper::extrude`] and [`scx_taper::extrude_footed`]: each held to its closed form (an integral
 //! where the section has no closed-form volume), its counts or a named refusal, and every body
 //! to the full check.
 //!
@@ -41,7 +41,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Corner, PlanarError, Region, Segment};
 use scx_surface::Surface;
 use scx_taper::{
-    FootedFaces, Span, Taper, TaperError, TaperFaces, TaperRefusal, extrude, extrude_footed,
+    FootedFaces, Span, Taper, TaperError, TaperFaces, TaperRefusal, extrude_footed_joined,
+    extrude_joined,
 };
 
 const DEG: f64 = PI / 180.0;
@@ -97,9 +98,21 @@ fn region(outer: Vec<Segment>, holes: Vec<Vec<Segment>>) -> Region {
 /// SolidCraft's tapered extrude of `r` in `f` over `span`, its taper `sc_deg` degrees as
 /// SolidCraft signs it (positive grows the profile), its corners extended.
 fn sc(r: &Region, f: &Frame, span: [f64; 2], sc_deg: f64) -> Result<Made<TaperFaces>, TaperError> {
+    sc_joined(r, &[], f, span, sc_deg)
+}
+
+/// [`sc`] with `joins` as [`extrude_joined`] reads them.
+fn sc_joined(
+    r: &Region,
+    joins: &[Vec<bool>],
+    f: &Frame,
+    span: [f64; 2],
+    sc_deg: f64,
+) -> Result<Made<TaperFaces>, TaperError> {
     with_cx(|cx| {
-        extrude(
+        extrude_joined(
             r,
+            joins,
             f,
             Span::new(mm(span[0]), mm(span[1])),
             Taper::new(-sc_deg * DEG, Corner::Extend),
@@ -117,9 +130,21 @@ fn built(case: &str, r: &Region, f: &Frame, span: [f64; 2], sc_deg: f64) -> Made
 
 /// SolidCraft's `extrude_tapered_between` with a foot: [`extrude_footed`] over `span`.
 fn footed(r: &Region, span: [f64; 2], foot: f64, sc_deg: f64) -> Made<FootedFaces> {
+    footed_joined(r, &[], span, foot, sc_deg)
+}
+
+/// [`footed`] with `joins` as [`extrude_footed_joined`] reads them.
+fn footed_joined(
+    r: &Region,
+    joins: &[Vec<bool>],
+    span: [f64; 2],
+    foot: f64,
+    sc_deg: f64,
+) -> Made<FootedFaces> {
     let m = with_cx(|cx| {
-        extrude_footed(
+        extrude_footed_joined(
             r,
+            joins,
             &at([0.0; 3]),
             Span::new(mm(span[0]), mm(span[1])),
             Taper::new(-sc_deg * DEG, Corner::Extend),
@@ -477,12 +502,12 @@ fn collinear_profile_lines_taper_into_the_same_solid() {
     near("footed", vol(&a.body), vol(&b.body), 1e-12);
 }
 
-/// `collinear_profile_lines_taper_into_one_side_face`, its faces: as the straight extrusion
-/// given the two pieces as one run (`scx_make::extrude_joined`) has as many faces as the whole
-/// side, the tapered one does, the two pieces naming one sloped wall (with a foot, one foot and
-/// one slope). The taper takes no runs yet: the row adds them, and this test then gives them.
+/// `collinear_profile_lines_taper_into_one_side_face`, its faces (row PF3213): as the straight
+/// extrusion given the two pieces as one run (`scx_make::extrude_joined`) has as many faces as
+/// the whole side, the tapered one given the run ([`extrude_joined`]) does, the two pieces
+/// naming one sloped wall (with a foot, [`extrude_footed_joined`]: one foot and one slope), with
+/// the whole side's volume. Not joined, each piece keeps its own wall.
 #[test]
-#[ignore = "PF3213: the taper takes no runs; collinear pieces give two coplanar walls"]
 fn collinear_profile_lines_taper_into_one_side_face_and_one_wall() {
     let (split, whole) = split_and_whole();
     let straight = |r: &Region, joins: &[Vec<bool>]| {
@@ -495,24 +520,57 @@ fn collinear_profile_lines_taper_into_one_side_face_and_one_wall() {
     };
     let run = [vec![false, true, false, false, false]];
     assert_eq!(straight(&split, &run), straight(&whole, &[]), "straight");
-    let (a, b) = (
-        built("split", &split, &at([0.0; 3]), [0.0, 5.0], 5.0),
-        built("whole", &whole, &at([0.0; 3]), [0.0, 5.0], 5.0),
-    );
+    let a = sc_joined(&split, &run, &at([0.0; 3]), [0.0, 5.0], 5.0).unwrap();
+    sound("split", &a.body);
+    let b = built("whole", &whole, &at([0.0; 3]), [0.0, 5.0], 5.0);
     assert_eq!(a.body.faces().len(), b.body.faces().len(), "plain");
+    assert_eq!(a.body.edges().len(), b.body.edges().len(), "plain edges");
     assert_eq!(
         a.faces.walls[0][0], a.faces.walls[0][1],
         "one wall from both pieces"
     );
-    let (a, b) = (
-        footed(&split, [-1.0, 5.0], 1.0, 5.0),
-        footed(&whole, [-1.0, 5.0], 1.0, 5.0),
+    assert_eq!(
+        a.faces.walls[0][2], b.faces.walls[0][1],
+        "the next side's wall"
     );
+    near("plain volume", vol(&a.body), vol(&b.body), 1e-12);
+    // given clockwise (the region turns it), the run is segments 2 and 3 as given
+    let cw = region(
+        polygon(&[
+            [0.0, 10.0],
+            [20.0, 10.0],
+            [20.0, 0.0],
+            [10.0, 0.0],
+            [0.0, 0.0],
+        ]),
+        vec![],
+    );
+    let c = sc_joined(
+        &cw,
+        &[vec![false, false, false, true, false]],
+        &at([0.0; 3]),
+        [0.0, 5.0],
+        5.0,
+    )
+    .unwrap();
+    sound("clockwise", &c.body);
+    assert_eq!(c.body.faces().len(), b.body.faces().len(), "clockwise");
+    assert_eq!(c.faces.walls[0][2], c.faces.walls[0][3], "clockwise run");
+    assert_ne!(c.faces.walls[0][1], c.faces.walls[0][2], "clockwise sides");
+    near("clockwise volume", vol(&c.body), vol(&b.body), 1e-12);
+    let apart = built("apart", &split, &at([0.0; 3]), [0.0, 5.0], 5.0);
+    assert_ne!(
+        apart.faces.walls[0][0], apart.faces.walls[0][1],
+        "not joined"
+    );
+    let a = footed_joined(&split, &run, [-1.0, 5.0], 1.0, 5.0);
+    let b = footed(&whole, [-1.0, 5.0], 1.0, 5.0);
     assert_eq!(a.body.faces().len(), b.body.faces().len(), "footed");
     assert_eq!(
         a.faces.walls[0][0], a.faces.walls[0][1],
         "one foot and slope from both pieces"
     );
+    near("footed volume", vol(&a.body), vol(&b.body), 1e-12);
 }
 
 /// `extrude_sheet_tapered_walls_have_their_closed_form_areas` (`kernel-solidcore/src/surfaces.rs`):
@@ -722,31 +780,51 @@ fn tapered_extrude_closes_a_narrow_slot_and_refuses_a_closing_hole() {
     near("slot", vol(&m.body), want, 1e-12);
 }
 
-/// `tapered_extrude_closes_a_narrow_slot_and_refuses_a_closing_hole`'s second half: a disc r 5
-/// with a hole r 0.3 up 2 tapering 10 degrees out closes the hole at `0.3 / t` (1.70), leaving
-/// a blind cone open at the bottom: `pi ((5 + 2 t)^3 - 125) / (3 t) - pi 0.3^3 / (3 t)`.
-/// SolidCraft refuses it ("the taper closes the profile"); scx must build that solid or refuse
-/// it by name, not fail as a defect.
+/// `tapered_extrude_closes_a_narrow_slot_and_refuses_a_closing_hole`'s second half (row
+/// PF3212): a disc r 5 with a hole r 0.3 up 2 tapering 10 degrees out closes the hole at
+/// `0.3 / t` (1.70), leaving a blind cone open at the bottom:
+/// `pi ((5 + 2 t)^3 - 125) / (3 t) - pi 0.3^3 / (3 t)`. SolidCraft refuses it ("the taper
+/// closes the profile"); scx builds that solid, as it builds the slot of the first half
+/// closing: the hole's wall a cone ending at its apex, the outer wall one cone across the
+/// closing, one whole disc on top.
 #[test]
-#[ignore = "PF3212: a closing hole's taper fails as Defect(Build(Pcurve(Winds)))"]
-fn a_tapered_hole_that_closes_builds_its_blind_cone_or_is_refused_by_name() {
+fn a_tapered_hole_that_closes_builds_its_blind_cone() {
     let t = fmath::tan(10.0 * DEG);
     let ring = region(
         circle([0.0, 0.0], 5.0, Sense::Forward),
         vec![circle([0.0, 0.0], 0.3, Sense::Reversed)],
     );
-    match sc(&ring, &at([0.0; 3]), [0.0, 2.0], 10.0) {
-        Err(e) => assert!(
-            matches!(e, TaperError::Refused(_) | TaperError::Unsupported(_)),
-            "{e:?}"
-        ),
-        Ok(m) => {
-            sound("closing hole", &m.body);
-            let want = PI * (fmath::powi(5.0 + 2.0 * t, 3) - 125.0) / (3.0 * t)
-                - PI * fmath::powi(0.3, 3) / (3.0 * t);
-            near("closing hole", vol(&m.body), want, 1e-12);
-        }
-    }
+    let m = built("closing hole", &ring, &at([0.0; 3]), [0.0, 2.0], 10.0);
+    let want = PI * (fmath::powi(5.0 + 2.0 * t, 3) - 125.0) / (3.0 * t)
+        - PI * fmath::powi(0.3, 3) / (3.0 * t);
+    near("closing hole", vol(&m.body), want, 1e-12);
+    assert_eq!(m.faces.ends.len(), 1, "one top");
+    assert_eq!(
+        m.body.faces().len(),
+        4,
+        "start, outer wall, hole's cone, top"
+    );
+    let tip = 0.3 / t;
+    assert!(
+        m.body
+            .vertices()
+            .any(|v| v.point().distance(Point3::new(0.0, 0.0, tip)) < 1e-12),
+        "the hole's apex at {tip}"
+    );
+    let top = PI * fmath::powi(5.0 + 2.0 * t, 2);
+    near("top", area_of(&m.body, m.faces.ends.clone()), top, 1e-12);
+    // down from 0: the same solid mirrored
+    let down = built("down", &ring, &at([0.0; 3]), [0.0, -2.0], 10.0);
+    near("down", vol(&down.body), want, 1e-12);
+    // in a 10 square: `((10 + 4 t)^3 - 1000) / (6 t) - pi 0.3^3 / (3 t)`
+    let sq = region(
+        polygon(&[[-5.0, -5.0], [5.0, -5.0], [5.0, 5.0], [-5.0, 5.0]]),
+        vec![circle([0.0, 0.0], 0.3, Sense::Reversed)],
+    );
+    let m = built("square", &sq, &at([0.0; 3]), [0.0, 2.0], 10.0);
+    let want = (fmath::powi(10.0 + 4.0 * t, 3) - 1000.0) / (6.0 * t)
+        - PI * fmath::powi(0.3, 3) / (3.0 * t);
+    near("square", vol(&m.body), want, 1e-12);
 }
 
 /// `tapered_extrude_of_arcs_meeting_at_corners` (`kernel-solidcore/src/tests.rs`), #2810: a circle

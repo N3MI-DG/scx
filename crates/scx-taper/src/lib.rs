@@ -21,6 +21,7 @@
 //! | conic seams with rational quartic pcurves | the SSI's analytic plane sections, with `OnChart` pcurves from `exact_loops` |
 //! | a ridge at the span's end refused (`WallCloses`) | built: the closing is the same solid at its height |
 //! | draft 0 routed to the linear sweep (`extrude`'s `draft != 0.0`) | the same: angle 0 is [`scx_make::extrude`] |
+//! | collinear lines merged always (`merged_lines(continues_straight)`, #1788) | merged where the caller joins them ([`extrude_joined`]), as `scx_make::extrude_joined` |
 //! | the surface-intersection fallback for corners the exact walls cannot close | none: refused by name |
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
@@ -31,7 +32,7 @@ mod footed;
 mod writer;
 
 pub use error::{TaperDefect, TaperError, TaperRefusal, TaperUnsupported};
-pub use extrude::{SQUARE_COS, Taper, TaperFaces, extrude, span_along};
-pub use footed::{FootedError, FootedFaces, extrude_footed};
+pub use extrude::{SQUARE_COS, Taper, TaperFaces, extrude, extrude_joined, span_along};
+pub use footed::{FootedError, FootedFaces, extrude_footed, extrude_footed_joined};
 pub use scx_make::Span;
 pub use scx_planar::Corner;

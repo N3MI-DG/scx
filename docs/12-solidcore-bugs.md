@@ -252,6 +252,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`seam-split-blend-face`](#seam-split-blend-face): a blend running on across a closed support's seam is split into two faces there, though its surface runs on smoothly.
 
 - [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
+- [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
 
 **Suspected**
 
@@ -2310,6 +2311,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Evidence: scx-offset `folding_form_wall.rs`.
 - Seen: pin ba1011fe0d.
 
+### `repeated-pick-refused`
+
+**Differs on purpose (row `PF3201`, docs/07 section 12 rule 5, PF3132): a face listed twice in a fillet removal is refused by the pin's fillet removal; scx takes it as one pick.**
+
+- Input: the pin's `fillet_removal_check.rs` `incomplete_and_repeated_selections_leave_the_rounded_block_intact`, step `repeated`: a 20 x 12 x 8 block, its uprights rounded r3 and its top rim r1, the eight rim rounds asked with the first listed again.
+- Truth: the same eight rounds asked once each, the block with its four upright rounds, `8 (204 + 9 pi)`, area `728 + 66 pi` (the same replay's `removes_the_eight_top_rim_rounds_and_keeps_all_four_upright_rounds`).
+- solidcore (ba1011fe0d): its fillet removal refuses the repeated selection and leaves the block intact, as its test asserts. Its delete-face route (SolidCraft's `kernel-solidcore` `delete_face.rs`, `a_pick_that_heals_on_its_own_grows_nothing`) takes `[r1, r0, r1]` as two picks.
+- scx: `delete_faces` (and `remove_round_junction`, `remove_crossing_pair`) take a face listed twice as one pick and build the truth (`t_defeature_replay`, `match-truth`); `DeleteRefusal::RepeatedFace` is gone.
+- Evidence: research 88, "delete-heal-1 slice 1 as built".
+- Seen: pin ba1011fe0d.
+
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
@@ -3426,4 +3438,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`): w 1.5e-5, 1.6e-5, 1.8e-5: 6 faces, volume 4399.996400 / 4399.996160 / 4399.995680 (about s² more than the truth); w 2e-5: `Status(1001)`. w 1.9e-5 and 3e-5 and up are right; w 1.4e-5 and under build the triangle (5 faces), its volume within the strip's of the truth.
 - scx: past the zone (1.0001e-5 and up) the strip is a face, 6 faces at the closed form; at the zone and under it is gone with a `FeatureRemoved` warning and a removed record (5 faces).
 - Evidence: research 88, "PF3679 (merge-reach-1) as built".
+- Seen: pin ba1011fe0d.
+
+### `taper-closing-hole-refused`
+
+**An answer that differs on purpose: a tapered extrusion whose hole closes partway up is refused by the pin and built by scx as the blind cone it leaves.**
+
+- Input: a disc r 5 with a hole r 0.3, tapered from 0 up 2 with every wall leaning 10 degrees out of the material (SolidCraft's +10; scx `Taper` -10 degrees): the hole shrinks to its centre at `0.3 / tan 10` = 1.70 (scx-taper `sc_b24_taper::a_tapered_hole_that_closes_builds_its_blind_cone`, PF3212).
+- Truth: the frustum less the hole's cone, a valid solid with the hole a blind cone open at the bottom: `pi ((5 + 2t)^3 - 125) / (3t) - pi 0.3^3 / (3t)`, `t = tan 10`.
+- solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `extrude_tapered_between`, release): refused, "the taper closes the profile" (its own test `tapered_extrude_closes_a_narrow_slot_and_refuses_a_closing_hole`). The same test builds a slot closing partway up, the same kind of closing.
+- scx: builds it, Full clean, four faces (the start ring, the outer cone, the hole's cone to its apex, a whole disc on top), the volume to 1e-12.
+- Evidence: research 88, "PF3212 + PF3213 (area-taper-port-1) as built".
 - Seen: pin ba1011fe0d.

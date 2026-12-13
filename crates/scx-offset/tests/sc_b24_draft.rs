@@ -197,7 +197,6 @@ fn a_draft_past_where_a_short_walls_sides_meet_ends_the_wall_in_a_point() {
 /// top: the pyramid `40^2 25 / 3`, 5 faces, 8 edges, 5 vertices. On 60 x 40 they meet in a
 /// ridge 20 long: `40 20 25 / 2 + 40^2 25 / 3`, 5 faces, 9 edges, 6 vertices.
 #[test]
-#[ignore = "PF3214: four sides meeting in an apex refuse GapDoesNotClose"]
 fn a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid() {
     pyramid(40.0, 40.0 * 40.0 * 25.0 / 3.0, [5, 8, 5]);
 }
@@ -205,7 +204,6 @@ fn a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid() {
 /// The 60 x 40 case of [`a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid`]: the
 /// sides meet in a ridge 20 long.
 #[test]
-#[ignore = "PF3214: four sides meeting in a ridge refuse GapDoesNotClose"]
 fn a_draft_whose_sides_meet_in_a_ridge_at_the_top_makes_a_roof() {
     pyramid(
         60.0,
