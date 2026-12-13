@@ -1224,9 +1224,14 @@ fn an_end_of_the_pieces_grows_its_own_piece() {
 }
 
 /// NURBS faces that are not the pieces of one surface (a biquadratic patch stitched beside a
-/// bilinear one, each on its own `[0, 1]²`) are refused as not pieces, with the edge.
+/// bilinear one, each on its own `[0, 1]²`) grow face by face (PF3217, SolidCraft's
+/// `continued`): the bump's free side at x = 0, its two sides beside it boundary edges, grows
+/// alone, its surface continued until the length across the side's middle is 5, the flat
+/// patch kept as it was: the same counts, more area, the sheet reaching past x = 0 but no
+/// farther than 5 (a length of 5 along the middle's iso spans at most 5 across), and its far
+/// side still at x = 20.
 #[test]
-fn nurbs_faces_that_are_not_one_surfaces_pieces_are_refused() {
+fn nurbs_faces_that_are_not_one_surfaces_pieces_grow_face_by_face() {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
     let patch = |d: usize, pts: Vec<[f64; 3]>| {
@@ -1263,14 +1268,22 @@ fn nurbs_faces_that_are_not_one_surfaces_pieces_are_refused() {
         .body;
     assert_eq!(body.faces().count(), 2);
     let e = edge_through(&body, [0.0, 5.0, 0.0]);
-    let err = run(&body, &[e], 5.0, Continuation::Natural).unwrap_err();
+    let out = natural(&body, e, 5.0);
+    assert_eq!(counts(&out), counts(&body));
+    let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
     assert!(
-        matches!(
-            err,
-            LocalError::Unsupported(LocalCause::Extend(ExtendUnsupported::NotPieces(x))) if x == e
-        ),
-        "{err:?}"
+        found.is_clean() && found.class == Class::Sheet,
+        "{:?}",
+        found.list
     );
+    assert!(total_area(&out) > total_area(&body) + 1.0);
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for v in out.vertices() {
+        lo = lo.min(v.point().x);
+        hi = hi.max(v.point().x);
+    }
+    assert!((-5.0 - 1e-9..0.0).contains(&lo), "{lo}");
+    assert!((hi - 20.0).abs() < 1e-12, "{hi}");
 }
 
 /// The pin's flat arch (`coplanar_faces_are_extended_as_one_plane_face`, ops

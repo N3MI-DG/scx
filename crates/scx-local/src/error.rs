@@ -700,6 +700,12 @@ impl fmt::Display for ExtendRefusal {
             Self::TooFar(_) => {
                 "the face's surface cannot be continued that far past the edge's side"
             }
+            Self::Parts(_) => {
+                "the faces grown on either side of a seam part along it: their extensions do not meet again"
+            }
+            Self::PickAcross(_) => {
+                "the grown face lengthens along a crease with the face beside it: pick that face's edge too"
+            }
         })
     }
 }
@@ -713,7 +719,6 @@ impl fmt::Display for ExtendUnsupported {
             Self::Vertex(_) => "a vertex has an arrangement of edges this build does not follow",
             Self::Continuation(_) => "a NURBS face continues other than naturally only past the end of its net",
             Self::NotSide(_) => "the picked edge is not all of one side of the NURBS face's whole box",
-            Self::NotPieces(_) => "the sheet's NURBS faces are not the pieces of one surface",
             Self::NotExact(_) => "the length across the NURBS face's side is not measured to the stop",
             Self::Offset(_) => "a curved edge on a plane has no offset proved within a tenth of the tolerance",
             Self::Unchecked(_) => "a planar face has an edge other than a line, an arc, an ellipse arc or a polynomial cubic, so its loops are not checked",
