@@ -7856,7 +7856,9 @@ type Extended = BTreeMap<EdgeId, (Curve, Extent1d)>;
 
 /// The spokes' new intervals with their junctions moved, `None` when one would run
 /// backwards or shrink to a point. `prior` holds the places earlier closures gave, so a spoke
-/// between two gaps takes both its new ends.
+/// between two gaps takes both its new ends. A periodic spoke whose new ends passed each
+/// other is refused ([`ReplaceRefusal::EndsPassed`], or `SeamPassed`; [`Work::passed_ends`]).
+// perf: two feet per open periodic spoke, on every extension; PF3477.
 fn extend(
     work: &mut Work<'_, '_>,
     spokes: &[(EdgeId, Curve)],
@@ -7886,6 +7888,12 @@ fn extend(
             }))) => return Ok(None),
             Err(e) => return Err(e),
         }
+    }
+    // A periodic spoke whose new ends passed each other (PF3477): `Work::edge` gives it the
+    // rest of the turn, the long way round. Refused as every replacement refuses it
+    // (PF1747, the pin's `Winds`), from the ends' places, before anything is built.
+    if let Some(refusal) = work.passed_ends(&out)? {
+        return Err(refusal.into());
     }
     Ok(Some(out))
 }
