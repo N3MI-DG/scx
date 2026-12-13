@@ -1443,6 +1443,12 @@ fn selected(
     record_bridged(&mut m, doc, &mut warnings, &mut raised, budget, stop)?;
     record_mouth_corners(ops, ff, &mut m, doc, budget, stop)?;
     m.record_sampled();
+    // PF3270: a lump the build kept as faces of its own, proved thinner than the resolution,
+    // is removed whole, named and recorded ([`crate::lump`]); a cellular build keeps its
+    // regions.
+    if !cellular {
+        crate::lump::remove_thin(&mut m.draft, ops.a.resolution().zone().mm(), &mut warnings);
+    }
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this
     // document cannot hold, as a sliver thinner than it is: refused, not a defect. A piece
@@ -2873,6 +2879,13 @@ fn seam_through(
 /// only in space, a gap in uv that whole periods do not close, are two faces: the other
 /// loop, with the holes inside it, goes to a new face on the surface, kept as `f` was.
 /// Each look at a face's loops charges `budget` a unit and polls `stop` (row `PF1443`).
+///
+/// Two loops of one piece of a periodic face cut by its seam share the seam's pieces, each
+/// used once by each loop a period apart. Moved by whole periods to run on from the vertex,
+/// the other loop can bring such a piece's two uses to one place, where the face lies on
+/// both sides of it (a band round a torus's tube crossing its `u` seam, the band's cut
+/// along its `v` seam, row `PF3805`): that piece bounds nothing and is taken out as a slit
+/// is, after the join, so the face keeps one cut across its seam.
 fn one_loop(
     m: &mut Imprint,
     kept: &mut BTreeMap<FaceId, Kept>,
@@ -2880,6 +2893,7 @@ fn one_loop(
     stop: &Stop,
 ) -> Result<(), BooleanError> {
     let faces: Vec<FaceId> = m.draft.faces().map(scx_brep::Face::id).collect();
+    let mut freed = false;
     for f in faces {
         loop {
             budget.charge(1)?;
@@ -2902,6 +2916,18 @@ fn one_loop(
                 _ => None,
             }) else {
                 break;
+            };
+            // The edges both loops use: where whole periods bring the two uses of one to
+            // one place, the face runs on across it (below).
+            let shared: Vec<EdgeId> = {
+                let edges_of = |i: usize| -> BTreeSet<EdgeId> {
+                    view.loops()
+                        .nth(i)
+                        .into_iter()
+                        .flat_map(|lp| lp.uses().map(|u| u.record().edge))
+                        .collect()
+                };
+                edges_of(l).intersection(&edges_of(k)).copied().collect()
             };
             let surface = view.surface().clone();
             let domain = surface.domain();
@@ -3001,8 +3027,20 @@ fn one_loop(
                     .derive(new, Origin::Operand(k.side.operand(), Entity::Face(k.of)))
                     .map_err(|_| defect())?;
                 kept.insert(new, k);
+            } else if !shared.is_empty() {
+                // PF3805: an edge the two loops shared, used once by each a period apart (a
+                // seam piece between the two pieces of the face in uv), lies at one place
+                // once the other loop is moved by whole periods: the joined face lies on both
+                // sides of it, and it bounds nothing. It is taken out as any slit is
+                // ([`Draft::take_out_slits`]); an end it leaves alone goes with the others.
+                if !m.draft.take_out_slits(shared).is_empty() {
+                    freed = true;
+                }
             }
         }
+    }
+    if freed {
+        vertices(m);
     }
     Ok(())
 }

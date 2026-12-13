@@ -45,6 +45,7 @@ mod join;
 mod join_slit;
 mod lens_near_pole;
 mod line_join;
+mod loop_join_slit;
 mod lumps;
 mod march_cert;
 mod mass_memo;

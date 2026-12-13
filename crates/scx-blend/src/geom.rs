@@ -1893,6 +1893,8 @@ struct Ready {
     crossed: [bool; 2],
     /// Per end, the rail that ends past its side edge's far end (the pin's #15767).
     turned: [Option<crate::turned_back::TurnedBack>; 2],
+    /// Whether the round fills a concave edge ([`Ctx::fills`]).
+    fills: bool,
     along: Extent1d,
     overs: [Extent1d; 2],
     exact: Option<(ExactRound, [Curve; 2])>,
@@ -1960,6 +1962,7 @@ pub(crate) fn square_ended(
         caps: [None, None],
         crossed: [false, false],
         turned: [None, None],
+        fills: false,
         along,
         overs,
         exact: None,
@@ -2810,6 +2813,7 @@ fn ready(
         caps,
         crossed: crossed_past,
         turned,
+        fills: crate::corner::bend_of(plan, e) == Some(crate::Bend::Concave),
         along,
         overs: [o0, o1],
         exact,
@@ -2958,6 +2962,7 @@ fn build_face(
         ends,
         caps,
         crossed,
+        fills,
         along,
         overs,
         exact,
@@ -2970,6 +2975,7 @@ fn build_face(
         run,
         busy: &busy,
         crossed,
+        fills,
         blend: run.blend(),
         tol,
         fit,
@@ -3486,6 +3492,11 @@ struct Ctx<'a> {
     busy: &'a [VertexId],
     /// [`Ready`]'s ends whose rails crossed past their end faces (row `TB16`).
     crossed: [bool; 2],
+    /// Whether the round fills a concave edge: it adds material, so each end face grows by
+    /// the round's section past the face (research 80 "`BL7q` as built"), and a net's marched
+    /// rib there may leave the face's uv box: the box is taken to the rail ends' feet
+    /// ([`Ctx::marched_rib`], row PF3215).
+    fills: bool,
     blend: &'a Blend,
     tol: f64,
     fit: NetFit,
@@ -5732,7 +5743,12 @@ impl Ctx<'_> {
         // it follows the face's surface beyond the face, and the pieces after it do not hold
         // (row `BL7q`'s held finding: `blend_rib` and `blend_too_large` downstream), so
         // there the certified cut's refusal stands. The one cut of a two-end-face end is
-        // the exception ([`OnFace::Extended`], row `BL62`).
+        // the exception ([`OnFace::Extended`], row `BL62`), and so is a concave round's
+        // end ([`Ctx::fills`], row PF3215): it adds material, so the end face grows by the
+        // round's section, and the rib through both rails' ends lies past the face's box
+        // by up to the radius (a drafted web on a drafted disc rim, SolidCraft's
+        // `fillet_drafted_plane_meets_drafted_cylinder`), as the pin's two-point march
+        // (`calc_fillet_int_side_face`) takes it.
         let in_box = if on == OnFace::Within && matches!(surface, Surface::Nurbs(_)) {
             let Some(b) = face.uv_box() else {
                 return Ok(None);
@@ -5790,6 +5806,16 @@ impl Ctx<'_> {
         match got {
             Ok(m) => {
                 // off the box by the plan's tolerance and the run's recorded bound at most
+                // a concave round's end face grows by the round's section, which runs between
+                // the rail ends and bulges toward the face's corner: the box taken to the rail
+                // ends' own feet holds it (row PF3215)
+                let in_box = in_box.map(|b| {
+                    if self.fills {
+                        to_feet(b, [ends[0].1[1], ends[1].1[1]], fs)
+                    } else {
+                        b
+                    }
+                });
                 if let Some(b) = in_box
                     && !in_face_box(&m.on[1], &b, fs, self.tol + self.run.bound())
                 {
@@ -8229,6 +8255,26 @@ enum OnFace {
     Extended,
 }
 
+/// The box `b` taken to the points `feet` on `s`, each periodic parameter taken to its turn
+/// nearest the box's middle (row PF3215).
+fn to_feet(b: Extent2d, feet: [Point2; 2], s: &Surface) -> Extent2d {
+    let d = s.domain();
+    let (pu, pv) = (d.u.period().unwrap_or(0.0), d.v.period().unwrap_or(0.0));
+    let mid = b.mid();
+    let near = |x: f64, per: f64, m: f64| {
+        if per > 0.0 {
+            x + per * ((m - x) / per).round()
+        } else {
+            x
+        }
+    };
+    feet.into_iter()
+        .filter_map(|q| {
+            Extent2d::from_point(Point2::new(near(q.x, pu, mid.x), near(q.y, pv, mid.y)))
+        })
+        .fold(b, Extent2d::union)
+}
+
 /// Whether every vertex of the marched pcurve `on` lies in the face's uv box `b`, a
 /// periodic parameter taken to the box's period (row `BL7s`), or off it by no more than
 /// `reach` in space: the vertex's point on `s` within `reach` of the point of the box's
@@ -8406,7 +8452,8 @@ pub(crate) struct NearestRun<T> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Off, Projected, leaves_at, nearest_run, padded, padded_in_period, projected, within_reach,
+        Off, Projected, in_face_box, leaves_at, nearest_run, padded, padded_in_period, projected,
+        to_feet, within_reach,
     };
     use scx_curve::{Circle, Curve, Line};
     use scx_num::budget::{Budget, Stop};
@@ -8535,6 +8582,44 @@ mod tests {
             leaves_at(&scx_surface::blend::Spine::from(line.clone()), end, held).to_bits(),
             middle(held).to_bits()
         );
+    }
+
+    /// A concave round's end face grows by its section, which runs between the rail ends: the
+    /// face's box taken to the rail ends' feet (periodic u taken to the box's turn) holds a
+    /// rib that bulges between the feet, and not one that runs on past them (row PF3215).
+    #[test]
+    fn a_ribs_box_taken_to_the_rail_feet_holds_the_rib_between_them() {
+        use scx_curve::Curve2;
+        use scx_num::extent2d::Extent2d;
+        use scx_num::vector2d::Point2;
+        let tau = std::f64::consts::TAU * 5.0; // the cylinder's u period, its arc length
+        let surface = cylinder();
+        let face = Extent2d::from_bounds(0.1, 0.0, 0.4, 1.0).unwrap();
+        // one foot a turn away in u, off the face in v on each side
+        let feet = [Point2::new(0.05 + tau, 1.5), Point2::new(0.45, -0.5)];
+        let grown = to_feet(face, feet, &surface);
+        for (got, want) in [
+            (grown.x_min(), 0.05),
+            (grown.x_max(), 0.45),
+            (grown.y_min(), -0.5),
+            (grown.y_max(), 1.5),
+        ] {
+            assert!((got - want).abs() < 1e-12, "{grown:?}");
+        }
+        let rib = |from: [f64; 2], to: [f64; 2]| {
+            let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            Curve2::Nurbs(std::sync::Arc::new(
+                NurbsCurve::new(knots, vec![from, to], None).unwrap(),
+            ))
+        };
+        let between = rib([0.2, -0.4], [0.3, 1.4]);
+        assert!(!in_face_box(&between, &face, &surface, TOL));
+        assert!(in_face_box(&between, &grown, &surface, TOL));
+        let past = rib([0.2, -0.4], [0.3, 2.5]);
+        assert!(!in_face_box(&past, &grown, &surface, TOL));
+        // the box already holding both feet is unchanged
+        let held = [Point2::new(0.2, 0.5), Point2::new(0.3 - tau, 0.6)];
+        assert_eq!(to_feet(face, held, &surface), face);
     }
 
     fn cylinder() -> Surface {

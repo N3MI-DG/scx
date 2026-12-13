@@ -202,6 +202,9 @@ pub struct ApexLoft {
     pub basis: Option<Basis>,
 }
 
+/// Roles only: nothing to say ([`scx_make::Record`]).
+impl scx_make::Record for ApexLoft {}
+
 /// A solid from the planar loop `segments` of `plane` (lines and arcs, in its coordinates) to
 /// `apex`, off the plane: a pyramid, or a cone for a circle. The base faces away from the apex.
 ///

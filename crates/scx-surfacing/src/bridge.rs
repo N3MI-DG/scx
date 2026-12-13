@@ -1205,6 +1205,9 @@ pub struct BoundaryFace {
     pub basis: Option<Basis>,
 }
 
+/// Roles only: nothing to say ([`scx_make::Record`]).
+impl scx_make::Record for BoundaryFace {}
+
 /// The face a held loft curve runs against: its edges.
 fn across_of(k: usize, c: &BoundaryCurve) -> Result<Option<(&Brep, Vec<EdgeId>)>, BridgeError> {
     if c.order == EndOrder::G0 {

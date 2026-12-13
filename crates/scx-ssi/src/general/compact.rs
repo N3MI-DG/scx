@@ -47,7 +47,7 @@ use scx_nurbs::short_runs::{short_run, up};
 use scx_surface::trace_refit::{Member, TraceMember, smooth_trace};
 use scx_surface::{Aim, Bracket, GapError, Surface, curve_surface_gap, pcurve_edge_gap};
 
-use super::traced::{Branch, Certificate, CurveBound, OnSurface, Traced};
+use super::traced::{Branch, Certificate, CurveBound, OnSurface, Traced, WallSpans};
 
 /// The share of a branch's domain under which a span is short: the pin's
 /// `COMPACT_SPAN_SHARE` (`topology::edgeuse::p3`, #28389).
@@ -259,7 +259,9 @@ fn compact(
         // of the compacted curve, `d` its certified distance from the old one, each piece's
         // box grown by `e` to hold the compacted curve's points beside it (row PF2656).
         definitions: cert.definitions.as_ref().map(|d| d.moved(e)),
-        walls: None,
+        // The strip's spans no longer lie at the compacted curve's knots, so none is named;
+        // the branch still runs through the strip (`Branch::contact`, PF3776).
+        walls: cert.walls.as_ref().map(|_| WallSpans::from(Vec::new())),
     };
     let Curve::Nurbs(curve) = curve else {
         return None;
