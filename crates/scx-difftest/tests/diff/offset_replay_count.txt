@@ -1,8 +1,8 @@
 # pin differs 8
 # pin input 3
-# pin refused 12
+# pin refused 11
 # pin refused-as-truth 15
-# pin truth 71
+# pin truth 72
 # scx refused 1
 # scx refused-as-truth 15
 # scx truth 91
@@ -114,5 +114,5 @@ issue25355-pins-touch-bottom-in-0.05 truth=vol scx=truth pin=refused:Argument
 issue25285-touching-pins-bottom-and-side-in truth=vol scx=truth pin=refused:Argument built sampled owed=ScxRetry
 issue25285-touching-pins-side-in truth=vol scx=truth pin=refused:Argument built sampled owed=ScxRetry
 issue25285-touching-pins-side-out truth=vol scx=refused:Local.Unsupported.Replace.NonManifold pin=refused:Argument
-issue25285-parted-pins-side-out truth=vol scx=unsupported:Unsupported.TopologyChanges pin=refused:OffsetRefused
+issue25285-parted-pins-side-out truth=vol scx=unsupported:Unsupported.TopologyChanges pin=truth
 issue25285-three-touching-pins-middle-in truth=vol scx=truth pin=refused:Argument built sampled owed=ScxRetry

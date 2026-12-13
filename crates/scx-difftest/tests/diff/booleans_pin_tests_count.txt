@@ -22,7 +22,7 @@ pin_tests/pt-04b5897d7ade57bd#0 built pin=built owed=TangentContact
 pin_tests/pt-04ce581dd55233d1#0 built pin=built -
 pin_tests/pt-04f2e97c27b221dd#0 built pin=built -
 pin_tests/pt-0502016d40194692#0 built pin=built -
-pin_tests/pt-050b126a28783ebd#0 built pin=refused owed=NurbsEdgeFoot
+pin_tests/pt-050b126a28783ebd#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-054c738bdc804255#0 built pin=built -
 pin_tests/pt-05719954cfedac13#0 built pin=built -
 pin_tests/pt-05811d80f014dcef#0 built pin=built -
@@ -65,7 +65,7 @@ pin_tests/pt-0bfa76c7b0a36887#0 built pin=built -
 pin_tests/pt-0bff7ece2299c9b6#0 built pin=built -
 pin_tests/pt-0c2de02b43ef5e46#0 built pin=built -
 pin_tests/pt-0c6e2b81d711a9ce#0 built pin=built -
-pin_tests/pt-0c8b1099b4d51f8b#0 built pin=refused owed=NurbsEdgeFoot
+pin_tests/pt-0c8b1099b4d51f8b#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-0ca973c55888185d#0 built pin=built -
 pin_tests/pt-0ceb545835095210#0 built pin=built -
 pin_tests/pt-0d3a2e9c5888cfad#0 built pin=built -
@@ -478,7 +478,7 @@ pin_tests/pt-57db663b587d295b#0 built pin=built -
 pin_tests/pt-58114a79075ab354#0 built pin=built -
 pin_tests/pt-58115ce62314cd34#0 built pin=built -
 pin_tests/pt-581bb01eb0c4b0b9#0 built pin=built -
-pin_tests/pt-5823115ebfc5e488#0 built pin=refused owed=CoincidentRange
+pin_tests/pt-5823115ebfc5e488#0 built pin=built owed=CoincidentRange
 pin_tests/pt-585c9b1b837618bb#0 built pin=built -
 pin_tests/pt-5885b0ddc9fb6c67#0 built pin=built -
 pin_tests/pt-588e974aae04377a#0 built pin=built -
@@ -553,7 +553,7 @@ pin_tests/pt-66ed4096b232634b#0 built pin=built -
 pin_tests/pt-670b4cd96d030d79#0 built pin=built -
 pin_tests/pt-674b500389e42ba8#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-676fe6d7a87175e7#0 built pin=built -
-pin_tests/pt-67b6f1393cecd91c#0 built pin=refused owed=NurbsEdgeFoot
+pin_tests/pt-67b6f1393cecd91c#0 built pin=built owed=NurbsEdgeFoot
 pin_tests/pt-67c5e008edf3b08a#0 built pin=built -
 pin_tests/pt-67e37e088ae79012#0 built pin=built -
 pin_tests/pt-67e8a2e50c34708e#0 built pin=built -
