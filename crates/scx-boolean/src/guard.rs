@@ -1368,7 +1368,7 @@ fn dipped_corner(
 /// its ends and its highest and lowest points on it (PF3261/PF3262). `None` at or
 /// past the zone (nothing at or above the resolution is removed, Brett's sub-resolution
 /// ruling (e)), and for any other surface or edge.
-fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
+pub(crate) fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
     plane_off(of, f.surface(), face_edges(f), zone, false)
 }
 
@@ -1536,8 +1536,8 @@ fn heights<'e>(
                 ))
             }
             scx_curve::Curve::Ellipse(e) if ellipses => {
-                let [p0, p1, p2] = [0.0, 0.5 * core::f64::consts::PI, core::f64::consts::PI]
-                    .map(|t| e.point(t));
+                let [p0, p1, p2] =
+                    [0.0, 0.5 * core::f64::consts::PI, core::f64::consts::PI].map(|t| e.point(t));
                 let mid = p0 + (p2 - p0) * 0.5;
                 let (h0, h1, h2) = (height(p0), height(p1), height(p2));
                 let a = 0.5 * (h0 + h2);

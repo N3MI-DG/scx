@@ -5095,6 +5095,7 @@ fn pairs(
                 joins,
                 (&mut fresh, &rulings, out.opened.contains(&[fa, fb]), welded),
                 &found.touches,
+                found.pinch.is_some_and(crate::mouth::Pinch::unites),
             )?;
             // The open ends made points (`PF1124`): merged points from here on, for this
             // pair's later curves, and the next pass's seeds.
@@ -5705,6 +5706,7 @@ fn sections(
     joins: &mut Vec<pole_join::Join>,
     (fresh, rulings, opened, welded): (&mut Vec<EdgeEnd>, &[Point3], bool, bool),
     read_touches: &[VertexTouch],
+    unites: bool,
 ) -> Result<(), BooleanError> {
     let [oa, ob] = *of;
     // A band's ruling (PF670): a line the closed form placed off both walls, beside the
@@ -5899,16 +5901,28 @@ fn sections(
     // crossing line through the hole, was read whole, its middle in the hole, and dropped:
     // the cap's rim lay on the plate all round and the lump below the crossing was counted
     // inverted, 3.0e-9 short of the exact 5.45e-8).
+    //
+    // Not cut for a union's selection (PF3631): the hole's rim on the side where the faces
+    // part stands within the coincidence of the other face as well, and its span imprints
+    // there, so the union kept the rim as an edge of four fins (the cap's top inside and
+    // outside the hole, the hole's wall, the plate's floor): `pinch::link` refused it, or the
+    // body shipped failing its Full check. The union reads the line as before the cut; a piece
+    // across such a crossing that its samples drop is refused below (`holes`).
+    let held = |p: Point3, cuts: &[(f64, usize)], fresh: &[EdgeEnd]| {
+        near.iter()
+            .chain(cuts.iter().map(|(_, i)| i))
+            .any(|&i| merged(points, i).is_some_and(|m| m.at.distance(p) <= reach + m.gap))
+            || fresh
+                .iter()
+                .any(|f| f.point.at.distance(p) <= reach + f.point.gap)
+    };
+    let mut holes: Vec<Point3> = Vec::new();
     if band.is_none() && matches!(c.curve, Curve::Line(_)) {
-        let held = |p: Point3, cuts: &[(f64, usize)], fresh: &[EdgeEnd]| {
-            near.iter()
-                .chain(cuts.iter().map(|(_, i)| i))
-                .any(|&i| merged(points, i).is_some_and(|m| m.at.distance(p) <= reach + m.gap))
-                || fresh
-                    .iter()
-                    .any(|f| f.point.at.distance(p) <= reach + f.point.gap)
-        };
         for p in lying_crossings(of, c, spans, ops.a.resolution(), reach, budget, stop)? {
+            if unites {
+                holes.push(p);
+                continue;
+            }
             if held(p, &cuts, fresh) {
                 continue;
             }
@@ -5923,6 +5937,19 @@ fn sections(
             cuts.push((t, found.len() + added.len() + fresh.len()));
             beside.extend(end.spans.iter().copied());
             fresh.push(end);
+        }
+    }
+    // A face lying wholly within the zone of the other's plane is one place with it over its
+    // extent, the crossing no feature of the union whichever way it is read (cap-review-7's
+    // PF3631 rows: a cap tilted 1e-4 standing at most 9.9e-6 off a holed plate builds its
+    // union, the gap closed and recorded): no refusal there.
+    if !holes.is_empty() {
+        let zone = ops.a.resolution().zone().mm();
+        let [sa, sb] = [oa.face.surface(), ob.face.surface()];
+        if crate::guard::within_plane(sb, oa.face, zone).is_some()
+            || crate::guard::within_plane(sa, ob.face, zone).is_some()
+        {
+            holes.clear();
         }
     }
     // A closed section no merged point cuts, beside a tangent point whose dip it crosses: cut at
@@ -6050,7 +6077,23 @@ fn sections(
             continue;
         }
         match judge(ops, ix, of, &curve, t, at, None, rows, acc, budget, stop)? {
-            Verdict::Drop => {}
+            // A union's piece across a lying hole's crossing (`holes`, PF3631) read as dropped
+            // drops the line where it runs on the faces too: the lump below it was counted
+            // inverted (a cap tilted 1e-4 over a hole inside its rim, 3.0e-9 off, built clean).
+            // Cut, the union keeps the hole's rim as an edge of four fins: refused.
+            Verdict::Drop => {
+                let [e0, e1] = [t.min(), t.max()].map(|end| curve.point(end));
+                if holes.iter().any(|&h| {
+                    h.distance(e0) > reach && h.distance(e1) > reach && {
+                        let along = (h - e0).dot(e1 - e0);
+                        along > 0.0 && along < (e1 - e0).dot(e1 - e0)
+                    }
+                }) {
+                    return Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
+                        at: scx_brep::Entity::Face(oa.face.id()),
+                    }));
+                }
+            }
             Verdict::Along(side, e) => {
                 if let [Some(i), Some(j)] = ends {
                     let mid = curve.point(t.mid());
@@ -8043,15 +8086,18 @@ fn plane_rulings(
 ///
 /// Only a crossing where the line passes through a gap of the edge's face is one: of two
 /// crossings next along the line on one face's edges, farther apart than twice `reach`, the
-/// line between them off that face (their middle outside it: a hole; only a face with more
-/// than one loop is read, a notch in an outer loop is left as before). Where the line
+/// line between them off that face (their middle outside it: a hole, or a notch in the outer
+/// loop of a face with holes; a face of one loop is left as before). Where the line
 /// between them runs on the face, the two are where it leaves the face, its open ends, which
 /// [`edge_end`] places from `judge`'s pieces as before (a cap's rim lying on a plate across
 /// the line: placed here too, the ends stood beside those, two points at one place).
 ///
 /// perf: one closed-form curve-plane crossing per stage-2 span of the pair's edges on the
 /// other face, and one face foot per two crossings next along the line, only for a plane
-/// pair's crossing line.
+/// pair's crossing line. A crossing placed is a point made, so the stage runs its seeded
+/// second pass (as for any open end, PF1124): a cap tilted 3e-4 over a holed plate's
+/// difference 8.54M to 20.69M instructions, a cap tilted 1e-4 over a hole inside its rim
+/// 22.04M to 35.95M (pin 2.52G, 603M; cap-band-14).
 ///
 /// # Errors
 ///
