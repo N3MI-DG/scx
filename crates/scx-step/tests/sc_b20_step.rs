@@ -787,6 +787,120 @@ fn spherical_band_with_a_placement_pole_on_its_inner_rim_stays_closed() {
     assert!(rel(a, 35.0 * PI) < 1e-9, "{a}");
 }
 
+/// Row PF3779 (step-review-1): a closed cylinder (r 5, h 10) whose side face is bounded by its
+/// two rim circles, each a loop of its own, and its seam written as a third loop, the seam
+/// line out and back, touching both rims' vertices. The seam loop is the face's seam: one
+/// closed solid, `250 pi`, area `2 pi 5 10 + 2 pi 25`. The pin builds the same (785.398).
+#[test]
+fn cylinder_seam_written_as_its_own_loop_is_the_seam() {
+    let text = format!(
+        "{HEAD}#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=CYLINDRICAL_SURFACE('',#4,5.);
+#6=CARTESIAN_POINT('',(0.,0.,10.));
+#7=AXIS2_PLACEMENT_3D('',#6,#2,#3);
+#8=CIRCLE('',#4,5.);
+#9=CIRCLE('',#7,5.);
+#10=CARTESIAN_POINT('',(5.,0.,0.));
+#11=CARTESIAN_POINT('',(5.,0.,10.));
+#12=VERTEX_POINT('',#10);
+#13=VERTEX_POINT('',#11);
+#14=VECTOR('',#2,1.);
+#15=LINE('',#10,#14);
+#16=EDGE_CURVE('',#12,#12,#8,.T.);
+#17=EDGE_CURVE('',#13,#13,#9,.T.);
+#18=EDGE_CURVE('',#12,#13,#15,.T.);
+#19=ORIENTED_EDGE('',*,*,#16,.T.);
+#20=ORIENTED_EDGE('',*,*,#17,.F.);
+#21=ORIENTED_EDGE('',*,*,#18,.T.);
+#22=ORIENTED_EDGE('',*,*,#18,.F.);
+#23=EDGE_LOOP('',(#19));
+#24=EDGE_LOOP('',(#20));
+#25=EDGE_LOOP('',(#21,#22));
+#26=FACE_BOUND('',#23,.T.);
+#27=FACE_BOUND('',#24,.T.);
+#28=FACE_BOUND('',#25,.T.);
+#29=ADVANCED_FACE('',(#26,#27,#28),#5,.T.);
+#30=PLANE('',#4);
+#31=PLANE('',#7);
+#32=ORIENTED_EDGE('',*,*,#16,.F.);
+#33=ORIENTED_EDGE('',*,*,#17,.T.);
+#34=EDGE_LOOP('',(#32));
+#35=EDGE_LOOP('',(#33));
+#36=FACE_OUTER_BOUND('',#34,.T.);
+#37=FACE_OUTER_BOUND('',#35,.T.);
+#38=ADVANCED_FACE('',(#36),#30,.F.);
+#39=ADVANCED_FACE('',(#37),#31,.T.);
+#40=CLOSED_SHELL('',(#29,#38,#39));
+#41=MANIFOLD_SOLID_BREP('Can',#40);
+#42=SHAPE_REPRESENTATION('',(#41),$);
+{TAIL}"
+    );
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let imp = import_with(&text, &opts);
+    let b = the_solid(&imp, "can");
+    sound("can", &b.body);
+    let (v, a, _) = measure(&b.body);
+    assert!(rel(v, 250.0 * PI) < 1e-9, "{v}");
+    assert!(rel(a, 150.0 * PI) < 1e-9, "{a}");
+}
+
+/// Row PF3779 (step-review-1), docs/12 `sphere-seam-loop-read-as-slit`: a ball of radius 5 less
+/// the cap past x = 3 (height 2), its sphere face bounded by the cap's circle and by a
+/// meridian from pole to pole on the far side, written out and back as a loop of its own. That loop touches no other loop, so it stays a slit the seam pass completes: the
+/// ball's side, `4/3 pi 125 - pi 4 (15 - 2) / 3 = 448 pi / 3`, area `2 pi 5 8 + 16 pi`. The pin
+/// drops the loop and keeps the cap's side (`52 pi / 3`).
+#[test]
+fn sphere_with_a_cap_hole_and_a_pole_to_pole_seam_loop_keeps_the_ball_side() {
+    let text = format!(
+        "{HEAD}#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=SPHERICAL_SURFACE('',#4,5.);
+#6=DIRECTION('',(0.,1.,0.));
+#7=AXIS2_PLACEMENT_3D('',#1,#6,#3);
+#8=CIRCLE('',#7,5.);
+#9=CARTESIAN_POINT('',(3.,0.,0.));
+#10=AXIS2_PLACEMENT_3D('',#9,#3,#6);
+#11=CIRCLE('',#10,4.);
+#12=CARTESIAN_POINT('',(0.,0.,5.));
+#13=CARTESIAN_POINT('',(0.,0.,-5.));
+#14=CARTESIAN_POINT('',(3.,4.,0.));
+#15=VERTEX_POINT('',#12);
+#16=VERTEX_POINT('',#13);
+#17=VERTEX_POINT('',#14);
+#18=EDGE_CURVE('',#16,#15,#8,.T.);
+#19=EDGE_CURVE('',#17,#17,#11,.T.);
+#20=ORIENTED_EDGE('',*,*,#18,.T.);
+#21=ORIENTED_EDGE('',*,*,#18,.F.);
+#22=ORIENTED_EDGE('',*,*,#19,.F.);
+#23=EDGE_LOOP('',(#20,#21));
+#24=EDGE_LOOP('',(#22));
+#25=FACE_BOUND('',#23,.T.);
+#26=FACE_BOUND('',#24,.T.);
+#27=ADVANCED_FACE('',(#25,#26),#5,.T.);
+#28=PLANE('',#10);
+#29=ORIENTED_EDGE('',*,*,#19,.T.);
+#30=EDGE_LOOP('',(#29));
+#31=FACE_OUTER_BOUND('',#30,.T.);
+#32=ADVANCED_FACE('',(#31),#28,.T.);
+#33=CLOSED_SHELL('',(#27,#32));
+#34=MANIFOLD_SOLID_BREP('Ball',#33);
+#35=SHAPE_REPRESENTATION('',(#34),$);
+{TAIL}"
+    );
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let imp = import_with(&text, &opts);
+    let b = the_solid(&imp, "ball");
+    sound("ball", &b.body);
+    let (v, a, _) = measure(&b.body);
+    assert!(rel(v, 448.0 * PI / 3.0) < 1e-9, "{v}");
+    assert!(rel(a, 96.0 * PI) < 1e-9, "{a}");
+}
+
 /// SolidCraft `kernel-solidcore/src/step_in/tests.rs::seam_only_torus_imports_as_a_whole_ring`: one toroidal
 /// face (R 10, r 3) bounded by its tube circle and its outer circle, each used out and back
 /// (in either order), or by the tube's circle cut short at 2.5 rad used out and back (a slit):
@@ -1480,7 +1594,6 @@ fn periodic_knot_tube_faces_import_and_mesh() {
 /// one `OPEN_SHELL`. SolidCraft reads the two faces as one sheet; scx refuses the shell as not
 /// connected.
 #[test]
-#[ignore = "PF3207: a disconnected OPEN_SHELL is refused (ShellNotConnected); SolidCraft reads its faces"]
 fn periodic_knot_tubes_in_one_open_shell_read_and_mesh() {
     periodic_knot_tubes_read_and_mesh(true);
 }

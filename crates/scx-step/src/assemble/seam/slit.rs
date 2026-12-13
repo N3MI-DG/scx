@@ -101,6 +101,74 @@ impl Ring {
 }
 
 impl Assembler<'_> {
+    /// Splices into one loop, on a face of a closed surface, each slit loop whose two turns
+    /// are vertices of two other loops (row PF3779: a cylinder's seam written as a loop of its
+    /// own, out and back, beside its two rim circles): the loop through the first, out along
+    /// the slit, round the second, and back. That is the face's seam as a seamed face writes
+    /// it, and the writer lifts it as one. A slit that touches no other loop (PF3202's bore
+    /// line, a pole-to-pole seam beside a cap hole) or one other loop only stays a loop of its
+    /// own. Decided from the topology alone, before any seam is sought.
+    ///
+    /// The pin drops a slit that is not the outer bound and whose edges this face alone uses
+    /// and then seams the face; scx keeps the file's seam edge (it is on the seam line, or the
+    /// writer refuses the face) and drops no loop, so the slit beside a cap hole keeps its side
+    /// (docs/12 `sphere-seam-loop-read-as-slit`).
+    pub(super) fn seam_slits(&mut self, fi: usize) {
+        loop {
+            let Some(f) = self.faces.get(fi) else { return };
+            let d = f.surface.domain();
+            if f.loops.len() < 3 || (d.u.period().is_none() && d.v.period().is_none()) {
+                return;
+            }
+            let at = |skip: usize, v: VertexId| {
+                f.loops
+                    .iter()
+                    .enumerate()
+                    .filter(|&(k, _)| k != skip)
+                    .find_map(|(k, l)| {
+                        l.iter()
+                            .position(|&u| self.start_of(u) == Some(v))
+                            .map(|i| (k, i))
+                    })
+            };
+            let found = f.loops.iter().enumerate().find_map(|(s, l)| {
+                let path = slit_path(l)?;
+                let (&first, &last) = (path.first()?, path.last()?);
+                let a = at(s, self.start_of(first)?)?;
+                let b = at(s, self.start_of((last.0, last.1.reversed()))?)?;
+                (a.0 != b.0).then_some((s, path, a, b))
+            });
+            let Some((s, path, (k0, i0), (k1, i1))) = found else {
+                return;
+            };
+            let (Some(l0), Some(l1)) = (f.loops.get(k0), f.loops.get(k1)) else {
+                return;
+            };
+            let back = path.iter().rev().map(|&(e, sense)| (e, sense.reversed()));
+            let merged: Vec<(EdgeId, Sense)> = l0
+                .iter()
+                .take(i0)
+                .copied()
+                .chain(path.iter().copied())
+                .chain(l1.iter().skip(i1).chain(l1.iter().take(i1)).copied())
+                .chain(back)
+                .chain(l0.iter().skip(i0).copied())
+                .collect();
+            let Some(f) = self.faces.get_mut(fi) else { return };
+            // The merged loop takes the earlier place (the outer bound first, as given).
+            if let Some(l) = f.loops.get_mut(k0.min(k1)) {
+                *l = merged;
+            }
+            let mut gone = [s, k0.max(k1)];
+            gone.sort_unstable();
+            for k in gone.into_iter().rev() {
+                if k < f.loops.len() {
+                    f.loops.remove(k);
+                }
+            }
+        }
+    }
+
     /// Completes face `fi` where its one loop is a slit alone on a sphere, a torus or a
     /// revolution with two poles:
     /// `Ok(true)` when done, `Ok(false)` when the face is not such a face, and
