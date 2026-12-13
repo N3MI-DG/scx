@@ -105819,6 +105819,67 @@ pin method `SurfaceIntersector::trace_curve`. The face offset's sampled net fit
 (PF2827, `OffsetFit`) is no longer taken by `offset_faces`. pin-shape: none. solidcore bugs:
 none.
 
+## PF3234 hole-slope-1 as built (12-13): a hole on a face, centred on a narrower hole drilled through it, drills that face's rise
+
+Site: `scx-prismatic` `hole.rs` (`enclosing`, new `rises_from`). The pin has no hole feature:
+no pin figures, no ledger keys. Closes PF3220 "Not done (e)".
+
+**The rule.** Where the datum's origin lies in the body's air (a narrower hole already drilled
+on the axis), the datum still sits on a face of the body whose surface holds the origin inside
+one of that face's openings (`point_within_face_outline`: the outer loop holds it, so it is in
+an inner loop's opening), with the axis going into the material there (the face's normal out
+of the material at the origin leans against the axis or lies across it, `enters`' face rule).
+That face is the face the hole starts on. A lump of the body met with the run-on's column that
+holds a piece of it (the same surface by `scx_surface::same_surface` over the two faces' boxes,
+material on the same side: the normals out of the material agree at a point of the piece) is
+that face's own rise about the axis: the entry, drilled (main's reading of an enclosing lump:
+drilled whole). A wall beside the hole has no piece of the face the datum sits on, so it is
+kept as before; the column's cap on the datum plane has its material on the other side, so a
+tube standing on a plate with a pilot through it (PF3220 E2/E3) is still kept. Exact: an
+outline test, a surface identity and a normal sign, no sampling.
+
+**Not done.** A face whose own surface changes on the axis (a slope meeting a flat along a line
+through the origin, the pilot cutting a notch in each face rather than an opening in one)
+keeps main's reading (rise kept); truth is ambiguous there (a wall or the face's rise).
+
+**Tests** (`tests/sc_b25_hole.rs`): `a_hole_on_a_slope_centred_on_a_drilled_hole_keeps_the_slopes_rise`
+became `a_hole_on_a_slope_centred_on_a_drilled_hole_drills_the_slopes_rise` (removed on
+purpose: the old one pinned the wrong result 161.771 with the crescent between Ø3 and Ø6 above
+z = 20 standing; now the closed form `pi (9 - 2.25) 8` = 169.646, the rise point is air);
+added `a_counterbore_on_a_slope_centred_on_a_drilled_hole_drills_the_slopes_rise` (closed form
+`pi ((25 - 2.25) 3 + (9 - 2.25) 5)`).
+
+**Cost** (instructions:u, whole test process, best of 3, one pinned core, test profile; main
+1b537e581c vs this branch; the pin has no hole feature, so no pin figure):
+
+| test | main | branch |
+|---|---|---|
+| slope on a drilled hole (main: crescent kept, wrong) | 150.08M | 123.33M |
+| A12 datum on a drilled hole's axis | 114.12M | 114.32M (+0.18%) |
+| tube on the datum stops short of the wall (3 holes) | 876.67M | 879.39M (+0.31%) |
+| depth from the entry face (simple hole) | 43.09M | 43.09M |
+| tilted countersink | 147.41M | 147.41M |
+| narrower pocket's floor | 120.75M | 120.75M |
+
+The new reads run only where the origin is in no lump and kept material is within two zones of
+the plane (the enclosing path): one outline read per body face, a normal read per face holding
+the origin, and per met face a surface compare against each such face (`// perf:` at
+`hole.rs::enclosing`).
+
+Check lines: sampled: none. retries: none. slow-downs: +0.18% / +0.31% on the enclosing-path
+tests (above), none elsewhere. pin-shape: none (no pin hole). solidcore bugs: none.
+
+**Fix round (hole-review-1, 12-13).** A Ø3 pilot through a tube's Ø8 bore wall at (4, 0, 20),
+then a Ø6 hole 4 deep on its axis (seam at +y), drilled the opposite wall too (removed 488.62,
+hole first 171.089): the opposite wall is the same cylinder surface with its material on the
+same side, so `rises_from` took it as the entry face's rise. The rise is now read only for a
+lump that reaches the datum plane (some face whose range along the axis, from the plane, has
+its top at or past -2 zone); the opposite wall lies wholly short of it. The ranges are read
+once per lump and reused by the plane test. Test `a_pilot_on_a_bore_wall_does_not_make_the_opposite_wall_its_rise`
+(seams +y and -y, both orders, 171.089 each, the opposite wall solid; fails on the old code).
+Not in scope: seam at +x or a crease (PF3800), the slot strip (PF3801). Cost (instructions:u,
+test profile, best of 3, one core): the enclosing-path tests within noise of the first round
+(counterbore on a slope 169.4M / 173.8M, bore tests +0% to +3%, base noise itself up to 7%).
 ## PF3212 + PF3213 (area-taper-port-1) as built (12-13): a tapered hole closing builds its blind cone; joined straight runs taper into one wall
 
 **PF3212.** A disc r 5 with a hole r 0.3, up 2 leaning 10 degrees out (SolidCraft's sign), closes the hole at `0.3 / tan 10` = 1.70: the offset's event is the hole's circle reaching radius 0 (`WallsMeet`, one segment), the section above is the disc alone, and the staged build goes on from there. It failed `Defect(Build(Pcurve(Winds)))` because of two faults in `scx_taper`'s joining of one wall's bands across stages (the outer cone is one whole circle in both stages, which no earlier staged case had):
