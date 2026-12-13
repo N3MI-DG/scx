@@ -852,3 +852,50 @@ fn a_pocket_floor_on_a_shaft_is_refused_not_its_strip_dropped() {
         );
     }
 }
+
+/// A stack with a NURBS face is the neighbour count's, as before the stack closure (its faces
+/// fuse with themselves only on analytic surfaces, as a four-run wrap does): the split shaft
+/// with one piece of its side given as that piece's exact NURBS image, the flat at x = 8 or
+/// x = -3 deleted, is `Unsupported` (`NeighbourCount`), as main left it, never a pcurve
+/// defect from a fuse on the NURBS piece, and the route on reads no surface the stack
+/// continued.
+#[test]
+fn a_stack_with_a_nurbs_piece_is_the_neighbour_counts() {
+    let level = |z: f64| {
+        Surface::Plane(Plane::new(frame(
+            [0.0, 0.0, z],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        )))
+    };
+    for x in [8.0, -3.0] {
+        for levels in [vec![20.0], vec![13.0, 26.0]] {
+            let flatted = flatted_shaft(x, 13.0);
+            let side = faces_where(&flatted, |s| matches!(s, Surface::Cylinder(_)));
+            let cuts: Vec<Surface> = levels.iter().map(|z| level(*z)).collect();
+            let tools: Vec<Tool> = cuts.iter().map(Tool::Surface).collect();
+            let split = with_cx(|cx| split_faces(&flatted, &side, &tools, cx))
+                .unwrap()
+                .body;
+            let mut pieces = faces_where(&split, |s| matches!(s, Surface::Cylinder(_)));
+            pieces.sort();
+            assert_eq!(pieces.len(), levels.len() + 1, "flat at {x}, {levels:?}");
+            for &piece in &pieces {
+                let what = format!("flat at {x}, split at {levels:?}, {piece:?} NURBS");
+                let b = common::with_nurbs_image(&split, piece);
+                let flat = on_plane(&b, [1.0, 0.0, 0.0], x);
+                assert_eq!(flat.len(), 1, "{what}: {flat:?}");
+                let e = refused(&what, &b, &flat);
+                assert!(
+                    matches!(
+                        e,
+                        LocalError::Unsupported(scx_local::LocalCause::Delete(
+                            scx_local::DeleteUnsupported::NeighbourCount { .. }
+                        ))
+                    ),
+                    "{what}: {e:?}"
+                );
+            }
+        }
+    }
+}

@@ -835,7 +835,7 @@ enum Ins {
 /// One loop's change: the uses taken out, and each closure's edges put where the first use
 /// of its run stood (by that position, in order, each with its sense). A loop met by several
 /// gaps (a side between two deleted corner rounds) takes one run per gap.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct LoopEdit {
     out: BTreeSet<usize>,
     new: BTreeMap<usize, Vec<(Ins, Sense)>>,
@@ -843,7 +843,7 @@ struct LoopEdit {
 
 /// A new loop of `face`, of new edges alone (each by its index in [`Plan::edges`], with its
 /// sense, read the way out).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct NewLoop {
     face: FaceId,
     /// It goes round the face's first loop and takes its place in the face's loop order.
@@ -852,7 +852,7 @@ struct NewLoop {
 }
 
 /// Everything the draft is given.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Plan {
     /// Loops taken off, by face.
     drops: BTreeMap<FaceId, BTreeSet<usize>>,
@@ -945,7 +945,7 @@ fn cycle_rebuilds(
 }
 
 /// A cap: a new face over a gap cycle, on its gap edges, which stay.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Cap {
     /// What it lies on.
     on: CapOn,
@@ -958,7 +958,7 @@ struct Cap {
 }
 
 /// The surface a [`Cap`] lies on.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum CapOn {
     /// A plane through the cycle ([`Rebuild::PlanarCap`]): its frame, the normal the way out
     /// once the loop is read ([`apply`]).
@@ -4668,8 +4668,16 @@ fn collapse(
         return Ok(patch);
     }
     // A stack of faces each met twice round the cycle, between two caps (a shaft's flat
-    // whose wall is split across it, PF3200): read from the faces alone ([`stack_at`]).
-    let stack = k >= 6 && !stack_at(&runs).is_empty();
+    // whose wall is split across it, PF3200): read from the faces alone ([`stack_at`]). Its
+    // faces fuse with themselves only on analytic surfaces, as a four-run wrap does
+    // ([`curved_wrap`]): a NURBS or procedural one is the neighbour count's, as before.
+    let stack = k >= 6
+        && !stack_at(&runs).is_empty()
+        && runs.iter().all(|r| {
+            work.body
+                .face(r.face)
+                .is_some_and(|f| is_analytic(f.surface()))
+        });
     if k != 3 && k != 4 && !stack {
         return Err(DeleteUnsupported::NeighbourCount {
             faces: faces.to_vec(),
@@ -4680,7 +4688,13 @@ fn collapse(
     // A stack that does not fuse is the cycle `plan` read before the stack closure existed:
     // its refusals and failures are the neighbour count's, so `plan` routes it on to a band
     // and the extended-surface rebuild as it always did (a route, not a retry). Only a stop
-    // and an exhausted budget are the caller's, and pass.
+    // and an exhausted budget are the caller's, and pass. The stack's attempt is all or
+    // nothing: what it wrote into `plan` and continued into `work.wide` before it failed is
+    // put back, so the route on reads the plan and surfaces it would have read had the
+    // stack never been tried.
+    // perf: a stack cycle (six runs or more read as a stack, PF3200) copies the plan and the
+    // continued surfaces once before its attempt; no other cycle does.
+    let before = stack.then(|| (plan.clone(), work.wide.clone()));
     let closed = collapse_runs(work, faces, (runs, stack), given, plan);
     match closed {
         Err(
@@ -4691,11 +4705,17 @@ fn collapse(
             )
             | LocalError::Boolean(_),
         ) => closed,
-        Err(_) if stack => Err(DeleteUnsupported::NeighbourCount {
-            faces: faces.to_vec(),
-            count: k,
+        Err(_) if stack => {
+            if let Some((p, w)) = before {
+                *plan = p;
+                work.wide = w;
+            }
+            Err(DeleteUnsupported::NeighbourCount {
+                faces: faces.to_vec(),
+                count: k,
+            }
+            .into())
         }
-        .into()),
         closed => closed,
     }
 }

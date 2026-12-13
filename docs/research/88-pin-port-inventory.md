@@ -105856,3 +105856,22 @@ Check lines: sampled: none. retries: none added; the draft's existing replacemen
   (`sc_b21_delete`): `a_split_that_does_not_fuse_is_unsupported_not_refused_or_defect` (tilted plane at x = -3,
   y cylinder r15 at x = 8 and -3: Unsupported) and the guard `a_tilted_split_on_a_shaft_stays_through_deleting_its_flat`
   (tilted plane, x = 8, builds pi 10^2 40).
+- **PF3200 fix round 2 (delete-heal-3, 12-13).** Review asked that a stack's attempt be all or nothing: what
+  `collapse_runs` writes before it fails must not reach the route on. Read of the code: on a stack no candidate is
+  ever found, so the "Into the plan" block (merges, points, ridges, spokes, edits, `NewEdge::write`) is not reached;
+  the stack's writes are `fuse_stack`'s, all after its last refusal (only a defect can follow them), and
+  `continue_nurbs`'s continued surfaces in `Work::wide`, written before anything is tried. The last was live:
+  `Work::surface` reads `wide`, so the route on saw a NURBS piece continued by the abandoned stack. Instrumented
+  locally (not committed) over `sc_b21_delete`, `delete`, `junction`: no remapped stack changed the plan; the NURBS
+  variants below changed `wide` (0 -> 1..3 surfaces). Fixes: (1) `Plan` (and its parts) are `Clone`; `collapse`
+  copies the plan and `wide` before a stack's attempt and puts both back when it remaps the failure to
+  `NeighbourCount` (`// perf:` at the site: one copy per stack cycle, no other cycle). (2) A stack's faces must all be
+  analytic, as a four-run wrap's must (`curved_wrap`): with one piece of the split shaft's side given as its exact
+  NURBS image, the flat at x = 8 fused on the NURBS piece and failed in the heal with `Defect(Pcurves(Fit ..
+  OffSurface))`, where main gave `Unsupported(NeighbourCount)`; it is main's answer again. Test (`sc_b21_delete`):
+  `a_stack_with_a_nurbs_piece_is_the_neighbour_counts` (x = 8 and -3, one and two levels, each piece NURBS in turn:
+  NeighbourCount; before the fix the x = 8 rows were the pcurve defect). Retries: none. Slow-downs: the copy above.
+  Sampled: none. Pin-shape: none. Solidcore bugs: none. Other callers: `collapse` has one caller (`plan`); its
+  count-2 route on can carry a stray `plan.edges` entry from `tips::close` (pushed before its last `Ok(None)`), and
+  its count >= 5 and count 1 routes leave `collapse` before any write. The count-2 one is older than PF3200, not on
+  the new path; left as is and reported.
