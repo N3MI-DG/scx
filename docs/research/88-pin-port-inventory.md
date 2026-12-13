@@ -100695,7 +100695,7 @@ prism's volume, here. No test was removed.
   - The far side lies inside the arcs before it. With the last arc, that arc's tube also overlaps the far side
     and the tube before it beside the axis (scx is 9.2e-4 under the buried sum, as the integration gives).
 - **Full check.** No findings. It leaves undecided SsiRefused pairs: 1 with the record's seam frame (a cap of
-  the bend's end against a wall, size 5.7e-6), 3 with the seam at `+z`. Slice 2 looks at them.
+  the bend's end against a wall, size 5.7e-6), 3 with the seam at `+z`. Slice 2 left them to PF3695 (below).
 - **Still refused on main (slice 2).** The same bend at the path's start followed by a tangent arc (the
   record's arcs 8..9 alone): the union of the far side's spindle wall with the next arc's torus refuses
   `SsiPair{Torus, Procedural, Unresolved}` (seam frame `x` in the path's plane), or `Nurbs{EdgeSurface}`
@@ -100958,6 +100958,72 @@ Census: the sweep harness (sr3/sr4/sr6) on one binary before and after the fix r
 row the same; the stadium full disc r3 is exact from all ten starts. sampled: none.
 pin-shape: none. solidcore bugs: none.
 
+### PF3147 slice 2 (12-06): a tight bend starting the path, then a tangent arc (area-tangent-arcs-2)
+
+- **The case.** The record's arcs 8..9 alone: the tight bend (radius `0.8752` under the disc's `1`) starts the
+  path and the next arc carries its end section on. Main refused it: `CornerJoin(SsiPair{Torus, Procedural,
+  Unresolved})` with the profile's `x` in the path's plane, and `CornerJoin(Nurbs{EdgeSurface})` with `x` along
+  `+z`. The pin refuses it too (`Status(1025)`, the lone tight arc), so main now builds beyond the pin here as it
+  does on the whole route (`SectionPastCorner`).
+- **Cause 1, the far side against the next arc** (`scx-ssi` `analytic::spindle::end_torus`, new). Spindle parts
+  (the bend's sides, procedural revolutions) against a ring torus had no closed form, so the pair fell to
+  `coaxial` and then the general method, which refused along the shared section arc. They meet only there, and
+  tangentially. The torus has the tube's radius, an axis parallel to the part's and lying in the end meridian's
+  plane, and a centre circle through that meridian circle's centre.
+  - Near side (apple): the torus turns away from it, under half a turn. As with `end_cylinder` (PF1551), the two
+    lie on opposite sides of the plane and touch only along the meridian.
+  - Far side (lemon): it turns onto the torus's side, and the torus holds it. In the plane's coordinates,
+    every lemon point off the plane is strictly inside the torus's section, at an angle below
+    `atan2(y_max, R' - r)`. The proof is in the doc comment; it is checked from the shapes, before any solve. So
+    the two meet only along the lens arc, apexes included.
+  - Wired in `analytic::intersect` as `(Procedural, Torus)` either order, ahead of `coaxial`; `None` falls back
+    to `coaxial` as before.
+- **Cause 2, the section circle against the far side, seam up** (`scx-surface` `intersect::across_axis`).
+  PF3573's circle route proved only the generator turned into the circle centre's half to be an arc of the
+  circle. A lemon's generator lies in the other half, past the axis from the circle's centre, so the circle fell
+  to the net and was undecided at the pole. Now the other half is tried too, through the same proof within the
+  resolution (`arc_on`, as rebuilt in PF3573's fix round). `e` then names that half, so `hits` treats it as the
+  circle's own half and the mirror half goes to the meetings as before. edge-review-1 still holds: no circle that
+  the generator is not proved to be an arc of takes the route.
+- **Truth.** The slice integration (as in slice 1) gives `1.2322382` (2000/8 `1.23224251`, 4000/12
+  `1.23223904`, 8000/16 `1.23223820`, converging down about 4x per step to about `1.2322380`). scx gives
+  `1.23223846` in both frames, within `5e-7`.
+- **Still undecided: PF3695** (tier P), Full check only, volume right.
+  - (a) Both frames: arcs 5 and 9 (equal tube radius 1, centre circles crossing in the path's plane) touch at the
+    tube's bottom/top point, where their crossing curves meet. `SsiRefused` Unresolved, size `5.7e-6`.
+  - (b) Seam `+z` only: the stretch tori before and after the bend (arcs 7 and 9) have face boxes that reach
+    across the bend's end planes, so `end_torus` rightly declines them against the bend's apple. Unresolved,
+    sizes `1.28` and `0.27`.
+  - So the record keeps 1 undecided (3 with the seam at `+z`); arcs 8..9 alone and arcs 7..9 have none.
+- **Tests.**
+  - `scx-ssi` `analytic::tests::a_ring_torus_on_a_spindle_toruss_end_meridian_touches_it_along_the_meridian`:
+    - covers apple and lemon, world and tilted frames, both wedge ends, the torus axis on either side, and either
+      order;
+    - the answer is one tangent curve, apex to apex, on the meridian circle;
+    - not taken: a torus across the plane, off the meridian, of another radius, on an apple's side, or too short
+      to hold a lemon.
+  - `scx-surface` `across_axis::a_circle_on_a_lemon_rim_overlaps_it_over_its_arc_past_the_axis`: the generator
+    circle against the lemon gives one overlap, pole to pole, over the arc past the axis.
+  - `scx-make` `sweep_tangent_arcs::a_tight_bend_starting_the_path_then_a_tangent_arc_sweep_the_swept_disc`:
+    arcs 8..9 in both seam frames, under Prove and Defer; volume to `1e-6`; Full clean with nothing undecided.
+  - None removed. No pin test to port: the pin refuses these.
+- **Costs** (instructions:u, test profile, the record route under Prove and Defer: build, mass and Full check).
+  Before: `152.99e9`. After: `107.1e9` (two runs, `107.12e9` / `107.41e9`), about 30% less. Closed forms now
+  decide pairs the general method used to search. PF3573's rim test is unchanged (`3.857e6` both): the centre's
+  half is tried first, as before. Added work per pair: a definition match and a few dot products for a
+  `(Procedural, Torus)` pair (`// perf:` at the dispatch arm). For a circle whose centre's half is not its arc,
+  one more `arc_on` proof. Pin: refuses the whole route (`SectionPastCorner`, about 12 ms) and arcs 8..9
+  (`Status(1025)`), so there is no pin time for a built answer.
+- **Census.** The tight-bend shapes and the route each now takes:
+  - a bend ending the path after an arc: slice 1's test, built;
+  - a bend starting the path, then a line: `end_cylinder` (PF1551);
+  - a bend starting the path, then an arc: `end_torus`, this slice;
+  - a bend between arcs: the record, built, with PF3695's undecided left;
+  - line, bend, line: the existing `sweep_along` and `sweep_stadium` suites, still green.
+  Not covered: two tight bends back to back, and a bend followed by a tighter-than-tube torus (horn or spindle).
+  `end_torus` declines both; they fall to `coaxial` as before.
+- retries: none. sampled: none (both routes are closed forms proved from the shapes). pin-shape: none.
+  slow-downs: none (the record is faster). solidcore bugs: none (the pin's refusals are limits).
 ## PF3083 proc-ssi-3 as built (12-06): procedural nets at a third of the zone
 - **Cause.** The Full check holds a pair of faces when `up(acc + 2 pad)` reaches the coincidence reach, at least
   the zone. A procedural wall read on its net carries the net's bound as its accuracy and twice it as its pad; with

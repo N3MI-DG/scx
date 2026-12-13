@@ -329,6 +329,68 @@ fn a_meridian_circle_crosses_a_spindle_twice() {
     );
 }
 
+/// The spindle torus's inner part (PF3147: a tight bend's far side, the section's lens past
+/// the bend's axis): the generator circle's arc inside the axis, on the far side of the axis
+/// from the circle's centre, as its exact NURBS form, turned about `z`.
+fn lemon() -> Surface {
+    let form = generator_circle()
+        .nurbs_form(Extent1d::new(apple_arc(), TAU).unwrap())
+        .unwrap()
+        .curve;
+    let range = form.domain();
+    let r = Revolution::new(
+        &Curve::Nurbs(form),
+        range,
+        Point3::ORIGIN,
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    Surface::Procedural(Arc::new(Procedural::new(r).unwrap()))
+}
+
+/// The generator circle's whole turn against the lemon (PF3147: the section circle at a
+/// tight bend's end, read from a seam square to the path's plane, against the bend's far
+/// side), whose generator lies in the half of the circle's plane away from its centre: on the
+/// wall over the arc inside the axis, pole to pole, and nowhere else (the arc outside meets
+/// the lemon's generator turned into its half only at the poles). Before, the route tried
+/// only the centre's half and the net left it undecided at a pole.
+#[test]
+fn a_circle_on_a_lemon_rim_overlaps_it_over_its_arc_past_the_axis() {
+    let c = generator_circle();
+    let a = apple_arc();
+    let off_lemon = |p: Point3| {
+        let r = -(p.x * p.x + p.y * p.y).sqrt();
+        (((r - 2.0) * (r - 2.0) + p.z * p.z).sqrt() - 3.0).abs()
+    };
+    for t in [a, 0.3 * a + 0.7 * TAU, 0.7 * a + 0.3 * TAU, TAU] {
+        assert!(off_lemon(c.point(t)) <= 1e-14);
+    }
+    let s = lemon();
+    let ce = Extent1d::new(0.0, TAU).unwrap();
+    assert!(reads_exactly_along(&c, &ce, &s, res()));
+    let h = intersect_curve(
+        &c,
+        &ce,
+        &s,
+        &half_turn(&s),
+        res(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let o = overlaps(&h);
+    assert_eq!(o.len(), 1, "{h:?}");
+    assert!(
+        (o[0].min() - a).abs() <= 1e-6 && (o[0].max() - TAU).abs() <= 1e-6,
+        "{o:?}"
+    );
+    for x in &h {
+        if let CurveSurfaceHit::Point { point, .. } = x {
+            assert!(fmath::hypot(point.x, point.y) <= 1e-6, "{h:?}");
+        }
+    }
+}
+
 /// The generator circle with its centre moved off the wall's by under the tolerance: the
 /// generator is still proved an arc of it, so the closed form takes it, an overlap from the
 /// pole round the arc outside the axis.

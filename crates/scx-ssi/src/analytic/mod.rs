@@ -549,6 +549,12 @@ pub fn intersect(
                 .or_else(|| oblique::own_circle(a, ae, b, be, tol.mm()))
                 .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol))
         }
+        // A spindle part and a ring torus carrying its end meridian on round a parallel axis
+        // (PF3147: the arc after a bend tighter than its section). perf: a definition match
+        // and a few dot products per pair of these kinds.
+        (Surface::Procedural(_), Surface::Torus(_))
+        | (Surface::Torus(_), Surface::Procedural(_)) => spindle::end_torus(a, ae, b, be, tol.mm())
+            .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol)),
         // A sphere and the extrusion of one of its circles (a sphere's face slid aslant).
         // perf: a definition match and a few dot products per pair of these kinds.
         (Surface::Procedural(_), Surface::Sphere(_))
