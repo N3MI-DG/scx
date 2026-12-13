@@ -2407,18 +2407,21 @@ fn grown(accs: [Accuracy; 2], pads: [f64; 2]) -> Result<[Accuracy; 2], usize> {
     }
 }
 
-/// `t` with each crossing branch's distance from the intersection, and its pcurves' distance
-/// from the surfaces, widened by `pad`: the asked nets' bounds from the faces' surfaces
-/// (module doc, "Procedural faces as their nets"). Exact where `pad` is zero.
+/// `t` with each branch's bound (a crossing branch's distance from the intersection, or a
+/// branch's distance from both surfaces where that is all it claims, PF3776), and its
+/// pcurves' distance from the surfaces, widened by `pad`: the asked nets' bounds from the
+/// faces' surfaces (module doc, "Procedural faces as their nets"): a point within `d` of a net
+/// is within `d + pad` of its face. Exact where `pad` is zero.
 fn widened(mut t: Traced, pad: f64) -> Traced {
     if pad == 0.0 {
         return t;
     }
     let up = |d: Length| Length::from_mm((d.mm() + pad) * (1.0 + 2.0 * f64::EPSILON));
     for b in &mut t.branches {
-        if let CurveBound::ToIntersection(d) = b.certificate.curve {
-            b.certificate.curve = CurveBound::ToIntersection(up(d));
-        }
+        b.certificate.curve = match b.certificate.curve {
+            CurveBound::ToIntersection(d) => CurveBound::ToIntersection(up(d)),
+            CurveBound::ToSurfaces(d) => CurveBound::ToSurfaces(up(d)),
+        };
         b.certificate.away = b.certificate.away.map(|a| a.map(up));
         b.certificate.on_surface = b.certificate.on_surface.map(|o| match o {
             OnSurface::Exact => OnSurface::Within(up(Length::ZERO)),

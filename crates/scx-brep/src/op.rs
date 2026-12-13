@@ -1511,6 +1511,36 @@ impl<C> Report<C> {
         }
     }
 
+    /// This report and then `next`'s, for an operation made of steps: every warning, skip and
+    /// raise of both is kept (warnings in canonical order, repeats once), the work summed. A
+    /// step's report is composed this way, never rebuilt from its work alone, so what a step
+    /// says (a feature removed under the resolution, a pick not honoured) reaches the caller
+    /// (row `PF3482`). A step of another kind is retyped first ([`Report::kind`]).
+    #[must_use]
+    pub fn then(mut self, next: Self) -> Self {
+        self.extend(next);
+        self
+    }
+
+    /// [`Report::then`] in place: `next`'s warnings, skips, raises and work added to this one's.
+    pub fn extend(&mut self, next: Self) {
+        self.warnings.extend(next.warnings);
+        self.warnings.sort();
+        self.warnings.dedup();
+        self.skipped.extend(next.skipped);
+        self.skipped.sort_by_key(|s| (s.item, s.round));
+        self.raised.extend(next.raised);
+        self.raised.sort_by_key(|r| r.entity);
+        self.work = self.work.saturating_add(next.work);
+    }
+
+    /// This report with `work` more units of work (a step that has nothing else to say).
+    #[must_use]
+    pub const fn plus_work(mut self, work: u64) -> Self {
+        self.work = self.work.saturating_add(work);
+        self
+    }
+
     /// Whether the operation had nothing to report besides its work.
     #[must_use]
     pub fn is_clean(&self) -> bool {
@@ -1544,6 +1574,16 @@ impl<C> Done<C> {
         }
     }
 
+    /// This result and then `next`, an operation on this one's body, as one: `next`'s body,
+    /// the changes composed ([`Changes::then`], operands kept) and the reports composed
+    /// ([`Report::then`]), so no step's warning is lost on the way (row `PF3482`). A step of
+    /// another kind is retyped first ([`Done::kind`]).
+    #[must_use]
+    pub fn then(self, next: Self) -> Self {
+        let changes = self.changes.then(next.changes, &next.body, |o| o);
+        Self::new(next.body, changes, self.report.then(next.report))
+    }
+
     /// Settles the notes made since `mark` ([`Scratch::owe`]) on the finished body, as
     /// [`record_owed`] does, and marks the report again ([`marked`]), for an operation that
     /// records a retry on a result already finished. Costs nothing where no note was made.
@@ -1554,6 +1594,39 @@ impl<C> Done<C> {
             warnings = marked(warnings, &self.body);
             warnings.dedup();
             self.report.warnings = warnings;
+        }
+    }
+}
+
+/// The kind of an operation that skips nothing: an uninhabited enum (`Offset`, `NoItems`), so
+/// its reports have no [`Skipped`] item and are retyped freely ([`Report::kind`],
+/// [`Done::kind`]) where one operation is made of another's steps.
+pub trait NoSkips {
+    /// No value exists.
+    fn never<T>(self) -> T;
+}
+
+impl<C: NoSkips> Report<C> {
+    /// This report as one of kind `D`, everything kept: `C` skips nothing.
+    #[must_use]
+    pub fn kind<D>(self) -> Report<D> {
+        Report {
+            warnings: self.warnings,
+            skipped: self.skipped.into_iter().map(|s| s.cause.never()).collect(),
+            raised: self.raised,
+            work: self.work,
+        }
+    }
+}
+
+impl<C: NoSkips> Done<C> {
+    /// This result as one of kind `D`, everything kept: `C` skips nothing.
+    #[must_use]
+    pub fn kind<D>(self) -> Done<D> {
+        Done {
+            body: self.body,
+            changes: self.changes,
+            report: self.report.kind(),
         }
     }
 }
@@ -1694,6 +1767,43 @@ mod tests {
         assert_eq!(c.report.work, 1);
         assert!(c.report.is_clean());
         assert!(c.changes.is_empty());
+    }
+
+    /// Row PF3482: a result made of steps keeps every step's warnings, whatever the steps'
+    /// kinds, and sums their work; a warning two steps give is listed once.
+    #[test]
+    fn composed_results_keep_every_steps_warnings() {
+        #[derive(Debug)]
+        enum Inner {}
+        impl NoSkips for Inner {
+            fn never<T>(self) -> T {
+                match self {}
+            }
+        }
+        #[derive(Debug)]
+        enum Outer {}
+        let doc = Document::default();
+        let removed = |f: u32| Warning {
+            entity: Entity::Face(FaceId::from_raw(f)),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Collapsed,
+            },
+        };
+        let (body, changes) = Draft::new().finish(&doc).expect("an empty draft finishes");
+        let mut first = Report::<Inner>::empty(3);
+        first.warnings = vec![removed(2)];
+        let a = Done::new(body, changes, first);
+        let (body, changes) = a.body.edit().finish(&doc).expect("an empty edit finishes");
+        let mut second = Report::<Outer>::empty(4);
+        second.warnings = vec![removed(1), removed(2)];
+        let b = Done::new(body, changes, second);
+        let both: Done<Outer> = a.kind().then(b);
+        assert_eq!(both.report.work, 7);
+        assert_eq!(both.report.warnings, vec![removed(1), removed(2)]);
+        let mut r = Report::<Outer>::empty(1).plus_work(2);
+        r.extend(both.report);
+        assert_eq!(r.work, 10);
+        assert_eq!(r.warnings.len(), 2);
     }
 
     /// Research 99 §6: `Proofs::Prove` is the default; an entry whose fill deferred a proof

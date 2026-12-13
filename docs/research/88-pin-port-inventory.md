@@ -106443,6 +106443,81 @@ span jets.
   up exactly where the whole hull fails it), `spread_reads_every_index_once_ends_first`.
 - sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF3269/PF3270 thin-lens-1 as built (12-06)
+
+A pin (radius 0.07, height 0.14) hanging under a block's bottom face, its cap's centre at
+height `d`, its axis tilted `t`, intersected with the block (`thin_intersect.rs`,
+`hanging_pin`).
+
+- **PF3269.** At `d` 3e-6, `t` 1e-4 the rim's highest point is 9.99999998833e-6 into the
+  block, a hair under the resolution. Block first was refused `loop_sense`; pin first was
+  refused `imprint_trace`. The rim lies whole within the coincidence of the block's face. The
+  wall's section with that face is an ellipse; at the rim's top sample it stands
+  1.0000000038e-5 from the rim along the leaning wall, just past the reach. So the section
+  judge kept a closed section 7e-10 beside the rim's lying piece on the face.
+  - Fix, `faceface::ruled_to_rim`. A section sample that `place` puts inside a cylinder's or a
+    cone's face, against a plane, is on the face's rim where four things hold: the rim edge
+    lies whole within the plane's coincidence (its exact heights, `guard::plane_heights`); the
+    sample's foot on the wall and its foot on the rim lie on one ruling (within rounding); and
+    both stand within the reach of the plane. The wall's height over the plane is affine along
+    a ruling, so the stretch between them lies within the coincidence too.
+  - Without the whole-rim condition it also caught a frustum's rim dipping 1e-6 under a top
+    (PF3458, `point_touch`). There the section parts from the rim at the dip's crossings, and
+    the union came out as two solids.
+  - Now `d` 2.9e-6 and 3e-6 are gone in both orders, named and recorded (bound 3.92e-7 against
+    the lens's 5.2e-8). `d` 3.1e-6 builds the same body in both orders, as before. That body is the part past the
+    resolution (3 faces, 1.58e-10), and the rest is recorded as removed (bound 1.95e-7 against
+    the lump's 5.33e-8).
+  - Open, not this row: other lumps past the resolution also keep only a small part and
+    record the rest (`t` 1e-4 `d` 3.1e-6 to 6e-6; 1.4e-4, 1e-6 to 7e-6; 2e-4, 4e-6 to 6e-6).
+    Each record's bound covers the missing volume.
+- **PF3270.** A new module, `lump::remove_thin`, runs in `build::selected` after the sampled
+  record and before `finish`, on non-cellular builds.
+  - What it reads: a solid region whose every face has void on its other side, whose shells
+    hold no wire or lone vertex, and whose void-side shells hold only its own faces.
+  - The proof: every face of the region lies within a slab thinner than the resolution over
+    the plane of one of its planar faces. The heights are read exactly on the boundary
+    (`guard::piece_heights_over`): lines' ends and circle and ellipse arcs' extremes. A plane's
+    height is affine on a plane, and along each ruling of a cylinder or a cone. So nothing is
+    sampled and no tolerance is raised. Each try stops at the first face past the zone.
+  - When proved, the region is removed with its faces, the edges and vertices only it uses,
+    and its shells. Each face is named `FeatureRemoved { Opened }`. The removal is recorded as
+    `Removed { Opened, area, area x zone }`, where `area` is half the sum of the faces' uv-box
+    area bounds.
+  - Case: `d` -8e-6, `t` 2e-4 (rim 6e-6 in) was built as a 2-face lump of 5.93e-9. It is now
+    gone in both orders (bound 3.45e-8). `d` -2e-6 (rim 1.2e-5 in) is kept at its closed
+    form, in both orders.
+  - A lump of other surfaces, or one at or past the resolution, is kept (clause (e)).
+- **Changed expectation.** `near_touch_tilt::a_cap_over_a_plate_hole_is_no_band_where_the_plate_is_not`,
+  the half-hole case. The lump over the plate is at most 3.2e-6 + 0.035 sin 1e-4 = 6.7e-6
+  deep, under the resolution. It was built clean (1.42127e-8); it is now gone, named and
+  recorded, as the 12-12 ruling asks.
+- **Pin (ba1011fe0d, release probe, one call per process).** Block first, every case above
+  is empty. Pin first, every case is refused `Status(1001)`. The probed cases were `d` 2.9e-6,
+  3e-6 and 3.1e-6 at `t` 1e-4, and `d` -8e-6 and -2e-6 at `t` 2e-4. At 3.1e-6 and -2e-6 the
+  truth is a lump past the resolution, so the pin is wrong there in both orders.
+- **Census.** The scx-boolean test program passes, with the one changed expectation above.
+  The `t_booleans` corpus and pin-test progress and the whole `t_rig` (slow cases skipped)
+  were blessed on the branch: no count file moved.
+- **Cost (instructions:u, test program, debug assertions off, op less a no-op run).** The
+  pin's numbers are from a release probe on the same shapes.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| block 1e-3 into a 10 mm cube, union | 3.094M | 3.130M (+35.6k, +1.2%) | 28.7M |
+| cylinder round 1e-3 into a cube, subtract | 4.018M | 4.053M (+34.4k, +0.9%) | 138.2M |
+| pin 1e-2 into the block, union | 2.555M | 2.594M (+39.0k, +1.5%) | 173.2M |
+| pin 1e-2 into the block, subtract | 2.553M | 2.593M (+39.4k, +1.5%) | 171.1M |
+| PF3269 block first | 2.935M refused | 3.188M gone | 61.5M empty |
+| PF3269 pin first | 2.293M refused | 5.027M gone | 456.4M, 1001 |
+| PF3270 block first | 13.35M built (wrong) | 13.17M gone | 29.0M empty |
+
+  The lump check's work on an ordinary Boolean is about 3k instructions per face of the
+  result (11 faces: 35.6k). Per result piece it makes one pass over the shells and faces.
+  Then, for each planar face tried as the slab's plane, it reads the faces' boundary heights
+  until the first face past the zone; at a block's side faces that is the second face.
+- sampled: none. retries: none. slow-downs: the lump pass, `// perf:` in `lump.rs` (+0.9 to
+  1.5% on ordinary Booleans). pin-shape: none.
 ## PF3353, PF3359 and PF3360 as built (12-06, area-shell-cavity-1): sub-resolution shell cavities
 
 The owner's 12-12 ruling (thinner than the resolution is gone with a warning, never refused) for
@@ -106819,3 +106894,172 @@ the sweep's warnings on).
 - sampled: none. solidcore bugs: none. pin-shape: none.
 - left: `scx_frames` member drops its sweep's warnings (needs ids through the Boolean); row
   asked of the coordinator.
+## PF3805 as built (12-06)
+
+- **The slits.** After PF3770/PF3771, 51 Boolean results in scx-boolean's algebra laws (19
+  distinct expressions; a result recurs across laws) still carried `Slit`, most with a
+  `VertexNotManifold` at the slit's free end. Every one comes from one place: a ball's or a box's
+  piece of the pool's torus (major 5, minor 1.5 about `(5, 5, 5)`). The ball (radius 4 about
+  `(11.5, 2.3, 6.2)`) is crossed whole by the tube, so the tube's piece inside it is a band round
+  the tube: `ball ^ torus` and `ball - torus` and every expression built on them
+  (`torus ^ (X u ball)` for X in boxB, boxC, cyl, cone, turned; `ball ^ (X u torus)`;
+  de Morgan's `(box - ball) u (box - torus)`), the boxC/turned/cone unions with the torus, and
+  the torus's absorption of its own piece with boxA and abut (`torus u (torus ^ box)`,
+  `torus ^ (torus u box)`).
+- **Where they are made.** Not in the trace, the merge or the edges: at `edges` (where
+  PF3771's take-out runs) the band is two loops in the torus's uv, a piece at `u` 0..0.03 and
+  one at `u` 0.85..1, sharing two pieces of the torus's `u` seam (the tube's circle at `+x`),
+  each used once by each loop a period apart: a valid seam, no slit. `one_loop` then joins the
+  two loops at their lowest shared vertex (an end of one seam piece) and moves the second by a
+  whole period so the joined loop runs on in uv. That brings one shared seam piece's two uses to
+  one place: the joined face lies on both sides of it (a `Slit`, the face's boundary a spur out
+  to the piece's far end, `VertexNotManifold` there). The other shared piece stays a period
+  apart along `v` and is, with the band's `v` seam piece, the band's one cut.
+- **The fix** (`crates/scx-boolean/src/build.rs`, `one_loop`). The edges the two joined loops
+  share are offered to `Draft::take_out_slits` after the join: an edge one face alone uses twice
+  at one place goes, by the same all-or-nothing rule (`scx_brep::slit::without`), and any vertex
+  so left alone goes (`vertices`). Nothing else changes: an edge left a period apart is a seam
+  and stays; a face whose join leaves no shared edge at one place is not written.
+- **Truth.** The results lose exactly their slit edges (one each; three for the absorbed
+  tori), keep their faces, and are Feature and Full clean; every volume is the
+  same to 10 digits. The pin agrees: `ball ^ torus` 36.27398693047 on both, and
+  `torus u (torus ^ boxA)` 222.066099024511 = `2 pi^2 R r^2` on both.
+- **Census** (scx-boolean algebra laws, all 59 tests, every Boolean result checked under Feature
+  and Full, fix on/off): 3739 results on main; 55 unclean on main, 4 on the branch. The 51
+  unclean->clean are the slits above; 0 clean->unclean; 0 built->refused; one result went
+  refused->built (`(torus ^ boxC) u (torus ^ ball)` in distributivity, `Unsupported(nurbs)` on
+  main, now clean, its law asserted). The 4 left (torus absorbing its piece with flush and
+  sphereOnFace) carry `VertexNotManifold` alone, the same on main: not slits, a row asked.
+  difftest (blessed, fix on): `booleans_corpus_progress`, `pin_tests_booleans_progress` and
+  `rig_corpus_progress` leave their count files unchanged: no row moved there.
+- **Tests** (`crates/scx-boolean/tests/loop_join_slit.rs`):
+  - `a_tube_band_joined_across_the_torus_seam_keeps_no_slit`: `ball ^ torus` both orders and
+    `ball - torus`, Feature and Full clean, volumes adding up to the ball, 3 faces and 6 edges.
+  - `a_torus_absorbing_its_own_piece_keeps_no_slit`: `torus u (torus ^ box)` and
+    `torus ^ (torus u box)` for boxA and abut, clean, volume `2 pi^2 R r^2`.
+  Both fail on main (Slit and VertexNotManifold). None removed.
+- **Costs** (instructions:u, op alone, release, best of 3, one pinned core): 
+  - `ball ^ torus`: main 909,840,194, branch 909,405,632 (-0.05%); the pin 886,494,980 (scx
+    1.03x the pin).
+  - `torus u (torus ^ boxA)`: main 12,336,985,046, branch 12,329,213,591 (-0.06%); the pin
+    37,749,293,848 (scx 0.33x).
+  scx from the release test program with the fix switched by a local toggle (not committed);
+  the pin from its release probe, one call per process, the run minus a load-only run.
+- retries: none (the take-out runs once, after the join, on the joined loops' shared edges; no
+  route is tried again). slow-downs: none measured (both cases cheaper, above); added work:
+  the two joined loops' edge sets, read once per join. sampled: none. solidcore bugs: none.
+  pin-shape: none.
+## PF3083 proc-ssi-9 as built (12-06): failure 2, the open section cut at its edge's crossing
+- **Cause (proc-ssi-8's dump, confirmed).** In `rod_into_thread`
+  `a_far_turned_rod_moved_three_microns_back_keeps_no_piece_along_both_rims` the thread's start rim (operand A
+  edge 0, a fitted NURBS) stands 3.0e-6 off the rod wall at its vertex and crosses it 1.03e-3 on in its
+  parameter (6e-3 mm). On the tighter nets its run reads End 3.0e-6, Turn 7e-15, Root 1.03e-3, so stage 2
+  reads one Tangent at the vertex and no crossing (`passed_crossing` stands down where a run holds a turn).
+  The flank's section of the rod wall (796.552 -> 797.598) then had no point at the rim and was kept whole
+  past the flank's edge: `Unsupported(Nurbs, AfterFoot)` on edge 0. Main's coarser net read no turn and cut
+  the section at (797.41211, 505.31181, -900.38444).
+- **Fix (ruling (b), a geometric cut).** `faceface::sections`: an open section beside a tangent merged point
+  that cuts it nowhere is cut where an edge ending at that point crosses the other face's surface on the
+  section, as PF2250 cuts a closed section at a dip's crossings. It reuses `dip_crossings` (now given
+  `(reach, lying)`): with `lying` it takes only edges with an end at the point (a touch inside an edge is a
+  dip, whose section crossings are points already) and passes edges stage 2 read lying on the other face (a
+  span there). Each crossing is found at the rounding's resolution (zone/1024), certified on the section and
+  on the edge, and joined to the point by a stretch proved within the reach (`edge_end`). The far rod's
+  section is cut at (797.41211, 505.31181, -900.38444), main's point. isolate stays as main; no scale rule.
+- **ecf guard.** pt-ecf33cd2271a5893#0 (an arc tangent to a cylinder 6.65e-11 off at its end, its root 2.8e-5
+  back): the arc stays within the rounding's resolution of the cylinder to its root, so no crossing is read
+  and nothing is cut: clean, as on main.
+- **Two cases the first draft broke, now excluded.** `near_touch_tilt::a_cap_tilted_past_a_disc_rim_
+  intersects_clean` (a disc rim's dip under a tilted cap, touched inside the edge: cutting at the dip's
+  crossings left `Defect(Trace)`) and `fusion_arc::a_fusion_caps_spots_join_its_half_turn_along_an_arc_of_1_55`
+  (an edge touched inside, `Nurbs EdgeSurface` from the fine intersection): both from edges touched inside;
+  the rule takes edges ending at the point only.
+- **Costs (instructions:u, best of 3, one pinned core; probes as proc-ssi-8's; branch = all six PF3083/PF3776
+  commits, main = its base).**
+
+  | case | pin | main | branch |
+  |---|---|---|---|
+  | screw sweep, build | 7.118e9 | 1.123e9 | 1.114e9 |
+  | screw sweep, build + Full check | - | 24.75e9 | 39.95e9 |
+  | twist sweep, build | 0.612e9 | 17.4e6 | 18.1e6 |
+  | twist sweep, build + Full check | - | 0.299e9 | 4.640e9 |
+  | coil path, build | 0.103e9 | 42.2e6 | 40.2e6 |
+  | coil path, build + Full check | - | 2.085e9 | 9.936e9 |
+  | far turned rod, union (setup 0.133e9 subtracted) | not run (the rod's thread needs scx-make) | 27.09e9 | 27.67e9 |
+
+  Builds stay at or under main and far under the pin. The rod union is +2.1 % (the PF3083 nets plus this
+  rule's one fine curve-surface intersection per edge ending at an uncut tangent point). The Full check
+  grows 1.6x (screw), 15x (twist) and 4.8x (coil): it is the check's procedural nets at a third of the zone
+  (proc-ssi-8's re-land), not this rule (which is in `scx-boolean` only). It is test-side cost, caller-paid.
+- **Census (tip before the main rebase).** scx-boolean + scx-make 3063/3063; difftest progress tests each
+  alone (pin_tests_booleans, booleans, booleans_corpus, rig_corpus, fillets, fillets_corpus, blend_replay)
+  all pass: 0 built->refused, 0 clean->unclean. ecf clean; f2, B15 470, threaded_rim 7, rod_into_thread 18
+  (1 ignored), near_touch_tilt 20, fusion_arc 3 pass.
+## PF3816 as built (12-13, lattice-1): the sampled lattice's lines divided per direction
+
+3604 under Sample spent 0.785G (the pin 0.041G) meshing face 8, a swept face whose `v` runs a
+quarter round of radius 0.8 into a flat band 0.2 mm wide: its speed along `v` varies tenfold,
+and its `u` iso-lines bend in the band's plane. The sampled lattice laid one even step per
+face, so its columns bent in the plane more than the band's rows were apart and the triangles
+flipped in space (folds, not sag): 7 outer cut rounds and up to 23 centroid rounds, 1878
+triangles on face 8 against the pin's 130.
+
+- `scx_tess::sampled::Reads` (new): the pin's `mesher::uv::divide` / `split` / `limits`, one
+  direction at a time. Each interval is halved, depth first (`DIVIDE_DEPTH` 20, `MAX_LINES`
+  8192, the pin's caps), until along 5 iso-lines across it: chord no longer than the face's
+  side and the edge length; sag at its quarters and middle, as the 3D distance to the chord,
+  within the chord (so a bend in the plane divides as one out of it); at most a quarter turn
+  of the iso-line; and the normal turning no more than the angle where the sag passes the
+  floor. Each point is read once (a halved interval's ends and middle are its parent's) and
+  kept for the lines' lengths; the normal only where the sag passes the floor.
+- `scx_tess::sampled::thin`: the pin's `mesher::grid::thin` (150 000 crossings at most).
+- `Grid::sampled` keeps the lines; `Grid::lattice` lays their inner crossings inside the face,
+  clear of the boundary by `CLEAR` of the least gap beside them, and none in a direction with
+  no inner line (a strip, the boundary's points alone).
+- `scx_tess::chart::Chart` (new): the plane `refine` triangulates in. Proved grids and
+  quadric faces keep their per-axis scale (`Chart::Scaled`, no change); a sampled lattice's is
+  warped through its lines (`Chart::Warped`): each interval as long as its iso-lines' mean
+  chord across it, so the band is thin in the plane as in space and its Delaunay triangles
+  join neighbouring lines. `Placed` and shaping read the same chart.
+- Deviation from the pin: an interval ending on a collapsed side (a pole, every iso-line point
+  within 1e-6 of the chord of one) is not split for its normal turn. The pin reads the normal
+  just inside the pole, which halves the end interval to depth 8 on a round closed to a point
+  (`tests/poles.rs` "both ends"); the pin's structured grid fans those lines into the pole, but
+  scx's triangulation crowds them into slivers it cannot refine (Refinement on face 6). Chord,
+  sag and quarter-turn tests still apply there.
+- Every certified (Prove) bound is as it was: a proved grid has no lines and the chart is its
+  scale. Sample and Defer route through the existing `Owed::SampledDisplayMesh`; no new tag, no
+  new retry.
+
+Cost, display mesh, 71 bodies, instructions:u op-only (run minus a load run), release, one
+host: Sample 2.805G -> 2.236G, Defer 5.529G -> 5.031G, Prove 24.961G -> 24.875G; the pin
+4.104G. 3604: Sample 0.785G -> 0.050G (pin 0.041G), Defer 1.327G -> 0.667G, 2442 -> 608
+triangles under Sample (pin 500). Cheaper too: 017 part-rounds 0.031G -> 0.025G, 012 loft ribs
+0.098G -> 0.083G. Slower under Sample (`// perf:` at the site; the lines are read on every
+sampled face): 4542 fluted wall 0.170G -> 0.231G (pin 0.281G, same mesh), 4431 tapered text
+0.498G -> 0.574G (pin 0.444G), 003 threaded flange 0.145G -> 0.185G (pin 0.300G), 011 pleated
+loft 0.165G -> 0.174G (pin 0.113G). Oracle (`pinched_violations`) totals unchanged (Sample 524,
+Defer 476, Prove 2394); unmeshed faces unchanged (Sample 0, Defer 0, Prove 1).
+
+Tests: `sampled::tests::divide_splits_the_turn_but_not_the_straight_direction`,
+`divide_keeps_quarter_turns_and_its_ends_exactly` (the pin's three `uv.rs` tests),
+`a_flat_bands_lines_follow_its_bend_in_the_plane` (an annulus quarter 0.2 wide, flat: its arc
+divides, its width does not), `thin_keeps_the_ends_and_the_cap`;
+`chart::tests::a_warp_maps_its_lines_to_their_lengths_and_back`. No test removed.
+
+retries: none. slow-downs: 4542, 4431, 003, 011 under Sample, above. sampled: the lines are
+read under `Owed::SampledDisplayMesh` (no new site). pin-shape: none (one reader struct, no
+out-params). solidcore bugs: none new.
+
+## PF3482 as built (12-13, offset-warn-1): an offset made of steps keeps every step's warnings
+
+The offset routes that run one operation after another (a carry or a cut first, the join on the rest; blends taken off, the move, blends made again; a feature taken off, the rest moved, the feature put back; holes filled, the move, holes drilled again; the shell's Booleans; the section routes) rebuilt their result's report from the steps' work alone (`Report::empty(a.report.work + b.report.work)`), so a step's `FeatureRemoved` warning (a riser under the resolution landed across, a sliver a Boolean removed) was lost while its `Removed` record stayed on the body (wrap-review-1).
+
+Fix: steps are composed, never rebuilt. `scx_brep::op::Report::then` / `Report::extend` keep every warning, skip and raise of both reports (warnings in canonical order, repeats once) and sum the work; `Done::then` composes two results (the changes by `Changes::then`, the reports by `Report::then`). A step of another kind is retyped by `Report::kind` / `Done::kind`, offered for kinds that skip nothing (`NoSkips`, implemented by the uninhabited kinds `Offset`, `Shelled`, `Thickened`, scx-local's `Deleted`, `Replaced`, `Drafted`, `Resolved`, `NoItems`, scx-boolean's and scx-blend's `NoItems`). The blends route's step and prepare closures return a `Done` instead of `(Brep, Changes, u64)`; `shell::by_boolean` takes the report of the steps before the offset instead of their work and adds the offset's own. A step's report follows its body: the certificate Booleans of the terms route (read for emptiness, their bodies dropped) give only their work. `cargo xtask lint` now refuses a `.report.work` read in scx-offset's sources (`composed_reports`), the shape of a rebuilt report.
+
+Carry, not derive: `FeatureRemoved` names a face of the step (the riser), which the `Removed` record (how, area, bound) does not hold; deriving warnings from new records at the top could name only the region, and would read a record carried twice (a feature taken off and put back) as new.
+
+Also composed the same way: scx-local's replacement after its crossing-loop resolutions (`replace_faces`, `themselves_resolved`), which the offset's extended join runs, and scx-gears' `shaft_spline` steps (which wrap an offset). Not changed (no report to carry into): scx-plastic's emboss reads the offset's body only (its result has no warnings list), scx-rig records work only.
+
+Tests: `warnings_carried::the_move_under_a_carried_round_keeps_its_warning` (a round on the bar's far bottom edge, its end face moved with a tread landed under the resolution: the riser's `FeatureRemoved` reaches the result; fails on main, the warning dropped by the blends route's step); unit tests `blends::pf3482::the_turns_warning_survives_the_round_made_again` (`follow`), `standing::tests::the_moves_warning_survives_the_feature_put_back` (`without`), `holes::tests::the_moves_warning_survives_the_holes_drilled_again` (`drilled`), each a step that names a removal; `scx_brep::op::tests::composed_results_keep_every_steps_warnings`. The revolved-carry route was tried with a ball beside the step (ball and tread asked at 2.5 zones): the offset refuses `TopologyChanges` on main and on the branch while the tread alone builds (7 faces, warning) and the ball alone builds, so no test reaches that route yet (row suggested). Other routes: coord/test-gaps.md.
+Retries: none. Slow-downs: none measured as added: composing sorts and merges the warning lists (empty on almost every step); the terms route now counts its side solids' Booleans' work, which it left out. Sampled: none. Pin-shape: none. Solidcore bugs: none.

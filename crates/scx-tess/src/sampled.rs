@@ -31,9 +31,11 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 use scx_tess_model::{EdgePolyline, FaceIndex};
 
+use crate::cap::to_segment;
 use crate::curved::{Corners, middle};
 use crate::error::TessError;
 use crate::face::{Capture, plan_run};
@@ -356,6 +358,262 @@ pub(crate) fn flat(surface: &Surface) -> bool {
     }
     let unit = normal / len;
     pts.iter().all(|p| (*p - a).dot(unit).abs() <= FLAT * size)
+}
+
+/// Most lines [`divide`] lays across one direction of a face, ends included (the pin's
+/// `mesher::MAX_LINES`).
+pub(crate) const MAX_LINES: usize = 8192;
+
+/// Most points a sampled lattice's lines cross at, ends included: past it [`thin`] keeps evenly
+/// spaced lines (the pin's `mesher::grid::MAX_FACE_GRID`).
+pub(crate) const MAX_GRID: usize = 150_000;
+
+/// How many iso-lines across a direction [`divide`] reads it along (the pin's
+/// `mesher::uv::limits` `ACROSS`).
+const ACROSS: u32 = 5;
+
+/// The most times [`divide`] halves one interval (the pin's `mesher::uv::split` depth).
+const DIVIDE_DEPTH: u32 = 20;
+
+/// An iso-line's extent below which it is a point, in parts of the chord (the pin's
+/// `mesher::uv::POINT`): its directions there are rounding, so it turns no amount.
+const POINT: f64 = 1e-6;
+
+/// How far into an interval, in parts of it, [`divide`] reads the normal where an end has none
+/// (a pole; the pin's `mesher::uv::limits`, 1e-4).
+const NUDGE: f64 = 1e-4;
+
+/// The most of its turn one interval between [`divide`]'s lines may span along an iso-line: a
+/// quarter turn, with the pin's rounding room (`mesher::edges::QUARTER_TURN`), so a closed
+/// iso-line is never read as a flat one.
+const QUARTER_TURN: f64 = core::f64::consts::FRAC_PI_2 * (1.0 + 1e-9);
+
+/// What [`divide`] holds each interval between two lines to, along every iso-line it reads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Lines {
+    /// The chord: the farthest the iso-line may lie from its chord in space.
+    pub(crate) chord: f64,
+    /// The longest a chord may be (the face's lattice side, [`side_cap`], and the spec's edge
+    /// length); infinite for none.
+    pub(crate) longest: f64,
+    /// The turning bound, radians, and the sag below which it does not bind
+    /// ([`TessSpec::angle_floor`]).
+    pub(crate) angle: Option<f64>,
+    pub(crate) floor: f64,
+}
+
+/// [`Reads::divide`] over `across`, for tests.
+#[cfg(test)]
+pub(crate) fn divide(
+    surface: &Surface,
+    axis: ParamAxis,
+    range: (f64, f64),
+    across: (f64, f64),
+    lines: &Lines,
+) -> Vec<f64> {
+    Reads::new(surface, axis, across).divide(range, lines)
+}
+
+/// One direction's reads of a face's surface for [`divide`]: its points along [`ACROSS`]
+/// iso-lines evenly over `across`, each read once (a halved interval's ends and middle are its
+/// parent's), and kept for the lines' lengths ([`Reads::lengths`]).
+pub(crate) struct Reads<'a> {
+    surface: &'a Surface,
+    axis: ParamAxis,
+    ys: [f64; ACROSS as usize],
+    /// The points read, by the parameter's bits and the iso-line.
+    points: std::collections::HashMap<(u64, usize), Point3>,
+}
+
+impl<'a> Reads<'a> {
+    pub(crate) fn new(surface: &'a Surface, axis: ParamAxis, across: (f64, f64)) -> Self {
+        let n = f64::from(ACROSS - 1);
+        let ys = core::array::from_fn(|k| {
+            across.0 + (across.1 - across.0) * f64::from(u32::try_from(k).unwrap_or(0)) / n
+        });
+        Self {
+            surface,
+            axis,
+            ys,
+            points: std::collections::HashMap::new(),
+        }
+    }
+
+    fn uv(&self, x: f64, k: usize) -> Point2 {
+        let y = self.ys.get(k).copied().unwrap_or(f64::NAN);
+        match self.axis {
+            ParamAxis::U => Point2::new(x, y),
+            ParamAxis::V => Point2::new(y, x),
+        }
+    }
+
+    /// The surface at `x` on the `k`th iso-line.
+    fn at(&mut self, x: f64, k: usize) -> Point3 {
+        let key = ((x + 0.0).to_bits(), k);
+        if let Some(p) = self.points.get(&key) {
+            return *p;
+        }
+        let p = self.surface.point(self.uv(x, k));
+        self.points.insert(key, p);
+        p
+    }
+
+    /// The unit normal at `x` on the `k`th iso-line; `None` where it has none (a pole).
+    fn normal(&self, x: f64, k: usize) -> Option<Vec3> {
+        let jet = self.surface.jet::<1>(self.uv(x, k), [Approach::Above; 2]);
+        let n = jet.get(1, 0)?.cross(jet.get(0, 1)?);
+        let len = n.length();
+        (len.is_finite() && len > 0.0).then(|| n / len)
+    }
+
+    /// Whether the line at `x` is one point in space (a collapsed side, a pole) to within a
+    /// millionth of `chord`.
+    fn collapsed(&mut self, x: f64, chord: f64) -> bool {
+        let first = self.at(x, 0);
+        (1..ACROSS as usize).all(|k| self.at(x, k).distance(first) <= POINT * chord)
+    }
+
+    /// Whether the interval `[a, b]` holds to `lines` along every iso-line ([`divide`]).
+    fn fine(&mut self, a: f64, b: f64, lines: &Lines) -> bool {
+        // Whether the turning bound was met on an iso-line, read once the rest hold.
+        let mut turned = false;
+        for k in 0..ACROSS as usize {
+            let (pa, pb) = (self.at(a, k), self.at(b, k));
+            if pa.distance(pb) > lines.longest * (1.0 + 1e-9) {
+                return false;
+            }
+            let pm = self.at(a + (b - a) * 0.5, k);
+            let sag = [
+                self.at(a + (b - a) * 0.25, k),
+                pm,
+                self.at(a + (b - a) * 0.75, k),
+            ]
+            .into_iter()
+            .map(|q| to_segment(q, pa, pb))
+            .fold(0.0, f64::max);
+            // A sag that does not evaluate fails, as one past the chord.
+            if sag.is_nan() || sag > lines.chord {
+                return false;
+            }
+            // The two half chords of an arc turning θ differ by θ/2; a closed iso-line's by π.
+            if pa.distance(pm).max(pm.distance(pb)) > POINT * lines.chord
+                && 2.0 * (pm - pa).angle_between(pb - pm).unwrap_or(0.0) > QUARTER_TURN
+            {
+                return false;
+            }
+            // The normal is read only where the sag passes the floor: below it the turning
+            // bound does not bind.
+            let Some(angle) = lines.angle else { continue };
+            if sag <= lines.floor {
+                continue;
+            }
+            // At a pole the normal is read just inside the interval (the pin's).
+            let na = self
+                .normal(a, k)
+                .or_else(|| self.normal(a + NUDGE * (b - a), k));
+            let nb = self
+                .normal(b, k)
+                .or_else(|| self.normal(b - NUDGE * (b - a), k));
+            if let (Some(na), Some(nb)) = (na, nb)
+                && na.angle_between(nb).unwrap_or(0.0) > angle
+            {
+                turned = true;
+            }
+        }
+        // An interval ending on a collapsed side (a pole) is not split for its turn: the
+        // normal there is any of the pole's, and read just inside it the turn only meets the
+        // pole's own spread, which the pin's structured grid fans and a triangulation crowds
+        // into slivers it cannot refine (PF3816).
+        !turned || self.collapsed(a, lines.chord) || self.collapsed(b, lines.chord)
+    }
+
+    /// The lines of a sampled lattice along this direction over `range` (the pin's
+    /// `mesher::uv::divide`): both ends exactly, and every interval halved, depth first,
+    /// until along each iso-line its chord is no longer than `lines.longest`, its iso-line's
+    /// points at its quarters and middle lie within `lines.chord` of the chord **in space**
+    /// (so an iso-line that bends within a flat face, in its plane, divides as one that bends
+    /// out of it), it spans at most a quarter turn of the iso-line, and the surface's normal
+    /// turns no more than the angle bound between its ends where the sag passes the floor.
+    /// Past [`DIVIDE_DEPTH`] halvings or `MAX_LINES` lines an interval is kept as it is (the
+    /// pin's caps).
+    ///
+    /// Each direction is divided on its own, so a face whose speed along one parameter varies
+    /// along it, or whose iso-lines bend in its plane, gets lines as close as its surface
+    /// needs there and no closer elsewhere: one scale per face cannot (PF3816). What is read
+    /// is sampled: [`Owed::SampledDisplayMesh`].
+    pub(crate) fn divide(&mut self, (a0, a1): (f64, f64), lines: &Lines) -> Vec<f64> {
+        // The whole range first: both ends exactly, the face's own box, which its boundary
+        // lies on.
+        if a1.partial_cmp(&a0) != Some(core::cmp::Ordering::Greater) {
+            return vec![a0, a1];
+        }
+        let mut out = vec![a0];
+        let mut stack: Vec<(f64, f64, u32)> = vec![(a0, a1, 0)];
+        while let Some((a, b, depth)) = stack.pop() {
+            if depth >= DIVIDE_DEPTH
+                || out.len() + stack.len() >= MAX_LINES
+                || self.fine(a, b, lines)
+            {
+                out.push(b);
+            } else {
+                let m = 0.5 * (a + b);
+                stack.push((m, b, depth + 1));
+                stack.push((a, m, depth + 1));
+            }
+        }
+        out
+    }
+
+    /// The length of each interval between neighbouring `lines`: the mean of its chords in
+    /// space along the iso-lines [`Reads::divide`] reads, for the plane the lattice is
+    /// triangulated in ([`crate::chart::Warp`]). Not finite where a chord does not evaluate.
+    pub(crate) fn lengths(&mut self, lines: &[f64]) -> Vec<f64> {
+        let n = f64::from(ACROSS);
+        let mut out = vec![0.0; lines.len().saturating_sub(1)];
+        for k in 0..ACROSS as usize {
+            for (o, w) in out.iter_mut().zip(lines.windows(2)) {
+                if let [a, b] = *w {
+                    *o += self.at(a, k).distance(self.at(b, k)) / n;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Keeps at most [`MAX_GRID`] crossings of `us` and `vs` (ends included) by taking evenly
+/// spaced lines of each, the ends kept, the longer direction giving up what rounding leaves
+/// over (the pin's `mesher::grid::thin`).
+pub(crate) fn thin(us: &mut Vec<f64>, vs: &mut Vec<f64>) {
+    let total = us.len().saturating_mul(vs.len());
+    if total <= MAX_GRID {
+        return;
+    }
+    let f = sqrt(total as f64 / MAX_GRID as f64);
+    let keep = |len: usize| ((len as f64 / f).floor() as usize).max(2).min(len);
+    let (mut nu, mut nv) = (keep(us.len()), keep(vs.len()));
+    while nu.saturating_mul(nv) > MAX_GRID {
+        if nu >= nv && nu > 2 {
+            nu -= 1;
+        } else if nv > 2 {
+            nv -= 1;
+        } else {
+            break;
+        }
+    }
+    *us = evenly(us, nu);
+    *vs = evenly(vs, nv);
+}
+
+/// `n` of `xs`, evenly spaced by index, its first and last kept.
+fn evenly(xs: &[f64], n: usize) -> Vec<f64> {
+    if n >= xs.len() || n < 2 {
+        return xs.to_vec();
+    }
+    let last = xs.len() - 1;
+    (0..n)
+        .filter_map(|k| xs.get(k * last / (n - 1)).copied())
+        .collect()
 }
 
 /// The farthest the triangle `t` lies from `surface` at its middle and at its sides' middles,
@@ -710,5 +968,131 @@ mod tests {
             }
         }
         assert!(least >= 1.0 - 1e-3, "{least}");
+    }
+
+    fn lines(chord: f64, longest: f64) -> Lines {
+        Lines {
+            chord,
+            longest,
+            angle: None,
+            floor: 0.0,
+        }
+    }
+
+    /// The pin's `divides_the_turn_but_not_the_straight_direction`: round a quarter cylinder
+    /// of radius 3 the chord's sag `r (1 - cos(θ / 2)) <= 0.01` needs `θ <= 0.163`, ten
+    /// intervals at least over the quarter turn; along its straight 40 mm the ends alone, or
+    /// eight intervals with a longest side of 5.
+    #[test]
+    fn divide_splits_the_turn_but_not_the_straight_direction() {
+        let s = quarter_cylinder(3.0);
+        let round = divide(
+            &s,
+            ParamAxis::U,
+            (0.0, 1.0),
+            (0.0, 1.0),
+            &lines(0.01, f64::INFINITY),
+        );
+        assert!(round.len() >= 11 && round.len() <= 33, "{}", round.len());
+        let along = divide(
+            &s,
+            ParamAxis::V,
+            (0.0, 1.0),
+            (0.0, 1.0),
+            &lines(0.01, f64::INFINITY),
+        );
+        assert_eq!(along, vec![0.0, 1.0]);
+        let along = divide(&s, ParamAxis::V, (0.0, 1.0), (0.0, 1.0), &lines(0.01, 5.0));
+        assert_eq!(along.len(), 9, "{along:?}");
+        // Under the angle bound, 10 degrees, the turn divides past the chord: nine at least.
+        let angle = Lines {
+            angle: Some(10f64.to_radians()),
+            ..lines(10.0, f64::INFINITY)
+        };
+        let round = divide(&s, ParamAxis::U, (0.0, 1.0), (0.0, 1.0), &angle);
+        assert!(round.len() >= 10, "{round:?}");
+    }
+
+    /// The pin's `a_quarter_turn_is_read_from_the_surface_not_the_parameter` and
+    /// `divides_with_the_ends_exactly`: at a chord above its sag a quarter turn is one interval,
+    /// a half turn is two however coarse the chord, and the ends are the range's to the bit.
+    #[test]
+    fn divide_keeps_quarter_turns_and_its_ends_exactly() {
+        let s = quarter_cylinder(1.0);
+        let coarse = lines(3.0, f64::INFINITY);
+        let (a0, a1) = (-6.7e-13, 1.0);
+        assert_eq!(
+            divide(&s, ParamAxis::U, (a0, a1), (0.0, 1.0), &coarse),
+            vec![a0, a1]
+        );
+        let (a0, a1) = (0.101_048_531_768_987_7, 0.983_909_784_703_316);
+        let fine = divide(
+            &s,
+            ParamAxis::U,
+            (a0, a1),
+            (0.0, 1.0),
+            &lines(0.001, f64::INFINITY),
+        );
+        assert_eq!(fine.first().copied(), Some(a0));
+        assert_eq!(fine.last().copied(), Some(a1));
+        assert!(fine.windows(2).all(|w| w[0] < w[1]), "{fine:?}");
+    }
+
+    /// PF3816: a flat band 0.2 mm wide whose `u` lines run round a 10 mm arc in its plane (an
+    /// annulus's quarter, the exact rational net) has no bend off its plane, so one side per
+    /// face from its bends would lay a lattice whose columns bend in the plane more than the
+    /// band is wide. Its lines are divided by the sag in space: round the arc as a chord of
+    /// radius 10 asks (`θ <= 2 acos(1 - 0.01 / 10)`, 18 intervals at least over the quarter),
+    /// across the straight 0.2 mm its ends alone, so the band has no inner row (the pin's strip).
+    #[test]
+    fn a_flat_bands_lines_follow_its_bend_in_the_plane() {
+        let (r0, r1) = (10.0, 10.2);
+        let ku = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(
+            3,
+            2,
+            vec![
+                [r0, 0.0, 0.0],
+                [r1, 0.0, 0.0],
+                [r0, r0, 0.0],
+                [r1, r1, 0.0],
+                [0.0, r0, 0.0],
+                [0.0, r1, 0.0],
+            ],
+        )
+        .unwrap();
+        let w = core::f64::consts::FRAC_1_SQRT_2;
+        let weights = Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap();
+        let s = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(ku, kv, net, Some(weights)).unwrap(),
+        ));
+        assert!(flat(&s));
+        let l = lines(0.01, f64::INFINITY);
+        let round = divide(&s, ParamAxis::U, (0.0, 1.0), (0.0, 1.0), &l);
+        // Each chord of the arc of radius `r1` sagging 0.01 spans about `2 sqrt(2 tol / r1)`.
+        let least = (core::f64::consts::FRAC_PI_2 / (2.0 * (2.0 * 0.01 / r1).sqrt())).ceil();
+        assert!(round.len() as f64 > least, "{} {least}", round.len());
+        assert!(round.len() <= 4 * least as usize, "{}", round.len());
+        assert_eq!(
+            divide(&s, ParamAxis::V, (0.0, 1.0), (0.0, 1.0), &l),
+            vec![0.0, 1.0]
+        );
+    }
+
+    /// The pin's `thin`: past [`MAX_GRID`] crossings each direction keeps evenly spaced lines,
+    /// its ends kept, the product within the cap.
+    #[test]
+    fn thin_keeps_the_ends_and_the_cap() {
+        let mut us: Vec<f64> = (0..=1000).map(f64::from).collect();
+        let mut vs: Vec<f64> = (0..=600).map(f64::from).collect();
+        thin(&mut us, &mut vs);
+        assert!(us.len() * vs.len() <= MAX_GRID, "{} {}", us.len(), vs.len());
+        assert_eq!((us.first(), us.last()), (Some(&0.0), Some(&1000.0)));
+        assert_eq!((vs.first(), vs.last()), (Some(&0.0), Some(&600.0)));
+        let mut few = vec![0.0, 1.0];
+        let mut many: Vec<f64> = (0..=1000).map(f64::from).collect();
+        thin(&mut few, &mut many);
+        assert_eq!(few.len() * many.len(), 2 * 1001);
     }
 }

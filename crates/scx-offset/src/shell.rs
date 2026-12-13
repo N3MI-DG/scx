@@ -121,6 +121,12 @@ use crate::thin::shell_without_pins;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shelled {}
 
+impl scx_brep::op::NoSkips for Shelled {
+    fn never<T>(self) -> T {
+        match self {}
+    }
+}
+
 /// The two shells every face of a solid lies between.
 #[derive(Debug, Clone, Copy)]
 struct Pair {
@@ -557,13 +563,12 @@ pub(crate) fn hollow(
     };
     let other =
         crate::apex::capped(body, &asks, join, other, cx).map_err(|e| wall(e, thickness, body))?;
-    let work = other.report.work;
     // A rounded wall adds faces the direct writer does not copy: the Boolean takes it.
     if join == Join::Round {
-        return by_boolean(body, &other, &opened, t, work, cx);
+        return by_boolean(body, &other, &opened, t, Report::empty(0), cx);
     }
     let Some(rims) = direct(body, &other, &opened, t < 0.0) else {
-        return by_boolean(body, &other, &opened, t, work, cx);
+        return by_boolean(body, &other, &opened, t, Report::empty(0), cx);
     };
     let mut draft = body.edit();
     let copies = if t < 0.0 {
@@ -587,13 +592,15 @@ pub(crate) fn hollow(
         })
     };
     match gate_new(&made, &kept, gated, cx) {
-        Ok(()) => Ok(Done::new(made, changes, Report::empty(work))),
+        // The offset's report stands in the shell's (row `PF3482`).
+        Ok(()) => Ok(Done::new(made, changes, other.report.kind())),
         // The cavity's wall reaches past an open face (an L-block open at its step): the
         // direct write's faces pass through each other, and the Boolean is the shell's
         // definition (research 74 §94).
-        Err(e) if e.changes_topology() => {
-            fell_back(by_boolean(body, &other, &opened, t, work, cx), cx)
-        }
+        Err(e) if e.changes_topology() => fell_back(
+            by_boolean(body, &other, &opened, t, Report::empty(0), cx),
+            cx,
+        ),
         Err(e) => Err(e),
     }
 }
@@ -885,9 +892,10 @@ pub(crate) fn by_boolean(
     other: &Done<Offset>,
     opened: &BTreeSet<FaceId>,
     t: f64,
-    work: u64,
+    before: Report<Shelled>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
+    let other_report = other.report.clone().kind();
     let other_changes = &other.changes;
     let ch = &other.changes.faces;
     let facts: Incidences = opened
@@ -909,11 +917,9 @@ pub(crate) fn by_boolean(
         boolean_given(a, b, BooleanOp::Subtract, &facts, cx).map_err(OffsetError::Boolean)?;
     manifold(&done.body).map_err(OffsetError::Boolean)?;
     let changes = own_lineage(done.changes, &done.body, other_changes, t < 0.0);
-    Ok(Done::new(
-        done.body,
-        changes,
-        Report::empty(work.saturating_add(done.report.work)),
-    ))
+    // The steps before, the offset's and the Boolean's reports all stand (row `PF3482`).
+    let report = before.then(other_report).then(done.report.kind());
+    Ok(Done::new(done.body, changes, report))
 }
 
 /// The changes of the shell's Boolean of the body and its offset (an edit of the body,

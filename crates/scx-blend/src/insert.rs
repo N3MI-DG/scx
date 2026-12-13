@@ -131,6 +131,12 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoItems {}
 
+impl scx_brep::op::NoSkips for NoItems {
+    fn never<T>(self) -> T {
+        match self {}
+    }
+}
+
 /// The blended body and the faces the blend made.
 #[derive(Debug, Clone)]
 pub struct Blended {
