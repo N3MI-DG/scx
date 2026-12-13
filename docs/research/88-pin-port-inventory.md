@@ -107226,3 +107226,57 @@ Also composed the same way: scx-local's replacement after its crossing-loop reso
 
 Tests: `warnings_carried::the_move_under_a_carried_round_keeps_its_warning` (a round on the bar's far bottom edge, its end face moved with a tread landed under the resolution: the riser's `FeatureRemoved` reaches the result; fails on main, the warning dropped by the blends route's step); unit tests `blends::pf3482::the_turns_warning_survives_the_round_made_again` (`follow`), `standing::tests::the_moves_warning_survives_the_feature_put_back` (`without`), `holes::tests::the_moves_warning_survives_the_holes_drilled_again` (`drilled`), each a step that names a removal; `scx_brep::op::tests::composed_results_keep_every_steps_warnings`. The revolved-carry route was tried with a ball beside the step (ball and tread asked at 2.5 zones): the offset refuses `TopologyChanges` on main and on the branch while the tread alone builds (7 faces, warning) and the ball alone builds, so no test reaches that route yet (row suggested). Other routes: coord/test-gaps.md.
 Retries: none. Slow-downs: none measured as added: composing sorts and merges the warning lists (empty on almost every step); the terms route now counts its side solids' Booleans' work, which it left out. Sampled: none. Pin-shape: none. Solidcore bugs: none.
+
+## PF3793 + PF3794 as built (12-13, merge-reach-3): a closed form's crossings keep only their rounding; a record holds a shortened piece only at its place
+
+- **PF3793.** `points::shortened_in` adds the solvers' numeric zero (`EPS_REL` of the edge's size, the pin's
+  `SM_EFF_ZERO`) to the silence bar only where a crossing is solved iteratively: the edge's curve is NURBS, or a
+  crossed face (a face crossed, or a face of an edge passed) is NURBS or procedural. A line or conic edge across
+  planes, quadrics and tori is a closed form: its bar is the accuracies, the rounding of copies and the coordinate
+  rounding (`guard::coords_rounding`, `COORD_ROUNDINGS` ulps of the crossings' largest coordinate and twice the
+  frames' origins), as `guard::feet_rounding` reads a closed-form foot (PF2924). `feet_rounding` now reads its
+  kinds through the shared `guard::closed_form_origin`; `closed_form_curve_origin` is the curve's twin.
+  merge-review-2's probe, the PF3679 repro scaled to L = 20 / 100 / 1000 at w = 1e-11 / 1e-10 / 1e-9 (and
+  1e-10 at 1000): main silent, now 5 faces, `Collapsed` warnings and records whose bound holds the closed-form
+  volume (`merge_reach::a_strip_under_the_numeric_zero_of_the_size_is_gone_with_a_warning`). w = 0 stays silent
+  at every size (`a_strip_of_no_width_is_silent_at_every_size`).
+- **New noise warnings (expected by the row).** Merges silent on main that now warn, by spread decade: scx-boolean,
+  scx-make and scx-blend programs together 318 (1e-14 11, 1e-13 161, 1e-12 132, 1e-11 8, 1e-10 6, the last 8 the
+  new test's own); difftest progress (booleans corpus and pin tests, fillets three, blend replay, rig) 90 (1e-13
+  30, 1e-12 59, 1e-11 1). By test: `interference` screw seated flush 48 (1.4e-13..2e-13), screw off its hole by a
+  few coincidences 36 (9.4e-13..1.9e-12), by three zones 24 (1.2e-12); `turned_cubes` in place 24 (9.1e-13),
+  turned 6 (5.7e-12); `revolve_sheet_tp` cone-wall rim cuts 20 + 2 + 6 (9.9e-14..1e-11); `strip_plane_cylinder`
+  20 (7.3e-13); `ops_cases` two cylinders a hair past contact 8 (9.4e-13), bore crossed by a near-meeting bore 4
+  (4.2e-12..1.7e-11); `run_along` tilted cut 8, `seam_hair` two tilted cuts 4 + 4 (1.8e-13..4.9e-12);
+  `close_balls` 6 (2.5e-12); `short_edge_mitre` 5 + 2 (1.7e-13..2.5e-12); `rim_overhang` 2 + 5 (3.8e-14..4.3e-14);
+  `basin_walls` 2 (6.8e-12); `seam_vertex_ball` 2 (6.6e-12..1.1e-11); `law` 1 (6e-13); and 71 in scx-boolean's
+  unit tests (1.8e-13..1.1e-11, names not read). These are cylinders, cones, tori and turned frames whose closed
+  forms round past 16 ulps of their coordinates: small `Collapsed` records within bound, nothing refused.
+- **PF3794.** A shortened piece is skipped only where the holding record stands within the piece's reach (the
+  largest reach of the merged crossings' contacts, new `Shortened::reach`) of `Shortened::at`
+  (`build::shortened_held`). Each record now carries its place (`build::Place`): a dip its point and gap, a weld
+  its point and band radius, a touch's sliver the edge from the crossing to the vertex, a film, mouth, lens, lost
+  or pinched pair and wedge the pieces it names, each by its surface box over its uv box, read before the
+  selection removes any (`shortened_piece_boxes`, only where an edge was shortened). A record elsewhere on the
+  same pair no longer hides the piece; it is recorded too (a second record of one removal is the safe side).
+  Tests: `tests::shortened_held` (four unit tests: two records on one pair, one at the place and one 10 away;
+  pieces' boxes near and far and a piece with no box; a record at the place on another pair; a touch along the
+  same edge at either end). No whole-body case with two distinct removals on one face pair was built: test gap.
+  Census: 42 shortened pieces the pair test held are now recorded as well, all in scx-boolean
+  (`interference` screw flush 16, screw off by a few coincidences 12, by three zones 8, union past two zones 2;
+  `api_cases` pocket tangent to a bore 2 + 2). `rod_into_thread` stays at one record per removal.
+- **PF3795 (probe only, row stays open).** A chain of crossings each within the reach of the next but spreading
+  past it needs entities of one operand within the resolution of one another along the edge; a prism over a
+  zigzag profile that would make one is refused by `Region::new` (`Touching`), and no valid planar pair was found.
+  `merge::spread` already refuses places spread past twice the reach (PF2789). Nothing built.
+- **Census.** scx-boolean, scx-make and scx-blend: 5457 of 5457 pass. Difftest progress (booleans corpus and pin
+  tests, fillets corpus, pin tests and bt, blend replay, rig): all pass; reblessed count files change only in
+  `fillets_pin_tests` pt-c74a6bf134757d2c and pt-df526fda97704212 (failed -> built MISSED, MitreNet), which main
+  builds the same way (its count file is stale): not this slice. Built -> refused 0, clean -> unclean 0.
+- **Cost** (instructions:u, one core, release without debug assertions, best of 3; the boolean alone, the run less
+  the operands' build) on PF3679's repro, main -> branch: w 2e-5 3.498e6 -> 3.497e6; 1e-5 3.697e6 -> 3.824e6
+  (+3.4%); 9e-6 3.699e6 -> 3.826e6; 8.5e-6 3.699e6 -> 3.826e6; 1e-11 3.623e6 (silent) -> 3.903e6 (2 records);
+  0 3.654e6 -> 3.657e6. The added work is the pieces' boxes for the place test. The pin, the same cases
+  (merge-reach-1's release probe of ba1011fe0d): 2e-5 12.8e6 (refused), 8.5e-6 to 1e-5 about 183.6e6.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none. slow-downs: +0.13e6 (+3.4%) on the repro
+  where an edge is shortened (piece boxes); none measured where nothing is shortened (w 2e-5, 0).

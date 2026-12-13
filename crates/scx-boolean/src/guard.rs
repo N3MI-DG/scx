@@ -1697,21 +1697,15 @@ fn heights<'e>(
 /// faces deeper than that is a lens, however much thinner than `EPS_REL` of their size (two
 /// r5 balls 1e-11 into one another, PF2915).
 pub(crate) fn feet_rounding(faces: [scx_brep::Face<'_>; 2], at: Point3) -> f64 {
-    let inf = |p: Point3| p.x.abs().max(p.y.abs()).max(p.z.abs());
     let mut origins = 0.0_f64;
     let mut iterative = false;
     for f in faces {
-        match f.surface() {
-            Surface::Plane(k) => origins = origins.max(inf(k.frame().origin())),
-            Surface::Cylinder(k) => origins = origins.max(inf(k.frame().origin())),
-            Surface::Cone(k) => origins = origins.max(inf(k.frame().origin())),
-            Surface::Sphere(k) => origins = origins.max(inf(k.frame().origin())),
-            Surface::Torus(k) => origins = origins.max(inf(k.frame().origin())),
-            // A NURBS or procedural foot (and any kind to come) is an inversion's.
-            _ => iterative = true,
+        match closed_form_origin(f.surface()) {
+            Some(o) => origins = origins.max(inf_norm(o)),
+            None => iterative = true,
         }
     }
-    let coords = COORD_ROUNDINGS * f64::EPSILON * (inf(at) + 2.0 * origins);
+    let coords = coords_rounding(inf_norm(at), origins);
     if !iterative {
         return coords;
     }
@@ -1724,6 +1718,48 @@ pub(crate) fn feet_rounding(faces: [scx_brep::Face<'_>; 2], at: Point3) -> f64 {
         })
         .fold(1.0_f64, f64::max);
     EPS_REL * size + coords
+}
+
+/// The largest coordinate magnitude of `p`.
+pub(crate) fn inf_norm(p: Point3) -> f64 {
+    p.x.abs().max(p.y.abs()).max(p.z.abs())
+}
+
+/// The frame origin of a closed-form surface (a plane, cylinder, cone, sphere or torus),
+/// whose foot is its `invert`, a few roundings of the point and the origin (PF2924); `None`
+/// for a NURBS or procedural surface (and any kind to come), whose foot is an iterative
+/// inversion's.
+pub(crate) fn closed_form_origin(s: &Surface) -> Option<Point3> {
+    match s {
+        Surface::Plane(k) => Some(k.frame().origin()),
+        Surface::Cylinder(k) => Some(k.frame().origin()),
+        Surface::Cone(k) => Some(k.frame().origin()),
+        Surface::Sphere(k) => Some(k.frame().origin()),
+        Surface::Torus(k) => Some(k.frame().origin()),
+        _ => None,
+    }
+}
+
+/// The frame origin of a closed-form curve (a line or a conic), whose crossing with a
+/// closed-form surface is a closed form; `None` for a NURBS curve (and any kind to come),
+/// whose crossings are solved iteratively (PF3793).
+pub(crate) fn closed_form_curve_origin(c: &scx_curve::Curve) -> Option<Point3> {
+    use scx_curve::Curve;
+    match c {
+        Curve::Line(k) => Some(k.origin()),
+        Curve::Circle(k) => Some(k.frame().origin()),
+        Curve::Ellipse(k) => Some(k.frame().origin()),
+        Curve::Parabola(k) => Some(k.frame().origin()),
+        Curve::Hyperbola(k) => Some(k.frame().origin()),
+        _ => None,
+    }
+}
+
+/// The rounding of a closed form's point: a few units in the last place of its coordinates
+/// (`at` their largest magnitude) and of the frames' origins (`origins` likewise),
+/// [`COORD_ROUNDINGS`] of each, as [`feet_rounding`] reads two closed-form feet.
+pub(crate) fn coords_rounding(at: f64, origins: f64) -> f64 {
+    COORD_ROUNDINGS * f64::EPSILON * (at + 2.0 * origins)
 }
 
 /// Where in the convex polygon `poly` a coincident pair is asked: its centroid, and unless the

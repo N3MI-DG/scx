@@ -464,6 +464,9 @@ pub(crate) struct Shortened {
     /// The other side's faces the crossings lie on (a face crossed, or the faces of an edge
     /// passed): the pair of one of these and one of the edge's faces bounds the piece.
     pub(crate) crossed: Vec<FaceId>,
+    /// The largest reach of the crossings' contacts: the piece lies within it of
+    /// [`Shortened::at`], where another record must stand to hold it (PF3794).
+    pub(crate) reach: f64,
 }
 
 /// Stage 3's merged points (see [`merge`]) and the edge pieces they shortened away.
@@ -1379,15 +1382,16 @@ pub(crate) fn merge(
     })
 }
 
-/// The crossings of one edge: each one's place, the other member's recorded accuracy and
-/// what it lies on.
-type Crossings = Vec<(Point3, f64, On)>;
+/// The crossings of one edge: each one's place, the other member's recorded accuracy, what it
+/// lies on and its contact's reach.
+type Crossings = Vec<(Point3, f64, On, f64)>;
 
 /// The edges two crossings of which (no tangent contact) one component `group` holds, each
 /// with the place they merge to (the members' mean), where the piece between them is removed:
 /// the two members farthest apart on the edge stand past the edge's own recorded accuracy,
 /// the largest recorded accuracy of the other side's members, the rounding of copies and the
-/// solvers' numeric zero.
+/// solvers' numeric zero (a closed form's coordinate rounding, `EPS_REL` of the edge's size
+/// only for an iterative crossing, PF3793).
 // perf: per merged point, one pass over its contacts; only a point holding two members of
 // one edge reads accuracies and the edge's box.
 fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>) -> Vec<Shortened> {
@@ -1409,6 +1413,7 @@ fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>)
                     member(c, side).point,
                     own(side.other(), theirs.on),
                     theirs.on,
+                    c.reach,
                 ));
             }
         }
@@ -1423,31 +1428,10 @@ fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>)
             .iter()
             .flat_map(|(p, ..)| at.iter().map(move |(q, ..)| p.distance(*q)))
             .fold(0.0, f64::max);
-        let theirs = at.iter().map(|&(_, a, _)| a).fold(0.0, f64::max);
+        let theirs = at.iter().map(|&(_, a, ..)| a).fold(0.0, f64::max);
         let mine = own(side, On::Edge { edge, t: 0.0 });
-        // The solvers' numeric zero, read in 3D as an iterative foot's is
-        // ([`crate::guard::feet_rounding`]): `EPS_REL` (the pin's `SM_EFF_ZERO`) of the
-        // edge's own size. Two contacts' solvers find one crossing this far apart.
-        let size = ops
-            .of(side)
-            .edge(edge)
-            .and_then(scx_brep::Edge::bounding_box)
-            .map_or(1.0, |b| {
-                let d = b.size();
-                d.x.max(d.y).max(d.z).max(1.0)
-            });
-        let solved = scx_num::consts::EPS_REL * size;
-        // Within those accuracies, the rounding and the solvers' zero the crossings are one
-        // exact place: nothing is removed. Silence is decided in 3D, never by parameter (the
-        // coordinator's 12-13 PF3679 ruling): on a fast-parameter edge crossings whose
-        // parameters agree to the numeric zero can stand microns apart, and that piece is
-        // gone with a warning.
-        if spread <= mine + theirs + rounding + solved {
-            continue;
-        }
-        let points: Vec<Point3> = at.iter().map(|&(p, ..)| p).collect();
         let mut crossed: Vec<FaceId> = Vec::new();
-        for &(.., on) in &at {
+        for &(_, _, on, _) in &at {
             match on {
                 On::Face { face, .. } => crossed.push(face),
                 On::Edge { edge, .. } => crossed.extend(
@@ -1460,11 +1444,65 @@ fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>)
         }
         crossed.sort_unstable();
         crossed.dedup();
+        let points: Vec<Point3> = at.iter().map(|&(p, ..)| p).collect();
+        let place = mean(&points);
+        // The solvers' numeric zero (PF3793). A crossing of a line or conic edge with
+        // planes, quadrics and tori is a closed form: it carries only the rounding of its
+        // coordinates and of the frames' origins, as a closed-form foot does
+        // ([`crate::guard::feet_rounding`], PF2924). Where the edge's curve or a crossed
+        // face is NURBS or procedural the crossing is an iterative solve's, and two
+        // contacts' solvers find one crossing `EPS_REL` (the pin's `SM_EFF_ZERO`) of the
+        // edge's own size apart, read in 3D as an iterative foot's is.
+        let curve = ops
+            .of(side)
+            .edge(edge)
+            .and_then(|e| match &e.geometry().shape {
+                EdgeShape::Curve { curve, .. } => crate::guard::closed_form_curve_origin(curve),
+                EdgeShape::Collapsed => None,
+            });
+        let faces = crossed.iter().map(|&f| {
+            ops.of(side.other())
+                .face(f)
+                .and_then(|f| crate::guard::closed_form_origin(f.surface()))
+        });
+        let (mut origins, mut iterative) = (0.0_f64, false);
+        for o in core::iter::once(curve).chain(faces) {
+            match o {
+                Some(o) => origins = origins.max(crate::guard::inf_norm(o)),
+                None => iterative = true,
+            }
+        }
+        let far = points
+            .iter()
+            .copied()
+            .map(crate::guard::inf_norm)
+            .fold(0.0_f64, f64::max);
+        let mut zero = crate::guard::coords_rounding(far, origins);
+        if iterative {
+            let size = ops
+                .of(side)
+                .edge(edge)
+                .and_then(scx_brep::Edge::bounding_box)
+                .map_or(1.0, |b| {
+                    let d = b.size();
+                    d.x.max(d.y).max(d.z).max(1.0)
+                });
+            zero += scx_num::consts::EPS_REL * size;
+        }
+        // Within those accuracies, the rounding and the solvers' zero the crossings are one
+        // exact place: nothing is removed. Silence is decided in 3D, never by parameter (the
+        // coordinator's 12-13 PF3679 ruling): on a fast-parameter edge crossings whose
+        // parameters agree to the numeric zero can stand microns apart, and that piece is
+        // gone with a warning.
+        if spread <= mine + theirs + rounding + zero {
+            continue;
+        }
         out.push(Shortened {
             side,
             edge,
-            at: mean(&points),
+            at: place,
             crossed,
+            reach: at.iter().map(|&(.., r)| r).fold(0.0, f64::max),
         });
     }
     out
