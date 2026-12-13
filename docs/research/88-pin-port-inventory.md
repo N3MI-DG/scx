@@ -104023,3 +104023,30 @@ too, only with a section in space, as before). The pin walks a cursor from secti
   Removed: sc_b14 `rails_leaving_a_straight_bow_along_its_plane_are_met_at_the_bow` (depart-fix-1's;
   it proved the turned-plane sheet and the x = 0 drawing building; on purpose, replaced by main's
   test as above, because the same rule that refuses G1 refuses that meeting).
+- **Census.** scx-make whole program 1770/1770 pass (20 skipped); scx-offset loft/rail 27/27;
+  t_rig (`SCX_RIG_ONLY=loft`, recached) 11/11. Against main (b5af947153): 0 built->refused, causes
+  of every probe refusal as main's; against depart-fix-1: the G1 departures and the sideways bow
+  drawn on x = 0 built->refused (main refused both), the sideways bow back to main's sheet.
+- **Costs** (cpu_core instructions:u, best of 3, perf and probe pinned to one P-core, main box;
+  scx test profile (optimized, debug assertions on), op = run minus a load-only run of 0.4815M).
+  main / tip: hull 342.89M / 343.28M (+0.11%) and 341.07M / 341.35M (+0.08%); sideways lead 10
+  278.15M / 278.49M (+0.12%) and 278.59M / 278.39M (-0.07%), lead 1 152.51M / 153.05M (+0.35%);
+  F3 straight f 0.5 110.07M / 110.15M (+0.08%) and 108.93M / 109.12M (+0.18%), f 3 137.61M /
+  137.63M (+0.02%) and 136.42M / 136.55M (+0.10%). The pin (release, depart-fix-1's figures) on
+  F3: 153.34M / 174.90M and 158.68M / 183.82M, so scx stays near 0.6-0.75x. Refused, whole run:
+  G1 2e-6 468.9k / 482.1k (op ~0 / ~0.5k), out of order 493.2k / 520.1k (op 11.7k / 38.5k), away
+  469.8k / 967.2k (op ~0 / 0.49M), curved bow f 0.5 1128.6k / 1717.5k and 1122.9k / 1718.3k (op
+  0.65M / 1.24M both orders); depart-fix-1 took 0.15-1.5 s on these. Each pair of sections is
+  tested as soon as the second is met, so a rail refuses at the first pair it leaves.
+- retries: none (`in_slab` and `Beside::keeps_to_slab` decide from the geometry before anything is
+  built; `keeps_to_slab` reads the drawn plane only where the turned plane fails, a route choice
+  as loft-line-2's, nothing re-run after a refusal). `crossing_between` unchanged (declared in
+  depart-fix-1's section).
+- slow-downs: built cases +0.02%..+0.35% (above; the meetings of `keeps_to_slab` on the planes
+  beside each straight section, `// perf:` in `met_planes`). Refused cases cost more than main's,
+  in microseconds: the pick on a plane met more than once (`met_on`'s distance reads; on a curved
+  section, curve inversions) runs before the slab test can refuse; away +0.49M, curved bow +0.59M,
+  out of order +27k (refusing at main's cost would need the refusal decided before the pick,
+  which the cause does not allow: the pick is what puts the other places between).
+- sampled: none. pin-shape: none. solidcore bugs: `rail-leg-inside-a-section` (docs/12: the
+  departure past the tolerance is now refused, as main).

@@ -82,7 +82,7 @@ use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
 use super::rails::{
     Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, heading, in_slab, loft_side, met_on,
-    middle, section_normals,
+    middle, one_way, section_normals, slab_between,
 };
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
@@ -424,6 +424,10 @@ fn held(
                 let met = Met::once(hit.t);
                 (hit, met)
             };
+            // The rail keeps to the slab between this section and the one before.
+            if let (Some(i), Some(a)) = (section.checked_sub(1), order.last()) {
+                slab_between(i, a, &met).map_err(|a| a.refusal(rail))?;
+            }
             order.push(met);
             held.extend(reach.meet(rail, section, hit.foot.distance)?);
             per.push(Anchor {
@@ -433,9 +437,9 @@ fn held(
                 nudge: hit.foot.point - hit.point,
             });
         }
-        // The meetings keep to the slab between each two sections, and run one way along the
-        // rail (a section in space's strictly, as before).
-        in_slab(&order, any_space).map_err(|a| a.refusal(rail))?;
+        // The meetings run one way along the rail (with a section in space strictly, as
+        // before).
+        one_way(&order, any_space).map_err(|a| a.refusal(rail))?;
         anchors.push(per);
     }
     // A tube's seam is moved, the same way on every section, to where no rail's run between

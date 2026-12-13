@@ -256,38 +256,40 @@ pub(super) fn crossings(
         return Ok(Vec::new());
     }
     // A plane's crossing does not depend on which way its normal faces.
-    let on = |(rail, r): (usize, &Rail)| {
-        let sections = placed.iter().enumerate();
-        let met = sections
-            .map(|(section, p)| {
-                let unit =
-                    p.n.normalized()
-                        .ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?;
-                let refused = |fault| {
-                    LoftError::Refused(LoftRefusal::RailCrossing {
-                        rail,
-                        at: WireAt::Section(section),
-                        fault,
-                    })
-                };
-                let met = match meeting_at(r, p.origin, unit, res).map_err(refused)? {
-                    Meeting::Crosses(t, hit) => (Crossing { t, hit }, Met::once(t)),
-                    Meeting::Several { meets, lies } => {
-                        let prev = section.checked_sub(1).and_then(|k| placed.get(k));
-                        let next = placed.get(section + 1).map(Placed::centre).or(apex);
-                        let side = loft_side(prev.map(Placed::centre), next, p.origin, unit);
-                        let at = |q| Ok::<_, LoftError>((on_section(p, q).2, ()));
-                        let twice = || refused(RailFault::Twice);
-                        let (t, hit, ()) = met_on(&meets, within, side, at, twice)?;
-                        (Crossing { t, hit }, Met::of(t, &meets, lies))
-                    }
-                };
-                Ok(met)
-            })
-            .collect::<Result<Vec<_>, LoftError>>()?;
-        let order: Vec<Met> = met.iter().map(|(_, m)| m.clone()).collect();
-        in_slab(&order, false).map_err(|a| a.refusal(rail))?;
-        Ok(met.into_iter().map(|(c, _)| c).collect())
+    let on = |(rail, r): (usize, &Rail)| -> Result<Vec<Crossing>, LoftError> {
+        let mut out: Vec<Crossing> = Vec::with_capacity(placed.len());
+        let mut order: Vec<Met> = Vec::with_capacity(placed.len());
+        for (section, p) in placed.iter().enumerate() {
+            let unit =
+                p.n.normalized()
+                    .ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?;
+            let refused = |fault| {
+                LoftError::Refused(LoftRefusal::RailCrossing {
+                    rail,
+                    at: WireAt::Section(section),
+                    fault,
+                })
+            };
+            let (crossing, met) = match meeting_at(r, p.origin, unit, res).map_err(refused)? {
+                Meeting::Crosses(t, hit) => (Crossing { t, hit }, Met::once(t)),
+                Meeting::Several { meets, lies } => {
+                    let prev = section.checked_sub(1).and_then(|k| placed.get(k));
+                    let next = placed.get(section + 1).map(Placed::centre).or(apex);
+                    let side = loft_side(prev.map(Placed::centre), next, p.origin, unit);
+                    let at = |q| Ok::<_, LoftError>((on_section(p, q).2, ()));
+                    let twice = || refused(RailFault::Twice);
+                    let (t, hit, ()) = met_on(&meets, within, side, at, twice)?;
+                    (Crossing { t, hit }, Met::of(t, &meets, lies))
+                }
+            };
+            if let (Some(i), Some(a)) = (section.checked_sub(1), order.last()) {
+                slab_between(i, a, &met).map_err(|a| a.refusal(rail))?;
+            }
+            out.push(crossing);
+            order.push(met);
+        }
+        one_way(&order, false).map_err(|a| a.refusal(rail))?;
+        Ok(out)
     };
     rails.iter().enumerate().map(on).collect()
 }
@@ -363,19 +365,42 @@ impl Astray {
 /// The first [`Astray::Plane`] by pairs of sections in order, then [`Astray::TurnsBack`].
 pub(super) fn in_slab(met: &[Met], strict: bool) -> Result<(), Astray> {
     for (i, w) in met.windows(2).enumerate() {
-        let [a, b] = w else { continue };
-        let (lo, hi) = if a.t <= b.t { (a.t, b.t) } else { (b.t, a.t) };
-        for (section, m) in [(i, a), (i + 1, b)] {
-            if m.places.iter().any(|&x| lo < x && x < hi) {
-                let fault = if m.lies {
-                    RailFault::InPlane
-                } else {
-                    RailFault::Twice
-                };
-                return Err(Astray::Plane { section, fault });
-            }
+        if let [a, b] = w {
+            slab_between(i, a, b)?;
         }
     }
+    one_way(met, strict)
+}
+
+/// [`in_slab`]'s test of the pair of sections `i` and `i + 1`, met at `a` and `b`: neither
+/// plane is met strictly between. Run as each section is met, so a rail refuses at the first
+/// pair it leaves.
+///
+/// # Errors
+///
+/// [`Astray::Plane`] on the first of the two whose plane is met between.
+pub(super) fn slab_between(i: usize, a: &Met, b: &Met) -> Result<(), Astray> {
+    let (lo, hi) = if a.t <= b.t { (a.t, b.t) } else { (b.t, a.t) };
+    for (section, m) in [(i, a), (i + 1, b)] {
+        if m.places.iter().any(|&x| lo < x && x < hi) {
+            let fault = if m.lies {
+                RailFault::InPlane
+            } else {
+                RailFault::Twice
+            };
+            return Err(Astray::Plane { section, fault });
+        }
+    }
+    Ok(())
+}
+
+/// [`in_slab`]'s test that the meetings `met` run one way along the rail (`strict`: no two at
+/// one parameter).
+///
+/// # Errors
+///
+/// [`Astray::TurnsBack`].
+pub(super) fn one_way(met: &[Met], strict: bool) -> Result<(), Astray> {
     let steps = met.windows(2).filter_map(|w| match w {
         [a, b] => Some(b.t - a.t),
         _ => None,
