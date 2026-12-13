@@ -1,0 +1,155 @@
+// Written for solidcorex. Apache-2.0.
+//! SolidCraft's check after each feature (row PF3765, ruled 12-13): `check_feature` asks the
+//! whole body at `Scope::Full` under Prove; under Defer and Sample it asks `check_since` at
+//! `Scope::Feature`, the face pairs with a face the feature made or changed, and lists every
+//! face of a pair of two untouched faces as owed (`Owed::CrossPairs`), never as checked. Any
+//! `Scope::Feature` check in a cx that does not prove owes the pairs it leaves unasked. The
+//! body is the poking cavity of `faces_cross` (the void turned and pushed through the outer
+//! wall), read as an edit of the cavity it was made from: the void's six faces moved.
+
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::BTreeSet;
+
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+use scx_brep::{Brep, Document, Entity, FaceId};
+use scx_check::{FeatureScope, Finding, Findings, Scope};
+use scx_num::budget::Stop;
+use scx_num::cert::Owed;
+use scx_testkit::bodies::{Kind, generate};
+
+use crate::faces_cross::{ACC, poking};
+
+fn finish(d: scx_brep::Draft) -> Brep {
+    d.finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0
+}
+
+fn cavity() -> Brep {
+    finish(generate(Kind::Cavity, 0, 1).unwrap().draft)
+}
+
+fn with_cx<T>(b: &Brep, proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::with_resolution(b.resolution());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    f(&mut cx)
+}
+
+fn feature(b: &Brep, base: &Brep, proofs: Proofs) -> (Findings, FeatureScope) {
+    with_cx(b, proofs, |cx| {
+        let scope = FeatureScope::of(cx);
+        (scx_check::check_feature(b, base, &[], cx).unwrap(), scope)
+    })
+}
+
+fn crosses(f: &Findings) -> Vec<&Finding> {
+    f.list
+        .iter()
+        .filter(|x| matches!(x, Finding::FacesCross { .. }))
+        .collect()
+}
+
+/// The faces listed as owing [`Owed::CrossPairs`].
+fn owed(f: &Findings) -> BTreeSet<FaceId> {
+    f.unchecked
+        .iter()
+        .filter_map(|&(e, o)| match e {
+            Entity::Face(x) if o == Owed::CrossPairs => Some(x),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The faces of `pairs`.
+fn faces_of(pairs: &[(FaceId, FaceId)]) -> BTreeSet<FaceId> {
+    pairs.iter().flat_map(|&(a, b)| [a, b]).collect()
+}
+
+fn all_faces(b: &Brep) -> BTreeSet<FaceId> {
+    b.faces().map(|f| f.id()).collect()
+}
+
+/// Under Prove the whole body is asked: the four crossings of `Scope::Full`, nothing owed.
+/// Under Defer and Sample the same four are found (each has a moved void face), and the
+/// outer box's six faces, whose pairs among themselves are untouched, are owed, so the body
+/// is not proved though nothing was found outside the crossings.
+#[test]
+fn a_deferred_feature_check_owes_the_untouched_pairs() {
+    let base = cavity();
+    let (b, _, _) = poking(10.0 * ACC);
+    let full = with_cx(&b, Proofs::Prove, |cx| {
+        scx_check::check(&b, cx, Scope::Full).unwrap()
+    });
+    assert_eq!(crosses(&full).len(), 4, "{:?}", full.list);
+
+    let (prove, scope) = feature(&b, &base, Proofs::Prove);
+    assert_eq!(scope, FeatureScope::Full);
+    assert_eq!(prove.list, full.list);
+    assert!(owed(&prove).is_empty(), "{:?}", prove.unchecked);
+
+    let moved: BTreeSet<FaceId> = b.changed_since(&base).unwrap().faces.into_iter().collect();
+    assert_eq!(moved.len(), 6);
+    let outer: BTreeSet<FaceId> = all_faces(&b).difference(&moved).copied().collect();
+    for proofs in [Proofs::Defer, Proofs::Sample] {
+        let (found, scope) = feature(&b, &base, proofs);
+        assert_eq!(scope, FeatureScope::FullExceptOwedPairs);
+        assert_eq!(crosses(&found), crosses(&full));
+        assert_eq!(owed(&found), outer, "{proofs:?}");
+        assert!(!found.is_proved());
+        // never a moved face: every pair with one is asked
+        assert!(owed(&found).is_disjoint(&moved));
+    }
+}
+
+/// The unpoked cavity as an edit of itself: no face moved, so under Defer no pair is asked
+/// and every face of a pair is owed; under Prove `Scope::Full` asks them all and is proved.
+#[test]
+fn an_untouched_body_owes_every_pair_under_defer() {
+    let b = cavity();
+    let (prove, _) = feature(&b, &b, Proofs::Prove);
+    assert!(prove.is_proved(), "{prove:?}");
+    let (defer, _) = feature(&b, &b, Proofs::Defer);
+    assert!(defer.is_clean() && !defer.is_proved());
+    let every = scx_check::pairs_since(&b, &finish(scx_brep::Draft::new()));
+    assert_eq!(owed(&defer), faces_of(&every));
+    assert_eq!(owed(&defer), all_faces(&b));
+    assert!(defer.spent.work < prove.spent.work);
+}
+
+/// A plain `check` or `check_edit` at `Scope::Feature` asks no pair: under Defer it owes
+/// every face of a pair, under Prove it lists none (a caller that must know asks Full).
+/// Other scopes owe nothing.
+#[test]
+fn a_feature_check_with_no_pairs_owes_them_all_under_defer() {
+    let base = cavity();
+    let (b, _, _) = poking(10.0 * ACC);
+    let plain = with_cx(&b, Proofs::Defer, |cx| {
+        scx_check::check(&b, cx, Scope::Feature).unwrap()
+    });
+    let edit = with_cx(&b, Proofs::Defer, |cx| {
+        scx_check::check_edit(&b, &base, cx, Scope::Feature).unwrap()
+    });
+    assert!(crosses(&plain).is_empty() && crosses(&edit).is_empty());
+    assert_eq!(owed(&plain), all_faces(&b));
+    assert_eq!(owed(&edit), all_faces(&b));
+    let prove = with_cx(&b, Proofs::Prove, |cx| {
+        scx_check::check(&b, cx, Scope::Feature).unwrap()
+    });
+    assert!(owed(&prove).is_empty());
+    for scope in [Scope::Full, Scope::Import] {
+        let other = with_cx(&b, Proofs::Defer, |cx| {
+            scx_check::check(&b, cx, scope).unwrap()
+        });
+        assert!(owed(&other).is_empty(), "{scope:?}");
+    }
+}
