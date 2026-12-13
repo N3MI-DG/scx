@@ -104945,3 +104945,58 @@ extruded, a two-distance chamfer: still Behind),
 retries: none. slow-downs: none (a Behind candidate adds two edge readings, two side-edge
 inversions and two side readings, once per joint at plan time). sampled: none. pin-shape:
 none. solidcore bugs: none (the pin's Join here is within its own looser tolerance).
+
+## PF3756 as built (12-13, f24-ef-sample-1): stage 2's edge-face meetings by the pin's seeds and Newton under Sample
+
+Row PF3756 (tier S). Under `Proofs::Sample` stage 2's edge-face search (`contact::ef` ->
+`intersect_curve_ranged` -> `nurbs_hits::searched`) still ran the certified branch and bound
+(`global_solve::<Search>`), 5.6G of F24's 25.6G (the pin about 1.3G here). It is now the decision
+site `Owed::CurveSurfaceSeeds` (code 200, class `decision`), forked inside `CoincidenceCheck`'s
+sampled arm (`sampled::checked_then_seeded`, since the search reads the check's answer); both marks
+are kept (`Sampling::keep_mark`). Prove and Defer are unchanged.
+
+The sampled arm (`scx_surface::intersect_curve_ranged_seeded`, `nurbs_hits/seeded.rs`
+`Search::seeded`) follows the pin's `Surface::global_curve_intersect_from` route through
+`CsiGlobalSolver`:
+
+- pairs: each patch (grown by `tol`) against the curve's pieces, halved while a piece turns more
+  than 15 degrees (the pin's curve-cache `angle_tol_deg`) or is more than twice the patch's size,
+  halves whose boxes miss the patch dropped;
+- `LocalSolve`'s guesses (patch and piece middles, the bigger-curve foot, `tangent_drop`, the
+  fallback guesses), then `local_curve_intersect`: Newton on `S - C` at most 20 steps, and within 5
+  degrees of the tangent plane a closest pair (Newton on the squared gap in `(u, v, t)`) where it
+  does better; a root within `tol`;
+- the curve's ends dropped to the surface (the span-end point solves);
+- the combining: roots within `tol` are one, neighbours whose middle lies within `tol` are a run;
+  a run reaching both curve ends is an overlap, any other run a touch; a lone root a crossing or
+  touch by the curve's side of the surface at the middles to its neighbours.
+- A root on a side line of the face's extent (within `tol`, no seam), away from the curve's ends,
+  hands the call to the certified search (`// perf:` in `searched`): there the curve may run along
+  the face's edge, which the pin reads by its boundary-iso coincidence check (not ported). PF1793's
+  round lying along a face's side needs it.
+
+Lines keep the certified search (the pin's line intersector route). Not ported (ledger `partial`):
+`nearby_intersection`'s second guess, the boundary-iso coincidence check, interior C0 knots of the
+curve as span ends, `cs_are_perpen_disjoint`, the closed-curve run wrap.
+
+Cost, F24 (PF3327 operands, a minus the tube), op only (run minus load), instructions:u on cpu_core,
+one core, same host, best of 3:
+
+| | Prove | Defer | Sample |
+|---|---|---|---|
+| scx base 04c69d7494 | 56.24G | 54.71G | 25.71G |
+| scx PF3756 | 56.24G | 54.71G | 20.68G (-5.03G) |
+| pin ba1011fe0d (certify off / on) | | | 10.64G / 23.71G |
+
+Same answer in every mode: 46 faces, 111 edges; Prove and Defer bodies hash the same as before;
+the Sample body passes Full with 0 findings. Census (Settings forced to Sample, the scx-boolean
+suite, the old arm and the new on one build): the same 5 failures in both (cross_proof x3, split,
+stitched_back, all failing before this row too); the 75 seeded calls the suite reaches give the
+certified search's hits, count and kinds, every one.
+
+Tests: scx-surface `seeded_meetings_are_the_searched_ones` (crossings, a crest touch on an edge
+line, an end on the sheet, against the certified search); scx-boolean
+`stage_two_feet_are_sampled_decisions_under_sample_only` extended to `CurveSurfaceSeeds` (marked
+and warned under Sample only, with `CoincidenceCheck`). Retries: none. Slow-downs: the edge-line
+hand-over above pays the seeds and then the certified search. Pin-shape: none (the pin's solver
+state, guess lists and solution records are a root list read once). Solidcore bugs: none.

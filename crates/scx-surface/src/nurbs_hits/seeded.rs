@@ -1,0 +1,819 @@
+// Written for solidcorex. Apache-2.0.
+//! The sampled arm of the curve-surface search ([`Owed::CurveSurfaceSeeds`], row PF3756): where
+//! a curve meets a NURBS surface, found as the pin's `Surface::global_curve_intersect` finds it
+//! (`CsiGlobalSolver`: the curve's pieces against the surface's patches whose boxes meet,
+//! `SmCSIGlobalSolver::LocalSolve` on each pair, then `GlobalCurveIntersectCombineSolutions`),
+//! not by [`Search::run`]'s certified boxes. Nothing here is proved: a pair whose Newton solve
+//! from the pin's guesses finds no root is taken to hold none, and a crossing or touch is read
+//! from the curve's side of the surface at sampled points. The answer is the same shape as the
+//! certified one ([`Search::answer`]), so the caller reads both alike.
+//!
+//! - **Pairs.** Each patch (a [`Job`]) whose box, grown by `tol`, the curve may meet, against
+//!   each piece of `t` [`Search::job_ranges`] gives it (a NURBS curve's Bézier pieces whose
+//!   boxes meet the patch's, a conic's whole range), halved while it turns more than
+//!   [`LEAF_TURN_DEG`] or is more than twice the patch's size, a half whose box misses the
+//!   patch's dropped: the pin's leaf pairs of its curve and surface trees whose boxes meet.
+//! - **Guesses** (`LocalSolve`): the patch's middle and the piece's middle; where the piece's
+//!   box is more than twice the patch's (`bigger`) the curve's foot of the patch's middle point
+//!   first. The surface's point is then dropped to the curve's point by one tangent-plane step
+//!   (`tangent_drop`). Where that leaves the patch, the pin's further guesses: for a bigger piece
+//!   the curve's foot of the clamped point; else the piece's ends, then its middle and three more.
+//! - **Local solve** (`Surface::local_curve_intersect`): Newton on `S(u, v) - C(t) = 0`, clamped
+//!   to the patch's clip and the piece, at most [`LOCAL_STEPS`] steps; where the curve is within
+//!   [`TANGENT_PLANE_DEG`] of the tangent plane the closest pair from there (Newton on the
+//!   squared gap's gradient in `(u, v, t)`) where it does better. A root farther than `tol` is none.
+//! - **Ends** (`LocalSolve`'s span ends at a C0 joint or the interval's end): each end of the
+//!   curve dropped to the surface from the patches whose boxes hold it, kept within `tol`.
+//! - **Edge lines.** A root on a side line of the extent (no seam), away from the curve's
+//!   ends, may be where the curve runs along the face's edge, which the pin reads by its
+//!   boundary-iso coincidence check: such a call is answered by the certified search.
+//! - **Reading** (the combining): roots within `tol` of each other are one; two neighbours along
+//!   the curve whose middle lies within `tol` of the surface are one run. A run of more than one
+//!   root that reaches the curve's ends at both ends is an overlap, any
+//!   other a touch at its nearest root; a lone root at the curve's end is a crossing there, any
+//!   other a crossing where the curve's side of the surface differs at the middles to its
+//!   neighbours (or the curve's ends), a touch where it does not.
+//!
+//! [`Owed::CurveSurfaceSeeds`]: scx_num::cert::Owed::CurveSurfaceSeeds
+
+use scx_curve::Curve;
+use scx_num::budget::Budget;
+use scx_num::cert::Licence;
+use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
+use scx_num::interval::Ivl;
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+
+use super::{Halt, Search, TOUCH_REL, dedup, order};
+use crate::intersect::{Contact, CurveSurfaceHit};
+
+/// The pin's most Newton steps of one local curve-surface solve (`cs_intersect_local_solve`,
+/// `SmCSIntersectENFO`, "at most 20 steps").
+const LOCAL_STEPS: usize = 20;
+
+/// The pin's angle, in degrees, within which the curve lies near the tangent plane and a
+/// closest-pair solve may do better than Newton (`local_curve_intersect`,
+/// `normal.is_perpendicular_to(pv1_1, 5.0)`).
+const TANGENT_PLANE_DEG: f64 = 5.0;
+
+/// The pin's curve-cache angular tolerance, in degrees: the most a leaf of the curve's tree
+/// turns (`make_curve_cache`, `angle_tol_deg = 15.0`, "15 degrees might be ok").
+const LEAF_TURN_DEG: f64 = 15.0;
+
+/// A root the local solves found: the curve's parameter, the surface's, and the distance of
+/// the two points.
+#[derive(Debug, Clone, Copy)]
+struct Root {
+    t: f64,
+    uv: Point2,
+    gap: f64,
+}
+
+/// The patch's clip and the piece of `t` a local solve stays in.
+#[derive(Debug, Clone, Copy)]
+struct Cell {
+    u: Ivl,
+    v: Ivl,
+    t: Ivl,
+}
+
+impl Cell {
+    fn clamp(&self, uv: Point2) -> Point2 {
+        Point2::new(
+            uv.x.clamp(self.u.lo, self.u.hi),
+            uv.y.clamp(self.v.lo, self.v.hi),
+        )
+    }
+
+    fn holds(&self, uv: Point2) -> bool {
+        self.u.lo <= uv.x && uv.x <= self.u.hi && self.v.lo <= uv.y && uv.y <= self.v.hi
+    }
+
+    fn mid(&self) -> Point2 {
+        Point2::new(self.u.mid(), self.v.mid())
+    }
+}
+
+/// The diagonal of a box.
+fn diagonal(b: &Extent3d) -> f64 {
+    b.size().length()
+}
+
+impl Search<'_> {
+    /// Every place the curve meets the surface, by the pin's seeds and Newton (module docs),
+    /// under the arm's licence; `None` where a root lies on a side line of the extent away
+    /// from the curve's ends, a call the certified search answers.
+    pub(super) fn seeded(
+        &self,
+        _licence: &Licence<'_>,
+        budget: &mut Budget,
+    ) -> Result<Option<Vec<CurveSurfaceHit>>, Halt> {
+        let mut roots = Vec::new();
+        for job in &self.jobs {
+            let Some(patch_box) = self
+                .hulls
+                .get(job.hull)
+                .and_then(super::super::hull::Hull::bbox)
+                .and_then(|b| b.expanded(self.tol))
+            else {
+                continue;
+            };
+            if !self.may_meet(&patch_box) {
+                continue;
+            }
+            for t in self.job_ranges(job) {
+                let mut todo = vec![(t, self.piece_box(t))];
+                while let Some((t, b)) = todo.pop() {
+                    self.tick(budget)?;
+                    if b.is_some_and(|b| b.intersect(patch_box).is_none()) {
+                        continue;
+                    }
+                    let bigger = b.is_some_and(|b| diagonal(&b) > 2.0 * diagonal(&patch_box));
+                    // The curve's tree as the pin's curve cache holds it, descended against
+                    // the patch as its global solver does: a piece that turns more than a
+                    // leaf may, or is much bigger than the patch, is halved, and a half whose
+                    // box misses the patch's is no pair.
+                    let split = bigger || self.turn_deg(t) > LEAF_TURN_DEG;
+                    if split && let Some(halves) = super::halves(t) {
+                        todo.extend(halves.into_iter().rev().map(|h| (h, self.span_box(h))));
+                        continue;
+                    }
+                    let cell = Cell {
+                        u: job.clip[0],
+                        v: job.clip[1],
+                        t,
+                    };
+                    self.local_pair(&cell, bigger, &mut roots, budget)?;
+                }
+            }
+        }
+        self.ends(&mut roots, budget)?;
+        // A root on a side line of the extent, away from the curve's ends, may be where the
+        // curve runs along the face's edge: the pin's boundary-iso coincidence check
+        // (`simple_coincidence_checker` against the patch's C0 side) reads that, and here the
+        // certified search does (its PF1793, PF2048 readings).
+        let (lo_end, hi_end) = (self.ce.min(), self.ce.max());
+        let touch = TOUCH_REL * (lo_end.abs().max(hi_end.abs()) + 1.0);
+        let on_edge = roots.iter().any(|r| {
+            let at_end = !self.closed && (r.t <= lo_end + touch || r.t >= hi_end - touch);
+            !at_end && self.on_edge_line(r.uv)
+        });
+        if on_edge {
+            return Ok(None);
+        }
+        self.read_roots(roots, budget).map(Some)
+    }
+
+    /// The box of the curve over the piece `t`: a NURBS piece's control-hull box, else the
+    /// curve's enclosure over it.
+    fn piece_box(&self, t: Ivl) -> Option<Extent3d> {
+        if let Curve::Nurbs(_) = self.c {
+            return self
+                .pieces
+                .iter()
+                .find(|(p, _)| p.lo == t.lo && p.hi == t.hi)
+                .and_then(|(_, b)| *b);
+        }
+        self.span_box(t)
+    }
+
+    /// How far the curve turns over `t`, in degrees: the angles between its tangents at the
+    /// ends and the middle, added (a 15-degree leaf's test, as the pin's tessellation reads
+    /// a span's turn at its ends and middle).
+    fn turn_deg(&self, t: Ivl) -> f64 {
+        let d = |t: f64| self.c.jet::<1>(t, Approach::Above).d[0];
+        let (a, m, b) = (d(t.lo), d(0.5 * (t.lo + t.hi)), d(t.hi));
+        let angle = |x: Vec3, y: Vec3| {
+            let (nx, ny) = (x.length(), y.length());
+            if nx > 0.0 && ny > 0.0 {
+                fmath::acos((x.dot(y) / (nx * ny)).clamp(-1.0, 1.0)).to_degrees()
+            } else {
+                0.0
+            }
+        };
+        angle(a, m) + angle(m, b)
+    }
+
+    /// The box of the curve's enclosure over `t`.
+    fn span_box(&self, t: Ivl) -> Option<Extent3d> {
+        let p = self.c.point_over(t);
+        Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)
+    }
+
+    /// `SmCSIGlobalSolver::LocalSolve` on one patch and one piece of the curve: the pin's
+    /// guesses, each solved locally; the roots within `tol` inside the cell are kept.
+    fn local_pair(
+        &self,
+        cell: &Cell,
+        bigger: bool,
+        roots: &mut Vec<Root>,
+        budget: &mut Budget,
+    ) -> Result<(), Halt> {
+        let mid = cell.mid();
+        let mut t = cell.t.mid();
+        if bigger && let Some(p) = self.surface_point(mid) {
+            t = self.curve_foot(p, cell.t, t, budget)?;
+        }
+        let mut uv = self.tangent_drop(mid, self.c.point(t));
+        let mut guesses = vec![(uv, t)];
+        if !cell.holds(uv) {
+            if bigger {
+                uv = cell.clamp(uv);
+                if let Some(p) = self.surface_point(uv) {
+                    let t2 = self.curve_foot(p, cell.t, cell.t.mid(), budget)?;
+                    let uv2 = cell.clamp(self.tangent_drop(uv, self.c.point(t2)));
+                    guesses.push((uv2, t2));
+                }
+            } else {
+                t = cell.t.lo;
+                uv = self.tangent_drop(mid, self.c.point(t));
+                if !cell.holds(uv) {
+                    t = cell.t.hi;
+                    uv = self.tangent_drop(mid, self.c.point(t));
+                    if !cell.holds(uv) {
+                        t = cell.t.mid();
+                        uv = cell.clamp(self.tangent_drop(mid, self.c.point(t)));
+                        for f in [0.5, 0.0, 1.0] {
+                            guesses.push((mid, cell.t.lo + f * (cell.t.hi - cell.t.lo)));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(first) = guesses.first_mut() {
+            *first = (uv, t);
+        }
+        for (uv, t) in guesses {
+            if let Some(r) = self.local_solve(cell, uv, t, budget)? {
+                roots.push(r);
+            }
+        }
+        Ok(())
+    }
+
+    /// `Surface::local_curve_intersect` in the cell from `(uv, t)`: Newton on `S - C`, then
+    /// where the curve lies near the tangent plane the closest pair where it is nearer; a root
+    /// within `tol` or none.
+    fn local_solve(
+        &self,
+        cell: &Cell,
+        uv: Point2,
+        t: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<Root>, Halt> {
+        let (mut uv, mut t) = (cell.clamp(uv), t.clamp(cell.t.lo, cell.t.hi));
+        for _ in 0..LOCAL_STEPS {
+            self.tick(budget)?;
+            let Some((s, su, sv)) = self.surface_jet(uv) else {
+                break;
+            };
+            let j = self.c.jet::<1>(t, Approach::Above);
+            let ct = j.d[0];
+            let f = s - j.point.to_vec();
+            // J = [Su, Sv, -C'], J d = -F by Cramer's rule.
+            let m = [su, sv, -ct];
+            let det = m[0].dot(m[1].cross(m[2]));
+            if !(det.is_finite() && det != 0.0) {
+                break;
+            }
+            let r = -f;
+            let du = r.dot(m[1].cross(m[2])) / det;
+            let dv = m[0].dot(r.cross(m[2])) / det;
+            let dt = m[0].dot(m[1].cross(r)) / det;
+            let next_uv = cell.clamp(Point2::new(uv.x + du, uv.y + dv));
+            let next_t = (t + dt).clamp(cell.t.lo, cell.t.hi);
+            let step = (next_uv.x - uv.x)
+                .abs()
+                .max((next_uv.y - uv.y).abs())
+                .max((next_t - t).abs());
+            (uv, t) = (next_uv, next_t);
+            let scale = 1.0 + uv.x.abs().max(uv.y.abs()).max(t.abs());
+            if step.is_nan() || step <= 4.0 * f64::EPSILON * scale {
+                break;
+            }
+        }
+        let mut gap = self.gap(uv, t);
+        if self.near_tangent_plane(uv, t)
+            && let Some((uv2, t2)) = self.closest_pair(cell, uv, t, budget)?
+        {
+            let gap2 = self.gap(uv2, t2);
+            if gap2 < gap {
+                (uv, t, gap) = (uv2, t2, gap2);
+            }
+        }
+        Ok((gap < self.tol).then_some(Root { t, uv, gap }))
+    }
+
+    /// The closest pair of the curve's piece and the patch's clip near `(uv, t)` (the pin's
+    /// `local_curve_solve` with `Minimize`): Newton on the gradient of half the squared gap
+    /// in `(u, v, t)` together, its Gauss-Newton part where the full Hessian is not positive,
+    /// clamped to the cell.
+    fn closest_pair(
+        &self,
+        cell: &Cell,
+        uv: Point2,
+        t: f64,
+        budget: &mut Budget,
+    ) -> Result<Option<(Point2, f64)>, Halt> {
+        let (mut uv, mut t) = (uv, t);
+        for _ in 0..LOCAL_STEPS {
+            self.tick(budget)?;
+            let Ok(j) = self.n.jet::<2>(uv.to_array(), [Approach::Above; 2]) else {
+                return Ok(None);
+            };
+            let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
+            let (Some(s), Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) =
+                (p(0, 0), p(1, 0), p(0, 1), p(2, 0), p(1, 1), p(0, 2))
+            else {
+                return Ok(None);
+            };
+            let c = self.c.jet::<2>(t, Approach::Above);
+            let (ct, ctt) = (c.d[0], c.d[1]);
+            let r = s - c.point.to_vec();
+            let g = [r.dot(su), r.dot(sv), -r.dot(ct)];
+            // J^T J, and with the second-order terms the full Hessian of |r|^2 / 2.
+            let gn = [
+                [su.dot(su), su.dot(sv), -su.dot(ct)],
+                [su.dot(sv), sv.dot(sv), -sv.dot(ct)],
+                [-su.dot(ct), -sv.dot(ct), ct.dot(ct)],
+            ];
+            let mut h = gn;
+            h[0][0] += r.dot(suu);
+            h[0][1] += r.dot(suv);
+            h[1][0] += r.dot(suv);
+            h[1][1] += r.dot(svv);
+            h[2][2] -= r.dot(ctt);
+            let Some(d) = solve_pd(h).or_else(|| solve_pd(gn)).map(|m| m(g)) else {
+                return Ok(Some((uv, t)));
+            };
+            let next_uv = cell.clamp(Point2::new(uv.x - d[0], uv.y - d[1]));
+            let next_t = (t - d[2]).clamp(cell.t.lo, cell.t.hi);
+            let step = (next_uv.x - uv.x)
+                .abs()
+                .max((next_uv.y - uv.y).abs())
+                .max((next_t - t).abs());
+            (uv, t) = (next_uv, next_t);
+            let scale = 1.0 + uv.x.abs().max(uv.y.abs()).max(t.abs());
+            if step.is_nan() || step <= 4.0 * f64::EPSILON * scale {
+                break;
+            }
+        }
+        Ok(Some((uv, t)))
+    }
+
+    /// Whether the curve's tangent at `t` lies within [`TANGENT_PLANE_DEG`] of the surface's
+    /// tangent plane at `uv`.
+    fn near_tangent_plane(&self, uv: Point2, t: f64) -> bool {
+        let Some((n, _)) = self.float_normal(uv.to_array()) else {
+            return false;
+        };
+        let Some(d) = self.c.tangent_dir(t, Approach::Above) else {
+            return false;
+        };
+        n.dot(*d).abs() <= fmath::sin(TANGENT_PLANE_DEG.to_radians())
+    }
+
+    /// The surface's point and first partials at `uv`.
+    fn surface_jet(&self, uv: Point2) -> Option<(Vec3, Vec3, Vec3)> {
+        let j = self.n.jet::<1>(uv.to_array(), [Approach::Above; 2]).ok()?;
+        let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
+        Some((p(0, 0)?, p(1, 0)?, p(0, 1)?))
+    }
+
+    /// The surface's point at `uv`.
+    fn surface_point(&self, uv: Point2) -> Option<Point3> {
+        let s = self.n.point(uv.to_array(), [Approach::Above; 2]).ok()?;
+        Some(Point3::new(s[0], s[1], s[2]))
+    }
+
+    /// The distance from the curve's point at `t` to the surface's at `uv`.
+    fn gap(&self, uv: Point2, t: f64) -> f64 {
+        self.surface_point(uv)
+            .map_or(f64::INFINITY, |s| (s - self.c.point(t)).length())
+    }
+
+    /// The pin's `tangent_drop`: `p` dropped to the surface's tangent plane at `uv`, the
+    /// parameters of the dropped point in that plane's frame (one Gauss-Newton step).
+    fn tangent_drop(&self, uv: Point2, p: Point3) -> Point2 {
+        let Some((s, su, sv)) = self.surface_jet(uv) else {
+            return uv;
+        };
+        let r = p.to_vec() - s;
+        let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let (g0, g1) = (r.dot(su), r.dot(sv));
+        let det = a * c - b * b;
+        if !(det.is_finite() && det != 0.0) {
+            return uv;
+        }
+        let next = Point2::new(
+            uv.x + (c * g0 - b * g1) / det,
+            uv.y + (a * g1 - b * g0) / det,
+        );
+        if next.x.is_finite() && next.y.is_finite() {
+            next
+        } else {
+            uv
+        }
+    }
+
+    /// The parameter in `range` of the curve's point nearest `p`, by Gauss-Newton from `t`
+    /// (the pin's `Curve::local_point_solve` with `Minimize`).
+    fn curve_foot(&self, p: Point3, range: Ivl, t: f64, budget: &mut Budget) -> Result<f64, Halt> {
+        let mut t = t.clamp(range.lo, range.hi);
+        for _ in 0..LOCAL_STEPS {
+            self.tick(budget)?;
+            let j = self.c.jet::<2>(t, Approach::Above);
+            let r = j.point - p;
+            let (d1, d2) = (j.d[0], j.d[1]);
+            let g = r.dot(d1);
+            let h = d1.dot(d1) + r.dot(d2);
+            let h = if h > 0.0 { h } else { d1.dot(d1) };
+            if !(h.is_finite() && h > 0.0) {
+                break;
+            }
+            let next = (t - g / h).clamp(range.lo, range.hi);
+            let step = (next - t).abs();
+            t = next;
+            if step.is_nan() || step <= 4.0 * f64::EPSILON * (1.0 + t.abs()) {
+                break;
+            }
+        }
+        Ok(t)
+    }
+
+    /// `LocalSolve`'s span ends: each end of the curve that is an end of its extent, dropped to
+    /// the surface from the middle of each patch whose box holds its point; the nearest foot
+    /// within `tol` is a root.
+    fn ends(&self, roots: &mut Vec<Root>, budget: &mut Budget) -> Result<(), Halt> {
+        if self.closed {
+            return Ok(());
+        }
+        for t in [self.ce.min(), self.ce.max()] {
+            if !(self.range.lo <= t && t <= self.range.hi) {
+                continue;
+            }
+            let p = self.c.point(t);
+            let mut best: Option<Root> = None;
+            for job in &self.jobs {
+                let held = self
+                    .hulls
+                    .get(job.hull)
+                    .and_then(super::super::hull::Hull::bbox)
+                    .and_then(|b| b.expanded(self.tol))
+                    .is_some_and(|b| b.contains_point(p, 0.0));
+                if !held {
+                    continue;
+                }
+                self.tick(budget)?;
+                let start = Point2::new(job.clip[0].mid(), job.clip[1].mid());
+                let Some(foot) = self.float_foot(t, start.to_array()) else {
+                    continue;
+                };
+                let uv = Point2::new(foot[0], foot[1]);
+                let gap = self.gap(uv, t);
+                if gap < self.tol && best.is_none_or(|b| gap < b.gap) {
+                    best = Some(Root { t, uv, gap });
+                }
+            }
+            roots.extend(best);
+        }
+        Ok(())
+    }
+
+    /// The curve's signed distance at `t` from the surface along its normal at the foot found
+    /// from `uv`: `None` where no foot or normal is had.
+    fn side_at(&self, t: f64, uv: Point2) -> Option<f64> {
+        let foot = self.float_foot(t, uv.to_array())?;
+        let (n, _) = self.float_normal(foot)?;
+        let s = self.surface_point(Point2::new(foot[0], foot[1]))?;
+        Some((self.c.point(t) - s).dot(n))
+    }
+
+    /// Whether `uv` lies within `tol` of a side line of the extent that is no seam
+    /// ([`Search::past_side`]'s rule: across a side where the surface closes on itself the
+    /// surface goes on): its point within `tol` of the point on that side at its other
+    /// parameter.
+    fn on_edge_line(&self, uv: Point2) -> bool {
+        let d = self.n.domain();
+        let ends = [d.x_interval(), d.y_interval()];
+        let Some(p) = self.surface_point(uv) else {
+            return false;
+        };
+        let near = |q: Point2| {
+            self.surface_point(q)
+                .is_some_and(|q| (q - p).length() <= self.tol)
+        };
+        self.clip.iter().zip(ends).enumerate().any(|(a, (c, e))| {
+            let seam = self.seams.get(a).copied().flatten().is_some();
+            let on = |x: f64| {
+                let q = if a == 0 {
+                    Point2::new(x, uv.y)
+                } else {
+                    Point2::new(uv.x, x)
+                };
+                near(q)
+            };
+            (!(seam && c.lo <= e.min()) && on(c.lo)) || (!(seam && c.hi >= e.max()) && on(c.hi))
+        })
+    }
+
+    /// The pin's combining of the roots, read as the certified answer reads its runs (module
+    /// docs).
+    fn read_roots(
+        &self,
+        mut roots: Vec<Root>,
+        budget: &mut Budget,
+    ) -> Result<Vec<CurveSurfaceHit>, Halt> {
+        roots.retain(|r| r.t.is_finite() && r.uv.x.is_finite() && r.uv.y.is_finite());
+        roots.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.gap.total_cmp(&b.gap)));
+        // Roots within `tol` of each other in space are one, the nearer kept.
+        let mut one: Vec<Root> = Vec::with_capacity(roots.len());
+        for r in roots {
+            let p = self.c.point(r.t);
+            match one.last_mut() {
+                Some(l) if (self.c.point(l.t) - p).length() <= self.tol => {
+                    if r.gap < l.gap {
+                        *l = r;
+                    }
+                }
+                _ => one.push(r),
+            }
+        }
+        // Neighbours whose middle lies within `tol` of the surface are one run.
+        let mut runs: Vec<Vec<Root>> = Vec::new();
+        for r in one {
+            let mut joined = false;
+            if let Some(l) = runs.last().and_then(|run| run.last()) {
+                self.tick(budget)?;
+                let tm = 0.5 * (l.t + r.t);
+                let um = Point2::new(0.5 * (l.uv.x + r.uv.x), 0.5 * (l.uv.y + r.uv.y));
+                joined = self
+                    .float_foot(tm, um.to_array())
+                    .is_some_and(|f| self.gap(Point2::new(f[0], f[1]), tm) <= self.tol);
+            }
+            match runs.last_mut() {
+                Some(run) if joined => run.push(r),
+                _ => runs.push(vec![r]),
+            }
+        }
+        let (lo_end, hi_end) = (self.ce.min(), self.ce.max());
+        let touch = TOUCH_REL * (lo_end.abs().max(hi_end.abs()) + 1.0);
+        let at_lo = |r: &Root| !self.closed && r.t <= lo_end + touch;
+        let at_hi = |r: &Root| !self.closed && r.t >= hi_end - touch;
+        let mut hits = Vec::new();
+        for (i, run) in runs.iter().enumerate() {
+            let (Some(first), Some(last)) = (run.first(), run.last()) else {
+                continue;
+            };
+            if run.len() > 1 {
+                // (No root lies on a side line of the extent: `seeded` gives such a call to the
+                // certified search.)
+                let (lo, hi) = (at_lo(first), at_hi(last));
+                if lo && hi {
+                    if let Some(t) = scx_num::extent1d::Extent1d::new(first.t, last.t) {
+                        hits.push(CurveSurfaceHit::Overlap { t });
+                    }
+                    continue;
+                }
+                let best = run
+                    .iter()
+                    .min_by(|a, b| a.gap.total_cmp(&b.gap))
+                    .unwrap_or(first);
+                hits.extend(self.point_hit(best.t, best.uv, Contact::Tangent));
+                continue;
+            }
+            let r = first;
+            if at_lo(r) || at_hi(r) {
+                hits.extend(self.point_hit(r.t, r.uv, Contact::Crossing));
+                continue;
+            }
+            // The curve's side of the surface half way to each neighbouring run, or at the
+            // curve's ends.
+            let before = i
+                .checked_sub(1)
+                .and_then(|j| runs.get(j))
+                .and_then(|p| p.last())
+                .map_or(lo_end, |p| 0.5 * (p.t + r.t));
+            let after = runs
+                .get(i + 1)
+                .and_then(|n| n.first())
+                .map_or(hi_end, |n| 0.5 * (n.t + r.t));
+            self.tick(budget)?;
+            let contact = match (self.side_at(before, r.uv), self.side_at(after, r.uv)) {
+                (Some(a), Some(b)) if (a > 0.0) == (b > 0.0) => Contact::Tangent,
+                _ => Contact::Crossing,
+            };
+            hits.extend(self.point_hit(r.t, r.uv, contact));
+        }
+        hits.sort_by(order);
+        dedup(&mut hits, self.tol);
+        Ok(hits)
+    }
+}
+
+/// The solve of `h x = g` where the symmetric `h` is positive definite (its leading minors
+/// positive), by Cramer's rule; `None` otherwise.
+fn solve_pd(h: [[f64; 3]; 3]) -> Option<impl Fn([f64; 3]) -> [f64; 3]> {
+    let m1 = h[0][0];
+    let m2 = h[0][0] * h[1][1] - h[0][1] * h[1][0];
+    let det3 = |m: [[f64; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+            - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let d = det3(h);
+    (m1 > 0.0 && m2 > 0.0 && d > 0.0 && d.is_finite()).then_some(move |g: [f64; 3]| {
+        let col = |i: usize| {
+            let mut m = h;
+            for (row, gi) in m.iter_mut().zip(g) {
+                if let Some(x) = row.get_mut(i) {
+                    *x = gi;
+                }
+            }
+            det3(m) / d
+        };
+        [col(0), col(1), col(2)]
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use core::convert::Infallible;
+
+    use scx_curve::Curve;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{DecisionSite, Proofs};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::extent2d::Extent2d;
+    use scx_num::fmath;
+    use scx_num::units::{Length, Resolution};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    use crate::intersect::{
+        Contact, CurveSurfaceHit, intersect_curve_ranged, intersect_curve_ranged_seeded,
+    };
+    use crate::surface::Surface;
+
+    /// A wavy bicubic sheet over `[0, 8]^2`, `z = 0.6 sin(x) cos(0.7 y)` at its control
+    /// points, 8 spans each way.
+    fn wavy() -> Surface {
+        let m = 8;
+        let mut knots = vec![0.0; 4];
+        knots.extend((1..m).map(f64::from));
+        knots.extend([f64::from(m); 4]);
+        let k = m as usize + 3;
+        let mut points = Vec::with_capacity(k * k);
+        for i in 0..k {
+            for j in 0..k {
+                let (x, y) = (
+                    8.0 * i as f64 / (k - 1) as f64,
+                    8.0 * j as f64 / (k - 1) as f64,
+                );
+                points.push([x, y, 0.6 * fmath::sin(x) * fmath::cos(0.7 * y)]);
+            }
+        }
+        let u = KnotVector::new(3, knots.clone()).unwrap();
+        let v = KnotVector::new(3, knots).unwrap();
+        Surface::from(NurbsSurface::new(u, v, Net::new(k, k, points).unwrap(), None).unwrap())
+    }
+
+    /// A cubic curve through the given control points on uniform knots.
+    fn cubic(points: Vec<[f64; 3]>) -> (Curve, Extent1d) {
+        let n = points.len();
+        let ce = Extent1d::new(0.0, (n - 3) as f64).unwrap();
+        let mut knots = vec![0.0; 4];
+        knots.extend((1..n - 3).map(|i| i as f64));
+        knots.extend([(n - 3) as f64; 4]);
+        let k = KnotVector::new(3, knots).unwrap();
+        (Curve::from(NurbsCurve::new(k, points, None).unwrap()), ce)
+    }
+
+    /// The seeded meetings of `c` with `s` (both arms' licences from forks under Sample).
+    fn seeded(
+        (c, ce): &(Curve, Extent1d),
+        s: &Surface,
+        se: &Extent2d,
+        res: Resolution,
+    ) -> Vec<CurveSurfaceHit> {
+        let stop = Stop::new();
+        let mut budget = Budget::unlimited();
+        let d = Proofs::Sample.fork_decision(
+            DecisionSite::CoincidenceCheck,
+            &mut (&mut budget, &stop),
+            (),
+            |_, ()| -> Result<_, Infallible> { unreachable!("Sample runs its arm") },
+            |run, cc, ()| {
+                let d = Proofs::Sample.fork_decision(
+                    DecisionSite::CurveSurfaceSeeds,
+                    run,
+                    (),
+                    |_, ()| -> Result<_, Infallible> { unreachable!("Sample runs its arm") },
+                    |run, seeds, ()| {
+                        let found = intersect_curve_ranged_seeded(
+                            cc, seeds, c, ce, s, se, res, run.0, run.1,
+                        )
+                        .unwrap();
+                        Ok(found.map(|v| cc.unproved(v)))
+                    },
+                )?;
+                assert!(d.is_sampled());
+                Ok(d.settle_with(|_| {}))
+            },
+        );
+        let d = d.unwrap_or_else(|e| match e {});
+        let (hits, ranged) = d.settle_with(|_| {});
+        assert!(!ranged);
+        hits
+    }
+
+    /// Row PF3756: on a wavy sheet of 64 patches the pin's seeds and Newton
+    /// (`Search::seeded`) find the meetings the certified search finds: crossings where a
+    /// curve passes through the sheet, a touch where it rests on a crest, its end on the
+    /// sheet as a crossing there, each at the same point to the tolerance. (Its units are
+    /// not compared: a Newton step is charged a box step's units, so they bound work, not
+    /// time; F24's instructions are the measure, research 88.)
+    #[test]
+    fn seeded_meetings_are_the_searched_ones() {
+        let s = wavy();
+        let se = Extent2d::from_bounds(0.0, 0.0, 8.0, 8.0).unwrap();
+        let res = Resolution::new(Length::from_mm(1e-6)).unwrap();
+        let tol = res.zone().mm();
+        let stop = Stop::new();
+        // the sheet's crest along its side y = 0 is near z = 0.6 sin(x); a curve
+        // touching it from above is found from the surface itself
+        let Surface::Nurbs(n) = &s else {
+            unreachable!()
+        };
+        let crest = (0..=40_000)
+            .map(|i| {
+                let x = 0.5 + 2.0 * f64::from(i) / 40_000.0;
+                let p = n.point([x, 0.0], [scx_nurbs::Approach::Above; 2]).unwrap();
+                p[2]
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        let end = n
+            .point([3.5, 6.25], [scx_nurbs::Approach::Above; 2])
+            .unwrap();
+        let curves = [
+            // across the sheet, low and high in turn
+            cubic(vec![
+                [0.3, 0.5, 0.5],
+                [2.0, 1.5, -1.0],
+                [4.0, 3.0, 1.0],
+                [6.0, 4.5, -1.0],
+                [7.7, 7.5, 0.5],
+            ]),
+            // a straight run along y = 0 at the crest's height, touching it once
+            cubic(vec![
+                [0.5, 0.0, crest],
+                [1.2, 0.0, crest],
+                [1.8, 0.0, crest],
+                [2.5, 0.0, crest],
+            ]),
+            // from above, ending on the sheet
+            cubic(vec![
+                [end[0] - 0.5, end[1] - 0.25, end[2] + 2.0],
+                [end[0] - 0.3, end[1] - 0.15, end[2] + 1.5],
+                [end[0] - 0.1, end[1] - 0.05, end[2] + 1.0],
+                end,
+            ]),
+        ];
+        for (i, cc) in curves.iter().enumerate() {
+            let (c, ce) = cc;
+            let (want, _) =
+                intersect_curve_ranged(c, ce, &s, &se, res, &mut Budget::unlimited(), &stop)
+                    .unwrap();
+            let got = seeded(cc, &s, &se, res);
+            assert!(!want.is_empty(), "{i}");
+            assert_eq!(got.len(), want.len(), "{i}: {got:?} want {want:?}");
+            for (g, w) in got.iter().zip(&want) {
+                let (
+                    CurveSurfaceHit::Point {
+                        point: gp,
+                        contact: gc,
+                        ..
+                    },
+                    CurveSurfaceHit::Point {
+                        point: wp,
+                        contact: wc,
+                        ..
+                    },
+                ) = (g, w)
+                else {
+                    panic!("{i}: {g:?} want {w:?}");
+                };
+                assert_eq!(gc, wc, "{i}: {g:?} want {w:?}");
+                // a touch is placed anywhere along its stretch within the tolerance
+                let near = if *wc == Contact::Tangent {
+                    tol.sqrt()
+                } else {
+                    10.0 * tol
+                };
+                assert!((*gp - *wp).length() <= near, "{i}: {g:?} want {w:?}");
+            }
+        }
+    }
+}
