@@ -104704,3 +104704,46 @@ one face (pointing into it) while the other face leans away reads as not enterin
 reading needs the edge's convexity); on the face beside it, it enters.
 
 retries: none. slow-downs: NURBS/blend/cone/tilted-torus entry faces +6.0% op-only (NURBS probe), ball +1.5%. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3130 pick warnings for draft as built (12-06): a face with no draft among others is named, the rest drafted
+
+- **Rule.** 07 §12 rule 4 (row `PF3114`'s audit, item 5): a pick nothing honours is named by a warning and the rest
+  built, decided up front; a pick whose loss changes the other picks' result keeps refusing.
+- **Per site.**
+  - `scx-local` `draft_faces`: converted. Each face's drafted surface is made once (`made_each`); a face whose
+    `DraftRefusal` has an `undrafted()` reading (eleven kinds: not a plane or cone, plane across the pull, plane
+    parallel to the neutral plane, hinge along the pull, angle too steep, axis not along the pull, neutral plane
+    past the apex, cone closes, not swept along the pull, wall folds, wall net) is left as it was and named by
+    `PickNotHonoured { NotDrafted { why } }`. Still refused: every face with no draft (the first face's refusal, as
+    main); a face with no draft that a drafted face meets across an edge not proved a crease
+    (`tangent_all_along` at `TANGENT_ANGLE`, only `NotTangent` passes; the face's loss would change the drafted
+    face's wall); caller errors (angle out of range, no material side, pull in the neutral plane, axis in the
+    neutral plane) and the after-build refusals (breaks through, misses wall); `Unsupported`. `draft_picks` gives
+    callers the same reading; `draft_surfaces` stays strict.
+  - `scx-local` `replace_faces`: none. Its only up-front per-face refusal past caller errors is
+    `ReplaceUnsupported::Procedural`, not built yet, so it stays refused.
+  - `scx-offset`: none of its own. Its collapse refusals are consumed by the routes after the build (row
+    `PF3131`); the rest are `Unsupported` or caller errors. Its `draft_faces` (blends follow) reads
+    `draft_picks` first and drafts the kept faces only, merging the warnings.
+- **Not a retry.** No face is tried, refused and dropped: each is classified once from its geometry and the draft
+  before anything is built, and the rest is built once.
+- **Pin.** ba1011fe0d's `offset::draft` refuses the cube's sides plus top `Unsupported("a drafted plane is not
+  parallel to the pull")`; docs/12 `draft-face-with-no-draft-refused`.
+- **Cost** (instructions:u, best of 3, one pinned core, op run less skip run; scx test profile, pin release probe;
+  one build host, one PMU). Cube 10, sides at 5 degrees about the floor, pulled up; "both" adds the top.
+
+  | case | main 474a3f4ef2 | branch | pin |
+  |---|---|---|---|
+  | scx-local sides | 2156862 | 2153819 | 763680792 |
+  | scx-local sides + top | 26987 (refused) | 2312166 (built, warns) | 509170 (refused) |
+  | scx-offset sides | 2256420 | 2277610 (+0.9%, the `draft_picks` pass) | as above |
+  | scx-offset sides + top | 93086 (refused) | 2437425 (built, warns) | as above |
+
+- **Tests.** `draft::a_face_with_no_draft_among_others_is_named_and_the_rest_drafted` (cube top, angle 0, cylinder
+  end, oblique neutral plane AngleTooSteep, every face with no draft refused),
+  `draft::a_face_with_no_draft_smooth_to_a_face_asked_is_refused` (stadium flat and round),
+  `sc_b24_draft::a_top_asked_with_a_side_is_named_and_the_side_drafted`.
+- retries: none. slow-downs: `// perf:` at `picked` (one tangency proof per edge between a face with no draft and a
+  drafted face, only when some face has none) and at scx-offset `draft_faces` (the asked faces' surfaces made once
+  more: one wall net fit per NURBS face, closed forms otherwise); with several faces every face's surface is made
+  before refusing, where main stopped at the first.

@@ -43,7 +43,10 @@ use crate::passed::passed_features;
 use crate::standing::{over_round, reached, refused, without};
 
 /// `body` with `faces` drafted by `angle` about their trace on `neutral` so that they pull free
-/// along `pull` ([`scx_local::draft_faces`]), the blends on them following (module docs).
+/// along `pull` ([`scx_local::draft_faces`]), the blends on them following (module docs). A
+/// face asked with no draft of its own is left out and named by a warning as
+/// [`scx_local::draft_faces`] names it ([`scx_local::draft_picks`], row `PF3130`), the blends
+/// following only the faces drafted.
 ///
 /// The work in the report is the draft's, plus the blends' removal and making again.
 ///
@@ -63,9 +66,17 @@ pub fn draft_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Drafted>, OffsetError> {
     let mark = cx.scratch.owed_mark();
-    drafted(body, faces, neutral, pull, angle, cx).map(|mut done| {
-        if let Some(warnings) = record_owed(&mut done.body, cx.scratch, mark) {
-            done.report.warnings.extend(warnings);
+    // The faces drafted, and a warning for each asked with no draft of its own, read once up
+    // front, so the blends follow the faces the draft moves (row `PF3130`).
+    // perf: the asked faces' new surfaces are made once more here than on main (one wall net
+    // fit per NURBS face asked; planes, cylinders and cones are closed forms).
+    let picks = scx_local::draft_picks(body, faces, neutral, pull, angle, cx)
+        .map_err(OffsetError::Local)?;
+    drafted(body, &picks.kept, neutral, pull, angle, cx).map(|mut done| {
+        let owed = record_owed(&mut done.body, cx.scratch, mark);
+        if owed.is_some() || !picks.warnings.is_empty() {
+            done.report.warnings.extend(owed.into_iter().flatten());
+            done.report.warnings.extend(picks.warnings);
             done.report.warnings.sort();
             done.report.warnings.dedup();
         }

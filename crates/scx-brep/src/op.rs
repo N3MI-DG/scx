@@ -1142,6 +1142,44 @@ pub enum NotHonoured {
         /// The vertex the setback is read at.
         vertex: VertexId,
     },
+    /// The pick (a face asked drafted) has no drafted surface under the draft asked, for
+    /// `why`, decided from the face and the draft alone before anything is built; no other
+    /// asked face meets it across an edge not proved a crease, so the rest is drafted as if
+    /// it had not been asked (row `PF3130`). Where another asked face meets it smoothly (one
+    /// wall), its loss would change that face's result, and the draft is refused instead.
+    NotDrafted {
+        /// Why the face has no drafted surface.
+        why: Undrafted,
+    },
+}
+
+/// Why a face asked drafted has no drafted surface ([`NotHonoured::NotDrafted`]); each is the
+/// draft's refusal of that face asked alone, of the same name (`scx_local::DraftRefusal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Undrafted {
+    /// Not a plane, cylinder, cone or swept NURBS face (a sphere or a torus).
+    NotPlaneOrCone,
+    /// The planar face does not hold the pull.
+    PlaneAcrossPull,
+    /// The planar face is parallel to the neutral plane, or its hinge is not proved.
+    PlaneParallelToNeutral,
+    /// The planar face's hinge lies along the pull.
+    HingeAlongPull,
+    /// The angle is steeper than the planar face's hinge allows.
+    AngleTooSteep,
+    /// The cylinder's or cone's axis is not along the pull.
+    AxisNotAlongPull,
+    /// The neutral plane meets the cone's axis at or past its apex.
+    NeutralPlanePastApex,
+    /// The drafted cone's half-angle reaches a quarter turn.
+    ConeCloses,
+    /// The NURBS face is not swept along the pull.
+    NotSweptAlongPull,
+    /// The swept face's drafted wall folds over its heights.
+    WallFolds,
+    /// The swept face's drafted wall has no net its shape allows.
+    WallNet,
 }
 
 /// How a feature thinner than the resolution left a result ([`Removed`]).
