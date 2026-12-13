@@ -108534,9 +108534,44 @@ none. Pin-shape: none. Solidcore bugs: none.
     `1.2e-10` of the true volume; Subtract thread-first still refuses. Each carries one `CurveShape`
     `Radius` (test 14) on the traced section's near-tangent end. That is a true turn, not a fit or
     parametrisation fault: the section is arc-length parametrised (speed `1.0000`, parameter length
-    `1.06980` against arc `1.06980`), so test 14's tolerance is `9.87e-5` either way, and the radius
+    `1.06980` against arc `1.06980`), so test 14's tolerance is `9.883e-5` (`1e-4` x the control box's diagonal `1.057322` / the
+    parameter length `1.069797`; lens-review-1's recomputation) either way, and the radius
     over arc length falls to `8.4e-5` to `8.7e-5` over the end's last `13 um`. Over that stretch the
     curve lies within `1e-13` to `3e-12` of both faces' surfaces. The rod is `1e-10` off tangency, and
     the section is hyperbola-like with a tight vertex. The test accepts exactly that one finding on the
     named edge for those three answers; any other finding, or a second one, still fails.
   - None removed.
+
+## PF3671/PF3705 fix round as built (12-13, lens-walk-2; lens-review-1 FIX)
+- **Rebased on main `ab10255b74`.** Main's PF3545 (`a3a88a581e`, `7c0915189e`) now builds all four answers of
+  `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record` Full clean, at the moved
+  rod's volume within `1e-9`, with the corner's sliver removed and warned. On the rebased branch that test is
+  main's, unchanged, and passes. So the PF3705 exception above (one `CurveShape` `Radius` accepted on three
+  answers, the `continue` on a refusal) is gone with the rebase: every answer must build, and Full must be
+  empty. That is stricter than lens-review-1's fix (assert the build where a turn is named). PF3705 (test 14
+  reading a true turn) is no longer reached by this test.
+- **The bound actually used** (lens-review-1 (1)). `scx-curve` `Curve::proved_near_by` (new) says how the proof
+  went: `NearBy::Ball` where a ball of `ends` cleared at least one piece, `NearBy::Radius` where none did.
+  `proved_near` is that, read as a `bool`, so its other callers are unchanged. `doubled::near` records
+  `reach.max(ends_bound)` only on `NearBy::Ball`; balls given but not read record `reach`. Before, any fold
+  of a section sharing an end with a NURBS keep recorded up to `ka` more than it proved.
+- **#779 TvcMountTrim17** goes refused -> built in all three ops, with `TrimShape` `Sharp` findings that are
+  `Sampled { owed: TrimShape }` (real end-snapped trim kinks within each edge's recorded `NurbsEdgeFoot`
+  tolerance). This is accepted by the coordinator's 12-13 ruling (rulings.md, "#779 refused->built with sampled
+  TrimShape findings"). PF3740 (S) owes the missing sampled warning: `report.warnings` is empty on all three.
+  PF3741 (P) owes the end-snapped short-piece trims.
+- **Tests.**
+  - `imprint::doubled::tests::a_lens_proved_without_its_end_balls_records_the_reach`: a section `A / 2` beside
+    a straight NURBS edge, given the end balls, records the reach `A`, not the sum `A + KA`.
+    `a_lens_whose_widest_place_is_its_ends_folds_by_the_triangle_bound` still records the sum, since there
+    the balls are read.
+  - `imprint::lens_tests::lenses_apart_marks_no_pair_on_opposite_sides_or_crossing` (lens-review-1's test gap).
+    It runs on a line, an arc and a NURBS edge. A section that passes round the edge's far end is not marked:
+    it is disjoint, with its ends on opposite sides. Nor is one that crosses the edge once, or one whose ends
+    stand on one side but whose middle dips across and back (the side test passes; the disjointness proof
+    fails). The section beside the edge on one side all along is marked.
+  - Removed: none. The rod test's PF3705 widening was not removed by this round; it is replaced by main's
+    stricter test through the rebase (see above).
+- **Census.** scx-boolean count files and the rod test: see the hand-back.
+- retries: none. slow-downs: none added; `proved_near_by` does the same work as `proved_near` (one flag set).
+  sampled: none new. pin-shape: none. solidcore bugs: none.

@@ -134,6 +134,17 @@ pub enum Overlap {
     Unproved(Run),
 }
 
+/// How [`Curve::proved_near_by`] proved a curve near another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NearBy {
+    /// Every piece was proved within the radius of the other curve; no ball was read.
+    Radius,
+    /// At least one piece was cleared by lying in one of the balls given, so the bound on how
+    /// far the curve lies from the other is the larger of the radius and whatever bound the
+    /// caller holds for the balls' points.
+    Ball,
+}
+
 /// The run of two curves ([`Overlap`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Run {
@@ -955,13 +966,36 @@ impl Curve {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, CurveError> {
+        Ok(self
+            .proved_near_by(interval, other, other_interval, radius, ends, budget, stop)?
+            .is_some())
+    }
+
+    /// [`Curve::proved_near`], saying how: [`NearBy::Ball`] where a ball of `ends` cleared at
+    /// least one piece, [`NearBy::Radius`] where none did (every piece within `radius` of
+    /// `other`); `None` where nothing is proved. A caller recording a bound records the
+    /// balls' only where they were read.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Curve::proved_near`].
+    pub fn proved_near_by(
+        &self,
+        interval: &Extent1d,
+        other: &Self,
+        other_interval: &Extent1d,
+        radius: f64,
+        ends: &[(Point3, f64)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<NearBy>, CurveError> {
         let (a, b) = (interval.min(), interval.max());
         let (lo, hi) = (other_interval.min(), other_interval.max());
         if !([a, b, lo, hi, radius].iter().all(|v| v.is_finite()) && radius >= 0.0) {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(mut cuts) = hull_breaks(self, a, b) else {
-            return Ok(false);
+            return Ok(None);
         };
         if cuts.len() == 1 {
             cuts.push(b);
@@ -983,14 +1017,15 @@ impl Curve {
             .map(|(&x, &y)| (x, y, DEPTH))
             .collect();
         let mut tried = 0_usize;
+        let mut by = NearBy::Radius;
         while let Some((x, y, depth)) = stack.pop() {
             stop.check()?;
             tried += 1;
             if tried > MAX_PIECES {
-                return Ok(false);
+                return Ok(None);
             }
             let Some(piece) = tube(self, x, y) else {
-                return Ok(false);
+                return Ok(None);
             };
             // in a ball: the tube's segment is no farther from the centre than its ends
             let in_ball = |&(centre, reach): &(Point3, f64)| {
@@ -999,13 +1034,14 @@ impl Curve {
                 (piece.rho + far) * (1.0 + gamma(1)) <= reach
             };
             if ends.iter().any(in_ball) {
+                by = NearBy::Ball;
                 continue;
             }
             let (Some((s, _)), Some((t, _))) = (
                 foot_on(other, other_interval, piece.a, budget, stop)?,
                 foot_on(other, other_interval, piece.b, budget, stop)?,
             ) else {
-                return Ok(false);
+                return Ok(None);
             };
             let against = |u: f64, v: f64| {
                 let tubes = tube(other, u, v).map(|facing| {
@@ -1024,7 +1060,7 @@ impl Curve {
             };
             let (low, high) = (s.min(t), s.max(t));
             let Some(mut bound) = against(low, high) else {
-                return Ok(false);
+                return Ok(None);
             };
             if closed && bound > radius {
                 // the other curve's piece round its seam
@@ -1039,12 +1075,12 @@ impl Curve {
             }
             let mid = 0.5 * (x + y);
             if depth == 0 || !(x < mid && mid < y) {
-                return Ok(false);
+                return Ok(None);
             }
             stack.push((mid, y, depth - 1));
             stack.push((x, mid, depth - 1));
         }
-        Ok(true)
+        Ok(Some(by))
     }
 
     /// Whether the two curves are proved to stay within `radius` of each other over their

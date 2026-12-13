@@ -23,6 +23,7 @@
 
 use scx_brep::{EdgeId, EdgeShape, VertexId};
 use scx_curve::circle_gap::distance_range;
+use scx_curve::proximity::NearBy;
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -272,8 +273,9 @@ impl Build<'_> {
 /// - a NURBS curve, whose control hull spans its whole bow: the certified nearness proof
 ///   [`Curve::proved_near`] (the pin's `curves_near`), which halves `other` until each
 ///   piece's tube lies within `reach` of `keep` or within one of the balls `ends`; the
-///   bound is then `reach`, or `ends_bound` where a ball was given (the caller's bound on
-///   how far a point of a ball lies from `keep`).
+///   bound is then `reach`, or the larger of `reach` and `ends_bound` where a ball cleared a
+///   piece ([`NearBy::Ball`]; `ends_bound` is the caller's bound on how far a point of a
+///   ball lies from `keep`). Balls given but not read leave the bound at `reach`.
 ///
 /// # Errors
 ///
@@ -300,13 +302,14 @@ fn near(
     if distance_range(keep, tk, o, u.as_vec()).is_some() {
         return Ok(apart(keep, tk, other, to).filter(|&d| d <= reach));
     }
-    let proved = other.proved_near(&to, keep, &tk, reach, ends, budget, stop)?;
-    let bound = if ends.is_empty() {
-        reach
-    } else {
-        reach.max(ends_bound)
-    };
-    Ok(proved.then_some(bound))
+    // The bound actually used: the balls' only where one cleared a piece (lens-review-1).
+    Ok(
+        match other.proved_near_by(&to, keep, &tk, reach, ends, budget, stop)? {
+            None => None,
+            Some(NearBy::Radius) => Some(reach),
+            Some(NearBy::Ball) => Some(reach.max(ends_bound)),
+        },
+    )
 }
 
 /// A bound on how far any point of `other` over `to` lies from `keep` over `tk`, two curves
@@ -391,9 +394,12 @@ mod tests {
 
     /// The shape of `TvcMountC`'s face 60 lens: a bowed NURBS edge from about `(0, 0)` to
     /// `(10, 0)`, its own ends `drop` below the vertices there, and a section joining the
-    /// same two vertices whose curve ends `A` above them (its gap: the farthest it stands
-    /// from the edge) and stands `A / 2` beside the edge between, plus `bulge` along its
-    /// inner net points. The edge's recorded accuracy is `KA`.
+    /// same two vertices whose curve ends `A` from them along the edge's end normals (its
+    /// gap: the farthest it stands from the edge) and stands `A / 2` beside the edge
+    /// between, plus `bulge` along its inner net points. The edge's recorded accuracy is
+    /// `KA`. With no drop the edge bows towards the section's ends, so near them the section
+    /// stands `A` off it to rounding (the osculating circle about the end), which no piece's
+    /// tube proves within the reach `A`: only the end balls hold that stretch, as on #779.
     const A: f64 = 4e-5;
     const KA: f64 = 1e-5;
 
@@ -406,11 +412,15 @@ mod tests {
             [10.0, -drop],
         ]);
         let inner = A / 2.0 + bulge;
+        // the edge's unit normal at its start, towards the section (mirrored at its end)
+        let (tx, ty): (f64, f64) = (10.0 / 3.0, m + drop);
+        let len = (tx * tx + ty * ty).sqrt();
+        let (nx, ny) = (-ty / len * A, tx / len * A);
         let other = bezier([
-            [0.0, A],
+            [nx, ny],
             [10.0 / 3.0, m + inner],
             [20.0 / 3.0, m + inner],
-            [10.0, A],
+            [10.0 - nx, ny],
         ]);
         (keep, other, Extent1d::new(0.0, 1.0).unwrap())
     }
@@ -443,6 +453,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(d, Some(sum));
+        // without the balls it does not fold: the triangle bound is what proves it
+        let d = near(
+            &keep,
+            t,
+            &other,
+            t,
+            A,
+            &[],
+            sum,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(d, None);
+    }
+
+    /// Balls given but not read leave the bound at the reach (lens-review-1): a section
+    /// `A / 2` beside a straight NURBS edge all along proves within the reach on its first
+    /// piece, so the triangle bound's sum, which would record up to `KA` more, is not taken.
+    #[test]
+    fn a_lens_proved_without_its_end_balls_records_the_reach() {
+        let keep = bezier([[0.0, 0.0], [10.0 / 3.0, 0.0], [20.0 / 3.0, 0.0], [10.0, 0.0]]);
+        let h = A / 2.0;
+        let other = bezier([[0.0, h], [10.0 / 3.0, h], [20.0 / 3.0, h], [10.0, h]]);
+        let t = Extent1d::new(0.0, 1.0).unwrap();
+        let (balls, sum) = balls(&keep);
+        let d = near(
+            &keep,
+            t,
+            &other,
+            t,
+            A,
+            &balls,
+            sum,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(d, Some(A));
     }
 
     /// A section whose middle stands past the reach is not folded, whatever the balls at its

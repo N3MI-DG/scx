@@ -257,3 +257,65 @@ fn a_lens_along_an_edge_is_walked_as_a_face_of_its_own() {
         }
     }
 }
+
+/// Whether [`Build::lenses_apart`] reads the edge of `kind` from `(0, 0)` to `(L, 0)` and the
+/// cubic section through `net` (`(0, 0)`'s end first) as a lens, both on the plane `z = 0`.
+fn read_as_lens(kind: Kind, net: [[f64; 2]; 4]) -> bool {
+    let doc = Document::default();
+    let (a, other) = (unit(doc), unit(doc));
+    let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
+    let v = |b: &mut Build<'_>, x: f64| {
+        b.draft
+            .add_vertex(VertexRecord::new(Point3::new(x, 0.0, 0.0)))
+            .unwrap()
+    };
+    let (p0, p1) = (v(&mut b, 0.0), v(&mut b, L));
+    let e = add(&mut b, edge_curve(kind, false), [p0, p1]);
+    let s = add(&mut b, bezier(net, false), [p0, p1]);
+    let mut halves: Vec<Half> = Vec::new();
+    for x in [e, s] {
+        for sense in [Sense::Forward, Sense::Reversed] {
+            halves.push(b.half(x, sense).unwrap());
+        }
+    }
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let normals = BTreeMap::from([(p0, up), (p1, up)]);
+    let zone = doc.resolution().zone().mm();
+    let got = b.lenses_apart(&halves, &normals, zone, &Stop::new()).unwrap();
+    let pair = if e < s { [e, s] } else { [s, e] };
+    assert!(got.iter().all(|x| *x == pair), "{kind:?}: {got:?}");
+    got.contains(&pair)
+}
+
+/// `lenses_apart` marks no pair whose ends stand on opposite sides, nor one whose curves
+/// cross (lens-review-1): a section that passes round the edge's far end (disjoint, its
+/// ends `G` above at the first vertex and `G` below at the second), one that crosses the edge
+/// once between those ends, and one whose ends both stand `G` above but whose middle dips
+/// across the edge and back (the side test passes; the disjointness proof fails). The
+/// section `G` beside the edge on one side all along is marked, so the test reads the rule.
+#[test]
+fn lenses_apart_marks_no_pair_on_opposite_sides_or_crossing() {
+    let g = 3.0 * Document::default().resolution().zone().mm();
+    for kind in [Kind::Line, Kind::Arc, Kind::Nurbs] {
+        let m = match kind {
+            Kind::Line => 0.0,
+            Kind::Arc | Kind::Nurbs => 4.0 * RISE / 3.0,
+        };
+        // [`section`]'s net on the upper side
+        let beside = [[0.0, g], [L / 3.0, m], [2.0 * L / 3.0, m + 2.0 * g], [L, g]];
+        assert!(
+            read_as_lens(kind, beside),
+            "{kind:?}: the section on one side all along is no lens"
+        );
+        let round_the_end = [[0.0, g], [2.0 * L, 2.0], [2.0 * L, -2.0], [L, -g]];
+        let across_once = [[0.0, g], [L / 3.0, m], [2.0 * L / 3.0, m], [L, -g]];
+        let dips_across = [[0.0, g], [L / 3.0, m - 0.05], [2.0 * L / 3.0, m - 0.05], [L, g]];
+        for (name, net) in [
+            ("round the end", round_the_end),
+            ("across once", across_once),
+            ("dips across", dips_across),
+        ] {
+            assert!(!read_as_lens(kind, net), "{kind:?} {name}: read as a lens");
+        }
+    }
+}
