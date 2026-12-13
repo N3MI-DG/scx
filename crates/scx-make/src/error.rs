@@ -190,7 +190,10 @@ pub enum Refusal {
     /// piece (the skinned sweep), `radius` is its radius of curvature, the profile square to
     /// the path reaching its centre of curvature. For a free-form span of a point path
     /// (`scx_paths::sweep_point_path`), `piece` is its segment and `radius` the least radius
-    /// of curvature met on it.
+    /// of curvature met on it. On a cornered path (module `sweep::cornered`), also an arc
+    /// turning more than half way next to a mitre whose lead, cut past the mitre, would take
+    /// points of the arc's own sweep that come back round its axis (`reach` within `radius`;
+    /// PF3571), where the cut cannot be kept short of the arc's far end.
     TightArc {
         /// The path piece.
         piece: usize,
