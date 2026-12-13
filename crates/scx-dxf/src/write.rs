@@ -153,18 +153,20 @@ pub enum WriteCause {
 }
 
 impl WriteCause {
-    /// What the caller does next: budgets `Exhausted`, a version without the entity
-    /// `Unsupported`, and the rest the caller's own input (`Refused`); a conversion refusal
-    /// keeps its own kind.
+    /// What the caller does next: budgets `Exhausted`, and the rest the caller's own input
+    /// (`Refused`), a version without the entity among them: no writer can put it in that
+    /// version, so the caller asks a later one or a polyline (row `PF3739`); a conversion
+    /// refusal keeps its own kind.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::Path(p) => p.kind(),
             Self::ApproxBudget | Self::OutputBudget => ErrorKind::Exhausted,
-            Self::NeedsVersion { .. } => ErrorKind::Unsupported,
-            Self::Join(_) | Self::AimTooFine | Self::Deviation { .. } | Self::Layer => {
-                ErrorKind::Refused
-            }
+            Self::NeedsVersion { .. }
+            | Self::Join(_)
+            | Self::AimTooFine
+            | Self::Deviation { .. }
+            | Self::Layer => ErrorKind::Refused,
         }
     }
 

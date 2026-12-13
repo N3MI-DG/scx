@@ -169,7 +169,7 @@ impl Caused for SplineCause {
             Self::Unbuilt(Unbuilt::Master) => "master",
             Self::Unbuilt(Unbuilt::Cutter) => "cutter",
             Self::TooLong { .. } => "too_long",
-            Self::Resize(_) => "resize",
+            Self::Resize(e) => e.name(),
             Self::NoBand => "no_band",
             Self::Chamfer(_) => "chamfer",
             Self::BoreTooWide { .. } => "bore_too_wide",

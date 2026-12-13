@@ -3709,11 +3709,14 @@ impl FitCause {
             | Self::Aim { .. }
             | Self::OffSurface { .. }
             | Self::Jumps { .. }
-            | Self::PoleTangent { .. }
             | Self::NotFinite => ErrorKind::Refused,
             // A curve whose angle no line is near (`PcurveFitError::WideBand`) is the fitter's
-            // limit, not a fault in the caller's topology (BO40a).
-            Self::ProceduralFace | Self::Missed | Self::WideBand => ErrorKind::Unsupported,
+            // limit, not a fault in the caller's topology (BO40a); so is a curve that leaves
+            // the axis along it, whose angle the fit takes no limit of
+            // (`PcurveFitError::PoleTangent`'s own kind, row `PF3739`).
+            Self::ProceduralFace | Self::Missed | Self::WideBand | Self::PoleTangent { .. } => {
+                ErrorKind::Unsupported
+            }
             Self::Fit(e) => e.kind(),
             Self::Defect { .. } => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,

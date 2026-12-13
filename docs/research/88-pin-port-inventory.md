@@ -104266,3 +104266,54 @@ Routing: `insert.rs` branches on `kind() == Unsupported` in `others_then_trimmed
 Tests: `tests/error_kinds.rs` checks every cause's kind, the plan/insert name and row pass-through, the rows, and that the plan's own names are unchanged. `law_turn` now expects `trace_size`. Gap: no geometric case hits `LeavesWedge { turns: true }` (test-gaps line).
 
 Census (re-blessed `fillets`, `fillets_bt`, `fillets_pin_tests`, `blend_replay`, `rig`): 64 rows changed. Each one changes only its name (`plan_trace trace_x` or `plan_read trace_x` to `trace_x`, and rig's `plan_trace` to the trace cause). No outcome, bucket or pin column moved: 0 built->refused, 0 refused->built. No corpus row reaches the three reclassified causes. Retries: none. Slow-downs: `wedge_turns` runs only on the `LeavesWedge` refusal path (two normal enclosures and one spine jet), and no corpus case reaches it. Sampled: none. Pin-shape: none.
+
+## PF3739 as built (12-13, error-kinds-2): PF3727's rule outside scx-blend
+
+The same rule as PF3727: **Refused** = the input cannot be built as asked (a correct, lasting
+answer; the user changes the input). **Unsupported** = scx lacks the route or the proof (a row
+should name it). Every public error enum's `kind()` outside scx-blend was audited against it.
+Display texts are unchanged; only `AxialError` gains a cause (with its own text).
+
+| crate | cause | old | new | why |
+|---|---|---|---|---|
+| scx-planar | `BridgeError::Refused` (no touching line, face below the root) | Unsupported | Refused | walls no bridge of the asked side or depth spans; `fit` names the nearest that builds |
+| scx-planar | `FillError::Refused` (every `FillFailure`) | Unsupported | Refused | a face of a size the channel cannot hold (crosses a wall, past half a circle, shallower than the widest arc, no toe circle); the pin classed these Unsupported |
+| scx-planar | `OffsetError::GeneralCurve` | Refused | Unsupported | an ellipse arc or cubic the region offset does not move yet, as `LoopOffsetError::Ellipse`, the planar Boolean's and scx-taper's own |
+| scx-offset | `OffsetError::TubeFolds` | Unsupported | Refused | past the edge's radius of curvature the tube folds (the pin's `OffsetFolds` kind, #13685); `largest` is the size that builds. `TubeNotCertified` stays Unsupported |
+| scx-surface | `TroughError::OnEdge` | Unsupported | Refused | a pick between the halves names neither, as `SideOnPlane` and `SideAmbiguous` |
+| scx-surface | `AxialError::ProceduralRevolution` (new, split from `NotRevolved`) | Refused | Unsupported | a procedural revolution has an axis; its meridian sections are not built. `NotRevolved` (NURBS, other procedurals) stays Refused |
+| scx-curve | `CubicError::Undecided` | Refused | Unsupported | a test the check could not decide: a proof gap |
+| scx-curve | `PropertyError::Horizon`, `Breaks` | Refused | Unsupported | the search cannot place the answer, or the range is past the breaks it takes: method limits |
+| scx-brep | `FitCause::PoleTangent` | Refused | Unsupported | a curve leaving the axis along it, whose angle the fit takes no limit of; as scx-surface's own `PcurveFitError::PoleTangent` |
+| scx-repair | `PatchCause::NotOneLoop` | Unsupported | Refused | picks that make several loops ask one patch of several holes. `NotALoop` stays (it also covers holes meeting at a vertex) |
+| scx-dxf | `WriteCause::NeedsVersion` | Unsupported | Refused | no writer puts the entity in the asked version; the caller asks a later version or a polyline |
+| scx-frames | `FramesError::NotStraight`, `Cope { NotStraight }`, `Cope { MeetsOther }` | Refused | Unsupported | trimming or coping a bent member is a route not built; a mate not proved clear of the tube's other pieces is a proof not made |
+
+Kept after the audit: `PairError::TooLarge`, `CageError`/`FormsError::TooLarge`, parameter-line and
+rim `TooLarge` (caps); `PlanarError::Pinched` (a valid region past the operation's reach);
+`HealCause::Pinch`, `SectionCause::NoNormal`, `PartError::Uncontained`, `UpToCause::RunsOnPast`/`Mixed`
+(routes); `SurfaceError::SelfIntersecting` (horn and spindle tori not built); `SectionError::NoWedge`
+(fading round and semicircle section not built); `PcurveFitError::PoleTangent`, `PcurveWriteError::CollapsedRun`
+(fitter and writer limits); `OffsetError::TangentEndOutside` (Unsupported, row PF2941: the pin builds it).
+Deferred: scx-surface `NetError::Joint`/`ContactNeedsExact`/`EndSliver` read as proof gaps but are
+Refused; they are blend-internal and scx-blend routes on their kind, so a change needs its own census.
+
+Names and rows: context frames name their cause, as `PlanError` since PF3727: `OffsetError::{Faces,
+Round, Reblend, Boolean, Ceiling}`, `OffsetFacesError::Face`, `OffsetSheetsError::Faces`,
+`SheetBlendError::{Blend, Net, Make, Boolean, Surface}`, `MeshError::Boolean`, the emboss's `Deform`
+and `Offset`, the point path's `Frames` and the shaft spline's `Resize`. Not passed through: boxed
+causes (`OffsetSheetsError::Stitch`, `MeshError::Make`; a const fn cannot read through the box), the
+teeth `PlanError` (no name), and defect frames. New `OffsetError::row()`: the ball's own row for
+`Round`/`Reblend`, PF2941 for `TangentEndOutside`.
+
+Routing: `FitCause::PoleTangent` now Unsupported changes three kind branches: scx-boolean's joined
+top (`exact_loops_kept`) keeps the piece edges instead of failing, and scx-boolean imprint and
+scx-deform report `Unsupported(Pcurve)` instead of a defect. `FramesError`, `AxialError`,
+`TroughError`, `CubicError`, `PropertyError`, `PatchCause`, `WriteCause` and the planar fill, bridge and
+offset have no caller that branches on kind. No count-file row names a changed cause or a renamed
+frame (checked by name over all twelve count files), so none was re-blessed.
+
+Tests: scx-offset `tests/error_kinds.rs` (TubeFolds, TubeNotCertified, the PF2941 row, Round/Reblend
+and Faces pass-through); kind asserts added in scx-surface `facing_trough` and `sc_b32_axis` (a
+procedural revolution), scx-repair `patch`, scx-frames `trim` and `cope`; scx-dxf `write` expects
+Refused. Retries: none. Slow-downs: none (a kind or name match only). Sampled: none. Pin-shape: none.

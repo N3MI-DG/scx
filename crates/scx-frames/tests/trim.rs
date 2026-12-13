@@ -291,10 +291,10 @@ fn a_refusal_names_the_target_it_is_about() {
         member: &bent,
         side: None,
     }];
-    assert_eq!(
-        trim(&rail, Moves::Nearer, &as_target, 0.0).unwrap_err(),
-        FramesError::NotStraight { target: Some(0) }
-    );
+    let e = trim(&rail, Moves::Nearer, &as_target, 0.0).unwrap_err();
+    assert_eq!(e, FramesError::NotStraight { target: Some(0) });
+    // a bent member's trim is a route not built yet (row PF3739)
+    assert_eq!(e.kind(), scx_num::error::ErrorKind::Unsupported);
 }
 
 #[test]

@@ -472,10 +472,10 @@ fn picks_that_are_not_one_open_loop_are_refused() {
     ));
     let two = bow_tie(&d);
     let all = open_edges(&two);
-    assert!(matches!(
-        cause(picked(&two, &all, Continuity::G0)),
-        PatchCause::NotOneLoop { .. }
-    ));
+    let several = cause(picked(&two, &all, Continuity::G0));
+    assert!(matches!(several, PatchCause::NotOneLoop { .. }));
+    // one patch asked of two holes: the caller's picks (row PF3739)
+    assert_eq!(several.kind(), scx_num::error::ErrorKind::Refused);
     // The box's top picked is patched back as patch_holes patches it.
     let p = picked(&b, &open, Continuity::G0).unwrap();
     assert_eq!(p.holes, run(&b, OnItemFailure::Stop).unwrap().holes);

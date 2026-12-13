@@ -637,4 +637,9 @@ fn copes_that_leave_nothing_or_reach_a_bend_are_refused() {
             cause: CopeError::NotStraight
         })
     );
+    // a cope on an arc is a route not built yet (row PF3739)
+    assert_eq!(
+        arc_end.map_err(|e| e.kind()),
+        Err(scx_num::error::ErrorKind::Unsupported)
+    );
 }

@@ -257,7 +257,7 @@ impl MeshError {
             Self::Unsupported(MeshCause::FoldedFace { .. }) => "folded_face",
             Self::Defect(MeshDefect::FitExceeded { .. }) => "fit_exceeded",
             Self::Defect(MeshDefect::SectionOffPlane) => "section_off_plane",
-            Self::Boolean(_) => "boolean",
+            Self::Boolean(e) => e.name(),
             Self::Unsupported(MeshCause::FaceKind { .. }) => "unsupported_face_kind",
             Self::Unsupported(MeshCause::EdgeKind { .. }) => "unsupported_edge_kind",
             Self::Unsupported(MeshCause::Unbounded { .. }) => "unbounded_face",
