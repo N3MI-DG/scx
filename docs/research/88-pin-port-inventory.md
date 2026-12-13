@@ -101189,6 +101189,69 @@ refused cases in the table. sampled: none. pin-shape: none. solidcore bugs: `cro
 - Cost (instructions:u, op only, best of 3, one core, debug test profile; main guard vs branch, same build): stepped tilted refused, main -> branch: step1.4 8e-6 185.456M -> 185.477M (+21k), 1.5e-5 308.180M -> 308.201M (+21k); step1.49 260.638M -> 260.662M (+24k), 360.325M -> 360.343M (+18k); step +3e-6 193.037M -> 193.058M (+21k), 332.862M -> 332.884M (+22k); step -3e-6 350.911M -> 350.932M (+21k), 280.555M -> 280.576M (+21k): all under 0.013% (the reading of one rim edge before its gap is skipped; asking the gap first cost +0.06-0.12%). Rod plain SEAMS[0] dx -1e-9 vs the first PF3546 tip: rt 8.6520G -> 8.6534G (+1.4M, +0.017%), tr 9.6294G -> 9.6357G (+6.3M, +0.065%), from `wall_ends` per rim edge asked. Pin (release probe, earlier figures): rt 6.15G, tr 3.50G; scx's rod cost relative to the pin is main's and unchanged here.
 - retries: none (the `unwrap_or(false)` on `wall_ends` is "not proved, refused", no second attempt). slow-downs: the rod figures above; refused cases +18k to +24k. sampled: none. pin-shape: none. solidcore bugs: none.
 
+## PF3599 (pole-seam-1) as built (12-06): two seams along the crossing circle are one edge
+
+- **Join.** Balls a hair past the resolution apart (1.1e-5, 1.6e-5) with both seams in the default
+  frame: each seam passes the crossing circle `d / 2` from the other, so stage 4 finds a lying piece
+  each (`a`'s seam on `b`'s ball, `b`'s on `a`'s), between the two pole joins (PF3559). Left apart,
+  the two pieces met nowhere and the faces could not be traced (`imprint_trace`). `pole_join::seams`
+  pairs an `a` lying piece and a `b` lying piece with the same ends, both ends points the pole
+  join made (elsewhere, e.g. cylinders touching along their seams, two lying seams stay two edges),
+  each an edge of the face the other lies on, proved within twice the coincidence reach over their spans
+  (`Curve::proved_together`), and sets each one's `along` to the other's edge: one edge, as the pin
+  keeps `a`'s seam (PF3560 shape, for edges).
+- **Pole turns.** On `b`'s ball the shared seam's ends sit `d / 2` and `d` off `b`'s pole, where
+  their angles round to ~1e-11 of a turn. scx-brep `pcurve::meets` read only `1e-12` of the period
+  as rounding, so a pass whose ends meet was taken as a sliver of a turn in one order and the loop
+  was written backwards. `turn_rounding` bounds the angle's rounding from the places themselves
+  (`gamma(8)` of the surface's size there, the place's own plus the reach of its tightest bend,
+  over its distance from the pole's axis); a pass within it meets and is decided by both closings'
+  signs (`decided_passes`), as the pin's loop closing decides its free pole turns.
+- **Census** (432 runs, 8 frames x 9 distances x U/I/S x both orders, against main): +14 built
+  Full-clean at the closed form (default frame U/I at 1.1e-5 and 1.6e-5, both orders: 8; mixed
+  frames 1:0:0/0:1:0 and 0:-1:0/1:0:0 U/S: 6); 0 built->refused, 0 clean->unclean, 0 wrong.
+  Default-frame S stays refused `ThinnerThanResolution` (the sliver between the joined seams: PF3647);
+  1:+-1:0 at 1.1e-5 moves from `imprint_trace` to `ThinWall` (PF3600); 2e-5 default frame refuses
+  `imprint_trace` as on main.
+- **Test.** `close_balls::balls_a_hair_apart_with_their_seams_together_join_the_seams`: U and I,
+  both orders, 1.1e-5 and 1.6e-5, Full-clean within 1e-8 of the lens.
+- **Cost** (op-only instructions:u, both orders summed): seams across the circle (0:1:0) 1.2e-5
+  U 14.32e9 -> 14.61e9, I 14.34e9 -> 14.60e9; 2e-5 U 14.31e9 -> 14.61e9, I 14.34e9 -> 14.60e9
+  (+2%: meeting passes now weighed by `decided_passes`; `seams` itself adds nothing measurable);
+  1e-3 unchanged (11.40e9, 19.80e9). Default frame 1.1e-5 U/I 0.03e9 (refused) -> 8.47e9/8.49e9
+  built. Pin (default frame, per order): 1.1e-5 U 0.53e9/0.40e9, I 1.16e9/0.40e9 (whole ball,
+  wrong); 1e-3 U 1.87e9/1.19e9, I 1.70e9/1.26e9.
+- retries: none. slow-downs: +2% at 1.2e-5/2e-5 (`// perf:` at `turn_rounding`). sampled: none.
+  pin-shape: none. solidcore bugs: `hair-apart-balls-whole-ball` (the pin's whole ball at 1.1e-5 and
+  1.6e-5).
+
+## PF3599 review fix (pole-seam-2) as built (12-06): only seam edges join
+
+- **Creases.** `pole_join::seams` took any edge of the face the other lying piece lies on. A crease,
+  with another face beyond it, passed too. Probe ("dball"): `a` = ball (0,0,5) r5 cut to `x >= 0`,
+  `b` = the same ball moved `d` along x cut to `x <= d`; each crease (the great circle through the
+  poles in the cut plane) lies on the other's sphere within `d^2 / 2R`, between the two pole joins,
+  proved together within twice the reach. At 1.1e-5, 1.6e-5 and 1.9e-5 the intersection built two
+  discs glued along one edge, the sphere's rim band lost (Full: FacesCross undecided); union and
+  subtraction built Full-clean with `a`'s crease as the edge of `b`'s plane, recorded `d` (a wide
+  record for a wrong edge, as the 12-13 PF3434 ruling rejects). Main refuses all 18 `imprint_trace`.
+- **Fix.** Each edge must be a seam of the face the other lies on: every fin of it on that face
+  (`bounds` in `seams`). All 18 dball runs are refused `imprint_trace` as on main. The pin was not
+  run on the dball shape.
+- **turn_rounding** doc: `gamma(8)` of the size is a rounding model, not a derived enclosure of a
+  pcurve's end placement; ends a pcurve fitted past the rounding do not meet and read as before.
+- **Test.** `close_balls::pole_join_creases_stay_apart`: intersection and subtraction, both orders,
+  1.1e-5 and 1.9e-5; each refused, or built Full-clean within 1e-8 of `pi (R^2 d - 7 d^3 / 12)` (and
+  the half ball less it) with no edge recorded past the resolution. It fails without the fix
+  (intersection undecided FacesCross).
+- **Census** (432 runs, as above), rebased tip against main b5af947153: unchanged from the first
+  round (identical outcomes and volumes): +14 built Full-clean, 0 built->refused, 0 clean->unclean;
+  main 232 clean / 36 dirty / 164 refused, branch 246 / 36 / 150. Ball seams are seams, so no ball
+  case moves with the fix.
+- **Cost.** The 18 dball runs (one test program, test profile, instructions:u on one P-core, best
+  of 3): main 605.545e6, branch 605.632e6 (+0.014%, refused as main).
+- retries: none. slow-downs: none (one fin scan per candidate pair; the crease pairs now skip
+  `proved_together`). sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF3545 as built (12-06, arc-join-1 and arc-join-2): a section's open end at a crossing read as the corner ends at the corner
 
 Follows "PF3455 as built (12-06, rod-seam-2)". Traced first (the turned frame `(0.3,-0.5,0.8)`, SEAMS[0],
