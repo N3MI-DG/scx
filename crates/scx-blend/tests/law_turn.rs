@@ -162,8 +162,8 @@ fn cross_section_laws_at_a_turn_mitre_where_their_side_rails_meet() {
     // larger than the balls' 9.8786, by the circles' lean over a ball's touch circle
     assert!(got > 9.878_564_574 && got < 9.95, "{got}");
     for (laws, name) in [
-        ([[0.0, 2.0], [1.0, 2.0]], "plan_trace"),
-        ([[0.0, 2.0], [2.0, 2.0]], "plan_trace"),
+        ([[0.0, 2.0], [1.0, 2.0]], "trace_size"),
+        ([[0.0, 2.0], [2.0, 2.0]], "trace_size"),
         ([[1.0, 2.0], [2.0, 3.0]], "blend_via_setback"),
     ] {
         let (_, out) = rounded(&laws, LawRound::CrossSection);
@@ -212,12 +212,12 @@ fn three_constant_laws_at_a_corner_are_the_radius_corner() {
 }
 
 /// A zero end beside two rounds of some width at the corner is refused by the law before
-/// any trace (`plan_trace`), as the pin refuses it (`NoCenterLineTraced`).
+/// any trace (`trace_size`, the law not positive), as the pin refuses it (`NoCenterLineTraced`).
 #[test]
 fn a_zero_end_beside_two_law_rounds_at_a_corner_is_refused_by_name() {
     let (_, out) = rounded(&[[0.0, 2.0], [1.0, 2.0], [1.0, 2.0]], LawRound::RollingBall);
     let err = out.unwrap_err();
-    assert_eq!(err.name(), "plan_trace", "{err:?}");
+    assert_eq!(err.name(), "trace_size", "{err:?}");
 }
 
 /// The volume three rolling-ball laws `laws` (along x, y and down z from the block's corner

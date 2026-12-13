@@ -103861,3 +103861,35 @@ pin-shape: none. solidcore bugs: none new.
   face feet on each face per plane pair's line with lying-hole crossings outside unions, and per
   union piece dropped across one; one set lookup per noted pair at the build. solidcore bugs:
   none new. pin-shape: none.
+
+## PF3727 as built (12-13, blend-kinds-1): scx-blend trace causes, kind by the input-or-route rule
+
+SolidCraft asked that refusals of the input read as `Refused` and only routes scx has not built
+read as `Unsupported`. Rule audited: **Refused** = the input cannot be built as asked (a correct,
+lasting answer; the user changes the input). **Unsupported** = scx lacks the route or the proof
+(the pin or another kernel would build it; a row should name it).
+
+Changes (scx-blend only; Display texts unchanged):
+
+| `TraceError` | old | new | why |
+|---|---|---|---|
+| `Osculating` | Unsupported | Refused | a cusp whose faces agree to second order has no sector to blend, like `Smooth` (already Refused); the pin's `sector_sides` refuses both (`EdgeFacesTangent`, InvalidInput) |
+| `KnifeEdge` | Unsupported | Refused | a wedge with no angle or non-finite or negative setbacks gives no first station; in a cusp only a radius round and an equal chamfer are defined (the pin's `other_sizes_stay_refused`) |
+| `LeavesWedge { turns: true }` (new field) | Unsupported | Refused | `(n1 x n2) . T` proved one sign at one end of the span and the other sign at the other end: the wedge turns over (convexity flips), so no held-setback chamfer follows it. Read only on the refusal path (`Tracer::wedge_turns`). The ends' normals are enclosed over the rail end padded by `RailSpan::deviation` |
+| `LeavesWedge { turns: false }` | Unsupported | Unsupported | the enclosure is too wide to settle the sign: a proof gap |
+
+Kept `Unsupported` after the audit, though the row named some as plainly geometric:
+- `RoundFades`: the pin's own `TraceFailure::RoundFades` is `Unsupported` ("not built yet"), and other kernels build a round that fades to a point.
+- `TangentEnd`: the pin runs the blend out where the faces turn tangent; that run-out is not built.
+- `AtSeam` (row BL45f), `RollOn` (BL47b), `CreaseOnClosed` (PF2115 past the zone): pieces not built.
+- `Folds`: a fold of the stations' planes is about parametrising by sections square to the spine (the centre-spine route takes over where it can); a ball's real fold is `BallFolds`, which is already Refused.
+- `Grazing`, `NoCrossing`, `Undecided`, `Procedural`, `JoinUncrossed`, `NoFoot`, `RegionUnproved`, `Station`, `Rail`, `Stalled`, `WedgeUnbounded`: these are certification or march gaps, not proofs that the input is wrong.
+- Everything else was already `Refused`.
+
+Names and rows: `PlanError::name()` gives the trace cause's own name for `Read` and `Trace` (`trace_*`; `plan_read` and `plan_trace` are gone), and `InsertError::Plan` passes it through. New `TraceError::row()` (AtSeam BL45f, RollOn BL47b, CreaseOnClosed past the zone PF2115, else None), `PlanError::row()` passes it through, and `InsertError::row()` takes it for `Plan`. The difftest labels in `t_fillets` and `t_blend_replay` no longer repeat the cause name. Count files were re-blessed for names only.
+
+Routing: `insert.rs` branches on `kind() == Unsupported` in `others_then_trimmed`, `flattened` and the end-face/setback wrapper. A reclassified cause in those passes now propagates instead of falling back. The re-blessed difftests are the check on this; see the census below.
+
+Tests: `tests/error_kinds.rs` checks every cause's kind, the plan/insert name and row pass-through, the rows, and that the plan's own names are unchanged. `law_turn` now expects `trace_size`. Gap: no geometric case hits `LeavesWedge { turns: true }` (test-gaps line).
+
+Census (re-blessed `fillets`, `fillets_bt`, `fillets_pin_tests`, `blend_replay`, `rig`): 64 rows changed. Each one changes only its name (`plan_trace trace_x` or `plan_read trace_x` to `trace_x`, and rig's `plan_trace` to the trace cause). No outcome, bucket or pin column moved: 0 built->refused, 0 refused->built. No corpus row reaches the three reclassified causes. Retries: none. Slow-downs: `wedge_turns` runs only on the `LeavesWedge` refusal path (two normal enclosures and one spine jet), and no corpus case reaches it. Sampled: none. Pin-shape: none.
