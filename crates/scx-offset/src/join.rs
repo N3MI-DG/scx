@@ -66,7 +66,7 @@ use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{LoopId, Region, Segment, SegmentRef, touching_pairs};
 use scx_ssi::SsiError;
-use scx_surface::Surface;
+use scx_surface::{SideMargins, Surface};
 
 use crate::error::{
     OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, WallContact,
@@ -609,6 +609,16 @@ fn extended(
 
 /// The replacement with every asked face on its offset's surface, NURBS faces on nets grown
 /// by their extension margins ([`meet_surface`]).
+///
+/// **A carried edge's gap** (row PF3232). Where a smooth edge between two faces, one at least
+/// on a net, is carried near-tangent ([`crate::stations::creases`]) and their offsets part
+/// across it, each offset ends at its own side short of the other, and the carried edge, their
+/// mean, runs in the gap between them, off both and outside their domains. Under the extended
+/// join the faces' continuations fill that gap, as they fill a parting at a met edge
+/// (`crate::margin`, "Where offsets part"): the sides of the two faces' boxes the edge lies on
+/// are grown by the gap's width ([`crate::stations::gaps`]), so the offsets meet at the carried
+/// edge. The gap is read from the source faces' moves alone, before any face is offset: decided
+/// up front from the geometry, each face made once.
 fn replaced_on_nets(
     body: &Brep,
     asks: &[(FaceId, Length)],
@@ -632,6 +642,28 @@ fn replaced_on_nets(
     .collect::<BTreeMap<FaceId, Meet>>();
     let ruled = continued_ruled(body, asks, &revolved, &distances, zone, budget, stop)
         .map_err(OffsetError::Faces)?;
+    // perf: one more pass of the carried edges' stations (the moves only, no offset read) over
+    // the edges between two moved faces one at least on a net (row PF3232).
+    let alongs: BTreeMap<FaceId, f64> = offsets_by(body, asks, stop, |_, along| Ok(along))
+        .map_err(OffsetError::Faces)?
+        .into_iter()
+        .map(|(f, _, along, _)| (f, along.mm()))
+        .collect();
+    let on_nets: BTreeSet<FaceId> = alongs
+        .iter()
+        .filter(|&(f, &along)| {
+            along != 0.0
+                && !revolved.contains_key(f)
+                && body
+                    .face(*f)
+                    .is_some_and(|face| matches!(face.surface(), Surface::Nurbs(_)))
+        })
+        .map(|(&f, _)| f)
+        .collect();
+    let room = gap_room(
+        body,
+        &crate::stations::gaps(body, &alongs, &on_nets, budget, stop)?,
+    );
     let made = offsets_by(body, asks, stop, |face, along| {
         match revolved.remove(&face.id()) {
             Some(meet) => Ok(meet),
@@ -640,7 +672,11 @@ fn replaced_on_nets(
                 along,
                 &distances,
                 (aim, proofs),
-                (zone, ruled),
+                (
+                    zone,
+                    ruled,
+                    room.get(&face.id()).copied().unwrap_or_default(),
+                ),
                 budget,
                 stop,
             ),
@@ -769,12 +805,14 @@ fn replaced_on_nets(
         &alongs,
         (&exacts, &closed),
         (&margins, &images),
+        &new,
         &given,
         aim,
         budget,
         stop,
     )?;
-    // the creases met at stations owe their proof; a near-tangent carry's record is proved
+    // the creases met at stations owe their proof; a near-tangent carry's record is
+    // measured at its stations (Sampled, `Owed::CreaseStations`), not proved
     let owed: Vec<EdgeId> = creases.keys().copied().collect();
     for (e, s) in creases {
         given.insert(e, s.curve);
@@ -802,6 +840,35 @@ fn replaced_on_nets(
         }
     }
     Ok(made)
+}
+
+/// The room a carried edge's gap asks past the sides of the faces beside it
+/// ([`replaced_on_nets`], row PF3232): for each edge of `gaps`, each of its two faces' sides
+/// its use lies on, grown by the gap's width so that each offset reaches across the gap to the
+/// other's end.
+fn gap_room(body: &Brep, gaps: &BTreeMap<EdgeId, f64>) -> BTreeMap<FaceId, SideMargins> {
+    let mut room: BTreeMap<FaceId, SideMargins> = BTreeMap::new();
+    for (&e, &gap) in gaps {
+        let Some(edge) = body.edge(e) else {
+            continue;
+        };
+        for u in edge.uses() {
+            let face = u.face();
+            let [a, b, c, d] = crate::margin::use_sides(face, e);
+            let r = room.entry(face.id()).or_default();
+            for (on, side) in [
+                (a, &mut r.u_min),
+                (b, &mut r.u_max),
+                (c, &mut r.v_min),
+                (d, &mut r.v_max),
+            ] {
+                if on {
+                    *side = side.max(gap);
+                }
+            }
+        }
+    }
+    room
 }
 
 /// A refusal that a change of topology may cause, offset again by winding number when the

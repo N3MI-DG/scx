@@ -35,6 +35,10 @@
 //!
 //! The trial body is the answer when no sign is negative and nothing nests, so the common
 //! case finishes once; otherwise the stitched draft is labelled again and finished.
+//!
+//! A result left as sheets is oriented too, without regions ([`Build::face_one_way`], row
+//! `PF3566`): each connected set of sheet faces labelled by the same parity, and the smaller
+//! set facing differently turned over, as the pin's stitch unifies a sheet's normals.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -42,8 +46,8 @@ use scx_algo::box_tree::BoxTree;
 use scx_bodyq::{BodyqError, BodyqUnsupported, PointClass, classify_point};
 use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
-    Brep, Changes, Document, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId, ShellId,
-    ShellRecord, VertexId,
+    Brep, Changes, Document, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId,
+    ReverseError, ShellId, ShellRecord, TransformError, VertexId,
 };
 use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
 use scx_num::budget::{Budget, Stop};
@@ -382,6 +386,136 @@ impl Build<'_> {
             at: Entity::Face(face),
             why: NestingPending::Touching,
         }))
+    }
+
+    /// The stitched sheets made to face one way (row `PF3566`), for a result left as sheets
+    /// ([`Want::Sheets`](crate::Want::Sheets), or [`Want::Closed`](crate::Want::Closed)
+    /// when the joins do not close it): the pin's stitch orients every body it sews
+    /// (`OrientTrimmedSurfaces` with `just_unify_normals` where lamina edges are left, in
+    /// `solidcore_ops::stitch::stitch_with`).
+    ///
+    /// Each connected set of sheet faces (across edges of two fins on two faces, both sheet
+    /// faces) is labelled by parity from its least face, as the pin's vote seeds the first
+    /// face it has not reached: two uses of an edge in opposite senses face one way, two in
+    /// one sense face apart. Then, as the pin, the smaller set of faces facing differently is
+    /// turned over ([`Draft::turn_over`], the pin's `SmFace::SwapUV`); on a tie, the faces
+    /// facing apart from the least face.
+    ///
+    /// A set the labelling cannot make face one way is left as it is: one with a
+    /// contradiction (a one-sided sheet, or a seam used twice in one sense) or an edge of more
+    /// than two fins. The pin there gathers both sides of a face, collects again within
+    /// 165 degrees across each edge, and refuses (`GatheredBothSides`) where that still
+    /// gathers both; scx keeps the stitched sheet, whose faces keep their own sides.
+    pub(crate) fn face_one_way(&mut self, doc: Document) -> Result<(), StitchError> {
+        let turn = self.facing_apart()?;
+        if turn.is_empty() {
+            return Ok(());
+        }
+        self.draft.turn_over(&doc, &turn).map_err(|e| match e {
+            ReverseError::Pcurve(
+                TransformError::Pcurve { face, .. }
+                | TransformError::PcurveKind { face, .. }
+                | TransformError::Surface { face, .. },
+            ) => {
+                let (operand, face) = self.name_face(face);
+                StitchError::Unsupported(StitchUnsupported::Turn { operand, face })
+            }
+            // Only sheet faces of edges of at most two fins are listed, on a draft whose
+            // edges all have their curves.
+            _ => lost(),
+        })
+    }
+
+    /// The faces [`Build::face_one_way`] turns over, ascending.
+    fn facing_apart(&self) -> Result<Vec<FaceId>, StitchError> {
+        let d = &self.draft;
+        let sheet = |sides: [ShellId; 2]| {
+            sides[0] == sides[1]
+                && d.shell(sides[0])
+                    .and_then(|s| d.region(s.record().region))
+                    .is_some_and(|r| !r.record().solid)
+        };
+        let faces: BTreeSet<FaceId> = d
+            .faces()
+            .filter(|f| sheet(f.record().sides))
+            .map(scx_brep::Face::id)
+            .collect();
+        // Whether each face faces apart from its set's least face.
+        let mut apart: BTreeMap<FaceId, bool> = BTreeMap::new();
+        let mut turn = Vec::new();
+        for &seed in &faces {
+            if apart.contains_key(&seed) {
+                continue;
+            }
+            apart.insert(seed, false);
+            let mut unit = vec![seed];
+            let mut queue = VecDeque::from([seed]);
+            let mut one_way = true;
+            while let Some(f) = queue.pop_front() {
+                let mine = apart.get(&f).copied().ok_or_else(lost)?;
+                let rec = d.face(f).ok_or_else(lost)?.record();
+                let mut edges: Vec<EdgeId> = rec
+                    .loops
+                    .iter()
+                    .flat_map(|l| &l.uses)
+                    .map(|u| u.edge)
+                    .collect();
+                edges.sort_unstable();
+                edges.dedup();
+                for e in edges {
+                    let edge = d.edge(e).ok_or_else(lost)?;
+                    if matches!(edge.shape(), Some(EdgeShape::Collapsed)) {
+                        continue;
+                    }
+                    let fins: Vec<_> = edge.fins().collect();
+                    let (a, b) = match fins.as_slice() {
+                        [a, b] => (a, b),
+                        [_] => continue,
+                        _ => {
+                            one_way = false;
+                            continue;
+                        }
+                    };
+                    // One sense: the two uses face apart.
+                    let flip = a.sense == b.sense;
+                    if a.face == b.face {
+                        one_way &= !flip;
+                        continue;
+                    }
+                    let other = if a.face == f { b.face } else { a.face };
+                    if !faces.contains(&other) {
+                        continue;
+                    }
+                    let want = mine ^ flip;
+                    if let Some(&has) = apart.get(&other) {
+                        one_way &= has == want;
+                    } else {
+                        apart.insert(other, want);
+                        unit.push(other);
+                        queue.push_back(other);
+                    }
+                }
+            }
+            if !one_way {
+                continue;
+            }
+            let mut against = Vec::new();
+            let mut with = Vec::new();
+            for f in unit {
+                if apart.get(&f).copied().ok_or_else(lost)? {
+                    against.push(f);
+                } else {
+                    with.push(f);
+                }
+            }
+            turn.extend(if against.len() > with.len() {
+                with
+            } else {
+                against
+            });
+        }
+        turn.sort_unstable();
+        Ok(turn)
     }
 
     /// The sheet and sheet edge a draft edge stands for (a piece names the edge it was

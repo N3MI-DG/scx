@@ -100042,6 +100042,195 @@ removed.
 
 retries: none. slow-downs: none (measured cases cheaper, or newly built). sampled: none. pin-shape: none.
 solidcore bugs: none (the pin refuses past the axis from 1e-7; scx builds, the removal warned and recorded).
+
+## PF3232 as built (12-12 to 12-13, crease-ssi-1 to crease-ssi-4): a carried edge's offsets meet across their gap
+
+SolidCraft's refit shell (PF3490, -0.8 under `Join::Extend`) carries 16 near-tangent smooth
+creases (`stations::smooth_image`, the mean of the two faces' moves). Where the moves part
+between an edge's ends, the two offsets leave a gap along it (6.8e-4 here); the carried edge
+ran in the gap, its pcurves outside their nets' domains, and Full left the 16 face pairs
+across the creases undecided (route B of the 12-12 ruling: make the faces truly meet).
+
+- **Gap.** `stations::gaps` reads each carried edge's gap from its moves (`parting_gap`: the
+  moves' difference along the face's into-direction, `into = natural normal x run`, the loop
+  convention; a unit test holds the sign: a box edge shelled outward parts by the distance,
+  inward overlaps). `join::gap_room` gives each face beside a gap that much room on the sides
+  holding the edge (`margin::use_sides`), and `meet_surface` grows its base by it.
+- **Natural, not Ruled.** Ruled growth that narrow (a tangent-only joint) made the net's refit
+  run past 20 minutes (crease-ssi-2). Over the gap's width `w` the two continuations differ
+  by about `k w^2 / 2`: on the case `w` 6.8e-4 on all 16 edges and the faces' curvature along
+  them at most 0.147, so up to 3.3e-7 (measured by crease-review-1 growing each face both ways; the first estimate k w^2 / 2 = 3.4e-8 was low), under the zone (1e-5) and the edges' records.
+- **Record.** The carried edge's record is its stations' measured distance off the two nets
+  the faces' offsets are fitted as (two more inversions a station), not the moves' half
+  difference plus the nets' aim (5e-6): 1.76e-6 and 2.71e-6 on the case's creases in Defer (Prove: 1.81e-6 and 4.86e-6; main recorded
+  7.65e-4 and 7.63e-4). Still `Basis::Sampled`, owing `Owed::CreaseStations` (Sample arm
+  only; a Prove arm needs an enclosure of `C(t)` against both nets between stations, which is
+  the check's band proof below, not cheap).
+- **Full stays undecided** (the 12-12 ruling, option a), as on main: the nets meet to
+  4.3e-7 along the edges and the edge lies within 1.8e-6 of both, but the band proof drops
+  the start runs of the floored tubes. With near-ideal input (use bounds 3.3e-6, a certified
+  image link 5.2e-6) edge 101's `band_of` reads Not at n 8/16/32 (site 4, no depth) and
+  Failing at n 64 to 512, its start run dropped (lo 0.094 at n 64, 0.055 at 128, 0.043 at
+  256, 0.035 at 512, of the run (0.125, 0.875)); the two nets coincide there to about 1e-12.
+  Filed as the check row PF3644.
+- **Costs** (instructions:u, op minus load (0.04e9), one pinned core, server test profile
+  with debug assertions on). Defer, best of 3: main 115.24e9, branch 187.66e9 (1.63x; of
+  the 72.4e9 added, 59.8e9 is the gaps pass and the faces beside a gap made again, 12.6e9 the
+  record's net inversions). Prove, best of 2: main 588.04e9, branch 1153.81e9 (1.96x; the
+  grown nets certified again). Wall: Defer 16.6 s, Prove 75.2 s (main Prove 58.8 s). Both
+  modes build the same 36 faces with the same Full verdict as main (16 undecided; unchecked
+  16 under Defer, 0 under Prove). The pin refuses the case after 333.5e9 (26.6 s, its
+  release probe). The slow-down is PF3643 (SD421).
+- retries: none. sampled: `stations::smooth_image` record, `Owed::CreaseStations`, Sample arm
+  (Prove arm pending). pin-shape: none. solidcore bugs: none (the pin refuses the case).
+## PF3617 (pole-seam-1) as built (12-06): the joined pole's record, and the pin's answers re-probed
+
+- **Record.** `imprint::Build::vertices` moves `a`'s vertex to the point joining it with `b`'s
+  (`pole_join`, PF3559). Each vertex stood within its own recorded accuracy of its place and moves
+  to the midpoint, so the record is now `max(gap, acc_a + |p_a - mid|, acc_b + |p_b - mid|)` (`b`'s
+  vertices are the point's `On::Vertex` entries). Before, the record kept the vertex's own accuracy
+  where that was at least the gap, without the move, and neither vertex's accuracy was carried.
+  No census case reaches it: ball poles carry no record.
+- **Test.** `close_balls::poles_joined_on_the_circle_record_their_own_accuracies_and_moves`: the
+  1.2e-5 pair with the poles recorded `Measured` 1e-6 (`a`) and 2e-6 (`b`). U, I and S in both
+  orders build Full-clean at the closed form, and each joined vertex records at least
+  `2e-6 + 6e-6`.
+- **Pin re-probed** (ba1011fe0d, release probe of `solidcore_ops::boolean`, one call per process,
+  default frame, both orders): at 1.2e-5 with A first, U, I and S are right and valid; with B
+  first, U is right, I is the whole ball and S fails `Status(1001)`. At 1.1e-5 all three are the
+  whole ball in both orders (S 523.6 where the truth is about 8.6e-4). docs/12
+  `hair-apart-balls-whole-ball` and the close_balls test comment said I wrong and S 1001 at 1.2e-5
+  without the order, and missed 1.1e-5; both corrected.
+- retries: none. slow-downs: none (the record reads the joined `b` vertices' records, only at a
+  moved vertex). sampled: none. pin-shape: none. solidcore bugs: `hair-apart-balls-whole-ball`
+  (corrected).
+## PF3099 as built (12-06, area-flat-axis-1): a flat past the axis gives the round shaft back
+
+SolidCraft's kernel test `deleting_a_flat_past_the_axis_gives_the_round_shaft` (shaft radius
+10, 40 high, less the box -3 <= x <= 11) was refused `GapDoesNotClose { NoMeet }`: the flat's
+cycle runs over the side, the top, the side again and the bottom, so the collapse fuses the
+side with itself (`fuse_pair`), and PF1247 had barred a self fuse whose new edges run past half
+a turn (a slot wall between two arcs of one cylinder, `flathead_screw_top_4/6`, which the pin
+refuses too). Past the axis the side must grow back more than half a turn, so the bar refused it.
+
+The pin's route: `delete_faces` -> `heal_selection` -> `Gap::new`, where a cylinder neighbour
+"wraps" (`wraps_loops`) when its loop meets the gap along two rulings one deleted plane
+borders, apart in the loop, every other edge of that loop lies on the two circles the rulings
+end on or is the face's own seam, and every vertex of the face lies between the circles'
+heights (a pocketed flat's end walls stand past them). Such a face closes round over the gap
+whatever its turn. Ported as `scx_local::delete::closes_round`: a self fuse past half a turn
+is taken where the face closes round, the circles being the fuse's new edges' curves
+(read by `scx_curve::circle_gap::same_circle`, the kernel's one test of one circle). The
+loops' topology is walked first and stops at the first edge that is not a gap edge, a circle
+or the seam, so a slot's side (its other wall's rulings) is turned away before any geometry
+is read. The pin's cone heal (`heal_extending_curved` -> `solidcore_ops::trim::
+remove_extending_neighbours`) builds the frustum's flats the same, so the test takes a cone
+face too: its gap edges are a plane's section of the cone (hyperbolas), so the gap edges'
+form is not asked of either surface (the pin asks its cylinder's to be rulings, which a plane
+parallel to the axis always cuts). A ring torus's flat is refused by the pin (planar
+neighbours required) and by scx (a ring cycle, not a fuse); not added.
+
+Truth: the round shaft, `pi 10^2 40` = 4000 pi, area 1000 pi, 3 faces, for flats at x = -3,
+-1, -5 and -9.99 (the pin builds all, 12566.370614 / 3141.592654 / 3 faces, through
+`delete_faces` on kernel-solidcore at the pin); the frustum r 10 -> 6 over 40,
+`pi 40 (100 + 60 + 36) / 3` = 8210.028801, area `pi (16 sqrt(1616) + 136)` = 2447.903988,
+3 faces, flats at x = 5 and -3 (pin: the same). The slot across the shaft's top (y from -1
+to 1, z from 30), its wall deleted, stays refused (pin: refused, planar neighbours required).
+
+Tests: un-ignored `sc_b21_delete::a_flat_past_the_axis_deleted_gives_the_round_shaft`; new
+`flats_further_past_the_axis_deleted_give_the_round_shaft` (x = -1, -5, -9.99),
+`a_flat_on_a_frustum_deleted_gives_the_round_frustum` (x = 5, which main built already, and
+x = -3), `a_slot_wall_across_a_shaft_stays_refused`. Removed: none. scx-local's whole test
+program and the difftest `defeature_replay`, `t_local` and `offset_replay` counts pass
+unchanged (no row moves; `flathead_screw_top_4/6` stay NoMeet).
+
+Cost (instructions:u, the op alone: the run less the run that skips the delete, best of 3,
+one pinned core; scx in the dev/test profile (opt 2, debug assertions on); the pin's
+kernel-solidcore `delete_faces` in release, its run less the load-only run, which includes
+meshing for the pick in both):
+
+| case | main | branch | pin |
+| --- | --- | --- | --- |
+| shaft flat x = -3 | refused NoMeet, 0.068M | built, 0.852M | built, 27.9M |
+| shaft flat x = -9.99 | refused NoMeet, 0.069M | built, 0.860M | built (not timed alone) |
+| shaft flat x = 8 | built, 0.8186M | built, 0.8193M (+0.09%, not reached) | built, 27.2M |
+| frustum flat x = -3 | refused, 0.074M | built, 2.035M | built, 9727M |
+| frustum flat x = 5 | built, 1.9928M | built, 1.9935M (not reached) | built, 5072M |
+| slot wall (refused) | refused, 0.0700M | refused, 0.0717M (+2.4%) | refused |
+
+retries: none (a decided topological and circle test before the fuse; no fallback).
+slow-downs: the refused slot wall +1,650 instructions (+2.4% of its 70K op), the topology
+walk of the side's loop before it refuses (`// perf:` at the call in `fuse_pair`); the fuse paths that built before do not reach the new test. sampled: none.
+pin-shape: none. solidcore bugs: none.
+## PF3566 + PF3086 as built (12-06, stitch-orient-1): stitched sheets face one way, thicken refuses faces facing apart
+
+Ruling (A) (rulings.md 12-12). The pin's `stitch_with` ends with `orient_trimmed_surfaces(.., just_unify_normals =
+lamina != 0)`: a sewn body with lamina edges has each connected set of faces voted one way, the seed (its first
+unmarked face) collecting its neighbours through `faceuse_collect_adjacent`; the faces whose collected use is the
+opposite one are turned when they are no more than the rest, else the rest are (`n_reverse > n_same`), so the
+larger set wins and a tie keeps the seed's side. scx: `scx_stitch::orient::Build::face_one_way`, run in `stitched`
+on every result left as sheets (`Want::Sheets`, and `Want::Closed` when it does not close; `gathered` unchanged,
+as the pin's gather): each connected set of sheet faces (sides alike, shell of no solid region) is labelled by
+parity from its least face (two fins of an edge in opposite senses face one way), and the smaller differing set
+is turned over (`Draft::turn_over`, the pin's SwapUV), a tie keeping the least face's side. The ruling's "agree
+with its lowest face" is the pin's tie; the larger set wins otherwise (parity with the pin, flagged to the
+coordinator). Left as they are, not ported: a set with a seam run one way, an edge of more than two fins, or
+labels that contradict (one-sided): the pin re-collects such a set with a 165-degree angle limit and refuses one
+gathered on both sides (`GatheredBothSides`). A turned face whose pcurve cannot follow is refused
+`StitchUnsupported::Turn { operand, face }` (new). `Draft::transform`'s exact carry gains a NURBS pcurve under a
+map that keeps or negates each coordinate (the turned NURBS face's `v -> -v`), which the law extension's sew
+needed (`a_law_extension_of_a_trimmed_curved_edge`: an ellipse edge's NURBS pcurve, `pcurve_of` has no closed
+form for it).
+
+PF3086: `scx_offset::thicken::one_way` (the pin's `record_check::faces_facing_apart`, which the app's thicken
+calls) refuses a sheet whose two faces run along a shared edge the same way, the first such edge in record order:
+`SheetWhy::FacingApart { faces }`; a seam run one way stays `NotOrientable`, pieces `Pieces`. Thicken no longer
+turns faces (the sigma map and `thick_section::revolved`'s sense map are gone): each face's natural normal is up.
+`crease_meet` now puts each hint's foot in the period of the face's uv box (`chart_parameters` near its middle):
+the plate creased into a torus has its torus face turned over by the stitch, and the inversion's foot lay a
+period off its box.
+
+Bar: the 9 offset tests build as before (offset_thicken bent flange, v bracket, open box; thicken_creases x2;
+thicken_past_bend x4; their stitched sheets turn 1 of 2-5 faces); `sc_b12::a_sheet_turned_in_part_is_not_thickened`
+refuses FacingApart for Out, In and Both, the unturned control builds. Tests:
+`scx-stitch/tests/orient.rs` `stitched_sheets_face_one_way_as_most_of_their_faces` (open box, none / one / two /
+four of five turned, Sheets and Closed) and `a_tie_faces_as_the_least_face_and_lone_sheets_keep_their_sides`;
+`scx-brep/tests/transform.rs` `a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven` (the remade use
+is now an on-chart pcurve; a NURBS line pcurve is carried exactly and stays certified).
+
+Census (a side-channel log of each orientation, not committed; scx-stitch, scx-offset, scx-surfacing,
+scx-repair, scx-sheetmetal, scx-rig, scx-paths, scx-step, scx-local, scx-make, scx-import-sc, scx-brep,
+scx-boolean, scx-blend, scx-cadir tests, 8860 run, and the full t_rig): 567 sewn results left as sheets, 49 of
+them with faces turned, in 29 tests: the 9 thicken tests above, 3 stitch tests, 11 law extensions
+(scx-surfacing: the extension sheet sewn to its source's face, 1 of 2 turned), STEP sheet imports (scx-step
+`tp_kernel` refused solids coming in as sheets of their faces, 4 tests, and `sc_b18_step` a part whose solid
+came in open: 1 of 2-4 faces each), and the sheet-metal fold sewn to its plate (`body_fold`). Every one passes
+with its volume, class and counts as before: only those faces' normals change. t_rig: 26 sheet results, 6
+with one face turned, every line as blessed (11 passed). One failure, `rod_into_thread::
+a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`, fails the same on main here (no
+stitch in it).
+
+Cost (instructions:u, one pinned core, best of 5, release; scx the stitch of the five open-box sheets less
+building them, the pin `sew` of the same five planar faces less building them, best of 3): no face turned, main
+1.770M, this 1.781M (+0.6%), pin 0.618M; face 2 turned, main 1.771M, this 1.786M (+0.8%, one face turned over),
+pin 0.563M. scx's sew on this case is 2.9-3.2x the pin's before and after; the slice adds under 1%. Thicken:
+the orient pass and the sense map are gone, one pass over the edges takes their place (not measured).
+
+retries: none (the pin's 165-degree re-collection is not ported: such sets are left as they are). slow-downs:
+the orientation pass, under 1% of the stitch on the open box. sampled: none. pin-shape: none (a parity labelling over the draft's adjacency, one turn call).
+solidcore bugs: none.
+
+Fix round (12-06, stitch-orient-2, after stitch-review-1): the NURBS arm of `Draft::transform`'s `mapped` rebuilt
+a pcurve with `NurbsCurve::new(points, weights)`, which recomputes the homogeneous points; for a rational curve
+made by `insert_knot`, `split` or `elevate` the stored `w P` are not `P * w` to the bit, so the image was off by up
+to ~2e-15 while the use kept its Certified record as carried exactly. New `scx_nurbs::NurbsCurve::reflected`
+(reverse.rs) negates chosen coordinates of both the points and the stored homogeneous points (`from_valid_parts`,
+infallible); `mapped` uses it, so the carry is exact. Tests: `reverse::tests::
+reflected_negates_a_rational_curve_bit_for_bit` (rational curves knot-inserted once and twice, split both sides,
+elevated; every stored part and 101 values per curve equal the negation, zero's sign aside) and the transform test
+now carries an elevated, knot-inserted rational line pcurve, checked part by part and by value (it fails with the
+old arm). retries: none. slow-downs: none measured (one copy pass as before, without the multiply). sampled: none.
+pin-shape: none. solidcore bugs: none.
 ## PF3096 + PF3097 as built (12-12, area-step-4096-1): long spline edges on a split lid
 
 SolidCraft's step_in cases of a block whose B-spline lid is split by a long spline edge

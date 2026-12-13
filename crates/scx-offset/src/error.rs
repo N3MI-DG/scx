@@ -430,6 +430,15 @@ pub enum SheetWhy {
         /// The edge.
         edge: EdgeId,
     },
+    /// Two neighbouring faces of the sheet face different ways: they run along the edge they
+    /// share the same way, so one's natural normal is on the other's back side.
+    /// [`crate::thicken`] grows a sheet one way and refuses it, naming the two faces (the
+    /// pin's `thicken` refusal through `record_check::faces_facing_apart`, row `PF3086`): no
+    /// one-way growth honours both faces' sides, and turning one silently would drop it.
+    FacingApart {
+        /// The two faces, the lower id first.
+        faces: [FaceId; 2],
+    },
     /// The faces meet at a sharp edge whose offsets do not meet in a line (two planes are
     /// built), or the edge is sharp in part of its length only.
     Crease {
