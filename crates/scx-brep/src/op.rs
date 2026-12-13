@@ -1364,6 +1364,32 @@ pub fn owing(sampled: Basis, r: Option<&Recorded>) -> Arc<Recorded> {
     })
 }
 
+/// Writes `new` over the record in `slot`, the record of an entity an operation keeps (an
+/// edge's or a vertex's accuracy, a use's bound), keeping any mark the old record carries (row
+/// PF3475): a Sampled debt, a Deferred proof or a sampled decision ([`Basis::owes`]) is never
+/// silently erased by a record measured or proved again. `new`'s accuracy is written with its
+/// basis joined to the old one's ([`Basis::join`]); where `new` is `None` (exact, or within the
+/// resolution) and the old record owes a proof, the old record stays. A slot that owes nothing
+/// takes `new` as it is.
+pub fn rewrite(slot: &mut Option<Arc<Recorded>>, new: Option<Arc<Recorded>>) {
+    let Some(old) = slot
+        .as_deref()
+        .filter(|o| o.basis.owes().is_some())
+        .copied()
+    else {
+        *slot = new;
+        return;
+    };
+    if let Some(n) = new {
+        let basis = n.basis.join(old.basis);
+        *slot = Some(if basis == n.basis {
+            n
+        } else {
+            Arc::new(Recorded { acc: n.acc, basis })
+        });
+    }
+}
+
 /// A proof an operation owes for a retry it took ([`Scratch::owe`]), one it deferred under
 /// [`Proofs::Defer`] where no record of the result would carry it ([`Cx::defer_at`]), or the
 /// mark of a site whose sampled arm ran ([`Cx::fork_decision`], [`Cx::fork_bound`]).

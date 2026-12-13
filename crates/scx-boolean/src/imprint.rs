@@ -628,7 +628,10 @@ impl Build<'_> {
                         // A NaN gap is recorded (refused), never left exact (PF1570).
                         if p.gap.is_nan() || bound > gamma(64) * size {
                             let bound = if p.gap.is_nan() { p.gap } else { bound };
-                            rec.accuracy = Some(measured(bound).ok_or_else(unbounded)?);
+                            scx_brep::op::rewrite(
+                                &mut rec.accuracy,
+                                Some(measured(bound).ok_or_else(unbounded)?),
+                            );
                         }
                     }
                     for on in on_b {
@@ -676,7 +679,10 @@ impl Build<'_> {
                     .ops
                     .coincidence(crate::geom::recorded(rec.accuracy.as_deref()), None);
                 if p.gap.is_nan() || p.gap > held {
-                    rec.accuracy = Some(measured(p.gap).ok_or_else(unbounded)?);
+                    scx_brep::op::rewrite(
+                        &mut rec.accuracy,
+                        Some(measured(p.gap).ok_or_else(unbounded)?),
+                    );
                 }
             }
             if !matches!(p.anchor, Some((Side::A, _))) {

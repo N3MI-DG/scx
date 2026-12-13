@@ -1594,48 +1594,163 @@ pub(super) fn march_spans<T, E>(
     march(super::march::Rule::sampled(lic)).map(|t| lic.unproved(t))
 }
 
-/// What the pin's span test reads of a marched span: the sampled arm of the decision site
-/// `DecisionSite::MarchCert` (row PF3302; the march's `Rule`). Over the span's samples
-/// `samples` (the curve's point and each pcurve's point, at the [`SPAN_SAMPLES`] inner points
-/// the pin's `test_span_accuracy` reads), the largest distance of the curve's point from each
-/// surface's point (`on`, the residual the Prove arm encloses), and the largest of the
-/// first-order distance to the intersection and the surface points' distance from each other
-/// (`dist`; the pin's measure alone where the normals are parallel). A reading, not a bound.
-/// `None` where a sample has no normal or a reading is not a number.
+/// What the pin's span test reads of a marched span, and what the span is recorded within: the
+/// sampled arm of the decision site `DecisionSite::MarchCert` (row PF3302; the march's `Rule`).
+///
+/// The test (`on`, `dist`) reads the [`SPAN_SAMPLES`] inner points the pin's
+/// `test_span_accuracy` reads (the curve's point and each pcurve's point): the largest distance
+/// of the curve's point from each surface's point (the residual the Prove arm encloses), and
+/// the largest of the first-order distance to the intersection and the surface points'
+/// distance from each other (the pin's measure alone where the normals are parallel).
+///
+/// The record (`bound`, row PF3824) reads the same three quantities at the span's two ends
+/// too, and adds to each the sag between the samples read from their own second differences: a quantity of
+/// second derivative at most `M` that is at most `m` at points `h` apart is at most
+/// `m + M h^2 / 8` between them, and `M h^2` is read as the largest
+/// `|q[i-1] - 2 q[i] + q[i+1]|` over the seven equally spaced points. The pin's test alone
+/// passes over what lies between its samples and at the span's ends: a rib cut's span
+/// peaking between two samples read 0.1% low, and one whose end node lay off the crossing
+/// read under half its peak (research 88, PF3824). Readings, not proofs: the record stays
+/// `Decided`. A node end's distance to the intersection (`NodeRec::err`) is a bound, not a
+/// reading, and is not taken: it would loosen the record past the approximation tolerance
+/// the cut is refused over, and change the body the pin's test builds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct SpanReading {
-    /// The largest distance of the curve from the first surface's point, then the second's.
+    /// The largest distance of the curve from the first surface's point, then the second's,
+    /// at the inner samples.
     pub(super) on: [f64; 2],
-    /// The largest distance of the curve from the intersection, as read.
+    /// The largest distance of the curve from the intersection at the inner samples, as read.
     pub(super) dist: f64,
+    /// What the span is recorded within: `on`, then `dist`, over the ends and inner samples
+    /// with the sag between them.
+    pub(super) bound: ([f64; 2], f64),
 }
 
-/// [`SpanReading`] of the samples `samples` on `surfaces`.
+/// The span's points read by [`span_reading`]: its two ends and the [`SPAN_SAMPLES`] inner
+/// points, equally spaced.
+pub(super) const SPAN_POINTS: usize = SPAN_SAMPLES as usize + 2;
+
+/// [`SpanReading`] of the span's points `points` (its start, the inner samples, its end, each
+/// the curve's point and each pcurve's point) on `surfaces`. `None` where an inner sample has no
+/// normal or a reading is not a number. An end with no normal (a pole) reads the pin's measure
+/// alone there.
 pub(super) fn span_reading(
-    samples: impl IntoIterator<Item = (Point3, [Point2; 2])>,
+    points: &[(Point3, [Point2; 2]); SPAN_POINTS],
     surfaces: [&Surface; 2],
 ) -> Option<SpanReading> {
-    let mut r = SpanReading {
-        on: [0.0; 2],
-        dist: 0.0,
-    };
-    for (p, uv) in samples {
-        let Parts { at, on, delta } = parts(p, uv, surfaces)?;
+    // each quantity (`on` from each surface, then `dist`) at each point
+    let mut q = [[0.0_f64; SPAN_POINTS]; 3];
+    for (i, &(p, uv)) in points.iter().enumerate() {
+        let end = i == 0 || i == SPAN_POINTS - 1;
+        let read = match parts(p, uv, surfaces) {
+            Some(r) => r,
+            // a pole at an end: the surface points alone (the pin's measure)
+            None if end => {
+                let [sa, sb] = [surfaces[0].point(uv[0]), surfaces[1].point(uv[1])];
+                Parts {
+                    at: [sa, sb],
+                    on: [sa.distance(p), sb.distance(p)],
+                    delta: None,
+                }
+            }
+            None => return None,
+        };
+        let Parts { at, on, delta } = read;
         let [sa, sb] = at;
+        let [oa, ob] = on;
         let apart = sa.distance(sb);
-        let dist = delta.unwrap_or_else(|| on[0].max(on[1])).max(apart);
-        if dist.is_nan() || delta.is_some_and(f64::is_nan) || on.iter().any(|o| o.is_nan()) {
+        let dist = delta.unwrap_or_else(|| oa.max(ob)).max(apart);
+        if dist.is_nan() || delta.is_some_and(f64::is_nan) || oa.is_nan() || ob.is_nan() {
             return None;
         }
-        r.on = [r.on[0].max(on[0]), r.on[1].max(on[1])];
-        r.dist = r.dist.max(dist);
+        for (col, v) in q.iter_mut().zip([oa, ob, dist]) {
+            if let Some(x) = col.get_mut(i) {
+                *x = v;
+            }
+        }
     }
-    Some(r)
+    let inner = |col: &[f64; SPAN_POINTS]| {
+        col.iter()
+            .skip(1)
+            .take(SPAN_POINTS - 2)
+            .fold(0.0_f64, |m, &x| m.max(x))
+    };
+    let record = |col: &[f64; SPAN_POINTS]| {
+        let most = col.iter().fold(0.0_f64, |m, &x| m.max(x));
+        let sag = col.windows(3).fold(0.0_f64, |m, w| match *w {
+            [a, b, c] => m.max((a - 2.0 * b + c).abs()),
+            _ => m,
+        });
+        most + sag / 8.0
+    };
+    let [qa, qb, qd] = &q;
+    Some(SpanReading {
+        on: [inner(qa), inner(qb)],
+        dist: inner(qd),
+        bound: ([record(qa), record(qb)], record(qd)),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Row PF3824: the record of a span ([`span_reading`]) covers what the pin's test passes
+    /// over. Two planes crossing along the x axis, the span's points standing off the first by
+    /// `h(t)`: a hump peaking between two inner samples is recorded within its peak though the
+    /// inner samples read under it, and a span leaving the crossing towards its end is recorded
+    /// within its end's distance though the inner samples read under it.
+    #[test]
+    fn a_span_record_covers_a_peak_between_its_samples_and_its_ends() {
+        use scx_num::frame::Frame;
+        use scx_surface::Plane;
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let floor = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), x).unwrap(),
+        ));
+        // (u, v) on the wall is (u, 0, -v)
+        let wall = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::new(0.0, 1.0, 0.0), x).unwrap(),
+        ));
+        let read = |h: &dyn Fn(f64) -> f64| {
+            let points: [(Point3, [Point2; 2]); SPAN_POINTS] = std::array::from_fn(|i| {
+                let t = i as f64 / (SPAN_POINTS - 1) as f64;
+                let z = h(t);
+                (
+                    Point3::new(t, 0.0, z),
+                    [Point2::new(t, 0.0), Point2::new(t, -z)],
+                )
+            });
+            span_reading(&points, [&floor, &wall]).unwrap()
+        };
+        let peak = 1e-5;
+        // a parabola peaking at t = 7/12, between the samples at 3/6 and 4/6
+        let hump = |t: f64| {
+            let x = (t - 7.0 / 12.0) / 0.6;
+            peak * (1.0 - x * x)
+        };
+        let r = read(&hump);
+        assert!(
+            r.dist < peak && r.on[0] < peak,
+            "the inner samples read under the peak"
+        );
+        let slack = 1e-12 * peak;
+        assert!(r.bound.1 + slack >= peak, "{} under {peak}", r.bound.1);
+        assert!(
+            r.bound.0[0] + slack >= peak,
+            "{} under {peak}",
+            r.bound.0[0]
+        );
+        assert!(r.bound.0[1] <= slack, "the points lie on the wall");
+        // rising to the span's end
+        let rise = |t: f64| peak * t;
+        let r = read(&rise);
+        assert!(r.dist < peak);
+        assert!(r.bound.1 + slack >= peak, "{} under {peak}", r.bound.1);
+        // on the crossing: nothing to record
+        let r = read(&|_| 0.0);
+        assert!(r.bound.1 <= slack && r.dist <= slack);
+    }
 
     /// A span folds where an end derivative does not run along its chord: the rot-frame
     /// hook of `rod_into_thread`'s turned rod (the first span of a section leaving the touch,

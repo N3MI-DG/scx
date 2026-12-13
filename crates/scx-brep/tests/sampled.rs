@@ -458,3 +458,68 @@ fn a_decided_mark_is_kept_by_later_notes() {
     let t = t.finish(&d).unwrap().0;
     assert_eq!(t.edge(e).unwrap().accuracy().unwrap().basis, DECIDED);
 }
+
+/// Row PF3475: `op::rewrite` writes a new record over a kept entity's without erasing a mark:
+/// the new accuracy with the bases joined (Decided over Sampled over Deferred), the old record
+/// kept where the new one is `None`, and the new one as it is where the old owes nothing.
+#[test]
+fn a_rewritten_record_keeps_its_mark() {
+    use scx_brep::op::rewrite;
+    let measured = |mm: f64| {
+        Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
+            basis: Basis::Measured,
+        })
+    };
+    for mark in [DECIDED, DEFERRED, RIB] {
+        let mut slot = Some(rec(mark));
+        rewrite(&mut slot, Some(measured(5.0e-6)));
+        let r = slot.unwrap();
+        assert_eq!((r.acc.length().mm(), r.basis), (5.0e-6, mark), "{mark:?}");
+        let mut slot = Some(rec(mark));
+        rewrite(&mut slot, None);
+        assert_eq!(slot.map(|r| r.basis), Some(mark), "{mark:?}");
+    }
+    // a Sampled note over a decision stays a decision; over a deferral it is Sampled
+    let rib = Some(rec(RIB));
+    for (old, want) in [(DECIDED, DECIDED), (DEFERRED, RIB)] {
+        let mut slot = Some(rec(old));
+        rewrite(&mut slot, rib.clone());
+        assert_eq!(slot.map(|r| r.basis), Some(want));
+    }
+    for old in [None, Some(measured(1.0e-6))] {
+        let mut slot = old;
+        rewrite(&mut slot, Some(measured(5.0e-6)));
+        assert_eq!(
+            slot.as_deref().map(|r| (r.acc.length().mm(), r.basis)),
+            Some((5.0e-6, Basis::Measured))
+        );
+        rewrite(&mut slot, None);
+        assert!(slot.is_none(), "an unmarked record is cleared");
+    }
+}
+
+/// Row PF3475: a merge carries the absorbed entity's mark onto the survivor
+/// (`Draft::merge_vertex`, `Draft::merge_edge`), joined into its record, so a stitch, a delete
+/// or a blend that merges two vertices or edges never erases one.
+#[test]
+fn a_merge_keeps_the_absorbed_mark() {
+    use scx_brep::op::owing;
+    let b = built();
+    let mut vs = b.vertices().map(scx_brep::Vertex::id);
+    let (v0, v1) = (vs.next().unwrap(), vs.next().unwrap());
+    let mut es = b.edges().map(scx_brep::Edge::id);
+    let (e0, e1) = (es.next().unwrap(), es.next().unwrap());
+    let mut d = b.edit();
+    let r = d.vertex_mut(v0).unwrap();
+    r.accuracy = Some(owing(DECIDED, r.accuracy.as_deref()));
+    let g = d.edge_mut(e0).unwrap();
+    g.accuracy = Some(owing(DECIDED, g.accuracy.as_deref()));
+    let g = d.edge_mut(e1).unwrap();
+    g.accuracy = Some(rec(RIB));
+    d.merge_vertex(v0, v1).unwrap();
+    d.merge_edge(e0, e1).unwrap();
+    let basis = |r: Option<&Recorded>| r.map(|r| r.basis);
+    assert_eq!(basis(d.vertex(v1).unwrap().accuracy()), Some(DECIDED));
+    assert_eq!(basis(d.edge(e1).unwrap().accuracy()), Some(DECIDED));
+}

@@ -3317,8 +3317,11 @@ impl Found {
         for mut b in t.branches {
             let contact = b.contact();
             let c = &b.certificate;
-            let loose = c.curve.to_surfaces() > tol
-                || c.on_surface
+            // judged by what the pin's span test read where the sampled arm took the spans,
+            // unless the recorded bounds pass the zone (ruling 12-13 (A), row PF3824)
+            let (to, on) = c.judged(res.zone());
+            let loose = to > tol
+                || on
                     .iter()
                     .any(|o| matches!(o, OnSurface::Within(w) if *w > tol));
             // A speck (every control point within `tol` of its first, PF2728) whose pcurves

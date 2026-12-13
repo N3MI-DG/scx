@@ -375,13 +375,16 @@ fn write(d: &mut Draft, body: &Brep, s: &Snapped) -> Result<Option<Raise>, ()> {
             before,
             after: rec.acc,
         });
-        g.accuracy = Some(rec);
+        scx_brep::op::rewrite(&mut g.accuracy, Some(rec));
     } else if s.need < before.length().mm() {
-        g.accuracy = if s.need > zone.mm() {
-            Some(measured(s.need).ok_or(())?)
-        } else {
-            None
-        };
+        scx_brep::op::rewrite(
+            &mut g.accuracy,
+            if s.need > zone.mm() {
+                Some(measured(s.need).ok_or(())?)
+            } else {
+                None
+            },
+        );
     }
     for (f, sense, pc, bound) in &s.pcurves {
         let (edge, interval) = (s.edge, s.interval);
