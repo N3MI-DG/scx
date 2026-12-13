@@ -137,6 +137,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`dimple-near-pole-mesh-fold`](#dimple-near-pole-mesh-fold): a ball dimpled a hair from its cutter's pole meshes with a triangle folded over at the pole, or not at all.
 - [`grid-thinned-chord-not-held`](#grid-thinned-chord-not-held): a face whose lattice passes 150 000 points is thinned to that and meshed, with the chord no longer held.
 - [`loft-display-mesh-misses-chord-and-angle`](#loft-display-mesh-misses-chord-and-angle): a fuselage loft meshed at chord 0.1 has triangles up to 0.109 off the face, and the display angle of 20 deg is missed by a triangle whose corner normals turn 84 deg.
+- [`ball-strip-meshed-onto-box-corner`](#ball-strip-meshed-onto-box-corner): a ball nicked by a box's corner edge meshes the ball's thin strip over the edge as the edge itself, so one segment is a side of four triangles.
 
 **Curves and surfaces**
 
@@ -1447,6 +1448,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (`ba1011fe0d`): at chord 0.1, 24 302 triangles; the worst lies 0.1094 off the face and 17 lie past 0.1. At chord 0.0625, 33 184 triangles; the worst lies 0.0879 off and 8 lie past 0.0625. With the display angle the counts are 24 800 and 33 192 and the worst deviations the same; one triangle's corner normals turn 83.9 deg (the face's facet leans 71.8 deg from the surface there, where the skin bends at under 1 mm radius). Its sizing (`mesher::size`, `mesher::uv::divide`) and its triangle check (`mesher::sag`) read the sag at a few sample points, so nothing holds it between them.
 - scx: every triangle is held to the chord by its proved bound (worst bound 0.09997 at chord 0.1, 0.0625 at 0.0625); the deviation measured the same way is at most 0.084 and 0.053. scx gives more triangles for it (PF2872 compares the counts).
 - Evidence: a pin probe of `solidcore_tess::plan` that writes the mesh and the skin surface, read back by an scx probe that measures each triangle as above; research 88, "PF2872 slice 1 as built". Row PF2872.
+- Seen: pin `ba1011fe0d`.
+
+### `ball-strip-meshed-onto-box-corner`
+
+**A ball nicked by a box's corner edge meshes the ball's thin strip over the edge as the edge itself, so one segment of the display mesh is a side of four triangles.**
+
+- Input: SolidCraft's case of row PF3640: the ball of centre (14.938670915913058, 13.171055926570212, 22.792862182703146), radius 9.104281534836868, less the box from (10.966927336824401, 5.007326404301019, 0) to (13.966927336824401, 8.007326404301019, 23.864512514165163) (6 faces). The box's vertical corner edge lies 0.03 mm inside the ball from z 22.11 to 23.48, so the ball's face runs over it as a strip that deep. Meshed by chord alone at a hundredth of the vertices' box diagonal (0.2035) and at 0.05 to 0.5.
+- Truth: the ball's strip and the two box walls meet only along the edge's two ends' arcs and the edge, so in a closed mesh of the body each segment is a side of exactly two triangles. The ball's chord between the edge's two ends sags 0.026 from the ball (1.37 long, radius 9.1), so it is within every chord above, but it lies on the edge's segment: a mesh taking it has that segment on four triangles, the body touching itself there.
+- solidcore (`ba1011fe0d`, `solidcore_tess::plan` then `TessPlan::evaluate`, sides welded by exact position): at every chord from 0.05 to 0.5 one side, (10.9669, 5.0073, 22.1097) to (10.9669, 5.0073, 23.4760), is on four triangles (the two walls' and two of the ball's); every other side is on two. No error, no face named.
+- scx: the ball's face splits that chord at its middle on the ball, so the segment is on the two walls' triangles alone (row PF3640, `scx-boolean sphere_box_meshes`). Before, scx refused the display plan, `Crack` on the edge.
+- Evidence: a pin probe counting each side's triangles in the evaluated mesh; scx-tess `cracks`' census of the same mesh; research 88, "PF3640 (crack-tess-1) as built".
 - Seen: pin `ba1011fe0d`.
 
 ## Curves and surfaces
@@ -3343,7 +3355,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the swept point set and the corners' outer wedges, in closed form the segment grown by `w` less the segment shrunk by `w`: 37.413171 (300 degrees, `w = 1`), 74.799338 (`w = 2`), 35.496137 (240 degrees, `w = 1`); 10.230836 for `[-1, -0.3]` at 300 degrees (an independent polygon union).
 - solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `sweep`, release): 37.412621, 74.770175, 35.487449 and 10.222291; the holed bar 1 at 300 degrees 32.439448 against 32.449393. `cornered` cuts each run with `mitre_cutter`'s box past each mitre plane; next to an arc the box also takes a part of the run's own piece on the corner's inner side, which no other run holds.
 - scx: builds the truth (every case above but the holed bar: exact, Full clean): each run is cut by its leads' parts past the mitre planes alone (`sweep::cornered`, `Section::lead_cutter`). Where those cutters would take a part of the sweep, a mitre inside a run would leave swept points out, or the section is holed, scx keeps the pin's boxes (and its answer, short for the holed bar), decided before any run is swept.
-- Evidence: research 88, "PF3572 (sweep-seg-1) as built".
+- An arc of more than a half turn comes back round its axis into its own lead's strip, beyond the plane through the axis and its far end; the box takes that part of its sweep too (PF3571): the bar `w = 2.5` at 300 degrees 92.483867 against the closed form 93.450651, `R[-3, 3]` 106.72668 against 111.967979, Holed3 94.26753 against 98.810433 (pin). scx keeps each lead's cutter short of that plane where the arc sweeps all the lead holds beyond it (exact at `w = 2.5`), and refuses `TightArc` where a cutter or box would still take the arc's sweep (holed sections); at reach 3 the short cutters' subtract does not finish and is refused.
+- Evidence: research 88, "PF3572 (sweep-seg-1) as built" and "PF3571 (sweep-seg-2) as built".
 - Seen: pin ba1011fe0d.
 
 ### `stitch-own-cut-left-as-slit`
