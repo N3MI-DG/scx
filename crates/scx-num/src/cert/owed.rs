@@ -138,4 +138,5 @@ owed_kinds! {
     FitFoot = 208, "fit_foot", "solidcore::surface::surface::p4::Surface::global_point_solve", decision;
     SampledTrace = 199, "sampled_trace", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
     PointClass = 204, "point_class", "solidcore::query::brep::BrepQuery::point_3d_classify", decision;
+    BandSectionSolve = 203, "band_section_solve", "solidcore::blend::fillet_executive::session::ball_regular::ball_section_at", decision;
 }

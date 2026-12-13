@@ -42,6 +42,7 @@ use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
 
 mod ball_regular;
+pub(crate) use ball_regular::section_at;
 mod centre;
 mod joined_run;
 mod neighbour;
@@ -2043,7 +2044,7 @@ trait Reach {
     const UNPROVED: bool = false;
     /// The answer at the first station read without its proof ([`Self::UNPROVED`]), before
     /// its feet are told against the faces.
-    fn solved_near(_faces: [FaceId; 2], _near: FeetNear) -> Option<Self::Out> {
+    fn solved_near(_faces: [FaceId; 2], _near: FeetNear, _blend: &Blend) -> Option<Self::Out> {
         None
     }
 }
@@ -2127,9 +2128,44 @@ impl Reach for SectionAt {
     fn still() -> Option<Option<SectionNear>> {
         Some(None)
     }
-    fn solved_near(faces: [FaceId; 2], near: FeetNear) -> Option<Option<SectionNear>> {
+    fn solved_near(faces: [FaceId; 2], near: FeetNear, _: &Blend) -> Option<Option<SectionNear>> {
         Some(Some(SectionNear { faces, near }))
     }
+}
+
+/// [`SectionAt`] with the blend the section was solved on: the sampled arm of the band-cut
+/// check's sections (row `PF3746`), which solves every station of the edge on that one blend
+/// as the pin's solver does, and so finds it where [`SectionAt`] finds a section.
+struct BlendAt;
+
+impl Reach for BlendAt {
+    type Out = Option<BlendNear>;
+    const SOLVED: bool = true;
+    const UNPROVED: bool = true;
+    fn ran(_: Run) -> Option<BlendNear> {
+        None
+    }
+    fn first_on() -> Option<Option<BlendNear>> {
+        None
+    }
+    fn still() -> Option<Option<BlendNear>> {
+        Some(None)
+    }
+    fn solved_near(faces: [FaceId; 2], near: FeetNear, blend: &Blend) -> Option<Option<BlendNear>> {
+        Some(Some(BlendNear {
+            section: SectionNear { faces, near },
+            blend: blend.clone(),
+        }))
+    }
+}
+
+/// A section read without its proof ([`BlendAt`]) with the blend it was solved on.
+#[derive(Debug, Clone)]
+pub(crate) struct BlendNear {
+    /// The section.
+    pub(crate) section: SectionNear,
+    /// The blend it was solved on: its supports, spine and size.
+    pub(crate) blend: Blend,
 }
 
 /// The ball's section at one station read without its proof ([`SectionAt`]): its feet on
@@ -2760,6 +2796,36 @@ pub(crate) fn sections_along(
         stop,
     };
     ask.read::<SectionAt, _>(at, budget, each)
+}
+
+/// [`sections_along`]'s sections with the blend each was solved on ([`BlendAt`]): for the
+/// band-cut check's sampled arm, which builds its edge's blend from one of them (row
+/// `PF3746`).
+#[allow(clippy::too_many_arguments)] // `contacts_along`'s
+pub(crate) fn blends_along(
+    body: &Brep,
+    edges: &[EdgeId],
+    e: EdgeId,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    at: &[Option<f64>],
+    budget: &mut Budget,
+    stop: &Stop,
+    rims: &closed::Rims<'_>,
+    each: impl FnMut(At<BlendNear>) -> bool,
+) -> Result<Option<Owed>, TraceError> {
+    let ask = Along {
+        body,
+        edges,
+        e,
+        size,
+        section,
+        tolerance,
+        rims,
+        stop,
+    };
+    ask.read::<BlendAt, _>(at, budget, each)
 }
 
 /// The reads of [`contacts_along`] and [`sections_along`]: edge `e` as a link of the chain
@@ -4441,7 +4507,7 @@ fn run<R: Reach>(
     let unproved = R::UNPROVED.then(|| {
         let near = first_near(&tracer, &reading, tm, seeds, own_nears, &size, budget, stop)?;
         first_reads(&tracer, &reading, tm, &near, budget, stop)?;
-        R::solved_near(reading.faces, near).ok_or(TraceError::Station {
+        R::solved_near(reading.faces, near, &tracer.blend).ok_or(TraceError::Station {
             edge: e,
             cause: StationError::Undecided {
                 t: tm,
