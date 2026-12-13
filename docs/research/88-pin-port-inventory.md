@@ -101383,3 +101383,344 @@ the curve, one product and two comparisons; in `across`, one vector of owed feet
 
 retries: none. slow-downs: SD407 as above (the rotfar rise is the slice's, unchanged by this round). sampled: no new
 site. pin-shape: none. solidcore bugs: none.
+
+## PF3599 (pole-seam-1) as built (12-06): two seams along the crossing circle are one edge
+
+- **Join.** Balls a hair past the resolution apart (1.1e-5, 1.6e-5) with both seams in the default
+  frame: each seam passes the crossing circle `d / 2` from the other, so stage 4 finds a lying piece
+  each (`a`'s seam on `b`'s ball, `b`'s on `a`'s), between the two pole joins (PF3559). Left apart,
+  the two pieces met nowhere and the faces could not be traced (`imprint_trace`). `pole_join::seams`
+  pairs an `a` lying piece and a `b` lying piece with the same ends, both ends points the pole
+  join made (elsewhere, e.g. cylinders touching along their seams, two lying seams stay two edges),
+  each an edge of the face the other lies on, proved within twice the coincidence reach over their spans
+  (`Curve::proved_together`), and sets each one's `along` to the other's edge: one edge, as the pin
+  keeps `a`'s seam (PF3560 shape, for edges).
+- **Pole turns.** On `b`'s ball the shared seam's ends sit `d / 2` and `d` off `b`'s pole, where
+  their angles round to ~1e-11 of a turn. scx-brep `pcurve::meets` read only `1e-12` of the period
+  as rounding, so a pass whose ends meet was taken as a sliver of a turn in one order and the loop
+  was written backwards. `turn_rounding` bounds the angle's rounding from the places themselves
+  (`gamma(8)` of the surface's size there, the place's own plus the reach of its tightest bend,
+  over its distance from the pole's axis); a pass within it meets and is decided by both closings'
+  signs (`decided_passes`), as the pin's loop closing decides its free pole turns.
+- **Census** (432 runs, 8 frames x 9 distances x U/I/S x both orders, against main): +14 built
+  Full-clean at the closed form (default frame U/I at 1.1e-5 and 1.6e-5, both orders: 8; mixed
+  frames 1:0:0/0:1:0 and 0:-1:0/1:0:0 U/S: 6); 0 built->refused, 0 clean->unclean, 0 wrong.
+  Default-frame S stays refused `ThinnerThanResolution` (the sliver between the joined seams: PF3647);
+  1:+-1:0 at 1.1e-5 moves from `imprint_trace` to `ThinWall` (PF3600); 2e-5 default frame refuses
+  `imprint_trace` as on main.
+- **Test.** `close_balls::balls_a_hair_apart_with_their_seams_together_join_the_seams`: U and I,
+  both orders, 1.1e-5 and 1.6e-5, Full-clean within 1e-8 of the lens.
+- **Cost** (op-only instructions:u, both orders summed): seams across the circle (0:1:0) 1.2e-5
+  U 14.32e9 -> 14.61e9, I 14.34e9 -> 14.60e9; 2e-5 U 14.31e9 -> 14.61e9, I 14.34e9 -> 14.60e9
+  (+2%: meeting passes now weighed by `decided_passes`; `seams` itself adds nothing measurable);
+  1e-3 unchanged (11.40e9, 19.80e9). Default frame 1.1e-5 U/I 0.03e9 (refused) -> 8.47e9/8.49e9
+  built. Pin (default frame, per order): 1.1e-5 U 0.53e9/0.40e9, I 1.16e9/0.40e9 (whole ball,
+  wrong); 1e-3 U 1.87e9/1.19e9, I 1.70e9/1.26e9.
+- retries: none. slow-downs: +2% at 1.2e-5/2e-5 (`// perf:` at `turn_rounding`). sampled: none.
+  pin-shape: none. solidcore bugs: `hair-apart-balls-whole-ball` (the pin's whole ball at 1.1e-5 and
+  1.6e-5).
+
+## PF3599 review fix (pole-seam-2) as built (12-06): only seam edges join
+
+- **Creases.** `pole_join::seams` took any edge of the face the other lying piece lies on. A crease,
+  with another face beyond it, passed too. Probe ("dball"): `a` = ball (0,0,5) r5 cut to `x >= 0`,
+  `b` = the same ball moved `d` along x cut to `x <= d`; each crease (the great circle through the
+  poles in the cut plane) lies on the other's sphere within `d^2 / 2R`, between the two pole joins,
+  proved together within twice the reach. At 1.1e-5, 1.6e-5 and 1.9e-5 the intersection built two
+  discs glued along one edge, the sphere's rim band lost (Full: FacesCross undecided); union and
+  subtraction built Full-clean with `a`'s crease as the edge of `b`'s plane, recorded `d` (a wide
+  record for a wrong edge, as the 12-13 PF3434 ruling rejects). Main refuses all 18 `imprint_trace`.
+- **Fix.** Each edge must be a seam of the face the other lies on: every fin of it on that face
+  (`bounds` in `seams`). All 18 dball runs are refused `imprint_trace` as on main. The pin was not
+  run on the dball shape.
+- **turn_rounding** doc: `gamma(8)` of the size is a rounding model, not a derived enclosure of a
+  pcurve's end placement; ends a pcurve fitted past the rounding do not meet and read as before.
+- **Test.** `close_balls::pole_join_creases_stay_apart`: intersection and subtraction, both orders,
+  1.1e-5 and 1.9e-5; each refused, or built Full-clean within 1e-8 of `pi (R^2 d - 7 d^3 / 12)` (and
+  the half ball less it) with no edge recorded past the resolution. It fails without the fix
+  (intersection undecided FacesCross).
+- **Census** (432 runs, as above), rebased tip against main b5af947153: unchanged from the first
+  round (identical outcomes and volumes): +14 built Full-clean, 0 built->refused, 0 clean->unclean;
+  main 232 clean / 36 dirty / 164 refused, branch 246 / 36 / 150. Ball seams are seams, so no ball
+  case moves with the fix.
+- **Cost.** The 18 dball runs (one test program, test profile, instructions:u on one P-core, best
+  of 3): main 605.545e6, branch 605.632e6 (+0.014%, refused as main).
+- retries: none. slow-downs: none (one fin scan per candidate pair; the crease pairs now skip
+  `proved_together`). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3545 as built (12-06, arc-join-1 and arc-join-2): a section's open end at a crossing read as the corner ends at the corner
+
+Follows "PF3455 as built (12-06, rod-seam-2)". Traced first (the turned frame `(0.3,-0.5,0.8)`, SEAMS[0],
+dx `-1e-10`): the plain frame answers thread wall x rod wall by the along reading (`rim_curves::rim_stretch`,
+sampled, `BoundaryCurve`), whose shared rim circle is a stretch with nodes at both rim touches. The turned
+frame's sides do not read as a stretch with a touch, so the certified march answers (`intersect_here`, 8
+branches): the long section ends across the thread wall's kept seam at `M` (uv `(5.95e-6, 0)`), and the rest
+are short certified arcs along the shared rim (`u = 0` on the wall, the rod's end on the cylinder) on both sides
+of the seam and near the far rim touch. Stage 4 already drops every rim arc as lying (`Along` on the rim
+edge). Two places then failed, both in `sections`:
+
+- The long piece's open end at `M`. `M` is the seam helix's crossing with the rod wall, which stage 2 reads as
+  the corner vertex's touch (PF3279, `points::face_touch_of_vertex`), so no merged point is there; `edge_end`
+  made a fresh point on the seam and the piece `M -> corner` (`1.8e-5` long, across the seam) was kept as a
+  section too, a sliver the classification read two ways (`Seeds` on the wall, refused `Nurbs AfterFoot`).
+  Now an open end within the reach of a crossing read as a vertex's touch, on an edge of its own face and with
+  the touch's face the other face of the pair, ends at that vertex's merged point (`faceface::corner_of`),
+  the distance recorded as the point's spread (as `spread_end`'s tangent ends record it). A piece from that
+  vertex back to it is the sliver between the seam and the section, which the touch's `Collapsed` record
+  already bounds, and is dropped where it lies wholly within the spread just recorded (fix round, below).
+- The far end, at the merged point by the far rim touch. That point is not tangent (`q.tangent` false,
+  aj-review-1); the march passes it `2.33e-5` off along the shared rim and turns onto the section `5.6e-6`
+  past the cut there: a turn sharper than test 14 (`CurveShape Radius` at `0.0022`). `faceface::turn_cut`
+  (after `hook_cut`, on every kept B-spline piece ending at a merged point) checks, per end: the end stands off
+  its point past the point's reach and within its hold (the capture distance, or the point's reach and gap
+  where wider); a turn sharper than test 14 lies within the hold, and the rest past it passes test 14 by its own
+  check (`scx_curve::turn_near_end_cut`, `sharp_end_cut`'s scan without the end-radius condition, read only
+  within the hold); the tail's certified ball has its far side `by` within the hold; and (fix round,
+  arc-join-3) an edge through the point runs out to `by` proved within the reach and the point's gap of the
+  other side's surface (`in_dip`, read for any merged point, tangent or not). Then the piece ends at the cut and
+  `by` is the point's spread, recorded and warned when past the zone (below). Otherwise the piece is kept and
+  the check reads it as before (main's refusal). A check that cannot read the rest past a turn it met refuses
+  `TouchSpread`, as `hook_cut` does (arc-join-1's WIP left the piece as it was there, a swallowed error).
+- The reach condition (arc-join-2). arc-join-1's WIP read every end within the hold, the ends at the point too,
+  and broke `tangent_node::tangent_cylinders_unite_at_the_pins_named_seams` (seams 0 90) and
+  `tangent_cylinders_unite_at_every_seam` (`Defect(Trace)`): the sections there end `4e-15` from the seam
+  crossings' points (two tangent, two not), the hold is the capture distance `1e-2`, and the radius scan over the
+  few ulps of parameter at each end read a "turn" that is no shape of the section; the cuts (tails `3.9e-13`)
+  broke the trace. An end within the point's reach is at the point (the march met the node; nothing lies off it
+  to cut), so only an end held past the reach is read. The rod's far end stands `2.33e-5` off (reach `1e-5`), so
+  it is still cut. The condition is the point's own reach, the one `hook_cut` reads; no new threshold.
+
+Rod matrix (both frames, SEAMS 0/1, dx `-1e-9`, `-1e-10`, `-1e-11`, 4 ops; 48 rows), main d7e75f7723 and
+again ada2e8f73e (after the rebase) vs branch: 44 identical (answers and volumes to the printed digits), 4 refused -> Full clean at the moved volume
+(turned SEAMS[0] dx `-1e-10` u-t, u-r, rt, tr), each with the corner's `Collapsed` record. 0 built -> refused,
+0 clean -> unclean. On d7e75f7723, scx-boolean's test program (1222 tests, `tangent_node` included) passes and
+`t_rig` (`rig_corpus_progress`, 1027 cases) passes against `rig_count.txt` in 116 s; on ada2e8f73e
+(after main's stage-4 dip classifier, PF3435/PF3511; these spreads carry no lens) scx-boolean (1232 tests) and
+`t_rig` pass again (122 s).
+
+Tests: `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record` now requires all
+four answers to build Full clean at the moved volume with the corner's `Collapsed` record (main fails it,
+`Nurbs AfterFoot`); `scx_curve::sharp_ends::tests::a_turn_near_an_end_is_cut_past` (a cubic turning a few
+ten-thousandths from its start: `sharp_end_cut` leaves it, `turn_near_end_cut` cuts past the turn and the rest
+passes, nothing is cut where the scan may not reach the turn, nor at the far end). The reach condition is guarded
+by `tangent_node`'s two seam tests, which fail without it. Removed: none. No pin function is mapped (stage-4
+assembly is scx's), so no ledger keys move.
+
+Cost (instructions:u, op alone = the op run minus a load-only run, best of 3, one pinned core, one server, scx
+test profile with debug assertions on, union thread first unless named; main d7e75f7723):
+- plain SEAMS[0] dx `-1e-10` u-t: main 7,812,078,850, branch 7,813,026,606 (+0.012%).
+- turned dx `-1e-11` u-t: main 16,718,978,572, branch 16,719,719,252 (+0.004%).
+- turned dx `-1e-10` (main refuses, branch builds): u-t 6,103,896,758 -> 5,801,127,984; u-r 5,598,213,681 ->
+  5,633,357,454; rt 5,598,582,996 -> 5,799,318,063; tr 6,103,934,956 -> 5,642,312,913.
+- `tangent_node::tangent_cylinders_unite_at_the_pins_named_seams` (whole test, 7 unions with their checks):
+  main 3,388,634,725, branch 3,388,925,792 (+0.009%).
+- The pin (release probe, its volume included, plain frame; it has no turned-frame probe): dx `-1e-10`
+  5,216,816,647 (rod-seam-2's figure); the turned builds are 1.08-1.11x that in scx's test profile (debug
+  assertions on, which inflate scx; no release figure taken).
+
+retries: none (turn_cut's error arm is now a refusal, not a swallowed error). slow-downs: per kept B-spline piece
+end at a merged point one curve point; where the end stands off the point past its reach, one trim and the
+radius scan within the hold, and the shape check of the rest only where a turn is met (`// perf:` at `turn_cut`
+and `corner_of`); measured +0.004% to +0.012% on the built rows above. sampled: none (the march's branches are
+certified; the plain frame's along reading keeps `BoundaryCurve` as before). pin-shape: none. solidcore bugs:
+none. The frame-dependence at the root (scx-ssi reads the rim stretch in the plain frame only) is PF3612.
+
+### PF3545 fix round (12-06, arc-join-3): aj-review-1 F1-F3
+
+- **F1, `turn_cut`.** A tail is dropped only where `in_dip` proves it lies inside a rim stretch: an edge through
+  the merged point (either side; the point need not be tangent) runs out to the tail's far side `by`, proved
+  within the reach and the point's gap of the other side's surface. The drop is bounded by that proof, no longer
+  by the hold (the hold only bounds where the turn is looked for). An unproved tail is kept, and the check
+  refuses as main does. Where `by` passes the zone, the spread carries the pair's faces, so stage 4 makes a
+  `DipLens` for the point. The build then names the pieces beside it, warns `FeatureRemoved` (`Collapsed`) and
+  records the removal (area `pi gap^2`, bound area x zone), as for any sub-resolution dip. This follows the 12-13
+  PF3545 ruling: no silent widening past the zone.
+  - Instrumented, turned SEAMS[0] dx `-1e-10`, all 4 ops: the point is not tangent; `by` is `3.670e-5` against a
+    reach of `1.0e-5`; `in_dip` proves it on every op. So the record and warning are made each time.
+- **F2, `corner_of`'s drop.** A piece whose two ends become one merged point is dropped only where it stays
+  wholly within the spread just recorded, or the point's gap where that is wider (`faceface::sliver_within`,
+  `Curve::stays_within`: an enclosure by halved hulls). Otherwise it is kept. The read ends' spreads are now
+  recorded before the drop, so the point holds what it stands for.
+  - The rod's sliver: spread `3.516e-5`, within on all 4 ops.
+- **F3.** `turn_cut`'s doc comment and the bullet above now say what the code checks. The point is a merged
+  point that is not tangent, not a "rim touch node".
+- **Rebase.** The branch is rebased onto main `bedbf5c1a3`, which carries PF3546 (`guard::wall_ends`). All 15
+  `rod_into_thread` tests pass on the combined tree. Also passing: scx-boolean `face_face::` and `tangent_node::`
+  (20 tests), and `t_rig` (`rig_corpus_progress`, 93 s).
+- **Tests.**
+  - `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record` now also requires the
+    far tail's `Collapsed` record (an area between the zone's disc and `pi 1e-8`) and a `FeatureRemoved`
+    warning.
+  - New: `scx-boolean tests::face_face::a_corner_sliver_is_dropped_only_within_its_spread`. A `3e-5` sliver is
+    within a `3.5e-5` spread and not within `2.5e-5`. A loop out `1.5e-3` through a reflex corner and back to
+    the crossing is not within the spread, though both its ends are.
+  - Removed: none.
+- retries: none (`in_dip` is a proof read up front, not a fallback). slow-downs: one `in_dip` gap search per edge through the point, only where a turn is cut, and one hull enclosure per corner drop. Measured as instructions:u on one pinned core, best of 3, on one server, scx test profile, for the whole turned-tenth test (4 ops with their Full checks): before (arc-join-2 rebased) 59,873,421,833, after 59,901,413,617 (+0.047%). The pin has no turned-frame probe; the figures against it are in the section above. sampled: none.
+  pin-shape: none. solidcore bugs: none.
+- `hook_cut` (main's) widens its tangent point the same way without a record past the zone. That is outside
+  this row; it is noted for the coordinator.
+## PF3640 as built (12-13, crack-tess-1): a ball chord lying on a box corner edge is split, not a Crack
+
+SolidCraft's case (the drop's exact doubles): the ball of centre (14.938670915913058,
+13.171055926570212, 22.792862182703146), radius 9.104281534836868, less the box from
+(10.966927336824401, 5.007326404301019, 0) to (13.966927336824401, 8.007326404301019,
+23.864512514165163), 6 faces, Full clean. `display_plan` (every Proofs mode) and `plan` refused
+`Crack { edge: 16 }` at every chord from 0.1 up (SolidCraft's coarse chord is 0.2035 here); fine
+below 0.07. The same at gates 777 and 778: not a regression, SolidCraft's proptest drew the case
+first at 778.
+
+Cause. Edge 16 is the box's vertical corner edge, 9.075 from the ball's axis against radius
+9.104, so it lies inside the ball from z 22.11 to 23.48 and the ball's face runs over it as a strip
+0.026 deep. The edge's own polyline is one segment (it is straight). The ball's face, meshed in
+`uv`, takes the chord between the edge's two ends as a triangle side: it sags 0.026 from the ball,
+within every chord past that, and it is the same two mesh nodes, so the edge's segment is a side
+of four triangles (the two walls' and two of the ball's, one each way round). `cracks` refused
+that as a crack. Not two faces sampling the shared edge differently: the edge polylines are shared
+already (one per edge, `Mesh::edges`), as the brief suspected might not be.
+
+Fix (scx idiom, in the existing check-and-mend round). `cracks` names a segment whose edge's two
+faces hold it as their own and whose two other triangles are one third face's, one each way round
+(a chord inside that face), as `Along { edge, face, side }`, not a crack. `meet` splits it in that
+face at its `uv` middle with the existing doubled-chord mend (`Again`, `Points::apart`), the same
+route a chord two faces share takes; in a plane, or still there after the mend (`meets`), it stays
+`Crack`. A fifth triangle, two the same way round, or the extra two of two faces is still a crack.
+
+The pin (ba1011fe0d, `solidcore_tess::plan` + `evaluate`) builds the four-triangle side at every
+chord from 0.05 to 0.5 with no error: bug:ball-strip-meshed-onto-box-corner.
+
+Cost (instructions:u, op alone = run with the mesh minus the run that stops after the Boolean,
+best of 3, release with debug-assertions off, one P-core of the main box, cpu_core line; chord =
+the coarse 0.2035 unless named):
+
+| case | main | this branch | pin |
+| --- | --- | --- | --- |
+| display_plan, coarse chord | 3.58M (refused Crack) | 9.47M (built) | 21.98M (`plan`; 22.87M with `evaluate`) |
+| display_plan, chord 0.05 (path not reached) | 15.28M | 15.15M | |
+
+The branch's built op is 0.43x the pin's. The refused case now builds (no refused case is made
+dearer). The new scan (`along`) runs only on a segment that already failed the count.
+
+Census: scx-tess 289/289 pass; difftest t_mesh and t_tess_bodies pass; t_rig does not mesh (not
+run). Tests: `scx-tess face::tests::a_chord_of_another_face_on_an_edge_is_along_not_a_crack`
+(classifier: Along, and three-triangle / same-way variants still Crack);
+`scx-boolean sphere_box_meshes` (SolidCraft's exact case at its coarse chord; ten chords 0.01 to
+2, chord alone and with the display angle; 40 inputs moved by up to 5e-5 at chords 0.1, 0.18,
+0.25 and coarse; each under Prove, Defer and Sample `display_plan` and `plan`, every face with
+triangles). Removed: none.
+
+retries: none: refinement route (tess-review-1 ruling, no tag): the face meshed again where a chord
+of it lies on an edge is the existing doubled-chord mend's route, decided by an exact fact of the
+mesh, one point added at the chord's uv middle, nothing loosened.
+slow-downs: none measured on the unchanged path; the mend re-meshes one face where it fires
+(`// perf:` at the site). sampled: none. pin-shape: none. solidcore bugs:
+ball-strip-meshed-onto-box-corner.
+
+### PF3640 fix round (12-13, crack-tess-2): a face whose mend refused refuses the strict run
+
+tess-review-1 F1: `mend` takes a face whose re-mesh refuses out of the mesh into
+`Points::refused` (PF1587). `plan_run` names it unmeshed, but the strict path (`mesh_all`, behind
+`tessellate`/`tessellate_faces`) never read it: `meets` checks the kept faces, so the hole passed
+and `tessellate` returned Ok without the face. `mesh_all`'s check now goes through `whole`:
+after `meet`, the first refused face's reason is the run's error (a budget or a stop from `meet`
+first). Test: `face::tests::a_face_whose_mend_refused_refuses_the_strict_run` (a block mesh with a
+face taken out as `mend` takes it: `meets` passes the hole, `whole` refuses with the reason). No
+strict-path mend failure was found among the review probe's 1603 meshes, so the test puts the
+mend's refused face in place rather than forcing one through `mesh_face`.
+retries: none. slow-downs: none (one empty-list check per round). sampled: none. pin-shape: none.
+solidcore bugs: none.
+## PF3571 (sweep-seg-2) as built (12-06): a lead's cutter kept short of its arc's far end
+
+- **Truth.** Segment 300 (an arc of radius 3 through 300 degrees closed by its chord) with sections reaching to within
+  a radius of the axis built short on forward starts: `R[-3, 3]` 106.726632 against 111.967979, Holed3 94.267501
+  against 98.810433 (its cavity lost), the bar at `w = 2.5` 92.483867 against the closed form 93.450651 (the segment
+  grown by `w` less shrunk by `w`, PF3572's). The pin (SolidCraft's `kernel-solidcore` `sweep` at ba1011fe0d) builds
+  the same short bodies (106.72668, 94.26753, 92.48389). Reversed starts refused Holed3 `CornerJoin(Defect(Seeds))`.
+- **Cause.** Not an on-axis degeneracy: segment 240 at `w = 3` is short the same way (79.225362 against 105.276098),
+  and `w = 2.5` (half a unit clear of the axis) too. An arc turning past half way comes back round its axis into
+  its own lead's strip, beyond the plane through the axis and the arc's far end. The lead's cutter (and the box)
+  reaches there and takes points of the arc's own sweep that no other run holds. PF3572 sent such runs back to the
+  boxes (main's answer, short).
+- **Fix** (`sweep::cornered`).
+  - `Section::short_of_far_end`: a lead going on from an arc of more than a half turn has its cutter cut back to the
+    joint's side of the plane through the axis and the arc's far end. Short of that plane the arc sweeps nothing,
+    so the cut lead's part there is all the cutter owes. Beyond it the cutter is kept off only where the arc sweeps
+    every point the lead holds there, which is checked, not assumed: a section of lines, clear of the axis, monotone
+    along it (each slice one interval), and each slice's far end at least the farthest beyond-point's distance from
+    the axis (the excess is checked at the range's ends and at each beyond-corner's distance). Anything else keeps
+    the cutter whole. The path must lie in the corner's plane.
+  - Two such cutters of one run overlap round the axis, each one's face on the other's joint plane: they are taken
+    as one prism of their outlines' planar union (same frame axis and span checked, else two prisms as before), so
+    the Boolean meets no face of one tool lying on another's.
+  - A cutter that still meets its own arc's sweep (an arc of more than a half turn, not kept short: holed sections,
+    which keep the boxes, PF3469, and sections failing the checks) is now `Refused(TightArc)` at that arc with its
+    radius and the section's reach towards the axis, not built short by the boxes. `Refusal::TightArc`'s doc names
+    the case.
+- **Result** (harness sr3/sr4/sr6, 11734 rows, the PF3572 branch 31df90d0a1 vs this branch):
+
+  | change | rows |
+  |---|---|
+  | BAD -> exact (segment 240 `R[-3, -0.9]`, Tri3) | 9 |
+  | REFUSED -> exact (sector 300 `R[1.2, 4]`, segment 240 Tri3, Trap3) | 17 |
+  | BAD -> REFUSED (segment 300 `w = 3`: bar, Tri3, Trap3, Holed3, `R[-3, -0.9]`; segment 240 `R[-3, 3]`; refused by name, `TightArc`, after the fix round) | 45 |
+  | Refusal kind `Unsupported(CornerWallLost)` -> `Refused(TightArc)` | 15 |
+  | built -> refused other than BAD | 0 |
+  | refused -> BAD | 0 |
+  | exact -> worse | 0 |
+
+  BAD rows: 1370 on main, 953 on the base, 899 here (segment 300: 129, 51, 18). Off the harness
+  grid (`sr7_ws`), segment 300 at `w = 2.5` builds every bar, Tri and Trap row exact both ways (were short); Holed2.5
+  and Holed2.9 refuse `TightArc` (were short).
+- **Interim, not the degenerate torus** (corrected in the fix round, seg-review-1 FIX 1). The short cutters' subtract
+  failed (`CornerJoin(Defect(Seeds))`) far more widely than "`w = 2.9` and 3": seg-review-1's 4104-row probe found 207
+  rows the base built short ending in that Defect (segment 330 at `w = 2.5`, half a unit off the axis, `R[-2.5, 2.5]`
+  included; segment 300 at `w = 2.8` and 2.95 for every profile; segment 350 at `w >= 2.5`). The cause is not the
+  cutter: the run's lead itself reaches back past the plane through the axis and its arc's far end (the lead is as long
+  as the section's farthest point behind the mitre needs, and next to a narrow chord wedge its inner part crosses the
+  plane: at 330 degrees and `w = 2.5` the lead runs about 0.37 past the joint, where the plane is 0.29 away at the
+  section's inner side, `0.5 tan 30`).
+  Those lead points are the arc's own (the far-end check proves it), so the run's one swept body holds them twice and
+  overlaps itself, and no subtract of a tool can be made on it. `Section::short_of_far_end` now decides that up front
+  (`FarEnd::Crosses`: the section's reach back across the plane at the joint, or at the lead's end where the lead runs
+  towards it, past the joint's distance from it by more than the zone) and the run refuses `TightArc` at the arc, with
+  its radius at the joint and the section's reach towards its axis, before any sweep. A section that crosses but fails
+  the far-end checks keeps its cutter whole, as before. The 12-13 ruling's interim: these rows were short (Full clean)
+  on main and the base, the pin builds them short, and the right body is the degenerate-torus pattern (the run swept so
+  its lead does not double the arc), not reached by this route: the run here is a whole arc cut by tools, not swept by
+  sides (PF3526/PF3569).
+- **Fix-round census** (seg-review-1's probe, 4104 rows: segments of 190-350 degrees, kites, sectors, 21 profiles,
+  starts f0 f1 r0 r1; base 69a3307b88 vs the fix round): BAD -> exact 216, REFUSED -> exact 84, REFUSED -> built at truth
+  with 4/6 shells (flagged BAD by the harness for its shell count) 16, BAD -> `Refused(TightArc)` 236 (segment 300:
+  `w = 2.5` 8, 2.8 28, 2.95 28; segment 330: `w = 1.12` 2, 2 4, 2.5 40, 2.8 26, 2.95 24; segment 350: `w = 2` 4, 2.5 14,
+  2.8 26, 2.95 32), REFUSED -> `Refused(TightArc)` 570 (base `Defect(Trace)` 146, `Defect(Seeds)` 118 + 74 via the first
+  round's Seeds, `CornerWallLost` 94, `MitresMeet` 70: kites, sectors and segments, now refused by name before any
+  sweep), exact -> anything else 0, built volume moved away from truth 0. Against the first round: 546 `Defect` rows ->
+  `TightArc`, 94 `CornerWallLost` and 70 `MitresMeet` -> `TightArc`, no built row changed (1916 exact and 858 BAD rows
+  bit-identical). No row ends in a `Defect` the base did not (114 base `Defect(Trace)`/`Defect(Seeds)` rows of kites and
+  sector 330 remain, unchanged). The round-section probe (192 rows) is identical to the first round.
+- **Cost** (`instructions:u`, the sweep alone, median of 3; base = the PF3572 branch):
+
+  | case | base | branch | change | pin |
+  |---|---|---|---|---|
+  | segment 300 `R[-2.5, 2.5]` (short -> exact) | 55.4M | 58.4M | +5% | 852M |
+  | segment 300 `R[-1, 2.5]` | 53.2M | 52.9M | -1% | 779M |
+  | segment 300 `R[-2.5, -0.75]` | 50.6M | 44.9M | -11% | 670M |
+  | segment 240 `R[-3, -0.9]` (short -> exact) | 43.6M | 36.3M | -17% | 570M |
+
+  Arcs of at most a half turn return at the first check (no added work). Fix round (test profile, one pinned core,
+  best of 3): `sweep::a_circular_segment_sweeps_its_points_at_its_corners` (four builds with their checks) 386.191M ->
+  386.200M (+8.1k, +0.002%: two section reaches per short lead); segment 330 `R[-2.5, 2.5]` f0 (probe row, truth
+  included) 305.957M -> 287.925M (-18.0M: refused before the sweep, not after the subtract). The pin builds that row
+  short; its op was not measured in this round.
+- **Tests** (scx-make): `sweep::a_circular_segment_sweeps_its_points_at_its_corners` gains `w = 2.5` at 300 degrees
+  (closed form, the pin's 92.483867 checked short); new
+  `sweep::a_holed_bar_round_a_circular_segment_is_refused_where_its_arc_comes_back` (`TightArc` at piece 0, radius 3,
+  reach `w`, for `w` 2.5 and 3); fix round: new
+  `sweep::a_bar_round_a_circular_segment_is_refused_where_its_lead_reaches_past_the_far_end` (`TightArc` at piece 0,
+  radius 3, reach `w`: 330 degrees at `w = 2.5`, 300 degrees at 2.8 and 3; each ended in `Defect(Seeds)` before).
+- **Left.** Segment 300 BAD 18: Holed1/Holed2 (the boxes of a holed section, PF3469) and `R[-2.2, 5.5]` (reaching
+  past the outer side), all at main's answer. Rows whose lead crosses its arc's far-end plane refused `TightArc` rather
+  than built (the degenerate-torus pattern, PF3571's ruling). `TightArc` from the own-arc check in the piece loop is
+  set only when that hit comes first; a hit on another piece first sends the run to the boxes (main's short answer),
+  as the code comment now says. Round sections never take the short cutter (PF3690); base wrong-shorts PF3691.
+- retries: none. slow-downs: +5% on segment 300 `R[-2.5, 2.5]` (a planar union of two outlines), others faster;
+  fix round +0.002% on built rows (two reaches per short lead), refused rows cheaper.
+  sampled: none. pin-shape: none. solidcore bugs: `arc-corner-box-cut-short` (existing; the far-end case added).
