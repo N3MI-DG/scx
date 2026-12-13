@@ -108840,6 +108840,60 @@ retries: none. slow-downs: Sample pt-2ed1184276428415 2.59 -> 7.42G and pt-c9688
 - retries: none. slow-downs: none added; `proved_near_by` does the same work as `proved_near` (one flag set).
   sampled: none new. pin-shape: none. solidcore bugs: none.
 
+## PF3445 as built (12-06, seam-strip-1): a seam lying beside a held touch's line is no second line
+
+**Was.** `strip_plane_cylinder` (alpha 1e-3, r 12.5, the block face crossing the cylinder 6.25e-6
+deep, a line touch by the 12-12 depth ruling): with the cylinder's seam on a chord end the union
+built one solid, where at seam 0, 3 alpha and pi it is two solids at one edge of four fins (D5,
+PF3404). The same held for the seam at alpha / 2 (inside the cap) and 1.5 alpha (just outside it,
+7.8e-6 off the face): every seam lying on the face beside the touch's line. Stage 4 held the pair
+at its tangent answer, the line at the ruling nearest the face; the seam, within coincidence of
+the face, was a lying piece too, and so were the block rim's stretches from the line's ends to the
+seam's. Together they split the touch into two lines and a strip; `classify::strips` read the
+strip's two pieces as one place, the walls joined along both lines, `sole_links` found the line no
+sole link, and the second pass closed the crevice: one solid.
+
+**Now.** `seam_strip::seam_strips` reads a held touch's section (`FaceFace::touching`, tangent
+contact) by a new arm, `touch_strip`, chosen up front: the strip of the cylinder between the line
+and the seam is bounded by `classify::strip_gap` (the bound `strips` reads, over the cylinder's uv
+box holding both lines' ends) and, within the coincidence, with each line end on the same entities
+as its seam end (step 5), the seam's lying piece and the two rim stretches are dropped. The touch
+keeps its one line, as with the seam three alpha off (never lying). The seam cannot stand for the
+line instead: joining the line into the seam (tried first) builds `Defect(Build)`, because at a
+chord end the surfaces cross there at the cap's angle and the radial order reads the crossing.
+Exact means only: the strip bound is closed form; no sampling, no retry.
+
+**Result.** At alpha 1e-3 r 12.5 every seam (0, +-alpha, alpha/2, 1.5 alpha, 3 alpha, pi) builds
+D5, both orders, at the same volume (10308.738521234, the two operands' sum; the true union less
+the 6.2e-7 cap is within it, Radial contract clean). The pin builds two solids sharing nothing
+there, check clean, at every seam (its probe turns the cylinder with `Body::transform`; docs/12
+`near-touch-union-two-lumps`).
+
+Tests: `strip_plane_cylinder::a_block_face_crossing_a_cylinder_at_a_small_angle_beside_its_seam`
+now expects D5 at every thin union (was one solid on a chord end) and adds the seam at alpha / 2 and
+1.5 alpha for every angle. None removed. scx-boolean whole test program 1293/1293.
+
+Census (difftest `pin_tests_booleans_progress`, `booleans_corpus_progress`,
+`rig_corpus_progress` blessed on the tip): no count-file line moves; 0 built->refused, 0
+clean->unclean.
+
+Costs (instructions:u, op only = one union, run minus load, best of 3, one pinned core, main box;
+scx test binaries with debug assertions off; main = 8472ce51ed; the pin's release probe, one call
+per process):
+
+| seam | main | branch | pin |
+|---|---|---|---|
+| 0 | 3.88M (D5) | 3.88M (D5) | 22.23M |
+| +alpha | 33.99M (1 solid) | 5.52M (D5; 0.27x the pin) | 20.55M |
+| -alpha | 33.57M (1 solid) | 5.55M (D5; 0.25x) | 22.01M |
+| alpha / 2 | 30.26M (1 solid) | 4.43M (D5; 0.21x) | 20.81M |
+| 1.5 alpha | 33.37M (1 solid) | 5.44M (D5; 0.27x) | 20.26M |
+| 3 alpha | 3.52M (D5) | 3.52M (D5) | 19.71M |
+
+Check lines: retries: none (route chosen up front; diff checked). slow-downs: none; four cylinder
+feet and one strip bound per held section with a seam lying on its other face, only there (the
+mouth's second ask is gone on these cases, -84%). sampled: none. pin-shape: none. solidcore bugs:
+none new (`near-touch-union-two-lumps`). Ledger: no pin function (the pin has no held touch).
 ## PF3857 as built (12-06, fold-circle-1): a spline that is exactly a circle never folds
 
 After PF3825, 82% of pt-93fc under Sample (5.86G) was `trace::planes_may_fold` on edge 3, a
