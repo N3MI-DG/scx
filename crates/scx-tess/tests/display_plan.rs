@@ -403,3 +403,64 @@ fn a_deferred_plan_is_the_sampled_display_mesh_and_names_its_sampled_faces() {
     assert!(pstats.deferred_sag.is_empty());
     assert!(proved.mesh().triangles.len() > mesh.triangles.len());
 }
+
+/// PF3519: under `Proofs::Sample` the NURBS edges are sampled the pin's way (the sag measured
+/// at sample points, `Owed::SampledEdgeChord`) and the plan names each of them and no other
+/// edge; each one's polyline reports the sag measured, within the chord asked; the faces are
+/// the deferred plan's faces (each node still on its form) and the same body twice is the
+/// same plan. Under `Proofs::Prove` and `Proofs::Defer` no edge is named.
+#[test]
+fn a_sampled_plan_names_its_sampled_edges() {
+    use scx_num::cert::Proofs;
+    let body = scx_record::read_text(
+        include_str!("data/lofted_tube_rounded_corners.txt"),
+        &Document::default(),
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let chord = scx_tess::extent(&body) * 1e-3;
+    let s = TessSpec::new(mm(chord), body.resolution())
+        .unwrap()
+        .with_angle(scx_tess::DISPLAY_ANGLE)
+        .unwrap();
+    let run = |proofs| display_plan(&body, &s, proofs, &mut Budget::unlimited(), &Stop::new());
+    let (p, stats) = run(Proofs::Sample).unwrap();
+    let mut nurbs: Vec<_> = body
+        .edges()
+        .filter(|e| {
+            matches!(
+                e.shape(),
+                scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Nurbs(_),
+                    ..
+                }
+            )
+        })
+        .map(|e| scx_tess::edge_index(e.id()))
+        .collect();
+    nurbs.sort_unstable();
+    assert!(!nurbs.is_empty());
+    assert_eq!(stats.sampled_edges, nurbs);
+    assert_eq!(
+        stats.edges_owe(),
+        Some(scx_num::cert::Owed::SampledEdgeChord)
+    );
+    for line in &p.mesh().edges {
+        if nurbs.contains(&line.edge) {
+            assert!(
+                line.chord.mm() <= chord,
+                "{:?}: {:?}",
+                line.edge,
+                line.chord
+            );
+        }
+    }
+    assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
+    on_forms("lofted tube, sampled", &p);
+    assert_eq!(run(Proofs::Sample).unwrap().0, p);
+    let (_, dstats) = run(Proofs::Defer).unwrap();
+    assert!(dstats.sampled_edges.is_empty());
+    assert_eq!(dstats.edges_owe(), None);
+    assert_eq!(dstats.deferred_sag, stats.deferred_sag);
+    assert!(run(Proofs::Prove).unwrap().1.sampled_edges.is_empty());
+}

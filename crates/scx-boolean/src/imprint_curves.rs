@@ -375,6 +375,7 @@ pub(crate) fn imprint_kept(
         pinch: None,
         links: None,
         touches: Vec::new(),
+        shortened: Vec::new(),
     };
     let ff = FaceFace {
         sections: kept

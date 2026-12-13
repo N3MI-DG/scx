@@ -582,6 +582,9 @@ pub(crate) struct Interference {
     /// The crossings stage 2 read as an end vertex's touch and left out of the contacts
     /// (PF3279, [`crate::points::face_touch_of_vertex`]).
     pub(crate) touches: Vec<crate::points::VertexTouch>,
+    /// The edges stage 3 shortened: two crossings of one edge made one point (PF3679,
+    /// [`crate::points::Shortened`]).
+    pub(crate) shortened: Vec<crate::points::Shortened>,
 }
 
 impl Interference {
@@ -672,7 +675,8 @@ pub(crate) fn interfere_pairs(
     let mut contacts = found.contacts;
     let corners = coincident_corners(ops, &pairs, &found.touched, &contacts, budget, stop)?;
     contacts.extend(corners);
-    let points = merge(ops, &found.touched, &contacts, budget, stop)?;
+    let merged = merge(ops, &found.touched, &contacts, budget, stop)?;
+    let points = merged.points;
     let mut spans = found.spans;
     spans.sort_by(|p, q| {
         (p.side, p.edge, p.face)
@@ -689,6 +693,7 @@ pub(crate) fn interfere_pairs(
         ranged,
         readings: found.readings,
         touches: found.touches,
+        shortened: merged.shortened,
         tangent: Vec::new(),
         pinch: None,
         links: None,

@@ -313,9 +313,10 @@ fn nurbs_faces_reach_their_stage() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Row PF3627: stage 2's two decision sites on NURBS faces, a vertex's foot
-/// ([`Owed::SurfaceFoot`]) and an edge's coincidence check ([`Owed::CoincidenceCheck`]),
-/// take the pin's seeds and Newton under `Proofs::Sample` only. Every case closes on the same
+/// Rows PF3627, PF3756: stage 2's decision sites on NURBS faces, a vertex's foot
+/// ([`Owed::SurfaceFoot`]), an edge's coincidence check ([`Owed::CoincidenceCheck`]) and its
+/// meetings with the face ([`Owed::CurveSurfaceSeeds`]), take the pin's seeds and Newton under
+/// `Proofs::Sample` only. Every case closes on the same
 /// volume under Prove, Defer and Sample; under Sample the result owes the decisions
 /// (`Decided`, recorded on the body and warned), under Prove and Defer neither.
 #[test]
@@ -352,14 +353,17 @@ fn stage_two_feet_are_sampled_decisions_under_sample_only() {
                     owed.insert(o);
                 }
             }
-            let marked = scx_brep::op::decided(&done.body)
-                .iter()
-                .any(|&(_, o)| matches!(o, Owed::SurfaceFoot | Owed::CoincidenceCheck));
+            let marked = scx_brep::op::decided(&done.body).iter().any(|&(_, o)| {
+                matches!(
+                    o,
+                    Owed::SurfaceFoot | Owed::CoincidenceCheck | Owed::CurveSurfaceSeeds
+                )
+            });
             let warned = done.report.warnings.iter().any(|w| {
                 matches!(
                     w.kind,
                     WarningKind::Decided {
-                        owed: Owed::SurfaceFoot | Owed::CoincidenceCheck
+                        owed: Owed::SurfaceFoot | Owed::CoincidenceCheck | Owed::CurveSurfaceSeeds
                     }
                 )
             });
@@ -372,11 +376,22 @@ fn stage_two_feet_are_sampled_decisions_under_sample_only() {
         }
         let got: std::collections::BTreeSet<Owed> = owed
             .into_iter()
-            .filter(|o| matches!(o, Owed::SurfaceFoot | Owed::CoincidenceCheck))
+            .filter(|o| {
+                matches!(
+                    o,
+                    Owed::SurfaceFoot | Owed::CoincidenceCheck | Owed::CurveSurfaceSeeds
+                )
+            })
             .collect();
-        // The vertex foot is taken at the spheres' poles.
+        // The vertex foot is taken at the spheres' poles; an edge meeting a NURBS face is
+        // checked for coincidence and its meetings seeded, the two together.
         if proofs == Proofs::Sample {
             assert!(got.contains(&Owed::SurfaceFoot), "{got:?}");
+            assert_eq!(
+                got.contains(&Owed::CoincidenceCheck),
+                got.contains(&Owed::CurveSurfaceSeeds),
+                "{got:?}"
+            );
         } else {
             assert!(got.is_empty(), "{proofs:?} {got:?}");
         }
@@ -484,7 +499,7 @@ fn a_refusal_after_a_sampled_decision_leaves_it_noted() {
                 matches!(
                     n.basis,
                     Basis::Decided {
-                        owed: Owed::SurfaceFoot | Owed::CoincidenceCheck
+                        owed: Owed::SurfaceFoot | Owed::CoincidenceCheck | Owed::CurveSurfaceSeeds
                     }
                 ) && n.at.is_none()
             }));
@@ -872,6 +887,49 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row PF3740 (the owner, 12-12: a sampled result is indicated, never rejected): the union of
+/// [`walls_that_share_their_sides_are_united_and_owe_the_boundary_curve`]'s two halves holds
+/// Sampled records owing the boundary-curve step's proof, and its report warns of each of
+/// them, by edge or vertex with the proof owed; under both modes.
+#[test]
+fn a_union_owing_the_boundary_curve_warns_of_it() {
+    let doc = Document::default();
+    for proofs in [scx_num::cert::Proofs::Prove, scx_num::cert::Proofs::Sample] {
+        let (s, c) = fmath::sin_cos(0.6131);
+        let drum = cyl([0.0; 3], Z, [-s, c, 0.0], 5.0, 10.0, doc);
+        let half = |sign: f64| {
+            let x = [sign * c, sign * s, 0.0];
+            let o = [8.0 * sign * s, -8.0 * sign * c, -1.0];
+            let block = made::block(&frame(o, Z, x), [8.0, 16.0, 12.0].map(mm), &doc)
+                .unwrap()
+                .body;
+            curved(&run_with(&drum, &block, BooleanOp::Intersect, doc, proofs).unwrap())
+        };
+        let (p, q) = (half(1.0), half(-1.0));
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let settings = Settings::new().with_proofs(proofs);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(&p, &q, BooleanOp::Union, &mut cx).unwrap();
+        let owed = scx_brep::op::sampled_warnings(&done.body);
+        let decided = scx_brep::op::decided_warnings(&done.body);
+        let boundary = WarningKind::Sampled {
+            owed: Owed::BoundaryCurve,
+        };
+        assert!(owed.iter().any(|w| w.kind == boundary), "{owed:?}");
+        let missing: Vec<_> = owed
+            .iter()
+            .chain(&decided)
+            .filter(|w| !done.report.warnings.contains(w))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{proofs:?}: not warned of {missing:?}; report {:?}",
+            done.report.warnings
+        );
+    }
 }
 
 /// `PF693`: a drum in two halves, each half's wall a net of its own, so the two walls meet

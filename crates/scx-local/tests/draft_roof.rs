@@ -4,7 +4,8 @@
 //! stem close, each held to its closed-form volume, to its area (the floor plus the floor
 //! over the sine of the draft, since every roof face has the same slope), to the check and to
 //! a second run's bytes; a prism whose top survives is still the replacement's frustum, and
-//! one whose ridges reach the top stays refused.
+//! one whose ridges pass the top stays refused. Sides that close exactly on the top (task
+//! `PF3214`) end in their apex or ridge there, the top gone.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common;
@@ -200,4 +201,39 @@ fn a_regular_hexagon_closes_to_its_apex() {
     let r = 2.5 * 3f64.sqrt();
     let done = roof(&pts, 8.0, 45.0 * DEG, floor_area(&pts) * r / 3.0, 7);
     assert_eq!(done.body.vertices().len(), 7);
+}
+
+#[test]
+fn sides_that_close_on_the_top_end_in_its_apex_or_ridge() {
+    // Task `PF3214`: at 45 degrees a 10 x 10 floor closes to its apex at 5 and a 30 x 10 one to
+    // its ridge at 5, both 5 high: the apex and the ridge lie on the top, which has no area
+    // left and goes. The pyramid 100 5 / 3, 5 faces, 8 edges, 5 vertices; the hip roof
+    // b^2 (3a - b) / (12 tan 45), 5 faces, 9 edges, 6 vertices.
+    let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let done = roof(&square, 5.0, 45.0 * DEG, 100.0 * 5.0 / 3.0, 5);
+    assert_eq!(done.body.edges().len(), 8);
+    assert_eq!(done.body.vertices().len(), 5);
+    let (a, b) = (30.0, 10.0);
+    let long = [[0.0, 0.0], [a, 0.0], [a, b], [0.0, b]];
+    let done = roof(&long, 5.0, 45.0 * DEG, b * b * (3.0 * a - b) / 12.0, 5);
+    assert_eq!(done.body.edges().len(), 9);
+    assert_eq!(done.body.vertices().len(), 6);
+}
+
+#[test]
+fn sides_that_close_just_past_the_top_keep_it() {
+    // The 10 x 10 square 5 high drafted a little under 45 degrees: its sides close at
+    // 5 / tan(a) = 5 + 1e-3, so a top about 2e-3 across is left, far past the zone: not the
+    // roof but the replacement's frustum, 6 faces, `h / 3 (A0 + A1 + sqrt(A0 A1))`.
+    let t = 5.0 / (5.0 + 1e-3);
+    let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let (b, sides) = prism(&square, 5.0);
+    let done = draft(&b, &sides, fmath::atan(t)).unwrap();
+    let top = 10.0 - 2.0 * 5.0 * t;
+    close(
+        vol(&done.body),
+        5.0 / 3.0 * (100.0 + top * top + 10.0 * top),
+    );
+    assert_eq!(done.body.faces().len(), 6);
+    assert_eq!(class(&done.body), Class::Solid);
 }

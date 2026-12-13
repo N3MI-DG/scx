@@ -119,7 +119,8 @@ fn a_chain_through_an_edge_splits_at_its_vertices() {
         &mut Budget::unlimited(),
         &Stop::new(),
     )
-    .unwrap();
+    .unwrap()
+    .points;
     let mut seen: Vec<_> = points.iter().map(|p| (p.anchor, p.at)).collect();
     seen.sort_by(|p, q| p.1.z.total_cmp(&q.1.z));
     assert_eq!(
@@ -207,6 +208,7 @@ fn edge_chain(span: f64, steps: usize) -> Result<Vec<crate::points::Point>, Bool
         &mut Budget::unlimited(),
         &Stop::new(),
     )
+    .map(|m| m.points)
 }
 
 /// PF2789 (clause (f) of Brett's 12-10 sub-resolution ruling): a chain of edge-edge contacts

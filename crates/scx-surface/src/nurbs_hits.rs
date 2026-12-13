@@ -142,6 +142,7 @@ use crate::trim_image::KNOT_RANGE_SLACK;
 mod extruded;
 mod flat;
 mod rim;
+mod seeded;
 mod stretches;
 
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
@@ -282,11 +283,12 @@ pub(crate) fn intersect_ranged(
     se: &Extent2d,
     res: Resolution,
     mid: MidFoot<'_, '_>,
+    hunt: Hunt<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
     let tol = res.zone().mm();
-    intersect_core(c, ce, s, n, se, tol, tol, Some(mid), budget, stop)
+    intersect_core(c, ce, s, n, se, tol, tol, Some((mid, hunt)), budget, stop)
 }
 
 /// How [`Search::coincident`] drops the middle of the curve to the surface: by the certified
@@ -300,6 +302,21 @@ pub(crate) enum MidFoot<'a, 'f> {
     Certified,
     /// [`nurbs_invert::sampled_invert`], under the sampled arm's licence.
     Sampled(&'a Licence<'f>),
+}
+
+/// How [`intersect_ranged`] finds where a curve the coincidence check does not read as lying
+/// on the surface meets it: by the certified search ([`Search::run`]), or (a decision site's
+/// sampled arm, [`Owed::CurveSurfaceSeeds`], row PF3756) by the pin's seeds and Newton
+/// ([`Search::seeded`]), with the arm's licence. A line is searched either way: the pin
+/// answers it by its line intersector, not by these seeds.
+///
+/// [`Owed::CurveSurfaceSeeds`]: scx_num::cert::Owed::CurveSurfaceSeeds
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Hunt<'a, 'f> {
+    /// [`Search::run`] and [`Search::answer`].
+    Certified,
+    /// [`Search::seeded`], under the sampled arm's licence.
+    Seeded(&'a Licence<'f>),
 }
 
 /// [`intersect_in`] over `se`, or, where `se` runs past the domain's end in a direction
@@ -329,7 +346,7 @@ fn intersect_core(
     se: &Extent2d,
     tol: f64,
     fine: f64,
-    ranged: Option<MidFoot<'_, '_>>,
+    ranged: Option<(MidFoot<'_, '_>, Hunt<'_, '_>)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -448,7 +465,7 @@ fn intersect_in(
     se: &Extent2d,
     tol: f64,
     fine: f64,
-    ranged: Option<MidFoot<'_, '_>>,
+    ranged: Option<(MidFoot<'_, '_>, Hunt<'_, '_>)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -528,7 +545,7 @@ fn searched(
     clip: Extent2d,
     tol: f64,
     fine: f64,
-    ranged: Option<MidFoot<'_, '_>>,
+    ranged: Option<(MidFoot<'_, '_>, Hunt<'_, '_>)>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -541,8 +558,9 @@ fn searched(
     search.floor = FLOOR_TOLS * fine.min(tol);
     // The pin answers a line by its line intersector before any coincidence check, so a line
     // lying on the surface keeps its overlap answer from the search.
-    let mid = ranged.unwrap_or(MidFoot::Certified);
-    if !is_line(c) && search.coincident(mid, budget)? {
+    let mid = ranged.map_or(MidFoot::Certified, |r| r.0);
+    let line = is_line(c);
+    if !line && search.coincident(mid, budget)? {
         if ranged.is_none() {
             return Err(SurfaceError::Undecided { t: ce.mid() });
         }
@@ -563,6 +581,16 @@ fn searched(
         // meeting at all (`Surface::global_curve_intersect`), the touches lost.
         // perf: the stretches' walk, then the search, on such a curve (SD320: 5.6x the pin on a
         // fusion cap's join, the search's feet near the tangent corners).
+    }
+    if let Some((_, Hunt::Seeded(licence))) = ranged
+        && !line
+    {
+        // perf: a call with a root on a side line of the extent (the curve may run along the
+        // face's edge) pays the seeds and then the certified search (PF3756; the pin's
+        // boundary-iso coincidence check is not ported).
+        if let Some(hits) = search.seeded(licence, budget).map_err(SurfaceError::from)? {
+            return Ok((hits, false));
+        }
     }
     search.run(budget).map_err(SurfaceError::from)?;
     let hits = search.answer(budget).map_err(SurfaceError::from)?;
@@ -3895,6 +3923,7 @@ mod tests {
             &se,
             res,
             MidFoot::Certified,
+            Hunt::Certified,
             &mut Budget::unlimited(),
             &stop,
         )
@@ -3917,6 +3946,7 @@ mod tests {
             &se,
             res,
             MidFoot::Certified,
+            Hunt::Certified,
             &mut Budget::unlimited(),
             &stop,
         )
@@ -3935,6 +3965,7 @@ mod tests {
             &inside,
             res,
             MidFoot::Certified,
+            Hunt::Certified,
             &mut Budget::unlimited(),
             &stop,
         )

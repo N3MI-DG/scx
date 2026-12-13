@@ -91,7 +91,7 @@ use std::sync::Arc;
 use scx_boolean::{
     BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given, manifold,
 };
-use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, record_owed};
+use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
     FaceSide, Fin, LoopRecord, Origin, Origins, RegionId, ShellId, ShellRecord, UseGeom, VertexId,
@@ -289,11 +289,7 @@ pub fn shell(
 /// those a body could not hold.
 fn owing(mut done: Done<Shelled>, cx: &mut Cx<'_>, mark: scx_brep::op::OwedMark) -> Done<Shelled> {
     done.changes = one_operand(core::mem::take(&mut done.changes));
-    if let Some(warnings) = record_owed(&mut done.body, cx.scratch, mark) {
-        done.report.warnings.extend(warnings);
-        done.report.warnings.sort();
-        done.report.warnings.dedup();
-    }
+    done.settle(cx.scratch, mark);
     done
 }
 
@@ -2071,11 +2067,7 @@ pub fn offset_sheet(
             };
             // The join's retries (RD54) recorded on the result.
             made.map(|mut done| {
-                if let Some(warnings) = record_owed(&mut done.body, cx.scratch, mark) {
-                    done.report.warnings.extend(warnings);
-                    done.report.warnings.sort();
-                    done.report.warnings.dedup();
-                }
+                done.settle(cx.scratch, mark);
                 done
             })
         }
