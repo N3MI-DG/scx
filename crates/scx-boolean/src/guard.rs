@@ -422,7 +422,7 @@ pub(crate) fn thin_at_contacts(
                 _ => None,
             };
             let cap = piece.map_or(f64::INFINITY, |(l, own)| {
-                lying_cap(ops, l, own, zone, budget, stop)
+                lying_cap(ops, l, own, zone, rule, labels, budget, stop)
             });
             if cap < zone {
                 thin.pinch(a.faces);
@@ -654,7 +654,7 @@ fn pinched_corner(
     let depth = if spread.is_finite() {
         s.abs() + feet_rounding([face, own.face(f0).ok_or_else(defect)?], at) + spread
     } else {
-        lying_cap(ops, l, f0, zone, budget, stop)
+        lying_cap(ops, l, f0, zone, rule, labels, budget, stop)
     };
     Ok(Some((pair(nearest), Reading::Pinched { depth })))
 }
@@ -759,15 +759,19 @@ fn line_spread(
 /// stays refused).
 ///
 /// The pinch builds the edge closed onto the face, an edge of four fins. That is the body
-/// only where the wall ends at the piece: where the piece runs along a boundary edge of the
-/// face (stage 4's `along`) or lies within the zone of one, so that the wall between is the
-/// sliver between the edge and the face's own rim. A piece that lies inside the face away
-/// from its boundary stands a wall up across the face that runs on past the piece: where
-/// the edge leaves the zone of the face (a counterbore's bore `6e-6` off its pilot hole's
-/// axis: the bore's rim lies within the zone of the hole's wall over a window only, and the
-/// walls stand `1.2e-5` apart beyond it) or up the face beside it (a tilted bore's floor
-/// rim on its hole's wall, the crescent above growing past the zone). The pinch cannot
-/// build either (the faces left crossing, or not manifold): refused, as before.
+/// only where the wall ends at the piece. The bound is read only where the piece lies at the
+/// face's rim: runs along a boundary edge of the face (stage 4's `along`) or lies within the
+/// zone of one. A seam of the face (an edge it uses twice) is no rim: the face goes on
+/// across it. A piece that lies inside the face away from its boundary stands a wall up
+/// across the face that runs on past the piece: where the edge leaves the zone of the face
+/// (a counterbore's bore `6e-6` off its pilot hole's axis: the bore's rim lies within the
+/// zone of the hole's wall over a window only, and the walls stand `1.2e-5` apart beyond it)
+/// or up the face beside it (a tilted bore's floor rim on its hole's wall, the crescent above
+/// growing past the zone). Being at the rim is a matter of distance, not yet that the wall
+/// ends there: that is proved apart ([`wall_ends`], the place past both rims not solid; a
+/// tilted bore's floor rim on its pilot hole's wall stepped at the floor is at the rim, but
+/// the crescent stands on the plate under the step). The pinch cannot build a wall that
+/// does not end at the piece (the faces left crossing, or not manifold): refused, as before.
 ///
 /// At a point of the piece the wall's depth is the offset `|s|` between the two surfaces'
 /// feet plus their rounding ([`lost_sliver`]); the feet stand within the point's distance
@@ -783,15 +787,18 @@ fn line_spread(
 /// point of the piece. Exact closed forms and certified enclosures only: no sampled step.
 ///
 /// perf: per curved lying piece whose middle reads a wall that would otherwise be refused,
-/// one certified curve-to-surface gap where it runs along a boundary edge, and one
-/// curve-to-curve gap per rim edge of the face whose box comes within the allowance of the
-/// piece's ends and middle, until one is under it, where that is not proved; nothing
-/// elsewhere.
+/// [`wall_ends`]'s readings at each rim edge asked (the one it runs along, then each rim
+/// edge whose box comes within the allowance of the piece's ends and middle), and where the
+/// wall ends there one certified gap: curve-to-surface for the edge it runs along, else
+/// curve-to-curve, until one is under the allowance; nothing elsewhere.
+#[allow(clippy::too_many_arguments)]
 fn lying_cap(
     ops: Operands<'_>,
     l: &Lying,
     own: FaceId,
     zone: f64,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> f64 {
@@ -820,24 +827,38 @@ fn lying_cap(
         return f64::INFINITY;
     }
     let aim = scx_surface::Aim::Against(allowance);
-    let onto = if l.along.is_some() {
+    // A seam of the face (an edge it uses twice) is no rim: the face goes on across it.
+    let rim_of = |e: EdgeId| {
+        other
+            .edge(e)
+            .filter(|e| e.fins().filter(|f| f.face == l.face).count() == 1)
+    };
+    // Whether the wall ends at the piece where it lies at the rim edge `e` ([`wall_ends`]),
+    // asked of a rim edge before its gap (its feet cost less than the certified gap, and a
+    // wall that does not end there is refused whatever the gap).
+    let ends = |e: EdgeId, budget: &mut Budget| {
+        wall_ends(ops, l, own, e, rule, labels, budget, stop).unwrap_or(false)
+    };
+    let along = l.along.and_then(rim_of).map(scx_brep::Edge::id);
+    let along_ends = along.is_some_and(|e| ends(e, budget));
+    let onto = if along_ends {
         scx_surface::curve_surface_gap(curve, &l.t, face.surface(), aim, budget, stop)
             .map_or(f64::INFINITY, |g| g.upper())
     } else {
         f64::INFINITY
     };
-    // The piece's distance from a rim edge of the face: the one it runs along first, then
-    // the face's boundary, rim edge by rim edge until one is under the allowance (a rod's
-    // rim just past a thread wall's seam, whose net's search near its start rim stops short
-    // of the surface's own gap).
+    // The piece's distance from a rim edge of the face at which the wall ends: the one it
+    // runs along first, then the face's boundary, rim edge by rim edge until one is under the
+    // allowance (a rod's rim just past a thread wall's seam, whose net's search near its
+    // start rim stops short of the surface's own gap).
     let mut rim = f64::INFINITY;
     if onto > allowance {
         let probes = [l.t.min(), l.t.mid(), l.t.max()].map(|t| curve.point(t));
         let mut seen = BTreeSet::new();
-        let edges = l.along.and_then(|e| other.edge(e)).into_iter().chain(
+        let edges = along.and_then(|e| other.edge(e)).into_iter().chain(
             face.loops()
                 .flat_map(scx_brep::Loop::uses)
-                .map(scx_brep::Use::edge),
+                .filter_map(|u| rim_of(u.edge().id())),
         );
         for e in edges {
             // A rim edge whose box stands farther than the allowance from the piece's middle
@@ -856,6 +877,14 @@ fn lying_cap(
             let EdgeShape::Curve { curve: c, interval } = e.shape() else {
                 continue;
             };
+            let at_end = if Some(e.id()) == along {
+                along_ends
+            } else {
+                ends(e.id(), budget)
+            };
+            if !at_end {
+                continue;
+            }
             let record = crate::geom::recorded(e.accuracy()).map_or(0.0, |a| a.length().mm());
             if let Ok(g) = scx_surface::curve_curve_gap(curve, &l.t, c, interval, aim, budget, stop)
             {
@@ -864,6 +893,145 @@ fn lying_cap(
         }
     }
     onto.min(rim) + own_gap + rounding
+}
+
+/// Whether the wall between the lying piece `l`'s face `own` and the face it lies on ends at
+/// the piece, where the piece lies at the face's rim edge `rim` (PF3546): whether what lies
+/// past the piece, beyond both rims, is not solid. Where it is solid, the wall stands on
+/// material past the piece and does not end there; pinching it to an edge would hang the
+/// wall above by that edge (a tilted bore's floor rim on its pilot hole's wall stepped at
+/// the floor: the crescent between bore and hole, under the resolution at the floor and past
+/// it above, stands on the plate under the step). Refused there, as before.
+///
+/// The two faces lie within the smooth angle of each other at the piece's middle (else the
+/// wall is no sliver between near faces and is not read here). Past its rim, each operand's
+/// face runs on into the operand's material where its edge is concave there and into its
+/// outside where convex, each read past the smooth angle: so in every direction within the
+/// smooth angle of each face's run past the rim, the two directions among them, each operand
+/// holds or leaves the place as the edge says. The cells are the faces' own (each operand's
+/// material behind its face or in front); the rule decides whether their union is solid.
+/// Read at the piece's middle and the rim edge's foot of it, as [`pinched_corner`] reads its
+/// edge's convexity. `None` where a reading is not had (not proved: the wall stays refused).
+///
+/// perf: per piece the pinch would take, six feet on surfaces and one on the rim edge.
+#[allow(clippy::too_many_arguments)]
+fn wall_ends(
+    ops: Operands<'_>,
+    l: &Lying,
+    own: FaceId,
+    rim: EdgeId,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<bool> {
+    let other = l.side.other();
+    let edge = ops.of(l.side).edge(l.edge)?;
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return None;
+    };
+    let t = l.t.mid();
+    let at = curve.point(t);
+    // A face's surface normal at the foot of `p` (its front: the face's own normal).
+    let normal = |side: Side, f: FaceId, p: Point3, budget: &mut Budget| {
+        let face = ops.of(side).face(f)?;
+        let (uv, _, _) = surface_foot(face, side, p, budget, stop).ok()?;
+        face.surface()
+            .normal(uv, [Approach::Above; 2])
+            .map(scx_num::math::UnitVec3::as_vec)
+    };
+    let (n_own, n_face) = (
+        normal(l.side, own, at, budget)?,
+        normal(other, l.face, at, budget)?,
+    );
+    if n_own.cross(n_face).length() + NORMAL_ROUNDING >= scx_num::fmath::sin(PARALLEL_ANGLE_RAD) {
+        return None;
+    }
+    // The rim edge's nearest point to the piece's middle, its ends included (a piece at the
+    // rim's end vertex, a rod's rim at a thread wall's seam).
+    let EdgeShape::Curve {
+        curve: rim_curve,
+        interval,
+    } = ops.of(other).edge(rim)?.shape()
+    else {
+        return None;
+    };
+    budget.charge(1).ok()?;
+    let rim_t = rim_curve
+        .invert_within(at, Some(interval), budget, stop)
+        .ok()?
+        .foot()
+        .at;
+    // Whether `side`'s operand holds the place past its face `f`'s rim edge `e` at its
+    // parameter `t`, run on from the face: `-w`, where `w` (the face's normal across the
+    // edge's run in the face's use, as `scx_bodyq`'s convexity reads it) points from the edge
+    // into the face, against the inward normal `m` of the edge's other face. Held where
+    // `w . m` is below minus the sine of the smooth angle (the edge concave there), not held
+    // where above it (convex), else not read. The faces' own normals at the feet, so a
+    // procedural face (a thread's screw wall) is read as a closed form is; the margin, the
+    // smooth angle, is far past their rounding.
+    let holds = |side: Side, e: EdgeId, f: FaceId, t: f64, budget: &mut Budget| {
+        let body = ops.of(side);
+        let edge = body.edge(e)?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let t = t.clamp(interval.min(), interval.max());
+        let q = curve.point(t);
+        let tangent = curve.tangent_dir(t, Approach::Above)?.as_vec();
+        let mut fins = edge.fins();
+        let (Some(x), Some(y), None) = (fins.next(), fins.next(), fins.next()) else {
+            return None;
+        };
+        let (this, next) = match (x.face == f, y.face == f) {
+            (true, false) => (x, y),
+            (false, true) => (y, x),
+            _ => return None,
+        };
+        let run = if this.sense == Sense::Forward {
+            tangent
+        } else {
+            -tangent
+        };
+        let w = normal(side, f, q, budget)?.cross(run);
+        let n = normal(side, next.face, q, budget)?;
+        let m = if material_back(body, next.face).ok()? {
+            -n
+        } else {
+            n
+        };
+        let c = w.dot(m);
+        let smooth = scx_num::fmath::sin(PARALLEL_ANGLE_RAD);
+        if c < -smooth {
+            Some(true)
+        } else if c > smooth {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    // The cell an operand's face has behind or in front of it on its material's side
+    // (`inside`) or the other.
+    let cell = |side: Side, f: FaceId, inside: bool| match side {
+        Side::B => Some(if inside {
+            labels.tool
+        } else {
+            Membership::NONE
+        }),
+        Side::A => {
+            let body = ops.of(Side::A);
+            let [front, back] = labels.face_cells(body, f).ok()?;
+            Some(if inside == material_back(body, f).ok()? {
+                back
+            } else {
+                front
+            })
+        }
+    };
+    let own_holds = holds(l.side, l.edge, own, t, budget)?;
+    let other_holds = holds(other, rim, l.face, rim_t, budget)?;
+    let past = cell(l.side, own, own_holds)?.union(cell(other, l.face, other_holds)?);
+    Some(!(rule.solid)(past))
 }
 
 /// The straight contact `key` names in [`thin_at_contacts`] (a tangent section `(0, i, _)`, or
