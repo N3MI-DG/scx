@@ -47,7 +47,7 @@ use scx_nurbs::short_runs::{short_run, up};
 use scx_surface::trace_refit::{Member, TraceMember, smooth_trace};
 use scx_surface::{Aim, Bracket, GapError, Surface, curve_surface_gap, pcurve_edge_gap};
 
-use super::traced::{Branch, Certificate, CurveBound, OnSurface, Traced, WallSpans};
+use super::traced::{Branch, Certificate, CurveBound, OnSurface, Reading, Traced, WallSpans};
 
 /// The share of a branch's domain under which a span is short: the pin's
 /// `COMPACT_SPAN_SHARE` (`topology::edgeuse::p3`, #28389).
@@ -69,8 +69,11 @@ pub(super) fn compacted(
     stop: &Stop,
 ) -> Traced {
     for br in &mut t.branches {
+        // judged by what the pin's span test read where the march's sampled arm took the
+        // spans (row PF3824, `Certificate::read`), as the caller judges it
+        let judged = |d: Length| br.certificate.read.map_or(d, |r| r.curve);
         if let (Some(need), CurveBound::ToIntersection(d)) = (refused_past, br.certificate.curve)
-            && (d.mm().is_nan() || d.mm() > need)
+            && (judged(d).mm().is_nan() || judged(d).mm() > need)
         {
             continue;
         }
@@ -150,7 +153,14 @@ fn compact(
         OnSurface::Within(w) => w.mm(),
         OnSurface::Exact => 0.0,
     };
-    let held = r(cert.on_surface[0]).max(r(cert.on_surface[1]));
+    // Where the march's sampled arm took the spans, what the pin's span test read of them
+    // decides, as the caller judges the branch (row PF3824, `Certificate::read`); the bounds
+    // are carried as recorded beside it.
+    let read = cert.read;
+    let held = match read {
+        Some(x) => x.on_surface[0].mm().max(x.on_surface[1].mm()),
+        None => r(cert.on_surface[0]).max(r(cert.on_surface[1])),
+    };
     if held.is_nan() || held > bar {
         return None;
     }
@@ -201,40 +211,69 @@ fn compact(
         (g <= bar).then_some(g)
     };
     let aim = Aim::near(bar);
-    let on_a = reproved(r(cert.on_surface[0]), &windows, &dom, bar, |o| {
-        proved(pcurve_edge_gap(
-            a,
-            &pcurves[0],
-            &curve,
-            o,
-            aim,
-            budget,
-            stop,
-        ))
-    })?;
-    let on_b = reproved(r(cert.on_surface[1]), &windows, &dom, bar, |o| {
-        proved(pcurve_edge_gap(
-            b,
-            &pcurves[1],
-            &curve,
-            o,
-            aim,
-            budget,
-            stop,
-        ))
-    })?;
+    let on_a = reproved(
+        r(cert.on_surface[0]),
+        read.map(|x| x.on_surface[0].mm()),
+        &windows,
+        &dom,
+        bar,
+        |o| {
+            proved(pcurve_edge_gap(
+                a,
+                &pcurves[0],
+                &curve,
+                o,
+                aim,
+                budget,
+                stop,
+            ))
+        },
+    )?;
+    let on_b = reproved(
+        r(cert.on_surface[1]),
+        read.map(|x| x.on_surface[1].mm()),
+        &windows,
+        &dom,
+        bar,
+        |o| {
+            proved(pcurve_edge_gap(
+                b,
+                &pcurves[1],
+                &curve,
+                o,
+                aim,
+                budget,
+                stop,
+            ))
+        },
+    )?;
     let held_to = cert.curve.to_surfaces().mm();
-    let to_a = reproved(held_to, &windows, &dom, bar, |o| {
+    let read_to = read.map(|x| x.curve.mm());
+    let to_a = reproved(held_to, read_to, &windows, &dom, bar, |o| {
         proved(curve_surface_gap(&curve, o, a, aim, budget, stop))
     })?;
-    let to_b = reproved(held_to, &windows, &dom, bar, |o| {
+    let to_b = reproved(held_to, read_to, &windows, &dom, bar, |o| {
         proved(curve_surface_gap(&curve, o, b, aim, budget, stop))
     })?;
-    let to_surfaces = to_a.max(to_b);
+    let to_surfaces = to_a.0.max(to_b.0);
     // A crossing's claim is of the intersection, which no gap search proves: the true point
     // the old curve was within `d` of is within `d + e` of the compacted one (it moved at
     // most `e`), and never nearer than the compacted curve is to the surfaces.
     let grown = |d: Length| Length::from_mm(up(d.mm() + e).max(to_surfaces));
+    // What the pin's span test read, carried as the bounds are (row PF3824): grown by the
+    // move, and the windows' searches taken as they are of the bounds.
+    let read = read.and_then(|x| {
+        let to = to_a.1?.max(to_b.1?);
+        let curve = match cert.curve {
+            CurveBound::ToIntersection(_) => up(x.curve.mm() + e).max(to),
+            CurveBound::ToSurfaces(_) => to,
+        };
+        Some(Reading {
+            curve: Length::from_mm(curve),
+            on_surface: [Length::from_mm(on_a.1?), Length::from_mm(on_b.1?)],
+        })
+    });
+    let (on_a, on_b) = (on_a.0, on_b.0);
     let (curve_bound, away) = match cert.curve {
         CurveBound::ToIntersection(d) => (
             CurveBound::ToIntersection(grown(d)),
@@ -262,6 +301,7 @@ fn compact(
         // The strip's spans no longer lie at the compacted curve's knots, so none is named;
         // the branch still runs through the strip (`Branch::contact`, PF3776).
         walls: cert.walls.as_ref().map(|_| WallSpans::from(Vec::new())),
+        read,
     };
     let Curve::Nurbs(curve) = curve else {
         return None;
@@ -294,17 +334,28 @@ fn merged(over: &[[f64; 2]]) -> Vec<Extent1d> {
 /// (a proved search within the bar over a range, `None` otherwise) over each of `windows`,
 /// where alone the curves may differ from their sources: the larger of `held` and those
 /// (the argument at the call). Where `held` is past `bar` (or NaN), `gap` over `dom`.
+///
+/// With `read`, what the pin's span test read of the source where the march's sampled arm
+/// took its spans (row PF3824, `Certificate::read`): it decides in place of `held`, and the
+/// second answer is it carried alike (the larger of it and the windows' searches, or the
+/// search over `dom`).
 fn reproved(
     held: f64,
+    read: Option<f64>,
     windows: &[Extent1d],
     dom: &Extent1d,
     bar: f64,
     mut gap: impl FnMut(&Extent1d) -> Option<f64>,
-) -> Option<f64> {
-    if held.is_nan() || held > bar {
-        return gap(dom);
+) -> Option<(f64, Option<f64>)> {
+    let judged = read.unwrap_or(held);
+    if judged.is_nan() || judged > bar {
+        let g = gap(dom)?;
+        return Some((g, read.map(|_| g)));
     }
-    windows.iter().try_fold(held, |m, w| Some(m.max(gap(w)?)))
+    let w = windows
+        .iter()
+        .try_fold(0.0_f64, |m, w| Some(m.max(gap(w)?)))?;
+    Some((held.max(w), read.map(|x| x.max(w))))
 }
 
 /// Whether `c`, over each of the parameter ranges `over`, lies in one of `balls`: every control
@@ -415,6 +466,7 @@ mod tests {
                 away: None,
                 definitions: None,
                 walls: None,
+                read: None,
             },
         }
     }
@@ -537,6 +589,7 @@ mod tests {
                 away: None,
                 definitions: None,
                 walls: None,
+                read: None,
             },
         }
     }
@@ -610,18 +663,30 @@ mod tests {
             asked.push(*o);
             Some(o.max() * 1e-6)
         };
-        assert_eq!(reproved(5e-7, &windows, &dom, 1e-5, &mut gap), Some(1e-6));
-        assert_eq!(reproved(3e-6, &windows, &dom, 1e-5, &mut gap), Some(3e-6));
-        assert_eq!(reproved(2e-5, &windows, &dom, 1e-5, &mut gap), Some(1e-6));
-        assert_eq!(
-            reproved(f64::NAN, &windows, &dom, 1e-5, &mut gap),
-            Some(1e-6)
-        );
+        let re = |h, r, gap: &mut dyn FnMut(&Extent1d) -> Option<f64>| {
+            reproved(h, r, &windows, &dom, 1e-5, gap)
+        };
+        assert_eq!(re(5e-7, None, &mut gap), Some((1e-6, None)));
+        assert_eq!(re(3e-6, None, &mut gap), Some((3e-6, None)));
+        assert_eq!(re(2e-5, None, &mut gap), Some((1e-6, None)));
+        assert_eq!(re(f64::NAN, None, &mut gap), Some((1e-6, None)));
+        // row PF3824: a source recorded past the bar whose spans the pin's test read within it
+        // is judged by the reading (only the windows searched), each carried alike; one read
+        // past it too is searched whole
+        assert_eq!(re(2e-5, Some(5e-7), &mut gap), Some((2e-5, Some(1e-6))));
+        assert_eq!(re(2e-5, Some(3e-5), &mut gap), Some((1e-6, Some(1e-6))));
         assert_eq!(
             asked,
-            [windows.clone(), windows.clone(), vec![dom, dom]].concat()
+            [
+                windows.clone(),
+                windows.clone(),
+                vec![dom, dom],
+                windows.clone(),
+                vec![dom]
+            ]
+            .concat()
         );
-        assert_eq!(reproved(5e-7, &windows, &dom, 1e-5, |_| None), None);
+        assert_eq!(re(5e-7, None, &mut |_| None), None);
 
         let [a, b] = planes();
         let steps = [2e-6, 5e-6, 1.1e-5, 0.3, 0.6, 1.0 - 1.1e-5, 1.0 - 4e-6];

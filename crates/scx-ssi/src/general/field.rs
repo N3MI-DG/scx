@@ -3953,6 +3953,7 @@ fn branch(
             away,
             definitions: None,
             walls: None,
+            read: None,
         },
     }))
 }

@@ -154,6 +154,11 @@ impl Local {
                     *w = grow(*w);
                 }
             }
+            // what the pin's span test read moves with the curve too (row PF3824)
+            if let Some(r) = &mut b.certificate.read {
+                r.curve = grow(r.curve);
+                r.on_surface = r.on_surface.map(grow);
+            }
         }
         for n in &mut t.nodes {
             n.point = self.point(n.point);
@@ -285,6 +290,7 @@ mod tests {
                 away: None,
                 definitions: None,
                 walls: Some(vec![(ends, 1e-9)].into()),
+                read: None,
             },
         };
         let moved = local
