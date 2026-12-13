@@ -2704,7 +2704,13 @@ impl<R: Rules> Cell<'_, R> {
                     continue;
                 }
                 let rimmed = sides.contains(&true);
-                match Self::ring(&members, nodes, read, &taken) {
+                // A wide group's ring is read at the size its squares are (row PF3803): its
+                // node is the rules' and its chords are judged by the grown box, so splitting
+                // the ring would only join it as more node squares, the group growing square
+                // by square past the tolerance, as above (a tangent run along the rim, left
+                // signless by the field's rounding, grew from 1536 node squares to 13024
+                // through 127 re-assemblies of its cell, case 1207 under `Proofs::Sample`).
+                match Self::ring(&members, nodes, read, &taken, proved.is_some()) {
                     Ring::Split(ks) => {
                         split.extend(ks);
                         continue;
@@ -3034,7 +3040,9 @@ impl<R: Rules> Cell<'_, R> {
     /// g on its edges stands clear of the rounding band its roots are found against"), and
     /// are the group's outer crossings; the ring's own arcs, read from that rounding, are
     /// dropped. A touching square larger than the group's smallest member is split first
-    /// ([`Ring::Split`]), so the ring is no wider than the group's squares. Empty where no
+    /// ([`Ring::Split`]), so the ring is no wider than the group's squares, unless `whole`
+    /// (a wide group whose node the rules proved, row PF3803): then it is read as it is,
+    /// the grown box stating its width. Empty where no
     /// square around holds arcs (inside, the branches have nowhere to leave by: refused; on
     /// the rim they leave by it, [`Self::node_arcs`]); refused where one is already another
     /// group's.
@@ -3043,6 +3051,7 @@ impl<R: Rules> Cell<'_, R> {
         nodes: &[(Square, Extent3d)],
         read: &GraphRead<'_>,
         taken: &[usize],
+        whole: bool,
     ) -> Ring {
         let grids: Vec<[u64; 4]> = members
             .iter()
@@ -3069,7 +3078,7 @@ impl<R: Rules> Cell<'_, R> {
             if taken.contains(&k) {
                 return Ring::Refused;
             }
-            if q.side() > side {
+            if q.side() > side && !whole {
                 split.push(k);
             } else {
                 ring.push(k);

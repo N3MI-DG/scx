@@ -844,3 +844,65 @@ fn the_band_rule_splits_only_a_hessian_that_looks_indefinite() {
     // At the node size the rule asks `det.hi < 0`: a square not proved a saddle is refused.
     assert!(!band_splits(crossing, node, node));
 }
+
+/// Row PF3803: a node group's ring splits a touching graph square larger than its squares
+/// first, unless the group is wide with its node proved by the rules (`whole`): its ring is
+/// then read as it is, the grown box stating its width, instead of being split to the
+/// group's size only to join it as more node squares, one round of the cell's assembly at
+/// a time (a tangent run on the rim of 1207's round, 127 rounds under `Proofs::Sample`).
+/// Squares without arcs are no part of the ring either way; one already taken by another
+/// group refuses it.
+#[test]
+fn a_wide_groups_ring_is_read_unsplit() {
+    use scx_num::vector3d::Point3;
+    let square = |i: u64, j: u64, level: u32| Square {
+        i,
+        j,
+        level,
+        g: quadric(1.0, 0.5, -4.0, 0.5),
+        wk: None,
+        hess: None,
+        in_loop: false,
+        local: false,
+    };
+    let unit =
+        Extent3d::from_corners(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 1.0, 1.0)).unwrap();
+    let fine = MAX_LEVEL;
+    // Two node squares at the finest level, side by side along `s` at the grid's middle.
+    let mid = 1_u64 << (MAX_LEVEL - 1);
+    let nodes = [
+        (square(mid, mid, fine), unit),
+        (square(mid + 1, mid, fine), unit),
+    ];
+    // Around them: a coarse square touching the group (holding arcs), a fine one touching
+    // it (holding arcs), a coarse one touching it with no arcs, and one well clear.
+    let coarse = 1_u64 << (MAX_LEVEL - fine + 3);
+    let squares = [
+        (square(mid - coarse, mid, fine - 3), false),
+        (square(mid + 2, mid, fine), false),
+        (square(mid, mid - coarse, fine - 3), false),
+        (square(0, 0, 2), false),
+    ];
+    let boxes = [Some(unit); 4];
+    let arcs = [0..1, 1..2, 2..2, 3..4];
+    let read = GraphRead {
+        squares: &squares,
+        boxes: &boxes,
+        arcs: &arcs,
+    };
+    let ring = |whole, taken: &[usize]| match Cell::<Plain<'_, false>>::ring(
+        &[0, 1],
+        &nodes,
+        &read,
+        taken,
+        whole,
+    ) {
+        Ring::Read(ks) => format!("read {ks:?}"),
+        Ring::Split(ks) => format!("split {ks:?}"),
+        Ring::Empty => "empty".to_owned(),
+        Ring::Refused => "refused".to_owned(),
+    };
+    assert_eq!(ring(false, &[]), "split [0]");
+    assert_eq!(ring(true, &[]), "read [0, 1]");
+    assert_eq!(ring(true, &[1]), "refused");
+}

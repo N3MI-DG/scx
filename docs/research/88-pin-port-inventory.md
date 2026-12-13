@@ -106823,6 +106823,105 @@ Cost (release, debug-assertions off, instructions:u on one core, cpu_core + cpu_
 Census: scx-taper's tests (all programs) pass; difftest `t_taper` (3 tests) and `t_rig` (every test, including `rig_corpus_progress`, the gate against `rig_count.txt`) pass: built to refused 0, clean to unclean 0.
 Retries: none. Slow-downs: none (a clone of the ridge's vertex list per wall top at a ridge). Sampled: none. Pin-shape: none (the pin merges collinear lines always; scx keeps them apart unless joined, PF3213). Solidcore bugs: none.
 
+## PF3803 as built (12-13, sampled-ssi-1): a wide node group's ring is read unsplit
+
+Under `Proofs::Sample`, `1207-fillet-bar-top-edge-after-boss-arc-round#3` cost 131.9G against 16.7G proved. All of the extra was one general SSI call: the round's sampled blend net against the end face's cylinder (`cut_pieces`, via `round_cut`). That call took 8.8 to 11.5 s against 0.2 s proved. One piece of the net (u in [-0.0045, 0.0072]) holds a tangent run along the cell's rim, and its field is left signless by its rounding over 1536 node squares at level 19. The group is wider than the tolerance and blind, its node proved by `Rules::wide_node`. Its proved counterpart finds no arcs around the group and drops it on the rim. The sampled net's field agrees with the proved one to 1e-11, within its stated error, but beside the run it leaves arcs in larger graph squares. `Cell::ring` split each such square to the group's size; the quarters joined the group as more node squares; and every split re-assembled the whole cell (`close`, with `memo.segments` cleared). That made 127 rounds, the group growing from 1536 to 13024 squares and the piece from 3261 to 46062 squares.
+
+Fix (`scx_ssi::general::zeros::Cell::node_arcs`, `Cell::ring`): a wide group whose node the rules proved reads its ring at the size its squares are (`ring(.., whole)`). Its chords to the proved node lie in the grown box, and the arcs state that box's diagonal as their error, as before. The undecided ring is already skipped for a wide group on the same grounds: split to the group's size, the ring only joins it as more node squares. A narrow group splits its ring as before. No retry, no tolerance: the arcs' stated error is the grown box's diagonal, which the caller judges by its bar as before.
+
+Tests: `zeros::tests::a_wide_groups_ring_is_read_unsplit`: a narrow group splits a larger touching square with arcs; a wide one reads it with the fine one beside it, leaving out the square with no arcs and the one well clear; a ring square another group took refuses.
+
+Cost (release, debug-assertions off, op only, instructions:u on one P-core, per call; main = 260f30adba). The pin's figures are from the fillet-perf-1 measurement (certify on / off):
+
+| case | mode | main | branch | pin on / off |
+|---|---|---|---|---|
+| 1207#3 | prove | 16.74G | 16.74G | 4.34G / 0.67G |
+| 1207#3 | defer | 8.61G | 8.61G | |
+| 1207#3 | sample | 131.92G | 4.07G | |
+| pt-a424 | prove / defer / sample | 4.56 / 6.55 / 21.91G | same | 4.59G / 3.16G |
+| pt-859a | prove / defer / sample | 367.30 / 226.83 / 232.82G | 367.24 / 226.83 / 232.83G | 285.0G / 34.5G |
+| pt-fcf2 | prove / defer / sample | 1.95 / 1.95 / 1.33G | same | 18.65G |
+| pt-ca38 | prove / defer / sample | 1.90 / 1.90 / 1.28G | same | 17.31G |
+| pt-5a14 | prove / defer / sample | 1.50 / 1.50 / 1.04G | same | 24.46G |
+| pt-7f6f | prove / defer / sample | 1.33 / 1.33 / 0.70G | same | 17.15G |
+
+On main, pt-859a, fcf2, ca38, 5a14 and 7f6f already cost no more sampled than proved. pt-a424's sampled cost is not in the SSI: its SSI calls take 144 ms sampled against 126 ms proved. The extra goes to `Draft::write_pcurves` (`join_curves_at`, `exact_loops`, `loop_uses`) under `scx_blend::made_merge::across_shared_nets`, about 5.8G sampled against 0.7G proved by cycle samples. It is left for its own row.
+
+Census (the three fillet progress tests, each of prove, defer and sample, main against branch, every count line compared): no line changes. Built to refused 0, clean to unclean 0. Under sample, `fillets_corpus_progress` fails on main and on the branch alike: 1207#3 fails SolidCraft's check (`CurveShape:Radius, TrimShape:Sharp`), which `checks::KNOWN` does not list. `t_rig` (`SCX_RIG_ONLY=fillet`, `round`) passes.
+
+Retries: none. Slow-downs: none (one flag per ring read). Sampled: none new (the site is shared by both paths; the sampled net only reached it). Pin-shape: none. Solidcore bugs: none.
+## PF3800 hole-seam-1 as built (12-13): a pilot's notch across a crease or a seam no longer changes the hole
+
+Site: `scx-prismatic` `hole.rs` (`enclosing`, new `on_rim`). The pin has no hole feature: no
+pin figures, no ledger keys. Follows PF3234 "Not done" and its fix round.
+
+**Cause.** `enclosing` found the face the datum sits on but for a narrower hole only where
+that face's outline holds the origin (the pilot's opening inside one face). Where the pilot's
+opening is a notch across the face's edge or seam, no outline holds it: a slope meeting a flat
+along a line through the origin (crease), or a Ø8 bore with its seam at +x under a pilot at
+(4, 0, 20). The start face was not found, so its rise about the axis was kept and the result
+depended on drill order (crease pilot first 312.143 vs hole first 320.018; bore seam +x
+162.951 vs 171.089).
+
+**The rule.** A face whose surface holds the origin also counts when it meets the pilot's rim:
+it shares an edge with a face whose surface is a cylinder or cone about an axis passing within
+the zone of the origin (`on_rim`; exact: adjacency and the stored axes, read before the
+outline). The rest of PF3234's rule is unchanged (axis entering the material, `rises_from`'s
+same surface and side, a lump reaching the datum plane).
+
+**Results** (removed volume, both orders; no-pilot = hole alone, then the pilot):
+
+| case | main pilot first | branch pilot first | hole first (main = branch) |
+|---|---|---|---|
+| crease | 312.143 | 320.018 | 320.018 |
+| bore seam +x | 162.951 | 171.089 | 171.089 |
+| bore seams +y, -y, -x | 171.089 | 171.089 | 171.089 |
+| reviewer's slot-full | 261.455 | 265.980 | 262.253 (both) |
+| reviewer's slot-part, rib, plain slope | unchanged | unchanged | unchanged |
+| crease with a 0.6 slot at x 17.7-18.3 | 290.794 | 296.017 | 293.635 |
+
+The last row is PF3801's slot strip on a crease: before, neither order's strip reading held
+(the slope's rise was kept); now it reads as PF3801's plain-slope slot does (pilot first drills
+the strip beyond the slot, hole first keeps it). PF3801 decides that strip for both.
+
+More cases, found by the fix round's reviewer (removed volume, main -> branch):
+
+| case | order | main -> branch |
+|---|---|---|
+| step, datum at the inside corner of a 10-high tower | pilot first | 346.360 -> 452.389 (= hole first, and hole alone plus the pilot) |
+| step with a 3-high tower | pilot first | 321.621 -> 353.429 (= hole first) |
+| groove on the slope (a D2 cylinder along y, axis on the slope through the datum), no pilot | hole alone | 209.257 -> 216.903 |
+| the same groove | both orders | 294.587 -> 301.726 |
+| step plus groove | hole alone | 216.903 -> 353.628 |
+| step plus groove | both orders | 334.852 -> 438.451 |
+
+The rule holds for a wall about any axis line through the origin, in any direction (`on_rim`
+reads the walls' stored axes, not a fixed one): the cross groove across the hole's axis
+counts as much as a pilot's own wall.
+
+**Tests** (`tests/sc_b25_hole.rs`): new
+`a_hole_centred_on_a_pilot_through_a_crease_drills_the_slopes_rise_in_either_order` (closed
+forms: the hole alone `pi 9 8 + 9`, after the pilot `pi (9 - 2.25) 8 + 9 - 1.5^3 / 3`; hole
+first equals pilot first; points on the rise, the hole, the slope and the flat beside it);
+`a_pilot_on_a_bore_wall_does_not_make_the_opposite_wall_its_rise` now also runs seams +x and
+-x, every seam and order held to one reference. No test removed. scx-prismatic: 114 passed.
+
+**Cost** (instructions:u, whole test process, best of 3, one pinned core, test profile; base
+= main before this commit, same host):
+
+| test | base | branch |
+|---|---|---|
+| slope on a drilled hole | 132.55M | 132.40M |
+| counterbore on a slope | 180.38M | 179.92M |
+| datum on a drilled hole's axis | 118.12M | 114.02M |
+| tube on the datum (3 holes) | 882.85M | 877.48M |
+| depth from the entry face (no enclosing path) | 48.62M | 43.06M |
+| crease, both orders (new) | - | 303.13M |
+
+No increase measured (differences are noise or the outline read skipped for rim faces).
+
+Check lines: sampled: none. retries: none. slow-downs: none measured (an adjacency read per
+body face on the enclosing path only). pin-shape: none (no pin hole). solidcore bugs: none.
 ## PF3215 as built (12-13, draft-fillet-1): a concave round's marched end rib may leave its end face's box
 
 **Case.** SolidCraft's `fillet_drafted_plane_meets_drafted_cylinder`: a disc r 50 x 16
@@ -107176,3 +107275,32 @@ coincident pair's film for planes, cylinders and balls only, so a cone-cone film
   added here).
 - retries: none. slow-downs: refused -> gone costs up to +0.5M (apex 1e-6, +8.8%; the build past the guard);
   the film bound adds a few flops per cone pair. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF3475 as built (12-06, marks-decided-1): a sampled decision's mark is never erased by a carry
+
+Row PF3475 (sites-review-1 R6): `Basis::owes()` did not count `Decided`, so the carry sites that keep a record only while it owes something (`Draft::transform`'s `map`, `Brep::owe`'s placement, scx-deform's `scaled`) would drop a Decided mark. The structural fix was already on main from PF3301 slice 1: `owes()` is an exhaustive match over every `Basis` variant with no wildcard, Sampled, Deferred and Decided giving `Some`. So a new variant must be classed there, and every carry that asks `owes()` keeps all three marks. This slice adds the tests that were missing for those sites, and fixes the two carries that asked a narrower predicate.
+
+- `scx_blend::insert` `pass_on` (a vertex replaced by one the round makes, or merged into another, PF853): it passed on a Sampled record (`owed()`) and a Deferred one (`deferred()`), but not a Decided one, so the mark was lost with the old vertex. It now passes on anything `owes()` names, joined into the new vertex's record.
+- `scx_boolean::build::record_mouth_corners` (PF3159): it wrote the corner's `Certified(CurveOnSurfaces)` record over any piece whose record was not Sampled, which erased a Decided mark. It now skips a Decided piece as it skips a Sampled one. A Deferred estimate is still replaced, because the proof has run. Under Prove a Decided piece cannot occur (decisions are only taken under Sample), and under Sample the check decides the corner's allowance by the pin's sampled gap (PF3509).
+
+Tests (each fails on main where it guards a fix, and passes on the branch):
+- `scx-blend` `decided_marks::a_rounded_edges_marked_ends_pass_their_mark_on`: a block's edge with both ends Decided is rounded r1; the round replaces both ends, and the result still lists a Decided vertex. Fails on main.
+- `scx-boolean` `thin_at_the_zone::an_opened_mouth_keeps_a_decided_mark_on_the_rim`: the lying-rod case of PF2887/PF3159, psi 0 and 90, d = 1e-6, 0, -1e-6. On an unmarked rod, the cap rims' pieces take the corner certificate. On a rod with every edge Decided, every rim piece in the result is still Decided. Fails on main.
+- `scx-deform` `jacobian::a_bent_block_keeps_its_decided_marks`: an edge and a vertex marked Decided keep the mark through a bend, which stretches every kept record (`scaled`).
+- `scx-brep` `sampled::a_decided_mark_is_kept_by_later_notes`: a Decided edge stays Decided after a later retry note on it (`Brep::owe`), after a deferral noted on it or on its face, and after a uniform scaling (`Draft::transform`'s `map`). `sample_sites::a_transform_keeps_the_mark` already covered the transform under a rotation.
+
+The other carry sites were audited with a grep over every `.accuracy =` / `.bound =` assignment in library code (142 sites). 42 sites rewrite a kept entity's record (a re-measured raise, a re-proved bound, or `None` after re-curving) without asking for its basis. They drop Sampled and Deferred marks as well as Decided ones. These are in scx-stitch, scx-repair, scx-local, scx-offset, scx-boolean's imprint and lens, crease_trim, and morph. They are slice 2 (one shared helper, `op::rewrite`).
+
+Census (test profile, `SCX_DIFFTEST_PROOFS=sample`, count files re-blessed and diffed between base and head, plus a side-channel count of each built body's Sampled, Deferred and Decided marks; not committed): `pin_tests_booleans_progress`, `booleans_corpus_progress` and `pin_tests_fillets_progress` pass on both sides. `fillets_corpus_progress` stops on both sides at the same Sample-only check failure on main (1207-fillet-bar-top-edge-after-boss-arc-round#3, CurveShape:Radius + TrimShape:Sharp; not this slice's). Across 3560 bodies, 2392 of them Decided-marked, the four count files and the per-body mark counts are identical between base and head. No built/refused change and no mark change on these suites; the fixed carries are reached only by the new tests.
+Retries: none. Slow-downs: none (one predicate per carried record). Sampled: none (no new sampled site; the slice keeps existing marks). Pin-shape: none. Solidcore bugs: none.
+
+## PF3437 as built (12-06, pin-join-1)
+
+Row: crevice-review-2's pre-existing pins-in-block refusals: `blk, p2, (p1 u q)` in turn gave `Defect(Build)` unturned, and `p1 u q` gave `Defect(Build)` in the general frame (scene: block `[-2, 2]^2 x [0, 1]`, pins r 0.07 h 0.3 from z -0.14 at y = -+0.07, block `q` 0.1 x 0.1 x 0.3 its face 5e-6 off `p1`).
+
+Finding: both already build on main b9835cac6. A probe (every Boolean `Defect(Build)` site traced, four frames: axes, turned 30 degrees about z, general turn near and 1e5 off the origin; `p1 u q` both orders; the six orders that unite `p1 u q` last or with `p2` first, and `(p1 u q) u (blk u p2)`) hits no `Defect(Build)` anywhere. `p1 u q` is two solids sharing the line (D5) in every frame; every union is one solid, Full clean, two Closed records (bound 4.71e-9 to 4.83e-9), volume 16.005710267450 to 16.005710267463 (exact union 16.0057102651 plus 2.34e-9). Fixed by PF3538/PF3528 (crevice-join-3, 18a90d311: the closed crevice's mouth stand-off recorded, plane faces merged at a line), whose test covered `blk, p1, q, p2`, `blk, (p1 u q), p2`, `A u blk`, `blk u A` turned only.
+
+Built: a regression test only, no kernel change. `crates/scx-boolean/tests/crevice_frames.rs` `a_pin_and_its_beside_block_united_last_close_both_crevices_in_every_frame`: axis, near and far frames; both orders of `p1 u q` (two solids, one four-fin edge); six orders (`blk, p2, (p1 u q)`, `p2, blk, (p1 u q)`, `(p1 u q) u (blk u p2)`, `(p1 u q), p2, blk`, `p2, (p1 u q), blk`, `(p1 u q), blk, p2`) one solid, Full clean, two Closed records, volume in [exact, exact + bound], all orders within 1e-9 of each other. `Turned::axis()` added for the axis frame.
+
+Pin (ba1011fe0d, probe, the same scene moved by `Body::transform`): unturned every order 22 faces, 16.005710265120726, its level-2 check failing (Face Loops must be disjoint); turned about z `p1 u q` volume -0.0016181 (Bad Inner shells), every order using it refused or empty; general turn near the origin right, check clean; far off two orders 16.0081732736 and 16.0035551324. docs/12 `pins-beside-block-union-turned-frame-wrong`. The pin keeps both crevices open (the exact union's volume); scx closes them by the sub-resolution ruling (docs/12 `near-touch-union-two-lumps`).
+
+retries: none (no code). slow-downs: none (no code; test adds about 0.3 s to scx-boolean's test program). sampled: none. pin-shape: none.

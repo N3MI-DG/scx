@@ -18,12 +18,13 @@
 use std::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings, decided, owing};
+use scx_brep::{Brep, Document, Entity};
 use scx_check::{Contacts, contract};
 use scx_deform::deform;
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -343,4 +344,32 @@ fn a_small_bent_block_is_unbent() {
     let wide = run(&block([3.0, -1.0, 0.0], [1.0, 2.0, 1.0]), &bend(1.0));
     let back = deforms(&wide, &unbend(1.0)).unwrap();
     close(vol(&back), 2.0, 1e-9, "wide unbent volume");
+}
+
+/// Row PF3475: a sampled decision's mark (`Basis::Decided`) on an edge and a vertex survives
+/// the bend, which stretches every record it keeps: the deform's record rule (`scaled`) keeps
+/// any record that owes something (`Basis::owes` counts Decided), so the mark is never
+/// silently dropped.
+#[test]
+fn a_bent_block_keeps_its_decided_marks() {
+    let body = block([8.0, 1.0, -1.0], [4.0, 5.0, 3.0]);
+    let mark = Basis::Decided {
+        owed: Owed::MarchCert,
+    };
+    let e = body.edges().next().unwrap().id();
+    let v = body.vertices().next().unwrap().id();
+    let mut d = body.edit();
+    let g = d.edge_mut(e).unwrap();
+    g.accuracy = Some(owing(mark, g.accuracy.as_deref()));
+    let r = d.vertex_mut(v).unwrap();
+    r.accuracy = Some(owing(mark, r.accuracy.as_deref()));
+    let marked = d.finish(&Document::default()).unwrap().0;
+    let mut want = vec![
+        (Entity::Edge(e), Owed::MarchCert),
+        (Entity::Vertex(v), Owed::MarchCert),
+    ];
+    want.sort();
+    assert_eq!(decided(&marked), want);
+    let bent = run(&marked, &bend(10.0));
+    assert_eq!(decided(&bent), want, "the bend keeps both marks");
 }
