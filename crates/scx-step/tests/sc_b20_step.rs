@@ -729,7 +729,6 @@ fn seam_only_sphere_void_is_turned_inside_out() {
 /// parameter pole on the upper rim: a closed slice of three faces, `38 pi / 3` (the zone
 /// `pi (25 h - (4^3 - 3^3) / 3)`, h = 1) and area `2 pi 5 + 16 pi + 9 pi = 35 pi`.
 #[test]
-#[ignore = "PF3208: refused, Pcurve PoleEdgeOffPole on the sphere face; SolidCraft reads the closed slice"]
 fn spherical_band_with_a_placement_pole_on_its_inner_rim_stays_closed() {
     let text = format!(
         "{HEAD}#1=CARTESIAN_POINT('',(0.,0.,0.));
@@ -2250,7 +2249,6 @@ fn tiny_ellipsoid_step_round_trip_far_from_origin() {
 /// The spheroid at the issue's placement is sound as made, so it reads back with no finding
 /// (at the origin and at the other placement it does).
 #[test]
-#[ignore = "PF3210: read back at the issue's placement it carries a NearlySingular surface finding"]
 fn tiny_ellipsoid_far_from_origin_reads_back_without_findings() {
     let body = moved(&tiny_spheroid().0, ISSUE).unwrap();
     sound("placed spheroid", &body);
