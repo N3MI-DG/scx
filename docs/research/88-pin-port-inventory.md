@@ -100557,3 +100557,42 @@ solidcore bugs: none.
   a whole period apart (a seam); identical pcurves are a slit, and a face held as two regions
   joined along one is not a face. (2) Post-parity: delete of a pocket floor on a shaft that
   removes the end walls too and builds the round shaft (the truth; the pin refuses).
+
+## PF3147 as built (12-06): tangent arcs, one tighter than the disc (area-tangent-arcs-1, slice 1, tests only)
+
+- **The case.** SolidCraft's motion sweep (records-753 item 16): the unit disc along ten planar arcs that meet
+  tangentially (joint tangents within `4e-14`, the path's G1 rule `1e-5`), no joins, Perpendicular. On
+  c99cc426f it refused `CornerJoin(Unsupported(Pcurve{operand 1, face 0}))`.
+- **Why "CornerJoin".** No joint is a corner (`Path::corners` is empty). The ninth arc's radius is `0.8752`,
+  under the disc's `1`, so the disc reaches `0.125` past that arc's axis and the sweep takes the by-sides route
+  (`sweep::bent`, SolidCraft's `swept_run`). A failed union on that route is named `CornerJoin`
+  (`cornered::unite`).
+- **Main now builds it.** On main 69a3307b8 the record builds: 12 faces / 24 edges / 12 vertices, two shells,
+  vol 98.969066110. The fix came from someone else in the 984 commits since c99cc426f; this branch did not
+  bisect it. Main goes **beyond the pin** here: the pin refuses the route, `SectionPastCorner{piece 8, reach 1,
+  radius 0.8752}` (pin probe, 12 ms).
+- **Truth.**
+  - The first seven arcs are clear of their axes, so they add Pappus's `pi L`.
+  - The last three are measured by an independent slice integration, `2.1559285` to about `5e-7` (scx
+    2.15592865). Method: the disc's sections square to the path, each height's union of normal segments
+    measured by vertical scanlines that hold each piece's exact annular sectors; Gauss-Legendre in height,
+    split where a branch appears; converged over 2000/8, 4000/12, 8000/16.
+  - Without the last arc, the bend ends the path and the closed form holds exactly: `pi L` plus the near side's
+    first moment `angle (pi d + past)`. scx matches it to 1e-9.
+  - The far side lies inside the arcs before it. With the last arc, that arc's tube also overlaps the far side
+    and the tube before it beside the axis (scx is 9.2e-4 under the buried sum, as the integration gives).
+- **Full check.** No findings. It leaves undecided SsiRefused pairs: 1 with the record's seam frame (a cap of
+  the bend's end against a wall, size 5.7e-6), 3 with the seam at `+z`. Slice 2 looks at them.
+- **Still refused on main (slice 2).** The same bend at the path's start followed by a tangent arc (the
+  record's arcs 8..9 alone): the union of the far side's spindle wall with the next arc's torus refuses
+  `SsiPair{Torus, Procedural, Unresolved}` (seam frame `x` in the path's plane), or `Nurbs{EdgeSurface}`
+  (seam `+z`). The pin refuses that one too (`Status(1025)` for the lone tight arc).
+- **Tests** (`scx-make/tests/sweep_tangent_arcs.rs`, 3 tests):
+  - the record route under Prove and Defer: ended at the bend, the closed form; whole, the integration;
+  - a disc along tangent line / arc / line / reversed arc / line, `pi L`, Full clean;
+  - the same chain into a real 60 degree corner: the one corner is still mitred (ellipse `1/cos 30` by 1),
+    `pi L`, Full clean.
+  None removed. No pin test to port: the pin refuses the route.
+- **Costs.** None: tests only, no kernel change. The new tests take about 7 s in the test profile.
+- retries: none. sampled: none. pin-shape: none. slow-downs: none (no code change). solidcore bugs: none (the
+  pin's refusal is a limit, not a wrong answer).

@@ -186,6 +186,7 @@ mod sweep_skin;
 mod sweep_solid;
 mod sweep_spindle;
 mod sweep_stations;
+mod sweep_tangent_arcs;
 mod sweep_turn;
 mod sweep_turn_faces;
 mod sweep_turn_planes;
