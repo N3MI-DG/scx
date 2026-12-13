@@ -27,7 +27,9 @@
 //! orders at the joined poles (`imprint_trace`; before the pole join, two overlapping edges).
 //! Each stands within reach of a third curve, the midway one, so they are one edge, as two
 //! points within reach of a third are one merged point: `b`'s seam runs along `a`'s, and the
-//! imprint shares `a`'s piece (the pin uses `a`'s seam there: 2 vertices, 2 edges).
+//! imprint shares `a`'s piece (the pin uses `a`'s seam there: 2 vertices, 2 edges). Only seam
+//! edges join (every fin on the one face the other lies on): a crease bounds two faces, and
+//! the other piece along it would bound the wrong one, `d` away.
 
 use scx_brep::{EdgeId, EdgeShape, Entity, FaceId};
 use scx_curve::Curve;
@@ -169,10 +171,11 @@ pub(crate) fn apply(points: &mut Vec<Point>, joins: &[Join]) -> Result<Vec<Point
 
 /// Sets each pair of lying pieces that are one edge to run along each other (module docs,
 /// PF3599): an edge of `a` lying on a face of `b` and an edge of `b` lying on a face of `a`,
-/// neither along an edge yet, between the same two points joined by [`apply`] (at `joined`), each an edge of the face the
-/// other lies on, and proved within twice their reach of each other (the merge's cap, as for
-/// two points in [`apply`]): every point of one has a point of the other that far, and the
-/// point midway is within reach of both.
+/// neither along an edge yet, between the same two points joined by [`apply`] (at `joined`),
+/// each a seam edge of the face the other lies on (every fin of it on that face; a crease, with
+/// another face beyond it, is never joined), and proved within twice their reach of each other
+/// (the merge's cap, as for two points in [`apply`]): every point of one has a point of the
+/// other that far, and the point midway is within reach of both.
 ///
 /// # Errors
 ///
@@ -192,10 +195,14 @@ pub(crate) fn seams(
         let [p, q] = l.ends;
         [p.min(q), p.max(q)]
     };
+    // `edge` is a seam of `face`: every fin of it on that face. A crease (another face beyond
+    // it) is no seam: two balls each cut through its poles, a hair apart, lay their creases on
+    // each other's spheres, and joining them glued the cut faces along one edge, `d` off one
+    // of them (`pole_join_creases_stay_apart`).
     let bounds = |side: Side, face: FaceId, edge: EdgeId| {
         ops.of(side)
-            .face(face)
-            .is_some_and(|f| f.loops().any(|l| l.uses().any(|u| u.record().edge == edge)))
+            .edge(edge)
+            .is_some_and(|e| !e.is_wire() && e.fins().all(|f| f.face == face))
     };
     let mut found: Vec<(usize, usize)> = Vec::new();
     for (i, la) in lying.iter().enumerate() {

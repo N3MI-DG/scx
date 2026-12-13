@@ -2857,7 +2857,9 @@ fn meets(gap: f64, period: f64, tol: f64) -> bool {
 /// round it. Near a pole, `r` is small: two ends a hair off the pole (a vertex joined `d / 2`
 /// from a ball's pole, PF3599) are read at one angle only to within that, and so meet. Zero
 /// where `r` is within the rounding (an end on the pole, whose angle comes from its pcurve,
-/// not its place).
+/// not its place). `gamma(8)` of that size is a model of the places' rounding, not a derived
+/// enclosure of where a pcurve puts its ends: ends a pcurve fitted past the rounding stand
+/// further apart than this, do not meet, and are read as before (1e-12 of a turn, [`meets`]).
 // perf: four surface points and two curvature jets per pole pass of a periodic pole line, and
 // a pass whose ends now meet within the rounding is decided by both closings' signs
 // ([`decided_passes`]): +2% (0.29e9 instructions:u) on balls 1.2e-5 and 2e-5 apart with their

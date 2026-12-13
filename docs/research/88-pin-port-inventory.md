@@ -101224,3 +101224,31 @@ refused cases in the table. sampled: none. pin-shape: none. solidcore bugs: `cro
 - retries: none. slow-downs: +2% at 1.2e-5/2e-5 (`// perf:` at `turn_rounding`). sampled: none.
   pin-shape: none. solidcore bugs: `hair-apart-balls-whole-ball` (the pin's whole ball at 1.1e-5 and
   1.6e-5).
+
+## PF3599 review fix (pole-seam-2) as built (12-06): only seam edges join
+
+- **Creases.** `pole_join::seams` took any edge of the face the other lying piece lies on. A crease,
+  with another face beyond it, passed too. Probe ("dball"): `a` = ball (0,0,5) r5 cut to `x >= 0`,
+  `b` = the same ball moved `d` along x cut to `x <= d`; each crease (the great circle through the
+  poles in the cut plane) lies on the other's sphere within `d^2 / 2R`, between the two pole joins,
+  proved together within twice the reach. At 1.1e-5, 1.6e-5 and 1.9e-5 the intersection built two
+  discs glued along one edge, the sphere's rim band lost (Full: FacesCross undecided); union and
+  subtraction built Full-clean with `a`'s crease as the edge of `b`'s plane, recorded `d` (a wide
+  record for a wrong edge, as the 12-13 PF3434 ruling rejects). Main refuses all 18 `imprint_trace`.
+- **Fix.** Each edge must be a seam of the face the other lies on: every fin of it on that face
+  (`bounds` in `seams`). All 18 dball runs are refused `imprint_trace` as on main. The pin was not
+  run on the dball shape.
+- **turn_rounding** doc: `gamma(8)` of the size is a rounding model, not a derived enclosure of a
+  pcurve's end placement; ends a pcurve fitted past the rounding do not meet and read as before.
+- **Test.** `close_balls::pole_join_creases_stay_apart`: intersection and subtraction, both orders,
+  1.1e-5 and 1.9e-5; each refused, or built Full-clean within 1e-8 of `pi (R^2 d - 7 d^3 / 12)` (and
+  the half ball less it) with no edge recorded past the resolution. It fails without the fix
+  (intersection undecided FacesCross).
+- **Census** (432 runs, as above), rebased tip against main b5af947153: unchanged from the first
+  round (identical outcomes and volumes): +14 built Full-clean, 0 built->refused, 0 clean->unclean;
+  main 232 clean / 36 dirty / 164 refused, branch 246 / 36 / 150. Ball seams are seams, so no ball
+  case moves with the fix.
+- **Cost.** The 18 dball runs (one test program, test profile, instructions:u on one P-core, best
+  of 3): main 605.545e6, branch 605.632e6 (+0.014%, refused as main).
+- retries: none. slow-downs: none (one fin scan per candidate pair; the crease pairs now skip
+  `proved_together`). sampled: none. pin-shape: none. solidcore bugs: none.
