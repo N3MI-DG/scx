@@ -106747,3 +106747,61 @@ Cost (release, debug-assertions off, instructions:u on one core, cpu_core + cpu_
 
 Census: scx-taper's tests (all programs) pass; difftest `t_taper` (3 tests) and `t_rig` (every test, including `rig_corpus_progress`, the gate against `rig_count.txt`) pass: built to refused 0, clean to unclean 0.
 Retries: none. Slow-downs: none (a clone of the ridge's vertex list per wall top at a ridge). Sampled: none. Pin-shape: none (the pin merges collinear lines always; scx keeps them apart unless joined, PF3213). Solidcore bugs: none.
+
+## PF3215 as built (12-13, draft-fillet-1): a concave round's marched end rib may leave its end face's box
+
+**Case.** SolidCraft's `fillet_drafted_plane_meets_drafted_cylinder`: a disc r 50 x 16
+along y with a web on it, the disc's rim and the web's slanted side drafted 1.5 degrees about
+y = -8. The concave edge between the drafted plane and the cone is rounded at R 2, 5, 10 and 19.05.
+On main, scx refused R 2 with `RibTrace { cause: Uncertified }` at the web's back face (y = -1.6).
+
+**Cause.** The round between a plane and a cone is a net. At each end the general intersector's
+cut by the web's end face comes back loose: its claim is past the part's accuracy. So the cut
+falls to the rib's two-point march. That is the pin's route (`calc_fillet_int_side_face`, its
+`two_pnts_intersection`), which owes `Owed::RibTrace`. The march finds the rib. Row BL7s then
+refused it because a net's marched rib must stay inside the end face's uv box. A concave round
+adds material, though, so its end face grows by the round's section. The rib through both
+rails' ends lies past the face's box by up to the radius: here x reaches 26.94 against the box's
+26.30. BL7s's own "Against" line named this case ("a concave net round whose end grows past its
+face's box would be refused. None is in the corpus"). It is research 80 "BL7q as built"'s
+measured cause for the concave arcs.
+
+**Change.** `Ready` and `Ctx` in `scx-blend` `geom` carry `fills`, set when the plan's bend of
+the edge is concave. Group members keep their own value, and a shared group context takes it
+only where every member fills. `square_ended` (cone-wall rounds) sets it false. `marched_rib`
+applies the BL7s uv-box rule only where `!fills`, so convex rounds keep it as on main. There
+is no new tolerance, constant or retry. The route is unchanged: certified cut, then the march
+where the cut refuses. The fallback is main's existing one.
+
+**Truth.** At every radius: Full check clean as a solid. The volume rises with R. The volume
+the round adds matches the pin's within 1e-6 of itself; the measured gap is about 1e-10 mm^3
+absolute (scx 127515.55206120119, pin 127515.5520612011 at R 2). The rolling ball's centre,
+read off the round's normal at three stations across the web, is R from both drafted faces
+within 1e-9 R (measured 1e-13).
+
+**Test.** `scx-offset` `sc_b24_draft::fillet_drafted_plane_meets_drafted_cylinder` is no longer
+ignored, and gains the pin-volume and ball checks. Pin test: the SolidCraft test itself, ported.
+Its `Rigor::Fast` comparison is not ported, because scx has one rigor (the file's header says
+so). No test removed.
+
+**Cost.** instructions:u for the round alone (the op run less the load run, best of 3), scx
+against the pin on the same case:
+
+| R | scx | pin | scx/pin |
+|---|---|---|---|
+| 2 | 124.4e6 | 242.4e6 | 0.51 |
+| 5 | 249.7e6 | 246.8e6 | 1.01 |
+| 10 | 239.4e6 | 471.9e6 | 0.51 |
+| 19.05 | 231.2e6 | 313.0e6 | 0.74 |
+
+Main refused this edge, so there is no main cost to compare. On every other round the change
+only skips the box test where `fills` is set, so it adds no work.
+
+**Census.** scx-blend tests: 2392 passed. scx-difftest `fillets_corpus_progress`,
+`pin_tests_fillets_progress`, `bt_fillets_progress`, `blend_replay_progress` and
+`rig_corpus_progress` all pass against their blessed baselines. Nothing went built -> refused or
+clean -> unclean, and there were no rows to bless.
+
+retries: none. slow-downs: none. sampled: the existing `Owed::RibTrace` at `geom::marched_rib`
+(the pin's two-point march), now also taken for a concave net's end rib past its face's box.
+Prove arm pending, as before. solidcore bugs: none. pin-shape: none.
