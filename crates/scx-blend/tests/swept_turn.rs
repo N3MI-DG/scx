@@ -754,20 +754,42 @@ fn full(b: &Brep) {
     assert!(report.list.is_empty(), "{:?}", report.list);
 }
 
-/// A setback at a turn of the boss's base (row PF3149, 07 §12 rule 4): the base loop rounded
-/// `r = 1`, a setback of 2 asked along the base edge at (20, 10, 10) (or along the upright
-/// edge at (15, 10, 12.5)) at the vertex (15, 10, 10). Asked swept, the turn sweeps one ball
-/// about the upright edge and reads no setback: the setback is named and the body is the
-/// swept one (before: the same body, not named; the pin refuses the blend, `CornerRefused`).
-/// Under the default (`Auto`) the setback is honoured: that turn is not swept but goes to the
-/// setback fill, as the asked mitre's does (row PF933), the other three swept.
-#[test]
-fn a_setback_at_a_swept_turn_is_named_and_honoured_by_auto() {
-    use scx_blend::SetBack;
-    use scx_brep::op::{NotHonoured, WarningKind};
-    let body = boss();
-    let edges = edges_at(&body, &BASE);
-    let [upright] = edges_at(&body, &[[15.0, 10.0, 12.5]])[..] else {
+/// The boss's base loop rounded `r` with `turn` and `setbacks`.
+fn boss_set_back(
+    body: &Brep,
+    r: f64,
+    turn: TurnChoice,
+    setbacks: Vec<scx_blend::SetBack>,
+) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let opts = BlendOptions {
+        turn,
+        setbacks,
+        ..BlendOptions::default()
+    };
+    blend_with(body, &round(edges_at(body, &BASE), r), &opts, &mut cx)
+}
+
+/// The picks `b` names as not honoured, with their entities.
+fn not_honoured(b: &Blended) -> Vec<(scx_brep::Entity, scx_brep::op::NotHonoured)> {
+    b.done
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            scx_brep::op::WarningKind::PickNotHonoured { why } => Some((w.entity, why)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The boss's base edge at (20, 10, 10) and its upright edge at (15, 10, 12.5), with their
+/// shared vertex (15, 10, 10).
+fn base_upright_vertex(body: &Brep) -> ([EdgeId; 2], scx_brep::VertexId) {
+    let edges = edges_at(body, &BASE);
+    let [upright] = edges_at(body, &[[15.0, 10.0, 12.5]])[..] else {
         panic!("no upright");
     };
     let v = body
@@ -775,30 +797,25 @@ fn a_setback_at_a_swept_turn_is_named_and_honoured_by_auto() {
         .find(|v| (v.point() - Point3::new(15.0, 10.0, 10.0)).length() < 1e-9)
         .unwrap()
         .id();
-    let blend = |turn, setbacks: Vec<SetBack>| {
-        let doc = Document::default();
-        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let opts = BlendOptions {
-            turn,
-            setbacks,
-            ..BlendOptions::default()
-        };
-        blend_with(&body, &round(edges.clone(), 1.0), &opts, &mut cx)
-    };
-    let named = |b: &Blended| -> Vec<(scx_brep::Entity, NotHonoured)> {
-        b.done
-            .report
-            .warnings
-            .iter()
-            .filter_map(|w| match w.kind {
-                WarningKind::PickNotHonoured { why } => Some((w.entity, why)),
-                _ => None,
-            })
-            .collect()
-    };
+    ([edges[0], upright], v)
+}
+
+/// A setback at a turn of the boss's base (row PF3149, 07 §12 rule 4): the base loop rounded
+/// `r = 1`, a setback of 2 asked along the base edge at (20, 10, 10) (or along the upright
+/// edge at (15, 10, 12.5)) at the vertex (15, 10, 10). Asked swept, the turn sweeps one ball
+/// about the upright edge and reads no setback: the setback is named and the body is the
+/// swept one (before: the same body, not named; the pin refuses the blend, `CornerRefused`).
+/// Under the default (`Auto`) the setback can be honoured, so it is: that turn is not swept
+/// but goes to the setback fill, as the asked mitre's does (row PF933), the other three swept.
+#[test]
+fn a_setback_at_a_swept_turn_is_named_and_honoured_by_auto() {
+    use scx_blend::SetBack;
+    use scx_brep::op::NotHonoured;
+    let body = boss();
+    let (pair, v) = base_upright_vertex(&body);
+    let blend = |turn, setbacks| boss_set_back(&body, 1.0, turn, setbacks);
     let swept = vol(&blend(TurnChoice::Swept, Vec::new()).unwrap().done.body);
-    for edge in [edges[0], upright] {
+    for edge in pair {
         let at = vec![SetBack {
             edge,
             vertex: Some(v),
@@ -806,7 +823,7 @@ fn a_setback_at_a_swept_turn_is_named_and_honoured_by_auto() {
         }];
         let out = blend(TurnChoice::Swept, at.clone()).unwrap();
         assert_eq!(
-            named(&out),
+            not_honoured(&out),
             [(
                 scx_brep::Entity::Edge(edge),
                 NotHonoured::SetbackAtSweptTurn { vertex: v }
@@ -817,7 +834,7 @@ fn a_setback_at_a_swept_turn_is_named_and_honoured_by_auto() {
         assert!(rel(w, swept) < 1e-12, "{w} vs {swept}");
         // Auto: the setback fill at that turn, as the mitre's with the same setback
         let auto = blend(TurnChoice::Auto, at.clone()).unwrap();
-        assert!(named(&auto).is_empty());
+        assert!(not_honoured(&auto).is_empty());
         full(&auto.done.body);
         assert_eq!(tori(&auto.done.body).len(), 3);
         let mitre = blend(TurnChoice::Mitre, at).unwrap();
@@ -827,5 +844,56 @@ fn a_setback_at_a_swept_turn_is_named_and_honoured_by_auto() {
         // 2 M)
         let others = 3.0 * (2.0 * M - PI * M / 2.0);
         assert!(rel(a - m, -others) < 1e-5, "{a} vs {m}");
+    }
+}
+
+/// A setback the turn cannot honour under Auto (row PF3149, ruled 12-13): the boss's base
+/// rounded `r = 1`, a setback of 0.6 asked at (15, 10, 10) along the base edge or the
+/// upright, under the least of 1 the rounds' rails meet the sharp edge at. The asked mitre
+/// refuses it as too short, naming the least (as before and as the pin, `CornerRefused`).
+/// Auto does not take the setback fill there (its hole is not laid out): the turn is swept
+/// as without the setback, the body the swept one, and the setback named
+/// (`SetbackAtSweptTurn`); before, the same body with the setback dropped unnamed.
+/// `MitreFirst` gives the same: its mitre run is refused, and Auto's run (the pin's retry)
+/// sweeps the turn and names the setback.
+#[test]
+fn a_setback_a_turn_cannot_honour_is_named_by_auto_and_swept() {
+    use scx_blend::{FillError, HoleError, SetBack, SetbackError};
+    use scx_brep::op::NotHonoured;
+    let body = boss();
+    let (pair, v) = base_upright_vertex(&body);
+    let blend = |turn, setbacks| boss_set_back(&body, 1.0, turn, setbacks);
+    let swept = vol(&blend(TurnChoice::Swept, Vec::new()).unwrap().done.body);
+    for edge in pair {
+        let at = vec![SetBack {
+            edge,
+            vertex: Some(v),
+            distance: mm(0.6),
+        }];
+        match blend(TurnChoice::Mitre, at.clone()) {
+            Err(InsertError::Fill {
+                vertex,
+                cause: FillError::Hole(HoleError::Setback(SetbackError::TooShort { least, .. })),
+            }) => {
+                assert_eq!(vertex, v);
+                assert!((least.mm() - 1.0).abs() < 1e-9, "{least:?}");
+            }
+            other => panic!("{:?}", other.map(|b| not_honoured(&b))),
+        }
+        for turn in [TurnChoice::Auto, TurnChoice::MitreFirst] {
+            let out = blend(turn, at.clone()).unwrap();
+            assert_eq!(
+                not_honoured(&out),
+                [(
+                    scx_brep::Entity::Edge(edge),
+                    NotHonoured::SetbackAtSweptTurn { vertex: v }
+                )],
+                "{turn:?}"
+            );
+            full(&out.done.body);
+            assert_eq!(tori(&out.done.body).len(), 4, "{turn:?}");
+            let w = vol(&out.done.body);
+            assert!(rel(w, swept) < 1e-12, "{turn:?}: {w} vs {swept}");
+        }
     }
 }

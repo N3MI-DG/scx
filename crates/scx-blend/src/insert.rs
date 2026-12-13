@@ -1928,8 +1928,12 @@ fn one_pick_each(asks: &[BlendAsk]) -> Option<OnePickEach> {
 ///   ([`NotHonoured::SetbackAtSweptTurn`]), where [`classify`] builds the corner as a closed
 ///   form that reads no setback (row `PF3149`; the pin refuses each, `CornerRefused`). Named
 ///   per end as at a round's end, a setback naming no vertex left out only where neither end
-///   reads it. Under [`TurnChoice::Auto`] a turn with a setback asked is not swept: the
-///   setback fill honours it (`corner::asked_turn`).
+///   reads it. Under [`TurnChoice::Auto`] a turn with a setback asked takes the setback
+///   fill, which honours it, where the fill's hole is laid out with it; where it is not (the
+///   setback under its least, past its room, or pinched), the turn is swept as without it
+///   and the setback named (`corner::asked_turn`). A turn asked
+///   [`TurnChoice::MitreFirst`] is read as Auto's run reads it, the setback kept for the
+///   mitre's run, which refuses it as before.
 /// - A setback along an edge no ask blends ([`NotHonoured::SetbackOnEdgeNotBlended`], row
 ///   `PF3127`), unless it is the sharp edge of a planned turn at the vertex it names (either
 ///   end where it names none), which the turn's fill reads (row `PF933`); at a turn asked
@@ -2014,6 +2018,10 @@ fn unhonoured_setbacks(
     } else {
         None
     };
+    // `MitreFirst`'s turns as Auto's run, the pin's own retry (RD77), reads them
+    let auto = opts
+        .any_mitre_first()
+        .then(|| opts.mitre_first_as(TurnChoice::Auto));
     // each setback's causes, and whether no geometry honours any of it (the setback is left
     // out of the blend): a setback naming no vertex is asked at both ends of its edge, so it is
     // named at each end where its round only ends, and left out only where both are such
@@ -2029,14 +2037,17 @@ fn unhonoured_setbacks(
         // swept, each a closed form with no corner to set back (row `PF3149`), as `classify`
         // routes the corner with the setback asked. A corner it refuses is left to the blend,
         // which refuses it the same way.
-        let unread = |v: VertexId, edge: EdgeId| -> Option<NotHonoured> {
+        // with whether the setback is left out there: at a turn asked `MitreFirst` it is kept,
+        // so that the mitre is refused as without the warning and Auto's run, the pin's own
+        // retry (RD77), sweeps the turn as named
+        let unread = |v: VertexId, edge: EdgeId| -> Option<(NotHonoured, bool)> {
             let c = plan.corner(v)?;
             if let CornerKind::End(_) = c.kind() {
                 return c
                     .blended()
                     .iter()
                     .any(|e| asked_as(e) == edge)
-                    .then_some(NotHonoured::SetbackAtRoundEnd { vertex: v });
+                    .then_some((NotHonoured::SetbackAtRoundEnd { vertex: v }, true));
             }
             // only a join, a bridge and a turn are read here (row `PF3149`'s cases); a meeting
             // of rounds is left to its routes, which set it back where one is asked
@@ -2049,15 +2060,23 @@ fn unhonoured_setbacks(
             // perf: one `classify` of each join, bridge or turn a setback is asked at (row
             // `PF3149`); the blend classifies it again on its own plan
             // the setback fill (`ViaSetback`) reads it; any other route is left as it was
-            match (c.kind(), classify(plan_body, plan, plan_asks, c, opts)) {
+            // a turn asked `MitreFirst` is read as Auto's run reads it: its mitre with a setback
+            // it cannot honour is refused, as before
+            let first = c.kind() == CornerKind::Turn
+                && opts.turn_at(c.blended(), v) == TurnChoice::MitreFirst;
+            let read_as = match &auto {
+                Some(auto) if first => auto,
+                _ => opts,
+            };
+            match (c.kind(), classify(plan_body, plan, plan_asks, c, read_as)) {
                 (CornerKind::Join(_), CornerRoute::Built(_)) => {
-                    Some(NotHonoured::SetbackAtJoin { vertex: v })
+                    Some((NotHonoured::SetbackAtJoin { vertex: v }, true))
                 }
                 (CornerKind::Bridge, CornerRoute::Built(_)) => {
-                    Some(NotHonoured::SetbackAtBridge { vertex: v })
+                    Some((NotHonoured::SetbackAtBridge { vertex: v }, true))
                 }
                 (_, CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept))) => {
-                    Some(NotHonoured::SetbackAtSweptTurn { vertex: v })
+                    Some((NotHonoured::SetbackAtSweptTurn { vertex: v }, !first))
                 }
                 _ => None,
             }
@@ -2068,9 +2087,10 @@ fn unhonoured_setbacks(
                 None if ends[0] == ends[1] => vec![ends[0]],
                 None => ends.to_vec(),
             };
-            let whys: Vec<NotHonoured> = at.iter().filter_map(|&v| unread(v, s.edge)).collect();
-            let none_read = whys.len() == at.len();
-            (whys, none_read)
+            let named: Vec<(NotHonoured, bool)> =
+                at.iter().filter_map(|&v| unread(v, s.edge)).collect();
+            let none_read = named.len() == at.len() && named.iter().all(|&(_, out)| out);
+            (named.into_iter().map(|(why, _)| why).collect(), none_read)
         } else {
             // the sharp edge of a planned turn at the vertex the setback names (either end
             // where it names none), read by the turn's fill (row `PF933`) unless the turn is
@@ -2084,13 +2104,14 @@ fn unhonoured_setbacks(
                 None => ends.to_vec(),
             };
             let turns: Vec<VertexId> = at.iter().copied().filter(turn_at).collect();
-            let swept: Vec<NotHonoured> = turns.iter().filter_map(|&v| unread(v, s.edge)).collect();
+            let swept: Vec<(NotHonoured, bool)> =
+                turns.iter().filter_map(|&v| unread(v, s.edge)).collect();
             if turns.is_empty() {
                 let why = NotHonoured::SetbackOnEdgeNotBlended { vertex: s.vertex };
                 (vec![why], true)
             } else {
-                let none_read = swept.len() == turns.len();
-                (swept, none_read)
+                let none_read = swept.len() == turns.len() && swept.iter().all(|&(_, out)| out);
+                (swept.into_iter().map(|(why, _)| why).collect(), none_read)
             }
         }
     };
