@@ -2250,6 +2250,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - scx: builds both, within 1e-15 of the truth (`oracles.rs`, `rounds_both_sides_of_the_thin_wall_meet_at_the_ridge_s_volume`, `ring_chamfers_crossing_at_the_corners_meet_the_ridge_s_volume`), under the 12-06 ruling (kept boss in a band: a valid body at the solid's closed form is SCX-BETTER where the pin refuses).
 - Seen: current pin (ba1011fe0d). A refusal by solidcore, listed because scx answers differently on purpose.
 - Also (row PF3011): #18563's part (the block cut by the sphere, `crates/scx-blend/tests/bands_past_end.rs`) drilled r 0.1 at (29, 15.6), its `x = 30` top edge rounded 1 and the drill's top rim 0.05 in one ask. The round's rail `x = 29` runs through the drill past the edge's end and crosses the rim's rail. Truth: the two single rounds' intersection, 59819.533745902001 (the part and the round alone from the pin's #18563 closed form less the drill, the rim alone by Pappus, what both take off, 4.400877e-5, by quadrature). solidcore: `NoRoom` (probe at ba1011fe0d; it builds each alone at scx's volumes, 59819.534076637217 and 59826.190379379877). scx: builds it Full-clean in either order, 59819.533745902016 (`a_rim_whose_rail_crosses_a_rounds_rail_past_its_edges_end_is_crease_trimmed`). A rolling ball on the round's cylinder would take 4.103018e-4 off the round alone (59819.533666335), where the ridge takes 3.307e-4; the ridge is this entry's answer, as for the other inputs.
+- Also (row PF3120): the same part with the rim and the round asked where the round's rail only crosses the rim's rail or touches the drill (r 0.9 with the drill at x = 29, r 1 at x = 28.9, r 0.85 at 29, both drill places y 15.6 and 15.3). solidcore: `NoRoom` in both orders (probe at ba1011fe0d; each round alone builds). scx: builds the two single rounds' intersection, Full clean, within 1e-11 of a quadrature truth (`a_rim_whose_rail_crosses_a_rounds_rail_builds_whether_or_not_the_rail_runs_through_the_drill`); before the row scx refused these too (`BandsCross`). The #21345 roof with a cap 4 wide at R3 and R4 likewise (the pin `BandsOverlap`): the mitred body, at its closed form (`roof_cap.rs`).
 
 ### `thread-end-beside-crease-faces-cross`
 
@@ -3343,4 +3344,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `sweep`, release): 37.412621, 74.770175, 35.487449 and 10.222291; the holed bar 1 at 300 degrees 32.439448 against 32.449393. `cornered` cuts each run with `mitre_cutter`'s box past each mitre plane; next to an arc the box also takes a part of the run's own piece on the corner's inner side, which no other run holds.
 - scx: builds the truth (every case above but the holed bar: exact, Full clean): each run is cut by its leads' parts past the mitre planes alone (`sweep::cornered`, `Section::lead_cutter`). Where those cutters would take a part of the sweep, a mitre inside a run would leave swept points out, or the section is holed, scx keeps the pin's boxes (and its answer, short for the holed bar), decided before any run is swept.
 - Evidence: research 88, "PF3572 (sweep-seg-1) as built".
+- Seen: pin ba1011fe0d.
+
+### `stitch-own-cut-left-as-slit`
+
+**A pin bug (the stitch): a sheet stitched to itself along a cut keeps the cut as an edge its one plane face uses twice with one pcurve: a slit, not a seam.**
+
+- Input: rig case `surfaces/cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring`, call #1 stitch (tolerance 3.12e-4): one plane sheet, the ring r 10..15 at z = 10 cut along one line, its two cut edges and their end vertices coincident.
+- Truth: the case's own expected answer, one plane face, the annulus r 10..15 (area 392.699), with two free circles and no other edge.
+- solidcore (ba1011fe0d, `heal/stitch/p2.rs` `do_stitching_body` and `glue_edges_at_vertex`): glues the two cut edges into one line edge the face uses twice (3 edges, 2 vertices). On a plane the two pcurves are one line, so the face lies on both sides of that edge.
+- scx: builds the same body (`scx_stitch::own`, PF1467, the pin's route); the full check reports it as `Finding::Slit` (PF3668), and the rig row is `check-fails #1 stitch Slit PF3689`. The fix (merge the face across the edge and drop it) is row PF3689.
+- Evidence: research 88, "PF3668 as built".
 - Seen: pin ba1011fe0d.

@@ -314,6 +314,22 @@ pub enum Overflow {
         /// stands in the corner cut off.
         met: Option<EdgeId>,
     },
+    /// A rail of the chain's round crosses a rail of chain `other`'s round on `face`, a
+    /// support both share, at `at`, short of free ends of both rounds' edges (row `PF3120`):
+    /// each round's band covers what the other keeps there, so the two are taken away from the
+    /// body at once by the crease trim, the body less both rounds' regions (the joint request
+    /// is the intersection of the two single rounds, ruling `PF2689`). Not in a [`Plan`]:
+    /// found once the rails are solved.
+    Crosses {
+        /// The chain's index in [`Plan::chains`].
+        chain: usize,
+        /// The other chain's index in [`Plan::chains`].
+        other: usize,
+        /// The support both rails lie on.
+        face: FaceId,
+        /// Where they cross.
+        at: Point3,
+    },
 }
 
 impl fmt::Display for Overflow {
@@ -331,6 +347,9 @@ impl fmt::Display for Overflow {
             Self::End { .. } => {
                 f.write_str("the section a blend ends on does not lie on its end face")
             }
+            Self::Crosses { .. } => f.write_str(
+                "the rails of two rounds cross on a face they share, short of free ends of both edges",
+            ),
         }
     }
 }

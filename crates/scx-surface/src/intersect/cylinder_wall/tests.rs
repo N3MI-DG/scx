@@ -62,7 +62,7 @@ fn the_half_rod_s_end_rim_touches_the_inner_edge_s_wall_at_their_corner_only() {
     let (s, se) = wall();
     let c = circle(Point3::new(0.0, 3.0, 3.0), Vec3::Y, 0.5);
     let ce = Extent1d::new(PI, 2.0 * PI).unwrap();
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     let h = hits(&c, &ce, &s, &se);
     assert_eq!(h.len(), 1, "{h:?}");
     let CurveSurfaceHit::Point {
@@ -135,7 +135,7 @@ fn a_slanted_ellipse_touching_the_wall_s_cylinder_at_its_ruling_touches_the_wall
         .unwrap(),
     );
     let ce = Extent1d::new(-FRAC_PI_2, FRAC_PI_2).unwrap();
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     let h = hits(&c, &ce, &s, &se);
     assert_eq!(h.len(), 1, "{h:?}");
     let CurveSurfaceHit::Point { t, uv, contact, .. } = h[0] else {

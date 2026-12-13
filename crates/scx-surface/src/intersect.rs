@@ -218,7 +218,7 @@ pub fn intersect_curve_apart(
         return crate::nurbs_hits::intersect(c, ce, s, n, se, res, budget, stop);
     }
     if let Surface::Procedural(q) = s
-        && let Some(x) = across_axis::AcrossAxis::of(c, q)
+        && let Some(x) = across_axis::AcrossAxis::of(c, q, res)
     {
         // A NURBS curve across a revolution's axis in a plane through it: its meetings with
         // the generator turned into the plane's two halves (PF2641).
@@ -334,13 +334,16 @@ pub fn reads_exactly(s: &Surface) -> bool {
 /// it (PF1917), or a NURBS curve or conic that is a screw sweep's generator at an end of its
 /// turn, or a line along a screw's axis against its sweep of a circle or ellipse (PF2053), or a
 /// NURBS curve in a plane through a revolution's axis running across it, the revolution
-/// reaching the axis at a pole (`across_axis`, PF2641). A caller that would read a procedural
-/// face through its net reads such a face as itself for that curve.
+/// reaching the axis at a pole (`across_axis`, PF2641), or a circle in such a plane centred
+/// off the axis that the generator, turned into its half, is proved an arc of within `res`
+/// (`across_axis`, PF3573). A caller that would read a procedural face through its net reads
+/// such a face as itself for that curve, at `res`: the resolution it then passes to
+/// [`intersect_curve`].
 #[must_use]
-pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface) -> bool {
+pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface, res: Resolution) -> bool {
     reads_exactly(s)
         || matches!(s, Surface::Procedural(q) if meridian::Meridian::of(c, ce, q).is_some()
-            || across_axis::AcrossAxis::of(c, q).is_some()
+            || across_axis::AcrossAxis::of(c, q, res).is_some()
             || ruling::Ruling::of(c, ce, q).is_some()
             || screw_wall::ScrewWall::of(c, ce, q).is_some()
             || helix_wall::HelixWall::of(c, q).is_some()
@@ -464,7 +467,7 @@ pub fn curve_on_surface(
         });
     }
     if let Surface::Procedural(q) = s
-        && let Some(x) = across_axis::AcrossAxis::of(c, q)
+        && let Some(x) = across_axis::AcrossAxis::of(c, q, res)
     {
         let hits = x.hits(ce, se, res, budget, stop)?;
         let overlaps: Option<Vec<Extent1d>> = hits

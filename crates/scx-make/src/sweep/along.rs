@@ -247,7 +247,8 @@ pub(super) fn build(
     let carry = carry(path, plane, &first, shape, res)?;
     // A parallel or oblique profile drawn with its plane's normal against the path's way: its
     // loops run clockwise seen along the path, so each wall's generator runs with its loop.
-    let with = (parallel || oblique) && plane.z().dot(*first.tangent) < 0.0;
+    // An oblique region's way is the sign its walls cross its carried plane by (below).
+    let mut with = (parallel || oblique) && plane.z().dot(*first.tangent) < 0.0;
     let (x, y) = (*plane.x(), *plane.y());
     let lift = |q: Point2| plane.origin() + (x * q.x + y * q.y);
     let place = |q: Point2| end.place(lift(q));
@@ -290,32 +291,41 @@ pub(super) fn build(
         _ => false,
     });
 
+    let swing = |v: Vec3| end.apply(v);
+    let drawn = |with: bool| Drawn {
+        lift: &lift,
+        place: &place,
+        swing: &swing,
+        x,
+        y,
+        with,
+        on_line: straight && pinched.is_none() && !(parallel || oblique),
+        zone,
+        shape,
+        joins: &joins,
+    };
     let Drawing {
-        loops,
+        mut loops,
         mut hull,
         tips,
-    } = loops_of(
-        profile,
-        &Drawn {
-            lift: &lift,
-            place: &place,
-            swing: &|v| end.apply(v),
-            x,
-            y,
-            with,
-            on_line: straight && pinched.is_none() && !(parallel || oblique),
-            zone,
-            shape,
-            joins: &joins,
-        },
-    )?;
+    } = loops_of(profile, &drawn(with))?;
 
     if oblique {
         without_tips(&mut hull, &tips);
-        let chain = profile.open().then(|| profile.outer());
-        crosses_one_way(path, plane, (&hull, &tips), (at, placed), (chain, res))?;
+        let open = profile.open().then(|| profile.outer());
+        let sign = crosses_one_way(path, plane, (&hull, &tips), (at, placed), (open, res))?;
         // and where the path comes back near itself, the sections keep clear (PF2805)
         clear_of_itself(path, plane, &first, (farthest(outer), &hull, &tips), zone)?;
+        // A region the path carries against its plane's normal (PF3578: one in a plane
+        // holding the start's tangent, round an arc whose turn takes it across the other
+        // way) runs with its loops, as `walls::built` mirrors it (PF3080): decided once from
+        // the crossing's sign, the walls the same whichever way they were drawn (`loops_of`'s
+        // hull is the same points). A chain's sheet keeps its drawn side.
+        // perf: a region drawn the other way is drawn twice (its loops only, no walls).
+        if !chain && sign != 0.0 && (sign < 0.0) != with {
+            with = sign < 0.0;
+            loops = loops_of(profile, &drawn(with))?.loops;
+        }
     }
     // perf: round an arc the walls' certified net fit (interval box jets) dominates: an
     // oblique square round a quarter bend costs 941.6M instructions against the pin's 145.8M
@@ -1608,6 +1618,10 @@ pub(super) fn without_tips(hull: &mut Vec<Point3>, tips: &[Point3]) {
     }
 }
 
+/// How far from orthonormal a piece's placement of the plane's axes may be and still be taken
+/// as rigid for the exact fold test ([`crosses_one_way`]): rounding only, a carried rotation.
+const RIGID: f64 = 1e-12;
+
 /// An oblique profile's walls fold unless every piece carries each of its points across the
 /// profile's carried plane one way (PF1046; the pin builds them unchecked). Along a line the
 /// crossing rate is `n . d`, the plane's normal against the line; round an arc about `a`
@@ -1621,21 +1635,20 @@ pub(super) fn without_tips(hull: &mut Vec<Point3>, tips: &[Point3]) {
 /// placed rigidly there, that is decided exactly (`walls::unfolded`, kc-make9, PF1626), the
 /// carried sign kept.
 ///
+/// Returns that sign: `1` where the pieces carry the profile across its plane the normal's
+/// way, `-1` against it, `0` where `unfolded` alone decided every piece.
+///
 /// # Errors
 ///
 /// [`Refusal::Law`] [`LawFault::Crossing`] at the first piece that does not, named by its
 /// start's fraction of the path.
-/// How far from orthonormal a piece's placement of the plane's axes may be and still be taken
-/// as rigid for the exact fold test ([`crosses_one_way`]): rounding only, a carried rotation.
-const RIGID: f64 = 1e-12;
-
 fn crosses_one_way(
     path: &Path,
     plane: &Frame,
     (hull, tips): (&[Point3], &[Point3]),
     (at, placed): (&[f64], &[Placement]),
     (chain, res): (Option<&[Segment]>, Resolution),
-) -> Result<(), MakeError> {
+) -> Result<f64, MakeError> {
     let normal = plane.z().as_vec();
     let mut sign = 0.0;
     for (piece, f, _) in path.joints() {
@@ -1687,7 +1700,7 @@ fn crosses_one_way(
             }
         };
     }
-    Ok(())
+    Ok(sign)
 }
 
 /// An oblique profile carried along `path` (its first station `first`) keeps clear of itself

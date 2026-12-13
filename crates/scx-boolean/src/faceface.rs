@@ -7311,6 +7311,7 @@ fn dip_crossings(
     let Some(fine) = Resolution::new(ops.a.resolution().zone() * (1.0 / 1024.0)) else {
         return Ok(out);
     };
+    let zone = ops.a.resolution().zone().mm();
     for &i in near {
         let Some(q) = merged(points, i).filter(|q| q.tangent) else {
             continue;
@@ -7330,16 +7331,26 @@ fn dip_crossings(
                     continue;
                 };
                 budget.charge(1)?;
-                let hits = scx_surface::intersect_curve(
-                    e,
-                    interval,
-                    other.face.surface(),
-                    &uv,
-                    fine,
-                    budget,
-                    stop,
-                )
-                .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.face.id()))?;
+                // The other face as stage 2 reads it: a procedural face no closed form takes
+                // against this edge through its net, the resolution widened by the net's
+                // bound (PF3573: a line touching a bent sweep's spindle wall at its end).
+                let (surface, res) =
+                    if scx_surface::reads_exactly_along(e, interval, other.face.surface(), fine) {
+                        (Cow::Borrowed(other.face.surface()), fine)
+                    } else {
+                        let (s, gap) = read_as(other.face.surface(), &uv, zone);
+                        // Never `None`, so `fine` is never taken: `fine` is a resolution (finite,
+                        // above 0) and the gap is 0 or a net's bound within `zone` (`read_as`),
+                        // so the sum is finite and above 0. Not a fallback.
+                        let res =
+                            Resolution::new(fine.zone() + Length::from_mm(gap)).unwrap_or(fine);
+                        (s, res)
+                    };
+                let hits =
+                    scx_surface::intersect_curve(e, interval, &surface, &uv, res, budget, stop)
+                        .map_err(|x| {
+                            crate::given::of_edge_face(x, side, edge, e, other.face.id())
+                        })?;
                 for h in hits {
                     let scx_surface::CurveSurfaceHit::Point {
                         point: p,
