@@ -60,6 +60,7 @@ use scx_nurbs_surface::ParamAxis;
 use scx_surface::Surface;
 
 use crate::cdt::CdtError;
+use crate::chart::Chart;
 use crate::curved::{Points, Read, Reader, Split, corners};
 use crate::stats::ShapeLimit;
 
@@ -116,7 +117,7 @@ pub(crate) const SHORTEST: f64 = 4.0;
 /// resolution zone, the spec's chord (the narrow rule's, the pin's `tol`) and the surface.
 pub(crate) struct Shaping<'a> {
     pub(crate) min: f64,
-    pub(crate) scale: (f64, f64),
+    pub(crate) chart: &'a Chart,
     pub(crate) zone: f64,
     pub(crate) chord: f64,
     pub(crate) surface: &'a Surface,
@@ -322,7 +323,7 @@ pub(crate) fn shape(
             .length()
             .max((pc - pb).length())
             .max((pa - pc).length());
-        let unscaled = |q: Point2| Point2::new(q.x / sh.scale.0, q.y / sh.scale.1);
+        let unscaled = |q: Point2| sh.chart.uv(q);
         // The circumcentre is in the triangle's plane, off the surface, and the affine guess in
         // `uv` carries it a long way past the triangle where the triangle is thin: its closest
         // point on the surface is the point to add (the pin's `project`, from the affine guess,
@@ -338,7 +339,7 @@ pub(crate) fn shape(
                 m.give_up(ti);
                 continue;
             };
-            cc = Point2::new(q.x * sh.scale.0, q.y * sh.scale.1);
+            cc = sh.chart.xy(q);
         }
         let mut located = m.locate(s, ti, cc, budget)?;
         let mut at = match located {
@@ -522,9 +523,7 @@ fn middle_point(
         Located::Inside(tj) | Located::OnSide(tj, ..) => tj,
         Located::Beyond(..) | Located::Lost => return Ok(None),
     };
-    let p = sh
-        .surface
-        .point(Point2::new(q.x / sh.scale.0, q.y / sh.scale.1));
+    let p = sh.surface.point(sh.chart.uv(q));
     if !encroaches(m, s, to, Some(p), min)?.is_empty() || m.crowds(s, landed, p, crowd)? {
         return Ok(None);
     }
@@ -966,7 +965,7 @@ impl Mesh {
         let n = u32::try_from(s.uv.len()).map_err(|_| CdtError::Lost)?;
         crate::curved::split(s, &[[x, y]], sh.surface).ok_or(CdtError::Lost)?;
         let uv = *s.uv.get(n as usize).ok_or(CdtError::Lost)?;
-        s.xy.push(Point2::new(uv.x * sh.scale.0, uv.y * sh.scale.1));
+        s.xy.push(sh.chart.xy(uv));
         self.kept.remove(&key(x, y));
         self.kept.extend([key(x, n), key(n, y)]);
         self.insert(Located::OnSide(ti, p, q), n, true)
@@ -1730,6 +1729,7 @@ mod tests {
     };
     use crate::ShapeLimit;
     use crate::cdt::CdtError;
+    use crate::chart::Chart;
     use crate::curved::{Corners, Held, Points, Reader};
 
     /// The chord the shaping here is run at: below every triangle's height, so none is narrow.
@@ -1780,7 +1780,7 @@ mod tests {
     ) -> Result<Shaped, Halt> {
         let sh = Shaping {
             min,
-            scale: (1.0, 1.0),
+            chart: &Chart::Scaled(1.0, 1.0),
             zone: 1e-6,
             chord,
             surface: on,
@@ -2201,7 +2201,7 @@ mod tests {
         let on = Surface::Cylinder(cylinder);
         let sh = Shaping {
             min: 0.4,
-            scale: (1.0, 1.0),
+            chart: &Chart::Scaled(1.0, 1.0),
             zone: 1e-9,
             chord: 0.1,
             surface: &on,
@@ -2269,7 +2269,7 @@ mod tests {
         let on = hairpin();
         let sh = Shaping {
             min: 0.4,
-            scale: (1.0, 1.0),
+            chart: &Chart::Scaled(1.0, 1.0),
             zone: 1e-12,
             chord: 0.01,
             surface: &on,

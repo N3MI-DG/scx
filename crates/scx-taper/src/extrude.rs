@@ -519,6 +519,9 @@ struct Build<'d> {
     res: Resolution,
     /// The vertices at each event (by the stage it tops): shared by every rim there.
     events: BTreeMap<usize, Vec<(Point2, VertexId)>>,
+    /// The vertices strictly inside the ridge the stage closes to, where a ring's joints
+    /// meet it: every wall's top rim along the ridge is cut at each (empty but at a ridge).
+    ridge: Vec<(Point2, VertexId)>,
     /// The arc and circle rims made at events, by their ends counter-clockwise, with
     /// their centres: a stage's top rim is the next stage's bottom rim.
     arcs: BTreeMap<(VertexId, VertexId), Vec<(Point2, EdgeId)>>,
@@ -566,6 +569,7 @@ impl<'d> Build<'d> {
             tol,
             res: doc.resolution(),
             events: BTreeMap::new(),
+            ridge: Vec::new(),
             arcs: BTreeMap::new(),
             made: BTreeMap::new(),
             owed: Vec::new(),
@@ -749,6 +753,20 @@ impl Build<'_> {
         let Some(list) = ev.and_then(|e| self.events.get(&e)) else {
             return Ok(vec![self.rim(s, h, ends, at)?]);
         };
+        let list = list.clone();
+        self.rims_cut(s, h, ends, at, &list)
+    }
+
+    /// `s`'s rims at height `h` from `ends[0]` to `ends[1]`, cut at every vertex of `list`
+    /// on it, as uses along it.
+    fn rims_cut(
+        &mut self,
+        s: &Segment,
+        h: f64,
+        ends: [VertexId; 2],
+        at: SegmentRef,
+        list: &[(Point2, VertexId)],
+    ) -> Result<Vec<(EdgeId, Sense)>, TaperError> {
         let mut inner: Vec<(f64, Point2, VertexId)> = list
             .iter()
             .filter(|(_, v)| *v != ends[0] && *v != ends[1])
@@ -948,6 +966,7 @@ impl Build<'_> {
     ) -> Result<Vec<Vec<VertexId>>, TaperError> {
         let h = self.h_top;
         let mut out = Vec::with_capacity(rings.len());
+        self.ridge.clear();
         match closing {
             None => {
                 for r in rings {
@@ -997,10 +1016,9 @@ impl Build<'_> {
                         .copied()
                         .collect();
                     let mean = group.iter().map(|e| e.0).sum::<f64>() / group.len() as f64;
-                    let v = self.w.vertex(
-                        self.place
-                            .at(Point2::new(from.x + ux * mean, from.y + uy * mean), h),
-                    )?;
+                    let q = Point2::new(from.x + ux * mean, from.y + uy * mean);
+                    let v = self.w.vertex(self.place.at(q, h))?;
+                    self.ridge.push((q, v));
                     for e in &group {
                         at.insert((e.1, e.2), v);
                     }
@@ -1151,7 +1169,14 @@ impl Build<'_> {
                     }
                     _ => Segment::line(q0, q1),
                 };
-                let es = self.rims(&seg, self.h_top, [t0, t1], p.source, above)?;
+                // At a ridge, a wall's top is cut at the vertices where other walls' joints
+                // meet it, so the walls on its two sides share its edges.
+                let es = if above.is_none() && !self.ridge.is_empty() {
+                    let cuts = self.ridge.clone();
+                    self.rims_cut(&seg, self.h_top, [t0, t1], p.source, &cuts)?
+                } else {
+                    self.rims(&seg, self.h_top, [t0, t1], p.source, above)?
+                };
                 upper.extend(es.iter().copied());
                 uses.extend(es.iter().rev().map(|e| (e.0, e.1.reversed())));
             }

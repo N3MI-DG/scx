@@ -390,6 +390,7 @@ use crate::gaps::trim_bound;
 
 pub(super) mod crease;
 mod tube;
+pub(super) use tube::KeptBoxes;
 
 /// How many allowances apart, over `sin theta`, the band's far side is put from the other
 /// face: far past the coincidence, so the intersector separates the band's sides from the
@@ -915,6 +916,7 @@ pub(super) fn banded(
     defined: bool,
     allowed: f64,
     refused: Option<Extent2d>,
+    kept: &mut KeptBoxes,
     budget: &mut Budget,
 ) -> Banded {
     let laid: Vec<(EdgeId, Laid<'_>)> = shared
@@ -947,7 +949,7 @@ pub(super) fn banded(
         // reads it (`corner` module doc, "A shared edge decides its own band"; row PF2541).
         out.trims.push((e, [l.sides[0].acc, l.sides[1].acc]));
         let closed = l.edge.ends()[0] == l.edge.ends()[1];
-        if let Some(b) = band_of(body, faces, surfaces, bounds, l, allowed, budget) {
+        if let Some(b) = band_of(body, faces, surfaces, bounds, l, allowed, kept, budget) {
             out.bands.push((e, b));
             continue;
         }
@@ -978,6 +980,7 @@ pub(super) fn banded(
                 bounds,
                 Laid { defined, ..l },
                 allowed,
+                kept,
                 budget,
             )
         {
@@ -1329,6 +1332,7 @@ fn band_of(
     bounds: [&[Bound<'_>]; 2],
     laid: Laid<'_>,
     allowed: f64,
+    kept: &mut KeptBoxes,
     budget: &mut Budget,
 ) -> Option<[Strip; 2]> {
     let Laid {
@@ -1420,7 +1424,7 @@ fn band_of(
         [None; 2]
     };
     // The search over counts, at the tubes' width as `sides` lays them.
-    let search =
+    let mut search =
         |sides: &[Side<'_>; 2],
          plane: Option<&PlaneOf>,
          budget: &mut Budget|
@@ -1463,6 +1467,7 @@ fn band_of(
                     allowed,
                     smooth,
                     plane,
+                    kept,
                     budget,
                 )?;
                 // perf: a band proved only by dropping failing end pieces still tries every count
@@ -1592,6 +1597,7 @@ fn band_of(
                 allowed,
                 smooth,
                 plane,
+                kept,
                 budget,
             )?;
             // A graded cut drops for failing pairs only where the band first proved may (above).
@@ -1871,11 +1877,14 @@ fn image_tangent(surface: &Surface, pcurve: &Curve2, a: f64, b: f64) -> Option<V
     tangent_over(surface, uv, jet.d[0].x, jet.d[0].y)
 }
 
-/// The enclosure of `S_u du + S_v dv` over `uv`, the partials read along the three axes.
+/// The enclosure of `S_u du + S_v dv` over `uv`, the partials read along the three axes
+/// from one [`Surface::along_form`] (the bits of [`Surface::along`] on each; row `PF3710`:
+/// the form's evaluations once a piece, not once an axis).
 fn tangent_over(surface: &Surface, uv: Extent2d, du: Ivl, dv: Ivl) -> Option<Vec3<Ivl>> {
+    let form = surface.along_form(uv)?;
     let mut d = [Ivl::from(0.0); 3];
     for (dk, axis) in d.iter_mut().zip(axes()) {
-        let al = surface.along(axis, uv)?;
+        let al = form.along(axis)?;
         *dk = al.du * du + al.dv * dv;
     }
     Some(Vec3::new(d[0], d[1], d[2]))
@@ -2148,6 +2157,7 @@ fn proved(
     allowed: f64,
     smooth: bool,
     plane: Option<&PlaneOf>,
+    kept: &mut KeptBoxes,
     budget: &mut Budget,
 ) -> Option<Verdict> {
     let points = cuts.points((t0, t1));
@@ -2186,7 +2196,7 @@ fn proved(
                 speeds: band_speeds,
             } => (*surface, *pcurve, *band, *uv, *off, band_speeds),
             Kind::Tube(t) => {
-                match t.pieces((t0, t1), cuts, &mut far, budget).ok()? {
+                match t.pieces((t0, t1), cuts, &mut far, kept, budget).ok()? {
                     Some((p, b)) => {
                         *out = p;
                         *tube_boxes = b;
@@ -3195,6 +3205,7 @@ mod tests {
                 allowed,
                 false,
                 None,
+                &mut KeptBoxes::default(),
                 budget,
             )
             .unwrap_or_else(|| unreachable!())
@@ -3256,6 +3267,7 @@ mod tests {
                 allowed,
                 true,
                 None,
+                &mut KeptBoxes::default(),
                 budget,
             )
             .unwrap_or_else(|| unreachable!())
@@ -3294,6 +3306,7 @@ mod tests {
                 allowed,
                 false,
                 None,
+                &mut KeptBoxes::default(),
                 &mut Budget::unlimited(),
             )
             .unwrap_or_else(|| unreachable!())
@@ -3464,6 +3477,7 @@ mod tests {
             false,
             1e-5,
             None,
+            &mut KeptBoxes::default(),
             &mut budget,
         )
         .bands;
@@ -3526,6 +3540,7 @@ mod tests {
                 false,
                 1e-5,
                 refused,
+                &mut KeptBoxes::default(),
                 &mut budget,
             )
             .bands;
@@ -3797,6 +3812,7 @@ mod tests {
                 allowed,
                 false,
                 None,
+                &mut KeptBoxes::default(),
                 &mut Budget::unlimited(),
             ) {
                 Some(Verdict::Proved(tubes, stretches)) => Some((tubes, stretches)),

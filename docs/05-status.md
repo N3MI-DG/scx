@@ -955,7 +955,7 @@ Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decis
 
 - Class: `decision`
 - Proof deferred: none beyond the Prove arm, which scx has (the certified march); a re-run under `Proofs::Prove` replaces the sampled branches.
-- Sites: 1: `scx-ssi/src/general/mod.rs (intersect_crossing_under)`
+- Sites: 1: `scx-ssi/src/general/mod.rs (march_cert)`
 
 ### `VolumeSign`
 

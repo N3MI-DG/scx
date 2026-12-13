@@ -13,6 +13,7 @@ use core::f64::consts::PI;
 
 use scx_brep::op::{NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, Entity, FaceId};
+use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_offset::{Join, OffsetError, shell};
 use scx_planar::Segment;
@@ -353,5 +354,159 @@ fn a_disc_names_the_room_its_end_walls_leave() {
         0.5 - 0.4 * zone,
         Join::Extend,
         &[warning],
+    );
+}
+
+/// The face the open pick names and the warning a gone cavity gives: on the open face where one
+/// is open, on the wall `side` where none is.
+fn gone_warning(open: &[FaceId], side: FaceId) -> Vec<Warning> {
+    match open.first() {
+        None => vec![Warning {
+            entity: Entity::Face(side),
+            kind: WarningKind::CavityGone,
+        }],
+        Some(&top) => vec![Warning {
+            entity: Entity::Face(top),
+            kind: WarningKind::PickNotHonoured {
+                why: NotHonoured::ShellCavityGone { face: side },
+            },
+        }],
+    }
+}
+
+/// Whether the shell answered the cavity as gone (any warning naming it), the route the
+/// certificate takes; anything else is main's route.
+fn answered_gone(b: &Brep, open: &[FaceId], w: f64, join: Join) -> bool {
+    shell_by(b, open, w, join).is_ok_and(|d| {
+        d.report.warnings.iter().any(|x| {
+            matches!(
+                x.kind,
+                WarningKind::CavityGone
+                    | WarningKind::PickNotHonoured {
+                        why: NotHonoured::ShellCavityGone { .. }
+                    }
+            )
+        })
+    })
+}
+
+/// Row PF3360 (shell-review-2 note 2): a rod of radius 1 along (0.6, 0, 0.8), cut by the
+/// plane z = 5 (an end slanted to its axis), shelled with a rounded wall open at that end.
+/// The rounded cavity reaches further from the axis beside the slanted face, but it lies within
+/// `r - |t|` of the plane through the axis square to that face: a diameter under the zone is
+/// gone, the rod whole with the open face named, Full clean, where it was refused
+/// `TopologyChanges`. At the origin, far off and with the end slanted the other way. From half a
+/// zone of radius on the certificate does not answer (main's route).
+#[test]
+fn a_rounded_rod_open_at_a_slanted_end_loses_a_cavity_under_the_zone() {
+    for (o, a, cut_at) in [
+        ([0.0; 3], [0.6, 0.0, 0.8], 5.0),
+        ([400.0, -30.0, 70.0], [0.0, -0.6, 0.8], 75.0),
+    ] {
+        let rod = crate::sc_b11::cut(
+            &cylinder(o, a, 1.0, 10.0),
+            &crate::sc_b11::block([o[0] - 50.0, o[1] - 50.0, cut_at], [100.0, 100.0, 100.0]),
+        );
+        let zone = rod.resolution().zone().mm();
+        let side = first(&rod, |s| matches!(s, Surface::Cylinder(_)));
+        // the axis's point on the end plane
+        let s = (cut_at - o[2]) / a[2];
+        let top = face_at(&rod, [o[0] + s * a[0], o[1] + s * a[1], cut_at]);
+        for k in [0.0, 0.25, 0.49] {
+            let case = format!("rod at {o:?} along {a:?}, cavity {k} zone");
+            gone(
+                &case,
+                &rod,
+                &[top],
+                1.0 - k * zone,
+                Join::Round,
+                &gone_warning(&[top], side),
+            );
+        }
+        for k in [0.51, 1.5] {
+            assert!(
+                !answered_gone(&rod, &[top], 1.0 - k * zone, Join::Round),
+                "rod at {o:?}, cavity {k} zone: a cavity at or above the zone is not removed"
+            );
+        }
+    }
+}
+
+/// A post of radius `r` and height 10 standing on the plate `plate` at height `h`, about the
+/// axis through (`x`, `y`) along z.
+fn post_on(plate: &Brep, x: f64, y: f64, r: f64, h: f64) -> Brep {
+    crate::sc_b11::union(plate, &cylinder([x, y, h], [0.0, 0.0, 1.0], r, 10.0))
+}
+
+/// Row PF3353 (PF3334's rest): a post of radius 1 standing on a plate 1 thick, shelled with a
+/// wall that leaves the post's cavity a diameter under the zone. The body is not the
+/// intersection of its faces' sides, so the rod certificate does not hold; the post certificate
+/// bounds the whole cavity (the plate's part under the post too) within the zone of the axis:
+/// gone, the body whole, open at the post's top or closed, either join, Full clean, where it
+/// was refused `ClosesBand` or `TopologyChanges`. On a square plate at the origin, a 96-sided
+/// plate far off and a round plate (its side a cylinder). From half a zone of radius on the
+/// certificate does not answer (main's route); a wall leaving the plate a cavity of its own
+/// (a plate 3 thick) is not read either.
+#[test]
+fn a_post_on_a_plate_loses_a_cavity_under_the_zone() {
+    let square = crate::sc_b11::block([-5.0, -5.0, 0.0], [10.0, 10.0, 1.0]);
+    let rim: Vec<[f64; 2]> = (0..96)
+        .map(|i| {
+            let t = core::f64::consts::TAU * f64::from(i) / 96.0;
+            [700.0 + 8.0 * fmath::cos(t), -300.0 + 8.0 * fmath::sin(t)]
+        })
+        .collect();
+    let many = extrude_xy(crate::sc_b11::polygon(&rim), 40.0, 41.0);
+    let round = cylinder([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 6.0, 1.0);
+    for (name, plate, x, y, h) in [
+        ("square", &square, 0.0, 0.0, 1.0),
+        ("96-gon", &many, 700.0, -300.0, 41.0),
+        ("round", &round, 0.0, 0.0, 1.0),
+    ] {
+        let body = post_on(plate, x, y, 1.0, h);
+        let zone = body.resolution().zone().mm();
+        let side = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() == 1.0))
+            .unwrap()
+            .id();
+        let top = face_at(&body, [x + 0.1, y + 0.1, h + 10.0]);
+        for k in [0.0, 0.25, 0.49] {
+            for open in [vec![top], vec![]] {
+                for join in [Join::Extend, Join::Round] {
+                    let case = format!(
+                        "{name} plate, cavity {k} zone, open {}, {join:?}",
+                        open.len()
+                    );
+                    gone(
+                        &case,
+                        &body,
+                        &open,
+                        1.0 - k * zone,
+                        join,
+                        &gone_warning(&open, side),
+                    );
+                }
+            }
+        }
+        for k in [0.51, 1.5] {
+            assert!(
+                !answered_gone(&body, &[top], 1.0 - k * zone, Join::Extend),
+                "{name} plate, cavity {k} zone: a cavity at or above the zone is not removed"
+            );
+        }
+    }
+    let thick = post_on(
+        &crate::sc_b11::block([-5.0, -5.0, 0.0], [10.0, 10.0, 3.0]),
+        0.0,
+        0.0,
+        1.0,
+        3.0,
+    );
+    let zone = thick.resolution().zone().mm();
+    let top = face_at(&thick, [0.1, 0.1, 13.0]);
+    assert!(
+        !answered_gone(&thick, &[top], 1.0 - 0.25 * zone, Join::Extend),
+        "a plate 3 thick keeps a cavity of its own"
     );
 }

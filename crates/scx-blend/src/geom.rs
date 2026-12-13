@@ -3511,6 +3511,10 @@ struct CutPiece {
     /// proof of it refused, [`scx_ssi::general::Traced::owed`]), what the rib owes. `None`
     /// for a closed form's piece, which is exact.
     traced_bound: Option<(CurveBound, Option<Owed>)>,
+    /// Where the tracing's sampled arm ran (the decision site `MarchCert`, row PF3784, under
+    /// [`Proofs::Sample`]): the basis its mark records, `Basis::Decided` owing
+    /// [`Owed::MarchCert`], which the rib's edge records ([`Rib::sampled`]).
+    decided: Option<Basis>,
     /// A traced piece's pcurves' certified distance from its curve ([`Rib::stands`]).
     stands: Option<Length>,
 }
@@ -5937,13 +5941,18 @@ impl Ctx<'_> {
             };
             // a traced cut is a fitted curve: its edge records its certificate's bound from
             // both surfaces (row PF1568; recording none would claim it exact), Certified, or
-            // Sampled owing the tracing's own retry where it took one (PF1216)
+            // Sampled owing the tracing's own retry where it took one (PF1216), or Decided
+            // where the march's sampled arm took its spans (MarchCert, PF3784; a Decided basis
+            // dominates the join)
             let sampled = match piece.traced_bound {
                 Some((bound, owed)) => Some(Arc::new(Recorded {
                     acc: Accuracy::new(bound.to_surfaces()).ok_or(GeomError::Tolerance)?,
-                    basis: match owed {
-                        Some(owed) => Basis::Sampled { owed },
-                        None => Basis::Certified(bound.cert(Reads::NONE)),
+                    basis: {
+                        let basis = match owed {
+                            Some(owed) => Basis::Sampled { owed },
+                            None => Basis::Certified(bound.cert(Reads::NONE)),
+                        };
+                        piece.decided.map_or(basis, |d| d.join(basis))
                     },
                 })),
                 None => None,
@@ -6132,7 +6141,8 @@ impl Ctx<'_> {
     /// intersector's branches over its own box (row `BL14h`; a padded box can wrap a
     /// periodic surface onto itself), each certified to the resolution's approximation
     /// tolerance on its intersection and on both surfaces, as the Boolean holds its traced
-    /// edges.
+    /// edges; under [`Proofs::Sample`] (the run's proofs) the branches' spans are taken by the
+    /// pin's span test instead (the decision site `MarchCert`, row PF3784), each piece marked.
     fn cut_pieces(
         &self,
         surface: &Surface,
@@ -6162,6 +6172,7 @@ impl Ctx<'_> {
                         traced: None,
                         loose: false,
                         traced_bound: None,
+                        decided: None,
                         stands: None,
                     })
                     .collect())
@@ -6171,8 +6182,13 @@ impl Ctx<'_> {
             ) => Err(general),
             _ => {
                 let within = self.res.approx();
-                // a loose piece is refused below, so its runs are not refitted (SD293)
-                let traced = scx_ssi::general::intersect_within(
+                // a loose piece is refused below, so its runs are not refitted (SD293). The
+                // decision site MarchCert's fork at the rib cut (row PF3784): under
+                // Proofs::Sample the march takes its spans by the pin's span test, and the mark
+                // is recorded on the rib (`CutPiece::decided`). A sampled arm's refusal refuses
+                // the cut as the Prove arm's does.
+                let mut decided = None;
+                let traced = scx_ssi::general::intersect_within_under(
                     surface,
                     re,
                     fs,
@@ -6180,10 +6196,12 @@ impl Ctx<'_> {
                     [Accuracy::ZERO; 2],
                     self.res,
                     within,
+                    self.proofs,
                     budget,
                     self.stop,
                 )
-                .map_err(|cause| match cause {
+                .map(|d| d.settle_with(|m| decided = Some(m.site().basis())))
+                .map_err(|r| match r.error {
                     SsiError::Budget(x) => GeomError::Exhausted(x),
                     SsiError::Stopped => GeomError::Stopped,
                     cause => GeomError::RibTrace {
@@ -6218,6 +6236,7 @@ impl Ctx<'_> {
                         traced: Some(b.pcurves),
                         loose,
                         traced_bound: Some((c.curve, retried)),
+                        decided,
                         stands: Some(Length::from_mm(stands)),
                     });
                 }

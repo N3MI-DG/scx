@@ -12,7 +12,12 @@
 //!
 //! 1. the edge's recorded accuracy `a` is [`Basis::Certified`] with
 //!    [`Claim::CurveToIntersection`]: the edge is proved within `a` of the crossing of its
-//!    faces' surfaces;
+//!    faces' surfaces. Or it is [`Basis::Decided`] (a crossing a sampled decision traced
+//!    under `Proofs::Sample`, such as a blend's rib cut, row PF3784): `a` is then the
+//!    sampled march's own bound, not a proof, and the knee is read on it as on a certified
+//!    one; the check lists the edge as unchecked
+//!    ([`Findings::unchecked`](crate::Findings::unchecked)), so the body is not proved
+//!    either way;
 //! 2. the edge has exactly two uses, on two faces, each with a pcurve, and the faces' points at
 //!    `t` lie within `a` (plus the use's own recorded bound) of the edge's point there. A trim
 //!    may run on past its edge's end, and its readings cover the whole trim, as the pin's do:
@@ -68,10 +73,16 @@ pub struct Knee {
 #[must_use]
 pub fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64> {
     let acc = edge.accuracy()?;
-    let Basis::Certified(cert) = &acc.basis else {
-        return None;
+    let crossing = match &acc.basis {
+        Basis::Certified(cert) => cert.claim == Claim::CurveToIntersection,
+        Basis::Decided { .. } => true,
+        Basis::Measured
+        | Basis::Unproven(_)
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. } => false,
     };
-    if cert.claim != Claim::CurveToIntersection {
+    if !crossing {
         return None;
     }
     let a = acc.acc.length().mm();

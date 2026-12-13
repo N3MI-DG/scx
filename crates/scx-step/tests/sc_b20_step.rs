@@ -38,7 +38,7 @@ use scx_p21::exchange::{Instance, Param};
 use scx_p21::{Exchange, parse};
 use scx_planar::{Region, Segment};
 use scx_step::write::{Body, Child, Colour, Part, WriteError, WriteOptions, Written, write};
-use scx_step::{Built, Import, ReadOptions, SolidOrSheet, World, import};
+use scx_step::{Built, Import, Note, ReadOptions, SolidOrSheet, World, import};
 use scx_surface::Surface;
 use scx_surface::blend::{LawRound, Measure, Section};
 use scx_tess::{TessSpec, tessellate};
@@ -1562,6 +1562,28 @@ fn periodic_knot_tubes_read_and_mesh(one_shell: bool) {
     clean(&imp, "tubes");
     assert_eq!(imp.built.len(), 1);
     let tubes = &imp.built[0];
+    // One shell over two tubes 700 mm apart is two sheets, said so, and the gap is far past
+    // the file's uncertainty, so no hint to close gaps (PF3814).
+    let splits: Vec<_> = tubes
+        .notes
+        .iter()
+        .filter(|n| matches!(n, Note::SheetSplit { .. }))
+        .collect();
+    if one_shell {
+        assert!(
+            matches!(
+                splits[..],
+                [Note::SheetSplit {
+                    pieces: 2,
+                    within_uncertainty: false,
+                    ..
+                }]
+            ),
+            "{splits:?}"
+        );
+    } else {
+        assert!(splits.is_empty(), "{splits:?}");
+    }
     assert_eq!(tubes.kind, SolidOrSheet::Sheet);
     assert!(tubes.surfaces.is_none());
     let faces: Vec<u64> = tubes.faces.iter().map(|f| f.0).collect();
@@ -3047,4 +3069,248 @@ mod dimensions {
             }
         }
     }
+}
+
+// Probe tests of step-review-1 (PF3815): seam loops on other closed surfaces.
+// ---- step-review-1 probes (not for commit) ----
+fn sr_run(name: &str, text: &str, vol: f64, area: f64) {
+    let opts = ReadOptions::default().assuming_units(scx_p21::units::Units::default());
+    let imp = import_with(text, &opts);
+    eprintln!(
+        "SR {name}: unbuilt {:?}",
+        imp.unbuilt
+            .iter()
+            .map(|u| format!("{:?}", u.why))
+            .collect::<Vec<_>>()
+    );
+    let b = the_solid(&imp, name);
+    sound(name, &b.body);
+    let (v, a, _) = measure(&b.body);
+    eprintln!(
+        "SR {name}: vol {v} want {vol} rel {} area {a} want {area} rel {}",
+        rel(v, vol),
+        rel(a, area)
+    );
+    assert!(rel(v, vol) < 1e-9 && rel(a, area) < 1e-9);
+}
+
+#[test]
+fn sr_cone_seam_loop() {
+    let k = fmath::atan(0.2);
+    let text = format!(
+        "{HEAD}#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=CONICAL_SURFACE('',#4,3.,{k:.17});
+#6=CARTESIAN_POINT('',(0.,0.,10.));
+#7=AXIS2_PLACEMENT_3D('',#6,#2,#3);
+#8=CIRCLE('',#4,3.);
+#9=CIRCLE('',#7,5.);
+#10=CARTESIAN_POINT('',(3.,0.,0.));
+#11=CARTESIAN_POINT('',(5.,0.,10.));
+#12=VERTEX_POINT('',#10);
+#13=VERTEX_POINT('',#11);
+#50=DIRECTION('',(0.2,0.,1.));
+#14=VECTOR('',#50,1.);
+#15=LINE('',#10,#14);
+#16=EDGE_CURVE('',#12,#12,#8,.T.);
+#17=EDGE_CURVE('',#13,#13,#9,.T.);
+#18=EDGE_CURVE('',#12,#13,#15,.T.);
+#19=ORIENTED_EDGE('',*,*,#16,.T.);
+#20=ORIENTED_EDGE('',*,*,#17,.F.);
+#21=ORIENTED_EDGE('',*,*,#18,.T.);
+#22=ORIENTED_EDGE('',*,*,#18,.F.);
+#23=EDGE_LOOP('',(#19));
+#24=EDGE_LOOP('',(#20));
+#25=EDGE_LOOP('',(#21,#22));
+#26=FACE_BOUND('',#23,.T.);
+#27=FACE_BOUND('',#24,.T.);
+#28=FACE_BOUND('',#25,.T.);
+#29=ADVANCED_FACE('',(#26,#27,#28),#5,.T.);
+#30=PLANE('',#4);
+#31=PLANE('',#7);
+#32=ORIENTED_EDGE('',*,*,#16,.F.);
+#33=ORIENTED_EDGE('',*,*,#17,.T.);
+#34=EDGE_LOOP('',(#32));
+#35=EDGE_LOOP('',(#33));
+#36=FACE_OUTER_BOUND('',#34,.T.);
+#37=FACE_OUTER_BOUND('',#35,.T.);
+#38=ADVANCED_FACE('',(#36),#30,.F.);
+#39=ADVANCED_FACE('',(#37),#31,.T.);
+#40=CLOSED_SHELL('',(#29,#38,#39));
+#41=MANIFOLD_SOLID_BREP('Frustum',#40);
+#42=SHAPE_REPRESENTATION('',(#41),$);
+{TAIL}"
+    );
+    sr_run(
+        "frustum",
+        &text,
+        490.0 * PI / 3.0,
+        PI * 8.0 * 104f64.sqrt() + 34.0 * PI,
+    );
+}
+
+/// Cylinder seam loop on the far side (y = 5), not at the placement's x.
+#[test]
+fn sr_cylinder_seam_loop_off_ref() {
+    let text = format!(
+        "{HEAD}#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=CYLINDRICAL_SURFACE('',#4,5.);
+#6=CARTESIAN_POINT('',(0.,0.,10.));
+#7=AXIS2_PLACEMENT_3D('',#6,#2,#3);
+#8=CIRCLE('',#4,5.);
+#9=CIRCLE('',#7,5.);
+#10=CARTESIAN_POINT('',(0.,5.,0.));
+#11=CARTESIAN_POINT('',(0.,5.,10.));
+#12=VERTEX_POINT('',#10);
+#13=VERTEX_POINT('',#11);
+#14=VECTOR('',#2,1.);
+#15=LINE('',#10,#14);
+#16=EDGE_CURVE('',#12,#12,#8,.T.);
+#17=EDGE_CURVE('',#13,#13,#9,.T.);
+#18=EDGE_CURVE('',#12,#13,#15,.T.);
+#19=ORIENTED_EDGE('',*,*,#16,.T.);
+#20=ORIENTED_EDGE('',*,*,#17,.F.);
+#21=ORIENTED_EDGE('',*,*,#18,.T.);
+#22=ORIENTED_EDGE('',*,*,#18,.F.);
+#23=EDGE_LOOP('',(#19));
+#24=EDGE_LOOP('',(#20));
+#25=EDGE_LOOP('',(#21,#22));
+#26=FACE_BOUND('',#23,.T.);
+#27=FACE_BOUND('',#24,.T.);
+#28=FACE_BOUND('',#25,.T.);
+#29=ADVANCED_FACE('',(#26,#27,#28),#5,.T.);
+#30=PLANE('',#4);
+#31=PLANE('',#7);
+#32=ORIENTED_EDGE('',*,*,#16,.F.);
+#33=ORIENTED_EDGE('',*,*,#17,.T.);
+#34=EDGE_LOOP('',(#32));
+#35=EDGE_LOOP('',(#33));
+#36=FACE_OUTER_BOUND('',#34,.T.);
+#37=FACE_OUTER_BOUND('',#35,.T.);
+#38=ADVANCED_FACE('',(#36),#30,.F.);
+#39=ADVANCED_FACE('',(#37),#31,.T.);
+#40=CLOSED_SHELL('',(#29,#38,#39));
+#41=MANIFOLD_SOLID_BREP('Can',#40);
+#42=SHAPE_REPRESENTATION('',(#41),$);
+{TAIL}"
+    );
+    sr_run("can", &text, 250.0 * PI, 150.0 * PI);
+}
+
+/// Quarter torus elbow (R 10, r 3): side bounded by two tube circles, each a loop, and the
+/// outer equator arc between them written out and back as a third loop.
+#[test]
+fn sr_torus_seam_loop() {
+    let text = format!(
+        "{HEAD}#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#5=TOROIDAL_SURFACE('',#4,10.,3.);
+#60=CARTESIAN_POINT('',(10.,0.,0.));
+#61=DIRECTION('',(0.,-1.,0.));
+#62=AXIS2_PLACEMENT_3D('',#60,#61,#3);
+#63=CIRCLE('',#62,3.);
+#64=CARTESIAN_POINT('',(0.,10.,0.));
+#65=DIRECTION('',(1.,0.,0.));
+#66=DIRECTION('',(0.,1.,0.));
+#67=AXIS2_PLACEMENT_3D('',#64,#65,#66);
+#68=CIRCLE('',#67,3.);
+#69=CIRCLE('',#4,13.);
+#10=CARTESIAN_POINT('',(13.,0.,0.));
+#11=CARTESIAN_POINT('',(0.,13.,0.));
+#12=VERTEX_POINT('',#10);
+#13=VERTEX_POINT('',#11);
+#16=EDGE_CURVE('',#12,#12,#63,.T.);
+#17=EDGE_CURVE('',#13,#13,#68,.T.);
+#18=EDGE_CURVE('',#12,#13,#69,.T.);
+#19=ORIENTED_EDGE('',*,*,#16,.F.);
+#20=ORIENTED_EDGE('',*,*,#17,.T.);
+#21=ORIENTED_EDGE('',*,*,#18,.T.);
+#22=ORIENTED_EDGE('',*,*,#18,.F.);
+#23=EDGE_LOOP('',(#19));
+#24=EDGE_LOOP('',(#20));
+#25=EDGE_LOOP('',(#21,#22));
+#26=FACE_BOUND('',#23,.T.);
+#27=FACE_BOUND('',#24,.T.);
+#28=FACE_BOUND('',#25,.T.);
+#29=ADVANCED_FACE('',(#26,#27,#28),#5,.T.);
+#70=PLANE('',#62);
+#71=DIRECTION('',(-1.,0.,0.));
+#72=AXIS2_PLACEMENT_3D('',#64,#71,#66);
+#73=PLANE('',#72);
+#32=ORIENTED_EDGE('',*,*,#16,.T.);
+#33=ORIENTED_EDGE('',*,*,#17,.F.);
+#34=EDGE_LOOP('',(#32));
+#35=EDGE_LOOP('',(#33));
+#36=FACE_OUTER_BOUND('',#34,.T.);
+#37=FACE_OUTER_BOUND('',#35,.T.);
+#38=ADVANCED_FACE('',(#36),#70,.T.);
+#39=ADVANCED_FACE('',(#37),#73,.T.);
+#40=CLOSED_SHELL('',(#29,#38,#39));
+#41=MANIFOLD_SOLID_BREP('Elbow',#40);
+#42=SHAPE_REPRESENTATION('',(#41),$);
+{TAIL}"
+    );
+    sr_run("elbow", &text, 45.0 * PI * PI, 30.0 * PI * PI + 18.0 * PI);
+}
+
+/// PF3208 re-seat: a sphere band between two coaxial latitudes (z = -3 and z = 4 on r 5)
+/// whose sphere is placed with poles on x (off the rims' axis): band volume pi (25 h - (b^3 - a^3)/3).
+#[test]
+fn sr_sphere_band_tilted_placement() {
+    let text = format!(
+        "{HEAD}#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=DIRECTION('',(0.,0.,1.));
+#3=DIRECTION('',(1.,0.,0.));
+#4=AXIS2_PLACEMENT_3D('',#1,#2,#3);
+#80=DIRECTION('',(0.,1.,0.));
+#81=AXIS2_PLACEMENT_3D('',#1,#3,#80);
+#5=SPHERICAL_SURFACE('',#81,5.);
+#6=CARTESIAN_POINT('',(0.,0.,-3.));
+#7=AXIS2_PLACEMENT_3D('',#6,#2,#3);
+#60=CARTESIAN_POINT('',(0.,0.,4.));
+#61=AXIS2_PLACEMENT_3D('',#60,#2,#3);
+#8=CIRCLE('',#7,4.);
+#9=CIRCLE('',#61,3.);
+#10=CARTESIAN_POINT('',(4.,0.,-3.));
+#11=CARTESIAN_POINT('',(3.,0.,4.));
+#12=VERTEX_POINT('',#10);
+#13=VERTEX_POINT('',#11);
+#16=EDGE_CURVE('',#12,#12,#8,.T.);
+#17=EDGE_CURVE('',#13,#13,#9,.T.);
+#19=ORIENTED_EDGE('',*,*,#16,.T.);
+#20=ORIENTED_EDGE('',*,*,#17,.F.);
+#23=EDGE_LOOP('',(#19));
+#24=EDGE_LOOP('',(#20));
+#26=FACE_BOUND('',#23,.T.);
+#27=FACE_BOUND('',#24,.T.);
+#29=ADVANCED_FACE('',(#26,#27),#5,.T.);
+#30=PLANE('',#7);
+#31=PLANE('',#61);
+#32=ORIENTED_EDGE('',*,*,#16,.F.);
+#33=ORIENTED_EDGE('',*,*,#17,.T.);
+#34=EDGE_LOOP('',(#32));
+#35=EDGE_LOOP('',(#33));
+#36=FACE_OUTER_BOUND('',#34,.T.);
+#37=FACE_OUTER_BOUND('',#35,.T.);
+#38=ADVANCED_FACE('',(#36),#30,.F.);
+#39=ADVANCED_FACE('',(#37),#31,.T.);
+#40=CLOSED_SHELL('',(#29,#38,#39));
+#41=MANIFOLD_SOLID_BREP('Band',#40);
+#42=SHAPE_REPRESENTATION('',(#41),$);
+{TAIL}"
+    );
+    // zone z in [-3, 4], h 7: pi (25*7 - (64 + 27)/3); area 2 pi 5 7 + 16 pi + 9 pi
+    sr_run(
+        "band",
+        &text,
+        PI * (175.0 - 91.0 / 3.0),
+        70.0 * PI + 25.0 * PI,
+    );
 }

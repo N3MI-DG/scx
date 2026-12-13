@@ -40,7 +40,7 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Claim, Owed};
+use scx_num::cert::{Basis, Claim, Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -54,8 +54,14 @@ fn mm(x: f64) -> Length {
 }
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    under(Proofs::Prove, f)
+}
+
+/// [`with_cx`] under `proofs`.
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
@@ -281,15 +287,17 @@ fn rounds_to_truth(c: f64, end: End, r: f64, rel: f64) {
 /// The round `r` of `body(c, end)` whose cut by the end face's cylinder is a traced (fitted)
 /// rib (rows `PF1568`, `PF1556`): the rib's edge records its certificate's bound (Certified,
 /// or marched owing [`Owed::RibTrace`]) and lies on the round and on the cylinder within it,
-/// and the body holds the truth within 1e-12, the pin's bar.
-fn rounds_to_truth_on_its_rib(c: f64, end: End, r: f64) {
+/// and the body holds the truth within 1e-12, the pin's bar. Built under `proofs`; under
+/// [`Proofs::Sample`] the rib may also be the march's sampled arm's, recorded
+/// `Decided { MarchCert }` (row PF3784). Returns the rib's basis.
+fn rounds_to_truth_on_its_rib(c: f64, end: End, r: f64, proofs: Proofs) -> Basis {
     let b = body(c, end);
     let asks = [BlendAsk {
         edges: vec![front_top(&b)],
         size: Size::Radius(mm(r)),
         section: Section::Circle,
     }];
-    let out = with_cx(|cx| blend(&b, &asks, cx)).unwrap().done.body;
+    let out = under(proofs, |cx| blend(&b, &asks, cx)).unwrap().done.body;
     let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Import)).unwrap();
     assert_eq!(
         report.class,
@@ -297,7 +305,7 @@ fn rounds_to_truth_on_its_rib(c: f64, end: End, r: f64) {
         "{end:?} c {c} r {r}: {report:?}"
     );
     let wall = 18.0_f64.sqrt();
-    let mut ribs = 0;
+    let mut ribs = Vec::new();
     for e in out.edges() {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             continue;
@@ -314,7 +322,6 @@ fn rounds_to_truth_on_its_rib(c: f64, end: End, r: f64) {
         if !(on_round < 1e-3 && on_wall < 1e-3) {
             continue;
         }
-        ribs += 1;
         let rec = e.accuracy();
         assert!(
             rec.is_some(),
@@ -332,22 +339,33 @@ fn rounds_to_truth_on_its_rib(c: f64, end: End, r: f64) {
                     Basis::Sampled {
                         owed: Owed::RibTrace
                     }
-                ),
+                )
+                || (proofs.samples()
+                    && rec.basis
+                        == Basis::Decided {
+                            owed: Owed::MarchCert
+                        }),
             "{end:?} c {c} r {r}: {rec:?}"
         );
+        ribs.push(rec.basis);
         let delta = rec.acc.length().mm();
         assert!(
             on_round <= delta && on_wall <= delta,
             "{end:?} c {c} r {r}: rib off the round {on_round:e}, the wall {on_wall:e}, bound {delta:e}"
         );
     }
-    assert_eq!(ribs, 1, "{end:?} c {c} r {r}: one rib on the cylinder");
+    assert_eq!(
+        ribs.len(),
+        1,
+        "{end:?} c {c} r {r}: one rib on the cylinder"
+    );
     let want = vol(&b) - taken_off(c, r);
     let got = vol(&out);
     assert!(
         (got - want).abs() <= 1e-12 * want,
         "{end:?} c {c} r {r}: {got} vs {want}"
     );
+    ribs.first().copied().expect("the rib")
 }
 
 /// At `r = 1` the cut by the cylinder is a fitted rib (traced and certified, or marched),
@@ -358,7 +376,7 @@ fn a_round_on_two_end_faces_closes_on_the_cylinder_that_holds_the_other_side_edg
     for c in [7.0, 13.0] {
         for r in [0.5, 1.0, 2.0] {
             if r == 1.0 {
-                rounds_to_truth_on_its_rib(c, End::TwoEndFaces, r);
+                rounds_to_truth_on_its_rib(c, End::TwoEndFaces, r, Proofs::Prove);
             } else {
                 rounds_to_truth(c, End::TwoEndFaces, r, 1e-12);
             }
@@ -373,7 +391,7 @@ fn a_round_against_a_curved_cliff_ends_on_its_cylinder() {
     for c in [7.0, 13.0] {
         for r in [0.5, 1.0, 2.0] {
             if r == 1.0 {
-                rounds_to_truth_on_its_rib(c, End::Cliff, r);
+                rounds_to_truth_on_its_rib(c, End::Cliff, r, Proofs::Prove);
             } else {
                 rounds_to_truth(c, End::Cliff, r, 1e-12);
             }
@@ -400,6 +418,35 @@ fn a_round_on_two_end_faces_neither_holding_the_other_side_edge_is_cut_by_both()
     for c in [7.0, 13.0] {
         for r in [0.5, 1.0, 2.0] {
             rounds_to_truth(c, End::Leaning, r, 1e-10);
+        }
+    }
+}
+
+/// Row PF3784: the decision site `MarchCert` at the round's cut by its end face. Under
+/// `Proofs::Sample` the traced rib's spans are taken by the pin's span test, as the pin's
+/// marcher takes them (`SurfaceIntersector::trace_curve`, no span proved), and the rib records
+/// `Decided { MarchCert }`; it still lies on both surfaces within the bound it records and the
+/// body holds the truth within 1e-12. Under Prove and Defer the rib is traced and proved as
+/// before (`Certified`).
+#[test]
+fn a_sampled_rib_cut_is_decided_by_the_march_and_holds_the_truth() {
+    for c in [7.0, 13.0] {
+        for end in [End::TwoEndFaces, End::Cliff] {
+            let decided = Basis::Decided {
+                owed: Owed::MarchCert,
+            };
+            assert_eq!(
+                rounds_to_truth_on_its_rib(c, end, 1.0, Proofs::Sample),
+                decided,
+                "{end:?} c {c}"
+            );
+            for proofs in [Proofs::Prove, Proofs::Defer] {
+                let basis = rounds_to_truth_on_its_rib(c, end, 1.0, proofs);
+                assert!(
+                    matches!(basis, Basis::Certified(_)),
+                    "{end:?} c {c} {proofs:?}: {basis:?}"
+                );
+            }
         }
     }
 }

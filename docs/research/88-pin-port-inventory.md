@@ -106518,3 +106518,363 @@ height `d`, its axis tilted `t`, intersected with the block (`thin_intersect.rs`
   until the first face past the zone; at a block's side faces that is the second face.
 - sampled: none. retries: none. slow-downs: the lump pass, `// perf:` in `lump.rs` (+0.9 to
   1.5% on ordinary Booleans). pin-shape: none.
+## PF3353, PF3359 and PF3360 as built (12-06, area-shell-cavity-1): sub-resolution shell cavities
+
+The owner's 12-12 ruling (thinner than the resolution is gone with a warning, never refused) for
+the three shell cases still refused after PF3415-PF3418. `scx_offset::shell::cavity_gone`
+decides them up front from closed forms, exactly (no sampling, no tolerance raised).
+
+- **PF3359, closed ball** (cavity diameter under the zone): already built on main by PF3417
+  (`ball` certificate, `shell_cavity_certs::a_ball_s_cavity_under_the_zone_is_gone`). Probed on
+  main: ball r 10 closed, cavity radius 0 to 0.5 zone, both joins: the ball whole, one
+  `CavityGone` on its region, Full clean; 0.75 and 0.99 zone build the cavity sphere, clean.
+  No change.
+- **PF3360, `Join::Round` rod with one slanted open end.** The rounded cavity reaches about
+  `sqrt(2 r (r - |t|))` from the axis beside the slanted face, but lies within `r - |t|` of the
+  plane through the axis square to that face (proof in the `cavity_gone` doc: from any point
+  the cylinder points on the far side of it from the slanted face's normal are reached by a
+  segment that crosses no open face, so a closed face is that near). So a diameter `2 (r - |t|)`
+  under the zone is gone: the rod whole, the open face named `ShellCavityGone`. Only the gone
+  arm is read; thicker cavities keep main's route (0.5-0.99 zone of radius still
+  `TopologyChanges`, the band; 1.01 and 1.5 build clean as on main). Before: `WallTooThin` at a
+  wall of r, `ClosesBand` at 0.25 and 0.49 zone.
+- **PF3353, post on a plate** (new `shell::post`). A rod (cylinder wall, material inside, a cap
+  square to the axis, open or closed) standing on a plate whose faces are two planes square to
+  the axis (bottom, top) and sides ruled along the axis (planes, or cylinders whose axis is
+  along it), all decided exactly (`cross_is_zero`, `dot_sign`), with the edge pattern checked
+  (wall edges only on wall/top/cap, side edges only on bottom/top/sides) and the heights ordered
+  by exact signs. The body is then plate x [0, h] and disc x [h, H]. Any wall's cavity lies in
+  the set of points at least `w` from every closed face; with `h < 2 w` the plate holds none of
+  it outside the post's disc, and under the disc a point is within `sqrt((r - rho)^2 + delta^2)`
+  of the wall's bottom circle (`delta = max(h - w, 0)`), so the whole cavity lies within
+  `r - sqrt(w^2 - delta^2)` of the axis; gone where that radius is under half the zone, decided
+  on outward-rounded intervals (`scx_num::interval::Ivl`, `h` from the planes' origins). Only
+  the gone arm; a plate at least `2 w` thick, a wall past the post's radius, or a cavity at or
+  above the zone keep main's route. Post r 1 x 10 on a 10 x 10 x 1 plate, cavity 0 to 0.49 zone
+  of radius, open or closed, Extend or Round: the body whole with the warning, Full clean, where
+  main refused `WallTooThin` (wall of r), `ClosesBand` (0.25, 0.49). 0.5-0.95 zone still
+  `TopologyChanges` (the band, not removed: 12-10 (e)); 1.01, 1.5 build as main (Extend).
+- The pin (release probe) refuses every case here `WallLeavesNoRoom` (needs wall + 5 tol):
+  scx differs on purpose (owner's ruling), not a pin bug.
+- Tests (`scx-offset` `shell_cavity_certs`): new
+  `a_rounded_rod_open_at_a_slanted_end_loses_a_cavity_under_the_zone` (two rods, one far off and
+  slanted the other way; 0, 0.25, 0.49 zone gone, Full clean; 0.51 and 1.5 not removed) and
+  `a_post_on_a_plate_loses_a_cavity_under_the_zone` (square plate, 96-sided plate far off, round
+  plate; open/closed, both joins, 0-0.49 zone gone, Full clean; 0.51 and 1.5 not removed; a plate
+  3 thick not read). No test removed or re-expected. No pin tests (the pin has no such answer).
+- Costs (instructions:u, best of 3, one pinned core, op = run less load-only; scx: test profile,
+  debug assertions on; pin: release probe, one call per process, check skipped, another
+  box): post open Extend 0.25 zone main 2.00M (`ClosesBand`) / branch 0.05M (gone) / pin 5403M
+  (refused); post closed Round 0.25 zone main 0.94M / branch 0.05M / pin (no Round; closed
+  Extend) 5614M; slanted rod open Round 0.25 zone main 0.18M / branch 0.01M / pin (Extend)
+  1128M. Ordinary shells: post wall 1 - 1.5 zone open (built) main 121.85M / branch 121.89M
+  (+0.03%); post wall 0.4 open (built) main 11.09M / branch 11.12M (+0.3%, within noise; pin
+  5921M); cube 20 open wall 2 main 5.22M / branch 5.22M.
+- retries: none (one up-front decision). slow-downs: the post certificate reads the faces and
+  edges once on bodies that fail the rod certificate (measured: +0.03M on the post at 1.5 zone,
+  +0.03M at wall 0.4, noise level). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3340 as built (12-06, bend-end-1): a bend capped at one end turns in place only under the zone
+
+The case: a section reaching `e` past (or short of) the axis of a bend that has a cap at one
+end of the open path and a stretch's wall at the other, in both orders. At a quarter turn
+the cap's plane (through the axis) and the stretch's wall through the vertex's place stand
+`|e|` apart and parallel, so no point lies on both. The truth has a step between them: past
+the axis, the section's strip from the axis to the place (`e` wide); short of it, a sliver
+of the cylinder of radius `|e|`. Main used the pin's band (`near` = 1.41e-5 at radius 2)
+and met the two lines at the wall's meeting, which stands `|e|` off the cap. For `|e|` from
+about 5e-6 to 1.4e-5 its pcurves failed the writer (`Defect` OffSurface / NeedsFit).
+
+- **Band** (`walls::band`, `Cap`, `capped`): each arc piece's run about its axis is read as
+  `Cap::None` (walls both ends), `Cap::Lone` (a cap each end, band the zone, PF3274) or
+  `Cap::End { turn }` (a cap at one end). Turning a vertex in place collapses a step that
+  stands at most the chord of its turn off (`e sin theta <= 2 e sin(theta/2)`). So the
+  `End` band is the pin's only while that chord stays under the zone:
+  `max(zone, min(pin, zone / (2 sin(min(theta, pi)/2))))`. A quarter turn gets the zone; a
+  small turn (0.2) keeps the pin's band, so main's builds there are unchanged. From the
+  band on, the bend sweeps by sides (`bent`), as a lone bend does. A capped band is open
+  (`past_band`).
+- **Vertex** (`walls::turns`): for a one-cap run, the vertex is the point on the segment
+  from the foot on the axis (on the cap) to the walls' meeting (on the wall's line) whose
+  misses from the cap's plane and the wall's line are equal (`e/2` at a quarter turn,
+  under the writer's `approx`).
+- **At the zone** (`bent::Fin::of`): `e == zone` is refused `BendCut(Undecided)` in both
+  orders, as for a lone bend (before, the stretch-first order gave Defect EdgeTooShort).
+- **Truth** (quarter turn, both orders, 26 values of `e` from 0 through the zone to past
+  `near`): closed-form volume `3 theta (r1^2 - max(-e, 0)^2) + 360`, Full clean, no testkit
+  flags. For `0 < |e| < zone` there are two `Removal::Collapsed` records and two
+  FeatureRemoved warnings, with the volume within the removed bound. From the zone on there
+  are no records or warnings and the volume is within measurement error.
+- **Probe across turns** (branch vs main, 232 cases): 150 clean->clean, 52 refused->clean,
+  30 refused->refused (with different refusals), 0 clean->refused. Left open: PF3822
+  (non-quarter turn within the zone, e.g. 3pi/4 at +-9e-6 NeedsFit, where the minimax miss
+  is 0.707e; theta 1 at +-zone ShortPiece; idea: the exact vertex where the cap plane meets
+  the wall) and PF3823 (past the zone inside the pin band at non-quarter turns: CornerJoin
+  Defect Piece / UndecidedSpan / ChainCutTwice; main refuses these too).
+- **Pin**: refuses +-1.2e-5 (`NotSolidBecause(PointersInvalid)`) and +-1e-3
+  (`SectionPastCorner`); it builds +-5e-6 without removing anything.
+- **Cost** (instructions:u, op only, best of 3; scx test profile with debug-assertions off;
+  pin release). Bend first / stretch first:
+  - e = 1.2e-5: main refused (0.35M); branch 43.2M / 44.7M by sides; pin refused after
+    1,367M / 1,350M.
+  - e = -1.2e-5: main refused (0.35M); branch 2.09M; pin refused after 1,369M / 1,350M.
+  - e = 5e-6: main 1.55M; branch 1.77M (+0.22M, +14%: the `capped` read and the minimax
+    vertex); pin 232M / 173M.
+  - e = -5e-6: main refused (0.35M); branch 1.77M; pin 352M / 341M.
+  - e = 1e-3: main 41.83M / 46.98M; branch 41.85M / 47.03M (+0.05%); pin refused at 0.15M.
+- **Census**: scx-make + scx-paths nextest 1949 passed. The t_rig `sweeps/` rows match
+  `rig_count.txt` exactly (228 rows): built->refused 0, clean->unclean 0.
+- **Tests** (`scx-make` `tests/sweep.rs`):
+  `a_square_within_the_band_about_a_bend_capped_at_one_end_is_the_truth` and
+  `a_bend_capped_at_one_end_turns_in_place_only_under_the_zone` (theta 0.2 across the pin
+  band, 3pi/4 at +-5e-6, both orders: recorded collapse).
+- retries: none. slow-downs: +14% (0.22M instructions) on a one-cap bend that turns in
+  place. sampled: none. solidcore bugs: none (the pin refuses the case past the zone).
+  pin-shape: none.
+## PF3710 as built (12-13, check-thread-1): the Full check on thread bodies, same proofs, less work
+
+**Case.** Each modelled-thread result's Full check, booleans `threads/1395-long-external-m6-thread-24-turns#6`
+first: the op is 18.0e9 instructions (pin 27.0e9); its Full check was 440e9. The growth came
+from OSS4's corner charts (SD347) and BT5a's linked tubes (`Images::of`, SD349). The pin has no
+Full check to compare with.
+
+**Profile** (1395, main): `images_apart` 45% (119 shared edges a turn long, 3,000 to 9,000
+mean value theorem pieces each; per piece three `Surface::along` calls, one per axis, each
+working out the same partials), the corner cells' `side_of_cell` 38% of the check's wall time
+(1,254 quadtrees of ~375 cells; two thirds of their boundary halvings repeat an enclosure an
+earlier cell of the same tree already worked out), and the tubes' "other uses" boxes for the
+thread's core face (248 tubes, ~1,900 boxes each, the same boxes every time).
+
+**Fix.** Three memos, each returning the bits a fresh evaluation gives, so no answer, finding
+or budget charge changes:
+
+- `scx-surface`: `Surface::along_form` gives an analytic kind (and a procedural surface's
+  closed form or exact net) its terms once, `AlongForm::Analytic` of `KindPart`s; `along_d`
+  is now `along_kind(kind_form)`, the same operations in the same order. `scx-check`
+  `tangent_over` reads the three axes from one form.
+- `scx-brep`: `Face::cell_sides` gives a `CellSides` that answers `side_of_cell` and keeps
+  the pcurve enclosures `halve` and `split` work out (by loop, use and parameter bits).
+  `near_cells` asks its quadtree through one.
+- `scx-check`: `band::KeptBoxes`, kept by `run_pairs` across pairs, holds each face's other
+  uses' piece boxes for `Tube::pieces`. Each read still charges the budget one unit.
+
+Not done: fewer or wider `images_apart` pieces (a second-order bound) would cut the piece
+count but change the budget's use, so exhausted pairs could decide differently.
+
+**Cost** (instructions:u, cpu_core plus cpu_atom, release, one pinned core):
+
+| | before | after | change |
+|---|---|---|---|
+| 1395 Full check | 439.97e9 | 260.13e9 | -40.9% |
+| 24 thread results' Full checks | 6029.7e9 | 4014.1e9 | -33.4% |
+| same 24 cases, op only (difftest, check skipped) | 1201.3e9 | 1201.4e9 | +0.01% |
+| scx-check unit tests (test profile) | 634.1e9 | 597.1e9 | -5.8% |
+| scx-check integration tests | 1804.9e9 | 1655.6e9 | -8.3% |
+| 66 sampled non-thread result checks | 988.7e9 | 878.6e9 | -11.1% |
+
+Per thread result: -28% to -59% where the result is a real thread (4726, M48x0.75, -59%);
+the three 3368 faceted-prism cases are unchanged (+0.00% to +0.01%). The worst of the sampled
+non-thread checks is +0.20% (a 0.05e9 check). Per op: -0.04% to +0.11%. The pin has no Full check.
+
+**Census.** Every booleans, booleans pin-test, fillets (corpus, BT, pin-test) and blend-replay
+result (3,993 bodies, dumped from the difftest) checked Full with `CHECK_BUDGET` before and
+after: 3,992 identical, findings, undecided lists and work units alike (5 with findings, 256
+with undecided ones). One body (`fillets_pin_tests pt-f3e98520707d64ab#0`) does not decode
+from its record on either side. scx-brep, scx-surface and scx-check tests pass.
+
+**Tests.** scx-brep `kept_enclosures_give_the_answers_of_none_kept`: a quadtree of cells about
+a point of a circle and of a 40-span NURBS loop, each cell's answer with the enclosures kept
+equal to the answer asked afresh. No test removed.
+
+retries: none. slow-downs: none (op +0.01%; the worst sampled check +0.20% on a 0.05e9 check).
+sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3811 as built (12-13)
+
+Row PF3811 (everyday-op perf, tier S): the floor + top-front round pair on a 50x50x20 block
+(FF10 + TF5, `short_edge_mitre` family) cost scx about three times the pin. Profile
+(instructions:u, LBR call graphs): 65-71% of scx's op sat in the band-cut check (PF1258,
+`band_cut::cuts_the_part`), each of its 32 sections per asked convex edge solved through
+`trace::contacts_along` -> `first_station` -> `Blend::station_from`, whose Krawczyk proof is
+most of the cost. The pin's `ball_section_at` / `keeps_material_nearest` solve each section by
+Newton alone, and the check's judgement is sampled whatever the sections' proofs
+(`Owed::BandCutSections`).
+
+As built: a new `Reach` arm `SectionAt` (`trace::sections_along`) runs `AtFirst`'s route
+(the same seeds, reseed and too-tight / rail-past-axis reads, now in `first_reads`, shared
+with `march_run`) but takes the first section from `Blend::feet_from` (the root
+`station_from` proves), kept where its residual settles to `SETTLED` of the tolerance and
+`Undecided` otherwise, as an unproved station is everywhere else. `band_cut` reads its
+sections from it; every other caller of `contacts_along` is unchanged.
+
+- retries: none new (the reseed is `first_station`'s, now shared by both arms through
+  `first_solved`).
+- slow-downs: none; the op is cheaper on every case measured.
+- sampled: unchanged site, `Owed::BandCutSections`; the sections inside the sampled
+  judgement are now unproved.
+- pin-shape: none.
+- solidcore bugs: none.
+
+Cost (instructions:u, op only, release, best of 3; pin = the pin's own op on the same body):
+
+| case | pin | before | after | result |
+|---|---|---|---|---|
+| FF10 + TF5 | 7.80M | 22.38M | 6.88M | built, 8 faces, Full clean (same) |
+| FF5 + TF5 | 7.79M | 22.37M | 6.86M | built (same) |
+| FF19.9 + TF5 | 34.14M (refuses) | 19.86M | 4.40M | refused `BandsCross` (same) |
+| FF10 alone | 4.52M | 11.41M | 3.63M | built, 7 faces (same) |
+| TF5 alone | 4.54M | 11.36M | 3.59M | built, 7 faces (same) |
+
+Test: `closed::still::shared::the_band_cut_sections_read_unproved_are_the_proved_stations`
+(blend-track 3374's call 15, four edges, 32 stations each): the unproved section and the
+proved station agree on every station, and where both read one, faces, feet and centre are
+bit-identical.
+## PF3784 as built (12-06, fillet-perf-93fc): the blend rib cut through decision site MarchCert under Sample
+
+Profiles (release, op only, Sample, after PF3747) of the row's two cases:
+- pt-6a74: 95% `March::certify` under `geom::Ctx::cut_through_on` -> `cut_pieces` ->
+  `scx_ssi::general::intersect_within` (the round's cut by its end face, every span proved).
+  The pin cuts the round by its end face with the same marcher
+  (`SurfaceIntersector::trace_curve`), which proves no span. PF3302 forked the march only for
+  the Boolean (`intersect_crossing_under`).
+- pt-93fc: 61% `Tracer::knot_at_once` (`net::system_series` 43%, `trace::planes_may_fold` 31%),
+  the trace: row PF3742's decision site `SampledTrace`. Not changed here (see the hand-back).
+
+Built:
+- `scx_ssi::general::intersect_within_under`: `intersect_within` under the caller's proofs,
+  a second caller of the decision site `MarchCert` (Owed 194, `prove+sample`). Under
+  `Proofs::Sample` the march takes its spans by the pin's span test (`march_spans`, the march's
+  sampled `Rule`); under Prove and Defer the certified march, bit for bit (both arms share
+  `within_by`).
+- `geom::Ctx::cut_pieces` calls it with the run's proofs (`Ctx::proofs`; a net forced to Prove,
+  such as a lens or a roll-on piece, keeps its cut proved too). The mark rides on the piece
+  (`CutPiece::decided`) to the rib's edge record: `Basis::Decided { MarchCert }`, joined with
+  the tracing's own retry where it took one (Decided dominates `Basis::join`). A sampled arm's
+  refusal refuses the cut as the Prove arm's does.
+
+Test: `curved_end_face::a_sampled_rib_cut_is_decided_by_the_march_and_holds_the_truth`: the
+traced rib (two end faces and cliff, c 7 and 13, r 1) under Sample records
+`Decided { MarchCert }`, lies on both surfaces within its recorded bound and the body holds the
+closed-form truth within 1e-12; under Prove and Defer the rib is `Certified`.
+
+Census, base e72bb1d056 vs this branch, all three fillet corpora (2264 calls), release, harness
+checks on: Sample, Prove and Defer count files identical (0 built->refused, 0 clean->unclean).
+Sample op total 4359.6G -> 3974.1G (-385.6G, -8.8%); largest rise +0.06G (+0.6%,
+every-fillet-after-fillet-curvature-front-then-side-r3#3).
+
+The body check under Sample: a rib that is now `Decided { MarchCert }` was refused the knee pass
+(`scx_check::true_knee` read only certified crossings), so two results that passed it before
+failed test 14 / test 13 radius readings (1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3,
+24512-round-end-misses-tangency-by-1e-4-rad#5). `true_knee` now reads a Decided crossing on
+its recorded bound too (the edge is in `Findings::unchecked`, so the body is not proved either
+way): 1207#3 passes. 24512#5 still fails under Sample only: the sampled march's curve reads
+about 80 um at the knee where the crossing's true radius is about 75 um, 8% off against a
+sag bar of 6% for its bound 5.8e-7 mm. The pin refuses this call; Prove and Defer pass it.
+Open, a row from the coordinator (the sampled rib near a knee).
+
+| Case (Sample, op only, instructions:u) | Before | After | Pin, certify off | Pin, certify on |
+|---|---|---|---|---|
+| pt-6a74 | 75.65G | 0.519G | 0.313G | 0.562G |
+| concave-arc + front top edge r7 #5 | 86.79G | 8.16G | 8.14G | 12.9G |
+| concave-arc + front top edge r5 #5 | 87.29G | 9.09G | 8.59G | 12.1G |
+| concave-arc + front top edge #5 | 55.17G | 5.66G | 6.94G | 9.9G |
+| pt-93fc (unchanged, PF3742's trace) | 15.49G | 15.49G | 0.318G | 1.81G |
+
+(concave-arc pin figures from fillet-perf-plan §3, same host and method.) What is left of
+pt-6a74 (0.52G, 1.66x pin off): the trace 33% (PF3742), band_cut sections/contacts 10% (PF3746),
+first exit 7% (R2).
+
+sampled: `scx-ssi/src/general/mod.rs` `intersect_within_under`, decision site MarchCert (194),
+prove+sample; cases pt-6a74, the three concave-arc solver-residues cases, pt-6d53, 6e2a, c7cf
+and others in the census. retries: none. slow-downs: none measured (largest +0.6%).
+pin-shape: none. solidcore bugs: none.
+
+## step-note-1 as built (12-06): PF3814, PF3815 (step-review-1 follow-ups to step-import-3 slice 1)
+
+- **PF3814** (`assemble/pieces.rs::pieces`, `import.rs`): an open shell split into sheet pieces
+  (PF3207) now pushes `Note::SheetSplit { shell, pieces, within_uncertainty }`. The flag is true
+  where the pieces link by vertices within `Assembler::allowance()` (the file's stated
+  uncertainty, never below the zone), so the note can point the user to `close_gaps`; the same
+  sweep as the solid touching test (`parts_touch`, now with an optional fixed reach), no second
+  pass. No new refusal; the body is as built. The template-root filter in `products.rs` carries
+  a comment that it relies on a root's `parent` being `None`.
+- **PF3815**: the reviewer's probes (`sr_cone_seam_loop` 490 pi/3, `sr_cylinder_seam_loop_off_ref`
+  250 pi, `sr_torus_seam_loop` 45 pi^2 / area 30 pi^2 + 18 pi, `sr_sphere_band_tilted_placement`
+  pi (175 - 91/3) / area 95 pi) are in `tests/sc_b20_step.rs`, asserts as written.
+
+Tests: `a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps` now asserts one
+`SheetSplit { pieces: 6, within_uncertainty: true }` (gaps 1e-3, uncertainty 0.01);
+`periodic_knot_tubes_read_and_mesh` asserts `SheetSplit { pieces: 2, within_uncertainty: false }`
+for the one-shell tubes 700 mm apart and no note for the two-shell file. retries: none.
+slow-downs: none added (the extra sweep runs only for a sheet already split). sampled: none.
+
+## PF3810 as built (12-13, taper-ridge-1): a ridge's top edges are cut where the walls' joints meet it
+
+A 20 x 1 slot whose long side is two collinear lines that are not joined, tapered 5 degrees in (SolidCraft sign -5) over a span that ends at or past the ridge (`0.5 / tan 5` = 5.715), failed `Defect(Build(Finish(Structure(SidesDisagree{edge 6, both fins on face 0 Reversed}))))`. Cause: at a `Closing::Ridge`, `top_vertices` already puts a vertex at every joint strictly inside the ridge (here the pieces' meeting at x = 10), so the split side's two walls have top edges from the ridge's end to that vertex and from it to the other end; the other long side is one wall whose top was one edge from end to end. The writer's edge for the whole run and the two half edges then disagreed on the ridge: the whole-run edge got both its fins from the one face, the half edges had one fin each. A ridge with every wall whole had no inner vertex, and joined runs are one wall, so only walls kept apart over a collinear (or any ridge-meeting) joint hit it.
+
+Fix (`scx_taper::extrude`, `Build::rims_cut` and the ridge arm of `top_vertices`): the inner vertices of the ridge are kept on the build (`Build::ridge`, cleared per stage), and each wall's top rim at a ridge is cut at every one that lies on it, as the stage-event rims already are (`rims` and `rims_cut` share the cutting). So all the walls on the ridge's two sides share the same edges. No retry, no tolerance: the cut uses the existing `along` test at the build's resolution that the event rims use. The two walls stay two faces unless the caller joins them (PF3213), as the straight extrude does.
+
+Truth: the body is a valid solid, the 20 x 1 hole closing to its ridge, `V = (a^2 b / 2 - a^3 / 6) / (2 t)` with a = 1, b = 20 (56.1978), Full clean; faces: start cap, the two end walls, the whole side, and the pieces (one more face than the whole slot per extra piece).
+Tests: `sc_b24_taper::a_slot_with_a_long_side_in_two_pieces_closes_to_a_ridge`: the whole slot, then a split in the bottom side, in the top side, and in both at different places (10 and 12), each at the ridge's height and 1 past it: Full clean, volume to 1e-9, one more face per extra piece. It fails on main with the SidesDisagree above.
+
+Pin (SolidCraft kernel-solidcore at the pin, release probe, one call per process): the split slot builds, 5 faces (merged), volume 56.19775715524326, as the whole slot.
+Cost (release, debug-assertions off, instructions:u on one core, cpu_core + cpu_atom, best of 3, op = 500 calls minus none, per call; scx probe):
+- split slot (PF3810): main fails Defect; branch builds at 0.514M (6 faces); the pin 89.3M (505k load-only subtracted).
+- whole slot: 0.394M main, 0.394M branch (no change: the ridge list is empty without inner joints); the pin 89.3M.
+
+Census: scx-taper's tests (all programs) pass; difftest `t_taper` (3 tests) and `t_rig` (every test, including `rig_corpus_progress`, the gate against `rig_count.txt`) pass: built to refused 0, clean to unclean 0.
+Retries: none. Slow-downs: none (a clone of the ridge's vertex list per wall top at a ridge). Sampled: none. Pin-shape: none (the pin merges collinear lines always; scx keeps them apart unless joined, PF3213). Solidcore bugs: none.
+
+## PF3816 as built (12-13, lattice-1): the sampled lattice's lines divided per direction
+
+3604 under Sample spent 0.785G (the pin 0.041G) meshing face 8, a swept face whose `v` runs a
+quarter round of radius 0.8 into a flat band 0.2 mm wide: its speed along `v` varies tenfold,
+and its `u` iso-lines bend in the band's plane. The sampled lattice laid one even step per
+face, so its columns bent in the plane more than the band's rows were apart and the triangles
+flipped in space (folds, not sag): 7 outer cut rounds and up to 23 centroid rounds, 1878
+triangles on face 8 against the pin's 130.
+
+- `scx_tess::sampled::Reads` (new): the pin's `mesher::uv::divide` / `split` / `limits`, one
+  direction at a time. Each interval is halved, depth first (`DIVIDE_DEPTH` 20, `MAX_LINES`
+  8192, the pin's caps), until along 5 iso-lines across it: chord no longer than the face's
+  side and the edge length; sag at its quarters and middle, as the 3D distance to the chord,
+  within the chord (so a bend in the plane divides as one out of it); at most a quarter turn
+  of the iso-line; and the normal turning no more than the angle where the sag passes the
+  floor. Each point is read once (a halved interval's ends and middle are its parent's) and
+  kept for the lines' lengths; the normal only where the sag passes the floor.
+- `scx_tess::sampled::thin`: the pin's `mesher::grid::thin` (150 000 crossings at most).
+- `Grid::sampled` keeps the lines; `Grid::lattice` lays their inner crossings inside the face,
+  clear of the boundary by `CLEAR` of the least gap beside them, and none in a direction with
+  no inner line (a strip, the boundary's points alone).
+- `scx_tess::chart::Chart` (new): the plane `refine` triangulates in. Proved grids and
+  quadric faces keep their per-axis scale (`Chart::Scaled`, no change); a sampled lattice's is
+  warped through its lines (`Chart::Warped`): each interval as long as its iso-lines' mean
+  chord across it, so the band is thin in the plane as in space and its Delaunay triangles
+  join neighbouring lines. `Placed` and shaping read the same chart.
+- Deviation from the pin: an interval ending on a collapsed side (a pole, every iso-line point
+  within 1e-6 of the chord of one) is not split for its normal turn. The pin reads the normal
+  just inside the pole, which halves the end interval to depth 8 on a round closed to a point
+  (`tests/poles.rs` "both ends"); the pin's structured grid fans those lines into the pole, but
+  scx's triangulation crowds them into slivers it cannot refine (Refinement on face 6). Chord,
+  sag and quarter-turn tests still apply there.
+- Every certified (Prove) bound is as it was: a proved grid has no lines and the chart is its
+  scale. Sample and Defer route through the existing `Owed::SampledDisplayMesh`; no new tag, no
+  new retry.
+
+Cost, display mesh, 71 bodies, instructions:u op-only (run minus a load run), release, one
+host: Sample 2.805G -> 2.236G, Defer 5.529G -> 5.031G, Prove 24.961G -> 24.875G; the pin
+4.104G. 3604: Sample 0.785G -> 0.050G (pin 0.041G), Defer 1.327G -> 0.667G, 2442 -> 608
+triangles under Sample (pin 500). Cheaper too: 017 part-rounds 0.031G -> 0.025G, 012 loft ribs
+0.098G -> 0.083G. Slower under Sample (`// perf:` at the site; the lines are read on every
+sampled face): 4542 fluted wall 0.170G -> 0.231G (pin 0.281G, same mesh), 4431 tapered text
+0.498G -> 0.574G (pin 0.444G), 003 threaded flange 0.145G -> 0.185G (pin 0.300G), 011 pleated
+loft 0.165G -> 0.174G (pin 0.113G). Oracle (`pinched_violations`) totals unchanged (Sample 524,
+Defer 476, Prove 2394); unmeshed faces unchanged (Sample 0, Defer 0, Prove 1).
+
+Tests: `sampled::tests::divide_splits_the_turn_but_not_the_straight_direction`,
+`divide_keeps_quarter_turns_and_its_ends_exactly` (the pin's three `uv.rs` tests),
+`a_flat_bands_lines_follow_its_bend_in_the_plane` (an annulus quarter 0.2 wide, flat: its arc
+divides, its width does not), `thin_keeps_the_ends_and_the_cap`;
+`chart::tests::a_warp_maps_its_lines_to_their_lengths_and_back`. No test removed.
+
+retries: none. slow-downs: 4542, 4431, 003, 011 under Sample, above. sampled: the lines are
+read under `Owed::SampledDisplayMesh` (no new site). pin-shape: none (one reader struct, no
+out-params). solidcore bugs: none new.

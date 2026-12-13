@@ -25,6 +25,7 @@ use scx_num::units::Accuracy;
 use scx_num::vector3d::Point3;
 
 use super::Assembler;
+use crate::import::Note;
 use crate::{ShellRole, SolidOrSheet};
 
 /// The root of `i`'s set, halving the path to it.
@@ -84,11 +85,21 @@ impl Assembler<'_> {
             } else {
                 self.parts_of(k)
             };
-            if parts.len() < 2 || !(sheet || self.parts_touch(&parts)) {
+            if parts.len() < 2 || !(sheet || self.parts_touch(&parts, None)) {
                 k += 1;
                 continue;
             }
             let n = parts.len();
+            if sheet {
+                // The pieces' gaps within the file's stated uncertainty (the allowance, as the
+                // build reads a gap) are what `close_gaps` sews.
+                let reach = self.allowance();
+                self.notes.push(Note::SheetSplit {
+                    shell: plan.entity,
+                    pieces: n,
+                    within_uncertainty: self.parts_touch(&parts, Some(reach)),
+                });
+            }
             for f in &mut self.faces {
                 if f.shell > k {
                     f.shell += n - 1;
@@ -151,8 +162,9 @@ impl Assembler<'_> {
     }
 
     /// Whether every piece of `parts` lies within coincidence of another at a vertex, the
-    /// pieces linked so into one: a sweep along x at the widest reach.
-    fn parts_touch(&self, parts: &[Vec<usize>]) -> bool {
+    /// pieces linked so into one: a sweep along x at the widest reach. With `fixed` (mm) the
+    /// reach of every pair is that, not the vertices' coincidence.
+    fn parts_touch(&self, parts: &[Vec<usize>], fixed: Option<f64>) -> bool {
         let res = self.doc.resolution();
         let acc = |v: VertexId| {
             self.draft
@@ -184,7 +196,7 @@ impl Assembler<'_> {
             .map(|a| a.1)
             .max_by(|a, b| a.length().mm().total_cmp(&b.length().mm()))
             .unwrap_or(Accuracy::ZERO);
-        let widest = coincidence_reach_3d(res, widest, widest, size).mm();
+        let widest = fixed.unwrap_or_else(|| coincidence_reach_3d(res, widest, widest, size).mm());
         at.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
         let mut parent: Vec<usize> = (0..parts.len()).collect();
         for (i, &(p, a, pa)) in at.iter().enumerate() {
@@ -192,7 +204,8 @@ impl Assembler<'_> {
                 if q.x - p.x > widest {
                     break;
                 }
-                if pa != pb && (q - p).length() <= coincidence_reach_3d(res, a, b, size).mm() {
+                let reach = fixed.unwrap_or_else(|| coincidence_reach_3d(res, a, b, size).mm());
+                if pa != pb && (q - p).length() <= reach {
                     union(&mut parent, pa, pb);
                 }
             }
