@@ -1055,10 +1055,19 @@ fn scx_built_from<T>(
     c: &Call,
     read: impl FnOnce(Brep, &Changes, u64, &[BlendAsk], &mut Cx, &Brep) -> T,
 ) -> Result<T, Land> {
+    scx_built_under(c, crate::proofs::proofs(), read)
+}
+
+/// [`scx_built_from`] with the blend under `proofs`, whatever [`crate::proofs::VAR`] picks.
+fn scx_built_under<T>(
+    c: &Call,
+    proofs: scx_brep::op::Proofs,
+    read: impl FnOnce(Brep, &Changes, u64, &[BlendAsk], &mut Cx, &Brep) -> T,
+) -> Result<T, Land> {
     let o = open(&c.record).map_err(Land::Input)?;
     let (asks, opts) = asks(c, &o)?;
     let doc = Document::default();
-    let settings = crate::proofs::settings(BUDGET);
+    let settings = crate::proofs::settings(BUDGET).with_proofs(proofs);
     let mut scratch = Scratch::new();
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -2928,6 +2937,71 @@ fn a_call_lands_the_same_after_other_calls_as_alone() {
         assert!(matches!(a, Land::Built { .. }), "{}: {}", c.case, a.why());
         assert_eq!(a, b, "{}#{}", c.case, c.index);
     }
+}
+
+/// Row PF3747 (the `TurnNet` site's twin): `pt-9c4050fffb0588f5`'s turn mitre solves on its
+/// rounds' nets. Under Prove and Defer the nets are proved and nothing is marked decided; under
+/// Sample they are the pin's sampled fit, the body says so (`Decided { TurnNet }` records), and
+/// it is the same body: built, its volume the proved one's within the sampled fit's tolerance.
+#[test]
+fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
+    use scx_brep::op::{Proofs, decided};
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let cs = calls_in(&dir, |n| n.contains("pt-9c4050fffb0588f5"));
+    let c = cs.first().expect("the case is in the pin tests' corpus");
+    let run = |proofs| {
+        scx_built_under(c, proofs, |body, _, _, _, _, _| {
+            let turned = decided(&body)
+                .iter()
+                .filter(|(_, o)| *o == Owed::TurnNet)
+                .count();
+            (scx_volume(&body), turned)
+        })
+        .unwrap_or_else(|l| panic!("{proofs:?}: {} {}", l.category(), l.why()))
+    };
+    let (proved, none) = run(Proofs::Prove);
+    assert_eq!(none, 0, "Prove marks no decision");
+    assert_eq!(run(Proofs::Defer).1, 0, "Defer marks no decision");
+    let (sampled, turned) = run(Proofs::Sample);
+    assert!(turned > 0, "Sample marks the turned nets' edges decided");
+    let (p, s) = (proved.expect("a volume"), sampled.expect("a volume"));
+    assert!((p - s).abs() <= 1e-6 * p.abs(), "volumes {p} and {s}");
+}
+
+/// Row PF3747 (the `MitreTrace` site's twin): solidcraft#20980's four rim rounds across a
+/// crease (`fillets_bt`, call 8). Under Sample the turn mitre's nets are the pin's sampled fits,
+/// and the intersector's branch on them is not certified to the tolerance: the rib is taken on
+/// the pin's sampled check and marked decided (`Decided { MitreTrace }`), where before the
+/// corner was refused. Under Prove and Defer nothing is marked so, and the body builds as
+/// before.
+#[test]
+fn a_net_mitre_s_uncertified_branch_is_a_sampled_decision_under_sample_only() {
+    use scx_brep::op::{Proofs, decided};
+    let dir = bt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    let name = "20980-fillet-four-rim-edges-of-a-sphere-dimple-across-a-flat-and-cone-crease-r2";
+    let cs = calls_in(&dir, |n| n == name);
+    let c = cs
+        .iter()
+        .find(|c| c.index == 8)
+        .expect("the case is in blend-track's corpus");
+    let run = |proofs| {
+        scx_built_under(c, proofs, |body, _, _, _, _, _| {
+            decided(&body)
+                .iter()
+                .filter(|(_, o)| *o == Owed::MitreTrace)
+                .count()
+        })
+        .unwrap_or_else(|l| panic!("{proofs:?}: {} {}", l.category(), l.why()))
+    };
+    assert_eq!(run(Proofs::Prove), 0, "Prove marks no decision");
+    assert_eq!(run(Proofs::Defer), 0, "Defer marks no decision");
+    assert!(run(Proofs::Sample) > 0, "Sample marks the rib decided");
 }
 
 /// Row PF2226: the pin's `a_pocket_floor_equal_chamfer_past_a_boss_s_seam_builds_like_the_seam_in_the_wall`

@@ -69,7 +69,7 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Owed, Proofs, Recorded};
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
@@ -5482,6 +5482,7 @@ pub(crate) fn mitre(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
+    proofs: Proofs,
 ) -> Result<Option<Owed>, CornerError> {
     let at = ends_at(all, v);
     let [a, b] = at.as_slice() else {
@@ -5508,7 +5509,7 @@ pub(crate) fn mitre(
             return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop)
                 .map(|()| None);
         }
-        return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop, proofs);
     }
     // a cylinder round and a spindle band on one plane support, their side rails leaving at
     // one point (row `PF3164`, the pin's #17511): the band's face is its net (row
@@ -5528,12 +5529,22 @@ pub(crate) fn mitre(
         if let Ok([xa, xb]) = crate::turn::side_ends(body, v, all, [a, b])
             && (xa - xb).length() <= reach
         {
-            return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop);
+            return crate::turn::net_mitre(body, all, v, [a, b], reach, res, budget, stop, proofs);
         }
         // a cylinder or torus round and a net round on one support, their side rails leaving
         // apart: the pin's side-face turn (rows `PF1144`, `PF1631`)
         if crate::turn::round_and_net(all, [a, b])? && shares_support(all, [a, b])? {
-            return crate::turn::net_side_turn(body, all, v, [a, b], reach, res, budget, stop);
+            return crate::turn::net_side_turn(
+                body,
+                all,
+                v,
+                [a, b],
+                reach,
+                res,
+                budget,
+                stop,
+                proofs,
+            );
         }
         return crate::turn::stepped_mitre(body, all, v, [a, b], reach, res, budget, stop)
             .map(|()| None);
