@@ -169,7 +169,7 @@ use std::sync::Arc;
 
 use crate::fold::{Fold, SweepFold};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, Warning};
 use scx_brep::{Brep, FaceId};
 use scx_curve::{Circle, Curve, CurveError, Line, PropertyError};
 use scx_make::loft::{
@@ -320,6 +320,17 @@ pub struct PathSwept {
     /// `crate::pin_stations`) made a run's polyline again at ten times the tolerance, past
     /// the pin's `MAXPTS` (its own loop in `srf_adv::p6::sweep_scale`); `None` otherwise.
     pub retried: Option<Owed>,
+    /// What the exact sweep said of its result ([`scx_make::SweepFaces::warnings`]: each
+    /// feature it left out as thinner than the resolution, each corner built as its runs'
+    /// union), carried on so it reaches the caller ([`scx_make::Record`], row PF3350); empty
+    /// along the skinned routes.
+    pub warnings: Vec<Warning>,
+}
+
+impl scx_make::Record for PathSwept {
+    fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
 }
 
 /// The planar `region` of `plane` swept along `path` by `frame` (module docs). `plane`'s
@@ -680,6 +691,7 @@ fn swept(
                 middle: 0.5,
                 folds: Vec::new(),
                 retried: None,
+                warnings: made.faces.warnings,
             },
         });
     }
@@ -905,6 +917,7 @@ fn swept(
             middle,
             folds,
             retried,
+            warnings: Vec::new(),
         },
     })
 }

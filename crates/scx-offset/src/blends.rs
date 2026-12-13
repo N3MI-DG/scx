@@ -54,7 +54,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, Size as AskSize};
-use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, VertexId};
 use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
@@ -932,13 +932,12 @@ pub(crate) fn with_blends(
 }
 
 /// A step on the body with its blends off and before the move, given the asks left on it:
-/// the body it leaves, its changes and work, or `None` where it declines.
-pub(crate) type Prepare<'p> =
-    &'p mut dyn FnMut(
-        &Brep,
-        &[(FaceId, Length)],
-        &mut Cx<'_>,
-    ) -> Result<Option<(Brep, Changes, u64)>, OffsetError>;
+/// the body it leaves with its changes and report, or `None` where it declines.
+pub(crate) type Prepare<'p> = &'p mut dyn FnMut(
+    &Brep,
+    &[(FaceId, Length)],
+    &mut Cx<'_>,
+) -> Result<Option<Done<Offset>>, OffsetError>;
 
 /// The offset of `asks` as [`with_blends`] makes it, with `prepare` run on the body once the
 /// blends are off (or on `body` itself where none follows) and the move made on what it
@@ -990,27 +989,18 @@ fn carried_offset(
     }
     let rounds: Vec<FaceId> = rounds.into_iter().map(|(f, _)| f).collect();
     // The move on `from`, after `prepare`; `None` where it declines.
-    let mut step =
-        |from: &Brep, cx: &mut Cx<'_>| -> Result<Option<(Brep, Changes, u64)>, OffsetError> {
-            let Some(prepare) = prepare.as_mut() else {
-                let off = extend_resolved(from, &rest, &rounds, offsetting, cx)?;
-                return Ok(Some((off.body, off.changes, off.report.work)));
-            };
-            let Some((pre, pre_changes, pre_work)) = prepare(from, &rest, cx)? else {
-                return Ok(None);
-            };
-            let off = extend_resolved(&pre, &rest, &rounds, offsetting, cx)?;
-            let changes = pre_changes.then(off.changes, &off.body, |o| o);
-            Ok(Some((
-                off.body,
-                changes,
-                pre_work.saturating_add(off.report.work),
-            )))
+    let mut step = |from: &Brep, cx: &mut Cx<'_>| -> Result<Option<Done<Offset>>, OffsetError> {
+        let Some(prepare) = prepare.as_mut() else {
+            return extend_resolved(from, &rest, &rounds, offsetting, cx).map(Some);
         };
+        let Some(pre) = prepare(from, &rest, cx)? else {
+            return Ok(None);
+        };
+        let off = extend_resolved(&pre.body, &rest, &rounds, offsetting, cx)?;
+        Ok(Some(pre.then(off)))
+    };
     if carried.is_empty() {
-        return Ok(
-            step(body, cx)?.map(|(b, changes, work)| Done::new(b, changes, Report::empty(work)))
-        );
+        return step(body, cx);
     }
     let mut declined = false;
     let done = follow(body, &carried, cx, |removed, cx| {
@@ -1045,8 +1035,7 @@ pub(crate) fn turned_with_blends<K>(
         return Ok(None);
     }
     follow(body, &carried, cx, |removed, cx| {
-        let t = turn(removed, cx)?;
-        Ok(Some((t.body, t.changes, t.report.work)))
+        turn(removed, cx).map(Some)
     })
     .map(Some)
 }
@@ -1097,7 +1086,7 @@ fn follow<K>(
     body: &Brep,
     carried: &[Carried],
     cx: &mut Cx<'_>,
-    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<(Brep, Changes, u64)>, OffsetError>,
+    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let gone: Vec<FaceId> = carried.iter().map(|c| c.face).collect();
     // sampled: a NURBS round is carried only as read at samples ([`sampled`]): its ribs
@@ -1111,14 +1100,14 @@ fn follow<K>(
         )
     };
     let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
-    let mut work = removed.report.work;
-    let (moved, changes) = match step(&removed.body, cx)? {
-        None => (removed.body, removed.changes),
-        Some((b, c, w)) => {
-            work = work.saturating_add(w);
-            let changes = removed.changes.then(c, &b, |o| o);
-            (b, changes)
-        }
+    let removed: Done<K> = removed.kind();
+    let Done {
+        body: moved,
+        changes,
+        report,
+    } = match step(&removed.body, cx)? {
+        None => removed,
+        Some(done) => removed.then(done),
     };
     let mut blend_asks: Vec<BlendAsk> = Vec::with_capacity(carried.len());
     let mut asks_linked: Vec<bool> = Vec::with_capacity(carried.len());
@@ -1214,7 +1203,7 @@ fn follow<K>(
     }
     let mut out = if blend_asks.is_empty() {
         gate(&moved, cx)?;
-        Done::new(moved, changes, Report::empty(work))
+        Done::new(moved, changes, report)
     } else {
         let made = scx_blend::blend(&moved, &blend_asks, cx).map_err(OffsetError::Reblend)?;
         for m in &made.made {
@@ -1225,9 +1214,7 @@ fn follow<K>(
         }
         let done = made.done;
         gate(&done.body, cx)?;
-        let work = work.saturating_add(done.report.work);
-        let changes = changes.then(done.changes, &done.body, |o| o);
-        Done::new(done.body, changes, Report::empty(work))
+        Done::new(moved, changes, report).then(done.kind())
     };
     out.settle(cx.scratch, mark);
     // A picked round whose new radius is under the resolution, or under the least its new
@@ -1344,4 +1331,67 @@ fn own_piece(
         .iter()
         .all(|&r| left(r).is_some_and(|i| (i == mine) == (r == c.face)));
     paired.then(|| pieces.swap_remove(mine).0)
+}
+
+#[cfg(test)]
+mod pf3482 {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::Document;
+    use scx_brep::op::{PlainCx, Removal, Report};
+    use scx_num::frame::Frame;
+    use scx_num::vector3d::Point3;
+
+    use super::*;
+
+    /// Row PF3482: what the turn of the faces under a round says reaches the result once the
+    /// round is made again (`follow`). A block's top edge rounded, the top "turned" by a step
+    /// that names a feature it removed: the warning stands.
+    #[test]
+    fn the_turns_warning_survives_the_round_made_again() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let body = scx_make::block(&f, [10.0; 3].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        let top_front = body
+            .edges()
+            .find(|e| {
+                e.bounding_box()
+                    .is_some_and(|b| b.min().z > 9.9 && b.max().y < 0.1 && b.max().x > 9.9)
+            })
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![top_front],
+            size: AskSize::Radius(Length::from_mm(1.0)),
+            section: Section::Circle,
+        };
+        let body = scx_blend::blend(&body, &[ask], cx).unwrap().done.body;
+        let top = body
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(_))
+                    && f.bounding_box().is_some_and(|b| b.min().z > 9.9)
+            })
+            .unwrap()
+            .id();
+        let named = Warning {
+            entity: Entity::Face(FaceId::from_raw(1)),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Collapsed,
+            },
+        };
+        let done = turned_with_blends(&body, &[top], cx, |b, cx| {
+            let (body, changes) = b.edit().finish(cx.doc).unwrap();
+            let mut report = Report::<Offset>::empty(0);
+            report.warnings.push(named);
+            Ok(Done::new(body, changes, report))
+        })
+        .unwrap()
+        .unwrap();
+        assert!(done.report.warnings.contains(&named), "{:?}", done.report);
+    }
 }

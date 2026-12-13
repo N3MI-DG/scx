@@ -48,6 +48,7 @@ pub use scx_tess_model::{
 
 mod boundary;
 mod cap;
+mod chart;
 mod curved;
 mod edge;
 mod face;

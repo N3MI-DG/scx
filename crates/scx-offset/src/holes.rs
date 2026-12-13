@@ -31,8 +31,8 @@
 //! `analytic_of`, exactly or within its tolerance on a dense grid).
 
 use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, Changes, FaceId};
+use scx_brep::op::{Cx, Done};
+use scx_brep::{Brep, FaceId};
 use scx_local::{Deleted, LocalError, Offsetting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -309,12 +309,12 @@ pub(crate) fn without_holes(
     let mut fill = |removed: &Brep,
                     rest: &[(FaceId, Length)],
                     cx: &mut Cx<'_>|
-     -> Result<Option<(Brep, Changes, u64)>, OffsetError> {
+     -> Result<Option<Done<Offset>>, OffsetError> {
         let Some((done, holes)) = filled(removed, rest, cx)? else {
             return Ok(None);
         };
         drills = holes;
-        Ok(Some((done.body, done.changes, done.report.work)))
+        Ok(Some(done.kind()))
     };
     let moved = match crate::blends::moved_prepared(body, asks, offsetting, &mut fill, cx) {
         Ok(Some(m)) => m,
@@ -340,12 +340,7 @@ fn drilled(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let tol = moved.body.resolution().xsect().mm();
-    let Done {
-        mut body,
-        mut changes,
-        report,
-    } = moved;
-    let mut work = report.work;
+    let mut moved = moved;
     for hole in drills {
         let reach = hole.depth + hole.distance.mm();
         if reach.is_nan() || reach <= tol {
@@ -359,14 +354,56 @@ fn drilled(
         ) else {
             return Ok(None);
         };
-        let cut = match solid_boolean(&body, &drill.body, BooleanOp::Subtract, cx) {
+        let cut = match solid_boolean(&moved.body, &drill.body, BooleanOp::Subtract, cx) {
             Ok(cut) => cut,
             Err(scx_boolean::BooleanError::Cancelled) => return Err(OffsetError::Stopped),
             Err(_) => return Ok(None),
         };
-        work = work.saturating_add(cut.report.work);
-        changes = changes.then(cut.changes, &cut.body, |o| o);
-        body = cut.body;
+        moved = moved.then(cut.kind());
     }
-    Ok(Some(Done::new(body, changes, Report::empty(work))))
+    Ok(Some(moved))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::op::{PlainCx, Removal, Report, Warning, WarningKind};
+    use scx_brep::{Document, Entity};
+
+    use super::*;
+
+    /// Row PF3482: what the move with the holes filled says reaches the result once the
+    /// holes are drilled again. A block "moved" by a step that names a feature it removed,
+    /// one hole drilled into its top: the warning stands.
+    #[test]
+    fn the_moves_warning_survives_the_holes_drilled_again() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let body = scx_make::block(&f, [10.0; 3].map(Length::from_mm), cx)
+            .unwrap()
+            .body;
+        let named = Warning {
+            entity: Entity::Face(FaceId::from_raw(1)),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Collapsed,
+            },
+        };
+        let (body, changes) = body.edit().finish(cx.doc).unwrap();
+        let mut report = Report::<Offset>::empty(0);
+        report.warnings.push(named);
+        let moved = Done::new(body, changes, report);
+        let hole = Hole {
+            faces: Vec::new(),
+            frame: Frame::new(Point3::new(5.0, 5.0, 7.0), Vec3::Z, Vec3::X).unwrap(),
+            radius: 1.0,
+            depth: 3.0,
+            distance: Length::ZERO,
+        };
+        let done = drilled(moved, &[hole], cx).unwrap().unwrap();
+        assert_eq!(done.body.faces().len(), 8);
+        assert!(done.report.warnings.contains(&named), "{:?}", done.report);
+    }
 }

@@ -477,6 +477,7 @@ fn planar(
             caps: [None, None],
             crossed: r.crossed,
             turned: r.turned,
+            fills: r.fills,
             along: r.along,
             overs,
             exact: Some((ExactRound::Plane(plane), curves)),
@@ -562,6 +563,7 @@ fn mapped(ready: &Ready, flip: bool, map: impl Fn(f64) -> Option<f64>) -> Option
             caps,
             crossed,
             turned,
+            fills: ready.fills,
             along,
             overs,
             exact: None,
@@ -655,6 +657,7 @@ fn group(
         run: &jr.run,
         busy: &busy,
         crossed: [false, false],
+        fills: members.iter().all(|(_, (r, _), _)| r.fills),
         blend: jr.run.blend(),
         tol,
         fit,
@@ -699,6 +702,7 @@ fn group(
             ends,
             crossed,
             turned,
+            fills,
             along,
             overs,
             owed,
@@ -708,6 +712,7 @@ fn group(
         let mine = Ctx {
             busy: &busy,
             crossed,
+            fills,
             ..on
         };
         let mut face = mine.on_shared(&net, wide, along, overs, ends, Some(group), budget)?;

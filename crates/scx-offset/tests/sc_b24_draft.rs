@@ -632,13 +632,49 @@ fn nearest(b: &Brep, q: [f64; 3], faces: bool, reach: f64) -> Entity {
     near.member
 }
 
+/// The ball of radius `r` that `round` (a face of `b`) is swept by, read at the foot of `q` (a
+/// point inside the new material, on the edge the round replaced): its centre is `r` along the
+/// round's normal on the side away from `q`. Returns the centre's distances from the two
+/// support faces `sides` of `drafted`, each of which a rolling ball touches at `r`.
+fn ball_gaps(
+    b: &Brep,
+    round: FaceId,
+    drafted: &Brep,
+    sides: [FaceId; 2],
+    q: [f64; 3],
+    r: f64,
+) -> [f64; 2] {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let fs = scx_bodyq::face_surface(b, round).unwrap();
+    let foot = fs
+        .closest_point(Point3::new(q[0], q[1], q[2]), None, &mut budget, &stop)
+        .unwrap();
+    let n = fs.normal(foot.uv).unwrap().unwrap();
+    let n = n * (1.0 / n.length());
+    let away = if n.dot(Point3::new(q[0], q[1], q[2]) - foot.point) > 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    let c = foot.point + n * (away * r);
+    sides.map(|f| {
+        let s = scx_bodyq::face_surface(drafted, f).unwrap();
+        s.closest_point(c, None, &mut budget, &stop)
+            .unwrap()
+            .distance
+            .mm()
+    })
+}
+
 /// `fillet_drafted_plane_meets_drafted_cylinder` (`kernel-solidcore/src/tests.rs`), #25714: a
 /// disc r 50 x 16 along y and a web on it, the disc's rim and the web's slanted side drafted 1.5
 /// degrees about `y = -8` pulling `+y`; the concave edge where they meet (a drafted plane on a
 /// cone of the same draft) rounded at 2, 5, 10 and 19.05: each passes the full check and adds
-/// more than the one before.
+/// more than the one before (row PF3215: the round's end ribs on the web's faces lie past those
+/// faces' boxes, which a concave round grows). The rolling ball touches both drafted faces at
+/// each radius, read across the web; the volumes are the pin's (no closed form: the round
+/// runs between a plane and a cone at a varying angle).
 #[test]
-#[ignore = "PF3215: the round of a drafted plane on a drafted cone fails RibTrace Uncertified"]
 fn fillet_drafted_plane_meets_drafted_cylinder() {
     let disk = cylinder([0.0, -8.0, 0.0], [0.0, 1.0, 0.0], 50.0, 16.0);
     let xz = frame([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
@@ -665,14 +701,29 @@ fn fillet_drafted_plane_meets_drafted_cylinder() {
         .unwrap()
         .body;
     sound("drafted", &drafted);
+    // the drafted faces, each found from its pick, which the draft moved off it by up to
+    // (8 + 1.92) tan 1.5 (0.26)
+    let sides = picks.map(|q| match nearest(&drafted, q, true, 0.3) {
+        Entity::Face(f) => f,
+        other => panic!("{other:?}"),
+    });
     // The pick is on the edge before the draft; drafted about y = -8 it lies 8 tan 1.5 (0.21)
     // off it at y = 0.
-    let edge = match nearest(&drafted, [26.45, 0.0, 42.43], false, 0.25) {
+    let on_edge = [26.45, 0.0, 42.43];
+    let edge = match nearest(&drafted, on_edge, false, 0.25) {
         Entity::Edge(e) => e,
         other => panic!("{other:?}"),
     };
-    let mut prev = vol(&drafted);
-    for r in [2.0, 5.0, 10.0, 19.05] {
+    let base = vol(&drafted);
+    let mut prev = base;
+    // the pin's volumes (its drafted part: 127515.3361534350)
+    let pin = [
+        (2.0, 127_515.552_061_201_1),
+        (5.0, 127_516.605_164_603_2),
+        (10.0, 127_519.949_186_249_2),
+        (19.05, 127_529.667_612_168_1),
+    ];
+    for (r, want) in pin {
         let ask = scx_blend::BlendAsk {
             edges: vec![edge],
             size: scx_blend::Size::Radius(mm(r)),
@@ -684,11 +735,39 @@ fn fillet_drafted_plane_meets_drafted_cylinder() {
             .body;
         sound(&format!("R={r}"), &b);
         let v = vol(&b);
+        // the volume the round adds, to the pin's within a millionth of itself
+        assert!(
+            (v - want).abs() <= 1e-6 * (want - base),
+            "R={r}: {v} vs the pin's {want}"
+        );
         assert!(
             v > prev,
             "concave fillet R={r} must add volume: {v} <= {prev}"
         );
         prev = v;
+        let round = match nearest(&b, on_edge, true, r) {
+            Entity::Face(f) => f,
+            other => panic!("{other:?}"),
+        };
+        for y in [-1.2, 0.0, 1.2] {
+            let at = Point3::new(on_edge[0], y, on_edge[2]);
+            let q = closest_to_point(
+                &drafted,
+                &[],
+                &[edge],
+                at,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap()
+            .point;
+            let gaps = ball_gaps(&b, round, &drafted, sides, [q.x, q.y, q.z], r);
+            assert!(
+                gaps.iter().all(|g| (g - r).abs() <= 1e-9 * r),
+                "R={r} y={y}: the ball off its faces by {gaps:?}"
+            );
+        }
     }
 }
 

@@ -2807,3 +2807,61 @@ fn an_l_chain_a_hair_off_holding_the_tangent_is_refused() {
         );
     }
 }
+
+/// PF3350: along lines and arcs `sweep_point_path` is `scx_make::sweep`, and what that sweep
+/// says of its result reaches the caller. A circle of radius 1 a half turn about an axis it
+/// falls short of by `5e-6` (under the zone) snaps to the horn torus, the sliver left out
+/// (PF3346): its `FeatureRemoved` warning is on [`PathSwept::warnings`] and comes back from
+/// `Outcome::warnings`.
+#[test]
+fn the_exact_sweep_s_removal_reaches_the_caller() {
+    let plane = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let region = Region::new(
+        vec![Segment::circle(
+            Point2::new(1.0 - 5e-6, 0.0),
+            1.0,
+            Sense::Forward,
+        )],
+        Vec::new(),
+        doc().resolution(),
+    )
+    .unwrap();
+    let path = PointPath {
+        pieces: vec![PathPiece::Exact(vec![scx_make::Piece::Arc {
+            centre: p3(2.0, 0.0, 0.0),
+            axis: scx_num::vector3d::UnitVec3::Y,
+            start: Point3::ORIGIN,
+            angle: PI,
+        }])],
+    };
+    let made = run(|cx| {
+        sweep_point_path(
+            &region,
+            &plane,
+            &path,
+            &PathFrame::Shaped(Shape::PLAIN),
+            cx,
+            &mut Budget::unlimited(),
+        )
+        .unwrap()
+    });
+    assert!(!made.body.removed().is_empty());
+    let gone = |w: &&scx_brep::op::Warning| {
+        matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. })
+    };
+    assert!(
+        made.faces.warnings.iter().any(|w| gone(&w)),
+        "{:?}",
+        made.faces.warnings
+    );
+    let out: &dyn scx_brep::op::Outcome = &made;
+    let got = out.warnings();
+    assert_eq!(
+        got.iter().filter(gone).count(),
+        made.faces.warnings.iter().filter(gone).count(),
+        "{got:?}"
+    );
+    for w in &made.faces.warnings {
+        assert!(got.contains(w), "{w:?} not in {got:?}");
+    }
+}

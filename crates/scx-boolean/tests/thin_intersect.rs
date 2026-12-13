@@ -214,7 +214,7 @@ fn hanging_pin(d: f64, t: f64) -> (Brep, Brep) {
 #[test]
 fn a_pin_cap_tilted_a_hair_at_a_face_intersects_to_nothing() {
     // Both orders agree (PF3268: the pin first was refused at the cap). The cap 3e-6 in at
-    // 1e-4 fails `loop_sense` / `imprint_trace` (PF3269, open).
+    // 1e-4: [`a_pin_cap_whose_rim_reaches_a_hair_under_the_resolution_intersects_to_nothing`].
     for t in [1e-5, 1e-4, 1.4e-4] {
         let (a, b) = hanging_pin(0.0, t);
         let exact = core::f64::consts::PI * 0.07 * 0.07 * 0.07 * t.sin();
@@ -232,5 +232,89 @@ fn a_pin_cap_tilted_a_hair_at_a_face_intersects_to_nothing() {
             assert_eq!(opened(&got), 0, "{d}");
             assert!(got.body.removed().is_empty(), "{d}");
         }
+    }
+}
+
+/// The common part of [`hanging_pin`] (`d`, `t`) and the block: the disc's part past the
+/// crossing chord, `sin t` times its first moment about the chord (the cap's middle at `d`;
+/// the wall's lean below rounding).
+fn cap_lump(d: f64, t: f64) -> f64 {
+    let r = 0.07_f64;
+    let s = t.sin();
+    let y0 = (-d / s).clamp(-r, r);
+    let root = (r * r - y0 * y0).sqrt();
+    let half = y0 * root + r * r * (y0 / r).asin();
+    s * (2.0 / 3.0 * root * root * root - y0 * (core::f64::consts::PI / 2.0 * r * r - half))
+}
+
+/// PF3269: the cap `3e-6` into the block at a tilt of `1e-4`, its rim's highest point
+/// `9.99999998833e-6` into it, a hair under the resolution. The wall's section with the
+/// block's face stands `1.0000000038e-5` from the rim along the leaning wall, past the
+/// coincidence, while the rim lies within it of the face: the section was kept beside the
+/// rim's lying piece, `7e-10` from it on the face, and the block first refused `loop_sense`,
+/// the pin first `imprint_trace`. The wall's stretch between them lies within the
+/// coincidence of the face (its height affine along the wall, `9.99999998833e-6` at most), so
+/// the section is the rim's place: the common part is a lens under the resolution, gone in
+/// both orders, as at `2.9e-6` (the pin answers empty block first and refuses pin first,
+/// status 1001). At `3.1e-6` the rim rises past the resolution and both orders build the same
+/// body.
+#[test]
+fn a_pin_cap_whose_rim_reaches_a_hair_under_the_resolution_intersects_to_nothing() {
+    for d in [2.9e-6, 3e-6] {
+        let (a, b) = hanging_pin(d, 1e-4);
+        for (x, y, first) in [(&a, &b, "block"), (&b, &a, "pin")] {
+            let what = format!("{d} {first} first");
+            let got = run(x, y, BooleanOp::Intersect).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            crate::x::gone(&got, cap_lump(d, 1e-4), &what);
+        }
+    }
+    let (a, b) = hanging_pin(3.1e-6, 1e-4);
+    let faces = [(&a, &b), (&b, &a)].map(|(x, y)| {
+        run(x, y, BooleanOp::Intersect)
+            .unwrap_or_else(|e| panic!("3.1e-6: {e:?}"))
+            .body
+            .faces()
+            .count()
+    });
+    assert_eq!(faces[0], faces[1]);
+}
+
+fn volume(b: &Brep) -> f64 {
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut scx_num::budget::Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// PF3270: the cap `8e-6` below the block's face at a tilt of `2e-4`, its rim's highest point
+/// `6e-6` into the block: the build kept the common part as a lump of two faces of its own
+/// (`5.93e-9`), past every contact the guard reads. The result-wide check proves it within a
+/// slab `6e-6` thick over the block's plane and removes it: empty, named and recorded, in both
+/// orders (the pin answers empty block first, status 1001 pin first). `2e-6` below, the rim
+/// reaches `1.2e-5` in, past the resolution, and the lump is kept at its closed form in both
+/// orders (the ruling's (e); the pin answers empty there).
+#[test]
+fn a_lump_the_build_keeps_under_the_resolution_is_removed() {
+    let (a, b) = hanging_pin(-8e-6, 2e-4);
+    for (x, y, first) in [(&a, &b, "block"), (&b, &a, "pin")] {
+        let got = run(x, y, BooleanOp::Intersect).unwrap_or_else(|e| panic!("{first}: {e:?}"));
+        crate::x::gone(&got, cap_lump(-8e-6, 2e-4), first);
+    }
+    let (a, b) = hanging_pin(-2e-6, 2e-4);
+    let exact = cap_lump(-2e-6, 2e-4);
+    for (x, y, first) in [(&a, &b, "block"), (&b, &a, "pin")] {
+        let got = run(x, y, BooleanOp::Intersect).unwrap_or_else(|e| panic!("{first}: {e:?}"));
+        assert_eq!(solids(&got.body), 1, "{first}");
+        assert!(got.body.removed().is_empty(), "{first}");
+        let v = volume(&got.body);
+        assert!(
+            (v - exact).abs() <= 1e-6 * exact,
+            "{first}: {v} against {exact}"
+        );
     }
 }

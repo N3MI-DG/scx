@@ -620,7 +620,10 @@ fn slanted_rods_screwed_have_the_pins_volumes() {
 /// PF2389: a screw prism's helicoidal walls are procedural sweeps read by their definitions,
 /// joined along their vertices' paths, the walls' net rows. Each use along those paths records
 /// the wall's net bound, at least its gap there (recorded exact before), and the volume is one
-/// about any reference within the errors it states.
+/// about any reference within the errors it states. The union of the face prisms reads their
+/// coincident walls, and since PF3083 (nets at a third of the zone)
+/// a use it keeps records that reading's bound, up to 7.4e-6 against the net's 2.9e-6: the
+/// errors it states are about 1.1e-9 of the volume, under 2e-9.
 #[test]
 fn a_screw_prism_s_paths_carry_the_wall_s_net_bound() {
     let body = boxed([2.0, 3.0], [0.0, 1.0], [0.0, 1.0]);
@@ -648,7 +651,7 @@ fn a_screw_prism_s_paths_carry_the_wall_s_net_bound() {
     ] {
         let (v, e) = at(about);
         assert!(
-            (v - v0).abs() <= e + e0 && e <= 1e-9 * v,
+            (v - v0).abs() <= e + e0 && e <= 2e-9 * v,
             "about {about:?}: {v} against {v0}, errors {e:e} {e0:e}"
         );
     }

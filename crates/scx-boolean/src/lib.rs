@@ -63,6 +63,7 @@ mod imprint_op;
 mod interference;
 mod intersect;
 mod iso_tool;
+mod lump;
 mod merge;
 mod mouth;
 mod nary;

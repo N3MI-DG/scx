@@ -206,6 +206,10 @@ impl Outcome for Patched {
         Cow::Borrowed(&self.done.changes)
     }
 
+    fn warnings(&self) -> Cow<'_, [Warning]> {
+        Cow::Borrowed(&self.done.report.warnings)
+    }
+
     fn into_body(self) -> Brep {
         self.done.body
     }

@@ -426,8 +426,7 @@ pub(crate) fn shell_without_pins(
     // once its offset is made, so a cap refused is the shell's refusal, not a route missed.
     let other = crate::apex::capped(&base.body, &asks, Join::Extend, other, cx)
         .map_err(|e| crate::shell::wall(e, thickness, body))?;
-    let work = base.report.work.saturating_add(other.report.work);
-    let mut done = match by_boolean(body, &other, opened, thickness.mm(), work, cx) {
+    let mut done = match by_boolean(body, &other, opened, thickness.mm(), base.report.kind(), cx) {
         Ok(done) => done,
         Err(e) => return kept(e),
     };
@@ -444,9 +443,8 @@ pub(crate) fn shell_without_pins(
             Entity::Face(_) => vec![Origin::Offset(Entity::Face(dome))],
             _ => vec![Origin::Free],
         });
-        let work = done.report.work.saturating_add(cut.report.work);
         let changes = done.changes.then(own, &cut.body, |o| o);
-        done = Done::new(cut.body, changes, scx_brep::op::Report::empty(work));
+        done = Done::new(cut.body, changes, done.report.then(cut.report.kind()));
     }
     Ok(Some(done))
 }

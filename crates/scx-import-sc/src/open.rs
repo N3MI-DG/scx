@@ -144,6 +144,10 @@ impl Outcome for Opened {
         Cow::Owned(Changes::made(&self.body))
     }
 
+    fn warnings(&self) -> Cow<'_, [Warning]> {
+        Cow::Borrowed(&self.report.warnings)
+    }
+
     fn into_body(self) -> Brep {
         self.body
     }
