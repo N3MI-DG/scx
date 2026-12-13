@@ -588,6 +588,105 @@ fn a_hole_centred_on_a_pilot_through_a_crease_drills_the_slopes_rise_in_either_o
     }
 }
 
+/// The 30 deep (along y) prism under the profile `pts` in the xz plane.
+fn prism_xz(pts: &[(f64, f64)]) -> Brep {
+    let p = |u: f64, v: f64| Point2::new(u, v);
+    let segs = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(p(a.0, a.1), p(b.0, b.1)))
+        .collect();
+    let r = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let at = frame([0.0, 30.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(30.0));
+    extrude(&r, &at, span, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// PF3801 (ruled 12-13: a hole clears everything inside its footprint on the start face, even
+/// past a slot). The slope `z = 30 - x / 2` (and, with `crease`, the flat `z = 20` for x > 20)
+/// with a 0.6 slot through it along y at x 17.7..18.3 from z = 12 up, a Ø3 pilot through at
+/// (20, 15) and a Ø6 hole 8 deep down from (20, 15, 20). The strip of slope at x 17..17.7
+/// inside the hole's footprint is parted from the datum's material by the slot's air, but it
+/// is the start face's own material: the hole drills it, alone and in either order with the
+/// pilot. Closed forms: the slot takes `16 (F(-1.7) - F(-2.3)) - (G(-1.7) - G(-2.3))` of the
+/// disc's material above z = 12 (`F`, `G` the integrals of `sqrt(9 - u^2)` and
+/// `u sqrt(9 - u^2)`, the height there `8 - u / 2`); the hole alone removes `pi 9 8` less that
+/// (plus 9 on the crease, its half disc's rise); the pilot adds `pi 2.25 12` below z = 12.
+/// Main kept the strip drilling the hole first (284.635 on the slope, 293.635 on the crease)
+/// and drilled it with the pilot first (287.017, 296.017).
+#[test]
+fn a_hole_drills_its_start_faces_strip_past_a_slot_in_either_order() {
+    let f = |u: f64| 0.5 * (u * (9.0 - u * u).sqrt() + 9.0 * scx_num::fmath::asin(u / 3.0));
+    let g = |u: f64| -(9.0 - u * u) * (9.0 - u * u).sqrt() / 3.0;
+    let slot_part = 16.0 * (f(-1.7) - f(-2.3)) - (g(-1.7) - g(-2.3));
+    let pilot = Hole {
+        at: down(20.0, 15.0, 30.0),
+        shape: Shape::Simple { diameter: 3.0 },
+        depth: Depth::Through,
+    };
+    let h = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(8.0),
+    };
+    let slot = cuboid([17.7, -1.0, 12.0], [0.6, 32.0, 20.0]);
+    for (name, pts, rise) in [
+        (
+            "slope",
+            &[(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (0.0, 30.0)][..],
+            0.0,
+        ),
+        (
+            "crease",
+            &[
+                (0.0, 0.0),
+                (40.0, 0.0),
+                (40.0, 20.0),
+                (20.0, 20.0),
+                (0.0, 30.0),
+            ][..],
+            9.0,
+        ),
+    ] {
+        let body = combine(&prism_xz(pts), &slot, BooleanOp::Subtract);
+        let alone = drilled(&body, &h);
+        sound(name, &alone);
+        let hole_only = PI * 9.0 * 8.0 + rise - slot_part;
+        near(vol(&body) - vol(&alone), hole_only, name);
+        let both = hole_only + PI * 2.25 * 12.0;
+        let pilot_first = drilled(&drilled(&body, &pilot), &h);
+        sound(name, &pilot_first);
+        near(vol(&body) - vol(&pilot_first), both, name);
+        let hole_first = drilled(&alone, &pilot);
+        sound(name, &hole_first);
+        near(vol(&body) - vol(&hole_first), both, name);
+        for (tag, b) in [
+            ("alone", &alone),
+            ("pilot first", &pilot_first),
+            ("hole first", &hole_first),
+        ] {
+            assert!(
+                !solid_at(b, [17.35, 15.0, 20.8]),
+                "{name} {tag}: the strip past the slot is drilled"
+            );
+            assert!(
+                !solid_at(b, [18.4, 14.0, 20.5]),
+                "{name} {tag}: the slope's rise is drilled"
+            );
+            assert!(
+                solid_at(b, [16.5, 15.0, 21.5]),
+                "{name} {tag}: the slope beside the hole stands"
+            );
+            assert!(
+                solid_at(b, [17.35, 15.0, 11.5]),
+                "{name} {tag}: the strip below the hole's floor stands"
+            );
+        }
+    }
+}
+
 /// `got` is within 1e-6 of `want` (volumes given to six places).
 fn near6(got: f64, want: f64, what: &str) {
     assert!((got - want).abs() <= 1e-6, "{what}: got {got}, want {want}");
