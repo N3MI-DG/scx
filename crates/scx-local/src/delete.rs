@@ -187,11 +187,6 @@ pub enum DeleteRefusal {
     },
     /// The faces share an edge with no face left: they are whole shells.
     NoNeighbours,
-    /// A face is listed twice: a selection built twice is taken as a caller's mistake.
-    RepeatedFace {
-        /// The face.
-        face: FaceId,
-    },
     /// The faces are rounds of one tangent chain that runs on into a round left in the
     /// body: the gap does not close until every round of the chain goes too (the pin's
     /// fillet-chain removal refuses a band whose end is tangent to an unselected round,
@@ -405,15 +400,15 @@ fn left_open(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<Dele
 
 /// `body` less `faces`, the gap closed by the neighbours (module docs).
 ///
-/// `faces` may come in any order, each once. The work in the report is the
+/// `faces` may come in any order; a face listed twice is one pick. The work in the report is the
 /// closed-form surface intersections plus the curve-surface intersections made.
 ///
 /// # Errors
 ///
 /// - [`LocalRefusal::OtherDocument`], [`LocalRefusal::NoFaces`], [`LocalRefusal::NoFace`]
 ///   and [`LocalRefusal::EveryFace`] as [`remove_faces`](crate::remove_faces);
-///   [`LocalRefusal::Delete`] for a gap that does not close or a face listed twice
-///   ([`DeleteRefusal`]).
+///   [`LocalRefusal::Delete`] for a gap that does not close ([`DeleteRefusal`]). A face
+///   listed twice is one pick.
 /// - [`LocalCause::WireOrVertex`] for a body with a wire edge or a lone vertex, and
 ///   [`LocalCause::Delete`] for gaps not healed yet ([`DeleteUnsupported`]).
 /// - A [`LocalDefect`] when a stage's own postcondition failed; [`LocalError::Stopped`] when
@@ -498,20 +493,20 @@ pub(crate) fn delete_facing(
     if faces.is_empty() {
         return Err(LocalRefusal::NoFaces.into());
     }
+    // A face picked twice is one pick (docs/07 section 12 rule 5).
     let mut gone = BTreeSet::new();
     for &f in faces {
         if body.face(f).is_none() {
             return Err(LocalRefusal::NoFace(f).into());
         }
-        if !gone.insert(f) {
-            return Err(DeleteRefusal::RepeatedFace { face: f }.into());
-        }
+        gone.insert(f);
     }
     if gone.len() == body.faces().len() {
         return Err(LocalRefusal::EveryFace.into());
     }
     if rebuild == Rebuild::None && loops.iter().all(|(_, r)| *r == Rebuild::None) {
-        return left_open(body, faces, cx).map(|done| (done, false));
+        let once: Vec<FaceId> = gone.iter().copied().collect();
+        return left_open(body, &once, cx).map(|done| (done, false));
     }
     let wired = body
         .shells()
