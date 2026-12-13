@@ -106747,3 +106747,31 @@ Cost (release, debug-assertions off, instructions:u on one core, cpu_core + cpu_
 
 Census: scx-taper's tests (all programs) pass; difftest `t_taper` (3 tests) and `t_rig` (every test, including `rig_corpus_progress`, the gate against `rig_count.txt`) pass: built to refused 0, clean to unclean 0.
 Retries: none. Slow-downs: none (a clone of the ridge's vertex list per wall top at a ridge). Sampled: none. Pin-shape: none (the pin merges collinear lines always; scx keeps them apart unless joined, PF3213). Solidcore bugs: none.
+
+## PF3803 as built (12-13, sampled-ssi-1): a wide node group's ring is read unsplit
+
+Under `Proofs::Sample`, `1207-fillet-bar-top-edge-after-boss-arc-round#3` cost 131.9G against 16.7G proved. All of the extra was one general SSI call: the round's sampled blend net against the end face's cylinder (`cut_pieces`, via `round_cut`). That call took 8.8 to 11.5 s against 0.2 s proved. One piece of the net (u in [-0.0045, 0.0072]) holds a tangent run along the cell's rim, and its field is left signless by its rounding over 1536 node squares at level 19. The group is wider than the tolerance and blind, its node proved by `Rules::wide_node`. Its proved counterpart finds no arcs around the group and drops it on the rim. The sampled net's field agrees with the proved one to 1e-11, within its stated error, but beside the run it leaves arcs in larger graph squares. `Cell::ring` split each such square to the group's size; the quarters joined the group as more node squares; and every split re-assembled the whole cell (`close`, with `memo.segments` cleared). That made 127 rounds, the group growing from 1536 to 13024 squares and the piece from 3261 to 46062 squares.
+
+Fix (`scx_ssi::general::zeros::Cell::node_arcs`, `Cell::ring`): a wide group whose node the rules proved reads its ring at the size its squares are (`ring(.., whole)`). Its chords to the proved node lie in the grown box, and the arcs state that box's diagonal as their error, as before. The undecided ring is already skipped for a wide group on the same grounds: split to the group's size, the ring only joins it as more node squares. A narrow group splits its ring as before. No retry, no tolerance: the arcs' stated error is the grown box's diagonal, which the caller judges by its bar as before.
+
+Tests: `zeros::tests::a_wide_groups_ring_is_read_unsplit`: a narrow group splits a larger touching square with arcs; a wide one reads it with the fine one beside it, leaving out the square with no arcs and the one well clear; a ring square another group took refuses.
+
+Cost (release, debug-assertions off, op only, instructions:u on one P-core, per call; main = 260f30adba). The pin's figures are from the fillet-perf-1 measurement (certify on / off):
+
+| case | mode | main | branch | pin on / off |
+|---|---|---|---|---|
+| 1207#3 | prove | 16.74G | 16.74G | 4.34G / 0.67G |
+| 1207#3 | defer | 8.61G | 8.61G | |
+| 1207#3 | sample | 131.92G | 4.07G | |
+| pt-a424 | prove / defer / sample | 4.56 / 6.55 / 21.91G | same | 4.59G / 3.16G |
+| pt-859a | prove / defer / sample | 367.30 / 226.83 / 232.82G | 367.24 / 226.83 / 232.83G | 285.0G / 34.5G |
+| pt-fcf2 | prove / defer / sample | 1.95 / 1.95 / 1.33G | same | 18.65G |
+| pt-ca38 | prove / defer / sample | 1.90 / 1.90 / 1.28G | same | 17.31G |
+| pt-5a14 | prove / defer / sample | 1.50 / 1.50 / 1.04G | same | 24.46G |
+| pt-7f6f | prove / defer / sample | 1.33 / 1.33 / 0.70G | same | 17.15G |
+
+On main, pt-859a, fcf2, ca38, 5a14 and 7f6f already cost no more sampled than proved. pt-a424's sampled cost is not in the SSI: its SSI calls take 144 ms sampled against 126 ms proved. The extra goes to `Draft::write_pcurves` (`join_curves_at`, `exact_loops`, `loop_uses`) under `scx_blend::made_merge::across_shared_nets`, about 5.8G sampled against 0.7G proved by cycle samples. It is left for its own row.
+
+Census (the three fillet progress tests, each of prove, defer and sample, main against branch, every count line compared): no line changes. Built to refused 0, clean to unclean 0. Under sample, `fillets_corpus_progress` fails on main and on the branch alike: 1207#3 fails SolidCraft's check (`CurveShape:Radius, TrimShape:Sharp`), which `checks::KNOWN` does not list. `t_rig` (`SCX_RIG_ONLY=fillet`, `round`) passes.
+
+Retries: none. Slow-downs: none (one flag per ring read). Sampled: none new (the site is shared by both paths; the sampled net only reached it). Pin-shape: none. Solidcore bugs: none.
