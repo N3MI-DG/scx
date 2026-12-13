@@ -355,6 +355,52 @@ pub fn reads_exactly_along(c: &Curve, ce: &Extent1d, s: &Surface, res: Resolutio
             || generator::OnGenerator::of(c, ce, q).is_some())
 }
 
+/// What places a crossing [`intersect_curve`] solved in closed form (a line or conic against a
+/// plane, cylinder, cone, sphere or torus): the sine of the curve's angle to the surface there
+/// and the length the rounding of the surface's equation is read against (PF3793).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClosedCrossing {
+    /// The sine of the curve's angle to the surface at the crossing, `|grad f . d| / (|grad f|
+    /// |d|)`: a point off the surface by `h` is off the crossing by `h / sine` along the curve.
+    pub sine: f64,
+    /// The size of the surface equation's terms at the point over its gradient, in mm (zero
+    /// for a plane, whose equation is the point's own height): the equation's rounding, a few
+    /// ulps of its terms, moves the root by as many ulps of this off the surface.
+    pub terms: f64,
+}
+
+/// The crossing of the curve `c` (over `ce`) at `t` with `s` as [`intersect_curve`] solves it in
+/// closed form, read for its error (PF3793): its root is polished by Newton steps on the
+/// surface's equation `f` at the curve's point while `|f|` falls, so the solved point stands off
+/// the surface by the rounding of the point in the surface's axes and of `f` there (a few
+/// ulps of the coordinates and of [`ClosedCrossing::terms`]), and the exact crossing within that
+/// over [`ClosedCrossing::sine`] along the curve. `None` for any other pair (a NURBS curve, a
+/// NURBS or procedural surface), or where the curve runs along the surface at `t`: a touch,
+/// with no crossing to place.
+#[must_use]
+pub fn closed_crossing(c: &Curve, ce: &Extent1d, s: &Surface, t: f64) -> Option<ClosedCrossing> {
+    if !matches!(
+        s,
+        Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_)
+    ) {
+        return None;
+    }
+    let target = Target::of(s)?;
+    let path = Path::of(c, ce)?;
+    let (l, d) = path.local(&target, t);
+    let (_, grad) = target.implicit(l);
+    let norm = |v: [f64; 3]| fmath::hypot(fmath::hypot(v[0], v[1]), v[2]);
+    let (g, speed) = (norm(grad), norm(d));
+    let slope = (grad[0] * d[0] + grad[1] * d[1] + grad[2] * d[2]).abs();
+    let sine = slope / (g * speed);
+    let terms = target.equation_terms(l) / g;
+    (sine > 0.0 && sine.is_finite() && terms.is_finite()).then_some(ClosedCrossing { sine, terms })
+}
+
 /// [`intersect_curve`] on a NURBS surface, answering a curve the pin's coincidence check
 /// reads as lying on the surface by the stretches of it that do, as the pin's
 /// `coincident_drop` does, where [`intersect_curve`] leaves it [`SurfaceError::Undecided`]. The
@@ -1715,6 +1761,31 @@ impl Target {
                     sx * sx + sy * sy - r * r,
                     [2.0 * sx, 2.0 * sy, -2.0 * (a * sx + b * sy)],
                 )
+            }
+        }
+    }
+
+    /// The size of the terms of the affine equation [`Target::implicit`] at `l`, each taken
+    /// positive: its evaluation rounds within a few ulps of this, where `f` cancels them to
+    /// zero on the surface. Zero for the plane, whose `z` is the point's own coordinate.
+    fn equation_terms(&self, [x, y, z]: [f64; 3]) -> f64 {
+        let rad2 = x * x + y * y;
+        match self.shape {
+            Shape::Plane => 0.0,
+            Shape::Cylinder { r, .. } => rad2 + r * r,
+            Shape::Cone { r, k, .. } => {
+                let w = r.abs() + (k * z).abs();
+                rad2 + w * w
+            }
+            Shape::Sphere { r } => rad2 + z * z + r * r,
+            Shape::Torus { big, small } => {
+                let s = rad2 + z * z + ((big - small) * (big + small)).abs();
+                s * s + 4.0 * big * big * rad2
+            }
+            Shape::Hyperboloid { r, c, .. } => rad2 + r * r + c * c * z * z,
+            Shape::Oblique { r, a, b, .. } => {
+                let (sx, sy) = (x.abs() + (a * z).abs(), y.abs() + (b * z).abs());
+                sx * sx + sy * sy + r * r
             }
         }
     }
