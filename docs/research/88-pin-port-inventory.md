@@ -108020,6 +108020,92 @@ Unchanged: `Framed::faces` (the sweep's own ids), `changes` (none), `report.rais
 - retries: none (diff checked). slow-downs: none added (one pass over the sweep's warnings,
   none on a clean member). sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF3790 (hole-perf-1) as built (12-06): a chart pcurve's gap searched on its Bézier pieces
+
+**What the cost was.** Measured op alone (the case's run less a run that loads the case and
+stops before the op, PF3789), under Sample, release with debuginfo, `instructions:u`, one
+pinned P-core (cpu_core and cpu_atom summed), best of 3: 3850 (hole through a
+wall after a cross cut) costs 0.41G against the pin's 0.73G (certify off), 4280 (circular
+pattern of a sweep-cut groove) 0.97G against 0.64G. The survey's 10.03G and 16.61G were almost
+all scx's import of the case (9.86G and 15.87G): `scx_import_sc::open`'s exact writer recording
+each NURBS edge's pcurve on its cylinder or torus (`scx_brep::pcurve::standing_off`). Under
+Prove the same work was also in the op (the imprint's writer): 10.19G and 4.35G against the
+pin's 0.98G and 1.00G (certify on).
+
+**Attributed** (LBR call graphs, and side-channel counts of each `pcurve_edge_gap` call, never
+committed): 90% of 3850's run was `gap::search` over `PcurveField`, the interval jets of a chart
+pcurve (`OnChart::jet_over`, `NurbsCurve::jet_over::<Ivl>`), which imprint-gap-1's DWARF
+profile could not unwind. `standing_off` asks `Aim::Against(zone)` first; the chart pass
+(`chart::self_gap`, per-span Bernstein bounds) or a few dozen points decide it (under 1 ms).
+Its second search, to `zone / 64` (PF2795), started from `[0, upper]`, which the pass cannot
+narrow, so it went to the field search: 4788-7281 points per edge (cubic edges of 53-398
+knots), 150-270 ms each, and on half the edges it ran out of budget (`Undecided`, bracket
+unchanged). 3850 has 8 such searches (1.57 s), 4280 57 (2.06 s).
+
+**Fix.** `scx_surface::gap::chart::self_gap_search` (scx-surface `gap/chart.rs`): where the
+pass's shapes apply (a chart pcurve of a polynomial or positive-weight B-spline on its own
+plane, cylinder, cone, sphere or torus), `analytic_gap` searches the same spans' Bézier pieces
+to the aim instead of the field: each span clipped to the range (blossoms at the range's ends),
+the Bernstein bound per piece for the upper end, the gap at the pieces' ends (`Ctx::at`, the
+ideal shape's distance, less the frame's pad) for the lower end, the piece of the largest
+bound halved by de Casteljau until the bracket meets the aim; one budget unit per piece
+bounded. The pieces are cut in the same order whatever the aim, so `GapRoute::Analytic` keeps
+the property `scx_brep::within_reach` reads. Where the shapes do not apply the field search runs
+as before; the choice is made from the inputs alone, before any piece is bounded. The first
+pass (`self_gap`) is unchanged and still answers first where it meets the aim.
+
+**Costs** (as above; pin from common-op-perf-1's survey, same pin, certify off / on):
+
+| case | load main -> branch | Sample op main -> branch | Prove op main -> branch | pin off / on |
+|---|---|---|---|---|
+| 3850 hole through wall after cross cut | 9.86 -> 0.51 | 0.41 -> 0.41 | 10.19 -> 0.84 | 0.73 / 0.98 |
+| 4280 circular pattern of sweep-cut groove | 15.87 -> 1.12 | 0.97 -> 0.46 | 4.35 -> 0.57 | 0.64 / 1.00 |
+
+The 8 and 57 gap searches now take 0.024 s and 0.043 s in all (42-83 pieces for the edges that
+took thousands of points), and every one decides (none runs out of budget). Groups of
+common-op-perf-1 (booleans corpus, Sample, op alone, main -> branch): hole (54 cases) op 2.59G
+-> 2.59G (pin off 10.93G), load 33.22G -> 19.52G; pattern/mirror (19) op 2.72G -> 2.21G (pin
+off 7.64G), load 22.85G -> 6.74G. Only two cases of those groups stay above the pin's op:
+20780 (clipped sphere bore, 0.39G against 0.09G: `faceface::runs_along`'s paired path,
+`Curve::proved_along` on conic interval jets) and 4683 (mirrored loft cut, 0.24G against
+0.17G). Whole booleans progress test (8 threads, all cases with their loads): Sample 19124G ->
+15836G.
+
+**Census.** `booleans_count.txt`, `fillets_count.txt` and `rig_count.txt` blessed with the base
+and the head binaries under Sample and under Prove: no line changed (Prove equals the committed
+files; Sample head equals Sample base). Built to refused 0, clean to unclean 0. The one t_rig
+failure under Sample (`rig_1207_r0_5_blend_pairs_banded_on_their_nets`) fails on main's binary
+the same way.
+
+- retries: none. The Bézier search is chosen from the inputs before anything is bounded; where
+  it applies its answer (or its `Undecided`) is final, the field search is not run after it.
+- slow-downs: none measured; every gap search measured got cheaper.
+- sampled: none (the search is certified: enclosed Bézier points, enclosed bounds, the
+  frame's pad on both ends).
+- solidcore bugs: none.
+- pin-shape: none (the pin has no certified gap search here; it samples).
+- tests: `gap::tests::self_chart::a_narrow_width_is_met_on_the_spans_bezier_pieces` (width a
+  thousandth of the gap met in at most 200 pieces; a budget of 3 gives `Undecided` with a
+  bracket holding the truth), `a_part_of_the_curve_is_bracketed_on_that_part_alone` (three
+  sub-ranges, each bracket the part's own gap), `a_cubic_beside_a_torus_parallel_is_bracketed_to_the_width`.
+  Added after CI's first run failed 20 difftests: `a_span_its_bernstein_form_cannot_bound_is_halved_until_it_can`
+  (a piece the Bernstein form of `rho^2` cannot bound is halved until it can; fails on the first
+  commit with `Undecided [0, inf] Precision`), `a_torus_edge_too_high_a_degree_to_bound_is_left_to_the_field_search`.
+
+**Fix after CI (12-06).** The first run failed 18 concave n-by-n corner tests of `t_blend_replay`,
+`blend_replay_progress` and `pin_tests_fillets_progress` with `PcurveOffEdge` undecided `[0, inf]`:
+`Ctx::bound` gave `None` on a long piece and the search stopped. A piece it cannot bound is now
+treated as unbounded (cut first), and an end without an enclosed value raises neither end. That
+alone hung the corner tests (killed at 240 s): the edge is a degree-11 B-spline on a torus, whose
+bound (`torus_bound`) composes forms of degree `4p` = 44, above the composed forms' size
+(`MOST` = 40), so no piece of it is ever bounded and the search halved to denormal pieces
+(340,000 pieces, heap of about 1,070) until the budget. `OnOwnChart::of` now returns `None` for a
+torus edge with `4p > MOST`, from the inputs alone before any piece is bounded, so the field search
+decides it exactly as on main (not a retry). Checks on the final code: the three corner tests
+(about 160-175 s each, as on main) and all 36 `t_blend_replay` tests plus `pin_tests_fillets_progress`
+pass under Prove; under Sample the two progress tests fail on main's binary as well (count files are
+blessed under Prove), and the head's failing lines are a subset of main's; op-only costs unchanged
+(3850 0.41G, 4280 0.46G, Sample, release, `instructions:u`).
 ## PF3838 as built (12-06)
 
 - **The four.** After PF3805, four results of scx-boolean's algebra laws were unclean under

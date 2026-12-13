@@ -2895,6 +2895,12 @@ fn analytic_gap(
             return Ok(b);
         }
     }
+    // The same spans searched to the aim, where the pass's shapes apply (row PF3790): its
+    // Bernstein bounds and the values at the pieces' ends, not the field's interval jets.
+    if let Some(found) = chart::self_gap_search(surface, pcurve, curve, (lo, hi), aim, budget, stop)
+    {
+        return found.map_err(|(reached, why)| GapError::Undecided { reached, why });
+    }
     let field = PcurveField {
         surface,
         pcurve,
@@ -2923,7 +2929,9 @@ pub enum GapRoute {
     /// Only the chart pcurve's closed form reads the aim besides when to stop: it halves a
     /// span while its bound is above the aim's reach, a few times at most, so a larger reach
     /// halves a subset of the same pieces. The projected spline's closed form on a plane, which
-    /// applies only to a spline pcurve, not to a chart one, does not read it.
+    /// applies only to a spline pcurve, not to a chart one, does not read it. Where the chart
+    /// pcurve's closed form does not meet the aim, its spans are searched on their Bézier
+    /// pieces (row PF3790), cut in the same order whatever the aim, as the search's are.
     Analytic,
     /// Through a NURBS net (a NURBS surface, or a procedural one read through its net): the
     /// aim's reach chooses the first cuts of a traced edge and a composed bound under the
