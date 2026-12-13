@@ -161,6 +161,9 @@ fn a_hole_tilted_past_the_zone_at_a_blocks_side_builds_the_exact_body() {
 /// wall, Full clean, at the pin's volume (ba1011fe0d builds it valid). Before, that bottom
 /// end, a hair inside the radius, sent the pair to the half-widths, which read one tangent
 /// line over the whole height, past the tolerance at the top: `Defect(LooseSection)`.
+/// Nothing is opened; the bottom edge's dip into the hole is gone into the touch, past what
+/// the operands cannot tell apart and under the resolution, so it is named and recorded
+/// (PF3316, the 12-12 point-touch ruling): the one record, within the zone's disc.
 #[test]
 fn a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall() {
     let plate = block(
@@ -188,7 +191,22 @@ fn a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall() {
         .unwrap_or_else(|e| panic!("t {t:e}: {e:?}"));
         let b = &got.body;
         assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "t {t:e}");
-        assert!(b.removed().is_empty(), "t {t:e}: nothing opened");
+        assert_eq!(b.removed().len(), 1, "t {t:e}: the dip's record alone");
+        assert!(
+            b.removed()[0].area <= std::f64::consts::PI * 1e-10,
+            "t {t:e}: {:?}",
+            b.removed()
+        );
+        assert_eq!(
+            crate::x::removed_named(&got),
+            got.report.warnings.len(),
+            "t {t:e}: {:?}",
+            got.report.warnings
+        );
+        assert!(
+            crate::x::removed_named(&got) > 0,
+            "t {t:e}: the dip is named"
+        );
         let r =
             scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full).unwrap();
         assert!(r.is_clean(), "t {t:e}: {:?}", r.list);
@@ -244,8 +262,10 @@ fn small_cut(t: f64, pivot: f64) -> Result<Done<NoItems>, BooleanError> {
 /// two, pi apart, as one touch ordered by their curvatures (`lens_touch`) and crossed the
 /// slot: `Defect(Trace)`. The cut builds the exact body: one solid, its only Full finding
 /// the vertex contact at the tip (`VertexNotManifold` of two pieces, the shared-vertex form
-/// of a vertex contact, 04 D5/BO7), at the closed-form volume. The pin refuses these
-/// (`Status(1001)`).
+/// of a vertex contact, 04 D5/BO7), at the closed-form volume. The edge's dip into the hole
+/// (`r t^2 / 2`, `5e-13` to `4.5e-12`: past what the operands cannot tell apart, under the
+/// resolution) is gone into the vertex: named and recorded (the 12-12 point-touch ruling, as
+/// PF3435's dips), one record bounding the notch. The pin refuses these (`Status(1001)`).
 #[test]
 fn a_small_hole_leaning_into_a_blocks_side_from_its_edge_builds_the_vertex_touch() {
     for (t, pivot, z, want) in [
@@ -253,10 +273,31 @@ fn a_small_hole_leaning_into_a_blocks_side_from_its_edge_builds_the_vertex_touch
         (1.5e-6, 0.0, 0.0, 208.584_073_902_244),
         (2e-6, 0.0, 0.0, 208.584_074_138_657),
         (3e-6, 0.0, 0.0, 208.584_074_703_312),
+        (-1e-6, 10.0, 10.0, 208.584_073_702_600),
         (-1.5e-6, 10.0, 10.0, 208.584_073_902_244),
         (-2e-6, 10.0, 10.0, 208.584_074_138_657),
+        (-3e-6, 10.0, 10.0, 208.584_074_703_312),
     ] {
         let got = small_cut(t, pivot).unwrap_or_else(|e| panic!("t {t:e} pivot {pivot}: {e:?}"));
+        assert_eq!(
+            crate::x::removed_named(&got),
+            got.report.warnings.len(),
+            "t {t:e} pivot {pivot}: {:?}",
+            got.report.warnings
+        );
+        assert!(
+            crate::x::removed_named(&got) > 0,
+            "t {t:e} pivot {pivot}: the dip is named"
+        );
+        assert_eq!(got.body.removed().len(), 1, "t {t:e} pivot {pivot}");
+        // the lens on a face of the edge lies within the dip's chord `2 r t` and its depth
+        // `r t^2 / 2`: the record's area holds it, and stays within the zone's disc
+        let lens = 2.0 * t.abs() * 0.5 * t * t;
+        let area = got.body.removed()[0].area;
+        assert!(
+            area >= lens && area <= std::f64::consts::PI * 1e-10,
+            "t {t:e} pivot {pivot}: area {area:e} against {lens:e}"
+        );
         let b = &got.body;
         assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "t {t:e}");
         let r =

@@ -46,7 +46,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use scx_algo::box_tree::BoxTree;
 use scx_algo::geom::line::segment_point_distance;
-use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, UvSide, VertexId};
+use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId};
 use scx_curve::circle_gap::circle_on_arc;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -4190,6 +4190,8 @@ fn stage(
             None => out.dips.push(dip),
         }
     }
+    let more = edge_dips(ops, &found.points, &out, budget, stop)?;
+    out.dips.extend(more);
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
     out.feet.extend(found.ranged.iter().copied());
@@ -4296,6 +4298,248 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) -> Vec<Dip
         }
     }
     dips
+}
+
+/// PF3316 (the 12-12 point-touch ruling, the coordinator's 12-13 ruling on tilt-touch-3's
+/// questions): an edge touching the inside of a face of the other side at a tangent merged
+/// point alone ([`FaceFace::edge_touches`]) that [`lone_lens`] does not read (a circle on a
+/// plane), where the edge dips past the face into the other side's material. Stage 3 made the
+/// dip's two crossings one point, so the vertex made there stands for the lens between them:
+/// a tilted hole leaning into a block's side from a pivot on its bottom edge, the edge dipping
+/// `r t^2 / 2` (`5e-13` to `4.5e-12`) into the hole over `2 r t`. Classed by [`dip_depth`] over
+/// the dip's stretch ([`dip_stretch`]): a dip past what the operands cannot tell apart and
+/// under the resolution ([`Dip::Under`]) is gone, returned for the build to name and record
+/// ([`FaceFace::dips`]), with the radius about the point that holds the stretch. Within
+/// that the touch is exact; a dip not proved under the resolution, or one not closed within
+/// the capture distance, is left as it was.
+// perf: per tangent edge touch not on a plane by a circle, one normal and one normal
+// curvature at the point, a surface foot per step of [`dip_stretch`]'s walk to each crossing
+// (doubling, then halving), one curve-surface gap search and [`dip_depth`]'s.
+fn edge_dips(
+    ops: Operands<'_>,
+    points: &[Point],
+    out: &FaceFace,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<DipLens>, BooleanError> {
+    let zone = ops.a.resolution().zone().mm();
+    let mut dips: Vec<DipLens> = Vec::new();
+    for t in &out.edge_touches {
+        let Some(i) = t.point else {
+            continue;
+        };
+        // An edge lying on a face from the point, or a tangent section ending there, is a
+        // line contact, not a lone dip.
+        if out.dips.iter().chain(&dips).any(|d| d.point == i)
+            || out.lying.iter().any(|x| x.ends.contains(&i))
+            || out
+                .sections
+                .iter()
+                .any(|x| x.contact == Contact::Tangent && x.ends.is_some_and(|e| e.contains(&i)))
+        {
+            continue;
+        }
+        let Some(q) = points.get(i) else {
+            continue;
+        };
+        'sides: for side in Side::BOTH {
+            let (mine, theirs) = match side {
+                Side::A => (&q.on[0], &q.on[1]),
+                Side::B => (&q.on[1], &q.on[0]),
+            };
+            let [On::Face { face, .. }] = mine.as_slice() else {
+                continue;
+            };
+            let Some(fc) = ops.of(side).face(*face) else {
+                continue;
+            };
+            for o in theirs {
+                let On::Edge { edge, t: tq } = *o else {
+                    continue;
+                };
+                let Some(ed) = ops.of(side.other()).edge(edge) else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve: e, interval } = ed.shape() else {
+                    continue;
+                };
+                // [`lone_lens`]'s: the lens a circle dips under a plane is read there.
+                if matches!((fc.surface(), e), (Surface::Plane(_), Curve::Circle(_))) {
+                    continue;
+                }
+                let Some(over) =
+                    dip_stretch(fc, side, e, interval, tq, ops.capture(), budget, stop)?
+                else {
+                    continue;
+                };
+                let proved = match curve_surface_gap(
+                    e,
+                    &over,
+                    fc.surface(),
+                    Aim::Against(zone),
+                    budget,
+                    stop,
+                ) {
+                    Ok(gap) if gap.exceeds(zone) == Some(false) => gap,
+                    Err(GapError::Undecided {
+                        why: Short::Stopped,
+                        ..
+                    }) => return Err(BooleanError::Cancelled),
+                    Ok(_) | Err(_) => continue,
+                };
+                let length = [over.min(), over.max()]
+                    .map(|s| e.point(s).distance(q.at))
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                let depth = dip_depth(
+                    ops,
+                    side.other(),
+                    ed,
+                    e,
+                    &over,
+                    fc,
+                    (q.at, length),
+                    proved,
+                    budget,
+                    stop,
+                )?;
+                let held = q.gap.max(length + proved.upper());
+                // As [`lone_lens`]: only where no section or lying piece of this stage ends
+                // within the lens beside the point; there the pieces place the dip (a crevice
+                // a weld closes, a line two faces share), recorded where they are.
+                let clear = out
+                    .sections
+                    .iter()
+                    .filter_map(|x| x.ends)
+                    .chain(out.lying.iter().map(|x| x.ends))
+                    .flatten()
+                    .filter(|&j| j != i)
+                    .filter_map(|j| points.get(j))
+                    .all(|x| x.at.distance(q.at) > held);
+                if clear && depth == Dip::Under {
+                    dips.push(DipLens {
+                        point: i,
+                        faces: t.faces,
+                        at: q.at,
+                        gap: held,
+                    });
+                }
+                break 'sides;
+            }
+        }
+    }
+    Ok(dips)
+}
+
+/// The stretch of the curve `e` (its edge's `interval`) about `tq` over which it stands past
+/// `face` of `side` into that side's material, from the tangent point `tq` to just past each
+/// crossing: each end stands on the face's other side by no more than the curve does at `tq`,
+/// so the stretch's largest distance from the face is the dip's depth. `None` where the curve
+/// at `tq` does not stand past the face (a graze outside it, or within rounding), where it
+/// runs past the face farther than `capture` along it either way (no one place), or past the
+/// edge's ends (the dip is the edge's end's, not a lens the point stands for).
+///
+/// The walk to each crossing starts at the chord the depth `d` gives against the relative
+/// curvature bound `k` (the face's largest principal curvature and the curve's own), `sqrt(2 d /
+/// k)` along the curve, no longer than the true one; it doubles until the curve stands on the
+/// face's other side, then halves the bracket until the end there stands no farther off than
+/// `d`. A search from a stated bound, not a retry: each step reads one surface foot.
+#[expect(clippy::too_many_arguments, reason = "the dip's read-only context")]
+fn dip_stretch(
+    face: Face<'_>,
+    side: Side,
+    e: &Curve,
+    interval: &Extent1d,
+    tq: f64,
+    capture: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent1d>, BooleanError> {
+    // The curve's height over the face at `s`, toward the face's normal at the foot, with
+    // the foot's uv. A foot the surface cannot give (no uv box, a NURBS search that fails)
+    // reads nothing: the point is then left as stage 3 made it, as on main, never refused
+    // here (not a fallback: no other reading is tried).
+    let height = |s: f64, budget: &mut Budget| -> Result<Option<(f64, Point2)>, BooleanError> {
+        let p = e.point(s);
+        let (uv, foot) = match surface_foot(face, side, p, budget, stop) {
+            Ok((uv, foot, _)) => (uv, foot),
+            Err(e @ (BooleanError::Cancelled | BooleanError::Exhausted { .. })) => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        Ok(face
+            .surface()
+            .normal(uv, [Approach::Above; 2])
+            .map(|n| ((p - foot).dot(n.as_vec()), uv)))
+    };
+    let Some((h0, uv)) = height(tq, budget)? else {
+        return Ok(None);
+    };
+    let past = face
+        .shell(if h0 > 0.0 {
+            FaceSide::Front
+        } else {
+            FaceSide::Back
+        })
+        .region()
+        .is_solid();
+    let d = h0.abs();
+    if !past || d == 0.0 || !d.is_finite() {
+        return Ok(None);
+    }
+    let jet = e.jet::<2>(tq, Approach::Above);
+    let (d1, d2) = (jet.d[0], jet.d[1]);
+    let speed = d1.length();
+    let bend = d1.cross(d2).length() / (speed * speed * speed);
+    let Some(k) = face
+        .surface()
+        .normal_curvature(uv, [Approach::Above; 2], d1)
+        .map(|b| b.largest + bend)
+        .filter(|k| *k > 0.0 && k.is_finite())
+    else {
+        return Ok(None);
+    };
+    if !(speed > 0.0 && speed.is_finite()) {
+        return Ok(None);
+    }
+    let first = (2.0 * d / k).sqrt() / speed;
+    let mut ends = [tq; 2];
+    for (end, way) in ends.iter_mut().zip([-1.0, 1.0]) {
+        // doubling: the first step on the face's other side
+        let mut inner = tq;
+        let mut step = first;
+        let outer = loop {
+            let s = tq + way * step;
+            if !interval.contains_value(s, 0.0) || step * speed > capture {
+                return Ok(None);
+            }
+            let Some((h, _)) = height(s, budget)? else {
+                return Ok(None);
+            };
+            if h * h0 <= 0.0 {
+                break (s, h);
+            }
+            inner = s;
+            step *= 2.0;
+        };
+        // halving: the end on the other side no farther off than the dip's depth
+        let (mut s_out, mut h_out) = outer;
+        while h_out.abs() > d {
+            let mid = 0.5 * (inner + s_out);
+            if mid == inner || mid == s_out {
+                break;
+            }
+            let Some((h, _)) = height(mid, budget)? else {
+                return Ok(None);
+            };
+            if h * h0 <= 0.0 {
+                (s_out, h_out) = (mid, h);
+            } else {
+                inner = mid;
+            }
+        }
+        *end = s_out;
+    }
+    Ok(Extent1d::new(ends[0], ends[1]))
 }
 
 /// Whether the curved face of the pair `faces` (side A's first) dips a circle edge under the
@@ -7139,8 +7383,10 @@ pub(crate) struct DipLens {
     pub(crate) faces: [FaceId; 2],
     /// The point.
     pub(crate) at: Point3,
-    /// The point's gap once every spread is recorded: the vertex made there holds the lens
-    /// within it, so the lens's area is at most `pi gap^2`.
+    /// A radius about the point holding the lens, so the lens's area is at most `pi gap^2`:
+    /// the point's gap once every spread is recorded (the vertex made there holds the lens
+    /// within it), or the farthest the dip's stretch lies from the point where that is wider
+    /// ([`edge_dips`], PF3316).
     pub(crate) gap: f64,
 }
 
