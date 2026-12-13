@@ -99969,3 +99969,55 @@ removed.
 
 retries: none. slow-downs: none (measured cases cheaper, or newly built). sampled: none. pin-shape: none.
 solidcore bugs: none (the pin refuses past the axis from 1e-7; scx builds, the removal warned and recorded).
+
+
+## PF3595 as built (12-06, area-loose-section-1): a face box across a closed net's cut is read on both sides
+
+- **The refusal.** SolidCraft's aircraft model: `boolean(Fuselage, b, Subtract)` refused
+  `Defect(LooseSection { faces: [f94, fN] })` for BayUpper, CanopyTongueSlot, CowlVent0L,
+  CowlVent1L, CanopySillReliefL and MagPadYokeCutFus. In every case `f94` is the same skin: a
+  B-spline net closed (so periodic, period 1) in `u` whose face's uv box runs across the cut,
+  `u` in `[-0.28, 0.28]`.
+- **Cause.** Stage 2's edge-face test (`scx_surface` `nurbs_hits::intersect_core`) clipped the
+  face's box to the net's knot domain, so it read only `u` in `[0, 0.28]`. In BayUpper the
+  cutter's edge `x = 238, y = -22.4` crosses the skin at `u = 0.818` (`-0.182` in the face's
+  box) and met nothing; the section of the skin and the cutter's face ran to that edge and ended
+  at no merged point.
+- **Fix.** Where the box runs past the domain in a periodic direction, it is split into its
+  parts taken by whole periods into the domain (`ParamDomain::wrapped`, outward rounding, so
+  every parameter of the box is in a part); each part is searched as before and each hit's `uv`
+  moved back into the box by whole periods. One crossing at the cut found from both parts is one
+  hit (points within the zone of one from the other part dropped, overlaps meeting there
+  joined, a point inside the other part's overlap is the overlap's). A box inside the domain, or
+  a net with no period, takes the old path unchanged. An end past the cut by only a rounding
+  is at the cut first (`ParamDomain::up_to_cut`): a box read off a whole closed net ends
+  there, and a sliver part past it read the net's other end again (two scx-make tests, a
+  fusion rim's touches and a joined sweep past a bend, went wrong on the first cut of the
+  fix without it). No tolerance or constant was added.
+- **The records** (diagnosis only, not checked in; on this branch, budget `1 << 30`,
+  proofs deferred, as the app calls): BayUpper builds (45 faces, 9.6 s wall in a test build),
+  CanopyTongueSlot (54, 4.1 s), CowlVent0L (68, 1.7 s), CowlVent1L (73, 1.6 s),
+  CanopySillReliefL (1006, 23.6 s). MagPadYokeCutFus gets past the section and refuses
+  `Defect(Seeds)` on an imprinted face (PF3624). The Full check of these results, and of the
+  fuselage alone, ran past 30 min (PF3625).
+- **Tests.** scx-surface `nurbs_hits`: a closed square barrel with one corner rounded (8
+  quadratic spans, period 8), a box `[-1, 1] x [0, 1]` across its cut; a line crossing the net
+  below the cut is met at `uv (-0.75, 0.4)` (no hit without the change); a line at the cut is one
+  hit; the box above the cut alone meets nothing. scx-make `cut_across_net_seam`: the prism on
+  that barrel's side and corner, its curved face's box across the cut (`[7, 9]` as built),
+  closed by a plane on the chord (volume 90), minus a block through the side below the cut
+  (inside 0.2 x 2 x 4) and one across the cut (the side's 0.2 x 3 and the corner's part, closed
+  form), Full clean at the closed-form volumes. Without the change the unit test finds no hit
+  and the block across the cut refuses `LooseSection { faces: [f0, f2] }` (the aircraft's
+  refusal); the block below the cut alone builds on main too.
+- **Census.** scx-boolean all: 1224 passed. The boolean difftests blessed
+  (`SCX_BLESS_BOOLEANS=1`, the corpus one alone at one job): every case file unchanged, so
+  0 built->refused and 0 clean->unclean.
+- **Costs** (instructions:u, best of 3, one pinned core, one host; scx a test build with debug
+  assertions on; op = the subtract less building the operands; the pin's release probe on the
+  same bodies written to STEP and read back). Block below the cut: main 34.40M -> branch
+  35.69M (+3.7%: the box is searched as two parts), pin 44.83M (88.4, valid). Block across the
+  cut: main refuses at 19.45M; branch 130.40M, pin 54.45M (86.927890589687, the closed
+  form). A box inside its net's domain, or on a net with no period, pays one `wrapped` test
+  per edge-face search and nothing more.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
