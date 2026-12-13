@@ -913,8 +913,9 @@ fn landed(e: &InsertError) -> Land {
         return landed(cause);
     }
     let detail = match e {
+        // the plan's name is the trace cause's own (row PF3727)
         InsertError::Plan(PlanError::Trace { cause, .. } | PlanError::Read { cause, .. }) => {
-            format!(" {} ({cause})", cause.name())
+            format!(" ({cause})")
         }
         InsertError::Plan(PlanError::IntoThePart { fits, .. }) => format!(" fits {fits:.7}"),
         InsertError::Geom {
