@@ -257,6 +257,7 @@ pub(crate) fn sample_edge_for(
     };
     let id = edge.id();
     let mut face_len = f64::INFINITY;
+    let mut bend_len = f64::INFINITY;
     let mut param_steps = Vec::new();
     let mut breaks = Vec::new();
     for u in edge.uses().filter(|u| meshed(u.face().id())) {
@@ -271,6 +272,20 @@ pub(crate) fn sample_edge_for(
                     len
                 };
                 face_len = face_len.min(along.max(len));
+                // The Sample arm's segments on the face: no longer than the side across its
+                // sharpest bend (the display cap before its stretch along a straight direction
+                // and its floor from the body's size). A sampled edge running round a small
+                // cylinder's axis otherwise leaves two of its segments a sliver whose long side
+                // sags past the chord on the face, and no point inside mends it (PF3519, a
+                // fillet's r5 edge on an r3 corner's cylinder).
+                if grids.is_some_and(|g| sampled(curve, g.edges()))
+                    && let Some(side) = Rules::of(u.face().surface(), spec).and_then(|r| {
+                        let (lo, hi) = crate::curved::v_range(u.face());
+                        r.bend_side([lo, hi])
+                    })
+                {
+                    bend_len = bend_len.min(side);
+                }
                 // A display mesh: the pin's size of the face (`mesher::size::face_size`), so
                 // the edge takes the smaller of its two faces' (the pin's `edge_h`) and the
                 // face's lattice meets its edges at about its own spacing.
@@ -343,6 +358,7 @@ pub(crate) fn sample_edge_for(
         edge_length: spec.edge_length().map(Length::mm),
         slope: 0.0,
         face_len,
+        bend_len,
         param_steps,
         least: if start == end { 3 } else { 2 },
         zone: spec.resolution().zone().mm(),
@@ -755,6 +771,9 @@ struct Need {
     /// merged).
     slope: f64,
     face_len: f64,
+    /// The longest a Sample arm's segment may be ([`bisected`]): the side across its sampled
+    /// faces' sharpest bends ([`Rules::bend_side`]); infinite for none, and on the other arms.
+    bend_len: f64,
     /// The longest parameter steps a NURBS face's `uv` allows, each over its interval
     /// ([`grid::steps`]); none for no NURBS face.
     param_steps: Vec<Step>,
@@ -831,7 +850,10 @@ fn bisected(
         depth: u32,
     }
     let initial: u32 = if need.least >= 3 { 4 } else { 2 };
-    let longest = need.face_len.min(need.edge_length.unwrap_or(f64::INFINITY));
+    let longest = need
+        .face_len
+        .min(need.bend_len)
+        .min(need.edge_length.unwrap_or(f64::INFINITY));
     let t_at = |i: u32| lo + (hi - lo) * f64::from(i) / f64::from(initial);
     let mut stack: Vec<Seg> = Vec::with_capacity(64);
     let mut pb = curve.point(hi);
@@ -1881,6 +1903,7 @@ mod tests {
             edge_length: None,
             slope: 0.0,
             face_len: f64::INFINITY,
+            bend_len: f64::INFINITY,
             param_steps: Vec::new(),
             breaks: Vec::new(),
             least,
@@ -2777,8 +2800,8 @@ mod tests {
     }
 
     /// The Sample arm keeps the spec's angle and the faces' longest side, as the pin's
-    /// `bisect_at` does, and its quarter-turn floor where no angle is asked; a NURBS face's
-    /// crease is still a sample.
+    /// `bisect_at` does, the side across a face's bend, and its quarter-turn floor where no
+    /// angle is asked; a NURBS face's crease is still a sample.
     #[test]
     fn a_sampled_edge_keeps_the_angle_the_length_and_the_breaks() {
         let curve = rational_circle(10.0);
@@ -2807,6 +2830,14 @@ mod tests {
         let s = run(&curve, 0.0, 4.0, &short).unwrap();
         let poly = polyline(&curve, 0.0, 4.0, &s);
         assert!(poly.windows(2).all(|w| w[0].distance(w[1]) <= 1.0 + 1e-9));
+        // The side across a sampled face's bend binds the same way (PF3519's slivers).
+        let bent = Need {
+            bend_len: 0.5,
+            ..sampled_need(100.0, 3)
+        };
+        let s = run(&curve, 0.0, 4.0, &bent).unwrap();
+        let poly = polyline(&curve, 0.0, 4.0, &s);
+        assert!(poly.windows(2).all(|w| w[0].distance(w[1]) <= 0.5 + 1e-9));
         let broken = Need {
             breaks: vec![1.3],
             ..sampled_need(100.0, 3)

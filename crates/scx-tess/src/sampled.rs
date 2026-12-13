@@ -293,16 +293,25 @@ pub(crate) fn side_cap(b: &Bends, spec: &TessSpec, most: f64) -> f64 {
 /// the turning bound `turn` at a radius ([`TessSpec::angle_at`]): `most` where it does not
 /// turn, `most`'s [`MIN_LEN_FRACTION`] (at least the chord) where `k` is not finite (an apex).
 pub(crate) fn cap_at(k: f64, chord: f64, turn: impl Fn(f64) -> Option<f64>, most: f64) -> f64 {
+    bend_side(k, chord, turn).map_or(most, |across| {
+        most.min((ASPECT * across).max(most * MIN_LEN_FRACTION))
+            .max(chord)
+    })
+}
+
+/// [`cap_at`]'s side across the bend: the chord that sags `chord` at the radius `1 / k`, or
+/// turns the angle bound there, before [`ASPECT`] stretches it along a straight direction and
+/// the body's size floors it. `None` where the face does not turn.
+pub(crate) fn bend_side(k: f64, chord: f64, turn: impl Fn(f64) -> Option<f64>) -> Option<f64> {
     if k.is_nan() || k <= 0.0 {
-        return most;
+        return None;
     }
     let r = 1.0 / k;
     let mut across = sqrt(8.0 * r * chord);
     if let Some(a) = turn(r) {
         across = across.min(r * a);
     }
-    most.min((ASPECT * across).max(most * MIN_LEN_FRACTION))
-        .max(chord)
+    Some(across)
 }
 
 /// Whether `surface` is a NURBS surface whose control points lie in one plane, its weights
