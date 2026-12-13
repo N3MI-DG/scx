@@ -109774,6 +109774,43 @@ samples and needs no |Su x Sv| bound, so it does not see the crowding.
 Check lines: sampled: none (no code). retries: none. slow-downs: none (no code). pin-shape:
 none. solidcore bugs: none.
 
+## PF3866 as built (12-13, tess-corner-1): the proved grid reads the angle floor
+
+A cylinder (r 29.786, h 10) less a box 54.8 x 45.6 x 10 centred at z 11, its pocket floor
+rounded r 0.5: the round's eight corner patches (degree 10 x 5 rational, 64 x 64 C0 spans, a
+second-order pole at v = 1 where the normal has no limit) were refused under `Prove` at every
+display chord (no turn bound near the pole), and under `Defer`/`Sample` some chords crossed
+boundary segments. SolidCraft showed a hole through the body.
+
+The pin's `size::Turn::exceeds` divides a facet for its turn only where it sags more than the
+floor (`tolerance.rs`: chord times `DISPLAY_ANGLE_FLOOR`). The proved grid now does the same,
+with no slack on the chord:
+- `Grid::turns` passes a triangle whose bending sag (`Grid::bending`, the sag without the net's
+  gap) is at most the floor; `Grid::side` keeps the angle's side no shorter than the side the
+  floor allows.
+- `Grid::floored`: a box at the subdivision's last depth, or a triangle's own box, with no proved
+  turn rate is held by the chord bound and the floor alone. A choice by geometry made once, not a
+  retry; `None` with no floor (refused as before).
+- `Grid::bound_in`: a folded triangle is held only where it bends under the floor (needles at the
+  pole, thinner than the floor however cut), never on a sampled grid, and never with a corner on
+  a pole (that one is two triangles on one place: it made `Defect(Doubled)` at 0.02125).
+- `Grid::constrain`: the PF3190 crease move skips a point past another crease of the same axis
+  (`Grid::past`; near the pole every crease's foot is the point's place, so it hopped crease to
+  crease and crossed them) and a point a boundary segment joins to a pole's. The crease slits
+  stop where a crease of the other axis crosses them: a sampled grid's cells are thinned, so the
+  crossings were not cell lines (the `Defer` Crossing).
+
+Test: `scx-blend` `tess_corner_patches` (SolidCraft's `display_plan` call, the display ladder's
+three starts and four halvings each under `Defer` and `Sample`, `Prove` at 0.085; every face
+meshed, none lenient, the oracle's closed, sliver and fold checks; under `Prove` only the sliver
+folds at the pole points pass (PF3932), each checked under the floor and within the chord).
+Census: scx-tess tests unchanged.
+
+Prove is slow on these patches (31-42 s at 0.085 for the body): about 4.9k of a patch's 10k
+lattice points lie in v < 1/64, where the patch's u and v directions are about 9 degrees apart
+and the proved bounds divide by that; the floor's boxes are not the cost. PF3891 (P late: the
+proved mesh is rarely used). Retries: none. Slow-downs: `Prove` on these faces (was refused).
+Sampled: none. Pin-shape: none. Solidcore bugs: none.
 ## PF3410 as built (12-13, cone-ruling-1): a rod turned further about a cone ruling touches across the crescent
 
 Row PF3410 (tier S), PF3390's slice 2: PF3390's case (cone r 4 to 1 over 6 about z, a radius-1
