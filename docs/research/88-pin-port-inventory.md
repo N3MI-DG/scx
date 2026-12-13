@@ -109347,3 +109347,44 @@ Check lines: sampled: none. retries: none. slow-downs: see the cost table in the
 (one outline read per across-face candidate on the narrower-hole path; the height filter's
 skip is gone, so lumps above the plane now get their surface compare). pin-shape: none (no
 pin hole). solidcore bugs: none.
+## PF3875 as built (12-13, area-lens-dent-1): a cap's sub-resolution dent is named and recorded under Subtract
+
+The same scene as PF3832 (a pin of radius 0.07 under a 4 x 4 x 1 block's bottom face, its cap tilted
+`t` and its middle `d` into the block). Where the lump past the face is thinner than the resolution
+the cap and the face are one place; the intersection and the union already named and recorded what
+that leaves out. Both subtractions left the lump uncut (block 16.0 against 16 - 5.2e-8 at `t` 1e-4,
+`d` 3e-6) with no warning and no record.
+
+- `scx_boolean::removed::films` (new `Dent`, read beside the films): at a coincident pair whose
+  surfaces cross under the patch (the offset read at the points asked takes both signs) the cells
+  below, between and above are read for the dent's pattern (void between, exactly one side solid),
+  and which operand's surface bounds that solid at each sign. Where the surfaces stay on one side
+  the film is a face moved within the resolution, as before, and nothing is read.
+- `scx_boolean::build` (after the films): for the operand that bounds the exact solid, if every
+  piece of its face lying on the pair is dropped by the build and none kept, and the pair's depth
+  on that side of the crossing is proved under the zone (`guard::pair_depth`, the intersection's
+  own reading), the dropped pieces are named `FeatureRemoved { Closed }` and the result records
+  `Removed { Closed, area, area x zone }`. The body is unchanged. `Removal::Closed`'s doc now
+  covers it (the void the cut would leave is filled); no new kind, so no record-format change.
+- Past the resolution nothing changes: the whole lump is cut (PF3832) and nothing is named.
+
+Results (both orders, S): `t` 1e-4 `d` 2.9e-6, 3e-6, -2e-6; `t` 1.4e-4 `d` 1e-7, 2e-7; `t` 2e-4 `d`
+-5e-6, -4.1e-6, -4e-6 each one `Closed` warning and record, bound 1.3e-7 to 2.0e-7 against a volume
+difference 1.0e-8 to 5.2e-8. `t` 1e-4 `d` 3.005e-6 up, `t` 1.4e-4 `d` 2.1e-7 up, `t` 2e-4 `d`
+-3.9e-6 up: unchanged, nothing named, volumes exact (1e-15). `d` -1e-5 (cap wholly off the face):
+nothing. I and U are unchanged on all of them.
+
+Test: `near_touch_tilt::a_cap_dent_under_the_resolution_is_named_and_recorded_in_both_subtractions`
+(the grid above, both orders, one clean solid, volume within the record's bound, warning and record
+exactly below the resolution).
+
+Cost, instructions:u per op (test profile, debug assertions on both sides, (6 reps - 1) / 5, best of 3,
+one core, server host), main / branch, millions: `d` 2.9e-6 S 11.194 / 11.208 (b-p), 11.211 / 11.227 (p-b);
+3e-6 S 12.602 / 12.617, 12.512 / 12.527; 5e-6 S 14.993 / 15.022, 15.063 / 15.065; `t` 2e-4 `d` -5e-6 S
+10.883 / 10.900, 11.779 / 11.803; I and U within 0.01% on all. The pin (PF3832 section, release probe,
+same scene): `d` 2.9e-6 S 72 M block first, 493 M refused (1001) pin first. No case refuses on either side.
+Census (booleans_corpus_progress, pin_tests_booleans_progress, rig_corpus_progress, blessed on the
+branch): no count file changes.
+- retries: none. slow-downs: none (+0.1% to +0.3% on S where a pair is read, from one more foot per
+  asked point of a coincident pair whose cells read a dent). sampled: none. pin-shape: none.
+  solidcore bugs: none new (the pin leaves the lump uncut too, and says nothing).

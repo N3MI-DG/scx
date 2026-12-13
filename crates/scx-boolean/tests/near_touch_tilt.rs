@@ -405,6 +405,76 @@ fn removals<I>(d: &Done<I>) -> (Vec<Removal>, Vec<Removal>) {
     (named, d.body.removed().iter().map(|r| r.how).collect())
 }
 
+/// PF3875 (the 12-12 sub-resolution rule): a cap's lump past the face, thinner than the
+/// resolution, is gone from the subtractions too, named and recorded as the intersection and the
+/// union record theirs. The block less the pin and the pin less the block both leave the lump
+/// uncut (the build reads the cap and the face as one place there), a void the result fills
+/// ([`Removal::Closed`]): the warning and the record's bound cover the exact volume's
+/// difference. Past the resolution (the lump's top at or over 1e-5: `t` 1e-4 from `d` 3.01e-6,
+/// 1.4e-4 from 2.1e-7, 2e-4 from -3.9e-6) the whole lump is cut and nothing is named. Where
+/// the cap stands wholly off the face (`d` -1e-5 at 1e-4) there is no lump to name.
+#[test]
+fn a_cap_dent_under_the_resolution_is_named_and_recorded_in_both_subtractions() {
+    let pin_volume = PI * R * R * H;
+    // (t, d): the lump's top 1e-5 or less past the face, then more.
+    let gone = [
+        (1e-4, 2.9e-6),
+        (1e-4, 3e-6),
+        (1e-4, -2e-6),
+        (1.4e-4, 1e-7),
+        (1.4e-4, 2e-7),
+        (2e-4, -5e-6),
+        (2e-4, -4.1e-6),
+        (2e-4, -4e-6),
+    ];
+    let built = [
+        (1e-4, 3.01e-6),
+        (1e-4, 3.1e-6),
+        (1e-4, 5e-6),
+        (1.4e-4, 2.1e-7),
+        (1.4e-4, 1e-6),
+        (2e-4, -3.9e-6),
+        (2e-4, 0.0),
+    ];
+    for (t, d) in gone.into_iter().chain(built) {
+        let lump = cap_lump(d, t);
+        let is_gone = gone.contains(&(t, d));
+        let (a, b) = (block(), pin_at(d, t));
+        for (x, y, order, whole) in [
+            (&a, &b, "block less pin", 16.0),
+            (&b, &a, "pin less block", pin_volume),
+        ] {
+            let what = format!("t {t:e} d {d:e} {order}");
+            let s = built_done(x, y, BooleanOp::Subtract, &what);
+            let v = volume(&s.body);
+            let want = whole - lump;
+            if is_gone {
+                // the lump stays uncut: the volume is the whole's, the record covers the lump
+                let (named, recorded) = removals(&s);
+                assert!(
+                    !named.is_empty() && named.iter().all(|&h| h == Removal::Closed),
+                    "{what}: {named:?}"
+                );
+                assert_eq!(recorded, [Removal::Closed], "{what}");
+                assert!((v - whole).abs() <= 1e-9, "{what}: {v} against {whole}");
+                crate::x::removal_recorded(&s, (v - want).abs(), &what);
+            } else {
+                assert_eq!(removals(&s), (vec![], vec![]), "{what}");
+                assert!(
+                    (v - want).abs() <= 1e-7 * lump,
+                    "{what}: {v} against {want}"
+                );
+            }
+        }
+    }
+    // the cap wholly off the face: no lump, nothing to name
+    let (a, b) = (block(), pin_at(-1e-5, 1e-4));
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let s = built_done(x, y, BooleanOp::Subtract, "cap off the face");
+        assert_eq!(removals(&s), (vec![], vec![]));
+    }
+}
+
 /// PF3832 (the 12-10 sub-resolution ruling (e): geometry at or past the resolution stays):
 /// a cap whose rim stands past the resolution, from just past it (`d` +3.01e-6: 1.001e-5 at
 /// its highest; +3.1e-6: 1.01e-5) on, intersects to the whole closed-form lump, nothing left

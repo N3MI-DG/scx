@@ -772,7 +772,7 @@ fn net_line_depth(
 /// solid is there only: its depth is the larger of `b`'s heights over `a`'s plane toward
 /// `side` (and of `a`'s under `b`'s), not the largest height either way (PF3261/PF3262: a cap
 /// within the zone on its solid side, parting past it on the other).
-fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<Vec3>) -> f64 {
+pub(crate) fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<Vec3>) -> f64 {
     let (Some(face_a), Some(face_b)) = (ops.a.face(fa), ops.b.face(fb)) else {
         return f64::INFINITY;
     };
