@@ -274,9 +274,20 @@
 //! far end up to the first piece not proved; then the same at half the strip's width beside
 //! the side, from where the wider box stopped, and so on, since the face's other edge comes in
 //! toward the side near the vertex and only a narrower piece there is outside the face. Each
-//! such piece holds no point of
-//! the face, so no common point is lost; the rest of the strip is asked as before. Decided from
-//! the bands and the face's trims before any ask, never after a refusal.
+//! such piece holds no point of the face, so no common point is lost; the rest of the strip is
+//! asked as before. Decided from the bands and the face's trims before any ask, never after a
+//! refusal. The rest of each ask is cut across the band's side (`corner::less_along`), not
+//! along it: the boxes stand on the side and narrow toward the vertex, and slabs along the
+//! side would leave asks no wider than the narrowest box beside the joint, whose image lies
+//! within the coincidence of the other face over the whole ask. The intersector answers such
+//! an ask as a shared region with width, the pair is then read as one surface ("Coincident
+//! surfaces"), and the other face's boundary edge past the vertex scored against this face's
+//! `sd` (the plate's edge under a root round that ends flush with a boss's cap) is a false
+//! crossing. Nor does a narrower box go on from the wider by pieces shorter than half the
+//! first width's finest (`band::Strip::outside_past`): where the face's edge runs straight
+//! across the strip (a fillet's end at its cap) each width would creep up on the vertex by
+//! ever smaller steps, and the asks between the boxes would be slivers far under the
+//! resolution, where the intersector refuses.
 //!
 //! **Blend faces** (PF1501). The general intersector has no enclosure of a procedural
 //! surface and refuses one before any work. A blend's procedural surface is exactly its
@@ -1860,12 +1871,14 @@ fn pair<'b>(
             .map(|(f, bx, k)| past_joint_ends(body, &bands, &slow_edges, f, bx, k));
         if outside.iter().any(|o| !o.is_empty()) {
             let [out_a, out_b] = &outside;
-            let less = |bx: Extent2d, out: &[Extent2d]| {
-                if out.is_empty() {
-                    vec![bx]
-                } else {
-                    corner::less_all(bx, out)
-                }
+            // Each band's boxes cut the rest across the band's side (`corner::less_along`).
+            let less = |bx: Extent2d, out: &[(usize, Vec<Extent2d>)]| {
+                out.iter().fold(vec![bx], |parts, (axis, boxes)| {
+                    parts
+                        .into_iter()
+                        .flat_map(|p| corner::less_along(p, boxes, *axis))
+                        .collect()
+                })
             };
             asked = asked
                 .iter()
@@ -2307,7 +2320,7 @@ fn pole_runs(
 /// that are proved outside the face (module doc, "Past a joint's end", row `PF3438`): for each
 /// band in `bands` along an edge in `slow`, its strip past its stretch toward each end vertex
 /// of the edge, as far as [`band::Strip::outside_past`] proves it outside: its nested boxes,
-/// each once. Empty where none.
+/// each once, with the coordinate the band runs along. One entry per band that has any.
 fn past_joint_ends(
     body: &Brep,
     bands: &[(EdgeId, [band::Strip; 2])],
@@ -2315,23 +2328,30 @@ fn past_joint_ends(
     f: Face<'_>,
     bx: Extent2d,
     k: usize,
-) -> Vec<Extent2d> {
+) -> Vec<(usize, Vec<Extent2d>)> {
     let mut sides = f.cell_sides();
     let mut out = Vec::new();
     for (e, strips) in bands.iter().filter(|(e, _)| slow.contains(e)) {
         let (Some(edge), Some(strip)) = (body.edge(*e), strips.get(k)) else {
             continue;
         };
+        let Some(axis) = strip.along_side() else {
+            continue;
+        };
+        let mut boxes: Vec<Extent2d> = Vec::new();
         for v in [edge.start().id(), edge.end().id()] {
             let Some(at) = corner::foot(f, v) else {
                 continue;
             };
             // Both ends may name the one strip past the stretch: taken once.
             for o in strip.outside_past(bx, at, &mut sides) {
-                if !out.contains(&o) {
-                    out.push(o);
+                if !boxes.contains(&o) {
+                    boxes.push(o);
                 }
             }
+        }
+        if !boxes.is_empty() {
+            out.push((axis, boxes));
         }
     }
     out

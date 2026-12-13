@@ -448,8 +448,8 @@ const CAPPED_LEVELS: u32 = 16;
 /// How many times [`Strip::outside_past`] halves a band's strip past its stretch, along the
 /// side and across it (row `PF3438`). A method constant, not a tolerance: every piece taken is
 /// proved outside the face by its own cell test, so it widens no bound; it only sets how near
-/// the edge's end vertex the boxes taken can reach (the finest piece a 64th of the strip each
-/// way). The rest of the strip is asked as before.
+/// the edge's end vertex the boxes taken can reach (the finest piece a 64th of the strip
+/// across, and a 128th of it along the side). The rest of the strip is asked as before.
 const PAST_HALVINGS: u32 = 6;
 
 /// A cut of the edge's parameter into pieces: `n` equal ones, except that at each end the
@@ -754,6 +754,14 @@ impl Strip {
             .min_by(|p, q| off(p).total_cmp(&off(q)))
     }
 
+    /// The coordinate a side band runs along (0 for `u`); `None` for a tube.
+    pub(super) fn along_side(&self) -> Option<usize> {
+        match self {
+            Self::Side(band, _) => Some(1 - band.across),
+            Self::Tube(..) => None,
+        }
+    }
+
     /// The parts of a side band's strip of `bx` past its stretch toward the uv point `at`
     /// ([`Strip::run_toward`]) that `sides` proves outside its face (`cross` module doc, "Past a
     /// joint's end", row `PF3438`), as boxes from the strip's far end toward `at`, nested and
@@ -809,6 +817,12 @@ impl Strip {
         } else {
             (lo, hi)
         };
+        // No piece along the side is cut shorter than half the first width's finest: each
+        // narrower width goes on from where the wider stopped, and halving what is left there
+        // anew would creep up on `at` by ever smaller steps where the face's edge runs straight
+        // across the strip (the end of a fillet at its cap), leaving the asks slivers between
+        // the boxes far under the resolution, which the intersector cannot resolve.
+        let finest = (near - far).abs() / f64::from(1_u32 << (PAST_HALVINGS + 1));
         let mut out = Vec::new();
         let mut reached = far;
         let mut width = c_hi - c_lo;
@@ -821,7 +835,9 @@ impl Strip {
                 };
                 match sides.side_of(cell) {
                     Some(UvSide::Outside) => reached = n,
-                    Some(UvSide::Near) | None if depth < PAST_HALVINGS => {
+                    Some(UvSide::Near) | None
+                        if depth < PAST_HALVINGS && 0.5 * (n - f).abs() >= finest =>
+                    {
                         let m = 0.5 * (f + n);
                         // the near half after the far one: the stack takes the far half first
                         stack.push((m, n, depth + 1));
