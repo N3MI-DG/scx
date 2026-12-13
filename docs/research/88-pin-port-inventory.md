@@ -105963,3 +105963,68 @@ and left unblessed (the count files are Prove's): `cov-junction-boss-tilt-20-roo
 Tests: `slant_rim::a_round_is_traced_by_samples_under_sample_only` (the site's twin): under
 Prove and Defer nothing is decided, under Sample the round's edges owe `SampledTrace`; each
 body has the Prove body's faces and counts, passes the import check, areas within tolerance.
+
+## step-import-3 slice 1 as built (12-13): PF3207, PF3208, PF3209, PF3210, PF3779 (SolidCraft B20 STEP import)
+
+- **PF3209** (`products.rs`): a product whose shapes are only reached through `MAPPED_ITEM`s
+  of another root is a template, not a root (SolidCraft `kernel-solidcore` step_in
+  `mapped_template_products` + `mapped_shapes`, its closure budget `MAX_CLOSURE_WORK = 1 << 16`
+  ported as `TEMPLATE_WORK`). `Walk::templates` runs only with two or more roots and no
+  `NEXT_ASSEMBLY_USAGE_OCCURRENCE`; a singular placement (`Affine::inverse` none, the pin's
+  "regular") places no shape. Past the budget nothing is a template (the pin's answer too).
+- **PF3207** (`assemble/pieces.rs`): a sheet's plan shell whose faces fall into pieces with no
+  shared vertex is one shell per piece (solids keep the touching test). The perf comment
+  now names sheets: every solid and sheet shell built pays the union-find pass.
+  `a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps` changed its as-written half on
+  purpose: the six faces sharing no edge were refused (`Unfinished`); they are now six
+  one-face sheets. What it proved (close gaps sews them into one sheet) is unchanged.
+- **PF3779** (`assemble/seam/slit.rs::seam_slits`, called from `seam_face`): on a closed
+  surface, a slit loop whose two turn vertices are vertices of two other loops (the seam
+  written as its own out-and-back loop between a cylinder's rims) is spliced into them as
+  one seamed loop. A slit touching no other loop stays as PF3202 has it. The pin's narrower
+  rule drops such a slit and on a sphere with a cap hole builds the cap side: docs/12
+  `sphere-seam-loop-read-as-slit` (pin 52 pi/3 = 54.4543, truth 448 pi/3 = 469.1445).
+- **PF3208** (`assemble.rs::Assembler::on_rims`, from `add_face`): the pin's
+  `Assembly::add_face` rule, a sphere face of two bounds whose edges are all circles about the
+  first rim's axis (`form::on_frame`'s test: centre within the allowance of the axis, normal
+  within 1e-9) is placed on that rim's axes, so no pole sits on a rim. Two deviations: both
+  bounds must be edge loops (a `VERTEX_LOOP` stands on a pole of the file's placement, and
+  moving the poles strands it: `sc_b17` ball with holes), and a sphere already on the axis is
+  left as it is (the pin re-places it on the rim's x, same poles).
+- **PF3210** (`scx-surface procedural.rs::joined_poles`, from `build`): the cause was the
+  writer's side, not the reader's. A revolution's net turned the generator's end control
+  point to every row in f64; an end on the axis only to within rounding gave copies spread by
+  2e-11 at 2e5 mm, so the written B_SPLINE_SURFACE had a side that is nearly but not one point,
+  and the read-back carried `NearlySingular`. Each pole column now takes its first row's
+  point where every copy is within the pole's own test (`Revolution::poles`,
+  `1e-9 (1 + |d|)`); the net's certified bound against the exact net holds the move.
+
+Tests: un-ignored `periodic_knot_tube_faces_import_and_mesh` and
+`periodic_knot_tubes_in_one_open_shell_read_and_mesh` (PF3207),
+`mapped_template_product_adds_no_standalone_cube` (PF3209),
+`spherical_band_with_a_placement_pole_on_its_inner_rim_stays_closed` (PF3208, 38 pi/3, area
+35 pi), `tiny_ellipsoid_far_from_origin_reads_back_without_findings` (PF3210). Added
+`cylinder_seam_written_as_its_own_loop_is_the_seam` (250 pi, pin 785.398) and
+`sphere_with_a_cap_hole_and_a_pole_to_pole_seam_loop_keeps_the_ball_side` (448 pi/3).
+Census: scx-step, scx-p21, scx-iges, scx-cadir and scx-surface all pass; difftest step_replay,
+p21, seam, sheet and cadir pass with the count files unchanged (built->refused 0,
+clean->unclean 0).
+
+Ledger: `solidcore_step::assembly::Assembly::add_face` note (PF3208 -> `Assembler::on_rims`).
+The PF3209 functions are SolidCraft's (`kernel-solidcore`), not in the ledger.
+
+Cost (instructions:u, one build host, one pinned core, best of 3, test profile, the whole test
+process; main 5b1e6facfd with this branch's test file vs branch; pin = SolidCraft
+`step_import` + `measure`, release, less a 0.7M load-only run):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| mapped template product | 11.33M (extra root) | 9.26M | not run (text built in the test) |
+| solid mapped 3 times in a part | 9.36M | 10.10M (+7.9%, the template walk) | not run |
+| knot tube faces (one shell per face) | 35.39M | 38.21M (+8.0%, sheet pieces pass) | not run |
+| knot tubes in one open shell | 9.81M refused | 34.84M built | not run |
+| spherical band, pole on rim | 436.5M refused | 110.9M built | 281.6M |
+| cylinder seam as its own loop | 6.50M refused | 77.07M built | 213.6M |
+| sphere cap hole + seam loop | 1018.2M | 1022.7M (+0.4%) | 546.7M (cap side, wrong) |
+| tiny spheroid round trip | 4190.7M | 4207.8M (+0.4%) | not run |
+| spheroid read back, no findings | 1620.5M (finding) | 1638.4M (+1.1%, pole join) | not run |

@@ -154,7 +154,9 @@ impl Assembler<'_> {
                 .chain(back)
                 .chain(l0.iter().skip(i0).copied())
                 .collect();
-            let Some(f) = self.faces.get_mut(fi) else { return };
+            let Some(f) = self.faces.get_mut(fi) else {
+                return;
+            };
             // The merged loop takes the earlier place (the outer bound first, as given).
             if let Some(l) = f.loops.get_mut(k0.min(k1)) {
                 *l = merged;

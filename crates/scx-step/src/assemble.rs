@@ -995,7 +995,7 @@ impl<'a> Assembler<'a> {
         let Surface::Sphere(sphere) = surface else {
             return None;
         };
-        let circle = |e: EdgeId| match self.draft.edge(e).and_then(|x| x.shape()) {
+        let circle = |e: EdgeId| match self.draft.edge(e).and_then(scx_brep::Edge::shape) {
             Some(EdgeShape::Curve {
                 curve: Curve::Circle(c),
                 ..

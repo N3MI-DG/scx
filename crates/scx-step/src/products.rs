@@ -235,6 +235,9 @@ pub(crate) fn tree(ps: &ProductStructure, lengths: &Lengths) -> Result<ProductTr
         read_in,
     };
     // A template product is the shape the others' mapped items copy, not a part of its own.
+    // perf: a file of two or more roots and no assembly usage pays a walk of each root's
+    // mapped items (bounded by TEMPLATE_WORK); +0.74M instructions (+7.9% of the test) on a
+    // solid mapped three times in a part (PF3209).
     let templates = walk.templates();
     let nodes: Vec<_> = nodes
         .into_iter()
@@ -368,7 +371,8 @@ impl Walk<'_> {
             }
             products.push((d, shapes));
         }
-        let Some(sources) = self.mapped_shapes(products.iter().flat_map(|p| p.1.iter().copied()), &mut work)
+        let Some(sources) =
+            self.mapped_shapes(products.iter().flat_map(|p| p.1.iter().copied()), &mut work)
         else {
             return BTreeSet::new();
         };
@@ -378,7 +382,8 @@ impl Walk<'_> {
         if templates.is_empty() || kept.is_empty() {
             return BTreeSet::new();
         }
-        let Some(placed) = self.mapped_shapes(kept.iter().flat_map(|p| p.1.iter().copied()), &mut work)
+        let Some(placed) =
+            self.mapped_shapes(kept.iter().flat_map(|p| p.1.iter().copied()), &mut work)
         else {
             return BTreeSet::new();
         };

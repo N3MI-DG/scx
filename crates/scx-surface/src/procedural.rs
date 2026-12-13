@@ -1818,7 +1818,11 @@ fn joined_poles(r: &Revolution, f: &mut NetData<f64>) {
             continue;
         };
         let reach = 1e-9 * (1.0 + (first - r.origin).length());
-        let rows = || f.pts.chunks(cols.max(1)).filter_map(|row| col.and_then(|c| row.get(c)));
+        let rows = || {
+            f.pts
+                .chunks(cols.max(1))
+                .filter_map(|row| col.and_then(|c| row.get(c)))
+        };
         if rows().all(|p| (*p - first).length() <= reach) {
             for row in f.pts.chunks_mut(cols.max(1)) {
                 if let Some(p) = col.and_then(|c| row.get_mut(c)) {
