@@ -100793,9 +100793,12 @@ pin-shape: none. solidcore bugs: none.
 `x = 30` top edge rounded r and the drill's top rim 0.05, were refused `BandsCross` erratically: r 0.9 at x = 29 refused
 where r 1 built, r 1 at x = 28.9 refused where r 1.1 built.
 
-**Cause.** The round's rail on the top face is the line `x = 30 - r`. Where it runs through the drill (r 0.95 and 1 at 29,
-r 1.1 at 28.9) it leaves its face, the plan gets `Overflow::Leaves` and the crease trim (`crease::crease`, the body less
-both rounds' regions, the two single rounds' intersection, ruling PF2689) builds the pair. Where it only crosses the
+**Cause.** The round's rail on the top face is the line `x = 30 - r`. Where it runs through the drill (r 0.95 and 1 at 29)
+it leaves its face, the plan gets `Overflow::Leaves` and the crease trim (`crease::crease`, the body less both rounds'
+regions, the two single rounds' intersection, ruling PF2689) builds the pair. r 1.1 at 28.9 is not taken that way: its
+plan rolls, and the insert builds it with the rolled plan: the crossing the first pre-search found lies on a face the
+roll removes, which the insert's own meetings do not read (fix round, below: with that face left out it is no longer
+found and the case costs exactly main's). Where it only crosses the
 rim's rail, or is tangent to the drill (r 0.9 at 29, rail x = 29.1; r 1 at 28.9, rail x = 29), nothing overflows, the
 insert runs, and `touch::meetings` (the pin's `refuse_overlapping_bands`) refuses the crossing: `BandsCross`.
 
@@ -100810,8 +100813,8 @@ searches the rails' meetings before the insert (`insert::crossing_meetings`, the
 past-ends closure as `touch_knots`). A crossing of two chains' rails on a face they share, short of free ends of both
 edges, hands the plan to the crease trim as `Overflow::Crosses { chain, other, face, at }`. Otherwise the result is kept
 on the `Insert` (`met`) and `touch_knots` takes it, so no search is made twice. Where the trim does not build (a Boolean
-it needs unsupported: two hole rims' tori, `bands_cross.rs`), the insert goes on with the same meetings and refuses
-`BandsCross` as on main. Plans outside that shape are unchanged.
+it needs unsupported: two hole rims' tori, `bands_cross.rs`), the crossing is refused `BandsCross` at the fork (fix
+round below). Plans outside that shape are unchanged.
 
 **Results.** Truth: `both_rounds_volume` (the pin's #18563 closed form for the round, less the drill where the round
 has not taken it, less the rim's spandrel by Pappus, plus what both take, by polar midpoint quadrature). Full clean in
@@ -100853,8 +100856,8 @@ volume and validity check):
 | 29, 1.1, er / re | 322M / 316M (BandsCross) | 1377M (BandsCross) / 2877M (builds) | not measured |
 | 29, 0.85, er / re | 229M / 225M (BandsCross) | 500M / 491M (builds) | not measured |
 
-One slow-down: r 1.1 at 28.9 built on main by the insert with the rolled plan (the rail through the drill) and is
-now taken by the crease trim, which finds the crossing first: +49% (er) and +69% (re), same volume to 1e-11. Skipping
+(Superseded by the fix round below.) One slow-down: r 1.1 at 28.9 built on main by the insert with the rolled plan
+(the rail through the drill) and is now taken by the crease trim, which finds the crossing first: +49% (er) and +69% (re), same volume to 1e-11. Skipping
 the search when the plan rolls kept that case at main's cost but sent r 0.9 er to a refused first pass and a second
 (2087M): not kept. Filed as an SD row (number from the coordinator). r 1.1 at 29 edge first pays the failed trim
 (1377M against main's 322M) before the same refusal. The new builds cost what the crease trim costs, about the pin's
@@ -100867,3 +100870,55 @@ round alone or less.
 
 retries: none (the route is chosen before the insert). slow-downs: see costs. sampled: none. pin-shape: none.
 solidcore bugs: `crossing-bands-refused-ridge-valid` (existing entry; the pin refuses these pairs `NoRoom`).
+
+### PF3120 fix round (12-13, round-pair-2): the insert's own supports, the refusal at the fork
+
+Review rp-review-1 (FIX F1-F4).
+
+**F1, the pre-search sees what the insert sees.** `crossing_meetings` read every support from the input body, while
+`touch_knots` reads them from the draft after `OverflowPlan::clear` has removed each face a roll with no open end rolled
+off (`touch::judge` skips a crossing on a support with no surface). On a rolled plan the pre-search could therefore find
+a crossing the insert never sees: r 1.1 at 28.9 went to the trim (+49-69%), and where the trim refused, the reused
+crossing would have refused `BandsCross` a plan main built. `crossing_meetings` now takes the plan's rolls and gives
+`touch::meetings` no surface for the faces `clear` removes (`OverflowPlan::removes_face`, the same `Roll::removes_off`
+test `clear` now uses), so the two searches read the same supports and answer alike (no other draft edit before
+`touch_knots` changes a surface: `drop_short_seams` and the slivers only take edges out of loops, `whole_spokes` writes
+no face). r 1.1 at 28.9 is back on main's route at main's cost in both orders (1423M / 1134M, equal to main on the same
+host), so PF3682/SD426's case is closed. No rolled plan whose trim refuses and that main built could be made from these
+parts; the equivalence above is the guard.
+
+**F2, the refusal at the fork.** A trim that does not build (other than `Stopped`/`Exhausted`, passed on) now returns
+the crossing's refusal directly, `insert::bands_cross`, the `BandsCross` (with `near_ends`) that `touch_knots` builds
+from the same crossing, now one shared function. The insert is not entered; `bands_fit` and `crossing_in_turns` read the
+refusal as before. A step between the fork and `touch_knots` that refused first on main (a run-out check, a roll's
+clear) would now be named `BandsCross` instead; none of the census cases does.
+
+**F3, costs** (op-only instructions:u, best of 3, one call per process, the run that blends minus the run that only
+builds the part; scx release with debug assertions off, main and branch on one host; the pin's probe release
+ba1011fe0d, its count includes the probe's volume and validity check):
+
+| case, order | main | branch | pin |
+|---|---|---|---|
+| bands_past_end r 1.1 at 28.9, er / re | 1423M / 1134M (builds) | 1423M / 1134M (builds) | 565M (NoRoom) |
+| r 1.1 at 29, er | 334M (BandsCross) | 819M (BandsCross: the trim's cap refuses first) | 588M (NoRoom) |
+| r 1.1 at 29, re | 328M (BandsCross) | 2152M (builds) | 588M (NoRoom) |
+| r 0.9 at 29, er / re | 333M / 329M (BandsCross) | 1371M / 1339M (builds) | 874M (NoRoom) |
+| r 1 at 28.9, er / re | 332M / 326M (BandsCross) | 1386M / 1353M (builds) | 563M (NoRoom) |
+| r 0.9 at (29, 14.5), er / re | 333M / 328M (BandsCross) | 1356M / 1324M (builds) | 496M (NoRoom) |
+| bands_cross two hole rims r 2, 9.5 apart | 347M (TooLarge 1.75) | 3347M (TooLarge 1.75) | 8332M (TooLarge, BandsOverlap) |
+| the same, 9.99 apart | 349M (TooLarge 1.995) | 4406M (TooLarge 1.995) | 380M (NoRoom) |
+
+Refused cases over main, declared with a `// perf:` comment at the fork: r 1.1 at 29 edge first 2.45x (the trim's cap
+refuses), the tori 9.6x and 12.6x (the trim's Boolean refuses `SsiPair Torus x Torus Unresolved`). No exact early test
+was found in a short try: the cap and the Boolean are what decide. For the SD row (PF3682/SD426 retargeted, or a new
+one, the coordinator's call).
+
+**F4.** The Cause paragraph above no longer says r 1.1 at 28.9 reached the trim through `Overflow::Leaves`.
+
+**Test** (`bands_past_end.rs`): `a_rim_whose_rail_crosses_a_rounds_rail_near_its_edges_free_end_builds_both_rounds`,
+the drill at (29, 14.5) inside the edge's run, the crossing's feet within its distance of the edge's free end (near,
+not past; the rim has none): built Full clean in both orders at `both_rounds_volume`. None removed.
+
+retries: none (the trim's failure is a decided refusal at the fork, not a fallback to the insert). slow-downs: the
+refused cases in the table. sampled: none. pin-shape: none. solidcore bugs: `crossing-bands-refused-ridge-valid`
+(existing entry).

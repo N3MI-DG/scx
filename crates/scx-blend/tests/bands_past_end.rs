@@ -308,3 +308,27 @@ fn a_rim_first_with_a_round_tangent_to_its_drill_builds_at_both_rounds_volume() 
     let v = vol(&got);
     assert!((v - truth).abs() <= 1e-11 * truth, "{v} against {truth}");
 }
+
+/// Row `PF3120`: a crossing near a free end of only one of the two edges. The drill at
+/// `(29, 14.5)` lies inside the `x = 30` edge's run (it ends at `y` about 14.893), so the feet
+/// of the rails' crossings (`y` 14.35 and 14.65 on the rail `x = 29.1` of `r 0.9`) are on the
+/// edge, within the crossing's distance of its free end: near it, not past it (the pin's
+/// `near_free_end`, #19967). The rim is closed and has no end, so the crossing is neither
+/// past nor near free ends of both edges (`crossing_in_turns`'s case) and the pair is
+/// crease-trimmed: Full clean in either order, at [`both_rounds_volume`] (the drill and the
+/// rim lie where the round is a plain cylinder, so the figure does not depend on `y`).
+#[test]
+fn a_rim_whose_rail_crosses_a_rounds_rail_near_its_edges_free_end_builds_both_rounds() {
+    let truth = both_rounds_volume(29.0, 0.9);
+    let part = drilled(29.0, 14.5, 0.1);
+    let edge = edge_at(&part, [30.0, -10.0, 25.0]);
+    let rim = edge_at(&part, [29.0, 14.6, 25.0]);
+    for (edges, sizes) in [([edge, rim], [0.9, 0.05]), ([rim, edge], [0.05, 0.9])] {
+        let got = round(&edges, &sizes, &part).unwrap_or_else(|e| panic!("{edges:?}: {e:?}"));
+        let full = with_cx(|cx| scx_check::check(&got, cx, Scope::Full).unwrap());
+        assert!(full.is_clean(), "{full:?}");
+        assert_eq!(full.class, Class::Solid);
+        let v = vol(&got);
+        assert!((v - truth).abs() <= 1e-11 * truth, "{v} against {truth}");
+    }
+}

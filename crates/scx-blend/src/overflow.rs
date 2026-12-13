@@ -461,6 +461,12 @@ impl Cleared {
 }
 
 impl Roll {
+    /// Whether [`OverflowPlan::clear`] removes the face rolled off: it keeps it where an end
+    /// is open (row `PF1871`).
+    fn removes_off(&self) -> bool {
+        self.open.iter().all(Option::is_none)
+    }
+
     /// The chain's index in [`Plan::chains`].
     #[must_use]
     pub const fn chain(&self) -> usize {
@@ -620,6 +626,13 @@ impl OverflowPlan {
             })
     }
 
+    /// Whether [`OverflowPlan::clear`] removes `face` from the draft: the face a roll with no
+    /// open end rolled off (row `PF1871`'s open ends keep theirs, as do slivers', row
+    /// `PF1495`).
+    pub(crate) fn removes_face(&self, face: FaceId) -> bool {
+        self.rolls.iter().any(|r| r.off == face && r.removes_off())
+    }
+
     /// Whether a roll removes `edge` with the face it rolled off.
     pub(crate) fn removes(&self, edge: EdgeId) -> bool {
         self.rolls
@@ -667,7 +680,11 @@ impl OverflowPlan {
                 .ok_or(InsertError::Loop { face: s.off })?;
         }
         for r in &self.rolls {
-            if r.open.iter().any(Option::is_some) {
+            if r.removes_off() {
+                draft
+                    .remove_face(r.off)
+                    .ok_or(InsertError::Loop { face: r.off })?;
+            } else {
                 let consumed = open_cut(draft, r, &mut cleared)?;
                 let gone: Vec<EdgeId> = [r.edge, consumed]
                     .into_iter()
@@ -685,10 +702,6 @@ impl OverflowPlan {
                 if !joined {
                     return Err(InsertError::Loop { face: r.off });
                 }
-            } else {
-                draft
-                    .remove_face(r.off)
-                    .ok_or(InsertError::Loop { face: r.off })?;
             }
             for &(g, s) in &r.ends {
                 draft

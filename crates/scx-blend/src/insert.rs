@@ -3069,19 +3069,21 @@ fn carried(ask: &BlendAsk, before: &Changes, at: &Brep) -> Vec<BlendAsk> {
 /// keeps between the crossings, and the body less both rounds' regions is the joint request
 /// (the intersection of the two single rounds, ruling `PF2689`, the selection-intent rule).
 /// The pin refuses such pairs (`NoRoom`, its `refuse_overlapping_bands`). Where the trim does
-/// not build (a Boolean it needs unsupported, as for two hole rims' tori), the insert goes on
-/// and refuses the crossing (`BandsCross`) as before the row: a route decided from the rails
-/// before any face is written, whose refusal falls back to the one the plan had. `None` for any other plan: the insert searches the meetings
-/// itself ([`Insert::touch_knots`]), as before.
+/// not build (a Boolean it needs unsupported, as for two hole rims' tori), the caller refuses
+/// the crossing ([`bands_cross`]), as the insert did before the row. `None` for any other
+/// plan: the insert searches the meetings itself ([`Insert::touch_knots`]), as before.
 ///
-/// The supports are read from `body`: no face is written before the meetings, in the insert
-/// or here. The search's errors are returned inside, for the insert to answer as before.
+/// The search is the insert's own: it sees the supports [`Insert::touch_knots`] sees, `body`'s
+/// faces less those `rolls` removes before the rails are written ([`OverflowPlan::clear`]);
+/// a rail on a face rolled away crosses nothing there. The search's other answers are
+/// returned inside, for the insert to answer as before.
 #[allow(clippy::too_many_arguments)]
 fn crossing_meetings(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
     routes: &[(VertexId, CornerRoute)],
+    rolls: &OverflowPlan,
     all: &[Vec<BlendFace>],
     reach: f64,
     budget: &mut Budget,
@@ -3116,10 +3118,50 @@ fn crossing_meetings(
         }
         _ => false,
     };
-    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    let surface = |f: FaceId| {
+        if rolls.removes_face(f) {
+            None
+        } else {
+            body.face(f).map(scx_brep::Face::surface)
+        }
+    };
     Some(crate::touch::meetings(
         all, surface, past_ends, reach, budget, cx.stop,
     ))
+}
+
+/// The refusal of two rounds' rails crossing at `x` ([`TouchError::Cross`]), short of free
+/// ends of both edges: [`InsertError::BandsCross`] of the two edges, noting the pair in
+/// `near_ends` where the crossing is near free ends of both (#19967: each edge's foot of it
+/// near a free end of the edge, or past one). [`InsertError::Full`] where `x` names no faces
+/// of `all`.
+fn bands_cross(
+    body: &Brep,
+    all: &[Vec<BlendFace>],
+    x: &crate::touch::Cross,
+    reach: f64,
+) -> InsertError {
+    let edge = |(chain, face): (usize, usize)| {
+        all.get(chain)
+            .and_then(|got| got.get(face))
+            .map(BlendFace::edge)
+    };
+    let [Some(a), Some(b)] = x.faces.map(edge) else {
+        return InsertError::Full;
+    };
+    let blended: Vec<EdgeId> = all.iter().flatten().map(BlendFace::edge).collect();
+    let near = a != b
+        && [a, b].into_iter().all(|e| {
+            past_free_end(body, e, &blended, x.point, reach)
+                || near_free_end(body, e, &blended, x.point, reach)
+        });
+    InsertError::BandsCross {
+        edges: [a, b],
+        face: x.support,
+        at: x.point,
+        past_ends: Vec::new(),
+        near_ends: if near { vec![[a, b]] } else { Vec::new() },
+    }
 }
 
 /// Whether `p`'s foot on `edge` of `body` is an end of the edge that no other edge of
@@ -7984,11 +8026,16 @@ fn once_routed(
         return Ok(Pass::Overflows(o));
     }
     // two rounds whose rails cross on a support they share (row PF3120): the crease trim's,
-    // decided here from the rails before anything is written; where the trim does not build
-    // (a Boolean it needs unsupported), the insert goes on to its band refusal
-    // (`BandsCross`), as before the row. The meetings found are the insert's own, not
-    // searched twice
-    let met = crossing_meetings(body, plan, asks, routes, &all, reach, budget, cx);
+    // decided here from the rails before anything is written. Where the trim does not build
+    // (a Boolean it needs unsupported), the crossing is refused here (`BandsCross`, as the
+    // insert refuses it, `touch_knots`) and the insert is not entered; the callers' band
+    // checks (`bands_fit`, `crossing_in_turns`) read that refusal as before. The meetings
+    // found otherwise are the insert's own, not searched twice.
+    // perf: a crossing the trim does not build pays the trim's failed attempt before the same
+    // refusal: its cap (bands_past_end r 1.1 at 29 edge first, 334M -> 819M) or a Boolean it
+    // needs (bands_cross two hole rims' tori, Torus x Torus unsupported: 347M -> 3347M at 9.5
+    // apart, 349M -> 4406M at 9.99); PF3682/SD426
+    let met = crossing_meetings(body, plan, asks, routes, &rolls, &all, reach, budget, cx);
     if let Some(Err(TouchError::Cross(x))) = &met
         && let [(chain, _), (other, _)] = x.faces
         && chain != other
@@ -7999,11 +8046,11 @@ fn once_routed(
             face: x.support,
             at: x.point,
         };
-        match crate::crease::crease(body, plan, asks, o, budget, cx) {
-            Ok(made) => return Ok(Pass::Made(Box::new(made))),
-            Err(e @ (InsertError::Stopped | InsertError::Exhausted(_))) => return Err(e),
-            Err(_) => {}
-        }
+        return match crate::crease::crease(body, plan, asks, o, budget, cx) {
+            Ok(made) => Ok(Pass::Made(Box::new(made))),
+            Err(e @ (InsertError::Stopped | InsertError::Exhausted(_))) => Err(e),
+            Err(_) => Err(bands_cross(body, &all, x, reach)),
+        };
     }
     let crowded = crowded_ends(body, plan, routes, all.iter().flatten());
     let open = open_run_outs(body, plan, &all, reach, budget, cx.stop)?;
@@ -10947,14 +10994,6 @@ impl Insert<'_> {
             }
             _ => false,
         };
-        // (#19967) a crossing that is not past free ends of both edges but near them: each
-        // edge's foot of it near a free end of the edge, or past one
-        let near_ends = |a: EdgeId, b: EdgeId, p: Point3| {
-            [a, b].into_iter().all(|e| {
-                past_free_end(body, e, &blended, p, reach)
-                    || near_free_end(body, e, &blended, p, reach)
-            })
-        };
         let found = match self.met.take() {
             Some(found) => found,
             None => crate::touch::meetings(all, surface, past_ends, self.reach, budget, self.stop),
@@ -10963,20 +11002,7 @@ impl Insert<'_> {
             TouchError::Exhausted(x) => InsertError::Exhausted(x),
             TouchError::Stopped => InsertError::Stopped,
             TouchError::Crossings { face, cause } => InsertError::BandCrossings { face, cause },
-            TouchError::Cross(x) => match x.faces.map(edge) {
-                [Some(a), Some(b)] => InsertError::BandsCross {
-                    edges: [a, b],
-                    face: x.support,
-                    at: x.point,
-                    past_ends: Vec::new(),
-                    near_ends: if a != b && near_ends(a, b, x.point) {
-                        vec![[a, b]]
-                    } else {
-                        Vec::new()
-                    },
-                },
-                _ => InsertError::Full,
-            },
+            TouchError::Cross(x) => bands_cross(body, all, &x, reach),
             TouchError::PastEnds(xs) => {
                 let pairs: Vec<[EdgeId; 2]> = xs
                     .iter()
