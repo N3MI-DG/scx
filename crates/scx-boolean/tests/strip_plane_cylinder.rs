@@ -9,16 +9,18 @@
 //! `y = +-R sin(alpha)`, a cap of depth `R (1 - cos alpha)` (6e-6 at 1e-3 rad: under the
 //! coincidence, 1e-5; 2.5e-5 and 1e-4 beyond it) outside the face. The seam at `seam = 0`
 //! stands that depth off the face, inside the cap's strip; at `+-alpha` it stands on a
-//! chord end, and at 3 alpha beyond it.
+//! chord end, at `alpha / 2` inside the cap, at `1.5 alpha` just outside it (still within
+//! coincidence of the face at 1e-3 on 12.5: 7.8e-6 off), and at 3 alpha beyond it.
 //!
 //! At 1e-3 rad on a radius 12.5 the cap is 6e-6 deep, under the coincidence: the walls touch
 //! there (a line touch by the 12-12 depth ruling), and the union (the same volume to the cap's
 //! 6e-7) builds whether the seam stands at the chord's end (where `strips` makes the seam's
 //! piece and the face's one strip) or not; disable `strips` and the seam-at-the-end unions
 //! refuse `NonManifold`. The touch is the sole link between the two, so the union is two
-//! solids at one edge of four fins (D5, PF3404), except with the seam on a chord end, where
-//! the strip makes one manifold solid (the walls joined along both chords; the D5 form there
-//! is owed, PF3445). At radius 50 the same angle leaves 2.5e-5, a real cap.
+//! solids at one edge of four fins (D5, PF3404), wherever the seam stands: a seam lying on
+//! the face beside the touch's line (on a chord end, inside the cap or just outside it) lies
+//! inside the touch and is no second line (PF3445).
+//! At radius 50 the same angle leaves 2.5e-5, a real cap.
 //!
 //! The closed forms: the cap is the circular segment beyond the chord, `R^2 acos(c / R) - c
 //! sqrt(R^2 - c^2)`, times the block's 6 height; the union, each difference and the common
@@ -111,7 +113,15 @@ fn a_block_face_crossing_a_cylinder_at_a_small_angle_beside_its_seam() {
     let mut bad = Vec::new();
     let mut built = 0;
     for (alpha, r) in [(1e-3, 12.5), (1e-3, 50.0), (2e-3, 12.5), (4e-3, 12.5)] {
-        for seam in [0.0, alpha, -alpha, 3.0 * alpha, PI] {
+        for seam in [
+            0.0,
+            alpha,
+            -alpha,
+            0.5 * alpha,
+            1.5 * alpha,
+            3.0 * alpha,
+            PI,
+        ] {
             let (cyl, block, c) = operands(r, alpha, seam);
             let cap = (r * r * fmath::acos(c / r) - c * (r * r - c * c).sqrt()) * HIGH;
             let (vc, vb) = (vol(&cyl), vol(&block));
@@ -171,12 +181,9 @@ fn a_block_face_crossing_a_cylinder_at_a_small_angle_beside_its_seam() {
                             "{tag}: built {got} (want {want}), {solids} solids, {fours} four-fin"
                         );
                         // A thin cap is a line touch, the sole link between the two: two solids
-                        // at an edge of four fins (PF3404). With the seam on a chord end the cap
-                        // is read as a strip (PF2751) and the walls meet along both chords: one
-                        // manifold solid (PF3445 owes the D5 form there).
-                        let on_end = seam.abs() == alpha;
-                        let shape = if on_end { (1, 0) } else { (2, 1) };
-                        if thin && op == BooleanOp::Union && (solids, fours) != shape {
+                        // at an edge of four fins (PF3404), a seam lying beside the line inside
+                        // the touch (PF3445).
+                        if thin && op == BooleanOp::Union && (solids, fours) != (2, 1) {
                             bad.push(format!("{tag}: {solids} solids, {fours} four-fin edges"));
                         }
                         if (got - want).abs() > slack {

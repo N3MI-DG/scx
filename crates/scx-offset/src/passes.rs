@@ -48,7 +48,7 @@
 //! tell apart).
 
 use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
-use scx_brep::{Brep, EdgeShape, Entity, FaceId};
+use scx_brep::{Brep, EdgeShape, Entity, EntityChanges, FaceId, Merge};
 use scx_curve::{Curve, PointQuery, Zero};
 use scx_local::{LocalError, delete_faces};
 use scx_num::budget::{Budget, Stop};
@@ -121,11 +121,18 @@ pub(crate) fn squeezed(
         done = Some(then(done, cut));
     }
     let cur = done.as_ref().map_or(body, |x| &x.body);
-    if let Some(Landing { all, gone, steps }) = landing(cur, &moved, distance, tol) {
+    if let Some(Landing {
+        all,
+        gone,
+        steps,
+        joins,
+    }) = landing(cur, &moved, distance, tol)
+    {
         if beside_others(cur, &gone, &other_faces) {
             return Ok(None);
         }
-        let cut = deleted(cur, &gone, &moved, cx)?;
+        let mut cut = deleted(cur, &gone, &moved, cx)?;
+        joined(&mut cut.changes.faces, &joins);
         // A join across a step under the resolution leaves the landed faces up to a zone off
         // the asked move (module docs): an asked face that is no level, moved after on that
         // body, may then come within the touch allowance of them where the asked moves made
@@ -303,7 +310,7 @@ pub(crate) fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId, stop: &S
     levels.iter().any(|&(f, l)| {
         face.uses().any(|u| u.edge().fins().any(|x| x.face == f))
             && closes_at_any(body, c, l, &moved, tol, stop)
-                .is_some_and(|k| !k.meets_staying && k.height * distance > 0.0)
+                .is_some_and(|k| !k.meets_staying() && k.height * distance > 0.0)
     })
 }
 
@@ -361,6 +368,46 @@ fn stepped(
     Ok(cut)
 }
 
+/// The landing's lineage (row `PF3484`): each landed moved face is joined with the face that
+/// stays on its plane, one face (the pin's `join_across_closed_walls` merges the two), so
+/// the face that stays takes it in, as a merge, where the deletion that makes the landing
+/// listed it removed. A consumer that follows the moved face (a blend on its edge put back
+/// on the moved body, an application's data on it) then finds it in the face that stays.
+/// A moved face joining several faces that stay, or a face that stays the deletion did not
+/// keep, is left removed: its place is not one face's.
+fn joined(faces: &mut EntityChanges<FaceId>, joins: &[(FaceId, Vec<FaceId>)]) {
+    for (f, into) in joins {
+        let [g] = into.as_slice() else { continue };
+        let Ok(at) = faces.removed.binary_search(f) else {
+            continue;
+        };
+        if faces.removed.binary_search(g).is_ok()
+            || faces.merged.iter().any(|m| m.absorbed.contains(g))
+            || faces.origins(*g).is_some()
+        {
+            continue;
+        }
+        faces.removed.remove(at);
+        match faces.merged.binary_search_by(|m| m.survivor.cmp(g)) {
+            Ok(i) => {
+                if let Some(m) = faces.merged.get_mut(i)
+                    && let Err(j) = m.absorbed.binary_search(f)
+                {
+                    m.absorbed.insert(j, *f);
+                }
+            }
+            Err(i) => faces.merged.insert(
+                i,
+                Merge {
+                    survivor: *g,
+                    absorbed: vec![*f],
+                    taken: Vec::new(),
+                },
+            ),
+        }
+    }
+}
+
 /// `cut` made after `prev`, their changes and reports composed.
 fn then(prev: Option<Done<Offset>>, cut: Done<Offset>) -> Done<Offset> {
     match prev {
@@ -384,11 +431,14 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
     let mut landed = Vec::new();
     let mut gone = Vec::new();
     let mut steps = Vec::new();
+    let mut joins = Vec::new();
     for &f in moved {
         let p = outward_plane(body, f)?;
         let mut meets = false;
         let mut closing_here = Vec::new();
         let (mut stays, mut left, mut warned) = (None, 0.0_f64, Vec::new());
+        // the faces that stay that the moved plane joins
+        let mut into: Vec<FaceId> = Vec::new();
         for u in body.face(f)?.uses() {
             for c in u.edge().fins().map(|x| x.face) {
                 if moved.contains(&c) {
@@ -405,12 +455,17 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
                     // A face that stays facing the moved plane (a block's top lowered onto
                     // its bottom) is no landing: the solid between closes, the winding
                     // route's collapse.
-                    if closing.meets_staying && !closing.merges {
+                    if closing.meets_staying() && !closing.merges {
                         return None;
                     }
-                    if closing.meets_staying {
+                    if closing.meets_staying() {
                         meets = true;
                         stays = Some(closing.height);
+                        for &g in &closing.staying {
+                            if !into.contains(&g) {
+                                into.push(g);
+                            }
+                        }
                     }
                     if !closing_here.contains(&c) {
                         closing_here.push(c);
@@ -427,6 +482,7 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
         }
         if meets {
             landed.push(f);
+            joins.push((f, into));
             gone.push(f);
             for c in closing_here {
                 if !gone.contains(&c) {
@@ -450,15 +506,19 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
         all: landed.len() == moved.len(),
         gone,
         steps,
+        joins,
     })
 }
 
-/// What [`landing`] found: the faces to delete, whether every moved plane lands, and each
-/// moved plane's landing that joins across a step under the resolution.
+/// What [`landing`] found: the faces to delete, whether every moved plane lands, each
+/// moved plane's landing that joins across a step under the resolution, and each landed
+/// moved plane with the faces that stay that it joins (one face on one plane: the moved
+/// face is taken into the face that stays, [`joined`]).
 struct Landing {
     all: bool,
     gone: Vec<FaceId>,
     steps: Vec<Step>,
+    joins: Vec<(FaceId, Vec<FaceId>)>,
 }
 
 /// A moved plane `plane` landing on the faces that stay at `height` above it, where some
@@ -633,20 +693,15 @@ fn first_closing(
                 if moved.contains(&c) {
                     continue;
                 }
-                let Some(Closing {
-                    height,
-                    tolerance,
-                    meets_staying,
-                    ..
-                }) = closes_at_any(body, c, p, moved, tol, stop)
-                else {
+                let Some(k) = closes_at_any(body, c, p, moved, tol, stop) else {
                     continue;
                 };
+                let (height, tolerance) = (k.height, k.tolerance);
                 if height * distance <= 0.0 {
                     continue;
                 }
                 let near = height.abs() - tolerance;
-                if meets_staying {
+                if k.meets_staying() {
                     if stays.is_none_or(|x| near < x) {
                         stays = Some(near);
                     }
@@ -685,15 +740,23 @@ fn outward_plane(body: &Brep, f: FaceId) -> Option<Plane> {
 /// A face beside a moved plane that closes to nothing as the plane moves ([`closes_at`]):
 /// the height along the plane's normal where it closes, the largest of its vertices' slacks,
 /// the largest its height may be off by what the inputs cannot tell apart (a far vertex's
-/// recorded accuracy and its height's rounding, with no floor at the zone), whether the moved
-/// plane meets a face that stays there, and whether every such face faces the way the moved
-/// plane does (the two merge; one facing it closes the solid between).
+/// recorded accuracy and its height's rounding, with no floor at the zone), the faces that
+/// stay that the moved plane meets there (`staying`, none where it meets none), and whether
+/// every such face faces the way the moved plane does (the two merge; one facing it closes
+/// the solid between).
 struct Closing {
     height: f64,
     tolerance: f64,
     told: f64,
-    meets_staying: bool,
+    staying: Vec<FaceId>,
     merges: bool,
+}
+
+impl Closing {
+    /// Whether the moved plane meets a face that stays where this face closes.
+    fn meets_staying(&self) -> bool {
+        !self.staying.is_empty()
+    }
 }
 
 /// Vertex point `x`'s height above `p` along its normal, and how far it may be from a plane
@@ -772,7 +835,7 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
     if !on_p || !far.iter().all(|&x| at_top(x)) {
         return None;
     }
-    let mut meets_staying = false;
+    let mut staying = Vec::new();
     let mut merges = true;
     for e in far_edges {
         for g in body.edge(e)?.fins().map(|x| x.face) {
@@ -787,7 +850,9 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
                     .all(|v| at_top(height(p, v.point(), acc(v))))
             });
             if in_moved_plane {
-                meets_staying = true;
+                if !staying.contains(&g) {
+                    staying.push(g);
+                }
                 merges &= outward_plane(body, g).is_some_and(|q| q.normal.dot(p.normal) > 0.0);
             }
         }
@@ -796,7 +861,7 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
         height: top,
         tolerance,
         told,
-        meets_staying,
+        staying,
         merges,
     })
 }
@@ -1101,7 +1166,7 @@ fn closes_at_level(
             top_edges.push(e.id());
         }
     }
-    let mut meets_staying = false;
+    let mut staying = Vec::new();
     let mut merges = true;
     for e in top_edges {
         for g in body.edge(e)?.fins().map(|x| x.face) {
@@ -1116,7 +1181,9 @@ fn closes_at_level(
                     .all(|v| at_top(level_height(l, v.point(), acc(v))))
             });
             if on_top {
-                meets_staying = true;
+                if !staying.contains(&g) {
+                    staying.push(g);
+                }
                 merges = false;
             }
         }
@@ -1126,7 +1193,7 @@ fn closes_at_level(
         tolerance,
         // Read by `landing` alone, which takes planes: a level's closing tells nothing finer.
         told: tolerance,
-        meets_staying,
+        staying,
         merges,
     })
 }

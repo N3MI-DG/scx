@@ -588,6 +588,105 @@ fn a_hole_centred_on_a_pilot_through_a_crease_drills_the_slopes_rise_in_either_o
     }
 }
 
+/// The 30 deep (along y) prism under the profile `pts` in the xz plane.
+fn prism_xz(pts: &[(f64, f64)]) -> Brep {
+    let p = |u: f64, v: f64| Point2::new(u, v);
+    let segs = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(p(a.0, a.1), p(b.0, b.1)))
+        .collect();
+    let r = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let at = frame([0.0, 30.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(30.0));
+    extrude(&r, &at, span, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// PF3801 (ruled 12-13: a hole clears everything inside its footprint on the start face, even
+/// past a slot). The slope `z = 30 - x / 2` (and, with `crease`, the flat `z = 20` for x > 20)
+/// with a 0.6 slot through it along y at x 17.7..18.3 from z = 12 up, a Ø3 pilot through at
+/// (20, 15) and a Ø6 hole 8 deep down from (20, 15, 20). The strip of slope at x 17..17.7
+/// inside the hole's footprint is parted from the datum's material by the slot's air, but it
+/// is the start face's own material: the hole drills it, alone and in either order with the
+/// pilot. Closed forms: the slot takes `16 (F(-1.7) - F(-2.3)) - (G(-1.7) - G(-2.3))` of the
+/// disc's material above z = 12 (`F`, `G` the integrals of `sqrt(9 - u^2)` and
+/// `u sqrt(9 - u^2)`, the height there `8 - u / 2`); the hole alone removes `pi 9 8` less that
+/// (plus 9 on the crease, its half disc's rise); the pilot adds `pi 2.25 12` below z = 12.
+/// Main kept the strip drilling the hole first (284.635 on the slope, 293.635 on the crease)
+/// and drilled it with the pilot first (287.017, 296.017).
+#[test]
+fn a_hole_drills_its_start_faces_strip_past_a_slot_in_either_order() {
+    let f = |u: f64| 0.5 * (u * (9.0 - u * u).sqrt() + 9.0 * scx_num::fmath::asin(u / 3.0));
+    let g = |u: f64| -(9.0 - u * u) * (9.0 - u * u).sqrt() / 3.0;
+    let slot_part = 16.0 * (f(-1.7) - f(-2.3)) - (g(-1.7) - g(-2.3));
+    let pilot = Hole {
+        at: down(20.0, 15.0, 30.0),
+        shape: Shape::Simple { diameter: 3.0 },
+        depth: Depth::Through,
+    };
+    let h = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(8.0),
+    };
+    let slot = cuboid([17.7, -1.0, 12.0], [0.6, 32.0, 20.0]);
+    for (name, pts, rise) in [
+        (
+            "slope",
+            &[(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (0.0, 30.0)][..],
+            0.0,
+        ),
+        (
+            "crease",
+            &[
+                (0.0, 0.0),
+                (40.0, 0.0),
+                (40.0, 20.0),
+                (20.0, 20.0),
+                (0.0, 30.0),
+            ][..],
+            9.0,
+        ),
+    ] {
+        let body = combine(&prism_xz(pts), &slot, BooleanOp::Subtract);
+        let alone = drilled(&body, &h);
+        sound(name, &alone);
+        let hole_only = PI * 9.0 * 8.0 + rise - slot_part;
+        near(vol(&body) - vol(&alone), hole_only, name);
+        let both = hole_only + PI * 2.25 * 12.0;
+        let pilot_first = drilled(&drilled(&body, &pilot), &h);
+        sound(name, &pilot_first);
+        near(vol(&body) - vol(&pilot_first), both, name);
+        let hole_first = drilled(&alone, &pilot);
+        sound(name, &hole_first);
+        near(vol(&body) - vol(&hole_first), both, name);
+        for (tag, b) in [
+            ("alone", &alone),
+            ("pilot first", &pilot_first),
+            ("hole first", &hole_first),
+        ] {
+            assert!(
+                !solid_at(b, [17.35, 15.0, 20.8]),
+                "{name} {tag}: the strip past the slot is drilled"
+            );
+            assert!(
+                !solid_at(b, [18.4, 14.0, 20.5]),
+                "{name} {tag}: the slope's rise is drilled"
+            );
+            assert!(
+                solid_at(b, [16.5, 15.0, 21.5]),
+                "{name} {tag}: the slope beside the hole stands"
+            );
+            assert!(
+                solid_at(b, [17.35, 15.0, 11.5]),
+                "{name} {tag}: the strip below the hole's floor stands"
+            );
+        }
+    }
+}
+
 /// `got` is within 1e-6 of `want` (volumes given to six places).
 fn near6(got: f64, want: f64, what: &str) {
     assert!((got - want).abs() <= 1e-6, "{what}: got {got}, want {want}");
@@ -1221,5 +1320,379 @@ fn a_countersink_pointing_out_of_a_block_takes_nothing() {
             ),
             "{diameter}: {e}"
         );
+    }
+}
+
+/// `h` drilled into `body` alone, then with `pilot` after it and before it, each Full clean:
+/// `(alone, hole first, pilot first)`.
+fn in_both_orders(what: &str, body: &Brep, h: &Hole, pilot: &Hole) -> [Brep; 3] {
+    let alone = drilled(body, h);
+    let hole_first = drilled(&alone, pilot);
+    let pilot_first = drilled(&drilled(body, pilot), h);
+    for (tag, b) in [
+        ("alone", &alone),
+        ("hole first", &hole_first),
+        ("pilot first", &pilot_first),
+    ] {
+        sound(&format!("{what} {tag}"), b);
+    }
+    [alone, hole_first, pilot_first]
+}
+
+/// PF3801 review (P4): a 40 x 30 x 20 plate with fin A (x 20..21, y 0..14.8, 5 high) standing
+/// on it, a Ø6 hole 5 deep down from (20, 13, 20) on fin A's foot, and a Ø3 pilot through
+/// on the same axis. Fin A's x = 20 wall lies across the axis at the datum: it is no start
+/// face, so fin B (x 20..21 or 20.3..21.3, y 15.2..30), whose piece in the column is across
+/// a 0.4 gap on that wall's plane or beside it, is kept in either order; fin A's piece
+/// inside the column is drilled (the datum's own lump). Closed forms: fin A's piece is 5 high
+/// over the disc's strip `0 <= x - 20 <= 1`, `y - 13 <= 1.8`, area `1.8 + F(1) - F(0)` (`F` the
+/// integral of `sqrt(9 - u^2)`); the hole alone removes `pi 9 5` and that, the pilot adds
+/// `pi 2.25 15` below the hole. With no fin A the datum is on the plate's top only and fin B
+/// is kept too.
+#[test]
+fn a_wall_across_the_axis_at_the_datum_keeps_a_fin_past_a_gap_in_either_order() {
+    let f = |u: f64| 0.5 * (u * (9.0 - u * u).sqrt() + 9.0 * scx_num::fmath::asin(u / 3.0));
+    let fin_a = 5.0 * (1.8 + f(1.0) - f(0.0));
+    let h = Hole {
+        at: down(20.0, 13.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(5.0),
+    };
+    let pilot = Hole {
+        at: down(20.0, 13.0, 30.0),
+        shape: Shape::Simple { diameter: 3.0 },
+        depth: Depth::Through,
+    };
+    let plate = cuboid([0.0; 3], [40.0, 30.0, 20.0]);
+    let a = cuboid([20.0, 0.0, 19.0], [1.0, 14.8, 6.0]);
+    let with_a = combine(&plate, &a, BooleanOp::Union);
+    for (name, body, fin_b, rise) in [
+        ("fin A", with_a.clone(), None, fin_a),
+        (
+            "fin B on fin A's plane",
+            combine(
+                &with_a,
+                &cuboid([20.0, 15.2, 19.0], [1.0, 14.8, 6.0]),
+                BooleanOp::Union,
+            ),
+            Some([20.3, 15.5, 22.0]),
+            fin_a,
+        ),
+        (
+            "fin B 0.3 over",
+            combine(
+                &with_a,
+                &cuboid([20.3, 15.2, 19.0], [1.0, 14.8, 6.0]),
+                BooleanOp::Union,
+            ),
+            Some([20.6, 15.5, 22.0]),
+            fin_a,
+        ),
+        (
+            "fin B only",
+            combine(
+                &plate,
+                &cuboid([20.0, 15.2, 19.0], [1.0, 14.8, 6.0]),
+                BooleanOp::Union,
+            ),
+            Some([20.3, 15.5, 22.0]),
+            0.0,
+        ),
+    ] {
+        let [alone, hole_first, pilot_first] = in_both_orders(name, &body, &h, &pilot);
+        let once = PI * 9.0 * 5.0 + rise;
+        near(vol(&body) - vol(&alone), once, name);
+        for (tag, b) in [("hole first", &hole_first), ("pilot first", &pilot_first)] {
+            near(
+                vol(&body) - vol(b),
+                once + PI * 2.25 * 15.0,
+                &format!("{name} {tag}"),
+            );
+        }
+        for (tag, b) in [
+            ("alone", &alone),
+            ("hole first", &hole_first),
+            ("pilot first", &pilot_first),
+        ] {
+            if rise > 0.0 {
+                assert!(
+                    !solid_at(b, [20.5, 12.0, 22.0]),
+                    "{name} {tag}: fin A's piece is drilled"
+                );
+            }
+            if let Some(p) = fin_b {
+                assert!(solid_at(b, p), "{name} {tag}: fin B stays");
+            }
+        }
+    }
+}
+
+/// PF3801 review (P1, P5): the slope `z = 30 - x / 2` with a T-slot along y, its stem at
+/// x 17.9..18.3 down from the slope to its head, the head at x 14..18.3, 0.2 high, its floor
+/// `zh` (20.3, above the datum, or 19.7, below it). A Ø6 hole 8 deep down from (20, 15, 20),
+/// with a Ø3 pilot through on the same axis: the slope's lip over the head inside the
+/// footprint is the start face's own material, its normal leaning against the axis as the
+/// slope's at the datum does, so it is drilled however high the head leaves it, in either
+/// order. Closed forms: the slope is linear over the disc, so the hole takes `pi r^2 d` less
+/// the T-slot's air in the column, the stem `int 2 sqrt(r^2 - u^2) (20 - u / 2 - zh)` over
+/// `u` in -2.1..-1.7 and the head `0.2 int 2 sqrt(r^2 - u^2)` over -r..-2.1 (`u = x - 20`);
+/// the pilot adds `pi 2.25 12` below the hole. The same under a counterbore (Ø6, Ø10 bore 3
+/// deep, 8 deep in all), the bore's `r = 5` over its 3 and the Ø6 over the 5 below.
+#[test]
+fn a_hole_drills_the_slopes_lip_over_a_t_slots_head_in_either_order() {
+    let f =
+        |u: f64, r: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * scx_num::fmath::asin(u / r));
+    let g = |u: f64, r: f64| -(r * r - u * u) * (r * r - u * u).sqrt() / 3.0;
+    let air = |r: f64, zh: f64| {
+        2.0 * ((20.0 - zh) * (f(-1.7, r) - f(-2.1, r)) - 0.5 * (g(-1.7, r) - g(-2.1, r)))
+            + 0.4 * (f(-2.1, r) - f(-r, r))
+    };
+    let t_slot = |zh: f64| {
+        prism_xz(&[
+            (0.0, 0.0),
+            (40.0, 0.0),
+            (40.0, 10.0),
+            (18.3, 20.85),
+            (18.3, zh),
+            (14.0, zh),
+            (14.0, zh + 0.2),
+            (17.9, zh + 0.2),
+            (17.9, 21.05),
+            (0.0, 30.0),
+        ])
+    };
+    let pilot = Hole {
+        at: down(20.0, 15.0, 30.0),
+        shape: Shape::Simple { diameter: 3.0 },
+        depth: Depth::Through,
+    };
+    let simple = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(8.0),
+    };
+    let counterbore = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Counterbore {
+            diameter: 6.0,
+            bore_diameter: 10.0,
+            bore_depth: 3.0,
+        },
+        depth: Depth::Blind(8.0),
+    };
+    for (name, zh, h, once, lip) in [
+        (
+            "head above the datum",
+            20.3,
+            &simple,
+            PI * 72.0 - air(3.0, 20.3),
+            [17.5, 15.0, 21.0],
+        ),
+        (
+            "head below the datum",
+            19.7,
+            &simple,
+            PI * 72.0 - air(3.0, 19.7),
+            [17.5, 15.0, 21.0],
+        ),
+        (
+            "counterbore",
+            20.3,
+            &counterbore,
+            PI * (75.0 + 45.0) - air(5.0, 20.3),
+            [16.0, 15.0, 21.3],
+        ),
+    ] {
+        let body = t_slot(zh);
+        let [alone, hole_first, pilot_first] = in_both_orders(name, &body, h, &pilot);
+        near(vol(&body) - vol(&alone), once, name);
+        for (tag, b) in [
+            ("alone", &alone),
+            ("hole first", &hole_first),
+            ("pilot first", &pilot_first),
+        ] {
+            if tag != "alone" {
+                near(
+                    vol(&body) - vol(b),
+                    once + PI * 27.0,
+                    &format!("{name} {tag}"),
+                );
+            }
+            assert!(
+                !solid_at(b, lip),
+                "{name} {tag}: the lip over the head is drilled"
+            );
+            assert!(
+                solid_at(b, [13.5, 15.0, 23.0]),
+                "{name} {tag}: the slope beside stands"
+            );
+        }
+    }
+}
+
+/// PF3801 review (P2, P6): the slope `z = 30 - x / 2` and the 0.6 slot at x 17.7..18.3 of
+/// `a_hole_drills_its_start_faces_strip_past_a_slot_in_either_order`, varied: the slot cut
+/// through (two separate lumps), and the slope beyond the slot (x < 17.7) lowered 0.05 or
+/// 1e-7. A Ø6 hole 8 deep down from (20, 15, 20) and a Ø3 pilot through on the same axis, in
+/// either order. Two lumps: the strip past the slot is still on the start face's plane, so it
+/// is drilled, as with the slot from z = 12 (the column holds the same material). Lowered
+/// 0.05: the strip is on another plane, not the start face, so its part above the datum is
+/// kept, `int 2 sqrt(9 - u^2) (-u / 2) du` over -3..-2.3 (`G(-3) - G(-2.3)`) less than with the
+/// slot. Lowered 1e-7, within the resolution: the start face, drilled; it takes `1e-7` less
+/// over the strip's part of the disc.
+#[test]
+fn a_lump_past_a_slot_is_drilled_only_where_it_is_the_start_faces_own() {
+    let f = |u: f64| 0.5 * (u * (9.0 - u * u).sqrt() + 9.0 * scx_num::fmath::asin(u / 3.0));
+    let g = |u: f64| -(9.0 - u * u) * (9.0 - u * u).sqrt() / 3.0;
+    let slotted = PI * 72.0 - (16.0 * (f(-1.7) - f(-2.3)) - (g(-1.7) - g(-2.3)));
+    let pilot = Hole {
+        at: down(20.0, 15.0, 30.0),
+        shape: Shape::Simple { diameter: 3.0 },
+        depth: Depth::Through,
+    };
+    let h = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(8.0),
+    };
+    let lowered = |d: f64| {
+        prism_xz(&[
+            (0.0, 0.0),
+            (40.0, 0.0),
+            (40.0, 10.0),
+            (18.3, 20.85),
+            (18.3, 12.0),
+            (17.7, 12.0),
+            (17.7, 21.15 - d),
+            (0.0, 30.0 - d),
+        ])
+    };
+    let two = combine(
+        &prism_xz(&[(0.0, 0.0), (17.7, 0.0), (17.7, 21.15), (0.0, 30.0)]),
+        &prism_xz(&[(18.3, 0.0), (40.0, 0.0), (40.0, 10.0), (18.3, 20.85)]),
+        BooleanOp::Union,
+    );
+    assert_eq!(two.lumps().count(), 2);
+    for (name, body, once, strip) in [
+        ("two lumps", two, slotted, false),
+        (
+            "lowered 0.05",
+            lowered(0.05),
+            slotted + g(-2.3) - g(-3.0),
+            true,
+        ),
+        (
+            "lowered 1e-7",
+            lowered(1e-7),
+            slotted - 1e-7 * 2.0 * (f(-2.3) - f(-3.0)),
+            false,
+        ),
+    ] {
+        let [alone, hole_first, pilot_first] = in_both_orders(name, &body, &h, &pilot);
+        near(vol(&body) - vol(&alone), once, name);
+        for (tag, b) in [("hole first", &hole_first), ("pilot first", &pilot_first)] {
+            near(
+                vol(&body) - vol(b),
+                once + PI * 27.0,
+                &format!("{name} {tag}"),
+            );
+        }
+        for (tag, b) in [
+            ("alone", &alone),
+            ("hole first", &hole_first),
+            ("pilot first", &pilot_first),
+        ] {
+            assert_eq!(
+                solid_at(b, [17.35, 15.0, 20.8]),
+                strip,
+                "{name} {tag}: the strip past the slot"
+            );
+            assert!(
+                !solid_at(b, [17.35, 15.0, 19.0]),
+                "{name} {tag}: below the datum"
+            );
+        }
+    }
+}
+
+/// PF3801 review (P3): the tube's Ø8 bore with, or without, an inner groove (r 4..5, z
+/// 17.7..18.3) across the footprint of a Ø6 hole 4 deep drilled outward (+x) from the bore
+/// wall at (4, 0, 20), and a Ø3 pilot through on the same axis, in either order. The bore
+/// wall's strip below the groove inside the footprint is the start face's own (leaning
+/// against the axis as the wall at the datum does): drilled. The bore's far wall, on the same
+/// cylinder, leans with the axis: kept. Closed forms: the hole takes `pi 9 4` ahead and the
+/// wall's sliver behind the datum plane, `int 2 sqrt(9 - y^2) (4 - sqrt(16 - y^2)) dy`; the
+/// pilot adds `int 2 sqrt(2.25 - y^2) (sqrt(225 - y^2) - 8) dy` out to the tube's outside
+/// (both summed with `y = r sin t`, exact to rounding); the groove's air in the column,
+/// `int 2 (F5(Y) - F4(Y)) dw` over `w` in -2.3..-1.7, `Y = sqrt(9 - w^2)` (`Fr` the integral
+/// of `sqrt(r^2 - y^2)`), by Simpson's rule on a smooth integrand.
+#[test]
+fn a_bore_walls_strip_past_a_groove_is_drilled_and_its_far_wall_kept_in_either_order() {
+    let sliver = turn_sum(4096, |st, ct| {
+        0.5 * 2.0 * 9.0 * ct * ct * (4.0 - (16.0 - 9.0 * st * st).sqrt())
+    });
+    let out = turn_sum(4096, |st, ct| {
+        0.5 * 2.0 * 2.25 * ct * ct * ((225.0 - 2.25 * st * st).sqrt() - 8.0)
+    });
+    let fr =
+        |u: f64, r: f64| 0.5 * (u * (r * r - u * u).sqrt() + r * r * scx_num::fmath::asin(u / r));
+    let across = |w: f64| {
+        let y = (9.0 - w * w).sqrt();
+        2.0 * (fr(y, 5.0) - fr(y, 4.0))
+    };
+    let n = 2000_u32;
+    let step = 0.6 / f64::from(n);
+    let groove = (0..=n)
+        .map(|k| {
+            let c = if k == 0 || k == n {
+                1.0
+            } else if k % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            c * across(-2.3 + step * f64::from(k))
+        })
+        .sum::<f64>()
+        * step
+        / 3.0;
+    let at = frame([4.0, 0.0, 20.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let h = Hole {
+        at,
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(4.0),
+    };
+    let pilot = Hole {
+        at,
+        shape: Shape::Simple { diameter: 3.0 },
+        depth: Depth::Through,
+    };
+    let plain = tube([0.0, 1.0, 0.0]);
+    let ring = frame([0.0, 0.0, 17.7], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
+    let cut = run(|cx| scx_make::cylinder(&ring, Length::from_mm(5.0), Length::from_mm(0.6), cx))
+        .unwrap()
+        .body;
+    let grooved = combine(&plain, &cut, BooleanOp::Subtract);
+    for (name, body, air) in [("no groove", plain, 0.0), ("groove", grooved, groove)] {
+        let [alone, hole_first, pilot_first] = in_both_orders(name, &body, &h, &pilot);
+        let once = PI * 36.0 + sliver - air;
+        near(vol(&body) - vol(&alone), once, name);
+        for (tag, b) in [("hole first", &hole_first), ("pilot first", &pilot_first)] {
+            near(vol(&body) - vol(b), once + out, &format!("{name} {tag}"));
+        }
+        for (tag, b) in [
+            ("alone", &alone),
+            ("hole first", &hole_first),
+            ("pilot first", &pilot_first),
+        ] {
+            assert!(
+                !solid_at(b, [3.95, 1.0, 17.35]),
+                "{name} {tag}: the strip is drilled"
+            );
+            assert!(
+                solid_at(b, [-5.0, 0.0, 20.0]),
+                "{name} {tag}: the far wall stays"
+            );
+        }
     }
 }

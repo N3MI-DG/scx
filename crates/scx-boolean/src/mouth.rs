@@ -624,9 +624,9 @@ pub(crate) fn open(
             // crevice along a plane is held the same way (PF3404: a free cylinder lying on a
             // block's top, the line its sole link, keeps the four-fin edge).
             let crevice = kind == Pinched::Crevice;
-            // perf: a held pair costs stage 4's second ask; where the build then reads the
-            // touch as a strip (a seam on a chord end, PF3445) the union is 17.7M to 29.4M
-            // instructions, where a free cylinder's D5 is 15.1M to 3.3M (88, PF3404).
+            // perf: a held pair costs stage 4's second ask where its line is no sole link; a
+            // free cylinder's D5 is 15.1M to 3.3M instructions (88, PF3404), and with its seam
+            // lying beside the line 34.0M to 5.5M (88, PF3445).
             let held = crevice || exact_line_touch(faces);
             if held && links.is_none_or(|l| l.contains(&pair)) {
                 Ok((answer, Answer::Touching { crevice }))
@@ -846,8 +846,7 @@ pub(crate) fn sole_links(
     // Only the kept fins' order matters: two kept fins bound the same two sectors in either
     // order, so the radial order is read only where three or more are kept. The pieces a
     // strip pair stands for (one place, PF2751) are never kept, and their fins may tie with
-    // each other (a cylinder's seam on the chord end of a block face crossing it at a small
-    // angle, PF3404): they bound no sector of the result.
+    // each other (PF3404): they bound no sector of the result.
     // perf: the radial order of each touch line's fins, only where a line parts the
     // pieces and three or more of its fins are kept.
     let zone = ops.a.resolution().zone().mm();
