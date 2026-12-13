@@ -405,6 +405,68 @@ fn a_rod_turned_a_hair_about_a_cone_ruling_still_unites_at_one_edge() {
 }
 
 #[test]
+fn a_rod_turned_further_about_a_cone_ruling_touches_across_the_crescent() {
+    // PF3410: turned by 1e-5 to 1e-4 either way, the rest of the pair's quartic stands past
+    // the tolerance off the ruling (up to about 8e-5 at w = 1e-4) but the crescent between
+    // them parts the walls by under 1e-9 (the two sagittas over that chord), within twice the
+    // tolerance: the band reading, one touch along the ruling, its line recording the
+    // crescent's width. Before, the closed form left the pair to the tracer, whose two
+    // crossings came out within coincidence of each other: `EdgesWithinCoincidence`, `Slit`
+    // and `LoopsCross` findings on the union and on the rod less the cone, the union's radial
+    // order undecided. Turned 1e-3 the crescent parts the walls by about 1e-7, still within
+    // it: the differences and the intersection refused before (`SsiPair` uncertified, or
+    // `ThinWall` at 3e-3) and build clean now; the union builds, its four-fin edges' radial
+    // order undecided (PF3355). The pin builds 3e-6 and 1e-5 valid and loses the rod's
+    // volume or refuses past them (research 88, `cone-ruling-turned-rod-loses-rod`).
+    let doc = Document::default();
+    let vcone = 42.0 * PI;
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    for (from, len) in [(1.5, 3.0), (-2.0, 10.0), (-1.0, 9.0), (0.2, 2.0)] {
+        for w in [-1e-4, -1e-5, 1e-5, 3e-5, 1e-4, 1e-3] {
+            let rod = rod_turned_on_a_cone_ruling(from, len, w, doc);
+            let vrod = len * PI;
+            let want = [
+                built(vcone + vrod, 1),
+                built(vcone, 0),
+                built(0.0, 0),
+                built(vrod, 0),
+            ];
+            case(&format!("rod {len} turned {w:e}"), &cone, &rod, want, doc);
+            for which in [UNION, SUBTRACT] {
+                for (x, y) in [(&cone, &rod), (&rod, &cone)] {
+                    let body = result(x, y, which, doc);
+                    let mut scratch = scx_brep::op::Scratch::new();
+                    let (stop, settings) =
+                        (scx_num::budget::Stop::new(), scx_brep::op::Settings::new());
+                    let mut cx = scx_brep::op::Cx::new(
+                        &doc,
+                        &settings,
+                        &mut scratch,
+                        &stop,
+                        &scx_brep::op::NoTrace,
+                    );
+                    let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+                    assert!(found.list.is_empty(), "{len} {w:e} {which:?}: {found:?}");
+                    // Past 1e-4 the union's four-fin edge's radial order stays undecided, as
+                    // at w = 0 (PF3355); nothing else is.
+                    assert!(
+                        found.undecided.iter().all(|u| w.abs() > 1e-4
+                            && matches!(
+                                u,
+                                scx_check::Undecided::RadialOrder {
+                                    why: scx_check::Why::Tangent,
+                                    ..
+                                }
+                            )),
+                        "{len} {w:e} {which:?}: {found:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_rod_turned_about_a_cone_ruling_through_both_ends_unites_either_way() {
     // PF3390 (cross-review-1): turned by 5e-6 or 6e-6 either way, the rest of the pair's
     // quartic stands up to 8.2e-6 off the ruling at the cone's base (radius 4) and 5.3e-6 at
