@@ -106747,3 +106747,59 @@ Cost (release, debug-assertions off, instructions:u on one core, cpu_core + cpu_
 
 Census: scx-taper's tests (all programs) pass; difftest `t_taper` (3 tests) and `t_rig` (every test, including `rig_corpus_progress`, the gate against `rig_count.txt`) pass: built to refused 0, clean to unclean 0.
 Retries: none. Slow-downs: none (a clone of the ridge's vertex list per wall top at a ridge). Sampled: none. Pin-shape: none (the pin merges collinear lines always; scx keeps them apart unless joined, PF3213). Solidcore bugs: none.
+
+## PF3805 as built (12-06)
+
+- **The slits.** After PF3770/PF3771, 51 Boolean results in scx-boolean's algebra laws (19
+  distinct expressions; a result recurs across laws) still carried `Slit`, most with a
+  `VertexNotManifold` at the slit's free end. Every one comes from one place: a ball's or a box's
+  piece of the pool's torus (major 5, minor 1.5 about `(5, 5, 5)`). The ball (radius 4 about
+  `(11.5, 2.3, 6.2)`) is crossed whole by the tube, so the tube's piece inside it is a band round
+  the tube: `ball ^ torus` and `ball - torus` and every expression built on them
+  (`torus ^ (X u ball)` for X in boxB, boxC, cyl, cone, turned; `ball ^ (X u torus)`;
+  de Morgan's `(box - ball) u (box - torus)`), the boxC/turned/cone unions with the torus, and
+  the torus's absorption of its own piece with boxA and abut (`torus u (torus ^ box)`,
+  `torus ^ (torus u box)`).
+- **Where they are made.** Not in the trace, the merge or the edges: at `edges` (where
+  PF3771's take-out runs) the band is two loops in the torus's uv, a piece at `u` 0..0.03 and
+  one at `u` 0.85..1, sharing two pieces of the torus's `u` seam (the tube's circle at `+x`),
+  each used once by each loop a period apart: a valid seam, no slit. `one_loop` then joins the
+  two loops at their lowest shared vertex (an end of one seam piece) and moves the second by a
+  whole period so the joined loop runs on in uv. That brings one shared seam piece's two uses to
+  one place: the joined face lies on both sides of it (a `Slit`, the face's boundary a spur out
+  to the piece's far end, `VertexNotManifold` there). The other shared piece stays a period
+  apart along `v` and is, with the band's `v` seam piece, the band's one cut.
+- **The fix** (`crates/scx-boolean/src/build.rs`, `one_loop`). The edges the two joined loops
+  share are offered to `Draft::take_out_slits` after the join: an edge one face alone uses twice
+  at one place goes, by the same all-or-nothing rule (`scx_brep::slit::without`), and any vertex
+  so left alone goes (`vertices`). Nothing else changes: an edge left a period apart is a seam
+  and stays; a face whose join leaves no shared edge at one place is not written.
+- **Truth.** The results lose exactly their slit edges (one each; three for the absorbed
+  tori), keep their faces, and are Feature and Full clean; every volume is the
+  same to 10 digits. The pin agrees: `ball ^ torus` 36.27398693047 on both, and
+  `torus u (torus ^ boxA)` 222.066099024511 = `2 pi^2 R r^2` on both.
+- **Census** (scx-boolean algebra laws, all 59 tests, every Boolean result checked under Feature
+  and Full, fix on/off): 3739 results on main; 55 unclean on main, 4 on the branch. The 51
+  unclean->clean are the slits above; 0 clean->unclean; 0 built->refused; one result went
+  refused->built (`(torus ^ boxC) u (torus ^ ball)` in distributivity, `Unsupported(nurbs)` on
+  main, now clean, its law asserted). The 4 left (torus absorbing its piece with flush and
+  sphereOnFace) carry `VertexNotManifold` alone, the same on main: not slits, a row asked.
+  difftest (blessed, fix on): `booleans_corpus_progress`, `pin_tests_booleans_progress` and
+  `rig_corpus_progress` leave their count files unchanged: no row moved there.
+- **Tests** (`crates/scx-boolean/tests/loop_join_slit.rs`):
+  - `a_tube_band_joined_across_the_torus_seam_keeps_no_slit`: `ball ^ torus` both orders and
+    `ball - torus`, Feature and Full clean, volumes adding up to the ball, 3 faces and 6 edges.
+  - `a_torus_absorbing_its_own_piece_keeps_no_slit`: `torus u (torus ^ box)` and
+    `torus ^ (torus u box)` for boxA and abut, clean, volume `2 pi^2 R r^2`.
+  Both fail on main (Slit and VertexNotManifold). None removed.
+- **Costs** (instructions:u, op alone, release, best of 3, one pinned core): 
+  - `ball ^ torus`: main 909,840,194, branch 909,405,632 (-0.05%); the pin 886,494,980 (scx
+    1.03x the pin).
+  - `torus u (torus ^ boxA)`: main 12,336,985,046, branch 12,329,213,591 (-0.06%); the pin
+    37,749,293,848 (scx 0.33x).
+  scx from the release test program with the fix switched by a local toggle (not committed);
+  the pin from its release probe, one call per process, the run minus a load-only run.
+- retries: none (the take-out runs once, after the join, on the joined loops' shared edges; no
+  route is tried again). slow-downs: none measured (both cases cheaper, above); added work:
+  the two joined loops' edge sets, read once per join. sampled: none. solidcore bugs: none.
+  pin-shape: none.
