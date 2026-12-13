@@ -97,6 +97,12 @@
 //! - [`Finding::FaceFolds`]: a face that is its NURBS surface's whole box, planar to the
 //!   zone, turns opposite ways at two corners of the box. Exact.
 //!
+//! and, under [`Scope::Full`] and [`Scope::Feature`], by the edges a face uses twice
+//! ([`crate::slits`], `PF3668`, not in the pin):
+//!
+//! - [`Finding::Slit`]: the two pcurves of an edge a face uses twice are not a period apart:
+//!   the edge is a slit into the face, not its seam. Exact.
+//!
 //! and, under [`Scope::Full`] and [`Scope::Feature`], by the shape of each NURBS UV trim on
 //! its face ([`crate::trims`], `R10K1`, tests 11 and 13 of the pin's
 //! `SmBSplineCurve::AssertValid`):
@@ -139,6 +145,7 @@ use crate::health;
 use crate::loops;
 use crate::nest_loops;
 use crate::radial;
+use crate::slits;
 use crate::structure::{Class, classify, odd_surfaces, pinched};
 use crate::trims;
 use crate::tube;
@@ -167,8 +174,9 @@ pub enum Scope {
     /// clearance; [`Finding::WideEdge`]), faces crossing ([`Finding::FacesCross`], `CF3`),
     /// a face's own edges crossing ([`Finding::LoopsCross`], [`Finding::EdgesOverlap`], `PF776`)
     /// the shape of the NURBS UV trims ([`Finding::TrimShape`], `R10K1`) and of the edges'
-    /// NURBS curves ([`Finding::CurveShape`], `PF1882`), and a planar NURBS face folding over
-    /// itself ([`Finding::FaceFolds`], `PF3003`).
+    /// NURBS curves ([`Finding::CurveShape`], `PF1882`), a planar NURBS face folding over
+    /// itself ([`Finding::FaceFolds`], `PF3003`), and an edge a face uses twice that is a
+    /// slit, not a seam ([`Finding::Slit`], `PF3668`).
     Full,
     /// A result checked after each feature (PF2573, ruled 12-09 `PF2570 CHECK SCOPE`): every
     /// test of [`Scope::Full`] but the face pairs, so no [`Finding::FacesCross`] or
@@ -426,6 +434,19 @@ pub enum Finding {
         face: FaceId,
         /// Two corners of its uv box where the surface turns opposite ways.
         at: [Point2; 2],
+    },
+    /// Under [`Scope::Full`] and [`Scope::Feature`]: the face uses `edge` twice and the two
+    /// pcurves are not a period apart, a slit, not a seam (row `PF3668`, [`crate::slits`]):
+    /// at the edge's middle their uv offset along each direction is certified under half
+    /// that direction's period (or its domain's width; any offset where the direction is
+    /// unbounded), so the face lies on both sides of the edge. Exact up to rounding.
+    Slit {
+        /// The face.
+        face: FaceId,
+        /// The edge it uses twice.
+        edge: EdgeId,
+        /// The second use's uv minus the first's at the edge's middle, `[u, v]`, enclosed.
+        offset: [Ivl; 2],
     },
     /// Under [`Scope::Full`]: two edges of the face cross (`PF776`, [`crate::loops`]): the
     /// boundary passes through itself or through another loop, away from a vertex the two
@@ -1671,6 +1692,7 @@ fn checked(
                 vanishing_touches = crossed.touches;
             }
             list.extend(fold::run(body, budget, cx.stop)?);
+            list.extend(slits::run(body, budget, cx.stop)?);
             let looped = loops::run(body, budget, cx.stop)?;
             list.extend(looped.list);
             undecided.extend(looped.undecided);

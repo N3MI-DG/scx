@@ -116,6 +116,7 @@ mod nest;
 mod nest_loops;
 mod radial;
 mod rolled;
+mod slits;
 mod structure;
 mod trims;
 mod tube;
