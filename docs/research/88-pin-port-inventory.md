@@ -100613,3 +100613,43 @@ refused. The pin's time is the procedural walls' certified fit, already recorded
 retries: none (the way is decided once, from the sign). slow-downs: the second drawing of a
 region's loops when it runs against its normal (`// perf:`). sampled: none. pin-shape: none.
 solidcore bugs: none.
+## PF3596 + PF3597 as built (12-06, two-answers-1): a ray misses a face past its closed net's knots
+
+SolidCraft's aircraft, row B: two subtractions from the Fuselage (#263 CowlVent2L, 73 + 6 faces; #295
+CutsFuselage02, 102 + 3 faces) refused `Defect(Seeds { operand: Operand(1), face: FaceId(186 / 286) })`.
+
+- **Cause (PF3596), one for both, and the same as PF3595's.** The seeds were right. Stage 6's check of a seeded
+  component (`check_seed`, a point at an edge middle) read Out, but the point is inside. On #263 the point is on
+  the vent tool's edge; on #295 it is on the cutting cylinder's start circle. A tessellated winding there is 1,
+  and a mesh ray leaves through the skin face 94 twice. `classify_point`'s first ray met no face, so it read the
+  outside region. Face 94 lies on a net closed in u (period 1), and its uv box runs from u -0.281 to 0.281;
+  `nurbs_hits::intersect_core` cut the box to the net's knots, so the part below u = 0, where the ray crosses,
+  was never searched.
+- **Fix.** None of this branch's own: loose-section-1's PF3595 (`430637f4c4`, `seam_parts`, the box taken by
+  whole periods into the domain) landed on main first and fixes the same search. This branch built an equivalent
+  fix independently (per-copy search, hits moved back, seam twins dropped) and dropped it on rebase. On main
+  with PF3595 both records build: #263 79 faces, #295 104 faces.
+- **Errors in the caller's numbering (PF3597).** `Seeds` and `Classify` named a face of the imprint's draft
+  (f186 on a 6-face operand). `classify::in_operand` maps the piece back through `Imprint::pieces` to the
+  operand and face it was cut from. A face with no such piece keeps its draft id. The other defects already
+  name operand faces (Trace and Loops at imprint).
+- **Full check.** Neither result has a definite Full finding. Each has 7 undecided SSI pairs (Stalled,
+  Unresolved, Singular DegenerateForm), the same faces and points as the Fuselage input's own Full check (input
+  b is clean). The rig verdict reads that as a pass with a warning. The check takes about 30 minutes on each
+  record, almost all in those undecided pairs of the input.
+- **Census** (with the equivalent fix, before the rebase): `booleans_corpus_progress` and
+  `pin_tests_booleans_progress` pass with no moves; `t_rig` booleans/ gives 491 lines, the same as
+  `rig_count.txt`, and 208 checks with 0 failures.
+- **Cost** (instructions:u, one P-core, the boolean alone: the whole run less the record read, 13.0e9 on each).
+  #263: 17.74e9 before PF3595 (refused at stage 6) against 18.23e9 built (+2.8%, including the stages the
+  refusal never reached). #295: 5.32e9 against 5.46e9 (+2.7%). PF3597 adds a map lookup on the error path only.
+  **Pin:** it cannot run these cases. They are scx records captured from SolidCraft on scx, and the pin has no
+  reader for them. The reduced call (a curve against a face whose box runs past a closed NURBS net's knots) has
+  no pin counterpart: the pin's faces carry no such box.
+- **Tests.** `scx-surface/tests/seam_copies.rs` (5), through `intersect_curve` on an exact cylinder written as
+  a net closed in u: a line crossing the wall below the knots, on the net's own copy, and at the seam each cross
+  once, at the closed-form point with uv in the face's chart. A box wholly on the copy below finds its crossing.
+  A ruling below the knots, and the one on the seam, each overlap once. `scx-boolean` stage6
+  `a_defect_at_a_piece_names_the_operands_face`. None removed.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none. slow-downs: none of this branch's
+  (PF3595's per-part search is +2.7-2.8% on the two records).
