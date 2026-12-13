@@ -3272,6 +3272,231 @@ mod tests {
         assert!(Images::of(&a, &b, span, true, allowed, &mut budget).is_none());
     }
 
+    /// A sheet of two coplanar unit squares, `a` below `y = 1` and `b` above, sharing the edge
+    /// along `y = 1` (a smooth joint), uv `(x, y)`.
+    fn coplanar_sheet() -> Brep {
+        use scx_brep::op::Proofs;
+        use scx_brep::{
+            Document, Draft, EdgeGeom, FaceRecord, Given, RegionId, ShellRecord, VertexRecord,
+        };
+        use scx_num::budget::Stop;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::vector2d::Vec2;
+        use scx_num::vector3d::Point3;
+        let doc = Document::default();
+        let mut d = Draft::new();
+        let shell = d
+            .add_shell(ShellRecord::new(RegionId::OUTSIDE))
+            .unwrap_or_else(|_| unreachable!());
+        let ivl = || Extent1d::new(0.0, 1.0).unwrap_or_else(|| unreachable!());
+        let xy = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [0.0, 1.0],
+            [1.0, 1.0],
+            [0.0, 2.0],
+            [1.0, 2.0],
+        ];
+        let v = xy.map(|[x, y]| {
+            d.add_vertex(VertexRecord::new(Point3::new(x, y, 0.0)))
+                .unwrap_or_else(|_| unreachable!())
+        });
+        let edge = |d: &mut Draft, from: usize, to: usize| {
+            let (p, q) = (xy[from], xy[to]);
+            let curve = Curve::Line(
+                scx_curve::Line::new(
+                    Point3::new(p[0], p[1], 0.0),
+                    Vec3::new(q[0] - p[0], q[1] - p[1], 0.0),
+                )
+                .unwrap_or_else(|_| unreachable!()),
+            );
+            let shape = EdgeShape::Curve {
+                curve,
+                interval: ivl(),
+            };
+            d.add_edge(EdgeGeom::new(shape, [v[from], v[to]]))
+                .unwrap_or_else(|_| unreachable!())
+        };
+        let (bot, right_a, shared, left_a) = (
+            edge(&mut d, 0, 1),
+            edge(&mut d, 1, 3),
+            edge(&mut d, 2, 3),
+            edge(&mut d, 0, 2),
+        );
+        let (right_b, top, left_b) = (edge(&mut d, 3, 5), edge(&mut d, 4, 5), edge(&mut d, 2, 4));
+        let l2 = |o: (f64, f64), dir: (f64, f64)| {
+            Curve2::Line(
+                scx_curve::Line2::new(Point2::new(o.0, o.1), Vec2::new(dir.0, dir.1))
+                    .unwrap_or_else(|_| unreachable!()),
+            )
+        };
+        let given = |edge, sense, pcurve| Given {
+            edge,
+            sense,
+            pcurve,
+            interval: ivl(),
+            bound: None,
+        };
+        let plane = Surface::Plane(scx_surface::Plane::new(
+            Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X)
+                .unwrap_or_else(|| unreachable!()),
+        ));
+        let (fwd, rev) = (Sense::Forward, Sense::Reversed);
+        let loops = [
+            (
+                vec![(bot, fwd), (right_a, fwd), (shared, rev), (left_a, rev)],
+                vec![
+                    given(bot, fwd, l2((0.0, 0.0), (1.0, 0.0))),
+                    given(right_a, fwd, l2((1.0, 0.0), (0.0, 1.0))),
+                    given(shared, rev, l2((1.0, 1.0), (-1.0, 0.0))),
+                    given(left_a, rev, l2((0.0, 1.0), (0.0, -1.0))),
+                ],
+            ),
+            (
+                vec![(shared, fwd), (right_b, fwd), (top, rev), (left_b, rev)],
+                vec![
+                    given(shared, fwd, l2((0.0, 1.0), (1.0, 0.0))),
+                    given(right_b, fwd, l2((1.0, 1.0), (0.0, 1.0))),
+                    given(top, rev, l2((1.0, 2.0), (-1.0, 0.0))),
+                    given(left_b, rev, l2((0.0, 2.0), (0.0, -1.0))),
+                ],
+            ),
+        ];
+        for (uses, gv) in loops {
+            let (made, _) = d
+                .fitted_loops(
+                    &plane,
+                    &[uses],
+                    &gv,
+                    &doc,
+                    Proofs::Prove,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|_| unreachable!());
+            d.add_face(FaceRecord::new(plane.clone(), [shell, shell], made))
+                .unwrap_or_else(|_| unreachable!());
+        }
+        d.finish(&doc).unwrap_or_else(|_| unreachable!()).0
+    }
+
+    /// Row PF3808 (module doc, "Linked where nothing else proves"): the tubes of two procedural
+    /// faces meeting smoothly, each recorded 4.13e-6 off their edge at an allowance of 1e-5, so
+    /// that the least bound through the edge (`2 acc + acc`) is past the allowance and no count
+    /// of pieces proves them: `band_of` links their images up front, where the pair was
+    /// refused at once before (`refused_unbanded`). Images 8.2e-6 apart, more than the
+    /// allowance less an accuracy, are not linked, and the band is not taken. Two coplanar
+    /// squares stand for the faces; `refused_unbanded` is what their procedural surfaces
+    /// would set. With the row's `&& !refused_unbanded` taken off the early return, the first
+    /// is `None` too (checked by hand).
+    #[test]
+    fn procedural_tubes_at_a_smooth_joint_are_linked_up_front_where_no_count_proves_them() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::vector3d::Point3;
+        fn tube_side<'a>(
+            face: Face<'a>,
+            surface: &'a Surface,
+            e: EdgeId,
+            bx: Extent2d,
+            acc: f64,
+            reach: f64,
+        ) -> Side<'a> {
+            let u = face
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .find(|u| u.edge().id() == e)
+                .unwrap_or_else(|| unreachable!());
+            let UseGeom::Pcurve { curve: pcurve, .. } = u.geom() else {
+                unreachable!()
+            };
+            Side {
+                acc,
+                pad: 0.0,
+                ends: (&[], bx),
+                kind: Kind::Tube(tube::Tube {
+                    face,
+                    surface,
+                    pcurve,
+                    own: u.record(),
+                    sense: if u.sense() == Sense::Forward {
+                        1.0
+                    } else {
+                        -1.0
+                    },
+                    reach,
+                    bx,
+                    narrow: false,
+                }),
+            }
+        }
+        let (allowed, acc) = (1e-5, 4.13e-6);
+        let body = coplanar_sheet();
+        let e = EdgeId::from_raw(2);
+        let edge = body.edge(e).unwrap_or_else(|| unreachable!());
+        let EdgeShape::Curve { curve, .. } = edge.shape() else {
+            unreachable!()
+        };
+        let faces: [Face<'_>; 2] = body
+            .faces()
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap_or_else(|_| unreachable!());
+        let boxes = [(0.0, 1.0), (1.0, 2.0)].map(|(lo, hi)| {
+            Extent2d::from_bounds(0.0, lo, 1.0, hi).unwrap_or_else(|| unreachable!())
+        });
+        // No count proves the band through the edge, and the joint is smooth: PF3808's route.
+        assert!(least_of(acc, acc) >= allowed);
+        let reach = (APART * allowed / fmath::sin(crate::SMOOTH)).min(WIDEST);
+        let plane = |z: f64| {
+            Surface::Plane(scx_surface::Plane::new(
+                Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, Vec3::X)
+                    .unwrap_or_else(|| unreachable!()),
+            ))
+        };
+        for (apart, banded) in [(0.0, true), (8.2e-6, false)] {
+            let surfaces = [plane(0.0), plane(apart)];
+            let sides = [
+                tube_side(faces[0], &surfaces[0], e, boxes[0], acc, reach),
+                tube_side(faces[1], &surfaces[1], e, boxes[1], acc, reach),
+            ];
+            let mut budget = Budget::unlimited();
+            let via = Images::of(
+                &sides[0],
+                &sides[1],
+                (0.0, 1.0),
+                false,
+                allowed,
+                &mut budget,
+            );
+            assert_eq!(
+                via.as_ref().is_some_and(|v| v.gap < allowed - acc),
+                banded,
+                "{apart:e}"
+            );
+            let laid = Laid {
+                edge,
+                curve,
+                span: (0.0, 1.0),
+                theta: core::f64::consts::PI,
+                refused_unbanded: true,
+                floored: false,
+                defined: false,
+                sides,
+            };
+            let got = band_of(
+                &body,
+                faces,
+                [&surfaces[0], &surfaces[1]],
+                [&[], &[]],
+                laid,
+                allowed,
+                &mut KeptBoxes::default(),
+                &mut budget,
+            );
+            assert_eq!(got.is_some(), banded, "{apart:e}");
+        }
+    }
+
     /// Faces meeting smoothly, each recorded a hair under a third of the allowance off their
     /// edge (row PF2850, the pf87 dome's outward offset halves: 3.333e-6 at 1.0e-5), their
     /// pcurves 1e-8 off their box sides: the least bound through the edge leaves 1e-9 of the

@@ -107346,7 +107346,13 @@ of f21-mitre-1's build, not yet on main): 3 undecided -> Full-clean.
 
 Tests: `t_fillets::a_mitre_net_s_smooth_joint_with_a_round_is_decided_through_the_images` (the
 two pin test cases build, Solid, no finding, nothing undecided; undecided on base). F21's own
-test (f21-mitre-1's, asserting three undecided pairs) flips to Full-clean when PF3781 lands.
+test (f21-mitre-1's, asserting three undecided pairs) flips to Full-clean when PF3781 lands
+(fix round 12-13: it is not on main yet, so nothing to flip here). Fix round: `band::tests::procedural_tubes_at_a_smooth_joint_are_linked_up_front_where_no_count_proves_them`
+reaches PF3808's up-front route directly (two coplanar tube sides, acc 4.13e-6 at an allowance
+of 1e-5, `refused_unbanded` set as procedural faces would): `band_of` proves the band where the
+images coincide and gives `None` where they lie 8.2e-6 apart; with `&& !refused_unbanded` taken
+off the early return it gives `None` for the first too (checked by hand). The fallback (PF3809)
+is unchanged.
 Removed tests: none.
 
 Cost (instructions:u, one build host, one pinned core, best of 3, test profile; base 5b1e6facfd):
