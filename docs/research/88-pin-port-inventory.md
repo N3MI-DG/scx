@@ -103485,3 +103485,51 @@ pin-shape: none. solidcore bugs: none new.
   case with a pin number is under 0.1x the pin.
 - retries: none new. sampled: none. slow-downs: as cap-band-11..13 (PF3601, SD415); none new.
   solidcore bugs: none new. pin-shape: none.
+
+## PF3261/PF3262 cap-band-15 as built (12-13): review fix (cap-review-8)
+
+- **A union over a lying hole (FIX 1, PF3631).** cap-band-14 refused `NonManifold` any union
+  whose piece across a lying hole's crossing `judge` dropped; 78 of those main builds correct. The
+  stage now only notes the pair (`FaceFace::dropped_across`) where the line beyond the crossings
+  runs on both faces (`beyond_holes`: a face foot on each face at the middle of each stretch from
+  the piece's end to its nearest crossing), and the build refuses only where no film of that pair
+  was left out closed or opened (`build`: `filmed`, `ff.opened`). Read whole and dropped, a
+  closed film's record bounds the lump (G1 t 1.42e-4 d 6.15e-8: 3.0e-8 within its bound 3.3e-7);
+  with no film the lump below the crossing is counted inverted (1e-12 to 3e-8 off, unrecorded).
+  On the probe the record separates the 74 correct unions from all 214 wrong ones; the 4 correct
+  unions without a record (G12 t 1e-4 d 5e-6 frame (0, 0), G9 t 1.42e-4 d 9.06e-6 frame (0, 0.7))
+  leave a face past the hole, so they are not noted and build as main.
+- **The lying cut only through the hole's middle (FIX 2, item 3).** `lying_crossings` cut a
+  plane pair's line wherever it crossed a lying hole's rim. Where the line leaves a face past
+  the hole, its kept piece ended on the rim, which lies within the coincidence of the other
+  face: the subtraction's seeds disagreed across it (`Defect(Seeds)`, G3 t 1e-4 d 2.95e-6 to
+  5e-6 at frame (pi/4, 1), H2 frame (0, 0.7): 30), and at t 8e-5 d 2.4e-6 the intersection built
+  2.7e-11 short with nothing recorded. The line is now cut only where it runs on both faces
+  beyond the hole on either side (`beyond_holes`); elsewhere it is read whole as main reads it.
+- **PF3698 (FIX 4).** A lens collapsed by `build::lens` now names its `Collapsed` record with a
+  `FeatureRemoved { how: Collapsed }` warning beside its `LensDropped`/`StripDropped` one (G1 S
+  t 1.42e-4: exact volume, the record was unnamed).
+- **Tests (FIX 5).** `a_union_over_a_lying_hole_never_keeps_its_rim_as_four_fins` asserts the
+  volume when the union builds (vh + vp less the lump over the hole, `holed_lump`, within the
+  recorded bounds). New: `a_cap_line_leaving_the_plate_past_a_lying_hole_subtracts_clean` (G3's
+  plate, frame (pi/4, 1), d 2.95e-6 and 3e-6: both subtractions build and remove the same lump).
+  Removed: none.
+- **Census** (cap-review-7's probe, 18558 results; main 57cccb9af2 vs this branch). main ->
+  branch: refused -> correct 2115 (1389 exact), wrong -> correct 294 (253 exact), wrong ->
+  refused 201, unclean -> refused 26, unclean -> correct 16, correct -> refused 25, correct ->
+  wrong 50, refused -> wrong 4. Clean -> unclean 0; no result wrong on both got worse. The 50
+  correct -> wrong are the G0/G7 S band slack accepted at cap-review-5/6. Union correct ->
+  refused: 0 (cap-band-14: 78). S correct -> refused: 3 (cap-band-14: 33): G3 t 1e-4 d 3.001e-6
+  S bp at frames (0, 0) and (0, 0.3), `Defect(Loops)`, where the line grazes the hole (crossings
+  0.0017 apart) and the cut stands. I correct -> refused 22, as cap-band-14: every one has its
+  lump reaching past the zone (past_z 3e-15 to 2.3e-13). Main removes it by reading the cap's
+  rim off the plate's plane at the rim's own points (5.6e-15), which cap-review-4 FIX 2 replaced
+  by the piece's own plane; read so, the lump stands 1.00001e-5 to 1.00003e-5 deep, past the zone,
+  and is refused `ThinnerThanResolution` (G0, G5, G12) or, built, is a sliver whose sign the
+  enclosure cannot settle (`SignUndecided`, G1, H4) or a loop the build cannot close (`Loops`, G3
+  d 3.001e-6, 3.002e-6). Refused -> wrong 4: H2 t 3e-4 d 1e-6 frame (0.6, 0) I/U 1.0e-10 (PF3696,
+  as cap-band-14, from before the lying cut).
+- retries: none. sampled: none. slow-downs: not measured (probe-only round). Added work: up to two
+  face feet on each face per plane pair's line with lying-hole crossings outside unions, and per
+  union piece dropped across one; one set lookup per noted pair at the build. solidcore bugs:
+  none new. pin-shape: none.
