@@ -101300,3 +101300,169 @@ none. The frame-dependence at the root (scx-ssi reads the rim stretch in the pla
   pin-shape: none. solidcore bugs: none.
 - `hook_cut` (main's) widens its tangent point the same way without a record past the zone. That is outside
   this row; it is noted for the coordinator.
+## PF3640 as built (12-13, crack-tess-1): a ball chord lying on a box corner edge is split, not a Crack
+
+SolidCraft's case (the drop's exact doubles): the ball of centre (14.938670915913058,
+13.171055926570212, 22.792862182703146), radius 9.104281534836868, less the box from
+(10.966927336824401, 5.007326404301019, 0) to (13.966927336824401, 8.007326404301019,
+23.864512514165163), 6 faces, Full clean. `display_plan` (every Proofs mode) and `plan` refused
+`Crack { edge: 16 }` at every chord from 0.1 up (SolidCraft's coarse chord is 0.2035 here); fine
+below 0.07. The same at gates 777 and 778: not a regression, SolidCraft's proptest drew the case
+first at 778.
+
+Cause. Edge 16 is the box's vertical corner edge, 9.075 from the ball's axis against radius
+9.104, so it lies inside the ball from z 22.11 to 23.48 and the ball's face runs over it as a strip
+0.026 deep. The edge's own polyline is one segment (it is straight). The ball's face, meshed in
+`uv`, takes the chord between the edge's two ends as a triangle side: it sags 0.026 from the ball,
+within every chord past that, and it is the same two mesh nodes, so the edge's segment is a side
+of four triangles (the two walls' and two of the ball's, one each way round). `cracks` refused
+that as a crack. Not two faces sampling the shared edge differently: the edge polylines are shared
+already (one per edge, `Mesh::edges`), as the brief suspected might not be.
+
+Fix (scx idiom, in the existing check-and-mend round). `cracks` names a segment whose edge's two
+faces hold it as their own and whose two other triangles are one third face's, one each way round
+(a chord inside that face), as `Along { edge, face, side }`, not a crack. `meet` splits it in that
+face at its `uv` middle with the existing doubled-chord mend (`Again`, `Points::apart`), the same
+route a chord two faces share takes; in a plane, or still there after the mend (`meets`), it stays
+`Crack`. A fifth triangle, two the same way round, or the extra two of two faces is still a crack.
+
+The pin (ba1011fe0d, `solidcore_tess::plan` + `evaluate`) builds the four-triangle side at every
+chord from 0.05 to 0.5 with no error: bug:ball-strip-meshed-onto-box-corner.
+
+Cost (instructions:u, op alone = run with the mesh minus the run that stops after the Boolean,
+best of 3, release with debug-assertions off, one P-core of the main box, cpu_core line; chord =
+the coarse 0.2035 unless named):
+
+| case | main | this branch | pin |
+| --- | --- | --- | --- |
+| display_plan, coarse chord | 3.58M (refused Crack) | 9.47M (built) | 21.98M (`plan`; 22.87M with `evaluate`) |
+| display_plan, chord 0.05 (path not reached) | 15.28M | 15.15M | |
+
+The branch's built op is 0.43x the pin's. The refused case now builds (no refused case is made
+dearer). The new scan (`along`) runs only on a segment that already failed the count.
+
+Census: scx-tess 289/289 pass; difftest t_mesh and t_tess_bodies pass; t_rig does not mesh (not
+run). Tests: `scx-tess face::tests::a_chord_of_another_face_on_an_edge_is_along_not_a_crack`
+(classifier: Along, and three-triangle / same-way variants still Crack);
+`scx-boolean sphere_box_meshes` (SolidCraft's exact case at its coarse chord; ten chords 0.01 to
+2, chord alone and with the display angle; 40 inputs moved by up to 5e-5 at chords 0.1, 0.18,
+0.25 and coarse; each under Prove, Defer and Sample `display_plan` and `plan`, every face with
+triangles). Removed: none.
+
+retries: none: refinement route (tess-review-1 ruling, no tag): the face meshed again where a chord
+of it lies on an edge is the existing doubled-chord mend's route, decided by an exact fact of the
+mesh, one point added at the chord's uv middle, nothing loosened.
+slow-downs: none measured on the unchanged path; the mend re-meshes one face where it fires
+(`// perf:` at the site). sampled: none. pin-shape: none. solidcore bugs:
+ball-strip-meshed-onto-box-corner.
+
+### PF3640 fix round (12-13, crack-tess-2): a face whose mend refused refuses the strict run
+
+tess-review-1 F1: `mend` takes a face whose re-mesh refuses out of the mesh into
+`Points::refused` (PF1587). `plan_run` names it unmeshed, but the strict path (`mesh_all`, behind
+`tessellate`/`tessellate_faces`) never read it: `meets` checks the kept faces, so the hole passed
+and `tessellate` returned Ok without the face. `mesh_all`'s check now goes through `whole`:
+after `meet`, the first refused face's reason is the run's error (a budget or a stop from `meet`
+first). Test: `face::tests::a_face_whose_mend_refused_refuses_the_strict_run` (a block mesh with a
+face taken out as `mend` takes it: `meets` passes the hole, `whole` refuses with the reason). No
+strict-path mend failure was found among the review probe's 1603 meshes, so the test puts the
+mend's refused face in place rather than forcing one through `mesh_face`.
+retries: none. slow-downs: none (one empty-list check per round). sampled: none. pin-shape: none.
+solidcore bugs: none.
+## PF3571 (sweep-seg-2) as built (12-06): a lead's cutter kept short of its arc's far end
+
+- **Truth.** Segment 300 (an arc of radius 3 through 300 degrees closed by its chord) with sections reaching to within
+  a radius of the axis built short on forward starts: `R[-3, 3]` 106.726632 against 111.967979, Holed3 94.267501
+  against 98.810433 (its cavity lost), the bar at `w = 2.5` 92.483867 against the closed form 93.450651 (the segment
+  grown by `w` less shrunk by `w`, PF3572's). The pin (SolidCraft's `kernel-solidcore` `sweep` at ba1011fe0d) builds
+  the same short bodies (106.72668, 94.26753, 92.48389). Reversed starts refused Holed3 `CornerJoin(Defect(Seeds))`.
+- **Cause.** Not an on-axis degeneracy: segment 240 at `w = 3` is short the same way (79.225362 against 105.276098),
+  and `w = 2.5` (half a unit clear of the axis) too. An arc turning past half way comes back round its axis into
+  its own lead's strip, beyond the plane through the axis and the arc's far end. The lead's cutter (and the box)
+  reaches there and takes points of the arc's own sweep that no other run holds. PF3572 sent such runs back to the
+  boxes (main's answer, short).
+- **Fix** (`sweep::cornered`).
+  - `Section::short_of_far_end`: a lead going on from an arc of more than a half turn has its cutter cut back to the
+    joint's side of the plane through the axis and the arc's far end. Short of that plane the arc sweeps nothing,
+    so the cut lead's part there is all the cutter owes. Beyond it the cutter is kept off only where the arc sweeps
+    every point the lead holds there, which is checked, not assumed: a section of lines, clear of the axis, monotone
+    along it (each slice one interval), and each slice's far end at least the farthest beyond-point's distance from
+    the axis (the excess is checked at the range's ends and at each beyond-corner's distance). Anything else keeps
+    the cutter whole. The path must lie in the corner's plane.
+  - Two such cutters of one run overlap round the axis, each one's face on the other's joint plane: they are taken
+    as one prism of their outlines' planar union (same frame axis and span checked, else two prisms as before), so
+    the Boolean meets no face of one tool lying on another's.
+  - A cutter that still meets its own arc's sweep (an arc of more than a half turn, not kept short: holed sections,
+    which keep the boxes, PF3469, and sections failing the checks) is now `Refused(TightArc)` at that arc with its
+    radius and the section's reach towards the axis, not built short by the boxes. `Refusal::TightArc`'s doc names
+    the case.
+- **Result** (harness sr3/sr4/sr6, 11734 rows, the PF3572 branch 31df90d0a1 vs this branch):
+
+  | change | rows |
+  |---|---|
+  | BAD -> exact (segment 240 `R[-3, -0.9]`, Tri3) | 9 |
+  | REFUSED -> exact (sector 300 `R[1.2, 4]`, segment 240 Tri3, Trap3) | 17 |
+  | BAD -> REFUSED (segment 300 `w = 3`: bar, Tri3, Trap3, Holed3, `R[-3, -0.9]`; segment 240 `R[-3, 3]`; refused by name, `TightArc`, after the fix round) | 45 |
+  | Refusal kind `Unsupported(CornerWallLost)` -> `Refused(TightArc)` | 15 |
+  | built -> refused other than BAD | 0 |
+  | refused -> BAD | 0 |
+  | exact -> worse | 0 |
+
+  BAD rows: 1370 on main, 953 on the base, 899 here (segment 300: 129, 51, 18). Off the harness
+  grid (`sr7_ws`), segment 300 at `w = 2.5` builds every bar, Tri and Trap row exact both ways (were short); Holed2.5
+  and Holed2.9 refuse `TightArc` (were short).
+- **Interim, not the degenerate torus** (corrected in the fix round, seg-review-1 FIX 1). The short cutters' subtract
+  failed (`CornerJoin(Defect(Seeds))`) far more widely than "`w = 2.9` and 3": seg-review-1's 4104-row probe found 207
+  rows the base built short ending in that Defect (segment 330 at `w = 2.5`, half a unit off the axis, `R[-2.5, 2.5]`
+  included; segment 300 at `w = 2.8` and 2.95 for every profile; segment 350 at `w >= 2.5`). The cause is not the
+  cutter: the run's lead itself reaches back past the plane through the axis and its arc's far end (the lead is as long
+  as the section's farthest point behind the mitre needs, and next to a narrow chord wedge its inner part crosses the
+  plane: at 330 degrees and `w = 2.5` the lead runs about 0.37 past the joint, where the plane is 0.29 away at the
+  section's inner side, `0.5 tan 30`).
+  Those lead points are the arc's own (the far-end check proves it), so the run's one swept body holds them twice and
+  overlaps itself, and no subtract of a tool can be made on it. `Section::short_of_far_end` now decides that up front
+  (`FarEnd::Crosses`: the section's reach back across the plane at the joint, or at the lead's end where the lead runs
+  towards it, past the joint's distance from it by more than the zone) and the run refuses `TightArc` at the arc, with
+  its radius at the joint and the section's reach towards its axis, before any sweep. A section that crosses but fails
+  the far-end checks keeps its cutter whole, as before. The 12-13 ruling's interim: these rows were short (Full clean)
+  on main and the base, the pin builds them short, and the right body is the degenerate-torus pattern (the run swept so
+  its lead does not double the arc), not reached by this route: the run here is a whole arc cut by tools, not swept by
+  sides (PF3526/PF3569).
+- **Fix-round census** (seg-review-1's probe, 4104 rows: segments of 190-350 degrees, kites, sectors, 21 profiles,
+  starts f0 f1 r0 r1; base 69a3307b88 vs the fix round): BAD -> exact 216, REFUSED -> exact 84, REFUSED -> built at truth
+  with 4/6 shells (flagged BAD by the harness for its shell count) 16, BAD -> `Refused(TightArc)` 236 (segment 300:
+  `w = 2.5` 8, 2.8 28, 2.95 28; segment 330: `w = 1.12` 2, 2 4, 2.5 40, 2.8 26, 2.95 24; segment 350: `w = 2` 4, 2.5 14,
+  2.8 26, 2.95 32), REFUSED -> `Refused(TightArc)` 570 (base `Defect(Trace)` 146, `Defect(Seeds)` 118 + 74 via the first
+  round's Seeds, `CornerWallLost` 94, `MitresMeet` 70: kites, sectors and segments, now refused by name before any
+  sweep), exact -> anything else 0, built volume moved away from truth 0. Against the first round: 546 `Defect` rows ->
+  `TightArc`, 94 `CornerWallLost` and 70 `MitresMeet` -> `TightArc`, no built row changed (1916 exact and 858 BAD rows
+  bit-identical). No row ends in a `Defect` the base did not (114 base `Defect(Trace)`/`Defect(Seeds)` rows of kites and
+  sector 330 remain, unchanged). The round-section probe (192 rows) is identical to the first round.
+- **Cost** (`instructions:u`, the sweep alone, median of 3; base = the PF3572 branch):
+
+  | case | base | branch | change | pin |
+  |---|---|---|---|---|
+  | segment 300 `R[-2.5, 2.5]` (short -> exact) | 55.4M | 58.4M | +5% | 852M |
+  | segment 300 `R[-1, 2.5]` | 53.2M | 52.9M | -1% | 779M |
+  | segment 300 `R[-2.5, -0.75]` | 50.6M | 44.9M | -11% | 670M |
+  | segment 240 `R[-3, -0.9]` (short -> exact) | 43.6M | 36.3M | -17% | 570M |
+
+  Arcs of at most a half turn return at the first check (no added work). Fix round (test profile, one pinned core,
+  best of 3): `sweep::a_circular_segment_sweeps_its_points_at_its_corners` (four builds with their checks) 386.191M ->
+  386.200M (+8.1k, +0.002%: two section reaches per short lead); segment 330 `R[-2.5, 2.5]` f0 (probe row, truth
+  included) 305.957M -> 287.925M (-18.0M: refused before the sweep, not after the subtract). The pin builds that row
+  short; its op was not measured in this round.
+- **Tests** (scx-make): `sweep::a_circular_segment_sweeps_its_points_at_its_corners` gains `w = 2.5` at 300 degrees
+  (closed form, the pin's 92.483867 checked short); new
+  `sweep::a_holed_bar_round_a_circular_segment_is_refused_where_its_arc_comes_back` (`TightArc` at piece 0, radius 3,
+  reach `w`, for `w` 2.5 and 3); fix round: new
+  `sweep::a_bar_round_a_circular_segment_is_refused_where_its_lead_reaches_past_the_far_end` (`TightArc` at piece 0,
+  radius 3, reach `w`: 330 degrees at `w = 2.5`, 300 degrees at 2.8 and 3; each ended in `Defect(Seeds)` before).
+- **Left.** Segment 300 BAD 18: Holed1/Holed2 (the boxes of a holed section, PF3469) and `R[-2.2, 5.5]` (reaching
+  past the outer side), all at main's answer. Rows whose lead crosses its arc's far-end plane refused `TightArc` rather
+  than built (the degenerate-torus pattern, PF3571's ruling). `TightArc` from the own-arc check in the piece loop is
+  set only when that hit comes first; a hit on another piece first sends the run to the boxes (main's short answer),
+  as the code comment now says. Round sections never take the short cutter (PF3690); base wrong-shorts PF3691.
+- retries: none. slow-downs: +5% on segment 300 `R[-2.5, 2.5]` (a planar union of two outlines), others faster;
+  fix round +0.002% on built rows (two reaches per short lead), refused rows cheaper.
+  sampled: none. pin-shape: none. solidcore bugs: `arc-corner-box-cut-short` (existing; the far-end case added).
