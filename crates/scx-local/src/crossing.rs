@@ -107,6 +107,12 @@ pub(crate) use itself::{Itself, resolve_loops_crossing_themselves};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Resolved {}
 
+impl scx_brep::op::NoSkips for Resolved {
+    fn never<T>(self) -> T {
+        match self {}
+    }
+}
+
 /// `body` with each plane face of `faces` whose loops cross rebuilt from the stretches that
 /// bound it (module docs), one face at a time; `None` when no such face is rebuilt. A face
 /// whose crossing is of a kind not built is left as it is, for the caller's check of the

@@ -134,6 +134,12 @@ impl Thicken {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Thickened {}
 
+impl scx_brep::op::NoSkips for Thickened {
+    fn never<T>(self) -> T {
+        match self {}
+    }
+}
+
 /// The sheet's one face and its plane's natural normal: a body of no solid, one face on a
 /// plane, every edge a line or a circle used once.
 pub(crate) fn one_plane(body: &Brep) -> Result<(FaceId, Vec3), OffsetError> {

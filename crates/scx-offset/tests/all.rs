@@ -135,3 +135,4 @@ mod thicken_plane_rim;
 mod thicken_sculpted;
 mod thicken_sphere_rim;
 mod thicken_spline;
+mod warnings_carried;

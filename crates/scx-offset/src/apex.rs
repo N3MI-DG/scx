@@ -25,7 +25,7 @@
 //! refuses as a change of topology.
 
 use scx_boolean::{Tool, split_faces};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeShape, FaceId, VertexId};
 use scx_curve::{Circle, Curve};
 use scx_num::extent1d::Extent1d;
@@ -176,8 +176,9 @@ fn cap(
         made.changes
             .then(split.changes, &split.body, |o| o)
             .then(changes, &capped, |o| o);
-    let work = made.report.work.saturating_add(split.report.work);
-    Ok(Done::new(capped, changes, Report::empty(work)))
+    // The offset's and the split's reports stand in the capped result's (row `PF3482`).
+    let report = made.report.then(split.report.kind());
+    Ok(Done::new(capped, changes, report))
 }
 
 /// The piece of the cut cone that holds the apex, and the ball it goes on: about the old

@@ -128,6 +128,12 @@ use crate::loops::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Replaced {}
 
+impl scx_brep::op::NoSkips for Replaced {
+    fn never<T>(self) -> T {
+        match self {}
+    }
+}
+
 /// Why a replacement is refused: the input asks for a body that cannot be closed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -359,9 +365,8 @@ pub fn replace_faces(
     let moved: BTreeSet<FaceId> = with.iter().map(|(f, _)| *f).collect();
     let done = match crate::crossing::resolve_crossing_loops(&done.body, &touched, &moved, cx)? {
         Some(r) => {
-            let changes = done.changes.then(r.changes, &r.body, |o| o);
-            let work = done.report.work.saturating_add(r.report.work);
-            Done::new(r.body, changes, Report::empty(work))
+            // the replacement's report stands with the resolution's (row `PF3482`)
+            done.then(r.kind())
         }
         None => done,
     };
@@ -404,9 +409,8 @@ pub(crate) fn themselves_resolved(
         crate::crossing::resolve_loops_crossing_themselves(&done.body, touched, cx)?;
     let done = match made {
         Some(r) => {
-            let changes = done.changes.then(r.changes, &r.body, |o| o);
-            let work = done.report.work.saturating_add(r.report.work);
-            Done::new(r.body, changes, Report::empty(work))
+            // the replacement's report stands with the resolution's (row `PF3482`)
+            done.then(r.kind())
         }
         None => done,
     };

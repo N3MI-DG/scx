@@ -33,7 +33,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::Curve;
 use scx_local::{LocalError, delete_faces};
@@ -101,11 +101,7 @@ pub(crate) fn without_branches(
         LocalError::Stopped => OffsetError::Stopped,
         e => OffsetError::Local(e),
     })?;
-    Ok(Some(Done::new(
-        cut.body,
-        cut.changes,
-        Report::empty(cut.report.work),
-    )))
+    Ok(Some(cut.kind()))
 }
 
 /// A face's plane with its normal turned out of the solid.

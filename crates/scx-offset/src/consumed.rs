@@ -36,7 +36,7 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::op::{Cx, Done};
+use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
 use scx_local::LocalError;
@@ -311,7 +311,7 @@ pub(crate) fn shell_without_consumed(
         _ => Ok(None),
     };
     let mut source: Option<Brep> = None;
-    let mut work = 0_u64;
+    let mut before = Report::<Shelled>::empty(0);
     for _ in 0..body.faces().len() {
         let on = source.as_ref().unwrap_or(body);
         let Some(faces) = protrusion(on, opened, wall) else {
@@ -322,7 +322,7 @@ pub(crate) fn shell_without_consumed(
             Err(LocalError::Stopped) => return Err(OffsetError::Stopped),
             Err(_) => return Ok(None),
         };
-        work = work.saturating_add(cut.report.work);
+        before = before.then(cut.report.kind());
         source = Some(cut.body);
     }
     let Some(source) = source else {
@@ -338,8 +338,7 @@ pub(crate) fn shell_without_consumed(
         Ok(o) => o,
         Err(e) => return kept(e),
     };
-    let work = work.saturating_add(other.report.work);
-    match by_boolean(body, &other, opened, thickness.mm(), work, cx) {
+    match by_boolean(body, &other, opened, thickness.mm(), before, cx) {
         Ok(done) => Ok(Some(done)),
         Err(e) => kept(e),
     }
