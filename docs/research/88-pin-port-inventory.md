@@ -109060,3 +109060,54 @@ test, noise). pin-shape: none (no pin hole). solidcore bugs: none.
 Open: a sliver of the start face's surface parted from the datum plane by air below it (a
 horizontal slot just under the slope, ending inside the column, joins the rise and is drilled;
 one wholly inside the column would be kept, as a bore's far wall is). No case found.
+
+### PF3801 fix round (hole-clear-fix-1, 12-13): start faces by their side of the axis
+
+Ruled 12-13 ("12-13 PF3801 review"). Two changes to the reviewed branch, in `hole.rs`:
+
+- **Start faces lean against the axis (P4).** `sits_on` now marks each face the datum sits
+  on as a start face (its normal out of the material leans against the axis past `zone /
+  radius`) or a face lying across the axis (a wall standing at the datum). Only start faces
+  seed `start_rises` where the origin is on the body. In the narrower-hole path (origin in a
+  pilot's air) a face across the axis still counts, but only for pieces inside that very
+  face (`point_within_face_outline` on the body face), not merely on its plane: the wall's
+  own pieces about the pilot's rim are the hole's, a coplanar fin past a gap is not.
+- **The exact side rule replaces the two-zone height filter (P1, P5).** A piece of a start
+  face's surface with material on the same side is that face's rise when its normal leans
+  against the axis (`n.d < -zone / radius`); a piece leaning with it (a bore's far wall) is
+  kept. The `span.lo > 2 zone` filter is gone, so a lip over a T-slot's head, wholly above the
+  datum plane, is drilled.
+
+**Results** (removed volume; reviewed tip 6c73ac8d57 -> this; each now one answer in both
+orders, Full clean, equal to its closed form in the tests):
+
+| case | alone | hole first | pilot first |
+|---|---|---|---|
+| P4 fin A only | 165.089 | 271.118 | 271.118 |
+| P4 fin B on fin A's plane (gap 0.4; fin B was drilled, 274.835 both orders) | fin B kept: 165.089 | 271.118 | 271.118 |
+| P4 fin B 0.3 over | 165.089 | 271.118 | 271.118 |
+| P4 fin B only | 141.372 | 247.400 | 247.400 |
+| P1 T-slot head above datum (the lip was kept) | 224.462 | 309.285 | 309.285 |
+| P1b head below datum | 223.350 | 308.173 | 308.173 |
+| P5 counterbore on the T-slot (the lip was kept) | 370.808 | 455.631 | 455.631 |
+| P2 slot through (two lumps) | 202.194 | 287.017 | 287.017 |
+| P6 strip lowered 0.05 (not the start face, kept) | 199.812 | 284.635 | 284.635 |
+| P6b strip lowered 1e-7 (within resolution) | 202.194 | 287.017 | 287.017 |
+| P3a bore, no groove | 121.742 | 171.089 | 171.089 |
+| P3b bore with a groove (strip below it drilled, far wall kept) | 118.946 | 168.294 | 168.294 |
+
+PF3800 crease, the groove across the axis, the bore-seam tests and every other scx-prismatic
+test are unchanged (120 passed).
+
+**Tests** (`tests/sc_b25_hole.rs`, the reviewer's probes adopted at closed forms):
+`a_wall_across_the_axis_at_the_datum_keeps_a_fin_past_a_gap_in_either_order` (P4 a-d),
+`a_hole_drills_the_slopes_lip_over_a_t_slots_head_in_either_order` (P1, P1b, P5),
+`a_lump_past_a_slot_is_drilled_only_where_it_is_the_start_faces_own` (P2, P6, P6b),
+`a_bore_walls_strip_past_a_groove_is_drilled_and_its_far_wall_kept_in_either_order` (P3a, P3b),
+with a shared `in_both_orders` helper (alone, hole first, pilot first, each Full clean). No test
+removed.
+
+Check lines: sampled: none. retries: none. slow-downs: see the cost table in the hand-back
+(one outline read per across-face candidate on the narrower-hole path; the height filter's
+skip is gone, so lumps above the plane now get their surface compare). pin-shape: none (no
+pin hole). solidcore bugs: none.

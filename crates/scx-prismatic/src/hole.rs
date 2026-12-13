@@ -27,12 +27,15 @@
 //!   into the material there: PF3182): the material the datum sits in, or the entry face's
 //!   own rise about the axis where that face is tilted or curved. It is drilled, up to where
 //!   it first comes back after air along the axis (PF3181, below);
-//! - where the origin is on the body's boundary and enters it, a lump reaching the datum
-//!   plane with a piece of a face the datum sits on (the same surface, material on the same
-//!   side) is that face's material inside the hole's footprint, the entry too, drilled whole,
-//!   even where air (a slot, a groove) parts it from the material at the origin (PF3801,
-//!   ruled 12-13: a hole clears everything inside its footprint on the start face, so a
-//!   narrower hole drilled first does not change the result);
+//! - where the origin is on the body's boundary and enters it, a lump with a piece of a start
+//!   face, a face the datum sits on that leans against the axis there (the same surface,
+//!   material on the same side, the piece leaning against the axis too), is that face's
+//!   material inside the hole's footprint, the entry too, drilled whole, even where air (a
+//!   slot, a groove, a T-slot's head under a lip) parts it from the material at the origin
+//!   (PF3801, ruled 12-13: a hole clears everything inside its footprint on the start face,
+//!   so a narrower hole drilled first does not change the result). A face at the datum lying
+//!   across the axis (a wall standing there) is not a start face: a lump past a gap on its
+//!   surface (a coplanar fin) is kept;
 //! - where the origin lies in the body's air (the axis of a hole already drilled), a lump
 //!   whose face on the datum plane closes round the origin (the origin is in that face's
 //!   opening) and reaches the first wall all round (its outline is the column's cap circle) is
@@ -52,8 +55,8 @@
 //!   the result. A wall beside the hole has no piece of the face the datum sits on, so it
 //!   stays kept;
 //! - every other lump is not the hole's (a plate across a gap, a body floating over the
-//!   entry face, a wall beside the hole standing on that face, a lump short of the datum
-//!   plane even on the start face's surface, as a bore's far wall). It is kept: material
+//!   entry face, a wall beside the hole standing on that face, a piece of the start face's
+//!   surface leaning with the axis, as a bore's far wall). It is kept: material
 //!   across air is the hole's only where it is the start face's own (PF3220). A datum inside
 //!   the material sits on no face, so a lump past air there is kept too.
 //!
@@ -528,8 +531,11 @@ fn run_on(
         // the origin (PF3801).
         let mut budget = cx.budget();
         let on_body = classify_point(body, at.origin(), &mut budget, cx.stop).map_err(query)?;
-        let on = sits_on(body, on_body, at, radius, zone, cx)?;
-        let more = start_rises(&met, body, &on, &spans, &entry, zone, cx)?;
+        // Only the start faces (leaning against the axis): the origin's own lump already holds
+        // the faces across it there (PF3801 review, P4).
+        let mut on = sits_on(body, on_body, at, radius, zone, cx)?;
+        on.retain(|s| !s.across);
+        let more = start_rises(&met, body, &on, &spans, &entry, at, zone / radius, cx)?;
         entry.extend(more);
     }
     // The entry's own rise R, read once when a re-entry asks for it: `None` until then.
@@ -959,7 +965,16 @@ fn enclosing(
         return Ok(BTreeSet::new());
     }
     let on = sits_on(body, class, at, radius, zone, cx)?;
-    let mut found = start_rises(met, body, &on, spans, &BTreeSet::new(), zone, cx)?;
+    let mut found = start_rises(
+        met,
+        body,
+        &on,
+        spans,
+        &BTreeSet::new(),
+        at,
+        zone / radius,
+        cx,
+    )?;
     let tol = Length::from_mm(zone);
     for &(lump, _) in spans {
         if found.contains(&lump) {
@@ -994,9 +1009,25 @@ fn enclosing(
     Ok(found)
 }
 
+/// A face of `body` the datum sits on ([`sits_on`]).
+#[derive(Clone, Copy)]
+struct SitsOn<'b> {
+    face: Face<'b>,
+    /// The face lies across the axis at the origin (its normal out of the material within
+    /// the angular resolution of square to it: a wall standing at the datum), rather than
+    /// leaning against it (a start face).
+    across: bool,
+}
+
 /// The faces of `body` the datum sits on, by `class`, its origin's class in `body`, each with
 /// the axis going into the material there (the face's normal out of the material at the
-/// origin leans against the axis or lies across it, `enters`' face rule):
+/// origin leans against the axis, or lies across it within the angular resolution: `enters`'
+/// face rule). The faces leaning against the axis are the start faces, whose material inside
+/// the footprint is the hole's wherever air parts it from the origin. A face lying across the
+/// axis (a wall standing at the datum) is not a start face (PF3801 review, P4; as PF3220 keeps
+/// walls standing on the start face): material past a gap on its plane (a coplanar fin beyond
+/// it) is kept, and only its own pieces about a narrower hole's rim are the hole's
+/// ([`rises_from`]).
 ///
 /// - on the body (PF3801): the faces at the origin (a face, an edge's or a vertex's);
 /// - in its air (PF3234), the faces it would sit on but for a narrower hole: faces whose
@@ -1011,7 +1042,7 @@ fn sits_on<'b>(
     radius: f64,
     zone: f64,
     cx: &mut Cx<'_>,
-) -> Result<Vec<Face<'b>>, CutError> {
+) -> Result<Vec<SitsOn<'b>>, CutError> {
     let query = |e| fail(Feature::Hole, Stage::Make, CutCause::Query(e));
     let mut budget = cx.budget();
     let o = at.origin();
@@ -1051,39 +1082,46 @@ fn sits_on<'b>(
         else {
             continue;
         };
-        if m.dot(n) < flat {
-            on.push(face);
+        let lean = m.dot(n);
+        if lean < flat {
+            on.push(SitsOn {
+                face,
+                across: lean >= -flat,
+            });
         }
     }
     Ok(on)
 }
 
 /// The lumps of `met` (the body met with the run-on's column), other than `skip`, that are
-/// the rise of a face `on` of `body` the datum sits on ([`sits_on`]): a lump that reaches the
-/// datum plane (its heights behind the plane, `spans`, start within two zones of it) with a
-/// piece of such a face ([`rises_from`]). That is the start face's material inside the hole's
-/// footprint, the hole's to drill even past air between it and the origin (PF3801). A lump
-/// wholly short of the plane that shares a surface and side with such a face is that face's
-/// other side across a wider hole (the opposite wall of a bore), not its rise (PF3234
-/// review). A wall, a boss or a plate across a gap holds no piece of the face: kept (PF3220).
+/// the rise of a face `on` of `body` the datum sits on ([`sits_on`]): a lump with a piece of
+/// a start face that leans against the axis as the face does at the origin, or a piece of a
+/// face across the axis inside that very face ([`rises_from`]).
+/// That is the start face's material inside the hole's footprint, the hole's to drill even
+/// past air between it and the origin (PF3801), however high a slot's or a T-slot's air
+/// leaves it (a lip over a T-slot's head, PF3801 review, P1). A piece of the same surface
+/// whose normal leans with the axis is that face's other side across a wider hole (the
+/// opposite wall of a bore), not its rise (PF3234 review): kept. A wall, a boss or a plate
+/// across a gap holds no piece of the face: kept (PF3220).
 ///
-/// perf: per face of each such lump, a surface compare against each face `on`, and a normal
-/// read at one point where the surface is the same.
+/// perf: per face of each such lump, a surface compare against each face `on`, and two
+/// normal reads at one point where the surface is the same.
 fn start_rises(
     met: &Brep,
     body: &Brep,
-    on: &[Face<'_>],
+    on: &[SitsOn<'_>],
     spans: &[(RegionId, Ivl)],
     skip: &BTreeSet<RegionId>,
-    zone: f64,
+    at: &Frame,
+    against: f64,
     cx: &mut Cx<'_>,
 ) -> Result<BTreeSet<RegionId>, CutError> {
     let mut found = BTreeSet::new();
     if on.is_empty() {
         return Ok(found);
     }
-    for &(lump, span) in spans {
-        if skip.contains(&lump) || span.lo > 2.0 * zone {
+    for &(lump, _) in spans {
+        if skip.contains(&lump) {
             continue;
         }
         let Some(region) = met.region(lump) else {
@@ -1091,7 +1129,7 @@ fn start_rises(
         };
         'faces: for shell in region.shells() {
             for (face, _) in shell.faces() {
-                if rises_from(met, face, body, on, cx)? {
+                if rises_from(met, face, body, on, at, against, cx)? {
                     found.insert(lump);
                     break 'faces;
                 }
@@ -1106,12 +1144,20 @@ fn start_rises(
 /// PF3801): on the same
 /// surface ([`same_surface`] over the two faces' boxes, within the resolution), with its
 /// material on the same side (the normals out of the material agree at a point of `face`,
-/// which lies on the body face too). Such a lump is that face's own rise about the axis.
+/// which lies on the body face too), and that normal leaning against the axis `at.z()` past
+/// `against` (the sine `zone / radius`, as [`sits_on`] reads the start faces): the exact
+/// side rule (PF3801 review). Such a lump is that face's own rise about the axis; a piece
+/// leaning with the axis (a bore's far wall, ahead of the datum across the bore) is not. For
+/// a face lying across the axis (a wall at the datum notched by the narrower hole), the piece
+/// must lie in that face itself (within its outline, to the resolution), not merely on its
+/// surface: a fin past a gap on the wall's plane is kept (PF3801 review, P4).
 fn rises_from(
     met: &Brep,
     face: Face<'_>,
     body: &Brep,
-    on: &[Face<'_>],
+    on: &[SitsOn<'_>],
+    at: &Frame,
+    against: f64,
     cx: &mut Cx<'_>,
 ) -> Result<bool, CutError> {
     let query = |e| fail(Feature::Hole, Stage::Make, CutCause::Query(e));
@@ -1123,7 +1169,7 @@ fn rises_from(
     };
     let mut budget = cx.budget();
     let mut point = None;
-    for &f in on {
+    for &SitsOn { face: f, across } in on {
         let Some(over) = f.bounding_box().map(|b| b.union(mine)) else {
             continue;
         };
@@ -1144,7 +1190,18 @@ fn rises_from(
         ) else {
             continue;
         };
-        if a.dot(b) > 0.0 {
+        if a.dot(b) <= 0.0 {
+            continue;
+        }
+        let rises = if across {
+            let tol = cx.doc.resolution().zone();
+            point_within_face_outline(body, f.id(), p, tol, &mut budget, cx.stop)
+                .map_err(query)?
+                .is_some()
+        } else {
+            a.dot(at.z().as_vec()) < -against
+        };
+        if rises {
             return Ok(true);
         }
     }
