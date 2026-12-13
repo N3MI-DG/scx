@@ -1497,6 +1497,24 @@ pub(crate) fn piece_heights(
     Some((h, n))
 }
 
+/// The heights over the plane through `o` square to the unit `n` of the draft face `f` (a
+/// lump [`crate::lump`] reads, PF3270): a planar face's read at its feet on its own plane, a
+/// cylinder's or a cone's piece by its boundary, its lines' ends and its circle and ellipse
+/// arcs' extremes ([`plane_off`]'s `wide` reading: each ruling crosses the piece from
+/// boundary to boundary, the height affine along it). `None` for any other surface or edge.
+pub(crate) fn piece_heights_over(
+    o: Point3,
+    n: Vec3,
+    f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
+) -> Option<Heights> {
+    let onto = match f.surface() {
+        Surface::Plane(own) => Some(own),
+        Surface::Cylinder(_) | Surface::Cone(_) => None,
+        _ => return None,
+    };
+    heights(o, n, onto, true, drafted_edges(f))
+}
+
 /// The most the planar `surface`, bounded by `edges`, stands off the plane `of`, read at the
 /// edges' ends, with rounding, where under `zone` ([`within_plane`]).
 ///

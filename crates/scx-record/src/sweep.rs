@@ -15,8 +15,9 @@
 //!
 //! A path sweep (row `PF1461`: a profile carried along lines, arcs and helices, as an
 //! oblique sweep's walls are) writes the motion's tag, then the carry (its tag, and the
-//! parallel normal or upright direction), the twist, the end scale, the aim the net is
-//! fitted within (half the resolution's zone, so the resolution is twice it), the path's G1
+//! parallel normal or upright direction), the twist, the end scale, the resolution's
+//! approximation tolerance (half its zone, so the resolution is twice it; the net's aim is its
+//! net goal, row PF3083), the path's G1
 //! rule and its pieces (each one's tag and data). The path, the motion and the net are built
 //! again by [`Path::with_smooth`], [`PathMotion::carried`] and [`Procedural::new`].
 //!
@@ -288,7 +289,10 @@ fn put_path<S: Sink>(w: &mut S, m: &PathMotion, tag: MotionTag) -> Result<(), Wr
             put_vec(w, along.as_vec())?;
         }
     }
-    put_all(w, &[m.twist(), m.end_scale(), m.aim(), m.path().smooth()])?;
+    // The resolution's approximation tolerance, half its zone, as every version wrote it (the
+    // net's aim was that before row PF3083; it is now the resolution's net goal).
+    let approx = m.resolution().approx().mm();
+    put_all(w, &[m.twist(), m.end_scale(), approx, m.path().smooth()])?;
     w.line();
     let pieces: Vec<&Piece> = m.path().joints().map(|(p, _, _)| p).collect();
     w.count(pieces.len())?;
@@ -453,11 +457,12 @@ fn take_path<R: Source>(r: &mut R, at_motion: usize, at: usize) -> Result<PathMo
             along: unit(r, at_motion)?,
         },
     };
-    let [twist, end_scale, aim, smooth] = take_n::<4, R>(r)?;
+    let [twist, end_scale, approx, smooth] = take_n::<4, R>(r)?;
     r.line();
-    // the aim is half the zone, so twice it is the resolution, both exact
-    let res = Resolution::new(Length::from_mm(aim * 2.0))
-        .filter(|res| res.approx().mm().to_bits() == aim.to_bits())
+    // the resolution's approximation tolerance, half the zone, so twice it is the
+    // resolution, both exact; the motion's aim is made again from it
+    let res = Resolution::new(Length::from_mm(approx * 2.0))
+        .filter(|res| res.approx().mm().to_bits() == approx.to_bits())
         .ok_or_else(|| {
             ReadError::new(
                 at_motion,

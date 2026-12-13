@@ -55,6 +55,7 @@ use scx_nurbs_surface::{NurbsSurface, NurbsSurfaceError, ParamAxis};
 use scx_surface::Surface;
 
 use crate::cdt::{CdtError, Lenient, Triangulation};
+use crate::chart::Chart;
 use crate::error::{TessDefect, TessError, TessRefusal};
 use crate::ids::{edge_index, face_index};
 use crate::mesh::Mesh;
@@ -1835,7 +1836,18 @@ pub(crate) fn curved_face(
         rules.side_fails(surface, c, i, j) || side_folds(surface, c, i, j)
     };
     refine(
-        mesh, face, s, scale, chord, bound, &side, false, rules.zone, fallback, budget, stop,
+        mesh,
+        face,
+        s,
+        &Chart::Scaled(scale.0, scale.1),
+        chord,
+        bound,
+        &side,
+        false,
+        rules.zone,
+        fallback,
+        budget,
+        stop,
     )
 }
 
@@ -2091,7 +2103,7 @@ struct Live {
     boundary: Option<Vec<[u32; 2]>>,
 }
 
-/// Triangulates the gathered points `s` in the `uv` scaled by `scale`, adding the centroid
+/// Triangulates the gathered points `s` in the plane `chart`, adding the centroid
 /// of every triangle `bound` fails until all pass (each triangle's [`Corners::rim`] marked
 /// where `rims`), then, when `s` is shaped, the points of
 /// [`crate::shape`] until every triangle holds the angle or its rounds end, and writes the
@@ -2101,7 +2113,7 @@ pub(crate) fn refine(
     mesh: &mut Mesh,
     face: Face<'_>,
     s: &mut Points,
-    scale: (f64, f64),
+    chart: &Chart,
     chord: Length,
     bound: &dyn Fn(&Corners) -> Option<Held>,
     side: &SideFails<'_>,
@@ -2216,7 +2228,7 @@ pub(crate) fn refine(
                 s.uv.get(held..)
                     .unwrap_or_default()
                     .iter()
-                    .map(|p| Point2::new(p.x * scale.0, p.y * scale.1)),
+                    .map(|p| chart.xy(*p)),
             );
             if u32::try_from(s.xy.len()).is_err() {
                 return Err(TessError::Refused(TessRefusal::FaceTooFine {
@@ -2321,7 +2333,7 @@ pub(crate) fn refine(
                 // no other side stops or starts being one: a triangle still there has the
                 // same corners and boundary sides, so the same reading, kept.
                 for (&side, at) in halve.iter().zip(s.uv.get(first..).unwrap_or_default()) {
-                    let xy = Point2::new(at.x * scale.0, at.y * scale.1);
+                    let xy = chart.xy(*at);
                     s.xy.push(xy);
                     l.cdt.split(side, xy, budget).map_err(failed)?;
                 }
@@ -2333,13 +2345,13 @@ pub(crate) fn refine(
                 let mut placed = match l.placed.take() {
                     Some(mut p) => {
                         for at in s.uv.get(first..).unwrap_or_default() {
-                            p.add(*at);
+                            p.add(*at, chart);
                         }
                         p
                     }
-                    None => Placed::of(s, scale),
+                    None => Placed::of(s, chart),
                 };
-                if added.iter().all(|g| placed.add(*g)) {
+                if added.iter().all(|g| placed.add(*g, chart)) {
                     for g in added {
                         s.push(g, surface.point(g), None, false);
                     }
@@ -2386,8 +2398,8 @@ pub(crate) fn refine(
             // against its boundary (the TESS TANGENT CUSP ruling, PF727). Decided where the
             // triangulation would have refused the repeated point.
             l.passed.extend(l.fresh.drain(..));
-            let placed = l.placed.get_or_insert_with(|| Placed::of(s, scale));
-            if !added.iter().all(|g| placed.add(*g)) {
+            let placed = l.placed.get_or_insert_with(|| Placed::of(s, chart));
+            if !added.iter().all(|g| placed.add(*g, chart)) {
                 return Err(defect(TessDefect::Folded {
                     face: face_index(id),
                 }));
@@ -2403,7 +2415,7 @@ pub(crate) fn refine(
             // named unshaped (PF2851).
             let sh = crate::shape::Shaping {
                 min,
-                scale,
+                chart,
                 zone,
                 chord: s.tol,
                 surface,
@@ -2441,7 +2453,7 @@ pub(crate) fn refine(
         if leaning.is_empty() {
             break;
         }
-        match unfold(s, &leaning, unfolds == 0, zone, scale, surface).ok_or_else(lost)? {
+        match unfold(s, &leaning, unfolds == 0, zone, chart, surface).ok_or_else(lost)? {
             Unfold::None => break,
             Unfold::Repeats => {
                 return Err(defect(TessDefect::Folded {
@@ -2709,7 +2721,7 @@ fn unfold(
     leaning: &[[u32; 3]],
     first: bool,
     zone: f64,
-    scale: (f64, f64),
+    chart: &Chart,
     surface: &Surface,
 ) -> Option<Unfold> {
     // A seam's or a pole's points are two in `uv` and one in the mesh.
@@ -2766,7 +2778,7 @@ fn unfold(
     s.leaned.clear();
     for &k in &folded {
         let t = *leaning.get(k)?;
-        let matched = strip_cuts(s, t, &segments, zone, scale)?;
+        let matched = strip_cuts(s, t, &segments, zone, chart)?;
         if !matched.is_empty() {
             s.leaned.extend(matched);
             continue;
@@ -2803,9 +2815,9 @@ fn unfold(
     // point, and cutting the edges does not part the sliver either, as the cusp narrows as fast
     // as their chords' sag. Decided here, where the triangulation would refuse the repeated
     // point (the TESS TANGENT CUSP ruling, PF727).
-    let mut placed = Placed::of(s, scale);
+    let mut placed = Placed::of(s, chart);
     for &side in &cut {
-        if !placed.add(side_middle(s, side)?) {
+        if !placed.add(side_middle(s, side)?, chart) {
             return Some(Unfold::Repeats);
         }
     }
@@ -2833,7 +2845,7 @@ fn strip_cuts(
     t: [u32; 3],
     segments: &[[u32; 2]],
     zone: f64,
-    scale: (f64, f64),
+    chart: &Chart,
 ) -> Option<Vec<Split>> {
     let mut asked = Vec::new();
     let at = |i: u32| s.at.get(i as usize).copied();
@@ -2843,10 +2855,7 @@ fn strip_cuts(
     if !looped || !crate::shape::narrower_than([at(t[0])?, at(t[1])?, at(t[2])?], s.tol) {
         return Some(asked);
     }
-    let xy = |i: u32| {
-        s.uv.get(i as usize)
-            .map(|p| Point2::new(p.x * scale.0, p.y * scale.1))
-    };
+    let xy = |i: u32| s.uv.get(i as usize).map(|p| chart.xy(*p));
     let [ta, tb, tc] = t;
     for (p, q, r) in [(ta, tb, tc), (tb, tc, ta), (tc, ta, tb)] {
         let side = [p.min(q), p.max(q)];
@@ -3207,22 +3216,23 @@ fn side_middle(s: &Points, [p, q]: [u32; 2]) -> Option<Point2> {
 struct Placed {
     /// The points' scaled coordinates' bits (`-0` as `0`).
     bits: std::collections::HashSet<[u64; 2]>,
-    scale: (f64, f64),
 }
 
 impl Placed {
-    fn of(s: &Points, scale: (f64, f64)) -> Self {
-        let bits = s.uv.iter().map(|p| Self::key(*p, scale)).collect();
-        Self { bits, scale }
+    fn of(s: &Points, chart: &Chart) -> Self {
+        let bits = s.uv.iter().map(|p| Self::key(*p, chart)).collect();
+        Self { bits }
     }
 
-    fn key(p: Point2, (x, y): (f64, f64)) -> [u64; 2] {
-        [(p.x * x + 0.0).to_bits(), (p.y * y + 0.0).to_bits()]
+    fn key(p: Point2, chart: &Chart) -> [u64; 2] {
+        let q = chart.xy(p);
+        [(q.x + 0.0).to_bits(), (q.y + 0.0).to_bits()]
     }
 
-    /// Takes in `uv`: false, and nothing taken, where it repeats a point.
-    fn add(&mut self, uv: Point2) -> bool {
-        self.bits.insert(Self::key(uv, self.scale))
+    /// Takes in `uv`, where the triangulation in `chart` sees it: false, and nothing
+    /// taken, where it repeats a point.
+    fn add(&mut self, uv: Point2, chart: &Chart) -> bool {
+        self.bits.insert(Self::key(uv, chart))
     }
 }
 
@@ -4018,7 +4028,7 @@ mod tests {
         let segments = [[0, 1], [0, 2], [1, 2]];
         let s = strip([0.24, 1e-4], 0.1);
         for t in [[0, 1, 2], [1, 0, 2]] {
-            let asked = strip_cuts(&s, t, &segments, 0.0, (1.0, 1.0)).unwrap();
+            let asked = strip_cuts(&s, t, &segments, 0.0, &Chart::Scaled(1.0, 1.0)).unwrap();
             let asked: Vec<([u32; 2], f64)> = asked.iter().map(|c| (c.ends, c.at)).collect();
             assert_eq!(asked.len(), 1, "{t:?}");
             assert_eq!(asked[0].0, [0, 1]);
@@ -4027,14 +4037,14 @@ mod tests {
         // Facing a corner within a quarter of the segment of an end: that end faces it already.
         let s = strip([0.05, 1e-4], 0.1);
         assert!(
-            strip_cuts(&s, [0, 1, 2], &segments, 0.0, (1.0, 1.0))
+            strip_cuts(&s, [0, 1, 2], &segments, 0.0, &Chart::Scaled(1.0, 1.0))
                 .unwrap()
                 .is_empty()
         );
         // As wide as the chord: no strip, the fold is mended as before.
         let s = strip([0.24, 1e-4], 1e-3);
         assert!(
-            strip_cuts(&s, [0, 1, 2], &segments, 0.0, (1.0, 1.0))
+            strip_cuts(&s, [0, 1, 2], &segments, 0.0, &Chart::Scaled(1.0, 1.0))
                 .unwrap()
                 .is_empty()
         );
@@ -4203,14 +4213,14 @@ mod tests {
         let (mut s, surface) = sliver(true);
         let tris = [[0, 1, 3], [1, 2, 3], [2, 0, 3]];
         assert_eq!(
-            unfold(&mut s, &tris, true, 0.0, (1.0, 1.0), &surface),
+            unfold(&mut s, &tris, true, 0.0, &Chart::Scaled(1.0, 1.0), &surface),
             Some(Unfold::None)
         );
         let back = |s: &Points, t| -normal_of(s, t).unwrap();
         s.across = vec![([0, 1], back(&s, [0, 1, 3]))];
         let (points, _) = sliver(true);
         assert_eq!(
-            unfold(&mut s, &tris, true, 0.0, (1.0, 1.0), &surface),
+            unfold(&mut s, &tris, true, 0.0, &Chart::Scaled(1.0, 1.0), &surface),
             Some(Unfold::Moved)
         );
         assert_eq!(s.uv, points.uv.get(..3).unwrap());
@@ -4220,14 +4230,28 @@ mod tests {
         let (mut s, _) = sliver(true);
         s.across = vec![([0, 1], back(&s, [0, 1, 3]))];
         assert_eq!(
-            unfold(&mut s, &tris, false, 0.0, (1.0, 1.0), &surface),
+            unfold(
+                &mut s,
+                &tris,
+                false,
+                0.0,
+                &Chart::Scaled(1.0, 1.0),
+                &surface
+            ),
             Some(Unfold::Moved)
         );
         assert_eq!(s.uv.len(), 5);
         // The same fold again, its side's middle a point now (a sliver the triangulation kept
         // across it): halving it once more would repeat that point (PF727).
         assert_eq!(
-            unfold(&mut s, &tris, false, 0.0, (1.0, 1.0), &surface),
+            unfold(
+                &mut s,
+                &tris,
+                false,
+                0.0,
+                &Chart::Scaled(1.0, 1.0),
+                &surface
+            ),
             Some(Unfold::Repeats)
         );
         assert_eq!(s.uv.len(), 5);
@@ -4236,7 +4260,14 @@ mod tests {
         let (mut s, _) = sliver(false);
         s.across = vec![([0, 1], back(&s, [0, 1, 2]))];
         assert_eq!(
-            unfold(&mut s, &[[0, 1, 2]], true, 0.0, (1.0, 1.0), &surface),
+            unfold(
+                &mut s,
+                &[[0, 1, 2]],
+                true,
+                0.0,
+                &Chart::Scaled(1.0, 1.0),
+                &surface
+            ),
             Some(Unfold::Stuck)
         );
         assert_eq!(s.uv.len(), 3);
@@ -4247,7 +4278,14 @@ mod tests {
         let (mut s, _) = sliver(false);
         s.across = vec![([0, 1], back(&s, [0, 1, 2]))];
         assert_eq!(
-            unfold(&mut s, &[[0, 1, 2]], true, 1.0, (1.0, 1.0), &surface),
+            unfold(
+                &mut s,
+                &[[0, 1, 2]],
+                true,
+                1.0,
+                &Chart::Scaled(1.0, 1.0),
+                &surface
+            ),
             Some(Unfold::Stuck)
         );
         assert!(s.leaned.is_empty());

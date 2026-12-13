@@ -772,7 +772,6 @@ impl March<'_, '_> {
             },
         );
         let [oa, ob] = on;
-        let away = away(&vs, &spans, round).filter(|a| a.within.mm() < up(dist + round));
         let definitions = self.gaps.and_then(|_| definitions(&vs, &spans, round));
         // The spans proved against the walls, as the refit of a loose branch keeps them
         // (ruling 12-12, option (A)): the same choice from where the ends lie as their proof.
@@ -788,11 +787,29 @@ impl March<'_, '_> {
                 Some(([a.p, b.p], up(p.dist + round)))
             })
             .collect();
+        // A span proved against the walls is bound by its distance to both walls, not to
+        // their crossing (PF3776, ruling 12-13): inside the strip a point within the
+        // coincidence of both lies up to `tol / rate` from the crossing, so a branch with such
+        // a span claims only `ToSurfaces`, as `CurveBound::join` joins the two claims.
+        let bound = Length::from_mm(up(dist + round));
+        let curve = if walls.is_empty() {
+            CurveBound::ToIntersection(bound)
+        } else {
+            CurveBound::ToSurfaces(bound)
+        };
+        // `away` is a crossing's bound (distance from the intersection) away from the nodes; a
+        // walls-proved span is bound only by its distance to both walls (PF3776), so a branch
+        // with one states none.
+        let away = walls
+            .is_empty()
+            .then(|| away(&vs, &spans, round))
+            .flatten()
+            .filter(|a| a.within.mm() < up(dist + round));
         let walls = (!walls.is_empty()).then(|| walls.into());
         Ok((
             vs,
             Certificate {
-                curve: CurveBound::ToIntersection(Length::from_mm(up(dist + round))),
+                curve,
                 on_surface: [
                     OnSurface::Within(Length::from_mm(up(oa + round))),
                     OnSurface::Within(Length::from_mm(up(ob + round))),
