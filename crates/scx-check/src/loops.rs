@@ -140,7 +140,7 @@ pub(crate) fn run(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Found
         let mut sub = Budget::new(share);
         face(body, f, &mut read, &mut sub, stop, &mut out)?;
         // A share is at most what is left, so this charge fits.
-        let _ = budget.charge(sub.used().min(share));
+        budget.record(sub.used().min(share));
     }
     Ok(out)
 }
@@ -1424,7 +1424,7 @@ fn face<'a>(
         }
     };
     let spans: usize = edges.iter().map(|e| e.spans.count() / A_UNIT).sum();
-    let _ = budget.charge(budget.remaining().min(spans as u64));
+    budget.record(budget.remaining().min(spans as u64));
     // The boxes that meet, by a sweep along x.
     let mut order: Vec<(usize, &Bound<'_>)> = edges.iter().enumerate().collect();
     order.sort_by(|(i, a), (j, b)| a.bx.x.lo.total_cmp(&b.bx.x.lo).then(i.cmp(j)));
@@ -1456,7 +1456,7 @@ fn face<'a>(
         } else {
             two(body, f, a, b, &mut sub, stop, out)?;
         }
-        let _ = budget.charge(sub.used().min(share));
+        budget.record(sub.used().min(share));
     }
     Ok(())
 }

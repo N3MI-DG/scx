@@ -22,8 +22,8 @@ use scx_blend::{BlendAsk, Size, blend};
 use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Finding, Scope};
 use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, area, face_area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -440,10 +440,64 @@ fn a_ball_written_as_a_cap_and_the_rest_round_it_imports_whole() {
 
 /// The balls of [`a_ball_written_as_a_cap_and_the_rest_round_it_imports_whole`] pass a full
 /// check.
+/// (Row PF3090: the import charts the rest on a sphere of its own frame, tilted from the
+/// cap's, and the check reads the two as one sphere.)
 #[test]
-#[ignore = "PF3090: the full check leaves the cap and rest's sphere-sphere intersection undecided"]
 fn a_ball_written_as_a_cap_and_the_rest_passes_a_full_check() {
     cap_and_rest(true);
+}
+
+/// Faces of one sphere written on tilted frames that do overlap are not read clean (row
+/// PF3090's probe): on a ball of radius 5, the cap beyond x = 3 (on a frame about +z) and the
+/// sphere short of x = 4 (on a frame about +y), joined rim to rim by a cone, share the zone
+/// 3 < x < 4, so each face's rim runs inside the other, and the full check finds the two
+/// crossing (decided, nothing left undecided).
+#[test]
+fn overlapping_faces_of_one_sphere_on_tilted_frames_are_not_clean() {
+    let r = 5.0_f64;
+    let mut w = E::default();
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let about_z = w.add(format!("SPHERICAL_SURFACE('',#{a},{r:?})"));
+    let a = w.axis([0.0; 3], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let about_y = w.add(format!("SPHERICAL_SURFACE('',#{a},{r:?})"));
+    let rim = |w: &mut E, x: f64| {
+        let rho = (r * r - x * x).sqrt();
+        let ca = w.axis([x, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let circle = w.add(format!("CIRCLE('',#{ca},{rho:?})"));
+        let v = w.vertex([x, rho, 0.0]);
+        (w.add(format!("EDGE_CURVE('',#{v},#{v},#{circle},.T.)")), v)
+    };
+    let ((c3, v3), (c4, v4)) = (rim(&mut w, 3.0), rim(&mut w, 4.0));
+    let b = w.bound(&[(c3, true)], true, true);
+    let cap = w.face(&[b], about_z, true);
+    let b = w.bound(&[(c4, false)], true, true);
+    let short = w.face(&[b], about_y, true);
+    let ca = w.axis([4.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let cone = w.add(format!("CONICAL_SURFACE('',#{ca},3.,{:?})", PI / 4.0));
+    let seam = w.line_edge((v3, [3.0, 4.0, 0.0]), (v4, [4.0, 3.0, 0.0]));
+    let b = w.bound(
+        &[(c3, false), (seam, true), (c4, true), (seam, false)],
+        true,
+        true,
+    );
+    let wall = w.face(&[b], cone, true);
+    let imp = import_text(&w.solid(&[cap, wall, short], 1e-6));
+    let b = &the_solid(&imp, "overlapping").body;
+    let spheres: Vec<FaceId> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .map(|f| f.id())
+        .collect();
+    assert_eq!(spheres.len(), 2);
+    let f = run(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    let pair = |a: FaceId, b: FaceId| spheres.contains(&a) && spheres.contains(&b);
+    assert!(
+        f.list
+            .iter()
+            .any(|x| matches!(x, Finding::FacesCross { a, b, .. } if pair(*a, *b))),
+        "{f:?}"
+    );
+    assert!(f.undecided.is_empty(), "{f:?}");
 }
 
 /// The balls written as a cap and the rest: measured, or (`full_check`) checked.

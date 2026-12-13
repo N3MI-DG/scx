@@ -56,7 +56,7 @@ struct W {
 impl W {
     fn add(&mut self, body: impl AsRef<str>) -> u64 {
         self.n += 1;
-        let _ = write!(self.s, "#{}={};", self.n, body.as_ref());
+        write!(self.s, "#{}={};", self.n, body.as_ref()).ok();
         self.n
     }
     fn pt(&mut self, p: Point3) -> u64 {

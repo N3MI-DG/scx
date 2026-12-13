@@ -15,6 +15,8 @@
 //! scx-forms re-exports these modules, so `scx_forms::cage` and `scx_forms::subdivision` paths
 //! are unchanged.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod cage;
 mod error;
 pub mod limit;

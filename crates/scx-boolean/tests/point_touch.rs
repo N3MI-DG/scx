@@ -26,8 +26,8 @@
 
 use std::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_brep::op::{Done, PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
 use scx_mass::RelAccuracy;
@@ -41,6 +41,11 @@ use scx_testkit::bodies::made::{block, cone, cylinder};
 const R: f64 = 2.0;
 
 fn top_block() -> Brep {
+    wide_block(20.0)
+}
+
+/// A block `w` x `w` x 10, its top at z = 10.
+fn wide_block(w: f64) -> Brep {
     block(
         &Frame::new(
             Point3::new(0.0, 0.0, 0.0),
@@ -48,7 +53,7 @@ fn top_block() -> Brep {
             Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap(),
-        [20.0, 20.0, 10.0].map(Length::from_mm),
+        [w, w, 10.0].map(Length::from_mm),
         &Document::default(),
     )
     .unwrap()
@@ -58,16 +63,21 @@ fn top_block() -> Brep {
 /// The cylinder leaning up at slope `a` from its end circle's lowest point, which stands at
 /// `10 + lift` (`lift` 0 is the exact touch).
 fn leaning(a: f64, lift: f64) -> Brep {
+    leaning_long(a, lift, 10.0, 10.0)
+}
+
+/// [`leaning`] with the cylinder `l` long (along x) and its axis over y = `y`.
+fn leaning_long(a: f64, lift: f64, l: f64, y: f64) -> Brep {
     let n = fmath::hypot(a, 1.0);
     cylinder(
         &Frame::new(
-            Point3::new(5.0, 10.0, 10.0 + R / n + lift),
+            Point3::new(5.0, y, 10.0 + R / n + lift),
             Vec3::new(1.0, 0.0, a),
             Vec3::new(0.0, 1.0, 0.0),
         )
         .unwrap(),
         Length::from_mm(R),
-        Length::from_mm(10.0 * n),
+        Length::from_mm(l * n),
         &Document::default(),
     )
     .unwrap()
@@ -84,6 +94,29 @@ fn volume(b: &Brep) -> f64 {
     )
     .unwrap()
     .value
+}
+
+/// PF3435 (the 12-12 point-touch ruling): a rim dipping under the top past what the operands
+/// cannot tell apart (`dipped`: every dip these tests make, from `1.6e-11` under, is past the
+/// made bodies' own accuracies, rounding at the block's size, about `1e-14`) is a lens thinner
+/// than the resolution, gone: the result names it (`FeatureRemoved`) and records one removal.
+/// A rim exactly on or over the top removes nothing and warns of nothing.
+fn lens_named<I>(done: &Done<I>, dipped: bool, tag: &str) {
+    if dipped {
+        assert!(
+            crate::x::removed_named(done) > 0,
+            "{tag}: {:?}",
+            done.report.warnings
+        );
+        assert_eq!(done.body.removed().len(), 1, "{tag}");
+    } else {
+        assert!(
+            done.report.warnings.is_empty(),
+            "{tag}: {:?}",
+            done.report.warnings
+        );
+        assert!(done.body.removed().is_empty(), "{tag}");
+    }
 }
 
 fn full_clean(b: &Brep, tag: &str) {
@@ -126,12 +159,8 @@ fn a_cylinder_resting_on_a_blocks_top_at_one_rim_point_unites_at_one_vertex() {
                 (v - want).abs() <= 1e-12 * want,
                 "{tag}: {v} against {want}"
             );
-            assert!(
-                done.report.warnings.is_empty(),
-                "{tag}: {:?}",
-                done.report.warnings
-            );
-            assert!(b.removed().is_empty(), "{tag}");
+            // (2e-6, -1.6e-11) dips past the inputs' accuracy: the lens is named and recorded.
+            lens_named(&done, lift < 0.0, &tag);
             // The pin's 9 faces, 16 edges and 11 vertices, and the lone vertex's collapsed
             // edge: one vertex at the touch, on the cut rim and alone in the top.
             assert_eq!(
@@ -170,7 +199,7 @@ fn a_cylinder_resting_on_a_blocks_top_at_one_rim_point_keeps_one_side_otherwise(
             let done = boolean(x, y, op, &mut PlainCx::new().cx(&Document::default()))
                 .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
             let b = &done.body;
-            assert!(done.report.warnings.is_empty(), "{tag}");
+            lens_named(&done, lift < 0.0, &tag);
             if want == 0.0 {
                 assert_eq!(b.faces().len(), 0, "{tag}: empty");
                 continue;
@@ -254,7 +283,8 @@ fn a_leaning_cylinder_resting_a_hair_over_or_on_the_top_unites_clean() {
 /// (`6.3e-5` at `1e-9`, `2e-3` at `1e-6`) and the wall runs past it `d / a` along. The lone
 /// vertex held only its own zone, and the Full check found the shells touching (or the faces
 /// crossing) at the dip's crossings, outside it. The vertex now records the lens's extent:
-/// two solids, the pin's counts, no warning or removal, Full clean.
+/// two solids, the pin's counts, Full clean. Each dip is past the inputs' own accuracy, so
+/// the lens is thinner than the resolution and gone (PF3435): named and recorded.
 #[test]
 fn a_rim_dipping_under_the_top_inside_the_coincidence_holds_the_lens_at_its_vertex() {
     let bx = top_block();
@@ -280,8 +310,8 @@ fn a_rim_dipping_under_the_top_inside_the_coincidence_holds_the_lens_at_its_vert
             .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
             let b = &done.body;
             assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
-            assert!(done.report.warnings.is_empty(), "{tag}");
-            assert!(b.removed().is_empty(), "{tag}");
+            // every dip here is past the inputs' accuracy: named and recorded (PF3435)
+            lens_named(&done, true, &tag);
             assert_eq!(
                 [b.faces().len(), b.edges().len(), b.vertices().count()],
                 [9, 17, 11],
@@ -345,8 +375,9 @@ fn frustum(half: f64, widens: bool, lean: f64, lift: f64) -> (Brep, f64, f64) {
 /// section's lowest point (`g m` per unit in, against the axis's rise `s`), so the lens runs
 /// `d / (s - g m)` in along the axis; the record bounds it with the wall's slope
 /// (the closed form of scx-boolean's `touch_lens`). Narrow and wide ends down, half-angles 15 to 60 degrees:
-/// two solids, no warning or removal, the frustum's volume, Full clean (`ShellsTouch` at the
-/// dip's crossings before: no record for a cone's rim). The build is main's, to the counts.
+/// two solids, the frustum's volume, Full clean (`ShellsTouch` at the dip's crossings before:
+/// no record for a cone's rim). The build is main's, to the counts; each dip is past the
+/// inputs' own accuracy, so the lens is named and recorded (PF3435).
 #[test]
 fn a_cone_rim_dipping_under_the_top_inside_the_coincidence_holds_the_lens_at_its_vertex() {
     let bx = top_block();
@@ -372,8 +403,8 @@ fn a_cone_rim_dipping_under_the_top_inside_the_coincidence_holds_the_lens_at_its
             .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
             let b = &done.body;
             assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
-            assert!(done.report.warnings.is_empty(), "{tag}");
-            assert!(b.removed().is_empty(), "{tag}");
+            // every dip here is past the inputs' accuracy: named and recorded (PF3435)
+            lens_named(&done, true, &tag);
             assert_eq!(
                 [b.faces().len(), b.edges().len(), b.vertices().count()],
                 [9, 17, 11],
@@ -452,48 +483,366 @@ fn a_cone_rim_resting_exactly_on_the_top_unites_clean() {
     }
 }
 
-/// PF3458: a frustum's rim leaning `1e-3`, `1e-7` under the top. Stage 2 reads the rim's dip as
+/// PF3458: a frustum's rim leaning `1e-3`, `1e-7` under the top (main's test; run here at
+/// `1e-6`, where it is still built so, until PF3511). Stage 2 reads the rim's dip as
 /// one tangent point (the dip is under the reach), and the top's section of the wall, which
 /// runs `1e-4` from that point, was cut obliquely there: both halves of the section ended at
 /// the point, a spread no vertex proves (`TouchSpread`), though the section crosses the rim
 /// at the dip's two crossings `6.4e-4` either side. It is cut at those crossings now
 /// (`dip_crossings`, as a closed section is), and the union is built through them as at
 /// `1e-6` under: one solid, the pin's 9 / 19 / 13, the frustum's volume, Full clean. The
-/// subtraction and intersection build too (as at `1e-6`).
+/// subtraction and intersection build too (as at `1e-6`). At `1e-7` PF3435 now removes the
+/// lens (the coordinator's 12-12 PF3511 one-path ruling re-expects it, in the test below);
+/// at `1e-6` scx still builds the union this way, which runs here until PF3511 lands: its
+/// target, the ignored `pf3511_` test below, removes that lens too.
 #[test]
 fn a_cone_rim_leaning_a_little_dipping_under_the_top_unites_through_the_crossings() {
-    let bx = top_block();
     for (half, widens) in [(5.0, true), (15.0, false), (45.0, true), (60.0, false)] {
-        let (c, h, far) = frustum(half, widens, 1e-3, -1e-7);
-        let want = 2000.0 * 2.0 + PI * h / 3.0 * (R * R + R * far + far * far);
-        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cone first")] {
-            let tag = format!("half {half} widens {widens} {order}");
-            let done = boolean(
-                x,
-                y,
-                BooleanOp::Union,
-                &mut PlainCx::new().cx(&Document::default()),
-            )
-            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
-            let b = &done.body;
-            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "{tag}");
-            assert!(done.report.warnings.is_empty(), "{tag}");
-            assert_eq!(
-                [b.faces().len(), b.edges().len(), b.vertices().count()],
-                [9, 19, 13],
-                "{tag}"
-            );
+        for cone_first in [false, true] {
+            united_through_crossings(half, widens, cone_first);
+        }
+    }
+}
+
+/// One case of the test above: the frustum of half-angle `half` (`widens` or narrowing), the
+/// cone first or the block.
+fn united_through_crossings(half: f64, widens: bool, cone_first: bool) {
+    let bx = top_block();
+    let (c, h, far) = frustum(half, widens, 1e-3, -1e-6);
+    let want = 2000.0 * 2.0 + PI * h / 3.0 * (R * R + R * far + far * far);
+    let (x, y, order) = if cone_first {
+        (&c, &bx, "cone first")
+    } else {
+        (&bx, &c, "block first")
+    };
+    let tag = format!("half {half} widens {widens} {order}");
+    let done = boolean(
+        x,
+        y,
+        BooleanOp::Union,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+    let b = &done.body;
+    assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "{tag}");
+    assert!(done.report.warnings.is_empty(), "{tag}");
+    assert_eq!(
+        [b.faces().len(), b.edges().len(), b.vertices().count()],
+        [9, 19, 13],
+        "{tag}"
+    );
+    let v = volume(b);
+    assert!(
+        (v - want).abs() <= 1e-12 * want,
+        "{tag}: {v} against {want}"
+    );
+    full_clean(b, &tag);
+    for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+        let done = boolean(x, y, op, &mut PlainCx::new().cx(&Document::default()))
+            .unwrap_or_else(|e| panic!("{tag} {op:?}: {e:?}"));
+        full_clean(&done.body, &tag);
+    }
+}
+
+/// PF3511, PF3458, PF3381 (Brett's 12-12 sub-resolution ruling, the coordinator's PF3511 "one
+/// path" ruling): a frustum's rim leaning `1e-3`, `1e-6` or `1e-7` under the top (and the wide
+/// 60 degree one `9.9e-6` under at leans `3e-4` to `1e-2`, cone-review-1 N2). The cone and the
+/// block share only the lens between the top and the rim's dip, no thicker than the dip, under
+/// the resolution everywhere, and past the inputs' own accuracy: stage 4 classes the dip
+/// (`dip_depth`, `Under`) and the tangent point stands for it, the lens gone. The union is the
+/// two solids touching at the point (PF3458 built it through the dip's crossings as one
+/// solid, 9 / 19 / 13, at `1e-7`; PF3381 the same at `1e-6`), the subtraction each operand
+/// whole (a dent of `7 / 15 / 11` before) and the intersection empty (a `2 / 3 / 3` lens of
+/// about `4e-15` before), each with a removal warning and a record whose bound covers the
+/// lens (within the dip of the top, over the smaller of the top and the frustum's widest
+/// disc). The pin gives the block whole and no intersection. At the resolution (`1e-5`
+/// under) the lens is not proved under it and is built (ruling (e)). The union is not asked
+/// at `9.9e-6`, where some fail their trace (PF3536).
+#[test]
+fn a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens() {
+    for case in lens_cases() {
+        for cone_first in [false, true] {
+            for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
+                if !pf3511_lens(case) {
+                    lens_left_out(case, cone_first, op);
+                }
+            }
+        }
+    }
+}
+
+/// The PF3511 target: the cases of the test above that do not build so yet.
+#[test]
+#[ignore = "PF3511: the wall's piece open at both ends is not yet joined to the tangent point"]
+fn pf3511_a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens() {
+    for case in lens_cases() {
+        for cone_first in [false, true] {
+            for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
+                if pf3511_lens(case) {
+                    lens_left_out(case, cone_first, op);
+                }
+            }
+        }
+    }
+}
+
+/// A frustum case: lean, half-angle, widens, lift.
+type ConeCase = (f64, f64, bool, f64);
+
+/// The cases of [`a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`].
+fn lens_cases() -> Vec<ConeCase> {
+    let halves = [
+        (5.0, true),
+        (15.0, false),
+        (45.0, true),
+        (60.0, false),
+        (60.0, true),
+    ];
+    let mut cases: Vec<ConeCase> = [-1e-6, -1e-7]
+        .into_iter()
+        .flat_map(|lift| halves.map(|(half, widens)| (1e-3, half, widens, lift)))
+        .collect();
+    // cone-review-1 N2: the wide half-angle a hair inside the resolution, at three leans.
+    cases.extend([3e-4, 1e-3, 1e-2].map(|lean| (lean, 60.0, true, -9.9e-6)));
+    cases
+}
+
+/// `d` names a removal and records a bound no more than `coarse`, the dip over the smaller of
+/// the top and the frustum's widest disc. That box holds the lens, so the bound is no looser
+/// than it. It is not a lower bound on the lens, which is far thinner: at a `1e-3` lean and
+/// `1e-7` under, it runs about `1e-4` along the wall and `1.3e-3` across the rim, so it is under
+/// `1.3e-14` against a box of `1.3e-6`. The record's own bound covers the lens by its contract.
+fn recorded_within<I>(d: &Done<I>, coarse: f64, tag: &str) {
+    crate::x::removal_recorded(d, 0.0, tag);
+    let bound = crate::x::removed_bound(d);
+    assert!(
+        bound > 0.0 && bound <= coarse,
+        "{tag}: bound {bound} against {coarse}"
+    );
+}
+
+/// Whether PF3511 is still owed for the case: deeper than `1e-7` under. At `1e-6` the dip is
+/// still cut through its crossings (built as main builds it,
+/// [`a_cone_rim_leaning_a_little_dipping_under_the_top_unites_through_the_crossings`]); at
+/// `9.9e-6` the subtraction still leaves a dent and the intersection a lens. At `1e-7` the
+/// lens is removed now in every operation and order.
+fn pf3511_lens((_, _, _, lift): ConeCase) -> bool {
+    lift < -1e-7
+}
+
+/// One case of [`a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`], one
+/// order, one operation. The union is not asked at `9.9e-6` under.
+fn lens_left_out((lean, half, widens, lift): ConeCase, cone_first: bool, op: BooleanOp) {
+    let bx = top_block();
+    let (c, h, far) = frustum(half, widens, lean, lift);
+    let vc = PI * h / 3.0 * (R * R + R * far + far * far);
+    let coarse = -lift * (PI * R.max(far) * R.max(far)).min(400.0);
+    let (x, y, vx, order) = if cone_first {
+        (&c, &bx, vc, "cone first")
+    } else {
+        (&bx, &c, 4000.0, "block first")
+    };
+    let tag = format!("lean {lean} lift {lift} half {half} widens {widens} {order} {op:?}");
+    let done = || {
+        boolean(x, y, op, &mut PlainCx::new().cx(&Document::default()))
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"))
+    };
+    match op {
+        BooleanOp::Union => {
+            if lift <= -9e-6 {
+                return;
+            }
+            let union = done();
+            let b = &union.body;
+            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
             let v = volume(b);
+            let want = 4000.0 + vc;
             assert!(
                 (v - want).abs() <= 1e-12 * want,
                 "{tag}: {v} against {want}"
             );
+            recorded_within(&union, coarse, &tag);
             full_clean(b, &tag);
-            for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
-                let done = boolean(x, y, op, &mut PlainCx::new().cx(&Document::default()))
-                    .unwrap_or_else(|e| panic!("{tag} {op:?}: {e:?}"));
-                full_clean(&done.body, &tag);
-            }
+        }
+        BooleanOp::Subtract => {
+            let less = done();
+            let b = &less.body;
+            assert_eq!(
+                [b.faces().len(), b.edges().len(), b.vertices().count()],
+                [x.faces().len(), x.edges().len(), x.vertices().count()],
+                "{tag}"
+            );
+            let v = volume(b);
+            assert!((v - vx).abs() <= 1e-12 * vx, "{tag}: {v} against {vx}");
+            recorded_within(&less, coarse, &tag);
+            full_clean(b, &tag);
+        }
+        BooleanOp::Intersect => {
+            let both = done();
+            crate::x::gone(&both, 0.0, &tag);
+            recorded_within(&both, coarse, &tag);
+        }
+    }
+}
+
+/// PF3435 (the 12-12 point-touch ruling): a rim dip past what the operands cannot tell apart
+/// and under the resolution is a lens thinner than the resolution, gone: the tangent point
+/// stands for it, and the result names the pieces beside it (`FeatureRemoved`) and records
+/// it. Leaning 0.1 or 0.5, 5e-6 and 9e-6 under the top, stage 4's section of the wall runs
+/// from the rim's lowest point to the rim and was refused (`TouchSpread`); leaning 2e-6 or
+/// 1e-5, 1e-9 under, the same (the union there stays refused, PF3522 below). Each operation
+/// keeps one side as at the exact touch: the union two solids, the subtraction one, the intersection nothing.
+fn removed_lens(a: f64, lift: f64) {
+    removed_lens_in(
+        a,
+        lift,
+        &[
+            (BooleanOp::Union, 2),
+            (BooleanOp::Subtract, 1),
+            (BooleanOp::Intersect, 0),
+        ],
+    );
+}
+
+/// [`removed_lens`] for the operations `ops`, each with the solids it keeps.
+fn removed_lens_in(a: f64, lift: f64, ops: &[(BooleanOp, usize)]) {
+    let bx = top_block();
+    let c = leaning(a, lift);
+    for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
+        for &(op, solids) in ops {
+            let tag = format!("a {a:e} lift {lift:e} {op:?} {order}");
+            let done = boolean(x, y, op, &mut PlainCx::new().cx(&Document::default()))
+                .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let b = &done.body;
+            assert_eq!(
+                b.regions().filter(|g| g.is_solid()).count(),
+                solids,
+                "{tag}"
+            );
+            assert!(
+                done.report
+                    .warnings
+                    .iter()
+                    .any(|w| matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. })),
+                "{tag}: {:?}",
+                done.report.warnings
+            );
+            assert_eq!(b.removed().len(), 1, "{tag}");
+            let r = b.removed()[0];
+            assert!(r.area.is_finite() && r.area > 0.0, "{tag}: {r:?}");
+            full_clean(b, &tag);
+        }
+    }
+}
+
+#[test]
+fn a_rim_dipping_under_the_top_past_the_inputs_accuracy_removes_the_lens() {
+    for (a, lift) in [(1e-1, -5e-6), (1e-1, -9e-6), (0.5, -5e-6), (0.5, -9e-6)] {
+        removed_lens(a, lift);
+    }
+}
+
+/// PF3522: as above at a low lean (2e-6 or 1e-5, 1e-9 or 1e-10 under), the cylinder lying
+/// on its side: its far rim stands within the lens's extent of the top (2e-5 at 2e-6, the lens
+/// 7e-5), so the wall lies along the top, a line contact and not one place. The subtraction
+/// and the intersection keep one face of the pair and build, the lens named and recorded;
+/// the union keeps both and stays refused (`TouchSpread`), as on main: it was built with its
+/// shells touching along the generator.
+#[test]
+fn pf3522_a_rim_dipping_at_a_low_lean_refuses_the_union() {
+    let bx = top_block();
+    for (a, lift) in [(2e-6, -1e-10), (2e-6, -1e-9), (1e-5, -1e-9)] {
+        union_spread(&bx, &leaning(a, lift), &format!("a {a:e} lift {lift:e}"));
+        removed_lens_in(
+            a,
+            lift,
+            &[(BooleanOp::Subtract, 1), (BooleanOp::Intersect, 0)],
+        );
+    }
+}
+
+/// The PF3522 target: the union above built as two solids, the lens named and recorded, Full
+/// clean (the sub-resolution near-contact strip removed by the tangent-strip path, the
+/// coordinator's 12-12 PF3522 ruling). It is held refused until then.
+#[test]
+#[ignore = "PF3522: the sub-resolution near-contact strip along the wall is not removed yet"]
+fn a_rim_dipping_at_a_low_lean_unites_full_clean() {
+    for (a, lift) in [(2e-6, -1e-10), (2e-6, -1e-9), (1e-5, -1e-9)] {
+        removed_lens(a, lift);
+    }
+}
+
+/// PF3522, thin-review-11 R1: what holds the wall along the top is how high it stands where it
+/// leaves the top face, not its far rim. A cylinder 30 to 400 long, from x 5 over a 20-wide
+/// block, runs past the block's far edge: its far rim stands clear of the top by more than the
+/// lens's gap (`2e-4` against `7e-5`), yet the wall leaves the top at x 20 only `1.5e-5` to
+/// `3e-5` over it, and a union built with both faces had its shells touching along the
+/// generator over the top (`ShellsTouch`). The nearest generator's height where it crosses the
+/// top's edge decides: these unions stay refused (`TouchSpread`), as on main.
+#[test]
+fn pf3522_a_low_lean_wall_leaving_the_top_low_refuses_the_union() {
+    let bx = top_block();
+    for (a, lift, l) in [
+        (2e-6, -1e-10, 100.0),
+        (2e-6, -1e-10, 400.0),
+        (2e-6, -1e-9, 400.0),
+        (1e-5, -1e-9, 30.0),
+        (1e-5, -1e-9, 100.0),
+        (1e-5, -1e-9, 400.0),
+    ] {
+        union_spread(
+            &bx,
+            &leaning_long(a, lift, l, 10.0),
+            &format!("a {a:e} lift {lift:e} L{l}"),
+        );
+    }
+}
+
+/// The union of `bx` and `c`, in both orders, refused as a touch spread along a line
+/// (`TouchSpread`).
+fn union_spread(bx: &Brep, c: &Brep, tag: &str) {
+    for (x, y, order) in [(bx, c, "block first"), (c, bx, "cylinder first")] {
+        let tag = format!("{tag} {order}");
+        let e = boolean(
+            x,
+            y,
+            BooleanOp::Union,
+            &mut PlainCx::new().cx(&Document::default()),
+        )
+        .err()
+        .unwrap_or_else(|| panic!("{tag}: built"));
+        assert!(
+            matches!(
+                e,
+                BooleanError::Unsupported(BooleanUnsupported::TouchSpread { .. })
+            ),
+            "{tag}: {e:?}"
+        );
+    }
+}
+
+/// PF3435 slice 2: leaning 2e-6, 1e-8 to 5e-6 under the top, the intersection is the lens
+/// alone, and the guard's sheet of its dropped pieces (a piece of the wall, and of the cap
+/// bounded by the rim's arc) was not proved under the zone (`ThinnerThanResolution`): their
+/// heights over the top are now read on cylinder pieces and arcs too. The result is empty,
+/// with the lens named and recorded.
+#[test]
+fn a_low_lean_rim_lens_intersected_is_gone() {
+    let bx = top_block();
+    for lift in [-1e-8, -1e-6, -5e-6] {
+        let c = leaning(2e-6, lift);
+        for (x, y, order) in [(&bx, &c, "block first"), (&c, &bx, "cylinder first")] {
+            let tag = format!("lift {lift:e} {order}");
+            let done = boolean(
+                x,
+                y,
+                BooleanOp::Intersect,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            assert_eq!(done.body.faces().len(), 0, "{tag}");
+            assert!(!done.report.warnings.is_empty(), "{tag}");
+            assert!(!done.body.removed().is_empty(), "{tag}");
         }
     }
 }

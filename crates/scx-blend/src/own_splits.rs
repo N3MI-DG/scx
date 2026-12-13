@@ -460,7 +460,11 @@ fn farther(rec: &Recorded, by: Length) -> Option<Recorded> {
         basis: match rec.basis {
             Basis::Certified(c) => Basis::Certified(moved(c)),
             Basis::Unproven(c) => Basis::Unproven(moved(c)),
-            basis => basis,
+            basis @ (Basis::Measured
+            | Basis::Stated
+            | Basis::Sampled { .. }
+            | Basis::Deferred { .. }
+            | Basis::Decided { .. }) => basis,
         },
     })
 }

@@ -224,7 +224,7 @@ pub(crate) fn encode(s: &str, o: &mut String) {
             '\\' => o.push_str("\\\\"),
             ' '..='~' => o.push(c),
             c if c.is_ascii() => {
-                let _ = write!(o, "\\X\\{:02X}", u32::from(c));
+                write!(o, "\\X\\{:02X}", u32::from(c)).ok();
             }
             c => {
                 // A run of non-ASCII characters, all in the basic plane or all outside it.
@@ -232,9 +232,9 @@ pub(crate) fn encode(s: &str, o: &mut String) {
                 o.push_str(if wide { "\\X4\\" } else { "\\X2\\" });
                 let mut put = |c: char| {
                     if wide {
-                        let _ = write!(o, "{:08X}", u32::from(c));
+                        write!(o, "{:08X}", u32::from(c)).ok();
                     } else {
-                        let _ = write!(o, "{:04X}", u32::from(c));
+                        write!(o, "{:04X}", u32::from(c)).ok();
                     }
                 };
                 put(c);

@@ -255,7 +255,8 @@ fn pinched_at(
         return Ok(None);
     };
     // At a face's edge the cells there are other faces' too: a round's tangent line on the
-    // edge to the flat it rounds into is no wall (a seam, one face either side, is no edge).
+    // edge to the flat it rounds into is no wall (a seam, one face either side, is no edge,
+    // nor is a user's split of the surface, PF3561).
     let zone = ops.a.resolution().zone().mm();
     for (face, side) in [(fa, Side::A), (fb, Side::B)] {
         if at_edge(ops, face, side, at, zone, budget, stop)? {
@@ -315,7 +316,8 @@ fn outward(s: &Surface, at: Point3) -> Option<scx_num::vector3d::Vec3> {
     (l > 0.0).then(|| v * (1.0 / l))
 }
 
-/// Whether `at` lies within `zone` of an edge of `face` (of `side`) that is no seam.
+/// Whether `at` lies within `zone` of an edge of `face` (of `side`) that is no seam and no
+/// split of the face's surface ([`split_of`]).
 ///
 /// Its work is one foot per edge of the face.
 fn at_edge(
@@ -332,7 +334,7 @@ fn at_edge(
         let Some(edge) = body.edge(u.record().edge) else {
             continue;
         };
-        if edge.fins().all(|f| f.face == face.id()) {
+        if split_of(body, edge, face)? {
             continue;
         }
         if crate::geom::edge_foot(edge, side, at, zone, budget, stop)?
@@ -342,6 +344,78 @@ fn at_edge(
         }
     }
     Ok(false)
+}
+
+/// Whether `edge`, an edge of `face` in `body`, only splits the face's surface: a seam (the
+/// face on both sides), or an edge of two fins whose other face lies on the same surface with
+/// the same material either side (a user's split or imprint, PF3561). The surface runs on
+/// across it, and so does any contact on it: such an edge bounds no wall or crevice.
+///
+/// Its work is a look at the edge's two fins.
+///
+/// # Errors
+///
+/// [`BooleanError::Defect`] for a fin's face missing from `body`.
+pub(crate) fn split_of(
+    body: &scx_brep::Brep,
+    edge: scx_brep::Edge<'_>,
+    face: Face<'_>,
+) -> Result<bool, BooleanError> {
+    if edge.fins().all(|f| f.face == face.id()) {
+        return Ok(true);
+    }
+    if edge.fins().len() != 2 {
+        return Ok(false);
+    }
+    for f in edge.fins().filter(|f| f.face != face.id()) {
+        let other = body
+            .face(f.face)
+            .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
+        // The surface first: an edge between two surfaces (nearly every edge) stops here.
+        if other.surface() != face.surface()
+            || other.shell(scx_brep::FaceSide::Front).region().is_solid()
+                != face.shell(scx_brep::FaceSide::Front).region().is_solid()
+            || material_back(body, f.face)? != material_back(body, face.id())?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The faces of `side`'s operand that `face` runs on into across edges that only split its
+/// surface ([`split_of`]), `face` first: one stretch of the surface, as an unsplit face would
+/// be (PF3561: a plane split by the user along a crevice's line).
+///
+/// Its work is a walk over the uses of the faces reached.
+///
+/// # Errors
+///
+/// As [`split_of`].
+fn sheet<'a>(ops: Operands<'a>, face: Face<'a>, side: Side) -> Result<Vec<Face<'a>>, BooleanError> {
+    let body = ops.of(side);
+    let mut out = vec![face];
+    let mut seen: BTreeSet<FaceId> = BTreeSet::from([face.id()]);
+    let mut i = 0;
+    while let Some(&f) = out.get(i) {
+        i += 1;
+        for u in f.loops().flat_map(scx_brep::Loop::uses) {
+            let Some(edge) = body.edge(u.record().edge) else {
+                continue;
+            };
+            if !split_of(body, edge, f)? {
+                continue;
+            }
+            for fin in edge.fins() {
+                if seen.insert(fin.face)
+                    && let Some(next) = body.face(fin.face)
+                {
+                    out.push(next);
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Whether each line of the mouth `mouth` runs across both faces of `faces`: its middle lies
@@ -360,6 +434,7 @@ fn at_edge(
 ///
 /// Its work is one foot on each face per line.
 fn mouth_on_faces(
+    ops: Operands<'_>,
     [fa, fb]: [Face<'_>; 2],
     mouth: &Closed<Intersection>,
     reach: f64,
@@ -369,16 +444,42 @@ fn mouth_on_faces(
     let Closed::Solved(Intersection::Pieces { curves, .. }) = mouth else {
         return Ok(true);
     };
+    let mut sheets: [Option<Vec<Face<'_>>>; 2] = [None, None];
     for c in curves
         .iter()
         .filter(|c| matches!(c.curve, scx_curve::Curve::Line(_)))
     {
         let mid = c.curve.point(c.span.mid());
-        for (face, side) in [(fa, Side::A), (fb, Side::B)] {
-            let foot = crate::geom::face_foot(face, side, mid, budget, stop)?;
-            if !(foot.distance <= reach + c.near.mm()
-                && foot.side == Some(scx_brep::UvSide::Inside))
-            {
+        for (k, (face, side)) in [(fa, Side::A), (fb, Side::B)].into_iter().enumerate() {
+            let on = |f: Face<'_>, budget: &mut Budget| {
+                let foot = crate::geom::face_foot(f, side, mid, budget, stop)?;
+                Ok::<_, BooleanError>(
+                    foot.distance <= reach + c.near.mm()
+                        && foot.side == Some(scx_brep::UvSide::Inside),
+                )
+            };
+            if on(face, budget)? {
+                continue;
+            }
+            // A line past an edge that only splits the face's surface (a user's split along
+            // the crevice's line, PF3561) runs across the face beyond it: the pair beside it
+            // holds that line, this one the line on its own side.
+            // perf: the walk over the face's split stretch, only where a line leaves the face.
+            let sheet = match sheets.get_mut(k) {
+                Some(slot) => match slot {
+                    Some(s) => s,
+                    None => slot.insert(sheet(ops, face, side)?),
+                },
+                None => return Ok(false),
+            };
+            let mut beyond = false;
+            for &f in sheet.iter().skip(1) {
+                if on(f, budget)? {
+                    beyond = true;
+                    break;
+                }
+            }
+            if !beyond {
                 return Ok(false);
             }
         }
@@ -512,7 +613,7 @@ pub(crate) fn open(
         Some(mouth)
             if !(kind == Pinched::Crevice
                 && too_narrow(&mouth, reach.length().mm(), ops.a.resolution().zone().mm()))
-                && mouth_on_faces(faces, &mouth, reach.length().mm(), budget, stop)? =>
+                && mouth_on_faces(ops, faces, &mouth, reach.length().mm(), budget, stop)? =>
         {
             let pair = [fa.id(), fb.id()];
             // A wall at an exact line touch (PF3057), or a crevice of two cylinders (PF3356),
@@ -657,14 +758,19 @@ pub(crate) fn sole_links(
             fins.entry(e).or_default().push((p, (other, l.face)));
         }
     }
-    let lines: BTreeMap<scx_brep::EdgeId, [FaceId; 2]> = fins
+    // A line may be held by two pairs: a plane split along it by the user, each piece paired
+    // with the cylinder (PF3561); every pair on a line is named with it.
+    let lines: BTreeMap<scx_brep::EdgeId, Vec<[FaceId; 2]>> = fins
         .iter()
         .filter_map(|(&e, on)| {
             let has = |o: Owner| on.iter().any(|&(_, w)| w == o);
-            ff.touching
+            let pairs: Vec<[FaceId; 2]> = ff
+                .touching
                 .iter()
-                .find(|&&[fa, fb]| has((Side::A, fa)) && has((Side::B, fb)))
-                .map(|&pair| (e, pair))
+                .filter(|&&[fa, fb]| has((Side::A, fa)) && has((Side::B, fb)))
+                .copied()
+                .collect();
+            (!pairs.is_empty()).then_some((e, pairs))
         })
         .collect();
     // Each kept piece, with its material side (0 its front, 1 its back).
@@ -713,7 +819,7 @@ pub(crate) fn sole_links(
     }
     let parted = |parts: &mut crate::classify::Joins| -> BTreeSet<[FaceId; 2]> {
         let mut named = BTreeSet::new();
-        for (e, &pair) in &lines {
+        for (e, pairs) in &lines {
             let roots: BTreeSet<FaceId> = at
                 .get(e)
                 .into_iter()
@@ -721,7 +827,7 @@ pub(crate) fn sole_links(
                 .map(|&f| parts.root(f))
                 .collect();
             if roots.len() > 1 {
-                named.insert(pair);
+                named.extend(pairs.iter().copied());
             }
         }
         named

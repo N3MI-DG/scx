@@ -1673,7 +1673,11 @@ fn widened(bound: Option<&Recorded>, by: f64) -> Option<Arc<Recorded>> {
     let basis = match r.basis {
         Basis::Certified(c) => Basis::Certified(with(c)),
         Basis::Unproven(c) => Basis::Unproven(with(c)),
-        b => b,
+        b @ (Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }) => b,
     };
     Some(Arc::new(Recorded {
         acc: Accuracy::new(grow(r.acc.length()))?,
@@ -2239,7 +2243,11 @@ fn on_chart_of(surface: &Surface, edge: &Recorded) -> Option<Arc<Recorded>> {
     let basis = match edge.basis {
         Basis::Certified(c) => Basis::Certified(with(c)),
         Basis::Unproven(c) => Basis::Unproven(with(c)),
-        b => b,
+        b @ (Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }) => b,
     };
     Some(Arc::new(Recorded {
         acc: Accuracy::new(bound)?,

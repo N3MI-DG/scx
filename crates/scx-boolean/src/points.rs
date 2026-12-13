@@ -527,7 +527,7 @@ pub(crate) fn face_touch_of_vertex(
             };
             if piece_near(gc, (tg, tv), c.reach, &near, budget).map_err(piece_error)? {
                 let at = member(c, side).point;
-                let own = own_accuracies(ops, side, ge, v, face, at, length);
+                let own = own_accuracies(ops, side, ge, Some(v), face, at, length);
                 let exact = own >= c.reach
                     || piece_near(gc, (tg, tv), own, &near, budget).map_err(piece_error)?;
                 return Ok(Some(VertexTouch {
@@ -545,9 +545,10 @@ pub(crate) fn face_touch_of_vertex(
 }
 
 /// What the operands cannot tell apart about the piece of edge `ge` of `side` from its
-/// crossing `at` to its end `v`, of length at most `length`, against `face` of the other
-/// side, in mm (PF3444, the coordinator's 12-12 "inside the coincidence" ruling): the edge's
-/// and the vertex's own recorded accuracies (the larger) plus the face's own near the piece
+/// crossing `at` to its end `v` (or any piece of `ge` within `length` of `at`, `v` `None`:
+/// a dip's stretch, PF3435 [`crate::faceface`]), of length at most `length`, against `face`
+/// of the other side, in mm (PF3444, the coordinator's 12-12 "inside the coincidence"
+/// ruling): the edge's and the vertex's own recorded accuracies (the larger) plus the face's own near the piece
 /// ([`crate::geom::accuracy_near`] over the box within `length` of `at`, which holds the
 /// piece), plus the rounding of copies at the operation's size. Not the coincidence reach,
 /// which is at least the resolution: a piece within this stands on the face as far as the
@@ -556,18 +557,19 @@ pub(crate) fn face_touch_of_vertex(
 /// `1.66e-5` below the corner, the corner `1.33e-7` off it, the sweep's face recorded to
 /// `4.39e-6`, and the piece is proved within that: the fitted walls' own disagreement, no
 /// sliver.
-fn own_accuracies(
+pub(crate) fn own_accuracies(
     ops: Operands<'_>,
     side: Side,
     ge: scx_brep::Edge<'_>,
-    v: VertexId,
+    v: Option<VertexId>,
     face: scx_brep::Face<'_>,
     at: Point3,
     length: f64,
 ) -> f64 {
     let mm = |a: Option<scx_num::Accuracy>| a.map_or(0.0, |a| a.length().mm());
     let edge = mm(recorded(ge.accuracy())).max(mm(recorded(
-        ops.of(side).vertex(v).and_then(scx_brep::Vertex::accuracy),
+        v.and_then(|v| ops.of(side).vertex(v))
+            .and_then(scx_brep::Vertex::accuracy),
     )));
     let near = scx_num::extent3d::Extent3d::from_corners(at, at)
         .and_then(|b| b.expanded(length))

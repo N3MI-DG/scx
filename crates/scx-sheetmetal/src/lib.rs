@@ -74,6 +74,8 @@
 //! wrap round its axis and its inverse ([`Bent`]), and how far each loop's closing bend misses
 //! in space. Building the folded solid from them is a composition for a later layer.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod bead;
 mod bend;
 mod body_flat;

@@ -262,7 +262,7 @@ fn sorts(out: &mut Vec<Case>) {
 /// own callers do).
 fn spbox(b: &[V; 3], points: &[SV]) -> sp::PseudoBox {
     let mut pb = sp::PseudoBox::new();
-    let _ = pb.set_basis(sv(b[0]), sv(b[1]), sv(b[2]));
+    pb.set_basis(sv(b[0]), sv(b[1]), sv(b[2])).ok();
     pb.init();
     for &p in points {
         pb.add_point(p);

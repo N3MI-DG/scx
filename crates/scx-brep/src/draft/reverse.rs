@@ -305,7 +305,12 @@ fn remade_bound(rec: Option<&Arc<Recorded>>) -> Option<Arc<Recorded>> {
             acc: rec.acc,
             basis: Basis::Unproven(c),
         })),
-        _ => Some(Arc::clone(rec)),
+        Basis::Unproven(_)
+        | Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. } => Some(Arc::clone(rec)),
     }
 }
 

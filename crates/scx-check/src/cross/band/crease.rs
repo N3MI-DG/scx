@@ -217,7 +217,7 @@ pub(in crate::cross) fn plane_crease_clean<'a>(
     let decided = cells(face, surface, along, uv, n, r, &creases, allowed, &mut own);
     if decided {
         // A share is at most what is left, so this charge fits.
-        let _ = budget.charge(own.used().min(budget.remaining()));
+        budget.record(own.used().min(budget.remaining()));
     }
     decided
 }

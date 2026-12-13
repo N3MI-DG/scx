@@ -602,10 +602,13 @@ impl<B: Bounds> BoxTree<B> {
     fn walk(&self, q: &B, tol: f64, space: &mut Overlaps) {
         let Overlaps { stack, found } = space;
         found.clear();
-        let _: ControlFlow<()> = self.descend(q, tol, stack, |i, _| {
+        // the visit never breaks, so the walk reads every overlap
+        match self.descend(q, tol, stack, |i, _| {
             found.push(i);
             ControlFlow::Continue(())
-        });
+        }) {
+            ControlFlow::Continue(()) | ControlFlow::Break(()) => {}
+        }
         found.sort_unstable();
     }
 

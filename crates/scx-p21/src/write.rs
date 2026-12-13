@@ -49,7 +49,7 @@ fn param(p: &Param, o: &mut String) -> Result<(), Unwritable> {
     use core::fmt::Write as _;
     match p {
         Param::Int(i) => {
-            let _ = write!(o, "{i}");
+            write!(o, "{i}").ok();
         }
         Param::Real(x) => text::real_into(*x, o)?,
         Param::Str(s) => text::encode(s, o),
@@ -62,7 +62,7 @@ fn param(p: &Param, o: &mut String) -> Result<(), Unwritable> {
             o.push('.');
         }
         Param::Ref(r) => {
-            let _ = write!(o, "#{r}");
+            write!(o, "#{r}").ok();
         }
         Param::List(v) => {
             o.push('(');
@@ -143,7 +143,7 @@ fn section(s: &DataSection, o: &mut String) -> Result<(), P21Error> {
     }
     o.push_str(";\n");
     for (id, e) in s.instances() {
-        let _ = write!(o, "#{id}=");
+        write!(o, "#{id}=").ok();
         instance(e, o).map_err(at(Some(*id)))?;
         o.push_str(";\n");
     }

@@ -88,6 +88,7 @@ mod ledger;
 mod parity;
 mod pin_cases;
 mod pin_ledger;
+mod site_lint;
 mod test_programs;
 mod value_lint;
 mod warm_target;
@@ -1360,6 +1361,7 @@ fn lint(root: &Path) -> Result<String, String> {
     println!("{}", display_lint::check(root)?);
     println!("{}", value_lint::check(root)?);
     println!("{}", ledger::check(root)?);
+    println!("{}", site_lint::check(root)?);
     println!("{}", test_programs::check(root)?);
     Ok("lint: passed".to_string())
 }

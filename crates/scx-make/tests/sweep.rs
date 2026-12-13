@@ -3040,6 +3040,19 @@ fn touching_made_in(
     e: f64,
     angle: f64,
 ) -> Result<scx_make::Made<SweepFaces>, MakeError> {
+    touching_then_made_in(frame, [big, r], e, angle, None)
+}
+
+/// [`touching_made_in`], the bend followed by a line along the world `frame`'s `after` from
+/// its end where given (a half turn ends at `(2 big, 0, 0)` heading `-z`, so any `after` off
+/// `-z` makes a sharp corner there: `cornered::swept`).
+fn touching_then_made_in(
+    frame: &Frame,
+    [big, r]: [f64; 2],
+    e: f64,
+    angle: f64,
+    after: Option<Vec3>,
+) -> Result<scx_make::Made<SweepFaces>, MakeError> {
     let w = |p: Point3| frame.to_world(p);
     let v = |d: Vec3| {
         (w(Point3::ORIGIN + d) - w(Point3::ORIGIN))
@@ -3058,10 +3071,15 @@ fn touching_made_in(
         v(Vec3::new(1.0, 0.0, 0.0)).as_vec(),
     )
     .unwrap();
+    let mut pieces = vec![arc];
+    if let Some(d) = after {
+        let end = w(p3(2.0 * big, 0.0, 0.0));
+        pieces.push(line(end, end + (w(Point3::ORIGIN + d) - w(Point3::ORIGIN))));
+    }
     sweep(
         &region(&[vec![circle([big - r + e, 0.0], r, true)]]),
         &at,
-        &path(&[arc]),
+        &path(&pieces),
         &PLAIN,
         &mut PlainCx::new().cx(&doc()),
     )
@@ -3267,4 +3285,151 @@ fn a_half_turn_short_of_the_axis_under_the_zone_snaps_to_the_horn_torus() {
     let v = measure_to(&b, 1e-13).unwrap().volume;
     let want = PI * PI * 25.0 * (5.0 + 1.4e-5);
     assert!((v - want).abs() <= 1e-12 * want, "{what}: {v} vs {want}");
+}
+
+/// What a sweep says it removed: each warning a `FeatureRemoved` (collapsed) on a live face or
+/// vertex of the body, one per record, and at least one.
+fn assert_removed_as_warned(made: &scx_make::Made<SweepFaces>, what: &str) {
+    let b = &made.body;
+    assert!(!b.removed().is_empty(), "{what}: no record");
+    assert_eq!(
+        made.faces.warnings.len(),
+        b.removed().len(),
+        "{what}: {:?}",
+        made.faces.warnings
+    );
+    for w in &made.faces.warnings {
+        assert!(
+            matches!(
+                w.kind,
+                scx_brep::op::WarningKind::FeatureRemoved {
+                    how: scx_brep::op::Removal::Collapsed
+                }
+            ),
+            "{what}: {w:?}"
+        );
+        let live = match w.entity {
+            scx_brep::Entity::Face(f) => b.face(f).is_some(),
+            scx_brep::Entity::Vertex(v) => b.vertex(v).is_some(),
+            _ => false,
+        };
+        assert!(live, "{what}: {w:?} names no entity of the body");
+    }
+}
+
+/// PF3569 (the 12-12 sub-resolution rule): a circle crossing a lone bend's axis by less than
+/// the zone is swept as the horn torus, which shares its far point and lies within `e` of it
+/// everywhere; main gave `Defect(Pcurve(NeedsFit))` from 5e-6, its rims off that torus with
+/// no recorded accuracy. The sliver between (the lens past the axis with it) is now recorded
+/// and warned on each wall, and the rims record `e` as their accuracy, as on the side short
+/// of the axis (PF3526): Full clean, with the swept volume (Pappus over the circle, the lens
+/// counted once: `angle (pi r^2 (r - e) + 2 M)`, `M` its moment about the axis, at most `e`
+/// times its area `2 e sqrt(2 r e)`) within the records' bound. Plain and far frames; a half
+/// turn in the far frame (but R100 r5) and in the moved and rotated frames leaves a cap
+/// `LoopsCross` undecided for precision, no finding (PF3541, as on the side short of it).
+#[test]
+fn a_circle_past_a_lone_bend_s_axis_under_the_zone_is_removed_with_a_warning() {
+    let far = Frame::new(
+        p3(137.0, 251.0, -93.0),
+        Vec3::new(-0.3, 0.7, 0.2),
+        Vec3::new(1.0, 1.0, 0.0),
+    )
+    .unwrap();
+    for (k, frame) in [plain(), far].iter().enumerate() {
+        for [big, r] in [[2.0, 1.0], [100.0, 5.0], [3.0, 0.1]] {
+            for angle in [PI, FRAC_PI_2, 0.3] {
+                for e in [1e-9, 1e-7, 5e-6] {
+                    assert_past_the_axis(frame, k, [big, r], e, angle);
+                }
+            }
+        }
+    }
+}
+
+/// One case of [`a_circle_past_a_lone_bend_s_axis_under_the_zone_is_removed_with_a_warning`]
+/// in the world `frame` (`k` 1 the far one).
+fn assert_past_the_axis(frame: &Frame, k: usize, [big, r]: [f64; 2], e: f64, angle: f64) {
+    let what = format!("frame {k}, bend {angle} R{big} r{r} past by {e:e}");
+    let made =
+        touching_made_in(frame, [big, r], e, angle).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+    // the half turn in the far frame leaves its caps' `LoopsCross` undecided for precision
+    // but at R100 r5 (PF3541)
+    if k == 1 && (angle - PI).abs() < 1e-3 && big != 100.0 {
+        assert_no_findings(&made.body, &what);
+    } else {
+        assert_full(&made.body, &what);
+    }
+    assert_removed_as_warned(&made, &what);
+    let bound: f64 = made.body.removed().iter().map(|r| r.bound).sum();
+    let v = measure_to(&made.body, 1e-13).unwrap().volume;
+    let want = angle * PI * r * r * (r - e);
+    let lens = angle * 4.0 * e * e * (2.0 * r * e).sqrt();
+    assert!(
+        (v - want).abs() <= bound + lens + 1e-12 * want,
+        "{what}: {v} vs {want}, bound {bound}"
+    );
+    // the bound is the sliver's, not the tube's
+    assert!(bound <= 100.0 * e * want / r, "{what}: bound {bound}");
+}
+
+/// PF3569 fix round (rim-review-1): past the axis by more than about half the zone, a half
+/// turn's two coplanar caps each held the profile circle's lens past the axis and crossed
+/// by about `2 e` (`FacesCross` from 6e-6; main refused, `NeedsFit`). The rims are now the
+/// horn torus's own circle, which touches the axis, so the caps meet only there. Past by
+/// 9e-6 and 9.99e-6 (under the zone 1e-5), a half turn and a turn a hair either side of it
+/// (`pi -+ 1e-6`, the caps a hair off coplanar), plain and far frames, three sizes: built,
+/// Full clean (the far half turns but R100 r5 no finding, PF3541), warned, the volume within
+/// the records' bound.
+#[test]
+fn a_half_turn_past_the_axis_near_the_zone_has_caps_meeting_only_at_it() {
+    let far = Frame::new(
+        p3(137.0, 251.0, -93.0),
+        Vec3::new(-0.3, 0.7, 0.2),
+        Vec3::new(1.0, 1.0, 0.0),
+    )
+    .unwrap();
+    for (k, frame) in [plain(), far].iter().enumerate() {
+        for [big, r] in [[2.0, 1.0], [100.0, 5.0], [3.0, 0.1]] {
+            for angle in [PI, PI - 1e-6, PI + 1e-6] {
+                for e in [9e-6, 9.99e-6] {
+                    assert_past_the_axis(frame, k, [big, r], e, angle);
+                }
+            }
+        }
+    }
+}
+
+/// PF3570 (rim-review-1, PF3539(1)): a half turn then a sharp corner (the line leaving
+/// across the bend's plane) goes through `cornered::swept`, whose warnings are mapped through
+/// the mitre cuts and the unions. Far frame, R100 r5 short of the axis by 1e-9 and past it by
+/// 1e-9 and 1e-7: Full clean, each record warned once on a live entity of the united body
+/// (main before PF3539: none warned). R3 r0.1 past by 1e-9 and 1e-7: the same records and
+/// warnings, no finding, a cap `LoopsCross` left undecided for precision (PF3541).
+#[test]
+fn a_half_turn_then_a_sharp_corner_warns_what_it_removed() {
+    let far = Frame::new(
+        p3(137.0, 251.0, -93.0),
+        Vec3::new(-0.3, 0.7, 0.2),
+        Vec3::new(1.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let cases = [
+        ([100.0, 5.0], -1e-9, true),
+        ([100.0, 5.0], 1e-9, true),
+        ([100.0, 5.0], 1e-7, true),
+        ([3.0, 0.1], 1e-9, false),
+        ([3.0, 0.1], 1e-7, false),
+    ];
+    for ([big, r], e, clean) in cases {
+        let what = format!("half turn R{big} r{r} by {e:e}, then a corner");
+        let l = 3.0 * big + 10.0;
+        let made = touching_then_made_in(&far, [big, r], e, PI, Some(Vec3::new(l, -l, 0.0)))
+            .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+        if clean {
+            assert_full(&made.body, &what);
+        } else {
+            assert_no_findings(&made.body, &what);
+        }
+        assert_removed_as_warned(&made, &what);
+    }
 }

@@ -1736,7 +1736,7 @@ impl Grid {
                 Some(&m) => m,
                 None => self.bound_cell(k, &mut boxes),
             };
-            let _ = self.m.get_mut(k)?.set(m);
+            self.m.get_mut(k)?.set(m).ok();
             m?;
         }
         // The memo is held only while the grid is built: later reads are enclosed whole.
@@ -1790,7 +1790,7 @@ impl Grid {
             Some(m)
         } else {
             let m = self.quartered(net, (u0, u1, v0, v1), m);
-            let _ = self.fine.get(k)?.set(m);
+            self.fine.get(k)?.set(m).ok();
             Some(m)
         }
     }

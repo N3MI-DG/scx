@@ -32,6 +32,8 @@
 //! - Errors are [`RepairError`] in 01 §5.1's shape; an item's cause is a [`HealCause`] or a
 //!   [`RebuildCause`] or a [`PatchCause`].
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 mod centre;
 mod cusps;
 mod error;

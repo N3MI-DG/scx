@@ -27,6 +27,7 @@
 
 // `cert`'s `owed_sites!` takes one line of the Owed table a step.
 #![recursion_limit = "512"]
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 pub mod affine_fit;
 pub mod banded;

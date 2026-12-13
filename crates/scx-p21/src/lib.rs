@@ -14,6 +14,8 @@
 //!
 //! Clause numbers (§) are those of ISO 10303-21:2016 (edition 3) unless another part is named.
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 pub mod error;
 pub mod exchange;
 pub mod parse;

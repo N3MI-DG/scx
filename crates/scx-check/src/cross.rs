@@ -340,6 +340,22 @@
 //! face 6 at 0.28 along with its foot 4.5e-4 from that edge, and read as crossing at
 //! [9.137e-3, 2.76e-2] against an allowance of 9.134e-3.
 //!
+//! **One sphere on two frames** (row `PF3090`). Two sphere faces are one surface where their
+//! centres and radii are one within the pair's reach, whatever their frames; but the closed
+//! forms chart such a pair only where the frames' axes agree within it (the map between two
+//! latitude and longitude charts on tilted axes is a rotation, and their overlap is no
+//! rectangle of either's), and else leave it to the general intersector, which cannot trace
+//! two copies of one sphere (a ball read from STEP as a cap about one axis and the rest about
+//! another: `Unresolved`). So where the two spheres are one within the reach on tilted axes,
+//! the second face is asked as the first's frame placed at its own centre, with its own radius
+//! and sense: the same points, so nothing moves and no accuracy is raised. Its box there is
+//! that sphere's whole domain, which holds every point of it; the closed forms then answer the
+//! pair one surface over the first face's box and the coincident rule above reads it on the
+//! faces' own surfaces (boundaries scored against the other face's `sd`, a pair whose
+//! boundaries are all shared clean only where the faces leave them apart). Decided from the two
+//! spheres before anything is asked; a pair of one frame, or of two spheres apart by more than
+//! the reach, is asked as before.
+//!
 //! **Tied folds on one surface** (row `PF2464`). A shared edge whose fold ties says only
 //! that the classifier cannot tell which face lies where near it. Where the closed forms
 //! prove the two surfaces one surface with width at the pair's reach (two planes closer
@@ -592,7 +608,7 @@ pub(crate) fn run_pairs(
             &mut out,
         )?;
         // A share is at most what is left, so this charge fits.
-        let _ = budget.charge(sub.used().min(share));
+        budget.record(sub.used().min(share));
     }
     Ok(out)
 }
@@ -776,7 +792,7 @@ fn read_as(
     let mut own = Budget::new(budget.remaining());
     let found = recognize_kinds(face.surface(), &over, accuracy, kinds, &mut own, stop);
     // A share is at most what is left, so this charge fits.
-    let _ = budget.charge(own.used().min(budget.remaining()));
+    budget.record(own.used().min(budget.remaining()));
     // None proved (none within the bound, or the recognition refused): not of the kind.
     match found {
         Ok(Some(r)) if r.owed.is_empty() && r.deviation.mm() <= bound => Some(r.surface),
@@ -826,7 +842,7 @@ fn on_partner(
     let mut own = Budget::new(budget.remaining());
     let proof = on_analytic(&net, &kind, tol, &mut own, stop);
     // A share is at most what is left, so this charge fits.
-    let _ = budget.charge(own.used().min(budget.remaining()));
+    budget.record(own.used().min(budget.remaining()));
     matches!(proof, Ok(Proof::Proved { bound: b }) if b.mm() <= bound)
 }
 
@@ -886,6 +902,35 @@ fn cylinder_box(face: Face<'_>, on: &Surface, uv: Extent2d) -> Option<Extent2d> 
         .iter()
         .map(|p| Point3::new(p[0], p[1], p[2]));
     c.box_holding(points).map(|(bx, _)| bx)
+}
+
+/// Two spheres that are one sphere within `reach` (centres and radii together within it) on
+/// frames whose axes the closed forms do not take as one (tilted by more than `reach` at the
+/// radius): the second as the first's frame placed at its own centre, with its own radius and
+/// sense, the same points, and the box holding it there, that sphere's whole domain (module
+/// doc, "One sphere on two frames"; row `PF3090`). `None` for any other pair: it is asked as
+/// itself, as before.
+fn on_one_sphere(a: &Surface, b: &Surface, reach: f64) -> Option<(Surface, Extent2d)> {
+    let (Surface::Sphere(sa), Surface::Sphere(sb)) = (a, b) else {
+        return None;
+    };
+    let (fa, fb) = (sa.frame(), sb.frame());
+    let (ra, rb) = (sa.radius().mm(), sb.radius().mm());
+    let d = (fb.origin() - fa.origin()).length();
+    if d + (ra - rb).abs() > reach {
+        return None;
+    }
+    // The tilt the closed forms read (`scx_ssi` coaxial spheres): within `reach`, they chart
+    // the pair on one axis themselves.
+    let (za, zb) = (fa.z().as_vec(), fb.z().as_vec());
+    let dir = zb.dot(za).signum();
+    if (zb - za * dir).length() * rb <= reach {
+        return None;
+    }
+    let frame = Frame::new(fb.origin(), za, fa.x().as_vec())?;
+    let on = scx_surface::Sphere::new(frame, sb.radius(), sb.sense()).ok()?;
+    let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0)?;
+    Some((Surface::Sphere(on), whole))
 }
 
 /// The closed form of two faces each read as one plane or one cylinder ([`read_as`], of the
@@ -1271,7 +1316,14 @@ fn pair<'b>(
         // The closed forms read the same reach: the intersector's tolerance is the largest
         // of the resolution and the accuracies it is given, so both are given as the reach.
         let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
-        match analytic::intersect(a.surface(), &ea, b.surface(), &eb, reach, res) {
+        // One sphere on two frames (module doc, "One sphere on two frames"; row PF3090): the
+        // second face asked as the first's sphere, over that sphere's whole domain. Decided
+        // from the two spheres before anything is asked.
+        let (sb, eb_on) = match on_one_sphere(a.surface(), b.surface(), allowed) {
+            Some((s, bx)) => (Cow::Owned(s), bx),
+            None => (Cow::Borrowed(b.surface()), eb),
+        };
+        match analytic::intersect(a.surface(), &ea, &sb, &eb_on, reach, res) {
             // Partly one surface (an extrusion partly in a plane): the traced answer reads
             // its crossings and its coincidence together.
             Closed::Solved(Intersection::Mixed { .. }) => None,
@@ -4069,7 +4121,7 @@ impl Pair<'_> {
         } else {
             let whole = matches!(lean, Lean::Plane(_)).then_some(n);
             let x = self.flat_bounds(*face, whole, uv, budget, stop)?;
-            let _ = cell.set(x);
+            cell.set(x).ok();
             x
         };
         let Some((sin, lift)) = found else {
@@ -7596,5 +7648,67 @@ mod tests {
             }
             assert!(held(-a, lift(0.5)), "dip at 0.5 rv, tilt {a}");
         }
+    }
+
+    /// Row PF3090 ("One sphere on two frames"): a sphere on a frame tilted from another's is
+    /// read on the other's frame, at its own centre, with its own radius and sense, every
+    /// point of it within the rounding of the sphere it was; a sphere on the same frame, one
+    /// tilted by less than the reach at its radius, or one whose centre lies past the reach,
+    /// is left to be asked as itself.
+    #[test]
+    fn a_sphere_on_a_tilted_frame_is_read_on_its_partners() {
+        use scx_num::frame::Sense;
+        let sphere = |frame: Frame, sense| {
+            let Ok(s) = scx_surface::Sphere::new(frame, Length::from_mm(5.0), sense) else {
+                panic!("sphere")
+            };
+            Surface::Sphere(s)
+        };
+        let reach = 1e-5;
+        let o = Point3::new(1.0, 2.0, 3.0);
+        let at = |z: Vec3, x: Vec3| {
+            let Some(f) = Frame::new(o, z, x) else {
+                panic!("frame")
+            };
+            f
+        };
+        let a = sphere(
+            at(Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)),
+            Sense::Forward,
+        );
+        let tilted = sphere(
+            at(Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)),
+            Sense::Reversed,
+        );
+        let Some((on, whole)) = on_one_sphere(&a, &tilted, reach) else {
+            panic!("tilted: one sphere")
+        };
+        let (Surface::Sphere(s), Surface::Sphere(t)) = (&on, &tilted) else {
+            panic!("a sphere")
+        };
+        assert_eq!(s.frame().origin(), o);
+        assert_eq!(s.frame().z().as_vec(), Vec3::new(0.0, 0.0, 1.0));
+        assert_eq!(s.sense(), t.sense());
+        assert_eq!(s.radius(), t.radius());
+        assert_eq!(Some(whole), Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0));
+        for (u, v) in [(0.1, 0.2), (0.5, 0.5), (0.9, 0.95)] {
+            let p = on.point(Point2::new(u, v));
+            assert!(((p - o).length() - 5.0).abs() < 1e-12, "{u} {v}");
+        }
+        // The same frame, a tilt under the reach at the radius, a centre past the reach.
+        assert!(on_one_sphere(&a, &a, reach).is_none());
+        let slight = sphere(
+            at(Vec3::new(1e-7, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)),
+            Sense::Forward,
+        );
+        assert!(on_one_sphere(&a, &slight, reach).is_none());
+        let Some(moved) = Frame::new(
+            o + Vec3::new(2e-5, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ) else {
+            panic!("frame")
+        };
+        assert!(on_one_sphere(&a, &sphere(moved, Sense::Forward), reach).is_none());
     }
 }

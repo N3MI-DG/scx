@@ -22,6 +22,8 @@
 //! ranges) and give [`Degenerate`], never NaN. On ranges the decisions are skipped and the
 //! enclosure stays sound (a division by a range holding zero is the whole line).
 
+#![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
+
 /// The 2-D arc arithmetic (research 79 §27, SK2), re-exported from `scx_num::math`.
 pub mod arc {
     pub use scx_num::math::{
