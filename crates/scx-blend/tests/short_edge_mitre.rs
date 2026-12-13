@@ -362,17 +362,32 @@ fn a_floor_round_as_high_as_the_block_meets_the_left_top_round_as_both_alone() {
     assert!((past - at).abs() < 1e-3, "R20+1e-6: {past}, R20 {at}");
 }
 
-/// Row `PF3151`: short of the zone the front face keeps a strip under the floor round's rail
+/// Row `PF3151`: short of the reach the front face keeps a strip under the floor round's rail
 /// narrower than the top round's end, which the end crosses: refused by name (`Trim`), as the
-/// pin refuses it (`TrimLeaks`), never built with a vertex as wide as the gap (main, from 2
-/// zones to 1 short of 20). Owed: the strip's corner itself (row suggested in 88).
+/// pin refuses it (`TrimLeaks`), never built with a vertex as wide as the gap. Within the
+/// insert's vertex reach (row `PF3138`, 2e-5 here) the floor round is read off the face, as
+/// within the zone: [`a_floor_round_within_the_reach_of_the_height_meets_the_left_top_round_as_both_alone`].
+/// Owed: the strip's corner itself (row suggested in 88).
 #[test]
 fn a_floor_round_just_short_of_the_height_refuses_the_left_top_round_by_name() {
-    for r in [19.9, H20 - 1e-4, H20 - 2e-5, H20 - 1.5e-5] {
+    for r in [19.9, H20 - 1e-4, H20 - 3e-5, H20 - 2.001e-5] {
         match front_and_left_top(r) {
             Err(scx_blend::InsertError::Trim { .. }) => {}
             other => panic!("r {r}: {:?}", other.map(|b| b.faces().count())),
         }
+    }
+}
+
+/// Row `PF3138`: from the zone to the insert's vertex reach short of 20 (here 1e-5 to 2e-5)
+/// the front face keeps a strip as narrow, which main refused (`Trim`, as the pin's
+/// `TrimLeaks`; the strip's ends were one vertex). Read off the face, as within the zone, the
+/// two build what both alone build, continuous with either side: the other route's volume.
+#[test]
+fn a_floor_round_within_the_reach_of_the_height_meets_the_left_top_round_as_both_alone() {
+    for r in [H20 - 2e-5, H20 - 1.5e-5, H20 - 1.2e-5, H20 - 1.001e-5] {
+        let v = volume_of(&front_and_left_top(r).unwrap_or_else(|e| panic!("r {r}: {e:?}")));
+        let truth = front_and_left_top_by_parts(r);
+        assert!((v - truth).abs() < 1e-6, "r {r}: {v} != {truth}");
     }
 }
 
@@ -444,39 +459,119 @@ fn a_floor_round_five_times_the_left_floor_round_ends_it_on_its_arc() {
 }
 
 /// Row `PF3177`: a zone or two short of the height, the floor round leaves the front face a
-/// strip whose short side, the upright round's rail, collapses to one point while the
-/// upright's round keeps a piece as narrow beside it: main left the front face a loop of one
-/// edge of no area (`LoopOrientation` at check, from 2e-5 to 1e-5 short of 20). Refused by
-/// name (`Consumed`), as the pin refuses the band (`NoRoom`, 1e-4 short of 20 to 1e-5 past);
-/// either side builds its single rounds' `A ∩ B ∩ C` where it did. Owed: the band's corner.
+/// strip whose short side, the upright round's rail, collapsed to one point while the
+/// upright's round kept a piece as narrow beside it: main left the front face a loop of one
+/// edge of no area (`LoopOrientation` at check, from 2e-5 to 1e-5 short of 20), then refused
+/// it by name (`Consumed`); the pin refuses the band (`NoRoom`, 1e-4 short of 20 to 1e-5
+/// past). Row `PF3138`: the strip is narrower than the insert's vertex reach (2e-5 here), so
+/// the floor round is read off the face, as within the zone: the corner builds its single
+/// rounds' `A ∩ B ∩ C` (by scx Boolean, to 1e-6) as at 1e-5 short. Past the reach (2.001e-5
+/// and 3e-5 short) it keeps the setback fill.
 #[test]
-fn a_floor_round_a_zone_short_of_the_height_refuses_the_corner_by_name() {
-    let three = |r: f64| {
-        let body = block(L50, H20);
-        let ask = |at: Point3, r: f64| BlendAsk {
-            edges: vec![edge_at(&body, at)],
-            size: Size::Radius(mm(r)),
-            section: Section::Circle,
-        };
-        let asks = [
-            ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
-            ask(Point3::new(0.0, 0.5 * L50, 0.0), 5.0),
-            ask(Point3::new(0.0, 0.0, 0.5 * H20), 5.0),
-        ];
-        let doc = Document::default();
-        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        blend(&body, &asks, &mut cx).map(|d| d.done.body)
-    };
-    for r in [H20 - 2e-5, H20 - 1.5e-5, H20 - 1.2e-5] {
-        match three(r) {
-            Err(scx_blend::InsertError::Consumed { .. }) => {}
-            other => panic!("r {r}: {:?}", other.map(|b| b.faces().count())),
-        }
-    }
-    for (r, v) in [(H20 - 3e-5, 45_387.888_858), (H20 - 1e-5, 45_483.584_254)] {
+fn a_floor_round_within_the_reach_of_the_height_builds_the_corner_as_all_three_alone() {
+    for (r, v) in [
+        (H20 - 3e-5, 45_387.888_858),
+        (H20 - 2.001e-5, 45_387.884_593),
+        (H20 - 2e-5, 45_483.588_455),
+        (H20 - 1.5e-5, 45_483.586_354),
+        (H20 - 1.2e-5, 45_483.585_094),
+        (H20 - 1e-5, 45_483.584_254),
+    ] {
         let got = volume_of(&floor_corner(r, true));
         assert!((got - v).abs() < 1e-5, "r {r}: {got} != {v}");
+    }
+}
+
+/// [`floor_and_upright`]'s body by another route, for `r` from 5 to 20 and the upright's round
+/// `s` = 5: the block less the floor round's section along the block, less the upright's
+/// along it, plus what both take. At height `z` below `r` the floor round takes
+/// `y1 = r - sqrt(r^2 - (r - z)^2)` deep from the front, and of that the upright's corner
+/// region `x < s - sqrt(s^2 - (y - s)^2)` for `y` up to `min(y1, s)`, in closed form; over
+/// `z` the substitution `z = r (1 - cos t)` takes the square root's end smooth.
+fn floor_and_upright_by_parts(r: f64) -> f64 {
+    use core::f64::consts::{FRAC_PI_2, FRAC_PI_4};
+    let s = 5.0;
+    let f = |u: f64| {
+        let u = u.clamp(-s, s);
+        0.5 * (u * (s * s - u * u).max(0.0).sqrt() + s * s * fmath::asin(u / s))
+    };
+    let both = |a: f64| s * a - (f(a - s) - f(-s));
+    let at = |t: f64| both((r - r * fmath::sin(t)).min(s)) * r * fmath::sin(t);
+    // where `y1` reaches `s`
+    let kink = fmath::asin((r - s) / r);
+    let corner = 1.0 - FRAC_PI_4;
+    L50 * L50 * H20 - L50 * r * r * corner - H20 * s * s * corner
+        + integral(at, 0.0, kink)
+        + integral(at, kink, FRAC_PI_2)
+}
+
+/// The 50 x 50 x 20 block with its floor's front edge rounded at `r` and its front-left
+/// upright at 5, two asks in one call (row `PF3138`): the body checked Full-clean.
+fn floor_and_upright(r: f64) -> Brep {
+    let body = block(L50, H20);
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [
+        ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
+        ask(Point3::new(0.0, 0.0, 0.5 * H20), 5.0),
+    ];
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(&body, &asks, &mut cx)
+        .unwrap_or_else(|e| panic!("r {r}: {e:?}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "r {r}: {:?}", found.list);
+    out
+}
+
+/// Row `PF3138`: from the zone to the insert's vertex reach short of the height (1e-5 to
+/// 2e-5 on the 50 x 50 x 20 block, the same on the 10 x 10 x 3 one) the floor round leaves
+/// the front face a strip as narrow beside the upright's round, whose ends the insert made one
+/// vertex: main refused (`Consumed`, `LoopOrientation` before row `PF3177`; at 10 x 10 x 3
+/// r = 3 - 1.5e-5 a Full-clean body whose volume refused `NoBox`). The pin refuses the band
+/// (its code 1001, from 3e-5 short of the height up). Read off the face, as within the zone,
+/// each builds the other route's body, continuous with either side: with the upright at `r`
+/// the strip is kept (8 faces, the mitred volume), with the upright at 5 the two rounds'
+/// volume by parts. The band's ends: 2.001e-5 short built before, as it does now.
+#[test]
+fn a_round_within_the_reach_of_the_face_mitres_with_the_upright() {
+    for d in [-2.001e-5, -2e-5, -1.5e-5, -1.2e-5, -1.001e-5] {
+        let r = H + d;
+        let both = round_on(L, H, H, r, Pick::Both);
+        let (v, truth) = (volume_of(&both), mitred(r));
+        assert!((v - truth).abs() < 1e-6, "r 3{d:+e}: {v} != {truth}");
+        assert_eq!(both.faces().count(), 8, "r 3{d:+e}: the strip kept");
+        let r = H20 + d;
+        let both = round_on(L50, H20, 0.0, r, Pick::Both);
+        let (v, truth) = (volume_of(&both), mitred_on(L50, H20, r));
+        assert!((v - truth).abs() < 1e-6, "R20{d:+e}: {v} != {truth}");
+        assert_eq!(both.faces().count(), 8, "R20{d:+e}: the strip kept");
+        let (v, truth) = (
+            volume_of(&floor_and_upright(r)),
+            floor_and_upright_by_parts(r),
+        );
+        assert!(
+            (v - truth).abs() < 1e-6,
+            "R20{d:+e} with R5: {v} != {truth}"
+        );
+    }
+    // at and within the zone with the upright at 5, as before
+    for d in [-1e-5, -5e-6, 0.0] {
+        let r = H20 + d;
+        let (v, truth) = (
+            volume_of(&floor_and_upright(r)),
+            floor_and_upright_by_parts(r),
+        );
+        assert!(
+            (v - truth).abs() < 1e-6,
+            "R20{d:+e} with R5: {v} != {truth}"
+        );
     }
 }
 
@@ -855,5 +950,50 @@ fn a_ledge_round_as_wide_as_its_face_beside_a_slanted_end_face_leaves_the_face_a
         assert!(found.list.is_empty(), "{p:?}: {:?}", found.list);
         let (v, pin) = (volume_of(&out), prism - corner);
         assert!((v - pin).abs() < 1e-6, "{p:?}: {v} != the pin's {pin}");
+    }
+}
+
+/// Row `PF3138` on a front face leaning in (a prism over `(0, 0) (50, 0) (50, 20) (5, 20)`
+/// in `(y, z)`), its floor edge rounded beside the end's upright at 5: the strip a round
+/// leaves is `d / tan(a / 2)` wide for a round `d` short of the face (`a` the floor's angle
+/// with the face), 1.28e-5 and 1.92e-5 here, past the zone and within the reach. Main refused
+/// both (`Consumed`); read off the face they build Full-clean and equal the two single
+/// rounds' `A ∩ B` by scx Boolean.
+#[test]
+fn a_floor_round_within_the_reach_of_a_leaning_face_builds_both_rounds_alone() {
+    let prism = || prism_x(&[[0.0, 0.0], [50.0, 0.0], [50.0, 20.0], [5.0, 20.0]]);
+    // the round as wide as the face: `|(5, 20)| tan(a / 2)`, `tan a = 20 / 5`
+    let h = fmath::hypot(5.0, 20.0) * fmath::tan(0.5 * fmath::atan2(20.0, 5.0));
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let round = |asks: &[(Point3, f64)], cx: &mut Cx<'_>| {
+        let body = prism();
+        let asks: Vec<BlendAsk> = asks
+            .iter()
+            .map(|&(at, r)| BlendAsk {
+                edges: vec![edge_through(&body, at)],
+                size: Size::Radius(mm(r)),
+                section: Section::Circle,
+            })
+            .collect();
+        blend(&body, &asks, cx)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .done
+            .body
+    };
+    let (floor, up) = (Point3::new(20.0, 0.0, 0.0), Point3::new(0.0, 2.5, 10.0));
+    for d in [-1.5e-5, -1e-5] {
+        let r = h + d;
+        let both = round(&[(floor, r), (up, 5.0)], &mut cx);
+        let found = scx_check::check(&both, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "d {d}: {:?}", found.list);
+        let a = round(&[(floor, r)], &mut cx);
+        let b = round(&[(up, 5.0)], &mut cx);
+        let and = scx_boolean::boolean(&a, &b, scx_boolean::BooleanOp::Intersect, &mut cx)
+            .unwrap()
+            .body;
+        let (v, w) = (volume_of(&both), volume_of(&and));
+        assert!((v - w).abs() < 1e-6, "d {d}: {v} != A ∩ B {w}");
     }
 }

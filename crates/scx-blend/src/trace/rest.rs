@@ -95,16 +95,19 @@ pub(super) fn rests(
         // a face that ends at the rail all over, across it and along it, is used up, and the
         // blend takes it whole
         let over = foot - middle.p;
-        let used_up = used_up(
-            tracer,
-            &f,
-            middle.p,
-            (over, d),
-            [from, to],
-            runs,
-            budget,
-            stop,
-        )?;
+        let used_within = |near: f64, budget: &mut Budget| {
+            used_up(
+                tracer,
+                &f,
+                middle.p,
+                (over, d),
+                [from, to],
+                runs,
+                near,
+                budget,
+                stop,
+            )
+        };
         // row PF2782: another asked edge of the face at one of this edge's vertices; row
         // PF3151: or an asked edge off the face at one of the face's other vertices, whose
         // round ends on the face; row PF3185: or the face's own edge there (its far edge)
@@ -137,6 +140,27 @@ pub(super) fn rests(
                 })
             })
         };
+        // row PF3138: a face the rail leaves a strip narrower than the reach at which the
+        // insert makes two new vertices one ([`crate::insert::vertex_reach`], before the runs'
+        // fit bound), but wider than the zone, is used up too where another asked edge meets
+        // it as above: the insert would make the strip's ends one vertex (row `BL33`) and its
+        // short side, the other round's rail, a loop closed on one point with nothing to take
+        // its place (row `PF3177`'s `Consumed`). Read off, the crease trim builds the two
+        // rounds' `A ∩ B`, the strip with it, as within the zone and past the face. A face
+        // not used up keeps the zone. Read at the reach first, which holds wherever the zone
+        // does, so a face not used up is read once, as before.
+        let reach = crate::insert::vertex_reach(tracer.tol, 0.0).max(zone);
+        let mut near = zone;
+        let used_up = if !used_within(reach, budget)? {
+            false
+        } else if reach <= zone || used_within(zone, budget)? {
+            true
+        } else if meets_asked() {
+            near = reach;
+            true
+        } else {
+            false
+        };
         if used_up && !meets_asked() {
             continue;
         }
@@ -156,7 +180,7 @@ pub(super) fn rests(
                 let (p, q) = (a.dot(d), b.dot(d));
                 let (lo, hi) = (p.min(q).max(from), p.max(q).min(to));
                 let off = |s: f64| (a + (b - a) * ((s - p) / (q - p)) - d * s).length();
-                hi - lo > zone && off(lo).max(off(hi)) <= zone
+                hi - lo > zone && off(lo).max(off(hi)) <= near
             } else {
                 touches(
                     curve,
@@ -193,8 +217,10 @@ pub(super) fn rests(
 
 /// Whether the plane face `f` ends at the rail all over, across it and along it, so the blend
 /// takes it whole ([`rests`]): every point of its boundary lies between the edge's line
-/// (through `middle`) and the rail (`over` from it, across), within the zone, and along `d`
-/// within the edge's span `[from, to]` (read from `middle`), within the zone. A line's
+/// (through `middle`) and the rail (`over` from it, across), within the zone on the edge's
+/// side and within `near` (the zone, or the insert's vertex reach: row `PF3138`) past the
+/// rail, and along `d` within the edge's span `[from, to]` (read from `middle`), within the
+/// zone. A line's
 /// vertices bound it; another edge is bounded by its enclosure across, and only an edge of
 /// an end face (below) is taken so.
 ///
@@ -226,13 +252,14 @@ fn used_up(
     (over, d): (Vec3, Vec3),
     [from, to]: [f64; 2],
     runs: [f64; 2],
+    near: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
     let body = tracer.body;
     let zone = body.resolution().zone().mm();
     let width = over.length();
-    let across = -zone * width..=(width + zone) * width;
+    let across = -zone * width..=(width + near) * width;
     let along = from - zone..=to + zone;
     // as far as the trace runs on past either end
     let reach = runs[0].min(runs[1]).min(from) - zone..=runs[0].max(runs[1]).max(to) + zone;
