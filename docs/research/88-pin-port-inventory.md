@@ -109090,6 +109090,172 @@ Costs (instructions:u, op alone = case less load-only, best of 3, one pinned cor
 
 Tests: `passes_with_ball::a_ball_beyond_a_sloped_run_on_never_builds_unclean` (g 121.5, 122.5, 125, 130: refuse or Full clean; built unclean at 122.5 on the fix-1 tip). No pin tests. Removed tests: none.
 Retries: none (the decline is decided from the deleted body before the move, not after a failure). Slow-downs: declined landings now pay for the deletion: +76-81% of main's op on the refused tread-and-ball cases (above, `// perf:` at the site); otherwise one box per neighbour of the deleted faces. Sampled: none. Pin-shape: none. Solidcore bugs: `offset-ball-and-landing-tread-drops-bar` (the run-on case too).
+
+## PF3398 as built (12-06, area-shell-cavity-2): a rod's cavity from the zone to two zones across, written in closed form
+
+**What was wrong.** A rod shelled inward with a wall leaving a cavity from the zone to two
+zones across stays by the owner's 12-10 ruling (e) (at or above the resolution), but the
+general offset cannot build it: every point of such a cavity lies within the intersection
+tolerance (two zones) of its axis, so the analytic clip reads each end's whole-turn section of
+the cavity's cylinder as a point. Before shell-room-4 that dropped the cavity silently (open
+top), gave `NoSolid` (closed), `ClosesBand` (at (1000, -700, 300)) or `TopologyChanges`
+(rounded walls, slanted ends); since then `cavity_gone` refused the wall `WallTooThin` up
+front naming the room.
+
+**The fix.** `cavity_gone`'s rod certificate already proves the rod is the solid cylinder of
+radius `r` cut by its two end planes. The cavity then is the cylinder of radius `c = r - w`
+about the same axis, cut by each closed end's plane moved in by `w` and each open end's plane
+where it is. For the sharp wall that is the intersection of the closed faces' moved sides; for
+the rounded wall the erosion of a convex set by `w` is the intersection of the erosions of the
+half-spaces, so it is the same set wherever no open face is slanted (a slanted open face with a
+rounded wall still takes main's route, PF3360's slab, and refuses `TopologyChanges` in the
+band). The band arm (`RodCavity::Band`) now writes that cavity (`shell/band.rs`), chosen up
+front from the certificate: no retry, no constant, no tolerance change. It edits the rod with
+the same ids: the wall on the cylinder of radius `c` (same frame and sense), each closed end on
+its moved plane, each rim the plane's section of the cylinder (a circle where the plane is
+square to the axis, else the ellipse of semi-axes `c / |n . z|` and `c`), run the old rim's
+way about the axis, each rim's vertex where its generator meets the moved plane, the wall's
+seam the generator between them, every pcurve exact (`Draft::exact_loops`). The shell's direct
+writer (`inward`, each open end gaining the rim as a `Rim::Hole`) copies it in, lineage
+`Offset` by id. Not gated: no faces pass through each other by construction, and the gate's
+planar read of a loop the zone across takes it for a point, as the Boolean does.
+
+Written only where each end is one closed edge and the moved ends stay at least the zone apart
+along every generator of the cavity's cylinder (least where the generator runs along the
+difference of the ends' slopes: `h_top - h_bot - c |s_top - s_bot| >= zone`); elsewhere the
+wall is refused as before. A rim in several edges (a cylinder in two faces, PF3416) is not
+written: two half-circles of a diameter under `sqrt 2` zones lie within the zone of each other
+both ways, which Full reads as one edge held twice (`EdgesWithinCoincidence`); the cavity's
+wall would have to be one face. `hollow_dropped` (the body whose rounds the wall drops) passes
+no `Cx` and keeps the refusal.
+
+**Measured** (scx-offset probe, every case Full clean, volume the closed form to rel 2e-16):
+rods r 1 at the origin and at (1000, -700, 300), r 0.3 at (1000, -700, 300) and
+(12.345, 6.789, -3.21), r 1 along (0.6, 0, 0.8), cavity radius 0.5 to 1.0 zone by fortieths,
+open and closed, `Extend` and `Round`: all built (WallTooThin on main). The rod cut by the
+slanted plane z = 5: `Extend` open and closed and `Round` closed built; `Round` open still
+`TopologyChanges` (main's PF3360 route). One knife edge: radius exactly half a zone at
+(1000, -700, 300) leaves the rim's length against the zone undecided in Full (bracket
+[0.99999991, 1.0476] zones), nothing found, as the slab at the zone (PF3449). Ball radius 10
+and 0.37 (origin and far off): cavity radius 0.45 to 0.49 zone gone with `CavityGone`, 0.51 to
+1.05 zone by hundredths built, Full clean (already so on main since PF3417; sweep added). The
+flat slab at exactly the zone already builds (PF3361).
+
+**Pin.** Every case refused `WallLeavesNoRoom` (needs wall + 5 tolerances): rods r 1 and r 0.3,
+slanted, open and closed, cavity radius 0.5 to 1.0 zone; ball 10 at 0.49 to 1.0 zone.
+
+**Costs** (instructions:u, op only, best of 5 middle, server lane, cavity radius 0.75 zone):
+
+| case | pin (refuses) | main (refuses) | branch (builds) |
+|---|---|---|---|
+| rod r 1, open, Extend | 538.4e6 | 30.1e3 | 1.03e6 |
+| rod r 1, closed, Extend | 676.6e6 | 19.5e3 | 0.97e6 |
+| rod r 1, open, Round | - | 30.1e3 | 1.03e6 |
+| rod r 0.3 far off, open | 528.6e6 | 30.4e3 | 1.02e6 |
+| slanted rod, open | 1187.2e6 | 22.1e3 | 1.47e6 |
+
+The branch builds where main refused at once (about 1e6 more instructions, all of it the
+written cavity and its copy); against the pin, which refuses after trying the offset, it is
+500 to 800 times cheaper.
+
+Tests changed on purpose: `sc_b11_shells::a_thin_rod_s_cavity_within_the_resolution_is_gone_with_a_warning`,
+`a_slanted_rod_s_cavity_...` and `a_rounded_wall_s_cavity_...` proved the band refused
+`WallTooThin` naming the room (`unbuilt`); they now prove it builds (`band`: no warning, volume
+the closed form, Full clean) over half a zone to one by fortieths. `shell_cavity_certs::a_ball_s_cavity_under_the_zone_is_gone`
+sweeps 0.45 to 1.05 zone by hundredths. No test removed.
+
+Check lines: retries: none. slow-downs: none (built where refused; 1e6 instructions).
+sampled: none (closed forms; the cavity's existence is the rod certificate's exact decision).
+pin-shape: none (the pin has no closed-form cavity). solidcore bugs: none new (the pin refuses
+a cavity at or above the resolution, a capability gap, not a wrong result).
+
+## PF3398 fix round (12-06, shell-cavity-fix-1): the band's rims by their true distance
+
+**F1 (shell-cavity-review-1).** The band writer's guard read the gap between the moved ends
+along a generator of the cavity's cylinder, and `cavity_gone` read the length along the axis.
+Beside an end slanted to the axis both overstate how far apart the rims stand: a rod of
+radius 1 along (0.8, 0, 0.6) cut by two planes square to z (`|n . z| = 0.6`), its rims 0.7 or
+0.9 zones apart square to the planes (1.17 and 1.5 zones along a generator), was built, the
+top-open 0.9 one failing Full (`FacesCross`); a 45-degree wedge with 1.05 to 1.4 zones along
+the generator (0.74 to 0.99 zones apart) was built too. Now `band::apart` gives the rims'
+least distance, the least gap along a generator times the lesser `|n . z|` of the two ends
+(a rim's point on a generator lies `g |n . z|` from the other end's plane, which holds the
+other rim), and `cavity_gone` decides the band from it once: at least the zone apart, the
+band is written (as before); from 0 to under the zone the cavity is thinner than the zone
+between its ends and gone with a warning, `RodCavity::Flat`, the slanted counterpart of a
+square disc under the zone (12-12 sub-resolution ruling: never refused, never built thin);
+where the moved ends cross inside the cavity's cylinder the old axial gate stays (refused
+naming the room). The band writer keeps the same guard through the same function.
+
+**F2.** Rims one to two zones apart build exact; Full may leave one `LoopsCross` undecided
+at its precision between them (PF3867 decides it). `write()`'s doc now says so, and the new
+short-rod tests pin it.
+
+**Tests added** (`crates/scx-offset/tests/band_rims.rs`):
+`slanted_parallel_ends_under_the_zone_apart_are_gone` (cavity 0.6/0.75/0.95 zone, rims
+0.7/0.9 zone apart: gone + warning, Full clean; 1.05/1.5: built, volume `pi c^2 D / 0.6`),
+`a_wedge_under_the_zone_apart_is_gone` (rims 0.7/0.9 zone apart and 1.05/1.2/1.4 zone along
+the generator: gone; 1.05/1.5 apart: built, volume closed form),
+`short_band_cavities_build_exact` (cavity 0.75 zone, rims 1.05/1.2/1.5/2.1 zones apart,
+open and closed, square and slanted, rod r 1 and r 50 zones where the cavity's volume shows:
+built, volume closed form to 1e-5 of the cavity, Full nothing found, undecided only
+`LoopsCross{Precision}` and only under two zones). No test removed or changed.
+
+**Census.** scx-offset 922/922 pass; t_rig over the 249 lines whose key holds "shell" equal to `rig_count.txt`
+(0 built->refused, 0 clean->unclean).
+
+**Costs** (instructions:u, op only = shell run minus body-only run, best of 3, release, one
+P-core, main box; cavity radius 0.75 zone, rod r 1). The rods are made by two Booleans, whose
+run-to-run spread (about 1e6) is larger than the op on main, so small and negative figures are
+noise:
+
+| case | pin (refuses `WallLeavesNoRoom`) | main (refuses `WallTooThin`) | before fix | fix |
+|---|---|---|---|---|
+| slanted, rims 0.9 zone, open | 5362e6 | noise (-1.1e6) | built, -0.4e6 | gone, 0.03e6 |
+| slanted, rims 0.9 zone, closed | 7705e6 | 0.01e6 | built, 2.0e6 | gone, 0.14e6 |
+| slanted, rims 1.5 zone, open | 5458e6 | noise (-0.2e6) | built, 1.86e6 | built, 1.85e6 |
+| slanted, rims 1.5 zone, closed | 7411e6 | noise (-0.5e6) | built, 1.71e6 | built, 1.70e6 |
+| wedge, 1.2 zone along generator, open | 4369e6 (knife at 0.6/0.8, not 45 degrees: the pin's transform takes no inexact rotation) | 0.02e6 | refused `WallTooThin`, 0.01e6 | gone, 0.007e6 |
+| wedge, 1.2 zone along generator, closed | 7086e6 | 0.01e6 | built, 1.35e6 | gone, 0.03e6 |
+
+The fix adds one closed-form distance per band decision (a few dot products); built cases cost
+as before, the newly gone ones less (nothing is written). Retries: none. Slow-downs: none
+(measured above). Sampled: none (closed forms, decided exactly from the moved planes up to
+rounding). Pin-shape: none. Solidcore bugs: none (the pin refuses every case here, a capability
+gap, not a wrong result).
+
+## PF3398 fix round 2 (12-06, shell-cavity-fix-2): a wedge under the zone only at its thinnest is refused
+
+Coordinator's wedge call (12-13, rulings "PF3398 fix round wedge call"): a wedge cavity whose
+rims stand within the zone only at its thinnest generator, past it elsewhere, must not go as a
+whole (that removes geometry past the resolution). `band::apart` now gives both bounds
+(`band::Apart`): `least`, the least gap along a generator times the lesser `|n . z|` (as
+before), and `most`, the greatest gap (least plus `2 c` times the difference of the ends'
+slopes) times the greater `|n . z|`, so no rim point on any generator stands further than it
+from the other end's plane. `cavity_gone` decides: `least >= zone` the band is written (as
+before); `least >= 0` and `most < zone`, under the zone along every generator, gone with the
+warning (`Flat`, as before); `least >= 0` and `most >= zone`, a mixed wedge, `Band`, which the
+writer's guard (`least >= zone`) declines, so it is refused naming the room (`WallTooThin`, the
+rod's wall), as main and the pin refuse it. Crossing planes keep the axial gate. Parallel ends
+(the slanted rods) have `least == most`, so their cases do not move. Building the
+thick part and removing only the sub-zone sliver is PF3889 (P).
+
+**Tests** (`crates/scx-offset/tests/band_rims.rs`): `a_wedge_under_the_zone_apart_is_gone`
+renamed `a_wedge_under_the_zone_only_at_its_thinnest_is_refused`: the same 45-degree wedges
+(cavity 0.75 zone; rims 0.7/0.9 zone apart and 1.05/1.2/1.4 zone along the thinnest
+generator, whose thickest stands 1.5 zones more) now expect `WallTooThin` naming the wall,
+the asked wall, room under it; 1.05/1.5 apart still built with the closed-form volume. Added
+`a_wedge_under_the_zone_along_every_generator_is_gone`: a shallow wedge (`tan a = 0.1`,
+thickest 0.15 zone over thinnest), least gaps 0.5/0.8 zone gone with the warning, Full clean;
+0.9 zone (1.05 at the thickest) refused naming the room; 1.05/1.5 zones apart built, closed
+form. `wedge()` takes the top's angle. No test removed.
+
+**Census.** scx-offset all tests pass (930/930); t_rig over the 249 lines whose key holds "shell" identical to `rig_count.txt` (0 moved).
+
+**Costs.** The decision adds one more product to the closed-form distance (a few flops per
+band decision). The 45-degree wedges under one zone apart go back to main's refusal
+(`WallTooThin`, main's cost, nothing written); built and gone cases as in fix round 1.
+Retries: none. Slow-downs: none. Sampled: none. Pin-shape: none. Solidcore bugs: none.
 ## PF3484 as built (12-06, area-step-fillet-1)
 
 Row PF3484 (tier S, wrap-review-1): a round on a step's tread, the tread then offset onto the top (`offset_faces`,
@@ -109347,7 +109513,108 @@ Check lines: sampled: none. retries: none. slow-downs: see the cost table in the
 (one outline read per across-face candidate on the narrower-hole path; the height filter's
 skip is gone, so lumps above the plane now get their surface compare). pin-shape: none (no
 pin hole). solidcore bugs: none.
+## PF3868 as built (12-06, blend-net-1): WR-547 refines its corner patch one knot at a time
 
+SolidCraft's PF3866 design (a disc r 29.786 h 10 less a 54.8 x 45.6 pocket 4 deep, the pocket floor's eight edges rounded 0.5 in one call) has eight 3x2 Mixed corners where a wall's concave round runs into the disc rim's convex one. Each corner face was a rational 10 x 5 NURBS with a 641 x 321 net (1.34 million points over the eight; the body's record 42.9 MB binary, 100.5 MB text). Cause: `mixed::tangent_sides::tangent_to_sides` (the pin's WR-547, `make_coons_patch_tangent_to_sides`, row PF1119) refined the exact patch to 64 spans by splitting its homogeneous Bezier pieces (`algebra::srf_refine`) and wrote the pieces out with every break at full multiplicity: 64 x 10 + 1 by 64 x 5 + 1. The pin refines with `refine_to_spans`, inserting each new knot once.
+
+Fix: `tangent_to_sides` now refines the bare patch as the pin does: `new_knots` is the pin's `refinement_new_knots` (each span longer than 1/spans cut into equal pieces, the pin's `1e-9`), `refined` inserts each once (`NurbsSurface::insert_knot`, exact to rounding). The bare patch (four pieces each way, 41 x 21) at 64 spans is 101 x 81. `algebra::srf_refine` had no other caller and is removed. Nothing else changes: the same refinement levels, projection and no-worse rule; the copy chosen is still Sampled `Owed::MixedCorner`.
+
+Results on the design (scx test profile with debug-assertions off; pin ba1011fe0d release probe on the same inputs): faces 27, Full clean on main and branch; volume main 18492.342424297, branch 18492.342423977, pin 18492.343250507. Nets: main 6 x 641 x 321 + 2 x 321 x 161 (the 64-span copy refused by the no-worse rule on two corners), branch 8 x 101 x 81 (65448 points), pin 8 bicubic 93 x 93 (69192 points). Record: main 42 894 631 bytes (`scx_record::encode`; text 100 523 622), branch 2 133 031 (text 4 920 677), pin native file 2 352 560 (JSON 4 174 043). Largest seam angle between a corner face and its neighbours (127 stations per edge, normals of the two uses' pcurves): main 0.19-1.21 deg (1.21 on the two corners that kept 32 spans), branch 0.56-1.03 deg, pin 1.14-2.15 deg; the WR-547 target 0.5 deg is met by none on every corner. With single knots the side row has fewer points along the side, so the corners that met 0.19-0.35 deg on main read 0.56-1.03; the worst corner improves (1.21 -> 1.03) and every corner is within the pin's.
+
+Costs (instructions:u, op = blend run less the pocket-only run, best of 3, one pinned core): main 3.541G, branch 1.592G, pin 35.036G. Display mesh at chord 0.085 (`display_plan`, best of 3, wall time): Defer main 320 ms (2 lenient faces) -> branch 38 ms (0), Sample 305 -> 30 ms (0), Prove 984 -> 480 ms (both leave the 8 corners unmeshed: PF3866, scx-tess, tess-corner-1); pin `plan` + `evaluate` 38 ms, 6370 triangles, none refused.
+
+Census (`fillets*_progress` and `t_blend_replay::blend_replay_progress` in Prove, bless and diff; Defer; Sample against main run the same way; t_rig `fillets/` cases, 376, lines against `rig_count.txt`): Prove diff only the two stale PF3863 lines (`pt-c74a6bf134757d2c#0`, `pt-df526fda97704212#0`, failed -> built MISSED owed=MitreNet, as main builds them run alone); Defer passes; Sample fails the same 77 lines on main and branch (mode-wide `BandCutSections`); rig 934 lines identical. Built->refused 0, clean->unclean 0.
+
+Tests: `tangent_sides::tests::new_knots_cut_each_long_span_into_equal_pieces`, `tangent_sides::tests::refined_inserts_each_knot_once_and_keeps_the_surface`, `pocket_floor_corner_nets::pocket_floor_corners_are_refined_one_knot_at_a_time` (the design's cause: eight corners, nets at most four pieces plus 63 knots each way, Full clean, the pin's volume within 1e-7). The pin has no tests of `refine_to_spans`. Removed tests: none. Re-pinned: the 3x2 corner tests read larger seam angles, inside the seam check 0.5 degrees (corner.rs 0.1118 -> 0.2948, volume constant 1.34805e-2 -> 1.34680e-2; pm1_8c stair 0.1/0.07/0.12 -> 0.245/0.163/0.295).
+Retries: none. Slow-downs: none (the op is 2.2x faster; the refinement no longer builds 641 x 321 nets). Sampled: no new site; `Owed::MixedCorner` at `tangent_to_sides` as before (pending). Pin-shape: none. Solidcore bugs: none.
+
+## PF3765 as built (12-13, check-scope-1): a per-feature check owes the untouched face pairs under Defer/Sample
+
+Ruled 12-13 (Brett): under Defer/Sample the per-feature Full check covers only the faces the
+feature made or changed; untouched face pairs are owed, never reported as checked; Prove keeps
+the whole-body Full check.
+
+- `scx_check::check_feature(body, base, cross, cx)`: one bound site, `BoundSite::CrossPairs`.
+  Prove arm: `check(body, cx, Scope::Full)`. Sampled arm (Defer and Sample,
+  `sampled::owed_pairs_scope`): `check_since(body, base, cross, cx, Scope::Feature)`.
+  `FeatureScope::{Full, FullExceptOwedPairs}` names the scope; `FeatureScope::of(cx)` gives it up front.
+- Any `Scope::Feature` check of its own result in a cx that does not prove lists every face of a
+  pair it leaves unasked in `Findings::unchecked` as `Owed::CrossPairs` (209, `cross_pairs`, pin
+  method none, bound(in_place)), so `is_proved()` is false and no unasked pair counts as checked.
+  Under Prove nothing changes. A body with no edit (plain `check`/`check_edit`) owes every pair.
+- `scx_rig::check::verdict_feature` reads it by SolidCraft's rule: `FeatureRead { verdict, scope,
+  owed_faces }`; a Defer/Sample verdict is "Full except owed CrossPairs", not plain Full.
+- Ops do not check themselves; the caller picks the scope.
+
+Cost, the 443 common-op cases (common-op-perf survey), instructions:u, one core, op + verdict of
+the op's result (the difftest's look, against the op's first input as base), G:
+
+| group | n | pin certify off | scx op (defer) | + Full | + Feature | scx op (sample) | + Full | + Feature |
+|---|---|---|---|---|---|---|---|---|
+| extrude/revolve boolean | 152 | 364.9 | 77.7 | 768.1 | 722.7 | 77.6 | 772.4 | 731.2 |
+| boolean on sweep/loft | 41 | 154.0 | 164.4 | 1580.0 | 1385.7 | 162.3 | 1578.2 | 1483.1 |
+| chamfer | 82 | 51.2 | 55.3 | 203.4 | 187.2 | 55.3 | 202.4 | 200.6 |
+| hole | 54 | 10.9 | 34.1 | 116.4 | 110.2 | 34.1 | 107.2 | 100.9 |
+| pattern/mirror | 19 | 7.6 | 24.1 | 306.4 | 263.4 | 24.1 | 308.0 | 271.2 |
+| shell (offset corpus) | 66 | 204.0 | 15.7 | 27.9 | 25.5 | 15.7 | 27.9 | 25.5 |
+| boolean in shell case | 6 | 1.4 | 0.3 | 1.6 | 1.5 | 0.3 | 1.6 | 1.5 |
+| threads/fillets in the set | 23 | 62.5 | 102.6 | 926.5 | 832.6 | 102.5 | 904.2 | 813.6 |
+| total | 443 | 856.6 | 474.2 | 3930.3 | 3528.9 | 471.9 | 3901.8 | 3627.8 |
+
+The check alone under Defer: Full 3456G, Feature 3055G (-12%). The face pairs are a small part of
+the check's cost on these cases; the rest (gaps, loops, trims) is asked whole either way, so the
+per-feature check stays well above the pin's certify-off op. Main's Full is this Full (the Full
+and Prove paths are unchanged). Verdicts: 442 of 443 alike in both modes; one case
+(4280-circular-pattern-of-sweep-cut-groove-on-hub) is Warned { undecided: 6 } under Full and
+Clean (Defer) / Warned { undecided: 1 } (Sample) under Feature. Corrected (12-13 review): 4 of
+Full's 6 undecided pairs are untouched by the op and owed; the other two, (1,2) and (1,33), were
+asked by the Feature check and decided clean there.
+No Full refusal is missed. Owed faces: 264 of 443 cases (Defer), 248 (Sample).
+
+Retries: none. Slow-downs: none (under Defer/Sample a check with no edit pairs meets every face's
+box once more to list the owed faces). Sampled: CrossPairs (Owed::CrossPairs, proof owed: the
+listed faces' pairs by faces_cross, pin method: none, the pin asks no face pair). Pin-shape: none.
+Solidcore bugs: none.
+
+## PF3765 fix round as built (12-13, check-scope-fix-1): Inherited pairs owed, carried deferrals relisted
+
+From the 12-13 review (check-scope-review-1), both under Defer/Sample only; Prove unchanged.
+
+- F1: `boolean_proved` names two pieces of one operand's faces `CrossWhy::Inherited`, which stands
+  on that operand's own check having passed the pair. Under Defer/Sample that check
+  (`check_feature`) owed its untouched pairs, so a `Scope::Feature` check in a cx that does not
+  prove no longer takes an `Inherited` pair: it is owed (`Owed::CrossPairs`) like an untouched
+  pair. `Met` and tube pairs stay taken. `pairs_taken` (proofs only, no cx) still names it.
+  Test: scx-boolean `inherited_owed` (self-crossing poking cavity minus a slab across it: every
+  face of Full's crossings is found or owed under Defer and Sample; fails without the fix).
+- F2: `check_feature` under Defer/Sample relists every deferral the body carries
+  (`scx_brep::op::deferred`) that `check_since` left out (PF2822 lists only changed edges), so its
+  owed list is the one `Scope::Full` gives. Test: scx-check
+  `gaps_deferred::a_feature_check_relists_the_deferrals_on_untouched_edges` (fails without).
+
+Census, the same 443 cases and harness as the first round, instructions:u, check cost alone
+(op+check minus op), G:
+
+| round | Full (defer) | Feature (defer) | Full (sample) | Feature (sample) | owed cases defer/sample | verdicts unlike Full |
+|---|---|---|---|---|---|---|
+| first round, no cross proofs | 3456 | 3055 | 3430 | 3156 | 264 / 248 | 1 (4280) |
+| this round, no cross proofs | 3596 | 3198 | 3540 | 3274 | 264 / 248 | 1 (4280) |
+| this round, Booleans via boolean_proved | 3596 | 2023 | 3540 | 2663 | 352 / 326 | 5 |
+
+The first two rows differ by main's own drift (Full rose by the same 140G); the fix adds no
+measurable cost there (Feature-Full: -401G then -399G). The third row hands the Booleans' cross
+proofs to the check as SolidCraft would (the harness alone, local); there `Met` pairs are taken
+and `Inherited` ones owed: 5085 owed faces (defer) vs 2404 without proofs. Its five unlike verdicts
+are all Full `Warned` (undecided) read `Clean` or fewer undecided with the pairs owed
+(4431, 4879, 1219, 011, 4280); no Full `Fails` is missed in any row. The pin's certify-off op
+on these cases is 856.6G in all (the pin asks no face pair). F2 census (all 926 result bodies,
+both modes, with proofs): Full's non-CrossPairs owed list is a subset of check_feature's in every
+body; 34 list more (deferrals Full proved by asking).
+
+Corrected note on 4280 above (4 of Full's 6 undecided owed; (1,2) and (1,33) asked, clean).
+
+Retries: none. Slow-downs: none measured (F2 walks the edges once more under Defer/Sample).
+Sampled: CrossPairs only (as the first round). Pin-shape: none. Solidcore bugs: none.
 
 ## PF3880 as built (12-13)
 
@@ -109709,3 +109976,358 @@ the steep case and the chord. None removed.
 Check lines: sampled: none. retries: none. slow-downs: none (the lens rule is a closed form per
 untied pair at three or more fins; the four-fin-heavy case costs the same as main). pin-shape:
 none. solidcore bugs: `cone-ruling-turned-rod-loses-rod` (the pin also fails at w 5e-3/5.5e-3).
+## PF3879 as built (12-06, area-soup-join-2/3): the winding route names the points it joins
+
+PF3478 left one silent join in `scx-offset` `planar`: the corner weld (`Soup::weld`) and the
+segment arrangement on each plane (`arrange`, read by `Soup::faces_on`) join points within the
+zone, and a join that moved a point past `told` (the rounding of the raw offset's copies, as
+PF3513 reads it) was neither named nor recorded. Which points join is unchanged; no tolerance
+or decision changed. What is new is the reading of how far each join moved:
+- `Soup::weld` keeps each corner's distance to the corner it is taken as. The polygons holding
+  a corner moved past `told` are the join: their faces and step edges are named
+  `FeatureRemoved { Collapsed }`.
+- `arrange` returns `Arranged { pieces, moved }`. `moved` is the farthest it moved a point:
+  a short segment dropped (its length), an end taken as a vertex within `tol` (their distance),
+  a cut taken as the last within `tol`, a short piece dropped. A cut clamped onto a segment's
+  end lies on that end, and the other segment's end is read when it joins the vertex.
+- `Soup::faces_on` also reads how far it takes a corner of a crossing polygon onto the plane
+  (the `side` snap within `tol`). It returns `Moved { by, beside }`: the farthest move, and
+  the crossing polygons that gave the plane segments. A plane whose `by` passes `told` is a
+  join named on its own faces and step edges (`Soup::moved_on`).
+- All point joins of one offset are one `Removed { Collapsed }` record (`one_join`): their
+  areas and bounds summed, rounded up. The plane joins of PF3513/PF3478 (`Soup::joined`) are
+  untouched. Their cells read exactly as before, with no second record.
+
+The bound is proved (`Soup::swept`). A fan triangle whose corners each move by at most `r`
+moves every point by at most `r`. So it sweeps at most `r` times the most area it takes on the
+way, and with its sides `u` and `w` changing by at most `2r` that area is at most its own plus
+`r (|u| + |w|) + 2 r^2`. The winding changes only where polygons sweep. The weld's bound is
+that sum over the polygons holding a moved corner, with `r` = farthest move + `told`. A move
+along a plane sweeps none of the plane's own polygons. But the face beside it follows the outline
+when `assemble` puts the body together, so a plane's bound sums the same over its own polygons
+and the crossing ones (`beside`). It is loose: the stepped boss's bounds are 1e-7 to 9e-3,
+while its volume is exact to 1e-10 at steps over the zone. It is still a true bound. The
+first design's `area x (move + told)` was not one where a polygon grows on the way.
+
+Not here (PF3881): `assemble`'s vertex merge, vertex-splits-edge and collinear-vertex removal
+also join points within the zone. They need a return-type change.
+
+Census (side channel, not committed: every route entry's records, main c243988402 vs branch):
+- `scx-offset`: 929 tests, 286 route entries on main.
+- The three plane-join cells (`step_landing` `k = -1`, `ec3_matrix`
+  `past_an_edges_end_shell_offset_sweep`, PF3478's tilt test) have identical records and
+  warnings.
+- New records: the new test, and 18 shells of `pin_move_pm1_8c::a_stepped_boss_shells_to_its_step_at_every_wall`.
+  Each is an arrangement join of 1.4e-7 to 9.7e-6 (one of 8.3e-10) on a 0.8 mm^2 face, with
+  `told` 7.5e-14. These are the stepped boss's silent joins that the test's doc already
+  describes ("its joined top stands off some of its corners by the step"), now named.
+- Snaps and arrangement moves elsewhere are rounding: at most 6e-15, 10x under `told`.
+- `scx-difftest` `t_offset*`, `t_rig` and `pin_tests_*` (25 tests): 5 route entries, no join
+  on either side.
+- All pass: 0 built->refused, 0 clean->unclean. No body changes, only warnings and records.
+
+Pin: none. The winding route is scx's own (research 80, "OF3b as built"), so no pin function
+or test maps here.
+
+Cost (instructions:u, one pinned core, best of 3, the test less a load-only run; scx
+test profile, debug assertions on; main c243988402 vs branch):
+| case | main | branch | pin |
+|---|---|---|---|
+| `step_landing::a_step_left_under_the_zone_is_gone_with_a_warning` (plane join) | 76.513M | 76.602M (+0.12%) | refuses `k = -1` at 826.3M (PF3513 probe) |
+| `ec3_matrix::past_an_edges_end_shell_offset_sweep` | 226.046M | 226.139M (+0.04%) | not measured |
+| `pin_move_pm1_8c::a_stepped_boss_shells_to_its_step_at_every_wall` (18 shells now recorded) | 9371.4M | 9384.3M (+0.14%) | not measured (`bug:thin-step-shell-cavity-too-big`) |
+
+Tests:
+- `planar::tests::a_weld_moving_a_corner_past_told_is_named_and_recorded`: chamfer a third of
+  a zone wide after the offset. The chamfer is named and there is one record, with bound
+  >= a^2 x 10 and <= area x 4a. At a = 0 nothing is named.
+- `planar::tests::the_arrangement_reads_how_far_it_joined_points`.
+- `planar::tests::a_polygons_sweep_is_bounded_by_its_grown_area`.
+- Removed: none.
+
+Retries: none. Slow-downs: +0.04% to +0.14% on the cases above. The work added is one
+distance per weld corner, one per vertex join, and a pass over the polygons of each moved
+plane plus their crossing polygons, only where a move passes `told`. Sampled: none.
+Pin-shape: none. Solidcore bugs: none.
+
+## round-ssi-1 slice 1 as built (12-13): PF3438, past a joint's end
+
+PF3438 (SolidCraft's wall-on-tiles round, sc_size, chain on the wall's front foot): the Full
+check left the pair f46 (wall cylinder) / f52 (the round) undecided, SSI Unresolved at 0.25 to
+0.49 and FacesCross AtAllowance at 0.2. Cause: a blend face is asked as its exact net, and the
+net runs on past its trim along the rail side (v = 1) past the rail's end vertex V63, where the
+rail e105 meets e100 (f46 x end face) and e108 (f52 x end face). There it stays tangent to f46,
+outside f52's trim (above e108). The shared edge's side band on f52 stops at V63, so the box's
+strip past the band's stretch went to the asks with the rest of the box, and the ask met that
+out-of-trim tangent contact (0.44 from V63 at r 0.4) and refused.
+
+Rule (scx-check `cross` module doc, "Past a joint's end"; `band::Strip::outside_past`): for each
+side band of a slow joint, the strip past its stretch toward each end vertex of the edge is
+halved along the side up to `PAST_HALVINGS` (6) times and its pieces proved Outside the face by
+the certified cell test (`Face::side_of_cell`) are taken out of every ask, from the strip's far
+end to the first piece not proved; then the same at half the width beside the side, from
+where the wider box stopped, and so on (nested boxes, since the face's other edge comes in
+toward the side near the vertex). Every point taken lies in a cell proved to hold no point of
+the face, so no common point is lost. Decided from the bands and trims before any ask, not
+after a refusal; no tolerance or constant beyond the piece count (a method constant).
+
+Result on the sweep (Full check, sc_size wall-on-tiles):
+- clean now at 0.2, 0.35, 0.4 and 0.49 (main: undecided at all four);
+- 0.25 and 0.3: SSI Unresolved -> FacesCross AtAllowance (still undecided);
+- 0.45 and 0.48: still SSI Unresolved, in the sliver beside V63's own foot.
+Volumes and face counts are unchanged at every size. What is left is V63 itself. A cell that
+touches the foot only reads Near, because the faces truly touch there. That needs V63's corner
+ball, which `corner::local` leaves Tangent (`general::tangency` slides along the contact line;
+with V's feet as the apex the cone took every bin). That is a follow-up row.
+
+Tests: `sc_size::a_round_just_under_the_radius_named_over_the_face_it_ends_on_checks_clean` is
+un-ignored (r 0.4 Full clean). New: `sc_size::rounds_up_to_the_radius_named_over_the_face_they_end_on_check_clean`
+(0.2, 0.35 and 0.49 Full clean, volume within 1e-7 of the pin's; the furthest gap is 1.2e-8 at
+0.49). None removed.
+
+Census (scx-check test program 401/401; fillets corpus/bt/pin tests, blend replay and rig
+corpus blessed under Prove, plus Defer and Sample against the blessed files): 0 built->refused,
+0 clean->unclean in all three modes. Prove moves only the 2 stale pin-tests lines main already
+shows (PF3863). Defer passes. Sample's failure lines are a subset of main's 80 (78, none new).
+
+Costs (instructions:u, cpu_atom + cpu_core summed, best of 3, taskset one core; scx test
+profile; Full check = run with the check minus without): r 0.4: main 40.56G, branch 20.53G;
+r 0.2: main 18.09G, branch 15.61G. The pin (release probe, check All, figures from round-clean-3,
+12-12): 0.72G and 0.50G. The cut asks are fewer and smaller. The added cell tests run only
+on slow joints, and only where a side band stops short of the box.
+retries: none. slow-downs: none (the check costs less on both sizes). sampled: none. pin-shape: none.
+solidcore bugs: none.
+
+## round-ssi-2 slice 1 as built (12-13): PF3438, the asks past a joint's end
+
+round-ssi-1's slice (above) failed CI on six scx-blend tests. Traced:
+- open_round_seam x3 and mixed_end_overflow tilt_20/tilt_40 (FacesCross FOUND, plate f1 /
+  root round f12, depth lower bound 1.14e-5 against 1.0e-5): not a branch scored across a
+  box's edge. The nested boxes stand on the round's band side (v = 0, the rail on the plate)
+  and narrow toward the rail's end vertex; `corner::less_all` cut the rest of the round's box
+  into its fewest boxes, here slabs along the side, the lowest `[4.348, 8.218] x [0, 0.00082]`.
+  That slab's whole image lies within the coincidence of the plate (the round leaves the plate
+  at second order), so the intersector answered a shared region with width, the pair was read
+  as one surface ("Coincident surfaces"), and the plate's boundary edge x = -3.111 (the cap's
+  line, past the rail's end) was scored against the round's `sd`: 1.49e-5 inside the round,
+  9.6e-6 off its surface. Main asks the round's box whole there and gets no shared region.
+- sc_g2 g2_fillet_on_concave_edge... (SsiRefused Unresolved, earlier Precision): the fillet's
+  end edge runs straight across the strip at u = 1.03 (its cap), so each narrower width went on
+  halving what was left from where the wider stopped and crept up on 1.03 by ever smaller
+  steps, leaving an ask `[1.0300000000000047, 1.030000000000146] x [-1, -6.7e-5]`, 1.4e-13 wide,
+  which the intersector refused.
+
+Fix (scx-check `cross` module doc, "Past a joint's end"): the rest of each ask is cut across the
+band's side (`corner::less_along`, the `less_all` sweep along the side's coordinate), so the
+stretch along the joint stays one ask as tall as the box, as on main; and in
+`band::Strip::outside_past` no piece along the side is cut shorter than half the first width's
+finest (a 128th of the strip). Both are choices of how the same uv set is split into asks and
+how far the method halves; every box taken is still proved Outside by the certified cell test,
+and the union of the asks is unchanged by the first. No tolerance or new constant.
+
+Results: the six tests pass; the wall-on-tiles sizes keep round-ssi-1's results (0.2, 0.35, 0.4,
+0.49 Full clean).
+
+Tests: new `scx-check` unit test `cross::corner::tests::a_box_less_nested_boxes_on_a_side_is_cut_across_the_side`
+(the cut across tiles the box with the nested boxes and keeps the stretch on the side one box
+the box's height; the fewest-box cut leaves a slab on the side no taller than the narrowest
+box). The six failing tests are the regression guard for both causes. None removed.
+
+Census (scx-blend and scx-check test programs 2816/2816; fillets corpus/bt/pin tests, blend
+replay and rig blessed under Prove, plus Defer and Sample against the blessed files, main run
+the same way): 0 built->refused, 0 clean->unclean in all three modes. Prove moves only the two
+stale pin-tests lines main shows (PF3863); rig unchanged. Defer fails on main's own
+3366-shell-of-a-tapered-vase... (a shell result, the same on main). Sample's 77 lines are the
+same 77 as main's.
+
+Costs (instructions:u, best of 3, one core, scx test profile; Full check = with the check minus
+without; the pin a release probe, check All, one call per process, measured again 12-13 on the
+same host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| wall-on-tiles r 0.4, Full check | 40.57G | 20.61G | 0.32G |
+| wall-on-tiles r 0.2, Full check | 18.15G | 15.59G | 0.47G |
+| open_round_seam flush test (4 rounds + Full checks) | 264.98G | 264.89G | - |
+| sc_g2 g2_fillet_on_concave_edge... test | 21.00G | 21.07G (+0.34%) | - |
+
+The pin's figures are under round-ssi-1's (0.72G / 0.50G, from round-clean-3 on another host).
+Both stay far over 1.5x the pin, as on main: the check is not the pin's (sampled), recorded, not
+a slow-down of this row.
+retries: none. slow-downs: sc_g2 g2_fillet test +0.34% (21.00G -> 21.07G, the added cell side
+tests and cut asks on its slow joints); no case-cost run (per gate batch, by the coordinator).
+sampled: none. pin-shape: none. solidcore bugs: none.
+Left: wall-on-tiles 0.25/0.3 (AtAllowance) and 0.45/0.48 (Unresolved at V63's foot) need V63's
+corner ball (suggested row in the hand-back).
+## PF3843 as built (12-06, cone-wall-1): coaxial cones are one by their distance square to the walls
+
+Row PF3843 (thin-cone-1 after PF3318): `thin_wall`'s cone walls `w` 1.02e-5..1.15e-5 across refused `ThinWall` in
+classify; the pin builds them. Ruling: a wall thinner than the resolution square to its generators is gone with a
+warning and a record; above that it is built to its closed form; no refusal either side.
+
+- **Cause.** `scx-ssi` `analytic::coaxial::lines` read two coaxial cones' meridians as one by their gap across (a
+  rho difference at a height). The surfaces' distance is that gap times the cosine of the half angle. So a wall past
+  the resolution across but under it square to the generators (apex cone `cos a` 0.894, frustum 0.958) was no
+  coincident pair; stage 4 cut nothing, every inside point of the inner wall read `On` the outer cone, and
+  `classify::point_class` left the piece unplaced (`ThinWall`). Now `lines` reads the gap times the larger of the
+  two lines' `|u.y|` (a cylinder's is 1: unchanged), so the pair is coincident and the guard's film bound (PF3318)
+  removes the wall. Its empty result records the opened wall, and the empty result's witness (`witness::refute_empty`,
+  PT63) is not asked then (`boolean::opened_whole`): the film's base corner stands `w`, past the resolution, outside
+  the inner cone, which the witness read as material left.
+- **Just above.** Apex walls 1.12e-5..1.15e-5 across (1.002e-5..1.029e-5 square at the base, thinning to the apex
+  both cones share) also refused `ThinWall`: every inside point was within the coincidence of the outer cone.
+  `classify::exact_side` (PF3434, NURBS only) now takes an analytic face's closed-form foot too (no search gap; the
+  bound's rounding of copies holds the foot's rounding); the height places the wall, built to the closed form.
+- **Sweep** (`w` 1.0e-5..1.2e-5 by 1e-7, subtract): coaxial apex cone gone to 1.11e-5, built from 1.12e-5 (bar
+  1.118e-5); coaxial frustum gone to 1.04e-5, built from 1.05e-5 (bar 1.044e-5); volumes the closed forms. Main:
+  apex refused 1.01e-5..1.15e-5, frustum 1.01e-5..1.04e-5. Inner tilted 2e-7: frustum unchanged (built from
+  1.05e-5); apex refused on main `ThinWall` 1.01e-5..1.15e-5, on the branch `Unsupported(SsiPair)` where the
+  walls are within the coincidence square but not within it less the snap's slack (the PF2749 band, routed to
+  `quadric::pair`'s general trace): see slow-downs. Inner shifted 2e-6: refused on main and branch alike
+  (`ThinnerThanResolution` apex, `NonManifold` frustum) for every `w`; the pin errs (`Status(1001)`) on nearly all
+  shifted and tilted inputs too (side row in the hand-back).
+- **Pin** (ba1011fe0d release probe): builds every coaxial `w` 1.02e-5..1.2e-5 (apex 1e-5 `Status(1001)`, frustum
+  1e-5 empty). scx removes the sub-resolution ones on purpose (docs/12 `resolution-sized-features`).
+- **Tests.** `scx-boolean` `thin_wall::cone_walls_past_the_resolution_across_but_not_square_to_their_generators_are_gone`
+  (apex 1.01e-5, 1.05e-5, 1.11e-5, frustum 1.02e-5, 1.04e-5: empty, named, one record, bound over the closed form);
+  `thin_wall::apex_cone_walls_just_past_the_resolution_square_to_their_generators_are_built` (1.13e-5, 1.15e-5:
+  volume and area to 1e-9). `scx-ssi` `coaxial::tests::coaxial_cones_are_one_by_their_distance_square_to_the_walls`
+  (frusta 1.04e-5 one, 1.1e-5 two; apex 1.1e-5 one, 1.15e-5 two; either order). Each fails on main. No pin test.
+- **Census** (`SCX_BLESS_BOOLEANS=1` `booleans_corpus_progress`, `pin_tests_booleans_progress`; `SCX_BLESS_RIG=1
+  SCX_RIG_ONLY=booleans/` `rig_corpus_progress`): no count line moved.
+- **Cost** (instructions:u, one core, best of 3, op = run minus load-only; scx: test profile, debug assertions off;
+  pin: release probe, one call per process, main box):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | apex `w` 1.05e-5 | 17.41G (refused) | 17.45G (gone) | 4.08G (built) |
+  | frustum `w` 1.02e-5 | 209.9G (refused) | 28.69G (gone) | 3.10G (built) |
+  | apex `w` 1.13e-5 | 13.9M (refused) | 14.9M (built) | 4.33G (built) |
+  | apex `w` 1.05e-5, inner tilted 2e-7 | 17.32G (refused) | 4705G (refused) | not run |
+
+  The coaxial costs are stage 2's: `scx_curve::pair::stretch` over the two base circles `w` apart, on main as on
+  the branch (apex 4.3x the pin, frustum 9.3x; not added here). The tilted band's cost is the general trace's in
+  the PF2749 band, already on main for walls in it there: tilted apex `w` 1e-5 costs 4496G on main (refused
+  `Unsupported(SsiPair)`). The band moves with the cosine (main: `w` in (tol - slack, tol] across; branch: the same
+  square to the generators).
+- retries: none (exact_side's analytic arm is a reading chosen by the surface's kind, on the route PF3434 ruled).
+  slow-downs: the tilted apex band above, 17.3G -> 4705G to the same refusal (`// perf:` at the coaxial band);
+  a closed-form foot and a normal per piece reaching exact_side; the witness skipped (cheaper) on an opened empty
+  result. sampled: none. solidcore bugs: none new (`resolution-sized-features`). pin-shape: none.
+
+### PF3843 fix round as built (12-06, cone-wall-fix-1; cone-wall-review-1 FIX)
+
+- **Correction to the section above.** "Inner shifted 2e-6: refused on main and branch alike for every `w`" is
+  wrong. Inner shifted 2e-6, apex, `w` 1.05e-5, subtract: main refuses `ThinnerThanResolution` in 1.2 s, the
+  branch `Unsupported(SsiPair)` after 216 s (the PF2749 band's general trace, as the tilted case). Tracked in
+  PF3869, not fixed here. Also: `classify::exact_side`'s analytic arm takes the closed-form foot of every analytic
+  surface (planes, spheres and tori too, not only cones); it is read only for pieces stage 4 left unplaced.
+- **FIX1, a shell against a cone one with its inner wall.** `S = O - I` (cone 5 less cone `5 - ww`, `ww` 5e-5 or
+  1e-3) and `J` a cone `dl` out from `I` (apex: `dl` 1.02e-5..1.11e-5; frusta to top 2: 1.02e-5..1.04e-5).
+  On the branch `S ∩ J`, `S - J` and `J - S` gave `Defect(Build)` (main: `ThinWall`). Cause: change (1),
+  `coaxial::lines`, not exact_side. `S`'s inner wall and `J` are one surface square to the generators, but the base
+  plane (and a frustum's top) meets them in two circles `dl` apart, past the zone, so the base ring between them is
+  a same-facing coincident piece (a cap) on `S`'s and `J`'s bases, while the walls are an opposite-facing
+  coincident pair. The selection placed the two apart (intersect: walls dropped, ring kept; subtract: `a`'s wall
+  kept, ring dropped): an open edge. exact_side is not reached in these cases. New `build::caps`: before the
+  selection, an opposite coincident wall pair whose outlines part across such caps is found (a cap is a flat piece
+  every edge of which is on the two walls' outlines, with an edge only on each). Where the rule keeps the common
+  part only (intersect), the film between the walls is gone and its caps with it: `S ∩ J` is empty, named, one
+  `Opened` record over the film's closed form. Otherwise each wall is classed by its exact side of the other
+  (`classify::inside` + `exact_side`): `J - S` is `I` to the closed form (apex; rel 2e-16), `S ∪ J` is `O`.
+  `S - J` (and frusta `J - S`) now refuse by name, `ShorterThanResolution`: stage 2 merged the two walls' seam
+  lines, so `J`'s kept wall's seam carries a 4.7e-6 piece from `J`'s base vertex to `S`'s, `dl` apart. The exact
+  answer needs the imprint not to merge them: PF3884 (P, coordinator ruling 12-13 option A; keeping the film past
+  the zone unmarked was rejected). `dl` 1e-5 unchanged from main (`S - J` keeps the film, rel 0.25).
+- **FIX2, the witness.** `opened_whole` no longer skips `refute_empty` whole. `refute_empty` takes `opened`; with
+  it, only a film's own vertices are passed over (`witness::on_film`: a face at the vertex within the zone of a face
+  of the other operand on another surface, by `guard::pair_depth`); every other vertex is asked, so a lump the
+  selection lost elsewhere is still refuted. The reviewer's lumps probes are tests: `(cone + block) - inner`
+  8.000, `(O + O2) - (Iw + I2 3e-5)` 3.1416e-3, the corner cut 7.000, each to 1e-9 with the film's record.
+- **FIX3, a tip dropped by a union.** `O ∪ T`, `T` on `O`'s base to an apex `dl` higher: one surface to the
+  resolution (they part by `dl sin a` at the apex), so the union kept `O`'s copy and dropped `T`'s tip (5.5e-4 mm^3
+  at 2.1e-5) with no record. `caps::parted_copies`: a coincident pair of one same-facing piece a side whose
+  outlines part past the zone (a vertex of one farther than the zone from every vertex of the other). After the
+  selection, where it kept one copy, the dropped copy's reach, solid in the exact result, is recorded `Opened`
+  with a `FeatureRemoved` warning on the kept piece; the kept copy's reach, void in it, `Closed`. Bound: the
+  larger piece's uv-box area times the zone. `T` first keeps `T`'s copy: exact, nothing recorded; 5e-6 is under
+  the zone: nothing recorded. Side effect, on purpose: coaxial `O ∩ I` at `w` 1.05e-5 and 1.1e-5 (and the
+  lumps intersect) built `O` (rel 4.2e-6 over `I`) with no record; they now carry a `Closed` record and a warning.
+- **Tests.** `scx-boolean` `thin_wall::a_shell_against_a_cone_one_with_its_inner_wall_square_to_the_generators`
+  (six apex/frustum cases: `S ∩ J` gone + recorded, `S - J` refused `ShorterThanResolution`, apex `J - S` to 1e-9);
+  `thin_wall::a_cone_unioned_with_one_a_hair_taller_records_the_tip_it_drops` (1.5e-5, 2.1e-5 recorded; reversed
+  exact, none; 5e-6 none); `thin_wall::an_opened_film_does_not_hide_another_lump_of_the_result` (the three lumps
+  probes). `src/tests/witness.rs` calls pass `opened` false. No pin test.
+- **Census** (`SCX_BLESS_BOOLEANS=1` `booleans_corpus_progress`, `pin_tests_booleans_progress`; `SCX_BLESS_RIG=1
+  SCX_RIG_ONLY=booleans/` `rig_corpus_progress`): no count line moved. `scx-boolean` whole test program and lib: pass.
+- **Cost** (instructions:u, one core, best of 3, op = case minus operands-only; scx: test profile, debug assertions
+  off, `w` 5e-5 shell, `dl` 1.05e-5, tip 2.1e-5; pin: ba1011fe0d release probe, one call per process):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | `S ∩ J` | 56.3M (refused) | 56.5M (gone) | 11.29G (built) |
+  | `S - J` | 56.3M (refused) | 56.5M (refused, PF3884) | 11.28G (built) |
+  | `J - S` | 57.0M (refused) | 64.0M (built) | 22.73G (built) |
+  | `O ∪ T` tip | 31.6M (refused) | 39.2M (built, recorded) | 4.98G (`Status(1001)`) |
+  | `(O + block) - Iw` | 17.46G (refused) | 17.50G (built) | 4.05G (built) |
+
+  The lumps case's cost is stage 2's base-circle stretch, on main as on the branch (above; not added here).
+- retries: none. slow-downs: `J - S` +12% and the tip union +24% over main's refusals (the exact-side reads of the
+  capped walls, and the union now built); `caps::capped` and `caps::parted_copies` per Boolean read the coincident
+  pairs' pieces' edges and vertices (a few per pair; `// perf:` at each); `witness::on_film` only on an empty result
+  recording an opened film (`// perf:`). sampled: none. solidcore bugs: none new (the pin errs `Status(1001)` on the
+  tip union). pin-shape: none.
+## PF3374, PF3372 as built (12-06, sweep-warn-1): every removal a sweep makes is said once in its result
+
+bend-band-2 left open (its Open (4)) that the joins of a sweep's parts dropped or misplaced the per-vertex
+`FeatureRemoved` warnings while the body's `Removed` records carried through them. PF3539 and PF3659 since carried
+most of them; what was left, in `scx-make` `sweep/`:
+
+- **ends** (`ends::carried`, the union of a path's two halves when it comes back onto its plane): a vertex
+  warning kept its operand's id unmapped. The tail is the union's tool (operand 1), so its id named another
+  vertex of the union: two half turns (radius 3 about `(3,0,0)`, then `1 + e` about `(5 - e,0,0)`), the 6 x 6
+  square `e` past the second axis, warned the start cap's corner `(1,-3,0)` on main. Now through
+  `cornered::vertex_taken` (operand 0 and 1 alike), else the united body's vertex within the zone of it (at
+  `e` = -1e-7 the tail's turned vertex lands on the head's end vertex and the union does not record the merge),
+  faces through `kept`/`taken`; the union's own warnings
+  (`report.warnings`, what it left out itself, already on its body) are added, as `cornered::unite` does.
+- **cornered**: the mitre cuts' own warnings (the `boolean_all` subtract's, each chain trim's, carried through the
+  later trims) and the stitch's (`sewn`) were dropped while their records stayed on the body; now added.
+- **one warning per record, never lost** (`cornered::warned`, used by ends, the cuts, `sewn` and `unite`): a
+  warning goes on the first entity its own maps to (a split face gave one warning per piece before); one whose
+  entity a join buries (or a region's: Booleans track no regions) goes on the new body's first solid region
+  (`cornered::solid_of`), as `scx_frames::member` does (PF3831), instead of being dropped.
+- **bent**: a lone bend's fin record was warned on every cap face (two per record); now once, on the first cap.
+- **sweep_path_reaching / scx-paths**: the re-wrap in bend-band-2's note is `scx_paths::path_sweep`'s exact
+  route, which carries `made.faces.warnings` since PF3350; a chain (open profile) never turns a vertex in place
+  (a V's tip within the zone of a half turn's axis refuses `TightArc`), so it has nothing to drop. Its region
+  test now asserts one warning per record.
+
+Every path asserts it: `assert_warned_per_record` (scx-make `tests/sweep.rs`): the `FeatureRemoved` warnings
+and the body's records agree in number and kind, each on a live face, vertex or solid region. It is now part of
+`assert_recorded` (every fin, crevice, tip, capped-bend and between-stretches test) and
+`assert_removed_as_warned` (the horn snaps, the half turn then a sharp corner through `cornered`). New:
+`a_path_back_onto_its_plane_warns_what_its_halves_removed` (ends, `e` -1e-7 .. -9e-6 past: Full clean, two
+records, two warnings, each on a vertex on the second axis, volume within the records' bound; main fails it).
+
+**PF3372**: the half and three-quarter bends short of a lone bend's axis by the zone (bend-band-2's "exact,
+Full clean, 1 undecided" at `e` -1e-5 .. -1.4e-5) are Full clean with nothing undecided on main c84c64fc
+already (a later fix; this branch changes nothing there). Pinned by
+`a_square_short_of_a_lone_half_or_three_quarter_bends_axis_by_the_zone_is_decided` (`e` -1e-5 .. -2e-5, both
+turns: exact volume, no record, no warning, Full clean, nothing undecided). The pin refuses half at -1e-5 and
+three-quarter at -1e-5 and -1.4e-5 (SMLib "result is not a closed solid") and builds half at -1.2e-5, -1.4e-5
+(exact).
+
+**Found, not fixed (row asked of the coordinator):** the same two half turns with the square *short* of the
+second axis by `e` under the zone refuse `TightArc { reach: e / cos(pi/2) }` (8.2e10 at 5e-6: the walls' half-turn
+vertex reach `e / |cos(theta/2)|`), main and branch alike; the pin builds them (904.77925 at 5e-6, truth
+904.77925). A lone half turn short of its axis from the plain frame builds (collapsed); the tail half, placed in
+the joint's frame, does not.
+
+- Tests: added 2 (above), strengthened `assert_recorded`, `assert_removed_as_warned`,
+  `the_exact_sweep_s_removal_reaches_the_caller`. No pin test (the pin has no warnings). No test removed.
+- Cost (op alone: the sweep less a run loading only; best of 3, `instructions:u`, one core; scx test profile,
+  main c84c64fc vs branch; the pin release): ends at `e` -5e-6 37.64M vs 37.65M (pin 891.1M), -1e-6 37.90M vs
+  37.90M; half at -1.2e-5 2.03M vs 2.03M (pin 210.2M); three-quarter at -1.4e-5 2.07M vs 2.07M (pin refuses).
+- retries: none. slow-downs: none (a mapping per warning; see costs). sampled: none. pin-shape: none.
+  solidcore bugs: none.

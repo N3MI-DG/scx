@@ -3,9 +3,10 @@
 //! split into faces (PF3416), a ball and a rod with rounded ends (PF3417), and the room of a
 //! disc whose end walls meet before its radius does (PF3415, PF3418). Every cavity whose
 //! diameter is under the zone is gone with a warning (the owner's 12-12 ruling); a rod's from
-//! the zone to two zones is refused naming the room, a ball's is built (shell-review-1); a wall
-//! that leaves no cavity names the wall at which it vanishes less two zones, which builds, its
-//! volume a closed form.
+//! the zone to two zones is built in closed form where its wall is one face (PF3398) and
+//! refused naming the room where it is two, a ball's is built by the offset (shell-review-1);
+//! a wall that leaves no cavity names the wall at which it vanishes less two zones, which
+//! builds, its volume a closed form.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -104,11 +105,13 @@ fn two_face_rod(x: f64, y: f64, r: f64) -> Brep {
 /// Row PF3416 (shell-review-3 N1): a rod whose wall is a cylinder in two faces is read as the
 /// one-face rod is. Cavity diameters under the zone (0.3, 0.49 zones of radius) are gone with a
 /// warning naming the first wall face, open at the top or closed, where they came back whole
-/// with no warning (open) or `NoSolid` (closed); from the zone to two zones (0.51 to 0.99 zone of
-/// radius) the wall is refused naming the room `r - 2 zone`; past that (1.01, 1.5) the cavity
-/// builds, exact. Exactly half a zone and one zone are left out: the float of `r - w` decides
-/// there (at one zone far off, a hair over, the cavity is dropped silently on main and branch
-/// alike: the band's upper edge, row PF3398).
+/// with no warning (open) or `NoSolid` (closed); from the zone to two zones (0.51 to 1 zone of
+/// radius) the wall is refused naming the room `r - 2 zone` (row PF3398 writes only a rim of
+/// one edge in closed form: these rims are two half-circles, within the zone of each other
+/// below `sqrt 2` zones across); past that (1.01, 1.5) the cavity builds, exact. Exactly half
+/// a zone and one zone are left out: the float of `r - w` decides there (at one zone far off,
+/// a hair over, the cavity is dropped silently on main and branch alike: the band's upper
+/// edge).
 #[test]
 fn a_cylinder_in_two_faces_is_read_as_one_rod() {
     for (x, y, r) in [(0.0, 0.0, 1.0), (500.0, -300.0, 0.3)] {
@@ -142,6 +145,7 @@ fn a_cylinder_in_two_faces_is_read_as_one_rod() {
                     };
                     gone(&case, &rod, &open, w, Join::Extend, &[warning]);
                 } else if r - w <= zone {
+                    // not written in closed form: its rims are two half-circles each
                     refused(
                         &case,
                         &rod,
@@ -175,9 +179,9 @@ fn a_cylinder_in_two_faces_is_read_as_one_rod() {
 /// Row PF3417 (shell-review-3 N3): a ball shelled closed with a wall that leaves its cavity a
 /// diameter under the zone is the ball whole with one `CavityGone` naming its solid region (as
 /// at a wall of its radius), where it was refused `TopologyChanges`. At or above the zone
-/// (0.51 to 1 zone of radius, and 2; at exactly half a zone the float of `r - w` decides) the
-/// cavity is built, as main builds it (shell-review-1 FIX 1, 12-10 (e): nothing at or above
-/// the resolution is removed): two faces, the solid's two shells, Full clean, the volume the
+/// (0.51 to 1.05 zones of radius by hundredths, and 2; at exactly half a zone the float of
+/// `r - w` decides) the cavity is built, as main builds it (shell-review-1 FIX 1, 12-10 (e):
+/// nothing at or above the resolution is removed): two faces, the solid's two shells, Full clean, the volume the
 /// closed form `4/3 pi (r^3 - (r - w)^3)`, with either join, at the origin and far off.
 #[test]
 fn a_ball_s_cavity_under_the_zone_is_gone() {
@@ -189,7 +193,11 @@ fn a_ball_s_cavity_under_the_zone_is_gone() {
         let ball = sphere(c, r);
         let zone = ball.resolution().zone().mm();
         let region = ball.regions().find(|g| g.is_solid()).unwrap().id();
-        for k in [0.0, 0.3, 0.49] {
+        // a fine sweep up to the zone (row PF3398)
+        let under = [0.0, 0.3]
+            .into_iter()
+            .chain((45..50).map(|i| f64::from(i) / 100.0));
+        for k in under {
             let case = format!("ball r {r} at {c:?}, cavity {k} zone");
             let warning = Warning {
                 entity: Entity::Region(region),
@@ -206,7 +214,8 @@ fn a_ball_s_cavity_under_the_zone_is_gone() {
                 );
             }
         }
-        for k in [0.51, 0.75, 0.99, 2.0] {
+        // and from just past it to past the intersection tolerance (row PF3398)
+        for k in (51..=105).map(|i| f64::from(i) / 100.0).chain([2.0]) {
             let w = r - k * zone;
             let left = r - w;
             let want = 4.0 / 3.0 * PI * (r * r * r - left * left * left);

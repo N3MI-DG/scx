@@ -850,7 +850,7 @@ fn point_class(
     }
 }
 
-/// PF3434 (ruling 12-12, Q2): the side of the other operand's NURBS face `g` that `q` (an
+/// PF3434 (ruling 12-12, Q2): the side of the other operand's face `g` that `q` (an
 /// inside point of a piece every inside point of which `classify_point` read On `g`) stands
 /// on, where its height off `g`'s surface passes what the inputs cannot tell apart: the two
 /// faces' recorded accuracies, the rounding of copies at the operands' size, and the gap
@@ -858,10 +858,13 @@ fn point_class(
 /// net's diagonal plus the distance). `On` is `classify_point`'s reading within the
 /// coincidence; a height past that sum is a proved side, not a tolerance (a weld tack's
 /// end face piece, its pole 1e-8..1e-5 past the face, 5.5e-9..7e-6 off the dome, the sum
-/// 5e-11..7e-11). `None` where `g` is no NURBS face or the height is within the sum: the
-/// piece stays unplaced ([`BooleanRefusal::ThinWall`]).
+/// 5e-11..7e-11). An analytic face's foot is its closed form, with no search gap (PF3843:
+/// a cone hollowed to a wall just over the resolution at its base, thinning to the apex both
+/// share, every inside point within the coincidence of the outer cone and 3e-6..6e-6 inside
+/// it). `None` where `g` is of another kind (a swept or offset surface) or the height is
+/// within the sum: the piece stays unplaced ([`BooleanRefusal::ThinWall`]).
 // perf: one certified foot and one normal per piece left unplaced by every other reading.
-fn exact_side(
+pub(crate) fn exact_side(
     ops: Operands<'_>,
     side: Side,
     q: Point3,
@@ -883,10 +886,27 @@ fn exact_side(
             crate::error::NurbsSite::SurfaceFoot,
         )
     };
-    let Some((foot, gap)) = s
-        .invert_gapped(q, None, None, budget, stop)
-        .map_err(surface_err)?
-    else {
+    let closed = matches!(
+        s,
+        Surface::Plane(_)
+            | Surface::Cylinder(_)
+            | Surface::Cone(_)
+            | Surface::Sphere(_)
+            | Surface::Torus(_)
+    );
+    // An analytic kind's foot is its closed form, within the rounding of copies the bound
+    // already holds (PF3843: a cone's wall just above the resolution at its base, thinning
+    // to the apex it shares with the other's, every inside point within the coincidence).
+    let found = if closed {
+        Some((
+            s.invert(q, None, None, budget, stop).map_err(surface_err)?,
+            0.0,
+        ))
+    } else {
+        s.invert_gapped(q, None, None, budget, stop)
+            .map_err(surface_err)?
+    };
+    let Some((foot, gap)) = found else {
         return Ok(None);
     };
     let foot = foot.into_foot();
@@ -1761,7 +1781,12 @@ fn within_convex(poly: &[Point2], q: Point2, reach: f64) -> bool {
 }
 
 /// A point inside the draft face `f` of `side`, away from its boundary.
-fn inside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Result<Point3, BooleanError> {
+pub(crate) fn inside(
+    ops: Operands<'_>,
+    m: &Imprint,
+    side: Side,
+    f: FaceId,
+) -> Result<Point3, BooleanError> {
     let _ = ops;
     let fail = BooleanError::Defect(BooleanDefect::Classify {
         operand: side.operand(),

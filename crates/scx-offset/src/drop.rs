@@ -374,6 +374,7 @@ pub(crate) fn hollow_dropped(
         region,
         thickness.mm(),
         Join::Extend,
+        None,
     ) {
         return answer;
     }

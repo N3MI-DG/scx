@@ -5860,6 +5860,26 @@ pub(super) fn less_all(bx: Extent2d, holes: &[Extent2d]) -> Vec<Extent2d> {
     fewest([0, 1].map(|axis| swept(bx, &cut, axis, false)))
 }
 
+/// `bx` less every box of `holes`, as [`less_all`] but always swept along `axis` (0 for `u`):
+/// cut into slabs across that axis at the holes' sides. `cross` takes the boxes past a
+/// joint's end so (module doc, "Past a joint's end", row `PF3438`): the boxes stand on the
+/// joint's side and narrow toward its end vertex, and slabs along the side, the fewer, would
+/// leave asks no wider than the narrowest box running beside the joint, whose image lies
+/// within the coincidence of the other face over the whole ask (the faces touch along the
+/// joint), and the intersector reads that as the faces being one surface there. Cut across
+/// the side, the stretch along the joint stays one ask as wide as the box.
+pub(super) fn less_along(bx: Extent2d, holes: &[Extent2d], axis: usize) -> Vec<Extent2d> {
+    let cut: Vec<Extent2d> = holes
+        .iter()
+        .filter_map(|h| h.intersect(bx))
+        .filter(|h| h.x_min() < h.x_max() && h.y_min() < h.y_max())
+        .collect();
+    if cut.is_empty() {
+        return vec![bx];
+    }
+    swept(bx, &cut, axis, false)
+}
+
 /// The union of `boxes` as disjoint boxes (but for shared sides), as few as the sweep of
 /// [`less_all`] across either axis gives (row `SD249`): a stretch the boxes cover carried on
 /// unchanged from one slab to the next is one box. Empty boxes are left out.
@@ -7840,6 +7860,66 @@ mod tests {
             stairs.len()
         );
         assert!(union_of(&[]).is_empty());
+    }
+
+    /// Boxes past a joint's end (row `PF3438`): nested on the side `v = 0` and narrowing toward
+    /// a vertex at `u = 10`, at both ends of the box. Cut across the side (along `u`), the
+    /// rest tiles the box with them, and the part beside the side between the two staircases
+    /// is one ask as tall as the box, where the fewest boxes ([`less_all`]) are slabs along
+    /// the side no taller than the narrowest box.
+    #[test]
+    fn a_box_less_nested_boxes_on_a_side_is_cut_across_the_side() {
+        let bx = |a: f64, b: f64, c: f64, d: f64| {
+            Extent2d::from_bounds(a, b, c, d).unwrap_or_else(|| panic!("a box"))
+        };
+        let area = |e: &Extent2d| (e.x_max() - e.x_min()) * (e.y_max() - e.y_min());
+        let meet = |p: &Extent2d, q: &Extent2d| p.intersect(*q).map_or(0.0, |z| area(&z).max(0.0));
+        let whole = bx(0.0, 0.0, 12.0, 1.0);
+        let mut nested = Vec::new();
+        let mut w = 0.25;
+        for i in 0..6 {
+            let reach = 1.0 + f64::from(i) * 0.1;
+            nested.push(bx(0.0, 0.0, reach, w));
+            nested.push(bx(12.0 - reach, 0.0, 12.0, w));
+            w *= 0.5;
+        }
+        let narrowest = w * 2.0;
+        let across = less_along(whole, &nested, 0);
+        let along = less_all(whole, &nested);
+        // a grid of cell middles off every side the boxes have
+        let n = 613;
+        for parts in [&across, &along] {
+            for i in 0..n {
+                for j in 0..n {
+                    let (x, y) = (
+                        12.0 * (f64::from(i) + 0.5) / f64::from(n),
+                        (f64::from(j) + 0.5) / f64::from(n),
+                    );
+                    let inside = |e: &Extent2d| {
+                        e.x_min() < x && x < e.x_max() && e.y_min() < y && y < e.y_max()
+                    };
+                    let held = parts.iter().filter(|p| inside(p)).count();
+                    assert_eq!(held, usize::from(!nested.iter().any(inside)), "({x}, {y})");
+                }
+            }
+            for (i, p) in parts.iter().enumerate() {
+                for q in &parts[i + 1..] {
+                    assert_eq!(meet(p, q), 0.0, "{p:?} {q:?}");
+                }
+            }
+        }
+        // across: the middle stretch on the side is one box the box's height
+        assert!(across.iter().any(|p| p.y_min() == 0.0
+            && p.y_max() == 1.0
+            && p.x_min() == 1.5
+            && p.x_max() == 10.5));
+        // along: a slab on the side no taller than the narrowest box, the whole middle long
+        assert!(
+            along.iter().any(|p| p.y_min() == 0.0
+                && p.y_max() <= narrowest
+                && p.x_max() - p.x_min() >= 9.0)
+        );
+        assert_eq!(less_along(whole, &[], 0), [whole]);
     }
 
     #[test]
