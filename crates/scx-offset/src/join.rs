@@ -59,7 +59,7 @@ use scx_local::{
     LocalCause, LocalError, LocalRefusal, Offsetting, ReplaceRefusal, ReplaceUnsupported,
     touching_loops_hold,
 };
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, Owed, Proofs};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
@@ -626,7 +626,18 @@ fn replaced_on_nets(
     let stop = cx.stop;
     let distances: BTreeMap<FaceId, f64> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
     let zone = body.resolution().zone().mm();
-    let proofs = cx.settings.proofs;
+    // The nets' fits: certified for faces offset with the rest kept, whatever the proofs, as
+    // the pin's local offset never samples a net (`offset_faces`); sampled under
+    // `Proofs::Defer` only for a body offset whole (row PF2827), as the pin's shell and
+    // thicken sample their sheets with "Certify geometry" off (`replace_implicit_offsets`).
+    // Row PF3762: the certified fit is also the cheaper here, the sampled rule's twice the
+    // largest sample asking about three times the spans of the forms' bound on a thread's
+    // flank, and every later march walking them.
+    let proofs = if matches!(offsetting, Offsetting::Faces) {
+        Proofs::Prove
+    } else {
+        cx.settings.proofs
+    };
     // Revolutions first: offset on their own domain, their base is not continued (`meets`
     // module docs, "A revolution").
     let mut revolved = offsets_by(body, asks, stop, |face, along| {
