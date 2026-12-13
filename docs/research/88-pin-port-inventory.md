@@ -108840,6 +108840,110 @@ retries: none. slow-downs: Sample pt-2ed1184276428415 2.59 -> 7.42G and pt-c9688
 - retries: none. slow-downs: none added; `proved_near_by` does the same work as `proved_near` (one flag set).
   sampled: none new. pin-shape: none. solidcore bugs: none.
 
+## PF3445 as built (12-06, seam-strip-1): a seam lying beside a held touch's line is no second line
+
+**Was.** `strip_plane_cylinder` (alpha 1e-3, r 12.5, the block face crossing the cylinder 6.25e-6
+deep, a line touch by the 12-12 depth ruling): with the cylinder's seam on a chord end the union
+built one solid, where at seam 0, 3 alpha and pi it is two solids at one edge of four fins (D5,
+PF3404). The same held for the seam at alpha / 2 (inside the cap) and 1.5 alpha (just outside it,
+7.8e-6 off the face): every seam lying on the face beside the touch's line. Stage 4 held the pair
+at its tangent answer, the line at the ruling nearest the face; the seam, within coincidence of
+the face, was a lying piece too, and so were the block rim's stretches from the line's ends to the
+seam's. Together they split the touch into two lines and a strip; `classify::strips` read the
+strip's two pieces as one place, the walls joined along both lines, `sole_links` found the line no
+sole link, and the second pass closed the crevice: one solid.
+
+**Now.** `seam_strip::seam_strips` reads a held touch's section (`FaceFace::touching`, tangent
+contact) by a new arm, `touch_strip`, chosen up front: the strip of the cylinder between the line
+and the seam is bounded by `classify::strip_gap` (the bound `strips` reads, over the cylinder's uv
+box holding both lines' ends) and, within the coincidence, with each line end on the same entities
+as its seam end (step 5), the seam's lying piece and the two rim stretches are dropped. The touch
+keeps its one line, as with the seam three alpha off (never lying). The seam cannot stand for the
+line instead: joining the line into the seam (tried first) builds `Defect(Build)`, because at a
+chord end the surfaces cross there at the cap's angle and the radial order reads the crossing.
+Exact means only: the strip bound is closed form; no sampling, no retry.
+
+**Result.** At alpha 1e-3 r 12.5 every seam (0, +-alpha, alpha/2, 1.5 alpha, 3 alpha, pi) builds
+D5, both orders, at the same volume (10308.738521234, the two operands' sum; the true union less
+the 6.2e-7 cap is within it, Radial contract clean). The pin builds two solids sharing nothing
+there, check clean, at every seam (its probe turns the cylinder with `Body::transform`; docs/12
+`near-touch-union-two-lumps`).
+
+Tests: `strip_plane_cylinder::a_block_face_crossing_a_cylinder_at_a_small_angle_beside_its_seam`
+now expects D5 at every thin union (was one solid on a chord end) and adds the seam at alpha / 2 and
+1.5 alpha for every angle. None removed. scx-boolean whole test program 1293/1293.
+
+Census (difftest `pin_tests_booleans_progress`, `booleans_corpus_progress`,
+`rig_corpus_progress` blessed on the tip): no count-file line moves; 0 built->refused, 0
+clean->unclean.
+
+Costs (instructions:u, op only = one union, run minus load, best of 3, one pinned core, main box;
+scx test binaries with debug assertions off; main = 8472ce51ed; the pin's release probe, one call
+per process):
+
+| seam | main | branch | pin |
+|---|---|---|---|
+| 0 | 3.88M (D5) | 3.88M (D5) | 22.23M |
+| +alpha | 33.99M (1 solid) | 5.52M (D5; 0.27x the pin) | 20.55M |
+| -alpha | 33.57M (1 solid) | 5.55M (D5; 0.25x) | 22.01M |
+| alpha / 2 | 30.26M (1 solid) | 4.43M (D5; 0.21x) | 20.81M |
+| 1.5 alpha | 33.37M (1 solid) | 5.44M (D5; 0.27x) | 20.26M |
+| 3 alpha | 3.52M (D5) | 3.52M (D5) | 19.71M |
+
+Check lines: retries: none (route chosen up front; diff checked). slow-downs: none; four cylinder
+feet and one strip bound per held section with a seam lying on its other face, only there (the
+mouth's second ask is gone on these cases, -84%). sampled: none. pin-shape: none. solidcore bugs:
+none new (`near-touch-union-two-lumps`). Ledger: no pin function (the pin has no held touch).
+## PF3857 as built (12-06, fold-circle-1): a spline that is exactly a circle never folds
+
+After PF3825, 82% of pt-93fc under Sample (5.86G) was `trace::planes_may_fold` on edge 3, a
+quarter circle stored as a rational quadratic NURBS: the fold route decision skipped its search
+only for `Curve::Line` and `Curve::Circle`, so for this edge it ran the zero search of `κ far - 1`
+and the piece-by-piece Krawczyk proof (`pieces_hold`) on a curve whose curvature does not change.
+
+Built: `trace::of_one_curvature` (a line, a circle, or a rational spline that
+`scx_surface::spline_circle` proves a circle) decides the route as for a circle, before the centre
+distances are read. `spline_circle` is the existing recognition (the pin's
+`topology::swept::spline_circle`, PF1123, used by the STEP reader and the swept surfaces): the
+circle through three of the spline's points, the whole spline proved on it from its control
+points and weights (`certificate::on_circle`, 1e-9 of the spline's size, the pin's constant), a
+monotone sweep, and a sagitta past 1e-6 of its size. A spline it does not prove a circle (out of
+budget included) is decided as before. No new constant, no Owed: it is a route choice certified
+in every mode, and the run on the route is certified by its own march as before. The pin takes
+the centre route here always; scx's edge march on the circle builds the same counts.
+
+Test: `trace::tests::a_spline_that_is_exactly_a_circle_is_of_one_curvature`: a circle's quarter
+as its rational quadratic form is of one curvature; the same spline with its middle weight moved
+1% (an ellipse's arc), the 2 x 1 ellipse and its spline form, and the polynomial spline on the
+circle's control points are not.
+
+Census, base (main fec988a4c9) vs branch, all three fillet corpora, release, harness checks on:
+count files identical under Prove, Defer and Sample; checks identical (Prove 1422/80/0,
+154/5/0, 298/24/0; Defer 1410/92/0, 153/6/0, 297/25/0; Sample 1407/94/1, 153/6/0, 295/26/1,
+the one fail being 1207-fillet-bar-top-edge-after-boss-arc-round#3 on base too).
+
+Cost (release, op only, instructions:u on one P-core; pin figures from PF3825, same pin):
+
+| Case, mode | Main | Branch | Pin, certify off | Pin, certify on |
+|---|---|---|---|---|
+| pt-93fc, Sample | 5.86G | 1.11G | 0.318G | 1.81G |
+| pt-93fc, Defer | 62.06G | 57.34G | | |
+| pt-93fc, Prove | 62.07G | 57.34G | | |
+| pt-6a74, Sample / Defer / Prove | 0.376G / 75.57G / 75.57G | same | 0.313G | 0.562G |
+| concave-arc + front top edge r7 #5, Sample / Defer / Prove | 8.24G / 87.46G / 91.73G | 8.24G / 87.46G / 91.74G | 8.14G | 12.9G |
+| concave-arc + front top edge r5 #5, Sample / Defer / Prove | 8.99G / 88.76G / 93.11G | same | 8.59G | 12.1G |
+| concave-arc + front top edge #5, Sample / Defer / Prove | 5.23G / 54.86G / 58.20G | 5.23G / 55.02G / 58.11G | 6.94G | 9.9G |
+| census (2264 calls), Sample | 1800.9G | 1795.8G | 2443.7G | - |
+| census, Defer | 4587.4G | 4583.8G | | |
+| census, Prove | 7328.2G | 7324.3G | | |
+
+Defer repeats differ by up to about 1.4% between runs of one binary (r7: 86.67G and 87.46G on
+main); the r7 Defer row is a repeat on both sides. pt-93fc under Sample is now 3.5x the pin
+with certify off and 0.62x with it on. What is left of it under Prove and Defer is the certified
+trace's Taylor nets (`blend::net::ser`), not this decision.
+
+retries: none. slow-downs: none (a spline_circle per rational-spline link decided, none for a
+polynomial one; census lower in every mode). sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF3477 as built (12-06, delete-extend-1): a crossed periodic spoke is refused before it runs the long way round
 
 - **The gap.** scx-local `delete::extend` (spokes run on as a face is deleted) is the other caller of
@@ -109059,3 +109163,128 @@ With the thirds skip as well (not landed) F24 Sample was 8.928G: the skip saved 
   arms prove+sample.
 - retries: none. slow-downs: none measured (every case above is cheaper or equal).
 - pin-shape: none. solidcore bugs: none.
+## PF3801 hole-clear-1 as built (12-13): a hole clears its start face's footprint, even past a slot
+
+Site: `scx-prismatic` `hole.rs` (`run_on`; `enclosing` split into `sits_on` and
+`start_rises`). The pin has no hole feature: no pin figures, no ledger keys. Ruled by Brett
+12-13 (rulings "12-13 BRETT RULINGS" item 3).
+
+**The rule.** Where the datum's origin is on the body and the axis goes into the material there
+(PF3182), the faces the datum sits on are the body's faces at the origin whose normal out of
+the material leans against the axis or lies across it (`sits_on`, the same face rule as the
+narrower-hole path of PF3234/PF3800). A lump of the body met with the run-on's column that
+reaches the datum plane (its heights start within two zones of it) and holds a piece of such a
+face (`rises_from`: same surface, material on the same side) is the start face's material
+inside the hole's footprint: the entry too, drilled whole, even where air (a slot, a groove)
+parts it from the material at the origin. The narrower-hole path (origin in a pilot's air) now
+reads the same two helpers, so both orders apply one rule. Exact: point class, normal sign,
+surface identity, the heights already read; no sampling.
+
+**Where PF3220 still applies.** Material across air is kept unless it is a piece of a face the
+datum sits on and reaches the datum plane: a plate across a gap behind the datum, a body
+floating over the entry face, a wall, boss or tube standing on the start face (their faces are
+not the start face's surface; the column's cap has its material on the other side), a bore's
+far wall (same surface, but wholly short of the plane), and anything past air where the datum
+is inside the material (it sits on no face). Entry lumps found this way read no re-entry
+(PF3181): only lumps holding the origin do.
+
+**Results** (removed volume, from the body; main 8472ce51ed -> branch; pilot first unchanged):
+
+| case | hole alone | hole first | pilot first |
+|---|---|---|---|
+| slope, 0.6 slot x 17.7-18.3 (PF3801) | 199.812 -> 202.194 | 284.635 -> 287.017 | 287.017 |
+| crease, same slot (PF3800's case) | 208.812 -> 211.194 | 293.635 -> 296.017 | 296.017 |
+| slope, same slot, counterbore Ø6/Ø10x3 | - | 397.333 -> 426.501 | 426.501 |
+| reviewer's slot-full (x 18-19), slot-part | - | 262.253 -> 265.980 | 265.980 |
+| rib, crease, plain slope, bore seams, cylinder start, horizontal slot under the slope | - | unchanged | unchanged |
+
+Every case now gives one answer in either order. Closed forms (slope, crease): the slot takes
+`16 (F(-1.7) - F(-2.3)) - (G(-1.7) - G(-2.3))` = 24.001045 of the disc's material above z = 12
+(`F`, `G` the integrals of `sqrt(9 - u^2)`, `u sqrt(9 - u^2)`); hole alone `72 pi` less it
+(plus 9 on the crease), the pilot adds `27 pi`.
+
+**Census.** `scx_prismatic::hole` is reached only by scx-prismatic's tests (no other crate
+depends on scx-prismatic; difftest pin_tests and rig counts cannot move). scx-prismatic: 116
+passed, none changed value. The probe table above (hole-review-1's probes plus the slot cases)
+lists every move.
+
+**Tests** (`tests/sc_b25_hole.rs`): new `a_hole_drills_its_start_faces_strip_past_a_slot_in_either_order`
+(slope and crease, hole alone, pilot first and hole first, each at its closed form, Full clean;
+points: the strip past the slot drilled, the rise drilled, the slope beside the hole and the
+strip under the floor standing; fails on main hole first). No test removed.
+
+**Cost** (instructions:u, whole test process, best of 3, one pinned core, test profile, same
+host; main 8472ce51ed vs branch; no pin figure, the pin has no hole):
+
+| test | main | branch |
+|---|---|---|
+| slot probes (6 cases, both orders) | 1363.29M | 1285.74M |
+| slope on a drilled hole | 123.24M | 123.03M |
+| counterbore on a slope | 169.04M | 168.89M |
+| crease, both orders | 303.63M | 303.43M |
+| groove across the axis | 3579.87M | 3579.25M |
+| tube on the datum (3 holes) | 879.31M | 878.77M |
+| depth from the entry face | 43.14M | 43.14M |
+| pilot on a bore wall (both seams, both orders) | 44894.99M | 44912.92M (+0.04%) |
+
+The new reads run only where the origin is on the body and the column meets a lump besides
+the one at the origin (`// perf:` at `run_on`): one point class on the body, a normal per face
+at the origin, a surface compare per face of each lump reaching the plane. The enclosing path
+now reads its plane test from the heights already read (one range read per face fewer).
+
+Check lines: sampled: none. retries: none. slow-downs: none measured (+0.04% on the bore
+test, noise). pin-shape: none (no pin hole). solidcore bugs: none.
+Open: a sliver of the start face's surface parted from the datum plane by air below it (a
+horizontal slot just under the slope, ending inside the column, joins the rise and is drilled;
+one wholly inside the column would be kept, as a bore's far wall is). No case found.
+
+### PF3801 fix round (hole-clear-fix-1, 12-13): start faces by their side of the axis
+
+Ruled 12-13 ("12-13 PF3801 review"). Two changes to the reviewed branch, in `hole.rs`:
+
+- **Start faces lean against the axis (P4).** `sits_on` now marks each face the datum sits
+  on as a start face (its normal out of the material leans against the axis past `zone /
+  radius`) or a face lying across the axis (a wall standing at the datum). Only start faces
+  seed `start_rises` where the origin is on the body. In the narrower-hole path (origin in a
+  pilot's air) a face across the axis still counts, but only for pieces inside that very
+  face (`point_within_face_outline` on the body face), not merely on its plane: the wall's
+  own pieces about the pilot's rim are the hole's, a coplanar fin past a gap is not.
+- **The exact side rule replaces the two-zone height filter (P1, P5).** A piece of a start
+  face's surface with material on the same side is that face's rise when its normal leans
+  against the axis (`n.d < -zone / radius`); a piece leaning with it (a bore's far wall) is
+  kept. The `span.lo > 2 zone` filter is gone, so a lip over a T-slot's head, wholly above the
+  datum plane, is drilled.
+
+**Results** (removed volume; reviewed tip 6c73ac8d57 -> this; each now one answer in both
+orders, Full clean, equal to its closed form in the tests):
+
+| case | alone | hole first | pilot first |
+|---|---|---|---|
+| P4 fin A only | 165.089 | 271.118 | 271.118 |
+| P4 fin B on fin A's plane (gap 0.4; fin B was drilled, 274.835 both orders) | fin B kept: 165.089 | 271.118 | 271.118 |
+| P4 fin B 0.3 over | 165.089 | 271.118 | 271.118 |
+| P4 fin B only | 141.372 | 247.400 | 247.400 |
+| P1 T-slot head above datum (the lip was kept) | 224.462 | 309.285 | 309.285 |
+| P1b head below datum | 223.350 | 308.173 | 308.173 |
+| P5 counterbore on the T-slot (the lip was kept) | 370.808 | 455.631 | 455.631 |
+| P2 slot through (two lumps) | 202.194 | 287.017 | 287.017 |
+| P6 strip lowered 0.05 (not the start face, kept) | 199.812 | 284.635 | 284.635 |
+| P6b strip lowered 1e-7 (within resolution) | 202.194 | 287.017 | 287.017 |
+| P3a bore, no groove | 121.742 | 171.089 | 171.089 |
+| P3b bore with a groove (strip below it drilled, far wall kept) | 118.946 | 168.294 | 168.294 |
+
+PF3800 crease, the groove across the axis, the bore-seam tests and every other scx-prismatic
+test are unchanged (120 passed).
+
+**Tests** (`tests/sc_b25_hole.rs`, the reviewer's probes adopted at closed forms):
+`a_wall_across_the_axis_at_the_datum_keeps_a_fin_past_a_gap_in_either_order` (P4 a-d),
+`a_hole_drills_the_slopes_lip_over_a_t_slots_head_in_either_order` (P1, P1b, P5),
+`a_lump_past_a_slot_is_drilled_only_where_it_is_the_start_faces_own` (P2, P6, P6b),
+`a_bore_walls_strip_past_a_groove_is_drilled_and_its_far_wall_kept_in_either_order` (P3a, P3b),
+with a shared `in_both_orders` helper (alone, hole first, pilot first, each Full clean). No test
+removed.
+
+Check lines: sampled: none. retries: none. slow-downs: see the cost table in the hand-back
+(one outline read per across-face candidate on the narrower-hole path; the height filter's
+skip is gone, so lumps above the plane now get their surface compare). pin-shape: none (no
+pin hole). solidcore bugs: none.

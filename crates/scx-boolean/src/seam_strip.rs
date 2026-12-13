@@ -39,6 +39,12 @@
 //! joins), the section is dropped (the seam's lying piece is that edge), and the pieces
 //! between two joined points collapse. Anything not proved leaves the answer as it was.
 //!
+//! A touch held at its tangent answer ([`crate::mouth`], `PF3445`) proves no crossing angle,
+//! and its line is no stand-in for a crossing: there the strip's distance from the other
+//! surface is proved instead, and the seam beside the line, with the rim stretches from the
+//! line's ends to its own, is dropped as lying inside the touch ([`touch_strip`]). The line
+//! stays the touch's one contact.
+//!
 //! Deviations from the pin: the pin declares the two ends as contacts before its proto
 //! vertices are made; scx's points are merged in stage 3, before the sections exist, so the
 //! join is made on the stage-4 answer. The pin reads its normal cones in closed form per kind
@@ -63,8 +69,10 @@ use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::analytic::Contact;
 use scx_ssi::general;
 use scx_surface::{Surface, SurfaceError};
 
@@ -122,6 +130,7 @@ pub(crate) fn seam_strips(
 ) -> Result<(), BooleanError> {
     let mut joins: Vec<Join> = Vec::new();
     let mut dropped: Vec<usize> = Vec::new();
+    let mut beside: Vec<[[usize; 2]; 3]> = Vec::new();
     for (si, s) in ff.sections.iter().enumerate() {
         let Some([r0, r1]) = s.ends else {
             continue;
@@ -133,6 +142,7 @@ pub(crate) fn seam_strips(
         if r0 == r1 || ff.opened.contains(&s.faces) {
             continue;
         }
+        let held = s.contact == Contact::Tangent && ff.touching.contains(&s.faces);
         'side: for side in Side::BOTH {
             let k = idx(side);
             let (Some(&own), Some(&other)) = (s.faces.get(k), s.faces.get(1 - k)) else {
@@ -157,6 +167,15 @@ pub(crate) fn seam_strips(
                 if [r0, r1, l.ends[0], l.ends[1]].into_iter().any(used) {
                     continue;
                 }
+                // A held touch's section is read by the strip's distance, chosen up front: a
+                // tangent contact proves no crossing angle (PF3445).
+                if held {
+                    if let Some(found) = touch_strip(ops, points, [r0, r1], l, side, [own, other]) {
+                        beside.push(found);
+                        break 'side;
+                    }
+                    continue;
+                }
                 if let Some(found) = strip(
                     ops,
                     points,
@@ -174,6 +193,13 @@ pub(crate) fn seam_strips(
                 }
             }
         }
+    }
+    // A held touch's seam beside its line, and the pieces from the line's ends to the seam's,
+    // lie inside the touch: no contact of their own (PF3445, [`touch_strip`]).
+    if !beside.is_empty() {
+        let same = |x: [usize; 2], y: [usize; 2]| x == y || x == [y[1], y[0]];
+        ff.lying
+            .retain(|l| !beside.iter().flatten().any(|&ends| same(l.ends, ends)));
     }
     if joins.is_empty() {
         return Ok(());
@@ -272,6 +298,88 @@ fn strip(
         return Ok(None);
     }
     Ok(Some(pairs.map(|(from, _, into, _)| Join { from, into })))
+}
+
+/// The seam piece `l` of `side`'s cylinder face `own`, lying on the other side's face
+/// `other` beside the line of a touch held at its tangent answer ([`FaceFace::touching`]:
+/// PF3057, PF3356, PF3404; the line's ends `r`), where the strip of `own` between the two
+/// lies within coincidence of `other` (`PF3445`): the seam piece's ends, then each pair of a
+/// line's end and the seam end on the same entities (the stretch of the other face's rim
+/// between them, lying on `own`, runs from one to the other). `None` where it is not proved.
+///
+/// A touch's line stands for the whole place the two surfaces lie within coincidence of each
+/// other about it (the depth ruling of 12-12: an overlap under the coincidence is a line
+/// touch). A seam lying on `other` inside that place (a cylinder's seam on a chord end of a
+/// block face crossing it 6e-6 deep, `strip_plane_cylinder`) is no second contact: read as
+/// one, with the rim stretches between its ends and the line's, it splits the touch into two
+/// lines and a strip, whose pieces are one place ([`crate::classify`]'s strips), so the walls
+/// join along both lines and the touch is no sole link ([`crate::mouth::sole_links`]); the
+/// union is one solid where the seam anywhere else gives two at the line (D5). The seam
+/// cannot stand for the line itself either: at a chord end the surfaces cross there at the
+/// cap's angle, and the fins' radial order reads the crossing. So these pieces are dropped and
+/// the touch keeps its one line, as with the seam three times as far off (outside the
+/// coincidence, never lying).
+///
+/// The proof is the strip's distance from `other` over the cylinder's uv box holding both
+/// lines' ends ([`crate::classify::strip_gap`], the bound the strips are read by): within the
+/// coincidence, every point of the strip lies within it of `other`. Each line end is paired
+/// with the nearer seam end, and must pass through no entity the seam end does not (step 5
+/// of the module docs), so the pair's rim stretch runs along an entity both lie on. The same
+/// up-front choice as the crossing's strip: nothing is built twice.
+///
+/// Its work is four cylinder feet and the strip's bound.
+fn touch_strip(
+    ops: Operands<'_>,
+    points: &[Point],
+    r: [usize; 2],
+    l: &Lying,
+    side: Side,
+    [own, other]: [FaceId; 2],
+) -> Option<[[usize; 2]; 3]> {
+    let [q0, q1] = l.ends;
+    if q0 == q1 || r.contains(&q0) || r.contains(&q1) {
+        return None;
+    }
+    let pt = |i: usize| points.get(i);
+    let (p0, p1, e0, e1) = (pt(r[0])?, pt(r[1])?, pt(q0)?, pt(q1)?);
+    let straight = p0.at.distance(e0.at) + p1.at.distance(e1.at);
+    let crossed = p0.at.distance(e1.at) + p1.at.distance(e0.at);
+    let pairs = if straight <= crossed {
+        [(r[0], p0, q0, e0), (r[1], p1, q1, e1)]
+    } else {
+        [(r[0], p0, q1, e1), (r[1], p1, q0, e0)]
+    };
+    if !pairs.iter().all(|(_, f, _, t)| covered(ops, f, t)) {
+        return None;
+    }
+    let (fo, fx) = (ops.of(side).face(own)?, ops.of(side.other()).face(other)?);
+    let Surface::Cylinder(c) = fo.surface() else {
+        return None;
+    };
+    // The cylinder's uv box over the four ends, each `u` taken the short way from the seam
+    // end's: the strip is a sliver of the turn ([`crate::classify::strip_gap`] takes none
+    // reaching a radius from its middle).
+    let period = 2.0 * PI * c.radius().mm();
+    let uv = |p: &Point| match c.closest(p.at) {
+        scx_surface::Closest::One(f) => Some(f.at),
+        _ => None,
+    };
+    let base = uv(e0)?;
+    let mut corners = Vec::with_capacity(4);
+    for p in [e0, e1, p0, p1] {
+        let at = uv(p)?;
+        let du = at.x - base.x;
+        corners.push(Point2::new(
+            base.x + du - period * (du / period).round(),
+            at.y,
+        ));
+    }
+    let (gap, _) = crate::classify::strip_gap(c, &Extent2d::hull(corners)?, fx.surface())?;
+    if gap > ops.coincidence(fo.accuracy(), fx.accuracy()) {
+        return None;
+    }
+    let [(a, _, b, _), (x, _, y, _)] = pairs;
+    Some([l.ends, [a, b], [x, y]])
 }
 
 /// Whether every entity `from` passes through is one `into` passes through, or bounded by
