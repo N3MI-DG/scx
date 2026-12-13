@@ -106442,6 +106442,47 @@ span jets.
   past a period; a never-failing test gives `jet1_over`'s bits, and a width threshold gives
   up exactly where the whole hull fails it), `spread_reads_every_index_once_ends_first`.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3811 as built (12-13)
+
+Row PF3811 (everyday-op perf, tier S): the floor + top-front round pair on a 50x50x20 block
+(FF10 + TF5, `short_edge_mitre` family) cost scx about three times the pin. Profile
+(instructions:u, LBR call graphs): 65-71% of scx's op sat in the band-cut check (PF1258,
+`band_cut::cuts_the_part`), each of its 32 sections per asked convex edge solved through
+`trace::contacts_along` -> `first_station` -> `Blend::station_from`, whose Krawczyk proof is
+most of the cost. The pin's `ball_section_at` / `keeps_material_nearest` solve each section by
+Newton alone, and the check's judgement is sampled whatever the sections' proofs
+(`Owed::BandCutSections`).
+
+As built: a new `Reach` arm `SectionAt` (`trace::sections_along`) runs `AtFirst`'s route
+(the same seeds, reseed and too-tight / rail-past-axis reads, now in `first_reads`, shared
+with `march_run`) but takes the first section from `Blend::feet_from` (the root
+`station_from` proves), kept where its residual settles to `SETTLED` of the tolerance and
+`Undecided` otherwise, as an unproved station is everywhere else. `band_cut` reads its
+sections from it; every other caller of `contacts_along` is unchanged.
+
+- retries: none new (the reseed is `first_station`'s, now shared by both arms through
+  `first_solved`).
+- slow-downs: none; the op is cheaper on every case measured.
+- sampled: unchanged site, `Owed::BandCutSections`; the sections inside the sampled
+  judgement are now unproved.
+- pin-shape: none.
+- solidcore bugs: none.
+
+Cost (instructions:u, op only, release, best of 3; pin = the pin's own op on the same body):
+
+| case | pin | before | after | result |
+|---|---|---|---|---|
+| FF10 + TF5 | 7.80M | 22.38M | 6.88M | built, 8 faces, Full clean (same) |
+| FF5 + TF5 | 7.79M | 22.37M | 6.86M | built (same) |
+| FF19.9 + TF5 | 34.14M (refuses) | 19.86M | 4.40M | refused `BandsCross` (same) |
+| FF10 alone | 4.52M | 11.41M | 3.63M | built, 7 faces (same) |
+| TF5 alone | 4.54M | 11.36M | 3.59M | built, 7 faces (same) |
+
+Test: `closed::still::shared::the_band_cut_sections_read_unproved_are_the_proved_stations`
+(blend-track 3374's call 15, four edges, 32 stations each): the unproved section and the
+proved station agree on every station, and where both read one, faces, feet and centre are
+bit-identical.
 ## PF3784 as built (12-06, fillet-perf-93fc): the blend rib cut through decision site MarchCert under Sample
 
 Profiles (release, op only, Sample, after PF3747) of the row's two cases:
