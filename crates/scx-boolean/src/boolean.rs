@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
-use scx_brep::op::{Cx, Done, MergeFaces, Proofs, Report};
-use std::collections::BTreeSet;
+use scx_brep::op::{Cx, Done, MergeFaces, Proofs, Report, decided_warnings, record_owed};
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
     Brep, CrossProof, Document, Edge, EdgeId, Entity, Face, FaceId, Operand, Region, Shell, Vertex,
@@ -12,7 +12,7 @@ use scx_num::budget::{Budget, Stop};
 use crate::build::build;
 use crate::cells::{Labels, Rule};
 use crate::classify::{Classes, classify};
-use crate::contact::{Contact, Span, Touched, interferences};
+use crate::contact::{Contact, Sampling, Span, Touched, interferences, note_taken};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
@@ -339,19 +339,23 @@ pub(crate) fn staged(
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
-    let (met, found) = meet(
+    let mut sampling = Sampling::new(cx.settings.proofs);
+    let (met, found) = meet_sampling(
         ops,
         facts,
         crate::mouth::Pinch::of(rule),
         *cx.doc,
         cx.settings.proofs,
+        &mut sampling,
         &mut budget,
         cx.stop,
-    )?;
+    )
+    .map_err(|e| sampling.refused(cx, e))?;
     let Meet {
         imprinted,
         classes,
         ff,
+        sampled,
         ..
     } = met;
     let built = build(
@@ -366,12 +370,16 @@ pub(crate) fn staged(
         *cx.doc,
         &mut budget,
         cx.stop,
-    )?;
+    )
+    .map_err(|e| note_taken(cx, &sampled, e))?;
+    let (mut body, mut warnings) = (built.body, built.warnings);
+    let taken: Vec<_> = sampled.iter().map(|t| (t, true)).collect();
+    record_sampled(&mut body, &mut warnings, &taken, &built.origins, cx);
     Ok((
         Done::new(
-            built.body,
+            body,
             built.changes,
-            Report::new(built.warnings, Vec::new(), built.raised, budget.used()),
+            Report::new(warnings, Vec::new(), built.raised, budget.used()),
         ),
         (found, ff),
     ))
@@ -403,9 +411,53 @@ pub(crate) struct Meet {
     /// The face pairs stage 4 answered ([`Interference::pairs`]), for the result's crossing
     /// proof (research 101).
     pub(crate) asked: Vec<(FaceId, FaceId)>,
+    /// The marks of stage 2's decision sites whose sampled arm ran ([`meet_sampling`]), for
+    /// the selection to record on what it builds ([`record_sampled`]).
+    pub(crate) sampled: Vec<crate::contact::Taken>,
 }
 
-/// Stages 1 to 6 over `ops`, with what stages 1 to 4 found.
+/// Records stage 2's sampled decisions `taken` (row PF3627) on a result: each decision
+/// `Decided` on every face of `body` cut from a face it names (`origins`, the build's: a
+/// face's note goes on its first edge), so a later check asks those faces again (scx-check's
+/// face crossings and gaps, Full scope); at body level where none of them is left, or where
+/// `origins` is `None` (a step before a merge's last, whose faces the result renumbers). The
+/// body's Decided warnings are joined to `warnings`. Nothing where no sampled arm ran.
+pub(crate) fn record_sampled(
+    body: &mut Brep,
+    warnings: &mut Vec<scx_brep::op::Warning>,
+    taken: &[(&crate::contact::Taken, bool)],
+    origins: &BTreeMap<FaceId, (Side, FaceId)>,
+    cx: &mut Cx<'_>,
+) {
+    if taken.is_empty() {
+        return;
+    }
+    let mark = cx.scratch.owed_mark();
+    for &(t, last) in taken {
+        let pieces: Vec<FaceId> = if last {
+            origins
+                .iter()
+                .filter(|(_, o)| t.faces.contains(o))
+                .map(|(&id, _)| id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if pieces.is_empty() {
+            cx.settle_mark(t.mark, None);
+        }
+        for id in pieces {
+            cx.settle_mark(t.mark, Some(Entity::Face(id)));
+        }
+    }
+    warnings.extend(record_owed(body, cx.scratch, mark).unwrap_or_default());
+    warnings.extend(decided_warnings(body));
+    warnings.sort();
+    warnings.dedup();
+}
+
+/// Stages 1 to 6 over `ops`, with what stages 1 to 4 found. Stage 2's decision sites run
+/// their Prove arms: a caller that records their marks on its result asks [`meet_sampling`].
 pub(crate) fn meet(
     ops: Operands<'_>,
     facts: &Incidences,
@@ -415,8 +467,27 @@ pub(crate) fn meet(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Meet, Interference), BooleanError> {
+    let mut sampling = Sampling::new(Proofs::Prove);
+    meet_sampling(ops, facts, pinch, doc, proofs, &mut sampling, budget, stop)
+}
+
+/// [`meet`], with stage 2's decision sites run under `sampling`'s mode (row PF3627): the
+/// marks of those whose sampled arm ran are in the [`Meet`]'s `sampled`, for the caller to
+/// record on its result; where a stage refuses they are left in `sampling`, for the caller
+/// to note ([`Sampling::refused`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn meet_sampling(
+    ops: Operands<'_>,
+    facts: &Incidences,
+    pinch: Option<crate::mouth::Pinch>,
+    doc: Document,
+    proofs: Proofs,
+    sampling: &mut Sampling,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Meet, Interference), BooleanError> {
     let given = Given::of(ops, facts)?;
-    let mut found = interfere_given(ops, &given, budget, stop)?;
+    let mut found = interfere_given(ops, &given, sampling, budget, stop)?;
     given.judge_edges(ops, &found, budget, stop)?;
     found.tangent = given.tangent_pairs();
     found.pinch = pinch;
@@ -448,6 +519,7 @@ pub(crate) fn meet(
         classes,
         ff,
         asked: found.pairs.clone(),
+        sampled: sampling.take(),
     };
     Ok((met, found))
 }
@@ -541,7 +613,13 @@ pub(crate) fn interfere(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
-    interfere_given(ops, &Given::NONE, budget, stop)
+    interfere_given(
+        ops,
+        &Given::NONE,
+        &mut Sampling::new(Proofs::Prove),
+        budget,
+        stop,
+    )
 }
 
 /// Stages 1 to 3 over `ops`, no facts given, over only the pairs of `a`'s face `only` when
@@ -556,18 +634,21 @@ pub(crate) fn interfere_only(
     if let Some(face) = only {
         pairs.retain(|&(fa, _)| fa == face);
     }
-    interfere_pairs(ops, pairs, &Given::NONE, budget, stop)
+    let mut sampling = Sampling::new(Proofs::Prove);
+    interfere_pairs(ops, pairs, &Given::NONE, &mut sampling, budget, stop)
 }
 
-/// Stages 1 to 3 over `ops`, the edge-face tests `given` covers read through it.
+/// Stages 1 to 3 over `ops`, the edge-face tests `given` covers read through it, stage 2's
+/// decision sites under `sampling` ([`Sampling`]).
 pub(crate) fn interfere_given(
     ops: Operands<'_>,
     given: &Given,
+    sampling: &mut Sampling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
     let pairs = face_pairs(ops, stop)?;
-    interfere_pairs(ops, pairs, given, budget, stop)
+    interfere_pairs(ops, pairs, given, sampling, budget, stop)
 }
 
 /// Stages 2 and 3 over `pairs` of `ops`.
@@ -575,10 +656,11 @@ pub(crate) fn interfere_pairs(
     ops: Operands<'_>,
     pairs: Vec<(FaceId, FaceId)>,
     given: &Given,
+    sampling: &mut Sampling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
-    let found = interferences(ops, &pairs, given, budget, stop)?;
+    let found = interferences(ops, &pairs, given, sampling, budget, stop)?;
     let feet = found.contacts.iter().flat_map(Contact::feet).collect();
     let ranged = found
         .spans
