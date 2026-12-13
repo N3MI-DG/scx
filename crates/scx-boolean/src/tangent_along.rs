@@ -308,6 +308,14 @@ fn side(
     }
 }
 
+/// Whether `uv` lies inside the net's domain `d`.
+fn in_domain(d: Extent2d, uv: &Extent2d) -> bool {
+    d.min().x <= uv.min().x
+        && uv.max().x <= d.max().x
+        && d.min().y <= uv.min().y
+        && uv.max().y <= d.max().y
+}
+
 /// The bound `delta` in space on a common point's distance from a rim of `net` (a NURBS
 /// face's surface, its box `uv`), where `net` and `other` (the other face's surface over its
 /// box `other_uv`) are proved to meet only along that rim, to within a quarter of `reach`
@@ -366,7 +374,12 @@ pub(crate) fn stands_clear(
                 let b = boxes.get_or_init(|| other.piece_boxes(other_uv));
                 let by_boxes = past(b.as_deref()?, o, z, s)?;
                 let h = hulls.get_or_init(|| match other {
-                    Surface::Nurbs(m) => m.hulls_over(&other_uv),
+                    // Only over the net's own domain: a box past it reads the
+                    // continuation (wrapped copy or extension) that no patch holds, so the
+                    // boxes alone bound it (as scx-bodyq's hull_reach).
+                    Surface::Nurbs(m) if in_domain(m.domain(), &other_uv) => {
+                        m.hulls_over(&other_uv)
+                    }
                     _ => None,
                 });
                 Some(match h.as_ref().and_then(|h| past_hulls(h, o, z, s)) {
@@ -859,6 +872,50 @@ mod tests {
         // the reach, they do not hide it.
         let poking = oblique(0.6, 0.3);
         assert_eq!(stands_clear(&up, &whole(), &poking, whole(), REACH), None);
+    }
+
+    /// A wall of degree 2 along `x0 < x1` rising from the rim row at `x0` (its rim row y-z
+    /// bowed through (0, 0.5)), the net of the box-past-the-domain tests.
+    fn wall_at_x(x0: f64, x1: f64) -> Surface {
+        let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points: Vec<[f64; 3]> = [(-5.0, 0.0), (0.0, 1.0), (5.0, 0.0)]
+            .iter()
+            .flat_map(|&(y, z)| [x0, x1].map(move |x| [x, y, z]))
+            .collect();
+        Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(along, across, Net::new(3, 2, points).unwrap(), None).unwrap(),
+        ))
+    }
+
+    /// squeeze-review-1 (PF3608): the hull bound reads only the patches inside the other
+    /// net's domain, so a face box past the domain is bounded by the piece boxes alone
+    /// (as scx-bodyq's hull_reach): a periodic ring's lean column on the wrapped copy, or a
+    /// clamped wall's continuation past its end, crosses the plane the hulls read as clear.
+    #[test]
+    fn a_face_box_past_the_others_domain_is_not_bounded_by_its_hulls() {
+        let net = wall_at_x(20.0, 3000.0);
+        let (ring1, ring2) = (ring(1), ring(2));
+        for (other, uv) in [
+            (&ring1, Extent2d::from_bounds(0.6, 0.0, 1.3, 1.0).unwrap()),
+            (&ring2, Extent2d::from_bounds(-0.6, 0.0, 0.2, 1.0).unwrap()),
+        ] {
+            assert_eq!(
+                stands_clear(&net, &whole(), other, uv, REACH),
+                None,
+                "{uv:?}"
+            );
+        }
+        let up = oblique(1.0, 0.5);
+        let down = oblique(-0.6, 0.3);
+        for v in [-0.5, -1e-6] {
+            let uv = Extent2d::from_bounds(0.0, v, 1.0, 1.0).unwrap();
+            assert_eq!(
+                stands_clear(&up, &whole(), &down, uv, REACH),
+                None,
+                "{uv:?}"
+            );
+        }
     }
 
     /// sa-review-1's ring (PF2733): a closed square wall of degree 1 along `u` (period 1,
