@@ -545,21 +545,17 @@ fn optional_direction(
     }
 }
 
-/// An optional scale of an operator: `$` or `*` is none; zero is refused.
+/// An optional scale of an operator: `$` or `*` is none; zero or a number not finite is
+/// refused. Any other size is read: a scale is a ratio, not a length, and whether the maps it
+/// takes part in stay finite is the placement's to say (PF3203).
 fn optional_scale(id: u64, p: &[Param], index: usize) -> Result<Option<f64>> {
     match p.get(index) {
         None | Some(Param::Unset | Param::Derived) => Ok(None),
         Some(v) => v
             .as_f64()
-            .filter(|x| *x != 0.0 && x.abs() < MAX_COORD)
+            .filter(|x| *x != 0.0 && x.is_finite())
             .map(Some)
-            .ok_or_else(|| {
-                bad(
-                    id,
-                    index,
-                    "a number other than zero, smaller than 1e9 in size",
-                )
-            }),
+            .ok_or_else(|| bad(id, index, "a finite number other than zero")),
     }
 }
 

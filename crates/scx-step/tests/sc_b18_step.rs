@@ -27,7 +27,7 @@ use scx_check::{Class, Scope};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_p21::units::Units;
-use scx_step::{Built, Import, ReadOptions, SolidOrSheet, import};
+use scx_step::{Built, Import, ReadOptions, SolidOrSheet, Unplaced, World, import};
 
 // ---------------------------------------------------------------------------------------------
 // The scx side: read, build, measure, check.
@@ -1014,12 +1014,21 @@ fn a_mapped_item_placed_by_an_operator_with_skew_axes_is_placed_on_their_orthono
 }
 
 /// `a_later_placement_can_reach_the_cube_when_the_first_overflows`: a nested mapped item whose
-/// first outer scale and nested scale multiply past the finite range places nothing; the second
-/// outer scale, the nested one's inverse, places the unit cube.
+/// first outer scale and nested scale multiply past the finite range places nothing: that
+/// placement is unplaced, naming the nested mapped item (#5103) as degenerate (PF3203); the
+/// second outer scale, the nested one's inverse, places the unit cube.
 #[test]
-#[ignore = "PF3203: one overflowing nested placement refuses the whole product structure"]
 fn a_later_placement_can_reach_the_cube_when_the_first_overflows() {
-    let boxes = placed_boxes(&nested_scaled_cube("#5003,#5013"));
+    let text = nested_scaled_cube("#5003,#5013");
+    let imp = imported(&text);
+    let worlds: Vec<_> = imp.read.products.placed.iter().map(|p| p.world).collect();
+    let unplaced: Vec<_> = worlds.iter().filter(|w| w.placed().is_none()).collect();
+    assert_eq!(
+        unplaced,
+        [&World::Unplaced(Unplaced::Degenerate { entity: 5103 })],
+        "{worlds:?}"
+    );
+    let boxes = placed_boxes(&text);
     assert_eq!(boxes.len(), 1, "{boxes:?}");
     let (lo, hi) = boxes[0];
     near3(
