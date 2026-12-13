@@ -102250,3 +102250,140 @@ another host). Fixes A to D add no per-contact work beyond a push onto a Vec.
 retries: none. slow-downs: none under Prove/Defer; Sample is as in slice 1.
 sampled: SurfaceFoot (contact.rs vf) and CoincidenceCheck (contact.rs ef), both Prove + Sample
 arms (Prove = the certified search). pin-shape: as in slice 1. solidcore bugs: none.
+
+## PF3656 (saddle-knot-1) as built (12-13): a saddle's node on a knot line keeps its four arms
+
+A plane through a NURBS saddle whose node lies on a knot line traced one or two of the node's
+four arms (length 6.12 or 10.45 of 20.91) and answered them with a tight certificate. The net
+is `z = 0.04 (x - 2.5)^2 - 0.02 (y - 5)^2` over `[0, 10]^2`, the knot `u = 0.25` through the
+node `(2.5, 5)`, the plane `z = 0`.
+
+**Why the arms were lost.** The field path refuses at the node (`Unresolved`), so the march
+from the survey's seeds traces the pair. The survey's critical solve proves the node in both
+pieces beside the knot line, but each piece's edge along the knot line passes through the node:
+a double root of the edge's seed solve, which refused there (`Iso::floor_box` finds no single
+transversal root nor a touch of the line). `examined` then took both pairs whole for the node,
+their seeds with them, and the march had the seeds of one arm (two in the corner case). It
+reached the node from that arm, and `settled` asked only whether some node lies within the
+touch end's reach (`Marched::reaches`), so the partial answer passed.
+
+**Fix 1: the plan's own node stands for the edge's boxes beside it** (`loops::Survey::edges`).
+`plan` hands the edges the nodes its critical solve proved (`CriticalKind::Node`). On an edge
+whose line passes through a node's enclosure, a floor box the solve cannot decide whose line
+lies within `march::NEAR` coincidences of the node is answered by the node: its roots are the
+node's arms, which the march leaves the node along, and no seed is taken from it. A crossing
+there is within the reach where the march takes an end as at the node. Both pieces then keep
+their plans and seeds, `planned` meets the node once, and the march leaves it along its four
+slots across the knot line. Only an edge inside the surface's extent is read so: on a rim
+the edge's roots beside a node are where its arms leave the extent, the rim seeds the march
+ends them at (a joined sweep's wall against itself, its node on both pieces' rims at the bend's
+axis, `scx-make` `sweep_joined::a_joined_run_past_a_bend_s_axis_builds_exact`, stalled when
+they were dropped). At `dz = -1e-12` (the branches pass 7e-6 either side of the node
+on the knot line, gap 5e-13, a proved contact) the same holds: the two near roots are the
+node's.
+
+**Fix 2: a partial answer at a node never certifies** (`general::settled`,
+`Marched::arms_at`). A proved crossing touch end farther than its reach (`NEAR` times its
+error) from every rim of both nets, not a corner crossing of both nets (`touch_end::arms`
+empty), is two transversal branches crossing (the relative form certified indefinite), so four
+arm ends meet it. A march that reached it by any other count has lost some, and is refused
+`Unresolved` there as an unreached node is. A node within its reach of a rim is not counted:
+its arms may leave across the rim at once (the tangent node 1.7e-9 inside the wall's side in
+`node_join::crossings_at_a_tangent_node_are_bounded_tightly_away_from_it`, two arms, which a
+strictly-inside test refused). The reach is read at each side level with the node's uv, an
+uncertified distance: the guard only refuses, so a node it misses is answered as on main.
+Alone (fix 1 off), it turns all seven wrong answers of this probe into refusals; none of
+its other cases changes.
+
+Probe (scx-ssi, 588 plane x net cases over twelve knot layouts about the node's line: along,
+tangent, loop, saddle and corner shapes): main against this branch differs in exactly seven
+cases, all the row's: exact1, exact3 and ulp1 saddle at `dz = 0`, exact1, exact3 and ulp1x2
+corner-saddle at `dz = 0`, and ulp1 at `dz = -1e-12`. Each was 1 branch (6.123724) or 2
+(10.453851) with one node, now 4 branches at one node, 20.907703, on both surfaces to 2e-9,
+covering the truth's crossings to 2.2e-8 (4.1e-6 at `dz = -1e-12`). The saddle layouts with
+three or more knots a few floats apart (ulp1x2, mixed, spread64, many, air4, at `dz` 0, ±1e-12
+and ±1e-9, and several others at `dz = ±1e-9`) refuse `Unresolved`, as on main (row PF3688): no wrong answer remains in
+the probe's saddle cases.
+
+Pin (ba1011fe0d): wrong on every saddle case but those with knots 1e-9 either side, knot or
+not (docs/12 `plane-saddle-node-extra-curves`): 6 curves, 34.707845, one 0.37 off.
+
+Cost (instructions:u, the op alone with the probe's truth grid off, the scx test build
+(opt-level 2, debug assertions), one pinned core; pin release):
+
+| case | main | this branch | pin |
+| --- | --- | --- | --- |
+| exact1 saddle 0 | 368M (1 arm) | 405M | 37M (6 curves, wrong) |
+| exact3 saddle 0 | 368M (1 arm) | 406M | 37M (wrong) |
+| exact1 corner-saddle 0 | 338M (2 arms) | 289M | 37M (wrong) |
+| ulp1 saddle -1e-12 | 604M (1 arm) | 640M | 37M (wrong) |
+| knotless saddle 0 | 190M | 190M | 37M (wrong) |
+
+The added work is the march along the arms it had lost; the knotless case is unchanged. The
+probe's 588 cases sum the same wall time (21.6 s main, 20.7 s branch, noise).
+
+Tests: `scx-ssi general::tests::knot_saddle::a_saddle_whose_node_is_on_a_knot_line_has_four_arms`
+(simple, triple, float-apart knots; plane 1e-12 below; corner of `u` and `v` knot lines, simple
+and clustered: 4 branches all ending at the one node, length within 1e-5 of the closed form).
+Removed: none.
+
+### Fix round (knot-review-1, 12-13)
+
+**Outcomes beyond the 588.** knot-review-1's probe had 126 cases: polynomial nets over three
+knot layouts about the node (none, `u = 0.25`, corner), including three lines with the third
+offset by delta, a cusp, tangent parabolas, saddle x parabola and saddle x `X - delta`. Main
+against the branch differs in 16 of them:
+- 2 are the row's: the saddle with a knot or at a corner, 1-2 arms -> 4 arms, 20.907703.
+- 7 were wrong on main and now refuse: three lines a `1e-6` none and k1, b `1e-4` none,
+  c `1e-6` none, saddle x parabola `-1e-6` none, and saddle x `X - 1e-6` none and k1. Main
+  traced 2 of 6 arms (for example 13.06 of 31.84).
+- 4 were refused on main and now build correctly: three lines a and b `1e-2` k1 (9 branches,
+  3 nodes of 4 arms, the closed form to 3e-13), and saddle x `X - 1e-3` k1 and corner
+  (30.907703 = 20.907703 + 10).
+- 3 knotless cluster cases that main built now refuse: three lines a and c `1e-4` none, and
+  saddle x parabola `1e-4` none. These are three crossings about 1e-3 mm apart. Main gave
+  one 6-arm node and two orphan nodes, a spurious touch, and a length 7.4e-4 to 2.3e-3 mm
+  off. Main was wrong, so the refusal is right by truth over pin, but these are
+  built -> refused in a census. The pin was not run on them.
+
+Every other case is the same on both, and every Ok on the branch matches the truth. This
+round's change gives the same answer on all 126 cases.
+
+**Fix 1's region.** A node that takes a floor box now stands for the box about it whose images
+on both surfaces lie within the node's reach (`Iso::node_region`; `reach_box` at half the
+reach, hulled with the box, checked by the jets over it; else the box alone). Before, it stood
+for the box alone, so every floor box near the node was halved down to the floor and taken one
+at a time. Cost on scx tests (instructions:u, whole test, one pinned core, one host, test
+profile, best of 3; main / fix 1 as first built / now):
+
+| test | main | first built | now |
+| --- | --- | --- | --- |
+| scx-ssi tangent `crossing_nodes_are_traced_through` | 47.63G | 51.61G (+8.4%) | 47.13G (-1.1%) |
+| scx-ssi `field::the_field_path_answers_the_sm0_nodes` | 74.09G | 76.38G (+3.1%) | 73.88G (-0.3%) |
+| scx-ssi cyl_torus `a_square_pair_at_its_node_gap_...` | 7.77G | 9.70G (+24.9%) | 9.66G (+24.3%) |
+| scx-ssi `knot_saddle::...has_four_arms` | refuses | 2.546G | 2.547G |
+
+Rebased onto main 474a3f4ef2 (same host and profile), main / now: crossing_nodes 48.24G /
+47.71G (-1.1%), sm0 74.12G / 73.90G (-0.3%), square pair 7.89G / 9.77G (+23.9%), knot_saddle
+four arms refuses / 2.657G. On that base the probe's 126 answers are unchanged on both sides.
+
+The square pair's slow-down does not depend on the region's size (0.25, 0.5 or 1 times the
+reach all land within 0.4%). On main, that test's edge solves refuse after 24 floor boxes and
+the pair is taken whole. Now they finish, with 218 boxes taken by the node, and the march
+leaves the node along its arms. That is the same added work as in the row's own cases.
+Pin: the nearest case it runs is the square pair as exact rational NURBS through
+`GlobalSurfaceIntersect` (tolerance 1e-5, release): it builds 16 curves (11 crossing,
+5 touching), 7.38G for the op alone. This is not the same build or the same surface kinds
+as the scx test, so it is no ratio. The other two tests are scx-only.
+
+**Fix 2's test.** `knot_saddle::three_crossings_within_thousandths_refuse_rather_than_lose_arms`
+(three lines a, knotless, offset `1e-6` and `1e-4`). It refuses `Unresolved`. With fix 2's
+check disabled it builds the wrong answer, so the test reaches the refusal.
+`knot_saddle::a_saddle_beside_a_crossing_line_on_its_knot_line_has_three_four_arm_nodes`
+(saddle x `X - 1e-3`; none, simple and corner: 9 branches, 3 nodes of 4 arms, length within
+1e-5 of 30.907703).
+
+retries: none. slow-downs: cyl_torus square pair +24.3% over main (SD428, `// perf:` at
+`Survey::edges`' node check); the row's own cases add the lost arms' march (table above);
+crossing_nodes and sm0 now at or below main. sampled: none. pin-shape: none. solidcore bugs:
+`plane-saddle-node-extra-curves`.

@@ -1081,6 +1081,40 @@ fn settled(
             size: Length::from_mm(t.err),
         });
     }
+    // A proved crossing node away from the nets' rims is two branches crossing (the relative
+    // curvature certified indefinite: its zero set there is two transversal curves), so four
+    // arms leave it. A march that reached it by fewer has lost the others (row PF3656: a
+    // saddle node on a knot line, the pairs about it taken whole for the node, the seeds of
+    // three of its arms with them). It is refused there as an unreached node is, never
+    // answered with the arms it found. A node within its reach of a rim may have arms that
+    // leave across the rim at once (a tangent node at a face's side, row PF2451), and a
+    // crossing corner of both nets has its own arms ([`touch_end::arms`]): neither is
+    // counted. The reach is read at each side level with the node's uv.
+    let inside = |t: &TouchEnd| {
+        let reach = march::NEAR * t.err;
+        let off = |s: &Surface, e: &Extent2d, p: Point2| {
+            let strictly = p.x > e.x_min() && p.x < e.x_max() && p.y > e.y_min() && p.y < e.y_max();
+            strictly
+                && [
+                    Point2::new(e.x_min(), p.y),
+                    Point2::new(e.x_max(), p.y),
+                    Point2::new(p.x, e.y_min()),
+                    Point2::new(p.x, e.y_max()),
+                ]
+                .iter()
+                .all(|q| (s.point(*q) - t.point).length() > reach)
+        };
+        off(a, ae, t.uv[0]) && off(b, be, t.uv[1])
+    };
+    if let Some(t) = touch
+        .iter()
+        .find(|t| inside(t) && touch_end::arms([a, b], t).is_empty() && m.arms_at(t) != 4)
+    {
+        return Err(SsiError::Unresolved {
+            at: t.point,
+            size: Length::from_mm(t.err),
+        });
+    }
     // A thin lens's touch inside a traced loop: the loop left the pair whose proof bounds
     // the lens's depth, so it is answered as traced (module docs of `loops`).
     let mut touches: Vec<Touch> = touches
