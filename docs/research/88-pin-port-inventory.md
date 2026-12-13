@@ -102033,8 +102033,31 @@ solidcore bugs: none.
   (not facing back, its plane crossing the path past `gamma(8)`) under a twist or an end
   scale takes the skin, decided up front. `lawful_tilt` now admits `Perpendicular` with a
   twist or scale, and `Direction` with any twist. The exact walls (`along`) carry only a
-  plain profile tilted. Both laws together through corners stay refused `Placement` tilted:
-  the skin there already fails Full `FacesCross` for a square profile on main (PF3672).
+  plain profile tilted. A tilted profile twisted through corners stays refused `Placement`,
+  as on main (`Walk::twists_through_corners`, fix round 3): both laws together there fail
+  Full `FacesCross` for a square profile on main (PF3672), and a twist alone misses the
+  truth `A (n . t0) sum L` by 2.4e-5 to 2.3e-3 and fails Full at twist 3 (pt-review-3 B;
+  the mitred corner section stretched along the bisector misses the arriving run's walls).
+  Building it is PF3708. An end scale alone through corners is carried (8.6e-6, Full clean).
+- **A tilted profile whose laws fold it is refused up front, `Walk::law_lean` (fix round
+  3).** The pin's `controlled_stations` carries any tilted profile and the walls cross
+  themselves where the twist or the scale turns or shrinks it faster than it rises along
+  the path (pt-review-3 A: tilt 1.2 under a whole turn up 40 built with Full `FacesCross`
+  0.68 to 18.7 deep). With `p` the profile's point from the path's start (at most `r`, its
+  reach plus the plane's offset), `c = |n . t0|`, `sigma = |n x t0|`, `theta' = twist / L`,
+  `k' = (e - 1) / L`, the Jacobian of `C(s) + F(s) R(s) S(s) p` is `k^2 c` plus the laws'
+  term, at most `sigma r (k^2 |theta'| + k |k'|)`, plus the frame's turn, at most `kappa
+  max(k, 1) r k sqrt(k^2 c^2 + sigma^2)`. So the walls do not fold where `m = c - sigma r
+  (|theta'| + |k'| / k)` is positive at the least scale (refused `LawFault::Crossing` at the
+  first fraction where it is not), and the bend rule holds for the reach times the lean
+  `max(max(e, 1) sqrt(e^2 c^2 + sigma^2), sqrt(c^2 + sigma^2 / min(e, 1)^2)) / m`: the plain
+  oblique profile's `1 / c` (PF2693), now read for laws too through the same
+  `clear_of_bends` branch (`SweepFold::Refuse`). The bound is sufficient, not necessary: `r`
+  bounds both in-plane components at once, so it refuses a little before the corners' own
+  Jacobian turns (tilt 0.5: four turns refused, two built). A direction kept upright also
+  spins its frame about the tangent off a plane path, which the bound does not read (as
+  for PF3091's untwisted one). `clear_of_itself` (PF2805) still runs for plain oblique
+  profiles only.
 - **Still refused `Placement` as on main: a profile by laws square to the start but facing
   back along it on the procedural walls.** Taken as facing on, it builds, but up a line into
   an arc it fails Full CurveShape Kink at the joint, as main's facing-on build already does
@@ -102049,15 +102072,28 @@ twist (the skin) and 4e-16 without one (exact). The sections' top stays at
 `40 + 3 |sin a|`, since the scale leaves the part along the axis. The leaning circle of the
 coil-seam test, twisted, sweeps the plain sweep's volume.
 
-Tests: `sc_b16_sweep::a_tilted_profile_turns_and_grows_about_the_path_s_start` (new) and
+Tests: `sc_b16_sweep::a_tilted_profile_turns_and_grows_about_the_path_s_start` (new, Full
+and `Basis::Sampled { owed: PathSkin }` on every built case),
+`sc_b16_sweep::a_tilted_profile_whose_laws_fold_it_is_refused` (new: tilt 1.2 whole turn,
+1.4 half, 1.0 three turns, 0.5 four turns refused `Crossing` at 0; end scale 0.05 at the
+fraction the bound gives; tilt 1.2 quarter turn and 0.5 two turns Full clean at `36 cos(a)
+40` to 1e-8), `sc_b16_sweep::a_tilted_profile_twisted_through_corners_is_refused` (new: tilt
+0.6, twist 3 and 0.5, the review's 30-chord quarter of radius 20) and
 `path_sweep::an_oblique_profile_that_would_fold_is_refused`. Its last case, the twisted
 leaning circle, was asserted refused `Placement` (the gap this row closes). It now asserts a
-valid solid of the plain sweep's volume, changed on purpose. Removed: none.
+Full-clean solid at the carried volume `pi r^2 |n . t0| L` to 5e-8, changed on purpose.
+Removed: none.
 
 Census (scx-make and scx-paths tests plus the probe, 132 cases; main 58345a8171 against both
 slices on 69a3307b88): probe 93 same, 37 refused->built Full-clean, 2 built-unclean->refused
 (slice 1's `chain_yz_*_poly`, PF3579); 0 built->built changed, 0 clean->unclean, 0
-refused->built with Full findings. The refused->built ones are tilted laws on lines, arcs and polylines, facing back
+refused->built with Full findings in that census set. That claim held for the census set
+only: pt-review-3 found refused->built cases with Full findings outside it (A: tilted
+squares whose twist or scale folds the walls on a line; B: tilted squares twisted through
+polyline corners), both refused again by the fix round's rules above. The corner rule also
+returns the census's tilted twisted polylines, SolidCraft's flat-drawn square under a twist
+(`face_fwd_perp_tw_poly`) among them, to main's `Placement` (PF3708 builds them); scaled
+ones stay built. The refused->built ones are tilted laws on lines, arcs and polylines, facing back
 tilted on polylines, and SolidCraft's flat-drawn squares under a twist or scale
 (`face_fwd_perp_tw_poly`, `_sc_poly`). The probe's twist-and-scale polylines (`tilt*_twsc_qpoly`)
 and facing-back bends stay refused as on main. Test diffs outside these rows are main's
@@ -102076,3 +102112,27 @@ and the added work is one tilt test per law placement.
 
 retries: none. slow-downs: none. sampled: the tilted-law skin is under the existing
 `Owed::PathSkin`. pin-shape: none. solidcore bugs: none.
+
+Fix round 3 (pt-review-3 FIX 1-4). The review's probe tables rerun on the tip: A (folds on a
+line, tilt 0.5 to 1.5 under twists to 4 turns, end scale 0.05) all six folding cases refused
+`Crossing` (at 0; the scale at 0.7798), the four non-folding ones built Full clean to 2.5e-10;
+B (tilted twist through the 30-chord quarter) all twelve refused `Placement` as on main, the
+square ones unchanged and Full clean, tilted scale-only through it built Full clean (8.65e-6,
+8.33e-6); tilted twists on the radius-20 arc built Full clean to 1e-10. 0 built with Full
+findings. Op cost, instructions:u, test profile (opt, debug assertions on), one
+pinned core, best of 3, the case minus a load-only run (main 6870308815, slice d2741190d4,
+tip):
+
+| case | main | slice | tip |
+| --- | --- | --- | --- |
+| tilt 0.3, quarter twist, end scale 2, up 40 | refused Placement, 0.247M | built, 19.940M | built, 19.940M (+884) |
+| tilt 1.2, quarter twist, up 40 | refused Placement, 0.248M | built, 19.794M | built, 19.795M (+1,895) |
+| tilt 1.2, whole turn, up 40 | refused Placement, 0.695M | built (Full FacesCross), 68.770M | refused Crossing, 0.086M |
+| tilt 1.2, end scale 0.05, up 40 | refused Placement, 0.120M | built (Full undecided), 7.869M | refused Crossing, 0.088M |
+| tilt 0.6, twist 3, 30-chord quarter | refused Placement, 0.262M | built (Full FacesCross), 1209.609M | refused Placement, 0.183M |
+| tilt 0.3, end scale 2, 30-chord quarter | refused Placement, 0.262M | built, 419.297M | built, 419.180M |
+
+The pin has no op for these laws (SolidCraft's app-side `controlled_stations`), so there is
+no pin number. The added work is the bound's few products per sweep, before any station.
+retries: none. slow-downs: none measured (above). sampled: none new (the skin's existing
+`Owed::PathSkin`). pin-shape: none. solidcore bugs: none (the pin's own fold is app-side).

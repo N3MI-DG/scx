@@ -850,6 +850,20 @@ fn a_circle_along_tangent_3d_arcs_with_a_tiny_rounded_bridge_is_a_tube() {
     assert_eq!(report.class, scx_check::Class::Solid);
 }
 
+/// The body is one solid with no finding at all (`Scope::Full`, nothing undecided).
+fn full(body: &Brep, what: &str) {
+    let d = doc();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let report = scx_check::check(body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{what}: {:?} {:?}",
+        report.list,
+        report.undecided
+    );
+    assert_eq!(report.class, scx_check::Class::Solid, "{what}");
+}
+
 /// The body is one valid solid.
 fn solid(body: &Brep) {
     let d = doc();
@@ -1983,18 +1997,23 @@ fn an_oblique_profile_that_would_fold_is_refused() {
         ..Shape::PLAIN
     };
     // PF3565: a twist turns the leaning circle about the start's tangent, through its
-    // centre, as the pin's `controlled_stations` does: each section turns about the path in
-    // its own plane's lean, so the volume is the plain sweep's (no longer `Placement`).
-    let (plain, ..) = sweep(&circle(0.5), &leaning, &path, Shape::PLAIN).unwrap();
+    // centre, as the pin's `controlled_stations` does (no longer `Placement`). With the
+    // centroid on the path the twist's term integrates to nothing, so the volume is the
+    // carried one, `pi r^2 |n . t0| L`, held to the plain sweep's bound above (1.1e-8 by
+    // the skin), and the body is Full clean.
+    let segs = path.segs().unwrap();
+    let length: f64 = segs.iter().map(|s| s.length().unwrap()).sum();
+    let t0 = segs[0].tangents().unwrap().0.normalized().unwrap().as_vec();
     let (body, basis, _) = sweep(&circle(0.5), &leaning, &path, twisted).unwrap();
-    solid(&body);
+    full(&body, "twisted leaning");
     assert_eq!(
         basis,
         Some(Basis::Sampled {
             owed: Owed::PathSkin
         })
     );
-    near(volume(&body), volume(&plain), 1e-6, "twisted leaning");
+    let carried = PI * 0.25 * length * Vec3::Y.dot(t0).abs();
+    near(volume(&body), carried, 5e-8, "twisted leaning");
 }
 
 /// PF2805 on the skin route: cs-review-1's back-loop as Bezier spans (up 10, round a half
