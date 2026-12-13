@@ -51,10 +51,9 @@ pub(crate) const MAX_HALF_ANGLE: f64 = TAU / 16.0;
 /// The most spans each whole turn of a screw is cut into: the pin's
 /// `SMLIB_SCREW_MAX_STATIONS` (12 000, solidcore-sweep `screw::MAX_STATIONS`), which bounds a
 /// screw sweep's spans in all at its caller's tolerance. Here the stations hold the
-/// resolution's net goal (a third of its zone), so a long screw needs more spans than the
-/// pin's in all; the bound is per whole turn begun ([`most_spans`], PF1732), the memory it
-/// guards growing with the turns asked for, and a screw of one turn or less keeps the pin's
-/// 12 000.
+/// resolution's `approx`, so a long screw needs more spans than the pin's in all; the bound
+/// is per whole turn begun ([`most_spans`], PF1732), the memory it guards growing with the
+/// turns asked for, and a screw of one turn or less keeps the pin's 12 000.
 pub(crate) const MAX_SPANS_PER_TURN: usize = 12_000;
 
 /// The most spans a screw over `width` radians of turn is cut into: [`MAX_SPANS_PER_TURN`]
@@ -371,7 +370,8 @@ impl RadialLaw {
 
 /// A screw motion over a turn: the axis, the pitch (the rise per whole turn, signed: right
 /// handed about the axis where positive), the radial law, and the stations the turn is cut
-/// at, chosen so the net is within the resolution's net goal of the definition.
+/// at, chosen so the net is within the resolution's approximation tolerance of the
+/// definition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Screw {
     origin: Point3,
@@ -753,10 +753,8 @@ impl Screw {
     /// The screw about the line through `origin` along `axis`, rising `pitch` per whole turn
     /// (`theta` right handed about `axis`), over `turn` (radians), with the radial law
     /// `law`; its stations cut the turn into spans of at most `pi / 4`, the law's angles
-    /// inside the turn among them, as few as hold the net within `res.net_goal()` of the
-    /// definition: a third of the zone, so a wall read on its net, its accuracy that bound
-    /// and twice the bound more, stays under the zone (row PF3083; at `res.approx()`, half
-    /// the zone, every pair of such a wall was refused before anything was asked).
+    /// inside the turn among them, as few as hold the net within `res.approx()` of the
+    /// definition.
     ///
     /// # Errors
     ///
@@ -773,10 +771,7 @@ impl Screw {
         law: Option<RadialLaw>,
         res: Resolution,
     ) -> Result<Self, ProceduralError> {
-        // perf: the net goal (a third of the zone, row PF3083) cuts more stations than the
-        // approximation tolerance did; each wall evaluates and certifies more spans (research
-        // 88, "PF3083 proc-ssi-3 as built").
-        Self::within(origin, axis, pitch, turn, law, res.net_goal().mm(), &[])
+        Self::within(origin, axis, pitch, turn, law, res.approx().mm(), &[])
     }
 
     /// The screw of [`Screw::new`] with no law, its stations holding the net within `goal`
@@ -1712,7 +1707,7 @@ mod tests {
         let turn = Extent1d::new(0.0, 4.0 * TAU).unwrap();
         let res = Resolution::DEFAULT;
         let s = Screw::new(Point3::ORIGIN, Vec3::Z, 3.0, turn, Some(law.clone()), res).unwrap();
-        assert!(s.approx() <= res.net_goal().mm());
+        assert!(s.approx() <= res.approx().mm());
         for a in [0.5, 3.0, 7.0] {
             assert!(s.stations().contains(&a), "{a}");
         }
@@ -1722,7 +1717,7 @@ mod tests {
         let coarse = Resolution::new(scx_num::units::Length::from_mm(1e-3)).unwrap();
         let c = Screw::new(Point3::ORIGIN, Vec3::Z, 3.0, turn, Some(law), coarse).unwrap();
         assert!(c.spans() <= s.spans());
-        assert!(c.approx() <= coarse.net_goal().mm());
+        assert!(c.approx() <= coarse.approx().mm());
     }
     /// A point's path is the net's row through it: from the point at the turn's start to
     /// its place at the end, and within `approx` of the definition between.

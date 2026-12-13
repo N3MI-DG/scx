@@ -31,6 +31,7 @@ use scx_make::{
 };
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Owed};
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -547,6 +548,228 @@ fn direction_orientation_follows_the_vector() {
 #[test]
 fn direction_orientation_follows_the_vector_drawn_flat() {
     upright_square(&xy(), FRAC_PI_2 / 120.0);
+}
+
+/// The plane through the origin tilted `tilt` about x off square to the z axis.
+fn tilted(tilt: f64) -> Frame {
+    Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -tilt.sin(), tilt.cos()),
+        Vec3::X,
+    )
+    .unwrap()
+}
+
+/// The body is one solid with no finding at all (`Scope::Full`, nothing undecided).
+fn full(body: &Brep, what: &str) {
+    let d = doc();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let report = scx_check::check(body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{what}: {:?} {:?}",
+        report.list,
+        report.undecided
+    );
+    assert_eq!(report.class, scx_check::Class::Solid, "{what}");
+}
+
+/// The skin's body and its basis.
+fn skinned(
+    region: &Region,
+    plane: &Frame,
+    path: &PointPath,
+    frame: &PathFrame,
+) -> (Brep, Option<Basis>) {
+    run(|cx| {
+        sweep_point_path(region, plane, path, frame, cx, &mut Budget::unlimited())
+            .map(|m| (m.body, m.faces.basis))
+    })
+    .unwrap()
+}
+
+fn placement_refused(e: &PathSweepCause) -> bool {
+    matches!(
+        e,
+        PathSweepCause::Make(MakeError::Refused(Refusal::Placement { .. }))
+    )
+}
+
+/// A twist and an end scale act about the path where it leaves the profile, whatever plane
+/// the profile is drawn in (PF3565, SolidCraft's `controlled_stations`, solidcraft#12337): a
+/// 6 x 6 square tilted `tilt` about x off square to the z axis, swept 40 up it with a quarter
+/// turn and an end scale of 2, turns and grows about the axis. The map from the square's
+/// `(u, v)` and the height `s` is `(k x, k y, z + s)`, `k = 1 + s / 40`, whose Jacobian is
+/// `k^2 cos(tilt)` plus a term odd in `v` (the twist adds one odd in the centroid's offset,
+/// here zero), so the volume is `36 cos(tilt) 40 (e^2 + e + 1) / 3` with `e = 2`. These
+/// refused `Placement` before and take the skin, Sampled (`Owed::PathSkin`), held to the
+/// application's bound and Full clean. Still refused, as before: the square drawn facing back
+/// down the axis (flat on the plane `-z`) under both laws, or twisted up a line into a bend
+/// (PF3673), and a tilted one twisted through a polyline's corners (PF3672, PF3708).
+#[test]
+fn a_tilted_profile_turns_and_grows_about_the_path_s_start() {
+    let laws = shaped(Orientation::Perpendicular, FRAC_PI_2, 2.0);
+    let grown = 40.0 * (4.0 + 2.0 + 1.0) / 3.0;
+    let skin = Some(Basis::Sampled {
+        owed: Owed::PathSkin,
+    });
+    for tilt in [0.3f64, -0.6] {
+        let (b, basis) = skinned(&square(3.0), &tilted(tilt), &up(40.0), &laws);
+        full(&b, "tilted");
+        assert_eq!(basis, skin, "tilted {tilt}");
+        near(
+            measure(&b).volume,
+            36.0 * tilt.cos() * grown,
+            2e-3,
+            "tilted volume",
+        );
+        let (_, hi) = edge_box(&b);
+        // the top section grows square to the axis only: its rise along it is kept
+        near(hi.z, 40.0 + 3.0 * tilt.sin().abs(), 2e-3, "top");
+    }
+    // the square facing back, twisted and scaled on the procedural walls: still refused, as
+    // the walls' line-arc joint fails Full when they take it (PF3673)
+    let back = Frame::new(Point3::ORIGIN, -Vec3::Z, Vec3::X).unwrap();
+    let e = solid_by(&square(3.0), &back, &up(40.0), &laws).unwrap_err();
+    assert!(placement_refused(&e), "{e:?}");
+    // facing back up a line into a bend, twisted: still refused (PF3673)
+    let bend = segs(vec![
+        PathSeg::Line {
+            a: Point3::ORIGIN,
+            b: p3(0.0, 0.0, 10.0),
+        },
+        PathSeg::Arc {
+            a: p3(0.0, 0.0, 10.0),
+            centre: p3(10.0, 0.0, 10.0),
+            axis: Vec3::Y,
+            angle: FRAC_PI_2,
+        },
+    ]);
+    let twisted = shaped(Orientation::Perpendicular, FRAC_PI_2, 1.0);
+    let e = solid_by(&square(3.0), &back, &bend, &twisted).unwrap_err();
+    assert!(placement_refused(&e), "{e:?}");
+    // a twist and an end scale together through a polyline's corners, tilted: refused, as
+    // the skin there fails Full for the square profile too (PF3672)
+    let e = solid_by(
+        &square(3.0),
+        &tilted(0.3),
+        &polyline(arc_xz(FRAC_PI_2)),
+        &laws,
+    )
+    .unwrap_err();
+    assert!(placement_refused(&e), "{e:?}");
+    // a direction kept upright, twisted, as drawn tilted
+    let upright = shaped(
+        Orientation::Direction {
+            along: unit(Vec3::Y),
+            least_sine: 1e-3,
+        },
+        FRAC_PI_4,
+        1.0,
+    );
+    let (b, basis) = skinned(&square(3.0), &tilted(0.3), &up(40.0), &upright);
+    full(&b, "upright twisted");
+    assert_eq!(basis, skin, "upright twisted");
+    near(
+        measure(&b).volume,
+        36.0 * 0.3f64.cos() * 40.0,
+        2e-3,
+        "upright twisted volume",
+    );
+}
+
+/// A tilted profile's walls fold where its twist or end scale turns or shrinks it faster
+/// than it rises along the path (PF3565, pt-review-3): the pin's `controlled_stations`
+/// carries it without a test and the walls cross themselves (a 6 x 6 square tilted 1.2
+/// about x, twisted a whole turn up 40: Full `FacesCross` 0.68 to 18.7 deep). Decided from
+/// the laws before any station, `|n . t0| > |n x t0| r (|theta'| + |k'| / k)` at the least
+/// scale (`r` the square's reach, `3 sqrt 2`), refused `LawFault::Crossing` where it first
+/// fails: at the start for a twist, where `k` has shrunk for an end scale. A quarter turn at
+/// the same tilt keeps the bound and builds, Full clean, at the carried volume `36 cos(1.2)
+/// 40`. The bound is sufficient, not necessary: a tilt of 0.5 under four turns folds by the
+/// Jacobian at the square's corners and is refused, and 0.5 under two turns builds.
+#[test]
+fn a_tilted_profile_whose_laws_fold_it_is_refused() {
+    let perpendicular = |twist, end_scale| shaped(Orientation::Perpendicular, twist, end_scale);
+    let crossing = |e: PathSweepCause| match e {
+        PathSweepCause::Make(MakeError::Refused(Refusal::Law(LawFault::Crossing {
+            stop: scx_make::Stop::At(at),
+        }))) => at,
+        e => panic!("{e:?}"),
+    };
+    for (tilt, twist) in [(1.2, TAU), (1.4, PI), (1.0, 3.0 * TAU), (0.5, 4.0 * TAU)] {
+        let e = solid_by(
+            &square(3.0),
+            &tilted(tilt),
+            &up(40.0),
+            &perpendicular(twist, 1.0),
+        )
+        .unwrap_err();
+        assert_eq!(crossing(e), 0.0, "tilt {tilt} twist {twist}");
+    }
+    // the scale shrinking to 0.05: the bound fails where `k` falls to
+    // `sigma r |k'| / c` = 0.2592, 0.7798 of the way up
+    let (c, sigma) = (1.2f64.cos(), 1.2f64.sin());
+    let k = sigma * 3.0 * 2f64.sqrt() * (0.95 / 40.0) / c;
+    let e = solid_by(
+        &square(3.0),
+        &tilted(1.2),
+        &up(40.0),
+        &perpendicular(0.0, 0.05),
+    )
+    .unwrap_err();
+    near(
+        crossing(e),
+        (1.0 - k) / 0.95,
+        1e-12,
+        "where the scale folds",
+    );
+    for (tilt, twist) in [(1.2, FRAC_PI_2), (0.5, 2.0 * TAU)] {
+        let (b, basis) = skinned(
+            &square(3.0),
+            &tilted(tilt),
+            &up(40.0),
+            &perpendicular(twist, 1.0),
+        );
+        full(&b, "within the bound");
+        assert_eq!(
+            basis,
+            Some(Basis::Sampled {
+                owed: Owed::PathSkin
+            })
+        );
+        near(
+            measure(&b).volume,
+            36.0 * tilt.cos() * 40.0,
+            1e-8,
+            "within the bound",
+        );
+    }
+}
+
+/// A tilted profile twisted through a polyline's corners stays refused `Placement`, as on
+/// main (PF3565; the corner's mitred section misses the arriving run's walls, PF3708): the
+/// 6 x 6 square tilted 0.6 about x, three radians of twist along 30 chords of a quarter
+/// circle of radius 20 built with Full `FacesCross` when let through (pt-review-3). The
+/// end scale alone through the corners is carried (the review's `8.6e-6`, Full clean).
+#[test]
+fn a_tilted_profile_twisted_through_corners_is_refused() {
+    let quarter: Vec<Point3> = (0..=30)
+        .map(|i| {
+            let t = f64::from(i) / 30.0 * FRAC_PI_2;
+            p3(20.0 * (1.0 - t.cos()), 0.0, 20.0 * t.sin())
+        })
+        .collect();
+    for twist in [3.0, 0.5] {
+        let e = solid_by(
+            &square(3.0),
+            &tilted(0.6),
+            &polyline(quarter.clone()),
+            &shaped(Orientation::Perpendicular, twist, 1.0),
+        )
+        .unwrap_err();
+        assert!(placement_refused(&e), "twist {twist}: {e:?}");
+    }
 }
 
 /// The polyline z axis from 0 to 40 (the rails tests' `up`).

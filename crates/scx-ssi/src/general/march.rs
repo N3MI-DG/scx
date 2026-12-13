@@ -239,6 +239,26 @@ impl Marched {
             .iter()
             .any(|n| (n.point - t.point).length() <= NEAR * t.err)
     }
+
+    /// How many branch ends meet touch end `t`: the ends at the nodes within its reach
+    /// ([`Self::reaches`]), a branch from such a node back to one counted twice.
+    pub(crate) fn arms_at(&self, t: &TouchEnd) -> usize {
+        let at = |k: usize| {
+            self.nodes
+                .get(k)
+                .is_some_and(|n| (n.point - t.point).length() <= NEAR * t.err)
+        };
+        self.branches
+            .iter()
+            .map(|b| match b.ends {
+                Ends::Open { start, end } => [start, end]
+                    .iter()
+                    .filter(|e| matches!(e, End::Node(k) if at(*k)))
+                    .count(),
+                Ends::Closed => 0,
+            })
+            .sum()
+    }
 }
 
 /// Which way a curve leaves a rim seed into the extents ([`March::inward`]).

@@ -531,10 +531,23 @@ fn law(
     (s0, t0): (Point3, UnitVec3),
     (stop, u): (Stop, f64),
 ) -> Result<Placement, MakeError> {
-    let axis = if normal.dot(*t0) < 0.0 {
+    let facing = if normal.dot(*t0) < 0.0 {
         -normal
     } else {
         normal
+    };
+    // The twist and the scale act about the path where it leaves the profile, its start
+    // tangent, whatever plane the profile was drawn in (PF3565, SolidCraft's
+    // `controlled_stations`, solidcraft#12337): for a profile square to the start (within the
+    // tangents' tolerance) that is its normal, read as before, as it is with no twist or
+    // scale to act; a parallel profile keeps its plane, so it turns about its normal.
+    let parallel = matches!(shape.orientation, Orientation::Parallel { .. });
+    let acts = shape.twist != 0.0 || shape.end_scale != 1.0;
+    let tilted = (facing.as_vec() - t0.as_vec()).length() > crate::frames::G1_TANGENTS;
+    let axis = if !parallel && acts && tilted {
+        t0
+    } else {
+        facing
     };
     let t = st.tangent;
     let turn: [Vec3; 3] = match shape.orientation {
@@ -571,7 +584,6 @@ fn law(
         along + r * cos + n.cross(r) * sin
     };
     let mut m = AXES.map(|e| apply(&turn, shape_of(e)));
-    let parallel = matches!(shape.orientation, Orientation::Parallel { .. });
     if let (Some(c), false) = (corner, parallel)
         && let Some(b) = (c.to.as_vec() - c.from.as_vec()).normalized()
     {
