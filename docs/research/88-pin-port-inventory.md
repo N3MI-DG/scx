@@ -101043,7 +101043,7 @@ refused cases in the table. sampled: none. pin-shape: none. solidcore bugs: `cro
   |---|---|
   | BAD -> exact (segment 240 `R[-3, -0.9]`, Tri3) | 9 |
   | REFUSED -> exact (sector 300 `R[1.2, 4]`, segment 240 Tri3, Trap3) | 17 |
-  | BAD -> REFUSED (segment 300 `w = 3`: bar, Tri3, Trap3, Holed3, `R[-3, -0.9]`; segment 240 `R[-3, 3]`) | 45 |
+  | BAD -> REFUSED (segment 300 `w = 3`: bar, Tri3, Trap3, Holed3, `R[-3, -0.9]`; segment 240 `R[-3, 3]`; refused by name, `TightArc`, after the fix round) | 45 |
   | Refusal kind `Unsupported(CornerWallLost)` -> `Refused(TightArc)` | 15 |
   | built -> refused other than BAD | 0 |
   | refused -> BAD | 0 |
@@ -101052,13 +101052,33 @@ refused cases in the table. sampled: none. pin-shape: none. solidcore bugs: `cro
   BAD rows: 1370 on main, 953 on the base, 899 here (segment 300: 129, 51, 18). Off the harness
   grid (`sr7_ws`), segment 300 at `w = 2.5` builds every bar, Tri and Trap row exact both ways (were short); Holed2.5
   and Holed2.9 refuse `TightArc` (were short).
-- **Interim, not the degenerate torus.** At `w = 2.9` and 3 the short cutters' subtract does not finish
-  (`CornerJoin(Defect(Seeds))`/`Defect(Trace)`): the clipped cutter's apex sits at the axis, its clip face on the
-  plane through it. Moving that face by 0.01-0.1 changes nothing, and running the box route then uniting the
-  run's own core sweep back (exact by construction) fails the union (`Pcurve`) at `w = 3` and leaves `CornerWallLost`
-  at 2.9. So the rows the pin builds short at reach 3 are refused, the Boolean's or by name. The bend route's
-  degenerate torus (PF3526/PF3569) is not reached by this route: the run here is a whole arc cut by tools, not swept
-  by sides.
+- **Interim, not the degenerate torus** (corrected in the fix round, seg-review-1 FIX 1). The short cutters' subtract
+  failed (`CornerJoin(Defect(Seeds))`) far more widely than "`w = 2.9` and 3": seg-review-1's 4104-row probe found 207
+  rows the base built short ending in that Defect (segment 330 at `w = 2.5`, half a unit off the axis, `R[-2.5, 2.5]`
+  included; segment 300 at `w = 2.8` and 2.95 for every profile; segment 350 at `w >= 2.5`). The cause is not the
+  cutter: the run's lead itself reaches back past the plane through the axis and its arc's far end (the lead is as long
+  as the section's farthest point behind the mitre needs, and next to a narrow chord wedge its inner part crosses the
+  plane: at 330 degrees and `w = 2.5` the lead runs about 0.37 past the joint, where the plane is 0.29 away at the
+  section's inner side, `0.5 tan 30`).
+  Those lead points are the arc's own (the far-end check proves it), so the run's one swept body holds them twice and
+  overlaps itself, and no subtract of a tool can be made on it. `Section::short_of_far_end` now decides that up front
+  (`FarEnd::Crosses`: the section's reach back across the plane at the joint, or at the lead's end where the lead runs
+  towards it, past the joint's distance from it by more than the zone) and the run refuses `TightArc` at the arc, with
+  its radius at the joint and the section's reach towards its axis, before any sweep. A section that crosses but fails
+  the far-end checks keeps its cutter whole, as before. The 12-13 ruling's interim: these rows were short (Full clean)
+  on main and the base, the pin builds them short, and the right body is the degenerate-torus pattern (the run swept so
+  its lead does not double the arc), not reached by this route: the run here is a whole arc cut by tools, not swept by
+  sides (PF3526/PF3569).
+- **Fix-round census** (seg-review-1's probe, 4104 rows: segments of 190-350 degrees, kites, sectors, 21 profiles,
+  starts f0 f1 r0 r1; base 69a3307b88 vs the fix round): BAD -> exact 216, REFUSED -> exact 84, REFUSED -> built at truth
+  with 4/6 shells (flagged BAD by the harness for its shell count) 16, BAD -> `Refused(TightArc)` 236 (segment 300:
+  `w = 2.5` 8, 2.8 28, 2.95 28; segment 330: `w = 1.12` 2, 2 4, 2.5 40, 2.8 26, 2.95 24; segment 350: `w = 2` 4, 2.5 14,
+  2.8 26, 2.95 32), REFUSED -> `Refused(TightArc)` 570 (base `Defect(Trace)` 146, `Defect(Seeds)` 118 + 74 via the first
+  round's Seeds, `CornerWallLost` 94, `MitresMeet` 70: kites, sectors and segments, now refused by name before any
+  sweep), exact -> anything else 0, built volume moved away from truth 0. Against the first round: 546 `Defect` rows ->
+  `TightArc`, 94 `CornerWallLost` and 70 `MitresMeet` -> `TightArc`, no built row changed (1916 exact and 858 BAD rows
+  bit-identical). No row ends in a `Defect` the base did not (114 base `Defect(Trace)`/`Defect(Seeds)` rows of kites and
+  sector 330 remain, unchanged). The round-section probe (192 rows) is identical to the first round.
 - **Cost** (`instructions:u`, the sweep alone, median of 3; base = the PF3572 branch):
 
   | case | base | branch | change | pin |
@@ -101068,12 +101088,22 @@ refused cases in the table. sampled: none. pin-shape: none. solidcore bugs: `cro
   | segment 300 `R[-2.5, -0.75]` | 50.6M | 44.9M | -11% | 670M |
   | segment 240 `R[-3, -0.9]` (short -> exact) | 43.6M | 36.3M | -17% | 570M |
 
-  Arcs of at most a half turn return at the first check (no added work).
+  Arcs of at most a half turn return at the first check (no added work). Fix round (test profile, one pinned core,
+  best of 3): `sweep::a_circular_segment_sweeps_its_points_at_its_corners` (four builds with their checks) 386.191M ->
+  386.200M (+8.1k, +0.002%: two section reaches per short lead); segment 330 `R[-2.5, 2.5]` f0 (probe row, truth
+  included) 305.957M -> 287.925M (-18.0M: refused before the sweep, not after the subtract). The pin builds that row
+  short; its op was not measured in this round.
 - **Tests** (scx-make): `sweep::a_circular_segment_sweeps_its_points_at_its_corners` gains `w = 2.5` at 300 degrees
   (closed form, the pin's 92.483867 checked short); new
   `sweep::a_holed_bar_round_a_circular_segment_is_refused_where_its_arc_comes_back` (`TightArc` at piece 0, radius 3,
-  reach `w`, for `w` 2.5 and 3).
+  reach `w`, for `w` 2.5 and 3); fix round: new
+  `sweep::a_bar_round_a_circular_segment_is_refused_where_its_lead_reaches_past_the_far_end` (`TightArc` at piece 0,
+  radius 3, reach `w`: 330 degrees at `w = 2.5`, 300 degrees at 2.8 and 3; each ended in `Defect(Seeds)` before).
 - **Left.** Segment 300 BAD 18: Holed1/Holed2 (the boxes of a holed section, PF3469) and `R[-2.2, 5.5]` (reaching
-  past the outer side), all at main's answer. Reach-3 rows refused rather than built.
-- retries: none. slow-downs: +5% on segment 300 `R[-2.5, 2.5]` (a planar union of two outlines), others faster.
+  past the outer side), all at main's answer. Rows whose lead crosses its arc's far-end plane refused `TightArc` rather
+  than built (the degenerate-torus pattern, PF3571's ruling). `TightArc` from the own-arc check in the piece loop is
+  set only when that hit comes first; a hit on another piece first sends the run to the boxes (main's short answer),
+  as the code comment now says. Round sections never take the short cutter (PF3690); base wrong-shorts PF3691.
+- retries: none. slow-downs: +5% on segment 300 `R[-2.5, 2.5]` (a planar union of two outlines), others faster;
+  fix round +0.002% on built rows (two reaches per short lead), refused rows cheaper.
   sampled: none. pin-shape: none. solidcore bugs: `arc-corner-box-cut-short` (existing; the far-end case added).

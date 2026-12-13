@@ -193,7 +193,9 @@ pub enum Refusal {
     /// of curvature met on it. On a cornered path (module `sweep::cornered`), also an arc
     /// turning more than half way next to a mitre whose lead, cut past the mitre, would take
     /// points of the arc's own sweep that come back round its axis (`reach` within `radius`;
-    /// PF3571), where the cut cannot be kept short of the arc's far end.
+    /// PF3571), where the cut cannot be kept short of the arc's far end, or where the lead
+    /// itself reaches back past the plane through the axis and that far end, so the run's
+    /// sweep would hold the arc's points twice.
     TightArc {
         /// The path piece.
         piece: usize,

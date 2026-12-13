@@ -1150,6 +1150,52 @@ fn a_circular_segment_sweeps_its_points_at_its_corners() {
     }
 }
 
+/// PF3571 (seg-review-1 FIX 1): the circular segment (radius 3) with the bar `[-w, w]` 1 high
+/// where each lead itself, not only its cutter, reaches back past the plane through the axis
+/// and its arc's far end: 330 degrees at `w = 2.5` (half a unit off the axis, the chord's
+/// wedge 30 degrees), 300 degrees at `w = 2.8` and 3. The run's sweep then holds those points
+/// twice, its lead's and its arc's, so no cut by a tool can be made on it (it ended in the
+/// Boolean's `Defect(Seeds)`; main and the pin build these short): refused `TightArc` at the
+/// arc, decided before any sweep, with the arc's radius and the bar's reach to its axis. The
+/// same bar at 300 degrees and `w = 2.5`, its leads clear of the plane, builds
+/// (`a_circular_segment_sweeps_its_points_at_its_corners`).
+#[test]
+fn a_bar_round_a_circular_segment_is_refused_where_its_lead_reaches_past_the_far_end() {
+    for (deg, w) in [(330.0, 2.5), (300.0, 2.8), (300.0, 3.0)] {
+        let (radius, phi): (f64, f64) = (3.0, f64::to_radians(deg));
+        let start = p3(radius, 0.0, 0.0);
+        let end = p3(radius * fmath::cos(phi), radius * fmath::sin(phi), 0.0);
+        let pieces = [
+            Piece::Arc {
+                centre: Point3::ORIGIN,
+                axis: unit(0.0, 0.0, 1.0),
+                start,
+                angle: phi,
+            },
+            line(end, start),
+        ];
+        let frame = Frame::new(start, Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let bar = polygon(&[[0.0, -w], [1.0, -w], [1.0, w], [0.0, w]]);
+        match sweep(
+            &region(&[bar]),
+            &frame,
+            &path(&pieces),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        ) {
+            Err(MakeError::Refused(Refusal::TightArc {
+                piece: 0,
+                radius: r,
+                reach,
+            })) => {
+                assert!((r - radius).abs() <= 1e-12, "{deg} {w}: {r}");
+                assert!((reach - w).abs() <= 1e-12, "{deg} {w}: {reach}");
+            }
+            other => panic!("{deg} {w}: {:?}", other.map(|_| ())),
+        }
+    }
+}
+
 /// PF3571: the circular segment of 300 degrees (radius 3) with a holed bar, `[-w, w]` 1 high
 /// less the hole `[-w / 2, w / 5]` from 0.3 to 0.7 up. A holed section keeps the boxes past
 /// its mitres (its cavities' semantics at a corner, PF3469), and each box, as each lead's
