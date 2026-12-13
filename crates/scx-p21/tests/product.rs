@@ -834,7 +834,7 @@ fn refusals_say_why() {
                 114,
                 EntityCause::BadParam {
                     index: 5,
-                    expected: "a number other than zero, smaller than 1e9 in size",
+                    expected: "a finite number other than zero",
                 }
             )
         )

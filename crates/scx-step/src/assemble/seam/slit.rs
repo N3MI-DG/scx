@@ -48,7 +48,7 @@ use crate::import::{BuildError, Waits};
 /// The path a slit runs out along (the pin's `slit_path`): a loop that runs out along a chain
 /// of edges and straight back along it, each edge used once each way, started at one of its
 /// two turns; `None` for any other loop.
-fn slit_path(es: &[(EdgeId, Sense)]) -> Option<Vec<(EdgeId, Sense)>> {
+pub(super) fn slit_path(es: &[(EdgeId, Sense)]) -> Option<Vec<(EdgeId, Sense)>> {
     let n = es.len();
     if n < 2 || !n.is_multiple_of(2) {
         return None;

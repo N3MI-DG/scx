@@ -906,3 +906,68 @@ fn a_linear_rise_along_a_plane_is_traced_only_along_the_patch_s_side() {
         );
     }
 }
+
+/// Row PF3757: under `Proofs::Sample` the decision site `MarchCert`'s sampled arm seeds the
+/// survey's pairs as the pin finds its start points: the edges on the extents' rims proved,
+/// the inner edges (knot lines and halvings) left to the pin's local solve from each pair's
+/// middles. On the general cases as NURBS (each with knot lines inside its extents) the
+/// sampled answer has the proved one's branches, each on the truth, and owes
+/// `Owed::InteriorStart`; under Prove and Defer nothing is sampled and the answer owes none.
+#[test]
+fn sampled_seeding_finds_every_curve_and_owes_the_interior_start() {
+    use scx_num::cert::Proofs;
+    use scx_ssi::general::intersect_crossing_under;
+    for c in general_cases() {
+        let [(a, ae), (b, be)] = &as_nurbs(&c);
+        let within = scx_num::units::coincident(res(), acc()[0], acc()[1]);
+        let run = |proofs: Proofs| {
+            let d = intersect_crossing_under(
+                a,
+                ae,
+                b,
+                be,
+                acc(),
+                [Length::ZERO; 2],
+                &[],
+                res(),
+                within,
+                false,
+                proofs,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap_or_else(|e| panic!("{} {proofs:?}: {e:?}", c.name));
+            let sampled = d.is_sampled();
+            let (traced, _) = d.settle_with(|_| {});
+            (traced, sampled)
+        };
+        let (proved, marked) = run(Proofs::Prove);
+        assert!(
+            !marked && proved.owed.is_none(),
+            "{}: {:?}",
+            c.name,
+            proved.owed
+        );
+        let (deferred, marked) = run(Proofs::Defer);
+        assert!(!marked && deferred.owed.is_none(), "{}", c.name);
+        assert_eq!(deferred.branches.len(), proved.branches.len(), "{}", c.name);
+        let (got, marked) = run(Proofs::Sample);
+        assert!(marked, "{}", c.name);
+        // The plane of `tiny_loop` is a field side (row PF2114): its answer is the field
+        // path's, which no survey seeds.
+        let surveyed = c.name != "tiny_loop";
+        let want = surveyed.then_some(Owed::InteriorStart);
+        assert_eq!(got.owed, want, "{}", c.name);
+        assert_eq!(got.branches.len(), proved.branches.len(), "{}", c.name);
+        assert_eq!(got.touches.len(), proved.touches.len(), "{}", c.name);
+        for br in &got.branches {
+            let (lo, hi) = br.curve.knot_vector().ends();
+            for k in 0..=16 {
+                let t = lo + (hi - lo) * f64::from(k) / 16.0;
+                let p = br.curve.point(t, scx_nurbs::Approach::Above).unwrap();
+                let (_, _, d) = c.truth.nearest(p).unwrap();
+                assert!(d <= 1e-6, "{}: {p:?} {d} off the truth", c.name);
+            }
+        }
+    }
+}

@@ -105023,3 +105023,307 @@ Tests:
 
 retries: none. sampled: TurnNet prove+sample; MitreTrace prove(refuse)+sample. slow-downs:
 pt-6a74 +2.7% Sample. pin-shape: none. solidcore bugs: none.
+
+## PF3722 (sweep-corner-vol-1): PF3469 mitre at arc corners
+
+SolidCraft's `sweeps_tests::non_coplanar_arc_corner_trims_cleanly_along_corner_axis` built
+59.263944 on scx main against its 57.1327 bound. Bisect of gates 780..782: PF3572 (SG1,
+merged in gate 781) cut each run at a corner next to an arc by its lead's part past the
+mitre alone, the swept points and the corner's outer wedge, on purpose (the 12-12 union
+rulings). Brett ruled PF3469 on 12-13: at a sharp sweep path corner the body is the
+mitre-trimmed one. That replaces the union rulings; the change below applies it.
+
+**Change** (`sweep::cornered`):
+
+- Each run of a solid is cut at each corner by the box's face on the mitre plane
+  (`Section::lead_cutter` with `mitre`), its own piece's sweep behind the plane included,
+  kept to the joint's half of its own arc (`joint_half`: the plane through the arc's axis and
+  its middle) and short of a past-half-turn arc's far end (PF3571). The lead's part past the
+  plane still decides the route and cuts runs swept by sides (module `bent`, unchanged).
+  `mitres_keep_sweep` and its routing are gone.
+- A wall of a mitre-cut run that the cuts or the union leave no face of is `Wall::Buried`
+  (the mitre-trimmed body really keeps none of it: the D on no legs under `R[0.3, 1]`, the
+  arc's inner wall wholly behind both mitres). Main refused these `CornerWallLost`.
+- Where a corner's mitre line misses the circle the section's nearest point sweeps about an
+  arc of more than a half turn, or the section reaches that arc's axis, the mitre does not
+  say how far it cuts the arc run (coordinator's ruling 12-13). That corner keeps its leads'
+  parts past the plane, decided from the geometry before any sweep, and the body carries a
+  `WarningKind::CornerNotMitred { corner }` (new, scx-brep) on its solid region. Nothing is
+  built twice and nothing falls back after a failure.
+
+**Volumes** (SolidCraft's test, Prove = Defer = Sample): main 59.263944266; branch
+57.110301145 = `33.6 + 1.6 + 8 pi - R`, `R = int_0^4 (4 - x)(sqrt(10.1^2 - x^2) -
+sqrt(9.9^2 - x^2)) dx = 1.622440`; the pin 57.110301145. The 0.0224 below SolidCraft's
+`1.6 (20 + 5 pi)` is real: the arc bends out of the corner's plane, so its sweep behind the
+mitre (`R`) is not the lead's triangle past it (1.6). Inside SolidCraft's relative 1e-3.
+
+**Pin agreement** (generic pin probe on dumped harness inputs, 21 cases changed against main
+sampled over every family): 17 equal to 1e-6. The 4 others are arcs past a half turn whose
+far sweep the pin's box takes (docs/12 `arc-corner-box-cut-short`).
+
+**Census** (sweep-review harness, 11,233 cases, against main): built->refused 0,
+clean->unclean 0, refused->built 568. 314 built cases take the union route at one corner or
+more (sector 240: 152, segment 240: 66, sector 300: 32, D legs 0: 30, segment 120: 24,
+lens: 10); 252 of them match the swept-set truth exactly. One moved-origin case (lens
+`R[-2.2, 5.5]`, 22561 away) is `CornerJoin` where the unmoved one builds; main refused both.
+Before the bury and union-route parts, the mitre alone gave 223 built->refused
+(`CornerWallLost`) and 12 clean->unclean (segment 240 under the triangle, two
+`VertexNotManifold`).
+
+**Cost** (SolidCraft's case, op = run less load, instructions:u, best of 3, one pinned core,
+test profile): main 27.83e6, branch 25.95e6 (-6.7%), all three proof modes alike; the pin
+433.7e6 (another host).
+
+**Tests** re-expected (old -> new):
+`sweep::a_corner_on_an_arc_is_mitred_by_its_runs` 25.709948 -> 25.709880 (`10 + 5 pi +
+1/8 - mitre_bite(10.5, outer)`); `sweep::a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_swept_points`
+renamed `..._is_mitred`, 59.263944 -> 57.110301; `sweep::a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs`
+51.411539 -> 51.411356; `sweep::a_circular_segment_sweeps_its_points_at_its_corners`
+renamed `a_circular_segment_is_mitred_at_its_corners`, the union closed form -> the mitred
+segment's (`segment_mitre_hole`), equal to the pin (37.412621, 74.770175, 35.487449), `w =
+2.5` the union kept with two `CornerNotMitred` (93.450651);
+`sweep::a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect` gains
+the trapezium (refused -> built) and asserts the warnings;
+`sweep_corner_faces::a_square_round_a_corner_into_an_arc_names_its_corner_faces` and
+`a_circle_round_a_corner_into_an_arc_names_its_corner_faces` back to the mitre's faces
+(2 / 2 corner faces, 3 with 2 on the mitre plane). Removed: the unit test
+`a_mitre_keeps_the_sweep_where_the_section_holds_its_inner_side` and its helper `keeps`,
+which proved the routing to keep the swept set next to an arc; that routing is gone on
+purpose.
+
+retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs:
+`arc-corner-box-cut-short` (withdrawn for arcs up to a half turn; kept, with numbers, past
+it).
+
+## PF3722 fix round (sweep-corner-vol-2) as built
+
+sweep-review-1 returned FIX on the first round: the 60 degree sector under a section reaching
+well in built short of the mitred body (`R[-2, 0.8]` 27.803963 against the pin's 28.002375,
+and `R[-1.6, 4]` 141.932369 where main built the union 142.101364), every wall of a mitre-cut
+run could vanish (`Wall::Buried`), and the box route carried false `CornerNotMitred` warnings.
+
+**Cause of the short sector.** The run of the two radii goes on through the apex. Its cut at
+an arc end (the box's face on that end's mitre plane) reached across the apex's mitre into
+the other radius's sweep, and took a part of the body no other run holds.
+
+**Change** (`sweep::cornered`):
+
+- Each run-end mitre cut is kept to its own piece's side of the plane halving the joint where
+  the run goes on (`kept_to`, `joint_bound`): clipped in the cutter's plane where that plane
+  leans along the corner's axis by no more than the zone over the cutter's height, else kept
+  whole only if it lies wholly on that side, the corner otherwise left to its leads' cutters
+  (`CornerNotMitred`). A piece split where a closed path starts (two lines, or two arcs of
+  one circle, `one_piece`) counts as one piece.
+- A mitre cut that would reach a third piece of its run where that piece keeps its sweep (on
+  its side of its own two ends' planes, by more than the zone) leaves the corner to its
+  leads' cutters with a `CornerNotMitred` warning, decided before any sweep.
+- Walls a mitre may bury are decided up front from the geometry, for Region runs only
+  (`behind_walls`): a line piece's wall where its parallelogram, clipped to the piece's own
+  side of its ends' planes (a split line taken whole), is empty; an arc piece's wall where the
+  depth over each half of its sweep, linear in the reach and a sinusoid in the angle
+  (`sine_max`), stays within the zone behind that half's mitre; a wall of a run a corner leaves
+  to its leads' cutters. Any other wall lost keeps `CornerWallLost`.
+- The box route clears the mitre cuts with the lead cutters, so its corners carry no warning
+  (sector 300 `R[-2, 2]`: 140.793874 with 2 warnings before, none now). Runs swept by sides are
+  cut as the union with no warning (documented).
+- `Section::axis_along` replaces the bare `1e-9` axis-parallel test (in
+  `mitre_misses_inner_circle` and `joint_half`) with a bound derived from the zone over the
+  section's reach; `joint_half`'s lift is checked against the zone.
+
+**Sector 60** (scx, pin): `R[-2, 0.8]` 28.002375, 28.002375; `R[-2, -0.6]` 5.498788, 5.498788;
+`R[-2.2, 5.5]` 225.621302, 225.621302; `R[-1.6, 4]` 141.979629, 141.979629 (main 142.101364,
+the union; the mitre under PF3469); every start alike, Full clean, no warning. `R[-3, 1.2]`
+and the trapezia 3 and 4 and holed sections 3 and 4 stay refused `CornerWallLost`, as on
+main: the inner wall there is neither wholly behind the mitres nor shown inside another run.
+
+**Census** (sweep-review harness, every family, against main e1e6beb6): built->refused 0,
+clean->unclean 0, refused->built 496, built with a changed volume 606, moved-origin built 64
+more (no moved case lost; the two lens `CornerJoin` rows are PF3755). Every refused->built or
+changed row equals the union truth, the half-plane truth, the pin or the joint-half model
+(rect sections) but 161, each the first round's value: 12 rect, 149 trapezium, triangle or
+holed sections with no independent model. The rect rows: segment 300 `R[-1.6, 4]` (6 starts)
+147.132543 against the pin 147.039652 and joint-half 146.425341 (main 147.139024, the union;
+an arc past a half turn, where scx's local box reading is not the joint-half model's);
+segment 120 `R[-0.8, 2]` (4 starts) 45.682831 against the pin 45.511573 (the chord's mitres
+meet inside the section; the joint-half model gives 45.682801 started inside
+the chord and 42.218699 started at a corner, so it does not define this case); sector 150
+`R[-4, -1.2]` started inside a radius (2 starts) 10.532062, every other start's value and the
+joint-half model's started at a corner (10.532042; started inside, 11.441878). Against the
+first round: 72 rows refused as on main (40 sector 60, which built short; 32 sector 300, which
+built the pin's box answer with a false warning), 66 now equal the pin or the joint-half
+model, 8 sector 60 holed rows equal the pin, 150 false warnings gone.
+
+**Cost** (SolidCraft's case, test run less load, instructions:u, best of 3, one pinned core):
+main 67.84e6, branch 62.09e6 (-8.5%); the pin 433.7e6 (first round, op only, another host).
+
+**Tests**: `sweep::a_sector_is_mitred_where_its_arc_ends_mitres_reach_across_the_apex` (new:
+the sector's closed form, equal to the pin at 28.002375 and 141.979629; on the first round
+27.803963 and 141.932369);
+`sweep::a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect` asserts
+the trapezium's union truth 30.039821; `sweep_corner_faces::a_square_round_a_corner_into_an_arc_names_its_corner_faces`
+checks the in-plane square's mitre closed form again. None removed.
+
+retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs:
+`arc-corner-box-cut-short` re-scoped (scx's joint-half reading named as its definition of the
+mitre; the pin differs at arcs of a half turn or less too).
+## PF3757 (f24-survey-sample-1) as built (12-13): the survey's Sample arm seeds pairs as the pin does
+
+F24 (the hell.sc Sweep1 boolean, PF3327 drop: body a minus the 888-span scx tube) under `Proofs::Sample` spent
+28.7% of its 25.6G in the SSI loop survey, mostly the certified Krawczyk roots of every piece edge's system
+(`Survey::edges` -> `solve::roots_deciding<Iso>`, 18.2%), where the pin finds its start points by
+`find_boundary_start_points_under` on the faces' sides and `find_interior_curves`' local solve from each leaf
+pair's middles (row PF3757).
+
+What is built (scx-ssi `general::loops`, `general::mod`):
+- `loops::Seeding { Proved, Sampled }`, picked from the march's `Rule` (`Seeding::of`): `Sampled` only under
+  the decision site `MarchCert`'s sampled arm, whose `Rule` is made with the fork's licence alone. Prove and
+  Defer take `Proved`, bit for bit as before.
+- Under `Sampled`, `Survey::plan` solves only the edges on the extents' rims (proved, as under Prove: a curve
+  that crosses a rim keeps its proved seed) and seeds each pair with the pin's local solve from its pieces'
+  middles (`interior::start`, `Site::Interior`), instead of the inner edges (knot lines and halvings). The
+  critical solve, its nodes, touches, valleys and rays, the splits and the apartness proofs are unchanged.
+  A loop that crosses only inner edges is found where some pair's local solve lands on it: not proved, so the
+  answer owes `Owed::InteriorStart` (`Traced::owed`, `settled::sampled_seeds`; the lesser kind where the march
+  owes one too). On a face pair the MarchCert decision already marks the result `Decided`, which dominates.
+- `within_tol` (the seeds' and critical points' dedup) answers false on one axis' difference past the
+  tolerance before the interval norm: the same answer, without the square root. The dedup is pairwise over the
+  survey's seeds, and the interior seeds made it 12.9% of F24 under Sample; it also speeds Prove and Defer.
+
+Measured (one P-core pinned, release + line tables / pin release; instructions:u cpu_core, op =
+run minus load-only run; pin one boolean call per process, operands written to STEP by scx's writer and read
+with SmlibImportTrims):
+
+| Mode | scx before | scx after | change | pin |
+|---|---|---|---|---|
+| Sample (pin certify off) | 25.59G | 19.95G | -5.64G (-22%) | 10.64G |
+| Prove (pin certify on) | 56.13G | 54.85G | -1.28G | 23.72G |
+| Defer | 54.59G | 53.32G | -1.27G | - |
+
+Same answer in every mode: 46 faces (pin [46, 109, 63]).
+
+Tests: scx-ssi `tests/survey.rs` `sampled_seeding_finds_every_curve_and_owes_the_interior_start` (the general
+cases as NURBS under Prove, Defer and Sample: Sample has the proved branches, each on the truth, is marked and
+owes InteriorStart; Prove and Defer owe nothing). No pin tests: the pin's `find_interior_curves` has none of
+its own that apply. Retries: none. Slow-downs: none (faster in every mode). Sampled: loops.rs `Survey::plan`
+(`Seeding::Sampled`), Owed::InteriorStart (118), arms prove+sample (the Prove arm is the proved inner edges,
+kept at the same fork). Pin-shape: none. Solidcore bugs: none.
+## PF3202, PF3203, PF3204 (step-import-2) as built (12-13): three SolidCraft B18 STEP imports
+
+- **PF3202.** A bore tangent to a slot floor, its tangent line written as a slit out and back inside the
+  bore face, imports as one closed solid (volume to 1e-4), whichever way the file writes the line (two
+  coincident edges, or one EDGE_CURVE out and back). The seam pass no longer counts a slit loop beside other
+  loops as the face's seam (`seam_face`), and `wedges` pairs a slit's fins with the other EDGE_CURVE's, not
+  with each other: the face lies on both sides of a slit and bounds no wedge. The pin drops such slits
+  (`drop_inner_slits`, not-needed); scx keeps them.
+- **PF3203.** A placement whose composed map is not finite, or has an axis of length zero (a nested mapped
+  item whose scales overflow), is `World::Unplaced(Unplaced::Degenerate)` with a warning, not a refused
+  file (`products::composed`). `scx-p21` reads any finite scale other than zero (it refused >= 1e9 as a
+  length; a scale is a ratio).
+- **PF3204.** Two VERTEX_POINTs at one point where one use of a loop ends and the next starts are joined when
+  that point is a side of the face's clamped B-spline surface whose control points are written as one point
+  (`Reading::pole_joints`, `Note::JoinedAtPole`). Exact equality from the record, no tolerance: R3 still
+  keeps two vertices at one point apart anywhere else.
+- **Widening.** All three were refusals and now build (PF3202 waited `step_waits_seamless`, PF3203 refused
+  the product structure, PF3204 refused the loop as not connected).
+- **Cost.** Added work only: PF3203 one finiteness test and three axis lengths per placement; PF3204 one
+  cached surface lookup per face, loops walked only on faces with a collapsed B-spline side; PF3202 one
+  `slit_path` per loop on faces with more than one loop. The pin was not run on these cases.
+- retries: none. sampled: none. solidcore bugs: none new. pin-shape: none. slow-downs: none measured.
+## PF3756 as built (12-13, f24-ef-sample-1): stage 2's edge-face meetings by the pin's seeds and Newton under Sample
+
+Row PF3756 (tier S). Under `Proofs::Sample` stage 2's edge-face search (`contact::ef` ->
+`intersect_curve_ranged` -> `nurbs_hits::searched`) still ran the certified branch and bound
+(`global_solve::<Search>`), 5.6G of F24's 25.6G (the pin about 1.3G here). It is now the decision
+site `Owed::CurveSurfaceSeeds` (code 200, class `decision`), forked inside `CoincidenceCheck`'s
+sampled arm (`sampled::checked_then_seeded`, since the search reads the check's answer); both marks
+are kept (`Sampling::keep_mark`). Prove and Defer are unchanged.
+
+The sampled arm (`scx_surface::intersect_curve_ranged_seeded`, `nurbs_hits/seeded.rs`
+`Search::seeded`) follows the pin's `Surface::global_curve_intersect_from` route through
+`CsiGlobalSolver`:
+
+- pairs: each patch (grown by `tol`) against the curve's pieces, halved while a piece turns more
+  than 15 degrees (the pin's curve-cache `angle_tol_deg`) or is more than twice the patch's size,
+  halves whose boxes miss the patch dropped;
+- `LocalSolve`'s guesses (patch and piece middles, the bigger-curve foot, `tangent_drop`, the
+  fallback guesses), then `local_curve_intersect`: Newton on `S - C` at most 20 steps, and within 5
+  degrees of the tangent plane a closest pair (Newton on the squared gap in `(u, v, t)`) where it
+  does better; a root within `tol`;
+- the curve's ends dropped to the surface (the span-end point solves);
+- the combining: roots within `tol` are one, neighbours whose middle lies within `tol` are a run;
+  a run reaching both curve ends is an overlap, any other run a touch; a lone root a crossing or
+  touch by the curve's side of the surface at the middles to its neighbours.
+- A root on a side line of the face's extent (within `tol`, no seam), away from the curve's ends,
+  hands the call to the certified search (`// perf:` in `searched`): there the curve may run along
+  the face's edge, which the pin reads by its boundary-iso coincidence check (not ported). PF1793's
+  round lying along a face's side needs it.
+
+Lines keep the certified search (the pin's line intersector route). Not ported (ledger `partial`):
+`nearby_intersection`'s second guess, the boundary-iso coincidence check, interior C0 knots of the
+curve as span ends, `cs_are_perpen_disjoint`, the closed-curve run wrap.
+
+Cost, F24 (PF3327 operands, a minus the tube), op only (run minus load), instructions:u on cpu_core,
+one core, same host, best of 3:
+
+| | Prove | Defer | Sample |
+|---|---|---|---|
+| scx base 04c69d7494 | 56.24G | 54.71G | 25.71G |
+| scx PF3756 | 56.24G | 54.71G | 20.68G (-5.03G) |
+| pin ba1011fe0d (certify off / on) | | | 10.64G / 23.71G |
+
+Same answer in every mode: 46 faces, 111 edges; Prove and Defer bodies hash the same as before;
+the Sample body passes Full with 0 findings. Census (Settings forced to Sample, the scx-boolean
+suite, the old arm and the new on one build): the same 5 failures in both (cross_proof x3, split,
+stitched_back, all failing before this row too); the 75 seeded calls the suite reaches give the
+certified search's hits, count and kinds, every one.
+
+Tests: scx-surface `seeded_meetings_are_the_searched_ones` (crossings, a crest touch on an edge
+line, an end on the sheet, against the certified search); scx-boolean
+`stage_two_feet_are_sampled_decisions_under_sample_only` extended to `CurveSurfaceSeeds` (marked
+and warned under Sample only, with `CoincidenceCheck`). Retries: none. Slow-downs: the edge-line
+hand-over above pays the seeds and then the certified search. Pin-shape: none (the pin's solver
+state, guess lists and solution records are a root list read once). Solidcore bugs: none.
+## PF3183 + PF3184 hole-runon-1 as built (12-13): kept material no plane parts is cut out of the tool; the countersink runs on
+
+Site: `scx-prismatic` `hole.rs` (`tool`, `run_on`, `profile`). The pin has no hole feature: no
+pin figures, no ledger keys.
+
+- PF3183. Where a kept lump of the body met with the run-on's column reaches down to within two
+  zones of the entry's top, no plane across the axis parts it from the entry; main refused
+  `CutCause::RunOnBlocked`. Now those lumps (exact pieces of the body, taken with
+  `Brep::part`) are subtracted from the tool, as SolidCraft's `hole_run_on` cuts its near
+  pieces out of its tools, and the run-on reaches halfway to the remaining (parted) kept lumps'
+  lowest point, or across the box. One more Boolean, only on such holes. `RunOnBlocked` stays
+  for a re-entry below another entry lump's top, and for kept material filling a cavity of the
+  entry (`PartError::Uncontained`).
+- PF3184. The countersink's profile gains the run-on: its first wall is the cone's rim,
+  continued behind the datum plane as a cylinder, under the same `run_on` rule as the plain
+  hole and the counterbore. On a flat face with nothing behind the datum plane the result is
+  unchanged (`cuts::a_countersink_is_a_frustum_over_a_cylinder`, same volumes).
+
+Tests (`tests/sc_b25_hole.rs`): `material_no_plane_parts_from_the_entry_is_refused` became
+`material_no_plane_parts_from_the_entry_is_cut_out_of_the_tool` (same step + floating block,
+now built: removed `pi 25 3 + 6 (25 acos 0.2 - sqrt 24)`, the block whole, Full clean; it
+proved the refusal, which is what this row removes); added
+`a_bore_wall_across_a_bore_as_wide_as_the_hole_is_left` (SolidCraft's
+`opposite_bore_wall_sharing_entry_region_stays_uncut` case itself: Ø8 from a Ø8 bore, lumps
+touching at two points; removed `pi 128 - 512/3`, both seam places),
+`a_countersink_from_a_datum_inside_the_plate_runs_on_to_its_face` (`pi (25 + 39 + 4)`; main
+`pi 43`), `a_tilted_countersink_takes_the_faces_rise_over_its_rim` (point check). scx-prismatic
+109 tests pass.
+
+Cost (instructions:u, one build host, one pinned core, best of 3, test profile; op = probe with the
+hole less the body-only run; main 13b10828df vs branch; no pin hole feature):
+
+| case | main | branch |
+|---|---|---|
+| countersink on a slab (nothing behind the datum) | 19.48M | 19.70M (+1.1%, the run-on's prefilter) |
+| countersink from a datum 1 under the plate's top | 31.00M (cover left) | 35.89M (+15.8%, the run-on Intersect) |
+| step + floating block (Ø10) | 9.40M refused | 49.12M built |
+| Ø8 from a Ø8 bore | 604.0M refused | 2011.2M built (tangent lumps: Intersect, part, tool subtract) |
+
+Check lines: sampled: none. retries: none (the cut-out is decided up front from the lumps'
+certified heights). slow-downs: countersink +1.1% where nothing lies behind the datum, +15.8%
+where the run-on meets material (the same Intersect plain holes pay); refused -> built cases
+pay one more Boolean (`// perf:` at `hole.rs::tool`). pin-shape: none (no pin hole). solidcore
+bugs: none.

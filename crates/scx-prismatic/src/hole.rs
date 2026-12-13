@@ -9,7 +9,10 @@
 //! counterbore's cylinder or the plain hole's, so the hole meets the entry surface wherever
 //! that is, a face tilted to the axis or a curved one included, and the diameters are those
 //! on the datum plane. A datum plane inside the body therefore gives that wall continued up to
-//! the surface. (The countersink's cone starts at the datum plane.)
+//! the surface. The countersink's
+//! first wall is its cone's rim, carried back as a cylinder (PF3184), so a countersink on a
+//! tilted or curved face, or from a datum inside the body, meets the entry surface as the
+//! other shapes do.
 //!
 //! **How far the run-on goes** (PF3220; SolidCraft's `hole_run_on`, #10695). Only the
 //! material the datum sits in is the hole's to cut behind the datum plane, not material
@@ -35,12 +38,14 @@
 //!   entry face, a wall beside the hole standing on that face). It is kept.
 //!
 //! With no kept lump the run-on reaches across the box. Otherwise it ends halfway between the
-//! highest entry point and the lowest kept one (heights along the axis behind the plane, from
-//! the faces' certified ranges, so the entry is wholly inside the tool and the kept lumps
-//! wholly outside it); with no entry lump and a kept lump nearer than two resolution zones, it
-//! ends on the datum plane. Kept material at or below the entry's top cannot be parted from it
-//! by a plane across the axis: [`CutCause::RunOnBlocked`]. SolidCraft cuts such material out
-//! of its tools instead; that is not built here.
+//! highest entry point and the lowest kept one parted from it (heights along the axis behind
+//! the plane, from the faces' certified ranges, so the entry is wholly inside the tool and
+//! those kept lumps wholly outside it); with no entry lump and a kept lump nearer than two
+//! resolution zones, it ends on the datum plane. Kept lumps reaching down to the entry's top
+//! (within two zones) cannot be parted from it by a plane across the axis: they are cut out
+//! of the tool, which then reaches as far as the rest allow (PF3183; SolidCraft's
+//! `hole_run_on` cuts such material out of its tools too). The lumps are exact pieces of the
+//! body, so the tool leaves them whole and nothing is sampled.
 //!
 //! **Re-entry** (PF3181). An entry lump may come back after air inside the column: a wall in
 //! the column joining the entry to a plate across a gap, or a bore's far wall joined to the
@@ -83,9 +88,9 @@ use scx_bodyq::{
 };
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, Entity, EntityKind, Face, FaceId, FaceSide, RegionId};
+use scx_brep::{Brep, EdgeShape, Entity, EntityKind, Face, FaceId, FaceSide, PartError, RegionId};
 use scx_curve::Curve;
-use scx_make::{Turn, revolve};
+use scx_make::{Defect, MakeError, Turn, revolve};
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
@@ -296,7 +301,20 @@ fn profile(
             if !(cone.is_finite() && cone > floor) || (blind && cone >= end - floor) {
                 return Err(bad(CutCause::Order(Order::NotShallower)));
             }
-            Ok(vec![(0.0, 0.0), (rc, 0.0), (r, cone), (r, end), (0.0, end)])
+            // Its first wall, the cone's rim, runs on behind the datum plane as the other
+            // shapes' do (PF3184).
+            if lead <= 0.0 {
+                // No run-on (reach 0): the rim starts on the datum plane, no zero-length wall.
+                return Ok(vec![(0.0, 0.0), (rc, 0.0), (r, cone), (r, end), (0.0, end)]);
+            }
+            Ok(vec![
+                (0.0, -lead),
+                (rc, -lead),
+                (rc, 0.0),
+                (r, cone),
+                (r, end),
+                (0.0, end),
+            ])
         }
     }
 }
@@ -331,14 +349,33 @@ pub(crate) fn tool(body: &Brep, hole: &Hole, cx: &mut Cx<'_>) -> Result<Brep, Cu
     };
     let points = profile(hole.shape, lead, end, blind, floor)?;
     // The first wall's radius, where the tool runs on behind the datum plane.
-    let points = match points.get(1) {
-        Some(&(wall, h)) if h < 0.0 => {
-            let lead = run_on(body, &hole.at, wall, lead, floor, cx)?;
-            profile(hole.shape, lead, end, blind, floor)?
-        }
-        _ => points,
+    let Some(&(wall, _)) = points.get(1) else {
+        return revolved(&points, &hole.at, cx);
     };
-    revolved(&points, &hole.at, cx)
+    let RunOn { reach, kept } = run_on(body, &hole.at, wall, lead, floor, cx)?;
+    let made = revolved(
+        &profile(hole.shape, reach, end, blind, floor)?,
+        &hole.at,
+        cx,
+    )?;
+    match kept {
+        // perf: one more Boolean, only where kept material cannot be parted from the entry
+        // by a plane across the axis (PF3183; refused before).
+        Some(kept) => boolean(&made, &kept, BooleanOp::Subtract, cx)
+            .map(|done| done.body)
+            .map_err(|e| fail(f, Stage::Make, CutCause::Boolean(e))),
+        None => Ok(made),
+    }
+}
+
+/// How far a hole's tool runs on behind its datum plane, and the material behind the plane
+/// inside its column that no plane across the axis parts from the entry: it is cut out of
+/// the tool (PF3183).
+struct RunOn {
+    /// The run-on's reach behind the plane.
+    reach: f64,
+    /// The kept lumps of the body met with the run-on's column below that reach, if any.
+    kept: Option<Brep>,
 }
 
 /// The tool of `points` (radius, height along `at`'s z axis) revolved about that axis.
@@ -363,8 +400,9 @@ fn revolved(points: &[(f64, f64)], at: &Frame, cx: &mut Cx<'_>) -> Result<Brep, 
 
 /// How far the tool runs on behind the datum plane `at` (see the module): `lead`, the reach
 /// across `body`'s box, where nothing but the datum's own material lies behind the plane
-/// within the first wall's `radius`; else halfway from the entry's top to the kept material's
-/// lowest point. `zone` is the resolution's.
+/// within the first wall's `radius`; else halfway from the entry's top to the parted kept
+/// material's lowest point, with the kept material no plane parts from the entry to be cut
+/// out of the tool. `zone` is the resolution's.
 fn run_on(
     body: &Brep,
     at: &Frame,
@@ -372,7 +410,7 @@ fn run_on(
     lead: f64,
     zone: f64,
     cx: &mut Cx<'_>,
-) -> Result<f64, CutError> {
+) -> Result<RunOn, CutError> {
     let f = Feature::Hole;
     let query = |e| fail(f, Stage::Make, CutCause::Query(e));
     // Heights behind the plane: along -z, from the plane.
@@ -410,7 +448,10 @@ fn run_on(
         break;
     }
     if !rises {
-        return Ok(lead);
+        return Ok(RunOn {
+            reach: lead,
+            kept: None,
+        });
     }
     // perf: one Boolean of the body with the run-on's column, and a range read per face of
     // the result, on every hole whose body reaches into the column behind its datum plane
@@ -455,16 +496,16 @@ fn run_on(
     }
     // The entry's own rise R, read once when a re-entry asks for it: `None` until then.
     let mut own: Option<f64> = None;
-    // The entry's top, the kept lumps' lowest point and the lowest re-entry (PF3181): an
-    // entry lump that comes back after air at or above its own rise is drilled only up to
-    // where it first does. `held` says the entry holds the origin (in or on it); a lump that
-    // closes round it instead keeps main's reading (drilled whole).
+    // The entry's top, the lowest re-entry (PF3181) and the kept lumps: an entry lump that
+    // comes back after air at or above its own rise is drilled only up to where it first
+    // does. `held` says the entry holds the origin (in or on it); a lump that closes round it
+    // instead keeps main's reading (drilled whole).
     let mut parted = |entry: &BTreeSet<RegionId>, held: bool, cx: &mut Cx<'_>| {
-        let (mut top, mut low, mut back_at) = (0.0_f64, f64::INFINITY, f64::INFINITY);
-        for (lump, span) in &spans {
-            if entry.contains(lump) {
+        let (mut top, mut back_at, mut kept) = (0.0_f64, f64::INFINITY, Vec::new());
+        for &(lump, span) in &spans {
+            if entry.contains(&lump) {
                 let mut again = None;
-                if held && let Some(u) = reentry(&met, *lump, &heights, at, zone, cx)? {
+                if held && let Some(u) = reentry(&met, lump, &heights, at, zone, cx)? {
                     let rise = match own {
                         Some(r) => r,
                         None => *own.insert(own_rise(body, &met, at, class, &heights, zone, cx)?),
@@ -480,33 +521,71 @@ fn run_on(
                 }
                 top = top.max(again.map_or(span.hi, |u| span.hi.min(u)));
             } else {
-                low = low.min(span.lo);
+                kept.push((lump, span.lo));
             }
         }
-        Ok::<_, CutError>((top, low, back_at))
+        Ok::<_, CutError>((top, back_at, kept))
     };
-    let (mut top, mut low, mut back_at) = parted(&entry, true, cx)?;
-    if entry.is_empty() && low.is_finite() && low - top <= 2.0 * zone {
+    let lowest = |kept: &[(RegionId, f64)]| kept.iter().fold(f64::INFINITY, |l, k| l.min(k.1));
+    let (mut top, mut back_at, mut kept) = parted(&entry, true, cx)?;
+    if entry.is_empty() && lowest(&kept) - top <= 2.0 * zone {
         // The origin is in no lump. If it is in the body's air and material on the datum
         // plane closes round it (the axis of a hole already drilled), that material is the
         // datum's: see the module.
         entry = enclosing(body, &met, at, radius, zone, cx)?;
-        (top, low, back_at) = parted(&entry, false, cx)?;
+        (top, back_at, kept) = parted(&entry, false, cx)?;
     }
-    let reach = if !low.is_finite() {
-        lead
-    } else if low - top > 2.0 * zone {
-        0.5 * (top + low)
-    } else if entry.is_empty() {
-        return Ok(0.0);
-    } else {
-        return Err(fail(f, Stage::Make, CutCause::RunOnBlocked));
-    };
+    if entry.is_empty() && lowest(&kept) - top <= 2.0 * zone {
+        // (The 2-zone bar is PF3220's: the parting plane sits halfway between the entry's top
+        // and the lump's floor, so a gap over 2 zones keeps it more than one zone clear of both.)
+        // No entry, and kept material on the datum plane: the tool starts there.
+        return Ok(RunOn {
+            reach: 0.0,
+            kept: None,
+        });
+    }
     // A re-entry below another entry lump's top: no plane parts them.
     if back_at < top {
         return Err(fail(f, Stage::Make, CutCause::RunOnBlocked));
     }
-    Ok(reach.min(back_at))
+    // Kept lumps reaching down to the entry's top (within two zones) are cut out of the tool
+    // (PF3183, SolidCraft's `hole_run_on` near pieces); the run-on ends halfway between the
+    // entry's top and the others' lowest point, or reaches across the box.
+    let (near, far): (Vec<_>, Vec<_>) = kept.iter().partition(|k| k.1 - top <= 2.0 * zone);
+    let low = lowest(&far.into_iter().copied().collect::<Vec<_>>());
+    let reach = if low.is_finite() {
+        0.5 * (top + low)
+    } else {
+        lead
+    };
+    let reach = reach.min(back_at);
+    if near.is_empty() {
+        return Ok(RunOn { reach, kept: None });
+    }
+    let lumps: Vec<RegionId> = near.iter().map(|k| k.0).collect();
+    let (kept, _) = met.part(&lumps, cx.doc).map_err(|e| {
+        fail(
+            f,
+            Stage::Make,
+            match e {
+                PartError::TableFull(t) => CutCause::Make(MakeError::Full(t)),
+                PartError::Unfinished(u) => {
+                    CutCause::Make(MakeError::Defect(Defect::Finish(u.cause)))
+                }
+                // A removed (entry or parted) lump with no space around it: material filling
+                // a kept lump's cavity, which no cut of the tool parts either.
+                // `NotLump` is not reached (the lumps come from this body's own regions): typed,
+                // no panic. `PartError` is non-exhaustive: a kind added later blocks it too.
+                #[allow(clippy::match_same_arms)]
+                PartError::Uncontained { .. } | PartError::NotLump { .. } => CutCause::RunOnBlocked,
+                _ => CutCause::RunOnBlocked,
+            },
+        )
+    })?;
+    Ok(RunOn {
+        reach,
+        kept: Some(kept),
+    })
 }
 
 /// Whether the hole's axis goes into `body`'s material at the datum's origin, which lies on

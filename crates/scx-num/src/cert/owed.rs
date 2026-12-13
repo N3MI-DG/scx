@@ -132,4 +132,5 @@ owed_kinds! {
     CoincidenceCheck = 198, "coincidence_check", "solidcore::surface::surface::p6::Surface::simple_coincidence_checker", decision;
     TurnNet = 201, "turn_net", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
     MitreTrace = 205, "mitre_trace", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
+    CurveSurfaceSeeds = 200, "curve_surface_seeds", "solidcore::surface::surface::p8::Surface::global_curve_intersect", decision;
 }
