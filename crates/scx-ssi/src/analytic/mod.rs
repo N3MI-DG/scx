@@ -291,8 +291,50 @@ impl Overlap {
     }
 }
 
+/// A planar face read by its boundary over the other face's plane (PF3261, PF3262): what the
+/// band about two planes' shallow crossing ([`band`]'s plane band) reads a face by, where the
+/// caller has the face. Its uv box's image over-covers a disc by up to 2^(1/2) off its axes,
+/// so a cap turned about its axis read a crossing or a far side the disc does not have
+/// (cap-review-4 FIX 3). `heights` are exact for lines and arcs, as the caller reads them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rim {
+    /// The lowest and highest heights of the face's boundary over the other face's plane,
+    /// along that plane's frame z, each widened by its rounding. A height over a plane is
+    /// affine on a planar region, so these bound it over the whole face.
+    pub heights: [f64; 2],
+    /// Whether the face's operand's material lies along the face's own plane's frame z
+    /// (`false`: against it).
+    pub solid_along_z: bool,
+    /// Whether the face's whole region (with no hole of its own), carried onto the other
+    /// face's plane, is proved to lie in the other face's region, holes included: the band
+    /// about the planes' crossing is built only where one face is held in the other, so that
+    /// it lies in both faces (cap-review-5 FIX 1, 2). `false` where not proved.
+    pub within: bool,
+}
+
+/// Whether two planes cross under the angle bar of their band ([`band::planes`]): only such
+/// a pair may have one, so a caller reads what the band needs of its faces for these alone.
+#[must_use]
+pub fn plane_band_angle(a: &Plane, b: &Plane) -> bool {
+    band::planes::under_bar(a, b)
+}
+
+/// Each surface's [`Rim`], where it is a planar face its caller read by its boundary.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rims(pub [Option<Rim>; 2]);
+
+impl Rims {
+    /// The pair seen from the other surface.
+    #[must_use]
+    pub const fn swapped(self) -> Self {
+        let [a, b] = self.0;
+        Self([b, a])
+    }
+}
+
 /// Whether `p`, a point on both surfaces, lies in a band of two nested parallel cylinders
-/// crossing at a small angle (PF670 R2, [`band`]): there the walls are one surface to within
+/// crossing at a small angle (PF670 R2, [`band`]), or of two planes (PF3261, PF3262; read by
+/// their `rims` where given, as [`intersect_rims`] reads them): there the walls are one surface to within
 /// the band's bound, so a curve of either crossing the other there meets it at no determined
 /// place (edge-level R2, the coordinator's 12-06 ruling for boolean48's slice 2). The one
 /// decision `intersect` makes its bands by. `false` for every other pair.
@@ -302,8 +344,13 @@ pub fn in_band(
     (b, be): (&Surface, &Extent2d),
     p: Point3,
     tol: Length,
+    rims: Rims,
 ) -> bool {
     let tol = tol.mm();
+    // Two planes crossing under the bar: their band (PF3261, PF3262; [`band::planes`]).
+    if let (Surface::Plane(ka), Surface::Plane(kb)) = (a, b) {
+        return band::planes::holds(a, (ka, ae), (kb, be), p, tol, rims);
+    }
     let (Some(ra), Some(rb)) = (
         coaxial::Revolution::of(a, ae),
         coaxial::Revolution::of(b, be),
@@ -438,6 +485,22 @@ pub fn intersect(
     acc: [Accuracy; 2],
     res: Resolution,
 ) -> Closed<Intersection> {
+    intersect_rims(a, ae, b, be, acc, res, Rims::default())
+}
+
+/// [`intersect`], two planar faces read by their boundaries where `rims` gives them
+/// ([`Rim`]): the one decision their band is made by, the extents' images standing in for a
+/// face with no rim given.
+#[must_use]
+pub fn intersect_rims(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    rims: Rims,
+) -> Closed<Intersection> {
     let [acc_a, acc_b] = acc;
     let tol = coincident(res, acc_a, acc_b);
     // The apple and the lemon of one spindle torus, each a procedural revolution. perf: two
@@ -485,9 +548,12 @@ pub fn intersect(
             // axis test per procedural pair; the generators' control points where on one axis.
             .or_else(|| axis_touch::apart(x, ae, y, be, tol.mm()))
             .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol), Closed::Solved),
-        (_, Surface::Plane(p)) => section::section(a, ae, p, be, tol, res, Order::PlaneSecond),
+        (_, Surface::Plane(p)) => {
+            section::section(a, ae, p, be, tol, res, Order::PlaneSecond, rims)
+        }
         (Surface::Plane(p), _) => {
-            section::section(b, be, p, ae, tol, res, Order::PlaneFirst).map(Intersection::swapped)
+            section::section(b, be, p, ae, tol, res, Order::PlaneFirst, rims.swapped())
+                .map(Intersection::swapped)
         }
         // An extrusion along the cylinder's axis, else a revolution about it (row PF2241):
         // each route proves its own reading of the net before it solves, and a net read as
@@ -646,7 +712,16 @@ pub fn section_by_plane(
     pe: &Extent2d,
     tol: Resolution,
 ) -> Closed<Intersection> {
-    section::section(s, se, plane, pe, tol.zone(), tol, Order::PlaneSecond)
+    section::section(
+        s,
+        se,
+        plane,
+        pe,
+        tol.zone(),
+        tol,
+        Order::PlaneSecond,
+        Rims::default(),
+    )
 }
 
 #[cfg(test)]

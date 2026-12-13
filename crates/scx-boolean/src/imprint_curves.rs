@@ -816,6 +816,7 @@ fn merged(
                 gap: 0.0,
                 on: [vec![On::Vertex(v)], Vec::new()],
                 tangent: false,
+                banded: false,
             });
             continue;
         }
@@ -847,6 +848,7 @@ fn merged(
             gap: 0.0,
             on: [on, Vec::new()],
             tangent: false,
+            banded: false,
         });
     }
     Ok((out, feet))

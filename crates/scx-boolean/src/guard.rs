@@ -369,10 +369,12 @@ pub(crate) fn thin_at_contacts(
             // pinched to an edge of four fins (`PF506`, ruling (b): to be built valid with a
             // warning, PF3319), and one not proved under the resolution may be at or past it
             // (ruling (e)): both stay refused here.
-            Reading::Lost { kind, depth } => {
+            Reading::Lost { kind, depth, side } => {
                 // A coincident pair's solid lies between the faces wherever they overlap, not
                 // only where asked: its depth is the pair's proved film bound (none proved:
-                // not shown under the resolution, refused).
+                // not shown under the resolution, refused), on the solid's own side of two
+                // planes' crossing where only that side loses one (`side`, PF3261/PF3262: a
+                // cap's band about its crossing with a face).
                 // An edge lying inside its coincident partner (`pair`) reads the same film.
                 let whole = (matches!(asked, Asked::Point) || pair) && paired.contains(&faces);
                 // PF3319 (Brett 12-12, ruling (b): build valid, warn): a wall kept elsewhere,
@@ -385,7 +387,15 @@ pub(crate) fn thin_at_contacts(
                 if walled && !whole {
                     continue;
                 }
-                let depth = if whole { pair_depth(ops, faces) } else { depth };
+                let depth = if whole {
+                    let depth = pair_depth(ops, faces, side);
+                    if side.is_some() {
+                        thin.deepen(faces, depth);
+                    }
+                    depth
+                } else {
+                    depth
+                };
                 if depth >= zone {
                     return Err(thinner(faces));
                 }
@@ -664,10 +674,19 @@ fn pinched_corner(
 /// lies where the two faces overlap, so inside each face: the bound of `b`'s face off `a`'s
 /// surface and that of `a`'s face off `b`'s both hold, and the smaller is taken (a plane a
 /// millionth steep under a small cube's top stands far off it at its own far corners, but
-/// not over the top, research 88 `BB1`). A planar face is bounded over the image of its uv
-/// box, a parallelogram in its plane holding the face (an affine map); any other over its
-/// box, which its records grow (a plane's heights over that would count the growth as film).
-fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2]) -> f64 {
+/// not over the top, research 88 `BB1`). Two planes: the face's boundary heights
+/// ([`plane_heights`]), exact for lines and arcs; failing that a planar face is bounded over
+/// the image of its uv box, a parallelogram in its plane holding the face (an affine map); any
+/// other over its box, which its records grow (a plane's heights over that would count the
+/// growth as film).
+///
+/// `side`, for two planes: the direction from `a`'s surface toward `b`'s where the solid lies,
+/// where it lies on one side of their crossing only. Between two planes the cell between them
+/// on the other side of the crossing is the complement of this one in both operands, so the
+/// solid is there only: its depth is the larger of `b`'s heights over `a`'s plane toward
+/// `side` (and of `a`'s under `b`'s), not the largest height either way (PF3261/PF3262: a cap
+/// within the zone on its solid side, parting past it on the other).
+fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<Vec3>) -> f64 {
     let (Some(face_a), Some(face_b)) = (ops.a.face(fa), ops.b.face(fb)) else {
         return f64::INFINITY;
     };
@@ -681,12 +700,28 @@ fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2]) -> f64 {
         }),
         _ => face.bounding_box(),
     };
-    let off = |on: scx_brep::Face<'_>, of: scx_brep::Face<'_>| {
+    let off = |on: scx_brep::Face<'_>, of: scx_brep::Face<'_>, toward: Option<Vec3>| {
+        // Two planes: `of`'s face read by its boundary (an affine height is largest on it),
+        // not by its uv box, whose image over-covers a disc by up to 2^(1/2) off its axes
+        // (cap-review-3: a cap turned 0.7 rad about its axis read 1.28e-5 deep for a lump
+        // 9.9e-6 deep). Any other boundary falls back to the box.
+        // perf: one boundary walk per planar face of a coincident plane pair.
+        if let (Surface::Plane(p), Surface::Plane(own)) = (on.surface(), of.surface())
+            && let Some(h) = plane_heights(
+                p.frame().origin(),
+                p.frame().z().as_vec(),
+                Some(own),
+                face_edges(of),
+            )
+        {
+            let n = p.frame().z().as_vec();
+            return one_side(h.lo, h.hi, toward.map(|u| u.dot(n))) + 4.0 * h.rounding();
+        }
         within(of)
-            .and_then(|x| film_bound(on.surface(), of.surface(), &x))
+            .and_then(|x| film_bound(on.surface(), of.surface(), &x, toward))
             .map_or(f64::INFINITY, |f| f.bound)
     };
-    off(face_a, face_b).min(off(face_b, face_a))
+    off(face_a, face_b, side).min(off(face_b, face_a, side.map(|u| -u)))
 }
 
 /// How much more than at `at`, its middle, a straight piece `curve` over `t` (a lying edge,
@@ -1131,6 +1166,24 @@ fn line_bend(
     bend * half * half / 8.0 * (1.0 + 4.0 * EPS_REL)
 }
 
+/// The edges bounding the face `f`, each `None` where it has no shape.
+pub(crate) fn face_edges(f: scx_brep::Face<'_>) -> impl Iterator<Item = Option<&EdgeShape>> {
+    f.loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(|u| Some(u.edge().shape()))
+}
+
+/// The most of the heights `[lo, hi]` over a plane on the side `w` (the sign of a direction's
+/// component along its normal), none where they lie wholly on the other; without a side, the
+/// largest either way ([`pair_depth`], [`film_bound`]).
+fn one_side(lo: f64, hi: f64, w: Option<f64>) -> f64 {
+    match w {
+        Some(w) if w > 0.0 => hi.max(0.0),
+        Some(w) if w < 0.0 => (-lo).max(0.0),
+        _ => lo.abs().max(hi.abs()),
+    }
+}
+
 /// The refusal of a wall pinched to an edge of four fins, or of a solid not proved thinner
 /// than the resolution, at `faces` (`a`'s face, then `b`'s).
 fn thinner(faces: [FaceId; 2]) -> BooleanError {
@@ -1310,16 +1363,13 @@ fn dipped_corner(
 
 /// How far the planar face `f` stands from the plane `of` at most, with rounding, where that
 /// is proved under `zone` (the resolution) everywhere: a planar face's distance from a plane
-/// is affine on it, so it is largest at a corner of its boundary; every boundary edge a line
-/// (a straight NURBS curve too, [`scx_curve::Curve::as_line`]), each end read. `None` at or
+/// is affine on it, so it is largest on its boundary; every boundary edge a line (a straight
+/// NURBS curve too, [`scx_curve::Curve::as_line`]), each end read, or a circle's arc, read at
+/// its ends and its highest and lowest points on it (PF3261/PF3262). `None` at or
 /// past the zone (nothing at or above the resolution is removed, Brett's sub-resolution
 /// ruling (e)), and for any other surface or edge.
-fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
-    let edges = f
-        .loops()
-        .flat_map(scx_brep::Loop::uses)
-        .map(|u| Some(u.edge().shape()));
-    plane_off(of, f.surface(), edges, zone, false)
+pub(crate) fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
+    plane_off(of, f.surface(), face_edges(f), zone, false)
 }
 
 /// [`within_plane`] for a face of the Boolean's draft (a piece the selection drops,
@@ -1333,11 +1383,32 @@ pub(crate) fn piece_within_plane(
     f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
     zone: f64,
 ) -> Option<f64> {
-    let edges = f
-        .loops()
+    plane_off(of, f.surface(), drafted_edges(f), zone, true)
+}
+
+/// The edges bounding the draft face `f`, each `None` where it has no shape.
+fn drafted_edges<'e>(
+    f: scx_brep::Face<'e, scx_brep::Drafting<'e>>,
+) -> impl Iterator<Item = Option<&'e EdgeShape>> {
+    f.loops()
         .flat_map(scx_brep::Loop::uses)
-        .map(|u| u.edge().and_then(scx_brep::Edge::shape));
-    plane_off(of, f.surface(), edges, zone, true)
+        .map(|u| u.edge().and_then(scx_brep::Edge::shape))
+}
+
+/// The heights of the planar draft face `f` (a piece the selection drops) over the plane `of`
+/// ([`plane_heights`], read at its feet on its own plane), with that plane's unit normal: read
+/// on one side of `of` where the film it bounds lies on one side only ([`Dropped::depth`]).
+/// `None` for any other surface or edge.
+pub(crate) fn piece_heights(
+    of: &Surface,
+    f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
+) -> Option<(Heights, Vec3)> {
+    let (Surface::Plane(p), Surface::Plane(own)) = (of, f.surface()) else {
+        return None;
+    };
+    let n = p.frame().z().as_vec();
+    let h = plane_heights(p.frame().origin(), n, Some(own), drafted_edges(f))?;
+    Some((h, n))
 }
 
 /// The most the planar `surface`, bounded by `edges`, stands off the plane `of`, read at the
@@ -1361,57 +1432,152 @@ fn plane_off<'e>(
     let Surface::Plane(p) = of else {
         return None;
     };
-    match surface {
-        Surface::Plane(_) => {}
-        Surface::Cylinder(_) | Surface::Cone(_) if wide => {}
+    let onto = match surface {
+        Surface::Plane(own) => Some(own),
+        Surface::Cylinder(_) | Surface::Cone(_) if wide => None,
         _ => return None,
+    };
+    let h = heights(
+        p.frame().origin(),
+        p.frame().z().as_vec(),
+        onto,
+        wide,
+        edges,
+    )?;
+    // The corners' heights are each a few roundings at the coordinates' magnitude.
+    let bound = one_side(h.lo, h.hi, None) + h.rounding();
+    (bound < zone).then_some(bound)
+}
+
+/// The heights over a plane of a planar region's boundary ([`plane_heights`]), and the
+/// coordinates' largest magnitude there (what their rounding scales with).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Heights {
+    pub(crate) lo: f64,
+    pub(crate) hi: f64,
+    reach: f64,
+}
+
+impl Heights {
+    /// The heights' rounding: a few units in the last place at the coordinates' magnitude.
+    pub(crate) fn rounding(&self) -> f64 {
+        COORD_ROUNDINGS * f64::EPSILON * self.reach
     }
-    let (n, o) = (p.frame().z().as_vec(), p.frame().origin());
-    let (mut far, mut reach) = (0.0_f64, 0.0_f64);
-    let mut read = |q: Point3| {
-        far = far.max((q - o).dot(n).abs());
-        reach = reach.max(q.x.abs()).max(q.y.abs()).max(q.z.abs());
+}
+
+/// The lowest and highest heights over the plane through `o` square to the unit `n` of the
+/// boundary `edges` of a planar region (or of any one edge's piece), read exactly: a line's at its ends (a straight NURBS curve too,
+/// [`scx_curve::Curve::as_line`]), a circle's arc at its ends and at the circle's highest and
+/// lowest points where they lie on it. A height over a plane is affine on a planar region, so
+/// these bound it over the whole region. `None` for any other edge, or none.
+///
+/// `onto`, the region's own plane: each boundary point is read at its foot there. An edge of
+/// a region may stand off it within its tolerance (a piece of a block's face bounded by a
+/// pin cap's rim lying on it, 1.6e-6 to 1.001e-5 off it); the region's heights are its own
+/// plane's, not its edges' (cap-review-4 FIX 2: such a piece read 5.6e-15 off the cap's plane
+/// by its rim, and was dropped as a sheet under the resolution). The foot is affine in the
+/// point, so the arc's extremes stay where they are read.
+pub(crate) fn plane_heights<'e>(
+    o: Point3,
+    n: Vec3,
+    onto: Option<&scx_surface::Plane>,
+    edges: impl Iterator<Item = Option<&'e EdgeShape>>,
+) -> Option<Heights> {
+    heights(o, n, onto, false, edges)
+}
+
+/// [`plane_heights`], and with `ellipses` (a piece [`piece_within_plane`] reads, PF3435) an
+/// ellipse's arc too: its height is the sinusoid `A + B cos t + C sin t` as a circle's is, its
+/// terms read at `0`, `pi / 2` and `pi` (as `touch_lens` reads it).
+fn heights<'e>(
+    o: Point3,
+    n: Vec3,
+    onto: Option<&scx_surface::Plane>,
+    ellipses: bool,
+    edges: impl Iterator<Item = Option<&'e EdgeShape>>,
+) -> Option<Heights> {
+    let mut h = Heights {
+        lo: f64::INFINITY,
+        hi: f64::NEG_INFINITY,
+        reach: 0.0,
+    };
+    // The height of the foot on `onto` (`q`, unit `m`) of `x`: `n . (x - o) - (n . m) m . (x
+    // - q)`; of a direction, its part along `n` less `(n . m)` times its part along `m`.
+    let (q, m) = onto.map_or((o, Vec3::new(0.0, 0.0, 0.0)), |k| {
+        (k.frame().origin(), k.frame().z().as_vec())
+    });
+    let k = n.dot(m);
+    let height = |x: Point3| (x - o).dot(n) - k * (x - q).dot(m);
+    let along = |v: Vec3| v.dot(n) - k * v.dot(m);
+    let at = |h: &mut Heights, q: f64| {
+        h.lo = h.lo.min(q);
+        h.hi = h.hi.max(q);
     };
     for shape in edges {
         let Some(EdgeShape::Curve { curve, interval }) = shape else {
             return None;
         };
-        if let Some(line) = curve.as_line() {
-            read(line.point(interval.min()));
-            read(line.point(interval.max()));
-            continue;
-        }
-        let point = |t: f64| match curve {
-            scx_curve::Curve::Circle(c) => Some(c.point(t)),
-            scx_curve::Curve::Ellipse(c) => Some(c.point(t)),
+        let ends = [interval.min(), interval.max()];
+        // An arc (a cap's rim, PF3261/PF3262): its height over the plane is `h(t) = A +
+        // B cos t + C sin t`, so its extremes over the arc are at an end or at the circle's
+        // highest or lowest point, `A +- (B^2 + C^2)^(1/2)` at `atan2(C, B)` and half a turn
+        // on, where that angle lies on the arc (with its rounding).
+        // perf: one atan2 per arc.
+        let arc = match curve {
+            scx_curve::Curve::Circle(k) => {
+                let f = k.frame();
+                let r = k.radius().mm();
+                let mid = f.origin();
+                Some((
+                    height(mid),
+                    r * along(f.x().as_vec()),
+                    r * k.sense().sign() * along(f.y().as_vec()),
+                    mid.x.abs().max(mid.y.abs()).max(mid.z.abs()) + r,
+                ))
+            }
+            scx_curve::Curve::Ellipse(e) if ellipses => {
+                let [p0, p1, p2] =
+                    [0.0, 0.5 * core::f64::consts::PI, core::f64::consts::PI].map(|t| e.point(t));
+                let mid = p0 + (p2 - p0) * 0.5;
+                let (h0, h1, h2) = (height(p0), height(p1), height(p2));
+                let a = 0.5 * (h0 + h2);
+                let r = (p0 - mid).length().max((p1 - mid).length());
+                Some((
+                    a,
+                    h0 - a,
+                    h1 - a,
+                    mid.x.abs().max(mid.y.abs()).max(mid.z.abs()) + r,
+                ))
+            }
             _ => None,
         };
-        if !wide || point(0.0).is_none() {
-            return None;
-        }
-        let at = |t: f64| point(t).unwrap_or(o);
-        let h = |t: f64| (at(t) - o).dot(n);
-        let (h0, h1, h2) = (
-            h(0.0),
-            h(0.5 * core::f64::consts::PI),
-            h(core::f64::consts::PI),
-        );
-        let hc = 0.5 * (h0 + h2);
-        let phi = scx_num::fmath::atan2(h1 - hc, h0 - hc);
-        read(at(interval.min()));
-        read(at(interval.max()));
-        let turn = 2.0 * core::f64::consts::PI;
-        for top in [phi, phi + core::f64::consts::PI] {
-            // the turn of `top` at or after the arc's start
-            let t = interval.min() + (top - interval.min()).rem_euclid(turn);
-            if t <= interval.max() {
-                read(at(t));
+        if let Some((a, b, c, reach)) = arc {
+            let swing = scx_num::fmath::hypot(b, c);
+            let top = scx_num::fmath::atan2(c, b);
+            let turn = core::f64::consts::TAU;
+            let slack = 4.0 * f64::EPSILON * ends[0].abs().max(ends[1].abs()).max(turn);
+            for (t, y) in [(top, a + swing), (top + core::f64::consts::PI, a - swing)] {
+                let k = ((ends[0] - slack - t) / turn).ceil();
+                if t + turn * k <= ends[1] + slack {
+                    at(&mut h, y);
+                }
             }
+            h.reach = h.reach.max(reach);
+            for t in ends {
+                let x = curve.point(t);
+                at(&mut h, height(x));
+                h.reach = h.reach.max(x.x.abs()).max(x.y.abs()).max(x.z.abs());
+            }
+            continue;
+        }
+        let line = curve.as_line()?;
+        for t in ends {
+            let x = line.point(t);
+            at(&mut h, height(x));
+            h.reach = h.reach.max(x.x.abs()).max(x.y.abs()).max(x.z.abs());
         }
     }
-    // The corners' heights are each a few roundings at the coordinates' magnitude.
-    let bound = far + COORD_ROUNDINGS * f64::EPSILON * reach;
-    (bound < zone).then_some(bound)
+    (h.lo <= h.hi).then_some(h)
 }
 
 /// Below this offset of two feet along a normal is their rounding: a few units in the last
@@ -1513,7 +1679,7 @@ impl Along {
     /// and [`Self::bound`] falls back to the middle and `more`.
     fn height(reading: Reading, kept: impl Fn(Membership) -> bool) -> Option<f64> {
         match reading {
-            Reading::Lost { kind, depth } if kept(kind) => Some(depth),
+            Reading::Lost { kind, depth, .. } if kept(kind) => Some(depth),
             Reading::Beyond { by } => Some(-by),
             Reading::Within { height } => Some(height),
             Reading::Clear
@@ -1760,7 +1926,7 @@ fn lost_sliver(
             .filter(|m| m.bits().is_power_of_two() && walls.into_iter().flatten().all(|w| w == *m));
         let read = face_b
             .bounding_box()
-            .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x));
+            .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None));
         // Two copies within their feet's rounding over the whole pair (the bound less its own
         // rounding, PF2924) stand apart nowhere: no film, nothing dropped (as the rounding
         // below passes one at the point asked).
@@ -1789,6 +1955,9 @@ fn lost_sliver(
         Some(kind) => Reading::Lost {
             kind,
             depth: s.abs() + rounding,
+            // The side of `a`'s surface `b`'s stands on here, where `b` standing on the other
+            // side at the same distance loses no solid (one side of a crossing only).
+            side: (!lost(-s, toward)).then(|| na * s.signum()),
         },
         // On the side where nothing is lost, past where it would be a wall the other way
         // (PF3385, thin-review-4 R1): by `|s|` less the rounding.
@@ -1814,7 +1983,13 @@ enum Reading {
     /// A solid sliver of cell `kind` lost, `depth` thick where read (`|s|` and the feet's
     /// rounding): gone where its kind is kept nowhere and it is under the resolution, else a
     /// wall pinched to an edge (PF3173).
-    Lost { kind: Membership, depth: f64 },
+    Lost {
+        kind: Membership,
+        depth: f64,
+        /// The direction from `a`'s surface toward `b`'s at the read, where only that side
+        /// loses a solid ([`pair_depth`]).
+        side: Option<Vec3>,
+    },
     /// A wall pinched to an edge of four fins at a convex edge lying on a face
     /// ([`pinched_corner`]), at most `depth` thick at the edge along the whole lying piece
     /// (infinite where not proved): built pinched under the resolution (PF3319), else refused.
@@ -1844,6 +2019,15 @@ pub(crate) struct Thin {
     pub(crate) gaps: BTreeSet<[FaceId; 2]>,
     pub(crate) lone: BTreeSet<[FaceId; 2]>,
     pub(crate) lost: Vec<[FaceId; 2]>,
+    /// For each pair whose film [`crate::removed::films`] read left out on one side of the
+    /// planes' crossing only (`true` for a wall opened, `false` for a gap closed), the
+    /// direction from `a`'s plane toward `b`'s on that side ([`crate::removed::Film::toward`]):
+    /// a dropped piece's sheet removes only what lies there ([`Dropped::depth`]).
+    pub(crate) toward: BTreeMap<([FaceId; 2], bool), Vec3>,
+    /// Each coincident plane pair's proved depth of the solid read lost between it on one
+    /// side of the planes' crossing ([`pair_depth`] with a side), the largest read: a sheet
+    /// dropped on that pair is proved under the zone by it (PF3261/PF3262).
+    pub(crate) depths: BTreeMap<[FaceId; 2], f64>,
     /// Each pair (`a`'s face, then `b`'s) at whose tangent section a wall kept elsewhere,
     /// proved thinner than the resolution along it, is pinched to an edge of four fins: built
     /// so (D5), its pieces named and the result recording it (Brett 12-12 ruling (b),
@@ -1864,6 +2048,12 @@ impl Thin {
         if !self.lost.contains(&faces) {
             self.lost.push(faces);
         }
+    }
+
+    /// The one-sided depth `depth` proved at the coincident pair `faces`, the largest kept.
+    fn deepen(&mut self, faces: [FaceId; 2], depth: f64) {
+        let d = self.depths.entry(faces).or_insert(depth);
+        *d = d.max(depth);
     }
 
     /// The film between `faces`, of `owner`'s material, no thicker than `bound`: a wall whose
@@ -1908,9 +2098,34 @@ pub(crate) struct Dropped {
     /// For each face of `across` (the other side's) whose plane the piece is proved to lie
     /// under the zone of, that offset ([`piece_within_plane`]; thin-review-2).
     pub(crate) off: BTreeMap<FaceId, f64>,
+    /// For each planar face of `across`, the piece's heights over its plane and its normal
+    /// ([`piece_heights`]): read on the side its film lies ([`Self::depth`]).
+    pub(crate) heights: BTreeMap<FaceId, (Heights, Vec3)>,
 }
 
 impl Dropped {
+    /// The depth of the film between the piece and the other side's face `other` where the
+    /// film lies on one side of the planes' crossing only, `toward` (from `a`'s plane toward
+    /// `b`'s there, [`Thin::toward`]): the piece's heights over `other`'s plane on that side,
+    /// with their rounding. Between two planes crossing at a shallow angle the cell between
+    /// them on the other side is the complement of this one in both operands, so the film's
+    /// solid (a wall) or void (a gap) is not there (cap-review-5 FIX 3: a cap's band piece
+    /// spans both sides; the lump it bounds is 2e-6 deep on its solid side, while its other
+    /// side reaches the band's end, `tol (1 + (n_a . n_b)^2) / 2`, past the zone by the
+    /// coincidence reach's rounding of copies where the scene stands 5000 off the origin).
+    /// `None` without a side, or where the piece or `other` is not planar.
+    fn depth(&self, other: FaceId, toward: Option<Vec3>) -> Option<f64> {
+        let toward = toward?;
+        let (h, n) = self.heights.get(&other)?;
+        // `toward` points from `a`'s plane toward `b`'s: from `other`'s plane toward this
+        // piece's it is `-toward` for `a`'s piece, `toward` for `b`'s.
+        let w = match self.side {
+            Side::A => -toward.dot(*n),
+            Side::B => toward.dot(*n),
+        };
+        (w != 0.0).then(|| one_side(h.lo, h.hi, Some(w)) + h.rounding())
+    }
+
     /// Whether the piece is one of `pair`'s (`a`'s face, then `b`'s).
     fn on(&self, pair: [FaceId; 2]) -> bool {
         let (own, other) = match self.side {
@@ -2089,8 +2304,10 @@ pub(crate) fn sheets(
                     .find(|f| f.faces == p)
                     .map(|f| f.bound)
                     .or_else(|| d.off.get(&other).copied())
+                    .or_else(|| d.depth(other, thin.toward.get(&(p, !d.solid)).copied()))
+                    .or_else(|| thin.depths.get(&p).copied())
                     .or_else(|| facing_bound(ops, d))
-                    .unwrap_or_else(|| pair_depth(ops, p));
+                    .unwrap_or_else(|| pair_depth(ops, p, None));
                 bound < zone
             });
             lone &= pairs
@@ -2259,8 +2476,14 @@ struct FilmBound {
 /// lines' distances from each other over the heights `within` spans on each; a point's
 /// distance from a line is convex along another line, so those are read at the heights'
 /// ends. Two planes: `a`'s height of `within`'s corners, an affine function's largest over
-/// the box.
-fn film_bound(a: &Surface, b: &Surface, within: &scx_num::extent3d::Extent3d) -> Option<FilmBound> {
+/// the box; with `toward` (a direction off `a`'s plane), only the heights on that side.
+/// `toward` is read for two planes only.
+fn film_bound(
+    a: &Surface,
+    b: &Surface,
+    within: &scx_num::extent3d::Extent3d,
+    toward: Option<Vec3>,
+) -> Option<FilmBound> {
     let corners = within.corners();
     let reach = corners
         .iter()
@@ -2304,8 +2527,11 @@ fn film_bound(a: &Surface, b: &Surface, within: &scx_num::extent3d::Extent3d) ->
         (Surface::Plane(pa), Surface::Plane(_)) => {
             let (o, n) = (pa.frame().origin(), pa.frame().z().as_vec());
             let (lo, hi) = height(o, n);
+            // One side only (`toward`, [`pair_depth`]): the heights on that side of `a`'s
+            // plane, none where `within` lies wholly on the other.
+            let far = one_side(lo, hi, toward.map(|u| u.dot(n)));
             Some(FilmBound {
-                bound: lo.abs().max(hi.abs()) + rounding,
+                bound: far + rounding,
                 rounding,
             })
         }
@@ -2456,7 +2682,11 @@ mod tests {
     #[test]
     fn only_readings_that_use_the_feet_distance_bound_the_height() {
         let kept = |m: Membership| m == Membership::A;
-        let lost = |kind| Reading::Lost { kind, depth: 3e-6 };
+        let lost = |kind| Reading::Lost {
+            kind,
+            depth: 3e-6,
+            side: None,
+        };
         assert_eq!(Along::height(lost(Membership::A), kept), Some(3e-6));
         assert_eq!(
             Along::height(Reading::Beyond { by: 2e-6 }, kept),
@@ -2493,6 +2723,7 @@ mod tests {
             Reading::Lost {
                 kind: Membership::A,
                 depth: 0.42 * ZONE,
+                side: None,
             },
             Reading::Within { height: 1e-13 },
         ];

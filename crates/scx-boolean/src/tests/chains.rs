@@ -70,6 +70,7 @@ fn contact(a: (On, Point3), b: (On, Point3), reach: f64) -> Contact {
         reach,
         tangent: false,
         sampled: [None, None],
+        banded: false,
     }
 }
 
