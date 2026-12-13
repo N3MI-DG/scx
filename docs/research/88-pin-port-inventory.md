@@ -107496,6 +107496,23 @@ review case; the pin refuses).
 Census (blessed on the final tip): booleans corpus, pin_tests and the rig: no count line
 moved (built -> refused 0).
 
+**Cost** (instructions:u per op, 20 ops less none, best of 3, one pinned core, one host, scx
+release, main 06c44b1371 against the tip; the pin's figures are PF3288's, the same cases, its
+release probe on another host, one call per process less load):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| r1 t 1e-6 pivot 0 | 1.936 M Defect(Trace) | 9.524 M built + record | refuses (Status(1001)) |
+| r1 t 1.5e-6 / 2e-6 / 3e-6 pivot 0 | 1.303 / 1.303 / 1.285 M Defect(Trace) | 8.878 / 8.888 / 8.844 M built | refuses |
+| r1 t -1e-6 / -1.5e-6 / -2e-6 / -3e-6 pivot 10 | 1.955 / 1.293 / 1.312 / 1.286 M Defect(Trace) | 9.483 / 8.868 / 8.906 / 8.804 M built | refuses |
+| r1 t -2e-6 pivot 0 (away) | 3.934 M | 4.578 M (+16.4%, the dip's reading) | 705.0 M |
+| r1 t -1.5e-6 pivot 0 (away) | 3.924 M | 4.574 M (+16.6%) | 103.5 M |
+| r25 t 0 (exact touch) | 5.842 M | 5.867 M (+0.44%) | 84.7 M |
+| r25 t 1e-6 pivot -1 | 9.507 M | 9.534 M (+0.29%) | 3232.1 M |
+| r25 t -1e-6 pivot -1 | 4.153 M | 4.175 M (+0.54%) | 264.1 M |
+| r10 t -1e-6 pivot 0 (refused, LooseSection) | 0.4198 M | 0.4199 M (+0.03%) | not run |
+| r1 t -1e-6 pivot 0 (refused, knife edge, Trace) | 1.462 M | 1.502 M (+2.7%, over main's cost: the dip is read in stage 4 before imprint refuses) | not run |
+
 Check lines: sampled: none. retries: none (the walk order is chosen up front from directions
 and curvatures; `dip_stretch` is a search from a stated bound, and a failed foot reads
 nothing, no other reading tried). slow-downs: one `cos` per tied candidate in `next`; per
