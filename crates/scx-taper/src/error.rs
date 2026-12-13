@@ -77,6 +77,12 @@ pub enum TaperRefusal {
         /// direction with no length or not finite).
         cos: f64,
     },
+    /// The region with its joined straight runs merged ([`scx_make::straight_runs`]) is not
+    /// a region: its checks' cause.
+    Runs {
+        /// Why.
+        why: scx_planar::PlanarError,
+    },
 }
 
 /// What this build does not make.
@@ -181,6 +187,7 @@ impl TaperError {
                 TaperRefusal::Span { .. } => "Span",
                 TaperRefusal::Folds { .. } => "Folds",
                 TaperRefusal::Oblique { .. } => "Oblique",
+                TaperRefusal::Runs { .. } => "Runs",
             },
             Self::Unsupported(u) => match u {
                 TaperUnsupported::GeneralCurve { .. } => "GeneralCurve",
@@ -241,6 +248,9 @@ impl fmt::Display for TaperError {
                 "the heights {start} mm and {end} mm are not finite and more than the resolution {} mm apart",
                 floor.mm()
             ),
+            Self::Refused(TaperRefusal::Runs { why }) => {
+                write!(f, "the profile with its joined straight runs merged: {why}")
+            }
             Self::Unsupported(TaperUnsupported::GeneralCurve { .. }) => {
                 f.write_str("a wall segment of a general curve is not drafted here")
             }

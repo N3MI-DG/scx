@@ -105819,6 +105819,27 @@ pin method `SurfaceIntersector::trace_curve`. The face offset's sampled net fit
 (PF2827, `OffsetFit`) is no longer taken by `offset_faces`. pin-shape: none. solidcore bugs:
 none.
 
+## PF3212 + PF3213 (area-taper-port-1) as built (12-13): a tapered hole closing builds its blind cone; joined straight runs taper into one wall
+
+**PF3212.** A disc r 5 with a hole r 0.3, up 2 leaning 10 degrees out (SolidCraft's sign), closes the hole at `0.3 / tan 10` = 1.70: the offset's event is the hole's circle reaching radius 0 (`WallsMeet`, one segment), the section above is the disc alone, and the staged build goes on from there. It failed `Defect(Build(Pcurve(Winds)))` because of two faults in `scx_taper`'s joining of one wall's bands across stages (the outer cone is one whole circle in both stages, which no earlier staged case had):
+- `join_bands` dropped every edge used once each way by the joined faces, so each stage's own seam (used up and down by its one band) went with the rim between the bands; the joined cone had two circles and no seam. Only an edge between two different bands now goes.
+- `Writer::chain` could turn back down the seam it had just come up, closing a loop of seam and base alone. It now never turns back along the edge just taken while another use leaves the vertex (a choice among the uses at a vertex, not a retry).
+Truth (the SolidCraft test's closed form): the body is a valid solid, the frustum less the hole's cone, `pi ((5 + 2t)^3 - 125) / (3t) - pi 0.3^3 / (3t)`; scx builds it, Full-clean, four faces (start ring, outer cone, the hole's cone to its apex, a whole disc on top), to 1e-12. Built rather than refused because the body model holds the apex honestly (a cone face ending at a vertex with a collapsed edge, as the taper's own apex closings already are) and because it is what a user expects: the pin builds the same closing for a slot (the first half of the same SolidCraft test) and refuses it only for a hole ("the taper closes the profile"). Solidcore bug: `taper-closing-hole-refused` (to add to docs/12): the pin refuses a valid solid.
+Tests: `sc_b24_taper::a_tapered_hole_that_closes_builds_its_blind_cone` (was the ignored `..._or_is_refused_by_name`): the ring up (volume, faces, the apex vertex at 1.70, the top disc's area), the same down, and the hole in a 10 square.
+
+**PF3213.** `scx_taper::extrude_joined` and `extrude_footed_joined` take `joins` as `scx_make::extrude_joined` reads them. Each joined run of lines that carry on one another straight (`continues_straight`, the pin's bar, #1788) is drafted as the one line it is: `scx_make::straight_runs` (new, scx-make `straight_runs.rs`) merges such runs and keeps the way back to the segments as given, so `TaperFaces::walls` gives each segment its run's wall and a corner at a run's end names the run's last segment along the loop. Arcs, circles and free-form pieces keep their own walls, as the pin's taper keeps them (`kernel-solidcore` `smlib_tapered`: `merged_lines(continues_straight)` only; it joins no free-form pieces). At angle 0 the joins reach `scx_make::extrude_joined`. `extrude` and `extrude_footed` are the joined forms with no joins, so every existing caller builds as before. Difference from the pin, on purpose and as the straight extrusion does: the pin's taper merges straight-on lines always; scx merges where the caller joins them.
+A new refusal `TaperRefusal::Runs` names a merged profile that is not a region (not met by any case: the merged line is the run's chord, within the pin's straightness bar).
+Tests: `sc_b24_taper::collinear_profile_lines_taper_into_one_side_face_and_one_wall` (was ignored): the split 20 x 10 rectangle with its run joined has the whole side's faces and edges, one wall for both pieces, the next side's wall where the whole one has it, and its volume; given clockwise (the region turns the loop) the run is found by its given indices; not joined, the pieces keep two walls; footed, one foot and one slope for both pieces, the faces and volume of the whole side.
+
+Pin (SolidCraft kernel-solidcore at the pin, release probe, one call per process): ring refused "the taper closes the profile"; split 6 faces, volume 1066.8922086853681 (as whole); split with a foot of 1 from -1: 10 faces, 1248.3460926433586.
+
+Ledger: no keys (the pin's taper route is SolidCraft's `kernel-solidcore`, which the ledger does not list).
+Cost (release, debug-assertions off, instructions:u on one P-core, best of 5, op = case minus load-only; scx probe on main 43f481bb37 vs this branch, the pin's probe as above):
+- ring (PF3212): main fails Defect at 0.353M; branch builds at 2.079M; the pin refuses at 3.340M.
+- split, joined (PF3213): 0.504M (6 faces); not joined: 0.554M on main and branch (7 faces); the pin 87.55M.
+- whole 20 x 10 side, 5 degrees (an ordinary taper): 0.444M main, 0.447M branch (+0.7%, the joins check); the 20 square: 0.446M main, 0.446M branch. The pin's whole: 87.55M.
+
+Retries: none (the chain's choice among the uses leaving a vertex is a route, not a retry). Slow-downs: an ordinary taper +0.7% or less (above); `join_bands` keeps a face set per edge (staged builds only). Sampled: none. Pin-shape: none. Solidcore bugs: `taper-closing-hole-refused`.
 ## PF3745 as built (12-13, fillet-foot-1): the fits' feet through decision site FitFoot
 
 The fillet fits (`insert::corners_fit`, `faces_fit`, `reaching_fit`: the sizing behind a
