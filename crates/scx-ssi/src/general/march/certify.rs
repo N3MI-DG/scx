@@ -788,11 +788,21 @@ impl March<'_, '_> {
                 Some(([a.p, b.p], up(p.dist + round)))
             })
             .collect();
+        // A span proved against the walls is bound by its distance to both walls, not to
+        // their crossing (PF3776, ruling 12-13): inside the strip a point within the
+        // coincidence of both lies up to `tol / rate` from the crossing, so a branch with such
+        // a span claims only `ToSurfaces`, as `CurveBound::join` joins the two claims.
+        let bound = Length::from_mm(up(dist + round));
+        let curve = if walls.is_empty() {
+            CurveBound::ToIntersection(bound)
+        } else {
+            CurveBound::ToSurfaces(bound)
+        };
         let walls = (!walls.is_empty()).then(|| walls.into());
         Ok((
             vs,
             Certificate {
-                curve: CurveBound::ToIntersection(Length::from_mm(up(dist + round))),
+                curve,
                 on_surface: [
                     OnSurface::Within(Length::from_mm(up(oa + round))),
                     OnSurface::Within(Length::from_mm(up(ob + round))),
