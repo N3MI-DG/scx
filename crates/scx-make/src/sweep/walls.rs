@@ -1673,6 +1673,7 @@ fn wall(
             match (*s, arc2(s)) {
                 (Segment::Line { start: a, end: b }, _) => {
                     let ((ra, ha), (rb, hb)) = (rh(a), rh(b));
+                    let seg = s;
                     // The outward normal of the line in the profile's plane.
                     let out = place.dir((b.y - a.y, a.x - b.x));
                     if (ha - hb).abs() <= zone {
@@ -1698,6 +1699,19 @@ fn wall(
                     } else {
                         ((rb, hb), (ra, ha))
                     };
+                    // The cone's apex stands `slant` from the near rim, the circle of radius
+                    // `sr` about the axis. Within the check's least pole reach of it (two
+                    // zones: a use's budget and its edge's, each at least the zone, `scx_brep`
+                    // check `pole_check`) that rim's pcurve would run along the pole's line,
+                    // which the check cannot tell from a dog-leg (PF3373: a triangle's apex a
+                    // zone to 1.8 zones short of a lone bend's axis, its rim 1.1 x that from
+                    // the apex). The same cone is then written as the revolution of the line
+                    // (`revolved_rim`), whose generator keeps off the axis: no pole, its
+                    // pcurves written out (`Build::general_wall`).
+                    let slant = sr * fmath::hypot(1.0, (bh - sh) / (br - sr));
+                    if turning == Turning::No && sr > 0.0 && slant <= 2.0 * zone {
+                        return revolved_rim(place, (seg, form), at, foot, axis);
+                    }
                     let half_angle = fmath::atan((sr - br) / (s.sign() * (sh - bh)));
                     Ok(Surface::Cone(Cone::new(
                         axial(bh)?,
@@ -1719,9 +1733,19 @@ fn wall(
                     // horn torus; one crossing the axis by less than the zone stays on it.
                     // A wall `turns` snapped (`Snaps`) is the horn torus by that one decision
                     // (PF3539: not read again from `cr - r` here, which could straddle the
-                    // zone where the place's own distance did not).
+                    // zone where the place's own distance did not). Likewise an arc holding
+                    // its circle's point nearest the axis whose ends do not turn: the band
+                    // (`turns`, `touch`) read that point's distance, the profile's reach, and
+                    // left it outside, so its wall is the exact ring torus too (PF3373: a
+                    // circle exactly the zone short of a lone bend's axis, outside its open
+                    // band, read `cr - r` within the zone to rounding and took the horn torus,
+                    // its rims then a zone off it).
                     let snapped = matches!(turning, Turning::Snapped);
-                    let ring = matches!(turning, Turning::InPlace(_))
+                    let toward = place.coords(u * -1.0);
+                    let holds =
+                        g.sweep >= TAU || within(fmath::atan2(toward.1, toward.0), g.a0, g.sweep);
+                    let ring = (matches!(turning, Turning::InPlace(_))
+                        || (matches!(turning, Turning::No) && holds))
                         && keeps_off_axis(
                             cr - r,
                             (place.point(g.centre) - Point3::ORIGIN).length()
@@ -3807,15 +3831,16 @@ impl<'p, 'd> Build<'p, 'd> {
         // pcurves written out (a ruled wall's rail may run against its `v`)
         let seg = self.segment(l, i)?;
         let tilted_curve = self.plan.oblique && !matches!(seg, Segment::Line { .. });
-        // a spindle torus's arc on an arc piece: the revolution of its circle's form (PF1604)
-        let spindle = matches!(seg, Segment::Arc { .. })
-            && matches!(surface, Surface::Procedural(_))
+        // a revolution on an arc piece: a spindle torus's arc, the revolution of its
+        // circle's form (PF1604), or a cone whose apex is within the check's pole reach of
+        // its rim, the revolution of its line (PF3373)
+        let revolved = matches!(surface, Surface::Procedural(_))
             && matches!(self.plan.runs.get(p), Some(Run::Arc { .. }));
         if seg.is_general()
             || self.form(l, i).is_some()
             || tilted_curve
             || (self.oblique_arc(p) && matches!(surface, Surface::Procedural(_)))
-            || spindle
+            || revolved
         {
             return self.general_wall(p, l, i, surface, sides);
         }

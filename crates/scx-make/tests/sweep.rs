@@ -17,7 +17,7 @@
     clippy::float_cmp
 )]
 
-use core::f64::consts::{FRAC_PI_2, PI, TAU};
+use core::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::PlainCx;
 
@@ -4360,5 +4360,88 @@ fn a_bend_between_stretches_keeps_the_pins_band_past_the_axis() {
             scx_brep::op::Removal::Collapsed,
             &what,
         );
+    }
+}
+
+/// A lone arc of `theta` about `+y` through `(2, 0, 0)` sweeping `loops`, which lie wholly
+/// short of its axis (the line `x = 2` in the section): Full and testkit clean, nothing
+/// undecided, no record or warning, the volume Pappus's `theta x area x (2 - centroid x)`.
+fn assert_short_of_a_lone_bend(loops: &[Vec<Seg>], theta: f64, area: f64, cx: f64, what: &str) {
+    let made = sweep(
+        &region(loops),
+        &plain(),
+        &path(&lone_arc(2.0, theta)),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    );
+    let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+    assert_full(&m.body, what);
+    let bad = violations(&m.body.edit(), Tolerance::default());
+    assert!(bad.is_empty(), "{what}: {bad:?}");
+    assert!(
+        m.body.removed().is_empty(),
+        "{what}: {:?}",
+        m.body.removed()
+    );
+    assert!(
+        m.faces.warnings.is_empty(),
+        "{what}: {:?}",
+        m.faces.warnings
+    );
+    let mass = measure_to(&m.body, 1e-13).unwrap();
+    let truth = theta * area * (2.0 - cx);
+    let off = (mass.volume - truth).abs();
+    assert!(
+        off <= mass.error.volume + 1e-13 * truth,
+        "{what}: volume {} vs {truth} (off {off:e}, measured to {:e})",
+        mass.volume,
+        mass.error.volume
+    );
+}
+
+/// PF3373: a triangle's or kite's apex short of a lone bend's axis by the zone up to past
+/// it, `e` from the zone to 1.5 zones (outside the lone bend's open band, so it sweeps
+/// exactly). The apex's two lines sweep cones whose apexes stand `1.12 e` (triangle) or
+/// `1.41 e` (kite) from the apex's rail, within the check's least pole reach (two zones):
+/// written as cones, each rail's pcurve ran along the pole's line and the finish refused
+/// `Defect(Finish(DogLeg))`. Now those walls are the revolutions of their lines: exact,
+/// Full and testkit clean. The pin builds every one of these but the triangle at the zone
+/// exactly (`SMLib's result is not a closed solid`).
+#[test]
+fn a_cone_wall_whose_apex_is_within_the_pole_reach_of_its_rail_builds_exactly() {
+    let zone = doc().resolution().zone().mm();
+    for theta in [FRAC_PI_2, 3.0 * FRAC_PI_2] {
+        for k in [1.0, 1.001, 1.01, 1.1, 1.2, 1.4, 1.5] {
+            let a = 2.0 - k * zone;
+            let tri = polygon(&[[a - 6.0, -3.0], [a, 0.0], [a - 6.0, 3.0]]);
+            let what = format!("triangle, turn {theta}, {k} zones short");
+            assert_short_of_a_lone_bend(&[tri], theta, 18.0, a - 4.0, &what);
+            let kite = polygon(&[[a - 6.0, 0.0], [a - 3.0, -3.0], [a, 0.0], [a - 3.0, 3.0]]);
+            let what = format!("kite, turn {theta}, {k} zones short");
+            assert_short_of_a_lone_bend(&[kite], theta, 18.0, a - 3.0, &what);
+        }
+    }
+}
+
+/// PF3373: a circle exactly the zone short of a lone bend's axis, its band's open edge: no
+/// vertex turns there, so its wall is the exact ring torus. Before, the wall read its
+/// circle's distance from the axis within the zone to rounding and took the horn torus,
+/// which stands a zone off the circle, and the pcurve writer refused
+/// `Defect(Pcurve(NeedsFit))` (the pin builds it, 133.24010354690438 at a quarter turn).
+#[test]
+fn a_circle_the_zone_short_of_a_lone_bends_axis_sweeps_its_ring_torus() {
+    let zone = doc().resolution().zone().mm();
+    for theta in [FRAC_PI_2, 3.0 * FRAC_PI_4, 3.0 * FRAC_PI_2] {
+        for k in [1.0, 1.001, 1.01] {
+            let c = 2.0 - k * zone - 3.0;
+            let what = format!("circle, turn {theta}, {k} zones short");
+            assert_short_of_a_lone_bend(
+                &[vec![circle([c, 0.0], 3.0, true)]],
+                theta,
+                9.0 * PI,
+                c,
+                &what,
+            );
+        }
     }
 }
