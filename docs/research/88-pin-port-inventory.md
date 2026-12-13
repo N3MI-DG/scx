@@ -101188,3 +101188,76 @@ refused cases in the table. sampled: none. pin-shape: none. solidcore bugs: `cro
 - Test: `tilted_bore::a_tilted_bore_over_a_stepped_hole_whose_crescent_is_thinner_at_the_floor_is_refused` (4 plates x 2 tilts, `ThinnerThanResolution`; fails on the first fix-round-less branch with `NonManifold`). None removed.
 - Cost (instructions:u, op only, best of 3, one core, debug test profile; main guard vs branch, same build): stepped tilted refused, main -> branch: step1.4 8e-6 185.456M -> 185.477M (+21k), 1.5e-5 308.180M -> 308.201M (+21k); step1.49 260.638M -> 260.662M (+24k), 360.325M -> 360.343M (+18k); step +3e-6 193.037M -> 193.058M (+21k), 332.862M -> 332.884M (+22k); step -3e-6 350.911M -> 350.932M (+21k), 280.555M -> 280.576M (+21k): all under 0.013% (the reading of one rim edge before its gap is skipped; asking the gap first cost +0.06-0.12%). Rod plain SEAMS[0] dx -1e-9 vs the first PF3546 tip: rt 8.6520G -> 8.6534G (+1.4M, +0.017%), tr 9.6294G -> 9.6357G (+6.3M, +0.065%), from `wall_ends` per rim edge asked. Pin (release probe, earlier figures): rt 6.15G, tr 3.50G; scx's rod cost relative to the pin is main's and unchanged here.
 - retries: none (the `unwrap_or(false)` on `wall_ends` is "not proved, refused", no second attempt). slow-downs: the rod figures above; refused cases +18k to +24k. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3545 as built (12-06, arc-join-1 and arc-join-2): a section's open end at a crossing read as the corner ends at the corner
+
+Follows "PF3455 as built (12-06, rod-seam-2)". Traced first (the turned frame `(0.3,-0.5,0.8)`, SEAMS[0],
+dx `-1e-10`): the plain frame answers thread wall x rod wall by the along reading (`rim_curves::rim_stretch`,
+sampled, `BoundaryCurve`), whose shared rim circle is a stretch with nodes at both rim touches. The turned
+frame's sides do not read as a stretch with a touch, so the certified march answers (`intersect_here`, 8
+branches): the long section ends across the thread wall's kept seam at `M` (uv `(5.95e-6, 0)`), and the rest
+are short certified arcs along the shared rim (`u = 0` on the wall, the rod's end on the cylinder) on both sides
+of the seam and near the far rim touch. Stage 4 already drops every rim arc as lying (`Along` on the rim
+edge). Two places then failed, both in `sections`:
+
+- The long piece's open end at `M`. `M` is the seam helix's crossing with the rod wall, which stage 2 reads as
+  the corner vertex's touch (PF3279, `points::face_touch_of_vertex`), so no merged point is there; `edge_end`
+  made a fresh point on the seam and the piece `M -> corner` (`1.8e-5` long, across the seam) was kept as a
+  section too, a sliver the classification read two ways (`Seeds` on the wall, refused `Nurbs AfterFoot`).
+  Now an open end within the reach of a crossing read as a vertex's touch, on an edge of its own face and with
+  the touch's face the other face of the pair, ends at that vertex's merged point (`faceface::corner_of`),
+  the distance recorded as the point's spread (as `spread_end`'s tangent ends record it). A piece from that
+  vertex back to it is the sliver between the seam and the section, which the touch's `Collapsed` record
+  already bounds, and is dropped. Decided by stage 2's proof of the seam piece, no length.
+- The far rim touch. The march passes it `2.33e-5` off along the rim and turns onto the section `5.6e-6` past
+  the cut there: a turn sharper than test 14 (`CurveShape Radius` at `0.0022`). `faceface::turn_cut` (after
+  `hook_cut`, on every kept B-spline piece ending at a merged point): where the curve's end stands off the point
+  past the point's reach and within its hold (the capture distance, or the point's reach and gap where wider)
+  and a turn sharper than test 14 lies within the hold, the piece ends past it where the rest passes test 14 by
+  its own check (`scx_curve::turn_near_end_cut`, `sharp_end_cut`'s scan without the end-radius condition, read
+  only within the hold), and the tail's certified ball (far side from the point) is the point's spread. A tail
+  past the hold is kept, and the check reads it as before. A check that cannot read the rest past a turn it met
+  refuses `TouchSpread`, as `hook_cut` does (arc-join-1's WIP left the piece as it was there, a swallowed error).
+- The reach condition (arc-join-2). arc-join-1's WIP read every end within the hold, the ends at the point too,
+  and broke `tangent_node::tangent_cylinders_unite_at_the_pins_named_seams` (seams 0 90) and
+  `tangent_cylinders_unite_at_every_seam` (`Defect(Trace)`): the sections there end `4e-15` from the seam
+  crossings' points (two tangent, two not), the hold is the capture distance `1e-2`, and the radius scan over the
+  few ulps of parameter at each end read a "turn" that is no shape of the section; the cuts (tails `3.9e-13`)
+  broke the trace. An end within the point's reach is at the point (the march met the node; nothing lies off it
+  to cut), so only an end held past the reach is read. The rod's far end stands `2.33e-5` off (reach `1e-5`), so
+  it is still cut. The condition is the point's own reach, the one `hook_cut` reads; no new threshold.
+
+Rod matrix (both frames, SEAMS 0/1, dx `-1e-9`, `-1e-10`, `-1e-11`, 4 ops; 48 rows), main d7e75f7723 and
+again ada2e8f73e (after the rebase) vs branch: 44 identical (answers and volumes to the printed digits), 4 refused -> Full clean at the moved volume
+(turned SEAMS[0] dx `-1e-10` u-t, u-r, rt, tr), each with the corner's `Collapsed` record. 0 built -> refused,
+0 clean -> unclean. On d7e75f7723, scx-boolean's test program (1222 tests, `tangent_node` included) passes and
+`t_rig` (`rig_corpus_progress`, 1027 cases) passes against `rig_count.txt` in 116 s; on ada2e8f73e
+(after main's stage-4 dip classifier, PF3435/PF3511; these spreads carry no lens) scx-boolean (1232 tests) and
+`t_rig` pass again (122 s).
+
+Tests: `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record` now requires all
+four answers to build Full clean at the moved volume with the corner's `Collapsed` record (main fails it,
+`Nurbs AfterFoot`); `scx_curve::sharp_ends::tests::a_turn_near_an_end_is_cut_past` (a cubic turning a few
+ten-thousandths from its start: `sharp_end_cut` leaves it, `turn_near_end_cut` cuts past the turn and the rest
+passes, nothing is cut where the scan may not reach the turn, nor at the far end). The reach condition is guarded
+by `tangent_node`'s two seam tests, which fail without it. Removed: none. No pin function is mapped (stage-4
+assembly is scx's), so no ledger keys move.
+
+Cost (instructions:u, op alone = the op run minus a load-only run, best of 3, one pinned core, one server, scx
+test profile with debug assertions on, union thread first unless named; main d7e75f7723):
+- plain SEAMS[0] dx `-1e-10` u-t: main 7,812,078,850, branch 7,813,026,606 (+0.012%).
+- turned dx `-1e-11` u-t: main 16,718,978,572, branch 16,719,719,252 (+0.004%).
+- turned dx `-1e-10` (main refuses, branch builds): u-t 6,103,896,758 -> 5,801,127,984; u-r 5,598,213,681 ->
+  5,633,357,454; rt 5,598,582,996 -> 5,799,318,063; tr 6,103,934,956 -> 5,642,312,913.
+- `tangent_node::tangent_cylinders_unite_at_the_pins_named_seams` (whole test, 7 unions with their checks):
+  main 3,388,634,725, branch 3,388,925,792 (+0.009%).
+- The pin (release probe, its volume included, plain frame; it has no turned-frame probe): dx `-1e-10`
+  5,216,816,647 (rod-seam-2's figure); the turned builds are 1.08-1.11x that in scx's test profile (debug
+  assertions on, which inflate scx; no release figure taken).
+
+retries: none (turn_cut's error arm is now a refusal, not a swallowed error). slow-downs: per kept B-spline piece
+end at a merged point one curve point; where the end stands off the point past its reach, one trim and the
+radius scan within the hold, and the shape check of the rest only where a turn is met (`// perf:` at `turn_cut`
+and `corner_of`); measured +0.004% to +0.012% on the built rows above. sampled: none (the march's branches are
+certified; the plain frame's along reading keeps `BoundaryCurve` as before). pin-shape: none. solidcore bugs:
+none. The frame-dependence at the root (scx-ssi reads the rim stretch in the plain frame only) is PF3612.
