@@ -597,9 +597,10 @@ fn a_thin_rod_s_shell_room_builds_wherever_the_rod_stands() {
 /// never a silent drop or a `ClosesBand` refusal, wherever the rod stands; just past the zone
 /// the cavity builds, exact, for these rods with ends square to the axis (1.05 and 1.5 zones at
 /// every place here; a slanted end is not Full clean there, row PF3333). From half a zone to
-/// one (0.51, 0.75, 0.95, 0.99) the cavity stays but is not built: the wall is refused naming
-/// the room, never dropped silently. At exactly half a zone the float of `r - w` decides, as
-/// any bound does. Closed (no face open) the cavity is gone
+/// one, by fortieths of a zone (row PF3398), the cavity stays and is built in closed form,
+/// exact, open or closed, where it was refused naming the room (and dropped silently, refused
+/// `NoSolid` or `ClosesBand` before that). At exactly half a zone the float of `r - w`
+/// decides, as any bound does. Closed (no face open) the cavity is gone
 /// the same way: the rod comes back whole with one `CavityGone` warning naming its wall, not
 /// a `WallTooThin` refusal. A rod cut by a slanted plane, open there, is gone the same way.
 #[test]
@@ -624,12 +625,17 @@ fn a_thin_rod_s_cavity_within_the_resolution_is_gone_with_a_warning() {
             .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
             .unwrap()
             .id();
-        for k in [0.0, 0.25, 0.49, 0.5, 0.51, 0.75, 0.95, 0.99] {
+        for k in [0.0, 0.25, 0.49].into_iter().chain(fortieths()) {
             let w = r - k * zone;
             if 2.0 * (r - w) >= zone {
                 for open in [vec![top], vec![]] {
                     let case = format!("r {r} at {o:?}, cavity {k} zone, open {}", open.len());
-                    unbuilt(&case, &rod, &open, w, Join::Extend, side);
+                    let len = if open.is_empty() {
+                        10.0 - 2.0 * w
+                    } else {
+                        10.0 - w
+                    };
+                    band(&case, &rod, &open, w, Join::Extend, len);
                 }
                 continue;
             }
@@ -691,8 +697,9 @@ fn a_thin_rod_s_cavity_within_the_resolution_is_gone_with_a_warning() {
 /// closed. The cavity is gone
 /// as for a square end: the rod whole, the top named `ShellCavityGone` (open) or the wall
 /// named `CavityGone` (closed), Full clean. Past the zone the slanted cavity is left to row
-/// PF3333 (its body is not Full clean at 1.05 to 1.5 zones); from half a zone to one (0.5,
-/// 0.95) the wall is refused naming the room.
+/// PF3333 (its body is not Full clean at 1.05 to 1.5 zones); from half a zone to one, by
+/// fortieths, the cavity is built in closed form (row PF3398), its rim on the slanted top an
+/// ellipse, where the wall was refused naming the room.
 #[test]
 fn a_slanted_rod_s_cavity_within_the_resolution_is_gone_with_a_warning() {
     let rod = cut(
@@ -709,10 +716,13 @@ fn a_slanted_rod_s_cavity_within_the_resolution_is_gone_with_a_warning() {
         .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
         .unwrap()
         .id();
-    for k in [0.5, 0.95] {
-        for open in [vec![top], vec![]] {
+    for k in fortieths() {
+        let w = 1.0 - k * zone;
+        // along the axis from the bottom moved up `w` to the top (z = 5) or the top moved down
+        // `w` (`z = 5 - w`, at 5 / 0.8 along the axis)
+        for (open, len) in [(vec![top], 6.25 - w), (vec![], (5.0 - w) / 0.8 - w)] {
             let case = format!("slanted, cavity {k} zone, open {}", open.len());
-            unbuilt(&case, &rod, &open, 1.0 - k * zone, Join::Extend, side);
+            band(&case, &rod, &open, w, Join::Extend, len);
         }
     }
     for k in [0.0, 0.49] {
@@ -749,7 +759,9 @@ fn a_slanted_rod_s_cavity_within_the_resolution_is_gone_with_a_warning() {
 /// under the zone (0, 0.25 and 0.49 zones from the axis) is gone the same way as with sharp walls (the rounded cavity, the
 /// rod's erosion, lies inside the sharp one beside a square open end), open at its top or
 /// closed, wherever the rod stands; it refused `ClosesBand` or `TopologyChanges` before. From
-/// half a zone to one (0.51 to 0.99) the wall is refused naming the room, as with sharp walls.
+/// half a zone to one, by fortieths, the cavity is built in closed form as with sharp walls
+/// (row PF3398: beside square ends the rounded cavity is the sharp one), where it was refused
+/// naming the room (and `TopologyChanges` before that).
 #[test]
 fn a_rounded_wall_s_cavity_within_the_resolution_is_gone_with_a_warning() {
     let cases = [
@@ -770,7 +782,7 @@ fn a_rounded_wall_s_cavity_within_the_resolution_is_gone_with_a_warning() {
             .find(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
             .unwrap()
             .id();
-        for k in [0.0, 0.25, 0.49, 0.5, 0.51, 0.75, 0.95, 0.99] {
+        for k in [0.0, 0.25, 0.49].into_iter().chain(fortieths()) {
             let w = r - k * zone;
             if 2.0 * (r - w) >= zone {
                 for open in [vec![top], vec![]] {
@@ -778,7 +790,12 @@ fn a_rounded_wall_s_cavity_within_the_resolution_is_gone_with_a_warning() {
                         "r {r} at {o:?}, round, cavity {k} zone, open {}",
                         open.len()
                     );
-                    unbuilt(&case, &rod, &open, w, Join::Round, side);
+                    let len = if open.is_empty() {
+                        10.0 - 2.0 * w
+                    } else {
+                        10.0 - w
+                    };
+                    band(&case, &rod, &open, w, Join::Round, len);
                 }
                 continue;
             }
@@ -814,36 +831,54 @@ fn a_rounded_wall_s_cavity_within_the_resolution_is_gone_with_a_warning() {
     }
 }
 
-/// A rod's wall `w` leaving a cavity from half a zone to one zone from the axis: the cavity stays
-/// (its diameter at least the zone) but is not built, so the wall is refused naming the rod's
-/// wall and its room, the radius less two zones (`room`).
-fn unbuilt(
-    case: &str,
-    rod: &scx_brep::Brep,
-    open: &[scx_brep::FaceId],
-    w: f64,
-    join: Join,
-    side: scx_brep::FaceId,
-) {
+/// Half a zone to one zone of cavity radius by fortieths of a zone: the band row PF3398 builds.
+fn fortieths() -> impl Iterator<Item = f64> {
+    (20..=40).map(|i| f64::from(i) / 40.0)
+}
+
+/// A rod's wall `w` leaving a cavity from half a zone to one zone from the axis, `len` long
+/// along it: the cavity stays (its diameter at least the zone) and is built (row PF3398), with
+/// no warning, its volume the rod's less `pi (r - w)^2 len`, Full clean; where the cavity's
+/// diameter is the zone to rounding the check may leave a rim's length against the zone
+/// undecided (seen at half a zone of radius 1000 mm off), finding nothing.
+fn band(case: &str, rod: &scx_brep::Brep, open: &[scx_brep::FaceId], w: f64, join: Join, len: f64) {
     let r = rod
-        .face(side)
-        .and_then(|f| match f.surface() {
+        .faces()
+        .find_map(|f| match f.surface() {
             scx_surface::Surface::Cylinder(c) => Some(c.radius().mm()),
             _ => None,
         })
         .unwrap();
     let zone = rod.resolution().zone().mm();
-    match with_cx(|cx| shell(rod, open, mm(-w), join, cx)) {
-        Err(OffsetError::WallTooThin { face, room, asked }) => {
-            assert_eq!(face, Some(side), "{case}");
-            assert_eq!(room.mm(), r - 2.0 * zone, "{case}");
-            assert_eq!(asked.mm(), w, "{case}");
-        }
-        other => panic!(
-            "{case}: {:?}",
-            other.map(|d| (vol(&d.body), d.report.warnings))
-        ),
-    }
+    let done = with_cx(|cx| shell(rod, open, mm(-w), join, cx))
+        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+    assert!(
+        done.report.warnings.is_empty(),
+        "{case}: {:?}",
+        done.report.warnings
+    );
+    let c = r - w;
+    let want = vol(rod) - PI * c * c * len;
+    let got = vol(&done.body);
+    assert!(got < vol(rod), "{case}: the cavity is there");
+    assert!(rel(got, want) < 1e-12, "{case}: {got} vs {want}");
+    // the rims the zone across to rounding: nothing found, their length against the zone
+    // perhaps undecided (the knife edge of the measure, as the slab's at the zone)
+    let report = with_cx(|cx| scx_check::check(&done.body, cx, scx_check::Scope::Full).unwrap());
+    let knife = 2.0 * c < 1.01 * zone;
+    assert!(
+        report.list.is_empty()
+            && report.class == scx_check::Class::Solid
+            && report.undecided.iter().all(|u| knife
+                && matches!(
+                    u,
+                    scx_check::Undecided::DegenerateEdge {
+                        why: scx_check::Why::Enclosure,
+                        ..
+                    }
+                )),
+        "{case}: {report:?}"
+    );
 }
 
 /// SolidCraft `kernel-solidcore/src/modify_history_tests.rs::a_shell_wall_named_under_a_radius_limit_builds_when_used`
