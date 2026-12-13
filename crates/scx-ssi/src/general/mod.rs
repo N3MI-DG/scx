@@ -258,6 +258,27 @@ pub fn intersect_within(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
+    within_by(
+        [a, b],
+        [ae, be],
+        acc,
+        (res, within),
+        Rule::CERTIFIED,
+        budget,
+        stop,
+    )
+}
+
+/// [`intersect_within`] with the march's `rule`.
+fn within_by(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    (res, within): (Resolution, Length),
+    rule: Rule,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
     moved(
         a,
         ae,
@@ -271,11 +292,48 @@ pub fn intersect_within(
         false,
         true,
         None,
-        Rule::CERTIFIED,
+        rule,
         budget,
         stop,
     )
     .map(|(t, _)| t)
+}
+
+/// [`intersect_within`] under the caller's `proofs`: the decision site
+/// [`DecisionSite::MarchCert`] at a blend's rib cut (row PF3784; the Boolean's fork is
+/// [`intersect_crossing_under`], PF3302). Under [`Proofs::Sample`] the march takes each span by
+/// the pin's span test instead of its proof (the march's `Rule`; the pin cuts a round by its end
+/// face with the same marcher, `SurfaceIntersector::trace_curve`, which proves no span), and the
+/// answer comes back marked: the caller records `Basis::Decided` owing [`Owed::MarchCert`] on
+/// what it builds from it. Under [`Proofs::Prove`] and [`Proofs::Defer`] it is
+/// [`intersect_within`]'s answer, unmarked, bit for bit.
+///
+/// # Errors
+///
+/// As [`intersect_within`], the sampled arm's marked as its ([`Refusal::sampled`]).
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_within_under(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    within: Length,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Decision<Traced>, Refusal> {
+    let ask = |rule: Rule, budget: &mut Budget| {
+        within_by([a, b], [ae, be], acc, (res, within), rule, budget, stop).map_err(Refusal::from)
+    };
+    proofs.fork_decision(
+        DecisionSite::MarchCert,
+        budget,
+        (),
+        |budget, ()| ask(Rule::CERTIFIED, budget),
+        |budget, lic, ()| sampled::march_spans(lic, |rule| ask(rule, budget)),
+    )
 }
 
 /// Whether [`intersect`] answers the pair `a`, `b` in closed form wherever its general
