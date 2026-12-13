@@ -71,3 +71,34 @@ fn a_line_and_a_single_parameter() {
     assert!(!l.stays_within(0.5, 0.5, VERTEX, 0.4));
     assert!(!l.stays_within(0.0, f64::NAN, VERTEX, 1.0));
 }
+
+/// [`Curve::farthest_from_segment`] (`PF3671`): the largest distance of a piece from a
+/// segment, read on its hull. A line's is its ends'; a zigzag's at least its odd points'
+/// and within the rounding of them; a piece past the segment's end counts how far past.
+#[test]
+fn the_farthest_from_a_segment_is_read_on_the_hull() {
+    let (p, q) = (
+        Point3::new(VERTEX.x, VERTEX.y, VERTEX.z - 1.0),
+        Point3::new(VERTEX.x, VERTEX.y, VERTEX.z + 1.0),
+    );
+    // A line beside the segment, 3e-5 off at one end and 1e-5 at the other.
+    let line = Curve::Line(
+        Line::through(
+            Point3::new(VERTEX.x + 3e-5, VERTEX.y, VERTEX.z - 1.0),
+            Point3::new(VERTEX.x + 1e-5, VERTEX.y, VERTEX.z + 1.0),
+        )
+        .unwrap(),
+    );
+    let d = line.farthest_from_segment(0.0, 1.0, p, q).unwrap();
+    assert!((3e-5..3e-5 + 1e-12).contains(&d), "{d}");
+    // The zigzag (along y, at the segment's middle): its odd points stand `bump` off.
+    let bump = 100.0 * TOL;
+    let d = zigzag(bump).farthest_from_segment(0.0, 1.0, p, q).unwrap();
+    assert!((bump..bump + 1e-12).contains(&d), "{d}");
+    // Past the segment's end by 0.5 along it.
+    let past = Curve::Line(
+        Line::through(VERTEX, Point3::new(VERTEX.x, VERTEX.y, VERTEX.z + 1.5)).unwrap(),
+    );
+    let d = past.farthest_from_segment(0.0, 1.0, p, q).unwrap();
+    assert!((0.5..0.5 + 1e-12).contains(&d), "{d}");
+}
