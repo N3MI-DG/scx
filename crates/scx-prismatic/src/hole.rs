@@ -38,8 +38,13 @@
 //!   (a tilted or curved face with a narrower hole already drilled through it about the
 //!   axis), the datum sits on that face but for the narrower hole: a lump with a piece of
 //!   that face (the same surface, material on the same side) is the face's own rise about the
-//!   axis, the entry (PF3234). A wall beside the hole has no piece of the face the datum sits
-//!   on, so it stays kept;
+//!   axis, the entry (PF3234). So does a face whose surface holds the origin where the
+//!   narrower hole's opening is a notch across that face's edge or seam rather than an
+//!   opening inside it (a crease through the origin, a bore's seam on the axis): the face
+//!   meets that hole's rim, an edge it shares with a cylinder or cone about a line through
+//!   the origin (PF3800). A seam is not geometry, and a hole drilled first does not change
+//!   the result. A wall beside the hole has no piece of the face the datum sits on, so it
+//!   stays kept;
 //! - every other lump is not the hole's (a plate across a gap, a body floating over the
 //!   entry face, a wall beside the hole standing on that face). It is kept.
 //!
@@ -99,7 +104,7 @@ use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_record::{ReadError, Record, Sink, Source, WriteError, tags};
 use scx_surface::{Surface, same_surface};
@@ -896,7 +901,9 @@ fn underside(
 ///   `radius` about the axis), so the face reaches the first wall all round;
 /// - a lump with a piece of a face of `body` whose surface holds the origin in one of its
 ///   openings, the axis going into the material there (PF3234: the entry face's own rise
-///   about a pilot drilled through a tilted or curved face).
+///   about a pilot drilled through a tilted or curved face), or with the pilot's opening a
+///   notch across the face's edge or seam: the face meets the pilot's rim ([`on_rim`],
+///   PF3800).
 ///
 /// Empty where the origin is in or on `body`.
 fn enclosing(
@@ -923,19 +930,26 @@ fn enclosing(
     let base = n.dot(o.to_vec());
     let tol = Length::from_mm(zone);
     // The faces the datum sits on but for a narrower hole (PF3234): faces of `body` whose
-    // surface holds the origin, in one of their openings, with the axis going into the
+    // surface holds the origin, in one of their openings or on the rim of a notch the
+    // narrower hole cuts across their edge or seam (PF3800), with the axis going into the
     // material there (`enters` on a face).
-    // perf: one outline read per body face, and per met face a surface compare against each
-    // face found, only on the enclosing path (PF3234; +0.18% / +0.31% on its tests).
+    // perf: an adjacency read per body face (PF3800) and an outline read per body face not on
+    // the rim, and per met face a surface compare against each face found, only on the
+    // enclosing path (PF3234; +0.18% / +0.31% on its tests).
     let flat = zone / radius;
     let mut on = Vec::new();
     for face in body.faces() {
-        if point_within_face_outline(body, face.id(), o, tol, &mut budget, cx.stop)
-            .map_err(query)?
-            .is_none()
+        // The pilot's opening inside the face's outline, or a notch across the face's edge or
+        // seam with the face on the pilot's rim (PF3800). The rim is read first: topology and
+        // the neighbours' surface axes, no geometry query.
+        if !on_rim(body, face, o, zone)
+            && point_within_face_outline(body, face.id(), o, tol, &mut budget, cx.stop)
+                .map_err(query)?
+                .is_none()
         {
             continue;
         }
+        // `None` where the face's surface does not hold the origin.
         let Some(m) = face_normal_at(body, face.id(), o, &mut budget, cx.stop).map_err(query)?
         else {
             continue;
@@ -1033,6 +1047,32 @@ fn rises_from(
         }
     }
     Ok(false)
+}
+
+/// Whether `face` of `body` meets the rim of a narrower hole drilled about a line through `o`
+/// (PF3800): it shares an edge with another face whose surface is a cylinder or a cone about
+/// an axis passing within `zone` of `o`, the wall of that hole (any axis line through `o`, in
+/// any direction: a groove across the hole's axis counts as much as the pilot's own wall). Where that hole's opening
+/// cuts across the face's edge or seam (a crease through `o`, a bore's seam at `o`), the face
+/// holds no opening round `o` of its own, yet the datum sits on it but for that hole. Exact:
+/// the faces' adjacency and the walls' stored axes. A face round the origin with no such
+/// wall (a wall beside the hole, a face across a slot) does not meet it.
+fn on_rim(body: &Brep, face: Face<'_>, o: Point3, zone: f64) -> bool {
+    let about_o = |s: &Surface| {
+        let f = match s {
+            Surface::Cylinder(c) => c.frame(),
+            Surface::Cone(c) => c.frame(),
+            _ => return false,
+        };
+        let d = o.to_vec() - f.origin().to_vec();
+        let z = f.z().as_vec();
+        (d - z * d.dot(z)).length() <= zone
+    };
+    face.uses().any(|u| {
+        u.edge().fins().any(|fin| {
+            fin.face != face.id() && body.face(fin.face).is_some_and(|g| about_o(g.surface()))
+        })
+    })
 }
 
 /// Whether `face`'s outer loop is the column's cap: every edge of it a circle of the first
