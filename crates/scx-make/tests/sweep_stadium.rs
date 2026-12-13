@@ -32,9 +32,11 @@ const R: f64 = 3.0;
 const D: f64 = 2.0;
 /// The stretches' length.
 const L: f64 = 10.0;
-/// The sweep harness's truth for the stadium (a numeric integral; the pin builds
-/// 866.7507849000611).
-const STADIUM: f64 = 866.750_774;
+/// The stadium's volume in closed form, `(2A - lens) L + 2 pi (A D - M)`: the two stretches'
+/// cylinder union and two Pappus ends, each end's disc part past its axis turning inside the
+/// cylinder (edge-review-1; the pin builds 866.7507849000611, the sweep harness's numeric
+/// integral is 866.750774).
+const STADIUM: f64 = 866.750_784_900_061;
 
 fn p3(x: f64, z: f64) -> Point3 {
     Point3::new(x, 0.0, z)
@@ -227,7 +229,7 @@ fn a_full_disc_round_a_tight_stadium_sweeps_from_every_start() {
     for (name, pieces) in starts() {
         let v = clean_volume(&swept(&pieces, doc), doc);
         assert!(
-            (v - STADIUM).abs() <= 1e-6 * STADIUM,
+            (v - STADIUM).abs() <= 1e-9 * STADIUM,
             "{name}: volume {v} want {STADIUM}"
         );
     }

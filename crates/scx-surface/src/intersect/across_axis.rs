@@ -42,24 +42,29 @@
 //! the curve runs along the turned generator over that arc: an overlap over each copy of the
 //! arc a whole turn apart that `ce` reaches, cut to `ce`, in a half the face turns through,
 //! else its ends on the axis as touches. The meetings would leave such an overlap's proof
-//! owed; this one is closed form.
+//! owed; this one is closed form. The gaps bound the two circles apart; at the arc's far end
+//! the arc's angle measured on the curve's circle adds up to about one more centre gap, so
+//! the bound is not strict there (edge-review-1: within the tolerance in every probe).
 //!
 //! **Where it is taken.** Decided up front from the definitions: a revolution with a NURBS
 //! (or conic) generator in one half-plane with positive weights and a pole, and a NURBS
 //! curve with positive weights whose control points lie in a plane through the axis to the
 //! rounding, on both sides of the axis (so it passes the axis, where the surface's net
 //! collapses to its pole and its patch search cannot decide the band), or a circle in such a
-//! plane centred off the axis, placed by its NURBS form over the whole turn (PF3573: its arc
-//! on the turned generator is tangent to the surface all along, which the net cannot decide;
-//! a circle centred on the axis is `meridian`'s). Any other pair takes the surface's net as
-//! before.
+//! plane centred off the axis, placed by its NURBS form over the whole turn, where the whole
+//! generator turned into the circle's half is proved an arc of it within the resolution, as
+//! above (PF3573: that arc is tangent to the surface all along, which the net cannot decide;
+//! a circle centred on the axis is `meridian`'s). Any other circle takes the net as before:
+//! the meetings would read one lying within the tolerance of the wall along a stretch, but
+//! not on its generator's circle, as two crossings where the net reads the stretches
+//! (edge-review-1). Any other pair takes the surface's net as before.
 
 use core::f64::consts::TAU;
 use std::sync::Arc;
 
-use scx_curve::Curve;
 use scx_curve::CurveError;
 use scx_curve::Meeting;
+use scx_curve::{Circle, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -100,9 +105,22 @@ fn positive(weights: Option<&[f64]>) -> bool {
     weights.is_none_or(|w| w.iter().all(|&x| x > 0.0))
 }
 
+/// `turned` over `ve` proved an arc ([`Curve::as_arc_within`]) of the circle `k` within `tol`:
+/// the proof's bound, the circles' centres, radii and planes' tilt over the radius, all
+/// counted in `tol` (module docs: not strict at the arc's far end). The arc's circle and its
+/// angle; `None` where it is not so proved.
+fn arc_on(k: &Circle, turned: &Curve, ve: Extent1d, tol: f64) -> Option<(Circle, Extent1d)> {
+    let (arc, range, within) = turned.as_arc_within(ve, tol)?;
+    let (f, g) = (k.frame(), arc.frame());
+    let (r, rg) = (k.radius().mm(), arc.radius().mm());
+    let tilt = f.z().as_vec().cross(g.z().as_vec()).length();
+    let apart = within + (f.origin() - g.origin()).length() + (r - rg).abs() + r * tilt;
+    (apart <= tol).then_some((arc, range))
+}
+
 impl<'a> AcrossAxis<'a> {
-    /// The pair when `c` and the procedural surface `q` take this route (module docs).
-    pub(super) fn of(c: &'a Curve, q: &'a Procedural) -> Option<Self> {
+    /// The pair when `c` and the procedural surface `q` take this route at `res` (module docs).
+    pub(super) fn of(c: &'a Curve, q: &'a Procedural, res: Resolution) -> Option<Self> {
         let Definition::Revolution(revolution) = q.definition() else {
             return None;
         };
@@ -151,8 +169,21 @@ impl<'a> AcrossAxis<'a> {
         let beyond = cp.iter().any(|&p| radial(p - o, a).dot(e) < -slack);
         let taken = match c {
             // A circle centred on the axis is a meridian: the generator against its sphere
-            // decides it (`meridian`), a touch at a tip included.
-            Curve::Circle(k) => radial(k.frame().origin() - o, a).length() > slack,
+            // decides it (`meridian`), a touch at a tip included. One off it is taken only
+            // where the generator turned into its half (`e`, the side of its centre) is
+            // proved an arc of it; any other circle keeps the net (module docs).
+            Curve::Circle(k) => {
+                radial(k.frame().origin() - o, a).length() > slack && {
+                    let turned = revolution.turned_curve(&generator, revolution.turn_to(g, e))?;
+                    arc_on(
+                        k,
+                        &Curve::Nurbs(Arc::new(turned)),
+                        revolution.range(),
+                        res.zone().mm(),
+                    )
+                    .is_some()
+                }
+            }
             _ => beyond,
         };
         if !taken {
@@ -189,7 +220,7 @@ impl<'a> AcrossAxis<'a> {
         let undecided = SurfaceError::Undecided { t: ce.mid() };
         let ue = se.x_interval();
         let mut hits: Vec<CurveSurfaceHit> = Vec::new();
-        for e in [self.e, -self.e] {
+        for (e, own) in [(self.e, true), (-self.e, false)] {
             // The generator turned into `e`'s half; its `u` in the face's, else (`inside`
             // false) the face's first `u`, where the axis points it shares are placed.
             let turn = self.revolution.turn_to(self.g, e);
@@ -206,19 +237,29 @@ impl<'a> AcrossAxis<'a> {
             // A circle the turned generator is an arc of (a stretch's end circle at a bent
             // sweep's side, PF3573): the overlap is that arc, proved in closed form; the
             // meetings' overlap proof would be owed.
-            if let Some(stretches) = self.arc_of_circle(&turned, ve, ce, tol) {
-                for (t, [va, vb]) in stretches {
-                    if inside {
-                        hits.push(CurveSurfaceHit::Overlap { t });
-                        continue;
-                    }
-                    for (tt, vv) in [(t.min(), va), (t.max(), vb)] {
-                        if on_axis(vv) {
-                            hits.push(self.touch(tt, u, vv));
+            match self.arc_of_circle(&turned, ve, ce, tol) {
+                Some(stretches) => {
+                    for (t, [va, vb]) in stretches {
+                        if inside {
+                            hits.push(CurveSurfaceHit::Overlap { t });
+                            continue;
+                        }
+                        for (tt, vv) in [(t.min(), va), (t.max(), vb)] {
+                            if on_axis(vv) {
+                                hits.push(self.touch(tt, u, vv));
+                            }
                         }
                     }
+                    continue;
                 }
-                continue;
+                // `of` proved the whole generator in the circle's half an arc of it; the
+                // face's part of it is then one too, unless its `v` is too short for the
+                // proof's three points. The meetings would read the circle lying along the
+                // turned generator there as crossings: refused, no answer is claimed.
+                None if own && matches!(self.curve, Curve::Circle(_)) => {
+                    return Err(undecided);
+                }
+                None => {}
             }
             let met = self
                 .curve
@@ -297,12 +338,10 @@ impl<'a> AcrossAxis<'a> {
         Ok(hits)
     }
 
-    /// Where the curve is a circle and `turned` over `ve` is proved an arc of it, within
-    /// `tol` both ways ([`Curve::as_arc_within`], the arc's circle and the curve's apart by
-    /// their centres, radii and planes' tilt over the radius, all counted in `tol`): the
-    /// stretches of `ce` over that arc, each with the generator's `v` at its two ends (the
-    /// arc's start is the generator at `ve.min()`). `None` where it is not so proved; the
-    /// meetings then decide the pair.
+    /// Where the curve is a circle and `turned` over `ve` is proved an arc of it within `tol`
+    /// ([`arc_on`]): the stretches of `ce` over that arc, each with the generator's `v` at its
+    /// two ends (the arc's start is the generator at `ve.min()`). `None` where it is not so
+    /// proved: in the circle's own half a refusal, in the other the meetings decide it.
     fn arc_of_circle(
         &self,
         turned: &Curve,
@@ -313,14 +352,9 @@ impl<'a> AcrossAxis<'a> {
         let Curve::Circle(k) = self.curve else {
             return None;
         };
-        let (arc, range, within) = turned.as_arc_within(ve, tol)?;
+        let (arc, range) = arc_on(k, turned, ve, tol)?;
         let (f, g) = (k.frame(), arc.frame());
-        let (r, rg) = (k.radius().mm(), arc.radius().mm());
-        let tilt = f.z().as_vec().cross(g.z().as_vec()).length();
-        let apart = within + (f.origin() - g.origin()).length() + (r - rg).abs() + r * tilt;
-        if apart.is_nan() || apart > tol {
-            return None;
-        }
+        let rg = arc.radius().mm();
         // the curve's parameter at the arc's start, and the way the arc runs in it
         let sign = k.sense().sign();
         let d = g.origin() + g.x().as_vec() * rg - f.origin();

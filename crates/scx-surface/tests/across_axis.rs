@@ -21,10 +21,15 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{
-    Contact, CurveSurfaceHit, Procedural, Revolution, Surface, intersect_curve, reads_exactly_along,
+    Contact, CurveSurfaceHit, Procedural, Revolution, Surface, SurfaceError, intersect_curve,
+    read_as, reads_exactly_along,
 };
 
 const TOL: f64 = 1e-7;
+
+fn res() -> Resolution {
+    Resolution::new(Length::from_mm(TOL)).unwrap()
+}
 
 /// The cone over its whole generator, its pole at `v = 0`.
 fn cone() -> Surface {
@@ -61,7 +66,7 @@ fn hits(c: &Curve, turn: [f64; 2]) -> Vec<CurveSurfaceHit> {
     let Curve::Nurbs(n) = c else { unreachable!() };
     let ce = n.domain();
     let se = Extent2d::from_bounds(turn[0], 0.0, turn[1], 1.0).unwrap();
-    assert!(reads_exactly_along(c, &ce, &cone()));
+    assert!(reads_exactly_along(c, &ce, &cone(), res()));
     intersect_curve(
         c,
         &ce,
@@ -161,7 +166,12 @@ fn a_line_across_the_axis_above_the_pole_misses() {
 /// The circle about `(2, 0, 0)` of radius 3 in the `xz` plane, from its lower crossing of the
 /// `z` axis `(0, 0, -sqrt 5)` round through `(5, 0, 0)`: the spindle's generator circle.
 fn generator_circle() -> Curve {
-    let o = Point3::new(2.0, 0.0, 0.0);
+    moved_circle(0.0)
+}
+
+/// The generator circle with its centre moved by `dx` along `x`.
+fn moved_circle(dx: f64) -> Curve {
+    let o = Point3::new(2.0 + dx, 0.0, 0.0);
     let to_pole = Vec3::new(-2.0, 0.0, -(5.0_f64).sqrt());
     Curve::Circle(
         Circle::new(
@@ -204,28 +214,50 @@ fn off_spindle(p: Point3) -> f64 {
     (((r - 2.0) * (r - 2.0) + p.z * p.z).sqrt() - 3.0).abs()
 }
 
-fn spindle_hits(c: &Curve, ce: Extent1d) -> Vec<CurveSurfaceHit> {
-    let s = spindle();
-    let Surface::Procedural(q) = &s else {
+/// The half turn of the spindle a bent sweep's side turns through.
+fn half_turn(s: &Surface) -> Extent2d {
+    let Surface::Procedural(q) = s else {
         unreachable!()
     };
     let range = match q.definition() {
         scx_surface::Definition::Revolution(r) => r.range(),
         _ => unreachable!(),
     };
-    // the half turn a bent sweep's side turns through
-    let se = Extent2d::from_bounds(0.0, range.min(), 0.5, range.max()).unwrap();
-    assert!(reads_exactly_along(c, &ce, &s));
+    Extent2d::from_bounds(0.0, range.min(), 0.5, range.max()).unwrap()
+}
+
+fn spindle_hits(c: &Curve, ce: Extent1d) -> Vec<CurveSurfaceHit> {
+    let s = spindle();
+    assert!(reads_exactly_along(c, &ce, &s, res()));
     intersect_curve(
         c,
         &ce,
         &s,
-        &se,
-        Resolution::new(Length::from_mm(TOL)).unwrap(),
+        &half_turn(&s),
+        res(),
         &mut Budget::unlimited(),
         &Stop::new(),
     )
     .unwrap()
+}
+
+/// The circle against the spindle read as stage 2 reads a face no closed form takes against
+/// it: through the net, the resolution widened by the net's bound.
+fn net_hits(c: &Curve, ce: Extent1d) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
+    let s = spindle();
+    assert!(!reads_exactly_along(c, &ce, &s, res()));
+    let se = half_turn(&s);
+    let (net, gap) = read_as(&s, &se, TOL);
+    assert!(matches!(*net, Surface::Nurbs(_)));
+    intersect_curve(
+        c,
+        &ce,
+        &net,
+        &se,
+        Resolution::new(Length::from_mm(TOL + gap)).unwrap(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
 }
 
 /// The wall's own rim circle, the whole turn of it (a stretch's end circle where the bent
@@ -255,7 +287,8 @@ fn a_circle_on_a_spindle_rim_overlaps_it_over_its_arc() {
 }
 
 /// A circle in the meridian plane crossing the wall's generator: the two crossings of the two
-/// circles, `x = 4.6875`, `z = +-sqrt(9 - 2.6875^2)`, at the turn's start.
+/// circles, `x = 4.6875`, `z = +-sqrt(9 - 2.6875^2)`, at the turn's start. The generator is
+/// no arc of it, so the circle keeps the net (edge-review-1).
 #[test]
 fn a_meridian_circle_crosses_a_spindle_twice() {
     let c = Curve::Circle(
@@ -271,7 +304,7 @@ fn a_meridian_circle_crosses_a_spindle_twice() {
         )
         .unwrap(),
     );
-    let h = spindle_hits(&c, Extent1d::new(0.0, TAU).unwrap());
+    let h = net_hits(&c, Extent1d::new(0.0, TAU).unwrap()).unwrap();
     assert_eq!(h.len(), 2, "{h:?}");
     let z = (9.0 - 2.6875_f64 * 2.6875).sqrt();
     let mut zs: Vec<f64> = h
@@ -294,4 +327,42 @@ fn a_meridian_circle_crosses_a_spindle_twice() {
         (zs[0] + z).abs() <= 1e-9 && (zs[1] - z).abs() <= 1e-9,
         "{zs:?}"
     );
+}
+
+/// The generator circle with its centre moved off the wall's by under the tolerance: the
+/// generator is still proved an arc of it, so the closed form takes it, an overlap from the
+/// pole round the arc outside the axis.
+#[test]
+fn a_circle_within_the_tolerance_of_the_spindle_rim_overlaps_it() {
+    let a = apple_arc();
+    for dx in [0.4 * TOL, 0.9 * TOL] {
+        let h = spindle_hits(&moved_circle(dx), Extent1d::new(0.0, TAU).unwrap());
+        let o = overlaps(&h);
+        assert!(
+            o.iter()
+                .any(|o| o.min().abs() <= 1e-6 && (o.max() - a).abs() <= 1e-6),
+            "{dx:e}: {h:?}"
+        );
+    }
+}
+
+/// The generator circle with its centre moved off the wall's by 3 and 30 tolerances
+/// (edge-review-1): the generator is no arc of it within the tolerance, so the circle keeps
+/// the net. Over the two stretches where it runs within the tolerance of the wall the
+/// net reads overlaps at 30 tolerances, and leaves it undecided at 3; the meetings read
+/// both as two crossings, which no answer here may be.
+#[test]
+fn a_circle_off_the_spindle_rim_keeps_the_net() {
+    let ce = Extent1d::new(0.0, TAU).unwrap();
+    let far = net_hits(&moved_circle(30.0 * TOL), ce).unwrap();
+    let o = overlaps(&far);
+    assert_eq!((o.len(), far.len()), (2, 2), "{far:?}");
+    for (o, [lo, hi]) in o.iter().zip([[0.69, 0.77], [3.83, 3.91]]) {
+        assert!(o.min() > lo && o.max() < hi, "{far:?}");
+    }
+    match net_hits(&moved_circle(3.0 * TOL), ce) {
+        Err(SurfaceError::Undecided { .. }) => {}
+        Ok(h) => assert!(!overlaps(&h).is_empty(), "{h:?}"),
+        Err(x) => panic!("{x:?}"),
+    }
 }

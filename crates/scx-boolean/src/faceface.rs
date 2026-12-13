@@ -7335,10 +7335,13 @@ fn dip_crossings(
                 // against this edge through its net, the resolution widened by the net's
                 // bound (PF3573: a line touching a bent sweep's spindle wall at its end).
                 let (surface, res) =
-                    if scx_surface::reads_exactly_along(e, interval, other.face.surface()) {
+                    if scx_surface::reads_exactly_along(e, interval, other.face.surface(), fine) {
                         (Cow::Borrowed(other.face.surface()), fine)
                     } else {
                         let (s, gap) = read_as(other.face.surface(), &uv, zone);
+                        // Never `None`, so `fine` is never taken: `fine` is a resolution (finite,
+                        // above 0) and the gap is 0 or a net's bound within `zone` (`read_as`),
+                        // so the sum is finite and above 0. Not a fallback.
                         let res =
                             Resolution::new(fine.zone() + Length::from_mm(gap)).unwrap_or(fine);
                         (s, res)
