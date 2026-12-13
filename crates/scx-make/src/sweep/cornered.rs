@@ -2185,6 +2185,9 @@ pub(super) fn unite(
     warnings.extend(warned(b.warnings, &|g| taken_all(changes, g), &|v| {
         vertex_taken(body, changes, 1, v)
     }));
+    // the union's own warnings (geometry it left out as thinner than the resolution), already
+    // on its body's entities (PF3659)
+    warnings.extend(done.report.warnings.iter().copied());
     Ok(Part {
         walls,
         loose,
@@ -2284,6 +2287,47 @@ mod tests {
         assert!(
             !keeps(-0.4, 1.0, 2.0 * quarter * 2.0 / 3.0),
             "out 0.4 < in 1 x 0.5"
+        );
+    }
+
+    /// PF3659: a corner union's own warnings reach the part it makes. A rod of radius 2,
+    /// leaning up at slope 2e-6 from its end rim's lowest point, that point 1.6e-11 under a
+    /// 20 x 20 x 10 block's top (scx-boolean's `point_touch` case, past the operands'
+    /// accuracies): the lens between rim and top is thinner than the resolution, and the
+    /// union of the two, as two runs are united, names it gone (`FeatureRemoved`).
+    #[test]
+    fn a_corner_union_passes_its_own_warnings_on() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let top = boxed([0.0; 3], [20.0, 20.0, 10.0], cx);
+        let (lean, r, lift) = (2e-6, 2.0, 4e-12 - 2e-11);
+        let n = scx_num::fmath::hypot(lean, 1.0);
+        let axis = Frame::new(
+            Point3::new(5.0, 10.0, 10.0 + r / n + lift),
+            Vec3::new(1.0, 0.0, lean),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let rod =
+            crate::cylinder(&axis, Length::from_mm(r), Length::from_mm(10.0 * n), cx).unwrap();
+        let part = |body: Brep| Part {
+            body,
+            walls: Vec::new(),
+            start: Vec::new(),
+            end: Vec::new(),
+            loose: Vec::new(),
+            at_corners: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let united = unite(part(top.body), part(rod.body), &|_| false, cx).unwrap();
+        assert!(
+            united
+                .warnings
+                .iter()
+                .any(|w| matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. })),
+            "{:?}",
+            united.warnings
         );
     }
 
