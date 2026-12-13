@@ -103424,3 +103424,64 @@ pin-shape: none. solidcore bugs: none new.
   proved within the reach; one closed-form crossing per stage-2 span of a plane pair's edges on the
   other face, and one face foot per two crossings next along the line. solidcore bugs: none new.
   pin-shape: none.
+
+## PF3261/PF3262 cap-band-14 as built (12-13): review fix (cap-review-7)
+
+- **A union over a lying hole.** `lying_crossings` cut a plane pair's line where it passed through
+  a hole whose rim lay within the coincidence of the other face. In a union the hole's rim on the
+  side where the faces part imprints on the other face as well, so the union kept it as an edge of
+  four fins: `pinch::link` refused it (PF3631), or the body shipped failing its Full check
+  (cap-review-7: 82 refused -> Full-unclean, 10 clean -> unclean). A union's selection
+  (`Pinch::unites`) no longer cuts there. It reads the line as before, and a piece across such a
+  crossing that `judge` drops is refused `NonManifold`, since read whole the union is wrong and
+  Full-clean (G3 t 1e-4 d 3.2e-6 frame (0, 0): 3.0e-9 off; main refuses `LoopSense`). There is no
+  refusal where either face lies wholly within the zone of the other's plane
+  (`guard::within_plane`): there the union builds its recorded `Closed` gap as main does (G1 t 1e-4
+  d 2.9e-6 frame (pi/4, 1.9)).
+- **Tried and dropped: cutting at a dip's crossings.** cap-review-7's H2 t 3e-4 d 1e-6 frame (0.6,
+  0): the rim of the first hole dips 1.9e-6 into the cap across the line, and stage 2 reads that as
+  one touch. The line is read whole through the hole, and the intersection and union build 1.0e-10
+  off with nothing recorded (main: `Trace`). Cutting at the dip's two crossings (`dip_crossings`)
+  where the line passes through a gap turned it into a `Loops` refusal. But it also turned 267
+  correct results into refusals (G1 S `Loops`) and made 100 unions FULLFAIL. It is left out; H2
+  stays open (handoff row).
+- **Census** (cap-review-7's probe, 18558 results; main 0cc7a56e4d vs this branch, with
+  "pre-(a)" = this branch with `lying_crossings` off). Full-clean -> Full-unclean: **0**. Refused
+  -> built Full-unclean: **0**. FULLFAIL on main -> refused 26, -> built clean and exact 16.
+  Refused -> built: 2127, of which 23 are not exact: H2 (0.6, 0) I/U 1.0e-10 (above, pre-(a)
+  too); G1 S1/S2 t 1.42e-4 S bp, exact volume but `Collapsed` recorded through the lens path
+  without a named warning (16); G3 t 8e-5 d 2.4e-6 I bp unbounded (1). Built correct -> refused:
+  133 (cap-review-7: 184): U 78 `NonManifold` (the refusal above: G1/G3 t 1.42e-4 and 1e-4 d 3e-6
+  at spun frames, where main is right), S 33 `Loops`/`Seeds` (G3 d 3.001e-6 and 5e-6), I 22
+  (`SignUndecided`/`ThinnerThanResolution`, pre-(a) too). Against pre-(a), (a) moves wrong ->
+  exact 321, wrong -> refused 360 (U 214), refused -> exact 911, and correct -> refused 111 (U 78,
+  S 33). The G0 S 1.42e-4 d 9.06e-6 and 5e-6 differences that miss the band (4.6e-8 to 6.4e-8,
+  unrecorded, 50) are as in the reviewed branch and pre-(a).
+- **K5** t 3e-4 d 5e-6 frame (0, 0): `Trace` (S0) and `Seeds` (S3) on all six ops, as main
+  0cc7a56e4d. Not a regression against this base; handoff row.
+- **Tests.** `near_touch_tilt::a_cap_over_a_plate_hole_inside_its_rim_cuts_the_line_at_the_hole`
+  (the union refuses `NonManifold`, as main), `a_union_over_a_lying_hole_never_keeps_its_rim_as_four_fins`
+  (new: G1 plate, (d, t) in (0, 3e-4), (1e-6, 2e-4), (3e-6, 2e-4), both orders; a union built
+  passes Full with contacts refused). Removed: none.
+- **Costs** (op-only instructions:u, best of 5, one core, release, one host, S0; main 0cc7a56e4d /
+  branch; pin op-only from cap-review-7 and cap-band-9/10):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | G0 d 2.9e-6 I bp | 9,347,433 | 10,170,903 | 64,479,579 |
+  | G0 d 3.2e-6 I bp | 14,013,593 | 15,009,344 | 73,207,158 |
+  | G7 d -3e-6 I bp | 2,435,628 | 3,315,560 | n/a |
+  | G6 d 3.2e-6 I bp | 25,201,246 (`Trace`) | 30,388,155 (exact) | n/a |
+  | G3 d 3.2e-6 I bp | 22,044,335 (`LoopSense`) | 35,948,167 (exact) | 603M (refused) |
+  | G1 d 2.9e-6 I bp | 14,214,444 | 15,085,630 | 165.9M (refused) |
+  | G1 d 2.9e-6 U bp | 14,834,029 | 15,700,859 | 6.23G (refused) |
+  | K1 d 2.9e-6 I bp | 7,500,426 | 7,795,461 | 1.86G |
+  | H2 d 1e-6 t 3e-4 (0, 0.7) I bp | 12,916,418 | 26,756,397 | 1.38G (refused) |
+  | G1 d 0 t 3e-4 S bp | 8,536,965 | 20,686,912 | 2.52G |
+
+  The G3/H2/G1-S rises are the crossing points `lying_crossings` places, each sending the stage
+  through its seeded second pass (PF1124), as cap-band-11..13 measured. This round adds one
+  `within_plane` read per pair with a union crossing and one point test per dropped piece. Every
+  case with a pin number is under 0.1x the pin.
+- retries: none new. sampled: none. slow-downs: as cap-band-11..13 (PF3601, SD415); none new.
+  solidcore bugs: none new. pin-shape: none.
