@@ -534,7 +534,7 @@ fn stages_4_to_6(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(FaceFace, Imprint, Classes), BooleanError> {
-    let mut ff = match face_face_sampled(ops, found, budget, stop) {
+    let mut ff = match face_face_sampled(ops, found, proofs, budget, stop) {
         Ok(ff) => ff,
         Err(e) => return Err(found.after_feet(e)),
     };

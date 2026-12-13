@@ -12,7 +12,7 @@ use std::sync::Arc;
 use scx_algo::krawczyk::solve4;
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Licence, Owed, Unproved};
 use scx_num::domain::ParamDomain;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -310,7 +310,7 @@ pub struct Taken {
 /// The pin's bound on the turn of a traced span's 3D tangent (`test_span_accuracy`'s
 /// `this_ang_tol_rad`, 20 degrees by default), in radians: tested on every span longer than
 /// the tolerance, as the pin tests it (PF3111).
-const PIN_SPAN_TURN: f64 = 20.0 * (std::f64::consts::PI / 180.0);
+pub(super) const PIN_SPAN_TURN: f64 = 20.0 * (std::f64::consts::PI / 180.0);
 
 /// The share of the call's remaining budget a refit may spend, as its divisor ([`refit`]).
 const REFIT_BUDGET_SHARE: u64 = 4;
@@ -1409,18 +1409,20 @@ pub(super) struct Sample {
     pub(super) tangent: bool,
 }
 
-/// One sample of [`sampled_deviation`]: the curve's point `p` and each pcurve's point `uv`
-/// on its surface. The intersection near `p` solved to first order (the two tangent planes
-/// and the plane through `p` across `n_a x n_b`); the largest of `p`'s distance from that
-/// point and from both surface points. Where the normals are parallel ([`SAMPLED_PARALLEL`])
-/// the surfaces touch and there is no plane pair to solve: the pin's measure alone (the
-/// largest of the surface points' distances from each other and from `p`), marked
-/// `tangent`. `None` where a normal is undefined or the deviation is not a number.
-pub(super) fn sample_deviation(
-    p: Point3,
-    uv: [Point2; 2],
-    surfaces: [&Surface; 2],
-) -> Option<Sample> {
+/// What one sample reads: each surface's point at its pcurve's point and that point's distance
+/// from the curve's, and the first-order distance from the curve's point to the intersection
+/// (`None` where the normals are parallel, [`SAMPLED_PARALLEL`]).
+#[derive(Clone, Copy)]
+struct Parts {
+    at: [Point3; 2],
+    on: [f64; 2],
+    delta: Option<f64>,
+}
+
+/// What the sample at the curve's point `p` and each pcurve's point `uv` reads ([`Parts`]):
+/// the intersection near `p` solved to first order from the two tangent planes and the plane
+/// through `p` across `n_a x n_b`. `None` where a normal is undefined.
+fn parts(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> Option<Parts> {
     let mut on = [(Point3::ORIGIN, Vec3::ZERO); 2];
     for (o, (uv, s)) in on.iter_mut().zip(uv.into_iter().zip(surfaces)) {
         let n = s.normal(uv, [Approach::Above; 2])?;
@@ -1429,17 +1431,95 @@ pub(super) fn sample_deviation(
     let [(sa, na), (sb, nb)] = on;
     let along = na.cross(nb);
     let den = along.dot(along);
-    let on = sa.distance(p).max(sb.distance(p));
-    if den <= SAMPLED_PARALLEL {
+    // Not `den > SAMPLED_PARALLEL`: a NaN `den` solves (to NaN), as it always has.
+    let delta = if den <= SAMPLED_PARALLEL {
+        None
+    } else {
+        Some(((nb.cross(along) * na.dot(sa - p) + along.cross(na) * nb.dot(sb - p)) / den).length())
+    };
+    Some(Parts {
+        at: [sa, sb],
+        on: [sa.distance(p), sb.distance(p)],
+        delta,
+    })
+}
+
+/// One sample of [`sampled_deviation`]: the curve's point `p` and each pcurve's point `uv`
+/// on its surface ([`parts`]): the largest of `p`'s distance from the first-order intersection
+/// point and from both surface points. Where the normals are parallel the surfaces touch and
+/// there is no plane pair to solve: the pin's measure alone (the largest of the surface
+/// points' distances from each other and from `p`), marked `tangent`. `None` where a normal
+/// is undefined or the deviation is not a number.
+pub(super) fn sample_deviation(
+    p: Point3,
+    uv: [Point2; 2],
+    surfaces: [&Surface; 2],
+) -> Option<Sample> {
+    let Parts { at, on, delta } = parts(p, uv, surfaces)?;
+    let [sa, sb] = at;
+    let on = on[0].max(on[1]);
+    let Some(delta) = delta else {
         let dev = on.max(sa.distance(sb));
         return (!dev.is_nan()).then_some(Sample { dev, tangent: true });
-    }
-    let delta = (nb.cross(along) * na.dot(sa - p) + along.cross(na) * nb.dot(sb - p)) / den;
-    let dev = delta.length().max(on);
+    };
+    let dev = delta.max(on);
     (!dev.is_nan()).then_some(Sample {
         dev,
         tangent: false,
     })
+}
+
+/// The sampled arm of the decision site `DecisionSite::MarchCert` (row PF3302): `march` run
+/// with the march's sampled rule (its spans taken by the pin's span test, [`span_reading`]),
+/// its answer unproved by the fork's licence `lic`.
+///
+/// # Errors
+///
+/// `march`'s.
+pub(super) fn march_spans<T, E>(
+    lic: &Licence<'_>,
+    march: impl FnOnce(super::march::Rule) -> Result<T, E>,
+) -> Result<Unproved<T>, E> {
+    march(super::march::Rule::sampled(lic)).map(|t| lic.unproved(t))
+}
+
+/// What the pin's span test reads of a marched span: the sampled arm of the decision site
+/// `DecisionSite::MarchCert` (row PF3302; the march's `Rule`). Over the span's samples
+/// `samples` (the curve's point and each pcurve's point, at the [`SPAN_SAMPLES`] inner points
+/// the pin's `test_span_accuracy` reads), the largest distance of the curve's point from each
+/// surface's point (`on`, the residual the Prove arm encloses), and the largest of the
+/// first-order distance to the intersection and the surface points' distance from each other
+/// (`dist`; the pin's measure alone where the normals are parallel). A reading, not a bound.
+/// `None` where a sample has no normal or a reading is not a number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SpanReading {
+    /// The largest distance of the curve from the first surface's point, then the second's.
+    pub(super) on: [f64; 2],
+    /// The largest distance of the curve from the intersection, as read.
+    pub(super) dist: f64,
+}
+
+/// [`SpanReading`] of the samples `samples` on `surfaces`.
+pub(super) fn span_reading(
+    samples: impl IntoIterator<Item = (Point3, [Point2; 2])>,
+    surfaces: [&Surface; 2],
+) -> Option<SpanReading> {
+    let mut r = SpanReading {
+        on: [0.0; 2],
+        dist: 0.0,
+    };
+    for (p, uv) in samples {
+        let Parts { at, on, delta } = parts(p, uv, surfaces)?;
+        let [sa, sb] = at;
+        let apart = sa.distance(sb);
+        let dist = delta.unwrap_or_else(|| on[0].max(on[1])).max(apart);
+        if dist.is_nan() || delta.is_some_and(f64::is_nan) || on.iter().any(|o| o.is_nan()) {
+            return None;
+        }
+        r.on = [r.on[0].max(on[0]), r.on[1].max(on[1])];
+        r.dist = r.dist.max(dist);
+    }
+    Some(r)
 }
 
 #[cfg(test)]

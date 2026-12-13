@@ -71,6 +71,7 @@ pub(crate) fn proved(
         }
     }
     unmet.extend(ff.sampled.iter().map(|&([a, b], _)| (a, b)));
+    unmet.extend(ff.decided.iter().map(|&([a, b], _)| (a, b)));
     unmet.extend(
         ff.sections
             .iter()

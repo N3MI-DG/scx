@@ -103861,3 +103861,65 @@ pin-shape: none. solidcore bugs: none new.
   face feet on each face per plane pair's line with lying-hole crossings outside unions, and per
   union piece dropped across one; one set lookup per noted pair at the build. solidcore bugs:
   none new. pin-shape: none.
+
+## PF3302 as built (12-06, march-cert-1): the pin's span acceptance as MarchCert's Sample arm
+
+Row PF3302; research 104 SP-S3, research 105 §8.1. `DecisionSite::MarchCert` (Owed 194) gets its
+fork. The design follows the Proofs rule in `cert.rs`: a decision runs as Prove under Defer, so only
+`Proofs::Sample` takes the sampled arm. SP-S3 (c), a pending certificate recorded under Defer, was
+not taken, because a certificate the march skips cannot be written down as pending: nothing would
+be left to check except the whole trace, and that is the decision's own re-run.
+
+- **The rule** (`scx-ssi` `general/march.rs`): `Rule` is either `CERTIFIED` or `sampled(&Licence)`, so
+  only a fork's sampled arm can build the sampled form. The rule is carried by `march`, `through` and
+  `through_in` and by the field route (`field::trace_by`, `Out.rule`). The certified form is the old
+  path unchanged.
+- **The sampled span** (`march/certify.rs` `sampled_span`, `general/sampled.rs` `span_reading`) is the
+  pin's `SurfaceIntersector::test_span_accuracy`.
+  - The knot-line and turn cuts, the sides and the limit are kept as before.
+  - At the five inner samples, the curve point must lie within `RESIDUAL` x tol of both surfaces and
+    within `DISTANCE` x tol of the intersection.
+  - The tangent must turn by at most 20 degrees (`PIN_SPAN_TURN`) on a span longer than tol.
+  - A span that fails is halved, as the pin halves a step. A conceded reading is kept, never refused.
+  - `sample_deviation` now reads through the shared `parts` helper, bit for bit as before.
+- **The fork** (`general::intersect_crossing_under`) is called by the Boolean's face-face stage
+  (`faceface.rs` `pairs`).
+  - It is `proofs.fork_decision(MarchCert, ..)`, and its sampled arm is `sampled::march_spans`.
+  - A refusal carries the site it was sampled at (`scx_ssi::Refusal`).
+  - Every other caller of the march passes `Rule::CERTIFIED`: the blend, offset and sweep crossings,
+    the rim and tangent routes, and the algebraic route.
+- **The record.** A decided branch is `Measured { acc: stated, basis: Decided(MarchCert) }`.
+  - The imprint records its edges (`record_decided`) and its pcurves with the section's stated
+    readings and the same basis. `proof.rs` lists the pair as unmet.
+  - The edge curve is fitted to the accepted march points, and it carries its two faces and their
+    pcurves. Each has an accuracy reading, which is what a later check needs.
+  - Taking the stated readings for the pcurves of decided sections keeps the bound search and the
+    refit out of the imprint. Before that change Sample cost more than Defer (61.10G).
+- **What proves it later.** The scx-check Full stages `gaps` and `cross` prove or refute a decided trace.
+  - `gaps` checks the edge curve against both faces within its recorded accuracy, and checks the uses'
+    pcurves.
+  - `cross` re-intersects the face pairs with the certified `scx_ssi::general::intersect`, which finds
+    a missed or misplaced branch.
+  - On F24's Sample result, Full check lists nothing (0 findings, 0 undecided).
+  - A re-run under `Proofs::Prove` replaces the branches.
+- **F24 boolean** (SolidCraft hell.sc, SD309 operands; instructions:u for the op, load subtracted;
+  release build, one core):
+
+| mode | base 7232c5cf9d | PF3302 | pin certify off | pin certify on |
+|---|---|---|---|---|
+| Prove | 59.19G | 59.19G | - | 23.60G |
+| Defer | 57.68G | 57.62G | 10.68G | - |
+| Sample | 57.58G | 53.05G (-7.9%, 5 branches decided) | 10.68G | - |
+
+  The result is 46 faces, 111 edges and 63 vertices in every mode. Prove and Defer run the same code
+  as before: Prove moves by +0.7M instructions (0.001%) and Defer by -54M (0.09%), the same faces, edges and vertices, which is codegen and not method.
+- **Census.** Prove and Defer take `Rule::CERTIFIED` at every call, so nothing changes between built
+  and refused, or between clean and unclean (CI). In Sample, F24's five face-face branches and the
+  twin test are decided. No other Sample result was re-run.
+- Test: `scx-boolean` `tests/march_cert.rs` `the_march_decides_its_spans_under_sample_only` (the twin)
+  checks a NURBS ball less an analytic ball under Prove, Defer and Sample. Each result must be
+  Full-check clean and have the same topology. Its volume must be within 1e-6 of the closed form.
+  Decided records must appear under Sample only.
+- Ledger: `p1::SurfaceIntersector::test_span_accuracy` and `p4::trace_curve_with` notes name the Sample arm
+  (`march::certify` `sampled_span`, `sampled::span_reading`, `intersect_crossing_under`).
+- sampled: MarchCert (Owed 194) at `intersect_crossing_under`, Sample only. solidcore bugs: none.

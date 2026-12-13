@@ -7,6 +7,7 @@
 use scx_num::jet::SurfaceJet;
 use scx_nurbs_surface::ParamAxis;
 
+use super::super::sampled;
 use super::super::traced::{Away, CurveBound, Definitions};
 use super::{
     Approach, Arc, Certificate, Corr, CutAt, Fix, Hermite, Ivl, Length, March, OnSurface, Point2,
@@ -410,6 +411,26 @@ impl Span {
             ..self
         }
     }
+}
+
+/// The span `c`'s bound by the nearest of `nodes` (each a node's point and error): the node's
+/// error plus the span's hull's farthest point from it, and whether the span lies no nearer
+/// it than its own length (so no split shrinks that bound by half).
+fn by_node(c: &Hermite, nodes: &[(Point3, f64)]) -> (f64, bool) {
+    nodes
+        .iter()
+        .fold((f64::INFINITY, false), |(d, st), &(p, e)| {
+            let (near, far) = c.b.iter().fold((f64::INFINITY, 0.0_f64), |(n, f), q| {
+                let r = (*q - p).length();
+                (n.min(r), f.max(r))
+            });
+            let b = up(e + far);
+            if b < d {
+                (b, far <= 2.0 * near)
+            } else {
+                (d, st)
+            }
+        })
 }
 
 impl March<'_, '_> {
@@ -1151,6 +1172,9 @@ impl March<'_, '_> {
             };
             bez2(ua, va, ub, vb, delta)
         });
+        if self.rule.samples() {
+            return self.sampled_span(a, b, s, &c, &pc, nodes);
+        }
         let [pa, pb] = &pc;
         // The second surface's residual only where the first's
         // passed (either failing splits the span alike).
@@ -1162,20 +1186,7 @@ impl March<'_, '_> {
         };
         // The bound by the nearest node, and whether the span lies no nearer it than its
         // own length (so no split shrinks that bound by half).
-        let (direct, stuck) = nodes
-            .iter()
-            .fold((f64::INFINITY, false), |(d, st), &(p, e)| {
-                let (near, far) = c.b.iter().fold((f64::INFINITY, 0.0_f64), |(n, f), q| {
-                    let r = (*q - p).length();
-                    (n.min(r), f.max(r))
-                });
-                let b = up(e + far);
-                if b < d {
-                    (b, far <= 2.0 * near)
-                } else {
-                    (d, st)
-                }
-            });
+        let (direct, stuck) = by_node(&c, nodes);
         // A gap within the coincidence holds the curve up to the node's error from it, on a
         // hyperbola: a span from the node no longer than twice that has no point of the curve
         // on the plane across its middle, so no split can shorten it.
@@ -1334,6 +1345,83 @@ impl March<'_, '_> {
         Verdict::Split {
             conceded,
             stuck: retry,
+        }
+    }
+
+    /// The sampled arm of `DecisionSite::MarchCert` for the span from `a` to `b` (its cubic
+    /// `c` and pcurves' Bézier points `pc`), past the knot-line and turn cuts, which it keeps
+    /// (the march's `Rule`): the pin's span test (`SurfaceIntersector::test_span_accuracy`) in
+    /// place of the residual enclosure and the Krawczyk test. The span is taken where its
+    /// samples read each surface within the residual's bar and the intersection within the
+    /// distance's ([`sampled::span_reading`]) and, on a span longer than the coincidence, its
+    /// ends' tangents turn by at most the pin's 20 degrees ([`sampled::PIN_SPAN_TURN`]); else
+    /// it is split at its middle, as the pin halves a step it rejects. The caller's aim splits
+    /// it as under Prove. A span the split cannot shorten (the resolution, or no middle vertex)
+    /// keeps what its samples read, or its bound by a node where they read nothing: a sampled
+    /// result is marked, never refused (the owner, 12-12). From [`NODE_DEPTH`] splits a span
+    /// within a node's near reach keeps that, as under Prove.
+    fn sampled_span(
+        &self,
+        a: &Vert,
+        b: &Vert,
+        s: &Span,
+        c: &Hermite,
+        pc: &[[Point2; 4]; 2],
+        nodes: &[(Point3, f64)],
+    ) -> Verdict {
+        let [ba, bb] = pc;
+        let samples = (1..=sampled::SPAN_SAMPLES).map(|i| {
+            let t = f64::from(i) / f64::from(sampled::SPAN_SAMPLES + 1);
+            (c.point(t), [eval2(ba, t), eval2(bb, t)])
+        });
+        let read = sampled::span_reading(samples, [self.side(0).s, self.side(1).s]);
+        let (direct, _) = by_node(c, nodes);
+        let bar = RESIDUAL * self.tol;
+        let turned = (b.p - a.p).length() > self.tol
+            && a.t.dot(b.t) < scx_num::fmath::cos(sampled::PIN_SPAN_TURN);
+        if let Some(r) = read
+            && !turned
+            && r.on.iter().all(|&o| o <= bar)
+            && r.dist <= DISTANCE * self.tol
+        {
+            let proved = Proved {
+                on: r.on,
+                dist: r.dist,
+                def: None,
+            };
+            let [oa, ob] = r.on;
+            let wide = self.aim.is_some_and(|aim| r.dist.max(oa).max(ob) > aim);
+            if wide && s.depth < NODE_DEPTH {
+                return Verdict::Split {
+                    conceded: Some(proved),
+                    stuck: false,
+                };
+            }
+            return Verdict::Proved(proved);
+        }
+        let conceded = match read {
+            Some(r) => Some(Proved {
+                on: r.on,
+                dist: r.dist.min(direct),
+                def: None,
+            }),
+            None => direct.is_finite().then_some(Proved {
+                on: [direct; 2],
+                dist: direct,
+                def: None,
+            }),
+        };
+        let reach = c.b.iter().fold(0.0_f64, |r, q| r.max(q.max_dimension()));
+        let (near, _) = node_reach(self.tol, reach);
+        if s.depth >= NODE_DEPTH
+            && direct <= near
+            && let Some(p) = conceded
+        {
+            return Verdict::Proved(p);
+        }
+        Verdict::Split {
+            conceded,
+            stuck: false,
         }
     }
 

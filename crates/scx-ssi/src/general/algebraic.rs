@@ -284,6 +284,7 @@ fn form_traced(
             within.mm(),
             (f, implicit),
             &[],
+            super::march::Rule::CERTIFIED,
             budget,
             stop,
         )

@@ -180,6 +180,37 @@ use crate::error::SsiError;
 
 mod certify;
 
+/// How the march takes a branch's spans: the decision site
+/// [`DecisionSite::MarchCert`](scx_num::cert::DecisionSite::MarchCert) (row PF3302, research 104
+/// SP-S3, research 99 §9.1a option (c)). [`Rule::CERTIFIED`] (the Prove arm): every span proved
+/// (`certify`, module docs, "The answer"). [`Rule::sampled`] (the sampled arm, under
+/// [`Proofs::Sample`](scx_num::cert::Proofs::Sample) only): the marched vertices, the knot-line
+/// and turn cuts and the velocity limits as under Prove, but a span is taken where the pin's span
+/// test passes on it (`SurfaceIntersector::test_span_accuracy`, its samples within the bars and
+/// its tangent turn within 20 degrees) and halved where it fails, as the pin's
+/// `SurfaceIntersector::trace_curve` halves a step: no residual enclosure, no Krawczyk test, no
+/// bracket. The certificate then states what the samples read, and the caller records the
+/// branch `Basis::Decided` owing `Owed::MarchCert`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Rule {
+    sampled: bool,
+}
+
+impl Rule {
+    /// Every span proved: the Prove arm.
+    pub(crate) const CERTIFIED: Self = Self { sampled: false };
+
+    /// The sampled arm, made only with the fork's licence (research 105 §3.1).
+    pub(crate) const fn sampled(_: &scx_num::cert::Licence<'_>) -> Self {
+        Self { sampled: true }
+    }
+
+    /// Whether spans are taken by the pin's samples.
+    pub(crate) const fn samples(self) -> bool {
+        self.sampled
+    }
+}
+
 /// The largest turn of the tangent over one step (radians), as the pin's (`max_turn`).
 const THETA_MAX: f64 = 0.06;
 
@@ -814,6 +845,8 @@ struct March<'a, 'b> {
     /// proved again with its residuals widened by the gaps, for
     /// [`Certificate::definitions`]. `None`: no gap stated.
     gaps: Option<[f64; 2]>,
+    /// How the spans are taken ([`Rule`]).
+    rule: Rule,
 }
 
 impl<'a, 'b> March<'a, 'b> {
@@ -847,6 +880,7 @@ impl<'a, 'b> March<'a, 'b> {
             corners: Vec::new(),
             sampled_hairpin: false,
             gaps: None,
+            rule: Rule::CERTIFIED,
             budget,
             stop,
             tries: 0,
@@ -900,6 +934,7 @@ pub(super) fn through(
     closed: bool,
     tol: f64,
     res: f64,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Branch>, SsiError> {
@@ -914,7 +949,16 @@ pub(super) fn through(
     let share = THROUGH_WORK * n as u64 + THROUGH_BASE;
     let cap = share.min(budget.remaining());
     let mut own = Budget::new(cap);
-    let got = through_in(surfaces, extents, pts, closed, tol, res, &mut own, stop);
+    let got = through_in(
+        surfaces,
+        extents,
+        pts,
+        closed,
+        (tol, res),
+        rule,
+        &mut own,
+        stop,
+    );
     budget.charge(own.used().min(cap))?;
     match got {
         Err(SsiError::Budget(_)) if cap == share => Ok(None),
@@ -929,13 +973,14 @@ fn through_in(
     extents: [&Extent2d; 2],
     pts: &[([Point2; 2], Point3)],
     closed: bool,
-    tol: f64,
-    res: f64,
+    (tol, res): (f64, f64),
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Branch>, SsiError> {
     let n = pts.len();
     let mut m = March::new(surfaces, extents, &[], tol, res, None, budget, stop);
+    m.rule = rule;
     let Some((first, mut fr)) = m.through_vert(pts, 0, closed)? else {
         return Ok(None);
     };
@@ -1056,6 +1101,7 @@ pub(crate) fn march(
     aim: Option<Length>,
     gaps: Option<[f64; 2]>,
     swap: bool,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Marched, SsiError> {
@@ -1063,6 +1109,7 @@ pub(crate) fn march(
     let [ea, eb] = extents;
     let mut m = March::new([sa, sb], [ea, eb], along, tol, res, aim, budget, stop);
     m.gaps = gaps;
+    m.rule = rule;
     m.touch = touch;
     m.arms = touch.iter().map(|t| touch_end::arms([sa, sb], t)).collect();
     // perf: per crossing-corner touch end, its lobes' first- and second-order terms over

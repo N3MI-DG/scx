@@ -202,6 +202,7 @@ fn a_march_that_meets_no_seed_at_the_rim_is_stalled_there() {
         None,
         None,
         false,
+        super::march::Rule::CERTIFIED,
         &mut budget,
         &Stop::new(),
     )
@@ -287,6 +288,7 @@ fn a_shallow_exit_short_of_the_corner_ends_at_the_corner_seed() {
             None,
             None,
             false,
+            super::march::Rule::CERTIFIED,
             budget,
             &stop,
         )
@@ -872,6 +874,7 @@ fn a_seed_beside_a_touched_rim_is_inside_not_on_the_rim() {
         None,
         None,
         false,
+        super::march::Rule::CERTIFIED,
         &mut budget,
         &stop,
     )

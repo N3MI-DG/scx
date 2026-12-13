@@ -50,7 +50,7 @@ use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId, Use, UseGeom, UvSide, Vert
 use scx_curve::circle_gap::circle_on_arc;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -143,7 +143,9 @@ pub(crate) struct Section {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Measured {
     acc: Accuracy,
-    owed: Owed,
+    /// [`Basis::Sampled`] owing what the test names, or the decision's basis where the march's
+    /// sampled arm took the branch ([`Measured::decided`]).
+    basis: Basis,
 }
 
 impl Measured {
@@ -153,8 +155,18 @@ impl Measured {
         let Taken { dev, owed } = t;
         Some(Self {
             acc: Accuracy::new(Length::from_mm(dev))?,
-            owed,
+            basis: Basis::Sampled { owed },
         })
+    }
+
+    /// The same deviation for a branch the march's sampled arm took (PF3302): the site's
+    /// `basis` ([`Basis::Decided`] owing [`Owed::MarchCert`]), which dominates the sampled debt
+    /// in [`Basis::join`].
+    fn decided(self, basis: Basis) -> Self {
+        Self {
+            basis: basis.join(self.basis),
+            ..self
+        }
     }
 
     /// The deviation, in mm.
@@ -186,7 +198,24 @@ fn uncertified(curve: &NurbsCurve<3>) -> SsiError {
 fn sampled_record(m: Measured) -> Arc<Recorded> {
     Arc::new(Recorded {
         acc: m.acc,
-        basis: Basis::Sampled { owed: m.owed },
+        basis: m.basis,
+    })
+}
+
+/// The largest bound a branch's certificate `c` states, of the curve or a pcurve, in mm: what
+/// a sampled answer's record takes as its deviation. A NaN side is kept as NaN (refused by
+/// [`Measured::of`]), never dropped by `max`.
+fn stated_dev(c: &Certificate) -> f64 {
+    let Stated {
+        curve, on_surface, ..
+    } = Stated::of(c);
+    let [p, q] = on_surface;
+    [p, q].into_iter().fold(curve.to_surfaces().mm(), |m, d| {
+        if m.is_nan() || d.is_nan() {
+            f64::NAN
+        } else {
+            m.max(d)
+        }
     })
 }
 
@@ -340,6 +369,12 @@ pub(crate) struct FaceFace {
     /// which may be that the faces do not cross, so each pair is recorded even where no section
     /// of it is left (PF693).
     pub(crate) sampled: Vec<([FaceId; 2], Owed)>,
+    /// The face pairs whose general intersection took the march's sampled arm (the decision
+    /// site [`DecisionSite::MarchCert`](scx_num::cert::DecisionSite::MarchCert), under
+    /// [`Proofs::Sample`] only, row PF3302), in the pairs' order: the result records
+    /// `Basis::Decided` owing [`Owed::MarchCert`] on each section traced from it and on one
+    /// edge near the pair, which may be that the faces do not cross (research 105 §3.2).
+    pub(crate) decided: Vec<([FaceId; 2], Basis)>,
     /// The face pairs the general intersector traced with a procedural side read through its
     /// net ([`read_as`](scx_surface::read_as)), with each side's gap from its face's surface
     /// at the same uv ([`NetGap`]; 0 for a side read as itself). Stage 5 records a section
@@ -3180,7 +3215,7 @@ impl Found {
         res: Resolution,
         seams: [[Option<f64>; 2]; 2],
         surfaces: [&Surface; 2],
-        owed: Option<Owed>,
+        (owed, decided): (Option<Owed>, Option<Basis>),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, SsiError> {
@@ -3226,20 +3261,9 @@ impl Found {
                 b.pcurves = pcurves;
                 Some(dev)
             } else {
-                owed.map(|owed| {
-                    let Stated {
-                        curve, on_surface, ..
-                    } = Stated::of(c);
-                    let [p, q] = on_surface;
-                    // A NaN side is kept as NaN (refused below), never dropped by `max`.
-                    let dev = [p, q].into_iter().fold(curve.to_surfaces().mm(), |m, d| {
-                        if m.is_nan() || d.is_nan() {
-                            f64::NAN
-                        } else {
-                            m.max(d)
-                        }
-                    });
-                    Taken { dev, owed }
+                owed.map(|owed| Taken {
+                    dev: stated_dev(c),
+                    owed,
                 })
             };
             // A deviation that is no accuracy (NaN, infinite) is a branch the samples did
@@ -3247,6 +3271,18 @@ impl Found {
             let sampled = sampled
                 .map(|t| Measured::of(t).ok_or_else(|| uncertified(&b.curve)))
                 .transpose()?;
+            // A branch the march's sampled arm took (PF3302) records what its certificate
+            // states, read by samples, `Basis::Decided` owing `Owed::MarchCert`, joined with any
+            // proof its route owes besides.
+            let sampled = match (decided, sampled) {
+                (Some(basis), Some(m)) => Some(m.decided(basis)),
+                (Some(basis), None) => {
+                    let acc = Accuracy::new(Length::from_mm(stated_dev(c)))
+                        .ok_or_else(|| uncertified(&b.curve))?;
+                    Some(Measured { acc, basis })
+                }
+                (None, sampled) => sampled,
+            };
             let node = |e: End| match e {
                 End::Node(k) => t.nodes.get(k).filter(|n| joins(n.kind)).map(|_| k),
                 End::Rim(_) => None,
@@ -3785,7 +3821,7 @@ fn worse(a: Option<Measured>, b: Option<Measured>) -> Option<Measured> {
     match (a, b) {
         (Some(x), Some(y)) => Some(Measured {
             acc: if x.acc >= y.acc { x.acc } else { y.acc },
-            owed: x.owed.min(y.owed),
+            basis: x.basis.join(y.basis),
         }),
         (x, y) => x.or(y),
     }
@@ -3938,12 +3974,14 @@ pub(crate) fn face_face(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
-    stage(ops, found, false, budget, stop)
+    stage(ops, found, false, Proofs::Prove, budget, stop)
 }
 
 /// [`face_face`], with the sampled answer of a pair that has no proved one
 /// ([`general::intersect_sampled`]): for a caller that records [`FaceFace::sampled`] in what it
-/// builds.
+/// builds. Under `proofs` [`Proofs::Sample`], the general intersection's march takes the pin's
+/// sampled spans ([`general::intersect_crossing_under`]), and the caller records
+/// [`FaceFace::decided`] too.
 ///
 /// # Errors
 ///
@@ -3951,17 +3989,19 @@ pub(crate) fn face_face(
 pub(crate) fn face_face_sampled(
     ops: Operands<'_>,
     found: &mut Interference,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
-    stage(ops, found, true, budget, stop)
+    stage(ops, found, true, proofs, budget, stop)
 }
 
-/// [`face_face`], or [`face_face_sampled`] when `sampled`.
+/// [`face_face`], or [`face_face_sampled`] when `sampled`, under `proofs`.
 fn stage(
     ops: Operands<'_>,
     found: &mut Interference,
     sampled: bool,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<FaceFace, BooleanError> {
@@ -3986,7 +4026,7 @@ fn stage(
             found,
             (&mut added, &mut spreads, &mut joins),
             &seeds,
-            sampled,
+            (sampled, proofs),
             &mut asked,
             budget,
             stop,
@@ -4488,8 +4528,13 @@ fn edge_touches(ops: Operands<'_>, points: &[Point], touches: &[Touch]) -> Vec<T
 /// answers but the lookup; a stage holds one per pair traced.
 #[derive(Default)]
 struct Asked {
-    kept: Vec<(Ask, u64, (Traced, Option<Owed>))>,
+    kept: Vec<(Ask, u64, Asks)>,
 }
+
+/// One general intersection's answer: the traced answer, the proof a sampled answer owes
+/// ([`general::intersect_sampled`]), and the basis the march's sampled arm records where it
+/// took it ([`FaceFace::decided`]).
+type Asks = (Traced, Option<Owed>, Option<Basis>);
 
 /// The arguments of one general intersection: the face pair, the surfaces and windows it
 /// reads, and the rest of the call ([`Route`]).
@@ -4503,6 +4548,8 @@ struct Ask {
     res: Resolution,
     within: Length,
     sampled: bool,
+    /// The caller's proofs: under [`Proofs::Sample`] the march's spans are sampled.
+    proofs: Proofs,
     /// Stage 3's proved crossings of one face's rim with the other's surface
     /// ([`rim_crossings`]).
     crossings: Vec<general::RimCrossing>,
@@ -4527,8 +4574,8 @@ impl Asked {
         ask: Ask,
         budget: &mut Budget,
         stop: &Stop,
-        call: impl FnOnce(&mut Budget) -> Result<(Traced, Option<Owed>), SsiError>,
-    ) -> Result<(Traced, Option<Owed>), SsiError> {
+        call: impl FnOnce(&mut Budget) -> Result<Asks, SsiError>,
+    ) -> Result<Asks, SsiError> {
         if let Some((_, used, answer)) = self
             .kept
             .iter()
@@ -4659,7 +4706,7 @@ fn pairs(
         &mut Vec<pole_join::Join>,
     ),
     seeds: &[EdgeEnd],
-    sampled: bool,
+    (sampled, proofs): (bool, Proofs),
     asked: &mut Asked,
     budget: &mut Budget,
     stop: &Stop,
@@ -4920,22 +4967,31 @@ fn pairs(
                     res,
                     within,
                     sampled,
+                    proofs,
                     crossings: crossings.clone(),
                 };
-                let (traced, owed) = asked
+                let (traced, owed, decided) = asked
                     .answer(ask, budget, stop, |budget| {
                         let (gaps, sampled) = match route {
                             Route::Read(gaps) => (gaps, sampled),
                             Route::Sampled => ([Length::ZERO; 2], true),
                             Route::Proved => ([Length::ZERO; 2], false),
                         };
-                        general::intersect_crossing(
-                            na, &wa, nb, &wb, acc, gaps, &crossings, res, within, sampled, budget,
-                            stop,
+                        // The decision site MarchCert's one fork (PF3302): its mark is taken
+                        // here and recorded on what the pair builds (`FaceFace::decided`). A
+                        // sampled arm's refusal refuses the operation as the Prove arm's does.
+                        let mut decided = None;
+                        let (traced, owed) = general::intersect_crossing_under(
+                            na, &wa, nb, &wb, acc, gaps, &crossings, res, within, sampled, proofs,
+                            budget, stop,
                         )
+                        .map_err(|r| r.error)?
+                        .settle_with(|m| decided = Some(m.site().basis()));
+                        Ok((traced, owed, decided))
                     })
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?;
                 out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
+                out.decided.extend(decided.map(|basis| ([fa, fb], basis)));
                 // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
                 // built from the answer as a sampled answer's proof is.
                 out.sampled.extend(traced.owed.map(|owed| ([fa, fb], owed)));
@@ -4950,7 +5006,7 @@ fn pairs(
                     out.nets.insert([fa, fb], gaps);
                     out.net_reads.insert([fa, fb], [na.clone(), nb.clone()]);
                 }
-                Found::traced(traced, res, seams, [na, nb], owed, budget, stop)
+                Found::traced(traced, res, seams, [na, nb], (owed, decided), budget, stop)
                     .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
             }
         };
@@ -9596,11 +9652,31 @@ mod unbounded_tests {
     /// Two joined arcs keep the larger deviation and the lesser owed kind.
     #[test]
     fn a_join_keeps_the_larger_deviation() {
-        let [a, b] = [(0.5, Owed::TracedSpan), (0.75, Owed::TangentContact)]
-            .map(|(d, owed)| Some(Measured { acc: acc(d), owed }));
+        let [a, b] = [(0.5, Owed::TracedSpan), (0.75, Owed::TangentContact)].map(|(d, owed)| {
+            Some(Measured {
+                acc: acc(d),
+                basis: scx_num::cert::Basis::Sampled { owed },
+            })
+        });
         let w = worse(a, b).unwrap();
         assert_eq!(w.acc, acc(0.75));
-        assert_eq!(w.owed, Owed::TracedSpan.min(Owed::TangentContact));
+        assert_eq!(
+            w.basis,
+            scx_num::cert::Basis::Sampled {
+                owed: Owed::TracedSpan.min(Owed::TangentContact)
+            }
+        );
+        // A branch the march's sampled arm took records its decision over the sampled debt
+        // (PF3302), and a join keeps it.
+        let site = scx_num::cert::Site::Decision(scx_num::cert::DecisionSite::MarchCert);
+        let d = a.map(|m| m.decided(site.basis()));
+        assert_eq!(
+            d.map(|m| m.basis),
+            Some(scx_num::cert::Basis::Decided {
+                owed: Owed::MarchCert
+            })
+        );
+        assert_eq!(worse(d, b).map(|m| m.basis), d.map(|m| m.basis));
         assert_eq!(worse(a, None), a);
         assert_eq!(worse(None, None), None);
     }
@@ -10357,6 +10433,7 @@ mod asked_tests {
             res: Resolution::new(Length::from_mm(1e-5)).unwrap(),
             within: Length::from_mm(within),
             sampled: false,
+            proofs: scx_num::cert::Proofs::Prove,
             crossings: Vec::new(),
         }
     }
@@ -10366,10 +10443,17 @@ mod asked_tests {
         calls: &mut u32,
         units: u64,
         budget: &mut Budget,
-    ) -> Result<(Traced, Option<scx_num::cert::Owed>), SsiError> {
+    ) -> Result<
+        (
+            Traced,
+            Option<scx_num::cert::Owed>,
+            Option<scx_num::cert::Basis>,
+        ),
+        SsiError,
+    > {
         *calls += 1;
         budget.charge(units)?;
-        Ok((Traced::default(), None))
+        Ok((Traced::default(), None, None))
     }
 
     /// SD361 slice 3: the same question asked twice in one stage is answered once; the

@@ -39,6 +39,7 @@ fn out<'a>(ns: &'a Surface, ne: &'a Extent2d, fs: &'a Surface, fe: &'a Extent2d)
         nside: 0,
         bar: 1e-6,
         floor: 1e-9,
+        rule: super::Rule::CERTIFIED,
     }
 }
 
