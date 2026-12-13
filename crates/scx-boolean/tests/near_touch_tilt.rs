@@ -575,8 +575,11 @@ fn plate(x: f64, y: f64, r: f64) -> Brep {
 /// plate's hole of radius 0.09 holding the whole cap (`d` 3.2e-6, `t` 1e-4): the faces share
 /// no region, so nothing is between them; the intersection is empty and names nothing (the
 /// band over the uv boxes refused `ThinnerThanResolution`). A hole of radius 0.07 under the
-/// cap's high half: the intersection is the lump over the plate, built clean (the strip
-/// integral of the cap's gap over cap and plate, 1.42127e-8; the band refused it).
+/// cap's high half: the intersection is the lump over the plate (the strip integral of the
+/// cap's gap over cap and plate, 1.42127e-8; the band refused it). Its deepest point is where
+/// the hole's rim crosses the cap's, `3.2e-6 + 0.035 sin 1e-4 = 6.7e-6` into the plate, under
+/// the resolution: built clean before PF3270, gone now, named and recorded (the result-wide
+/// check proves it within a slab `6.7e-6` thick over the plate's top).
 #[test]
 fn a_cap_over_a_plate_hole_is_no_band_where_the_plate_is_not() {
     let (d, t) = (3.2e-6, 1e-4);
@@ -595,8 +598,12 @@ fn a_cap_over_a_plate_hole_is_no_band_where_the_plate_is_not() {
     let half = plate(1.5, 0.0, 0.07);
     let exact = 1.421_273_908_455_780e-8;
     for (x, y, order) in [(&half, &pin, "plate pin"), (&pin, &half, "pin plate")] {
-        let v = built(x, y, BooleanOp::Intersect, order);
-        assert!((v - exact).abs() <= 1e-6 * exact, "{order}: {v:e}");
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(x, y, BooleanOp::Intersect, &mut cx)
+            .unwrap_or_else(|e| panic!("{order}: {e:?}"));
+        crate::x::gone(&done, exact, order);
     }
 }
 

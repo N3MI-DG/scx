@@ -106442,3 +106442,79 @@ span jets.
   past a period; a never-failing test gives `jet1_over`'s bits, and a width threshold gives
   up exactly where the whole hull fails it), `spread_reads_every_index_once_ends_first`.
 - sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3269/PF3270 thin-lens-1 as built (12-06)
+
+A pin (radius 0.07, height 0.14) hanging under a block's bottom face, its cap's centre at
+height `d`, its axis tilted `t`, intersected with the block (`thin_intersect.rs`,
+`hanging_pin`).
+
+- **PF3269.** At `d` 3e-6, `t` 1e-4 the rim's highest point is 9.99999998833e-6 into the
+  block, a hair under the resolution. Block first was refused `loop_sense`; pin first was
+  refused `imprint_trace`. The rim lies whole within the coincidence of the block's face. The
+  wall's section with that face is an ellipse; at the rim's top sample it stands
+  1.0000000038e-5 from the rim along the leaning wall, just past the reach. So the section
+  judge kept a closed section 7e-10 beside the rim's lying piece on the face.
+  - Fix, `faceface::ruled_to_rim`. A section sample that `place` puts inside a cylinder's or a
+    cone's face, against a plane, is on the face's rim where four things hold: the rim edge
+    lies whole within the plane's coincidence (its exact heights, `guard::plane_heights`); the
+    sample's foot on the wall and its foot on the rim lie on one ruling (within rounding); and
+    both stand within the reach of the plane. The wall's height over the plane is affine along
+    a ruling, so the stretch between them lies within the coincidence too.
+  - Without the whole-rim condition it also caught a frustum's rim dipping 1e-6 under a top
+    (PF3458, `point_touch`). There the section parts from the rim at the dip's crossings, and
+    the union came out as two solids.
+  - Now `d` 2.9e-6 and 3e-6 are gone in both orders, named and recorded (bound 3.92e-7 against
+    the lens's 5.2e-8). `d` 3.1e-6 builds the same body in both orders, as before. That body is the part past the
+    resolution (3 faces, 1.58e-10), and the rest is recorded as removed (bound 1.95e-7 against
+    the lump's 5.33e-8).
+  - Open, not this row: other lumps past the resolution also keep only a small part and
+    record the rest (`t` 1e-4 `d` 3.1e-6 to 6e-6; 1.4e-4, 1e-6 to 7e-6; 2e-4, 4e-6 to 6e-6).
+    Each record's bound covers the missing volume.
+- **PF3270.** A new module, `lump::remove_thin`, runs in `build::selected` after the sampled
+  record and before `finish`, on non-cellular builds.
+  - What it reads: a solid region whose every face has void on its other side, whose shells
+    hold no wire or lone vertex, and whose void-side shells hold only its own faces.
+  - The proof: every face of the region lies within a slab thinner than the resolution over
+    the plane of one of its planar faces. The heights are read exactly on the boundary
+    (`guard::piece_heights_over`): lines' ends and circle and ellipse arcs' extremes. A plane's
+    height is affine on a plane, and along each ruling of a cylinder or a cone. So nothing is
+    sampled and no tolerance is raised. Each try stops at the first face past the zone.
+  - When proved, the region is removed with its faces, the edges and vertices only it uses,
+    and its shells. Each face is named `FeatureRemoved { Opened }`. The removal is recorded as
+    `Removed { Opened, area, area x zone }`, where `area` is half the sum of the faces' uv-box
+    area bounds.
+  - Case: `d` -8e-6, `t` 2e-4 (rim 6e-6 in) was built as a 2-face lump of 5.93e-9. It is now
+    gone in both orders (bound 3.45e-8). `d` -2e-6 (rim 1.2e-5 in) is kept at its closed
+    form, in both orders.
+  - A lump of other surfaces, or one at or past the resolution, is kept (clause (e)).
+- **Changed expectation.** `near_touch_tilt::a_cap_over_a_plate_hole_is_no_band_where_the_plate_is_not`,
+  the half-hole case. The lump over the plate is at most 3.2e-6 + 0.035 sin 1e-4 = 6.7e-6
+  deep, under the resolution. It was built clean (1.42127e-8); it is now gone, named and
+  recorded, as the 12-12 ruling asks.
+- **Pin (ba1011fe0d, release probe, one call per process).** Block first, every case above
+  is empty. Pin first, every case is refused `Status(1001)`. The probed cases were `d` 2.9e-6,
+  3e-6 and 3.1e-6 at `t` 1e-4, and `d` -8e-6 and -2e-6 at `t` 2e-4. At 3.1e-6 and -2e-6 the
+  truth is a lump past the resolution, so the pin is wrong there in both orders.
+- **Census.** The scx-boolean test program passes, with the one changed expectation above.
+  The `t_booleans` corpus and pin-test progress and the whole `t_rig` (slow cases skipped)
+  were blessed on the branch: no count file moved.
+- **Cost (instructions:u, test program, debug assertions off, op less a no-op run).** The
+  pin's numbers are from a release probe on the same shapes.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| block 1e-3 into a 10 mm cube, union | 3.094M | 3.130M (+35.6k, +1.2%) | 28.7M |
+| cylinder round 1e-3 into a cube, subtract | 4.018M | 4.053M (+34.4k, +0.9%) | 138.2M |
+| pin 1e-2 into the block, union | 2.555M | 2.594M (+39.0k, +1.5%) | 173.2M |
+| pin 1e-2 into the block, subtract | 2.553M | 2.593M (+39.4k, +1.5%) | 171.1M |
+| PF3269 block first | 2.935M refused | 3.188M gone | 61.5M empty |
+| PF3269 pin first | 2.293M refused | 5.027M gone | 456.4M, 1001 |
+| PF3270 block first | 13.35M built (wrong) | 13.17M gone | 29.0M empty |
+
+  The lump check's work on an ordinary Boolean is about 3k instructions per face of the
+  result (11 faces: 35.6k). Per result piece it makes one pass over the shells and faces.
+  Then, for each planar face tried as the slab's plane, it reads the faces' boundary heights
+  until the first face past the zone; at a block's side faces that is the second face.
+- sampled: none. retries: none. slow-downs: the lump pass, `// perf:` in `lump.rs` (+0.9 to
+  1.5% on ordinary Booleans). pin-shape: none.
