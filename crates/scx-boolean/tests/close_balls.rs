@@ -380,3 +380,47 @@ fn poles_joined_on_the_circle_record_their_own_accuracies_and_moves() {
         }
     }
 }
+
+/// PF3599: the same balls with both seams in the default frame (x along +x): each seam
+/// passes the crossing circle `d / 2` from the other, so each lies on the other ball within
+/// reach (a lying piece each), from one pole join to the other. Both are one edge
+/// (`pole_join::seams`), as the pin keeps A's seam; with the two left apart, the faces
+/// were traced from pieces that met nowhere (`imprint_trace`). The union and intersection
+/// in both orders are built Full-clean at the closed-form lens. The pin returns the whole
+/// ball for all three at 1.1e-5 and 1.6e-5 (`bug:hair-apart-balls-whole-ball`).
+#[test]
+fn balls_a_hair_apart_with_their_seams_together_join_the_seams() {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let c = Point3::new(0.0, 0.0, R);
+    for d in [1.1e-5, 1.6e-5] {
+        let (a, b) = (ball(c, doc), ball(c + Vec3::new(0.0, d, 0.0), doc));
+        for op in [BooleanOp::Union, BooleanOp::Intersect] {
+            for (p, q, o) in [(&a, &b, "ab"), (&b, &a, "ba")] {
+                let tag = format!("d {d} {op:?} {o}");
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done =
+                    boolean(p, q, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {}", e.name()));
+                let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(
+                    found.is_clean(),
+                    "{tag}: {:?} {:?}",
+                    found.list,
+                    found.undecided
+                );
+                let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+                let v = scx_mass::volume(
+                    &done.body,
+                    acc,
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value;
+                let w = want(op, d);
+                assert!((v - w).abs() <= 1e-8, "{tag}: {v} against {w}");
+            }
+        }
+    }
+}

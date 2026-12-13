@@ -3886,6 +3886,7 @@ fn stage(
     // perf: one more pass of the stage where a section joins two vertices (two balls a hair
     // apart: 2 passes in place of 1).
     let mut joined = false;
+    let mut pole_joined = Vec::new();
     let (mut out, added, spreads) = loop {
         let (mut added, mut spreads, mut joins) = (Vec::new(), Vec::new(), Vec::new());
         let (out, made) = pairs(
@@ -3905,7 +3906,7 @@ fn stage(
                     faces: first.faces,
                 }));
             }
-            pole_join::apply(&mut found.points, &joins)?;
+            pole_joined = pole_join::apply(&mut found.points, &joins)?;
             joined = true;
             seeds.clear();
             continue;
@@ -3947,6 +3948,14 @@ fn stage(
         }
     }
     crate::seam_strip::seam_strips(ops, &mut found.points, &mut out, budget, stop)?;
+    pole_join::seams(
+        ops,
+        &found.points,
+        &pole_joined,
+        &mut out.lying,
+        budget,
+        stop,
+    )?;
     out.edge_touches = edge_touches(ops, &found.points, &out.touches);
     // One record per point: a lens held at a point a spread already removed is that lens.
     for dip in lone_lens(ops, &mut found.points, &out) {
