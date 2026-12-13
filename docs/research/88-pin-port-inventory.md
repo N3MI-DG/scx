@@ -109895,3 +109895,65 @@ r 0.2: main 18.09G, branch 15.61G. The pin (release probe, check All, figures fr
 on slow joints, and only where a side band stops short of the box.
 retries: none. slow-downs: none (the check costs less on both sizes). sampled: none. pin-shape: none.
 solidcore bugs: none.
+
+## round-ssi-2 slice 1 as built (12-13): PF3438, the asks past a joint's end
+
+round-ssi-1's slice (above) failed CI on six scx-blend tests. Traced:
+- open_round_seam x3 and mixed_end_overflow tilt_20/tilt_40 (FacesCross FOUND, plate f1 /
+  root round f12, depth lower bound 1.14e-5 against 1.0e-5): not a branch scored across a
+  box's edge. The nested boxes stand on the round's band side (v = 0, the rail on the plate)
+  and narrow toward the rail's end vertex; `corner::less_all` cut the rest of the round's box
+  into its fewest boxes, here slabs along the side, the lowest `[4.348, 8.218] x [0, 0.00082]`.
+  That slab's whole image lies within the coincidence of the plate (the round leaves the plate
+  at second order), so the intersector answered a shared region with width, the pair was read
+  as one surface ("Coincident surfaces"), and the plate's boundary edge x = -3.111 (the cap's
+  line, past the rail's end) was scored against the round's `sd`: 1.49e-5 inside the round,
+  9.6e-6 off its surface. Main asks the round's box whole there and gets no shared region.
+- sc_g2 g2_fillet_on_concave_edge... (SsiRefused Unresolved, earlier Precision): the fillet's
+  end edge runs straight across the strip at u = 1.03 (its cap), so each narrower width went on
+  halving what was left from where the wider stopped and crept up on 1.03 by ever smaller
+  steps, leaving an ask `[1.0300000000000047, 1.030000000000146] x [-1, -6.7e-5]`, 1.4e-13 wide,
+  which the intersector refused.
+
+Fix (scx-check `cross` module doc, "Past a joint's end"): the rest of each ask is cut across the
+band's side (`corner::less_along`, the `less_all` sweep along the side's coordinate), so the
+stretch along the joint stays one ask as tall as the box, as on main; and in
+`band::Strip::outside_past` no piece along the side is cut shorter than half the first width's
+finest (a 128th of the strip). Both are choices of how the same uv set is split into asks and
+how far the method halves; every box taken is still proved Outside by the certified cell test,
+and the union of the asks is unchanged by the first. No tolerance or new constant.
+
+Results: the six tests pass; the wall-on-tiles sizes keep round-ssi-1's results (0.2, 0.35, 0.4,
+0.49 Full clean).
+
+Tests: new `scx-check` unit test `cross::corner::tests::a_box_less_nested_boxes_on_a_side_is_cut_across_the_side`
+(the cut across tiles the box with the nested boxes and keeps the stretch on the side one box
+the box's height; the fewest-box cut leaves a slab on the side no taller than the narrowest
+box). The six failing tests are the regression guard for both causes. None removed.
+
+Census (scx-blend and scx-check test programs 2816/2816; fillets corpus/bt/pin tests, blend
+replay and rig blessed under Prove, plus Defer and Sample against the blessed files, main run
+the same way): 0 built->refused, 0 clean->unclean in all three modes. Prove moves only the two
+stale pin-tests lines main shows (PF3863); rig unchanged. Defer fails on main's own
+3366-shell-of-a-tapered-vase... (a shell result, the same on main). Sample's 77 lines are the
+same 77 as main's.
+
+Costs (instructions:u, best of 3, one core, scx test profile; Full check = with the check minus
+without; the pin a release probe, check All, one call per process, measured again 12-13 on the
+same host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| wall-on-tiles r 0.4, Full check | 40.57G | 20.61G | 0.32G |
+| wall-on-tiles r 0.2, Full check | 18.15G | 15.59G | 0.47G |
+| open_round_seam flush test (4 rounds + Full checks) | 264.98G | 264.89G | - |
+| sc_g2 g2_fillet_on_concave_edge... test | 21.00G | 21.07G (+0.34%) | - |
+
+The pin's figures are under round-ssi-1's (0.72G / 0.50G, from round-clean-3 on another host).
+Both stay far over 1.5x the pin, as on main: the check is not the pin's (sampled), recorded, not
+a slow-down of this row.
+retries: none. slow-downs: sc_g2 g2_fillet test +0.34% (21.00G -> 21.07G, the added cell side
+tests and cut asks on its slow joints); no case-cost run (per gate batch, by the coordinator).
+sampled: none. pin-shape: none. solidcore bugs: none.
+Left: wall-on-tiles 0.25/0.3 (AtAllowance) and 0.45/0.48 (Unresolved at V63's foot) need V63's
+corner ball (suggested row in the hand-back).
