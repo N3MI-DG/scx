@@ -100309,3 +100309,61 @@ The review of area-step-4096-1 (step-review-1) found three things; all fixed her
   the others have no pin twin. The slow-downs are the corner sort (two one-sided jets a kink)
   and pieces between corners where main ran one search; `// perf:` at the site.
 - **Tests.** Six added in `one_surface.rs`; none removed.
+
+## PF3500 as built (12-13, stitch-sign-1): the pin's ray fire decides a stitched solid's side under Sample
+
+About 70% of a closed point-path sweep's cost (hell.sc's F24 tube) was stitch's side decision:
+`scx_stitch` orient's plan signs each closed unit by `scx_mass::solid_sign`, the certified
+enclosure refined until it excludes zero. The pin decides this side by a ray fire
+(`topology::brep::p9::find_infinite_region`, reached from `heal::stitch::p2::stitch_into_solid`),
+and its plain sweep decides nothing: the tube is outward by construction
+(solidcore-ops `a_plain_sweep_decides_no_volume_sign`).
+
+- **`Owed::VolumeSign` (196), a decision site.** Under `Proofs::Sample` the side is the pin's
+  ray fire, `scx_bodyq::outside_of_shell`: from the shell box's high corner moved out by half
+  its diagonal, at the shell point nearest it, then the next nearest, then from the low corner
+  moved out the same way. The pin aims at edge points; scx aims at a point of each face (its uv
+  box's middle, where inside), since scx's ray reads an edge near the ray as unclean. The first
+  clean nearest hit decides: the region on the start's side is the outside. Prove and Defer
+  keep `solid_sign` (Defer runs decisions as Prove). The mark is `Basis::Decided` on the first
+  edge of each unit's least face; the shell holding it is the face set decided, its orientation
+  the side taken, and `scx_check::contract`'s outward test (the certified volume sign) proves
+  or refutes it. No ray clean refuses `SignPending::Undecided`.
+- **Why not quadrature.** The first brief ported the pin's mass method for the side; the pin's
+  stitch does not use it (it fires rays) and its sweep decides nothing, so the Sample arm ports
+  what the pin does. Quadrature would also cost most of what `solid_sign` does on a curved tube.
+- **(b), the sweep handing stitch its construction side: written up, not built.** A closed path
+  has no caps; the sweep would read each loft sheet's side and stitch would need a side-hint
+  entry: two crates of new API for 0.6G over (a). When construction implies the side (no fold:
+  `sigma kappa r < 1`; no overlap: the tube's thickness above `r`), a cheap certificate, and what
+  Prove would save are an owner question (coordinator notes).
+
+Cost (instructions:u of the op alone, load run subtracted, best of 3, release, one pinned core;
+F24 is `sweep_point_path_joined` on the drop's 469-span closed path, circle r 2):
+
+| F24 sweep | Prove | Defer | Sample |
+| --- | --- | --- | --- |
+| main | 34.90G | 34.90G | 34.90G |
+| this branch, (a) ray fire | 34.90G | 34.90G | 10.89G |
+| (b) ceiling (side handed in, local hack) | | | 10.29G |
+| pin, `sweep` (wall, peer's figure) | 0.36 s | | |
+
+This branch's Sample is 0.5 s wall on the same run (Prove 1.9 to 3 s). The ray fire itself is
+0.6G; the rest of Sample's 10.3G is the sweep. Three more closed tubes (ring, stadium,
+trefoil): Sample 5.09G / 5.07G / 12.47G against Prove 16.97G / 17.22G / 43.07G.
+
+Census. Prove and Defer take the same path as main: the t_rig gate passes, 0 built -> refused,
+0 clean -> unclean. Under Sample (`SCX_DIFFTEST_PROOFS=sample`) the rig's 2561 lines are the
+same with the pin's ray fire as with `solid_sign` in the arm (0 lines differ); its 18 stitched
+units, F24 and the three tubes all take the side `solid_sign` takes, each on the first ray (no
+retry, none undecided). The whole scx-stitch suite run under Sample builds the same bodies; four
+bit-for-bit comparisons differ only by the Decided mark.
+
+Tests: `scx-stitch::orient::the_sampled_side_is_the_certified_one_and_is_marked` (block,
+flipped block, cylinder, sphere, cavity, flipped cavity, nested: Sample's fingerprint is
+Prove's, the mark and its warning present under Sample only). Removed: none.
+
+retries: the pin's own, rays 2 and 3 of `find_infinite_region` (`Owed::PinRetry`, RD91, removal
+PF3632); none taken in the census. slow-downs: none (Prove and Defer unchanged). sampled:
+`scx-stitch/src/orient.rs (plan)` `Owed::VolumeSign`, arms prove+sample. pin-shape: none.
+solidcore bugs: none.

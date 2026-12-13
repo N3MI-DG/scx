@@ -19,7 +19,11 @@
 //! 3. **Outward.** A trial body gives each unit its own solid region on the side parity
 //!    chose from the least face's back, and MA4's certified sign of the region's shell
 //!    ([`solid_sign`]) decides: negative means the material is on the other side. A shell
-//!    proved within ±zone × its area / 6 of no volume is refused (PF2313).
+//!    proved within ±zone × its area / 6 of no volume is refused (PF2313). Under
+//!    [`Proofs::Sample`](scx_num::cert::Proofs::Sample) the decision site
+//!    [`Owed::VolumeSign`] (PF3500) reads the side as the pin's stitch does, by its ray
+//!    fire ([`scx_bodyq::outside_of_shell`]): no thin test, recorded `Basis::Decided` on
+//!    each unit's least face.
 //! 4. **Nesting.** A unit whose box holds another's may hold it: a point of the inner
 //!    unit is classified ([`classify_point`]) against a body of the outer unit alone, made
 //!    solid on its outward side. Each unit's parent is its deepest container. Units at
@@ -40,13 +44,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_algo::box_tree::BoxTree;
 use scx_bodyq::{BodyqError, BodyqUnsupported, PointClass, classify_point};
-use scx_brep::op::Scratch;
+use scx_brep::op::{Cx, Scratch};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, RegionId,
     ReverseError, ShellId, ShellRecord, TransformError, VertexId,
 };
 use scx_mass::{MassError, MassUnsupported, Sign, solid_sign};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{DecisionSite, Owed};
 use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::Axis;
 
@@ -98,19 +103,20 @@ fn lost() -> StitchError {
 
 impl Build<'_> {
     /// The stitched draft as solids: checked closed, labelled by parity, made outward by
-    /// the certified volume sign, and nested. `left` is the edge stage's report.
+    /// the certified volume sign (the pin's ray fire under `Proofs::Sample`), and nested.
+    /// `left` is the edge stage's report.
     pub(crate) fn solid(
         &mut self,
         left: &[Left],
-        doc: Document,
+        cx: &mut Cx<'_>,
         budget: &mut Budget,
-        stop: &Stop,
     ) -> Result<(Brep, Changes), StitchError> {
+        let doc = *cx.doc;
         let units = self.units(left)?;
         let mut trial = self.draft.clone();
         let made = label(&mut trial, &units, &Plan::trivial(units.len()))?;
         let (body, changes) = trial.finish_unoriented(&doc).map_err(finish_defect)?;
-        let plan = self.plan(&body, &units, &made, doc, budget, stop)?;
+        let plan = self.plan(&body, &units, &made, cx, budget)?;
         if plan.is_trivial() {
             return Ok((body, changes));
         }
@@ -236,22 +242,42 @@ impl Build<'_> {
         body: &Brep,
         units: &[Unit],
         made: &[(RegionId, ShellId)],
-        doc: Document,
+        cx: &mut Cx<'_>,
         budget: &mut Budget,
-        stop: &Stop,
     ) -> Result<Plan, StitchError> {
+        let (doc, stop) = (*cx.doc, cx.stop);
         let mut plan = Plan::trivial(units.len());
         // A closed sheet thinner than the zone throughout is no solid (PF2313).
         let zone = doc.resolution().zone().mm();
-        for ((u, &(_, shell)), flipped) in units.iter().zip(made).zip(&mut plan.flipped) {
+        for ((u, &(region, shell)), flipped) in units.iter().zip(made).zip(&mut plan.flipped) {
             stop.check()?;
-            *flipped = match solid_sign(body, shell, zone, &mut Scratch::new(), budget, stop) {
-                Ok(Sign::Positive) => false,
-                Ok(Sign::Negative) => true,
-                // Every face of a closed unit has its new shell on one side only.
-                Ok(Sign::Zero) => return Err(lost()),
-                Err(e) => return Err(self.sign_error(e, u)),
-            };
+            // Which side is material: (whether parity's side is the wrong one, whether the
+            // pin's ray fire took its retry). `None`: no ray of the pin's decided.
+            let (unit, ray) = ((shell, region), |e| self.ray_error(e, u));
+            let side = cx.fork_decision(
+                DecisionSite::VolumeSign,
+                &mut *budget,
+                |_, budget| {
+                    match solid_sign(body, shell, zone, &mut Scratch::new(), budget, stop) {
+                        Ok(Sign::Positive) => Ok((Some(false), false)),
+                        Ok(Sign::Negative) => Ok((Some(true), false)),
+                        // Every face of a closed unit has its new shell on one side only.
+                        Ok(Sign::Zero) => Err(lost()),
+                        Err(e) => Err(self.sign_error(e, u)),
+                    }
+                },
+                |_, licence, budget| sampled::side(licence, body, unit, budget, stop, ray),
+            )?;
+            // The mark goes on the unit's least face (its first edge): the shell holding it
+            // is the face set decided, and its orientation as built the side taken, which
+            // `scx_check::contract`'s outward test (a certified volume sign) proves or refutes.
+            let at = u.faces.first().map(|&(f, _)| Entity::Face(f));
+            let (side, retried) = cx.settle(side, at);
+            if retried {
+                // The pin's own retry: its first ray decided nothing (`find_infinite_region`); RD91, PF3632.
+                cx.scratch.owe(Owed::PinRetry, at);
+            }
+            *flipped = side.ok_or_else(|| self.sign_pending(u, SignPending::Undecided))?;
         }
         if units.len() < 2 {
             return Ok(plan);
@@ -535,6 +561,30 @@ impl Build<'_> {
         })
     }
 
+    /// Unit `u`'s side waiting on `why`, named by the sheet's least face.
+    fn sign_pending(&self, u: &Unit, why: SignPending) -> StitchError {
+        match u.faces.first() {
+            Some(&(f, _)) => {
+                let (operand, face) = self.name_face(f);
+                StitchError::Unsupported(StitchUnsupported::Sign { operand, face, why })
+            }
+            None => lost(),
+        }
+    }
+
+    /// A ray fire error on unit `u` (the Sample arm of [`Owed::VolumeSign`]).
+    fn ray_error(&self, e: BodyqError, u: &Unit) -> StitchError {
+        match e {
+            BodyqError::Exhausted { limit } => StitchError::Exhausted { limit },
+            BodyqError::Cancelled => StitchError::Cancelled,
+            BodyqError::Unsupported(_) => self.sign_pending(u, SignPending::Undecided),
+            _ => match u.faces.first() {
+                Some(&(f, _)) => self.face_query(f),
+                None => lost(),
+            },
+        }
+    }
+
     /// A volume sign error on unit `u`, named by the sheet's face.
     fn sign_error(&self, e: MassError, u: &Unit) -> StitchError {
         let first = u.faces.first().map(|&(f, _)| f);
@@ -711,4 +761,31 @@ fn label(
         }
     }
     Ok(made)
+}
+
+/// The Sample arm of [`Owed::VolumeSign`] (research 105 §4).
+mod sampled {
+    use scx_bodyq::{BodyqError, outside_of_shell};
+    use scx_brep::{Brep, RegionId, ShellId};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Licence, Unproved};
+
+    use crate::StitchError;
+
+    /// Which side of `shell` is material by the pin's ray fire: (whether parity's side, the
+    /// unit's solid `region`, is the wrong one, whether the pin's retry was taken); `None`
+    /// when no ray of the pin's decided. The outside is the region on the ray start's side,
+    /// so the unit's own solid region there means parity put the material outside.
+    pub(super) fn side(
+        licence: &Licence<'_>,
+        body: &Brep,
+        (shell, region): (ShellId, RegionId),
+        budget: &mut Budget,
+        stop: &Stop,
+        err: impl FnOnce(BodyqError) -> StitchError,
+    ) -> Result<Unproved<(Option<bool>, bool)>, StitchError> {
+        outside_of_shell(licence, body, shell, budget, stop)
+            .map(|o| o.map(|o| (o.region.map(|r| r == region), o.retried)))
+            .map_err(err)
+    }
 }

@@ -317,6 +317,56 @@ fn sheets_keep_their_sides_without_want_solid() {
     assert_eq!(out.done.body.shells().count(), 1);
 }
 
+/// PF3500: under `Proofs::Sample` the side of each closed sheet is the pin's ray fire
+/// (`Owed::VolumeSign`'s Sample arm, `scx_bodyq::outside_of_shell`): the same bodies as the
+/// certified sign gives, bit for bit, flipped faces, a cavity and nesting included, each marked
+/// Decided; under Prove and Defer the certified sign runs and nothing is marked.
+#[test]
+fn the_sampled_side_is_the_certified_one_and_is_marked() {
+    use scx_brep::op::WarningKind;
+    use scx_brep::op::decided;
+    use scx_num::cert::{Owed, Proofs};
+    let block = solid(Kind::Block, 0, 2);
+    let cavity = solid(Kind::Cavity, 0, 1);
+    let mut nested = explode(&cavity, |_| true);
+    nested.extend(explode(&cube(1.25, 0.5), |_| false));
+    let cases: Vec<(&str, Vec<Brep>)> = vec![
+        ("block", explode(&block, |_| false)),
+        ("flipped block", explode(&block, |_| true)),
+        ("cylinder", explode(&solid(Kind::Cylinder, 0, 4), |_| false)),
+        ("sphere", explode(&solid(Kind::Sphere, 0, 4), |_| false)),
+        ("cavity", explode(&cavity, |_| false)),
+        ("flipped cavity", explode(&cavity, |_| true)),
+        ("nested", nested),
+    ];
+    for (name, sheets) in &cases {
+        let proved = run_under(&refs(sheets), Proofs::Prove).unwrap();
+        assert!(
+            decided(&proved.done.body).is_empty(),
+            "{name}: Prove marks nothing"
+        );
+        let deferred = run_under(&refs(sheets), Proofs::Defer).unwrap();
+        assert!(
+            decided(&deferred.done.body).is_empty(),
+            "{name}: Defer marks nothing"
+        );
+        let sampled = run_under(&refs(sheets), Proofs::Sample).unwrap();
+        let b = &sampled.done.body;
+        assert_eq!(fingerprint(b), fingerprint(&proved.done.body), "{name}");
+        assert!(
+            decided(b).iter().any(|&(_, o)| o == Owed::VolumeSign),
+            "{name}: the body is marked"
+        );
+        assert!(
+            sampled.done.report.warnings.iter().any(|w| w.kind
+                == WarningKind::Decided {
+                    owed: Owed::VolumeSign
+                }),
+            "{name}: the warning"
+        );
+    }
+}
+
 /// Each face of `b` by its box's middle, with its plane's natural normal.
 fn plane_normals(b: &Brep) -> Vec<(Point3, Vec3)> {
     b.faces()

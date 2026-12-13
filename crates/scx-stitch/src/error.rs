@@ -233,7 +233,8 @@ impl EdgePending {
 #[non_exhaustive]
 pub enum SignPending {
     /// The enclosure still held zero at its cell cap: a gap between faces as large as
-    /// the volume, or a volume below the rounding.
+    /// the volume, or a volume below the rounding. Under `Proofs::Sample`
+    /// (`Owed::VolumeSign`): no ray of the pin's three met the shell cleanly.
     Undecided,
     /// A face kind with no series form for the enclosure.
     NoSeries,
