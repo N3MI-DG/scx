@@ -102132,3 +102132,39 @@ another host). Fixes A to D add no per-contact work beyond a push onto a Vec.
 retries: none. slow-downs: none under Prove/Defer; Sample is as in slice 1.
 sampled: SurfaceFoot (contact.rs vf) and CoincidenceCheck (contact.rs ef), both Prove + Sample
 arms (Prove = the certified search). pin-shape: as in slice 1. solidcore bugs: none.
+
+### PF3709 as built (12-06)
+
+- **Finding.** TvcMountC (`v16_parts`) gave a Feature-scope Slit on face 105, a sphere zone, at edge 340 (offsets
+  within `2e-15`). Neither (a) nor (b) was the cause. The Slit check read the face right: in scx's chart, edge 340's
+  two uses lay on one meridian inside the face. The pole split (PF3603) only followed the same cause. The face is a
+  rational B-spline zone revolved about the file's `x` axis. The file bounds it by the net's first meridian (the
+  `SEAM_CURVE`, used twice). `recognize` framed every sphere it found about the world's `z`, so its seam fell an
+  arbitrary turn away from the file's: the file's seam became a meridian inside the face, giving the slit. That frame
+  also put the zone's great circle through the frame's poles, which brought the pole split and its `VertexToEdge`
+  raise.
+- **Fix** (scx-surface `recognize`). The closed-form revolution axis read from the net's arcs (PF1738) now also
+  returns the net's seat: the first arc's start point, and the turn its arcs run about. A sphere candidate takes its
+  frame from it: `z` along the turn, `x` toward the start, so its seam is the net's own. This is the pin's
+  `IsNurbSurfaceSphere`, which frames its sphere on the net's iso circles (parity). If the net gives no axis, the old
+  `z` frame stays. Cylinders, cones and tori are unchanged: they already take the axis, and the census showed no
+  slits for them. The Slit check and PF3603's pole split are unchanged; the split is still right for spheres whose
+  rims do pass a pole.
+- **Effect.** TvcMountC: 414 -> 412 edges, no raise (was `VertexToEdge` 4.69e-5 -> 4.75e-5), Feature check clean,
+  volume 41141.718 (main 41141.7178572, branch 41141.7178569). `v16_parts` body 38 (41 faces) had two Slits from the
+  same cause; it is now clean, volume 22457.4911 on both. The pin refuses TvcMountC at read (26 faces without exact
+  pcurves).
+- **Census** (PF3603's 784 files, 835 bodies, Feature scope with SL1): exactly 2 bodies changed, the two above. Both
+  went from Slit to clean. Slits 3 -> 0, built -> refused 0, clean -> unclean 0.
+- **Cost** (`instructions:u`, release, one pinned core, best of 3; import and Feature check of every body in
+  `v16_parts`): 285.140G -> 246.131G (-13.7%). The pole split, its raise and the extra edges are gone. The pin's
+  `read_solids` of the file is 76.84G, but that is not like for like: it refuses TvcMountC and runs no Feature check.
+- **Tests.**
+  - New in scx-step `tp_step`: `a_nurbs_sphere_zone_keeps_its_seam_where_the_file_puts_it`. It writes a rational
+    zone about `x` with the file's own seam meridian at four start azimuths, then checks that it builds with no
+    findings, the Feature check is clean, the counts hold and the volume matches the closed form `pi(r^2 a - a^3/3)`.
+    It fails on main with the Slit.
+  - New in scx-surface `recognize`: `a_sphere_found_from_a_turning_form_keeps_the_forms_seam`. A tilted sphere's form
+    is recognised over a whole turn and over a part, and the frame's axis and seam must be the form's.
+  - The TvcMountC file itself is not checked in: it is a user record, so it is diagnosis only.
+- retries: none. slow-downs: none (-13.7% on `v16_parts`). sampled: none. pin-shape: none. solidcore bugs: none.
