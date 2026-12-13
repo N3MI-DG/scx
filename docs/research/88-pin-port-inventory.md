@@ -108986,3 +108986,81 @@ Costs (instructions:u, op alone = case less load-only, best of 3, one pinned cor
 
 Tests: `passes_with_ball::a_ball_beyond_a_sloped_run_on_never_builds_unclean` (g 121.5, 122.5, 125, 130: refuse or Full clean; built unclean at 122.5 on the fix-1 tip). No pin tests. Removed tests: none.
 Retries: none (the decline is decided from the deleted body before the move, not after a failure). Slow-downs: declined landings now pay for the deletion: +76-81% of main's op on the refused tread-and-ball cases (above, `// perf:` at the site); otherwise one box per neighbour of the deleted faces. Sampled: none. Pin-shape: none. Solidcore bugs: `offset-ball-and-landing-tread-drops-bar` (the run-on case too).
+
+## PF3398 as built (12-06, area-shell-cavity-2): a rod's cavity from the zone to two zones across, written in closed form
+
+**What was wrong.** A rod shelled inward with a wall leaving a cavity from the zone to two
+zones across stays by the owner's 12-10 ruling (e) (at or above the resolution), but the
+general offset cannot build it: every point of such a cavity lies within the intersection
+tolerance (two zones) of its axis, so the analytic clip reads each end's whole-turn section of
+the cavity's cylinder as a point. Before shell-room-4 that dropped the cavity silently (open
+top), gave `NoSolid` (closed), `ClosesBand` (at (1000, -700, 300)) or `TopologyChanges`
+(rounded walls, slanted ends); since then `cavity_gone` refused the wall `WallTooThin` up
+front naming the room.
+
+**The fix.** `cavity_gone`'s rod certificate already proves the rod is the solid cylinder of
+radius `r` cut by its two end planes. The cavity then is the cylinder of radius `c = r - w`
+about the same axis, cut by each closed end's plane moved in by `w` and each open end's plane
+where it is. For the sharp wall that is the intersection of the closed faces' moved sides; for
+the rounded wall the erosion of a convex set by `w` is the intersection of the erosions of the
+half-spaces, so it is the same set wherever no open face is slanted (a slanted open face with a
+rounded wall still takes main's route, PF3360's slab, and refuses `TopologyChanges` in the
+band). The band arm (`RodCavity::Band`) now writes that cavity (`shell/band.rs`), chosen up
+front from the certificate: no retry, no constant, no tolerance change. It edits the rod with
+the same ids: the wall on the cylinder of radius `c` (same frame and sense), each closed end on
+its moved plane, each rim the plane's section of the cylinder (a circle where the plane is
+square to the axis, else the ellipse of semi-axes `c / |n . z|` and `c`), run the old rim's
+way about the axis, each rim's vertex where its generator meets the moved plane, the wall's
+seam the generator between them, every pcurve exact (`Draft::exact_loops`). The shell's direct
+writer (`inward`, each open end gaining the rim as a `Rim::Hole`) copies it in, lineage
+`Offset` by id. Not gated: no faces pass through each other by construction, and the gate's
+planar read of a loop the zone across takes it for a point, as the Boolean does.
+
+Written only where each end is one closed edge and the moved ends stay at least the zone apart
+along every generator of the cavity's cylinder (least where the generator runs along the
+difference of the ends' slopes: `h_top - h_bot - c |s_top - s_bot| >= zone`); elsewhere the
+wall is refused as before. A rim in several edges (a cylinder in two faces, PF3416) is not
+written: two half-circles of a diameter under `sqrt 2` zones lie within the zone of each other
+both ways, which Full reads as one edge held twice (`EdgesWithinCoincidence`); the cavity's
+wall would have to be one face. `hollow_dropped` (the body whose rounds the wall drops) passes
+no `Cx` and keeps the refusal.
+
+**Measured** (scx-offset probe, every case Full clean, volume the closed form to rel 2e-16):
+rods r 1 at the origin and at (1000, -700, 300), r 0.3 at (1000, -700, 300) and
+(12.345, 6.789, -3.21), r 1 along (0.6, 0, 0.8), cavity radius 0.5 to 1.0 zone by fortieths,
+open and closed, `Extend` and `Round`: all built (WallTooThin on main). The rod cut by the
+slanted plane z = 5: `Extend` open and closed and `Round` closed built; `Round` open still
+`TopologyChanges` (main's PF3360 route). One knife edge: radius exactly half a zone at
+(1000, -700, 300) leaves the rim's length against the zone undecided in Full (bracket
+[0.99999991, 1.0476] zones), nothing found, as the slab at the zone (PF3449). Ball radius 10
+and 0.37 (origin and far off): cavity radius 0.45 to 0.49 zone gone with `CavityGone`, 0.51 to
+1.05 zone by hundredths built, Full clean (already so on main since PF3417; sweep added). The
+flat slab at exactly the zone already builds (PF3361).
+
+**Pin.** Every case refused `WallLeavesNoRoom` (needs wall + 5 tolerances): rods r 1 and r 0.3,
+slanted, open and closed, cavity radius 0.5 to 1.0 zone; ball 10 at 0.49 to 1.0 zone.
+
+**Costs** (instructions:u, op only, best of 5 middle, server lane, cavity radius 0.75 zone):
+
+| case | pin (refuses) | main (refuses) | branch (builds) |
+|---|---|---|---|
+| rod r 1, open, Extend | 538.4e6 | 30.1e3 | 1.03e6 |
+| rod r 1, closed, Extend | 676.6e6 | 19.5e3 | 0.97e6 |
+| rod r 1, open, Round | - | 30.1e3 | 1.03e6 |
+| rod r 0.3 far off, open | 528.6e6 | 30.4e3 | 1.02e6 |
+| slanted rod, open | 1187.2e6 | 22.1e3 | 1.47e6 |
+
+The branch builds where main refused at once (about 1e6 more instructions, all of it the
+written cavity and its copy); against the pin, which refuses after trying the offset, it is
+500 to 800 times cheaper.
+
+Tests changed on purpose: `sc_b11_shells::a_thin_rod_s_cavity_within_the_resolution_is_gone_with_a_warning`,
+`a_slanted_rod_s_cavity_...` and `a_rounded_wall_s_cavity_...` proved the band refused
+`WallTooThin` naming the room (`unbuilt`); they now prove it builds (`band`: no warning, volume
+the closed form, Full clean) over half a zone to one by fortieths. `shell_cavity_certs::a_ball_s_cavity_under_the_zone_is_gone`
+sweeps 0.45 to 1.05 zone by hundredths. No test removed.
+
+Check lines: retries: none. slow-downs: none (built where refused; 1e6 instructions).
+sampled: none (closed forms; the cavity's existence is the rod certificate's exact decision).
+pin-shape: none (the pin has no closed-form cavity). solidcore bugs: none new (the pin refuses
+a cavity at or above the resolution, a capability gap, not a wrong result).

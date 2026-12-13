@@ -117,6 +117,8 @@ use crate::regions::{Route, by_regions};
 use crate::terms::by_terms;
 use crate::thin::shell_without_pins;
 
+mod band;
+
 /// The result kind of [`shell`]: nothing is skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shelled {}
@@ -435,7 +437,7 @@ pub(crate) fn hollow(
     }
     // A cavity within the resolution of its axis is gone, decided once from the cavity's size
     // against the resolution, before any offset (row PF3289), for either join (PF3334).
-    if let Some(answer) = decided(body, body, &opened, pair.region, t, join) {
+    if let Some(answer) = decided(body, body, &opened, pair.region, t, join, Some(&mut *cx)) {
         return answer;
     }
     // An inward wall past a round's radius drops the round from the cavity's source, decided
@@ -1136,7 +1138,10 @@ fn room(at: f64, body: &Brep) -> Length {
 /// front, answered for `body`: `body` itself, or the body whose rounds the wall drops
 /// (`crate::drop`), whose cavity is `decide`'s (the rounds' offsets are not in the cavity's
 /// source). `region` is `body`'s solid region, named where the walls meet with no face open.
-/// `None` where nothing is decided up front.
+/// `None` where nothing is decided up front. With `cx` given (the shell of `decide` itself),
+/// a rod's cavity from the zone to two zones across is written in closed form (row PF3398,
+/// [`band`]); without it, or where it cannot be written so, its wall is refused naming the
+/// room.
 pub(crate) fn decided(
     decide: &Brep,
     body: &Brep,
@@ -1144,6 +1149,7 @@ pub(crate) fn decided(
     region: RegionId,
     t: f64,
     join: Join,
+    cx: Option<&mut Cx<'_>>,
 ) -> Option<Result<Done<Shelled>, OffsetError>> {
     Some(match cavity_gone(decide, opened, t, join)? {
         // With no face open no pick names it: the rod's wall does (`CavityGone`).
@@ -1160,6 +1166,17 @@ pub(crate) fn decided(
             Entity::Region(region),
             NotHonoured::ShellWallsMeet,
         )),
+        RodCavity::Band { face, at } => {
+            let written = cx.and_then(|cx| {
+                let (walls, c) = rod(body, opened)?;
+                band::built(body, &walls, &c, opened, t.abs(), pair(body).ok()?, cx)
+            });
+            written.unwrap_or(Err(OffsetError::WallTooThin {
+                face: Some(face),
+                room: room(at, body),
+                asked: Length::from_mm(t.abs()),
+            }))
+        }
         RodCavity::Room { face, at } => Err(OffsetError::WallTooThin {
             face,
             room: room(at, body),
@@ -1324,8 +1341,8 @@ pub(crate) fn cavity_gone(
     if left <= 0.5 * xsect
         && axial_length(body, &walls, &c, opened, t).is_some_and(|len| len >= zone)
     {
-        return Some(RodCavity::Room {
-            face: Some(face),
+        return Some(RodCavity::Band {
+            face,
             at: ends.map_or(r, |(_, meet)| r.min(meet)),
         });
     }
@@ -1705,6 +1722,15 @@ pub(crate) enum RodCavity {
     Room {
         /// The face whose collapse sets `at`.
         face: Option<FaceId>,
+        /// The wall at which the cavity vanishes (mm).
+        at: f64,
+    },
+    /// A rod's cavity from the zone to two zones across, which stays (row PF3398): written in
+    /// closed form where [`band`] can, else refused as [`RodCavity::Room`] of the rod's wall
+    /// `face` and `at`.
+    Band {
+        /// The rod's wall.
+        face: FaceId,
         /// The wall at which the cavity vanishes (mm).
         at: f64,
     },
