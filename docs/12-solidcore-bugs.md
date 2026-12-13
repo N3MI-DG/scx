@@ -1127,6 +1127,7 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Truth: the bar with its tread raised to half the resolution under the top, which the resolution cannot hold apart from the top: the bar with its tread raised, 10 (20 (10 + d) + 10 (3e-5 - d)) = 2000.0055 (2000.006 with the half-resolution sliver removed, as scx builds it), and the ball of r 3.000025, 4/3 pi r^3 = 113.100163; together 2113.1057 (closed forms).
 - solidcore (ba1011fe0d, release probe of `solidcore_ops::offset_faces`, thread fixes on and off): Ok, one face, one edge, two vertices, volume 113.100163: the ball alone. The tread alone refuses `NoEffect`; the ball alone builds 2113.1032 (9 faces, the bar as given).
 - scx: 7 faces, Full clean, volume 2113.1062 (the bar to its top: the sliver, 5e-4, removed), the riser named by `FeatureRemoved` and one `Collapsed` record bounding it.
+- Also: the bar with a sloped underside running on past the tread (research 88, "PF3839 fix round 2 as built"), the ball beyond its far end: one face, the ball alone, at every gap tried.
 - Evidence: research 88, "PF3839 as built".
 - Seen: pin ba1011fe0d.
 
