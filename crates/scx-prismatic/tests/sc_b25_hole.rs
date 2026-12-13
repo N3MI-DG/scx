@@ -588,6 +588,70 @@ fn a_hole_centred_on_a_pilot_through_a_crease_drills_the_slopes_rise_in_either_o
     }
 }
 
+/// `got` is within 1e-6 of `want` (volumes given to six places).
+fn near6(got: f64, want: f64, what: &str) {
+    assert!((got - want).abs() <= 1e-6, "{what}: got {got}, want {want}");
+}
+
+/// PF3800 fix round: the rim wall may run in any direction through the origin, not only
+/// along the pilot's own axis. The plain slope `z = 30 - x / 2` with a Ø2 groove cut along y,
+/// its axis on the line x = 20, z = 20 (through the datum, across the hole's axis): the
+/// groove's wall is a cylinder about an axis through the origin, so the slope's face meets a
+/// rim there and the hole's rise is drilled, whichever order the pilot comes in. Removed
+/// volume: the hole alone 216.902677; after the pilot, or before it, 301.725679. Before the
+/// fix the pilot-first order read 294.587 (the hole alone 209.257).
+#[test]
+fn a_groove_across_the_axis_through_the_datum_gives_one_hole_in_either_order() {
+    let p = |u: f64, v: f64| Point2::new(u, v);
+    let pts = [(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (0.0, 30.0)];
+    let segs = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(p(a.0, a.1), p(b.0, b.1)))
+        .collect();
+    let r = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let at = frame([0.0, 30.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(30.0));
+    let wedge = extrude(&r, &at, span, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let gat = frame([20.0, -1.0, 20.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]);
+    let groove =
+        run(|cx| scx_make::cylinder(&gat, Length::from_mm(1.0), Length::from_mm(32.0), cx))
+            .unwrap()
+            .body;
+    let body = combine(&wedge, &groove, BooleanOp::Subtract);
+    let pilot = Hole {
+        at: down(20.0, 15.0, 30.0),
+        shape: Shape::Simple { diameter: 3.0 },
+        depth: Depth::Through,
+    };
+    let h = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(8.0),
+    };
+    let alone = drilled(&body, &h);
+    sound("hole alone", &alone);
+    near6(vol(&body) - vol(&alone), 216.902677, "hole alone");
+    let pilot_first = drilled(&drilled(&body, &pilot), &h);
+    sound("pilot first", &pilot_first);
+    near6(vol(&body) - vol(&pilot_first), 301.725679, "pilot first");
+    let hole_first = drilled(&alone, &pilot);
+    sound("hole first", &hole_first);
+    near6(vol(&body) - vol(&hole_first), 301.725679, "hole first");
+    for (tag, b) in [
+        ("hole alone", &alone),
+        ("pilot first", &pilot_first),
+        ("hole first", &hole_first),
+    ] {
+        assert!(
+            !solid_at(b, [17.5, 15.0, 20.9]),
+            "{tag}: the slope's rise is drilled"
+        );
+    }
+}
+
 /// A cylinder of radius `r` and height `h` from `(x, y, z)` up.
 fn tube_cyl(x: f64, y: f64, z: f64, r: f64, h: f64) -> Brep {
     let at = frame([x, y, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);

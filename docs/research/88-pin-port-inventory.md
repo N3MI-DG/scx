@@ -106774,12 +106774,28 @@ same surface and side, a lump reaching the datum plane).
 | crease | 312.143 | 320.018 | 320.018 |
 | bore seam +x | 162.951 | 171.089 | 171.089 |
 | bore seams +y, -y, -x | 171.089 | 171.089 | 171.089 |
-| reviewer's slot-full, slot-part, rib, plain slope | unchanged | unchanged | unchanged |
+| reviewer's slot-full | 261.455 | 265.980 | 262.253 (both) |
+| reviewer's slot-part, rib, plain slope | unchanged | unchanged | unchanged |
 | crease with a 0.6 slot at x 17.7-18.3 | 290.794 | 296.017 | 293.635 |
 
 The last row is PF3801's slot strip on a crease: before, neither order's strip reading held
 (the slope's rise was kept); now it reads as PF3801's plain-slope slot does (pilot first drills
 the strip beyond the slot, hole first keeps it). PF3801 decides that strip for both.
+
+More cases, found by the fix round's reviewer (removed volume, main -> branch):
+
+| case | order | main -> branch |
+|---|---|---|
+| step, datum at the inside corner of a 10-high tower | pilot first | 346.360 -> 452.389 (= hole first, and hole alone plus the pilot) |
+| step with a 3-high tower | pilot first | 321.621 -> 353.429 (= hole first) |
+| groove on the slope (a D2 cylinder along y, axis on the slope through the datum), no pilot | hole alone | 209.257 -> 216.903 |
+| the same groove | both orders | 294.587 -> 301.726 |
+| step plus groove | hole alone | 216.903 -> 353.628 |
+| step plus groove | both orders | 334.852 -> 438.451 |
+
+The rule holds for a wall about any axis line through the origin, in any direction (`on_rim`
+reads the walls' stored axes, not a fixed one): the cross groove across the hole's axis
+counts as much as a pilot's own wall.
 
 **Tests** (`tests/sc_b25_hole.rs`): new
 `a_hole_centred_on_a_pilot_through_a_crease_drills_the_slopes_rise_in_either_order` (closed

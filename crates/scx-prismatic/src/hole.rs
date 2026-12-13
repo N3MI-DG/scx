@@ -1051,7 +1051,8 @@ fn rises_from(
 
 /// Whether `face` of `body` meets the rim of a narrower hole drilled about a line through `o`
 /// (PF3800): it shares an edge with another face whose surface is a cylinder or a cone about
-/// an axis passing within `zone` of `o`, the wall of that hole. Where that hole's opening
+/// an axis passing within `zone` of `o`, the wall of that hole (any axis line through `o`, in
+/// any direction: a groove across the hole's axis counts as much as the pilot's own wall). Where that hole's opening
 /// cuts across the face's edge or seam (a crease through `o`, a bore's seam at `o`), the face
 /// holds no opening round `o` of its own, yet the datum sits on it but for that hole. Exact:
 /// the faces' adjacency and the walls' stored axes. A face round the origin with no such
