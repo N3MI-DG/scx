@@ -950,6 +950,14 @@ impl<'a> Assembler<'a> {
             let first = loops.remove(o);
             loops.insert(0, first);
         }
+        let mut surface = surface;
+        if loops.len() == 2
+            && points.is_empty()
+            && let Some(seated) = self.on_rims(&surface, &loops)
+        {
+            surface = seated;
+            given.clear();
+        }
         let bounded = outer.is_some() || matches!(surface, Surface::Plane(_));
         self.faces.push(FaceIn {
             entity,
@@ -969,6 +977,51 @@ impl<'a> Assembler<'a> {
             self.edge_at.clear();
             self.local.clear();
         }
+    }
+
+    /// A sphere face of two bounds whose every edge is a circle about one axis through its
+    /// centre (two latitudes of it, a band or a slice's side) on a sphere whose placement
+    /// puts its poles off that axis: the same sphere placed on the first rim's axes, its
+    /// poles on the rims' axis (the pin's `Assembly::add_face`: "an arbitrary placement
+    /// cannot put a pole on a rim", PF3208). A pole on a rim leaves the face's loop through
+    /// it winding round nothing, and the seam from the other rim to that pole crosses it.
+    /// The rims' test is the pin's `form::on_frame`: centre within the allowance of the
+    /// axis, normal along it within `1e-9`. A sphere already placed on that axis is left
+    /// as it is (the pin places it again on the rim's `x`, the same poles). The pin counts a
+    /// `VERTEX_LOOP` as one of the two bounds; here both are loops of edges, since a writer's
+    /// vertex loop stands on a pole of the file's placement and moving the poles strands it
+    /// (`sc_b17_step` ball with holes and a pole vertex loop).
+    fn on_rims(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>]) -> Option<Surface> {
+        let Surface::Sphere(sphere) = surface else {
+            return None;
+        };
+        let circle = |e: EdgeId| match self.draft.edge(e).and_then(scx_brep::Edge::shape) {
+            Some(EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                ..
+            }) => Some(*c.frame()),
+            _ => None,
+        };
+        let rim = circle(loops.first()?.first()?.0)?;
+        let (o, z) = (sphere.frame().origin(), rim.z());
+        let along = |a: scx_num::vector3d::Vec3| (a.dot(*z).abs() - 1.0).abs() <= 1e-9;
+        if along(*sphere.frame().z()) {
+            return None;
+        }
+        let tol = self.allowance();
+        let coaxial = loops.iter().flatten().all(|&(e, _)| {
+            circle(e).is_some_and(|f| {
+                let d = f.origin() - o;
+                (d - *z * d.dot(*z)).length() <= tol && along(*f.z())
+            })
+        });
+        if !coaxial {
+            return None;
+        }
+        let frame = scx_num::frame::Frame::from_axes(o, *rim.x(), *z).ok()?;
+        scx_surface::Sphere::new(frame, sphere.radius(), sphere.sense())
+            .ok()
+            .map(Surface::Sphere)
     }
 
     /// Records what the source's reading changed, in order with the assembly's own notes.

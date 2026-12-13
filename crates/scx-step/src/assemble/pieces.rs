@@ -68,10 +68,15 @@ impl Assembler<'_> {
     /// Each solid shell whose faces form pieces that touch (see the module) split into a plan
     /// shell per piece, inserted after it in plan order with its entity, role and sense; each
     /// split is listed in `self.pieces` with a face of each piece.
+    ///
+    /// A sheet's shell in pieces (row PF3207: an `OPEN_SHELL` of a `SHELL_BASED_SURFACE_MODEL`
+    /// listing two tubes 700 mm apart) is split the same way, touching or not, and nothing is
+    /// listed: a sheet body may have several shells in the outside, one per connected face set,
+    /// and a shell must be one piece. ISO 10303-42 asks a `CONNECTED_FACE_SET` to be connected,
+    /// so the file's one shell is read as the sheets it is made of (the pin and SolidCraft read
+    /// the same faces as one sheet body).
     pub(super) fn pieces(&mut self) {
-        if self.kind != SolidOrSheet::Solid {
-            return;
-        }
+        let sheet = self.kind == SolidOrSheet::Sheet;
         let mut k = 0;
         while let Some(&plan) = self.shells.get(k) {
             let parts = if plan.role == ShellRole::Void {
@@ -79,7 +84,7 @@ impl Assembler<'_> {
             } else {
                 self.parts_of(k)
             };
-            if parts.len() < 2 || !self.parts_touch(&parts) {
+            if parts.len() < 2 || !(sheet || self.parts_touch(&parts)) {
                 k += 1;
                 continue;
             }
@@ -99,8 +104,10 @@ impl Assembler<'_> {
             for _ in 1..n {
                 self.shells.insert(k + 1, plan);
             }
-            let firsts = parts.iter().filter_map(|p| p.first().copied()).collect();
-            self.split.push((plan.entity, firsts));
+            if !sheet {
+                let firsts = parts.iter().filter_map(|p| p.first().copied()).collect();
+                self.split.push((plan.entity, firsts));
+            }
             k += n;
         }
     }
@@ -108,7 +115,7 @@ impl Assembler<'_> {
     /// The faces of plan shell `k` in pieces joined at shared vertices (the finish's rule),
     /// each piece's faces in file order, the pieces in the order of their first faces.
     fn parts_of(&self, k: usize) -> Vec<Vec<usize>> {
-        // perf: every solid shell built pays this pass (a union-find over its faces'
+        // perf: every solid and sheet shell built pays this pass (a union-find over its faces'
         // vertices); measured in 88 "PF2514 as built".
         let faces: Vec<usize> = (0..self.faces.len())
             .filter(|&fi| self.faces.get(fi).is_some_and(|f| f.shell == k))

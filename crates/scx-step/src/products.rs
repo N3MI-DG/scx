@@ -183,6 +183,11 @@ impl ProductTree {
 
 type Result<T> = core::result::Result<T, StepError>;
 
+/// The most steps the search for mapped template products takes ([`Walk::templates`]): the
+/// pin's `MAX_CLOSURE_WORK` (`1 << 16`, kernel `step_in/mod.rs`), the bound on its extra
+/// representation walks; past it every root is read.
+const TEMPLATE_WORK: usize = 1 << 16;
+
 /// Length factors (millimetres per file unit) of the representations that list a body, or the
 /// fault of the context that has none.
 pub(crate) type Lengths = BTreeMap<u64, core::result::Result<f64, UnitsFault>>;
@@ -229,6 +234,15 @@ pub(crate) fn tree(ps: &ProductStructure, lengths: &Lengths) -> Result<ProductTr
         lengths,
         read_in,
     };
+    // A template product is the shape the others' mapped items copy, not a part of its own.
+    // perf: a file of two or more roots and no assembly usage pays a walk of each root's
+    // mapped items (bounded by TEMPLATE_WORK); +0.74M instructions (+7.9% of the test) on a
+    // solid mapped three times in a part (PF3209).
+    let templates = walk.templates();
+    let nodes: Vec<_> = nodes
+        .into_iter()
+        .filter(|n| n.parent.is_some() || !templates.contains(&n.definition))
+        .collect();
     let parts = ps
         .definitions
         .iter()
@@ -328,6 +342,129 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
+    /// The root definitions that are mapped templates (row PF3209, the pin's
+    /// `mapped_template_products`, kernel `step_in/mod.rs`): a flat file (two roots or more and no
+    /// assembly occurrence) can define a part's shape once and copy it with `MAPPED_ITEM`s, and
+    /// write a `PRODUCT` for that shape too. Such a product is a template, not a part placed at
+    /// the world's origin, where every representation of its shape is reached by a regular
+    /// mapping from the roots that are kept (those whose shapes are not all mapped). A root
+    /// mapped only by other templates (a cycle) is kept. Where the walk would pass
+    /// [`TEMPLATE_WORK`] steps (or the body or visit limit) nothing is a template, and every
+    /// root is read as before.
+    fn templates(&self) -> BTreeSet<usize> {
+        let roots = &self.ps.roots;
+        if roots.len() < 2 || roots.len() > TEMPLATE_WORK || !self.ps.occurrences.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut work = roots.len();
+        let mut products: Vec<(usize, Vec<usize>)> = Vec::new();
+        for &d in roots {
+            let Some(def) = self.ps.definitions.get(d).filter(|d| !d.shapes.is_empty()) else {
+                continue;
+            };
+            let mut shapes: Vec<usize> = def.shapes.iter().flat_map(|&s| self.closure(s)).collect();
+            shapes.sort_unstable();
+            shapes.dedup();
+            work += shapes.len();
+            if work > TEMPLATE_WORK {
+                return BTreeSet::new();
+            }
+            products.push((d, shapes));
+        }
+        let Some(sources) =
+            self.mapped_shapes(products.iter().flat_map(|p| p.1.iter().copied()), &mut work)
+        else {
+            return BTreeSet::new();
+        };
+        let (templates, kept): (Vec<_>, Vec<_>) = products
+            .into_iter()
+            .partition(|(_, shapes)| shapes.iter().all(|r| sources.contains(r)));
+        if templates.is_empty() || kept.is_empty() {
+            return BTreeSet::new();
+        }
+        let Some(placed) =
+            self.mapped_shapes(kept.iter().flat_map(|p| p.1.iter().copied()), &mut work)
+        else {
+            return BTreeSet::new();
+        };
+        templates
+            .into_iter()
+            .filter(|(_, shapes)| shapes.iter().all(|r| placed.contains(r)))
+            .map(|(d, _)| d)
+            .collect()
+    }
+
+    /// The representations a regular mapping reaches from `starts`, following mapped items
+    /// down to [`MAX_ASSEMBLY_DEPTH`] (the pin's `mapped_shapes`). Every visit is charged to
+    /// `work`, as the tree's walk makes it; `None` where `work` passes [`TEMPLATE_WORK`] or the
+    /// bodies listed pass [`MAX_VISITS`] (the walk would refuse). A mapping whose placement is
+    /// not finite reaches nothing; one that is finite but singular reaches no shape itself, but
+    /// its mapped items are still followed (a nested operator may undo its scale).
+    fn mapped_shapes(
+        &self,
+        starts: impl Iterator<Item = usize>,
+        work: &mut usize,
+    ) -> Option<BTreeSet<usize>> {
+        let mut frontier: Vec<(usize, Affine)> = starts.map(|r| (r, Affine::IDENTITY)).collect();
+        let mut mapped = BTreeSet::new();
+        let mut bodies = 0usize;
+        for depth in 0..=MAX_ASSEMBLY_DEPTH {
+            let mut next = Vec::new();
+            for (rep, world) in frontier {
+                let Some(r) = self.ps.representations.get(rep) else {
+                    continue;
+                };
+                *work += r.items.len();
+                if *work > TEMPLATE_WORK {
+                    return None;
+                }
+                for item in &r.items {
+                    match &item.kind {
+                        ItemKind::Body(_) => {
+                            bodies += 1;
+                            if bodies > MAX_VISITS {
+                                return None;
+                            }
+                        }
+                        ItemKind::Mapped { map, target } if depth < MAX_ASSEMBLY_DEPTH => {
+                            let Some(m) = self.ps.maps.get(*map) else {
+                                continue;
+                            };
+                            let Some(local) = frame(target)
+                                .zip(frame(&m.origin))
+                                .and_then(|(target, origin)| Some(target * origin.inverse()?))
+                            else {
+                                continue;
+                            };
+                            let placement = world * local;
+                            if !placement.is_finite() {
+                                continue;
+                            }
+                            let regular = placement.inverse().is_some();
+                            let shapes = self.closure(m.representation);
+                            *work += shapes.len();
+                            if *work > TEMPLATE_WORK {
+                                return None;
+                            }
+                            for shape in shapes {
+                                if regular {
+                                    mapped.insert(shape);
+                                }
+                                next.push((shape, placement));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            frontier = next;
+        }
+        Some(mapped)
+    }
+
     /// `rep` and every representation reachable from it through plain relationships.
     fn closure(&self, rep: usize) -> Vec<usize> {
         let mut seen = vec![rep];

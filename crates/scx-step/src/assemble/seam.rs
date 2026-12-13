@@ -1357,6 +1357,7 @@ impl Assembler<'_> {
         if self.complete_slit(fi, work)? {
             return Ok(());
         }
+        self.seam_slits(fi);
         // A band round a closed spline bounded by its own seam off the spline's start: the
         // spline started at the seam, so the seam's two uses are the knots' two ends.
         if let Some(surface) = self.faces.get(fi).map(|f| f.surface.clone()) {
