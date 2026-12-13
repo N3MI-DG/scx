@@ -286,8 +286,145 @@ pub(crate) fn intersect_ranged(
     intersect_core(c, ce, s, n, se, tol, tol, true, budget, stop)
 }
 
+/// [`intersect_in`] over `se`, or, where `se` runs past the domain's end in a direction
+/// the surface repeats in ([`NurbsSurface::period`]), over each part of it taken by whole
+/// periods into the domain ([`ParamDomain::wrapped`](scx_num::domain::ParamDomain::wrapped)),
+/// each hit's `uv` moved back into `se` by whole periods (PF3595).
+///
+/// A face across a closed net's seam has a box from below the domain's start to above it (an
+/// aircraft's fuselage skin, a periodic net in u over `[0, 1]`, its face's box
+/// `[-0.28, 0.28]`): its points past the start are the net's near its end. Clipped to the
+/// domain, the box kept only the part above the start, and an edge crossing the face below it
+/// met nothing there, so the section ending at that edge ended at no merged point
+/// (`Defect(LooseSection)`). The parts hold every parameter of `se` (`wrapped`'s outward
+/// rounding), and the surface over each is the face's there, point for point.
+///
+/// One place found from both parts, where the curve crosses the seam inside `se`, is one hit:
+/// a point within `tol` of a point of the other part is dropped, and two overlaps whose ends
+/// meet within `tol` there are one. A point inside an overlap of the other part is that
+/// overlap's.
+/// perf: one search per part, only for a box across a closed net's seam.
 #[allow(clippy::too_many_arguments)]
 fn intersect_core(
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    n: &NurbsSurface<3>,
+    se: &Extent2d,
+    tol: f64,
+    fine: f64,
+    ranged: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
+    let Some(parts) = seam_parts(n, se) else {
+        return intersect_in(c, ce, s, n, se, tol, fine, ranged, budget, stop);
+    };
+    let periods = [ParamAxis::U, ParamAxis::V].map(|a| n.period(a));
+    let back = |uv: Point2| {
+        let home = |x: f64, lo: f64, hi: f64, period: Option<f64>| match period {
+            Some(p) if p > 0.0 => x + p * ((0.5 * (lo + hi) - x) / p).round(),
+            _ => x,
+        };
+        Point2::new(
+            home(uv.x, se.min().x, se.max().x, periods[0]),
+            home(uv.y, se.min().y, se.max().y, periods[1]),
+        )
+    };
+    let mut found: Vec<(usize, CurveSurfaceHit)> = Vec::new();
+    let mut any_ranged = false;
+    for (k, part) in parts.iter().enumerate() {
+        let (hits, r) = intersect_in(c, ce, s, n, part, tol, fine, ranged, budget, stop)?;
+        any_ranged |= r;
+        found.extend(hits.into_iter().map(|h| match h {
+            CurveSurfaceHit::Point {
+                t,
+                uv,
+                point,
+                contact,
+            } => (
+                k,
+                CurveSurfaceHit::Point {
+                    t,
+                    uv: back(uv),
+                    point,
+                    contact,
+                },
+            ),
+            h @ CurveSurfaceHit::Overlap { .. } => (k, h),
+        }));
+    }
+    found.sort_by(|a, b| start(&a.1).total_cmp(&start(&b.1)));
+    let near = |x: f64, y: f64| c.point(x).distance(c.point(y)) <= tol;
+    // The overlaps, joined where two of different parts meet at the seam.
+    let mut runs: Vec<(usize, Extent1d)> = Vec::new();
+    for &(k, ref h) in &found {
+        let CurveSurfaceHit::Overlap { t } = *h else {
+            continue;
+        };
+        match runs.last_mut() {
+            Some((j, r)) if *j != k && (t.min() <= r.max() || near(r.max(), t.min())) => {
+                *r = Extent1d::new(r.min(), r.max().max(t.max())).unwrap_or(*r);
+            }
+            _ => runs.push((k, t)),
+        }
+    }
+    let mut out: Vec<CurveSurfaceHit> = Vec::new();
+    let mut kept: Vec<(usize, Point3)> = Vec::new();
+    for (k, h) in found {
+        let CurveSurfaceHit::Point { t, point, .. } = h else {
+            continue;
+        };
+        let in_run = runs
+            .iter()
+            .any(|&(j, r)| j != k && r.min() <= t && t <= r.max());
+        let seen = kept
+            .iter()
+            .any(|&(j, q)| j != k && q.distance(point) <= tol);
+        if !in_run && !seen {
+            kept.push((k, point));
+            out.push(h);
+        }
+    }
+    out.extend(
+        runs.into_iter()
+            .map(|(_, t)| CurveSurfaceHit::Overlap { t }),
+    );
+    out.sort_by(|a, b| start(a).total_cmp(&start(b)));
+    Ok((out, any_ranged))
+}
+
+/// The parts of `se` taken by whole periods into `n`'s domain in each direction `n` repeats
+/// in, where `se` runs past the domain there; `None` where no direction needs it. An end past
+/// the cut by only a rounding is at the cut
+/// ([`up_to_cut`](scx_num::domain::ParamDomain::up_to_cut)): a box read off a whole closed net
+/// ends there, and a sliver part past it would read the net's other end again.
+fn seam_parts(n: &NurbsSurface<3>, se: &Extent2d) -> Option<Vec<Extent2d>> {
+    let part = |axis: ParamAxis, lo: f64, hi: f64| {
+        let d = n.param_domain(axis);
+        let (lo, hi) = d.up_to_cut(lo, hi);
+        d.wrapped(lo, hi)
+    };
+    let us = part(ParamAxis::U, se.min().x, se.max().x);
+    let vs = part(ParamAxis::V, se.min().y, se.max().y);
+    if us.is_none() && vs.is_none() {
+        return None;
+    }
+    let us = us.unwrap_or_else(|| vec![(se.min().x, se.max().x)]);
+    let vs = vs.unwrap_or_else(|| vec![(se.min().y, se.max().y)]);
+    Some(
+        us.iter()
+            .flat_map(|&(u0, u1)| {
+                vs.iter()
+                    .filter_map(move |&(v0, v1)| Extent2d::from_bounds(u0, v0, u1, v1))
+            })
+            .collect(),
+    )
+}
+
+/// [`intersect_core`] over a box `se` that needs no taking into the domain.
+#[allow(clippy::too_many_arguments)]
+fn intersect_in(
     c: &Curve,
     ce: &Extent1d,
     s: &Surface,
@@ -3654,6 +3791,121 @@ mod tests {
         assert_eq!(held_in(outside, y), None);
         let below = [Ivl::new(0.25, 0.5), Ivl::new(1.0, 1.5)];
         assert_eq!(held_in(below, y), None);
+    }
+
+    /// A closed net about `z`, 10 tall: a square of side 10 about the axis with rounded
+    /// corners, as eight quadratic spans in `u` from `(5, 2)` round to it again, the
+    /// span `[7, 8]` the right side from `(5, -2)` to the cut at `(5, 2)`; straight in `v`, up
+    /// it. Closed across `u`'s ends, so periodic there.
+    fn barrel() -> NurbsSurface<3> {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        const SECTION: [[f64; 2]; 16] = [
+            [5.0, 2.0],
+            [5.0, 5.0],
+            [2.0, 5.0],
+            [0.0, 5.0],
+            [-2.0, 5.0],
+            [-5.0, 5.0],
+            [-5.0, 2.0],
+            [-5.0, 0.0],
+            [-5.0, -2.0],
+            [-5.0, -5.0],
+            [-2.0, -5.0],
+            [0.0, -5.0],
+            [2.0, -5.0],
+            [5.0, -5.0],
+            [5.0, -2.0],
+            [5.0, 0.0],
+        ];
+        let inner = (1..8).flat_map(|k| [f64::from(k); 2]);
+        let u = [0.0; 3].into_iter().chain(inner).chain([8.0; 3]);
+        let u = KnotVector::new(2, u.collect()).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = (0..=16)
+            .flat_map(|k| {
+                let [x, y] = SECTION[k % 16];
+                [[x, y, 0.0], [x, y, 10.0]]
+            })
+            .collect();
+        NurbsSurface::new(u, v, Net::new(17, 2, points).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap()
+    }
+
+    /// A box across a closed net's cut is read on both sides of it (PF3595): a line crossing
+    /// the net below the cut, in the box's part past the domain's start, is met there, at its
+    /// `uv` in the box; one crossing at the cut itself, met from both parts, is one hit. An
+    /// aircraft's fuselage skin, a closed net whose face's box ran across the cut, met no
+    /// edge on the part below it, and the cut that edge ended refused `LooseSection`.
+    #[test]
+    fn a_box_across_a_closed_nets_cut_is_read_on_both_sides() {
+        use scx_curve::Line;
+        let s = Surface::from(barrel());
+        let Surface::Nurbs(n) = &s else {
+            unreachable!()
+        };
+        assert_eq!(n.period(ParamAxis::U), Some(8.0));
+        // the face over the right side and the rounded corner past the cut
+        let se = Extent2d::from_bounds(-1.0, 0.0, 1.0, 1.0).unwrap();
+        let res = Resolution::default();
+        let stop = Stop::new();
+        let along_x = |y: f64| {
+            Curve::Line(Line::new(Point3::new(0.0, y, 4.0), Vec3::new(1.0, 0.0, 0.0)).unwrap())
+        };
+        let ce = Extent1d::new(0.0, 10.0).unwrap();
+        // y = -1: the side at u = 7.25 of the net, -0.75 in the box
+        let (hits, _) = intersect_ranged(
+            &along_x(-1.0),
+            &ce,
+            &s,
+            n,
+            &se,
+            res,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap();
+        let [CurveSurfaceHit::Point { t, uv, contact, .. }] = hits.as_slice() else {
+            panic!("{hits:?}");
+        };
+        assert!((t - 5.0).abs() < 1e-9, "{t}");
+        assert!(
+            (uv.x + 0.75).abs() < 1e-9 && (uv.y - 0.4).abs() < 1e-9,
+            "{uv:?}"
+        );
+        assert_eq!(*contact, Contact::Crossing);
+        // y = 2: at the cut, read from both parts
+        let (hits, _) = intersect_ranged(
+            &along_x(2.0),
+            &ce,
+            &s,
+            n,
+            &se,
+            res,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap();
+        let [CurveSurfaceHit::Point { t, uv, .. }] = hits.as_slice() else {
+            panic!("{hits:?}");
+        };
+        assert!((t - 5.0).abs() < 1e-9 && uv.x.abs() < 1e-9, "{t} {uv:?}");
+        // a box inside the domain is read as before: the corner only
+        let inside = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let (hits, _) = intersect_ranged(
+            &along_x(-1.0),
+            &ce,
+            &s,
+            n,
+            &inside,
+            res,
+            &mut Budget::unlimited(),
+            &stop,
+        )
+        .unwrap();
+        assert!(hits.is_empty(), "{hits:?}");
     }
 
     /// A quarter of the wall of a cylinder of radius 50 about `z`, 200 tall: `u` up it, `v`
