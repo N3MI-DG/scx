@@ -33,7 +33,13 @@
 //!   the entry too: the material the datum would sit in but for a narrower hole. A datum on
 //!   the floor of a narrower pocket sits on the body, not in its air, so the pocket's ring is
 //!   kept, as a slot's walls are; so is a tube standing on the plane that stops short of the
-//!   first wall, whatever lies ahead of the datum;
+//!   first wall, whatever lies ahead of the datum. Likewise, where the origin lies on a face's
+//!   surface inside one of that face's openings, with the axis going into the material there
+//!   (a tilted or curved face with a narrower hole already drilled through it about the
+//!   axis), the datum sits on that face but for the narrower hole: a lump with a piece of
+//!   that face (the same surface, material on the same side) is the face's own rise about the
+//!   axis, the entry (PF3234). A wall beside the hole has no piece of the face the datum sits
+//!   on, so it stays kept;
 //! - every other lump is not the hole's (a plate across a gap, a body floating over the
 //!   entry face, a wall beside the hole standing on that face). It is kept.
 //!
@@ -72,11 +78,9 @@
 //! (nothing: [`CutCause::Misses`]).
 //!
 //! So "a datum plane inside the body" continues the wall up to the surface only where the
-//! origin is in material, on it, or in an opening the material on the datum plane closes
-//! round. An origin in air that nothing closes round takes no run-on through rising
-//! material beside it: a hole on a tilted or curved face, centred on a narrower hole already
-//! drilled there, leaves the face's rise above the datum plane standing (the entry face's
-//! own rise cannot be told from a wall beside the hole there; PF3220 "Not done (e)").
+//! origin is in material, on it, or in an opening of the material on the datum plane or of a
+//! face whose surface holds it. An origin in air that neither closes round takes no run-on
+//! through rising material beside it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,7 +88,7 @@ use core::f64::consts::FRAC_PI_2;
 
 use scx_bodyq::{
     PointClass, box_along, classify_point, face_normal_angle, face_normal_at, face_range_along,
-    pick, point_within_face_outline,
+    face_uv, pick, point_within_face_outline,
 };
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
@@ -98,7 +102,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_planar::{Region, Segment};
 use scx_record::{ReadError, Record, Sink, Source, WriteError, tags};
-use scx_surface::Surface;
+use scx_surface::{Surface, same_surface};
 
 use crate::cut::{CutCause, CutError, Order, Quantity, fail, size, span_along, subtract};
 use crate::error::Stage;
@@ -530,8 +534,8 @@ fn run_on(
     let (mut top, mut back_at, mut kept) = parted(&entry, true, cx)?;
     if entry.is_empty() && lowest(&kept) - top <= 2.0 * zone {
         // The origin is in no lump. If it is in the body's air and material on the datum
-        // plane closes round it (the axis of a hole already drilled), that material is the
-        // datum's: see the module.
+        // plane, or a face whose surface holds it, closes round it (the axis of a hole
+        // already drilled), that material is the datum's: see the module.
         entry = enclosing(body, &met, at, radius, zone, cx)?;
         (top, back_at, kept) = parted(&entry, false, cx)?;
     }
@@ -883,12 +887,18 @@ fn underside(
     }
 }
 
-/// The lumps of `met` (the body met with the run-on's column) that close round the datum's
-/// origin on the datum plane, where that origin lies in `body`'s air: a lump with a face on
-/// the plane (within the resolution's `zone` of it) whose outline holds the origin, so the
-/// origin is in one of that face's openings, and whose outline is the column's cap circle
-/// (every outer edge a circle of the first wall's `radius` about the axis), so the face
-/// reaches the first wall all round. Empty where the origin is in or on `body`.
+/// The lumps of `met` (the body met with the run-on's column) that the datum would sit in
+/// but for a narrower hole, where its origin lies in `body`'s air:
+///
+/// - a lump with a face on the datum plane (within the resolution's `zone` of it) whose
+///   outline holds the origin, so the origin is in one of that face's openings, and whose
+///   outline is the column's cap circle (every outer edge a circle of the first wall's
+///   `radius` about the axis), so the face reaches the first wall all round;
+/// - a lump with a piece of a face of `body` whose surface holds the origin in one of its
+///   openings, the axis going into the material there (PF3234: the entry face's own rise
+///   about a pilot drilled through a tilted or curved face).
+///
+/// Empty where the origin is in or on `body`.
 fn enclosing(
     body: &Brep,
     met: &Brep,
@@ -912,12 +922,38 @@ fn enclosing(
     let n = at.z().as_vec();
     let base = n.dot(o.to_vec());
     let tol = Length::from_mm(zone);
+    // The faces the datum sits on but for a narrower hole (PF3234): faces of `body` whose
+    // surface holds the origin, in one of their openings, with the axis going into the
+    // material there (`enters` on a face).
+    // perf: one outline read per body face, and per met face a surface compare against each
+    // face found, only on the enclosing path (PF3234; +0.18% / +0.31% on its tests).
+    let flat = zone / radius;
+    let mut on = Vec::new();
+    for face in body.faces() {
+        if point_within_face_outline(body, face.id(), o, tol, &mut budget, cx.stop)
+            .map_err(query)?
+            .is_none()
+        {
+            continue;
+        }
+        let Some(m) = face_normal_at(body, face.id(), o, &mut budget, cx.stop).map_err(query)?
+        else {
+            continue;
+        };
+        if m.dot(n) < flat {
+            on.push(face);
+        }
+    }
     for lump in met.lumps() {
         let Some(region) = met.region(lump) else {
             continue;
         };
         'faces: for shell in region.shells() {
             for (face, _) in shell.faces() {
+                if rises_from(met, face, body, &on, cx)? {
+                    found.insert(lump);
+                    break 'faces;
+                }
                 let r = face_range_along(face, n).map_err(query)? - Ivl::from(base);
                 if r.lo < -zone || r.hi > zone {
                     continue;
@@ -938,6 +974,55 @@ fn enclosing(
         }
     }
     Ok(found)
+}
+
+/// Whether `face` of `met` (the body met with the run-on's column) is a piece of one of the
+/// faces `on` of `body` that the datum sits on but for a narrower hole (PF3234): on the same
+/// surface ([`same_surface`] over the two faces' boxes, within the resolution), with its
+/// material on the same side (the normals out of the material agree at a point of `face`,
+/// which lies on the body face too). Such a lump is that face's own rise about the axis.
+fn rises_from(
+    met: &Brep,
+    face: Face<'_>,
+    body: &Brep,
+    on: &[Face<'_>],
+    cx: &mut Cx<'_>,
+) -> Result<bool, CutError> {
+    let query = |e| fail(Feature::Hole, Stage::Make, CutCause::Query(e));
+    if on.is_empty() {
+        return Ok(false);
+    }
+    let Some(mine) = face.bounding_box() else {
+        return Ok(false);
+    };
+    let mut budget = cx.budget();
+    let mut point = None;
+    for &f in on {
+        let Some(over) = f.bounding_box().map(|b| b.union(mine)) else {
+            continue;
+        };
+        if !same_surface(face.surface(), f.surface(), &over, cx.doc.resolution()) {
+            continue;
+        }
+        let p = if let Some(p) = point {
+            p
+        } else {
+            let c = face_uv(met, face.id(), mine.mid(), &mut budget, cx.stop)
+                .map_err(query)?
+                .point;
+            *point.insert(c)
+        };
+        let (Some(a), Some(b)) = (
+            face_normal_at(met, face.id(), p, &mut budget, cx.stop).map_err(query)?,
+            face_normal_at(body, f.id(), p, &mut budget, cx.stop).map_err(query)?,
+        ) else {
+            continue;
+        };
+        if a.dot(b) > 0.0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `face`'s outer loop is the column's cap: every edge of it a circle of the first

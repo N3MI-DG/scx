@@ -385,14 +385,9 @@ fn a_hole_at_a_narrower_pockets_floor_leaves_the_pockets_wall() {
     assert!(!solid_at(&b, [24.0, 15.0, 12.0]) && solid_at(&b, [24.0, 15.0, 17.0]));
 }
 
-/// PF3220 "Not done (e)" (hole-gap-2), pinned: a Ø6 hole 8 deep, down from the slope
-/// `z = 30 - x / 2` at (20, 15, 20), centred on a Ø3 pilot already through it. The origin is
-/// in the pilot's air and the slope's rise above the datum plane (x < 20) does not close round
-/// it, so it reads as a wall beside the hole and is kept: the crescent between Ø3 and Ø6 above
-/// z = 20 stands, and 161.771 is removed against the closed form `pi (9 - 2.25) 8`
-/// (169.646). Without the pilot the rise is drilled (the origin is on the slope).
-#[test]
-fn a_hole_on_a_slope_centred_on_a_drilled_hole_keeps_the_slopes_rise() {
+/// The 40 x 30 wedge under the slope `z = 30 - x / 2` (x from 0 to 40), with a Ø3 pilot
+/// drilled down through it on the axis x = 20, y = 15.
+fn piloted_slope() -> Brep {
     let p = |u: f64, v: f64| Point2::new(u, v);
     let pts = [(0.0, 0.0), (40.0, 0.0), (40.0, 10.0), (0.0, 30.0)];
     let segs = pts
@@ -406,7 +401,19 @@ fn a_hole_on_a_slope_centred_on_a_drilled_hole_keeps_the_slopes_rise() {
     let slope = extrude(&r, &at, span, &mut PlainCx::new().cx(&doc()))
         .unwrap()
         .body;
-    let body = piloted(&slope, 30.0);
+    piloted(&slope, 30.0)
+}
+
+/// PF3234 (was PF3220 "Not done (e)", pinned at 161.771 with the crescent kept): a Ø6 hole
+/// 8 deep, down from the slope `z = 30 - x / 2` at (20, 15, 20), centred on a Ø3 pilot
+/// already through it. The origin is in the pilot's air, but on the slope's plane inside the
+/// slope face's opening: the datum sits on the slope but for the pilot, so the slope's rise
+/// about the axis (x < 20, above z = 20) is the entry face's own and is drilled, as without
+/// the pilot. The slope is linear over the hole's disc, so it averages z = 20 there: removed
+/// `pi (9 - 2.25) 8` (169.646).
+#[test]
+fn a_hole_on_a_slope_centred_on_a_drilled_hole_drills_the_slopes_rise() {
+    let body = piloted_slope();
     let h = Hole {
         at: down(20.0, 15.0, 20.0),
         shape: Shape::Simple { diameter: 6.0 },
@@ -414,11 +421,45 @@ fn a_hole_on_a_slope_centred_on_a_drilled_hole_keeps_the_slopes_rise() {
     };
     let b = drilled(&body, &h);
     sound("slope", &b);
-    let removed = vol(&body) - vol(&b);
-    assert!(removed < PI * (9.0 - 2.25) * 8.0 - 1.0, "removed {removed}");
-    near(removed, 161.771_003_293_848, "removed, as built");
-    assert!(solid_at(&b, [17.5, 15.0, 20.5]), "the slope's rise stands");
+    near(vol(&body) - vol(&b), PI * (9.0 - 2.25) * 8.0, "removed");
+    assert!(
+        !solid_at(&b, [17.5, 15.0, 20.5]),
+        "the slope's rise is drilled"
+    );
     assert!(!solid_at(&b, [22.5, 15.0, 15.0]));
+    assert!(
+        solid_at(&b, [16.5, 15.0, 20.5]),
+        "the slope beside the hole stands"
+    );
+}
+
+/// PF3234: the same slope and pilot under a counterbore (Ø6, Ø10 bore 3 deep, 8 deep in
+/// all). The bore's wall runs on through the slope's rise: removed
+/// `pi (25 - 2.25) 3 + pi (9 - 2.25) 5`.
+#[test]
+fn a_counterbore_on_a_slope_centred_on_a_drilled_hole_drills_the_slopes_rise() {
+    let body = piloted_slope();
+    let h = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Counterbore {
+            diameter: 6.0,
+            bore_diameter: 10.0,
+            bore_depth: 3.0,
+        },
+        depth: Depth::Blind(8.0),
+    };
+    let b = drilled(&body, &h);
+    sound("slope counterbore", &b);
+    near(
+        vol(&body) - vol(&b),
+        PI * ((25.0 - 2.25) * 3.0 + (9.0 - 2.25) * 5.0),
+        "removed",
+    );
+    assert!(
+        !solid_at(&b, [15.5, 15.0, 22.0]),
+        "the slope's rise is drilled"
+    );
+    assert!(solid_at(&b, [14.5, 15.0, 22.0]));
 }
 
 /// A cylinder of radius `r` and height `h` from `(x, y, z)` up.
