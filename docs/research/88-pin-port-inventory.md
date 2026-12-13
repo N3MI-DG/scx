@@ -107440,11 +107440,35 @@ ba1011fe0d refuses these, `Status(1001)`, tilt-touch-2):
 | r10, r25 (all tilts, pivot 0) | built clean / refused | unchanged |
 
 The body is the vertex contact in scx's shared-vertex form (04 D5/BO7, as cubes touching at a
-vertex: one `VertexNotManifold { pieces: 2 }`, class Solid). Open for the coordinator: (1)
-whether this form is accepted for one solid touching itself at a vertex; (2) the edge's dip
-(`r t^2 / 2`, past rounding, under the resolution) is merged into V with no warning or record;
-under the 12-12 point-touch ruling a dip past the coincidence is a sub-resolution lens to
-warn and record (the PF3435 `Dip::Under` route does not run on this edge-cylinder touch).
+vertex: one `VertexNotManifold { pieces: 2 }`, class Solid), accepted by the coordinator's
+12-13 ruling on tilt-touch-3's questions.
+
+**The dip's record** (tilt-touch-4, the same ruling's (2)). The edge's dip into the hole
+(`r t^2 / 2`, past what the operands cannot tell apart, under the resolution) was merged into
+V silently: V is one tangent contact of the edge with the cylinder (stage 2's tangent hit,
+its members `r t^2 / 2` apart), and PF3435's routes read only a dip whose crossings a section
+ends at (`crossings_depth`, `spread_end`) or a circle on a plane (`lone_lens`). New
+`faceface::edge_dips`, beside `lone_lens`, reads every other tangent edge touch alone
+(`FaceFace::edge_touches`) where the edge dips past the face into the other side's material
+(the side of the face its shell's solid region holds, read as `classify` reads a foot):
+`dip_stretch` walks from V to just past each crossing (from the chord `sqrt(2 d / k)`, `k` the
+face's largest principal curvature plus the curve's, doubling to the far side, halving until
+the end stands no farther off than the depth `d`), and `dip_depth`, the one depth reading of
+PF3435, classes it. `Dip::Under` goes to `FaceFace::dips` as a `DipLens`, its radius the
+farthest the stretch lies from V, which the build names (`FeatureRemoved { Collapsed }` on the
+pieces holding V) and records (one `Removed`, area `pi radius^2`), as PF3435's dips. Not read
+(main's behaviour kept): a point an edge lies on a face from, or a tangent section ends at (a
+line contact; drum, line_join), a point another section or lying piece ends within the
+radius of (as `lone_lens`; welds' crevices, touch_lenses), a dip not proved under the
+resolution, one not closed within the capture distance, and a point whose surface foot fails
+(read as nothing, never refused). The first, unscoped version recorded on six scx-boolean
+tests' line contacts and crevices (already recorded there as Closed, or a shared line), which
+the scoping above removed.
+
+| case | before | after |
+|---|---|---|
+| r1 into tilts, 8 cases (pivot 0: t 1e-6, 1.5e-6, 2e-6, 3e-6; pivot 10: -1e-6 .. -3e-6) | built, no warning, no record | built, the same body, FeatureRemoved on the pieces at V, one Removed (area pi (t + d)^2) |
+| r1 t -2e-6, -1.5e-6 pivot 0 (leaning away, PF3288) | built, nothing recorded | the same body; its bottom edge dips 2e-12 into the hole over 2e-6, so the dip is named and recorded (the test's "nothing removed" now asserts that one record) |
 
 **Left** (unchanged from main): the PF2937 knife edge, a lean over the half height of exactly
 half the zone (t = +-1e-6 over a height of 10 from an edge pivot): r10 t -1e-6 pivot 0
@@ -107461,11 +107485,21 @@ hole (the section by the plane moved the zone, a conic whose tip is where the mo
 is tangent); building it is the remaining PF3316 work.
 
 **Tests.** `tilted_touch_split::a_small_hole_leaning_into_a_blocks_side_from_its_edge_builds_the_vertex_touch`:
-six tilts (pivot 0 and 10), one solid, Full lists exactly one `VertexNotManifold { pieces: 2 }`
-at the pivot, nothing undecided, volume to 1e-11 of the closed form. None removed. No pin
-test (a review case; the pin refuses).
+eight tilts (pivot 0 and 10), one solid, Full lists exactly one `VertexNotManifold { pieces: 2 }`
+at the pivot, nothing undecided, volume to 1e-11 of the closed form; every warning is a
+FeatureRemoved, at least one, and one Removed whose area holds the lens (`2 r t` by
+`r t^2 / 2`) and lies within the zone's disc. Changed (on purpose):
+`a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall` asserted nothing
+removed; it now asserts the dip's one record and its naming. None removed. No pin test (a
+review case; the pin refuses).
 
-Check lines: sampled: none. retries: none (the order is chosen up front from directions and
-curvatures). slow-downs: one `cos` per tied candidate in `next` (not measured on its own;
-see the hand-back). pin-shape: none. solidcore bugs: none new (the pin refuses, Status(1001)).
-Ledger: no pin function (scx's own imprint walk).
+Census (blessed on the final tip): booleans corpus, pin_tests and the rig: no count line
+moved (built -> refused 0).
+
+Check lines: sampled: none. retries: none (the walk order is chosen up front from directions
+and curvatures; `dip_stretch` is a search from a stated bound, and a failed foot reads
+nothing, no other reading tried). slow-downs: one `cos` per tied candidate in `next`; per
+tangent edge touch not on a plane by a circle, a normal curvature and a few surface feet plus
+one curve-surface gap search (`// perf:` at `edge_dips`); costs in the hand-back.
+pin-shape: none. solidcore bugs: none new (the pin refuses, Status(1001)). Ledger: no pin
+function (scx's own imprint walk and stage-4 dip reading).
