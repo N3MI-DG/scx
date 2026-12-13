@@ -301,6 +301,43 @@ impl<I: Tracked> EntityChanges<I> {
         self.replaced.get(at).map(|&(_, t)| t)
     }
 
+    /// Every entity of the edited body's kind that `id`, an entity of the body the edit was
+    /// given, went to, each once: `id` while it is live (neither removed nor absorbed; a split
+    /// keeps `id` on one piece), the entity it merged into, each piece of its split and each
+    /// new entity that names it as an origin. Empty when it is gone with nothing taking its
+    /// place.
+    #[must_use]
+    pub fn kept(&self, id: I) -> Vec<I> {
+        let absorbed = self.merged.iter().any(|m| m.absorbed.contains(&id));
+        let live = (!absorbed && !self.removed.contains(&id)).then_some(id);
+        let mut out: Vec<I> = Vec::new();
+        let made = live
+            .into_iter()
+            .chain(
+                self.merged
+                    .iter()
+                    .filter(|m| m.absorbed.contains(&id))
+                    .map(|m| m.survivor),
+            )
+            .chain(
+                self.split_of(id)
+                    .into_iter()
+                    .flat_map(|s| s.pieces.iter().copied()),
+            )
+            .chain(
+                self.created
+                    .iter()
+                    .filter(|(_, os)| os.contains(id.origin()))
+                    .map(|(c, _)| *c),
+            );
+        for g in made {
+            if !out.contains(&g) {
+                out.push(g);
+            }
+        }
+        out
+    }
+
     /// The split of `from`.
     #[must_use]
     pub fn split_of(&self, from: I) -> Option<&Split<I>> {
