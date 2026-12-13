@@ -110915,3 +110915,75 @@ plane47 U non-manifold; the pin is invalid on plane39 and plane47 everywhere.
 
 Check lines: sampled: none. retries: none. slow-downs: none (see cost). pin-shape: none.
 solidcore bugs: none.
+## PF3449 as built (12-14)
+
+Row PF3449 (tier S, shell-review-4 item 4): edges the zone long to one ulp of their coordinates
+left Full undecided (`DegenerateEdge`, `Why::Enclosure`), and the build's own at-zone test read
+the same edge on the vertex places, so check and build could disagree.
+
+- **One exact predicate.** `scx_curve::Curve::exact_span(interval) -> Option<ExactSpan>` (new
+  `scx-curve/src/span.rs`): the square of a curve's diameter over an interval as an exact quotient
+  of `Expansion`s of its stored doubles, for a line (`|d|^2 (b - a)^2`), a two-point degree-1
+  NURBS of one weight (`|q - p|^2 (b - a)^2 / (u1 - u0)^2`) and a circle over more than the
+  double `PI` (`(2 r)^2`; the double `PI` is under the true half turn, and the frame is
+  orthonormal by definition). `ExactSpan::within(allowance)` compares it with the allowance
+  exactly; `length()` encloses it. No new constant or tolerance.
+- **Check.** scx-check `gaps::degenerate` asks `exact_span` first: within the reach is a
+  `DegenerateEdge` finding, past it nothing; one budget unit, no samples or boxes. Other curves
+  (ellipses, shorter arcs, NURBS) keep the enclosure route unchanged.
+- **Build.** scx-local `replace::Work::edge` refuses `GapDoesNotClose` for an open straight edge
+  whose `exact_span` over the interval it made is within the zone (the check's predicate on the
+  stored edge; a straight edge's span is its ends' distance); other curves keep comparing the end
+  places (`p0.distance(p1) <= zone`, PF3361). Arcs are left out on purpose: an arc of most of a
+  turn has its ends one place apart but a span of its diameter, and reading the span there let
+  `t_offset_inputs::lenses_on_a_torus_rim_shell_as_the_pin` past this test into `SeamPassed`
+  (first CI run). The
+  route is chosen by curve kind up front: no fallback after a failure.
+- **"Within" stays inclusive** (`<=`, as Full's vertex coincidence and `Bracket::exceeds`): an
+  exact tie only happens where the stored doubles make it, and the 12-12 "at the zone stays"
+  cases (the slab cavity, the cube column, the riser) all stand a hair past the zone.
+
+Outcomes:
+- Cube column k 1 (open and closed), slab cavity at the zone, rod band rims at the zone, step
+  riser k 1 (`step_landing`): built as before, now Full clean with nothing undecided.
+- Riser at the zone and one ulp over (offset and move): built, decided. One ulp under: offset
+  lands the tread (6 faces, warning, PF3448); move refuses `GapDoesNotClose` as on main.
+- Rib drafted to a top the zone wide, angle swept in quarter-ulp-of-width steps: narrowing
+  builds (decided) up to one angle and refuses `GapDoesNotClose` from there on, one switch, no
+  flicker; widening builds decided throughout. The draft at the nominal k 1 refuses because its
+  stored top edges are within the zone exactly (the angle's rounding), the step and move at k 1
+  build because theirs are past it: both now by the same exact test, and the check agrees with
+  each built body.
+
+Tests:
+- `scx-curve span::tests::a_line_one_ulp_either_side_of_the_zone_is_decided`,
+  `a_two_point_nurbs_spans_its_share_of_the_chord`.
+- `scx-check gaps::tests::a_line_the_zone_long_to_one_ulp_is_decided`;
+  `a_circle_within_its_reach_is_degenerate` now runs its enclosure cases on a half circle over
+  `[0, PI]` and adds the whole turn at the allowance (finding) and one ulp over (none).
+- `scx-offset at_zone_edges::a_riser_the_zone_tall_to_one_ulp_builds_decided`,
+  `a_rib_drafted_to_a_top_the_zone_wide_builds_decided_or_refuses` (new).
+- Tightened (were allowed one undecided `DegenerateEdge`): `open_cube_column` k 1,
+  `sc_b11_shells` slab at the zone and `band`, `step_landing` k 1 now `sound`.
+- Removed: none.
+
+Census (scx-difftest `_progress` suites: rig, pin_tests/booleans corpus, fillets, bt fillets,
+blend replay): all pass against their blessed rows, so 0 built->refused and 0 clean->unclean; no
+corpus row moved (the knife cases are the tests above).
+
+Cost (instructions:u, one pinned core, best of 3, the test less a load-only run; test profile;
+main = the prepared main build 18d86f63b, branch = this tip):
+| test | main | branch | pin |
+|---|---|---|---|
+| `open_cube_column::an_open_cube_s_cavity_column_builds_where_the_closed_cube_s_does` | 162.3M | 117.4M | not run (the cube family refuses at 3034M, 88 PF3361) |
+| `step_landing::a_step_left_under_the_zone_is_gone_with_a_warning` (now also checks k 1) | 83.0M | 82.4M | not run |
+| `sc_b11_shells::a_flat_cavity_is_gone_only_under_the_zone` | 491.2M | 431.6M | not run |
+| `at_zone_edges` riser / rib (new) | - | 41.3M / 176.3M | not run |
+
+The check is cheaper on straight edges (one exact span instead of 9 samples, and up to three
+rounds of piece boxes at the knife). The build adds one exact span per open replaced edge
+(a few expansion products; under the noise of these tests).
+
+Retries: none. Slow-downs: none measured (all cases above cheaper or equal); added work is one
+`exact_span` per replaced open edge. Sampled: none. Pin-shape: none (the pin has no exact span;
+its degenerate-edge test is sampled at the tolerance). Solidcore bugs: none.
