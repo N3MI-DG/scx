@@ -100598,3 +100598,62 @@ CutsFuselage02, 102 + 3 faces) refused `Defect(Seeds { operand: Operand(1), face
   `a_defect_at_a_piece_names_the_operands_face`. None removed.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none. slow-downs: none of this branch's
   (PF3595's per-part search is +2.7-2.8% on the two records).
+
+## PF3658 + PF3659 as built (12-13, corner-d1-1): a knot-line re-solve converged at the gap's rounding decides; the corner union's warnings
+
+- **The regression (PF3658).** SolidCraft #30355 case 1 (`sc_b16_loft`: a 3D arc of radius
+  25.48, then a line 2.45 degrees off its end tangent), swept by a disc of diameter 1 from the
+  turned plane (x = the arc's axis x t), built at a99dade027 and was refused from 7414821aed
+  on: `CornerJoin(SsiPair { Torus, Cylinder, Unresolved })` at the corner's hinge (the corner
+  point minus r along the corner's axis). Bisected to the SG1 merge 773a69c2c5 (PF3572,
+  31df90d0a1): its first parent builds, it refuses.
+- **Cause.** Since PF3572 a solid's runs are cut by their leads, not by boxes, so the arc's run
+  keeps its own torus past the mitre on the corner's inner side, and the union meets the
+  line's cylinder crossing that torus at about 2 degrees along the inner half of the mitre
+  ellipse, between the two hinges (where the surfaces are tangent, proved crossing nodes).
+  The field path refuses the node; the march traces the branch, and certify cuts it at the
+  knot lines. From the turned plane the branch crosses the half cylinder's u = pi/4 ruling
+  and the torus's v = 0.25 circle within the resolution of each other, so the vertex on the
+  ruling is re-solved onto both lines (`on_both_lines`, PF2521). The two lines do not meet
+  (gap 1.52e-6, bar 0.25 aim sin = 4.7e-8): the Gauss-Newton solve reached that gap in one
+  step, and its next step (4.7e-10 along the ruling) shortened it by about 3e-16, under the
+  gap's rounding (3.6e-13), so it was not taken; the gradient test (`nearest`) did not close
+  (the residual's parts along the two columns, 1.3e-12 and 3.1e-12, are a few roundings: the
+  lines run 2.4 degrees apart, so their columns do too and the system is ill-conditioned).
+  Neither converged nor nearest, the solve "decided nothing" and refused `Uncertified`; the
+  march's refusal kept the field path's `Unresolved`. From the square plane the knot lines
+  fall elsewhere on the branch and nothing changes.
+- **The fix.** A step that does not shorten the gap, whose first-order shortening
+  (`(c0.d x0 + c1.d x1) / gap`) lies within the gap's rounding (`floor`, the corrector's own),
+  is converged: no step can do better to rounding. It is the "converged nearest-point solve"
+  of the 12-09 amended ruling, decided: the gap past the bar falls through to slice 1's
+  handling (Apart), within it would join (not reached here). Only a solve that refused before
+  can change; the singular start of `a_second_knot_line_solve_that_stops_short_refuses` still
+  refuses. PF3572's route is untouched.
+- **Results.** Case 1, d 1-30, both planes (branch, release-equivalent test build): every one
+  builds at `pi r^2 L` (rel 1.6e-11 at d 1 to 2.1e-8 at d 30), Full: Solid, no findings, 1 or
+  2 pairs undecided (PF3093, as main's 29 others); turned d 1 is new (137.10824880665763;
+  pin 137.10824880664802, both within 2e-11 of `pi r^2 L` = 137.10824880890368). The other
+  29 volumes are bit for bit main's.
+- **PF3659.** `unite` carried its operands' warnings (PF3539) but dropped the union's own
+  (`done.report.warnings`): a `FeatureRemoved` the Boolean names at a corner never reached the
+  sweep. Appended as they are (on the union body's entities already).
+- **Tests.** New: `sc_b16_loft::the_corner_after_a_3d_arc_builds_at_diameter_1_from_both_planes`
+  (both planes, Full no findings, volume); `sweep::cornered::tests::a_corner_union_passes_its_own_warnings_on`
+  (scx-boolean's point_touch rim lens united as two runs are; fails without the line).
+  `sweep_pipe_3d_corner_after_arc_builds_at_every_diameter` takes the path from a shared
+  helper (`arc_then_line`) and stays ignored for PF3093's undecided pairs only (it no longer
+  refuses anywhere). None removed. A direct unit test of the new settled branch needs two
+  surfaces whose knot lines run nearly parallel and nearly meet; filed in test-gaps.
+- **Census** (branch): scx-ssi 637/637, scx-make `sweep` 485/485, scx-make
+  `sc_b16_loft` 16/16 (1 slow), scx-boolean 1233/1233; t_rig `sweeps/` passes (re-cached).
+- **Costs** (instructions:u, the sweep alone, release probe, one pinned core, best of 3; main
+  8935fdc397 -> branch c0827a2178; pin ba1011fe0d release probe, one call per process):
+  turned d 1 refused 30929M -> built 17799M (pin built 4380M: 4.06x the pin); square d 1
+  13881M -> 13882M (+0.009%; pin 5020M, 2.77x); turned d 2 17201M -> 17201M (pin 6639M,
+  2.59x). The fix adds nothing measurable; this case is over 2.5x the pin at the three diameters measured
+  on main already (square d 1, turned d 2), not from this slice.
+- **retries:** none. **slow-downs:** one ratio of two dot products on a step that failed to
+  shorten the gap (a path that refused before); none measurable on built cases (above).
+  **sampled:** none. **pin-shape:** none. **solidcore bugs:** none. **Mapping lines:** none
+  (no pin function: certify's knot-line re-solve is scx-only, PF2521).
