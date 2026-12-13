@@ -1369,7 +1369,7 @@ fn dipped_corner(
 /// past the zone (nothing at or above the resolution is removed, Brett's sub-resolution
 /// ruling (e)), and for any other surface or edge.
 fn within_plane(of: &Surface, f: scx_brep::Face<'_>, zone: f64) -> Option<f64> {
-    plane_off(of, f.surface(), face_edges(f), zone)
+    plane_off(of, f.surface(), face_edges(f), zone, false)
 }
 
 /// [`within_plane`] for a face of the Boolean's draft (a piece the selection drops,
@@ -1383,7 +1383,7 @@ pub(crate) fn piece_within_plane(
     f: scx_brep::Face<'_, scx_brep::Drafting<'_>>,
     zone: f64,
 ) -> Option<f64> {
-    plane_off(of, f.surface(), drafted_edges(f), zone)
+    plane_off(of, f.surface(), drafted_edges(f), zone, true)
 }
 
 /// The edges bounding the draft face `f`, each `None` where it has no shape.
@@ -1429,10 +1429,21 @@ fn plane_off<'e>(
     zone: f64,
     wide: bool,
 ) -> Option<f64> {
-    let (Surface::Plane(p), Surface::Plane(own)) = (of, surface) else {
+    let Surface::Plane(p) = of else {
         return None;
     };
-    let h = plane_heights(p.frame().origin(), p.frame().z().as_vec(), Some(own), edges)?;
+    let onto = match surface {
+        Surface::Plane(own) => Some(own),
+        Surface::Cylinder(_) | Surface::Cone(_) if wide => None,
+        _ => return None,
+    };
+    let h = heights(
+        p.frame().origin(),
+        p.frame().z().as_vec(),
+        onto,
+        wide,
+        edges,
+    )?;
     // The corners' heights are each a few roundings at the coordinates' magnitude.
     let bound = one_side(h.lo, h.hi, None) + h.rounding();
     (bound < zone).then_some(bound)
@@ -1472,6 +1483,19 @@ pub(crate) fn plane_heights<'e>(
     onto: Option<&scx_surface::Plane>,
     edges: impl Iterator<Item = Option<&'e EdgeShape>>,
 ) -> Option<Heights> {
+    heights(o, n, onto, false, edges)
+}
+
+/// [`plane_heights`], and with `ellipses` (a piece [`piece_within_plane`] reads, PF3435) an
+/// ellipse's arc too: its height is the sinusoid `A + B cos t + C sin t` as a circle's is, its
+/// terms read at `0`, `pi / 2` and `pi` (as `touch_lens` reads it).
+fn heights<'e>(
+    o: Point3,
+    n: Vec3,
+    onto: Option<&scx_surface::Plane>,
+    ellipses: bool,
+    edges: impl Iterator<Item = Option<&'e EdgeShape>>,
+) -> Option<Heights> {
     let mut h = Heights {
         lo: f64::INFINITY,
         hi: f64::NEG_INFINITY,
@@ -1499,14 +1523,35 @@ pub(crate) fn plane_heights<'e>(
         // highest or lowest point, `A +- (B^2 + C^2)^(1/2)` at `atan2(C, B)` and half a turn
         // on, where that angle lies on the arc (with its rounding).
         // perf: one atan2 per arc.
-        if let scx_curve::Curve::Circle(k) = curve {
-            let f = k.frame();
-            let r = k.radius().mm();
-            let a = height(f.origin());
-            let (b, c) = (
-                r * along(f.x().as_vec()),
-                r * k.sense().sign() * along(f.y().as_vec()),
-            );
+        let arc = match curve {
+            scx_curve::Curve::Circle(k) => {
+                let f = k.frame();
+                let r = k.radius().mm();
+                let mid = f.origin();
+                Some((
+                    height(mid),
+                    r * along(f.x().as_vec()),
+                    r * k.sense().sign() * along(f.y().as_vec()),
+                    mid.x.abs().max(mid.y.abs()).max(mid.z.abs()) + r,
+                ))
+            }
+            scx_curve::Curve::Ellipse(e) if ellipses => {
+                let [p0, p1, p2] = [0.0, 0.5 * core::f64::consts::PI, core::f64::consts::PI]
+                    .map(|t| e.point(t));
+                let mid = p0 + (p2 - p0) * 0.5;
+                let (h0, h1, h2) = (height(p0), height(p1), height(p2));
+                let a = 0.5 * (h0 + h2);
+                let r = (p0 - mid).length().max((p1 - mid).length());
+                Some((
+                    a,
+                    h0 - a,
+                    h1 - a,
+                    mid.x.abs().max(mid.y.abs()).max(mid.z.abs()) + r,
+                ))
+            }
+            _ => None,
+        };
+        if let Some((a, b, c, reach)) = arc {
             let swing = scx_num::fmath::hypot(b, c);
             let top = scx_num::fmath::atan2(c, b);
             let turn = core::f64::consts::TAU;
@@ -1517,12 +1562,9 @@ pub(crate) fn plane_heights<'e>(
                     at(&mut h, y);
                 }
             }
-            let mid = f.origin();
-            h.reach = h
-                .reach
-                .max(mid.x.abs().max(mid.y.abs()).max(mid.z.abs()) + r);
+            h.reach = h.reach.max(reach);
             for t in ends {
-                let x = k.point(t);
+                let x = curve.point(t);
                 at(&mut h, height(x));
                 h.reach = h.reach.max(x.x.abs()).max(x.y.abs()).max(x.z.abs());
             }
@@ -2264,6 +2306,7 @@ pub(crate) fn sheets(
                     .or_else(|| d.off.get(&other).copied())
                     .or_else(|| d.depth(other, thin.toward.get(&(p, !d.solid)).copied()))
                     .or_else(|| thin.depths.get(&p).copied())
+                    .or_else(|| facing_bound(ops, d))
                     .unwrap_or_else(|| pair_depth(ops, p, None));
                 bound < zone
             });
