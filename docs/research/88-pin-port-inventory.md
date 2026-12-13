@@ -108931,6 +108931,24 @@ A fillet on the landed body itself builds (the edge is there); the refusal is th
   this shape (filleting the landed bar's whole back edge is not the asked shape).
 - **Census.** scx-offset whole test program 921/921; scx-difftest `t_offset*`, `t_local`, `t_blend_replay` 49/49
   (no landing ranked lower). Fillet corpora untouched (no scx-blend change).
+Costs: op alone (case run less load-only run, the load building the step and its round), instructions:u, best of
+3, one pinned core, scx test profile (debug assertions on), one host; main = the same tree with main's
+`passes.rs`/`blends.rs`/`error.rs`. The pin's release probe (another host, P-core): the round made, then
+`offset_faces` of the tread, op alone.
+
+| case (r 0.5) | main | branch | pin |
+|---|---|---|---|
+| end edge, k 0.5 | refused 3.58M | built 8.19M | refused 384.5M |
+| end edge, k 0 | refused 3.57M | built 8.18M | refused 773.4M |
+| end edge, k 1.5 (standing) | built 10.07M | built 10.08M (+0.1%) | not run |
+| back edge, k 0.5 | refused 3.53M | built 10.22M | refused 357.9M |
+| no round, k 0.5 (landing only) | built 2.739M | built 2.748M (+0.3%) | refused (PF3448) |
+| no round, k 0 | built 2.726M | built 2.733M (+0.3%) | refused (PF3448) |
+
+The built cases add the round made again and the gate, as a standing step does (10.07M); the landing alone adds
+the merge record (+0.3%, near the harness's noise).
+
 - Tests: scx-offset `step_fillet::a_round_on_the_treads_end_edge_lands_with_the_tread`,
   `step_fillet::a_round_on_the_treads_back_edge_keeps_its_own_stretch` (new). No pin test (the pin refuses). Removed: none.
-- retries: none. sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses; not a wrong answer).
+- retries: none. slow-downs: landings without a round +0.3% (the merge record; `// perf:` not added, within noise).
+  sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses; not a wrong answer).
