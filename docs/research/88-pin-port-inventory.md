@@ -100899,6 +100899,70 @@ op on the stadium is 4.95G (round 1, not re-measured; the op-only scx figure the
 Census: the sweep harness (sr3/sr4/sr6) on one binary before and after the fix round: every
 row the same; the stadium full disc r3 is exact from all ten starts. sampled: none.
 pin-shape: none. solidcore bugs: none.
+
+## PF3083 proc-ssi-3 as built (12-06): procedural nets at a third of the zone
+- **Cause.** The Full check holds a pair of faces when `up(acc + 2 pad)` reaches the coincidence reach, at least
+  the zone. A procedural wall read on its net carries the net's bound as its accuracy and twice it as its pad; with
+  the net fitted to the approximation tolerance (half the zone) that is 1.5 zones, so every pair of such a wall was
+  refused before anything was asked (the three B15 sweep/coil tests, ignored on PF3083).
+- **Fix.** `Resolution::net_goal()` (scx-num): a third of the zone less eight ulps, so `g + 2g`, summed in intervals
+  as the check does, is under the zone (tested at zones from 1e-280 to 7; below that the intervals' absolute
+  widening, 1e-300, passes any zone). It is the goal for `Screw::new`'s stations,
+  `PathMotion`'s aim (the motion now holds its `Resolution`; the record writes its `approx` as before, so no record
+  change) and the screw fold's shares (stations 0.5, section 0.25, placed 0.25 of the goal). Draft walls are not
+  changed. A quarter of the zone was tried first: `rod_into_thread` then went 11 built -> refused (below).
+- **rod_into_thread is fragile in the stations.** `rim_curves::rim_stretch` and `Pair::touching` use the pin's
+  parallel limit (`SAME` 1e-4); the true walls are within it for about 14 degrees either side of each rim touch, so
+  the touch read moves with the stations, and near the (5.9, 0.5) touch the march ends `Uncertified`
+  (`Unresolved`, size 1e-5). It passes at goals of 1/3, 0.33 and 0.32 of the zone and fails at 0.25, 0.4, 0.45.
+  Not this row's cause; suggested as a row.
+- **Costs** (instructions:u, op only, release, best of 3, one core; main a99dade027 against the branch; pin from the
+  SolidCraft kernel at the pin on the same input):
+
+  | case | build main | build branch | build + Full main | build + Full branch | pin build |
+  |---|---|---|---|---|---|
+  | screw (B15 thread, 8 turns) | 1.087e9 | 1.113e9 (+2.4%) | 24.15e9 (22 undecided) | 39.98e9 (clean) | 7.118e9 |
+  | twist (B15 twisted sweep) | 0.0127e9 | 0.0133e9 (+5%) | 0.283e9 (2 undecided) | 4.652e9 (clean) | 0.611e9 |
+  | coil (B15 coil, 3 turns) | 0.0360e9 | 0.0393e9 (+9%) | 2.084e9 (2 undecided) | 9.689e9 (clean) | 0.103e9 |
+
+  The Full check costs more because main refused the wall pairs up front; the branch asks them and settles them
+  clean. Screw volume 788.420323603 on both, the pin's 788.420324.
+- **rig 23570 bottom wall** (both cases): whole case (revolve, two screw sweeps, booleans), debug test profile, instructions:u: bottom wall
+  147.4e9 -> 154.5e9, tight nets 147.5e9 -> 154.5e9 (+4.8% each); both built truth, the result's check warned on
+  both sides as before. The pin builds both (the rig's `pin=built`); its whole-case cost is not recorded there.
+- **Census.** t_rig 927 clean / 77 warned / 1 fail against main's 926 / 78 / 1, the gate no worse. scx-make,
+  scx-paths, scx-surface, scx-record, scx-num and scx-threads suites, scx-boolean's screw cases (14) and
+  `rod_into_thread` (14) pass: 0 built -> refused, 0 clean -> unclean, volumes unchanged within their bounds.
+- **Tests re-expected.** `sweep_open` framed chain: twist pads now under a third of 1e-5 (2.4e-6, 3.3e-6).
+  `sweep_along` bend: now asserts no undecided pairs (it had pinned them). `sweep_screw`
+  `a_screw_prism_s_paths_carry_the_wall_s_net_bound`: the union of the face prisms now records its reading of
+  the coincident walls on the uses it keeps (up to 7.4e-6 against the nets' 2.9e-6; main kept the nets' 4.3e-6),
+  so the volume error it states is 8.5e-9 against 3.6e-9 (1.1e-9 of the volume); the test bound goes from 1e-9 to
+  2e-9 of the volume. scx-ssi `screw_plane_tests` (three): the rulings and branch points a turn or half a turn
+  on are the net's, within its bound (under 1e-5) of the definition's; main had a station there by chance and
+  asserted 1e-9. scx-difftest `pf2527_the_pt67h_fill_on_a_twisted_sweep_face_builds`: scx's own 1.5 volume moved
+  2.1e-6 (851.633091184 -> 851.633089059; no truth there, the pin builds 851.8517). Un-ignored: the three B15
+  PF3083 tests. None removed.
+- **Two closed-form slivers the new stations exposed** (scx-ssi `screw_plane`, the plane and cone sections of a
+  screw wall). (1) `clip_curve`: a curve whose own end lands on a wedge's side (the cone wedge's angle at the end
+  of a turn) kept a piece inside four ulps long as a curve of its own (`a_wide_wedge_of_the_cone_holds_the_curve_
+  to_its_end` got two curves); a piece inside no longer than the rounding at the curve's end is now that end on the
+  side, as the end-on-a-side case already was. (2) `Ctx::curve`: a row's crossing found by its span a few
+  thousand roundings before the station gave the curve a first span 1e-12 long, which the full check read as a
+  sharp trim (`threaded_rim`, three chamfers of a threaded rim: `TrimShape` Sharp, radius 2e-10); an end within a
+  billionth of a span of the station is taken at the station (the end moves along the section by at most that).
+  Both latent on main, met there by no station.
+- **Fix round (proc-ssi-4, ps-review-3 FIX).** The billionth-of-a-span rule was a constant in turn angle, bounded in
+  no length and in no error budget. `Ctx::hair` now decides in 3D: the end is taken at the station only when every
+  control point of the dropped piece (weights of one sign, so the whole piece by the convex hull) stands, with the
+  rounding, within the closed form's leftover slack of the kept end, `slack = tol - (wall.bound() + rounding +
+  level.deviation)` (`cut` already refuses a negative one). The moved end then stands within the curve's own error
+  plus the slack, the tolerance, of the true end: accounted, no new constant. Nits: `screw_plane_tests` read the
+  net's own bound (`net_reach`: `bound() + 1e-9`) in place of 1e-5; `path/tests.rs` asserts the net bound under
+  `net_goal`. retries: none. slow-downs: one Bezier split and a few distances per curve end, only at an end in a
+  span short of the curve's end (not measured: no op-level change expected). sampled: none.
+- retries: none. slow-downs: build +2-9% (more stations and spans); Full check costs more because it now checks
+  instead of refusing. sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no keys.
 ## PF3607 as built (12-13, air-ssi-1): a curve through knots within ulps of one another
 
 - **Case.** SolidCraft's aircraft row C #208 AirPathCut, `boolean(Fuselage, cutter, Subtract)`, refused
