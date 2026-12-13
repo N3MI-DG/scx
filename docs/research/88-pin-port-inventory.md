@@ -108778,3 +108778,51 @@ retries: none. slow-downs: Sample pt-2ed1184276428415 2.59 -> 7.42G and pt-c9688
 - **Census.** scx-boolean count files and the rod test: see the hand-back.
 - retries: none. slow-downs: none added; `proved_near_by` does the same work as `proved_near` (one flag set).
   sampled: none new. pin-shape: none. solidcore bugs: none.
+## PF3478 as built (12-06, area-soup-join-1): the winding route reads a join's gap where the faces are
+
+PF3478 (replace-wrap-1) asked whether `scx-offset` `planar::Soup::groups` joins planes within
+the zone silently. PF3513 (area-wind-zone-1) already names and records every join of planes
+whose constants differ past `told`. What it left: a join compares directions within
+`SAME_DIR` (1e-12) as well as constants within the zone, and the gap it recorded was the
+constants' difference alone. Two planes that differ in direction meet somewhere; where they
+meet near the origin, their constants agree while the faces, far from it, stand apart by the
+tilt times their reach. Such a join moved a face past the rounding with no warning and no
+record.
+
+Built: `Builder::plane` keeps, per key, each joined plane that differs from the key's own at
+all (direction or constant), and `Soup::gaps` reads, after the weld, the largest distance
+between the key's plane and each of them over the corners of the key's polygons (the two
+planes differ by an affine function, so the most over a polygon is at a corner; the
+difference is read as one, its own rounding far under `told`). `Soup::groups` reads the
+distance between a polygon's plane and its group's the same way. A gap past `told` is a join
+named by `FeatureRemoved { Collapsed }` on the faces and step edges on the plane and recorded
+by a `Removed` bound `area x (gap + told)`, as PF3513 does. No tolerance or decision changed:
+which planes join is as before; only the gap reported changed.
+
+The pin has no counterpart: the winding route is scx's own (the pin builds each face as a
+sheet and merges them; research 80, "OF3b as built"), so no pin function or test maps here.
+
+Census (side channel, not committed): `scx-offset` 920 tests, 305 route entries, 52 key
+joins; 46 at gap 0 or the rounding (8.9e-16, under `told`), 4 the PF3513 cells (gap
+9.99999999962e-6, identical before and after), 2 the new test (tilt 5.0e-13, constants
+equal, gap 5.5e-12 against `told` 3.9e-14). `Soup::groups` never joined two keys (263
+group additions, all at gap 0: `Builder::plane` already deduplicates by the same rule). No
+existing case had a tilted join; no case moves. `scx-difftest` `t_offset*`/`t_rig` (23 tests) 8 route entries, no join; `pin_tests` (2 tests)
+never enter the route. All pass: 0 built->refused, 0 clean->unclean.
+
+Test: `planar::tests::a_tilt_under_same_dir_joined_is_named_where_the_faces_are`: a block
+whose top is two faces meeting over the origin, the right one tilted up 5e-12 over 10 mm,
+every face offset out by 1, through `planar_offset` directly: both top faces named, one
+`Collapsed` record, bound >= the wedge taken (half of 12 x 11 x 5.5e-12); `t = 0` says
+nothing. Main returns the same body with no warning and no record.
+
+Cost (instructions:u, cpu_atom + cpu_core summed, one pinned core, best of 4, scx test
+profile, debug assertions on; main b9dca48c9 vs branch): `step_landing::a_step_left_under_the_zone_is_gone_with_a_warning`
+(10 offsets, `k = -1` through the route's join): main 76.053M, branch 76.051M (no change
+past noise). The pin refuses `k = -1` (PF3513's probe, 826.3M) and has no winding route; the
+tilted block reaches the route only when called directly (the face-by-face path builds it).
+
+Retries: none. Slow-downs: none measurable (one more compare per plane lookup; per joined plane that differs, one pass over its polygons' corners). Sampled: none. Pin-shape: none. Solidcore bugs: none (the
+pin has no such join). Open: the weld (`Soup::weld`) and the segment arrangement join points
+within the zone; a point join that moves a corner past `told` is not named yet. Not this
+row's (it names plane joins); offered as a follow-up row.
