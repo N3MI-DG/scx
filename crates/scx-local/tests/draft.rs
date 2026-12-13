@@ -13,7 +13,8 @@ use scx_brep::op::PlainCx;
 use common::{class, doc, mm, plain, with_cx, with_nurbs_image_over};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::Done;
-use scx_brep::{Brep, FaceId};
+use scx_brep::op::{NotHonoured, Undrafted, Warning, WarningKind};
+use scx_brep::{Brep, Entity, FaceId};
 use scx_check::Class;
 use scx_local::{DraftRefusal, Drafted, LocalError, LocalRefusal, ReplaceRefusal, draft_faces};
 use scx_make::Span;
@@ -258,6 +259,177 @@ fn a_face_that_is_no_side_is_refused() {
         refusal(draft(&ball.body, &[f], &floor(), up(), t)),
         DraftRefusal::NotPlaneOrCone { face: f }
     );
+}
+
+/// The warning on a face asked that has no draft of its own (row `PF3130`).
+fn not_drafted(f: FaceId, why: Undrafted) -> Warning {
+    Warning {
+        entity: Entity::Face(f),
+        kind: WarningKind::PickNotHonoured {
+            why: NotHonoured::NotDrafted { why },
+        },
+    }
+}
+
+/// Row `PF3130` (07 §12 rule 4): a face asked with others that has no draft of its own is
+/// left as it was and named, the rest drafted as if it had not been asked: the same body as
+/// the rest drafted alone, to the record bytes. The cube's four sides with its top (across the
+/// pull); a pin's wall with its top (the frustum); two sides about an oblique neutral plane at
+/// 10 degrees, one too steep for its hinge. Each face left meets the faces drafted at a right
+/// angle (a crease). Every face asked with no draft is refused as alone, the first named.
+#[test]
+fn a_face_with_no_draft_among_others_is_named_and_the_rest_drafted() {
+    let b = cube();
+    let (top, bottom) = (b.faces.top, b.faces.bottom);
+    let t = 5.0 * DEG;
+    let mut faces = b.faces.sides.to_vec();
+    let alone = draft(&b.body, &faces, &floor(), up(), t).unwrap();
+    faces.push(top);
+    let done = draft(&b.body, &faces, &floor(), up(), t).unwrap();
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(
+        done.report.warnings,
+        [not_drafted(top, Undrafted::PlaneAcrossPull)]
+    );
+    assert!(alone.report.warnings.is_empty());
+    assert_eq!(
+        scx_record::encode(&done.body).unwrap(),
+        scx_record::encode(&alone.body).unwrap()
+    );
+    // a zero angle gives the body back, the top still named
+    let flat = draft(&b.body, &faces, &floor(), up(), 0.0).unwrap();
+    assert_eq!(
+        flat.report.warnings,
+        [not_drafted(top, Undrafted::PlaneAcrossPull)]
+    );
+    close(vol(&flat.body), 1000.0);
+
+    let pin =
+        scx_make::cylinder(&plain(), mm(5.0), mm(10.0), &mut PlainCx::new().cx(&doc())).unwrap();
+    let (wall, end) = (pin.faces.wall, pin.faces.top);
+    let done = drafted(
+        &pin.body,
+        &[end, wall],
+        &floor(),
+        up(),
+        t,
+        frustum(10.0, 5.0, 5.0 - 10.0 * fmath::tan(t)),
+    );
+    assert_eq!(
+        done.report.warnings,
+        [not_drafted(end, Undrafted::PlaneAcrossPull)]
+    );
+
+    // about the hinge of `a_draft_steeper_than_its_hinge_is_refused`, side 1 cannot take 10
+    // degrees; side 0 can
+    let n = neutral([0.0; 3], [0.0, 0.99, 0.141]);
+    let (s0, s1) = (b.faces.sides[0], b.faces.sides[1]);
+    let alone = draft(&b.body, &[s0], &n, up(), 10.0 * DEG).unwrap();
+    let done = draft(&b.body, &[s0, s1], &n, up(), 10.0 * DEG).unwrap();
+    assert_eq!(class(&done.body), Class::Solid);
+    assert_eq!(
+        done.report.warnings,
+        [not_drafted(s1, Undrafted::AngleTooSteep)]
+    );
+    assert_eq!(
+        scx_record::encode(&done.body).unwrap(),
+        scx_record::encode(&alone.body).unwrap()
+    );
+
+    // none drafts: the first refused as alone
+    assert_eq!(
+        refusal(draft(&b.body, &[top, bottom], &floor(), up(), t)),
+        DraftRefusal::PlaneAcrossPull { face: top }
+    );
+}
+
+/// Row `PF3130`: a stadium 20 long along x (flat sides `y = +-5` from `z = 0` to 10, half
+/// round ends about the x axis at `z = 0` and 10), its flat side asked with the round end
+/// tangent to it. The round's axis is across the pull, so it has no draft; but it meets the
+/// flat side smoothly (one wall), and drafting the flat side alone would change what the two
+/// asked together mean: refused, naming the round, as alone.
+#[test]
+fn a_face_with_no_draft_smooth_to_a_face_asked_is_refused() {
+    let along_x = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+    let p = |u: f64, v: f64| Point2::new(u, v);
+    let outline = vec![
+        Segment::line(p(5.0, 0.0), p(5.0, 10.0)),
+        Segment::arc(p(0.0, 10.0), p(5.0, 10.0), p(-5.0, 10.0), Sense::Forward),
+        Segment::line(p(-5.0, 10.0), p(-5.0, 0.0)),
+        Segment::arc(p(0.0, 0.0), p(-5.0, 0.0), p(5.0, 0.0), Sense::Forward),
+    ];
+    let region = Region::new(outline, vec![], doc().resolution()).unwrap();
+    let s = scx_make::extrude(
+        &region,
+        &along_x,
+        Span::new(mm(0.0), mm(20.0)),
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    let flat = s.faces.walls[0][0];
+    let round = s.faces.walls[0][1];
+    assert!(matches!(
+        s.body.face(round).unwrap().surface(),
+        Surface::Cylinder(_)
+    ));
+    let t = 5.0 * DEG;
+    assert_eq!(
+        refusal(draft(&s.body, &[flat, round], &floor(), up(), t)),
+        DraftRefusal::AxisNotAlongPull { face: round }
+    );
+}
+
+/// `body` with face `f` stored as a NURBS plane with a knot inserted at mid-span in each
+/// direction, or its degree raised by 2 in each (`elevate`): the same plane, a Full-clean
+/// body, as a STEP import may store a side.
+fn knotted(body: &Brep, f: FaceId, elevate: bool) -> Brep {
+    use scx_nurbs_surface::ParamAxis;
+    let nb = with_nurbs_image_over(body, f, 0.0);
+    let Surface::Nurbs(n) = nb.face(f).unwrap().surface().clone() else {
+        panic!("not a NURBS image")
+    };
+    let mut m = (*n).clone();
+    for ax in [ParamAxis::U, ParamAxis::V] {
+        let ks = m.knots(ax);
+        let mid = 0.5 * (ks[0] + ks[ks.len() - 1]);
+        m = if elevate {
+            m.elevate(ax, 2).unwrap()
+        } else {
+            m.insert_knot(ax, mid, 1).unwrap()
+        };
+    }
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let d0 = doc();
+    let mut d = nb.edit();
+    d.face_mut(f).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(m));
+    d.write_pcurves_fitting(f, &d0, scx_brep::op::Proofs::Prove, &mut budget, &stop)
+        .unwrap();
+    d.finish(&d0).map_err(|u| u.cause).unwrap().0
+}
+
+/// Row `PF3130`, review: a cube side stored as a NURBS plane with a knot inserted, or its
+/// degree raised, is not read as a sweep along the pull, so its wall is not built yet
+/// (`NotSweptAlongPull`). That is a limit of the draft, not a face with no draft: asked with
+/// the other three sides it is refused as alone, never left undrafted and named.
+#[test]
+fn a_knotted_or_raised_nurbs_side_among_others_is_refused_as_alone() {
+    let b = cube();
+    let t = 5.0 * DEG;
+    let sides = b.faces.sides.to_vec();
+    let s0 = sides[0];
+    for elevate in [false, true] {
+        let kb = knotted(&b.body, s0, elevate);
+        assert_eq!(class(&kb), Class::Solid);
+        assert_eq!(
+            refusal(draft(&kb, &[s0], &floor(), up(), t)),
+            DraftRefusal::NotSweptAlongPull { face: s0 }
+        );
+        assert_eq!(
+            refusal(draft(&kb, &sides, &floor(), up(), t)),
+            DraftRefusal::NotSweptAlongPull { face: s0 },
+            "elevate {elevate}"
+        );
+    }
 }
 
 #[test]

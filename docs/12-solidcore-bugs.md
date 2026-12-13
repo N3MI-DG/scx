@@ -3303,6 +3303,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Evidence: research 88, "PF3126 PF3127 PF3132 pick warnings slice 2 as built".
 - Seen: current pin.
 
+### `draft-face-with-no-draft-refused`
+
+**Differs on purpose (the owner's 12-12 pick-warnings ruling, row `PF3130`), not a pin bug: a draft whose faces include one with no drafted surface of its own refuses the whole draft in the pin; scx drafts the rest and names that face.**
+
+- Input: a 10 mm cube's four sides and its top drafted 5 degrees about the floor, pulled up (pin probe `offset::draft`; scx's `draft::a_face_with_no_draft_among_others_is_named_and_the_rest_drafted` and `sc_b24_draft::a_top_asked_with_a_side_is_named_and_the_side_drafted`).
+- Truth: the top is across the pull, so no plane through its line on the neutral plane meets the pull at the draft angle: no geometry drafts it. The sides alone have their drafted body, the section at height z a square of side 10 - 2 z t (t = tan 5): volume 10 (100 - 200 t + 400 t^2 / 3) = 835.228...
+- solidcore (ba1011fe0d): refused (`Unsupported("a drafted plane is not parallel to the pull")`); the four sides alone build 835.2283612755549.
+- scx: the four sides drafted, the same body as the sides asked alone (to the record bytes), the top named by `WarningKind::PickNotHonoured { why: NotHonoured::NotDrafted { why: Undrafted::PlaneAcrossPull } }` (07 §12 rule 4). Decided per face from its geometry and the draft before anything is built. Still refused, as the pin: every face asked with no draft; a face with no draft that another asked face meets across an edge with no point proved a crease (one smooth wall, `draft::a_face_with_no_draft_smooth_to_a_face_asked_is_refused`); caller errors and what is not built yet (a NURBS side not read as a sweep along the pull, such as a plane side stored with a knot inserted or its degree raised, and a drafted wall whose net is not fitted: `draft::a_knotted_or_raised_nurbs_side_among_others_is_refused_as_alone`).
+- Evidence: research 88, "PF3130 pick warnings for draft as built".
+- Seen: current pin.
+
 ### `cross-shell-crossing-unchecked`
 
 **A pin bug: the pin builds a blend face that crosses another shell of the same body, and its full check calls the result valid.**
