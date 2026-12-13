@@ -468,7 +468,10 @@ fn a_tube_on_the_datum_that_stops_short_of_the_first_wall_is_kept() {
 /// lump holding the origin, but along the axis it comes back after air at the upper plate's
 /// floor (z = 14): the run-on ends there. It takes the lower plate's `pi 25 5` and the wall's
 /// segment in the column up to z = 14 (`8 (25 acos 0.6 - 12)`), and leaves the upper plate
-/// whole (main drilled the upper plate's disc too).
+/// whole (main drilled the upper plate's disc too). The gouge of the wall's strip inside the
+/// column (x 3..5, z 6..14) is an interim, not the meaning: SolidCraft keeps everything
+/// above the entry's rise, and a wall beside a hole should be left alone (tool minus kept
+/// material, PF3736 in the PF3183 class).
 #[test]
 fn an_entry_that_comes_back_after_air_is_drilled_up_to_where_it_does() {
     let part = slotted_part();
@@ -490,55 +493,220 @@ fn an_entry_that_comes_back_after_air_is_drilled_up_to_where_it_does() {
     assert!(solid_at(&b, [8.0, 20.0, 15.0]), "the upper plate is whole");
 }
 
-/// A tube about the z axis, radii 4 and 15, from z = 0 to 40.
-fn tube() -> Brep {
+/// A tube about the z axis, radii 4 and 15, from z = 0 to 40, its seams on the side of
+/// `seam` (+x in the frame the PF3181 bore test first had, where the datum sits on them).
+fn tube(seam: [f64; 3]) -> Brep {
+    let cyl = |z: f64, r: f64, h: f64| {
+        let at = frame([0.0, 0.0, z], [0.0, 0.0, 1.0], seam);
+        run(|cx| scx_make::cylinder(&at, Length::from_mm(r), Length::from_mm(h), cx))
+            .unwrap()
+            .body
+    };
     combine(
-        &tube_cyl(0.0, 0.0, 0.0, 15.0, 40.0),
-        &tube_cyl(0.0, 0.0, -1.0, 4.0, 42.0),
+        &cyl(0.0, 15.0, 40.0),
+        &cyl(-1.0, 4.0, 42.0),
         BooleanOp::Subtract,
     )
+}
+
+/// The two seam places of the tube: on the datum (+x) and turned a quarter away (+y).
+const SEAMS: [[f64; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+
+/// `n` trapezoid steps over a whole turn of `f(sin t, cos t)`: exact to rounding for a
+/// smooth periodic `f`.
+fn turn_sum(n: u32, f: impl Fn(f64, f64) -> f64) -> f64 {
+    (0..n)
+        .map(|k| {
+            let (st, ct) = scx_num::fmath::sin_cos(2.0 * PI * f64::from(k) / f64::from(n));
+            f(st, ct)
+        })
+        .sum::<f64>()
+        * 2.0
+        * PI
+        / f64::from(n)
 }
 
 /// PF3181, after SolidCraft's `opposite_bore_wall_sharing_entry_region_stays_uncut`: a Ø10
 /// hole 4 deep drilled outward (+x) from the Ø8 bore of a tube at (4, 0, 20). Its run-on
 /// column, wider than the bore, crosses it to the opposite wall, joined to the entry beside
-/// the bore, and comes back after air above the bore's axis (x = 0): the run-on ends there.
-/// It takes the column from x = 0 to 8 less the bore's share of it there,
-/// `pi 25 8 - int 2 sqrt(16 - y^2) sqrt(25 - y^2) dy` over `|y| < 4` (summed with `y = 4 sin
-/// t`, smooth and periodic, so the trapezoid rule is exact to rounding); the opposite wall
-/// and the tube's sides above x = 0 stay. (SolidCraft's own case, a column as wide as the
-/// bore, touches the opposite wall only at two points on the bore's rim: two lumps meeting
-/// at the parting height, refused `RunOnBlocked` as on main; cutting such material out of
-/// the tool is PF3183.)
+/// the bore, and comes back after air above the bore's axis (x = 0), the bore's own rise
+/// from the datum: the run-on ends there. It takes the column from x = 0 to 8 less the
+/// bore's share of it there, `pi 25 8 - int 2 sqrt(16 - y^2) sqrt(25 - y^2) dy` over
+/// `|y| < 4` (summed with `y = 4 sin t`, smooth and periodic, so the trapezoid rule is exact
+/// to rounding); the opposite wall and the tube's sides above x = 0 stay. The same with the
+/// tube's seams on the datum and turned off it (the datum is read by the bore's normal, not
+/// by its seam). (SolidCraft's own case, a column as wide as the bore, touches the opposite
+/// wall only at two points on the bore's rim: two lumps meeting at the parting height,
+/// refused `RunOnBlocked` as on main; cutting such material out of the tool is PF3183.)
 #[test]
 fn a_bore_wall_across_the_bore_from_the_entry_is_left() {
-    let body = tube();
+    // y = 4 sin t over a whole turn counts each y twice: half of it.
+    let bore = turn_sum(4096, |st, ct| {
+        0.5 * 2.0 * 16.0 * ct * ct * (25.0 - 16.0 * st * st).sqrt()
+    });
+    for seam in SEAMS {
+        let body = tube(seam);
+        let h = Hole {
+            at: frame([4.0, 0.0, 20.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            shape: Shape::Simple { diameter: 10.0 },
+            depth: Depth::Blind(4.0),
+        };
+        let b = drilled(&body, &h);
+        sound("bore", &b);
+        near(vol(&body) - vol(&b), PI * 25.0 * 8.0 - bore, "removed");
+        assert!(!solid_at(&b, [6.0, 0.0, 20.0]) && !solid_at(&b, [2.0, 4.5, 20.0]));
+        assert!(solid_at(&b, [-4.5, 0.0, 20.0]), "the opposite wall stays");
+        assert!(
+            solid_at(&b, [-2.0, 4.5, 20.0]),
+            "the side above x = 0 stays"
+        );
+    }
+}
+
+/// PF3182 on a seam (hole-review-1 p08): a Ø4 hole 4 deep from the tube's bore wall at
+/// (4, 0, 20) pointing into the bore, out of the material. It enters nothing, whether the
+/// tube's seams lie on the datum or a quarter turn away, so it takes only the wall's sliver
+/// ahead of the datum plane inside its disc, `int (4 - sqrt(16 - y^2)) 2 sqrt(4 - y^2) dy`
+/// over `|y| < 2` (main drilled through the wall behind when the seam lay on the datum).
+#[test]
+fn a_hole_from_a_bore_wall_into_the_bore_takes_only_the_sliver_ahead_whatever_the_seam() {
+    // y = 2 sin t: dy = 2 cos t dt, the chord 2 sqrt(4 - y^2) = 4 |cos t|; over a whole turn
+    // each y twice, and cos^2 needs no absolute value.
+    let sliver = turn_sum(4096, |st, ct| {
+        0.5 * 8.0 * ct * ct * (4.0 - (16.0 - 4.0 * st * st).sqrt())
+    });
+    for seam in SEAMS {
+        let body = tube(seam);
+        let h = Hole {
+            at: frame([4.0, 0.0, 20.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            shape: Shape::Simple { diameter: 4.0 },
+            depth: Depth::Blind(4.0),
+        };
+        let b = drilled(&body, &h);
+        sound("into the bore", &b);
+        near(vol(&body) - vol(&b), sliver, "removed");
+        assert!(solid_at(&b, [6.0, 0.0, 20.0]), "the wall behind stays");
+    }
+}
+
+/// PF3181 below the entry's rise (hole-review-1 p02): a Ø10 hole 4 deep, its axis 30 degrees
+/// off -z, on the top face of a 20 x 20 x 10 block at (10, 10). The top face rises behind
+/// the datum plane on the -x side, about `5 tan 30 = 2.9`. A wall on -y stands on the top
+/// face with a lip over the hole 0.5 above it; the lip's underside comes back after air but
+/// below the entry's rise, so a run-on capped there would leave that rise over the hole's
+/// mouth. It is drilled whole, as without the re-entry rule: the point 3 toward the rise and
+/// 0.5 behind the plane, and the lip inside the column, are air.
+#[test]
+fn a_re_entry_below_the_entry_faces_rise_leaves_the_mouth_open() {
+    let (s, c) = (0.5_f64, 0.75_f64.sqrt());
+    let plain = combine(
+        &cuboid([0.0; 3], [20.0, 20.0, 10.0]),
+        &cuboid([0.0, 0.0, 10.0], [20.0, 5.5, 8.0]),
+        BooleanOp::Union,
+    );
+    let lipped = combine(
+        &plain,
+        &cuboid([8.0, 5.5, 10.5], [4.0, 1.5, 1.0]),
+        BooleanOp::Union,
+    );
     let h = Hole {
-        at: frame([4.0, 0.0, 20.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        at: frame([10.0, 10.0, 10.0], [s, 0.0, -c], [c, 0.0, s]),
         shape: Shape::Simple { diameter: 10.0 },
         depth: Depth::Blind(4.0),
     };
-    let b = drilled(&body, &h);
-    sound("bore", &b);
-    let n = 4096;
-    let bore: f64 = (0..n)
-        .map(|k| {
-            let t = 2.0 * PI * f64::from(k) / f64::from(n);
-            let (st, ct) = scx_num::fmath::sin_cos(t);
-            // y = 4 sin t over a whole turn counts each y twice: half of it.
-            0.5 * 2.0 * 16.0 * ct * ct * (25.0 - 16.0 * st * st).sqrt()
-        })
-        .sum::<f64>()
-        * 2.0
-        * PI
-        / f64::from(n);
-    near(vol(&body) - vol(&b), PI * 25.0 * 8.0 - bore, "removed");
-    assert!(!solid_at(&b, [6.0, 0.0, 20.0]) && !solid_at(&b, [2.0, 4.5, 20.0]));
-    assert!(solid_at(&b, [-4.5, 0.0, 20.0]), "the opposite wall stays");
+    let rise = [10.0 - 3.0 * c - 0.5 * s, 10.0, 10.0 - 3.0 * s + 0.5 * c];
+    let open = drilled(&plain, &h);
+    let b = drilled(&lipped, &h);
+    sound("lip", &b);
     assert!(
-        solid_at(&b, [-2.0, 4.5, 20.0]),
-        "the side above x = 0 stays"
+        !solid_at(&open, rise) && !solid_at(&b, rise),
+        "the rise is drilled"
     );
+    assert!(
+        !solid_at(&b, [10.0, 6.0, 11.0]),
+        "the lip in the column is drilled"
+    );
+    // The lip adds to what is removed; nothing of the block is left.
+    assert!(vol(&lipped) - vol(&b) > vol(&plain) - vol(&open));
+}
+
+/// PF3181 inside a ball (hole-review-1 p06): a Ø10 hole 0.5 deep down from a datum inside a
+/// ball of radius 10 at z = -9. The column, wider than the ball there, holds the ball's lower
+/// rim, an underside with air below it, but the material the datum sits in rises to the
+/// ball's top along the axis: the ball inside the column is drilled whole down to z = -9.5,
+/// `4/3 pi (1000 - 75^1.5)` less the cap below, `pi 0.5^2 (30 - 0.5) / 3` (the cap's rim,
+/// radius `sqrt 9.75`, is inside the column).
+#[test]
+fn a_datum_inside_a_ball_drills_the_column_through_it() {
+    let ball = run(|cx| {
+        scx_make::sphere(
+            &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            Length::from_mm(10.0),
+            cx,
+        )
+    })
+    .unwrap()
+    .body;
+    let h = Hole {
+        at: down(0.0, 0.0, -9.0),
+        shape: Shape::Simple { diameter: 10.0 },
+        depth: Depth::Blind(0.5),
+    };
+    let b = drilled(&ball, &h);
+    sound("ball", &b);
+    let want = 4.0 / 3.0 * PI * (1000.0 - 75.0 * 75.0_f64.sqrt()) - PI * 0.25 * 29.5 / 3.0;
+    near(vol(&ball) - vol(&b), want, "removed");
+    assert!(!solid_at(&b, [0.0, 0.0, -8.8]) && !solid_at(&b, [0.0, 0.0, 5.0]));
+}
+
+/// PF3182 on an edge and a corner (hole-review-1 item 3): a Ø4 hole 5 deep straight up from
+/// the top edge (10, 0, 10) or the top corner (0, 0, 10) of a 20 x 20 x 10 block points out
+/// of the material, as from the face beside them: `Misses`, not the block behind drilled.
+#[test]
+fn a_hole_pointing_out_from_an_edge_or_a_corner_takes_nothing() {
+    let block = cuboid([0.0; 3], [20.0, 20.0, 10.0]);
+    for o in [[10.0, 0.0, 10.0], [0.0, 0.0, 10.0]] {
+        let h = Hole {
+            at: frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            shape: Shape::Simple { diameter: 4.0 },
+            depth: Depth::Blind(5.0),
+        };
+        let e = run(|cx| hole(&block, &h, cx)).expect_err("removes nothing");
+        assert!(
+            matches!(
+                e,
+                FeatureError::Op {
+                    cause: CutCause::Misses,
+                    ..
+                }
+            ),
+            "{o:?}: {e}"
+        );
+    }
+}
+
+/// PF3182 with the axis in the face (hole-review-1 item 4): a Ø4 hole 5 deep at (10, 10, 10)
+/// on the top face of a 20 x 20 x 10 block with its axis along the face (+x), and tilted
+/// 1e-12 up or down from it. Within the angular resolution the axis lies in the face, which
+/// reads as entering (as main): each drills the half disc below the face from the block's
+/// far side to 5 ahead, `2 pi 15`.
+#[test]
+fn an_axis_in_the_entry_face_enters_whatever_its_tilt_within_the_resolution() {
+    let block = cuboid([0.0; 3], [20.0, 20.0, 10.0]);
+    for tilt in [0.0, 1e-12, -1e-12] {
+        let h = Hole {
+            at: frame([10.0, 10.0, 10.0], [1.0, 0.0, tilt], [0.0, 1.0, 0.0]),
+            shape: Shape::Simple { diameter: 4.0 },
+            depth: Depth::Blind(5.0),
+        };
+        let b = drilled(&block, &h);
+        sound("in the face", &b);
+        let removed = vol(&block) - vol(&b);
+        assert!(
+            (removed - 2.0 * PI * 15.0).abs() <= 1e-6,
+            "tilt {tilt}: removed {removed}"
+        );
+    }
 }
 
 /// PF3182, SolidCraft's `an_explicit_direction_away_from_the_face_drills_nothing_and_says_so`
