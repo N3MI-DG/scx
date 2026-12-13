@@ -1893,6 +1893,8 @@ struct Ready {
     crossed: [bool; 2],
     /// Per end, the rail that ends past its side edge's far end (the pin's #15767).
     turned: [Option<crate::turned_back::TurnedBack>; 2],
+    /// Whether the round fills a concave edge ([`Ctx::fills`]).
+    fills: bool,
     along: Extent1d,
     overs: [Extent1d; 2],
     exact: Option<(ExactRound, [Curve; 2])>,
@@ -1960,6 +1962,7 @@ pub(crate) fn square_ended(
         caps: [None, None],
         crossed: [false, false],
         turned: [None, None],
+        fills: false,
         along,
         overs,
         exact: None,
@@ -2810,6 +2813,7 @@ fn ready(
         caps,
         crossed: crossed_past,
         turned,
+        fills: crate::corner::bend_of(plan, e) == Some(crate::Bend::Concave),
         along,
         overs: [o0, o1],
         exact,
@@ -2958,6 +2962,7 @@ fn build_face(
         ends,
         caps,
         crossed,
+        fills,
         along,
         overs,
         exact,
@@ -2970,6 +2975,7 @@ fn build_face(
         run,
         busy: &busy,
         crossed,
+        fills,
         blend: run.blend(),
         tol,
         fit,
@@ -3486,6 +3492,10 @@ struct Ctx<'a> {
     busy: &'a [VertexId],
     /// [`Ready`]'s ends whose rails crossed past their end faces (row `TB16`).
     crossed: [bool; 2],
+    /// Whether the round fills a concave edge: it adds material, so each end face grows by
+    /// the round's section past the face (research 80 "`BL7q` as built"), and a net's marched
+    /// rib there may leave the face's uv box ([`Ctx::marched_rib`], row PF3215).
+    fills: bool,
     blend: &'a Blend,
     tol: f64,
     fit: NetFit,
@@ -5732,8 +5742,14 @@ impl Ctx<'_> {
         // it follows the face's surface beyond the face, and the pieces after it do not hold
         // (row `BL7q`'s held finding: `blend_rib` and `blend_too_large` downstream), so
         // there the certified cut's refusal stands. The one cut of a two-end-face end is
-        // the exception ([`OnFace::Extended`], row `BL62`).
-        let in_box = if on == OnFace::Within && matches!(surface, Surface::Nurbs(_)) {
+        // the exception ([`OnFace::Extended`], row `BL62`), and so is a concave round's
+        // end ([`Ctx::fills`], row PF3215): it adds material, so the end face grows by the
+        // round's section, and the rib through both rails' ends lies past the face's box
+        // by up to the radius (a drafted web on a drafted disc rim, SolidCraft's
+        // `fillet_drafted_plane_meets_drafted_cylinder`), as the pin's two-point march
+        // (`calc_fillet_int_side_face`) takes it.
+        let in_box = if on == OnFace::Within && !self.fills && matches!(surface, Surface::Nurbs(_))
+        {
             let Some(b) = face.uv_box() else {
                 return Ok(None);
             };
