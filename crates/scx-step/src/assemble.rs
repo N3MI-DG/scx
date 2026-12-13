@@ -951,7 +951,8 @@ impl<'a> Assembler<'a> {
             loops.insert(0, first);
         }
         let mut surface = surface;
-        if loops.len() + points.len() == 2
+        if loops.len() == 2
+            && points.is_empty()
             && let Some(seated) = self.on_rims(&surface, &loops)
         {
             surface = seated;
@@ -986,7 +987,10 @@ impl<'a> Assembler<'a> {
     /// it winding round nothing, and the seam from the other rim to that pole crosses it.
     /// The rims' test is the pin's `form::on_frame`: centre within the allowance of the
     /// axis, normal along it within `1e-9`. A sphere already placed on that axis is left
-    /// as it is (the pin places it again on the rim's `x`, the same poles).
+    /// as it is (the pin places it again on the rim's `x`, the same poles). The pin counts a
+    /// `VERTEX_LOOP` as one of the two bounds; here both are loops of edges, since a writer's
+    /// vertex loop stands on a pole of the file's placement and moving the poles strands it
+    /// (`sc_b17_step` ball with holes and a pole vertex loop).
     fn on_rims(&self, surface: &Surface, loops: &[Vec<(EdgeId, Sense)>]) -> Option<Surface> {
         let Surface::Sphere(sphere) = surface else {
             return None;
