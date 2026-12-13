@@ -171,8 +171,9 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
-use super::loops::{Critical, Seed};
+use super::loops::{Critical, Seed, Side as RimSide};
 use super::net::up;
+use super::rim_curves::{stands_for, strip_foot};
 use super::touch_end::{self, Arm, Clear, Corner, Hairpin, TouchEnd};
 use super::traced::{Branch, Certificate, End, Ends, Node, NodeKind, OnSurface, Rim, Touch};
 use crate::error::SsiError;
@@ -716,6 +717,16 @@ pub(super) struct Along<'c> {
     pub(super) curve: &'c Curve,
     pub(super) over: Extent1d,
     pub(super) pcurves: &'c [Curve2; 2],
+    /// Where the walls cross along it (a crossing stretch, row PF3006): the surface whose side
+    /// it is (0 or 1) and the side. A walk whose section enters the curve's coincidence strip
+    /// there ends on the curve ([`March::strip_end`]).
+    pub(super) strip: Option<(usize, RimSide)>,
+    /// The bound the caller needs of a span proved against the walls inside that strip (in
+    /// mm; ruling 12-12 "PF3006 slice 2 strip spans above the refit bar", option (i)): such a
+    /// span proved looser is split at wall points until it is within it, as a Krawczyk bound
+    /// looser than [`March::aim`] is. Inside the strip only; the march's `aim` elsewhere.
+    /// `None`: the march's own bar there too.
+    pub(super) aim: Option<f64>,
 }
 
 /// A seed as the march uses it.
@@ -2035,6 +2046,81 @@ impl March<'_, '_> {
         Ok(Some((v, n)))
     }
 
+    /// The surface (0 or 1) whose side carries the first crossing curve of [`Self::along`]
+    /// in whose coincidence strip the point at `uv` (in the march's operand order) lies
+    /// ([`strip_foot`], row PF3006): the strip's own wall. There the walls stand within the
+    /// coincidence all the way across from the curve's side, and the curve stands for the
+    /// section. Sampled as the strip is (`Owed::RimStripWidth`).
+    pub(super) fn strip_of(&self, uv: &[Point2; 2]) -> Option<usize> {
+        self.strip_at(uv).map(|a| a.0)
+    }
+
+    /// [`Self::strip_of`], with that curve's [`Along::aim`].
+    pub(super) fn strip_at(&self, uv: &[Point2; 2]) -> Option<(usize, Option<f64>)> {
+        let surfaces = [self.side(0).s, self.side(1).s];
+        self.along.iter().find_map(|a| {
+            let (own, side) = a.strip?;
+            let at = *uv.get(own)?;
+            strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at).map(|_| (own, a.aim))
+        })
+    }
+
+    /// The last vertex of an arc whose step lands at `e` inside the coincidence strip of a
+    /// crossing curve of [`Self::along`] ([`strip_foot`], row PF3006), arriving along the unit
+    /// `d`, with its node: the vertex is the curve's point at `e`'s foot on the side, a
+    /// [`NodeKind::Stretch`] node whose distance to the intersection is `e`'s distance to it
+    /// (the section stands within the coincidence all the way from the side to `e`), or the
+    /// coincidence. `None` where `e` is in no such strip.
+    fn strip_end(&mut self, e: &State, d: Vec3, h: f64) -> Result<Option<(Vert, usize)>, SsiError> {
+        let (mut found, mut i) = (None, 0);
+        while found.is_none() {
+            let Some(a) = self.along.get(i) else {
+                return Ok(None);
+            };
+            i += 1;
+            let Some((own, side)) = a.strip else { continue };
+            let surfaces = [self.side(0).s, self.side(1).s];
+            // A crossing the stretch stands for there, not one of its own ([`stands_for`]).
+            let Some(t) = e
+                .uv
+                .get(own)
+                .and_then(|&at| strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at))
+                .filter(|&(_, off)| stands_for(surfaces, self.tol, e.uv, off))
+                .map(|(t, _)| t)
+            else {
+                continue;
+            };
+            // Where the surfaces touch within the step, the node is the touch, as
+            // [`Self::along_node`] takes it.
+            found = if let Some((touch, _)) = self.stretch_touch(a, t, h)? {
+                Some(touch)
+            } else {
+                let [pa, pb] = a.pcurves;
+                self.state([pa.point(t), pb.point(t)])
+            };
+        }
+        let Some(at) = found else {
+            return Ok(None);
+        };
+        let off = (at.p - e.p).length();
+        let [ja, jb] = &at.j;
+        let (Some(va), Some(vb)) = (ja.velocity(d), jb.velocity(d)) else {
+            return Ok(None);
+        };
+        let n = self.made_node(&at, NodeKind::Stretch);
+        let v = Vert {
+            p: at.p,
+            uv: at.uv,
+            t: d,
+            vel: [va, vb],
+            node: Some(self.tol.max(off)),
+            arrive: None,
+            sided: false,
+            limited: None,
+        };
+        Ok(Some((v, n)))
+    }
+
     /// The node where the exit `e` lands on a curve of [`Self::along`] (see
     /// [`Self::along_end`]), made if new, with the exit's distance to the curve, the node's
     /// state and, at a touch, the curve's tangent ([`AlongNode`]). Two curves of the
@@ -2093,7 +2179,9 @@ impl March<'_, '_> {
     /// to the resolution, the node stood up to half of it along the curve from the touch,
     /// which a vertex the two operands share there does not record (PF1685: `4.3e-6` from a
     /// rod's and a thread's common rim vertex, their uses that far apart in uv). `None`
-    /// where `g` changes sign nowhere in the window (the exit stands as solved).
+    /// where `g` changes sign nowhere in the window (the exit stands as solved). An end of
+    /// the curve within the window is the touch where `g`, carried on at its slope, reaches
+    /// zero within the resolution past it (PF3593).
     fn stretch_touch(
         &mut self,
         a: &Along<'_>,
@@ -2132,6 +2220,20 @@ impl March<'_, '_> {
                     } else {
                         [(sp, gp), (s, g)]
                     });
+                    break 'scan;
+                }
+                // At an end of the curve with no sign change, a root of `g` beyond it by no
+                // more than the resolution (at its slope from the last step) is a touch at
+                // the end: `g` read there is its rounding, whose sign no geometry decides
+                // (PF3593: a stretch ending where a rod and a thread touch, `g` -4.7e-15 at
+                // the end near the origin and +2.8e-14 a thousand units off, the touch
+                // missed there and the walk run on along the stretch).
+                let ends = (s == a.over.min() || s == a.over.max())
+                    && s != sp
+                    && g.abs() < gp.abs()
+                    && g.abs() * (s - sp).abs() * speed <= self.tol * (gp - g).abs();
+                if ends {
+                    bracket = Some([(s, g); 2]);
                     break 'scan;
                 }
                 if let Some(l) = last.get_mut(k) {
@@ -2704,7 +2806,10 @@ impl March<'_, '_> {
                 // A curve that runs into a stretch meets it where the normals agree (two curves
                 // of the intersection meet): no tangent there, and the arc ends at the node.
                 if exit.is_some()
-                    && let Some((v, n)) = self.along_end(&next, fr.t * sign, h)?
+                    && let Some((v, n)) = match self.along_end(&next, fr.t * sign, h)? {
+                        Some(e) => Some(e),
+                        None => self.strip_end(&next, fr.t * sign, h)?,
+                    }
                 {
                     verts.push(v);
                     runs.push(Run {
@@ -2800,7 +2905,11 @@ impl March<'_, '_> {
                     let (next, nfr, i) = if let Some(i) = self.seed_at(&next) {
                         (next, nfr, i)
                     } else {
-                        if let Some((v, n)) = self.along_end(&next, nfr.t * sign, h)? {
+                        let ended = match self.along_end(&next, nfr.t * sign, h)? {
+                            Some(e) => Some(e),
+                            None => self.strip_end(&next, nfr.t * sign, h)?,
+                        };
+                        if let Some((v, n)) = ended {
                             verts.push(v);
                             runs.push(Run {
                                 verts,

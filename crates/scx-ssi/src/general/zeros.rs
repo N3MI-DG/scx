@@ -1149,6 +1149,12 @@ impl Square {
         let h = self.side();
         [self.i, self.i + h, self.j, self.j + h]
     }
+
+    /// Whether `st` (in the cell's unit square) is one of the square's corners, bit for bit.
+    fn at_corner(&self, [s, t]: [f64; 2]) -> bool {
+        let [s0, s1, t0, t1] = self.grid().map(|x| x as f64 / SCALE);
+        (s == s0 || s == s1) && (t == t0 || t == t1)
+    }
 }
 
 impl<R: Rules> Cell<'_, R> {
@@ -1344,6 +1350,19 @@ struct Fit<'a> {
     h: [f64; 2],
     /// The surface's first-partial bound along `tau`.
     j_tau: f64,
+}
+
+/// What [`Cell::graph_bend`] reads of a graph square: `g`'s partials along `sigma` and
+/// `tau`, the zero set's slope `tau'(sigma)`, the uv lengths of the square's sides along
+/// `sigma` and `tau` (times the cell's), the surface's first-partial bound along `tau`, and
+/// a bound of the arc's bend in space over `sigma`.
+struct GraphBend {
+    gs: Ivl,
+    gt: Ivl,
+    phi1: Ivl,
+    h: [f64; 2],
+    j_tau: f64,
+    k: f64,
 }
 
 /// A traced arc: its vertices in the surface's uv with each one's distance bound to the
@@ -3101,22 +3120,45 @@ impl<R: Rules> Cell<'_, R> {
         cuts: &BTreeMap<(bool, u64), Vec<u64>>,
     ) -> Option<Vec<ArcOut>> {
         let [s0, s1, t0, t1] = q.grid();
+        let (h0, h1, v0, v1) = (
+            self.edge(memo, cuts, true, t0, s0, s1)?,
+            self.edge(memo, cuts, true, t1, s0, s1)?,
+            self.edge(memo, cuts, false, s0, t0, t1)?,
+            self.edge(memo, cuts, false, s1, t0, t1)?,
+        );
+        // The graph is read over `s` where `g_t` is strictly signed ([`Self::classify`]).
+        // Where `g_s` is strictly signed too, a crossing on the bottom or top edge taken at a
+        // corner of the square (a root within the window of the edge's end) lies so far from
+        // the zero set along its column that its vertex misses half the bar, and read over
+        // `t` every end meets it, the square is read over `t` (PF3655): a curve within the
+        // coincidence of a knot line or a cell side all along it, a graph over `s` so steep
+        // that its crossing of the rim, taken at the line's end, has its column's root at
+        // the far end of the square. Decided from the square's crossings and bounds before
+        // any arc is traced; the zero set is the same either way.
+        // perf: the bend over `s` is computed again here only where such a corner crossing
+        // exists, and over `t` only where that one misses (PF3655).
+        let over_s = if over_s && strict_sign(&q.g.deriv_u()).is_some() {
+            let at_corner: Vec<Crossing> = h0
+                .iter()
+                .chain(&h1)
+                .filter(|c| q.at_corner(c.st))
+                .copied()
+                .collect();
+            let target = 0.5 * self.bar;
+            let flip = !at_corner.is_empty() && self.ends_bound(q, true, &at_corner) > target && {
+                let ends = [h0.as_slice(), h1.as_slice(), v0.as_slice(), v1.as_slice()].concat();
+                self.ends_bound(q, false, &ends) <= target
+            };
+            !flip
+        } else {
+            over_s
+        };
         // Bottom, top, left, right in the graph's orientation: bottom and top are the edges
         // at the low and high end of the root's parameter.
         let (bottom, top, left, right) = if over_s {
-            (
-                self.edge(memo, cuts, true, t0, s0, s1)?,
-                self.edge(memo, cuts, true, t1, s0, s1)?,
-                self.edge(memo, cuts, false, s0, t0, t1)?,
-                self.edge(memo, cuts, false, s1, t0, t1)?,
-            )
+            (h0, h1, v0, v1)
         } else {
-            (
-                self.edge(memo, cuts, false, s0, t0, t1)?,
-                self.edge(memo, cuts, false, s1, t0, t1)?,
-                self.edge(memo, cuts, true, t0, s0, s1)?,
-                self.edge(memo, cuts, true, t1, s0, s1)?,
-            )
+            (v0, v1, h0, h1)
         };
         if left.len() > 1 || right.len() > 1 {
             return None;
@@ -3169,29 +3211,16 @@ impl<R: Rules> Cell<'_, R> {
         Some(out)
     }
 
-    /// The arc of a graph square from crossing `a` to crossing `b`: vertices at column
-    /// roots of `p` (the square's `g` with the graph's parameter first).
-    fn arc(
+    /// The slope and bend of a graph square's arcs with the graph's parameter `sigma`
+    /// first (`p`, the square's `g` in that order; `side` and `origin` the square's place in
+    /// the cell, in the same order): `None` where `g_tau` is not strictly signed.
+    fn graph_bend(
         &self,
         p: &Bounded,
-        wk: Option<&Bounded>,
         over_s: bool,
         side: f64,
-        origin: [f64; 2],
-        a: Crossing,
-        b: Crossing,
-    ) -> Option<ArcOut> {
-        let [o_sig, o_tau] = origin;
-        // A crossing's place in the square, (sigma, tau) in [0, 1]^2.
-        let local = |c: &Crossing| {
-            let [s, t] = c.st;
-            let (sig, tau) = if over_s { (s, t) } else { (t, s) };
-            (
-                ((sig - o_sig) / side).clamp(0.0, 1.0),
-                ((tau - o_tau) / side).clamp(0.0, 1.0),
-            )
-        };
-        let ((sa, _), (sb, _)) = (local(&a), local(&b));
+        [o_sig, o_tau]: [f64; 2],
+    ) -> Option<GraphBend> {
         let ps = p.deriv_u();
         let pt = p.deriv_v();
         let gt = range(&pt);
@@ -3227,7 +3256,91 @@ impl<R: Rules> Cell<'_, R> {
             let [a0, a1] = acc;
             path_bend(&self.net, self.uv_box(tau, sig), [v1, v0], [a1, a0])
         };
-        let k = own.map_or(cell_k, |b| cell_k.min(b));
+        Some(GraphBend {
+            gs,
+            gt,
+            phi1,
+            h: [h_sig, h_tau],
+            j_tau,
+            k: own.map_or(cell_k, |b| cell_k.min(b)),
+        })
+    }
+
+    /// The distance in space along a column (`tau` at fixed `sigma`) from a place where the
+    /// graph square's field `p` (with `sigma` first, read by `bend`) computes to `g`, to the
+    /// zero set: `eval_err` bounds both the 2D evaluation and the column's (research 74
+    /// §53c).
+    fn column_bound(&self, p: &Bounded, wk: Option<&Bounded>, bend: &GraphBend, g: f64) -> f64 {
+        let (du, dv) = p.f.degrees();
+        let eval_err = casteljau_err(p, du + dv);
+        let wk_max = wk.map_or(0.0, |w| range(w).hi.max(0.0));
+        let exact = self.rules.exact();
+        let [_, h_tau] = bend.h;
+        up((g.abs() + eval_err + exact * wk_max) / bend.gt.mig() * h_tau * bend.j_tau)
+    }
+
+    /// The largest of [`Self::column_bound`] at the crossings `ends` of a graph square read
+    /// over `s` (`over_s`) or over `t`: how far an arc's end vertex may lie from the zero
+    /// set, read along its column. Infinite where the square is no graph that way.
+    fn ends_bound(&self, q: &Square, over_s: bool, ends: &[Crossing]) -> f64 {
+        let side = q.side() as f64 / SCALE;
+        let [s0, _, t0, _] = q.grid();
+        let (s0, t0) = (s0 as f64 / SCALE, t0 as f64 / SCALE);
+        let (p, origin) = if over_s {
+            (Some(q.g.clone()), [s0, t0])
+        } else {
+            (transpose(&q.g), [t0, s0])
+        };
+        let Some(p) = p else {
+            return f64::INFINITY;
+        };
+        let Some(bend) = self.graph_bend(&p, over_s, side, origin) else {
+            return f64::INFINITY;
+        };
+        let [o_sig, o_tau] = origin;
+        ends.iter().fold(0.0_f64, |m, c| {
+            let [s, t] = c.st;
+            let (sig, tau) = if over_s { (s, t) } else { (t, s) };
+            let at = (
+                ((sig - o_sig) / side).clamp(0.0, 1.0),
+                ((tau - o_tau) / side).clamp(0.0, 1.0),
+            );
+            m.max(self.column_bound(&p, q.wk.as_ref(), &bend, p.f.eval(at.0, at.1)))
+        })
+    }
+
+    /// The arc of a graph square from crossing `a` to crossing `b`: vertices at column
+    /// roots of `p` (the square's `g` with the graph's parameter first).
+    fn arc(
+        &self,
+        p: &Bounded,
+        wk: Option<&Bounded>,
+        over_s: bool,
+        side: f64,
+        origin: [f64; 2],
+        a: Crossing,
+        b: Crossing,
+    ) -> Option<ArcOut> {
+        let [o_sig, o_tau] = origin;
+        // A crossing's place in the square, (sigma, tau) in [0, 1]^2.
+        let local = |c: &Crossing| {
+            let [s, t] = c.st;
+            let (sig, tau) = if over_s { (s, t) } else { (t, s) };
+            (
+                ((sig - o_sig) / side).clamp(0.0, 1.0),
+                ((tau - o_tau) / side).clamp(0.0, 1.0),
+            )
+        };
+        let ((sa, _), (sb, _)) = (local(&a), local(&b));
+        let bend = self.graph_bend(p, over_s, side, origin)?;
+        let GraphBend {
+            gs,
+            gt,
+            phi1,
+            h: [h_sig, h_tau],
+            j_tau,
+            k,
+        } = bend;
         let target = 0.5 * self.bar;
         // The pieces' own target: a piece spaced by its own bend to the arc's whole target
         // has chords that stray from the arc by nearly all of it, and a branch's cubic,
@@ -3247,12 +3360,8 @@ impl<R: Rules> Cell<'_, R> {
         let count = |len: f64, k: f64| count_to(len, k, fine).min(count_to(len, k_sq, target));
         let (du, dv) = p.f.degrees();
         let eval_err = casteljau_err(p, du + dv);
-        let wk_max = wk.map_or(0.0, |w| range(w).hi.max(0.0));
-        let exact = self.rules.exact();
         let m1 = gt.mig();
-        // The distance along tau from a place where the field computes to `g`; `eval_err`
-        // bounds both the 2D evaluation and the column's (research 74 §53c).
-        let bound = |g: f64| up((g.abs() + eval_err + exact * wk_max) / m1 * h_tau * j_tau);
+        let bound = |g: f64| self.column_bound(p, wk, &bend, g);
         let err_at = |sig: f64, tau: f64| bound(p.f.eval(sig, tau));
         // The same distance in tau, to the zero set of the square's polynomial.
         let off = |g: f64| up(up(g.abs() + eval_err) / m1);
@@ -3362,11 +3471,27 @@ impl<R: Rules> Cell<'_, R> {
             }
         }
         verts.push((self.uv_at(b.st), err_at(lb.0, lb.1)));
+        // The net bound holds for chords between points of the arc's uv path; an end vertex
+        // lies off it by up to its distance bound (a crossing taken at an edge's end), so its
+        // chord is held by the larger of the two, or by the chord's own sag from the
+        // surface where that is smaller (PF3655).
+        let mut net = sag;
+        for pair in [
+            verts.get(..2),
+            verts.len().checked_sub(2).and_then(|i| verts.get(i..)),
+        ] {
+            if let Some(&[(p0, e0), (p1, e1)]) = pair {
+                let off = e0.max(e1);
+                if off > 0.0 {
+                    net = net.max(chord_net(p0, p1, self.d2).min(up(sag + off)));
+                }
+            }
+        }
         Some(ArcOut {
             verts,
             ports: [a.key, b.key],
             sag,
-            net: sag,
+            net,
             d2: self.d2,
         })
     }
@@ -4037,6 +4162,29 @@ pub(super) fn link(
             });
             if found.is_empty() {
                 return Err(unresolved_at(pi, si));
+            }
+            // Knots closer together than the slack (a net whose knot vector holds a few
+            // distinct values within ulps of one knot, e.g. 0.2499999999999984 and
+            // 0.25000000000000083, PF3607) leave cells of no width between them, each with an
+            // arc of no length, and every one of their edges is within the slack and the rim
+            // rounding of the port. The cell across this edge is the one whose edge lies on
+            // the same line: two cells share an edge only at its value, bit for bit, so where
+            // exactly one port is there that is the match, and the curve goes on through
+            // the cells of no width one edge at a time.
+            if found.len() > 1 {
+                let line_of = |p: Point2| if ki.horizontal { p.y } else { p.x };
+                let on_line: Vec<usize> = found
+                    .iter()
+                    .copied()
+                    .filter(|&j| {
+                        info(j).is_some_and(|(_, (pj, _, _))| {
+                            line_of(pj).to_bits() == line_of(pi).to_bits()
+                        })
+                    })
+                    .collect();
+                if on_line.len() == 1 {
+                    found = on_line;
+                }
             }
             // At a corner of four cells the port lies on two edges, and the cell across
             // the corner has a port on the same line too. Where the curve only grazes a

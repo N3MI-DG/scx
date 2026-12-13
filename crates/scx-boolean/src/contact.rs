@@ -2132,7 +2132,9 @@ fn ef(
     // unless the intersector reads it by its own closed form (a turned line's hyperboloid,
     // BB2): the exact quadric decides an edge lying on it, where the net leaves it undecided;
     // and for a circle on a revolution's axis in a plane through it (a ball's seam), the
-    // generator against the circle's sphere (PF1551). A NURBS face proved a plane, a
+    // generator against the circle's sphere (PF1551). The route is asked at the operation's
+    // resolution, at most the reach the face is then read at: a circle the generator is an
+    // arc of within it (PF3573) is one within the reach too. A NURBS face proved a plane, a
     // cylinder (PF907) or a torus is read as that, the reach widened by the proved bound, as stage 4
     // reads it (PF2242: a twisted skin within 4e-8 of a cylinder, where the general
     // curve-net intersector refuses); its hits' uv are then the net's feet.
@@ -2141,7 +2143,7 @@ fn ef(
     let reading = readings.of(ops, fside, fc, budget, stop)?;
     let (surface, gap, over) = if let Some(r) = reading {
         (std::borrow::Cow::Borrowed(r.surface()), r.gap, *r.over())
-    } else if scx_surface::reads_exactly_along(curve, interval, fc.surface()) {
+    } else if scx_surface::reads_exactly_along(curve, interval, fc.surface(), ops.a.resolution()) {
         (std::borrow::Cow::Borrowed(fc.surface()), 0.0, uv_box)
     } else {
         let (s, g) = read_as(fc.surface(), &uv_box, ops.a.resolution().zone().mm());

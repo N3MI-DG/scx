@@ -20,6 +20,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Contact, Surface};
 
 use super::super::loops::Side;
+use super::super::rim_curves::{crossing_reach, strip_foot};
 use super::super::rims::{
     Bends, Kind, Rims, Stretch, are_parallel, is_long, is_near, normal, rims, sides_touch,
 };
@@ -726,4 +727,189 @@ fn bilinear(f: &Frame, x: [f64; 2], y: [f64; 2]) -> Patch {
         Surface::Nurbs(Arc::new(n)),
         Extent2d::from_bounds(x[0], y[0], x[1], y[1]).unwrap(),
     )
+}
+
+/// The upright patch over `x` and `0..len` leaning from the floor at `ang`: its `v` side at
+/// `0` is its foot along `y = z = 0`, and its point at `v` stands `v` from the foot.
+fn leaning(f: &Frame, x: [f64; 2], len: f64, ang: f64) -> Patch {
+    let (s, c) = fmath::sin_cos(ang);
+    patch(f, x, [0.0, len], |i, j| {
+        [line(x, i), line([0.0, len * c], j), line([0.0, len * s], j)]
+    })
+}
+
+/// Row PF3006: a point of a wall leaning at `0.05` rad from a floor is in the crossing
+/// stretch's coincidence strip up to `tol / sin 0.05` from the foot, where the walls stand
+/// the coincidence apart, and not past it; a point beyond the stretch's ends is in no strip.
+#[test]
+fn a_crossing_stretch_s_strip_is_as_wide_as_the_walls_stand_within_the_coincidence() {
+    let ang = 0.05;
+    let width = TOL / fmath::sin(ang);
+    for f in frames() {
+        let a = leaning(&f, [2.0, 8.0], 1.0, ang);
+        let b = floor(&f, [0.0, 10.0], [-5.0, 5.0], 0.0);
+        for (pair, first) in [([&a, &b], 0), ([&b, &a], 1)] {
+            let r = ask(pair[0], pair[1]);
+            let [s] = &r.stretches[..] else {
+                panic!("{r:?}");
+            };
+            assert_eq!((s.on, s.kind), ((first, Side::VLow), Kind::Crossing));
+            let at = |x: f64, v: f64| {
+                strip_foot(
+                    [&pair[0].0, &pair[1].0],
+                    TOL,
+                    first,
+                    Side::VLow,
+                    &s.over,
+                    &s.pcurves,
+                    Point2::new(x, v),
+                )
+                .map(|(t, _)| t)
+            };
+            let foot = at(5.0, 0.98 * width).unwrap();
+            assert!((foot - 5.0).abs() < 1e-9, "{foot}");
+            assert!(at(5.0, 0.0).is_some());
+            assert_eq!(at(5.0, 1.02 * width), None);
+            assert_eq!(at(5.0, 0.5), None);
+            // Past the stretch's end the foot is on no stretch.
+            assert_eq!(at(1.0, 0.0), None);
+        }
+    }
+}
+
+/// PF3006 (coordinator 12-12, `net_shift` at a section end inside the touch): where two walls
+/// touch, the first order's `gap / sin` is unbounded, but the strip where they stand within
+/// `gap` of each other is `sqrt(2 gap R)` across for the unit cylinder on its tangent plane
+/// `x = 1` (relative bend `1 / R`): the crossing's reach is that, a few percent wider by the bend's enclosure over the ball.
+#[test]
+fn a_touch_bounds_the_crossing_s_reach_by_the_walls_bend() {
+    use scx_num::frame::Sense;
+    use scx_surface::{Cylinder, Plane};
+    let c = Cylinder::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+        mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let p = Plane::new(frame([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+    let (c, p) = (Surface::Cylinder(c), Surface::Plane(p));
+    let uv = [
+        Point2::new(core::f64::consts::FRAC_PI_2, 0.0),
+        Point2::new(0.0, 0.0),
+    ];
+    for gap in [1e-9_f64, 1e-6, 4.5e-6] {
+        let exact = (2.0 * gap).sqrt();
+        for (s, uv) in [([&c, &p], uv), ([&p, &c], [uv[1], uv[0]])] {
+            let w = crossing_reach(s, uv, Vec3::new(0.0, 0.0, 1.0), gap).unwrap();
+            assert!(w >= exact && w <= exact * 1.05, "gap {gap}: {w} vs {exact}");
+        }
+    }
+}
+
+/// PF3006 slice 2 (ruling 12-12, aslant regression option (c), and "PF3006 strip samples"
+/// (a), (b)): beside a touch the walls stand within the tolerance of each other over a strip
+/// far wider than it, so a point on both walls there is judged by its distance to both, not by
+/// the first-order crossing, and records the distance to the nearest crossing on its own side
+/// of the walls. Here the unit cylinder and the plane `x = 1 - delta`, crossing at
+/// `y = +-yc`: a point of the plane `e` beyond or short of `yc` is about `yc e` off the
+/// cylinder, the first-order solve reads it past the tolerance where `e` is large, and the
+/// sample records at least its true distance `e` to its own crossing, within the bend's
+/// enclosure over the ball (a few percent), never more than the strip's half-width. On
+/// the tangent plane (`delta = 0`) the walls only touch: the bend turns them apart before
+/// they cross, and the sample records its distance to the nearer span end plus that end's
+/// recorded residual (an end with none bounds nothing: with neither recorded, refused).
+/// A point farther off than the tolerance from a wall is no sample of the strip.
+#[test]
+fn a_sample_in_a_touch_s_strip_is_judged_by_both_walls_and_records_its_own_crossing() {
+    use super::super::sampled::{sample_deviation, strip_sample};
+    use scx_num::frame::Sense;
+    use scx_surface::{Cylinder, Plane};
+    let c = Cylinder::new(
+        frame([0.0; 3], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]),
+        mm(1.0),
+        Sense::Forward,
+    )
+    .unwrap();
+    let c = Surface::Cylinder(c);
+    let tol = 5e-6;
+    let along = Vec3::new(0.0, 0.0, 1.0);
+    // Span ends too far to bound anything.
+    let far = [(Point3::new(9.0, 9.0, 9.0), Some(0.0)); 2];
+    // The plane's point at `y`, its foot on the cylinder, and both parameters.
+    let feet = |p: &Surface, x: f64, y: f64| {
+        let at = Point3::new(x, y, 0.0);
+        let foot = |s: &Surface| {
+            s.chart_parameters(
+                at,
+                None,
+                f64::INFINITY,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        (at, foot(&c), foot(p))
+    };
+    let delta = 1e-6_f64;
+    let x = 1.0 - delta;
+    let yc = (1.0 - x * x).sqrt();
+    let p = Surface::Plane(Plane::new(frame(
+        [x, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    )));
+    for e in [1e-5_f64, 1e-4, 1e-3, -1e-5, -1e-4, -1e-3] {
+        let (at, uc, up) = feet(&p, x, yc + e);
+        let gap = at.distance(c.point(uc));
+        for (s, uv) in [([&c, &p], [uc, up]), ([&p, &c], [up, uc])] {
+            let got = strip_sample(at, uv, along, s, tol, far);
+            if gap <= tol {
+                if e.abs() >= 1e-3 {
+                    assert!(sample_deviation(at, uv, s).unwrap().dev > tol, "e {e}");
+                }
+                let got = got.unwrap();
+                assert!(
+                    got.dev >= e.abs() && got.dev <= 1.1 * e.abs(),
+                    "e {e}: {} vs {}",
+                    got.dev,
+                    e.abs()
+                );
+                // The strip's half-width is never the narrower.
+                let w = crossing_reach(s, uv, along, gap).unwrap();
+                assert!(w >= got.dev * (1.0 - 1e-9), "e {e}: {w}");
+                assert!(!got.tangent);
+            } else {
+                assert!(got.is_none(), "e {e}: gap {gap}");
+            }
+        }
+    }
+    // On the tangent plane the walls touch and turn apart before they cross: the crossing is
+    // no farther than the nearer span end, here the touch.
+    let p = Surface::Plane(Plane::new(frame(
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    )));
+    let (at, uc, up) = feet(&p, 1.0, 1e-3);
+    let [touch, beyond] = [Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 0.01, 0.0)];
+    let r = 3e-8;
+    for (s, uv) in [([&c, &p], [uc, up]), ([&p, &c], [up, uc])] {
+        let ends = [(touch, Some(r)), (beyond, Some(r))];
+        let got = strip_sample(at, uv, along, s, tol, ends).unwrap();
+        assert!((got.dev - (1e-3 + r)).abs() < 1e-12, "{}", got.dev);
+        // The nearer end with no residual recorded bounds nothing: the farther one does.
+        let ends = [(touch, None), (beyond, Some(r))];
+        let got = strip_sample(at, uv, along, s, tol, ends).unwrap();
+        assert!((got.dev - (9e-3 + r)).abs() < 1e-12, "{}", got.dev);
+        assert!(strip_sample(at, uv, along, s, tol, [(touch, None), (beyond, None)]).is_none());
+    }
+    // Far off a wall: no sample of the strip.
+    let p = Surface::Plane(Plane::new(frame(
+        [x, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    )));
+    let (at, uc, up) = feet(&p, x, 0.1);
+    assert!(strip_sample(at, [uc, up], along, [&c, &p], tol, far).is_none());
 }

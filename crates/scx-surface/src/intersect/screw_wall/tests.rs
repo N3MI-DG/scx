@@ -54,7 +54,7 @@ fn a_box_s_upright_edge_touches_its_top_edge_s_wall_at_the_corner_only() {
     // upright edge x = 2, y = 0 ends. The edge lies in the wall's tangent plane there.
     let (s, se) = wall(Point3::new(2.0, 1.0, 1.0), -Vec3::Y, unit(), 2.0, unit());
     let c = upright(2.0, 0.0);
-    assert!(crate::reads_exactly_along(&c, &unit(), &s));
+    assert!(crate::reads_exactly_along(&c, &unit(), &s, res()));
     let h = hits(&c, &unit(), &s, &se);
     assert_eq!(
         h,
@@ -89,7 +89,7 @@ fn a_turned_box_s_upright_edge_still_touches_its_top_edge_s_wall_at_the_corner()
         unit(),
     );
     let c = upright(cx, cy);
-    assert!(crate::reads_exactly_along(&c, &unit(), &s));
+    assert!(crate::reads_exactly_along(&c, &unit(), &s, res()));
     let h = hits(&c, &unit(), &s, &se);
     let [
         CurveSurfaceHit::Point {
@@ -122,7 +122,7 @@ fn an_upright_line_crossing_a_wall_is_left_to_the_net() {
     let (s, _) = wall(Point3::ORIGIN, Vec3::X, range, 6.0, turn);
     let c = upright(0.0, 1.5);
     let ce = Extent1d::new(-10.0, 20.0).unwrap();
-    assert!(!crate::reads_exactly_along(&c, &ce, &s));
+    assert!(!crate::reads_exactly_along(&c, &ce, &s, res()));
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn a_box_s_top_edge_crosses_its_front_top_edge_s_wall_at_the_corner_only() {
     // where it crosses it at a small angle (the wall rises at 1 / pi per radian over 2).
     let (s, se) = wall(Point3::new(2.0, 0.0, 1.0), Vec3::X, unit(), 2.0, unit());
     let c = Curve::Line(Line::new(Point3::new(2.0, 0.0, 1.0), Vec3::Y).unwrap());
-    assert!(crate::reads_exactly_along(&c, &unit(), &s));
+    assert!(crate::reads_exactly_along(&c, &unit(), &s, res()));
     assert_eq!(
         hits(&c, &unit(), &s, &se),
         vec![CurveSurfaceHit::Point {
@@ -232,7 +232,7 @@ fn a_box_s_top_edge_touches_its_upright_edge_s_wall_at_the_corner_only() {
     // tangent to that cylinder there and meets the wall nowhere else.
     let (s, se) = wall(Point3::new(2.0, 0.0, 0.0), Vec3::Z, unit(), 2.0, unit());
     let c = Curve::Line(Line::new(Point3::new(2.0, 0.0, 1.0), Vec3::Y).unwrap());
-    assert!(crate::reads_exactly_along(&c, &unit(), &s));
+    assert!(crate::reads_exactly_along(&c, &unit(), &s, res()));
     assert_eq!(
         hits(&c, &unit(), &s, &se),
         vec![CurveSurfaceHit::Point {

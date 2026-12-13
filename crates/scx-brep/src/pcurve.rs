@@ -1185,14 +1185,16 @@ fn place_items(
                     (Some(ParamAxis::U), [Some(period), _]) => {
                         let sign = if side.y < start.y { -1.0 } else { 1.0 };
                         let gap = target.x - start.x;
-                        let du = toward(gap, period, sign) / f64::from(run);
-                        (Some(Vec2::new(du, 0.0)), Some((gap, period)))
+                        let tol = turn_rounding(surface, [start, target], Vec2::new(period, 0.0));
+                        let du = toward(gap, period, tol, sign) / f64::from(run);
+                        (Some(Vec2::new(du, 0.0)), Some((gap, period, tol)))
                     }
                     (Some(ParamAxis::V), [_, Some(period)]) => {
                         let sign = if side.x < start.x { 1.0 } else { -1.0 };
                         let gap = target.y - start.y;
-                        let dv = toward(gap, period, sign) / f64::from(run);
-                        (Some(Vec2::new(0.0, dv)), Some((gap, period)))
+                        let tol = turn_rounding(surface, [start, target], Vec2::new(0.0, period));
+                        let dv = toward(gap, period, tol, sign) / f64::from(run);
+                        (Some(Vec2::new(0.0, dv)), Some((gap, period, tol)))
                     }
                     // No period along the pole's line: a net's collapsed side, or a net
                     // that closes round its pole written in a loop whose seam is not placed
@@ -1210,7 +1212,7 @@ fn place_items(
                 // decides ([`decided_passes`]).
                 let leaving = items.get((k + 1) % n).map(|i| i.edge);
                 if run == 1
-                    && gap.is_some_and(|(g, p)| meets(g, p))
+                    && gap.is_some_and(|(g, p, tol)| meets(g, p, tol))
                     && arrived.is_some()
                     && arrived != leaving
                 {
@@ -2825,8 +2827,8 @@ fn open_pole(
 
 /// `gap` moved by whole `period`s to the sign of `sign`, in `(0, period]` in size: the
 /// length of a pole segment.
-fn toward(gap: f64, period: f64, sign: f64) -> f64 {
-    let m = if meets(gap, period) {
+fn toward(gap: f64, period: f64, tol: f64, sign: f64) -> f64 {
+    let m = if meets(gap, period, tol) {
         // A segment of zero is the whole turn.
         period
     } else {
@@ -2837,10 +2839,48 @@ fn toward(gap: f64, period: f64, sign: f64) -> f64 {
 }
 
 /// Whether `gap` is whole periods: a gap a rounding short of a whole period is a whole
-/// period, and one a rounding past zero is zero.
-fn meets(gap: f64, period: f64) -> bool {
+/// period, and one a rounding past zero is zero. The rounding is the parameter's own
+/// (`1e-12` of the period), or `tol` where the ends' places round to more
+/// ([`turn_rounding`]).
+fn meets(gap: f64, period: f64, tol: f64) -> bool {
     let m = gap - period * (gap / period).floor();
-    m > period * (1.0 - 1e-12) || m < period * 1e-12
+    let r = (period * 1e-12).max(tol);
+    m > period - r || m < r
+}
+
+/// How far the turn parameter of `ends` (two places of `surface` beside one of its poles) may
+/// stand from its true value by the rounding of the places alone, in parameter units: a turn
+/// `step` (one period along the pole's line) carries each place round a circle of radius `r`
+/// about the pole's axis, so a place rounded by `gamma(8)` of the surface's size there (the
+/// place's own, and the reach of its tightest bend, `2 / |k|`: a ball's place is read off its
+/// centre a radius away, however near the origin the place is) stands that over `r` radians
+/// round it. Near a pole, `r` is small: two ends a hair off the pole (a vertex joined `d / 2`
+/// from a ball's pole, PF3599) are read at one angle only to within that, and so meet. Zero
+/// where `r` is within the rounding (an end on the pole, whose angle comes from its pcurve,
+/// not its place). `gamma(8)` of that size is a model of the places' rounding, not a derived
+/// enclosure of where a pcurve puts its ends: ends a pcurve fitted past the rounding stand
+/// further apart than this, do not meet, and are read as before (1e-12 of a turn, [`meets`]).
+// perf: four surface points and two curvature jets per pole pass of a periodic pole line, and
+// a pass whose ends now meet within the rounding is decided by both closings' signs
+// ([`decided_passes`]): +2% (0.29e9 instructions:u) on balls 1.2e-5 and 2e-5 apart with their
+// seams across the circle, none at 1e-3.
+fn turn_rounding(surface: &Surface, ends: [Point2; 2], step: Vec2) -> f64 {
+    let mut tol: f64 = 0.0;
+    for at in ends {
+        let p = surface.point(at);
+        let r = 0.5 * p.distance(surface.point(at + step * 0.5));
+        let bend = surface
+            .principal_curvatures(at, [Approach::Above; 2])
+            .map(|k| k[0].abs().max(k[1].abs()))
+            .filter(|k| *k > 0.0)
+            .map_or(0.0, |k| 2.0 / k);
+        let size = p.x.abs().max(p.y.abs()).max(p.z.abs()) + bend;
+        let round = scx_num::certified::gamma(8) * size;
+        if r > round {
+            tol = tol.max(round / r / core::f64::consts::TAU * step.length());
+        }
+    }
+    tol
 }
 
 /// A use as [`place_items`] places it: its image in uv and its two ends, once placed.

@@ -4,6 +4,15 @@
 //! the faces shared and every pcurve an iso-line. A solid's walls and a lofted sheet are both
 //! written here.
 //!
+//! A solid loft's row edge on the skin's iso-line, where its wall is joined from several given
+//! segments, is written over its own length where its span of `u` is shorter than half that
+//! ([`scx_curve::length_shift`], the pin's heal edit 14.1b decided up front, PF3602): the curve
+//! check's radius test reads a ten-thousandth of the control box over the parameter's length,
+//! so a closed run of 234 mm on one unit of `u` failed it for a turn of 0.01 mm that is fine.
+//! The same curve, its knots moved; its wall pcurve is the same iso-line on the moved
+//! parameter. Only there: a sheet's and a sweep's rows stay on the skin's parameter, which an
+//! extension's exact pcurves and the check's intersections read them by.
+//!
 //! A sheet's flat walls are planes: a cell whose control points all lie within the zone of one
 //! plane, so the wall does too (its weights are positive, and it is in their hull). An edge
 //! between flat walls only, or at the rim of one, whose control points run one way along their
@@ -21,7 +30,7 @@ use std::sync::Arc;
 use scx_brep::{
     Brep, EdgeId, EdgeUse, FaceId, FinishCause, LoopRecord, OrientationCause, UseGeom, VertexId,
 };
-use scx_curve::{Curve, Curve2, Line, Line2};
+use scx_curve::{Curve, Curve2, Line, Line2, ParamShift, length_shift, shifted_nurbs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::{Frame, Sense};
@@ -57,6 +66,10 @@ pub(super) struct Grid<'a> {
     pub(super) points: Points,
     /// Which walls are planes ([`Flat`]).
     pub(super) flat: Flat,
+    /// The columns (indices into `us`' spans) whose row edges are written over their own
+    /// length where their span is too short for it (the module doc, PF3602): a solid loft's
+    /// walls joined from several given segments. Empty for none.
+    pub(super) own_length: &'a [bool],
 }
 
 /// Which of a [`Grid`]'s walls are written as planes.
@@ -273,6 +286,8 @@ impl Grid<'_> {
                 })
             })
         };
+        // The row edges written on a parameter of their own ([`length_shift`]).
+        let mut shifts: Vec<(EdgeId, ParamShift)> = Vec::new();
         let mut along: Vec<Vec<Option<EdgeId>>> = vec![Vec::with_capacity(n); levels];
         let mut across: Vec<Vec<Option<EdgeId>>> = Vec::with_capacity(lines);
         let mut gone = Vec::new();
@@ -298,12 +313,30 @@ impl Grid<'_> {
                     };
                     let below = below.map(|(j, i)| (j, i, 2));
                     let above = (i < bands).then_some((j, i, 0));
+                    let mut shift = None;
                     let curve = if is_line([below, above]) {
                         straight_between(asm, ends)?
                     } else {
-                        (Curve::Nurbs(Arc::clone(row)), on)
+                        // Over its length where `on` is too short for it (the heal's rule,
+                        // decided here: test 14 reads the radius against the parameter's
+                        // length, PF3602); its pcurves follow.
+                        let own = self.own_length.get(j).copied().unwrap_or(false);
+                        match own
+                            .then(|| length_shift(row, on))
+                            .flatten()
+                            .and_then(|s| Some((s, shifted_nurbs(row, s)?, s.extent(on)?)))
+                        {
+                            Some((s, c, over)) => {
+                                shift = Some(s);
+                                (Curve::Nurbs(Arc::new(c)), over)
+                            }
+                            None => (Curve::Nurbs(Arc::clone(row)), on),
+                        }
                     };
                     let e = asm.edge(curve.0, curve.1, ends)?;
+                    if let Some(s) = shift {
+                        shifts.push((e, s));
+                    }
                     if collapsed && first.is_none() {
                         gone.push((j, e));
                     }
@@ -401,7 +434,21 @@ impl Grid<'_> {
                     sides.into_iter().zip(points)
                 {
                     uses.push(match (e, vertex) {
-                        (Some(e), _) => EdgeUse::new(e, sense, line(o, d, span(a, b)?)?),
+                        (Some(e), _) => {
+                            let on = span(a, b)?;
+                            let geom = match shifts.iter().find(|&&(s, _)| s == e) {
+                                Some(&(_, shift)) => UseGeom::Pcurve {
+                                    curve: Curve2::Line(Line2::new(o, d)?)
+                                        .reparametrized(shift)
+                                        .ok_or(MakeError::Defect(Defect::Interval))?,
+                                    interval: shift
+                                        .extent(on)
+                                        .ok_or(MakeError::Defect(Defect::Interval))?,
+                                },
+                                None => line(o, d, on)?,
+                            };
+                            EdgeUse::new(e, sense, geom)
+                        }
                         (None, Some(v)) => EdgeUse::new(
                             asm.collapsed(v)?,
                             Sense::Forward,

@@ -16,10 +16,12 @@ use scx_num::cert::Owed;
 use scx_num::domain::ParamDomain;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::bezier::bezier_spans;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Boundary, ParamAxis};
 use scx_surface::Surface;
 
+use super::rim_curves::{branch_reach, crossing_reach};
 use crate::analytic::Contact;
 use crate::error::SsiError;
 
@@ -41,22 +43,53 @@ pub fn refit(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
+    refit_keeping(curve, pcurves, contact, &[], surfaces, tol, budget, stop)
+}
+
+/// [`refit`], keeping the spans `walls` names as traced (ruling 12-12 "PF3006 slice 2 refit
+/// of a loose branch through a crossing strip", option (A)): spans proved against the walls
+/// inside a crossing stretch's coincidence strip ([`Certificate::walls`]: each span's end
+/// points, which are points of `curve` at its knots, and its proved bound). Their bound is
+/// an enclosure, within the coincidence of both surfaces over the whole span, so they are
+/// neither re-traced nor sampled; the rest of the branch is re-traced between them, each
+/// piece ending exactly at a kept span's end (its point and derivative as traced, not
+/// solved: inside the strip the crossing the solve seeks is ill-conditioned, no finer than
+/// `tol / rate`). The deviation taken is the larger of the re-traced pieces' sampled one and
+/// the kept spans' bounds. A named span not found at a knot of `curve` is not kept (its part
+/// is re-traced as before).
+///
+/// [`Certificate::walls`]: super::traced::Certificate::walls
+#[allow(clippy::too_many_arguments)]
+pub fn refit_keeping(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    contact: Contact,
+    walls: &[([Point3; 2], f64)],
+    surfaces: [&Surface; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(NurbsCurve<3>, [Curve2; 2], Taken)>, SsiError> {
     // The refit spends at most a share of what the call has left, charged to it after: a
     // branch too costly to refit stays refused, and the call keeps the rest to build with.
     // A refit that runs out records the batch it was charging past its share; the call is
     // charged the share at most.
     let share = budget.remaining() / REFIT_BUDGET_SHARE;
     let mut own = Budget::new(share);
-    let out = refit_within(curve, pcurves, contact, surfaces, tol, &mut own, stop);
+    let out = refit_within(
+        curve, pcurves, contact, walls, surfaces, tol, &mut own, stop,
+    );
     budget.charge(own.used().min(share))?;
     out
 }
 
-/// [`refit`] within the budget it is given.
+/// [`refit_keeping`] within the budget it is given.
+#[allow(clippy::too_many_arguments)]
 fn refit_within(
     curve: &NurbsCurve<3>,
     pcurves: &[Curve2; 2],
     contact: Contact,
+    walls: &[([Point3; 2], f64)],
     surfaces: [&Surface; 2],
     tol: f64,
     budget: &mut Budget,
@@ -66,10 +99,43 @@ fn refit_within(
         return Ok(None);
     };
     let uv: [&NurbsCurve<2>; 2] = [na, nb];
-    let Some((spans, tangent)) = hermite_spans(curve, uv, contact, surfaces, tol, budget, stop)?
-    else {
-        return Ok(None);
-    };
+    let d = curve.domain();
+    let (kept, held) = kept_spans(curve, uv, walls, surfaces, tol).unwrap_or_default();
+    // A branch with kept strip spans runs through a crossing strip: its re-traced pieces'
+    // spans inside the strip are judged by both walls ([`strip_sample`]).
+    let strip = !kept.is_empty();
+    // The pieces between the kept spans, each re-traced; a piece's end at a kept span is
+    // fixed there.
+    let mut spans: Vec<Span3> = Vec::new();
+    let mut tangent = false;
+    let mut from = (d.min(), None);
+    let pieces = kept.iter().map(|k| Some(*k)).chain([None]);
+    for k in pieces {
+        let to = k.map_or_else(|| (d.max(), None), |k| (k.from, k.residual[0]));
+        if to.0 > from.0 {
+            let Some((got, touched)) = hermite_spans(
+                curve,
+                uv,
+                contact,
+                surfaces,
+                tol,
+                [from.0, to.0],
+                [from.1, to.1],
+                strip,
+                budget,
+                stop,
+            )?
+            else {
+                return Ok(None);
+            };
+            spans.extend(got);
+            tangent |= touched;
+        }
+        if let Some(k) = k {
+            spans.push(k);
+            from = (k.to, k.residual[1]);
+        }
+    }
     let (Some(c3), Some(pa), Some(pb)) = (
         chain(&spans, |s| s.space),
         chain(&spans, |s| s.uv.0),
@@ -78,23 +144,156 @@ fn refit_within(
         return Ok(None);
     };
     let pcurves = [pa, pb].map(|p| Curve2::Nurbs(Arc::new(p)));
-    Ok(sampled_deviation(&c3, &pcurves, surfaces, tol).map(|t| {
-        // An end placed where the surfaces touch owes the tangent proof too.
-        let taken = if tangent {
-            Taken {
-                owed: Owed::TangentContact,
-                ..t
-            }
-        } else {
-            t
+    let skip: Vec<[f64; 2]> = kept.iter().map(|k| [k.from, k.to]).collect();
+    let walled: Vec<([f64; 2], [Option<f64>; 2])> = spans
+        .iter()
+        .filter(|s| s.strip)
+        .map(|s| ([s.from, s.to], s.residual))
+        .collect();
+    Ok(
+        deviation_except(&c3, &pcurves, surfaces, tol, &skip, &walled).map(|t| {
+            // An end placed where the surfaces touch owes the tangent proof too.
+            let taken = Taken {
+                dev: t.dev.max(held),
+                owed: if tangent {
+                    Owed::TangentContact
+                } else {
+                    t.owed
+                },
+            };
+            (c3, pcurves, taken)
+        }),
+    )
+}
+
+/// The spans of `curve` (and its pcurves `uv`, on its knots) that `walls` names with a
+/// bound within the caller's bar `tol`, as traced: each knot span whose two ends are the
+/// points of one entry, its Bezier points, in order; and the largest bound of those kept. A
+/// span proved only looser than the bar is re-traced as any other (decided from its proved
+/// bound, before any re-trace). A point is at a knot where it is the curve's point there to
+/// the rounding of the points' size. A span whose end borders a re-traced piece is kept only
+/// where that end is within the bar by the samples' measure ([`sample_deviation`]). `None`
+/// where the curve's spans cannot be read (none kept: the whole is re-traced).
+fn kept_spans(
+    curve: &NurbsCurve<3>,
+    uv: [&NurbsCurve<2>; 2],
+    walls: &[([Point3; 2], f64)],
+    surfaces: [&Surface; 2],
+    tol: f64,
+) -> Option<(Vec<Span3>, f64)> {
+    if walls.is_empty() {
+        return None;
+    }
+    let breaks: Vec<f64> = curve.knot_vector().breakpoints().map(|(k, _)| k).collect();
+    let (b3, ba, bb) = (
+        bezier_spans(curve)?,
+        bezier_spans(uv[0])?,
+        bezier_spans(uv[1])?,
+    );
+    if b3.len() + 1 != breaks.len() || ba.len() != b3.len() || bb.len() != b3.len() {
+        return None;
+    }
+    let p3 = |p: &([f64; 3], f64)| Point3::new(p.0[0], p.0[1], p.0[2]);
+    let polys = |s: &[([f64; 2], f64)]| -> Option<[[f64; 2]; 4]> {
+        let [a, b, c, d] = s else { return None };
+        Some([a.0, b.0, c.0, d.0])
+    };
+    let mut kept = Vec::new();
+    for (i, w) in breaks.windows(2).enumerate() {
+        let (&[from, to], Some(s), Some(a), Some(b)) = (w, b3.get(i), ba.get(i), bb.get(i)) else {
+            continue;
         };
-        (c3, pcurves, taken)
-    }))
+        let [q0, q1, q2, q3] = s.as_slice() else {
+            continue;
+        };
+        let (start, end) = (p3(q0), p3(q3));
+        let same = |x: Point3, y: Point3| {
+            x.distance(y) <= 16.0 * f64::EPSILON * x.max_dimension().max(y.max_dimension())
+        };
+        let Some(bound) = walls.iter().find_map(|([p, q], d)| {
+            (*d <= tol
+                && ((same(*p, start) && same(*q, end)) || (same(*q, start) && same(*p, end))))
+            .then_some(*d)
+        }) else {
+            continue;
+        };
+        let (Some(ua), Some(ub)) = (polys(a), polys(b)) else {
+            continue;
+        };
+        // The walls proof encloses the span's points, not its direction: a span whose end
+        // derivative runs against its own chord, on the curve or on either pcurve (a hook at
+        // a node the strip leaves undirected, a fold the trims' check reads), is re-traced as
+        // any other, decided from its Bezier points before any re-trace.
+        let flat = |p: [[f64; 2]; 4]| p.map(|[u, v]| [u, v, 0.0]);
+        if [[q0.0, q1.0, q2.0, q3.0], flat(ua), flat(ub)]
+            .iter()
+            .any(folds)
+        {
+            continue;
+        }
+        kept.push((
+            Span3 {
+                from,
+                to,
+                space: [q0.0, q1.0, q2.0, q3.0],
+                uv: (ua, ub),
+                strip: false,
+                residual: [Some(bound); 2],
+            },
+            bound,
+        ));
+    }
+    // A re-traced piece ends exactly at a kept span's end, so that end must pass the measure
+    // the piece is judged by: a strip span split at wall points ends at points within the
+    // coincidence of both walls, which may stand past the bar from the crossing the samples
+    // solve for, and a piece ending there never passes however it is halved (ruling 12-12
+    // after wedge-open-10 (c)). A kept span whose end borders a re-traced piece and is past
+    // the bar there is not kept (decided from its end, before any re-trace); the next span
+    // in is then read the same way.
+    let d = curve.domain();
+    let past = |k: &Span3, at_start: bool| {
+        let ([p0, .., p3], [a0, .., a3], [b0, .., b3]) = (k.space, k.uv.0, k.uv.1);
+        let (p, a, b) = if at_start { (p0, a0, b0) } else { (p3, a3, b3) };
+        let uv = [Point2::new(a[0], a[1]), Point2::new(b[0], b[1])];
+        sample_deviation(Point3::new(p[0], p[1], p[2]), uv, surfaces).is_none_or(|x| x.dev > tol)
+    };
+    loop {
+        let n = kept.len();
+        let mut drop = None;
+        for (i, (k, _)) in kept.iter().enumerate() {
+            let before = i.checked_sub(1).and_then(|j| kept.get(j));
+            let starts = k.from > d.min() && before.is_none_or(|(b, _)| b.to != k.from);
+            let after = kept.get(i + 1);
+            let ends = k.to < d.max() && after.is_none_or(|(a, _)| a.from != k.to);
+            if (starts && past(k, true)) || (ends && past(k, false)) {
+                drop = Some(i);
+                break;
+            }
+        }
+        match drop {
+            Some(i) if i < n => {
+                kept.remove(i);
+            }
+            _ => break,
+        }
+    }
+    let held = kept.iter().fold(0.0_f64, |h, (_, b)| h.max(*b));
+    Some((kept.into_iter().map(|(k, _)| k).collect(), held))
+}
+
+/// Whether a cubic Bezier span `p` folds back at an end: an end derivative (`p[1] - p[0]`,
+/// `p[3] - p[2]`) that does not run along the span's chord `p[3] - p[0]` (a non-positive
+/// dot product), or the chord vanishing.
+fn folds(p: &[[f64; 3]; 4]) -> bool {
+    let v = |a: [f64; 3], b: [f64; 3]| Vec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    let chord = v(p[0], p[3]);
+    chord.dot(chord) == 0.0 || chord.dot(v(p[0], p[1])) <= 0.0 || chord.dot(v(p[2], p[3])) <= 0.0
 }
 
 /// What the pin's sampled span test took: the branch's sampled deviation, in mm, and the
 /// proof its record owes. [`Owed::TracedSpan`] where every sample was solved onto the
-/// intersection to first order; [`Owed::TangentContact`] where the surfaces touch on the
+/// intersection to first order, or inside a crossing strip judged by both walls with the
+/// strip's half-width taken ([`strip_sample`]); [`Owed::TangentContact`] where the surfaces touch on the
 /// branch (a tangent node or contact line, row `PT13f`): a sample or a span end whose
 /// normals are parallel ([`SAMPLED_PARALLEL`]) is judged by the pin's measure alone (the
 /// surface points within `tol` of each other and of the curve), as the pin's
@@ -139,6 +338,15 @@ struct Ends3 {
     /// Placed where the normals are within [`NEAR_PARALLEL`] of parallel: beside a tangent
     /// node, where the guide's derivative is no guide ([`hermite_spans`]).
     near: bool,
+    /// In a crossing strip ([`hermite_spans`]'s `strip`): a kept strip span's end, or a point
+    /// where the walls' strip at the tolerance is wider than it ([`onto`]).
+    strip: bool,
+    /// The point's recorded distance to each wall: its residual as [`onto`] solved it, or
+    /// a kept span's proved bound (its residuals on both surfaces, [`kept_spans`]); `None`
+    /// where it is the guide's point, not solved. On a branch through a crossing strip, its
+    /// distance to the crossing: at least that, and the strip's half-width at the point
+    /// ([`crossing_reach`]); `None` where that is not proved.
+    residual: Option<f64>,
 }
 
 /// Normals closer to parallel than this (the squared sine of their angle) are beside a
@@ -153,6 +361,11 @@ struct Span3 {
     to: f64,
     space: [[f64; 3]; 4],
     uv: ([[f64; 2]; 4], [[f64; 2]; 4]),
+    /// Re-traced in a crossing strip, its samples judged by [`strip_sample`] (both ends in
+    /// the strip, [`hermite_spans`]).
+    strip: bool,
+    /// Each end's recorded distance to the walls ([`Ends3::residual`]).
+    residual: [Option<f64>; 2],
 }
 
 /// The jet of `c` at `t`, on the side `side` picks.
@@ -175,6 +388,8 @@ fn ends_at(
         uv: (jet(a, t, side)?, jet(b, t, side)?),
         tangent: false,
         near: false,
+        strip: false,
+        residual: None,
     })
 }
 
@@ -197,6 +412,13 @@ fn ends_at(
 /// rounding that turns off the branch by more than the pin's span turn
 /// ([`PIN_SPAN_TURN`]): the derivative is then the branch's own, moved into the first
 /// surface's tangent plane, and the end is marked `tangent` (row `PT13f`, [`Taken`]).
+/// With `strip` (the branch runs through a crossing strip, [`refit_keeping`]), an end where
+/// the strip of the walls within its own distances to them of each other is wider than
+/// `tol` ([`crossing_reach`], read along the branch's derivative) is marked `strip`, and its
+/// derivative is the branch's own the same way (ruling 12-12 "PF3006 strip samples", (c)):
+/// inside the strip the crossing, and the normals' line through it, is defined no finer than
+/// the strip's width. Not marked `tangent` for that: the normals are not parallel there.
+/// Sampled: the strip read at the end ([`crossing_reach`], `Owed::NetGap`).
 fn onto(
     e: Ends3,
     contact: Contact,
@@ -204,6 +426,7 @@ fn onto(
     tol: f64,
     chord: Option<Vec3>,
     side: Approach,
+    strip: bool,
 ) -> Option<Ends3> {
     let v3 = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
     let x0 = Point3::new(e.space.at[0], e.space.at[1], e.space.at[2]);
@@ -234,6 +457,7 @@ fn onto(
     };
     let mut last = f64::INFINITY;
     let mut settled = None;
+    let mut best: Option<f64> = None;
     // Where the surfaces touch along the branch the crossing is a double root, which Newton
     // nears slowly or not at all; the contact there is a simple one.
     let touch = match contact {
@@ -242,7 +466,14 @@ fn onto(
     };
     if let Some(t) = &touch {
         uv = t.uv;
-        settled = Some((t.at, t.d1));
+        // The contact's residual: the middle's distance to either surface point.
+        let r = surfaces[0].point(uv[0]).distance(t.at);
+        settled = Some((
+            t.at,
+            t.d1,
+            r.max(surfaces[1].point(uv[1]).distance(t.at)),
+            uv,
+        ));
     }
     let steps = if touch.is_some() { 0 } else { ONTO_STEPS };
     for step in 0..steps {
@@ -251,8 +482,23 @@ fn onto(
         let d = pa - pb;
         let m = pa + (pb - pa) * 0.5;
         let plane = (m - x0).dot(n);
-        if d.length() <= tol / 16.0 && plane.abs() <= tol / 16.0 {
-            settled = Some((m, [(au, av), (bu, bv)]));
+        // Once within the bar, a step that grows the residual is not taken: the solve ends at
+        // the iterate it left, as the pin's `LocalSolveNd` keeps its best solution and stops
+        // when the error grows past a good enough one. At a near-tangent crossing (the
+        // Jacobian nearly singular) such a step leaves the bar by orders of magnitude, or
+        // runs on to the walls' other crossing beside it (wedge-review-1 item 1).
+        let off = d.length().max(plane.abs());
+        if best.is_some_and(|b| off > b) {
+            break;
+        }
+        if off <= tol / 16.0 {
+            best = Some(off);
+            settled = Some((
+                m,
+                [(au, av), (bu, bv)],
+                m.distance(pa).max(m.distance(pb)),
+                uv,
+            ));
         }
         let a = [
             [au.x, av.x, -bu.x, -bv.x],
@@ -287,9 +533,9 @@ fn onto(
             Point2::new(uv[0].x + du, uv[0].y + dv),
             Point2::new(uv[1].x + ds, uv[1].y + dt),
         ];
-        settled = None;
     }
-    let (m, [(au, av), (bu, bv)]) = settled?;
+    let (m, [(au, av), (bu, bv)], residual, at) = settled?;
+    uv = at;
     // PF1280: an end on a surface's pole (a sphere's, a NURBS surface's collapsed side)
     // takes that surface's singular parameter, normal and uv velocity in the limit along
     // the branch (the pin's `StepBackFromSingularity` with `pole_singular_parameter`):
@@ -317,6 +563,17 @@ fn onto(
     // The direction the normals' line must keep to: the chord's where one is given.
     let toward = chord.and_then(Vec3::normalized).map_or(n, Vec3::from);
     let near = cross.dot(cross) < NEAR_PARALLEL;
+    // Inside a crossing strip the normals' line is no finer a guide than the strip's width:
+    // the end takes the branch's own derivative, as where the normals are parallel.
+    // The end's reach to the crossing on a branch through a crossing strip: the strip's
+    // half-width at its own distances to the walls ([`crossing_reach`]), read once for both
+    // the test and the end's residual.
+    let reach = if strip {
+        crossing_reach(surfaces, uv, n, strip_gap(m, uv, surfaces).1)
+    } else {
+        None
+    };
+    let in_strip = reach.is_some_and(|w| w > tol);
     // The normals' line, where it has a direction and keeps to the branch within the pin's
     // span turn; beside a tangent node it is rounding and turns off the branch.
     let normals = (cross.dot(cross) > SAMPLED_PARALLEL)
@@ -327,7 +584,7 @@ fn onto(
     // A point of the contact solve is no crossing, whatever the normals' angle: its gap is
     // computed, not proved, and it owes the contact's proof.
     let tangent = touch.is_some() || normals.is_none();
-    let along = if let Some(c) = normals {
+    let along = if let Some(c) = normals.filter(|_| !in_strip) {
         c
     } else if let Some(c) = touch
         .map(|t| t.along)
@@ -372,6 +629,15 @@ fn onto(
         ),
         tangent,
         near,
+        strip: in_strip,
+        // On a branch through a crossing strip the end stands from the crossing by up to
+        // its reach, not by its distance to the walls (wedge-review-1 item 2): its residual
+        // is the larger, and none where the reach is not proved.
+        residual: if strip {
+            reach.map(|w| w.max(residual))
+        } else {
+            Some(residual)
+        },
     })
 }
 
@@ -638,6 +904,24 @@ fn bezier3<const D: usize>(p: &[[f64; D]; 4], s: f64) -> [f64; D] {
     out
 }
 
+/// The derivative of the cubic Bezier `p` at `s` in `[0, 1]`, per unit of `s`.
+fn bezier3_d1<const D: usize>(p: &[[f64; D]; 4], s: f64) -> [f64; D] {
+    let r = 1.0 - s;
+    let w = [
+        -3.0 * r * r,
+        3.0 * r * (r - 2.0 * s),
+        3.0 * s * (2.0 * r - s),
+        3.0 * s * s,
+    ];
+    let mut out = [0.0; D];
+    for (q, wi) in p.iter().zip(w) {
+        for (o, x) in out.iter_mut().zip(q) {
+            *o += wi * x;
+        }
+    }
+    out
+}
+
 /// The pin's march of Hermite spans (`sm_TraceCurve` with `TestSpanAccuracy`) over the
 /// branch's parameter, with the branch as its predictor: each span a Hermite cubic of the
 /// curve and its two pcurves through their ends solved onto the intersection ([`onto`]),
@@ -651,19 +935,31 @@ fn bezier3<const D: usize>(p: &[[f64; D]; 4], s: f64) -> [f64; D] {
 /// refit's budget share runs out. The pin passes a span shorter than `1/1500` of the
 /// interval untested; here every span is tested, and the span count and budget bound the
 /// work instead.
+///
+/// With `strip` (the branch runs through a crossing strip, [`refit_keeping`]), a span both
+/// of whose ends are in the strip (a kept strip span's end, or a point where the walls'
+/// strip at `tol` is wider than `tol`, [`onto`]) has its samples judged by their
+/// distance to both walls ([`strip_sample`], ruling 12-12 "PF3006 slice 2 aslant
+/// regression", option (c)), not by the first-order solve, and is marked so the whole is
+/// judged the same way: inside the strip the crossing that solve seeks is defined no finer
+/// than the strip's width. The route is decided from the span's ends, before its samples.
+#[allow(clippy::too_many_arguments)]
 fn hermite_spans(
     curve: &NurbsCurve<3>,
     uv: [&NurbsCurve<2>; 2],
     contact: Contact,
     surfaces: [&Surface; 2],
     tol: f64,
+    [lo, hi]: [f64; 2],
+    fixed: [Option<f64>; 2],
+    strip: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Vec<Span3>, bool)>, SsiError> {
-    let d = curve.domain();
-    let (lo, hi) = (d.min(), d.max());
+    // An end is in the strip where it is a kept strip span's (fixed) or the walls' strip is
+    // wide there; read only on a branch through a crossing strip.
     let solved = |t: f64, side: Approach| {
-        ends_at(curve, uv, t, side).and_then(|e| onto(e, contact, surfaces, tol, None, side))
+        ends_at(curve, uv, t, side).and_then(|e| onto(e, contact, surfaces, tol, None, side, strip))
     };
     // The branch's own ends take the guide's derivative from inside any speck span there
     // ([`inside_specks`], row `PF3473`).
@@ -676,7 +972,27 @@ fn hermite_spans(
             e.uv.0.d1 = d.uv.0.d1;
             e.uv.1.d1 = d.uv.1.d1;
         }
-        onto(e, contact, surfaces, tol, None, side)
+        onto(e, contact, surfaces, tol, None, side, strip)
+    };
+    // An end at a kept span ([`refit_keeping`]) is the traced point, not solved. Its residual
+    // is its reach to the crossing: the strip's half-width there at twice the kept span's
+    // proved bound (its distance to each wall), at least that bound; none where the reach is
+    // not proved (wedge-review-1 item 2).
+    let end_at = |t: f64, side: Approach, fixed: Option<f64>| {
+        if let Some(bound) = fixed {
+            ends_at(curve, uv, t, side).map(|e| {
+                let [a, b] = [e.uv.0.at, e.uv.1.at].map(|[u, v]| Point2::new(u, v));
+                let along = Vec3::new(e.space.d1[0], e.space.d1[1], e.space.d1[2]);
+                Ends3 {
+                    strip,
+                    residual: crossing_reach(surfaces, [a, b], along, 2.0 * bound)
+                        .map(|w| w.max(bound)),
+                    ..e
+                }
+            })
+        } else {
+            solved_end(t, side)
+        }
     };
     // An end of the branch at a tangent node (an end placed where the surfaces touch or
     // nearly do, or one whose span is within the tolerance, a piece inside the node's
@@ -688,12 +1004,13 @@ fn hermite_spans(
     let at_chord = |e: &Ends3, side: Approach, from: &Ends3, to: &Ends3| {
         let v = |a: [f64; 3]| Vec3::new(a[0], a[1], a[2]);
         let c = v(to.space.at) - v(from.space.at);
-        ends_at(curve, uv, e.t, side).and_then(|f| onto(f, contact, surfaces, tol, Some(c), side))
+        ends_at(curve, uv, e.t, side)
+            .and_then(|f| onto(f, contact, surfaces, tol, Some(c), side, strip))
     };
-    let Some(mut last) = solved_end(lo, Approach::Above) else {
+    let Some(mut last) = end_at(lo, Approach::Above, fixed[0]) else {
         return Ok(None);
     };
-    let Some(end) = solved_end(hi, Approach::Below) else {
+    let Some(end) = end_at(hi, Approach::Below, fixed[1]) else {
         return Ok(None);
     };
     // The span ends still ahead, the nearest last (the pin's stack).
@@ -719,13 +1036,18 @@ fn hermite_spans(
         // A chord across the surfaces' common normal (a span of a contact line too long
         // for its chord to lie in the tangent plane) gives no direction: the span is halved.
         let mut chordless = false;
-        if last.t == lo && (last.near || last.tangent || short(&last, &next)) {
+        if last.t == lo && fixed[0].is_none() && (last.near || last.tangent || short(&last, &next))
+        {
             match at_chord(&last, Approach::Above, &last, &next) {
                 Some(e) => last = e,
                 None => chordless = true,
             }
         }
-        if !chordless && next.t == hi && (next.near || next.tangent || short(&next, &last)) {
+        if !chordless
+            && next.t == hi
+            && fixed[1].is_none()
+            && (next.near || next.tangent || short(&next, &last))
+        {
             match at_chord(&next, Approach::Below, &last, &next) {
                 Some(e) => {
                     if let Some(top) = ahead.last_mut() {
@@ -745,6 +1067,8 @@ fn hermite_spans(
                 hermite(&last.uv.0, &next.uv.0, h),
                 hermite(&last.uv.1, &next.uv.1, h),
             ),
+            strip: last.strip && next.strip,
+            residual: [last.residual, next.residual],
         };
         // The pin's test (the surface points within `tol` of each other and of the curve's
         // point) and the first-order solve [`sampled_deviation`] judges the whole by: a span
@@ -758,8 +1082,22 @@ fn hermite_spans(
             let [ub, vb] = bezier3(&span.uv.1, s);
             let uv = [Point2::new(ua, va), Point2::new(ub, vb)];
             let apart = surfaces[0].point(uv[0]).distance(surfaces[1].point(uv[1]));
+            let p = Point3::new(x, y, z);
+            if span.strip {
+                let [dx, dy, dz] = bezier3_d1(&span.space, s);
+                let ends = [
+                    (last.space.at, last.residual),
+                    (next.space.at, next.residual),
+                ]
+                .map(|([x, y, z], r)| (Point3::new(x, y, z), r));
+                return strip_sample(p, uv, Vec3::new(dx, dy, dz), surfaces, tol, ends)
+                    .is_some_and(|d| {
+                        tangent |= d.tangent;
+                        true
+                    });
+            }
             apart <= tol
-                && sample_deviation(Point3::new(x, y, z), uv, surfaces).is_some_and(|d| {
+                && sample_deviation(p, uv, surfaces).is_some_and(|d| {
                     tangent |= d.tangent;
                     d.dev <= tol
                 })
@@ -898,6 +1236,23 @@ pub fn sampled_deviation(
     surfaces: [&Surface; 2],
     tol: f64,
 ) -> Option<Taken> {
+    deviation_except(curve, pcurves, surfaces, tol, &[], &[])
+}
+
+/// [`sampled_deviation`] on every knot span but those `skip` names (each its two knots):
+/// the spans [`refit_keeping`] keeps, whose bound is proved. A skipped span is read only for
+/// whether the surfaces touch on it ([`touches`], at its samples and its ends): the result
+/// then owes `Owed::TangentContact` as a sampled span's would. A span `walled` names (each
+/// its two knots: re-traced inside a crossing strip, [`hermite_spans`]) has its samples
+/// judged by both walls ([`strip_sample`]), and its deviation is theirs.
+fn deviation_except(
+    curve: &NurbsCurve<3>,
+    pcurves: &[Curve2; 2],
+    surfaces: [&Surface; 2],
+    tol: f64,
+    skip: &[[f64; 2]],
+    walled: &[([f64; 2], [Option<f64>; 2])],
+) -> Option<Taken> {
     let d = curve.domain();
     if pcurves
         .iter()
@@ -916,17 +1271,53 @@ pub fn sampled_deviation(
     let mut tangent = false;
     for w in breaks.windows(2) {
         let &[k0, k1] = w else { continue };
+        if skip.contains(&[k0, k1]) {
+            // A kept span's bound is proved and its samples are not judged; but where the
+            // surfaces touch on it (its ends included: a strip span runs up to the touch
+            // node) its record owes the tangent proof all the same, as a sampled span's
+            // does. Read by the caller's net shift, which divides by the faces' angle
+            // except at a contact (ruling 12-12 after wedge-open-10 (a)).
+            for i in 0..=SPAN_SAMPLES + 1 {
+                let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
+                tangent |= touches([pcurves[0].point(t), pcurves[1].point(t)], surfaces)?;
+            }
+            continue;
+        }
+        let walls = walled.iter().find(|(k, _)| *k == [k0, k1]);
+        let in_strip = walls.is_some();
+        let ends = if let Some((_, [ra, rb])) = walls {
+            let [a, b] = [k0, k1].map(|k| curve.point(k, Approach::Above));
+            let (Ok([ax, ay, az]), Ok([bx, by, bz])) = (a, b) else {
+                return None;
+            };
+            [
+                (Point3::new(ax, ay, az), *ra),
+                (Point3::new(bx, by, bz), *rb),
+            ]
+        } else {
+            [(Point3::ORIGIN, None); 2]
+        };
         for i in 1..=SPAN_SAMPLES {
             let t = k0 + (k1 - k0) * f64::from(i) / f64::from(SPAN_SAMPLES + 1);
-            let [x, y, z] = curve.point(t, Approach::Above).ok()?;
-            let dev = sample_deviation(
-                Point3::new(x, y, z),
-                [pcurves[0].point(t), pcurves[1].point(t)],
-                surfaces,
-            )?;
-            if dev.dev > tol {
-                return None;
-            }
+            let uv = [pcurves[0].point(t), pcurves[1].point(t)];
+            let dev = if in_strip {
+                let [[x, y, z], [dx, dy, dz]] = curve.derivs::<2>(t, Approach::Above).ok()?;
+                strip_sample(
+                    Point3::new(x, y, z),
+                    uv,
+                    Vec3::new(dx, dy, dz),
+                    surfaces,
+                    tol,
+                    ends,
+                )?
+            } else {
+                let [x, y, z] = curve.point(t, Approach::Above).ok()?;
+                let dev = sample_deviation(Point3::new(x, y, z), uv, surfaces)?;
+                if dev.dev > tol {
+                    return None;
+                }
+                dev
+            };
             worst = worst.max(dev.dev);
             tangent |= dev.tangent;
         }
@@ -944,11 +1335,78 @@ pub fn sampled_deviation(
     })
 }
 
+/// Whether the surfaces touch at `uv` (their normals parallel, [`SAMPLED_PARALLEL`], as
+/// [`sample_deviation`] reads it). `None` where a normal is undefined.
+fn touches(uv: [Point2; 2], surfaces: [&Surface; 2]) -> Option<bool> {
+    let [sa, sb] = surfaces;
+    let [ua, ub] = uv;
+    let na = Vec3::from(sa.normal(ua, [Approach::Above; 2])?);
+    let nb = Vec3::from(sb.normal(ub, [Approach::Above; 2])?);
+    let along = na.cross(nb);
+    Some(along.dot(along) <= SAMPLED_PARALLEL)
+}
+
+/// For the curve's point `p` and each pcurve's point `uv` on its surface: the pin's measure
+/// (the largest of `p`'s distances from the two surface points and theirs from each other)
+/// and `p`'s distances from them in all, taken at least the rounding of the point's size (a
+/// point on both walls to the rounding): `p` is a crossing of the walls each moved by its
+/// distance.
+fn strip_gap(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> (f64, f64) {
+    let [sa, sb] = surfaces;
+    let [qa, qb] = [sa.point(uv[0]), sb.point(uv[1])];
+    let (da, db) = (qa.distance(p), qb.distance(p));
+    let on = da.max(db).max(qa.distance(qb));
+    (on, (da + db).max(16.0 * f64::EPSILON * p.max_dimension()))
+}
+
+/// One sample inside a crossing strip ([`hermite_spans`]): the curve's point `p`, each
+/// pcurve's point `uv` on its surface and the curve's direction `along` there. Judged by its
+/// distance to both walls (ruling 12-12 "PF3006 slice 2 aslant regression", option (c)): the
+/// pin's measure within `tol`; `None` otherwise. The deviation recorded is at least the
+/// distance to the nearest crossing on the sample's own side of the walls ([`branch_reach`],
+/// ruling 12-12 "PF3006 strip samples", (a)): the branch is fixed, so the other side's
+/// crossing is not where this edge can lie. Where that is not proved (beside a tangent
+/// node, where the walls' slope across the branch falls to zero and the bend turns them
+/// apart before they cross, or where the bend is not enclosed with one sign), the crossing
+/// is no farther than the nearer of the span's ends `ends`, each a point within its recorded
+/// residual of the crossing ([`Ends3::residual`]: the larger of its distance to the walls and
+/// the strip's half-width there): the sample's distance to that end plus the end's residual is
+/// taken (ruling 12-12 "PF3006 slice 2 strip samples where `branch_reach` proves nothing"),
+/// over the ends with a residual recorded; `None` where neither has one. Sampled: at the
+/// samples, read at `p`'s feet ([`branch_reach`], `Owed::NetGap`). Marked `tangent` where
+/// the normals are parallel, as [`sample_deviation`] marks it.
+pub(super) fn strip_sample(
+    p: Point3,
+    uv: [Point2; 2],
+    along: Vec3,
+    surfaces: [&Surface; 2],
+    tol: f64,
+    ends: [(Point3, Option<f64>); 2],
+) -> Option<Sample> {
+    let (on, gap) = strip_gap(p, uv, surfaces);
+    if on.is_nan() || on > tol {
+        return None;
+    }
+    // Not a fallback: branch_reach proves no crossing on this side, and the bound is then
+    // read from the ends, each a crossing to its residual.
+    let reach = match branch_reach(surfaces, uv, along, gap) {
+        Some(r) => r,
+        None => ends
+            .iter()
+            .filter_map(|&(q, r)| Some(p.distance(q) + r?))
+            .reduce(f64::min)?,
+    };
+    Some(Sample {
+        dev: on.max(reach),
+        tangent: touches(uv, surfaces)?,
+    })
+}
+
 /// One sample's deviation, and whether the surfaces touch there (the pin's measure alone).
 #[derive(Clone, Copy)]
-struct Sample {
-    dev: f64,
-    tangent: bool,
+pub(super) struct Sample {
+    pub(super) dev: f64,
+    pub(super) tangent: bool,
 }
 
 /// One sample of [`sampled_deviation`]: the curve's point `p` and each pcurve's point `uv`
@@ -958,7 +1416,11 @@ struct Sample {
 /// the surfaces touch and there is no plane pair to solve: the pin's measure alone (the
 /// largest of the surface points' distances from each other and from `p`), marked
 /// `tangent`. `None` where a normal is undefined or the deviation is not a number.
-fn sample_deviation(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> Option<Sample> {
+pub(super) fn sample_deviation(
+    p: Point3,
+    uv: [Point2; 2],
+    surfaces: [&Surface; 2],
+) -> Option<Sample> {
     let mut on = [(Point3::ORIGIN, Vec3::ZERO); 2];
     for (o, (uv, s)) in on.iter_mut().zip(uv.into_iter().zip(surfaces)) {
         let n = s.normal(uv, [Approach::Above; 2])?;
@@ -983,6 +1445,52 @@ fn sample_deviation(p: Point3, uv: [Point2; 2], surfaces: [&Surface; 2]) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A span folds where an end derivative does not run along its chord: the rot-frame
+    /// hook of `rod_into_thread`'s turned rod (the first span of a section leaving the touch,
+    /// its first control point stepping back against the chord) folds; a straight span and
+    /// one bent well within a right angle do not; a span with no chord folds.
+    #[test]
+    fn a_span_whose_end_runs_against_its_chord_folds() {
+        let hook = [
+            [
+                6.744_895_167_803_039,
+                1.221_612_998_719_746_4,
+                -0.362_707_016_191_953_7,
+            ],
+            [
+                6.744_662_121_038_191,
+                1.222_014_510_930_629_5,
+                -0.362_575_295_876_901_9,
+            ],
+            [
+                6.744_937_921_395_859,
+                1.221_175_960_588_970_7,
+                -0.363_412_504_019_728_47,
+            ],
+            [
+                6.744_860_061_769_691,
+                1.221_042_929_929_819,
+                -0.363_869_793_658_611_7,
+            ],
+        ];
+        assert!(folds(&hook));
+        let straight = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        assert!(!folds(&straight));
+        let bent = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.5, 0.0],
+            [2.0, 0.5, 0.0],
+            [3.0, 0.0, 0.0],
+        ];
+        assert!(!folds(&bent));
+        assert!(folds(&[[1.0, 2.0, 3.0]; 4]));
+    }
 
     /// The C1 cubic chain along x through the knots `ts` (each inner one triple), its points
     /// at `x = t`, the last joint moved to `x = last` (a speck span where `last` is a

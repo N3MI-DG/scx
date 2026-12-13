@@ -213,10 +213,10 @@ fn a_twisted_square_has_the_prism_volume() {
     assert_near(measure(&made.body).volume, 4000.0, "volume");
 }
 
-/// The twisted square at each accuracy: its walls' net rows stand 4.757e-6 off the walls
-/// (the nets' bound at the document's tolerance), and its uses record that, so the volume's
-/// stated error holds the closure's tube, about 2.4e-8, at every accuracy asked (SD252): it
-/// still covers the prism's 4000, and never falls below the tube.
+/// The twisted square at each accuracy: its walls' net rows stand off the walls by the nets'
+/// bound (within the document's net goal, row PF3083), and its uses record that, so the
+/// volume's stated error holds the closure's tube at every accuracy asked (SD252): it still
+/// covers the prism's 4000, and never falls below the tube.
 #[test]
 fn a_twisted_square_s_error_covers_the_prism_at_each_accuracy() {
     let r = region(square(5.0), Vec::new());
@@ -645,13 +645,11 @@ fn a_tilted_square_s_procedural_walls_are_banded_on_their_definitions() {
 
 /// Row PF2671: the square of half-width 5 twisted a quarter turn round the quarter bend of
 /// radius 30 (`tw`, research 88 "sweep-fit-cost-4 slice 1"): Cavalieri's `100 * 15 pi`. Its
-/// walls are fitted within the aim `5e-6` of their definitions, the third with a pad of
-/// 4.65e-6, so that wall's accuracy on its net (its own plus twice the pad) is past the
-/// allowance. Its pair with the opposite wall shares no edge and no vertex, and its pads
-/// together are within the ask's coincidence: it is asked on the nets and decided clean
-/// (scx-check `cross` module doc, "Procedural faces as their nets"). Its pairs with the two
-/// caps share an edge, and nothing read on its net there can settle the claims under the
-/// allowance: they stay refused, `SsiRefused` for the procedural operand (before, three).
+/// walls are fitted within the net goal, a third of the zone, of their definitions, so every
+/// wall's accuracy on its net (its own plus twice the pad) stays under the allowance and the
+/// full check decides every pair clean (row PF3083: fitted within half the zone, the third
+/// wall's pad was 4.65e-6 and its pairs with the two caps stayed refused, `SsiRefused` for
+/// the procedural operand).
 #[test]
 fn a_twisted_square_round_a_bend_is_decided_by_the_full_check() {
     let made = sweep(
@@ -671,22 +669,7 @@ fn a_twisted_square_round_a_bend_is_decided_by_the_full_check() {
     )
     .unwrap();
     assert!(found.list.is_empty(), "{found:?}");
-    let left: Vec<(usize, usize, &str)> = found
-        .undecided
-        .iter()
-        .map(|u| match u {
-            scx_check::Undecided::SsiRefused { a, b, cause } => {
-                (a.index(), b.index(), cause.name())
-            }
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    assert_eq!(
-        left,
-        [(2, 4, "ssi_procedural"), (2, 5, "ssi_procedural")],
-        "{:?}",
-        found.undecided
-    );
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
 }
 
 /// A circle of radius `r` about the plane's origin.
@@ -822,5 +805,61 @@ fn an_oblique_profile_round_a_near_ring_or_a_u_turn_is_built() {
         )
         .unwrap();
         assert_closed(&made.body);
+    }
+}
+
+/// PF3578 (tilt-review-1 F1): a 2 x 2 rectangle (y 10 to 12, z -1 to 1 in the plane x = 30)
+/// in a plane holding the quarter bend's tangent at its start, as the plane `x = 30` with its
+/// normal `+x` or `-x` (its axes swapped), the bend about `+z` or `-z`. The arc carries each
+/// point `q` across the plane at the rate `n . (k x q)`, of one sign over the rectangle:
+/// against the normal for `(+x, +z)` and `(-x, -z)`, which the procedural walls must run with
+/// their loops for (decided from that sign, as the exact walls mirror such a region, PF3080);
+/// the start's tangent lies in the plane, so it cannot tell. The volume is the rate's
+/// integral over the quarter turn, `(pi / 2) 4 . 11 = 22 pi`, whichever way.
+#[test]
+fn an_oblique_region_carried_against_its_plane_s_normal_round_a_bend_faces_out() {
+    let k = |axis: Vec3| {
+        path(&[Piece::Arc {
+            centre: p(0.0, 0.0, 0.0),
+            axis: axis.normalized().unwrap(),
+            start: p(30.0, 0.0, 0.0),
+            angle: FRAC_PI_2,
+        }])
+    };
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let polygon = |c: [Point2; 4]| {
+        (0..4)
+            .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+            .collect::<Vec<_>>()
+    };
+    // in (y, z) with normal +x; in (z, y) with normal -x
+    let yz = (
+        Frame::new(p(30.0, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap(),
+        polygon([q(10.0, -1.0), q(12.0, -1.0), q(12.0, 1.0), q(10.0, 1.0)]),
+    );
+    let zy = (
+        Frame::new(p(30.0, 0.0, 0.0), -Vec3::X, Vec3::Z).unwrap(),
+        polygon([q(-1.0, 10.0), q(-1.0, 12.0), q(1.0, 12.0), q(1.0, 10.0)]),
+    );
+    for (name, (frame, outer)) in [("yz", yz), ("zy", zy)] {
+        for axis in [Vec3::Z, -Vec3::Z] {
+            let made = sweep(
+                &region(outer.clone(), Vec::new()),
+                &frame,
+                &k(axis),
+                &PathFrame::Shaped(Shape::PLAIN),
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap_or_else(|e| panic!("{name} {axis:?}: {e:?}"));
+            assert_closed(&made.body);
+            let check = scx_check::check(
+                &made.body,
+                &mut PlainCx::new().cx(&doc()),
+                scx_check::Scope::Full,
+            )
+            .unwrap();
+            assert!(check.list.is_empty(), "{name} {axis:?}: {check:?}");
+            assert_near(measure(&made.body).volume, 22.0 * PI, name);
+        }
     }
 }

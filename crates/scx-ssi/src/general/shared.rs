@@ -387,6 +387,7 @@ impl<'s> Shared<'s> {
                     on_surface: if swap { [on_b, on_a] } else { [on_a, on_b] },
                     away: None,
                     definitions: None,
+                    walls: None,
                 },
             });
         }

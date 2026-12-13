@@ -827,17 +827,26 @@ struct Plan {
 /// The room a line piece of `length` along the unit `t` leaves between its mitres, the
 /// profile's `outer` loop placed rigidly by `place` at its start: its length less how far
 /// the section reaches along the difference of its mitre planes' normals `[into, out of]`
-/// it (each slanted to meet `t` at one; `None` square to the line, no corner there). At
-/// most the zone, the two mitres meet inside the section ([`Refusal::MitresMeet`]).
+/// it (each slanted to meet `t` at one; `None` no corner there). At most the zone, the two
+/// mitres meet inside the section ([`Refusal::MitresMeet`]).
+///
+/// A point `w` off the piece's start reaches a mitre plane of normal `m` through the
+/// piece's end at `s = length - w . m / (t . m)` along the line, so the room is the least
+/// travel between the two sections. With no corner, a square section is the plane square
+/// to the line (`m = t`); an `oblique` one (PF3579) is the station's own carried plane,
+/// where each point starts or ends as it lies (`s` its own end, a zero slant): a chain
+/// lying along the line further than the piece is long is carried back past the mitre,
+/// and its walls fold.
 fn line_room(
     length: f64,
-    place: &Place,
+    (place, oblique): (&Place, bool),
     t: Vec3,
     [into, out]: [Option<Vec3>; 2],
     outer: &[Segment],
     zone: f64,
 ) -> f64 {
-    let slant = |m: Option<Vec3>| m.map_or(t, |m| m * (1.0 / t.dot(m)));
+    let flat = if oblique { Vec3::splat(0.0) } else { t };
+    let slant = |m: Option<Vec3>| m.map_or(flat, |m| m * (1.0 / t.dot(m)));
     length - reach(outer, place.coords(slant(out) - slant(into)), zone)
 }
 
@@ -931,7 +940,7 @@ pub(super) fn mitres_meet(
         };
         let room = line_room(
             length,
-            &Place::station(&s, x, y),
+            (&Place::station(&s, x, y), false),
             s.tangent.as_vec(),
             [into, out_of],
             outer,
@@ -1296,7 +1305,7 @@ impl Plan {
             };
             let room = line_room(
                 from.distance(to),
-                &place,
+                (&place, oblique),
                 t,
                 [corner_normals.get(i).copied().flatten(), n_out],
                 outer,

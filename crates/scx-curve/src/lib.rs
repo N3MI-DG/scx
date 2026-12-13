@@ -97,7 +97,7 @@ pub use cubic::{
 };
 pub use curve::{Curve, Curve2, exact_zero_leg};
 pub use deform::{DeformError, Deformed, EndTangent, EndTarget};
-pub use edit::ParamShift;
+pub use edit::{ParamShift, length_shift, shifted_nurbs};
 pub use error::{CurveError, Degenerate, Part, SemiAxis, Unsupported};
 pub use invert::{Closest, Foot, Inversion, POLISH_STEPS};
 pub use line::{Line, Line2};
@@ -116,7 +116,7 @@ pub use shape_check::{
     COSINE_TOL, EndSupport, INNER_POLE_ZONE, ShapeCheck, ShapeTest, ShapeVerdict, unsmooth_corners,
     zero_speed_stretch,
 };
-pub use sharp_ends::{SHARP_END_CUTS, sharp_end_cut, split_sharp_ends};
+pub use sharp_ends::{SHARP_END_CUTS, sharp_end_cut, split_sharp_ends, turn_near_end_cut};
 
 /// `Result` with [`CurveError`].
 pub type Result<T> = core::result::Result<T, CurveError>;

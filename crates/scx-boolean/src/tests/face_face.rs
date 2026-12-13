@@ -801,3 +801,42 @@ fn points_made_at_open_ends_do_not_hang_on_the_pairs_order() {
         }
     }
 }
+
+/// PF3545 (aj-review-1 F2): a piece both of whose ends [`crate::faceface::corner_of`] put at
+/// one corner's point is dropped as the touch's sliver only where it lies wholly within the
+/// spread recorded there. A short piece from the point out to the crossing `3e-5` away is
+/// within a `3.5e-5` spread; a loop from the point out `1e-3` (through a reflex corner) and
+/// back to the crossing is not, though both its ends are; nor is the short piece under a
+/// spread short of its far end.
+#[test]
+fn a_corner_sliver_is_dropped_only_within_its_spread() {
+    use std::sync::Arc;
+
+    use scx_curve::Curve;
+    use scx_num::extent1d::Extent1d;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use crate::faceface::sliver_within;
+
+    let cubic = |c: [[f64; 3]; 4]| {
+        let knots = KnotVector::new(3, [[0.0; 4], [1.0; 4]].concat()).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, c.to_vec(), None).unwrap()))
+    };
+    let t = Extent1d::new(0.0, 1.0).unwrap();
+    let at = pt([0.0; 3]);
+    let short = cubic([
+        [0.0; 3],
+        [1e-5, 0.0, 0.0],
+        [2e-5, 0.0, 0.0],
+        [3e-5, 0.0, 0.0],
+    ]);
+    assert!(sliver_within(&short, t, at, 3.5e-5));
+    assert!(!sliver_within(&short, t, at, 2.5e-5));
+    let looped = cubic([
+        [0.0; 3],
+        [0.0, 1.5e-3, 0.0],
+        [3e-5, 1.5e-3, 0.0],
+        [3e-5, 0.0, 0.0],
+    ]);
+    assert!(!sliver_within(&looped, t, at, 3.5e-5));
+}
