@@ -108839,6 +108839,51 @@ retries: none. slow-downs: Sample pt-2ed1184276428415 2.59 -> 7.42G and pt-c9688
 - **Census.** scx-boolean count files and the rod test: see the hand-back.
 - retries: none. slow-downs: none added; `proved_near_by` does the same work as `proved_near` (one flag set).
   sampled: none new. pin-shape: none. solidcore bugs: none.
+
+## PF3477 as built (12-06, delete-extend-1): a crossed periodic spoke is refused before it runs the long way round
+
+- **The gap.** scx-local `delete::extend` (spokes run on as a face is deleted) is the other caller of
+  `Work::edge`, which runs a periodic curve on from its new start to the next turn of its end. It did not
+  run the passed-ends test every replacement runs after its edges (`Work::passed_ends`, PF1747, the pin's
+  `Winds`), so a spoke arc whose new end passed its far end came back the long way round (row from
+  replace-wrap-1, PF3447).
+- **An input.** The disc of radius 10 cut by `y <= 8`, a notch on its right (the wall `x = g` up to
+  `(g, 6.5)`, a face to the rim at 45 degrees, the short arc from there to `(6, 8)`), extruded 10; the
+  notch's upper face deleted. The wall runs on to the rim at `(g, sqrt(100 - g^2))`; for `g < 6` that is
+  past the arc's far end. Instrumented on main: `extend` is reached with the arc's ends crossed (1.02 to
+  10 zones, and g 5.5, 5), `Work::edge` gives the rest of the turn, and the patch is refused later
+  (`PatchIntersectsFace`, or `MeetsOtherFaces` at 1.02 and 1.5 zones).
+- **Fix.** `extend` runs `Work::passed_ends` on its out map (now `pub(crate)`) and refuses what it
+  returns (`EndsPassed`, or `SeamPassed`), from the ends' places, before anything is built. One test for
+  both callers; no second direction test. The doc says so and carries a `// perf:` line.
+- **Truth.** For `g > 6` the body is the disc with `x <= g`, `y <= 8` (6 faces); scx builds it Full clean
+  to 1e-12 at g 7.5, 6.5 and 1.02, 1.5, 3 zones short of `(6, 8)`, on main and on the branch. For `g < 6`
+  the arc is consumed (5 faces), a change of topology the heal does not make: refused `EndsPassed`.
+- **Pin** (ba1011fe0d, SolidCraft's `kernel-solidcore` `delete_faces`, release): builds g 7.5 to the
+  truth; refuses g 6.5, 3 zones short and 1.02 zones past "the neighbouring faces do not close the gap"; builds 10 zones past, g 5.5
+  and 5 as 6-face bodies its own check fails (docs/12 `delete-crossed-spoke-invalid-body`).
+- **Census.** scx-local, scx-offset, scx-blend tests (3945 pass) and difftest t_local, t_defeature_replay,
+  t_offset*, the booleans/fillets pin_tests and t_rig (29 pass, count files unchanged), instrumented: the
+  new refusal fires only in the new test (6 cases). 0 built->refused, 0 clean->unclean.
+- **Costs** (op alone: run less load-only run, instructions:u, best of 3, one pinned core; scx test binary
+  with debug assertions off on one host, main = the same tree with main's scx-local src; the pin's release
+  probe on another host, P-core, one call per process):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | g 7.5 (built) | 2,105,388 | 2,110,065 (+0.22%) | 28,447,060 (built) |
+  | g 6.5 (built) | 2,031,764 | 2,035,540 (+0.19%) | 7,802,793 (refused) |
+  | 3 zones short (built) | 2,011,137 | 2,013,647 (+0.12%) | 8,517,818 (refused) |
+  | g 5.5 (refused) | 1,123,651 | 934,966 (-16.8%) | 17,718,671 (built, invalid) |
+  | g 5 (refused) | 1,097,612 | 908,841 (-17.2%) | 16,950,544 (built, invalid) |
+  | 1.02 zones past (refused) | 1,182,179 | 897,730 (-24.1%) | 2,047,192 (refused) |
+  | 10 zones past (refused) | 1,095,095 | 906,073 (-17.3%) | 17,883,471 (built, invalid) |
+
+- Tests: `scx-local tests/delete_crossed_spoke.rs`
+  `a_spoke_arc_whose_ends_cross_is_refused_before_it_runs_the_long_way_round` (new). No pin test covers it.
+- Retries: none. Slow-downs: two feet per open periodic spoke on every extension (+0.12..0.22% on the
+  built cases above); refusals got cheaper. Sampled: none. Pin-shape: none. Solidcore bugs:
+  `delete-crossed-spoke-invalid-body`.
 ## PF3478 as built (12-06, area-soup-join-1): the winding route reads a join's gap where the faces are
 
 PF3478 (replace-wrap-1) asked whether `scx-offset` `planar::Soup::groups` joins planes within

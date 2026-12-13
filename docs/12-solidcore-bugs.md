@@ -3489,3 +3489,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds it, Full clean, four faces (the start ring, the outer cone, the hole's cone to its apex, a whole disc on top), the volume to 1e-12.
 - Evidence: research 88, "PF3212 + PF3213 (area-taper-port-1) as built".
 - Seen: pin ba1011fe0d.
+
+### `delete-crossed-spoke-invalid-body`
+
+**A pin bug: deleting a notch face where the wall runs on past the far end of a short arc builds a body the pin's own check fails; nearby, where the arc only shrinks, the pin refuses a heal that closes.**
+
+- Input: the disc of radius 10 cut by `y <= 8`, with a notch on its right: the wall `x = g` from the rim up to `(g, 6.5)`, a face from there to the rim at 45 degrees, and the short arc from 45 degrees to `(6, 8)`; extruded 10. The notch's upper face is deleted (scx-local `delete_crossed_spoke::a_spoke_arc_whose_ends_cross_is_refused_before_it_runs_the_long_way_round`, PF3477).
+- Truth: the wall runs on up to meet the rim at `(g, sqrt(100 - g^2))`. Where that is short of `(6, 8)` (`g > 6`) the body is the disc with `x <= g`, `y <= 8` (6 faces), volume 10 x its area (closed form). Where it is past `(6, 8)` (`g < 6`) the arc is consumed and the wall meets `y = 8` directly (5 faces): a change of topology.
+- solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `delete_faces`, release): g 7.5 builds the truth; g 6.5, 3 zones short of `(6, 8)` and 1.02 zones past it refuse "the neighbouring faces do not close the gap"; 10 zones past, g 5.5 and 5 build a 6-face body with no volume, failing its own check ("face 4: a NURBS form that is not its analytic surface"): the arc kept, run the long way round.
+- scx: g 7.5, 6.5 and 1.02 to 3 zones short of `(6, 8)` build the truth, Full clean, the volume to 1e-12; g 5.5, 5 and 1.02 to 10 zones past refuse `EndsPassed` before anything is built (the passed-ends test, PF1747).
+- Evidence: research 88, "PF3477 (delete-extend-1) as built".
+- Seen: pin ba1011fe0d.
