@@ -380,7 +380,9 @@ pub fn in_band(
 
 /// The generator a cone and a cylinder share where `intersect` reads them as one touch along
 /// it with the rest of their quartic inside both extents beside it, under the band reading
-/// (PF3410, [`generator`]): `(a point of it, its unit direction)`. An edge of either wall
+/// (PF3410, [`generator`]): `(a point of it, its unit direction, the crescent's widest
+/// chord)`, the chord the most the rest stands off the generator inside both extents where
+/// that is past the tolerance less the class's moves, else zero. An edge of either wall
 /// touching the other over the crescent between them touches it where the edge meets the
 /// generator, the place the answer's line ends. `None` for every other pair.
 #[must_use]
@@ -388,7 +390,7 @@ pub fn crescent_generator(
     (a, ae): (&Surface, &Extent2d),
     (b, be): (&Surface, &Extent2d),
     tol: Length,
-) -> Option<(Point3, Vec3)> {
+) -> Option<(Point3, Vec3, Length)> {
     let (ra, rb) = (
         coaxial::Revolution::of(a, ae)?,
         coaxial::Revolution::of(b, be)?,
@@ -396,6 +398,7 @@ pub fn crescent_generator(
     let tol = tol.mm();
     let clip = clip::Clip::new(clip::Part::of(a, ae)?, clip::Part::of(b, be)?, tol);
     generator::crescent_line([&ra, &rb], &clip, tol)
+        .map(|(p, d, wide)| (p, d, Length::from_mm(wide)))
 }
 
 /// The centroid of a polygon's vertices.

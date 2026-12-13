@@ -1994,7 +1994,7 @@ fn on_crescent_generator(
     if !matches!(other.surface(), Surface::Cone(_) | Surface::Cylinder(_)) {
         return None;
     }
-    let (apex, d) = ed.fins().find_map(|fin| {
+    let (apex, d, _) = ed.fins().find_map(|fin| {
         let own = ops.of(side).face(fin.face)?;
         let ue = own.uv_box()?;
         scx_ssi::analytic::crescent_generator(

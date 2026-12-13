@@ -47,7 +47,7 @@
 //!   (a)), so a crossing generator is a tangent line and the answer the generator alone, as
 //!   above (a cylinder turned about the ruling by a hair past the turn bound);
 //! - further off, but the crescent between the generator and the rest parting the walls by no
-//!   more than twice the tolerance anywhere (PF3410, the coordinator's ruling: the band reading
+//!   more than the tolerance anywhere (PF3410, the coordinator's ruling: the band reading
 //!   of PF670's `band.rs`): every point of the crescent is within the tolerance of a wall, so
 //!   the pair is one touch along the generator, the generator alone, `Tangent`. The exact rest
 //!   beside it would leave a crescent a few 1e-11 thick that stage 4 refuses as a thin wall at
@@ -63,8 +63,11 @@
 //!   is at most `kappa` parts from its chord `c` by at most the circle's sagitta `(1 - sqrt(1 -
 //!   (kappa c / 2)^2)) / kappa`, so the crescent there is at most the sum of the two sagittas,
 //!   and it is no thicker square to the walls than across this plane. Over a span, the most
-//!   chord (above) and the least radius (the cone's extent's least, less the chord and the
-//!   tolerance its sides are read to) bound every plane's;
+//!   chord (above) and the least radius bound every plane's: the cone's extent's least, less
+//!   the chord and the tolerance its sides are read to, each times `max(tan alpha, 1)` (a
+//!   point of the plane that far off the foot lies up to that much times `sin alpha` past the
+//!   extent's heights, where the radius falls by `tan alpha` per unit, and up to that much
+//!   nearer the axis across it);
 //! - further still: traced as before.
 //!
 //! A rest past the tolerance, through the apex, on a turned tangent pair, or with a crossing
@@ -78,7 +81,6 @@ use core::f64::consts::FRAC_PI_2;
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_num::certified::gamma;
 use scx_num::fmath;
-use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Closed;
 
@@ -90,7 +92,7 @@ use super::section::{self, Found};
 
 /// A cone and a cylinder sharing a generator (module docs): the generator, clipped, where the
 /// rest misses both extents, lies there within the tolerance of the generator (PF3390) or
-/// leaves a crescent parting the walls by no more than twice it (PF3410). `General` for every
+/// leaves a crescent parting the walls by no more than it (PF3410). `General` for every
 /// other pair, and where the rest reaches both extents further off.
 pub(super) fn shared(
     [ra, rb]: [&Revolution; 2],
@@ -108,18 +110,14 @@ pub(super) fn shared(
     let Some(spans) = g.rest_spans(clip) else {
         return Closed::General;
     };
-    let mut near = 0.0;
     let contact = match (g.contact, g.reach(&spans)) {
         (_, Reach::Missed) => g.contact,
         // The rest inside both extents lies within the tolerance of the generator, or parts the
-        // walls by no more than twice it (PF3410, the band reading): the lens between them is
+        // walls by no more than it (PF3410, the band reading): the lens between them is
         // one place with it (Brett's 12-10 sub-resolution ruling, clause (a)), so the surfaces
         // touch along the generator and part on both sides of it.
-        (Transversal, Reach::Near(wide)) => {
-            near = wide;
-            Tangent
-        }
-        // Further off, and the crescent between them parting the walls by more than twice the
+        (Transversal, Reach::Near(_)) => Tangent,
+        // Further off, and the crescent between them parting the walls by more than the
         // tolerance somewhere (module docs): a crossing the exact route resolves; traced.
         _ => return Closed::General,
     };
@@ -127,39 +125,37 @@ pub(super) fn shared(
     if found.line(g.apex, g.d, contact).is_none() {
         return Closed::General;
     }
-    // The line stands for the crescent: the true section, the rest, lies up to its widest
-    // chord off it, so an edge made of it records that (the build reads the walls leaving it
-    // alike across that width, PF3410).
-    section::clipped(clip, found, tol).map(|mut x| {
-        if let Intersection::Pieces { curves, .. } = &mut x {
-            for c in curves {
-                c.near = Length::from_mm(near);
-            }
-        }
-        x
-    })
+    // The line is the touch, within the slack of both walls: an edge made of it records no
+    // more (the build reads the walls leaving it alike across the crescent's widest chord,
+    // [`crescent_line`], PF3410).
+    section::clipped(clip, found, tol)
 }
 
 /// The shared generator `(apex, d)` where [`shared`] reads the pair as one touch along it
 /// past its turn bound, the rest inside both extents near it (PF3390, PF3410): the crescent
-/// between them is one place with it. The pair's edge-level reading, as `band::holds` is a
-/// band's: an edge of either wall meets the other wall over the crescent at no determined
-/// place but the generator. `None` for every other pair.
+/// between them is one place with it, with the most the rest stands off the generator
+/// inside both extents where that is past the slack (the crescent's widest chord), else
+/// zero. The pair's edge-level reading, as `band::holds` is a band's: an edge of either wall
+/// meets the other wall over the crescent at no determined place but the generator. `None`
+/// for every other pair.
 pub(super) fn crescent_line(
     [ra, rb]: [&Revolution; 2],
     clip: &Clip<'_>,
     tol: f64,
-) -> Option<(Point3, Vec3)> {
+) -> Option<(Point3, Vec3, f64)> {
     let (cone, cyl) = match (ra.form, rb.form) {
         (Form::Cone { .. }, Form::Cylinder { .. }) => (ra, rb),
         (Form::Cylinder { .. }, Form::Cone { .. }) => (rb, ra),
         _ => return None,
     };
     let g = class(cone, cyl, tol)?;
-    let near = g.contact == Transversal
-        && g.rest_spans(clip)
-            .is_some_and(|spans| matches!(g.reach(&spans), Reach::Near(_)));
-    near.then_some((g.apex, g.d))
+    if g.contact != Transversal {
+        return None;
+    }
+    match g.reach(&g.rest_spans(clip)?) {
+        Reach::Near(wide) => Some((g.apex, g.d, wide)),
+        Reach::Missed | Reach::Off => None,
+    }
 }
 
 /// Where the rest lies inside both extents, against the generator (PF3390).
@@ -168,7 +164,7 @@ enum Reach {
     /// Nowhere inside both.
     Missed,
     /// Only within the tolerance (less the class's moves and the rounding) of the generator,
-    /// or with the crescent between them parting the walls by no more than twice that
+    /// or with the crescent between them parting the walls by no more than that
     /// (PF3410, module docs): with how far the rest stands from the generator at most where
     /// that is past the slack (the crescent's widest chord), else zero.
     Near(f64),
@@ -346,7 +342,7 @@ impl Generator {
     /// angle), a `|cos|` of the angle less `psi = atan2(mu_1, mu_0)`. Over a span with no zero
     /// of it (the apex) its most is at an end or at `psi` (or `psi + pi`) inside. A span
     /// further off than the slack is still `Near` where the crescent it leaves parts the walls
-    /// by no more than twice the slack ([`crescent`], PF3410).
+    /// by no more than the slack ([`crescent`], PF3410).
     fn reach(&self, spans: &[[[f64; 2]; 2]]) -> Reach {
         let [r, mu0, mu1] = self.chord;
         let off = |[c, s]: [f64; 2]| (mu0 * c + mu1 * s) / fmath::hypot(c, s);
@@ -367,8 +363,7 @@ impl Generator {
                 return Reach::Off;
             }
             if most > self.slack {
-                if !crescent(most, r, self.cone, self.tol)
-                    .is_some_and(|thick| thick <= 2.0 * self.slack)
+                if !crescent(most, r, self.cone, self.tol).is_some_and(|thick| thick <= self.slack)
                 {
                     return Reach::Off;
                 }
@@ -386,15 +381,17 @@ impl Generator {
 /// The most the walls part across the crescent between the generator and the rest, over a
 /// span whose chord is at most `chord` (module docs, PF3410): the cylinder's sagitta over the
 /// chord plus the cone's, its curvature at most `cos alpha / rho` with `rho` the cone's least
-/// radius `least` less the chord and the tolerance `tol` its extent's sides are read to,
-/// rounded up. `None` where a sagitta has no bound (the chord past the bending's diameter or
-/// no radius left): the crescent is not thin.
+/// radius `least` less the chord and the tolerance `tol` its extent's sides are read to, each
+/// times `max(tan alpha, 1)` (module docs), rounded up. `None` where a sagitta has no bound
+/// (the chord past the bending's diameter or no radius left): the crescent is not thin.
 fn crescent(chord: f64, r: f64, [cos, least]: [f64; 2], tol: f64) -> Option<f64> {
     let sagitta = |kappa: f64| {
         let x = 0.5 * kappa * chord;
         (x < 1.0).then(|| chord * chord * kappa / (4.0 * (1.0 + (1.0 - x * x).sqrt())))
     };
-    let rho = least - chord - tol;
+    // `tan alpha` from the stored `cos alpha`, rounded up with the shift.
+    let tan = (1.0 - cos * cos).max(0.0).sqrt() / cos.abs();
+    let rho = least - (chord + tol) * tan.max(1.0) * (1.0 + gamma(8));
     if !(rho > 0.0 && r > 0.0) {
         return None;
     }
@@ -582,7 +579,7 @@ mod tests {
     /// `Tangent`, either order. PF3410: turned by 1e-7 or 1e-5 either way the rest stands
     /// about 3e-7 or 3e-5 off it, but the crescent between them parts the walls by about `0.7
     /// w^2` (the chord squared times the summed curvatures over eight), 7e-15 or 7e-11, under
-    /// twice the tolerance: still one touch. Turned by 1e-3 it parts them by about 7e-7: a
+    /// the tolerance: still one touch. Turned by 1e-3 it parts them by about 7e-7: a
     /// crossing.
     #[test]
     fn a_rod_turned_a_hair_about_the_generator_touches_along_it() {
@@ -603,7 +600,7 @@ mod tests {
                 );
             }
         }
-        // Turned by 1e-3 the crescent parts the walls past twice the tolerance: no closed
+        // Turned by 1e-3 the crescent parts the walls past the tolerance: no closed
         // form here calls the line a touch.
         let [(c, ce), (r, re)] = turned_rod(1e-3);
         let x = intersect(&c, &ce, &r, &re, [a, a], res);
@@ -616,17 +613,25 @@ mod tests {
     }
 
     /// PF3410: the crescent bound is the two sagittas over the chord, the cone's curvature
-    /// read at its least radius less the chord and the tolerance; `None` where a sagitta has
-    /// no bound. The cylinder of radius 1 over the chord 1e-3 parts by 1.25e-7 (to 1e-12), a
-    /// cone of `cos alpha` 1 and least radius 1 (the chord and tolerance off) by about as much
-    /// again.
+    /// read at its least radius less the chord and the tolerance, each times `max(tan alpha,
+    /// 1)`; `None` where a sagitta has no bound. The cylinder of radius 1 over the chord 1e-3
+    /// parts by 1.25e-7 (to 1e-12), a cone of `cos alpha` 1 and least radius 1 (the chord and
+    /// tolerance off) by about as much again.
     #[test]
     fn the_crescent_is_the_two_sagittas() {
         let thick = crescent(1e-3, 1.0, [1.0, 1.0 + 1e-3 + 1e-9], 1e-9).unwrap();
         assert!((thick - 2.5e-7).abs() <= 1e-12, "{thick:e}");
-        // The cylinder's sagitta alone: a cone of no curvature (`cos alpha` 0).
-        let flat = crescent(1e-3, 1.0, [0.0, 1.0], 1e-9).unwrap();
+        // The cylinder's sagitta alone: a cone too wide to bend the chord.
+        let flat = crescent(1e-3, 1.0, [1.0, 1e12], 1e-9).unwrap();
         assert!((flat - 1.25e-7).abs() <= 1e-12, "{flat:e}");
+        // A steep cone (`tan alpha` 3): the chord and tolerance come off the least radius
+        // three times, so a least radius of 3 (chord 1e-3) leaves 2.997, not 2.999.
+        let cos = 1.0 / 10.0_f64.sqrt();
+        let steep = crescent(1e-3, 1.0, [cos, 3.0], 1e-9).unwrap();
+        let want = 1.25e-7 + 1e-6 * (cos / (3.0 - 3.0 * (1e-3 + 1e-9))) / 8.0;
+        assert!((steep - want).abs() <= 1e-12, "{steep:e} {want:e}");
+        // The chord's whole radius gone at `tan alpha` 3.
+        assert_eq!(crescent(1e-3, 1.0, [cos, 3e-3], 1e-9), None);
         // A chord past the rod's diameter, and a cone with no radius left.
         assert_eq!(crescent(2.5, 1.0, [1.0, 10.0], 1e-9), None);
         assert_eq!(crescent(1e-3, 1.0, [1.0, 1e-3], 1e-9), None);
