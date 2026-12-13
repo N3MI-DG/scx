@@ -583,7 +583,7 @@ fn patches_of_one_periodic_net_share_the_rectangle_a_turn_over() {
     );
 }
 
-/// A shared piece has width only where its centroid stands off every side's middle by more
+/// A shared piece has width only where its centroid stands off every side's chord by more
 /// than half the reach (PF1516): a point, and a sliver within the reach of a line, are
 /// touches; a square much wider than the reach is a region.
 #[test]
@@ -602,6 +602,11 @@ fn an_overlap_has_width_only_past_the_reach() {
     assert!(!piece(&[[5.0, 0.8]]).has_width(&s, reach));
     assert!(!piece(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1e-5], [0.0, 1e-5]]).has_width(&s, reach));
     assert!(piece(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]).has_width(&s, reach));
+    // PF3368: a clip of no width whose third side is a rounding long stands off every side's
+    // middle, not off its chords.
+    assert!(!piece(&[[0.0, 0.0], [5.0, 0.0], [5.0, -2e-300]]).has_width(&s, reach));
+    assert!(!piece(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1e-5]]).has_width(&s, reach));
+    assert!(piece(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]]).has_width(&s, reach));
     assert_eq!(
         super::centroid(&[Point2::new(0.0, 0.0), Point2::new(2.0, 4.0)]),
         Some(Point2::new(1.0, 2.0))

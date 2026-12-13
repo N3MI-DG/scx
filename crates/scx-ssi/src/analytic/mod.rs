@@ -269,7 +269,9 @@ pub struct Overlap {
 
 impl Overlap {
     /// Whether the piece has width on `a` (the first surface) beyond `reach`: its centroid's
-    /// point is farther than half of `reach` from the point at every side's middle. A piece
+    /// point is farther than half of `reach` from every side's chord (the segment between
+    /// its ends' points; PF3368: read at the side's middle, a clip of no width with one side
+    /// a rounding long, `(0, 0) (5, 0) (5, -2e-300)`, stood off every middle). A piece
     /// the clip made within the coincidence of a line (patches that only touch) has none:
     /// the pin's one place or two, the larger tolerance and not their sum (@N3MI's survey).
     /// A piece of no width says the surfaces touch there, not that they are one surface.
@@ -285,8 +287,21 @@ impl Overlap {
             let (Some(&p), Some(&q)) = (poly.get(i), poly.get((i + 1) % n)) else {
                 return false;
             };
-            let m = Point2::new((p.x + q.x) * 0.5, (p.y + q.y) * 0.5);
-            a.point(m).distance(pc) > 0.5 * reach
+            let (p, q) = (a.point(p), a.point(q));
+            let d = q - p;
+            let along = d.dot(d);
+            let t = if along > 0.0 {
+                ((pc - p).dot(d) / along).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            // The distance read low by its rounding (the kernel's rounding of copies at the
+            // points' size), so a piece of no width is never read wide.
+            let size = [p, q, pc]
+                .iter()
+                .flat_map(|x| [x.x, x.y, x.z])
+                .fold(0.0_f64, |m, c| m.max(c.abs()));
+            (p + d * t).distance(pc) - scx_num::tol::rounding_of_copies(size).mm() > 0.5 * reach
         })
     }
 }

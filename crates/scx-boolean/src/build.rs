@@ -1319,22 +1319,6 @@ fn selected(
             .zip(faces)
             .all(|(side, of)| kept.values().any(|k| (k.side, k.of) == (side, of)))
     };
-    // PF3522 (the coordinator's 12-12 thin-res-11 brief): a dip lens whose wall's other rim
-    // lies within the lens's gap of the plane ([`crate::faceface::lies_along`]) is a line
-    // contact, not one place: a result keeping both faces would hold the wall along the
-    // plane within the raised accuracy (a cylinder on its side leaning 2e-6, 1e-9 under a
-    // block's top: the union's shells touch along the generator). Main's refusal, kept; the
-    // strip's removal is the tangent-strip path's (PF3006), not built here. A result
-    // keeping one face leaves no touch and builds.
-    if let Some(dip) = ff
-        .dips
-        .iter()
-        .find(|d| keeps(d.faces) && crate::faceface::lies_along(ops, d.faces, d.gap))
-    {
-        return Err(BooleanError::Unsupported(BooleanUnsupported::TouchSpread {
-            faces: dip.faces,
-        }));
-    }
     // A tangent line or circle that ends inside a face (BO22): a section, or an edge of
     // one side lying inside the other's face. That face's trace drops it as a cut that
     // dangles, so where both sides of it are kept the result would lose the contact: the

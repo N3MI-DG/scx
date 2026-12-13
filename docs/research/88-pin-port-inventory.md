@@ -109408,3 +109408,73 @@ samples and needs no |Su x Sv| bound, so it does not see the crowding.
 
 Check lines: sampled: none (no code). retries: none. slow-downs: none (no code). pin-shape:
 none. solidcore bugs: none.
+
+## PF3367 + PF3368 as built (12-06, point-touch-2): a shared vertex's record held at the vertex; an overlap's width read at its sides' chords
+
+- **PF3367 (= PF3522's case).** A cylinder lying on its side on the block's top, leaning 2e-6 or
+  1e-5, its rim 1e-10 or 1e-9 under the top. Main refused the union (`TouchSpread`, both
+  orders); subtract and intersect built. The pin builds all three (union 9 / 16 / 11, volume
+  4125.663706143843, valid).
+  - Why it refused: the lens's vertex records the lens's extent as its accuracy (7.0e-5 at
+    2e-6, 1e-10 under). `scx-check`'s `records_near` joined every vertex record near a face pair
+    into the pair's allowance, so the whole pair (the wall against the top) was read at 7e-5,
+    and the wall standing 1e-5 over the top 5 mm away was found touching (`ShellsTouch`). The
+    Boolean held the union refused for that (`build.rs`, the PF3522 `lies_along` hold).
+  - The exact touch (lift 0) has the same wall within the zone of the top for 5 mm and builds
+    9 / 17 / 11, Full clean, no warning: nothing there is thinner than the resolution beyond the
+    lens, so there is no strip to remove (the 12-12 near-contact-strip ruling's route is not
+    needed). Ruled 12-13 by the coordinator: the check fix, not a strip removal.
+  - **Fix.** `records_near` skips a vertex both faces use (`shared_corner`): its record is held
+    in its own ball, by the touch pass's `kept` and by the crossing pass. The crossing pass
+    held only a piece wholly inside the ball; it now also holds a piece's point that lies
+    within the record of the vertex (the steep 0.5 lean, 9e-6 under, otherwise read a
+    crossing 1.006e-5 deep 4.5e-6 from the vertex), and cuts the piece on, so its parts past
+    the ball are scored as any. **The PF3522 `lies_along` hold in `build.rs` is removed**
+    (with `lies_along`, `leaves_face`, `enters_box` in `faceface.rs`): it only refused what
+    the check misread. The unions now build two solids at the closed-form volume
+    `4000 + pi r^2 l hypot(a, 1)`, the lens named (`FeatureRemoved`) and recorded, Full clean,
+    also for thin-review-11 R1's long cylinders (L 30 to 400) and PF3383's 2e-6 / 1e-9 union.
+- **PF3368.** #22582's rim pair (box x 7.5..12.5, y 25..30, z 10..30; cylinder r 2.5 on
+  (10, 22.5) from z 30 to 35), seam through the touch (90 degrees), box first: Full found
+  `ShellsTouch` 4.9e-3 along the box's edge besides the recorded `VertexNotManifold`
+  (PF3050); cylinder first passed. The face-face stage's closed form gave the cap's and the
+  top's overlap as the clip `(0, 0) (5, 0) (5, -2e-300)`, no width, and `Overlap::has_width`
+  read it wide: it measured the centroid against each side's middle, and the vertex-average
+  centroid of a degenerate triangle stands off all of them. The cap and the top were taken as
+  one surface; the body built so, the same topology, failed Full. **Fix.** `has_width`
+  measures the centroid's point against each side's chord (clamped foot), less the rounding
+  of copies at the points' size, so a piece of no width is never read wide. Every seam and
+  order now builds 9 / 16 / 10 (the pin's) with the one recorded finding.
+- **Cost (instructions:u, op only, test profile, best of 5 on one core; pin release, best of 3).**
+  PF3367 union (2e-6, 1e-10 under, block first): main refused at 1.82M, branch builds at
+  3.11M, pin 38.7M. Subtract 1.94M / 1.94M / 8.95M; intersect 1.91M / 1.92M / 6.54M
+  (main / branch / pin). #22582 union, seam 90, box first: 6.60M / 6.51M / 23.3M. The
+  `lies_along` hold's work (PF3630) is gone with it.
+- **Tests.** `scx-boolean` `point_touch`: `a_rim_dipping_at_a_low_lean_unites_full_clean`
+  (was ignored for PF3522; now the three cases, both orders, closed-form volume),
+  `a_low_lean_wall_leaving_the_top_low_unites_full_clean` (R1's long cylinders),
+  `a_cylinder_whose_cap_rim_touches_a_boxs_top_edge_unites_at_one_vertex` (PF3368: four seams,
+  both orders, exactly one `VertexNotManifold`), and
+  `a_shared_vertexs_record_does_not_hide_a_touch_away_from_it` (the union's cylinder turned
+  level about the shared vertex: its generator lies on the top 10 mm, `ShellsTouch` found
+  away from the vertex's 7e-5 ball, so the skip cannot hide a real touch). `scx-ssi`
+  `an_overlap_has_width_only_past_the_reach` gains the `(0, 0) (5, 0) (5, -2e-300)` clip and
+  a thin triangle (no width) and a unit one (width). `scx-check`
+  `a_pair_takes_the_records_near_its_overlap_only` now expects the shared edge's 2e-3, not
+  its vertex's 3e-3, and no record from a shared vertex alone.
+- **Removed tests (on purpose).** `pf3522_a_rim_dipping_at_a_low_lean_refuses_the_union` and
+  `pf3522_a_low_lean_wall_leaving_the_top_low_refuses_the_union` proved the union was refused
+  (`TouchSpread`) while the check misread the pair; replaced by the two "unites" tests above.
+- retries: none. slow-downs: none (the PF3367 union now builds, at 0.08x the pin).
+  sampled: none. solidcore bugs: none. pin-shape: none.
+- **Census (Full, main's check against the branch's on the same build, switched by a local
+  toggle).** difftest `t_rig` (1,005 checked bodies), `t_booleans`, `t_boolean_inputs`,
+  `t_split_cases` (2,650 bodies in all): no body gains a finding or an undecided pair; none
+  loses a finding. Ten bodies lose their undecided pairs and read clean: the subtractions of
+  the pin test `a_cusp_swept_onto_a_coaxial_cylinder_cuts_whatever_the_sketch_rounding`
+  (`booleans_pin_tests` `pt-0882507744c4ae3c`, `pt-78beaa6243d16940` 2 -> 0; `pt-28799070f1b2a3f9`,
+  `pt-36233010ac3200fa`, `pt-960342be98c20da7`, `pt-9a00898debaa632b`, `pt-b0759c3a2b346abc`,
+  `pt-c784521517501505`, `pt-c9fcd970b58c5427`, `pt-e80d7f84c3cf5141` 1 -> 0; 7 / 15 / 10
+  each). Which of the three edits settles them was not split out. Count files unchanged
+  (built -> refused 0, clean -> unclean 0); the rig's checks line is the same (929 clean, 74
+  warned, 2 fail). `scx-boolean` all 951, `scx-check`, `scx-ssi` pass.
