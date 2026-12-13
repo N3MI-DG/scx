@@ -75,6 +75,24 @@ fn sweep_along(
     r: f64,
     proofs: Proofs,
 ) -> (Brep, PathSwept, Vec<Owed>) {
+    let made = sweep_framed(path, plane, r, &PathFrame::Shaped(Shape::PLAIN), proofs);
+    assert_eq!(made.1.basis, Some(skin()));
+    made
+}
+
+fn skin() -> Basis {
+    Basis::Sampled {
+        owed: Owed::PathSkin,
+    }
+}
+
+fn sweep_framed(
+    path: &PointPath,
+    plane: &Frame,
+    r: f64,
+    frame: &PathFrame,
+    proofs: Proofs,
+) -> (Brep, PathSwept, Vec<Owed>) {
     let disk = Region::new(
         vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)],
         Vec::new(),
@@ -87,23 +105,9 @@ fn sweep_along(
     let mark = scratch.owed_mark();
     let made = {
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        sweep_point_path(
-            &disk,
-            plane,
-            path,
-            &PathFrame::Shaped(Shape::PLAIN),
-            &mut cx,
-            &mut Budget::unlimited(),
-        )
-        .unwrap()
+        sweep_point_path(&disk, plane, path, frame, &mut cx, &mut Budget::unlimited()).unwrap()
     };
     let owed = scratch.take_owed(mark).iter().map(|n| n.owed).collect();
-    assert_eq!(
-        made.faces.basis,
-        Some(Basis::Sampled {
-            owed: Owed::PathSkin
-        })
-    );
     (made.body, made.faces, owed)
 }
 
@@ -152,6 +156,60 @@ fn the_pins_stations_are_a_decision_marked_on_the_body() {
             (v - want).abs() <= 1e-6 * want,
             "{proofs:?}: {v} against {want}"
         );
+    }
+}
+
+/// PF3626: the decision is the body's only where the pin's rule really places the stations
+/// (a free-form span by laws with no twist and no end scale). A twisted free-form sweep, and
+/// a lines-and-arcs sweep by shape laws through a corner (both on the skin, neither on the
+/// pin's stations), carry no `PathStations` mark under Sample, though the sampled skin
+/// (`PathSkin`) is marked as ever.
+#[test]
+fn the_decision_is_not_marked_where_the_pins_rule_does_not_place_the_stations() {
+    let (segs, length) = s_path(2);
+    let r = 0.2;
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(segs)],
+    };
+    let plane = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+    let twisted = PathFrame::Shaped(Shape {
+        twist: 0.5,
+        ..Shape::PLAIN
+    });
+    // two lines at a right angle by a profile turned about a fixed direction (shape laws
+    // through a corner take the skin)
+    let corner = PointPath {
+        pieces: vec![PathPiece::Segs(vec![
+            PathSeg::Line {
+                a: Point3::ORIGIN,
+                b: Point3::new(4.0, 0.0, 0.0),
+            },
+            PathSeg::Line {
+                a: Point3::new(4.0, 0.0, 0.0),
+                b: Point3::new(4.0, 4.0, 0.0),
+            },
+        ])],
+    };
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let directed = PathFrame::Shaped(Shape {
+        orientation: scx_make::Orientation::Direction {
+            along: scx_num::vector3d::UnitVec3::checked(Vec3::new(h, 0.0, h)).unwrap(),
+            least_sine: 1e-3,
+        },
+        ..Shape::PLAIN
+    });
+    for (path, frame, length) in [(&path, &twisted, length), (&corner, &directed, 8.0)] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let (b, swept, owed) = sweep_framed(path, &plane, r, frame, proofs);
+            assert_eq!(swept.basis, Some(skin()), "{proofs:?}: on the skin");
+            assert!(!owed.contains(&Owed::PathStations), "{proofs:?}: {owed:?}");
+            let want = PI * r * r * length;
+            let v = volume(&b);
+            assert!(
+                (v - want).abs() <= 1e-6 * want,
+                "{proofs:?}: {v} against {want}"
+            );
+        }
     }
 }
 

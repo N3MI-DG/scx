@@ -105010,3 +105010,17 @@ stations build as before (scx-paths 156/156 and scx-make's 567 sweep tests uncha
 - **retries:** none new. The face in (a) integrates on the existing third attempt (ScxRetry,
   PF1222). **slow-downs:** none. **sampled:** none new (the cuts are the Sample arm's).
   **pin-shape:** none. **solidcore bugs:** none.
+
+### PF3626 fix round (12-13, dense-stations-2): the decision is marked only where the pin's rule places the stations
+
+Review (dense-review-1) found `swept()` ran the `PathStations` fork unconditionally, so every
+body reaching it under Sample carried a false `Owed::PathStations` mark and warning, though
+`Walk::stations` takes the pin's rule only for a path with a free-form span by shape laws with
+no twist and no end scale. That test is now one method, `Walk::pins_stations(laws)`, read by
+`stations` and by the fork's gate (`Cx::fork_decision_when`), so the decision is noted exactly
+where the pin's stations are used. Test:
+`pin_stations_sample::the_decision_is_not_marked_where_the_pins_rule_does_not_place_the_stations`
+(a twisted free-form sweep and a lines-and-arcs sweep by shape laws through a corner, Prove
+and Sample, no `PathStations`; the existing positive case still marked). `PathSwept::retried`
+doc: Sample only. No cost change (a boolean test per sweep). **retries:** none new.
+**slow-downs:** none. **sampled:** none new. **pin-shape:** none. **solidcore bugs:** none.

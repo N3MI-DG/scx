@@ -316,7 +316,7 @@ pub struct PathSwept {
     /// [`crate::SweepFold::Allow`], which builds them, marking the body for
     /// [`crate::combine_folded`].
     pub folds: Vec<Fold>,
-    /// [`Owed::PinRetry`] where the pin's station rule (Defer and Sample, PF3626,
+    /// [`Owed::PinRetry`] where the pin's station rule (Sample, PF3626,
     /// `crate::pin_stations`) made a run's polyline again at ten times the tolerance, past
     /// the pin's `MAXPTS` (its own loop in `srf_adv::p6::sweep_scale`); `None` otherwise.
     pub retried: Option<Owed>,
@@ -836,9 +836,11 @@ fn swept(
     // `PathStations`, whose Sample arm takes the pin's station rule and whose Prove arm the
     // turn rule's; the mark is the whole body's, every face being lofted through them
     let stations = |pin_rule| walk.stations(plane, &laws, (zone, pin_rule), reach, &loops);
-    let decided = cx.fork_decision(
+    let decided = cx.fork_decision_when(
         DecisionSite::PathStations,
         (),
+        // the decision is the body's only where the pin's rule really places the stations
+        |_, ()| Ok(walk.pins_stations(&laws)),
         |_, ()| stations(false),
         |_, lic, ()| sampled::pin_stations(lic, stations),
     )?;
@@ -1644,6 +1646,15 @@ impl<'a> Walk<'a> {
         Ok(out)
     }
 
+    /// Whether the pin's station rule places the stations (PF3626): a path with a free-form
+    /// span, by shape laws with no twist and no end scale; the other laws the pin places by
+    /// other rules. The one test of [`Walk::stations`]'s `pin_rule` and of the decision's mark.
+    fn pins_stations(&self, laws: &Laws<'_>) -> bool {
+        let free_form = self.segs.iter().any(|s| matches!(s, PathSeg::Bezier(_)));
+        free_form
+            && matches!(laws, Laws::Shaped(shape) if shape.twist == 0.0 && shape.end_scale == 1.0)
+    }
+
     /// The sections at the stations, in runs between the corners (module docs): each run's
     /// last section the mitre its next run starts on, the square stations near a mitre slid
     /// towards it ([`Walk::ramp`]). `reach` is the profile's, unscaled.
@@ -1727,12 +1738,9 @@ impl<'a> Walk<'a> {
         // the even fractions, but one within `zone` of a joint along the path, which the joint
         // stands for (two stations there would be one section twice)
         let near_joint = |u: f64| joints.iter().any(|&j| (u - j).abs() * self.total <= zone);
-        let free_form = self.segs.iter().any(|s| matches!(s, PathSeg::Bezier(_)));
-        let pinned =
-            matches!(laws, Laws::Shaped(shape) if shape.twist == 0.0 && shape.end_scale == 1.0);
         let mut retried = None;
         let mut run_cuts = Vec::new();
-        let mut at: Vec<f64> = if pin_rule && free_form && pinned {
+        let mut at: Vec<f64> = if pin_rule && self.pins_stations(laws) {
             // Sample arm (PF3626): the pin's stations; Prove keeps the turn rule below
             let pin = crate::pin_stations::pin_stations(self.segs, &self.lengths, self.total, zone)
                 .ok_or(PathCause::Interval)?;
