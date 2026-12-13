@@ -58,7 +58,10 @@
 //!   angle between the normals, the section lies on one side. The normals over a stretch are
 //!   its start's within the stretch's turn (a line's none, an arc's its angle, a free-form
 //!   span's its curvature bound times its length, or its stations' frames), which bounds
-//!   `n1` and `psi`. Either way round.
+//!   `n1` and `psi`. Either way round. A part of many stretches is read by the cone of its
+//!   stretches' normals (about its first one's, out to the farthest one's plus its own turn)
+//!   and its box, so a pair of long parts whose planes stay apart settles whole, however
+//!   finely the skin's stations cut the path (PF3664).
 //!
 //! A pair still undecided when both parts are smaller than the reach over [`LEAST`], or
 //! after [`MOST_PAIRS`] pairs, is refused: [`Refusal::MeetsItself`], at the two parts'
@@ -721,13 +724,47 @@ fn split(n: usize, h: &[H; MOST_CTRL], x: f64) -> ([H; MOST_CTRL], [H; MOST_CTRL
     (l, r)
 }
 
-/// A node of the tree over the stretches: the leaves `lo..hi`, their box, and its halves.
+/// A node of the tree over the stretches: the leaves `lo..hi`, their box, their normals'
+/// cone, and its halves.
 #[derive(Debug, Clone, Copy)]
 struct Node {
     lo: usize,
     hi: usize,
     bbox: Aabb,
+    cone: Cone,
     kids: Option<(usize, usize)>,
+}
+
+/// Where the carried plane's unit normal lies over a part of the path: within `turn` radians
+/// of `normal` (module docs, "Planes apart").
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cone {
+    normal: Vec3,
+    turn: f64,
+}
+
+impl Cone {
+    /// The cone of the stretches `leaves` (at least one): about the first one's normal, out
+    /// to the farthest leaf's normal and that leaf's own turn. `None` for no leaves.
+    fn over(leaves: &[Stretch]) -> Option<Self> {
+        let first = leaves.first()?;
+        if leaves.len() == 1 {
+            return Some(Self {
+                normal: first.normal,
+                turn: first.turn,
+            });
+        }
+        let normal = first.normal;
+        let turn = leaves
+            .iter()
+            .map(|s| angle(normal, s.normal) + s.turn)
+            .fold(0.0_f64, f64::max);
+        // the angles' own rounding (each an atan2 of a cross and a dot of unit vectors)
+        Some(Self {
+            normal,
+            turn: turn * (1.0 + gamma(8)) + gamma(16),
+        })
+    }
 }
 
 /// The stretches' tree, with range tables of the boxes and curvatures for the local rule.
@@ -744,7 +781,7 @@ impl Tree {
     fn new(leaves: &[Stretch]) -> Self {
         let base: Vec<Aabb> = leaves.iter().map(Stretch::bbox).collect();
         let mut nodes = Vec::with_capacity(2 * leaves.len());
-        build(&base, 0, leaves.len(), &mut nodes);
+        build((&base, leaves), 0, leaves.len(), &mut nodes);
         let mut boxes = vec![base];
         let mut kappas = vec![leaves.iter().map(|s| s.kappa).collect::<Vec<f64>>()];
         let mut width = 1;
@@ -816,20 +853,33 @@ impl Tree {
     }
 }
 
-fn build(base: &[Aabb], lo: usize, hi: usize, nodes: &mut Vec<Node>) -> usize {
+fn build(
+    (base, leaves): (&[Aabb], &[Stretch]),
+    lo: usize,
+    hi: usize,
+    nodes: &mut Vec<Node>,
+) -> usize {
     let me = nodes.len();
+    // a node's cone is read over its leaves once (O(n log n) in all), so that pairs of whole
+    // nodes are proved apart by their planes without cutting them down to single stretches
+    // (PF3664: the guard's pairs do not grow with the stations' density)
+    let cone = leaves.get(lo..hi).and_then(Cone::over).unwrap_or(Cone {
+        normal: Vec3::ZERO,
+        turn: f64::INFINITY,
+    });
     nodes.push(Node {
         lo,
         hi,
         bbox: Aabb::EMPTY,
+        cone,
         kids: None,
     });
     let bbox = if hi - lo == 1 {
         base.get(lo).copied().unwrap_or(Aabb::EMPTY)
     } else {
         let mid = lo + (hi - lo) / 2;
-        let a = build(base, lo, mid, nodes);
-        let b = build(base, mid, hi, nodes);
+        let a = build((base, leaves), lo, mid, nodes);
+        let b = build((base, leaves), mid, hi, nodes);
         if let Some(n) = nodes.get_mut(me) {
             n.kids = Some((a, b));
         }
@@ -859,12 +909,13 @@ enum Part {
     },
 }
 
-/// What the guard reads of a part: its leaves `lo..hi`, its box, its one stretch where it is
-/// one, and its parameters in its leaf where it is a cut.
+/// What the guard reads of a part: its leaves `lo..hi`, its box, its normals' cone, its one
+/// stretch where it is one, and its parameters in its leaf where it is a cut.
 struct Read {
     lo: usize,
     hi: usize,
     bbox: Aabb,
+    cone: Cone,
     one: Option<Stretch>,
     t: Option<[f64; 2]>,
 }
@@ -892,6 +943,7 @@ impl Guard<'_> {
                     lo: n.lo,
                     hi: n.hi,
                     bbox: n.bbox,
+                    cone: n.cone,
                     one: (n.hi - n.lo == 1)
                         .then(|| self.leaves.get(n.lo).copied())
                         .flatten(),
@@ -901,6 +953,10 @@ impl Guard<'_> {
                     lo: 0,
                     hi: 0,
                     bbox: Aabb::ALL,
+                    cone: Cone {
+                        normal: Vec3::ZERO,
+                        turn: f64::INFINITY,
+                    },
                     one: None,
                     t: None,
                 },
@@ -914,6 +970,10 @@ impl Guard<'_> {
                 lo: leaf,
                 hi: leaf + 1,
                 bbox,
+                cone: Cone {
+                    normal: stretch.normal,
+                    turn: stretch.turn,
+                },
                 one: Some(stretch),
                 t: Some(t),
             },
@@ -1035,13 +1095,19 @@ impl Guard<'_> {
     }
 
     /// Whether every section over `a` misses the plane of every section over `b`, or the
-    /// other way round (module docs, "Planes apart").
-    fn planes_apart(&self, (sa, ba): (&Stretch, &Aabb), (sb, bb): (&Stretch, &Aabb)) -> bool {
+    /// other way round (module docs, "Planes apart"): two parts, each a stretch or a whole
+    /// node read by its normals' cone and box (the hulls' tighter reading where both are
+    /// single stretches).
+    fn planes_apart(&self, a: &Read, b: &Read) -> bool {
+        let (ca, cb) = (a.cone, b.cone);
+        if !(ca.turn.is_finite() && cb.turn.is_finite()) {
+            return false;
+        }
         let between = fmath::atan2(
-            sa.normal.cross(sb.normal).length(),
-            sa.normal.dot(sb.normal),
+            ca.normal.cross(cb.normal).length(),
+            ca.normal.dot(cb.normal),
         );
-        let psi = (between + sa.turn + sb.turn) * (1.0 + gamma(8)) + gamma(8);
+        let psi = (between + ca.turn + cb.turn) * (1.0 + gamma(8)) + gamma(8);
         let sin = if psi >= core::f64::consts::FRAC_PI_2 {
             1.0
         } else {
@@ -1053,16 +1119,22 @@ impl Guard<'_> {
             1.0 - fmath::cos(psi)
         };
         let slack = (self.reach * sin + self.off * omc) * (1.0 + gamma(8)) + self.zone;
-        let side = |s: &Stretch, from: &Aabb, (other, to): (&Stretch, &Aabb)| {
-            let (lo, hi, far) = from.across(to, s.normal);
+        let side = |from: &Read, to: &Read| {
+            let c = from.cone;
+            let (lo, hi, far) = from.bbox.across(&to.bbox, c.normal);
             // the hulls' points read along the normal are tighter than the boxes'
-            let (hlo, hhi) = s.across(other, s.normal);
-            let (lo, hi) = (lo.max(hlo), hi.min(hhi));
+            let (lo, hi) = match (from.one.as_ref(), to.one.as_ref()) {
+                (Some(s), Some(other)) => {
+                    let (hlo, hhi) = s.across(other, c.normal);
+                    (lo.max(hlo), hi.min(hhi))
+                }
+                _ => (lo, hi),
+            };
             let wobble =
-                far * 2.0 * fmath::sin(0.5 * s.turn.min(core::f64::consts::PI)) * (1.0 + gamma(8));
+                far * 2.0 * fmath::sin(0.5 * c.turn.min(core::f64::consts::PI)) * (1.0 + gamma(8));
             lo - wobble > slack || hi + wobble < -slack
         };
-        side(sa, ba, (sb, bb)) || side(sb, bb, (sa, ba))
+        side(a, b) || side(b, a)
     }
 
     fn refuse(&self, p: &Read, q: &Read) -> Refusal {
@@ -1111,9 +1183,7 @@ impl Guard<'_> {
             if pr.bbox.gap(&qr.bbox) > 2.0 * self.reach * (1.0 + gamma(8)) + self.zone {
                 continue;
             }
-            if let (Some(a), Some(b)) = (pr.one.as_ref(), qr.one.as_ref())
-                && self.planes_apart((a, &pr.bbox), (b, &qr.bbox))
-            {
+            if self.planes_apart(&pr, &qr) {
                 continue;
             }
             if self.local(&pr, &qr) {

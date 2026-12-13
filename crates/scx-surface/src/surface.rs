@@ -640,13 +640,35 @@ impl Surface {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Unproved<Inversion<Point2>>, SurfaceError> {
-        let inv = match self {
-            Self::Nurbs(n) => {
-                nurbs_invert::sampled_invert(licence, n, p, near, domain, tol, budget, stop)?
-            }
-            _ => self.invert(p, near, domain, budget, stop)?,
-        };
+        let inv = self.invert_in_arm(licence, p, near, domain, tol, budget, stop)?;
         Ok(licence.unproved(inv))
+    }
+
+    /// [`Self::invert_sampled`]'s foot as a plain value, for a sampled arm that reads many
+    /// feet into the one value it returns (row PF3745: a blend's fits, each a search over
+    /// many feet). It takes the arm's licence, so no Prove code can call it (research 105
+    /// §3.1, R4); the arm's own value carries the mark.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn invert_in_arm(
+        &self,
+        licence: &Licence<'_>,
+        p: Point3,
+        near: Option<Point2>,
+        domain: Option<&Extent2d>,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Inversion<Point2>, SurfaceError> {
+        match self {
+            Self::Nurbs(n) => {
+                nurbs_invert::sampled_invert(licence, n, p, near, domain, tol, budget, stop)
+            }
+            _ => self.invert(p, near, domain, budget, stop),
+        }
     }
 
     /// [`Self::invert`] of a NURBS surface with the gap its search certified: no point of the

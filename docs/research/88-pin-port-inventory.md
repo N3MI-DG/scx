@@ -104945,6 +104945,85 @@ extruded, a two-distance chamfer: still Behind),
 retries: none. slow-downs: none (a Behind candidate adds two edge readings, two side-edge
 inversions and two side readings, once per joint at plan time). sampled: none. pin-shape:
 none. solidcore bugs: none (the pin's Join here is within its own looser tolerance).
+## PF3664 + PF3665 + PF3666 as built (12-13, dense-stations-1): the pin's stations under Sample
+
+PF3626 (station-joint-1) gave the free-form path skin the pin's station rule as its Sample
+arm (`scx_paths::pin_stations`). Under that arm, run across the whole scx-paths suite, there
+were three failures that the turn rule's even stations never hit. Each fix below holds for Prove and Defer: those
+stations build as before (scx-paths 156/156 and scx-make's 567 sweep tests unchanged).
+
+- **PF3664, self-clearance pairs.** `Stretches::clear_of_itself` ran out of its pair
+  budget (`MOST_PAIRS`) on three oblique sweeps: 42,912 to 188,552 pairs tried through 261
+  to 513 stations. Pairs of long parts whose carried planes stay apart could only be settled
+  stretch by stretch. Each tree node now carries the cone of its stretches' normals (about
+  the first one's, out to the farthest one's plus its own turn, widened by the angles'
+  rounding), and the planes-apart rule reads two parts by their cones and boxes. The same
+  sweeps now take 469 to 9,702 pairs and build. Test: `scx-make`
+  `stretches_dense::a_near_fold_ring_is_clear_of_itself_however_finely_it_is_cut` (a quarter
+  ring at 60 degrees of lean cut into up to 2048 stretches; the old guard refuses it at 256).
+- **PF3665, drift at a run joint.** Walk::ramp was not the cause. The pin skins each
+  straight and curved run of the path on its own (`sweep_scale`). One scx loft through the
+  pin's stations across such a joint (a few long chords beside hundreds of short ones)
+  strayed: a line of 3 run into a quarter arc of radius 5, disc 1.54, lost 1.2e-5 of its
+  volume. `PinStations::cuts` now lists where one pin run ends and the next begins. The
+  Sample arm creases the skin there (`loft_sheet_with_corners`); a run that closes on its
+  own corner, whose skin cannot be creased where it comes back onto its first section, is
+  split at the cuts into runs stitched there. Each run's wall is one face, as in the pin.
+  Under Sample, the line-and-arc tube has 4 faces (pin 4). The four drift cases are within
+  1e-8 to 1e-6 of truth. Left: a closed smooth path ignores the cuts (the `joined` route, and the smooth closed skin of PF3568, `loft_sheet_round`, which cannot be creased).
+  Tests: `pin_stations_sample::sample_cuts_the_wall_where_the_pins_runs_meet`,
+  `sample_splits_a_run_closing_on_its_corner_at_the_pins_run_joint`. Under Sample, three
+  face-count asserts written for the turn rule change by one face per cut: `path_sweep`
+  "line, arc 0" 4 against 3, `joined_path` 8 against 6 and 3 against 2.
+- **PF3666 (a), StepControl on a shrunk fold.** fold_cut's r 2.2 rim cut failed in mass
+  on the tube's shrunk face. The pin's 517 stations make that face's surface a u span
+  3e-8 wide below the knot at 0.5: the fold's trim reaches 2.9e-8 below the knot, past
+  the snap to knots (`EPS_PARAM`). The face integral reads lines on that knot from below, in
+  the sliver, where the derivatives round at the polygon over a 3e-8 gap. The last attempt
+  (`InnerError::Noise`, 88 PF99) bounds that rounding from the polygon, but `read_span`
+  took the span above whatever the side. It now honours the side, and the face integrates
+  on that attempt (owing ScxRetry, as before). Test: `scx-mass`
+  `face::tests::a_line_read_from_below_on_a_knot_reads_the_span_that_ends_there`.
+- **PF3666 (b), the half-rim hang, in part.** `nurbs_hits::Search::parts` found a knot's
+  multiplicity by a pass over every knot at each span it walked. Against a skin of 907
+  stations that was 90% of the boolean. It now finds it by halving (same answers). One
+  half-rim boolean: over 1000 s before, 143 s after (test build). Not fixed: the Full check's
+  face-pair crossing (`cross::run_pairs`) on that body takes 799 s of the check's 802 s
+  (the stack is in `boundary::halve` over pcurve enclosures on the dense net). Filed for a
+  row in the hand-back.
+- **Costs** (instructions:u, op alone, load subtracted, best of 3, release, one pinned core;
+  before = ecff1b2ff6, after = this branch; pin ba1011fe0d release probe, same circle and
+  path):
+
+| case | Prove before / after | Sample before / after | pin |
+| --- | --- | --- | --- |
+| ring 60 deg lean, r 4.9 | 1351M / 1345M | 5777M refused / 5786M built | 1725M |
+| hairpin 70 deg, r 1 | 1983M / 1984M | 5658M / 5619M | 2405M |
+| hairpin 80 deg, r 0.6 | 1999M / 2000M | 5669M / 5629M | 2559M |
+| S curve 70 deg, r 1.54 | 2519M / 2509M | 6089M refused / 6088M built | 2837M |
+| line into arc 70 deg, r 1.54 | 1276M / 1273M | 3152M / 3095M | 1264M |
+| line into arc square, r 1.54 | 1019M / 1019M | 2501M (3 faces) / 2503M (4 faces) | 1115M |
+| F24 (`sweep_point_path_joined`) | 32795M / 32795M | 5519M / 5516M | 10394M |
+
+  No slow-down from these rows. The Sample arm's cost over Prove on the small cases is the
+  pin's station count (PF3626's), not these fixes.
+- **retries:** none new. The face in (a) integrates on the existing third attempt (ScxRetry,
+  PF1222). **slow-downs:** none. **sampled:** none new (the cuts are the Sample arm's).
+  **pin-shape:** none. **solidcore bugs:** none.
+
+### PF3626 fix round (12-13, dense-stations-2): the decision is marked only where the pin's rule places the stations
+
+Review (dense-review-1) found `swept()` ran the `PathStations` fork unconditionally, so every
+body reaching it under Sample carried a false `Owed::PathStations` mark and warning, though
+`Walk::stations` takes the pin's rule only for a path with a free-form span by shape laws with
+no twist and no end scale. That test is now one method, `Walk::pins_stations(laws)`, read by
+`stations` and by the fork's gate (`Cx::fork_decision_when`), so the decision is noted exactly
+where the pin's stations are used. Test:
+`pin_stations_sample::the_decision_is_not_marked_where_the_pins_rule_does_not_place_the_stations`
+(a twisted free-form sweep and a lines-and-arcs sweep by shape laws through a corner, Prove
+and Sample, no `PathStations`; the existing positive case still marked). `PathSwept::retried`
+doc: Sample only. No cost change (a boolean test per sweep). **retries:** none new.
+**slow-downs:** none. **sampled:** none new. **pin-shape:** none. **solidcore bugs:** none.
 
 ## PF3770 as built (12-13)
 
@@ -105740,6 +105819,67 @@ pin method `SurfaceIntersector::trace_curve`. The face offset's sampled net fit
 (PF2827, `OffsetFit`) is no longer taken by `offset_faces`. pin-shape: none. solidcore bugs:
 none.
 
+## PF3745 as built (12-13, fillet-foot-1): the fits' feet through decision site FitFoot
+
+The fillet fits (`insert::corners_fit`, `faces_fit`, `reaching_fit`: the sizing behind a
+too-large refusal) drop points and ball centres on the balls' supports with
+`Surface::invert`. On NURBS supports that certified search was 72-83% of the op on the four
+pin-refused cases fillet-perf-1 named (R4). Two changes:
+
+1. **The pin's far test (#27610, solidcore#3553)**, missed at repin3 (its ledger row read the
+   change as speed or naming only): `fit::ball_through` first drops `q` on the other support,
+   and where it lies further than `2 max (|ratio_k| + |ratio_j|) + zone` no ball up to `max`
+   touches both faces, so there is none after that one drop (the search made up to
+   `STEPS + 62`). It is a geometric bound decided before the search, in every mode: under
+   Prove and Defer the foot is the certified nearest, so it removes only searches that find no
+   ball. A test covers it: `fit::tests::a_point_past_the_reach_of_every_ball_takes_one_drop`
+   (one drop's work far off, more than 30 near).
+2. **Decision site `FitFoot` (Owed 208, class decision)**: one fork per fit
+   (`fit::fit_feet`), gated up front on whether any of the balls' supports is NURBS. Under
+   Sample the fit's feet are the pin's global point solve (`Feet::Sampled`,
+   `Surface::invert_in_arm`: `nurbs_invert::sampled_invert`, as `Surface::invert_sampled`
+   gives the Boolean's `SurfaceFoot`). The fit's answer comes out `Unproved` through
+   `fit::sampled::fit` and is settled at body level (`Basis::Decided`, warned). Prove and Defer
+   keep the certified feet. Not routed: `room_on_asked_faces`' edge fit, `taken_whole`, and
+   `ball_gap` keep certified feet in every mode. Neither are band_cut's section feet: they lie
+   inside the tracer (`trace::contacts_along` -> `ball_regular::seed_at`, `face_normals_at`,
+   `closed::still`), PF3742's ground, and are left for a later row.
+
+Costs (op-only instructions:u, G; release, one core; whole fillet corpus, 2,267 calls,
+before = e1e6beb6e; the pin's are certify-off and certify-on from fillet-perf-1's run on
+another host):
+
+| case | Sample before -> after | Prove before -> after | Defer before -> after | pin off / on |
+|---|---|---|---|---|
+| pt-7250ec28 | 34.19 -> 3.61 | 34.19 -> 4.11 | 34.19 -> 4.11 | 3.77 / 4.61 |
+| pt-c74a6bf1 | 28.19 -> 5.70 | 34.47 -> 14.88 | 28.41 -> 8.81 | 1.35 / 14.52 |
+| pt-df526fda | 28.19 -> 5.70 | 34.25 -> 14.82 | 28.19 -> 8.77 | 1.36 / 14.51 |
+| pt-31897917 | 23.05 -> 3.46 | 23.05 -> 3.80 | 23.05 -> 3.80 | 2.51 / 3.27 |
+| corpus total | 4,719.4 -> 4,597.3 | 7,510.8 -> 7,422.5 | 4,726.2 -> 4,639.6 | |
+
+The largest increase is at noise level: pt-6a74df5e under Defer read +1.94 in the corpus run,
+and 75.637 both before and after when run alone, twice each. All four cases stay refused, as
+the pin refuses them. c74a and df52 under Sample remain 4.3 G above the pin's certify-off
+figure. Their remaining fit work is the band_cut sections inside the tracer (above).
+
+Census, every mode, before against after: built -> refused 0, refused -> built 0, outcome text
+changed 0 (warning counts aside), check classes identical (Sample/Defer 1,858 clean, 123
+warned, 0 failed; Prove 1,872 clean, 109 warned). Prove and Defer differ on the same one call
+before and after (pt-b407e343, a `RailEnd` verdict).
+
+Tests: `fit::tests::a_fit_takes_sampled_feet_only_under_sample_on_a_nurbs_surface` (the
+site's twin) and the far test's unit test above. From the pin's #3553 test,
+`tests/crease_strip_fit.rs` ports the part (plate, crease loop, fifteen holes). scx builds
+the 0.5 crease round that the pin refuses: it rolls past the strip onto the side, giving a
+valid solid. So the pin's poll count on that refusal has nothing to count here; the far
+test's unit test bounds the same work. scx refuses the crease round at exactly 0.4
+(`Unrolled`, `Crowded` at a vertex). That size is not part of this row.
+
+Check lines: sampled: FitFoot (Owed 208), Sample arm `fit::sampled::fit` (the pin's global
+point solve), Prove and Defer arm the certified `Surface::invert`. retries: none (the gate is
+read up front from the surface kinds; the far test is a bound before the search). slow-downs:
+none (the largest corpus increase, above, is noise). pin-shape: none (`Feet` is an enum of the
+two arms, not a flag). solidcore bugs: none.
 ## PF3214 (area-draft-1) as built (12-06): drafted sides that close exactly on the top
 
 SolidCraft B24 (`a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid`): a block's four sides drafted `atan 0.8` about the bottom, pull `+z`. On 60 x 40 x 25 they meet in a ridge 20 long and on 40 x 40 x 25 in an apex, both exactly at the top's height (`20 / 0.8 = 25`). Both refused `Local(Replace(GapDoesNotClose))`.
@@ -105855,3 +105995,61 @@ Check lines: sampled: none. retries: none added; the draft's existing replacemen
     faces' uses itself.
 - **retries:** none. **slow-downs:** as above, under 1% where a slit is taken out, under 0.01%
   elsewhere; a part where nothing is taken out +0.31% (was +1.09%). **sampled:** none. **pin-shape:** none. **solidcore bugs:** none.
+## PF3742 as built (12-13, fillet-sample-1): the pin's sampled trace as SampledTrace's Sample arm
+
+Under `Proofs::Sample` a blend run is traced the way the pin traces it with certification off:
+knots solved and spans measured in `f64` (`Tracer::sampled`, the rails' `rail_knot_sampled` /
+`rail_span_sampled`, the net's sampled fit; pin method `FilletIntersector::test_span_accuracy`).
+It is the Sample arm of the named decision site `SampledTrace` (`Owed` code 199, class
+`decision`), one `fork_decision_when` in scx-blend `trace.rs` (`run`); Prove and Defer never
+take the site and run as before. The sampled arm is `sampled::tracer`, which takes the
+`Licence` and writes the licence's own site's kind on the tracer, so only that arm can mark a
+run; the run's faces record `Basis::Decided { owed: SampledTrace }` (geom's `sampled_net`
+reads a decision kind off the run; crease_ring's re-trace takes such a run as it takes a
+certified one). Results are never refused for being sampled, only marked.
+
+The `when` (asked before either arm, only where the mode takes the site; no retry): a run
+already sampled for its own reason keeps that kind, and a chain is traced certified
+throughout where scx finishes any of its links by a certified step the sampled march does not
+feed: toward an end where its faces meet tangentially (the closing piece, research 80
+`BL52d`), into a corner (another asked edge's blend at an end that is no join of its chain),
+or on past a net's open end (the PF997 lens). The chain rule (`ChainSamples`, asked once at
+the chain's first fork and kept) stops a sampled link's net being joined to a certified one:
+with a per-link rule `pt-5c7dea35bcda192d#0` lost its loop (`blend_too_large`).
+
+- retries: none.
+- slow-downs (Sample only): `1207-fillet-bar-top-edge-after-boss-arc-round#3` 8.6G -> 133.0G,
+  `pt-a424ae5842aa9378#0` 6.7G -> 22.0G, `pt-859a93d35e74df8c#0` 227.3G -> 234.0G, four
+  pin tests +0.47G each (`pt-fcf2`, `pt-ca38`, `pt-5a14`, `pt-7f6f`). The time is in the
+  general surface intersection's zero cells against the sampled net; open.
+- sampled: `trace.rs` `run`, site `SampledTrace`: arms prove (the certified march, unchanged)
+  + sample (`sampled::tracer`).
+- pin-shape: none; the sampled march is the existing `Tracer::sampled` path, now reached by the
+  fork instead of a hard-coded kind.
+- solidcore bugs: none.
+
+Cost (instructions, op only, release, Sample; pin certify off from the fillet-perf join):
+
+| case | before | after | pin off |
+|---|---|---|---|
+| `pt-f3e98520707d64ab#0` | 98.26G | 98.24G | 3.46G |
+| `pt-053cbd96a6325a8a#0` | 67.89G | 0.17G | 0.25G |
+| `pt-514127052d1e7f52#0` | 67.84G | 0.18G | 0.26G |
+| `20516-fillet-edge-beside-a-boss-foot-round-r2#8` | 262.61G | 0.34G | 0.50G |
+| `pt-c968874193b59312#0` | 220.49G | 2.62G | 0.89G |
+| `pt-13a20d764d5c5b14#0` | 170.67G | 0.37G | 0.21G |
+| `pt-f42bab1c55cb5bed#0` | 170.65G | 0.49G | 3.90G |
+| corpus (2264 cases) | 4717G | 3065G | 2470G |
+
+`pt-f3e9` is unchanged: its chain has a vanishing end (`VanishingNet`), so the chain rule keeps
+it certified, and its cost is in that closing piece.
+
+Census (the three fillet progress tests): Prove and Defer pass unchanged (the site is not
+taken). Sample: 0 built->refused, 0 clean->unclean; three causes moved at the same rank, judged
+and left unblessed (the count files are Prove's): `cov-junction-boss-tilt-20-root-round#3`
+(refused truth, `fits` 0.2625 -> 0.0), `pt-13a2` and `pt-2ed1` (unsupported, pin refused:
+`trace_stalled` -> `trace_rail`, Krawczyk proves no box).
+
+Tests: `slant_rim::a_round_is_traced_by_samples_under_sample_only` (the site's twin): under
+Prove and Defer nothing is decided, under Sample the round's edges owe `SampledTrace`; each
+body has the Prove body's faces and counts, passes the import check, areas within tolerance.

@@ -77,6 +77,7 @@ use std::sync::{Arc, OnceLock};
 
 use scx_curve::{Circle, Curve, Curve2, Inversion, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -161,6 +162,9 @@ pub(crate) struct Rims<'a> {
     /// for the stations after to take where theirs walk alike ([`still::Shared`], row
     /// `PF2412`).
     still: BTreeMap<EdgeId, OnceLock<still::Shared>>,
+    /// The caller's proofs, for the plan's traces (row PF3742, the decision site
+    /// `SampledTrace`'s fork in `trace::run`); [`Proofs::Prove`] for rims made outside a plan.
+    proofs: Proofs,
 }
 
 /// A face's [`Rim`]: the shared one, or one listed for a face not in the body's list.
@@ -211,7 +215,20 @@ impl<'a> Rims<'a> {
             settles: false,
             analytic: BTreeMap::new(),
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
+            proofs: Proofs::Prove,
         }
+    }
+
+    /// These rims for a plan run under the caller's `proofs` (row PF3742): its traces take
+    /// the decision site `SampledTrace`'s fork under them.
+    pub(crate) const fn under(mut self, proofs: Proofs) -> Self {
+        self.proofs = proofs;
+        self
+    }
+
+    /// The proofs the plan's traces run under ([`Rims::under`]).
+    pub(crate) const fn proofs(&self) -> Proofs {
+        self.proofs
     }
 
     /// Edge `e`'s still ball read by a face's curvature, where one was kept
@@ -304,7 +321,7 @@ impl<'a> Rims<'a> {
 
     /// Whether an asked edge other than `own` ends at `v`: the chain runs on there into
     /// another blended edge's round (the pin's `end_runs_on`).
-    fn runs_on(&self, v: VertexId, own: EdgeId) -> bool {
+    pub(crate) fn runs_on(&self, v: VertexId, own: EdgeId) -> bool {
         self.body.vertex(v).is_some_and(|vx| {
             vx.edges()
                 .any(|e| e.id() != own && self.asked.contains(&e.id()))

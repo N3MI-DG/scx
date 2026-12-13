@@ -130,8 +130,11 @@ owed_kinds! {
     VolumeSign = 196, "volume_sign", "solidcore::topology::brep::p9::find_infinite_region", decision;
     SurfaceFoot = 197, "surface_foot", "solidcore::surface::surface::p4::Surface::global_point_solve", decision;
     CoincidenceCheck = 198, "coincidence_check", "solidcore::surface::surface::p6::Surface::simple_coincidence_checker", decision;
+    PathStations = 206, "path_stations", "solidcore::nurbs::srf_adv::p6::sweep_scale", decision;
     TurnNet = 201, "turn_net", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
     MitreTrace = 205, "mitre_trace", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
     CurveSurfaceSeeds = 200, "curve_surface_seeds", "solidcore::surface::surface::p8::Surface::global_curve_intersect", decision;
     SampledEdgeChord = 202, "sampled_edge_chord", "solidcore_tess::mesher::edges::bisect_at", pending;
+    FitFoot = 208, "fit_foot", "solidcore::surface::surface::p4::Surface::global_point_solve", decision;
+    SampledTrace = 199, "sampled_trace", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
 }
