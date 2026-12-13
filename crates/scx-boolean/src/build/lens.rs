@@ -1022,6 +1022,14 @@ fn collapse(
         entity: Entity::Face(c.face),
         kind,
     });
+    // The removal named as the 12-12 sub-resolution ruling has it (PF3698): the face left
+    // out, with the record below.
+    out.push(Warning {
+        entity: Entity::Face(c.face),
+        kind: WarningKind::FeatureRemoved {
+            how: Removal::Collapsed,
+        },
+    });
     m.draft.note_removed(Removed {
         how: Removal::Collapsed,
         area: c.area,

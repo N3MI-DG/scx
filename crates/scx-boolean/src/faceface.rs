@@ -384,6 +384,11 @@ pub(crate) struct FaceFace {
     /// tangent point stands for (PF3435, [`Dip::Under`]): the build names the pieces beside
     /// each and records it as removed.
     pub(crate) dips: Vec<DipLens>,
+    /// A union's face pairs whose crossing line, read whole across a lying hole's crossings
+    /// ([`lying_crossings`]), had a piece across them dropped (PF3631): the build refuses
+    /// the union unless the pair's film is recorded closed there, the dropped piece then the
+    /// gap the film closes.
+    pub(crate) dropped_across: BTreeSet<[FaceId; 2]>,
 }
 
 impl FaceFace {
@@ -4786,7 +4791,13 @@ fn pairs(
                 ))?;
                 apart(sa, xa, sb, xb, reach, budget)
             };
-        let mut closed = ops.closed_form([sa, sb], [&ua, &ub], pa_acc, pb_acc)?;
+        let mut closed = ops.closed_form(
+            [sa, sb],
+            [&ua, &ub],
+            pa_acc,
+            pb_acc,
+            touched.rims(ops, Side::A, face_a, face_b),
+        )?;
         // A wall the selection pinches at the pair's tangent contact: its mouth instead
         // (PF2786, [`crate::mouth`]).
         let mut welded = false;
@@ -4946,16 +4957,29 @@ fn pairs(
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };
         // Two cylinders answered partly coincident: the closed form's bands (PF670), whose
         // rulings' ends [`edge_end`] takes from the band.
+        // Two planes likewise (PF3261, PF3262): the band about their shallow crossing.
+        let planes = matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_)));
         let banded = !found_here.coincident.is_empty()
-            && matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_)));
+            && (planes || matches!((sa, sb), (Surface::Cylinder(_), Surface::Cylinder(_))));
         // The ends of the bands' rulings (a band's ruling: a line the closed form placed off
         // both walls), from which [`edge_end`] takes the stretch of a rim inside a band.
-        let rulings: Vec<Point3> = found_here
+        let mut rulings: Vec<Point3> = found_here
             .curves
             .iter()
             .filter(|(c, _)| banded && is_ruling(c))
             .flat_map(|(c, _)| [c.curve.point(c.span.min()), c.curve.point(c.span.max())])
             .collect();
+        // A plane band's ruling ends on its faces' rims, not at their boxes' edges (a wall's
+        // ruling runs the wall's whole box, a cap's band-end line crosses its rim inside the
+        // box): where each rim crosses the ruling.
+        // perf: one closed-form curve-plane crossing per rim edge per band-end line.
+        let mut band_rims: Vec<Point3> = Vec::new();
+        if banded && planes {
+            for (c, _) in found_here.curves.iter().filter(|(c, _)| is_ruling(c)) {
+                band_rims.extend(plane_rulings([face_a, face_b], c, res, budget, stop)?);
+            }
+            rulings.extend(band_rims.iter().copied());
+        }
         let shared: Vec<SharedRegion> = found_here
             .coincident
             .into_iter()
@@ -5017,6 +5041,38 @@ fn pairs(
                 added.push(p);
             }
         }
+        // A plane band's rims enter it where they cross a band-end line, at no contact of
+        // stage 2's (inside the band the rim crosses the other face at no determined place,
+        // [`analytic::in_band`]): each crossing is a merged point of its own, as an open end
+        // on a rim is ([`edge_end`]), so the band-end line is cut there (PF3261, PF3262).
+        for &q in &band_rims {
+            let points = [found.points.as_slice(), added.as_slice()];
+            if near
+                .iter()
+                .any(|&i| merged(points, i).is_some_and(|m| m.at.distance(q) <= reach + m.gap))
+            {
+                continue;
+            }
+            let Some(end) = edge_end(
+                ops,
+                &ix,
+                points,
+                &of,
+                (q, Some(&rulings), 0.0),
+                worst,
+                budget,
+                stop,
+            )?
+            else {
+                continue;
+            };
+            beside.extend(end.spans.iter().copied());
+            let i = found.points.len() + added.len();
+            ix.add(i, &end.point);
+            near.push(i);
+            added.push(end.point.clone());
+            made.push(end);
+        }
         for (((((c, closed), given), sampled), stated), defs) in found_here
             .curves
             .iter()
@@ -5025,7 +5081,7 @@ fn pairs(
             .zip(&found_here.stated)
             .zip(&found_here.defs)
         {
-            sections(
+            let across = sections(
                 ops,
                 &ix,
                 [&found.points, added],
@@ -5044,7 +5100,11 @@ fn pairs(
                 joins,
                 (&mut fresh, &rulings, out.opened.contains(&[fa, fb]), welded),
                 &found.touches,
+                found.pinch.is_some_and(crate::mouth::Pinch::unites),
             )?;
+            if across {
+                out.dropped_across.insert([fa, fb]);
+            }
             // The open ends made points (`PF1124`): merged points from here on, for this
             // pair's later curves, and the next pass's seeds.
             for end in fresh.drain(..) {
@@ -5247,6 +5307,7 @@ fn pole_points(
                 gap,
                 on,
                 tangent: false,
+                banded: false,
             });
         }
     }
@@ -5422,6 +5483,7 @@ fn weld_seams(
                 gap,
                 on,
                 tangent: false,
+                banded: false,
             });
         }
     }
@@ -5583,6 +5645,7 @@ fn branches(
             gap,
             on,
             tangent: false,
+            banded: false,
         });
     }
     Ok(())
@@ -5651,7 +5714,8 @@ fn sections(
     joins: &mut Vec<pole_join::Join>,
     (fresh, rulings, opened, welded): (&mut Vec<EdgeEnd>, &[Point3], bool, bool),
     read_touches: &[VertexTouch],
-) -> Result<(), BooleanError> {
+    unites: bool,
+) -> Result<bool, BooleanError> {
     let [oa, ob] = *of;
     // A band's ruling (PF670): a line the closed form placed off both walls, beside the
     // band's coincident piece of two cylinders.
@@ -5680,14 +5744,14 @@ fn sections(
     if matches!(c.curve, Curve::Line(_))
         && crate::strip_crossing::inside_coincident_pair(oa.face, ob.face, reach)
     {
-        return Ok(());
+        return Ok(false);
     }
     let mut cuts: Vec<(f64, usize)> = Vec::new();
     let on_curve = Cuts::new(&c.curve, &c.span);
     let at_points = near.iter().filter_map(|&i| merged(points, i));
     let tol = ops.a.resolution().approx().mm();
     let speck = match speck(&c.curve, &c.span, closed, tol, reach, at_points) {
-        Speck::AtPoint => return Ok(()),
+        Speck::AtPoint => return Ok(false),
         s => s == Speck::Loose,
     };
     // A speck at no merged point is no loop: it stays one open piece, refused if kept.
@@ -5860,6 +5924,84 @@ fn sections(
         beside.extend(end.spans.iter().copied());
         fresh.push(end);
     }
+    // A plane pair's crossing line meets an edge of either face lying within the coincidence
+    // of the other face (a stage-2 span) where that edge truly crosses the other plane: no
+    // contact of stage 2 places it (the span stands for the edge's whole stretch there), so
+    // no merged point cuts the line. Each such crossing is a point of its own, as an open end
+    // on a lying edge is ([`edge_end`], PF1124): the line is cut there (PF3261, PF3262: a
+    // cap tilted 1e-4 over a plate whose hole lies under the cap within the coincidence, the
+    // crossing line through the hole, was read whole, its middle in the hole, and dropped:
+    // the cap's rim lay on the plate all round and the lump below the crossing was counted
+    // inverted, 3.0e-9 short of the exact 5.45e-8).
+    //
+    // Not cut for a union's selection (PF3631): the hole's rim on the side where the faces
+    // part stands within the coincidence of the other face as well, and its span imprints
+    // there, so the union kept the rim as an edge of four fins (the cap's top inside and
+    // outside the hole, the hole's wall, the plate's floor): `pinch::link` refused it, or the
+    // body shipped failing its Full check. The union reads the line as before the cut; a piece
+    // across such a crossing that its samples drop is refused below (`holes`).
+    let held = |p: Point3, cuts: &[(f64, usize)], fresh: &[EdgeEnd]| {
+        near.iter()
+            .chain(cuts.iter().map(|(_, i)| i))
+            .any(|&i| merged(points, i).is_some_and(|m| m.at.distance(p) <= reach + m.gap))
+            || fresh
+                .iter()
+                .any(|f| f.point.at.distance(p) <= reach + f.point.gap)
+    };
+    let mut holes: Vec<Point3> = Vec::new();
+    let mut across = false;
+    if band.is_none() && matches!(c.curve, Curve::Line(_)) {
+        let crossings = lying_crossings(of, c, spans, ops.a.resolution(), reach, budget, stop)?;
+        // Cut only where the line runs on both faces beyond the hole on either side, the hole
+        // in the middle of the section (read at the middle of each stretch from the span's end
+        // to its nearest crossing). A line that leaves a face past the hole ends in it: cut
+        // there, its kept piece ended on the hole's rim, lying within the coincidence of the
+        // other face, and the subtraction's seeds disagreed across it (`Defect(Seeds)`, G3 t
+        // 1e-4 d 3e-6 at frame (pi/4, 1)) or the intersection built a 2.7e-11 short body
+        // with nothing recorded (t 8e-5 d 2.4e-6, cap-review-8); read whole, as before the
+        // cut, the line is dropped there.
+        //
+        // perf: two face feet on each face, only for a plane pair's line with lying-hole
+        // crossings, outside unions.
+        let line = [c.span.min(), c.span.max()].map(|end| c.curve.point(end));
+        let through = unites
+            || crossings.is_empty()
+            || beyond_holes(of, line, &crossings, reach, budget, stop)?
+                .is_some_and(|on| on == [true, true]);
+        for p in crossings.into_iter().filter(|_| through) {
+            if unites {
+                holes.push(p);
+                continue;
+            }
+            if held(p, &cuts, fresh) {
+                continue;
+            }
+            let Some(t) = on_curve.at(p, reach) else {
+                continue;
+            };
+            let Some(end) = edge_end(ops, ix, points, of, (p, None, 0.0), acc, budget, stop)?
+            else {
+                continue;
+            };
+            let [found, added] = points;
+            cuts.push((t, found.len() + added.len() + fresh.len()));
+            beside.extend(end.spans.iter().copied());
+            fresh.push(end);
+        }
+    }
+    // A face lying wholly within the zone of the other's plane is one place with it over its
+    // extent, the crossing no feature of the union whichever way it is read (cap-review-7's
+    // PF3631 rows: a cap tilted 1e-4 standing at most 9.9e-6 off a holed plate builds its
+    // union, the gap closed and recorded): no refusal there.
+    if !holes.is_empty() {
+        let zone = ops.a.resolution().zone().mm();
+        let [sa, sb] = [oa.face.surface(), ob.face.surface()];
+        if crate::guard::within_plane(sb, oa.face, zone).is_some()
+            || crate::guard::within_plane(sa, ob.face, zone).is_some()
+        {
+            holes.clear();
+        }
+    }
     // A closed section no merged point cuts, beside a tangent point whose dip it crosses: cut at
     // the dip's crossings (PF2250, [`dip_crossings`]).
     if closed && cuts.is_empty() {
@@ -5985,7 +6127,25 @@ fn sections(
             continue;
         }
         match judge(ops, ix, of, &curve, t, at, None, rows, acc, budget, stop)? {
-            Verdict::Drop => {}
+            // A union's piece across a lying hole's crossings (`holes`, PF3631) read as dropped
+            // drops the line where it runs on both faces beyond the hole too, unless the pair's
+            // film is closed over it: the build refuses such a union where no film of the pair
+            // is recorded ([`FaceFace::dropped_across`]). Cut, the union keeps the hole's rim as
+            // an edge of four fins. Where the line beyond the crossings (read at the middle of
+            // each stretch from the piece's end to its nearest crossing) lies off either face,
+            // it is no edge there and the drop stands, as before the cut (a triangle cap whose
+            // line leaves the cap past the hole).
+            //
+            // perf: two face feet on each face, only for a union's dropped piece across a lying
+            // hole's crossings.
+            Verdict::Drop => {
+                let piece = [t.min(), t.max()].map(|end| curve.point(end));
+                if beyond_holes(of, piece, &holes, reach, budget, stop)?
+                    .is_some_and(|on| on.contains(&true))
+                {
+                    across = true;
+                }
+            }
             Verdict::Along(side, e) => {
                 if let [Some(i), Some(j)] = ends {
                     let mid = curve.point(t.mid());
@@ -6262,7 +6422,7 @@ fn sections(
             }
         }
     }
-    Ok(())
+    Ok(across)
 }
 
 /// PF3545: the merged point of the vertex whose touch stage 2 read the crossing at `p` as
@@ -6538,16 +6698,17 @@ fn crossing_runs(
                     if !touches(other, &n.on) {
                         continue;
                     }
-                    // The ends' slack is the gap each end's vertex will record, which the
-                    // loop writer holds the piece to ([`crate::imprint::ends_gap`]): a point
-                    // at an operand vertex keeps that vertex's own record, not its gap
-                    // (PF2749: a bore's seam vertex 6e-6 off its hole stretched a window
+                    // The ends' slack is the gap each end's vertex will record ([`held_gap`]):
+                    // a point at an operand vertex keeps that vertex's own record, not its
+                    // gap (PF2749: a bore's seam vertex 6e-6 off its hole stretched a window
                     // round the far side of its rim, 1.2e-5 off the hole, and the writer
-                    // refused the lying piece).
-                    let within = reach + held_gap(ops, q).max(held_gap(ops, n));
+                    // refused the lying piece). Each end's slack is given only to the
+                    // stretch that end's vertex answers for ([`window_within`]).
                     let Some(over) = Extent1d::new(tq.min(tn), tq.max(tn)) else {
                         continue;
                     };
+                    let (gq, gn) = (held_gap(ops, q), held_gap(ops, n));
+                    let ends = if tq <= tn { [gq, gn] } else { [gn, gq] };
                     // the window's middle first: one foot turns away an edge that leaves the
                     // surface between two crossings. The middle is within the reach itself,
                     // the one allowance (PF1179), with no slack for the ends' gaps, as a band's
@@ -6567,15 +6728,16 @@ fn crossing_runs(
                     if face_foot(other.face, other.side, mid, budget, stop)?.distance > reach {
                         continue;
                     }
-                    let proved = match curve_surface_gap(
+                    let proved = match window_within(
                         curve,
-                        &over,
+                        over,
+                        ends,
                         other.face.surface(),
-                        Aim::Against(within),
+                        reach,
                         budget,
                         stop,
                     ) {
-                        Ok(gap) => gap.exceeds(within) == Some(false),
+                        Ok(proved) => proved,
                         Err(GapError::Undecided {
                             why: Short::Stopped,
                             ..
@@ -6610,6 +6772,90 @@ fn crossing_runs(
         }
     }
     Ok(())
+}
+
+/// Whether `curve` over the window `over` is proved within `reach` of `surface`, each end's
+/// held gap (`ends`, at `over`'s min and max: [`held_gap`]) given only to the stretch next to
+/// that end ([`end_stretch`]: the curve within that gap of its point at the end, which the
+/// end's vertex answers for). The rest of the window, its interior, is held to the reach
+/// alone: one end's gap read over the whole window let a cap's rim, standing 1.02e-5 off a
+/// base's bottom over most of a turn, lie on it between two crossings whose vertices hold
+/// 4.1e-6 and 1e-5 (PF3261: an extra lens and a four-fin edge). The interior is asked first:
+/// it is where a window that does not lie on the surface leaves it.
+///
+/// # Errors
+///
+/// The first [`GapError`] of a piece's search.
+fn window_within(
+    curve: &Curve,
+    over: Extent1d,
+    ends: [f64; 2],
+    surface: &Surface,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GapError> {
+    // the whole window to the reach alone first: a window that lies on the surface is
+    // proved in one search, with no slack wanted at either end. A search it leaves undecided
+    // is no answer: the pieces are asked as before (not a retry: the pieces are the proof).
+    // perf: PF3601 (SD415): one curve-surface gap search per window, the pieces' (up to
+    // three) only where it is not proved within the reach
+    match curve_surface_gap(curve, &over, surface, Aim::Against(reach), budget, stop) {
+        Ok(whole) if whole.exceeds(reach) == Some(false) => return Ok(true),
+        Err(
+            e @ GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            },
+        ) => return Err(e),
+        _ => {}
+    }
+    let (lo, hi) = (over.min(), over.max());
+    let a = end_stretch(curve, over, ends[0]);
+    let b = end_stretch(curve, over, ends[1]).min(over.length() - a);
+    let lo_end = (lo + a).min(hi);
+    let hi_start = (hi - b).max(lo_end);
+    // the interior: present unless the two ends' stretches cover the window (a window with
+    // no stretch at either end is all interior, even a point)
+    let middle = (hi_start > lo_end || (a <= 0.0 && b <= 0.0)).then_some((lo_end, hi_start, 0.0));
+    let pieces = middle
+        .into_iter()
+        .chain((a > 0.0).then_some((lo, lo_end, ends[0])))
+        .chain((b > 0.0).then_some((hi_start, hi, ends[1])));
+    for (from, to, slack) in pieces {
+        let Some(piece) = Extent1d::new(from, to) else {
+            continue;
+        };
+        let within = reach + slack;
+        let gap = curve_surface_gap(curve, &piece, surface, Aim::Against(within), budget, stop)?;
+        if gap.exceeds(within) != Some(false) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The length of parameter from either end of `over` over which `curve` stays within `gap` of
+/// its point at that end: `gap` over the largest speed the curve's first derivative enclosure
+/// over the window allows (an arc of that length is no longer than `gap`, nor is its chord),
+/// less the division's rounding; at most the window. Zero for no gap, or a speed with no
+/// finite bound.
+fn end_stretch(curve: &Curve, over: Extent1d, gap: f64) -> f64 {
+    if gap <= 0.0 || over.length() <= 0.0 {
+        return 0.0;
+    }
+    let d = curve.enclose_jet_over(over.min(), over.max()).d[0];
+    let (x, y, z) = (d.x.mag(), d.y.mag(), d.z.mag());
+    let speed = (x * x + y * y + z * z).sqrt() * (1.0 + gamma(4));
+    if speed == 0.0 {
+        return over.length();
+    }
+    let s = gap / speed * (1.0 - gamma(1));
+    if s.is_finite() {
+        s.min(over.length())
+    } else {
+        0.0
+    }
 }
 
 /// The gap the vertex made at merged point `p` records: an operand vertex's own record where
@@ -8021,6 +8267,7 @@ fn mouth_ends(
                         gap: at.distance,
                         on,
                         tangent: false,
+                        banded: false,
                     },
                     spans: Vec::new(),
                 },
@@ -8028,6 +8275,233 @@ fn mouth_ends(
         }
     }
     Ok(out)
+}
+
+/// Where the rims of two plane faces cross `c`, a band-end line of the band about their
+/// shallow crossing (PF3261, PF3262): each rim edge against the plane through the line square
+/// to its face, in closed form (the line stands within its `near` of each face, so the
+/// crossing is the rim's point under the line).
+///
+/// # Errors
+///
+/// The crossing's own, as [`BooleanError::of_surface`] reads them.
+fn plane_rulings(
+    faces: [Face<'_>; 2],
+    c: &IntersectionCurve,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, BooleanError> {
+    let Curve::Line(line) = &c.curve else {
+        return Ok(Vec::new());
+    };
+    let (o, d) = (line.origin(), line.direction());
+    let mut out = Vec::new();
+    for (face, side) in faces.into_iter().zip([Side::A, Side::B]) {
+        let Surface::Plane(k) = face.surface() else {
+            continue;
+        };
+        let Some(z) = d.cross(*k.frame().z()).normalized() else {
+            continue;
+        };
+        let Some(frame) = Frame::new(o, *z, d) else {
+            continue;
+        };
+        let cut = Surface::Plane(scx_surface::Plane::new(frame));
+        // The cutting plane over the face's reach: its box's size about the line's origin.
+        let Some(x) = face.bounding_box() else {
+            continue;
+        };
+        let size = (x.max() - x.min()).length() + (x.mid() - o).length();
+        let Some(ce) = Extent2d::from_bounds(-size, -size, size, size) else {
+            continue;
+        };
+        for u in face.uses() {
+            let ed = u.edge();
+            let EdgeShape::Curve { curve, interval } = ed.shape() else {
+                continue;
+            };
+            let hits = scx_surface::intersect_curve(curve, interval, &cut, &ce, res, budget, stop)
+                .map_err(|e| {
+                    BooleanError::of_surface(
+                        e,
+                        side.operand(),
+                        face.id(),
+                        crate::error::NurbsSite::EdgeSurface,
+                    )
+                })?;
+            out.extend(hits.iter().filter_map(|h| match h {
+                scx_surface::CurveSurfaceHit::Point { point, .. } => Some(*point),
+                scx_surface::CurveSurfaceHit::Overlap { .. } => None,
+            }));
+        }
+    }
+    Ok(out)
+}
+
+/// Where an edge of either plane face of the pair, lying within the coincidence of the other
+/// face (a stage-2 span of `spans`), crosses `c`, the pair's crossing line: the edge over the
+/// span against the plane through the line square to the edge's own face, in closed form (as
+/// [`plane_rulings`] places a band's rims: the edge crosses that plane steeply, where it
+/// meets the line in its face's plane), so the point is the edge's, on the line to the edge's
+/// accuracy. Nothing for a pair that is not two planes.
+///
+/// Only a crossing where the line passes through a gap of the edge's face is one: of two
+/// crossings next along the line on one face's edges, farther apart than twice `reach`, the
+/// line between them off that face (their middle outside it: a hole, or a notch in the outer
+/// loop of a face with holes; a face of one loop is left as before). Where the line
+/// between them runs on the face, the two are where it leaves the face, its open ends, which
+/// [`edge_end`] places from `judge`'s pieces as before (a cap's rim lying on a plate across
+/// the line: placed here too, the ends stood beside those, two points at one place).
+///
+/// perf: one closed-form curve-plane crossing per stage-2 span of the pair's edges on the
+/// other face, and one face foot per two crossings next along the line, only for a plane
+/// pair's crossing line. A crossing placed is a point made, so the stage runs its seeded
+/// second pass (as for any open end, PF1124): a cap tilted 3e-4 over a holed plate's
+/// difference 8.54M to 20.69M instructions, a cap tilted 1e-4 over a hole inside its rim
+/// 22.04M to 35.95M (pin 2.52G, 603M; cap-band-14).
+///
+/// # Errors
+///
+/// The crossing's own, as [`BooleanError::of_surface`] reads them.
+fn lying_crossings(
+    of: &[Of<'_>; 2],
+    c: &IntersectionCurve,
+    spans: &[Span],
+    res: Resolution,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, BooleanError> {
+    let Curve::Line(line) = &c.curve else {
+        return Ok(Vec::new());
+    };
+    let (o, d) = (line.origin(), line.direction());
+    let mut out = Vec::new();
+    for (k, mine) in of.iter().enumerate() {
+        let Some(other) = of.get(1 - k) else {
+            continue;
+        };
+        let (Surface::Plane(own), Surface::Plane(_)) = (mine.face.surface(), other.face.surface())
+        else {
+            return Ok(Vec::new());
+        };
+        // a gap the line can pass through is a hole: a face of one loop has none
+        if mine.face.loops().len() < 2 {
+            continue;
+        }
+        let lying: Vec<&Span> = spans
+            .iter()
+            .filter(|s| s.side == mine.side && s.face == other.face.id())
+            .filter(|s| mine.face.uses().any(|u| u.edge().id() == s.edge))
+            .collect();
+        if lying.is_empty() {
+            continue;
+        }
+        let Some(z) = d.cross(*own.frame().z()).normalized() else {
+            continue;
+        };
+        let Some(frame) = Frame::new(o, *z, d) else {
+            continue;
+        };
+        let cut = Surface::Plane(scx_surface::Plane::new(frame));
+        let Some(x) = mine.face.bounding_box() else {
+            continue;
+        };
+        let size = (x.max() - x.min()).length() + (x.mid() - o).length();
+        let Some(ce) = Extent2d::from_bounds(-size, -size, size, size) else {
+            continue;
+        };
+        let mut hits_here: Vec<Point3> = Vec::new();
+        for s in lying {
+            let Some(ed) = mine.face.uses().map(Use::edge).find(|e| e.id() == s.edge) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve, .. } = ed.shape() else {
+                continue;
+            };
+            let hits = scx_surface::intersect_curve(curve, &s.t, &cut, &ce, res, budget, stop)
+                .map_err(|e| {
+                    BooleanError::of_surface(
+                        e,
+                        mine.side.operand(),
+                        mine.face.id(),
+                        crate::error::NurbsSite::EdgeSurface,
+                    )
+                })?;
+            hits_here.extend(hits.iter().filter_map(|h| match h {
+                scx_surface::CurveSurfaceHit::Point { point, .. } => Some(*point),
+                scx_surface::CurveSurfaceHit::Overlap { .. } => None,
+            }));
+        }
+        hits_here.sort_by(|p, q| (*p - o).dot(d).total_cmp(&(*q - o).dot(d)));
+        let mut keep = vec![false; hits_here.len()];
+        for (i, w) in hits_here.windows(2).enumerate() {
+            let &[p, q] = w else {
+                continue;
+            };
+            let mid = p + (q - p) * 0.5;
+            if p.distance(q) > 2.0 * reach
+                && face_foot(mine.face, mine.side, mid, budget, stop)?.side == Some(UvSide::Outside)
+            {
+                for k in [i, i + 1] {
+                    if let Some(x) = keep.get_mut(k) {
+                        *x = true;
+                    }
+                }
+            }
+        }
+        out.extend(
+            hits_here
+                .into_iter()
+                .zip(keep)
+                .filter(|(_, k)| *k)
+                .map(|(p, _)| p),
+        );
+    }
+    Ok(out)
+}
+
+/// Whether the line from `ends[0]` to `ends[1]` runs inside both faces of `of` beyond the
+/// lying holes' crossings `holes` (as [`lying_crossings`] gives them): read at the middle of
+/// the stretch from each end to its nearest crossing strictly between the ends (farther than
+/// `reach` from both), `ends[0]`'s stretch first. `None` where no crossing lies between them.
+///
+/// perf: up to two face feet on each face.
+fn beyond_holes(
+    of: &[Of<'_>; 2],
+    ends: [Point3; 2],
+    holes: &[Point3],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[bool; 2]>, BooleanError> {
+    let [e0, e1] = ends;
+    let dir = e1 - e0;
+    let len2 = dir.dot(dir);
+    let (lo, hi) = holes
+        .iter()
+        .filter(|&&h| h.distance(e0) > reach && h.distance(e1) > reach)
+        .map(|&h| (h - e0).dot(dir) / len2)
+        .filter(|&u| u > 0.0 && u < 1.0)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), u| {
+            (lo.min(u), hi.max(u))
+        });
+    if lo > hi {
+        return Ok(None);
+    }
+    let mut on = [false; 2];
+    for (slot, u) in on.iter_mut().zip([0.5 * lo, 0.5 * (hi + 1.0)]) {
+        let p = e0 + dir * u;
+        let mut inside = true;
+        for o in of {
+            if inside {
+                inside = face_foot(o.face, o.side, p, budget, stop)?.side == Some(UvSide::Inside);
+            }
+        }
+        *slot = inside;
+    }
+    Ok(Some(on))
 }
 
 /// Whether `c` is a band's ruling (PF670): a line the closed form placed off both walls,
@@ -8375,6 +8849,7 @@ fn edge_end(
                         gap,
                         on,
                         tangent: false,
+                        banded: false,
                     },
                     spans: pieces
                         .into_iter()

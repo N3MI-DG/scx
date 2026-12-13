@@ -167,10 +167,28 @@ pub(super) fn coplanar(
         }
         let pe = f.extent(fe)?;
         let answer = if flat_first {
-            section(other, oe, &f.plane, &pe, tol, res, Order::PlaneFirst)
-                .map(Intersection::swapped)
+            section(
+                other,
+                oe,
+                &f.plane,
+                &pe,
+                tol,
+                res,
+                Order::PlaneFirst,
+                super::Rims::default(),
+            )
+            .map(Intersection::swapped)
         } else {
-            section(other, oe, &f.plane, &pe, tol, res, Order::PlaneSecond)
+            section(
+                other,
+                oe,
+                &f.plane,
+                &pe,
+                tol,
+                res,
+                Order::PlaneSecond,
+                super::Rims::default(),
+            )
         };
         match answer {
             Closed::Solved(Intersection::Coincident(pieces)) => {

@@ -205,7 +205,14 @@ pub(crate) fn weld(
     let Closed::Solved(Intersection::Pieces {
         curves: mut moved_curves,
         points: moved_points,
-    }) = ops.closed_form([&ma, &mb], [&ea, &eb], acc[0], acc[1])?
+    }) = ops.closed_form(
+        [&ma, &mb],
+        [&ea, &eb],
+        acc[0],
+        acc[1],
+        // Moved surfaces: the faces' rims are not on them.
+        scx_ssi::analytic::Rims::default(),
+    )?
     else {
         return Ok((answer, None));
     };

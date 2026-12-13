@@ -785,6 +785,17 @@ fn selected(
                         })
                         .collect()
                 });
+                // perf: one more boundary walk per planar face across a dropped piece, for
+                // its heights on one side (read only where a sheet is not proved otherwise).
+                let heights = m.draft.face(f).map_or_default(|piece| {
+                    across
+                        .iter()
+                        .filter_map(|&g| {
+                            let face = ops.of(side.other()).face(g)?;
+                            Some((g, crate::guard::piece_heights(face.surface(), piece)?))
+                        })
+                        .collect()
+                });
                 dropped.push(crate::guard::Dropped {
                     side,
                     of,
@@ -792,6 +803,7 @@ fn selected(
                     solid,
                     edges,
                     off,
+                    heights,
                 });
             }
             if let Some((pair, area)) = mouth {
@@ -869,6 +881,22 @@ fn selected(
             bound: area * ops.a.resolution().zone().mm(),
         });
     }
+    // PF3631: a union whose crossing line, read whole across a lying hole's crossings, had a
+    // piece across them dropped ([`FaceFace::dropped_across`]) is right only where the pair's
+    // film is closed over the dropped stretch and recorded (a cap tilted 1.42e-4 over a hole
+    // under its middle: the gap closed, 3.0e-8 within its bound 3.3e-7). With no film of the
+    // pair recorded, the stretch on both faces went with the hole's and the lump below the
+    // crossing was counted inverted (1e-12 to 3e-8 off, nothing recorded): refused.
+    if unites
+        && let Some(pair) = ff
+            .dropped_across
+            .iter()
+            .find(|p| !filmed.contains(*p) && !ff.opened.contains(*p))
+    {
+        return Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
+            at: Entity::Face(pair[0]),
+        }));
+    }
     // A solid kept elsewhere is bounded by a kept face that lies within coincidence of no
     // face of the other side: a face of a coincident pair may itself bound only the sliver
     // (`PF1647`; blocks a hair apart, whose difference is slabs alone).
@@ -921,11 +949,20 @@ fn selected(
         if !held.contains(&film.faces) {
             thin.lone.insert(film.faces);
         }
-        match film.how {
-            Removal::Opened => thin.walls.insert(film.faces),
-            Removal::Closed => thin.gaps.insert(film.faces),
-            _ => false,
+        let wall = match film.how {
+            Removal::Opened => true,
+            Removal::Closed => false,
+            _ => continue,
         };
+        if wall {
+            thin.walls.insert(film.faces);
+        } else {
+            thin.gaps.insert(film.faces);
+        }
+        // The side its film lies on, where on one only (PF3261, PF3262).
+        if let Some(t) = film.toward {
+            thin.toward.insert((film.faces, wall), t);
+        }
     }
     // PF2785: each weld's kept pieces, held to one solid once built.
     let welds: Vec<(Vec<FaceId>, [FaceId; 2])> = ff
@@ -1758,7 +1795,13 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
     };
     let (s0, s1, a0, a1) = (f0.surface(), f1.surface(), f0.accuracy(), f1.accuracy());
     let coincident = |x| matches!(x, Closed::Solved(Intersection::Coincident(_)));
-    if !coincident(ops.closed_form([s0, s1], [&u0, &u1], a0, a1)?) {
+    if !coincident(ops.closed_form(
+        [s0, s1],
+        [&u0, &u1],
+        a0,
+        a1,
+        crate::geom::rims([f0, f1], ops.a.resolution()),
+    )?) {
         return Ok(false);
     }
     // Two planes: the closed form finds them one place where either face's box lies on the
@@ -1773,7 +1816,13 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
     // Other kinds both ways round, so the answer does not hang on which face is met first.
     // perf: a second closed form per pair of faces met across an edge, asked only when the
     // first finds them coincident (cached per operand-face pair).
-    Ok(coincident(ops.closed_form([s1, s0], [&u1, &u0], a1, a0)?))
+    Ok(coincident(ops.closed_form(
+        [s1, s0],
+        [&u1, &u0],
+        a1,
+        a0,
+        crate::geom::rims([f1, f0], ops.a.resolution()),
+    )?))
 }
 
 /// Whether the plane face over `ke` on `k` lies within `tol` of `other` (strictly, as the

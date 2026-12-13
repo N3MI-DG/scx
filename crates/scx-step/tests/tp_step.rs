@@ -1056,6 +1056,129 @@ fn a_tilted_half_sphere_cap_passing_a_pole_off_it_keeps_its_volume() {
     }
 }
 
+/// PF3709 (SolidCraft's TvcMountC): a zone of a ball of radius `r` about `x`, between the
+/// planes `x = -a` and `x = 0`, its sphere written as the rational B-spline an exporter
+/// gives it, the net turning about `x` from the meridian through `start` (a unit vector
+/// square to `x`): its `u` is the turn, its `v` the arc from the small circle to the great
+/// one, and its one seam edge, that meridian's arc, is used twice by the zone. The two
+/// discs close it.
+fn nurbs_zone_about_x(r: f64, a: f64, start: V) -> Exchange {
+    let x = [1.0, 0.0, 0.0];
+    let side = cross3(x, start);
+    let rho = (r * r - a * a).sqrt();
+    let mut w = W::default();
+    // The net: nine controls round (corners `sqrt 2` out, weights `sqrt 2 / 2`), three
+    // along the meridian's arc of `asin(a / r)` (its middle where the tangents meet).
+    let half = 0.5 * fmath::asin(a / r);
+    let meridian = [
+        (-a, rho, 1.0),
+        (-a + rho * (r - rho) / a, r, fmath::cos(half)),
+        (0.0, r, 1.0),
+    ];
+    let mut rows = Vec::new();
+    let mut weights = Vec::new();
+    for i in 0..9 {
+        let phi = f64::from(i) * PI / 4.0;
+        let (corner, wu) = if i % 2 == 0 {
+            (1.0, 1.0)
+        } else {
+            (2f64.sqrt(), 0.5 * 2f64.sqrt())
+        };
+        let dir: V = std::array::from_fn(|k| {
+            corner * (fmath::cos(phi) * start[k] + fmath::sin(phi) * side[k])
+        });
+        let mut row = Vec::new();
+        let mut wrow = Vec::new();
+        for &(h, q, wv) in &meridian {
+            let p = std::array::from_fn(|k| h * x[k] + q * dir[k]);
+            row.push(format!("#{}", w.pt(p)));
+            wrow.push(real(wu * wv));
+        }
+        rows.push(format!("({})", row.join(",")));
+        weights.push(format!("({})", wrow.join(",")));
+    }
+    let net = w.add(format!(
+        "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({}),.UNSPECIFIED.,.U.,.U.,.U.)\
+         B_SPLINE_SURFACE_WITH_KNOTS((3,2,2,2,3),(3,3),(0.,0.25,0.5,0.75,1.),(0.,1.),\
+         .UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))\
+         REPRESENTATION_ITEM('')SURFACE())",
+        rows.join(","),
+        weights.join(",")
+    ));
+    let at = |h: f64, q: f64| -> V { std::array::from_fn(|k| h * x[k] + q * start[k]) };
+    let (small, great) = (w.vertex(at(-a, rho)), w.vertex(at(0.0, r)));
+    let ks = w.circle([-a, 0.0, 0.0], x, start, rho);
+    let kg = w.circle([0.0; 3], x, start, r);
+    let rim_small = w.add(format!("EDGE_CURVE('',#{small},#{small},#{ks},.T.)"));
+    let rim_great = w.add(format!("EDGE_CURVE('',#{great},#{great},#{kg},.T.)"));
+    // The seam: the meridian's arc from the small circle to the great one, a circle about
+    // `-side` from `start` (so it turns from `start` toward `x`).
+    let km = w.circle([0.0; 3], std::array::from_fn(|k| -side[k]), start, r);
+    let seam = w.add(format!("EDGE_CURVE('',#{great},#{small},#{km},.F.)"));
+    let uses = [
+        w.oe(rim_small, true),
+        w.oe(seam, false),
+        w.oe(rim_great, false),
+        w.oe(seam, true),
+    ];
+    let bx = w.bound(&uses, true, true);
+    let zone = w.face(&[bx], net, true);
+    let p = w.plane([0.0; 3], x, start);
+    let o = w.oe(rim_great, true);
+    let bx = w.bound(&[o], true, true);
+    let top = w.face(&[bx], p, true);
+    let p = w.plane([-a, 0.0, 0.0], [-1.0, 0.0, 0.0], start);
+    let o = w.oe(rim_small, false);
+    let bx = w.bound(&[o], true, true);
+    let bottom = w.face(&[bx], p, true);
+    let shell = closed_shell(&mut w, &[zone, top, bottom]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('zone',#{shell})"));
+    w.file_in(&[solid], 1e-7, false)
+}
+
+/// PF3709: the zone of [`nurbs_zone_about_x`] read as its sphere keeps the file's seam as
+/// the sphere's seam. The sphere is framed on the net's turn (its axis `x`, its seam the
+/// net's first meridian, as the pin's `IsNurbSurfaceSphere` frames it on the net's circles),
+/// so the seam edge's two uses are a period apart and the feature check is clean. Framed
+/// about the world's `z` instead, the seam edge ran inside the face, both uses on one
+/// meridian: a slit (`Finding::Slit`), and the great circle ran through that frame's poles.
+/// The volume is the zone's, `pi (r^2 a - a^3 / 3)`.
+#[test]
+fn a_nurbs_sphere_zone_keeps_its_seam_where_the_file_puts_it() {
+    let (r, a) = (35.5, 11.75);
+    let s45 = 0.5 * 2f64.sqrt();
+    for start in [
+        [0.0, 0.0, 1.0],
+        [0.0, -1.0, 0.0],
+        [0.0, s45, -s45],
+        [0.0, 0.6, 0.8],
+    ] {
+        let s = built(&nurbs_zone_about_x(r, a, start));
+        assert_eq!(s.kind, SolidOrSheet::Solid);
+        let feature = {
+            let doc = Document::default();
+            let (settings, stop) = (Settings::new(), Stop::new());
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            scx_check::check(&s.body, &mut cx, scx_check::Scope::Feature).unwrap()
+        };
+        assert!(
+            feature.is_clean(),
+            "{start:?}: {:?} {:?}",
+            feature.list,
+            feature.undecided
+        );
+        // Three faces; the two rims and the seam; their two vertices.
+        assert_eq!(counts(&s), [2, 2, 3, 3, 2], "{start:?}");
+        let want = PI * (r * r * a - a * a * a / 3.0);
+        assert!(
+            (vol(&s) - want).abs() < 1e-8 * want,
+            "{start:?}: {} against {want}",
+            vol(&s)
+        );
+    }
+}
+
 /// A ball octant of radius 5 (the pin's test): one spherical triangle (a quarter of the
 /// equator and two meridians meeting at a vertex on the north pole) and three planar quarter
 /// disks, the sphere's frame turned 15° from the first meridian. The pole vertex is written

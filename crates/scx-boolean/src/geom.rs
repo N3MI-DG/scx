@@ -8,11 +8,14 @@ use scx_num::cert::{Owed, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
 use scx_num::tol::coincidence_reach_3d;
-use scx_num::units::{Accuracy, Length};
-use scx_num::vector2d::Point2;
+use scx_num::units::{Accuracy, Length, Resolution};
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsCurve;
+use scx_planar::{Region, Segment};
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Closed, Surface};
 
@@ -171,18 +174,207 @@ impl<'a> Operands<'a> {
         [ae, be]: [&Extent2d; 2],
         p: Option<Accuracy>,
         q: Option<Accuracy>,
+        rims: analytic::Rims,
     ) -> Result<Closed<Intersection>, BooleanError> {
         let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
             .ok_or_else(crate::imprint::unbounded)?;
-        Ok(analytic::intersect(
+        Ok(analytic::intersect_rims(
             a,
             ae,
             b,
             be,
             [reach, reach],
             self.a.resolution(),
+            rims,
         ))
     }
+}
+
+/// Two planar faces read by their boundaries ([`analytic::Rim`], PF3261, PF3262): each
+/// face's boundary heights over the other's plane ([`crate::guard::plane_heights`], exact for
+/// lines and arcs, widened by their rounding), the side its operand's material lies on, and,
+/// where the planes cross under the band's angle bar with each face's boundary on both sides
+/// of the other's plane, whether its whole region lies in the other face's region
+/// ([`held_in`], holes included: cap-review-5 FIX 1, 2). None for a face of another surface,
+/// or with a boundary of other curves (the closed form reads it by its uv box, as before).
+///
+/// perf: one boundary walk per face of a plane pair, where the closed form is asked for one;
+/// where the pair may have a band, two planar region subtractions (each face's few loops).
+pub(crate) fn rims([a, b]: [Face<'_>; 2], res: Resolution) -> analytic::Rims {
+    let (Surface::Plane(pa), Surface::Plane(pb)) = (a.surface(), b.surface()) else {
+        return analytic::Rims::default();
+    };
+    let rim = |face: Face<'_>, own: &scx_surface::Plane, over: &scx_surface::Plane| {
+        let f = over.frame();
+        let h = crate::guard::plane_heights(
+            f.origin(),
+            f.z().as_vec(),
+            Some(own),
+            crate::guard::face_edges(face),
+        )?;
+        let r = h.rounding();
+        Some(analytic::Rim {
+            heights: [h.lo - r, h.hi + r],
+            solid_along_z: !face.shell(scx_brep::FaceSide::Back).region().is_solid(),
+            within: false,
+        })
+    };
+    let (mut ra, mut rb) = (rim(a, pa, pb), rim(b, pb, pa));
+    // Whether the faces may have a band (under the closed form's bar, crossing in each face):
+    // only then is where each lies in the other read.
+    let straddles =
+        |r: Option<analytic::Rim>| r.is_some_and(|r| r.heights[0] <= 0.0 && r.heights[1] >= 0.0);
+    if analytic::plane_band_angle(pa, pb) && straddles(ra) && straddles(rb) {
+        if let Some(r) = ra.as_mut() {
+            r.within = held_in(a, b, res);
+        }
+        if let Some(r) = rb.as_mut() {
+            r.within = held_in(b, a, res);
+        }
+    }
+    analytic::Rims([ra, rb])
+}
+
+/// Whether the planar face `inner`'s region, carried onto `outer`'s plane along that plane's
+/// normal, lies wholly in `outer`'s region, holes included, with no hole of its own
+/// (cap-review-5 FIX 1, 2): a band is one place of the two faces only where both faces are
+/// there, so it is built only where one face's whole region is held in the other's; a plate's
+/// hole under a cap, or a disc face's rim across a cap inside the disc's uv box, is not.
+/// Decided by the certified planar subtraction ([`scx_planar::boolean`]) at the resolution:
+/// `inner` less `outer` is empty. `false` where that is not proved: a boundary not read as
+/// lines, arcs and ellipse arcs, or a subtraction that does not settle. The band is then not
+/// built and the plain crossing stands: a route decided up front from what is proved, not a
+/// retry (nothing is tried again).
+///
+/// perf: two face readings and one planar subtraction of their few loops, only for plane
+/// pairs under the band's angle bar crossing in both faces. The work is bounded by the faces'
+/// loops, so it runs on a budget of its own, not the caller's.
+fn held_in(inner: Face<'_>, outer: Face<'_>, res: Resolution) -> bool {
+    use crate::planar::{Reads, face_region_reading};
+    let (Surface::Plane(pi), Surface::Plane(po)) = (inner.surface(), outer.surface()) else {
+        return false;
+    };
+    let (fi, fo) = (pi.frame(), po.frame());
+    let read =
+        |f: Face<'_>, frame| face_region_reading(f, Side::A, frame, res, Reads::WithEllipses).ok();
+    let (Some(ri), Some(ro)) = (read(inner, fi), read(outer, fo)) else {
+        return false;
+    };
+    if !ri.holes().is_empty() {
+        return false;
+    }
+    let Some(ci) = carried(&ri, fi, fo, res) else {
+        return false;
+    };
+    scx_planar::boolean(
+        &[&ci],
+        &[&ro],
+        scx_planar::RegionOp::Subtract,
+        res,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .is_ok_and(|left| left.is_empty())
+}
+
+/// The region `r` of the plane `from` carried onto the plane `to` by the foot along `to`'s
+/// normal: an affine map of the uv coordinates, so a line's ends are carried, and a circle's
+/// arc becomes the arc of the ellipse its two radii are carried to (conjugate semi-diameters,
+/// turned to the ellipse's axes). One carried to a circle within its coordinates' rounding
+/// (planes parallel to rounding) stays a circle. `None` for a cubic, a conic or a Bezier, or
+/// where the carried loops are no region.
+fn carried(r: &Region, from: &Frame, to: &Frame, res: Resolution) -> Option<Region> {
+    let o = crate::planar::local(to, from.origin()).0;
+    let col = |v: scx_num::vector3d::Vec3| Vec2::new(v.dot(*to.x()), v.dot(*to.y()));
+    let (mx, my) = (col(from.x().as_vec()), col(from.y().as_vec()));
+    let map = |v: Vec2| mx * v.x + my * v.y;
+    let at = |p: Point2| o + map(p - Point2::new(0.0, 0.0));
+    let det = mx.x * my.y - mx.y * my.x;
+    let turn = |s: Sense| if det < 0.0 { s.reversed() } else { s };
+    // The ellipse `c + u cos phi + v sin phi` by its axes: its major semi-axis and ratio, and
+    // its radius where it is a circle to its coordinates' rounding.
+    let axes = |u: Vec2, v: Vec2, c: Point2| -> (Vec2, f64, Option<f64>) {
+        let phi = 0.5 * fmath::atan2(2.0 * u.dot(v), u.dot(u) - v.dot(v));
+        let (sp, cp) = fmath::sin_cos(phi);
+        let a = u * cp + v * sp;
+        let b = v * cp - u * sp;
+        let (la, lb) = (a.length(), b.length());
+        let round = 4.0 * f64::EPSILON * (la + c.x.abs().max(c.y.abs()));
+        (
+            a,
+            lb / la,
+            ((la - lb).abs() <= round).then_some(0.5 * (la + lb)),
+        )
+    };
+    let seg = |s: &Segment| -> Option<Vec<Segment>> {
+        Some(match *s {
+            Segment::Line { start, end } => vec![Segment::line(at(start), at(end))],
+            Segment::Arc {
+                centre,
+                start,
+                end,
+                sense,
+            } => {
+                let r = (start - centre).length();
+                let c = at(centre);
+                let (major, ratio, circle) =
+                    axes(map(Vec2::new(r, 0.0)), map(Vec2::new(0.0, r)), c);
+                let ends = [at(start), at(end)];
+                if circle.is_some() {
+                    vec![Segment::arc(c, ends[0], ends[1], turn(sense))]
+                } else {
+                    vec![Segment::ellipse(c, major, ratio, ends, turn(sense))]
+                }
+            }
+            Segment::Circle {
+                centre,
+                radius,
+                seam,
+                sense,
+            } => {
+                let c = at(centre);
+                let seam = seam.as_vec() * radius;
+                let (s0, s1) = (at(centre + seam), at(centre - seam));
+                let (major, ratio, circle) =
+                    axes(map(Vec2::new(radius, 0.0)), map(Vec2::new(0.0, radius)), c);
+                match circle {
+                    Some(rc) => vec![Segment::circle_seamed_at(c, rc, s0, turn(sense))?],
+                    None => vec![
+                        Segment::ellipse(c, major, ratio, [s0, s1], turn(sense)),
+                        Segment::ellipse(c, major, ratio, [s1, s0], turn(sense)),
+                    ],
+                }
+            }
+            Segment::Ellipse {
+                centre,
+                major,
+                ratio,
+                start,
+                end,
+                sense,
+            } => {
+                let c = at(centre);
+                let (m, q, circle) = axes(map(major), map(major.perp() * ratio), c);
+                let ends = [at(start), at(end)];
+                if circle.is_some() {
+                    vec![Segment::arc(c, ends[0], ends[1], turn(sense))]
+                } else {
+                    vec![Segment::ellipse(c, m, q, ends, turn(sense))]
+                }
+            }
+            _ => return None,
+        })
+    };
+    let lp = |l: &scx_planar::Loop| -> Option<Vec<Segment>> {
+        let mut out = Vec::new();
+        for s in l.segments() {
+            out.extend(seg(s)?);
+        }
+        Some(out)
+    };
+    let outer = lp(r.outer())?;
+    let holes = r.holes().iter().map(lp).collect::<Option<Vec<_>>>()?;
+    Region::new(outer, holes, res).ok()
 }
 
 /// The accuracy of a recorded bound.
