@@ -239,10 +239,9 @@ fn picks_that_heal_on_their_own_give_the_part_without_the_feature() {
 }
 
 /// The same test's last pick, SolidCraft's `[rounds[1], rounds[0], rounds[1]]`: a face picked
-/// twice is one pick (PF3201, delete's side of PF3132), so the half ball's rim rounds picked with one repeated heal
-/// as they do picked once each.
+/// twice is one pick (PF3201, delete's side of PF3132), so the half ball's rim rounds picked
+/// with one repeated heal as they do picked once each.
 #[test]
-#[ignore = "PF3201: a face listed twice is refused (RepeatedFace), not taken as one pick"]
 fn a_round_picked_twice_heals_as_picked_once() {
     let (half, rounds) = half_ball_rim_rounded();
     let mut picks = rounds.clone();

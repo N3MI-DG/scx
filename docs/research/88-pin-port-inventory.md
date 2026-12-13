@@ -105906,6 +105906,54 @@ Built cases are 0.002x the pin. The ordinary draft never reaches the roof route:
 
 Check lines: sampled: none. retries: none added; the draft's existing replacement -> roof route on `GapDoesNotClose` (CO30, `scx-local` `draft.rs`) is unchanged and now also takes these two cases (it was there before this row; not tagged, listed here for the vet). slow-downs: none measured (the ordinary draft is unchanged; the two cases were refused, now built at the roof's cost; `within_zone` runs only for an event inside the zone above the top). pin-shape: none (the pin has no roof route; it builds the ridge by its offset engine's vanishing face and refuses the apex). solidcore bugs: none (the pin's apex refusal is a limit, not a wrong answer).
 
+## delete-heal-1 slice 1 as built (12-13): PF3201 a face picked twice is one pick; PF3200 a split shaft's flat
+
+- **PF3201.** `delete_faces` (through `delete_facing`), `remove_round_junction` and `remove_crossing_pair` take a
+  face listed twice as one pick (docs/07 section 12 rule 5, PF3132) instead of refusing `RepeatedFace`; the variant
+  is gone (nothing else made it). SolidCraft's `[r1, r0, r1]` on the half ball's rim rounds builds 250 pi / 3
+  (`scx-blend` `sc_b21_delete::a_round_picked_twice_heals_as_picked_once`, un-ignored). The pin's fillet removal
+  refuses a repeated selection (`fillet_removal_check.rs`
+  `incomplete_and_repeated_selections_leave_the_rounded_block_intact#repeated`): that replay row moves
+  refused-by-name -> match-truth (the eight rim rounds off, `8 (204 + 9 pi)`), docs/12 `repeated-pick-refused`.
+  `delete::a_face_listed_twice_is_refused` became `a_face_listed_twice_is_one_pick` (it proved the refusal; now
+  the step heals as with each face once, 2640 + 40 pi, counts [10, 24, 16]); `junction::the_pins_preconditions_are_refused_by_name`
+  asks that the repeated pick answers as the single pick.
+- **PF3200.** A flat across a shaft whose side was split across the flat has a cycle of 2n + 2 runs: a cap, the
+  side's n pieces up one edge of the flat, the other cap, the same pieces back down. `collapse` took 3 or 4 runs
+  only (`NeighbourCount { count: 6 }`). A **stack** (`stack_at`, from the faces alone) now goes to `fuse_stack`,
+  the four-run self fuse of `fuse_pair` for n faces: each piece fuses with itself the short way round (or past
+  half a turn where `closes_round`), the same refusals as a self pair (`past_half_turn`, `on_own_face`); its rungs
+  run on along the spokes (`straight`): the caps' rims (as before) and, between two pieces, their split, carried
+  across the gap as a new edge the heal does not merge across (`Plan::splits`), so the side stays in its pieces.
+  Truth: the round shaft, pi 10^2 40, four faces, the side in two (`scx-local`
+  `sc_b21_delete::a_split_on_a_shaft_stays_through_deleting_its_flat`, un-ignored). The four-run path is unchanged.
+- **PF3200 fix round (delete-heal-2, 12-13).** Review found a stack that does not fuse gave the wrong error class.
+  `collapse` now runs its body as `collapse_runs`; where the cycle is a stack, any non-build other than a stop or an
+  exhausted budget is `NeighbourCount { count: k }`, the error at base, so `plan` routes it on to a band and the
+  extended-surface rebuild as before (a route, not a retry). `straight` takes a NURBS spoke of degree 2 or more
+  (no closed-form inversion) as unknown reach, `None`, instead of a `NurbsInversion` defect. Tests
+  (`sc_b21_delete`): `a_split_that_does_not_fuse_is_unsupported_not_refused_or_defect` (tilted plane at x = -3,
+  y cylinder r15 at x = 8 and -3: Unsupported) and the guard `a_tilted_split_on_a_shaft_stays_through_deleting_its_flat`
+  (tilted plane, x = 8, builds pi 10^2 40).
+- **PF3200 fix round 2 (delete-heal-3, 12-13).** Review asked that a stack's attempt be all or nothing: what
+  `collapse_runs` writes before it fails must not reach the route on. Read of the code: on a stack no candidate is
+  ever found, so the "Into the plan" block (merges, points, ridges, spokes, edits, `NewEdge::write`) is not reached;
+  the stack's writes are `fuse_stack`'s, all after its last refusal (only a defect can follow them), and
+  `continue_nurbs`'s continued surfaces in `Work::wide`, written before anything is tried. The last was live:
+  `Work::surface` reads `wide`, so the route on saw a NURBS piece continued by the abandoned stack. Instrumented
+  locally (not committed) over `sc_b21_delete`, `delete`, `junction`: no remapped stack changed the plan; the NURBS
+  variants below changed `wide` (0 -> 1..3 surfaces). Fixes: (1) `Plan` (and its parts) are `Clone`; `collapse`
+  copies the plan and `wide` before a stack's attempt and puts both back when it remaps the failure to
+  `NeighbourCount` (`// perf:` at the site: one copy per stack cycle, no other cycle). (2) A stack's faces must all be
+  analytic, as a four-run wrap's must (`curved_wrap`): with one piece of the split shaft's side given as its exact
+  NURBS image, the flat at x = 8 fused on the NURBS piece and failed in the heal with `Defect(Pcurves(Fit ..
+  OffSurface))`, where main gave `Unsupported(NeighbourCount)`; it is main's answer again. Test (`sc_b21_delete`):
+  `a_stack_with_a_nurbs_piece_is_the_neighbour_counts` (x = 8 and -3, one and two levels, each piece NURBS in turn:
+  NeighbourCount; before the fix the x = 8 rows were the pcurve defect). Retries: none. Slow-downs: the copy above.
+  Sampled: none. Pin-shape: none. Solidcore bugs: none. Other callers: `collapse` has one caller (`plan`); its
+  count-2 route on can carry a stray `plan.edges` entry from `tips::close` (pushed before its last `Ok(None)`), and
+  its count >= 5 and count 1 routes leave `collapse` before any write. The count-2 one is older than PF3200, not on
+  the new path; left as is and reported.
 ## PF3771 as built (12-13)
 
 - **The take-out is shared** with PF3770 (above): `crate::slit` holds the seam/slit test and the
