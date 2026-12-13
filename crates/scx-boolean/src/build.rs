@@ -591,16 +591,40 @@ fn selected(
     let mut corner_slivers: Vec<(f64, Vec<FaceId>)> = Vec::new();
     // PF3444: a reading whose piece stands within the operands' own accuracies removes
     // nothing, so it is neither recorded nor warned.
-    // PF3679: so is the piece between two crossings of one edge stage 3 made one point
-    // ([`crate::points::Shortened`]): the strip it bounded lies on the edge's faces, named
-    // and recorded the same way (Brett's 12-12 sub-resolution ruling: gone, never silently).
+    // PF3679: the piece between two crossings of one edge stage 3 made one point
+    // ([`crate::points::Shortened`]) is named and recorded the same way (Brett's 12-12
+    // sub-resolution ruling: gone, never silently): the strip it bounded lies on the edge's
+    // faces. Its pieces are read here, before the selection removes any; it is recorded
+    // below, after the others, and only where no other record already holds its place
+    // (`shortened_at`).
     let touches = ff
         .vertex_touches
         .iter()
         .filter(|t| t.removes)
-        .map(|t| (t.side, t.edge, t.at));
-    let shortened = ff.shortened.iter().map(|t| (t.side, t.edge, t.at));
-    for (side, edge, at) in touches.chain(shortened) {
+        .map(|t| (t.side, t.edge, t.at, None));
+    let shortened = ff.shortened.iter().map(|t| (t.side, t.edge, t.at, Some(t)));
+    // The edges a touch above records the sliver along, and the face pairs whose removal is
+    // recorded below (each side's operand face): what a shortened edge's piece may already
+    // be recorded by.
+    let touched: BTreeSet<(Side, EdgeId)> = ff
+        .vertex_touches
+        .iter()
+        .filter(|t| t.removes)
+        .map(|t| (t.side, t.edge))
+        .collect();
+    let mut recorded: BTreeSet<[FaceId; 2]> = BTreeSet::new();
+    // Each face's bound, read once however many records lie on it.
+    let mut face_area: BTreeMap<(Side, FaceId), f64> = BTreeMap::new();
+    let mut area_of = |side: Side, of: FaceId, face: &scx_brep::Face| {
+        *face_area.entry((side, of)).or_insert_with(|| {
+            face.uv_box().map_or(f64::INFINITY, |b| {
+                crate::removed::area_over_cells(face.surface(), b)
+            })
+        })
+    };
+    // Each shortened edge, its faces and the pieces named for it.
+    let mut shortened_at: Vec<(&crate::points::Shortened, Vec<FaceId>, Vec<FaceId>)> = Vec::new();
+    for (side, edge, at, short) in touches.chain(shortened) {
         let mut faces: Vec<FaceId> = ops
             .of(side)
             .edge(edge)
@@ -609,13 +633,13 @@ fn selected(
         faces.dedup();
         let mut named = Vec::new();
         let mut area = 0.0;
-        for of in faces {
+        for &of in &faces {
             let Some(face) = ops.of(side).face(of) else {
                 continue;
             };
-            area += face.uv_box().map_or(f64::INFINITY, |b| {
-                crate::removed::area_over_cells(face.surface(), b)
-            });
+            if short.is_none() {
+                area += area_of(side, of, &face);
+            }
             let (uv, _, _) = crate::geom::surface_foot(face, side, at, budget, stop)?;
             let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
             let holding: Vec<FaceId> = pieces
@@ -633,6 +657,10 @@ fn selected(
             } else {
                 holding
             });
+        }
+        if let Some(short) = short {
+            shortened_at.push((short, faces, named));
+            continue;
         }
         if !area.is_finite() {
             return Err(BooleanError::Unsupported(BooleanUnsupported::Unbounded));
@@ -667,6 +695,7 @@ fn selected(
                 holding
             });
         }
+        recorded.insert(dip.faces);
         corner_slivers.push((std::f64::consts::PI * dip.gap * dip.gap, named));
     }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
@@ -856,6 +885,7 @@ fn selected(
             bound: film.area * ops.a.resolution().zone().mm(),
         });
         filmed.insert(film.faces);
+        recorded.insert(film.faces);
     }
     // PF2786: each wall opened at a pinch ([`crate::mouth`]): the plane's pieces between its
     // mouth's edges the selection leaves out are named, and the result records their area
@@ -889,6 +919,7 @@ fn selected(
             area,
             bound: area * ops.a.resolution().zone().mm(),
         });
+        recorded.insert(*pair);
     }
     // PF3631: a union whose crossing line, read whole across a lying hole's crossings, had a
     // piece across them dropped ([`FaceFace::dropped_across`]) is right only where the pair's
@@ -1005,6 +1036,7 @@ fn selected(
             area: w.area(),
             bound: w.area() * ops.a.resolution().zone().mm(),
         });
+        recorded.insert(w.faces);
     }
     let sheets = crate::guard::sheets(
         ops,
@@ -1026,6 +1058,7 @@ fn selected(
             area: lens.area,
             bound: lens.area * ops.a.resolution().zone().mm(),
         });
+        recorded.insert(lens.faces);
     }
     // PF3173 (Brett 12-12, sub-resolution geometry is gone): each pair at which the guard
     // read a solid lost, thinner than the resolution with no kept face of its kind, is left
@@ -1075,6 +1108,7 @@ fn selected(
             area,
             bound: area * zone,
         });
+        recorded.insert(*faces);
     }
 
     // PF3006: each sliver a traced section along a face's side stands in for (the side taken
@@ -1122,6 +1156,7 @@ fn selected(
             area: strip.area,
             bound: strip.area * ops.a.resolution().zone().mm(),
         });
+        recorded.insert(*faces);
     }
     // PF3279 (route (A) of the coordinator's 12-12 ruling): the sliver between an edge and
     // the section, cut where the edge crosses the other side's face within that face's
@@ -1131,7 +1166,38 @@ fn selected(
     // sub-resolution ruling). Only the named pieces the selection removed are named
     // (PF3456: a piece the result keeps is not what was removed); where it removed none,
     // the pieces the sliver lay on stand for it, as a lens's face holding its touch does.
-    for (area, named) in corner_slivers {
+    // PF3679: each edge piece stage 3 shortened away, recorded as a corner's sliver is,
+    // unless a record above already holds it: a touch's sliver along the same edge, or a
+    // removal recorded on a pair of one of the edge's faces and a face the crossings lie
+    // on (a film, mouth, weld, lens, lost pair, wedge or dip of that pair). The piece lies
+    // between those two faces, in what that record left out: the same removal, recorded
+    // once (`rod_into_thread`: a rod's seam line crossing the thread's wall and the rim
+    // `1.7e-6` apart, the depth of the PF3006 wedge recorded closed or opened there).
+    let mut shortened_slivers: Vec<(f64, Vec<FaceId>)> = Vec::new();
+    for (short, faces, named) in shortened_at {
+        let side = short.side;
+        let ours = usize::from(side == Side::B);
+        let held = touched.contains(&(side, short.edge))
+            || recorded.iter().any(|pair| {
+                pair.get(ours).is_some_and(|f| faces.contains(f))
+                    && pair
+                        .get(1 - ours)
+                        .is_some_and(|f| short.crossed.contains(f))
+            });
+        if held {
+            continue;
+        }
+        let area: f64 = faces
+            .iter()
+            .filter_map(|&of| Some((of, ops.of(side).face(of)?)))
+            .map(|(of, face)| area_of(side, of, &face))
+            .sum();
+        if !area.is_finite() {
+            return Err(BooleanError::Unsupported(BooleanUnsupported::Unbounded));
+        }
+        shortened_slivers.push((area, named));
+    }
+    for (area, named) in corner_slivers.into_iter().chain(shortened_slivers) {
         let gone: Vec<FaceId> = named
             .iter()
             .copied()

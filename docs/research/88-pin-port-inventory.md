@@ -105009,3 +105009,79 @@ none. solidcore bugs: none (the pin's Join here is within its own looser toleran
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: `strip-corner-intersect-wrong-volume` (new).
   slow-downs: the per-edge join in `components` (pairs of crossings on one edge) and `shortened_in` per merged
   point; each removal's record (about 3.6e6 instructions per record on the repro's plane faces).
+
+## PF3679 finish (12-13, merge-reach-2): one record per removal, silence decided in 3D, cheaper records
+
+- **One record per removal (CI fail on `rod_into_thread::a_rod_moved_up_along_the_rim_reads_its_proven_stretch`).**
+  The rod's seam line crosses the thread's wall and the rim `1.7e-6` apart, the depth of the PF3006 wedge. The
+  wedge was already recorded (closed or opened), so the new `Shortened` added a second record, `Collapsed`, for
+  the same removal. `build::selected` now reads a shortened edge's pieces before the selection, as before, but
+  records it last, after every other record. It is skipped where a record already holds it: a vertex touch on
+  the same edge, or a film, mouth, weld, lens, lost pair, wedge or dip recorded on a pair of one of the edge's
+  faces and a face the crossings lie on (`Shortened::crossed`: a face crossed, or the faces of an edge passed).
+  The piece lies between those two faces, in what that record left out. All 18 `rod_into_thread` tests pass.
+- **Silence decided in 3D (the coordinator's 12-13 ruling and amendment).** The `EPS_PARAM` clause is gone.
+  Crossings of one edge are one exact place when their 3D spread is within the edge's recorded accuracy, the
+  largest of the other side's members' accuracies, the rounding of copies, and the solvers' numeric zero read in
+  3D. The numeric zero is `EPS_REL` (the pin's `SM_EFF_ZERO`) times the edge's own size (its box's largest side,
+  at least 1). This is how `guard::feet_rounding` reads an iterative foot: the same crossing found twice by two
+  solvers is not a removed piece. Fast-parameter micron pieces (`seam_vertex_ball` 3e-7 and the like) now warn.
+  With the bar at accuracies and copy rounding alone, noise from 1e-14 to 1e-12 warned too (883 records in
+  scx-boolean, 191 of them in the 1e-13 decade).
+- **Cheaper records.** `removed::area_over_cells` takes a plane's one whole-box enclosure: the area element is the
+  same everywhere, so the 256 cells add nothing. That was about 3.6M instructions a record on a box's faces.
+  `selected` reads each face's bound once however many records lie on it. A covered `Shortened` reads no area.
+- **Census under (A)** (merges whose crossings stand apart past the bar, by decade of spread; each is a removal
+  record or held by another record):
+  - scx-boolean 1271 of 1271 pass: 1e-12 12, 1e-11 126, 1e-10 33, 1e-9 7, 1e-8 9, 1e-7 253, 1e-6 105, 1e-5 8,
+    1e-3 4.
+  - scx-make 1776 of 1776 pass: 1e-12 11, 1e-11 30, 1e-10 55, 1e-9 66, 1e-8 67, 1e-7 179, 1e-6 42, 1e-5 8.
+  - scx-blend 2385 of 2385 pass: 1e-12 2, 1e-11 13, 1e-10 295, 1e-9 213, 1e-8 107, 1e-6 64, 1e-5 17.
+  - difftest progress (booleans corpus and pin tests, fillets three, blend replay, rig) all pass, and no row is worse.
+    By decade: 1e-11 28, 1e-10 2, 1e-9 2, 1e-8 11, 1e-7 48, 1e-6 45, 1e-5 3.
+  - Nothing moves from built to refused or from clean to unclean.
+  - `rod_into_thread`: the rod moved up along the rim has 9 merges at 1.7e-6 to 1.8e-6. All are held by the PF3006
+    wedge's record, so it has no second record. The rod seamed aslant and moved back has 8 merges at 1.8e-10 to
+    1.8e-9, all held. The rod nudged 1e-11 reads 1.8e-10, which is a real piece.
+- **Still warning at 1e-11 to 1e-10.** These are noise, from geometry that is exact or offset far less than the
+  spread:
+  - turned cubes in place and turned: 1.3e-11 to 1.2e-10;
+  - boxes a hair apart, turned: 2.9e-11 to 3.7e-11;
+  - blocks flush with a flat NURBS top: 6.4e-11;
+  - a box face beside a sphere's seam: 2.9e-11 to 5.8e-11;
+  - the tilted tube cut in `seam_hair`: about 2e-11;
+  - `band_cross` cubic wall: 1.3e-11 to 1.5e-11;
+  - a sweep met a hair off tangent: 2.9e-11;
+  - blend chain creases: 7.6e-12;
+  - a small round on a thin ring: 2.4e-11.
+
+  Real pieces in the same band:
+  - `cusp_fold`, 5e-10 to 1.5e-9, whose geometry is offset by 1e-9;
+  - `near_touch_tilt`, 4.5e-11 to 1e-9, likely real (its tilted caps are offset);
+  - the rod nudged 1e-11, 1.8e-10;
+  - `seam_vertex_ball`, 1e-9.
+
+  The noise reaches about 1.2e-10 and the real pieces start near 4.5e-11, so no bar built from existing numbers
+  (`EPS_REL` times the edge's or the model's size, the accuracies, the copy rounding) separates them. They are
+  left warning, as small `Collapsed` records within bound.
+- **Cost:** (instructions:u on one core, release, best of 3). On the repro, the boolean alone (the whole run less the
+  operands' build), main against branch:
+  - w 2e-5: 3.35e6 against 3.36e6;
+  - w 1e-5: 3.56e6 (refused) against 3.55e6 (built, 2 records);
+  - w 9e-6: 3.56e6 (refused) against 3.56e6;
+  - w 8.5e-6: 3.40e6 against 3.56e6 (+0.16e6; merge-reach-1 paid +7.2e6 here).
+
+  The pin takes about 183.6e6 at w 8.5e-6 to 1e-5 and 12.8e6 at 2e-5 (refused).
+
+  Over the difftest cases that gain records (difftest op less the none-match run; the pin's recorder op), summed:
+  - main 159.04e9, branch 159.45e9 (+413e6, +0.26%); the pin 33.39e9.
+  - The 15 booleans pin_tests are +0.01% to +4.2% each. The most in absolute terms is pt-f2061158, +159e6 on
+    41.5e9 (the pin 6.67e9).
+  - fillets_bt 20516 #5, #10 and #13 are +14e6 each on 2.26e9 (the pin 0.35e9, 0.10e9 and 0.06e9).
+  - `threads/20691` is +91e6 on 27.6e9 (the pin 5.15e9).
+  - The two ladder cases' rows read under 0.3e6 on both sides and the pin, so they are not measured here.
+  - scx's gap to the pin on these cases was there on main; this change adds 0.26% to it.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none new (`strip-corner-intersect-wrong-volume`
+  from merge-reach-1). slow-downs: +0.26% over the cases that gain records, +0.16e6 on the repro.
+- **Open for review** in merge-reach-1's section (silent merges whose parameters agree to `EPS_PARAM`) is
+  settled by (A): they are read in 3D now and warn where they stand past the bar.

@@ -449,10 +449,11 @@ pub(crate) struct VertexTouch {
 /// the larger reach of each other, [`components`]): shorter than the resolution, so no body
 /// holds it, and gone with the faces' strip beside it (Brett's 12-12 sub-resolution
 /// ruling). Only crossings farther apart than the operands can tell apart (the edge's own
-/// recorded accuracy, the largest of the other side's members', and the rounding of copies;
-/// the coordinator's 12-12 "inside the coincidence" ruling) remove a piece; within that the
-/// two are one exact place, and no `Shortened` is made.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// recorded accuracy, the largest of the other side's members', the rounding of copies and
+/// the solvers' numeric zero of the edge's size; the coordinator's 12-12 "inside the
+/// coincidence" and 12-13 "decided in 3D" rulings) remove a piece; within that the two are
+/// one exact place, and no `Shortened` is made.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Shortened {
     /// The side of the edge.
     pub(crate) side: Side,
@@ -460,6 +461,9 @@ pub(crate) struct Shortened {
     pub(crate) edge: EdgeId,
     /// The merged point.
     pub(crate) at: Point3,
+    /// The other side's faces the crossings lie on (a face crossed, or the faces of an edge
+    /// passed): the pair of one of these and one of the edge's faces bounds the piece.
+    pub(crate) crossed: Vec<FaceId>,
 }
 
 /// Stage 3's merged points (see [`merge`]) and the edge pieces they shortened away.
@@ -1375,16 +1379,17 @@ pub(crate) fn merge(
     })
 }
 
-/// The crossings of one edge: each one's place, its parameter on the edge and the other
-/// member's recorded accuracy.
-type Crossings = Vec<(Point3, f64, f64)>;
+/// The crossings of one edge: each one's place, the other member's recorded accuracy and
+/// what it lies on.
+type Crossings = Vec<(Point3, f64, On)>;
 
 /// The edges two crossings of which (no tangent contact) one component `group` holds, each
 /// with the place they merge to (the members' mean), where the piece between them is removed:
 /// the two members farthest apart on the edge stand past the edge's own recorded accuracy,
-/// the largest recorded accuracy of the other side's members and the rounding of copies.
-// perf: per merged point, one pass over its contacts and a sort of its edge members; only
-// a point holding two members of one edge reads accuracies.
+/// the largest recorded accuracy of the other side's members, the rounding of copies and the
+/// solvers' numeric zero.
+// perf: per merged point, one pass over its contacts; only a point holding two members of
+// one edge reads accuracies and the edge's box.
 fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>) -> Vec<Shortened> {
     let mm = |a: Option<scx_num::Accuracy>| a.map_or(0.0, |a| a.length().mm());
     let own = |side: Side, on: On| -> f64 {
@@ -1398,12 +1403,12 @@ fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>)
     let mut by_edge: BTreeMap<(Side, EdgeId), Crossings> = BTreeMap::new();
     for c in group.filter(|c| !c.tangent) {
         for side in Side::BOTH {
-            if let On::Edge { edge, t } = member(c, side).on {
+            if let On::Edge { edge, .. } = member(c, side).on {
                 let theirs = member(c, side.other());
                 by_edge.entry((side, edge)).or_default().push((
                     member(c, side).point,
-                    t,
                     own(side.other(), theirs.on),
+                    theirs.on,
                 ));
             }
         }
@@ -1418,24 +1423,48 @@ fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>)
             .iter()
             .flat_map(|(p, ..)| at.iter().map(move |(q, ..)| p.distance(*q)))
             .fold(0.0, f64::max);
-        let (lo, hi) = at.iter().fold(
-            (f64::INFINITY, f64::NEG_INFINITY),
-            |(lo, hi), &(_, t, _)| (lo.min(t), hi.max(t)),
-        );
-        let theirs = at.iter().map(|&(.., a)| a).fold(0.0, f64::max);
+        let theirs = at.iter().map(|&(_, a, _)| a).fold(0.0, f64::max);
         let mine = own(side, On::Edge { edge, t: 0.0 });
-        // Within those accuracies the crossings are one exact place, and so are crossings
-        // whose parameters on the edge differ by no more than the numeric zero of a curve
-        // parameter (`EPS_PARAM`, the pin's `SM_EFF_ZERO_PARAM`: the same crossing found by
-        // two contacts' solvers): nothing is removed.
-        if spread <= mine + theirs + rounding || hi - lo <= scx_num::consts::EPS_PARAM {
+        // The solvers' numeric zero, read in 3D as an iterative foot's is
+        // ([`crate::guard::feet_rounding`]): `EPS_REL` (the pin's `SM_EFF_ZERO`) of the
+        // edge's own size. Two contacts' solvers find one crossing this far apart.
+        let size = ops
+            .of(side)
+            .edge(edge)
+            .and_then(scx_brep::Edge::bounding_box)
+            .map_or(1.0, |b| {
+                let d = b.size();
+                d.x.max(d.y).max(d.z).max(1.0)
+            });
+        let solved = scx_num::consts::EPS_REL * size;
+        // Within those accuracies, the rounding and the solvers' zero the crossings are one
+        // exact place: nothing is removed. Silence is decided in 3D, never by parameter (the
+        // coordinator's 12-13 PF3679 ruling): on a fast-parameter edge crossings whose
+        // parameters agree to the numeric zero can stand microns apart, and that piece is
+        // gone with a warning.
+        if spread <= mine + theirs + rounding + solved {
             continue;
         }
         let points: Vec<Point3> = at.iter().map(|&(p, ..)| p).collect();
+        let mut crossed: Vec<FaceId> = Vec::new();
+        for &(.., on) in &at {
+            match on {
+                On::Face { face, .. } => crossed.push(face),
+                On::Edge { edge, .. } => crossed.extend(
+                    ops.of(side.other())
+                        .edge(edge)
+                        .map_or_default(|e| e.fins().map(|f| f.face).collect::<Vec<_>>()),
+                ),
+                On::Vertex(_) => {}
+            }
+        }
+        crossed.sort_unstable();
+        crossed.dedup();
         out.push(Shortened {
             side,
             edge,
             at: mean(&points),
+            crossed,
         });
     }
     out
