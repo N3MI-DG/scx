@@ -242,39 +242,34 @@ fn a_tube_with_a_fitted_edge_across_its_closed_splines_start_reads_closed() {
     }
 }
 
-/// The same tubes, held to a full check that decides every gap (clean).
+/// The same tubes, held to a full check that decides every gap (clean), in every proof mode
+/// (row `PF3098`). On the tube whose faces lie off the knots' start (first 0) the fitted edge's
+/// two uses (edges 1 and 4) are at their own proved bound: the import's fit records each lift
+/// at most 5.091586137769697e-5 and the check's search brackets it at
+/// [5.0915861334e-5, 5.0915861380e-5], straddling it, so the use's own certificate decides it
+/// (`scx_check` `at_own_record`). Before, Prove and Defer left both undecided (AtAllowance),
+/// and Sample decided them by the pin's sampled edge/face gap (row `PF3509`), owing
+/// `EdgeFaceGap`; now no mode samples them.
 #[test]
-#[ignore = "PF3098: scx-check Full leaves two pcurve gaps undecided at their allowance on the fitted tube across the knots' start"]
 fn a_tube_with_a_fitted_edge_across_its_closed_splines_start_full_check_decides() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_num::cert::Proofs;
     for first in [6, 0] {
         let (text, _) = tube_with_fitted_edge_step(first);
         let imp = read_text(&text);
         let b = the_body(&imp, SolidOrSheet::Solid, &format!("first {first}"));
         sound_solid(&format!("first {first}"), &b.body);
-    }
-}
-
-/// The same tubes under `Proofs::Sample` (row `PF3509`): the pin's sampled edge/face gap
-/// decides what the certified search leaves at its allowance, each such edge listed owing
-/// `EdgeFaceGap`; the tube whose faces lie across the knots' start (first 6) is decided by the
-/// search alone and owes nothing.
-#[test]
-fn a_tube_with_a_fitted_edge_across_its_closed_splines_start_sampled_full_check_decides() {
-    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-    use scx_num::cert::{Owed, Proofs};
-    for first in [6, 0] {
-        let what = format!("first {first}");
-        let (text, _) = tube_with_fitted_edge_step(first);
-        let imp = read_text(&text);
-        let b = the_body(&imp, SolidOrSheet::Solid, &what);
-        let (doc, stop) = (Document::default(), Stop::new());
-        let settings = Settings::new().with_proofs(Proofs::Sample);
-        let mut scratch = Scratch::default();
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let r = scx_check::check(&b.body, &mut cx, Scope::Full).unwrap();
-        assert!(r.is_clean() && r.class == Class::Solid, "{what}: {r:?}");
-        let sampled = r.unchecked.iter().any(|(_, o)| *o == Owed::EdgeFaceGap);
-        assert_eq!(sampled, first == 0, "{what}: {:?}", r.unchecked);
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+            let what = format!("first {first} {proofs:?}");
+            let (doc, stop) = (Document::default(), Stop::new());
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::default();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let r = scx_check::check(&b.body, &mut cx, Scope::Full).unwrap();
+            assert!(r.is_clean() && r.class == Class::Solid, "{what}: {r:?}");
+            assert!(r.undecided.is_empty(), "{what}: {:?}", r.undecided);
+            assert!(r.unchecked.is_empty(), "{what}: {:?}", r.unchecked);
+        }
     }
 }
 

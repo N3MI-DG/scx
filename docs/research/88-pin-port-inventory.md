@@ -100120,3 +100120,64 @@ The review of area-step-4096-1 (step-review-1) found three things; all fixed her
   the others have no pin twin. The slow-downs are the corner sort (two one-sided jets a kink)
   and pieces between corners where main ran one search; `// perf:` at the site.
 - **Tests.** Six added in `one_surface.rs`; none removed.
+
+## PF3098 + PF3205 as built (12-12, gap-tie-1): a use's lift at its own proved bound is within it
+
+SolidCraft's `a_tube_with_a_fitted_edge_across_its_closed_splines_start_reads_closed` (#22462)
+and `a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_stays_on_its_piece` (#22638)
+import tubes whose wavy fitted edge has no exact pcurve on the spline wall. The import fits one
+and records each use's bound as the fit's certified lift, `Certified { PcurveOnSurface }`:
+5.091586137769697e-5 (tube, first 0) and 5.091586137675491e-5 (seam-vertex tube), past the zone.
+The full check's allowance for the use is that record, and its own search brackets the lift at
+[5.0915861334e-5, 5.0915861380e-5] (resp. [5.0915861330e-5, 5.0915861382e-5]): the true lift is
+the record to rounding, so the bracket straddles it and the verdict was `AtAllowance` on edges
+1 and 4, under Prove and Defer alike. Two certified searches of one maximum differ in their
+rounding; neither can narrow past the other's upper end.
+
+What PF3509 did before this row (main a6b7738e25): under `Proofs::Sample` the Sample arm
+(`pin_sampled`, the pin's `calc_max_edge_face_gap`) decided both uses and listed the edges owing
+`EdgeFaceGap`; under `Proofs::Defer` nothing changed (the records are `Certified`, not
+`Deferred`, so `TakeStated` does not apply, and open gaps stay `OpenGaps::Undecided`); under
+Prove both stayed undecided.
+
+Fix (scx-check `gaps::at_own_record`): a use's lift its search leaves `AtAllowance` is decided
+by the use's own certified record of that question: a `PcurveOnSurface` certificate whose bound
+is within the allowance and at or past the bracket's lower end. The search proves the lift at
+least `lower`, the certificate at most `bound`. Full and Feature still prove every record
+first; the record only breaks the tie the search leaves, never decides what the search can (a
+bracket over the allowance or wholly past the bound keeps its verdict; any other basis, claim
+or `Why` stays open). Import and Stitched already take such a record before any search
+(`certified`). No tolerance, constant or retry; the import records exactly what it did.
+
+Census (side-channel count of the new decision; removed before commit): scx-check and scx-step
+(1042 tests), scx-boolean thin-at-the-zone and sampled tests (30), difftest `t_step_replay` +
+`t_p21` (9). It fires on the two tubes only (first 0 of PF3098; PF3205's tube). The change can
+only turn an `AtAllowance` undecided into clean, so 0 clean->unclean and 0 decided->undecided
+by construction. Tests: un-ignored
+`sc_b19::rounds::a_tube_with_a_fitted_edge_across_its_closed_splines_start_full_check_decides`
+(now Prove, Defer and Sample, all decided, nothing owed) and
+`sc_b18_step::a_seam_vertex_on_a_fitted_edge_across_a_closed_spline_start_passes_the_full_check`.
+Removed on purpose: `sc_b19::rounds::a_tube_with_a_fitted_edge_across_its_closed_splines_start_sampled_full_check_decides`
+(it proved Sample decides first 0 by the pin's sample owing `EdgeFaceGap` and first 6 by search
+alone; folded into the un-ignored test, which now expects nothing owed in every mode). Changed:
+`sc_b18_step::..._passes_the_sampled_full_check` (it proved Sample owes `EdgeFaceGap` and Prove
+stays undecided; it now expects every mode decided with nothing owed). The `EdgeFaceGap` Sample
+arm keeps its coverage in scx-boolean `thin_at_the_zone` (PF3159's mouth corners, records not
+certified, unchanged).
+
+Cost (instructions:u, check op = one `scx_check::check(Full)` run minus the import-only run,
+one pinned core, best of 3; test profile, debug assertions on, both sides):
+
+| case | main | branch | pin |
+| --- | --- | --- | --- |
+| tube first 0, Prove | 1688.10M, undecided 2 | 1687.97M, clean | cannot import (no pcurve of a B-spline on a spline surface) |
+| tube first 0, Sample | 1688.12M, clean, owes 2 | 1687.97M, clean, owes 0 | as above |
+| tube first 6, Prove | 1916.01M, clean | 1915.90M, clean | as above |
+
+The pin's `solidcore_step::topology::read_solids_with` with `solidcore_ops::pcurve::pcurves` as
+its trims refuses both tubes ("not supported yet: no exact pcurve of a B-spline on a spline
+surface"); SolidCraft imports them through its own kernel's fitter, which was not measured.
+
+retries: none. slow-downs: none (one comparison on an open verdict; Sample skips its 20-foot
+sample on these uses). sampled: none added; the `EdgeFaceGap` site no longer fires on these
+two tubes. pin-shape: none. solidcore bugs: none.
