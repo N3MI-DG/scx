@@ -35,13 +35,26 @@
 //! (searched where the curves run together, as its other readers take them: `proved` is
 //! `false` whenever there is an overlap).
 //!
+//! **A circle on the turned generator** (a bent sweep's stretch rim on the end's spindle wall,
+//! PF3573): where the curve is a circle and the turned generator over the face's `v` is
+//! proved an arc of a circle ([`Curve::as_arc_within`]) whose centre, radius and plane lie
+//! within the tolerance of the curve's (each gap counted, the plane's tilt over the radius),
+//! the curve runs along the turned generator over that arc: an overlap over each copy of the
+//! arc a whole turn apart that `ce` reaches, cut to `ce`, in a half the face turns through,
+//! else its ends on the axis as touches. The meetings would leave such an overlap's proof
+//! owed; this one is closed form.
+//!
 //! **Where it is taken.** Decided up front from the definitions: a revolution with a NURBS
 //! (or conic) generator in one half-plane with positive weights and a pole, and a NURBS
 //! curve with positive weights whose control points lie in a plane through the axis to the
 //! rounding, on both sides of the axis (so it passes the axis, where the surface's net
-//! collapses to its pole and its patch search cannot decide the band). Any other pair takes
-//! the surface's net as before.
+//! collapses to its pole and its patch search cannot decide the band), or a circle in such a
+//! plane centred off the axis, placed by its NURBS form over the whole turn (PF3573: its arc
+//! on the turned generator is tangent to the surface all along, which the net cannot decide;
+//! a circle centred on the axis is `meridian`'s). Any other pair takes the surface's net as
+//! before.
 
+use core::f64::consts::TAU;
 use std::sync::Arc;
 
 use scx_curve::Curve;
@@ -50,6 +63,7 @@ use scx_curve::Meeting;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -89,8 +103,18 @@ fn positive(weights: Option<&[f64]>) -> bool {
 impl<'a> AcrossAxis<'a> {
     /// The pair when `c` and the procedural surface `q` take this route (module docs).
     pub(super) fn of(c: &'a Curve, q: &'a Procedural) -> Option<Self> {
-        let (Curve::Nurbs(n), Definition::Revolution(revolution)) = (c, q.definition()) else {
+        let Definition::Revolution(revolution) = q.definition() else {
             return None;
+        };
+        // A circle is placed by its NURBS form over the whole turn: the same points.
+        let form;
+        let n: &NurbsCurve<3> = match c {
+            Curve::Nurbs(n) => n,
+            Curve::Circle(_) => {
+                form = c.nurbs_form(Extent1d::new(0.0, TAU)?).ok()?.curve;
+                &form
+            }
+            _ => return None,
         };
         if !positive(n.weights()) || revolution.poles().is_empty() {
             return None;
@@ -125,7 +149,13 @@ impl<'a> AcrossAxis<'a> {
             return None;
         }
         let beyond = cp.iter().any(|&p| radial(p - o, a).dot(e) < -slack);
-        if !beyond {
+        let taken = match c {
+            // A circle centred on the axis is a meridian: the generator against its sphere
+            // decides it (`meridian`), a touch at a tip included.
+            Curve::Circle(k) => radial(k.frame().origin() - o, a).length() > slack,
+            _ => beyond,
+        };
+        if !taken {
             return None;
         }
         Some(Self {
@@ -172,6 +202,24 @@ impl<'a> AcrossAxis<'a> {
                 .turned_curve(&self.generator, turn)
                 .ok_or(undecided)?;
             let turned = Curve::Nurbs(Arc::new(turned));
+            let on_axis = |v: f64| radial(turned.point(v) - o, a).length() <= tol;
+            // A circle the turned generator is an arc of (a stretch's end circle at a bent
+            // sweep's side, PF3573): the overlap is that arc, proved in closed form; the
+            // meetings' overlap proof would be owed.
+            if let Some(stretches) = self.arc_of_circle(&turned, ve, ce, tol) {
+                for (t, [va, vb]) in stretches {
+                    if inside {
+                        hits.push(CurveSurfaceHit::Overlap { t });
+                        continue;
+                    }
+                    for (tt, vv) in [(t.min(), va), (t.max(), vb)] {
+                        if on_axis(vv) {
+                            hits.push(self.touch(tt, u, vv));
+                        }
+                    }
+                }
+                continue;
+            }
             let met = self
                 .curve
                 .meetings(*ce, &turned, ve, tol, budget, stop)
@@ -184,7 +232,6 @@ impl<'a> AcrossAxis<'a> {
             if met.owed.is_some() {
                 return Err(undecided);
             }
-            let on_axis = |v: f64| radial(turned.point(v) - o, a).length() <= tol;
             for meet in met.meets {
                 match meet {
                     Meeting::Overlap {
@@ -248,6 +295,61 @@ impl<'a> AcrossAxis<'a> {
             _ => false,
         });
         Ok(hits)
+    }
+
+    /// Where the curve is a circle and `turned` over `ve` is proved an arc of it, within
+    /// `tol` both ways ([`Curve::as_arc_within`], the arc's circle and the curve's apart by
+    /// their centres, radii and planes' tilt over the radius, all counted in `tol`): the
+    /// stretches of `ce` over that arc, each with the generator's `v` at its two ends (the
+    /// arc's start is the generator at `ve.min()`). `None` where it is not so proved; the
+    /// meetings then decide the pair.
+    fn arc_of_circle(
+        &self,
+        turned: &Curve,
+        ve: Extent1d,
+        ce: &Extent1d,
+        tol: f64,
+    ) -> Option<Vec<(Extent1d, [f64; 2])>> {
+        let Curve::Circle(k) = self.curve else {
+            return None;
+        };
+        let (arc, range, within) = turned.as_arc_within(ve, tol)?;
+        let (f, g) = (k.frame(), arc.frame());
+        let (r, rg) = (k.radius().mm(), arc.radius().mm());
+        let tilt = f.z().as_vec().cross(g.z().as_vec()).length();
+        let apart = within + (f.origin() - g.origin()).length() + (r - rg).abs() + r * tilt;
+        if apart.is_nan() || apart > tol {
+            return None;
+        }
+        // the curve's parameter at the arc's start, and the way the arc runs in it
+        let sign = k.sense().sign();
+        let d = g.origin() + g.x().as_vec() * rg - f.origin();
+        let t0 = sign * fmath::atan2(d.dot(f.y().as_vec()), d.dot(f.x().as_vec()));
+        let way = if f.z().as_vec().dot(g.z().as_vec()) > 0.0 {
+            sign
+        } else {
+            -sign
+        };
+        let t1 = t0 + way * range.length();
+        let (lo, hi, v_lo, v_hi) = if t0 <= t1 {
+            (t0, t1, ve.min(), ve.max())
+        } else {
+            (t1, t0, ve.max(), ve.min())
+        };
+        // the arc's copies a whole turn apart that `ce` reaches, each cut to `ce`; a cut end
+        // inside the arc has the generator's `v` there by the arc's length
+        let v_at = |t: f64| v_lo + (v_hi - v_lo) * (t - lo) / (hi - lo);
+        let mut out = Vec::new();
+        let first = ((ce.min() - hi) / TAU).floor() as i64;
+        let last = ((ce.max() - lo) / TAU).ceil() as i64;
+        for n in first..=last {
+            let shift = TAU * n as f64;
+            let (a, b) = ((lo + shift).max(ce.min()), (hi + shift).min(ce.max()));
+            if let Some(t) = Extent1d::new(a, b).filter(|t| t.length() > 0.0) {
+                out.push((t, [v_at(a - shift), v_at(b - shift)]));
+            }
+        }
+        Some(out)
     }
 
     /// A touch at the pole: the curve's `t`, the face's `(u, v)`.
