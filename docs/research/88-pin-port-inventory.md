@@ -100453,3 +100453,15 @@ solidcore bugs: none.
   top (z 10..41) and through the bottom (z -1..30): pin refused / refused / refused.
 - **Tests.** `sc_b21_delete::a_pocket_floor_on_a_shaft_is_refused_not_its_strip_dropped`
   (the seven pockets above). None removed.
+- **Costs** (instructions:u, op alone, release, one pinned core, best of 3; main 8935fdc397 ->
+  branch; pin ba1011fe0d release probe): pocket floor x = -3 built wrong 1.42M -> refused
+  0.071M (pin refuses at 1856M); flat at x = 8 (self fuse, built) 809.7K -> 823.7K (+14.0K,
+  +1.7%; pin 27.2M); flat at x = -3 past the axis 845.3K -> 858.1K (+12.9K, +1.5%; pin 27.8M).
+  The slow-down is the face query on each self fuse's two new edges (`// perf:` at the site).
+- **retries:** none. The one fallback: a face query that cannot answer counts as on the face
+  (the fuse is not taken, so the gap refuses); not taken in any case run. **sampled:** none.
+  **pin-shape:** none. **solidcore bugs:** none.
+- **Suggested rows.** (1) Full check: an edge used twice in one face's loop must have pcurves
+  a whole period apart (a seam); identical pcurves are a slit, and a face held as two regions
+  joined along one is not a face. (2) Post-parity: delete of a pocket floor on a shaft that
+  removes the end walls too and builds the round shaft (the truth; the pin refuses).
