@@ -3550,7 +3550,7 @@ fn assert_removed_as_warned(made: &scx_make::Made<SweepFaces>, what: &str) {
         .faces
         .warnings
         .iter()
-        .partition(|w| matches!(w.kind, scx_brep::op::WarningKind::Sampled { .. }));
+        .partition(|w| matches!(w.kind, WarningKind::Sampled { .. }));
     assert_eq!(owed, sampled.iter().collect::<Vec<_>>(), "{what}");
     assert_eq!(
         removed.len(),
