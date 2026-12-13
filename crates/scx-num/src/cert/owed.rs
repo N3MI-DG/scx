@@ -128,4 +128,6 @@ owed_kinds! {
     MarchCert = 194, "march_cert", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::trace_curve", decision;
     EdgeFaceGap = 195, "edge_face_gap", "solidcore::topology::edgeuse::p1::calc_max_edge_face_gap", pending;
     VolumeSign = 196, "volume_sign", "solidcore::topology::brep::p9::find_infinite_region", decision;
+    SurfaceFoot = 197, "surface_foot", "solidcore::surface::surface::p4::Surface::global_point_solve", decision;
+    CoincidenceCheck = 198, "coincidence_check", "solidcore::surface::surface::p6::Surface::simple_coincidence_checker", decision;
 }

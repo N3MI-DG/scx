@@ -69,7 +69,7 @@ use scx_brep::{Brep, Draft, EdgeShape, Entity, FaceId, Operand, Origin};
 use scx_curve::circle_gap::{conic_terms, distance_range, same_circle};
 use scx_curve::{Curve, Curve2, Meeting};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Owed, Recorded};
+use scx_num::cert::{Owed, Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -228,8 +228,15 @@ pub fn split_faces(
         if pairs.is_empty() {
             continue;
         }
-        let mut found =
-            interfere_pairs(ops, pairs, &Given::NONE, &mut budget, cx.stop).map_err(at)?;
+        let mut found = interfere_pairs(
+            ops,
+            pairs,
+            &Given::NONE,
+            &mut crate::contact::Sampling::new(Proofs::Prove),
+            &mut budget,
+            cx.stop,
+        )
+        .map_err(at)?;
         let ff = face_face(ops, &mut found, &mut budget, cx.stop).map_err(at)?;
         let mut mapped: BTreeMap<usize, usize> = BTreeMap::new();
         for s in ff.sections {

@@ -31,9 +31,10 @@ use std::collections::BTreeMap;
 use scx_brep::op::{Cx, Done, MergeFaces, Outcome, Report};
 use scx_brep::{Brep, Changes, CrossProof, Draft, Operand, RegionId};
 
-use crate::boolean::{Meet, NoItems, meet, same_document};
+use crate::boolean::{Meet, NoItems, meet_sampling, same_document};
 use crate::build::{Built, build};
 use crate::cells::{Faces, Labels, Membership, Rule};
+use crate::contact::{Sampling, note_taken};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::geom::Operands;
 use crate::given::Incidences;
@@ -89,6 +90,9 @@ struct Fold<'a> {
     work: u64,
     /// The selection's solid cells the last stages were asked with ([`merge_for`]).
     asked: Option<crate::mouth::Pinch>,
+    /// The marks of stage 2's sampled decisions in the steps before the last (row PF3627),
+    /// recorded on each selection with the last step's.
+    sampled: Vec<crate::contact::Taken>,
 }
 
 /// The cells of a merge as a body: every cell in an operand a region of its own, the faces
@@ -203,6 +207,7 @@ pub(crate) fn merge_for<'a>(
     };
     let mut left = held(0)?;
     let mut cells: Option<BTreeMap<RegionId, Membership>> = None;
+    let mut sampled = Vec::new();
     let mut fold: Option<Changes> = None;
     for (i, &b) in middle.iter().enumerate() {
         let k = number(i + 1);
@@ -212,16 +217,22 @@ pub(crate) fn merge_for<'a>(
             tool: Membership::of(i + 1).ok_or_else(build_defect)?,
         };
         let at = |e: BooleanError| e.at_step(k);
-        let (met, _) = meet(
+        let mut sampling = Sampling::new(cx.settings.proofs);
+        let (met, _) = meet_sampling(
             ops,
             &Incidences::NONE,
             None,
             doc,
             cx.settings.proofs,
+            &mut sampling,
             &mut budget,
             cx.stop,
         )
-        .map_err(at)?;
+        .map_err(|e| {
+            let e = sampling.refused(cx, at(e));
+            note_taken(cx, &sampled, e)
+        })?;
+        sampled.extend(met.sampled.iter().cloned());
         let Built {
             body,
             changes,
@@ -240,7 +251,7 @@ pub(crate) fn merge_for<'a>(
             &mut budget,
             cx.stop,
         )
-        .map_err(at)?;
+        .map_err(|e| note_taken(cx, &sampled, at(e)))?;
         fold = Some(compose(fold, changes, &body, k));
         cells = Some(made.ok_or_else(build_defect)?);
         left = Held::Made(body);
@@ -251,16 +262,22 @@ pub(crate) fn merge_for<'a>(
         b: tool.get(),
     };
     let asked = pinch.filter(|_| cells.is_none());
-    let (met, _) = meet(
+    let mut sampling = Sampling::new(cx.settings.proofs);
+    let (met, _) = meet_sampling(
         ops,
         &Incidences::NONE,
         asked,
         doc,
         cx.settings.proofs,
+        &mut sampling,
         &mut budget,
         cx.stop,
     )
-    .map_err(|e| if count > 2 { e.at_step(last) } else { e })?;
+    .map_err(|e| {
+        let e = if count > 2 { e.at_step(last) } else { e };
+        let e = sampling.refused(cx, e);
+        note_taken(cx, &sampled, e)
+    })?;
     Ok(Merged {
         wires,
         meet: met,
@@ -274,6 +291,7 @@ pub(crate) fn merge_for<'a>(
             count,
             work: budget.used(),
             asked,
+            sampled,
         },
     })
 }
@@ -432,6 +450,22 @@ impl Fold<'_> {
         across: MergeFaces,
         cx: &mut Cx<'_>,
     ) -> Result<Selected, BooleanError> {
+        // stage 2's decisions, noted at body level where the selection refuses (row PF3627)
+        let taken: Vec<_> = self.sampled.iter().chain(&meet.sampled).cloned().collect();
+        self.selected(meet, rule, cells, prove, across, cx)
+            .map_err(|e| note_taken(cx, &taken, e))
+    }
+
+    /// [`Fold::built`] before a refusal's notes.
+    fn selected(
+        &self,
+        meet: Meet,
+        rule: &Rule<'_>,
+        cells: bool,
+        prove: Option<[bool; 2]>,
+        across: MergeFaces,
+        cx: &mut Cx<'_>,
+    ) -> Result<Selected, BooleanError> {
         let mut budget = cx.budget();
         budget.charge(self.work)?;
         let ops = Operands {
@@ -455,16 +489,20 @@ impl Fold<'_> {
                     && self.asked != Some(pinch)
                     && crate::mouth::pinches(ops, &meet.ff, pinch, &mut budget, cx.stop)? =>
             {
-                crate::boolean::meet(
+                let mut sampling = Sampling::new(cx.settings.proofs);
+                let (mut again, _) = meet_sampling(
                     ops,
                     &Incidences::NONE,
                     Some(pinch),
                     *cx.doc,
                     cx.settings.proofs,
+                    &mut sampling,
                     &mut budget,
                     cx.stop,
-                )?
-                .0
+                )
+                .map_err(|e| sampling.refused(cx, e))?;
+                again.sampled.extend(meet.sampled.iter().cloned());
+                again
             }
             _ => meet,
         };
@@ -497,15 +535,21 @@ impl Fold<'_> {
                     &built.origins,
                     &meet.ff,
                     &meet.asked,
+                    &meet.sampled,
                     inherit,
                 )
             });
         let changes = compose(self.changes.clone(), built.changes, &built.body, self.last);
+        let (mut body, mut warnings) = (built.body, built.warnings);
+        let taken: Vec<_> = (self.sampled.iter().map(|t| (t, false)))
+            .chain(meet.sampled.iter().map(|t| (t, true)))
+            .collect();
+        crate::boolean::record_sampled(&mut body, &mut warnings, &taken, &built.origins, cx);
         Ok((
             Done::new(
-                built.body,
+                body,
                 changes,
-                Report::new(built.warnings, Vec::new(), built.raised, budget.used()),
+                Report::new(warnings, Vec::new(), built.raised, budget.used()),
             ),
             built.cells,
             proof,

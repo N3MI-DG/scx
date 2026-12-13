@@ -441,8 +441,11 @@ impl Brep {
     /// Records that `at` owes the proof `note` names ([`crate::op::settle`]): `note` is
     /// [`Basis::Sampled`] for a retry, [`Basis::Deferred`] for a proof skipped under
     /// `Proofs::Defer` or [`Basis::Decided`] for a sampled decision under `Proofs::Sample`. A
-    /// decision is placed on `at` (a face's: its first edge) whatever it owes, the join raising
-    /// the record to Decided (research 105 §3.4). An edge or vertex takes it joined to its record ([`Basis::join`]), its
+    /// decision is placed on `at` whatever it owes (research 105 §3.4): nothing more where an
+    /// edge of `at` records a decision of its kind already; else a face's goes on the first
+    /// edge of its loops that owes no proof, so a debt already recorded there keeps its name
+    /// (row PF3627), and only where every one owes one on its first edge, the join raising the
+    /// record to Decided. An edge or vertex takes it joined to its record ([`Basis::join`]), its
     /// accuracy kept, where it owes no proof of that sort yet; a face, on the first edge of its
     /// loops that owes none. Where `at` is gone, a region, a shell, a face with no edge or
     /// `None`, the note is the whole body's: it goes on the body's first edge that owes none
@@ -496,17 +499,45 @@ impl Brep {
         if let Basis::Deferred { .. } = note {
             return self.owe_deferred(&edges, note);
         }
-        // one owed proof per entity: an edge already owing one keeps it
-        let edge = edges
-            .iter()
-            .copied()
-            .find(|&e| {
+        // one owed proof per entity: an edge already owing one keeps it; a decision, which
+        // goes on whatever it owes, takes an edge owing none first, so no debt loses its name
+        let owes_none = |e: EdgeId| {
+            self.t
+                .edges
+                .get(e)
+                .is_some_and(|g| g.accuracy.as_ref().is_none_or(|r| r.basis.owes().is_none()))
+        };
+        // a decision of a kind one of them records already is recorded: the check asks those
+        // faces again whatever the number of decisions taken on them
+        if let Basis::Decided { owed } = note
+            && edges.iter().any(|&e| {
+                self.t
+                    .edges
+                    .get(e)
+                    .and_then(|g| g.accuracy.as_ref())
+                    .is_some_and(|r| r.basis.decided() == Some(owed))
+            })
+        {
+            return true;
+        }
+        let edge = match note {
+            Basis::Decided { .. } => edges.iter().copied().find(|&e| owes_none(e)),
+            Basis::Measured
+            | Basis::Certified(_)
+            | Basis::Unproven(_)
+            | Basis::Stated
+            | Basis::Sampled { .. }
+            | Basis::Deferred { .. } => None,
+        }
+        .or_else(|| {
+            edges.iter().copied().find(|&e| {
                 self.t
                     .edges
                     .get(e)
                     .is_some_and(|g| free(g.accuracy.as_ref()))
             })
-            .unwrap_or(first);
+        })
+        .unwrap_or(first);
         if let Some(e) = self.t.edges.get_mut(edge)
             && free(e.accuracy.as_ref())
         {

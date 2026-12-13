@@ -31,6 +31,7 @@ use std::sync::Arc;
 
 use scx_curve::{Chart, ChartKind};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Licence, Unproved};
 use scx_num::domain::UvDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -617,6 +618,35 @@ impl Surface {
             n => nurbs_invert::invert(n, p, near, domain, budget, stop),
             q => q.invert(p, near, domain, budget, stop)
         )
+    }
+
+    /// [`Self::invert`] in a decision site's sampled arm (research 105; the licence is the
+    /// arm's): on a NURBS surface the pin's global point solve, seeds and Newton with no
+    /// region bounded (`nurbs_invert::sampled_invert`, `tol` the caller's tolerance, as the
+    /// pin's solve takes it), so the foot may be a local nearest only; every other kind's
+    /// foot is [`Self::invert`]'s, its closed form or certified search.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::invert`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn invert_sampled(
+        &self,
+        licence: &Licence<'_>,
+        p: Point3,
+        near: Option<Point2>,
+        domain: Option<&Extent2d>,
+        tol: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Unproved<Inversion<Point2>>, SurfaceError> {
+        let inv = match self {
+            Self::Nurbs(n) => {
+                nurbs_invert::sampled_invert(licence, n, p, near, domain, tol, budget, stop)?
+            }
+            _ => self.invert(p, near, domain, budget, stop)?,
+        };
+        Ok(licence.unproved(inv))
     }
 
     /// Enclosures of the foot's `u` and `v` that [`Self::invert`] gives for every point

@@ -17,11 +17,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
 use scx_curve::circle_gap::one_circle;
 use scx_curve::{Curve, Line, PairEquations, PropertyError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Decision, DecisionSite, Mark, MarkSampled, Owed, Proofs, Site};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -43,6 +44,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, false_fact, of_edge_face};
 use crate::reading::Readings;
+use crate::sampled;
 
 /// `b` within `s`'s domain where an end of it is bounded; a periodic or unbounded direction
 /// as it is (`grown_by` grows a repeating one to one period at most). `None` where nothing
@@ -263,6 +265,119 @@ pub(crate) struct Found {
     /// The crossings of an edge with a face read as the touch of an end vertex of the edge
     /// and left out of `contacts` ([`crate::points::face_touch_of_vertex`], PF3279).
     pub(crate) touches: Vec<crate::points::VertexTouch>,
+}
+
+/// A stage-2 decision whose sampled arm ran (row PF3627), with the faces a later check asks
+/// again to prove or refute it: the face of one operand the vertex's foot or the edge's
+/// coincidence was read on, and the faces of the other about that vertex or along that edge.
+/// The answer taken is the result's topology: whether the vertex or edge lies on the face's
+/// pieces (a contact, imprinted) or not.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Taken {
+    pub(crate) mark: Mark,
+    pub(crate) faces: Vec<(Side, FaceId)>,
+}
+
+/// Stage 2's decision sites (row PF3627): the mode, the marks of the sampled arms that ran,
+/// one per site, and the sites whose sampled arm refused. The stage has no `Cx`, so the
+/// operation that holds one makes this, lends it to the stage, and records what it holds:
+/// on its result where it builds one ([`crate::boolean::record_sampled`]), at body level in
+/// its context where a stage refuses ([`Sampling::refused`]), so a caller that catches the
+/// refusal and builds on still owes the decisions. Under [`Proofs::Sample`] a vertex's foot
+/// on a NURBS face ([`DecisionSite::SurfaceFoot`], [`vf`]) and the coincidence check of an
+/// edge against one ([`DecisionSite::CoincidenceCheck`], [`ef`]) take the pin's seeds and
+/// Newton; under Prove and Defer the certified search.
+#[derive(Debug)]
+pub(crate) struct Sampling {
+    proofs: Proofs,
+    taken: Vec<Taken>,
+    refused: Vec<Site>,
+}
+
+impl Sampling {
+    pub(crate) const fn new(proofs: Proofs) -> Self {
+        Self {
+            proofs,
+            taken: Vec::new(),
+            refused: Vec::new(),
+        }
+    }
+
+    /// The answer of a decision `d` of this stage's mode: where its sampled arm ran, the
+    /// decision is kept with the faces `at` names ([`Taken`]); where it refused, its site is
+    /// kept and the inner refusal goes on.
+    fn keep<T>(
+        &mut self,
+        d: Result<Decision<T>, Refusal>,
+        at: impl FnOnce() -> Vec<(Side, FaceId)>,
+    ) -> Result<T, BooleanError> {
+        let d = d.map_err(|r| {
+            self.refused.extend(r.site);
+            r.inner
+        })?;
+        Ok(d.settle_with(|mark| {
+            self.taken.push(Taken { mark, faces: at() });
+        }))
+    }
+
+    /// The decisions taken so far, for the operation to record on its result.
+    pub(crate) fn take(&mut self) -> Vec<Taken> {
+        core::mem::take(&mut self.taken)
+    }
+
+    /// `e`, a refusal of a stage this lent itself to, after every decision taken and every
+    /// sampled refusal is noted at body level in `cx` ([`Cx::settle_mark`], [`Cx::settle_err`]):
+    /// nothing is built to carry them, but a caller that catches `e` and builds on records
+    /// them on its own result.
+    pub(crate) fn refused(&mut self, cx: &mut Cx<'_>, e: BooleanError) -> BooleanError {
+        let mut e = e;
+        for site in core::mem::take(&mut self.refused) {
+            e = cx.settle_err(Refusal::sampled(site, Refusal::of(e))).inner;
+        }
+        note_taken(cx, &self.take(), e)
+    }
+}
+
+/// `e`, a refusal of a stage after stage 2, after the decisions `taken` there are noted at
+/// body level in `cx` ([`Sampling::refused`]).
+pub(crate) fn note_taken(cx: &mut Cx<'_>, taken: &[Taken], e: BooleanError) -> BooleanError {
+    for t in taken {
+        cx.settle_mark(t.mark, None);
+    }
+    e
+}
+
+/// A stage-2 arm's refusal: the inner refusal, and the site whose sampled arm it came from,
+/// if one (R3: a Cx-less decision site's refusal is wrapped, so no catch in the stage takes
+/// it for a Prove refusal). Both sites' sampled arms refuse only as their Prove arms do (the
+/// budget, the stop, a surface's defect); [`Sampling::keep`] keeps the site for the operation
+/// to note.
+pub(crate) struct Refusal {
+    inner: BooleanError,
+    site: Option<Site>,
+}
+
+impl Refusal {
+    /// A Prove arm's (or a gate's) refusal.
+    pub(crate) const fn of(inner: BooleanError) -> Self {
+        Self { inner, site: None }
+    }
+}
+
+impl MarkSampled for Refusal {
+    fn sampled(site: Site, inner: Self) -> Self {
+        Self {
+            inner: inner.inner,
+            site: Some(site),
+        }
+    }
+
+    fn unmark(self) -> Result<(Site, Self), Self> {
+        match self.site {
+            Some(site) => Ok((site, Self::of(self.inner))),
+            None => Err(self),
+        }
+    }
 }
 
 /// A test to run. `side` is the side of the first entity named; the second is of the other.
@@ -721,6 +836,7 @@ pub(crate) fn interferences(
     ops: Operands<'_>,
     pairs: &[(FaceId, FaceId)],
     given: &Given,
+    sampling: &mut Sampling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, BooleanError> {
@@ -736,11 +852,21 @@ pub(crate) fn interferences(
                 Candidate::Vf(s, v, f) => {
                     found
                         .contacts
-                        .extend(vf(ops, &touched, s, v, f, budget, stop)?);
+                        .extend(vf(ops, &touched, s, v, f, sampling, budget, stop)?);
                 }
                 Candidate::Ef(s, e, f) => {
-                    let (contacts, spans) =
-                        ef(ops, &touched, given, &mut readings, s, e, f, budget, stop)?;
+                    let (contacts, spans) = ef(
+                        ops,
+                        &touched,
+                        given,
+                        &mut readings,
+                        sampling,
+                        s,
+                        e,
+                        f,
+                        budget,
+                        stop,
+                    )?;
                     found.contacts.extend(contacts);
                     found.spans.extend(spans);
                 }
@@ -1234,6 +1360,7 @@ pub(crate) fn wire_cuts(
             &touched,
             &Given::NONE,
             &mut readings,
+            &mut Sampling::new(Proofs::Prove),
             side,
             e,
             f,
@@ -1562,13 +1689,16 @@ fn ve(
 
 /// A vertex of `side` against a face of the other: the face's foot, inside the face. A
 /// foot `Near` the boundary is left to the vertex-vertex and vertex-edge tests, which
-/// must then find a boundary entity within coincidence.
+/// must then find a boundary entity within coincidence. On a NURBS face the foot is the
+/// decision site [`DecisionSite::SurfaceFoot`] ([`Sampling`]).
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn vf(
     ops: Operands<'_>,
     touched: &Touched,
     side: Side,
     v: VertexId,
     f: FaceId,
+    sampling: &mut Sampling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Contact>, BooleanError> {
@@ -1601,7 +1731,30 @@ fn vf(
     if !parts.at.is_some_and(|b| b.contains_point(p, slack)) {
         return Ok(None);
     }
-    let foot = face_foot(fc, side.other(), p, budget, stop)?;
+    let about = || {
+        let mut at = vec![(side.other(), f)];
+        at.extend(
+            vx.edges()
+                .flat_map(scx_brep::Edge::fins)
+                .map(|fin| (side, fin.face)),
+        );
+        at.sort();
+        at.dedup();
+        at
+    };
+    // A route chosen up front, never a retry: every kind but NURBS answers by its closed
+    // form or the certified search alike.
+    let nurbs = matches!(fc.surface(), Surface::Nurbs(_));
+    // The fork's state is its own, made for the call (vet V2): the budget and stop lent.
+    let foot = sampling.proofs.fork_decision_when(
+        DecisionSite::SurfaceFoot,
+        &mut (&mut *budget, stop),
+        (),
+        |_, ()| Ok(nurbs),
+        |run, ()| face_foot(fc, side.other(), p, run.0, run.1).map_err(Refusal::of),
+        |run, l, ()| sampled::face_foot(l, fc, side.other(), p, reach, run.0, run.1),
+    );
+    let foot = sampling.keep(foot, about)?;
     // PF605 step 1: a vertex at the end of a straight run along the face's plane reads the
     // run's verdict, within the rounding of copies.
     if foot.distance > reach
@@ -2093,6 +2246,7 @@ fn ef(
     touched: &Touched,
     given: &Given,
     readings: &mut Readings,
+    sampling: &mut Sampling,
     side: Side,
     e: EdgeId,
     f: FaceId,
@@ -2153,13 +2307,34 @@ fn ef(
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
     let own = || own_edge(ops.of(fside), parts, curve, interval, reach);
-    let read = |uv_box: &Extent2d,
-                budget: &mut Budget|
+    // The coincidence check on a NURBS surface is the decision site
+    // `DecisionSite::CoincidenceCheck` ([`Sampling`]); a line takes no check (the pin answers
+    // it by its line intersector), so no sampled arm. A NURBS curve that is straight, and a
+    // curve decided before the check is reached, is still marked: over-marking is safe.
+    let nurbs = matches!(&*surface, Surface::Nurbs(_)) && !matches!(curve, Curve::Line(_));
+    let mut read = |uv_box: &Extent2d,
+                    budget: &mut Budget|
      -> Result<(Vec<CurveSurfaceHit>, bool), BooleanError> {
         Ok(match given.edge(side, e, f) {
             None if let Some(t) = own() => (vec![CurveSurfaceHit::Overlap { t }], false),
-            None => intersect_curve_ranged(curve, interval, &surface, uv_box, res, budget, stop)
-                .map_err(on_surface)?,
+            None => {
+                let d = sampling.proofs.fork_decision_when(
+                    DecisionSite::CoincidenceCheck,
+                    &mut (&mut *budget, stop),
+                    (curve, interval, &*surface, uv_box),
+                    |_, _| Ok(nurbs),
+                    |run, (c, ce, s, se)| {
+                        intersect_curve_ranged(c, ce, s, se, res, run.0, run.1)
+                            .map_err(|x| Refusal::of(on_surface(x)))
+                    },
+                    |run, l, at| sampled::coincidence(l, at, res, run.0, run.1, on_surface),
+                );
+                sampling.keep(d, || {
+                    let mut at = vec![(fside, f)];
+                    at.extend(ed.fins().map(|fin| (side, fin.face)));
+                    at
+                })?
+            }
             Some(lies) => {
                 let hits =
                     match curve_on_surface(curve, interval, &surface, uv_box, res, budget, stop)

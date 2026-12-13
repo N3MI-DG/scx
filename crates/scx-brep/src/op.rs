@@ -222,6 +222,13 @@ impl<'a> Cx<'a> {
         d.settle_with(|m| self.scratch.place_mark(m, at))
     }
 
+    /// The mark of a decision a Cx-less layer settled itself ([`Decision::settle_with`]),
+    /// kept until its operation records the result: placed on `at` as [`Cx::settle`] places
+    /// it (at body level for `None`). A mark is made only by a fork whose sampled arm ran.
+    pub fn settle_mark(&mut self, m: Mark, at: Option<Entity>) {
+        self.scratch.place_mark(m, at);
+    }
+
     /// The decision's value where its entity is made only after the value is used (an edge
     /// built from a sampled branch): the mark stays (or is written) at body level, and
     /// [`Cx::place`] moves it onto each entity made. A pending never placed stays on the body
