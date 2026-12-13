@@ -106203,6 +106203,53 @@ and left unblessed (the count files are Prove's): `cov-junction-boss-tilt-20-roo
 Tests: `slant_rim::a_round_is_traced_by_samples_under_sample_only` (the site's twin): under
 Prove and Defer nothing is decided, under Sample the round's edges owe `SampledTrace`; each
 body has the Prove body's faces and counts, passes the import check, areas within tolerance.
+## PF3791 as built (12-13, mesh-perf-2): polynomial edge enclosures read their Bernstein hulls
+
+Profile of the display mesh over the 71 bodies (method of "PF3519 as built"): Defer spent
+23.1G, 20.7G of it on three G2 cases (3604 swept cut 8.7G, 015/019 corner patches 5.1G each),
+and there almost all in `edge::spans` -> `grow` -> `enclose` (104 809 enclosures on 3604,
+84 228 on 015). A polynomial piece's centred `|C''|` enclosure carries a width that shrinks only
+with the square of the piece, so `grow`'s gain test kept halving straight or nearly straight
+cubic and quintic spans to `MAX_DEPTH` (8191 enclosures for one quintic span) for one segment.
+
+- `scx_nurbs::piece_bounds::BezierPiece` (new): a polynomial piece's Bernstein coefficients,
+  enclosed, from the blossoms `NurbsCurve::piece_bounds` already reads; `split_at` gives the
+  halves by de Casteljau's algorithm at the enclosed `t` (a few interval sums, no blossom);
+  `bounds` gives `|C'|` and `|C''|` off their hulls (no turn rate: the centred one stays).
+- `scx_tess::edge::grow` carries each polynomial piece's coefficients and meets every bound with
+  them (`hulled`: each the less of the centred and the hull's). Rational pieces are unchanged
+  (their enclosure already reads `piece_bounds`). Below degree 3 no hull is read: `C''` is
+  constant on a span and its centred enclosure is its value.
+- Every bound is still an enclosure (interval arithmetic throughout): no proof is weakened,
+  no tolerance raised, no retry added, no new constant.
+- Cost, display mesh, 71 bodies, instructions:u op-only (run minus a load run in the same
+  mode), release, one host: Defer 23.137G -> 5.483G, Prove 42.019G -> 24.880G, Sample
+  2.827G -> 2.826G; the pin 4.081G. 3604: Defer 8.725G -> 1.312G, Prove 16.723G -> 9.806G
+  (pin 0.041G); 015: 5.103G -> 0.111G / 8.701G -> 3.712G (pin 0.039G); 019: 5.099G ->
+  0.115G / 8.659G -> 3.677G (pin 0.034G). Slower: 4542 (fluted wall, 144 cubic edges whose
+  centred bounds already stopped the halving) 0.452G -> 0.556G Defer, 0.371G -> 0.476G Prove
+  (pin 0.281G), the hulls' own cost with the same mesh (`// perf:` at the site); 021
+  0.014G -> 0.017G (pin 0.016G).
+- Oracle (`pinched_violations`) totals: Prove 2398 -> 2394, Defer 476 and Sample 524 unchanged;
+  unmeshed faces unchanged (Prove 1). Meshes differ on four bodies only, each with fewer
+  triangles (tighter bounds, fewer edge samples): 3604, 021, 008 part-vents, 004 housing.
+- What Defer still spends (5.48G): 4431 tapered text 1.82G (edge enclosures of 468 quadratic
+  and 793 linear edges about half of the op, the rest faces), 3604 1.31G (face refinement on
+  sampled grids 54% of the run, edge enclosures 35%), 4542 0.56G, then no body above 0.25G.
+- Not cut here (rows in the hand-back): 3604 under Sample (0.79G, the pin 0.041G) and the
+  face half of its Defer: face 8's sampled lattice lies at one uv scale per face, so in a
+  0.2 mm wide flat band of the swept face its 1.5 mm columns bend in the plane more than the
+  band's rows are apart, the triangles map flipped (folds, not sag), and the fold cuts drive 7
+  outer rounds that re-mesh every face and up to 23 centroid rounds on face 8 (130 323 surface
+  reads, 93 000 of them on face 8; 2442 triangles where the pin has 500, face 8 1878 against
+  130). The pin's lattice lines follow each direction's own sag and length
+  (`mesher::uv::divide`, the 3D distance to the chord, in-plane bend included).
+- Tests: `scx-nurbs` `piece_bounds::tests::a_bezier_pieces_halves_hold_their_values`;
+  `scx-tess` `edge::tests::a_straight_quintic_is_bounded_by_its_hull_not_halved_to_the_depth`.
+  No test removed.
+
+retries: none. slow-downs: 4542 and 021 as above (`// perf:` at `spans`). sampled: none (no
+sampled site added or changed). pin-shape: none. solidcore bugs: none.
 
 ## step-import-3 slice 1 as built (12-13): PF3207, PF3208, PF3209, PF3210, PF3779 (SolidCraft B20 STEP import)
 

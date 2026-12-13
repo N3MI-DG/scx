@@ -43,6 +43,94 @@ pub struct PieceBounds {
     pub turn_rate: f64,
 }
 
+/// A polynomial curve's piece of one knot span as the Bernstein coefficients of `C - o`
+/// (`o` the span's first control point), each enclosed ([`NurbsCurve::bezier_piece`]). Its
+/// parts are read off them by de Casteljau's algorithm ([`BezierPiece::split_at`]), with no
+/// blossom of the curve's own, and its speed and bend off their hulls
+/// ([`BezierPiece::bounds`], PF3791).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BezierPiece {
+    lo: f64,
+    hi: f64,
+    c: [Vec<Ivl>; 3],
+}
+
+impl BezierPiece {
+    /// The piece's parameters, `lo < hi`.
+    #[must_use]
+    pub const fn range(&self) -> (f64, f64) {
+        (self.lo, self.hi)
+    }
+
+    /// The piece's parts `[lo, mid]` and `[mid, hi]`: de Casteljau's algorithm at
+    /// `t = (mid - lo) / (hi - lo)`, `t` enclosed, so each part's coefficients enclose its own.
+    /// `None` where `mid` is not strictly inside.
+    #[must_use]
+    pub fn split_at(&self, mid: f64) -> Option<(Self, Self)> {
+        if !(self.lo < mid && mid < self.hi) {
+            return None;
+        }
+        let t = (Ivl::from(mid) - Ivl::from(self.lo)) / (Ivl::from(self.hi) - Ivl::from(self.lo));
+        let s = Ivl::from(1.0) - t;
+        let mut left: [Vec<Ivl>; 3] = Default::default();
+        let mut right: [Vec<Ivl>; 3] = Default::default();
+        for ((c, l), r) in self.c.iter().zip(&mut left).zip(&mut right) {
+            let mut d = c.clone();
+            l.push(*d.first()?);
+            r.push(*d.last()?);
+            for level in 1..d.len() {
+                let n = d.len() - level;
+                for i in 0..n {
+                    let next = *d.get(i + 1)?;
+                    let cur = d.get_mut(i)?;
+                    *cur = s * *cur + t * next;
+                }
+                l.push(*d.first()?);
+                r.push(*d.get(n - 1)?);
+            }
+            r.reverse();
+        }
+        Some((
+            Self {
+                lo: self.lo,
+                hi: mid,
+                c: left,
+            },
+            Self {
+                lo: mid,
+                hi: self.hi,
+                c: right,
+            },
+        ))
+    }
+
+    /// [`PieceBounds`] of the piece with no turn rate (`turn_rate` infinite): its speed and
+    /// bend off the hulls of `C'` and `C''`, as [`NurbsCurve::piece_bounds`] reads them with
+    /// no weight. The turn rate's cross products, which cost more than the rest, are left to
+    /// a caller that bounds it otherwise. `None` where the arithmetic does not stay finite.
+    #[must_use]
+    pub fn bounds(&self) -> Option<PieceBounds> {
+        let a1 = self.c.clone().map(|c| derivative(&c));
+        let a2 = a1.clone().map(|c| derivative(&c));
+        let (a1, a2) = (a1.map(|c| scaled(&c)), a2.map(|c| scaled(&c)));
+        let (n1_most, n1_least, n2_most) = (most(&a1)?, least(&a1)?, most(&a2)?);
+        // d/du = s d/dt.
+        let s = Ivl::from(1.0) / (Ivl::from(self.hi) - Ivl::from(self.lo));
+        let speed_hi = (s * Ivl::from(n1_most)).hi;
+        let speed_lo = if n1_least > 0.0 {
+            (s * Ivl::from(n1_least)).lo.max(0.0)
+        } else {
+            0.0
+        };
+        let bend = (s * s * Ivl::from(n2_most)).hi;
+        (speed_hi.is_finite() && bend.is_finite()).then_some(PieceBounds {
+            speed: Ivl::new(speed_lo, speed_hi),
+            bend,
+            turn_rate: f64::INFINITY,
+        })
+    }
+}
+
 /// A polynomial on `[0, 1]` in the Bernstein basis of degree `n = len - 1`, its coefficients
 /// `c_k` held scaled, `C(n, k) c_k`, as interval enclosures: in that form a product is the
 /// coefficients' convolution, with no binomial divided.
@@ -115,6 +203,21 @@ impl NurbsCurve<3> {
             speed: Ivl::new(speed_lo, speed_hi),
             bend,
             turn_rate,
+        })
+    }
+
+    /// [`BezierPiece`] of a polynomial curve over `[lo, hi]`, a piece of one knot span.
+    /// `None` for a rational curve and where `[lo, hi]` is not such a piece.
+    #[must_use]
+    pub fn bezier_piece(&self, lo: f64, hi: f64) -> Option<BezierPiece> {
+        if self.is_rational() {
+            return None;
+        }
+        let ([x, y, z, _], _) = self.piece_coefficients(lo, hi)?;
+        Some(BezierPiece {
+            lo,
+            hi,
+            c: [x, y, z],
         })
     }
 
@@ -400,6 +503,61 @@ mod tests {
         assert_eq!(curve.piece_bounds(0.3, 0.2), None);
         assert!(curve.piece_bounds(0.1, 0.2).is_some());
         assert!(curve.piece_bounds(0.6, 0.7).is_some());
+    }
+
+    /// A polynomial piece's bounds hold its sampled values within the full bounds (a hair
+    /// tighter: no weight is divided in), and its halves' by de Casteljau's algorithm are the
+    /// blossoms' to rounding and hold theirs; a rational curve has no such piece (PF3791).
+    #[test]
+    fn a_bezier_pieces_halves_hold_their_values() {
+        let curve = NurbsCurve::<3>::new(
+            KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0]).unwrap(),
+            vec![
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.3],
+                [-1.0, 1.0, 0.6],
+                [-1.0, -1.0, 0.9],
+                [1.0, -1.0, 1.2],
+            ],
+            None,
+        )
+        .unwrap();
+        let n = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        let holds = |b: &PieceBounds, lo: f64, hi: f64| {
+            (0..=200).all(|i| {
+                let u = lo + (hi - lo) * f64::from(i) / 200.0;
+                let (_, [d1, d2]) = curve.jet::<2>(u, Approach::Above).unwrap();
+                b.speed.lo <= n(d1) && n(d1) <= b.speed.hi && n(d2) <= b.bend
+            })
+        };
+        let piece = curve.bezier_piece(1.2, 1.5).unwrap();
+        let (full, b) = (
+            curve.piece_bounds(1.2, 1.5).unwrap(),
+            piece.bounds().unwrap(),
+        );
+        assert!(full.speed.lo <= b.speed.lo && b.speed.hi <= full.speed.hi && b.bend <= full.bend);
+        assert!(b.bend >= 0.999_999 * full.bend && b.turn_rate == f64::INFINITY);
+        assert!(holds(&b, 1.2, 1.5));
+        let mid = 0.5 * (1.2 + 1.5);
+        let (l, r) = piece.split_at(mid).unwrap();
+        assert_eq!((l.range(), r.range()), ((1.2, mid), (mid, 1.5)));
+        for (part, (lo, hi)) in [(&l, (1.2, mid)), (&r, (mid, 1.5))] {
+            let (got, own) = (part.bounds().unwrap(), curve.piece_bounds(lo, hi).unwrap());
+            assert!(holds(&got, lo, hi));
+            assert!(
+                (got.bend - own.bend).abs() <= 1e-9 * own.bend,
+                "{got:?} {own:?}"
+            );
+        }
+        assert_eq!(piece.split_at(1.2), None);
+        assert_eq!(curve.bezier_piece(0.5, 1.5), None);
+        let arc = NurbsCurve::<3>::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]],
+            Some(vec![1.0, core::f64::consts::FRAC_1_SQRT_2, 1.0]),
+        )
+        .unwrap();
+        assert_eq!(arc.bezier_piece(0.4, 0.41), None);
     }
 
     /// A polynomial helix-like cubic: the bounds hold its sampled values.
