@@ -318,6 +318,35 @@ impl Surface {
         self.over_pieces(uv, false, Patch::jet1_tight, |a, b| a.hull(&b))
     }
 
+    /// [`Surface::jet1_over`], unless `fails` holds of the hull of the parts read so far:
+    /// then `None`, as where a part cannot be enclosed. For a test that holds of every
+    /// enclosure wider than one it holds of (a bound worked out from the jet in outward
+    /// interval arithmetic, which is inclusion isotone), `None` from a part of the hull
+    /// is the answer the whole hull gives, so the parts left are not enclosed. The parts are
+    /// [`Surface::jet1_over`]'s, read ends first, then each run's middle in turn, so two
+    /// far-apart parts are read early: on a box over thousands of knot spans of a dense net
+    /// (row PF3774, a crease proof's boxes along a tube of 888 spans) a partial whose sign
+    /// changes along it shows in the first few. The hull is a min and max, so a hull that
+    /// passes is [`Surface::jet1_over`]'s, bit for bit.
+    pub fn jet1_over_unless(&self, uv: Extent2d, fails: impl Fn(&Jet1) -> bool) -> Option<Jet1> {
+        let Self::Nurbs(n) = self else {
+            return self.jet1_over(uv).filter(|j| !fails(j));
+        };
+        let mut parts = Vec::new();
+        nurbs_jet_parts(n, uv, &mut parts)?;
+        let mut out: Option<Jet1> = None;
+        for k in spread(parts.len()) {
+            let &(u, v) = parts.get(k)?;
+            let r = Patch::at(self, Point2::new(u.lo, v.lo))?.jet1_tight(u, v)?;
+            let h = out.map_or(r, |o| o.hull(&r));
+            if fails(&h) {
+                return None;
+            }
+            out = Some(h);
+        }
+        out
+    }
+
     /// The point and partials to total order 4 over `uv`, as [`Surface::jet_over`] encloses
     /// them to order 2 ([`Patch::jet4`]), the parts' hull.
     #[must_use]
@@ -969,6 +998,46 @@ impl<'s> AlongKept<'s> {
             s => s.along_d(d, uv),
         }
     }
+}
+
+/// The parts [`Surface::over_pieces_by`] cuts `uv` into on the NURBS surface `n`, pushed onto
+/// `out`: taken into its periods, then cut at its knot lines. `None` where it cannot cut.
+fn nurbs_jet_parts(n: &NurbsSurface<3>, uv: Extent2d, out: &mut Vec<(Ivl, Ivl)>) -> Option<()> {
+    if let Some(dom) = nurbs_domain(n)
+        && let Periods::Over(r) = over_periods(dom, uv, |e| nurbs_jet_parts(n, e, out), |(), ()| ())
+    {
+        return r;
+    }
+    let us = knot_parts(n.knot_vector(ParamAxis::U), uv.min().x, uv.max().x)?;
+    let vs = knot_parts(n.knot_vector(ParamAxis::V), uv.min().y, uv.max().y)?;
+    for &(u0, u1, _) in &us {
+        for &(v0, v1, _) in &vs {
+            out.push((Ivl::new(u0, u1), Ivl::new(v0, v1)));
+        }
+    }
+    Some(())
+}
+
+/// `0..m` ends first, then the middle of each run left between read ones, breadth first.
+fn spread(m: usize) -> Vec<usize> {
+    let mut out = Vec::with_capacity(m);
+    let Some(last) = m.checked_sub(1) else {
+        return out;
+    };
+    out.push(0);
+    if last > 0 {
+        out.push(last);
+    }
+    let mut runs = std::collections::VecDeque::from([(0, last)]);
+    while let Some((a, b)) = runs.pop_front() {
+        if b - a > 1 {
+            let mid = a + (b - a) / 2;
+            out.push(mid);
+            runs.push_back((a, mid));
+            runs.push_back((mid, b));
+        }
+    }
+    out
 }
 
 /// [`nurbs_along`] with each whole knot span read from `spans` ([`AlongKept`]).
@@ -2523,6 +2592,90 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// `jet1_over_unless` with a test that never fails is `jet1_over`, bit for bit, and with
+    /// a test that holds of every wider enclosure it gives up exactly where the whole hull
+    /// fails it: a dense net, a rational one, a periodic analytic kind, boxes over many knot
+    /// spans, within one, on a knot line and past a period.
+    #[test]
+    fn jet1_over_unless_is_jet1_over_or_gives_up_where_it_fails() {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        let knots =
+            |p: usize, k: &[f64]| KnotVector::new(p, k.to_vec()).unwrap_or_else(|e| panic!("{e}"));
+        let (nu, nv) = (9u32, 6u32);
+        let pts = (0..nu)
+            .flat_map(|i| {
+                (0..nv).map(move |j| {
+                    let (x, y) = (f64::from(i), f64::from(j));
+                    [x, y + 0.2 * x * x, 0.3 * x * y - 0.1 * y * y + 0.05 * x]
+                })
+            })
+            .collect();
+        let dense: Surface = Arc::new(
+            NurbsSurface::new(
+                knots(
+                    2,
+                    &[0.0, 0.0, 0.0, 0.1, 0.25, 0.4, 0.5, 0.6, 0.8, 1.0, 1.0, 1.0],
+                ),
+                knots(3, &[0.0, 0.0, 0.0, 0.0, 0.3, 0.7, 1.0, 1.0, 1.0, 1.0]),
+                Net::new(nu as usize, nv as usize, pts).unwrap_or_else(|e| panic!("{e}")),
+                None,
+            )
+            .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .into();
+        let t =
+            Torus::new(frame(), mm(3.0), mm(1.0), Sense::Forward).unwrap_or_else(|e| panic!("{e}"));
+        let rational: Surface = Arc::new(
+            t.to_nurbs(&uv(0.0, 0.0, 1.0, 1.0))
+                .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .into();
+        let analytic = Surface::from(t);
+        let bits = |j: Option<Jet1>| {
+            j.map(|j| {
+                [j.p, j.su, j.sv]
+                    .iter()
+                    .flat_map(|v| [v.x, v.y, v.z])
+                    .flat_map(|i| [i.lo.to_bits(), i.hi.to_bits()])
+                    .collect::<Vec<_>>()
+            })
+        };
+        let boxes = [
+            uv(0.0, 0.0, 1.0, 1.0),
+            uv(0.05, 0.1, 0.95, 0.9),
+            uv(0.12, 0.31, 0.2, 0.4),
+            uv(0.25, 0.0, 0.25, 1.0),
+            uv(0.0, 0.0, 0.5, 0.3),
+            uv(-0.5, 0.2, 7.0, 0.9),
+        ];
+        for s in [&dense, &rational, &analytic] {
+            for &e in &boxes {
+                let whole = s.jet1_over(e);
+                assert_eq!(bits(s.jet1_over_unless(e, |_| false)), bits(whole), "{e:?}");
+                // Wider than a threshold in S_u's x: wider enclosures are wider still.
+                for w in [0.1, 1.0, 5.0, 30.0] {
+                    let fails = |j: &Jet1| j.su.x.hi - j.su.x.lo > w;
+                    let want = whole.filter(|j| !fails(j));
+                    assert_eq!(bits(s.jet1_over_unless(e, fails)), bits(want), "{e:?} {w}");
+                }
+            }
+        }
+    }
+
+    /// The order the parts are read in is every part once, the ends first.
+    #[test]
+    fn spread_reads_every_index_once_ends_first() {
+        for m in 0..40 {
+            let mut got = spread(m);
+            if m > 1 {
+                assert_eq!(&got[..2], &[0, m - 1]);
+            }
+            got.sort_unstable();
+            assert_eq!(got, (0..m).collect::<Vec<_>>());
         }
     }
 
