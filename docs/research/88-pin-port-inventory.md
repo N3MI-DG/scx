@@ -104614,3 +104614,93 @@ Refused. Retries: none. Slow-downs: none (a kind or name match only). Sampled: n
   a collapsed line (it stops at the first control off the first), and nets with a pole or apex
   row now read the axis from their other lines instead of stopping. No SD row (under 1.2x).
   sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3181/PF3182 hole-reentry-1 as built (12-06): a hole keeps what comes back after air, and enters only into material
+
+Site: `scx-prismatic` `hole.rs` run-on (after PF3220). No sampling; no pin figure (the pin has
+no hole feature).
+
+- PF3181 (re-entry). An entry lump that comes back after air inside the column is no longer
+  drilled whole. The faces of the entry lump are read for *underside* parts (normal out of the
+  material leaning along the axis toward the plane, so air lies just below). The lowest such
+  height past the zone, U, caps the run-on, so the part that comes back, and all of the lump
+  above U, is kept. Exact per face kind: a plane by its normal; a cylinder square to the axis
+  and a sphere by the axis's or centre's height (concave/convex cases); a cylinder along the
+  axis never leans; any other kind only when `face_normal_angle` proves it wholly under.
+  The face heights from the PF3220 span loop are reused (no second range read). In the bore
+  cases U equals SolidCraft's entry-face rise R.
+- PF3182 (entering). `enters()`: origin in solid enters; on a face, enters iff the face's
+  outward normal at the origin leans against the axis (`n·z < 0`, no normal = enters); on an
+  edge or vertex enters (main's reading). When it does not enter there is no entry lump and the
+  tool starts at the datum plane: a straight hole fails `CutCause::Misses`, a tilted one takes
+  only the wedge ahead of the plane.
+
+Tests (`tests/sc_b25_hole.rs`): `an_entry_that_comes_back_after_air_is_drilled_up_to_where_it_does`
+(slotted part, removed 482.158 exact; main 953.397), `a_bore_wall_across_the_bore_from_the_entry_is_left`
+(Ø10 from a Ø8 bore wall, removed 399.168; main 1331.516),
+`a_hole_pointing_out_of_the_material_takes_nothing_behind_its_datum` (straight: Misses, main
+drilled the block; tilted: removes 1.6).
+
+Costs (instructions:u, cpu_core, best of 5, main 474a3f4ef2 vs branch): simple hole 191.57M vs
+191.57M; slanted 129.08M vs 129.11M (+0.02%); datum inside 58.43M vs 58.44M (+0.03%); slope on
+a drilled hole 149.87M vs 149.87M; row of holes 350.61M vs 350.61M; re-entry test 99.18M vs
+73.81M (less is drilled). Pin: no hole feature.
+
+Not done: a column equal to the bore (tangent lumps touching at the parting height) is
+RunOnBlocked on main and here (PF3183); a face of another kind that leans both ways is not read
+(lump drilled whole, as before); origin on an edge or vertex keeps main's reading; a wall below
+the re-entry height in the wall-beside-hole class is drilled where SolidCraft keeps all above R
+(PF3234 class).
+
+retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none.
+
+### PF3181/PF3182 fix round (hole-review-1) as built (12-13)
+
+Site: `scx-prismatic` `hole.rs` run-on, on top of the PF3181/PF3182 section above. No
+sampling; no new tolerance (the zone, and the angular resolution derived from it at the
+first wall's radius). The pin has no hole feature: no pin figures.
+
+- Item 1 (cap below the entry's rise). A re-entry height U caps the run-on only where it is at
+  or above the entry's own rise R, within the zone (`own_rise`): on the lump boundary, the
+  greatest rise of the met body's faces at the origin; inside the material, where the axis
+  first leaves it behind the origin (one `pick` ray on the met body) or the rise of the faces it
+  leaves through, if more. A face's rise is its top, less a concave cylinder's or sphere's
+  part above its parting height. Below R the lump keeps main's reading (drilled whole). A lump
+  that only closes round the origin (`enclosing`) keeps main's reading too. hole-review-1 p02
+  (lip over a tilted hole) now removes main's 333.72 with the rise point air; p06 (datum at
+  z = -9 inside a ball) the closed form 1460.36 (branch was 22.65).
+- Item 2/3 (`enters` by face normals). On a face: enters iff `n.z < flat` (`flat` = zone /
+  first wall radius). On an edge or vertex (seams included): enters iff some face there has
+  `n.z < -flat`, or none has `n.z > flat`. A seam's one face gives the face's answer, so the
+  bore's seam position no longer matters (p08 Ø4 into the bore: the sliver, both seams); a
+  block's top edge or corner with the axis up is `Misses`, like the face beside it.
+- Item 4: the axis in the face within `flat` reads as entering (as main): +x, +1e-12, -1e-12
+  all remove `2 pi 15`.
+- Item 6: the slotted test's wall-strip gouge is documented as interim (PF3736, PF3183 class);
+  `overhangs` documents why a flat underside (s = 1) passes (Ivl outward rounding).
+- Item 5 (cost): a torus about an axis along the hole's is now read by form (parted at its
+  centre's height, as a sphere), not by `face_normal_angle`. Op-only, instructions:u, release,
+  best of 3, main ab10255b74 / first branch f849b8e1b4 / this round (probe: body build and
+  load subtracted): torus datum inside 1835.7M / 2591.5M / 1836.5M (+0.04% on main); torus up
+  5253.6M / 6019.0M / 5254.3M (+0.01%); ball z = -9 81.5M / 40.0M / 82.7M (+1.5%, the rise's
+  point class and ray; main's result restored); lip 37.28M / 36.13M / 37.28M; slotted 30.99M /
+  26.23M / 26.46M (-14.6%, less drilled; +0.9% on the first branch for the ray); an extruded
+  cubic (NURBS) rise over a datum inside 421.7M / 446.8M / 447.0M (+6.0%: `face_normal_angle`
+  on the NURBS face, `// perf:` at the site, SD row asked). Pin: no hole feature.
+- Refactor: `Lean` (plane / square / round / other) read once per face for both `underside`
+  and `own_rise`; `faces_at` shared by `lumps_at` and `enters`.
+
+Tests (`tests/sc_b25_hole.rs`): `a_bore_wall_across_the_bore_from_the_entry_is_left` now runs
+with the tube's seams on the datum and turned a quarter away;
+`a_hole_from_a_bore_wall_into_the_bore_takes_only_the_sliver_ahead_whatever_the_seam` (p08,
+closed form, both seams); `a_re_entry_below_the_entry_faces_rise_leaves_the_mouth_open` (p02);
+`a_datum_inside_a_ball_drills_the_column_through_it` (p06, closed form);
+`a_hole_pointing_out_from_an_edge_or_a_corner_takes_nothing` (item 3);
+`an_axis_in_the_entry_face_enters_whatever_its_tilt_within_the_resolution` (item 4). No test
+removed.
+
+Not done (open): a NURBS, blend, cone or tilted-torus face of an entry lump is still read by a
+proved normal-angle interval (+6% on the NURBS probe). At a concave edge, an axis lying in
+one face (pointing into it) while the other face leans away reads as not entering (the exact
+reading needs the edge's convexity); on the face beside it, it enters.
+
+retries: none. slow-downs: NURBS/blend/cone/tilted-torus entry faces +6.0% op-only (NURBS probe), ball +1.5%. sampled: none. pin-shape: none. solidcore bugs: none.
