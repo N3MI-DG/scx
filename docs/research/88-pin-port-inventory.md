@@ -108556,3 +108556,126 @@ cases run alone at main: one body each, warned), so they are not this slice's an
 they are.
 Retries: none. Slow-downs: none (a kept map per traced line for the trace's lifetime). Sampled:
 none. Pin-shape: none. Solidcore bugs: none.
+## PF3671 as built (12-06, lens-walk-1): a lens along an edge is walked alike at both ends
+- **Cause.** #779 TvcMountTrim17 intersects `TvcMountC` (after PF3603) with TvcKeep17. B's face 56 is a
+  sphere of radius 49 that passes within `1e-5` to `4.8e-5` of five of A's edges (166, 167, 236, 254, 388),
+  mirrored about y. Each near pass leaves a section a hair beside an edge of A, joining or nearly joining
+  its two vertices:
+  - Face 27 (the brief's edge 168): the section beside NURBS edge 167 is cut in two where the sphere meets
+    edge 166, `8.3e-5` along it. Neither piece joins 167's two vertices, so PF2794's fold, which looks for one
+    section with the piece's two ends, kept both as cuts. The walk then met a lens `1e-5` wide whose ends it
+    ordered one way at one vertex and the other way at the other.
+  - Faces 60, 66, 127 and B's face 56: one section joins both ends of the edge but stands `3e-5` to
+    `4.3e-5` beside it, its direction a hair across the edge's at one end and not at the other. The walk's
+    lens rule (`next`, `lens_ccw`) orders such a pair by where their end points stand, but only where
+    `crevice_walls` proves the two do not cross, which it reads from operand faces only.
+  - Face 127 also has a section beside line edge 428 that `apart`'s chord-frame bound put at `4.8e-5`,
+    past the reach `4.3e-5`, though it stands `3.9e-5` off at most.
+- **The pin.** It cannot run the case: it refuses `TvcMountC` at read (PF3603). Its loop builder orders the
+  uses at a vertex by uv sector (`vertexuse::compute_uv_sector`), with no disjointness rule for a lens.
+- **Fix** (`imprint.rs`, `imprint/doubled.rs`, `scx-curve` `proximity.rs`):
+  - `Build::lenses_apart` (the walk): two edges of a traced face that join the same two vertices, whose
+    own end points stand more than the zone apart across the first one's direction at both vertices and
+    on the same side at both, and whose curves `Curve::proved_disjoint` proves share no point, are a lens
+    for `next`'s lens rule. They keep to that side of each other all along, so one order holds at both ends.
+    Disjoint curves whose ends stand on opposite sides are no lens.
+  - `doubled` folds a chain: the sections that run from one end of a lying piece to the other through
+    vertices where each inner vertex ends a piece of an operand edge and exactly two sections. Chains fold
+    before single sections, so a chain piece that also spans a short lying piece is not taken first.
+    Folded sections are no longer offered again.
+  - `reach` runs before `doubled`, so a section's record holds its end gap when the fold reads it.
+  - `near` picks the proof from the kept edge's kind: a line reads the other's hull against its segment
+    (`Curve::farthest_from_segment`, new: the hull points' largest distance from a segment, rounding
+    included); a circle or ellipse keeps `apart`; a NURBS edge runs `Curve::proved_near`, the certified
+    nearness proof, since its hull spans the whole bow.
+  - Triangle bound (coordinator ruling for PF3671, for review): where a section ends at a vertex it shares
+    with the kept edge, its end lies within its own gap `sa` of the vertex and the edge's end within the
+    edge's `ka`. A ball of `sa + ka` (with the rounding of `coincidence`) about the edge's end holds that
+    stretch. `proved_near` is given those balls; the rest of the section still proves within
+    `max(res, ka, sa)`. The folded edge records `sa + ka` when balls were given. This is not a raise of the
+    coincidence reach elsewhere. Without it the sections beside 236, 254 and 388 cannot fold: their
+    largest distance from the edge is their own end gap, equal to the reach to `4e-12`, and on B's sphere
+    face the lens 236/530 is a cycle of its own whose fitted area has no certified sign (`LoopSense`).
+- **Result.** #779 builds (114 faces); both operands check clean. The feature check of the result finds
+  4 `TrimShape` `Sharp` (sampled, `Owed::TrimShape`) on four short line edges (`1.5e-5` and `2.1e-5` long)
+  on NURBS faces at x 1009 and 985, two mirrored pairs (radius `4.5e-5` against `4.1e-4`, `7.2e-5` against
+  `2.9e-4`). They are away from the lenses. #799 TvcMountAdd17 now receives this result instead of the
+  unchanged import; its old finding (face 74, edge 431) was on the import's face 105, which PF3603 fixed.
+  Its second operand is not in the records on hand, so #799 was not rerun.
+- **Tests.**
+  - `imprint::lens_tests::a_lens_along_an_edge_is_walked_as_a_face_of_its_own`: a lens along a line, an arc
+    and a NURBS edge on a plane, the section `3 zone` beside it on either side, leaving towards the edge
+    and arriving from beyond it, each curve run either way and either vertex the lower (48 cases). The lens
+    is a cycle of its own and every half-edge is walked once. Without `lenses_apart` the walk reuses
+    halves.
+  - `imprint::doubled::tests`: a lens whose widest place is its ends folds by the triangle bound; one whose
+    middle stands past the reach does not; nor one whose stretch past the end balls stands past the reach;
+    the chain is found through operand vertices only, not through a vertex with no operand piece or with
+    three sections.
+  - `scx-curve` `stays_within::the_farthest_from_a_segment_is_read_on_the_hull`.
+  - `scx-make` `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`
+    widened (coordinator ruling, PF3705, for review). Reach before the fold folds that case's section
+    beside the thread's edge (`2.84e-5` off, within its own end gap), so the rim fragment that made three
+    of its answers refuse is gone: Union in both orders and Subtract rod-first now build, within
+    `1.2e-10` of the true volume; Subtract thread-first still refuses. Each carries one `CurveShape`
+    `Radius` (test 14) on the traced section's near-tangent end. That is a true turn, not a fit or
+    parametrisation fault: the section is arc-length parametrised (speed `1.0000`, parameter length
+    `1.06980` against arc `1.06980`), so test 14's tolerance is `9.883e-5` (`1e-4` x the control box's diagonal `1.057322` / the
+    parameter length `1.069797`; lens-review-1's recomputation) either way, and the radius
+    over arc length falls to `8.4e-5` to `8.7e-5` over the end's last `13 um`. Over that stretch the
+    curve lies within `1e-13` to `3e-12` of both faces' surfaces. The rod is `1e-10` off tangency, and
+    the section is hyperbola-like with a tight vertex. The test accepts exactly that one finding on the
+    named edge for those three answers; any other finding, or a second one, still fails.
+  - None removed.
+
+## PF3671/PF3705 fix round as built (12-13, lens-walk-2; lens-review-1 FIX)
+- **Rebased on main `ab10255b74`.** Main's PF3545 (`a3a88a581e`, `7c0915189e`) now builds all four answers of
+  `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record` Full clean, at the moved
+  rod's volume within `1e-9`, with the corner's sliver removed and warned. On the rebased branch that test is
+  main's, unchanged, and passes. So the PF3705 exception above (one `CurveShape` `Radius` accepted on three
+  answers, the `continue` on a refusal) is gone with the rebase: every answer must build, and Full must be
+  empty. That is stricter than lens-review-1's fix (assert the build where a turn is named). PF3705 (test 14
+  reading a true turn) is no longer reached by this test.
+- **The bound actually used** (lens-review-1 (1)). `scx-curve` `Curve::proved_near_by` (new) says how the proof
+  went: `NearBy::Ball` where a ball of `ends` cleared at least one piece, `NearBy::Radius` where none did.
+  `proved_near` is that, read as a `bool`, so its other callers are unchanged. `doubled::near` records
+  `reach.max(ends_bound)` only on `NearBy::Ball`; balls given but not read record `reach`. Before, any fold
+  of a section sharing an end with a NURBS keep recorded up to `ka` more than it proved.
+- **#779 TvcMountTrim17** goes refused -> built in all three ops, with `TrimShape` `Sharp` findings that are
+  `Sampled { owed: TrimShape }` (real end-snapped trim kinks within each edge's recorded `NurbsEdgeFoot`
+  tolerance). This is accepted by the coordinator's 12-13 ruling (rulings.md, "#779 refused->built with sampled
+  TrimShape findings"). PF3740 (S) owes the missing sampled warning: `report.warnings` is empty on all three.
+  PF3741 (P) owes the end-snapped short-piece trims.
+- **A lens stands apart across both curves** (fix 4). `Build::lenses_apart` read main's cap-review-8 cap rim
+  and its crossing line (`near_touch_tilt`) as a lens: the arc's ends stand a merge apart from the line's along
+  the line, which reads as a side across the arc's steep direction only. A pair is now a lens only where each
+  one's end points stand more than the zone across the other's direction at both vertices, on opposite sides
+  of each other (the second reading is the first seen from the other curve). The negative test adds an arc
+  whose ends stand a merge past its chord's along it, read either way round.
+- **#779 Full findings: from main, not the lens rule.** A/B of the #779 probe on the same operand records (the
+  re-imported `TvcMountC` and the dropped records, against the same tool body); counts intersect/union/subtract:
+  - `7ae74e0170` (PF3671 + PF3705 on the old base `4d0cbf6eaf`, lens-review-1's tip): re-import 4/5/4, drop 6/5/4;
+  - `de0d4e9e9f` (the same two commits rebased on `ab10255b74`, before this round): re-import 6/5/8, drop 8/5/8;
+  - `17e1598041` (this round): re-import 6/5/8, drop 8/5/8, the same findings at the same places.
+  The extra findings come with main's 147 commits between the two bases (scx-boolean's PF3261/PF3262 cap
+  bands, PF3434, PF3608 and PF3627 among them; not bisected). They are the same class: the end-snapped trim
+  kinks lens-review-1 saw in the union (near `t` 2.6938 and 0.11476) now also show in intersect and subtract,
+  and the kinks near `t` 32.82 and 78.18 read `1.7e-4` to `1.8e-4` (were `4.2e-5` to `4.5e-5`). Every one is
+  `TrimShape` `Sharp`, `Sampled { owed: TrimShape }`, within its own tolerance (worst `1.85e-4` against
+  `3.5e-4`); volumes agree with the old base to `2e-11` relative. This is the class the 12-13 ruling accepted
+  (PF3740, PF3741).
+- **Tests.**
+  - `imprint::doubled::tests::a_lens_proved_without_its_end_balls_records_the_reach`: a section `A / 2` beside
+    a straight NURBS edge, given the end balls, records the reach `A`, not the sum `A + KA`.
+    `a_lens_whose_widest_place_is_its_ends_folds_by_the_triangle_bound` still records the sum, since there
+    the balls are read.
+  - `imprint::lens_tests::lenses_apart_marks_no_pair_on_opposite_sides_or_crossing` (lens-review-1's test gap).
+    It runs on a line, an arc and a NURBS edge. A section that passes round the edge's far end is not marked:
+    it is disjoint, with its ends on opposite sides. Nor is one that crosses the edge once, or one whose ends
+    stand on one side but whose middle dips across and back (the side test passes; the disjointness proof
+    fails). The section beside the edge on one side all along is marked.
+  - Removed: none. The rod test's PF3705 widening was not removed by this round; it is replaced by main's
+    stricter test through the rebase (see above).
+- **Census.** scx-boolean count files and the rod test: see the hand-back.
+- retries: none. slow-downs: none added; `proved_near_by` does the same work as `proved_near` (one flag set).
+  sampled: none new. pin-shape: none. solidcore bugs: none.
