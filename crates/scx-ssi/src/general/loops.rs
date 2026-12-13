@@ -741,7 +741,17 @@ impl<'s> Survey<'s> {
                 }
             }
         }
-        let seeds = self.edges(p, &pa, &pb, budget, stop)?;
+        // The nodes the critical solve proved in the pair: an edge through one has a double
+        // root there, which is the node's (row PF3656).
+        let nodes: Vec<([Ivl; 4], Point3)> = match &loops {
+            Loops::Critical { points, .. } => points
+                .iter()
+                .filter(|c| c.kind == CriticalKind::Node)
+                .map(|c| (c.enclosure, c.point))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let seeds = self.edges(p, &pa, &pb, &nodes, budget, stop)?;
         Ok(Ok(Some(Plan {
             pair: *p,
             loops,
@@ -1510,7 +1520,7 @@ impl<'s> Survey<'s> {
         }
         // The edges first: a curve of contacts that leaves the pair meets them, and their
         // solves are one dimension fewer than the shell's.
-        match self.edges(p, pa, pb, budget, stop) {
+        match self.edges(p, pa, pb, &[], budget, stop) {
             Ok(seeds) if seeds.is_empty() => {}
             Ok(_) | Err(SsiError::Unresolved { .. }) => return Ok(None),
             Err(e) => return Err(e),
@@ -1551,6 +1561,7 @@ impl<'s> Survey<'s> {
         p: &PiecePair,
         pa: &Patch<'_>,
         pb: &Patch<'_>,
+        nodes: &[([Ivl; 4], Point3)],
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Seed>, SsiError> {
@@ -1570,10 +1581,52 @@ impl<'s> Survey<'s> {
                 let start = [range, ivl_u(ov), ivl_v(ov)];
                 let (floor, tol) = (self.found.floor(), self.found.tolerance());
                 let size = p.a.bbox.max_length().max(p.b.bbox.max_length());
+                // The nodes on this edge's line, each as a root of the edge's system: only on
+                // an edge inside the surface's extent (a knot line or a halving). On a rim the
+                // edge's roots beside a node are where its arms leave the extent, the rim seeds
+                // the march ends them at, and are kept.
+                let inner = self.found.extent(surface).is_some_and(|e| {
+                    let (lo, hi) = if along_u {
+                        (e.y_min(), e.y_max())
+                    } else {
+                        (e.x_min(), e.x_max())
+                    };
+                    lo < fixed && fixed < hi
+                });
+                let on_edge: Vec<([Ivl; 3], Point3)> = nodes
+                    .iter()
+                    .filter(|_| inner)
+                    .filter_map(|(e, at)| Some((node_on_edge(e, surface, along_u, fixed)?, *at)))
+                    .collect();
+                let mut at_node: Vec<[Ivl; 3]> = Vec::new();
                 let touch = |x: &[Ivl; 3], budget: &mut Budget| {
+                    // A box at the resolution whose line lies within `NEAR` coincidences of a
+                    // node the critical solve proved on the edge (row PF3656: a saddle's node
+                    // on a knot line, the edge's double root there, or the two near roots of
+                    // branches passing within the coincidence): its roots are the node's
+                    // arms, which the march leaves the node along, so the node stands for
+                    // the box and no seed is taken from it. A crossing there is within
+                    // `NEAR` coincidences of the node, where the march takes an end as at it
+                    // ([`super::march::NEAR`]).
+                    let near = |at: Point3| {
+                        sys.curve_jet(x[0])
+                            .is_some_and(|c| within_of(c.p, at, super::march::NEAR * tol))
+                    };
+                    if let Some((n, _)) = on_edge.iter().find(|(_, at)| near(*at)) {
+                        at_node.push(*n);
+                        return Ok(Some(ProvedRoot {
+                            root: *n,
+                            region: *x,
+                        }));
+                    }
                     sys.floor_box(x, &start, floor, [tol, size], budget, stop)
                 };
-                for r in solve::roots_deciding(&sys, start, floor, budget, stop, touch)? {
+                let found = solve::roots_deciding(&sys, start, floor, budget, stop, touch)?;
+                for r in found {
+                    // The node is no seed: the march leaves it from the plan's node.
+                    if at_node.iter().any(|n| meets(n, &r.root)) {
+                        continue;
+                    }
                     let s = sys.seed(&r, surface, Site::Edge { surface, side });
                     if let Some(s) = s.filter(|s| !out.iter().any(|o| o.same_as(s, tol))) {
                         out.push(s);
@@ -1984,6 +2037,30 @@ fn shell(start: &[Ivl; 4], u: &[Ivl; 4]) -> Vec<[Ivl; 4]> {
 
 fn excludes_zero(x: Ivl) -> bool {
     x.lo > 0.0 || x.hi < 0.0
+}
+
+/// Node enclosure `e` (`[u, v, s, t]`, the critical solve's) as a root of the system of the
+/// edge of surface `surface` along `u` (`along_u`) or `v` at `fixed`: `[along, other's u,
+/// other's v]`, where the node's enclosure holds the edge's line; `None` otherwise.
+fn node_on_edge(e: &[Ivl; 4], surface: usize, along_u: bool, fixed: f64) -> Option<[Ivl; 3]> {
+    let [u, v, s, t] = *e;
+    let (own, other) = if surface == 0 {
+        ([u, v], [s, t])
+    } else {
+        ([s, t], [u, v])
+    };
+    let [across, along] = if along_u { [own[1], own[0]] } else { own };
+    (across.lo <= fixed && fixed <= across.hi).then_some([along, other[0], other[1]])
+}
+
+/// Whether every point of the box `p` lies within `reach` of `at` along each axis.
+fn within_of(p: Vec3<Ivl>, at: Point3, reach: f64) -> bool {
+    [(p.x, at.x), (p.y, at.y), (p.z, at.z)]
+        .iter()
+        .all(|(i, a)| {
+            (Ivl::from(i.hi) - Ivl::from(*a)).hi <= reach
+                && (Ivl::from(*a) - Ivl::from(i.lo)).hi <= reach
+        })
 }
 
 fn ivl_u(e: &Extent2d) -> Ivl {

@@ -682,6 +682,7 @@ mod field;
 mod interior;
 mod knot_fork;
 mod knot_line_graze;
+mod knot_saddle;
 mod leave_found;
 mod node_join;
 mod plane;
