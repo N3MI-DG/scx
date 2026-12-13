@@ -42,7 +42,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_nurbs::NurbsCurve;
 
-use super::compose::Scaled;
+use super::compose::{MOST, Scaled};
 use super::{Aim, Bracket, Short};
 use crate::surface::Surface;
 
@@ -165,6 +165,11 @@ impl<'a> OnOwnChart<'a> {
                 let Surface::Torus(t) = surface else {
                     return None;
                 };
+                // `torus_bound` composes forms of degree `4p`: above [`MOST`] no piece is ever
+                // bounded, however it is halved, so such an edge is the field search's.
+                if 4 * c.degree() > MOST {
+                    return None;
+                }
                 Shape::Torus(major.mm(), t.minor().mm())
             }
             _ => return None,

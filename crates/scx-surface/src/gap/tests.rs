@@ -2487,6 +2487,48 @@ mod self_chart {
         );
     }
 
+    /// A torus bound composes forms of degree `4p`, which the composed forms' size caps: a
+    /// curve of degree 11 is never bounded however it is halved, so the Bezier search is not
+    /// chosen for it (the field search decides it), while degree 10 is.
+    #[test]
+    fn a_torus_edge_too_high_a_degree_to_bound_is_left_to_the_field_search() {
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let f = tilted();
+        let (big, small) = (1.5, 0.5);
+        let s = torus(f, big, small);
+        let o = over(0.0, 1.0);
+        let rr = big + small;
+        let on_degree = |p: usize| {
+            let pts = (0..=p)
+                .map(|i| {
+                    let a = 0.05 * i as f64;
+                    let q = at(&f, rr * fmath::cos(a), rr * fmath::sin(a), 0.0);
+                    [q.x, q.y, q.z]
+                })
+                .collect();
+            let mut knots = vec![0.0; p + 1];
+            knots.extend(vec![1.0; p + 1]);
+            let c = Curve::Nurbs(Arc::new(
+                NurbsCurve::new(KnotVector::new(p, knots).unwrap(), pts, None).unwrap(),
+            ));
+            let ends = [Point2::new(0.0, 0.0), Point2::new(0.05 * p as f64, 0.0)];
+            let on = OnChart::new(c.clone(), s.chart().unwrap(), o, ends).unwrap();
+            let pc = Curve2::OnChart(Arc::new(on));
+            let mut budget = Budget::new(1_000_000);
+            chart::self_gap_search(
+                &s,
+                &pc,
+                &c,
+                (0.0, 1.0),
+                Aim::Width(1e-3),
+                &mut budget,
+                &Stop::new(),
+            )
+        };
+        assert!(on_degree(11).is_none());
+        assert!(on_degree(10).is_some());
+    }
+
     /// Over part of the curve, the pieces are clipped to it: the values at their ends are
     /// the part's, so the bracket is the part's own gap, not the whole curve's.
     #[test]
