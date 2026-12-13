@@ -107569,6 +107569,121 @@ Pin (ba1011fe0d, probe, the same scene moved by `Body::transform`): unturned eve
 
 retries: none (no code). slow-downs: none (no code; test adds about 0.3 s to scx-boolean's test program). sampled: none. pin-shape: none.
 
+## PF3316 slice 1 as built (12-06, area-tilt-touch-3-1): the ellipse tip at a block's edge is walked by its branches' directions
+
+**Before.** tilt-touch-2's r1 family: a block 6 x 4 x 10 less a disc of radius 1 about (3, 3),
+tilted `t` about x at the bottom pivot (z = 0) leaning into the side y = 4 (or at the top
+pivot leaning the other way). The side's section is an ellipse whose tip lies on the edge:
+the edge dips `r t^2 / 2` (5e-13 to 4.5e-12) into the hole, its two crossings `2 r t` apart
+(2e-6 to 6e-6), under the coincidence, so one vertex V. The tip's
+radius of curvature is 3e-6: the two branches leave V along the edge both ways and turn up
+into the side within the zone. All of t 1e-6, 1.5e-6, 2e-6, 3e-6 (pivot 0) and -1.5e-6, -2e-6,
+-3e-6 (pivot 10) failed `Defect(Trace)` on the side face (imprint `walked_cycles`).
+
+**Cause** (`scx-boolean` imprint `next`/`lens_touch`). Arriving at V along the edge, the walk
+took the branch turning back along the edge (angle 0, the right choice by direction and
+curvature), then the branch leaving the other way (angle pi) beat it: `lens_touch` read the
+two as one touch because the lens bound `angle^2 <= 2 zone |k_a - k_b|` holds at pi when
+`|k| = 3.3e5`, and the curvatures then ordered it first. The walk crossed the slot, merged
+the left piece, slot and right piece, and reused a half-edge.
+
+**Fix.** `lens_touch` only for two curves leaving within a right angle of each other
+(`cos(angle) > 0`): the curvature ordering is the second-order term of the angle about a
+common direction, which two curves leaving apart past a right angle do not share. Past it,
+the directions order them (as they did before `lens_touch`). No constant added (a right
+angle is where the common direction ends), no tolerance changed.
+
+**Results** (closed-form volume by integrating the ellipse-rectangle sections; the pin
+ba1011fe0d refuses these, `Status(1001)`, tilt-touch-2):
+
+| case | main | branch |
+|---|---|---|
+| r1 t 1e-6 pivot 0 | Defect(Trace) | 1 solid, 8 faces, Full: only VertexNotManifold{2} at V, 208.58407370260002 (closed form 208.584073702600) |
+| r1 t 1.5e-6 / 2e-6 / 3e-6 pivot 0 | Defect(Trace) | same form, volumes to 4e-16 of the closed form |
+| r1 t -1e-6 / -1.5e-6 / -2e-6 / -3e-6 pivot 10 | Defect(Trace) | same form at the top edge |
+| r10, r25 (all tilts, pivot 0) | built clean / refused | unchanged |
+
+The body is the vertex contact in scx's shared-vertex form (04 D5/BO7, as cubes touching at a
+vertex: one `VertexNotManifold { pieces: 2 }`, class Solid), accepted by the coordinator's
+12-13 ruling on tilt-touch-3's questions.
+
+**The dip's record** (tilt-touch-4, the same ruling's (2)). The edge's dip into the hole
+(`r t^2 / 2`, past what the operands cannot tell apart, under the resolution) was merged into
+V silently: V is one tangent contact of the edge with the cylinder (stage 2's tangent hit,
+its members `r t^2 / 2` apart), and PF3435's routes read only a dip whose crossings a section
+ends at (`crossings_depth`, `spread_end`) or a circle on a plane (`lone_lens`). New
+`faceface::edge_dips`, beside `lone_lens`, reads every other tangent edge touch alone
+(`FaceFace::edge_touches`) where the edge dips past the face into the other side's material
+(the side of the face its shell's solid region holds, read as `classify` reads a foot):
+`dip_stretch` walks from V to just past each crossing (from the chord `sqrt(2 d / k)`, `k` the
+face's largest principal curvature plus the curve's, doubling to the far side, halving until
+the end stands no farther off than the depth `d`), and `dip_depth`, the one depth reading of
+PF3435, classes it. `Dip::Under` goes to `FaceFace::dips` as a `DipLens`, its radius the
+farthest the stretch lies from V, which the build names (`FeatureRemoved { Collapsed }` on the
+pieces holding V) and records (one `Removed`, area `pi radius^2`), as PF3435's dips. Not read
+(main's behaviour kept): a point an edge lies on a face from, or a tangent section ends at (a
+line contact; drum, line_join), a point another section or lying piece ends within the
+radius of (as `lone_lens`; welds' crevices, touch_lenses), a dip not proved under the
+resolution, one not closed within the capture distance, and a point whose surface foot fails
+(read as nothing, never refused). The first, unscoped version recorded on six scx-boolean
+tests' line contacts and crevices (already recorded there as Closed, or a shared line), which
+the scoping above removed.
+
+| case | before | after |
+|---|---|---|
+| r1 into tilts, 8 cases (pivot 0: t 1e-6, 1.5e-6, 2e-6, 3e-6; pivot 10: -1e-6 .. -3e-6) | built, no warning, no record | built, the same body, FeatureRemoved on the pieces at V, one Removed (area pi (t + d)^2) |
+| r1 t -2e-6, -1.5e-6 pivot 0 (leaning away, PF3288) | built, nothing recorded | the same body; its bottom edge dips 2e-12 into the hole over 2e-6, so the dip is named and recorded (the test's "nothing removed" now asserts that one record) |
+
+**Left** (unchanged from main): the PF2937 knife edge, a lean over the half height of exactly
+half the zone (t = +-1e-6 over a height of 10 from an edge pivot): r10 t -1e-6 pivot 0
+`Defect(LooseSection)`, r1 t -1e-6 pivot 0 and r1 t 1e-6 pivot 10 `Defect(Trace)`. There
+`analytic::opened` places the lines the zone off at the far end and `zone - 2 lean` (a few
+1e-12) at the near one, so its half width `sqrt(r^2 - delta^2)` is ~1e-5: two lines on the
+tangent ruling, the bottom end of one at (15.49999, 29, 0) beside the pivot, where `edge_end`
+finds no point. Tried: reading such a wall mouth as `too_narrow` (no mouth, the depth rule's
+answer): the three refuse `ThinnerThanResolution` by name (as the r25 twin on main), but
+thin_at_the_zone's `a_hole_tilted_through_a_walls_end_opens_or_builds_exactly` (t +-2.5e-6,
+its knife edge) went built -> ThinnerThanResolution, so it was dropped. The true opening at
+that lean is not two lines but the triangle where the side stands within the zone of the
+hole (the section by the plane moved the zone, a conic whose tip is where the moved plane
+is tangent); building it is the remaining PF3316 work.
+
+**Tests.** `tilted_touch_split::a_small_hole_leaning_into_a_blocks_side_from_its_edge_builds_the_vertex_touch`:
+eight tilts (pivot 0 and 10), one solid, Full lists exactly one `VertexNotManifold { pieces: 2 }`
+at the pivot, nothing undecided, volume to 1e-11 of the closed form; every warning is a
+FeatureRemoved, at least one, and one Removed whose area holds the lens (`2 r t` by
+`r t^2 / 2`) and lies within the zone's disc. Changed (on purpose):
+`a_small_hole_tangent_at_a_blocks_bottom_edge_leaning_away_builds_its_wall` asserted nothing
+removed; it now asserts the dip's one record and its naming. None removed. No pin test (a
+review case; the pin refuses).
+
+Census (blessed on the final tip): booleans corpus, pin_tests and the rig: no count line
+moved (built -> refused 0).
+
+**Cost** (instructions:u per op, 20 ops less none, best of 3, one pinned core, one host, scx
+release, main 06c44b1371 against the tip; the pin's figures are PF3288's, the same cases, its
+release probe on another host, one call per process less load):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| r1 t 1e-6 pivot 0 | 1.936 M Defect(Trace) | 9.524 M built + record | refuses (Status(1001)) |
+| r1 t 1.5e-6 / 2e-6 / 3e-6 pivot 0 | 1.303 / 1.303 / 1.285 M Defect(Trace) | 8.878 / 8.888 / 8.844 M built | refuses |
+| r1 t -1e-6 / -1.5e-6 / -2e-6 / -3e-6 pivot 10 | 1.955 / 1.293 / 1.312 / 1.286 M Defect(Trace) | 9.483 / 8.868 / 8.906 / 8.804 M built | refuses |
+| r1 t -2e-6 pivot 0 (away) | 3.934 M | 4.578 M (+16.4%, the dip's reading) | 705.0 M |
+| r1 t -1.5e-6 pivot 0 (away) | 3.924 M | 4.574 M (+16.6%) | 103.5 M |
+| r25 t 0 (exact touch) | 5.842 M | 5.867 M (+0.44%) | 84.7 M |
+| r25 t 1e-6 pivot -1 | 9.507 M | 9.534 M (+0.29%) | 3232.1 M |
+| r25 t -1e-6 pivot -1 | 4.153 M | 4.175 M (+0.54%) | 264.1 M |
+| r10 t -1e-6 pivot 0 (refused, LooseSection) | 0.4198 M | 0.4199 M (+0.03%) | not run |
+| r1 t -1e-6 pivot 0 (refused, knife edge, Trace) | 1.462 M | 1.502 M (+2.7%, over main's cost: the dip is read in stage 4 before imprint refuses) | not run |
+
+Check lines: sampled: none. retries: none (the walk order is chosen up front from directions
+and curvatures; `dip_stretch` is a search from a stated bound, and a failed foot reads
+nothing, no other reading tried). slow-downs: one `cos` per tied candidate in `next`; per
+tangent edge touch not on a plane by a circle, a normal curvature and a few surface feet plus
+one curve-surface gap search (`// perf:` at `edge_dips`); costs in the hand-back.
+pin-shape: none. solidcore bugs: none new (the pin refuses, Status(1001)). Ledger: no pin
+function (scx's own imprint walk and stage-4 dip reading).
 ## PF3822 as built (12-06, bend-vertex-1): a bend capped at one end turns its vertex onto the cap's plane and the wall
 
 The case: PF3340's square reaching `e` past (or short of) the axis of a bend capped at one
