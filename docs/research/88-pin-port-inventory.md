@@ -104563,6 +104563,66 @@ and Faces pass-through); kind asserts added in scx-surface `facing_trough` and `
 procedural revolution), scx-repair `patch`, scx-frames `trim` and `cope`; scx-dxf `write` expects
 Refused. Retries: none. Slow-downs: none (a kind or name match only). Sampled: none. Pin-shape: none.
 
+## PF3146 as built (12-06, thread-offset-1): a thread's flank moved over every turn
+
+**Case.** A rod with a modelled M10 thread (the SolidCraft test that moves one flank by -0.05
+and reopens the design). On main, `offset_faces` on the flank refused `TopologyChanges` on the
+flank and the root cylinder in about 2 s.
+
+**Cause.** The moved flank meets the root cylinder in a helix. The general method traces it as
+one piece per turn, split at the cylinder's seam: seven pieces here. The flank's edge on the
+root runs over about four turns, so no one piece holds both of its ends. `Replace::across_joint`
+joined only two pieces that meet end to end, so the edge found no curve and the replace closed
+with `GapDoesNotClose`.
+
+**Fix** (`scx-local` `replace.rs`). `across_joint` finds the whole pieces holding each of the
+edge's ends (each foot taken once), then follows the run of whole pieces, each running into
+the next and none taken twice, from one to the other. It joins the run with
+`NurbsCurve::joined` (C0 at each shared point). The deviation recorded is the largest of the
+pieces' sampled deviations. The cone-lens case (two pieces split at the loop's lowest point) is
+the run of length two, and it still passes unchanged. Nothing is ported from the pin.
+
+**Pin.** The pin builds the same rod from its own engine history (the STEP has no pcurves).
+Its root is split into pieces, so it never meets a multi-turn edge: 19 faces before, 14 after.
+
+**Volumes** on the record, offset by -0.05, Prove:
+
+| side | result | volume | rel. to independent truth |
+|---|---|---|---|
+| main | refuses `TopologyChanges` | - | - |
+| scx (this row) | 6 faces, 12 edges, no warnings; Full check Solid, no findings | 385.4314802187 | 6.4e-9 |
+| pin | 14 faces | 385.4314208232 | 1.6e-7 |
+
+The truth (385.4314826794) comes from screw symmetry: the offset of a helicoid is still
+screw-symmetric, so the solid's volume is the height times the area of its section by a plane
+normal to the axis. The input's volume (390.8491834500) agrees on all three sides. The other
+flank by -0.05 gives 385.4314802187 and the first by +0.05 gives 396.2669460470, both with a
+clean Full check.
+
+**Cost** (instructions:u, cpu_atom plus cpu_core, release, one pinned core, main box under
+load; op = run less load):
+
+| side | op |
+|---|---|
+| main (refuses) | 32.78e9 (run 33.01e9, load 0.23e9) |
+| scx (this row) | 124.45e9 (run 124.68e9, load 0.23e9) |
+| pin | 97.3e9 (run 113.16e9, load 15.87e9) |
+
+scx is 1.28x the pin. The profile is the certified trace of the moved net against the root
+(`scx_ssi` march `certify`, Bernstein interval products, `knots::run_length`), not the join,
+which is a few curve joins per edge. On a case that still refuses, the added work is the
+search for a run: at most one foot per whole piece per end (as before; the feet are kept) and
+a walk over the pieces' end points.
+
+**Tests.** scx-offset `screw_flank::a_screws_flank_moves_over_every_turn`: the top flank of a
+three-turn rectangle screw ([2,3] x [0,1], pitch 2) moved by -0.05 and +0.05. The volume matches
+the exact offset helicoid's (Pappus over the meridian section, Gauss-Legendre) within the
+flank's area times the net tolerance; face and edge counts are unchanged, the Full check is
+clean, and the record round trip keeps the volume. It refuses on main. No test removed.
+
+retries: none. slow-downs: the op is 1.28x the pin (the certified trace; a perf row is
+suggested). sampled: none new (the flank is read on its net, as before). pin-shape: none.
+solidcore bugs: none.
 
 ## PF3728 as built (12-06): a sphere cap's form with a pole row keeps the form's seam
 

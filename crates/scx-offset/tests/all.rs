@@ -95,6 +95,7 @@ mod sc_b24_draft;
 mod sc_b25_mass;
 mod sc_blend_record_shell;
 mod sc_hollowed_rim;
+mod screw_flank;
 mod shell_cavity_certs;
 mod shell_corner_lobes;
 mod shell_cut_ball;

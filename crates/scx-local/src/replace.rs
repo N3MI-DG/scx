@@ -4112,19 +4112,22 @@ impl Work<'_, '_> {
         Ok(None)
     }
 
-    /// Two traced pieces of a closed section joined end to end where the edge's ends `ends`
-    /// lie one on each, across the point the trace split the loop at (a cylinder and a cone
-    /// with parallel axes, a lens of the cone cut off the cylinder's rim: the section is split
-    /// at its lowest point, which the edge runs through). The joint is C0 at the shared point;
-    /// the joined curve's deviation is the larger of the two pieces' where they were sampled.
-    /// `None` where no such pair holds both ends.
+    /// Traced pieces of a section joined end to end, in a run from the piece holding the
+    /// edge's first end `ends[0]` to the one holding its second, where no one piece holds both:
+    /// across the point the trace split a closed loop at (a cylinder and a cone with parallel
+    /// axes, a lens of the cone cut off the cylinder's rim: the section is split at its lowest
+    /// point, which the edge runs through), or across the seams of a periodic surface the
+    /// section winds round more than once (a helix on a cylinder, a thread's flank moved
+    /// against its root, row PF3146: one piece per turn, the edge running over several). Each
+    /// joint is C0 at the shared point; the joined curve's deviation is the largest of its
+    /// pieces' where they were sampled. `None` where no such run holds both ends.
     fn across_joint(
         &mut self,
         pieces: &[IntersectionCurve],
         ends: [Point3; 2],
     ) -> Option<(Curve, Option<Accuracy>)> {
         let tol = self.tol;
-        // A clamped NURBS piece whose span is its whole domain, and its two end points.
+        // A clamped NURBS piece whose span is its whole domain.
         let whole = |pc: &IntersectionCurve| -> Option<Arc<NurbsCurve<3>>> {
             let Curve::Nurbs(n) = &pc.curve else {
                 return None;
@@ -4139,44 +4142,76 @@ impl Work<'_, '_> {
                 .invert(c, p, None, w.budget, w.stop)
                 .is_ok_and(|i| i.foot().distance <= tol)
         };
-        for (i, a) in pieces.iter().enumerate() {
-            for (j, b) in pieces.iter().enumerate() {
-                if i == j || !holds(self, &a.curve, ends[0]) || !holds(self, &b.curve, ends[1]) {
+        // Whether piece `x`'s end runs into piece `y`'s start.
+        let runs_into = |x: &IntersectionCurve, y: &IntersectionCurve| {
+            x.curve
+                .point(x.span.max())
+                .distance(y.curve.point(y.span.min()))
+                <= tol
+        };
+        // The run of whole pieces from `i` to `j`, each running into the next, no piece twice.
+        let run = |i: usize, j: usize| -> Option<Vec<usize>> {
+            let mut chain = vec![i];
+            let mut cur = i;
+            while cur != j {
+                let a = pieces.get(cur)?;
+                let next = (0..pieces.len()).find(|&k| {
+                    !chain.contains(&k)
+                        && pieces
+                            .get(k)
+                            .is_some_and(|b| whole(b).is_some() && runs_into(a, b))
+                })?;
+                chain.push(next);
+                cur = next;
+            }
+            Some(chain)
+        };
+        // The whole pieces holding each end, each foot taken once.
+        let mut at: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+        for (k, pc) in pieces.iter().enumerate() {
+            if whole(pc).is_none() {
+                continue;
+            }
+            for (end, held) in ends.iter().zip(&mut at) {
+                if holds(self, &pc.curve, *end) {
+                    held.push(k);
+                }
+            }
+        }
+        let [at0, at1] = at;
+        for &i in &at0 {
+            for &j in &at1 {
+                if i == j {
                     continue;
                 }
-                let (Some(na), Some(nb)) = (whole(a), whole(b)) else {
+                // The run from a to b, or from b to a.
+                let Some(chain) = run(i, j).or_else(|| run(j, i)) else {
                     continue;
                 };
-                // The pair in the order that runs a's end into b's start, or b's end into a's.
-                let ab = |x: &IntersectionCurve, y: &IntersectionCurve| {
-                    x.curve
-                        .point(x.span.max())
-                        .distance(y.curve.point(y.span.min()))
-                        <= tol
-                };
-                let one = if ab(a, b) {
-                    na.joined(&nb, tol)
-                } else if ab(b, a) {
-                    nb.joined(&na, tol)
-                } else {
+                let nets: Vec<Arc<NurbsCurve<3>>> = chain
+                    .iter()
+                    .filter_map(|&k| pieces.get(k).and_then(whole))
+                    .collect();
+                let Some((first, rest)) = nets.split_first() else {
                     continue;
                 };
+                let one = rest
+                    .iter()
+                    .try_fold(NurbsCurve::clone(first), |acc, n| acc.joined(n, tol));
                 let Ok(one) = one else { continue };
                 let joint = Curve::Nurbs(Arc::new(one));
                 if !(holds(self, &joint, ends[0]) && holds(self, &joint, ends[1])) {
                     continue;
                 }
                 let dev = self.sampled.as_ref().and_then(|s| {
-                    let of = |n: &Arc<NurbsCurve<3>>| {
-                        s.curves
-                            .iter()
-                            .find(|(c, _)| Arc::ptr_eq(c, n))
-                            .map(|&(_, d)| d)
-                    };
-                    match (of(&na), of(&nb)) {
-                        (Some(x), Some(y)) => Some(if x >= y { x } else { y }),
-                        (x, y) => x.or(y),
-                    }
+                    nets.iter()
+                        .filter_map(|n| {
+                            s.curves
+                                .iter()
+                                .find(|(c, _)| Arc::ptr_eq(c, n))
+                                .map(|&(_, d)| d)
+                        })
+                        .reduce(|x, y| if x >= y { x } else { y })
                 });
                 return Some((joint, dev));
             }
