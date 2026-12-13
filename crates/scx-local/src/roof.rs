@@ -9,7 +9,12 @@
 //! floor in the neutral plane facing against the pull and the top parallel to it, one loop
 //! each, every other face a drafted vertical side with one edge on the floor, every vertex on
 //! the floor or the top. Anything else keeps the replacement's refusal, and so does a prism
-//! whose ridges reach the top (the top survives, or splits): one route per case.
+//! whose ridges pass the top (the top survives, or splits): one route per case. Sides that
+//! close exactly at the top (task `PF3214`: a 40 x 40 x 25 block's sides at `atan 0.8` meet
+//! in an apex on the top, a 60 x 40 one's in a ridge along it) are this route's: the front's
+//! last event is at the top's height within the zone and leaves nothing, so the top has no
+//! area and goes. An event a little above the top is taken only where every point of the
+//! front left at the top lies within the zone of the event's ridge or apex in 3D.
 //!
 //! **The roof.** With `d` the height over the floor, each drafted side is the line of its
 //! floor edge moved into the floor polygon by `s d` (`s` from its drafted plane: `tan theta`
@@ -30,7 +35,8 @@
 //! [`DraftUnsupported::Roof`](crate::DraftUnsupported) otherwise): every side's face chains
 //! into one ring, every ring corner lies on its drafted plane to the resolution, every ring's
 //! area seen along the pull is positive and they add up to the floor's (so the roof is a graph
-//! over the floor, each point under one face), and every ridge is under the top. The body is
+//! over the floor, each point under one face), and every ridge is under the top or on it
+//! within the zone. The body is
 //! then written by editing the input: the sides keep their ids with their new planes and
 //! loops, the floor is untouched, each vertical edge becomes the skeleton arc from its floor
 //! corner, and the top with its edges and vertices is removed.
@@ -250,6 +256,27 @@ impl Skel {
         Ok(best)
     }
 
+    /// Whether every vertex of `loops` at height `top` lies within the zone of where it is at
+    /// height `d`, in 3D: the front left at the top, for an event a little above it, is then
+    /// the event's ridges and apexes to the resolution (a coincidence, nothing removed).
+    fn within_zone(&self, loops: &[Vec<Wv>], d: f64, top: f64) -> Result<bool, LocalError> {
+        for lp in loops {
+            let k = lp.len();
+            for j in 0..k {
+                let inl = lp.get((j + k - 1) % k).ok_or_else(defect)?.out;
+                let out = lp.get(j).ok_or_else(defect)?.out;
+                let (Some(p), Some(q)) = (self.meet(inl, out, d)?, self.meet(inl, out, top)?)
+                else {
+                    return Err(refuse(self.top));
+                };
+                if fmath::hypot(dist(p, q), d - top) > self.tol {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// The loops of `lp` after its events at height `d`, its ended vertices' arcs and its
     /// ridges written.
     fn resolve(&mut self, lp: &[Wv], d: f64, out: &mut Vec<Vec<Wv>>) -> Result<(), LocalError> {
@@ -459,7 +486,7 @@ impl Floor {
 }
 
 /// The drafted prism's roof (module docs), or `None` when the body or the draft is not one
-/// this route takes, or the ridges reach the top.
+/// this route takes, or the ridges pass the top.
 pub(crate) fn roof_draft(
     body: &Brep,
     with: &[(FaceId, Surface)],
@@ -658,8 +685,14 @@ pub(crate) fn roof_draft(
         let Some(h) = sk.next_event(&loops, t)? else {
             return Err(refuse(sk.top));
         };
-        if h >= big_h - tol {
-            // The ridges reach the top: not this route's case.
+        if h > big_h + tol {
+            // The ridges pass the top: the top survives or splits, not this route's case.
+            return Ok(None);
+        }
+        // An event at the top's height, within the zone: the front must close there, the
+        // top's last piece one ridge or apex (task `PF3214`).
+        let at_top = h >= big_h - tol;
+        if h > big_h && !sk.within_zone(&loops, h, big_h)? {
             return Ok(None);
         }
         let mut next = Vec::new();
@@ -668,6 +701,10 @@ pub(crate) fn roof_draft(
         }
         loops = next;
         t = h;
+        if at_top && !loops.is_empty() {
+            // Front left at the top: the top survives, not this route's case.
+            return Ok(None);
+        }
     }
     // Each side's ring, and the checks.
     let mut rings: Vec<Vec<usize>> = Vec::with_capacity(n);
