@@ -44,7 +44,7 @@ use scx_curve::Curve;
 use scx_curve::circle_gap::same_circle;
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -53,7 +53,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
-use scx_surface::{Closed, Surface};
+use scx_surface::{Aim, Closed, GapError, Short, Surface, curve_surface_gap};
 
 use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
 use crate::classify::{Class, Classes, Joins, material_back};
@@ -1365,6 +1365,7 @@ fn selected(
         record_film(&mut m, &kept, film, &mut warnings, &mut raised)?;
     }
     record_bridged(&mut m, doc, &mut warnings, &mut raised, budget, stop)?;
+    record_mouth_corners(ops, ff, &mut m, doc, budget, stop)?;
     m.record_sampled();
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this
@@ -1547,6 +1548,120 @@ fn record_bridged(
             entity: Entity::Edge(e),
             kind: WarningKind::AccuracyRaised,
         });
+    }
+    Ok(())
+}
+
+/// The certified record of each piece of an operand edge lying on a face of the other side
+/// that stage 4 answered by its opened mouth (row `PF3159`, after `PF2887`): the stretch of a
+/// boundary edge between the mouth's lines (a rod's end rim lying in a block's top, between
+/// the lines where the rod's wall stands the zone under it) lies within the zone of the other
+/// face, and exactly the zone off it at the mouth's corners, by the mouth's construction. Its
+/// record states that: [`Claim::CurveOnSurfaces`], the largest certified gap of the piece
+/// from each of its faces' surfaces (the operand edge's own, and the face it lies on), each
+/// the upper end of a bracket [`Aim::finest`] wide at the piece's scale, so the record is the
+/// gap to the search's own resolution and past the zone by at most that width at the
+/// corners (6.4e-11 for a piece within 15 mm of the origin). The edge's reach is raised to
+/// the record (Full was left undecided at the corners, `AtAllowance`, the zone being the
+/// distance only to rounding). With a seam on the ruling or a quarter turn off it, the
+/// check's own search ends under that reach; with one 37 degrees off, it ends straddling
+/// it, at most NEAR of it wide, and scx-check's `gaps::at_own_record` decides it from this
+/// record, as it decides a ball's mouth circle from its construction record. As the
+/// line-join-4 ruling records a mouth line's own distance, and PF3009 a kept edge's: a bound
+/// proved, no margin. A piece whose record owes a proof keeps it; one recorded wider keeps
+/// its record; a gap proved past the zone (no corner of a mouth) leaves the record as it was.
+// perf: one certified curve-surface gap per face of each lying piece of an opened pair, only
+// where stage 4 opened a mouth (88, PF3159).
+fn record_mouth_corners(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    m: &mut Imprint,
+    doc: Document,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    if ff.opened.is_empty() {
+        return Ok(());
+    }
+    let zone = doc.resolution().zone().mm();
+    for (l, e) in ff.lying.iter().zip(m.lying.clone()) {
+        let Some(e) = e else {
+            continue;
+        };
+        let (Some(own), Some(other)) = (
+            ops.of(l.side).edge(l.edge),
+            ops.of(l.side.other()).face(l.face),
+        ) else {
+            continue;
+        };
+        let opened = own.fins().any(|f| {
+            ff.opened.contains(&match l.side {
+                Side::A => [f.face, l.face],
+                Side::B => [l.face, f.face],
+            })
+        });
+        if !opened {
+            continue;
+        }
+        let Some(g) = m.draft.edge(e) else {
+            continue;
+        };
+        let Some(EdgeShape::Curve { curve, interval }) = g.shape() else {
+            continue;
+        };
+        let had = g.accuracy().copied();
+        if had.as_ref().is_some_and(|r| r.basis.owed().is_some()) {
+            continue;
+        }
+        let mut surfaces: Vec<&Surface> = vec![other.surface()];
+        for f in own.fins() {
+            if let Some(face) = ops.of(l.side).face(f.face) {
+                surfaces.push(face.surface());
+            }
+        }
+        // The record is the bracket's upper end, so past the gap by at most the aim's width;
+        // the gap is the zone to rounding at the corners, so a width as a share of the zone
+        // (`Aim::near`'s NEAR, or PF3009's zone / 64) would record the zone raised by that
+        // share (up to 9.8e-4 of it at a seam 37 degrees off the ruling). Asked instead to
+        // the search's own resolution at the piece's scale (its ends' largest coordinate).
+        let scale = [interval.min(), interval.max()]
+            .map(|t| curve.point(t))
+            .iter()
+            .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+            .fold(0.0, f64::max);
+        let aim = Aim::finest(scale);
+        let mut most = 0.0_f64;
+        let mut proved = true;
+        for s in surfaces {
+            match curve_surface_gap(curve, interval, s, aim, budget, stop) {
+                Ok(gap) if gap.exceeds(zone) != Some(true) => most = most.max(gap.upper()),
+                Err(GapError::Undecided {
+                    why: Short::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                _ => {
+                    proved = false;
+                    break;
+                }
+            }
+        }
+        if !proved || had.as_ref().is_some_and(|r| r.acc.length().mm() >= most) {
+            continue;
+        }
+        let bound = Length::from_mm(most);
+        let Some(acc) = Accuracy::new(bound) else {
+            continue;
+        };
+        let g = m.draft.edge_mut(e).ok_or_else(defect)?;
+        g.accuracy = Some(Arc::new(Recorded {
+            acc,
+            basis: Basis::Certified(Cert {
+                claim: Claim::CurveOnSurfaces,
+                bound,
+                method: Method::Interval,
+                reads: Reads::NONE,
+            }),
+        }));
     }
     Ok(())
 }

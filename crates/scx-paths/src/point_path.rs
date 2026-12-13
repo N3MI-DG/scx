@@ -101,7 +101,7 @@ impl Caused for PathCause {
             Self::Curve(_) => "curve",
             Self::Interval => "interval",
             Self::NoEdge(_) => "no_edge",
-            Self::Frames(_) => "frames",
+            Self::Frames(e) => e.name(),
         }
     }
 }

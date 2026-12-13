@@ -138,8 +138,15 @@ impl FramesError {
             | Self::EndsCross
             | Self::FacesAway { .. }
             | Self::SameEnd { .. }
-            | Self::MeetsNone
-            | Self::NotStraight { .. } => ErrorKind::Refused,
+            | Self::MeetsNone => ErrorKind::Refused,
+            // a bent member's trim, and a cope on an arc or a helix, are routes not built
+            // yet; a mate not proved clear of the tube's other pieces is a proof not made
+            // (row `PF3739`)
+            Self::NotStraight { .. }
+            | Self::Cope {
+                cause: CopeError::NotStraight | CopeError::MeetsOther { .. },
+                ..
+            } => ErrorKind::Unsupported,
             Self::Cope { cause, .. } => match cause {
                 CopeError::Exhausted(_) => ErrorKind::Exhausted,
                 CopeError::Stopped(_) => ErrorKind::Cancelled,

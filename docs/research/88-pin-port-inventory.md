@@ -104428,3 +104428,137 @@ slow-downs: one `setback_hole` per Auto turn a setback is asked at, laid out aga
 (+0.43% / +0.39% above); the MitreFirst turn's classify as Auto in `unhonoured_setbacks` (in the same figures).
 sampled: none. pin-shape: none. solidcore bugs: `setback-at-closed-form-corner-refused` (updated: Auto's
 unhonourable case).
+## PF3159 as built (12-06, mouth-cert-1, area-mouth-cert-1-1): opened mouths decided by Full under Prove
+
+**What was undecided.** Running `scx_check::check(Scope::Full)` under Prove over every result of
+`thin_at_the_zone` (the tests only held the contract) left `EdgeOffFace` `AtAllowance` at
+opened mouths in two shapes; the hole-at-a-wall's-end mouths were already clean on main:
+- *A ball within the zone of a block's face* (6 of 10 gaps): the mouth circle, placed the zone
+  off the plane and recorded `Certified CurveToIntersection` 9.9999999996e-6 at construction
+  (PF2995's outward-rounded `near`), against the check's surface search
+  [9.99999999074e-6, 1.0000000011e-5] at the zone. The record was proved; the check never read
+  it under Full.
+- *A rod lying in a block within the zone of its top* (all 15): the stretch of the rod's cap
+  rim between the mouth's lines (PF2887), a piece of an operand edge with no record, lies on the
+  block's top within the zone and exactly the zone off it at the mouth's corners (search
+  [9.99999997e-6, 1.000000003e-5]).
+
+**Fix (two parts, both the certify-the-record route of the line-join-4 ruling).**
+1. `scx-boolean` `build::record_mouth_corners`: each lying piece of an operand edge whose pair
+   stage 4 answered by its opened mouth (`FaceFace::opened`) records `Certified CurveOnSurfaces`,
+   the largest certified gap (`curve_surface_gap`, asked to `Aim::finest` at the piece's scale,
+   see the fix round below) from each of its faces' surfaces, as PF3009's `kept_record` does for
+   kept edges. A record owing a proof, one already wider, or a gap proved past the zone keeps
+   its record. No margin: the record states the proved distance, the zone to the search's own
+   resolution (past it by at most 6.4e-11 at these pieces' scale; 3e-14 with the seam on the
+   ruling or a quarter turn off it).
+2. `scx-check` `gaps::at_own_record` now also serves the edge-on-face question (`on_faces`
+   claims), as PF3098 made it for a use's lift: a straddle at most NEAR wide is decided by the
+   edge's own certified bound when that bound is within the allowance and at or past the
+   bracket's lower end. The record still never decides what the search can.
+
+**Which part decides which mouth.** A rod's corners with its seam on the ruling or a quarter
+turn off it are decided by part 1 alone: the record raises the edge's reach to itself, and the
+check's own search ends under that reach. With the seam 37 degrees off, the check's search
+(NEAR wide, [9.99999997e-6, 1.00046e-5] at d 9e-6) straddles the record's tighter reach, and
+part 2 decides it from the record. A ball's mouth circle is decided by part 2 from its
+construction record (9.9999999996e-6, under the zone). Probed by disabling part 2 locally: the
+rod at psi 0 and 90 stays clean at every d, psi 37 is left `AtAllowance`, the ball too.
+
+**Tests.** `thin_at_the_zone::done` (every opened-mouth case of the hole, ball, rod-lying and
+tilted-rod/hole tests) and the trench test now also assert Full clean under Prove.
+`an_opened_mouth_passes_the_sampled_full_check` now asserts the Sample check lists no edge
+owing `EdgeFaceGap` (nothing is left for PF3509's arm at these mouths); its Prove part moved
+into `done`. New unit test `gaps::tests::an_edge_record_decides_its_face_straddle`. No test
+removed. scx-check + scx-boolean: 1647 passed.
+
+**Left undecided, not opened mouths (rows suggested):** the tilted rod's four-fin pinches
+(PF3319/PF3385 loop of `a_rod_tilted_a_hair_under_...`): `FacesCross` `AtAllowance` at
+(-5e-6, 1.5e-5), `RadialOrder` `Tangent` at (0, 1e-4) and (0, 1e-3); the counterbore films
+(PF2684, `a_counterbore*`): `FacesCross` `Exhausted` (depth bound up to 6.1e-5 against 1e-5) in
+9 results. Those tests still hold only the contract.
+
+**Fix round (12-13, mouth-cert-2, after mouth-review-1).** The first cut asked the corner gaps
+as the check asks them, `Aim::near(zone)`, and recorded the bracket's upper end: where the search
+stopped, up to NEAR of the zone wide. With the seam 37 degrees off the ruling that recorded up to
+1.00098e-5, 9.8e-4 of the zone past it: the edge's reach raised with no warning. A width as a
+share of the zone (PF3009's zone / 64) has the same fault. The gaps are now asked to
+`scx_surface::Aim::finest(scale)`, a width four times the floor a point's own distance search
+keeps at that scale (`1e-12 (1 + scale)`, the gap module's existing floor; below four times it the
+inner searches stop narrowing with the ask), the scale being the piece's ends' largest coordinate.
+So the record is the gap to the search's own resolution: 6.4e-11 past it at most here (8.4e-11
+for anything in the 20 mm block), against 1e-8 before. `a_rod_lying_in_a_block_..._opens_its_mouth`
+now asserts, for every opened result at seams 0, 90 and 37 degrees, that there is a corner record
+and each is at most zone + `Aim::finest(20)`'s width. Full stays clean on all of them.
+
+**Cost** (one op run, instructions:u, best of 3, taskset to one core, release build of a local
+probe; op-only = run less operands-only; pin release probe on the main box, op-only):
+
+| case | main | first cut (near) | branch (finest) | pin |
+|---|---|---|---|---|
+| block less rod, d 0, seam on the ruling | 15.28M (12.54M) | 18.12M (14.83M) | 17.85M (15.43M) | 219.3M |
+| block less rod, d 0, seam 37 degrees | 43.35M (40.90M) | 46.26M (43.80M) | 47.24M (44.80M) | not run (seam only) |
+| block less ball, touching (g 0) | 41.46M (39.28M) | 42.13M (39.84M) | 41.43M (39.31M) | 1472.4M |
+
+Run totals first, op-only in brackets; the operands-only runs vary 2.42M-3.30M between builds of
+the same operand code, so the totals are the steadier comparison. The rod pays +2.6M (+17%) at
+seam 0 and +3.9M (+9.0%) at seam 37 over main for the corner records' certified gaps (two pieces,
+three faces each); the finer aim costs +1.0M over the first cut at seam 37 and nothing at seam 0
+(its search there ended equally fine). Declared at the site (`// perf:`). Only results with an
+opened mouth pay. The ball is flat. Full check cost is the caller's (ops don't self-check).
+
+retries: none. slow-downs: block less rod +2.6M at seam 0 (15.28M to 17.85M, +17%) and +3.9M at
+seam 37 (43.35M to 47.24M, +9.0%); 0.08x the pin at seam 0.
+sampled: none. pin-shape: none. solidcore bugs: none (the pin builds these as an edge of four
+fins / a closed cavity, BO31b; the opened mouth is the 12-10 sub-resolution ruling).
+
+## PF3739 as built (12-13, error-kinds-2): PF3727's rule outside scx-blend
+
+The same rule as PF3727: **Refused** = the input cannot be built as asked (a correct, lasting
+answer; the user changes the input). **Unsupported** = scx lacks the route or the proof (a row
+should name it). Every public error enum's `kind()` outside scx-blend was audited against it.
+Display texts are unchanged; only `AxialError` gains a cause (with its own text).
+
+| crate | cause | old | new | why |
+|---|---|---|---|---|
+| scx-planar | `BridgeError::Refused` (no touching line, face below the root) | Unsupported | Refused | walls no bridge of the asked side or depth spans; `fit` names the nearest that builds |
+| scx-planar | `FillError::Refused` (every `FillFailure`) | Unsupported | Refused | a face of a size the channel cannot hold (crosses a wall, past half a circle, shallower than the widest arc, no toe circle); the pin classed these Unsupported |
+| scx-planar | `OffsetError::GeneralCurve` | Refused | Unsupported | an ellipse arc or cubic the region offset does not move yet, as `LoopOffsetError::Ellipse`, the planar Boolean's and scx-taper's own |
+| scx-offset | `OffsetError::TubeFolds` | Unsupported | Refused | past the edge's radius of curvature the tube folds (the pin's `OffsetFolds` kind, #13685); `largest` is the size that builds. `TubeNotCertified` stays Unsupported |
+| scx-surface | `TroughError::OnEdge` | Unsupported | Refused | a pick between the halves names neither, as `SideOnPlane` and `SideAmbiguous` |
+| scx-surface | `AxialError::ProceduralRevolution` (new, split from `NotRevolved`) | Refused | Unsupported | a procedural revolution has an axis; its meridian sections are not built. `NotRevolved` (NURBS, other procedurals) stays Refused |
+| scx-curve | `CubicError::Undecided` | Refused | Unsupported | a test the check could not decide: a proof gap |
+| scx-curve | `PropertyError::Horizon`, `Breaks` | Refused | Unsupported | the search cannot place the answer, or the range is past the breaks it takes: method limits |
+| scx-brep | `FitCause::PoleTangent` | Refused | Unsupported | a curve leaving the axis along it, whose angle the fit takes no limit of; as scx-surface's own `PcurveFitError::PoleTangent` |
+| scx-repair | `PatchCause::NotOneLoop` | Unsupported | Refused | picks that make several loops ask one patch of several holes. `NotALoop` stays (it also covers holes meeting at a vertex) |
+| scx-dxf | `WriteCause::NeedsVersion` | Unsupported | Refused | no writer puts the entity in the asked version; the caller asks a later version or a polyline |
+| scx-frames | `FramesError::NotStraight`, `Cope { NotStraight }`, `Cope { MeetsOther }` | Refused | Unsupported | trimming or coping a bent member is a route not built; a mate not proved clear of the tube's other pieces is a proof not made |
+
+Kept after the audit: `PairError::TooLarge`, `CageError`/`FormsError::TooLarge`, parameter-line and
+rim `TooLarge` (caps); `PlanarError::Pinched` (a valid region past the operation's reach);
+`HealCause::Pinch`, `SectionCause::NoNormal`, `PartError::Uncontained`, `UpToCause::RunsOnPast`/`Mixed`
+(routes); `SurfaceError::SelfIntersecting` (horn and spindle tori not built); `SectionError::NoWedge`
+(fading round and semicircle section not built); `PcurveFitError::PoleTangent`, `PcurveWriteError::CollapsedRun`
+(fitter and writer limits); `OffsetError::TangentEndOutside` (Unsupported, row PF2941: the pin builds it).
+Deferred: scx-surface `NetError::Joint`/`ContactNeedsExact`/`EndSliver` read as proof gaps but are
+Refused; they are blend-internal and scx-blend routes on their kind, so a change needs its own census.
+
+Names and rows: context frames name their cause, as `PlanError` since PF3727: `OffsetError::{Faces,
+Round, Reblend, Boolean, Ceiling}`, `OffsetFacesError::Face`, `OffsetSheetsError::Faces`,
+`SheetBlendError::{Blend, Net, Make, Boolean, Surface}`, `MeshError::Boolean`, the emboss's `Deform`
+and `Offset`, the point path's `Frames` and the shaft spline's `Resize`. Not passed through: boxed
+causes (`OffsetSheetsError::Stitch`, `MeshError::Make`; a const fn cannot read through the box), the
+teeth `PlanError` (no name), and defect frames. New `OffsetError::row()`: the ball's own row for
+`Round`/`Reblend`, PF2941 for `TangentEndOutside`.
+
+Routing: `FitCause::PoleTangent` now Unsupported changes three kind branches: scx-boolean's joined
+top (`exact_loops_kept`) keeps the piece edges instead of failing, and scx-boolean imprint and
+scx-deform report `Unsupported(Pcurve)` instead of a defect. `FramesError`, `AxialError`,
+`TroughError`, `CubicError`, `PropertyError`, `PatchCause`, `WriteCause` and the planar fill, bridge and
+offset have no caller that branches on kind. No count-file row names a changed cause or a renamed
+frame (checked by name over all twelve count files), so none was re-blessed.
+
+Tests: scx-offset `tests/error_kinds.rs` (TubeFolds, TubeNotCertified, the PF2941 row, Round/Reblend
+and Faces pass-through); kind asserts added in scx-surface `facing_trough` and `sc_b32_axis` (a
+procedural revolution), scx-repair `patch`, scx-frames `trim` and `cope`; scx-dxf `write` expects
+Refused. Retries: none. Slow-downs: none (a kind or name match only). Sampled: none. Pin-shape: none.

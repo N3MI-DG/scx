@@ -328,13 +328,15 @@ pub enum FillError {
 }
 
 impl FillError {
-    /// The cause's kind: invalid input and a section that is no region are the caller's;
-    /// a face the construction does not build is a method's limit.
+    /// The cause's kind, [`ErrorKind::Refused`] for every cause: invalid input and a section
+    /// that is no region are the caller's, and a face of a size the channel cannot hold (it
+    /// crosses a wall, dips or rises past half a circle, is shallower than the widest arc, or
+    /// has no blend circle at its toes) is the geometry's answer, with the nearest size that
+    /// builds where one is known. Row `PF3739`.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Invalid(_) | Self::Section(_) => ErrorKind::Refused,
-            Self::Refused { .. } => ErrorKind::Unsupported,
+            Self::Invalid(_) | Self::Section(_) | Self::Refused { .. } => ErrorKind::Refused,
         }
     }
 

@@ -202,14 +202,15 @@ impl OffsetFacesError {
         }
     }
 
-    /// The cause's stable name (62 D6).
+    /// The cause's stable name (62 D6); the face's own cause's for
+    /// [`OffsetFacesError::Face`] (row `PF3739`).
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
             Self::NoFace { .. } => "offset_faces_no_face",
             Self::Repeated { .. } => "offset_faces_repeated",
             Self::Interior { .. } => "offset_faces_interior",
-            Self::Face { .. } => "offset_faces_face",
+            Self::Face { cause, .. } => cause.name(),
             Self::Stopped => "offset_faces_stopped",
         }
     }
@@ -638,7 +639,9 @@ pub enum OffsetError {
     /// The tube [`Join::Round`](crate::Join::Round) caps a parting edge with folds over
     /// itself: past a radius of curvature of the edge on the offset's side
     /// ([`scx_bodyq::tube_regularity`], the pin's #13685 refusal). Its round's face would
-    /// count the fold twice in its area while its volume cancels it.
+    /// count the fold twice in its area while its volume cancels it. [`ErrorKind::Refused`]:
+    /// the distance is past what the edge's bend holds (the pin's `OffsetFolds` kind), and
+    /// `largest` is the tube radius proved to build.
     TubeFolds {
         /// The edge.
         edge: EdgeId,
@@ -766,11 +769,11 @@ impl OffsetError {
             | Self::MissesWall { .. }
             | Self::WallsTouch { .. }
             | Self::VoidsTouch { .. }
+            | Self::TubeFolds { .. }
             | Self::NoSolid => ErrorKind::Refused,
             Self::Defect(_) => ErrorKind::Defect,
             Self::Faces(e) => e.kind(),
             Self::Unsupported(_)
-            | Self::TubeFolds { .. }
             | Self::TubeNotCertified { .. }
             | Self::TangentEndOutside { .. } => ErrorKind::Unsupported,
             Self::Exhausted | Self::FacesUndecided { .. } => ErrorKind::Exhausted,
@@ -782,13 +785,16 @@ impl OffsetError {
         }
     }
 
-    /// The cause's stable name (62 D6).
+    /// The cause's stable name (62 D6): a context frame's cause's own for
+    /// [`OffsetError::Faces`], [`OffsetError::Round`], [`OffsetError::Reblend`],
+    /// [`OffsetError::Boolean`] and [`OffsetError::Ceiling`], so the refusal names what stopped
+    /// it (row `PF3739`, as `scx_blend::PlanError::name` since `PF3727`).
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
             Self::NoFaces => "offset_no_faces",
             Self::OtherDocument => "offset_other_document",
-            Self::Faces(_) => "offset_face",
+            Self::Faces(e) => e.name(),
             Self::Collapses { .. } => "offset_collapses",
             Self::NoSolid => "offset_no_solid",
             Self::Unsupported(OffsetUnsupported::Join { .. }) => "offset_unsupported_join",
@@ -812,12 +818,11 @@ impl OffsetError {
             Self::Exhausted => "offset_exhausted",
             Self::FacesUndecided { .. } => "offset_faces_undecided",
             Self::Local(_) => "offset_local",
-            Self::Round(_) => "offset_round",
-            Self::Reblend(_) => "offset_reblend",
+            Self::Round(e) | Self::Reblend(e) => e.name(),
             Self::TubeFolds { .. } => "offset_tube_folds",
             Self::TubeNotCertified { .. } => "offset_tube_not_certified",
-            Self::Boolean(_) => "offset_boolean",
-            Self::Ceiling(_) => "offset_ceiling",
+            Self::Boolean(e) => e.name(),
+            Self::Ceiling(e) => e.name(),
             Self::Stopped => "offset_stopped",
             Self::FaceCloses { .. } => "offset_face_closes",
             Self::PastSide { .. } => "offset_past_side",
@@ -825,6 +830,19 @@ impl OffsetError {
             Self::WallsTouch { .. } => "offset_walls_touch",
             Self::VoidsTouch { .. } => "offset_voids_touch",
             Self::TangentEndOutside { .. } => "offset_tangent_end_outside",
+        }
+    }
+
+    /// The row that builds what was refused, where one names it: the rolling ball's own
+    /// ([`InsertError::row`]) for [`OffsetError::Round`] and [`OffsetError::Reblend`], and
+    /// `PF2941` for [`OffsetError::TangentEndOutside`] (the pin builds that offset); `None`
+    /// for a refusal of the input and for a route no row names yet.
+    #[must_use]
+    pub const fn row(&self) -> Option<&'static str> {
+        match self {
+            Self::Round(e) | Self::Reblend(e) => e.row(),
+            Self::TangentEndOutside { .. } => Some("PF2941"),
+            _ => None,
         }
     }
 }

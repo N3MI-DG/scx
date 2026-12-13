@@ -115,13 +115,13 @@ pub enum BridgeError {
 }
 
 impl BridgeError {
-    /// Invalid input is the caller's ([`ErrorKind::Refused`]); no touching line, or a face
-    /// below the root, is a case the construction does not build ([`ErrorKind::Unsupported`]).
+    /// [`ErrorKind::Refused`] for both: invalid input is the caller's, and no touching line,
+    /// or a face below the root, is walls no bridge of the asked side or depth spans (the
+    /// geometry answers it; `fit` names the nearest that builds). Row `PF3739`.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::Invalid(_) => ErrorKind::Refused,
-            Self::Refused { .. } => ErrorKind::Unsupported,
+            Self::Invalid(_) | Self::Refused { .. } => ErrorKind::Refused,
         }
     }
 
