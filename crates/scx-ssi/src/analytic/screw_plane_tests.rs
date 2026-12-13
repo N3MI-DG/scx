@@ -51,6 +51,15 @@ fn wall(turns: f64) -> (Surface, Extent2d) {
     )
 }
 
+/// How far a point of the wall's net may stand from the definition: the net's bound, and
+/// the rounding (the `1e-9` the exact checks here allow).
+fn net_reach(w: &Surface) -> f64 {
+    let Surface::Procedural(p) = w else {
+        panic!("{w:?}");
+    };
+    p.bound() + 1e-9
+}
+
 fn plane(o: [f64; 3], z: Vec3, x: Vec3, h: f64) -> (Surface, Extent2d) {
     let f = Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap();
     let e = Extent2d::from_bounds(-h, -h, h, h).unwrap();
@@ -99,7 +108,9 @@ fn samples(c: &IntersectionCurve) -> impl Iterator<Item = Point3> + '_ {
 /// at the start and the ruling a whole turn on (both in the plane, each one piece: the
 /// branch point `y = 0` lies on them, the wall's normal there the plane's), and the
 /// rational quartics between, every point on the plane to rounding and on the definition
-/// within the net's bound.
+/// within the net's bound. The rulings are the net's: exact at the start, within the net's
+/// bound ([`net_reach`]) of their heights a turn on, where the net has a station only by
+/// chance (row PF3083).
 #[test]
 fn the_end_plane_meets_a_screwed_edge_along_rulings_and_quartics() {
     let (w, we) = wall(1.5);
@@ -114,7 +125,7 @@ fn the_end_plane_meets_a_screwed_edge_along_rulings_and_quartics() {
     heights.sort_by(f64::total_cmp);
     heights.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
     assert_eq!(heights.len(), 2, "{x:?}");
-    assert!((heights[0] + 1.0).abs() < 1e-9 && (heights[1] - 5.0).abs() < 1e-9);
+    assert!((heights[0] + 1.0).abs() < 1e-9 && (heights[1] - 5.0).abs() <= net_reach(&w));
     assert!(
         x.iter().any(|c| matches!(c.curve, Curve::Nurbs(_))),
         "{x:?}"
@@ -159,7 +170,10 @@ fn the_plane_first_runs_each_curve_the_other_way() {
 }
 
 /// A plane square to the axis at a height the edge reaches half a turn on: the whole ruling
-/// there, nothing else (the wall's other rulings stand at other heights).
+/// there, nothing else (the wall's other rulings stand at other heights). The ruling is the
+/// net's: its height within the net's bound ([`net_reach`]) of the definition's, so its turn
+/// within that over `PITCH / TAU`, and its end 8 mm out within that turn of `x = -12`
+/// (row PF3083: exact only where the net has a station half a turn on).
 #[test]
 fn a_plane_square_to_the_axis_meets_the_wall_along_one_ruling() {
     let (w, we) = wall(1.5);
@@ -171,7 +185,10 @@ fn a_plane_square_to_the_axis_meets_the_wall_along_one_ruling() {
         for q in samples(c) {
             assert!((q.z - 2.0).abs() < 1e-9 && off_wall(q) < 1e-5, "{q:?}");
             // half a turn on: the edge turned to x = -12
-            assert!((q.x + 12.0).abs() < 1e-5, "{q:?}");
+            assert!(
+                (q.x + 12.0).abs() <= 8.0 * TAU / PITCH * net_reach(&w),
+                "{q:?}"
+            );
         }
     }
     let length: f64 = x
@@ -224,7 +241,8 @@ fn a_plane_through_the_axis_cuts_quartics_only() {
 /// boundary rows) or at a reported `Tangent` point, never inside both patches: a Boolean
 /// cuts the pieces only at the faces' points, so an end anywhere else is a loose end (the
 /// net's span ends and the rulings' branch points are no such ends). The branch points
-/// are where the rulings in the plane meet the quartics, `y = 0` on each ruling.
+/// are where the rulings in the plane meet the quartics, `y = 0` on each ruling, on the net:
+/// within its bound ([`net_reach`]) of the definition's (row PF3083).
 #[test]
 fn the_end_plane_sections_end_only_on_the_boundary_or_at_branch_points() {
     let turns = 1.5;
@@ -246,7 +264,7 @@ fn the_end_plane_sections_end_only_on_the_boundary_or_at_branch_points() {
             assert!(
                 branches
                     .iter()
-                    .any(|b| (*b - Point3::new(12.0, 0.0, z)).length() < 1e-9),
+                    .any(|b| (*b - Point3::new(12.0, 0.0, z)).length() <= net_reach(&w)),
                 "no branch point at height {z}: {points:?}"
             );
         }
