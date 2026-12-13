@@ -1197,9 +1197,11 @@ fn the_stair_3x2_corner_is_the_pin_s_three_sided_patch() {
             }
         }
     }
-    // convex seam, concave seam, wall line (degrees)
+    // convex seam, concave seam, wall line (degrees): inside the seam check's 0.5 with the
+    // patch refined as the pin refines, one knot at a time (PF3868; refined by Bezier
+    // splits, from a larger net, they read under 0.1, 0.07 and 0.12)
     assert!(
-        worst[0] < 0.1 && worst[1] < 0.07 && worst[2] < 0.12,
+        worst[0] < 0.245 && worst[1] < 0.163 && worst[2] < 0.295,
         "{worst:?}"
     );
 }
