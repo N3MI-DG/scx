@@ -27,7 +27,7 @@ use scx_check::{Class, Scope};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_p21::units::Units;
-use scx_step::{Built, Import, ReadOptions, SolidOrSheet, Unplaced, World, import};
+use scx_step::{Built, Import, Note, ReadOptions, SolidOrSheet, Unplaced, World, import};
 
 // ---------------------------------------------------------------------------------------------
 // The scx side: read, build, measure, check.
@@ -705,14 +705,24 @@ fn a_patch_side_shrunk_within_its_vertexs_tolerance_is_a_pole_of_the_loop() {
 /// `a_ruled_spline_face_whose_side_shrinks_to_a_point_imports` (#14406): a ruled (2 × 1)
 /// B-spline face between two quadratics from the origin, three edges, its side of no length
 /// not written. One open sheet of one face, its area by Gauss-Legendre quadrature of |S_u × S_v|.
+/// The loop closes at the origin by the surface's record: its u = 0 side's control points are
+/// one point, so the two vertices written there (#4 ending the third use, #3 starting the
+/// first) are one (PF3204).
 #[test]
-#[ignore = "PF3204: a loop whose side of no length is not written is refused as not connected"]
 fn a_ruled_spline_face_whose_side_shrinks_to_a_point_imports() {
     let (a, c) = (
         [[0.0, 0.0, 0.0], [40.0, 35.0, 5.0], [100.0, 40.0, 10.0]],
         [[0.0, 0.0, 0.0], [50.0, -10.0, -20.0], [100.0, -20.0, -20.0]],
     );
     let b = one(&ruled_panel(a, c), "panel");
+    assert!(
+        b.notes.contains(&Note::JoinedAtPole {
+            face: 41,
+            vertices: [4, 3]
+        }),
+        "{:?}",
+        b.notes
+    );
     assert_eq!(b.kind, SolidOrSheet::Sheet);
     assert_eq!(faces(&b.body), 1);
     let bez = |p: &[[f64; 3]; 3], u: f64, k: usize| {
