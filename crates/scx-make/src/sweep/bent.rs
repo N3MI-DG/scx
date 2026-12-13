@@ -107,10 +107,15 @@ fn reached(
     zone: f64,
 ) -> Result<Vec<Option<Bend>>, MakeError> {
     // read only for an open path (`takes`, `plain`)
-    let lone = super::walls::lone_axis(path, false).is_some();
-    Ok(axes(profile, plane, path, zone, lone)?
+    let capped = super::walls::capped(path, false);
+    Ok(axes(profile, plane, path, zone, &capped)?
         .into_iter()
-        .map(|b| b.filter(|b| super::walls::past_band(b.radius - b.reach, b.near, lone)))
+        .map(|b| {
+            b.filter(|b| {
+                let cap = capped.get(b.piece).is_some_and(|c| c.any());
+                super::walls::past_band(b.radius - b.reach, b.near, cap)
+            })
+        })
         .collect())
 }
 
@@ -121,7 +126,8 @@ fn reached(
 /// (their horn bend); module `cornered`'s runs, cut and united across lines whose mitres meet
 /// or round a path swept in its smooth runs, do not (an edge on the axis sweeps a degenerate
 /// torus: sweep-review-5 FIX 1), so those routes refuse such a section up front, before
-/// building. `None` where every arc's axis is clear of the band.
+/// building. `None` where every arc's axis is clear of the band. `closed` is whether `path`
+/// closes (its bends then have no caps, [`super::walls::capped`]).
 ///
 /// # Errors
 ///
@@ -129,16 +135,17 @@ fn reached(
 pub(super) fn on_axis(
     profile: &Region,
     plane: &Frame,
-    path: &Path,
+    (path, closed): (&Path, bool),
     zone: f64,
 ) -> Result<Option<MakeError>, MakeError> {
-    let lone = super::walls::lone_axis(path, false).is_some();
-    Ok(axes(profile, plane, path, zone, lone)?
+    let capped = super::walls::capped(path, closed);
+    Ok(axes(profile, plane, path, zone, &capped)?
         .into_iter()
         .flatten()
         .find(|b| {
             let gap = b.radius - b.reach;
-            gap <= b.near && !super::walls::past_band(gap, b.near, lone)
+            let cap = capped.get(b.piece).is_some_and(|c| c.any());
+            gap <= b.near && !super::walls::past_band(gap, b.near, cap)
         })
         .map(|b| {
             MakeError::Refused(Refusal::TightArc {
@@ -151,13 +158,13 @@ pub(super) fn on_axis(
 
 /// For each piece of `path`, its axis seen from the profile carried there by the sweep where
 /// it is an arc (its reach toward the axis and the walls' corner band, [`super::walls::band`]
-/// with `lone`), else `None`.
+/// with its `capped` flag, [`super::walls::capped`]), else `None`.
 fn axes(
     profile: &Region,
     plane: &Frame,
     path: &Path,
     zone: f64,
-    lone: bool,
+    capped: &[super::walls::Cap],
 ) -> Result<Vec<Option<Bend>>, MakeError> {
     let outer = profile.outer().segments();
     let (x, y) = (plane.x().as_vec(), plane.y().as_vec());
@@ -190,7 +197,11 @@ fn axes(
             radius,
             reach: inward,
             toward: (u.dot(ex), u.dot(ey)),
-            near: super::walls::band(radius, zone, lone),
+            near: super::walls::band(
+                radius,
+                zone,
+                capped.get(i).copied().unwrap_or(super::walls::Cap::None),
+            ),
         }));
     }
     Ok(out)
@@ -475,6 +486,11 @@ fn sides(
     let zone = res.zone().mm();
     // the whole path one turn about one axis (PF3238): its sides meet only along the axis
     let lone = bend.piece == 0 && last && super::walls::lone_axis(path, false).is_some();
+    // a cap at one end of the run, a stretch at the other (PF3340)
+    let end = matches!(
+        super::walls::capped(path, false).get(bend.piece),
+        Some(super::walls::Cap::End { .. })
+    );
     let Some(&(
         Piece::Arc {
             centre,
@@ -595,10 +611,10 @@ fn sides(
             removed.push(dropped(&mapped, turn, zone)?);
             continue;
         }
-        let fin = if near || !lone || turn >= PI {
+        let fin = if near || !(lone || end) || turn >= PI {
             Fin::Stands
         } else {
-            Fin::of(&cut, turn, (centre - Point3::ORIGIN).length(), zone)?
+            Fin::of(&cut, turn, (centre - Point3::ORIGIN).length(), (zone, lone))?
         };
         match fin {
             Fin::Gone(r) => {
@@ -840,11 +856,16 @@ enum Fin {
 }
 
 impl Fin {
+    /// The fin of a lone bend's side past the axis (`lone`), or the side past the axis of a
+    /// bend with a cap at one end (`!lone`, [`super::walls::Cap::End`], PF3340): that side
+    /// stands (the stretch at its other end takes what it covers), but where it reaches the
+    /// zone only to the placement's rounding its cap's edges there are not provably longer
+    /// than the zone either, so it is undecided by name as a lone bend's fin there is.
     fn of(
         cut: &[scx_planar::RegionPiece],
         turn: f64,
         size: f64,
-        zone: f64,
+        (zone, lone): (f64, bool),
     ) -> Result<Self, MakeError> {
         // the far side's box: x from the axis outward, y along it
         let (mut e, mut lo, mut hi) = (0.0_f64, f64::INFINITY, f64::NEG_INFINITY);
@@ -866,9 +887,14 @@ impl Fin {
             return Ok(Self::Stands);
         }
         let h = hi - lo;
-        let sin = fmath::sin(turn.min(FRAC_PI_2));
+        // a side past a capped bend's axis lies across its cap: its edges there are its width
+        let sin = if lone {
+            fmath::sin(turn.min(FRAC_PI_2))
+        } else {
+            1.0
+        };
         let own = e * sin;
-        if own < zone {
+        if lone && own < zone {
             let area = e * h;
             return Ok(Self::Gone(Removed {
                 how: Removal::Opened,
@@ -887,7 +913,7 @@ impl Fin {
             )));
         }
         let gap = e * fmath::sin(PI - turn);
-        if turn > FRAC_PI_2 && gap < zone {
+        if lone && turn > FRAC_PI_2 && gap < zone {
             let area = 2.0 * e * h;
             return Ok(Self::Closed(Removed {
                 how: Removal::Closed,

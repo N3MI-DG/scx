@@ -1781,7 +1781,7 @@ fn swept(
     // built ([`bent::on_axis`])
     if let Profile::Region(r) = profile
         && (every || meet.contains(&true))
-        && let Some(e) = bent::on_axis(r, plane, path, zone)?
+        && let Some(e) = bent::on_axis(r, plane, (path, path.is_closed(res)), zone)?
     {
         return Err(e);
     }
