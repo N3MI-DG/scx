@@ -335,10 +335,19 @@ fn a_bore_wall_across_a_bore_as_wide_as_the_hole_is_left() {
 /// PF3234 review: a Ø3 pilot drilled through the bore wall at (4, 0, 20), then a Ø6 hole 4
 /// deep on its axis, takes what the other order takes (`rises_from` once read the opposite wall
 /// of the bore, the same cylinder surface with its material on the same side, as the entry
-/// face's rise and drilled it through). Both orders, the seam turned to +y and to -y.
+/// face's rise and drilled it through). Both orders, the seam turned to +y and to -y; and
+/// (PF3800) on the datum (+x), where the pilot's opening is a notch across the bore face's
+/// seam rather than an opening inside it, and opposite it (-x). A seam is not geometry: every
+/// seam and order removes what hole first with the seam at +y removes (171.089).
 #[test]
 fn a_pilot_on_a_bore_wall_does_not_make_the_opposite_wall_its_rise() {
-    for seam in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
+    let mut reference = None;
+    for seam in [
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+    ] {
         let body = tube(seam);
         let at = frame([4.0, 0.0, 20.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
         let pilot = Hole {
@@ -351,15 +360,20 @@ fn a_pilot_on_a_bore_wall_does_not_make_the_opposite_wall_its_rise() {
             shape: Shape::Simple { diameter: 6.0 },
             depth: Depth::Blind(4.0),
         };
-        // Hole first, the pilot then drilling through both walls, is the reference (171.089).
+        // Hole first, the pilot then drilling through both walls, seam at +y, is the
+        // reference (171.089).
         let first = drilled(&drilled(&body, &h), &pilot);
-        let removed = vol(&body) - vol(&first);
+        let removed = *reference.get_or_insert_with(|| vol(&body) - vol(&first));
         for (tag, b) in [
             ("pilot first", drilled(&drilled(&body, &pilot), &h)),
             ("hole first", first),
         ] {
             sound(tag, &b);
-            near(vol(&body) - vol(&b), removed, tag);
+            near(
+                vol(&body) - vol(&b),
+                removed,
+                &format!("{tag}, seam {seam:?}"),
+            );
             assert!(
                 solid_at(&b, [-5.0, 0.0, 20.0]),
                 "{tag}: the opposite wall stays"
@@ -497,6 +511,81 @@ fn a_counterbore_on_a_slope_centred_on_a_drilled_hole_drills_the_slopes_rise() {
         "the slope's rise is drilled"
     );
     assert!(solid_at(&b, [14.5, 15.0, 22.0]));
+}
+
+/// PF3800: the 40 x 30 wedge under a slope `z = 30 - x / 2` for x < 20 meeting the flat
+/// `z = 20` for x > 20 along the crease x = 20, z = 20, a Ø3 pilot drilled down through the
+/// crease at (20, 15), then a Ø6 hole 8 deep from (20, 15, 20). The pilot's opening is a
+/// notch across the crease, cut out of both faces, not an opening inside either; the slope's
+/// surface holds the origin and the slope meets the pilot's rim, so its rise about the axis
+/// (x < 20, above z = 20) is the entry's own and is drilled, as without the pilot. Over a
+/// half disc of radius `r` the slope stands `(20 - x) / 2` above the plane, `r^3 / 3` in all:
+/// the hole alone removes `pi 9 8 + 9`; after the pilot `pi (9 - 2.25) 8 + 9 - 1.5^3 / 3`.
+/// Drilled the other way round (hole, then pilot) the result is the same body.
+#[test]
+fn a_hole_centred_on_a_pilot_through_a_crease_drills_the_slopes_rise_in_either_order() {
+    let p = |u: f64, v: f64| Point2::new(u, v);
+    let pts = [
+        (0.0, 0.0),
+        (40.0, 0.0),
+        (40.0, 20.0),
+        (20.0, 20.0),
+        (0.0, 30.0),
+    ];
+    let segs = pts
+        .iter()
+        .zip(pts.iter().cycle().skip(1))
+        .map(|(a, b)| Segment::line(p(a.0, a.1), p(b.0, b.1)))
+        .collect();
+    let r = Region::new(segs, Vec::new(), doc().resolution()).unwrap();
+    let at = frame([0.0, 30.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(30.0));
+    let body = extrude(&r, &at, span, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let pilot = Hole {
+        at: down(20.0, 15.0, 30.0),
+        shape: Shape::Simple { diameter: 3.0 },
+        depth: Depth::Through,
+    };
+    let h = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(8.0),
+    };
+    let alone = drilled(&body, &h);
+    sound("hole alone", &alone);
+    near(vol(&body) - vol(&alone), PI * 9.0 * 8.0 + 9.0, "hole alone");
+    let piloted = drilled(&body, &pilot);
+    let pilot_first = drilled(&piloted, &h);
+    sound("pilot first", &pilot_first);
+    near(
+        vol(&piloted) - vol(&pilot_first),
+        PI * (9.0 - 2.25) * 8.0 + 9.0 - 1.125,
+        "pilot first",
+    );
+    let hole_first = drilled(&alone, &pilot);
+    sound("hole first", &hole_first);
+    near(
+        vol(&hole_first),
+        vol(&pilot_first),
+        "hole first against pilot first",
+    );
+    for (tag, b) in [("pilot first", &pilot_first), ("hole first", &hole_first)] {
+        assert!(
+            !solid_at(b, [17.5, 15.0, 20.5]),
+            "{tag}: the slope's rise is drilled"
+        );
+        assert!(!solid_at(b, [22.5, 15.0, 15.0]), "{tag}: the hole is cut");
+        assert!(
+            solid_at(b, [16.5, 15.0, 20.5]),
+            "{tag}: the slope beside the hole stands"
+        );
+        assert!(
+            solid_at(b, [23.5, 15.0, 19.5]),
+            "{tag}: the flat beside the hole stands"
+        );
+    }
 }
 
 /// A cylinder of radius `r` and height `h` from `(x, y, z)` up.
