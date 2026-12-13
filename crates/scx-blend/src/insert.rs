@@ -2005,7 +2005,14 @@ fn unhonoured_setbacks(
     let plan = if planned {
         let mut budget = cx.budget();
         let tolerance = cx.doc.resolution().approx();
-        let plan = crate::plan::plan(plan_body, plan_asks, tolerance, &mut budget, cx.stop);
+        let plan = crate::plan::plan_under(
+            plan_body,
+            plan_asks,
+            tolerance,
+            &mut budget,
+            cx.stop,
+            cx.settings.proofs,
+        );
         cx.scratch.note_charged(budget.used());
         match plan {
             Ok(plan) => Some(plan),
@@ -4477,7 +4484,14 @@ fn folds_past_fit(
     }
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
-    match crate::plan::plan(body, &past, tolerance, &mut budget, cx.stop) {
+    match crate::plan::plan_under(
+        body,
+        &past,
+        tolerance,
+        &mut budget,
+        cx.stop,
+        cx.settings.proofs,
+    ) {
         Ok(p) => Ok(p.rolled_over().iter().all(|s| s.edge != edge)),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
@@ -5436,13 +5450,14 @@ fn unroomed(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<crate::crease_trim::Creased>, InsertError> {
-    let past = match crate::plan::plan_past(body, asks, tolerance, budget, cx.stop) {
-        Ok(p) => p,
-        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
-            return Err(InsertError::Plan(e));
-        }
-        Err(_) => return Ok(None),
-    };
+    let past =
+        match crate::plan::plan_past(body, asks, tolerance, budget, cx.stop, cx.settings.proofs) {
+            Ok(p) => p,
+            Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+                return Err(InsertError::Plan(e));
+            }
+            Err(_) => return Ok(None),
+        };
     crate::crease_trim::crease_trim(body, &past, kept, budget, cx)
 }
 
@@ -5459,6 +5474,7 @@ fn across_seams(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
+    proofs: Proofs,
 ) -> Result<Plan, InsertError> {
     let unsettled = |p: &Plan| {
         p.overflows()
@@ -5475,7 +5491,8 @@ fn across_seams(
     if !unsettled(&plan) && !off(&plan) {
         return Ok(plan);
     }
-    let again = crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop);
+    let again =
+        crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop, proofs);
     match again {
         Ok(p) if !p.on_neighbours() && !unsettled(&p) && unsettled(&plan) => Ok(p),
         Ok(p) if p.on_neighbours() && p.overflows().is_empty() && off(&plan) => Ok(p),
@@ -5749,9 +5766,25 @@ fn blend_metered(
         return Err(InsertError::OtherDocument);
     }
     let tolerance = cx.doc.resolution().approx();
-    let plan = crate::plan::plan_after(body, asks, earlier, tolerance, budget, cx.stop)
-        .map_err(InsertError::Plan)?;
-    let plan = across_seams(body, asks, plan, tolerance, budget, cx.stop)?;
+    let plan = crate::plan::plan_after(
+        body,
+        asks,
+        earlier,
+        tolerance,
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+    )
+    .map_err(InsertError::Plan)?;
+    let plan = across_seams(
+        body,
+        asks,
+        plan,
+        tolerance,
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+    )?;
     let plan = swept_short(body, plan, asks, opts, budget)?;
     if plan.retried().is_some() {
         // a read of the plan took a refusal as the pin takes it (RD14, RD15)
@@ -6799,8 +6832,16 @@ fn passes(
         // perf: the decision reads the leave's rounds and end cuts once more, and a plan that
         // runs out is made twice (PF1204)
         let ran_out = if runs_out_first(body, plan, asks, routes, opts, budget, cx)? {
-            let plan = crate::plan::plan_run_out(body, asks, tolerance, plan, budget, cx.stop)
-                .map_err(InsertError::Plan)?;
+            let plan = crate::plan::plan_run_out(
+                body,
+                asks,
+                tolerance,
+                plan,
+                budget,
+                cx.stop,
+                cx.settings.proofs,
+            )
+            .map_err(InsertError::Plan)?;
             let routes = route(body, &plan, asks, opts);
             (!routes
                 .iter()
@@ -6946,7 +6987,8 @@ fn passes(
         }
         let mut part = part;
         let mut p =
-            crate::plan::plan(&at, &part, tolerance, budget, cx.stop).map_err(InsertError::Plan)?;
+            crate::plan::plan_under(&at, &part, tolerance, budget, cx.stop, cx.settings.proofs)
+                .map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
@@ -6973,7 +7015,7 @@ fn passes(
                 }
                 bridged.push((arc, asked));
             }
-            p = crate::plan::plan(&at, &part, tolerance, budget, cx.stop)
+            p = crate::plan::plan_under(&at, &part, tolerance, budget, cx.stop, cx.settings.proofs)
                 .map_err(InsertError::Plan)?;
         }
         // row PF2005: a 3x2 corner of the asked plan whose two rounds this split puts in

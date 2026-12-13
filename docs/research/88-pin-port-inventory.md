@@ -105826,3 +105826,61 @@ Cost: op alone (op run minus load-only run), `instructions:u`, best of 3, one pi
 Built cases are 0.002x the pin. The ordinary draft never reaches the roof route: unchanged.
 
 Check lines: sampled: none. retries: none added; the draft's existing replacement -> roof route on `GapDoesNotClose` (CO30, `scx-local` `draft.rs`) is unchanged and now also takes these two cases (it was there before this row; not tagged, listed here for the vet). slow-downs: none measured (the ordinary draft is unchanged; the two cases were refused, now built at the roof's cost; `within_zone` runs only for an event inside the zone above the top). pin-shape: none (the pin has no roof route; it builds the ridge by its offset engine's vanishing face and refuses the apex). solidcore bugs: none (the pin's apex refusal is a limit, not a wrong answer).
+## PF3742 as built (12-13, fillet-sample-1): the pin's sampled trace as SampledTrace's Sample arm
+
+Under `Proofs::Sample` a blend run is traced the way the pin traces it with certification off:
+knots solved and spans measured in `f64` (`Tracer::sampled`, the rails' `rail_knot_sampled` /
+`rail_span_sampled`, the net's sampled fit; pin method `FilletIntersector::test_span_accuracy`).
+It is the Sample arm of the named decision site `SampledTrace` (`Owed` code 199, class
+`decision`), one `fork_decision_when` in scx-blend `trace.rs` (`run`); Prove and Defer never
+take the site and run as before. The sampled arm is `sampled::tracer`, which takes the
+`Licence` and writes the licence's own site's kind on the tracer, so only that arm can mark a
+run; the run's faces record `Basis::Decided { owed: SampledTrace }` (geom's `sampled_net`
+reads a decision kind off the run; crease_ring's re-trace takes such a run as it takes a
+certified one). Results are never refused for being sampled, only marked.
+
+The `when` (asked before either arm, only where the mode takes the site; no retry): a run
+already sampled for its own reason keeps that kind, and a chain is traced certified
+throughout where scx finishes any of its links by a certified step the sampled march does not
+feed: toward an end where its faces meet tangentially (the closing piece, research 80
+`BL52d`), into a corner (another asked edge's blend at an end that is no join of its chain),
+or on past a net's open end (the PF997 lens). The chain rule (`ChainSamples`, asked once at
+the chain's first fork and kept) stops a sampled link's net being joined to a certified one:
+with a per-link rule `pt-5c7dea35bcda192d#0` lost its loop (`blend_too_large`).
+
+- retries: none.
+- slow-downs (Sample only): `1207-fillet-bar-top-edge-after-boss-arc-round#3` 8.6G -> 133.0G,
+  `pt-a424ae5842aa9378#0` 6.7G -> 22.0G, `pt-859a93d35e74df8c#0` 227.3G -> 234.0G, four
+  pin tests +0.47G each (`pt-fcf2`, `pt-ca38`, `pt-5a14`, `pt-7f6f`). The time is in the
+  general surface intersection's zero cells against the sampled net; open.
+- sampled: `trace.rs` `run`, site `SampledTrace`: arms prove (the certified march, unchanged)
+  + sample (`sampled::tracer`).
+- pin-shape: none; the sampled march is the existing `Tracer::sampled` path, now reached by the
+  fork instead of a hard-coded kind.
+- solidcore bugs: none.
+
+Cost (instructions, op only, release, Sample; pin certify off from the fillet-perf join):
+
+| case | before | after | pin off |
+|---|---|---|---|
+| `pt-f3e98520707d64ab#0` | 98.26G | 98.24G | 3.46G |
+| `pt-053cbd96a6325a8a#0` | 67.89G | 0.17G | 0.25G |
+| `pt-514127052d1e7f52#0` | 67.84G | 0.18G | 0.26G |
+| `20516-fillet-edge-beside-a-boss-foot-round-r2#8` | 262.61G | 0.34G | 0.50G |
+| `pt-c968874193b59312#0` | 220.49G | 2.62G | 0.89G |
+| `pt-13a20d764d5c5b14#0` | 170.67G | 0.37G | 0.21G |
+| `pt-f42bab1c55cb5bed#0` | 170.65G | 0.49G | 3.90G |
+| corpus (2264 cases) | 4717G | 3065G | 2470G |
+
+`pt-f3e9` is unchanged: its chain has a vanishing end (`VanishingNet`), so the chain rule keeps
+it certified, and its cost is in that closing piece.
+
+Census (the three fillet progress tests): Prove and Defer pass unchanged (the site is not
+taken). Sample: 0 built->refused, 0 clean->unclean; three causes moved at the same rank, judged
+and left unblessed (the count files are Prove's): `cov-junction-boss-tilt-20-root-round#3`
+(refused truth, `fits` 0.2625 -> 0.0), `pt-13a2` and `pt-2ed1` (unsupported, pin refused:
+`trace_stalled` -> `trace_rail`, Krawczyk proves no box).
+
+Tests: `slant_rim::a_round_is_traced_by_samples_under_sample_only` (the site's twin): under
+Prove and Defer nothing is decided, under Sample the round's edges owe `SampledTrace`; each
+body has the Prove body's faces and counts, passes the import check, areas within tolerance.

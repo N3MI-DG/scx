@@ -4573,8 +4573,15 @@ pub fn vertex_least_setback(
         section: Section::Circle,
     }];
     let tolerance = cx.doc.resolution().approx();
-    let plan = crate::plan::plan(body, &asks, tolerance, &mut cx.budget(), cx.stop)
-        .map_err(LeastSetbackError::Plan)?;
+    let plan = crate::plan::plan_under(
+        body,
+        &asks,
+        tolerance,
+        &mut cx.budget(),
+        cx.stop,
+        cx.settings.proofs,
+    )
+    .map_err(LeastSetbackError::Plan)?;
     let corner = plan
         .corners()
         .iter()

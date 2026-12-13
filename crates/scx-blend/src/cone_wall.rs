@@ -117,14 +117,22 @@ pub(crate) fn cone_wall(
         fold.filter(|t| *t < ts).map(|t| ts - MARCH_TO * (ts - t)),
         fold.filter(|t| *t > te).map(|t| te + MARCH_TO * (t - te)),
     ];
-    let past =
-        match crate::plan::plan_continuing(body, asks, [fa, fb], to, tolerance, budget, cx.stop) {
-            Ok(p) => p,
-            Err(err @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
-                return Err(InsertError::Plan(err));
-            }
-            Err(_) => return Ok(None),
-        };
+    let past = match crate::plan::plan_continuing(
+        body,
+        asks,
+        [fa, fb],
+        to,
+        tolerance,
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+    ) {
+        Ok(p) => p,
+        Err(err @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+            return Err(InsertError::Plan(err));
+        }
+        Err(_) => return Ok(None),
+    };
     let [chain] = past.chains() else {
         return Ok(None);
     };
