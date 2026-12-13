@@ -107673,3 +107673,65 @@ PF2563 (narrow tubes) and PF2846 (plane) pattern, not a retry of an operation; n
 pin retry). slow-downs: F21 Full +240% (decided where refused), ordinary fillet check
 unchanged; `// perf:` at both sites. pin-shape: none (scx-check has no pin counterpart). solidcore
 bugs: none.
+
+## PF3832 as built (12-13, lens-whole-1 and lens-whole-2): a cap's lump past the resolution built whole
+
+A pin (radius 0.07) under a 4 x 4 x 1 block's bottom face, its cap tilted `t` and its middle `d`
+into the block, the rim past the resolution at its top (`d + 0.07 sin t > 1e-5`). Main built only
+the lump's part past the plane band's end line and recorded the rest as opened (I 1.58e-10 of
+5.33e-8 at `t` 1e-4, `d` 3.1e-6), and lost the same stretch from the subtractions with no record.
+
+- `scx_ssi::analytic::band::planes` `Band::of` (lens-whole-1): on a side of the two planes'
+  crossing where operand material lies between the faces past the resolution (`material(side)`),
+  the band ends at the exact crossing (`g = 0`, the line both planes hold) instead of the line at
+  `tol / 2` past it: the stretch between is a part of the lump, not a film of its own (12-10
+  sub-resolution ruling (e)). Gap sides keep the `tol / 2` line (PF3261 unit tests unchanged).
+- `scx_boolean::classify` `in_band` (lens-whole-1): a piece of a plane coincident pair is read as
+  one place with the other face only where its inner uv lies in the pair's shared polygon (within
+  the zone of its rim); else it is classed by where it lies.
+- `scx_boolean::faceface` `stretch_leaves`, read in `judge` (lens-whole-2): the window just past
+  the resolution (rim top 1.0e-5 to 1.017e-5 in, `t` 1e-4 `d` 3.01e-6 to 3.16e-6) refused
+  `Defect(Loops)` with the band fix: the wall's section with the block's face was read along the
+  cap's rim by its samples (all within the rim's reach; the rim's top stands past it between the
+  samples at 4/8 and 5/8 of the piece), the run's certificate left it unproved, so the section was
+  dropped, its `stretch` made the rim a lying piece on the block's face, and the build joined the
+  rim on the face's piece and could not write its pcurve (`OffSurface`, miss 1.00999e-5 at the
+  rim's top). Now a section's piece read along an edge by its samples alone (`RunProof::Unproved`)
+  with both ends at points is kept as a section where the edge's stretch between its ends' feet
+  (the way round that holds the middle's foot) is proved to leave the other face's surface past
+  the reach (`window_within`, each end's held gap given only to the stretch beside it), as from
+  `d` 3.17e-6 up, where a sample itself leaves. An undecided gap search leaves the samples'
+  reading (owing `RunAlongSampled`, as before). The pin classifies such a piece by its midpoint
+  (`classify_face_interval`), on the edge: truth over pin.
+
+Results (block first and pin first, all six ops): `t` 1e-4 `d` 3.01e-6 to 3.25e-6 in steps of
+1e-8, and 3.5e-6, 4e-6, 8e-6; `t` 1.4e-4 `d` 2.5e-7 to 7e-6; `t` 2e-4 `d` -3.95e-6 to 6e-6: I is
+the closed-form lump (relative 5e-9 to 2e-8, the closed form's upright wall), nothing recorded; S
+both orders exact; U the exact union within its recorded `Closed` gap's bound (the gap the
+band closes on the cap's other side, 1.5e-9 to 3.4e-8 of volume).
+Under the resolution (`t` 1e-4 `d` up to 3e-6, `t` 1.4e-4 up to 2e-7, `t` 2e-4 up to -4e-6) the
+lump is gone and named as before; S and U unchanged. The pin: docs/12
+`thin-lens-intersection-empty` (empty block first, `Status(1001)` pin first).
+
+Tests: `near_touch_tilt::a_cap_band_intersection_records_the_band_it_leaves_out` replaced by
+`a_cap_band_intersection_builds_the_whole_lump` on purpose: it proved the partial build and its
+`Opened` record, which this row removes (the lump is past the resolution); the new test asserts
+the whole lump (1e-7), no record, the subtractions exact and the union's `Closed` record, at `d`
+3.01e-6, 3.1e-6, 3.2e-6 and 5e-6 in three frames, both orders. `a_cap_band_lens_past_the_resolution_builds`
+adds `d` 3.01e-6, 3.1e-6, 3.16e-6 (the window). `thin_intersect::a_pin_cap_whose_rim_reaches_a_hair_under_the_resolution_intersects_to_nothing`
+now asserts the closed-form lump at 3.01e-6, 3.1e-6, 3.16e-6 (it compared face counts at 3.1e-6).
+
+Cost, instructions:u per op (scx: test profile with debug assertions off, (6 reps - 1 rep) / 5,
+best of 3, one core; the pin: release probe, one call per process less a load-only run, best of
+3), I / U / S, block first then pin first, in millions:
+- `d` 3.1e-6 (the window; main builds the partial lump, wrong): main 15.3 15.0 / 15.9 16.5 /
+  16.1 17.6; branch 19.1 20.4 / 19.5 22.0 / 19.1 20.3 (+19% to +36%: the whole lump's faces, and
+  one curve-surface gap search per section piece read along the rim); the pin 68 519 / 400 82 /
+  80 503 (empty, 1001, built, 1001, wrong 16.0, 1001).
+- `d` 5e-6 (past the window): main 12.9 12.9 / 12.3 12.9 / 13.7 13.2; branch 11.5 11.5 / 12.1
+  12.5 / 12.6 12.7; the pin 51 469 / 160 64 / 63 488.
+- `d` 2.9e-6 (under the resolution, gone): main 6.5 7.1 / 8.2 8.5 / 8.3 7.1; branch 7.1 7.1 /
+  7.6 7.8 / 7.2 7.2 (I block first +9%); the pin 60 467 / 389 70 / 72 493.
+No case refuses on main or the branch; every scx op is under 0.3 times the pin's.
+Census (scx-difftest `booleans_corpus_progress`, `pin_tests_booleans_progress`,
+`rig_corpus_progress`, blessed): no count line moves (built->refused 0, clean->unclean 0).
