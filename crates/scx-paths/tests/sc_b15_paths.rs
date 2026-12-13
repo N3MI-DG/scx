@@ -213,7 +213,6 @@ fn a_circle_along_a_point_path_is_its_area_times_the_polyline() {
 /// two caps. A profile in a plane through the axis screwed along it sweeps `2 pi r A` per turn
 /// (`r` its centroid's radius; the rise only slides it in its own plane): `3 x 2 pi 20 x 4 pi`.
 #[test]
-#[ignore = "PF3083: Full check leaves SsiRefused Procedural undecided on the coil's wall"]
 fn a_coil_sweeps_one_wall_per_segment() {
     let side = plane(Point3::ORIGIN, Vec3::X, Vec3::Z);
     let ring = Region::new(

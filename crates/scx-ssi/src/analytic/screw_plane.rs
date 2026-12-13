@@ -1174,6 +1174,27 @@ impl Ctx<'_> {
         ends: [bool; 2],
         out: &mut Vec<IntersectionCurve>,
     ) -> Option<()> {
+        // An end a hair short of a span's end (a row's crossing found by its span a few
+        // thousand roundings before the station): taken at the station, so no span of the
+        // curve is a sliver whose pieces read as a sharp turn. The end moves along the
+        // section by at most a billionth of the span (row PF3083).
+        let (mut a, mut b) = (a, b);
+        let hair = |lo: f64, hi: f64, [ta, tb]: [f64; 2]| hi - lo <= 1e-9 * (tb - ta);
+        let inside = |a: f64, b: f64| self.spans.iter().filter(move |s| s.t[1] > a && s.t[0] < b);
+        if !ends[0]
+            && let Some(s) = inside(a, b).next()
+            && s.t[1] < b
+            && hair(a, s.t[1], s.t)
+        {
+            a = s.t[1];
+        }
+        if !ends[1]
+            && let Some(s) = inside(a, b).next_back()
+            && s.t[0] > a
+            && hair(s.t[0], b, s.t)
+        {
+            b = s.t[0];
+        }
         let mut pts: Vec<[f64; 4]> = Vec::new();
         let mut knots = vec![a; 5];
         // The pcurve on the wall, `(t, v(t))` (homogeneous `(t W, v W, W)`), a cubic per span.
@@ -1485,6 +1506,12 @@ pub(super) fn clip_curve(
             // them ([`Extent::margin`], or a crossing).
             cut_off(c0, s0)?;
             cut_off(c1, s1)?;
+            // A piece inside no longer than the rounding at the curve's own end: that end
+            // on a side (a wedge's angle met at the end of a turn), meeting the face there
+            // alone, not a curve of its own.
+            if (s0 == a || s1 == b) && point(c0)?.distance(point(c1)?) <= rounding {
+                continue;
+            }
             out.push([c0, c1]);
         } else if s0 == a && on_extent.holds(point(a)?) {
             // The curve's end on a side (to rounding), leaving the extent from it: it
