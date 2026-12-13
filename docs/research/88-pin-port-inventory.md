@@ -108470,3 +108470,61 @@ cases run alone at main: one body each, warned), so they are not this slice's an
 they are.
 Retries: none. Slow-downs: none (a kept map per traced line for the trace's lifetime). Sampled:
 none. Pin-shape: none. Solidcore bugs: none.
+## PF3671 as built (12-06, lens-walk-1): a lens along an edge is walked alike at both ends
+- **Cause.** #779 TvcMountTrim17 intersects `TvcMountC` (after PF3603) with TvcKeep17. B's face 56 is a
+  sphere of radius 49 that passes within `1e-5` to `4.8e-5` of five of A's edges (166, 167, 236, 254, 388),
+  mirrored about y. Each near pass leaves a section a hair beside an edge of A, joining or nearly joining
+  its two vertices:
+  - Face 27 (the brief's edge 168): the section beside NURBS edge 167 is cut in two where the sphere meets
+    edge 166, `8.3e-5` along it. Neither piece joins 167's two vertices, so PF2794's fold, which looks for one
+    section with the piece's two ends, kept both as cuts. The walk then met a lens `1e-5` wide whose ends it
+    ordered one way at one vertex and the other way at the other.
+  - Faces 60, 66, 127 and B's face 56: one section joins both ends of the edge but stands `3e-5` to
+    `4.3e-5` beside it, its direction a hair across the edge's at one end and not at the other. The walk's
+    lens rule (`next`, `lens_ccw`) orders such a pair by where their end points stand, but only where
+    `crevice_walls` proves the two do not cross, which it reads from operand faces only.
+  - Face 127 also has a section beside line edge 428 that `apart`'s chord-frame bound put at `4.8e-5`,
+    past the reach `4.3e-5`, though it stands `3.9e-5` off at most.
+- **The pin.** It cannot run the case: it refuses `TvcMountC` at read (PF3603). Its loop builder orders the
+  uses at a vertex by uv sector (`vertexuse::compute_uv_sector`), with no disjointness rule for a lens.
+- **Fix** (`imprint.rs`, `imprint/doubled.rs`, `scx-curve` `proximity.rs`):
+  - `Build::lenses_apart` (the walk): two edges of a traced face that join the same two vertices, whose
+    own end points stand more than the zone apart across the first one's direction at both vertices and
+    on the same side at both, and whose curves `Curve::proved_disjoint` proves share no point, are a lens
+    for `next`'s lens rule. They keep to that side of each other all along, so one order holds at both ends.
+    Disjoint curves whose ends stand on opposite sides are no lens.
+  - `doubled` folds a chain: the sections that run from one end of a lying piece to the other through
+    vertices where each inner vertex ends a piece of an operand edge and exactly two sections. Chains fold
+    before single sections, so a chain piece that also spans a short lying piece is not taken first.
+    Folded sections are no longer offered again.
+  - `reach` runs before `doubled`, so a section's record holds its end gap when the fold reads it.
+  - `near` picks the proof from the kept edge's kind: a line reads the other's hull against its segment
+    (`Curve::farthest_from_segment`, new: the hull points' largest distance from a segment, rounding
+    included); a circle or ellipse keeps `apart`; a NURBS edge runs `Curve::proved_near`, the certified
+    nearness proof, since its hull spans the whole bow.
+  - Triangle bound (coordinator ruling for PF3671, for review): where a section ends at a vertex it shares
+    with the kept edge, its end lies within its own gap `sa` of the vertex and the edge's end within the
+    edge's `ka`. A ball of `sa + ka` (with the rounding of `coincidence`) about the edge's end holds that
+    stretch. `proved_near` is given those balls; the rest of the section still proves within
+    `max(res, ka, sa)`. The folded edge records `sa + ka` when balls were given. This is not a raise of the
+    coincidence reach elsewhere. Without it the sections beside 236, 254 and 388 cannot fold: their
+    largest distance from the edge is their own end gap, equal to the reach to `4e-12`, and on B's sphere
+    face the lens 236/530 is a cycle of its own whose fitted area has no certified sign (`LoopSense`).
+- **Result.** #779 builds (114 faces); both operands check clean. The feature check of the result finds
+  4 `TrimShape` `Sharp` (sampled, `Owed::TrimShape`) on four short line edges (`1.5e-5` and `2.1e-5` long)
+  on NURBS faces at x 1009 and 985, two mirrored pairs (radius `4.5e-5` against `4.1e-4`, `7.2e-5` against
+  `2.9e-4`). They are away from the lenses. #799 TvcMountAdd17 now receives this result instead of the
+  unchanged import; its old finding (face 74, edge 431) was on the import's face 105, which PF3603 fixed.
+  Its second operand is not in the records on hand, so #799 was not rerun.
+- **Tests.**
+  - `imprint::lens_tests::a_lens_along_an_edge_is_walked_as_a_face_of_its_own`: a lens along a line, an arc
+    and a NURBS edge on a plane, the section `3 zone` beside it on either side, leaving towards the edge
+    and arriving from beyond it, each curve run either way and either vertex the lower (48 cases). The lens
+    is a cycle of its own and every half-edge is walked once. Without `lenses_apart` the walk reuses
+    halves.
+  - `imprint::doubled::tests`: a lens whose widest place is its ends folds by the triangle bound; one whose
+    middle stands past the reach does not; nor one whose stretch past the end balls stands past the reach;
+    the chain is found through operand vertices only, not through a vertex with no operand piece or with
+    three sections.
+  - `scx-curve` `stays_within::the_farthest_from_a_segment_is_read_on_the_hull`.
+  - None removed.

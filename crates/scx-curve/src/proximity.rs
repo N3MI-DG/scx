@@ -1583,6 +1583,24 @@ impl Curve {
         hull_points(self, a, b)
     }
 
+    /// An upper bound on how far any point of this curve over `[a, b]` lies from the segment
+    /// from `p` to `q`: the largest distance from the segment of its hull points
+    /// ([`Self::hull_points`]), each widened by its rounding. The distance to a segment is
+    /// convex, so its largest over the hull is at least its largest over the piece; for a
+    /// line it is the larger of its two ends'. Returns `None` where the piece has no hull or
+    /// the bound is not finite.
+    #[must_use]
+    pub fn farthest_from_segment(&self, a: f64, b: f64, p: Point3, q: Point3) -> Option<f64> {
+        let (points, rounding) = hull_points(self, a, b)?;
+        let grow = rounding * 3.0_f64.sqrt();
+        let far = points
+            .iter()
+            .map(|&x| segment_distance(x, p, q))
+            .fold(0.0_f64, f64::max);
+        let d = (far + grow) * (1.0 + gamma(1));
+        d.is_finite().then_some(d)
+    }
+
     /// A segment and a radius that enclose the piece of this curve over `[a, b]`: every
     /// point of the piece lies within the radius of the segment between the returned points
     /// (module docs, "A tube"), rounding included (the pin's `Curve::piece_tube`, #19680, read
