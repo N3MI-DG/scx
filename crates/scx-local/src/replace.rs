@@ -4329,7 +4329,7 @@ impl Work<'_, '_> {
     /// it ([`passed_seam`]).
     // perf: two feet per open periodic edge of a replacement (closed form on a circle or
     // ellipse), on every replacement; PF1747.
-    fn passed_ends(
+    pub(crate) fn passed_ends(
         &mut self,
         edges: &BTreeMap<EdgeId, (Curve, Extent1d)>,
     ) -> Result<Option<ReplaceRefusal>, LocalError> {

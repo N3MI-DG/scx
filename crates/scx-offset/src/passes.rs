@@ -16,8 +16,10 @@
 //! moves no plane, so a later event's height from the unmoved plane is the pin's height on
 //! the moved body plus the distance already moved.
 //!
-//! The events are read wherever every asked face is a plane moved by one distance, on a body
-//! of planes too (the pin's #24440): the winding route ([`crate::planar`]) resolves the move
+//! The events are read wherever the asked faces that are levels (planes, and cylinders read
+//! by their radius) move by one distance (the pin's #24440); an asked face that is no level (a
+//! ball) moves on after, on the body the events leave, where no face the events delete is it
+//! or beside it (row PF3839): the winding route ([`crate::planar`]) resolves the move
 //! made in one step, where a chamfer beside a pocket's floor raised past it is extended
 //! with the floor instead of consumed, and a block's top lowered past its chamfers leaves
 //! them standing; so the closing faces are taken out first, and the winding route sees only
@@ -51,9 +53,10 @@ use scx_curve::{Curve, PointQuery, Zero};
 use scx_local::{LocalError, delete_faces};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
-use scx_num::tol::rounding_of_copies;
-use scx_num::units::Length;
+use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -91,17 +94,16 @@ pub(crate) fn squeezed(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Squeezed>, OffsetError> {
-    let Some(&(_, d)) = asks.first() else {
+    let Some(Split {
+        distance,
+        levels,
+        others,
+    }) = split(body, asks)
+    else {
         return Ok(None);
     };
-    let distance = d.mm();
-    if asks
-        .iter()
-        .any(|&(f, x)| x.mm() != distance || outward_level(body, f).is_none())
-    {
-        return Ok(None);
-    }
-    let moved: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    let moved: Vec<FaceId> = levels.iter().map(|&(f, _)| f).collect();
+    let other_faces: Vec<FaceId> = others.iter().map(|&(f, _)| f).collect();
     let tol = body.resolution().zone().mm();
     let mut done: Option<Done<Offset>> = None;
     // Every pass deletes a face that is not moved, so there are fewer than the body's faces.
@@ -112,19 +114,36 @@ pub(crate) fn squeezed(
         if closing.is_empty() {
             break;
         }
+        if beside_others(cur, &closing, &other_faces) {
+            return Ok(None);
+        }
         let cut = deleted(cur, &closing, &moved, cx)?;
         done = Some(then(done, cut));
     }
     let cur = done.as_ref().map_or(body, |x| &x.body);
     if let Some(Landing { all, gone, steps }) = landing(cur, &moved, distance, tol) {
+        if beside_others(cur, &gone, &other_faces) {
+            return Ok(None);
+        }
         let cut = deleted(cur, &gone, &moved, cx)?;
+        // A join across a step under the resolution leaves the landed faces up to a zone off
+        // the asked move (module docs): an asked face that is no level, moved after on that
+        // body, may then come within the touch allowance of them where the asked moves made
+        // together leave it apart (row PF3839 fix rounds). Read only where none reaches them
+        // as the deletion leaves them.
+        // perf: the deletion runs before this decline, so a declined landing pays for it:
+        // the refused tread-and-ball cases cost 2.1-2.2M instructions against main's 1.2M
+        // (+76-81%), PF3839 fix round 2.
+        if !steps.is_empty() && reaches_changed(cur, &cut.body, &gone, &others) {
+            return Ok(None);
+        }
         // A record must bound what it removes: where the area replaced has no bound, the
         // landing is not taken and the move goes on as if it did not land.
         let Some(records) = step_records(cur, &cut.body, &steps, tol) else {
             return Ok(done.map(Squeezed::Closed));
         };
         let cut = then(done, stepped(cut, &records, cx)?);
-        return Ok(Some(if all {
+        return Ok(Some(if all && others.is_empty() {
             Squeezed::Landed(cut)
         } else {
             Squeezed::Closed(cut)
@@ -133,26 +152,151 @@ pub(crate) fn squeezed(
     Ok(done.map(Squeezed::Closed))
 }
 
-/// Whether `c` is a face that the move of `asks` closes on the way, as [`squeezed`] reads
-/// the events: every asked face a plane moved by one distance, `c` not asked and closing
-/// ([`closes_at`]) beside one of them on the move's side.
-pub(crate) fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId, stop: &Stop) -> bool {
-    let Some(&(_, d)) = asks.first() else {
-        return false;
-    };
-    let distance = d.mm();
-    let moved: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
-    if moved.contains(&c) {
-        return false;
-    }
-    let tol = body.resolution().zone().mm();
+/// The asks as [`squeezed`] reads them: the asked faces that are levels, moved by their one
+/// `distance`, and the others (a ball, a revolution), which move on after, on the body the
+/// levels' events leave (row PF3839).
+struct Split {
+    distance: f64,
+    levels: Vec<(FaceId, Level)>,
+    others: Vec<(FaceId, Length)>,
+}
+
+/// `asks` split into levels and others ([`Split`]), `None` where no asked face is a level or
+/// the levels are asked different distances.
+fn split(body: &Brep, asks: &[(FaceId, Length)]) -> Option<Split> {
     let mut levels = Vec::with_capacity(asks.len());
+    let mut others = Vec::new();
     for &(f, x) in asks {
         match outward_level(body, f) {
-            Some(l) if x.mm() == distance => levels.push((f, l)),
-            _ => return false,
+            Some(l) => levels.push((f, l, x.mm())),
+            None => others.push((f, x)),
         }
     }
+    let distance = levels.first()?.2;
+    if levels.iter().any(|&(_, _, x)| x != distance) {
+        return None;
+    }
+    Some(Split {
+        distance,
+        levels: levels.into_iter().map(|(f, l, _)| (f, l)).collect(),
+        others,
+    })
+}
+
+/// Whether a face of `faces`, which the levels' events delete, shares an edge with an asked
+/// face that is no level (`others`). The events read the faces beside the moved levels as
+/// staying, and the deletion extends a deleted face's neighbours over its place: an asked
+/// face that is no level must be neither, so its move after is the one asked of it on the
+/// body the events leave. Where one is, the events are not read and the asks are joined
+/// as one move (the join's own route).
+fn beside_others(body: &Brep, faces: &[FaceId], others: &[FaceId]) -> bool {
+    !others.is_empty()
+        && faces.iter().any(|&f| {
+            others.contains(&f)
+                || body.face(f).is_some_and(|face| {
+                    face.uses()
+                        .any(|u| u.edge().fins().any(|x| others.contains(&x.face)))
+                })
+        })
+}
+
+/// Whether an asked face that is no level (`others`) may reach the faces a landing changes,
+/// as they stand on `after`, `before` less the faces `gone` (the landed planes and the faces
+/// closing with them): the neighbours of `gone` on `before`, the face that stays among them,
+/// which the deletion extends over their place (a sloped neighbour's run-on past its own
+/// box included). An asked face reaches where its box on `after`, grown by its asked
+/// distance and the touch allowance the full check reads between two faces
+/// ([`coincidence_reach_3d`] at their accuracies and the largest coordinate either box
+/// reaches), does not miss the box of those faces. A face with no box, or not on `after`,
+/// reaches. Boxes only: a miss proves the others' moves after cannot come within the touch
+/// allowance of the landing; a hit declines it.
+///
+/// Faces in the second ring (beside a neighbour of `gone`, beside no face of `gone`) are not
+/// read: where one meets an extended neighbour at a small angle, its edge there may slide by
+/// up to the landing's step over the sine of that angle, and an asked face that is no level
+/// beside such an edge is not seen. Contrived (a lump on a second-ring face, near that edge);
+/// noted, not guarded.
+fn reaches_changed(
+    before: &Brep,
+    after: &Brep,
+    gone: &[FaceId],
+    others: &[(FaceId, Length)],
+) -> bool {
+    if others.is_empty() {
+        return false;
+    }
+    let mut hull = Hull3d::EMPTY;
+    let mut acc = Accuracy::ZERO;
+    for &f in gone {
+        let Some(face) = before.face(f) else {
+            return true;
+        };
+        for g in face.uses().flat_map(|u| u.edge().fins().map(|x| x.face)) {
+            if gone.contains(&g) {
+                continue;
+            }
+            let Some(near) = after.face(g) else {
+                return true;
+            };
+            let Some(b) = near.bounding_box() else {
+                return true;
+            };
+            hull.add_extent(b);
+            if let Some(a) = near.accuracy().filter(|&a| a > acc) {
+                acc = a;
+            }
+        }
+    }
+    let Some(changed) = hull.finish() else {
+        return true;
+    };
+    let res = after.resolution();
+    others.iter().any(|&(f, d)| {
+        let Some(face) = after.face(f) else {
+            return true;
+        };
+        let Some(b) = face.bounding_box() else {
+            return true;
+        };
+        let size = largest_coordinate(&b).max(largest_coordinate(&changed));
+        let a = face.accuracy().unwrap_or(Accuracy::ZERO);
+        let reach = coincidence_reach_3d(res, a, acc, size).mm();
+        b.expanded(d.mm().abs() + reach)
+            .is_none_or(|b| b.min_distance_squared(&changed) <= 0.0)
+    })
+}
+
+/// The largest coordinate, in absolute value, that `e` reaches.
+fn largest_coordinate(e: &Extent3d) -> f64 {
+    [e.min(), e.max()]
+        .iter()
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0, |m: f64, x| m.max(x.abs()))
+}
+
+/// Whether `c` is a face that the move of `asks` closes on the way, as [`squeezed`] reads
+/// the events: the asked faces that are levels moved by one distance ([`split`]), `c` not
+/// asked, beside no asked face that is no level ([`beside_others`], where `squeezed` does
+/// not read the events), and closing ([`closes_at`]) beside one of the levels on the move's
+/// side (row PF3848).
+pub(crate) fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId, stop: &Stop) -> bool {
+    if asks.iter().any(|&(f, _)| f == c) {
+        return false;
+    }
+    let Some(Split {
+        distance,
+        levels,
+        others,
+    }) = split(body, asks)
+    else {
+        return false;
+    };
+    let others: Vec<FaceId> = others.iter().map(|&(f, _)| f).collect();
+    if beside_others(body, &[c], &others) {
+        return false;
+    }
+    let moved: Vec<FaceId> = levels.iter().map(|&(f, _)| f).collect();
+    let tol = body.resolution().zone().mm();
     let Some(face) = body.face(c) else {
         return false;
     };
