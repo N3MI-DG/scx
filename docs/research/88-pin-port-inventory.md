@@ -105349,3 +105349,63 @@ Census (local-only hook logging every `Done::new`'s warnings, never committed; b
 #779 (TvcMountC, the drop's operands, PF3671's fold applied locally only): see the hand-back.
 
 Retries: none added; the `settle` sites record the same notes as before. Slow-downs: `Done::new` now walks every edge and vertex of the result and their records once (see the cost line in the hand-back). Sampled: none added. Pin-shape: none. Solidcore bugs: none.
+## PF3758 (imprint-gap-1) as built (12-13)
+
+The pcurve writer's record of a use whose edge curve stands off its exact form by more than
+rounding (`scx_brep::pcurve::standing_off`, a certified `pcurve_edge_gap` search, the second
+narrow search for splines included) now goes through the `BoundSite::PcurveEdgeGap` (179) fork
+built for the blend insert (PF3744), in `standing_off_under`: Prove arm `standing_off` as before;
+under `Proofs::Sample` only, a use whose largest distance seen at the pin's trim samples
+(`pcurve_trim_seen_gap`), twice over, is within its reach (`max(zone, edge reach)`) records
+`max(2 s, zone / 1024)` with the stamp's basis, `Deferred { PcurveEdgeGap }` (the pin's
+`sampled_trim_raise_distance` with Certify Geometry off). Any other use is proved, so a
+`PastReach` refusal is always proved. Defer and Prove run the search unchanged.
+
+Plumbing: none was needed. Every imprint write in scx-boolean's `imprint.rs` calls the fitting
+writer (`fitted_loops`, `fitted_loops_alone`) with the caller's `cx.settings.proofs`, which
+`Draft::item` already held (`Mode::Fit`); the `standing_off` call simply did not use it. Both
+callers of `standing_off` take the fork: `Draft::item` (an exact form near the curve) and
+`given_bound` (a given trim the Defer shortcut did not take). The exact writers
+(`exact_loops` and kin) carry no proofs and prove. Their standing-off calls over the 354
+boolean/chamfer corpus cases (324 calls, traced) are all in the case's loading
+(`scx_import_sc::open` from the difftest's `scx_run`), none in an op; the 207 op-side calls are
+all the imprint's fitting writer.
+
+Measurement note: the op-only survey (`PCS_NOMASS`, `PCS_NOLOOK`, the scx run minus the
+no-case run, minus the pin recorder's load) subtracts the pin's loading, not scx's, so its scx
+"op" figure carries scx's import of the case. The chamfers named in the row (16654, 2893, 14283)
+spend their `standing_off` there, in the import's exact writer, not in the chamfer: this slice
+leaves them unchanged. Their import would take the fork if `scx_import_sc`'s writer passed its
+`cx` proofs to an exact writer that takes them (a follow-up, not built here).
+
+Costs (scx op as the survey counts it, Ginstr, `instructions:u`, release with debuginfo, one
+pinned core on the build server; pin with Certify Geometry off and on from common-op-perf-1's
+survey, same pin):
+
+| case | Sample before | Sample after | Prove (both) | Defer (both) | pin off | pin on |
+|---|---|---|---|---|---|---|
+| 3850 hole through wall after cross cut | 19.56 | 10.03 | 19.85 | 19.85 | 0.73 | 0.98 |
+| 4280 circular pattern of sweep-cut groove | 19.94 | 16.61 | 20.01 | 20.01 | 0.64 | 1.00 |
+| 16654 tube joint across a chamfer crease r1 (2 calls) | 17.10 | 17.10 | 14.93 | 17.10 | 1.24 | 12.60 |
+| 2893 chamfer two distances elliptical rim | 5.78 | 5.78 | 7.85 | 5.78 | 1.31 | 1.42 |
+| 14283 chamfer tangent bore edges | 12.06 | 12.06 | 12.06 | 12.06 | 1.63 | 18.40 |
+
+Corpus totals (354 cases: boolean, hole, pattern/mirror, chamfer groups of common-op-perf-1;
+threads and offset excluded), Sample before -> after: all 329.84 -> 314.17; hole 33.32 -> 23.11
+(pin off 10.9); pattern/mirror 23.91 -> 20.58 (pin off 7.6); boolean on sweep/loft 145.85 ->
+143.73; extrude/revolve boolean 71.11 -> 71.10; chamfer 55.32 -> 55.31. Largest per-case rise
++0.0026G (2992 disk and 36 twisted loft blades). Prove and Defer: no case moved by 1%.
+
+Census (`t_booleans::` and `t_fillets::` count files, every one, blessed under Sample with the
+base and the head binaries): no line changed; built to refused 0, clean to unclean 0. Prove
+and Defer run the unchanged Prove arm (survey above: no case moved).
+
+- retries: none (the fork's gate is decided up front from the samples; nothing runs twice).
+- slow-downs: none measured; the Sample arm's samples cost is inside the figures above.
+- sampled: `scx_brep::pcurve::standing_off_under` -> `scx_surface::pcurve_gap_under`
+  (PcurveEdgeGap 179), prove + sample.
+- solidcore bugs: none.
+- pin-shape: none.
+- tests: `pcurve::a_standing_off_use_under_sample_states_twice_what_it_saw` (Prove certified,
+  Defer the same, Sample Deferred at twice the distance, and the zone/1024 floor). No pin test
+  covers the pin's sampled trim distance on a boolean's imprint.
