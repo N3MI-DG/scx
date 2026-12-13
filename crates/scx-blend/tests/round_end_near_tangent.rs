@@ -30,7 +30,7 @@ use scx_check::{Finding, Findings, Scope};
 use scx_curve::Curve;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Claim};
+use scx_num::cert::{Basis, Claim, Owed, Proofs};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
@@ -46,8 +46,16 @@ fn mm(x: f64) -> Length {
 }
 
 fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    under(Proofs::Prove, f)
+}
+
+fn under<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     f(&mut cx)
 }
@@ -165,13 +173,17 @@ fn body(theta: f64) -> (Brep, Vec<EdgeId>) {
 }
 
 fn round(theta: f64) -> Brep {
+    round_under(theta, Proofs::Prove)
+}
+
+fn round_under(theta: f64, proofs: Proofs) -> Brep {
     let (b, edges) = body(theta);
     let ask = BlendAsk {
         edges,
         size: Size::Radius(mm(0.6)),
         section: Section::Circle,
     };
-    with_cx(|cx| blend(&b, &[ask], cx))
+    under(proofs, |cx| blend(&b, &[ask], cx))
         .unwrap_or_else(|e| panic!("theta {theta}: {e:?}"))
         .done
         .body
@@ -233,6 +245,44 @@ fn a_round_missing_tangency_by_1e_4_rad_passes_its_knee_proved() {
     let r = scx_check::true_knee(got.edge(edge).unwrap(), end, 0.6e-4).expect("a true knee");
     assert!((r - 0.6e-4).abs() < 1e-3 * 0.6e-4, "{r}");
     assert_c1_cubic(&got, edge);
+}
+
+/// Row PF3784: under `Proofs::Sample` the round's crossing with the cylinder is the rib cut's
+/// sampled march (`Decided { MarchCert }`), not a certified one. Its knee at `T` is still the
+/// definition's: read on the march's recorded bound it is passed over as under Prove, the body
+/// is the case file's, and the edge is listed unchecked, so the body is not proved.
+#[test]
+fn a_sampled_crossing_s_knee_is_passed_over_on_its_recorded_bound() {
+    let got = round_under(1e-4, Proofs::Sample);
+    let v = vol(&got);
+    assert!(
+        (v - AT_1E_4).abs() < 1e-7 * AT_1E_4,
+        "the volume {v}, not {AT_1E_4}"
+    );
+    let decided: Vec<EdgeId> = got
+        .edges()
+        .filter(|e| {
+            e.accuracy().is_some_and(|r| {
+                r.basis
+                    == Basis::Decided {
+                        owed: Owed::MarchCert,
+                    }
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert!(!decided.is_empty(), "a decided crossing");
+    let f = full(&got);
+    assert!(f.list.is_empty(), "{:?}", f.list);
+    assert!(
+        f.knees.iter().any(|k| decided.contains(&k.edge)),
+        "{:?}",
+        f.knees
+    );
+    for k in &f.knees {
+        assert!(k.radius > 0.6e-4 * (1.0 - 1e-3), "{k:?}");
+        assert!((k.reading - k.radius).abs() < 1e-2 * k.radius, "{k:?}");
+    }
 }
 
 #[test]

@@ -365,7 +365,7 @@ fn rounds_to_truth_on_its_rib(c: f64, end: End, r: f64, proofs: Proofs) -> Basis
         (got - want).abs() <= 1e-12 * want,
         "{end:?} c {c} r {r}: {got} vs {want}"
     );
-    ribs[0]
+    ribs.first().copied().expect("the rib")
 }
 
 /// At `r = 1` the cut by the cylinder is a fitted rib (traced and certified, or marched),
