@@ -3524,3 +3524,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds both, Full clean, at the truth.
 - Evidence: research 80, "repin4 as built".
 - Seen: pin 1dd23931a8.
+
+### `parallel-cylinders-near-touch-union-refused-off-seam`
+
+**A pin bug: two parallel cylinders overlapping by less than the resolution unite only where the second's seam stands on the line they touch along; with that seam turned a hair off it, the union is refused.**
+
+- Input: A, radius 12.5 on the z axis over z 0..10, its seam on the ruling the two touch at; B, radius 12.5 over z 2..8, its axis at `(25 - 2e-6, 0)` (a lens 2e-6 deep), turned about its axis so its seam stands `f beta` off that ruling, `beta` = 4.0e-4 the half angle of the lens's chord seen from B's axis; A united with B (scx-boolean `parallel_cylinders_seam`, row `PF3885`).
+- Truth: the lens is thinner than the resolution: the union is the two cylinders, volume `va + vb` (7853.981633974) within the lens's 8e-8, wherever either seam stands.
+- solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`, B turned with `Body::transform`): f 0: two lumps sharing nothing, volume 7853.981633974, its own check clean (`near-touch-union-two-lumps`); f 0.5, 1, 1.5, 2: `Status(1001)`. The common part is empty at every f.
+- scx: two solids at an edge of four fins (D5) at every f, volume `va + vb`; the common part empty with the lens named and recorded; the differences the operands.
+- Evidence: research 88, "PF3885 (area-seam-strip-2) as built".
+- Seen: pin ba1011fe0d.

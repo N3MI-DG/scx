@@ -43,7 +43,9 @@
 //! and its line is no stand-in for a crossing: there the strip's distance from the other
 //! surface is proved instead, and the seam beside the line, with the rim stretches from the
 //! line's ends to its own, is dropped as lying inside the touch ([`touch_strip`]). The line
-//! stays the touch's one contact.
+//! stays the touch's one contact. Where the line is itself one cylinder's seam lying on the
+//! other's wall (two parallel cylinders, no section), the other's seam beside it is read the
+//! same way ([`seam_lines`], `PF3885`).
 //!
 //! Deviations from the pin: the pin declares the two ends as contacts before its proto
 //! vertices are made; scx's points are merged in stage 3, before the sections exist, so the
@@ -60,7 +62,7 @@
 //! | `ball_uv` | `Surface::normal_cone_in_ball`, `ConeSource`, `Sweep` |
 
 use core::f64::consts::{FRAC_PI_2, PI};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
@@ -130,7 +132,8 @@ pub(crate) fn seam_strips(
 ) -> Result<(), BooleanError> {
     let mut joins: Vec<Join> = Vec::new();
     let mut dropped: Vec<usize> = Vec::new();
-    let mut beside: Vec<[[usize; 2]; 3]> = Vec::new();
+    // The pieces of `ff.lying` inside a held touch (PF3445, PF3885, [`touch_strip`]).
+    let mut inside: BTreeSet<usize> = BTreeSet::new();
     for (si, s) in ff.sections.iter().enumerate() {
         let Some([r0, r1]) = s.ends else {
             continue;
@@ -153,7 +156,8 @@ pub(crate) fn seam_strips(
             let mut lying = ff
                 .lying
                 .iter()
-                .filter(|l| l.side == side && l.face == other)
+                .enumerate()
+                .filter(|(_, l)| l.side == side && l.face == other)
                 .peekable();
             if lying.peek().is_none() {
                 continue;
@@ -162,16 +166,18 @@ pub(crate) fn seam_strips(
                 continue;
             };
             let seams = seams_of(face);
-            for l in lying.filter(|l| seams.contains(&l.edge)) {
+            for (li, l) in lying.filter(|(_, l)| seams.contains(&l.edge)) {
                 let used = |i: usize| joins.iter().any(|j| j.from == i || j.into == i);
-                if [r0, r1, l.ends[0], l.ends[1]].into_iter().any(used) {
+                if inside.contains(&li) || [r0, r1, l.ends[0], l.ends[1]].into_iter().any(used) {
                     continue;
                 }
                 // A held touch's section is read by the strip's distance, chosen up front: a
                 // tangent contact proves no crossing angle (PF3445).
                 if held {
-                    if let Some(found) = touch_strip(ops, points, [r0, r1], l, side, [own, other]) {
-                        beside.push(found);
+                    let line = Line::Section([r0, r1]);
+                    if let Some(found) = touch_strip(ops, points, &ff.lying, line, li, [own, other])
+                    {
+                        inside.extend(found);
                         break 'side;
                     }
                     continue;
@@ -194,12 +200,16 @@ pub(crate) fn seam_strips(
             }
         }
     }
+    seam_lines(ops, points, ff, &mut inside);
     // A held touch's seam beside its line, and the pieces from the line's ends to the seam's,
     // lie inside the touch: no contact of their own (PF3445, [`touch_strip`]).
-    if !beside.is_empty() {
-        let same = |x: [usize; 2], y: [usize; 2]| x == y || x == [y[1], y[0]];
-        ff.lying
-            .retain(|l| !beside.iter().flatten().any(|&ends| same(l.ends, ends)));
+    if !inside.is_empty() {
+        let mut i = 0;
+        ff.lying.retain(|_| {
+            let keep = !inside.contains(&i);
+            i += 1;
+            keep
+        });
     }
     if joins.is_empty() {
         return Ok(());
@@ -300,44 +310,69 @@ fn strip(
     Ok(Some(pairs.map(|(from, _, into, _)| Join { from, into })))
 }
 
-/// The seam piece `l` of `side`'s cylinder face `own`, lying on the other side's face
-/// `other` beside the line of a touch held at its tangent answer ([`FaceFace::touching`]:
-/// PF3057, PF3356, PF3404; the line's ends `r`), where the strip of `own` between the two
-/// lies within coincidence of `other` (`PF3445`): the seam piece's ends, then each pair of a
-/// line's end and the seam end on the same entities (the stretch of the other face's rim
-/// between them, lying on `own`, runs from one to the other). `None` where it is not proved.
+/// The line of a touch held at its tangent answer ([`FaceFace::touching`]), as
+/// [`touch_strip`] reads it.
+#[derive(Debug, Clone, Copy)]
+enum Line {
+    /// The pair's tangent section, its ends.
+    Section([usize; 2]),
+    /// One cylinder's seam lying on the other's wall along the ruling the two touch at (two
+    /// parallel cylinders, PF3356): its piece in [`FaceFace::lying`], which stands for the
+    /// pair's section (PF3885).
+    Seam(usize),
+}
+
+/// The pieces of `lying` inside a held touch beside its line (`PF3445`, `PF3885`): the seam
+/// piece `seam` of a cylinder face `own`, lying on the other side's face `other` beside the
+/// touch's `line`, where the strip of `own` between the two lies within coincidence of
+/// `other`, and the lying stretches (a rim of either side on the other's face) from each of
+/// the line's ends to the seam end it pairs with. `None` where it is not proved.
 ///
 /// A touch's line stands for the whole place the two surfaces lie within coincidence of each
 /// other about it (the depth ruling of 12-12: an overlap under the coincidence is a line
 /// touch). A seam lying on `other` inside that place (a cylinder's seam on a chord end of a
-/// block face crossing it 6e-6 deep, `strip_plane_cylinder`) is no second contact: read as
-/// one, with the rim stretches between its ends and the line's, it splits the touch into two
-/// lines and a strip, whose pieces are one place ([`crate::classify`]'s strips), so the walls
-/// join along both lines and the touch is no sole link ([`crate::mouth::sole_links`]); the
-/// union is one solid where the seam anywhere else gives two at the line (D5). The seam
-/// cannot stand for the line itself either: at a chord end the surfaces cross there at the
-/// cap's angle, and the fins' radial order reads the crossing. So these pieces are dropped and
-/// the touch keeps its one line, as with the seam three times as far off (outside the
-/// coincidence, never lying).
+/// block face crossing it 6e-6 deep, `strip_plane_cylinder`; a cylinder's seam beside the
+/// ruling of a parallel cylinder 2e-6 into it, `parallel_cylinders_seam`) is no second
+/// contact: read as one, with the rim stretches between its ends and the line's, it splits
+/// the touch into two lines and a strip, whose pieces are one place ([`crate::classify`]'s
+/// strips), so the walls join along both lines and the touch is no sole link
+/// ([`crate::mouth::sole_links`]); the union is one solid where the seam anywhere else gives
+/// two at the line (D5). Read alone, with no stretch joining it to the line (the seam just
+/// outside the lens of two cylinders, the rims there read on neither wall), it is an edge
+/// lying inside the other's wall that the build cannot close round (`Defect(Build)`). The
+/// seam cannot stand for the line itself either: at a chord end the surfaces cross there at
+/// the cap's angle, and the fins' radial order reads the crossing. So these pieces are
+/// dropped and the touch keeps its one line, as with the seam three times as far off
+/// (outside the coincidence, never lying).
 ///
 /// The proof is the strip's distance from `other` over the cylinder's uv box holding both
 /// lines' ends ([`crate::classify::strip_gap`], the bound the strips are read by): within the
 /// coincidence, every point of the strip lies within it of `other`. Each line end is paired
-/// with the nearer seam end, and must pass through no entity the seam end does not (step 5
-/// of the module docs), so the pair's rim stretch runs along an entity both lie on. The same
-/// up-front choice as the crossing's strip: nothing is built twice.
+/// with the nearer seam end. The stretches go with the seam only both or neither: one
+/// stretch alone would be left ending at a point nothing else reaches. A section's end must
+/// pass through no entity its seam end does not (step 5 of the module docs), so the pair's
+/// stretch runs along an entity both lie on; a lying line's end is on its own seam, which
+/// bounds the wall the stretch lies in, and the stretch, where there is one, is itself a
+/// lying piece. The same up-front choice as the crossing's strip: nothing is built twice.
 ///
-/// Its work is four cylinder feet and the strip's bound.
+/// Its work is four cylinder feet and the strip's bound, and a pass over `lying` for the
+/// stretches.
 fn touch_strip(
     ops: Operands<'_>,
     points: &[Point],
-    r: [usize; 2],
-    l: &Lying,
-    side: Side,
+    lying: &[Lying],
+    line: Line,
+    seam: usize,
     [own, other]: [FaceId; 2],
-) -> Option<[[usize; 2]; 3]> {
+) -> Option<Vec<usize>> {
+    let l = lying.get(seam)?;
+    let side = l.side;
+    let r = match line {
+        Line::Section(r) => r,
+        Line::Seam(k) => lying.get(k)?.ends,
+    };
     let [q0, q1] = l.ends;
-    if q0 == q1 || r.contains(&q0) || r.contains(&q1) {
+    if q0 == q1 || r[0] == r[1] || r.contains(&q0) || r.contains(&q1) {
         return None;
     }
     let pt = |i: usize| points.get(i);
@@ -349,7 +384,7 @@ fn touch_strip(
     } else {
         [(r[0], p0, q1, e1), (r[1], p1, q0, e0)]
     };
-    if !pairs.iter().all(|(_, f, _, t)| covered(ops, f, t)) {
+    if matches!(line, Line::Section(_)) && !pairs.iter().all(|(_, f, _, t)| covered(ops, f, t)) {
         return None;
     }
     let (fo, fx) = (ops.of(side).face(own)?, ops.of(side.other()).face(other)?);
@@ -378,8 +413,110 @@ fn touch_strip(
     if gap > ops.coincidence(fo.accuracy(), fx.accuracy()) {
         return None;
     }
-    let [(a, _, b, _), (x, _, y, _)] = pairs;
-    Some([l.ends, [a, b], [x, y]])
+    // Each pair's stretch: a lying piece between the two (a rim of either side, on the other's
+    // face).
+    let same = |x: [usize; 2], y: [usize; 2]| x == y || x == [y[1], y[0]];
+    let stretches = pairs.map(|(a, _, b, _)| {
+        lying
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| same(s.ends, [a, b]))
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+    });
+    let [one, two] = &stretches;
+    if one.is_empty() != two.is_empty() {
+        return None;
+    }
+    let mut out = vec![seam];
+    out.extend(stretches.into_iter().flatten());
+    Some(out)
+}
+
+/// The held touches whose line is one cylinder's seam lying on the other's wall (two
+/// parallel cylinders touching along A's seam, PF3356), with the other's seam lying beside
+/// it (PF3885): their [`touch_strip`] pieces go into `inside`. No section stands for such a
+/// line (the seam's lying piece is it), so [`seam_strips`]'s sections never reach it.
+///
+/// Both seams lie on the other's wall within coincidence, so either could be read as the
+/// line: the line is the one on the ruling the two touch at, where the walls come nearest
+/// (the deeper into each other, [`standoff`]): about that ruling the gap between two
+/// parallel cylinders tangent along it grows both ways. Two seams at the same standoff (both
+/// on the ruling) are one line, and nothing is dropped.
+///
+/// perf: a pass over the lying pieces only where a pair is held; for each lying edge of a
+/// held pair, its face's loops (the seams) and two standoffs, and a [`touch_strip`] for a
+/// seam of the other side lying beside it.
+fn seam_lines(ops: Operands<'_>, points: &[Point], ff: &FaceFace, inside: &mut BTreeSet<usize>) {
+    if ff.touching.is_empty() {
+        return;
+    }
+    for (li, line) in ff.lying.iter().enumerate() {
+        if inside.contains(&li) {
+            continue;
+        }
+        let Some(edge) = ops.of(line.side).edge(line.edge) else {
+            continue;
+        };
+        // the line's own faces, each held with the face it lies on
+        let held: Vec<FaceId> = edge
+            .fins()
+            .map(|f| f.face)
+            .filter(|&f| {
+                ff.touching.contains(&match line.side {
+                    Side::A => [f, line.face],
+                    Side::B => [line.face, f],
+                })
+            })
+            .collect();
+        if held.is_empty() {
+            continue;
+        }
+        let Some(theirs) = ops.of(line.side.other()).face(line.face) else {
+            continue;
+        };
+        let seams = seams_of(theirs);
+        for f in held {
+            for (k, l) in ff.lying.iter().enumerate() {
+                if l.side == line.side
+                    || l.face != f
+                    || !seams.contains(&l.edge)
+                    || inside.contains(&k)
+                    || inside.contains(&li)
+                {
+                    continue;
+                }
+                let (Some(at_line), Some(at_seam)) = (standoff(ops, line), standoff(ops, l)) else {
+                    continue;
+                };
+                if at_line >= at_seam {
+                    continue;
+                }
+                if let Some(found) =
+                    touch_strip(ops, points, &ff.lying, Line::Seam(li), k, [line.face, f])
+                {
+                    inside.extend(found);
+                }
+            }
+        }
+    }
+}
+
+/// How far the middle of the lying piece `l` stands off the cylinder wall of the face it lies
+/// on, along that face's normal (negative inside it): [`seam_lines`]' reading of which of two
+/// seams lies on the ruling two cylinders touch at. `None` for a face not a cylinder or an
+/// edge with no curve.
+fn standoff(ops: Operands<'_>, l: &Lying) -> Option<f64> {
+    let EdgeShape::Curve { curve, .. } = ops.of(l.side).edge(l.edge)?.shape() else {
+        return None;
+    };
+    let Surface::Cylinder(k) = ops.of(l.side.other()).face(l.face)?.surface() else {
+        return None;
+    };
+    let p = curve.point(l.t.mid());
+    let z = k.frame().z().as_vec();
+    let d = p - k.frame().origin();
+    Some(((d - z * d.dot(z)).length() - k.radius().mm()) * k.sense().sign())
 }
 
 /// Whether every entity `from` passes through is one `into` passes through, or bounded by
