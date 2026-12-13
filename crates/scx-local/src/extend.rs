@@ -55,6 +55,13 @@
 //! a side inside the net is [`ExtendUnsupported::Continuation`]. As in the pin, a holed
 //! face and more than one picked edge are not grown.
 //!
+//! A sheet of **several NURBS faces** grows as the pieces of one surface where it is that
+//! (the pin's `pieces_extended`), and otherwise **face by face** (SolidCraft's kernel
+//! `continued`, PF3217): the picked edges and, across each side they lengthen onto a face
+//! meeting it tangent, that face's continuing edge, each face grown alone as a one-face sheet
+//! is and the seams kept shared ([`ExtendRefusal::PickAcross`] across a crease not picked on
+//! both sides, [`ExtendRefusal::Parts`] where the grown faces do not meet again).
+//!
 //! A centre or pole reached, or passed, is refused ([`ExtendRefusal::PastCentre`]).
 //!
 //! The surfaces themselves are extended through LO1 ([`scx_surface::extend`]), which is the
@@ -115,6 +122,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use scx_bodyq::{BodyqError, Tangency, tangent_all_along};
 use scx_brep::op::{Cx, Done, Owing, Raise, Report, record_owed, sampled_warnings};
 use scx_brep::{
     Brep, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, UseGeom, VertexId, VertexRecord,
@@ -143,6 +151,7 @@ use scx_surface::{
 
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
 use crate::loops::{plane_region_loops, uv_loops};
+use crate::motion::TANGENT_ANGLE;
 use crate::replace::{NewCurve, Work, absent};
 
 mod mate_net;
@@ -214,6 +223,16 @@ pub enum ExtendRefusal {
     NoSection(EdgeId),
     /// The face's surface is the mating surface.
     OnMating(EdgeId),
+    /// A sheet of NURBS faces grown face by face ([`Grow::face_by_face`]): the faces on
+    /// either side of this seam, each grown on its own surface, part along it (their
+    /// corners or their runs-on of the seam do not meet again), SolidCraft's "the extended
+    /// faces part along the sides they lengthen".
+    Parts(EdgeId),
+    /// A sheet of NURBS faces grown face by face: the grown face lengthens along a crease
+    /// with the face beside it, whose edge continuing the grown one (this edge) is not
+    /// picked, so the extension would run past that face (SolidCraft's "pick that face's
+    /// edge too").
+    PickAcross(EdgeId),
 }
 
 /// What an extension does not do yet.
@@ -227,11 +246,6 @@ pub enum ExtendUnsupported {
     /// NURBS faces that are the pieces of one surface by that surface's, the pin's
     /// `pieces_extended`).
     Surface(FaceId),
-    /// The sheet's faces are all NURBS but not the pieces of one surface, as a split leaves
-    /// them (the pin's kernel `one_surface`): a face with holes or that is not its surface's
-    /// whole box, boxes that do not tile one grid of parameters, or a piece that does not
-    /// continue its neighbour exactly. The edge is the one picked.
-    NotPieces(EdgeId),
     /// A NURBS face asked to continue other than naturally past a side inside its net: the
     /// pin's Tangent and Curvature mirrors start at the net's end.
     Continuation(FaceId),
@@ -1506,7 +1520,7 @@ fn pcurve_box(f: scx_brep::Face<'_>) -> Option<Extent2d> {
 }
 
 /// Whether the sheet is several faces, each on a NURBS surface: grown as the pieces of one
-/// surface ([`Grow::pieces`]).
+/// surface ([`Grow::pieces`]), or face by face where they are not ([`Grow::face_by_face`]).
 fn several_nurbs(sheet: &Brep) -> bool {
     sheet.faces().count() > 1
         && sheet
@@ -1809,12 +1823,13 @@ impl Grow<'_, '_> {
     /// A sheet of several NURBS faces that are the pieces of one surface (the pin's ops
     /// `pieces_extended` over the kernel's `one_surface`): that surface grown once past the
     /// side of the whole box the one picked edge's face side is on ([`Grow::grown_pieces`]).
-    /// A sheet whose faces are not such pieces is [`ExtendUnsupported::NotPieces`].
+    /// A sheet whose faces are not such pieces grows face by face ([`Grow::face_by_face`]).
     fn pieces(&mut self, picked: &BTreeSet<EdgeId>, how: Continuation) -> Result<Plan, LocalError> {
         let body = self.work.body;
+        let Some(pieces) = one_surface(body, NEAR * self.work.tol)? else {
+            return self.face_by_face(picked, how);
+        };
         let e = one_pick(picked)?;
-        let pieces =
-            one_surface(body, NEAR * self.work.tol)?.ok_or(ExtendUnsupported::NotPieces(e))?;
         let face = body
             .edge(e)
             .ok_or_else(|| absent(e.into()))?
@@ -1823,6 +1838,100 @@ impl Grow<'_, '_> {
             .ok_or(ExtendRefusal::NotBoundary(e))?
             .face;
         self.grown_pieces(&pieces, face, e, how)
+    }
+
+    /// A sheet of NURBS faces that are not the pieces of one surface, grown face by face
+    /// (SolidCraft's kernel `surface_extend::continued` over `grown`, #3830): the faces to
+    /// grow and the edge each grows past ([`grown`]: the picked edges, and across each seam
+    /// a grown edge lengthens along onto a face meeting it tangent, that face's edge
+    /// continuing the grown one); each face grown alone past its edge as a one-face sheet is
+    /// ([`Grow::grown_pieces`], the face the one piece of its own surface, its sides run on
+    /// along their isos); and the faces kept sharing their seams: a corner two faces move
+    /// lands on one point, and a seam two faces run on lies on both grown surfaces (its
+    /// pcurve on the second written exactly, as the draft will write it), else
+    /// [`ExtendRefusal::Parts`] (SolidCraft sews the grown faces back and refuses a sheet
+    /// whose counts change). A face asked to grow past two edges is
+    /// [`ExtendUnsupported::NotSide`], as a one-face sheet with two picks is (SolidCraft
+    /// extends such a face once per edge). Every face, edge and vertex is the one it was.
+    fn face_by_face(
+        &mut self,
+        picked: &BTreeSet<EdgeId>,
+        how: Continuation,
+    ) -> Result<Plan, LocalError> {
+        let body = self.work.body;
+        let grow = grown(body, picked, self.work.budget, self.work.stop)?;
+        let mut plan = Plan {
+            vertices: BTreeMap::new(),
+            added: Vec::new(),
+            edges: BTreeMap::new(),
+            faces: BTreeSet::new(),
+            surfaces: BTreeMap::new(),
+            fitted: BTreeSet::new(),
+        };
+        // Which face's plan gave each seam's run-on, to check it on the other face.
+        let mut seams: BTreeMap<EdgeId, FaceId> = BTreeMap::new();
+        for (&face, edges) in &grow {
+            let e = one_pick(edges)?;
+            let f = body.face(face).ok_or_else(|| absent(face.into()))?;
+            let dom = match f.surface() {
+                Surface::Nurbs(n) => n.domain(),
+                _ => return Err(ExtendUnsupported::Surface(face).into()),
+            };
+            if f.loops().count() != 1 {
+                return Err(ExtendUnsupported::Surface(face).into());
+            }
+            let alone = Pieces {
+                surface: f.surface().clone(),
+                whole: dom,
+                faces: vec![(face, dom)],
+                u_cuts: Vec::new(),
+                v_cuts: Vec::new(),
+            };
+            let one = self.grown_pieces(&alone, face, e, how)?;
+            for (v, p) in one.vertices {
+                match plan.vertices.get(&v) {
+                    Some(q) if q.distance(p) > self.work.tol => {
+                        let seam = body
+                            .vertex(v)
+                            .ok_or_else(|| absent(v.into()))?
+                            .edges()
+                            .find(|x| x.fins().len() == 2)
+                            .map_or(e, scx_brep::Edge::id);
+                        return Err(ExtendRefusal::Parts(seam).into());
+                    }
+                    Some(_) => {}
+                    None => {
+                        plan.vertices.insert(v, p);
+                    }
+                }
+            }
+            for (h, span) in one.edges {
+                if let Some(&first) = seams.get(&h) {
+                    // The seam's run-on from the first face, written on this face's grown
+                    // surface: it must lie on it, as the draft's writer will ask.
+                    let (curve, interval) = plan.edges.get(&h).ok_or_else(|| absent(h.into()))?;
+                    let on = one.surfaces.get(&face).ok_or_else(|| absent(face.into()))?;
+                    if scx_surface::pcurve_of(curve, on, *interval, self.work.res).is_err() {
+                        return Err(ExtendRefusal::Parts(h).into());
+                    }
+                    debug_assert_ne!(first, face);
+                    continue;
+                }
+                seams.insert(h, face);
+                plan.edges.insert(h, span);
+            }
+            plan.faces.extend(one.faces);
+            plan.surfaces.extend(one.surfaces);
+        }
+        // Every edge at a moved corner is run on by a grown face (SolidCraft's sew keeps the
+        // counts): one left as it was would end off its curve.
+        for &v in plan.vertices.keys() {
+            let vx = body.vertex(v).ok_or_else(|| absent(v.into()))?;
+            if vx.edges().any(|x| !plan.edges.contains_key(&x.id())) {
+                return Err(ExtendUnsupported::Vertex(v).into());
+            }
+        }
+        Ok(plan)
     }
 
     /// The pieces' surface grown past the side of the whole box that edge `e` of `face` runs
@@ -2151,6 +2260,133 @@ impl Grow<'_, '_> {
         plan.faces.extend(legs);
         Ok(())
     }
+}
+
+/// The edges each face of a sheet grown face by face grows past (SolidCraft's kernel
+/// `surface_extend::grown`): the picked ones, and those that continue a grown edge across a
+/// side it lengthens (the face's edge beside it round its outer loop) onto the face across
+/// that side, where the two faces meet tangent there (proved all along the side,
+/// [`tangent_all_along`] at [`TANGENT_ANGLE`]; refuted, undecided or out of budget is a
+/// crease, as SolidCraft's `smooth_joins` takes an undecided edge as not smooth). A side
+/// that is a crease is refused ([`ExtendRefusal::PickAcross`]) unless the face across grows
+/// past its continuing edge anyway. A side between more than two faces, one whose continuing
+/// edge is not a boundary edge of the outer loop across, or the only side of the face across
+/// is [`ExtendUnsupported::Vertex`] at their shared vertex.
+fn grown(
+    body: &Brep,
+    picked: &BTreeSet<EdgeId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<FaceId, BTreeSet<EdgeId>>, LocalError> {
+    let mut smooth: BTreeMap<EdgeId, bool> = BTreeMap::new();
+    let mut grow: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
+    let mut todo: Vec<(EdgeId, FaceId)> = Vec::new();
+    for &e in picked {
+        let f = body
+            .edge(e)
+            .ok_or_else(|| absent(e.into()))?
+            .fins()
+            .next()
+            .ok_or(ExtendRefusal::NotBoundary(e))?
+            .face;
+        todo.push((e, f));
+    }
+    // (face, its edge that must grow, the creased side between): checked once all have grown.
+    let mut creased: Vec<(FaceId, EdgeId, EdgeId)> = Vec::new();
+    while let Some((e, f)) = todo.pop() {
+        if !grow.entry(f).or_default().insert(e) {
+            continue;
+        }
+        for (side, at) in next_to(body, f, e)? {
+            let sv = body.edge(side).ok_or_else(|| absent(side.into()))?;
+            let g = match sv.fins().map(|x| x.face).collect::<Vec<_>>().as_slice() {
+                [_] => continue,
+                [a, b] if a == b => continue,
+                [a, b] => {
+                    if *a == f {
+                        *b
+                    } else {
+                        *a
+                    }
+                }
+                _ => return Err(ExtendUnsupported::Vertex(at).into()),
+            };
+            let cont = continuing(body, g, side, at)?;
+            let is_smooth = if let Some(&known) = smooth.get(&side) {
+                known
+            } else {
+                let known = match tangent_all_along(body, side, TANGENT_ANGLE, budget, stop) {
+                    Ok(Tangency::Tangent { .. }) => true,
+                    Ok(Tangency::NotTangent { .. } | Tangency::Undecided { .. })
+                    | Err(BodyqError::Exhausted { .. }) => false,
+                    Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+                    Err(other) => return Err(LocalDefect::Tangency(other).into()),
+                };
+                smooth.insert(side, known);
+                known
+            };
+            if is_smooth {
+                todo.push((cont, g));
+            } else {
+                creased.push((g, cont, side));
+            }
+        }
+    }
+    for (g, cont, _) in creased {
+        if !grow.get(&g).is_some_and(|edges| edges.contains(&cont)) {
+            return Err(ExtendRefusal::PickAcross(cont).into());
+        }
+    }
+    Ok(grow)
+}
+
+/// The sides of face `f` next to its edge `e` round the loop holding `e`, each with the
+/// vertex it shares with `e` (SolidCraft's `next_to`): the edges an extension past `e`
+/// lengthens.
+fn next_to(body: &Brep, f: FaceId, e: EdgeId) -> Result<Vec<(EdgeId, VertexId)>, LocalError> {
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let u = face
+        .uses()
+        .find(|u| u.record().edge == e)
+        .ok_or_else(|| absent(e.into()))?;
+    let mut out: Vec<(EdgeId, VertexId)> = Vec::with_capacity(2);
+    for (n, v) in [(u.prev(), u.start().id()), (u.next(), u.end().id())] {
+        let side = n.record().edge;
+        if side != e && !out.iter().any(|(s, _)| *s == side) {
+            out.push((side, v));
+        }
+    }
+    Ok(out)
+}
+
+/// The edge of face `g`'s outer loop that meets its side `side` at vertex `at`, a boundary
+/// edge (SolidCraft's `continuing`, with its check that the side runs on into the boundary
+/// and not into the face's inside); else [`ExtendUnsupported::Vertex`].
+fn continuing(body: &Brep, g: FaceId, side: EdgeId, at: VertexId) -> Result<EdgeId, LocalError> {
+    let face = body.face(g).ok_or_else(|| absent(g.into()))?;
+    let outer = face.loops().next().ok_or_else(|| absent(g.into()))?;
+    let u = outer
+        .uses()
+        .find(|u| u.record().edge == side)
+        .ok_or(ExtendUnsupported::Vertex(at))?;
+    let n = if u.start().id() == at {
+        u.prev()
+    } else if u.end().id() == at {
+        u.next()
+    } else {
+        return Err(ExtendUnsupported::Vertex(at).into());
+    };
+    let cont = n.record().edge;
+    let boundary = body
+        .edge(cont)
+        .ok_or_else(|| absent(cont.into()))?
+        .fins()
+        .len()
+        == 1;
+    if cont == side || !boundary {
+        return Err(ExtendUnsupported::Vertex(at).into());
+    }
+    Ok(cont)
 }
 
 /// A surface extension's error, for face `face` grown past its edge `e`.

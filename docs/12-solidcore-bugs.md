@@ -125,6 +125,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`step-units-guessed`](#step-units-guessed): a STEP file with missing, conflicting or odd units is read at the wrong size without a word.
 - [`step-offset-past-curvature`](#step-offset-past-curvature): a STEP offset surface that passes its basis's centre of curvature, and so folds, is read as a surface.
+- [`sphere-seam-loop-read-as-slit`](#sphere-seam-loop-read-as-slit): a ball less a cap, its sphere face's seam written pole to pole as a loop of its own beside the cap's hole, is read as the cap.
 - [`part21-grammar-accepted-or-garbled`](#part21-grammar-accepted-or-garbled): the STEP text reader accepts text the grammar forbids, and garbles some it allows.
 - [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
 - [`iges-empty-header-string-0h`](#iges-empty-header-string-0h): the IGES writer writes an empty author or organization as `0H`, which is not an IGES string.
@@ -1340,6 +1341,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: refuses it, `Offset(Definition(SelfIntersecting))` (the fold check of `scx_surface::Offset`); 2.5 out and 1.5 in build.
 - Evidence: `crates/scx-step/src/geom/swept_truth.rs`, `an_offset_of_an_extruded_ellipse_is_its_certified_offset`; research 88, "io5 port slice 2 as built"; solidcore `solidcore-step/src/topology/swept.rs` (`spline_offset`).
 - Seen: current pin (source read).
+
+### `sphere-seam-loop-read-as-slit`
+
+**A ball less a cap, its sphere face's seam written pole to pole as a loop of its own beside the cap's hole, is read as the cap.**
+
+- Input: a ball of radius 5 at the origin less the cap past x = 3 (height 2): one sphere face bounded by the cap's circle (centre (3, 0, 0), radius 4) and by a second loop, the meridian from pole to pole through (-5, 0, 0) out and back; one plane face at x = 3 (scx-step `sc_b20_step::sphere_with_a_cap_hole_and_a_pole_to_pole_seam_loop_keeps_the_ball_side`, row PF3779).
+- Truth: the ball's side, `4/3 pi 125 - pi 2^2 (15 - 2) / 3 = 448 pi / 3 = 469.1445029361` (closed form), area `2 pi 5 8 + 16 pi = 96 pi`.
+- solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `step_import` and `measure`, release): 54.4542726622 (`52 pi / 3`, the cap), area 113.0968, with the warnings "1 slits of no area left out of the faces they lie in", "1 faces turned over" and "solid turned outward". It drops the seam loop as a slit (one this face alone uses, not the outer bound), which leaves the face bounded by the circle alone, and the side is then chosen from the loop's sense, the cap's.
+- scx: builds the truth, Full clean: the loop is a slit touching no other loop, so the seam pass completes the face along it. A seam loop whose two ends lie on two other loops (a cylinder's seam beside its rims) is spliced into them as the face's seam (PF3779); there scx and the pin agree (785.398).
+- Evidence: research 88, "step-import-3 slice 1 as built".
+- Seen: pin ba1011fe0d.
 
 ### `part21-grammar-accepted-or-garbled`
 
@@ -3438,4 +3450,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`): w 1.5e-5, 1.6e-5, 1.8e-5: 6 faces, volume 4399.996400 / 4399.996160 / 4399.995680 (about s² more than the truth); w 2e-5: `Status(1001)`. w 1.9e-5 and 3e-5 and up are right; w 1.4e-5 and under build the triangle (5 faces), its volume within the strip's of the truth.
 - scx: past the zone (1.0001e-5 and up) the strip is a face, 6 faces at the closed form; at the zone and under it is gone with a `FeatureRemoved` warning and a removed record (5 faces).
 - Evidence: research 88, "PF3679 (merge-reach-1) as built".
+- Seen: pin ba1011fe0d.
+
+### `taper-closing-hole-refused`
+
+**An answer that differs on purpose: a tapered extrusion whose hole closes partway up is refused by the pin and built by scx as the blind cone it leaves.**
+
+- Input: a disc r 5 with a hole r 0.3, tapered from 0 up 2 with every wall leaning 10 degrees out of the material (SolidCraft's +10; scx `Taper` -10 degrees): the hole shrinks to its centre at `0.3 / tan 10` = 1.70 (scx-taper `sc_b24_taper::a_tapered_hole_that_closes_builds_its_blind_cone`, PF3212).
+- Truth: the frustum less the hole's cone, a valid solid with the hole a blind cone open at the bottom: `pi ((5 + 2t)^3 - 125) / (3t) - pi 0.3^3 / (3t)`, `t = tan 10`.
+- solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `extrude_tapered_between`, release): refused, "the taper closes the profile" (its own test `tapered_extrude_closes_a_narrow_slot_and_refuses_a_closing_hole`). The same test builds a slot closing partway up, the same kind of closing.
+- scx: builds it, Full clean, four faces (the start ring, the outer cone, the hole's cone to its apex, a whole disc on top), the volume to 1e-12.
+- Evidence: research 88, "PF3212 + PF3213 (area-taper-port-1) as built".
 - Seen: pin ba1011fe0d.
