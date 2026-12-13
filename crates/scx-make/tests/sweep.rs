@@ -3818,7 +3818,7 @@ fn a_square_within_the_band_about_a_bend_capped_at_one_end_is_the_truth() {
 /// within the records' bound of the truth, as main built it (the exact routes would refuse:
 /// the side past the axis turns less than the resolution, and the inner wall's edges short of
 /// it are shorter than it). Turning three-eighths of a turn, `5e-6` past or short, the vertex
-/// stands `|e| / sqrt 2` from the cap's plane and the stretch's wall: built, where main's
+/// stands where the cap's plane meets the stretch's wall (PF3822): built, where main's
 /// vertex stood `2.4 |e|` off the cap (`Defect(Pcurve(OffSurface))`).
 #[test]
 fn a_bend_capped_at_one_end_turns_in_place_only_under_the_zone() {
@@ -3931,4 +3931,54 @@ fn a_cornered_sweep_s_removal_reaches_the_caller() {
     let made =
         touching_then_made_in(&far, [100.0, 5.0], 1e-7, PI, Some(Vec3::new(l, -l, 0.0))).unwrap();
     assert_reaches_the_caller(&made, "half turn then a corner");
+}
+
+/// PF3822: a bend capped at one end turning `theta` (not a quarter turn), the square within
+/// the zone of its axis past or short of it, both orders. The cap's plane and the stretch's
+/// wall by the vertex meet at one point, `e / cos theta` from the axis along the cap: the
+/// vertex stands there, exact on both, so the collapsed step is recorded and warned and the
+/// body is Full and testkit clean within the records' bound of the truth. Before, the vertex
+/// stood between them with equal misses, `e tan(theta / 2) / (1 + tan(theta / 2))`, past the
+/// writer's approximation from about `0.55 e`: three-eighths of a turn at `9e-6`, 2 rad at
+/// `9e-6` and 2.8 rad at `7e-6` refused `Defect(Pcurve(NeedsFit))`. Near a quarter turn
+/// (1.5 rad) the meeting lies far off (`14 e` from the axis) and the vertex keeps standing
+/// between them; 1 rad at the zone and just inside the band builds either way.
+#[test]
+fn a_bend_capped_at_one_end_turns_its_vertex_onto_the_caps_plane_and_the_wall() {
+    let zone = doc().resolution().zone().mm();
+    for (theta, es) in [
+        (0.75 * PI, &[9e-6, -9e-6][..]),
+        (2.0, &[9e-6, -9e-6][..]),
+        (2.8, &[9e-6, 7e-6, -7e-6, -9e-6][..]),
+        (1.0, &[zone, 1.01e-5, -zone, -1.01e-5][..]),
+        (1.5, &[9e-6, -9e-6][..]),
+    ] {
+        for bend_first in [true, false] {
+            for &e in es {
+                let what = format!("theta {theta}, bend first {bend_first}, e = {e:e}");
+                let (made, truth) = capped_square(e, theta, bend_first);
+                let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+                assert_eq!(m.body.removed().len(), 2, "{what}");
+                if bend_first && theta != 1.5 {
+                    // the cap on `z = 0`, the axis `x = 2` on it: the vertex where the wall
+                    // meets it, both of its places' corners
+                    let x = p3(2.0 + e / fmath::cos(theta), 3.0, 0.0);
+                    let met = m.body.vertices().filter(|v| {
+                        let q = v.point();
+                        (q.x - x.x).abs() <= 1e-12
+                            && (q.y.abs() - 3.0).abs() <= 1e-12
+                            && q.z.abs() <= 1e-12
+                    });
+                    assert_eq!(met.count(), 2, "{what}");
+                }
+                assert_recorded(
+                    &m.body,
+                    &m.faces,
+                    truth,
+                    scx_brep::op::Removal::Collapsed,
+                    &what,
+                );
+            }
+        }
+    }
 }

@@ -107569,6 +107569,68 @@ Pin (ba1011fe0d, probe, the same scene moved by `Body::transform`): unturned eve
 
 retries: none (no code). slow-downs: none (no code; test adds about 0.3 s to scx-boolean's test program). sampled: none. pin-shape: none.
 
+## PF3822 as built (12-06, bend-vertex-1): a bend capped at one end turns its vertex onto the cap's plane and the wall
+
+The case: PF3340's square reaching `e` past (or short of) the axis of a bend capped at one
+end, a stretch at the other, both orders, within the zone of the axis, at a turn `theta`
+other than a quarter. PF3340 put the turned vertex between the cap's plane and the
+stretch's wall line with equal misses, `e tan(theta/2) / (1 + tan(theta/2))` from each. Past
+the writer's approximation (half the zone) that refused `Defect(Pcurve(NeedsFit))`: 3pi/4 at
++-9e-6, 2 rad at +-9e-6, 2.8 rad at +-7e-6 and +-9e-6 (the pin builds all of them).
+
+- **Vertex** (`walls::turns`): off a quarter turn the cap's plane (through the axis) and
+  the wall's line (through the vertex's place at the run's other end, along the path) meet
+  at one point. In the bend's plane, with the cap's place `e` from the axis, that point is
+  `e / cos theta` from the axis along the cap and `e tan theta` from the wall's place: close
+  to the cap's place for a small turn, past the axis beyond a quarter turn. It lies exactly
+  on the cap, the stretch's wall and the profile edge's plane, so every edge into it lies
+  on its faces. It is the vertex where its distance from the run's places passes the
+  run's own spread test (within twice the run's spread, plus the zone; the test `turns`
+  already refuses `TightArc` by). That test is read from the shapes before anything is
+  built (`Spread::passes`). Nearer a quarter turn the meeting lies far off (14 e from the
+  axis at 1.5 rad) or nowhere, and the equal-miss point stays. The vertex's recorded
+  accuracy and the collapse record's bound already follow its spread, so a farther vertex
+  records more.
+- **Left** (refused on main too, unchanged): just past a quarter turn with `e` near the
+  zone (about 1.6 to 1.78 rad), the meeting fails the spread test and the equal miss is
+  above the approximation. PF3823 (past the zone, in the pin's band) is untouched.
+- **`capped`** reads each run of arcs about one axis once (it was O(n^2), with each piece
+  rescanning its run). Same answers. Not hoisted across `reached`/`on_axis`/`sides`/`Plan`:
+  each caller builds the vector once, and passing it down would thread it through four
+  signatures for an O(n) read. `band`'s comment now says what no turn keeps (the pin's band).
+- **Probe** (branch vs main, 232 cases: theta 0.2, 1, pi/2, 3pi/4, both orders, 29 values of
+  `e` from 1e-3 past to 1e-3 short): 4 refused->built clean (3pi/4 at +-9e-6, both orders),
+  0 built->refused, 0 clean->unclean, every other case's outcome the same. A second grid
+  (theta 0.2, 1, 1.4, 1.5, 2, 3pi/4, 2.8 at 14 values of `e`): the meeting builds every case
+  from 2 rad on and the small turns; near a quarter turn (1.4, 1.5) it would refuse
+  `TightArc`, which the spread test keeps on the equal-miss point.
+- **Truth**: `3 theta (r1^2 - max(-e, 0)^2) + 360`, `r1 = 6 - e`. Every new build is Full
+  clean, testkit clean, with two `Collapsed` records and two warnings, and within the
+  records' bound of the truth. The pin builds 3pi/4, 2 and 2.8 rad at +-7e-6 and +-9e-6 with
+  the truth's volume, and refuses +-1e-5 ("not a closed solid").
+- **t_rig** `sweeps/`: 228 rows, identical to `rig_count.txt`.
+- **Tests** (`scx-make` `tests/sweep.rs`):
+  `a_bend_capped_at_one_end_turns_its_vertex_onto_the_caps_plane_and_the_wall` (3pi/4 and
+  2 rad at +-9e-6; 2.8 rad at +-7e-6 and +-9e-6; 1 rad at +-zone and +-1.01e-5; 1.5 rad at
+  +-9e-6 on the equal-miss point; both orders; bend first, the two vertices at
+  `(2 + e / cos theta, +-3, 0)` to 1e-12). The PF3340 tests are unchanged and pass, the
+  quarter turn included. Only the doc of
+  `a_bend_capped_at_one_end_turns_in_place_only_under_the_zone` is changed (its 3pi/4 vertex
+  is now the meeting). No test removed.
+- **Cost** (instructions:u, op only, best of 3, one pinned core; scx test profile with
+  debug-assertions off, pin release probe run minus load-only run). Main / branch / pin, bend
+  first and stretch first:
+  - 3pi/4, e = 9e-6: main refused (0.25M / 0.12M); branch 1.29M / 1.28M; pin 673M / 667M.
+  - 3pi/4, e = -9e-6: main refused (0.25M / 0.12M); branch 1.28M / 1.28M; pin 777M / 386M.
+  - 3pi/4, e = +-5e-6 (now the meeting): main 1.69M-1.70M; branch 1.28M (-24%); pin 258M-583M.
+  - 1 rad, e = +-1e-5: main 1.65M; branch 1.24M (-25%); pin 307M-1,486M (the pin refuses).
+  - 0.2 rad, e = 1e-5: main 1.65M / 1.66M; branch 1.25M / 1.25M (-25%); pin 40M / 48M.
+  - quarter turn, e = 5e-6 (still the equal-miss point): main 1.728M / 1.727M; branch 1.730M /
+    1.729M (+0.1%, the meeting and its spread read first); pin 568M / 382M.
+  The vertex on its faces needs no fitted pcurves past it, so the meeting's builds are cheaper.
+- retries: none. slow-downs: +0.1% (about 1.9k instructions) on a quarter-turn capped bend
+  turning in place (the meeting is read and refused before the equal-miss point). sampled:
+  none. solidcore bugs: none. pin-shape: none.
 ### PF3475 slice 2: rewrites and merges keep the mark
 
 The 42 rewrite sites found in slice 1 now go through one helper, `scx_brep::op::rewrite(slot, new)`. If the old record owes nothing (`owes()` is `None`), the new record simply replaces it, as before. If the old record carries a mark, the new record is joined with it (`Basis::join`, so Decided > Sampled > Deferred), and a `None` rewrite keeps the old record rather than erasing it. The sites are in scx-boolean (intersect, imprint, lens, build), scx-blend (crease_trim), scx-offset (moved round, apex, thicken, shell), scx-deform (morph), scx-local (replace, crevice, delete, extend), scx-repair (centre, heal, snap, hold, tighten, patch) and scx-stitch (edges, stitch, touch, own). The sites left as they are: the ones that fill a vertex made in the same op (imprint, intersect), lens's restore of the record it saved before a trial, build's mouth corners (slice 1), and scx-deform's reads.

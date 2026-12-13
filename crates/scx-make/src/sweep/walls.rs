@@ -41,8 +41,8 @@
 //!   ([`SweepFaces::warnings`]), as on every route that turns a vertex in place (PF3345).
 //!   A bend with a cap at one end and a wall at the other ([`Cap::End`], PF3340) keeps the
 //!   pin's band only where the vertex's turn moves it less than the zone, else the zone
-//!   ([`band`]); its vertex stands between the cap's plane and the wall, which no point
-//!   lies on both of (`turns`).
+//!   ([`band`]); its vertex is where the cap's plane meets the wall's line, or, nearer a
+//!   quarter turn where they meet far off or never, between the two (`turns`, PF3822).
 //!   It must lie between lines of the outer loop, where an arc's circle touches the axis
 //!   (an outer arc or circle touching it inside itself is split there first: the pin's horn
 //!   bend, [`Wall::Split`], each part's wall a horn torus closing to the touch), or at the
@@ -2297,35 +2297,39 @@ pub(super) fn capped(path: &Path, closed: bool) -> Vec<Cap> {
         ) => c == d && (x.as_vec() == y.as_vec() || x.as_vec() == y.as_vec() * -1.0),
         _ => false,
     };
-    (0..n)
-        .map(|i| {
-            if closed || !same(i, i) {
-                return Cap::None;
-            }
-            let (first, last) = ((0..i).all(|k| same(k, i)), (i + 1..n).all(|k| same(k, i)));
-            if first && last {
-                return Cap::Lone;
-            }
-            if !(first || last) {
-                return Cap::None;
-            }
-            // the run: the pieces about this axis next to `i`
-            let (mut lo, mut hi) = (i, i);
-            while lo > 0 && same(lo - 1, i) {
-                lo -= 1;
-            }
-            while hi + 1 < n && same(hi + 1, i) {
-                hi += 1;
-            }
-            let turn = (lo..=hi)
-                .map(|k| match pieces.get(k) {
-                    Some(Piece::Arc { angle, .. }) => angle.abs(),
-                    _ => 0.0,
-                })
-                .sum();
-            Cap::End { turn }
-        })
-        .collect()
+    let mut out = vec![Cap::None; n];
+    if closed {
+        return out;
+    }
+    // each run `lo..hi` of arcs about one axis (`same` is an equivalence on arcs), once
+    let mut lo = 0;
+    while lo < n {
+        let mut hi = lo + 1;
+        while hi < n && same(hi, lo) {
+            hi += 1;
+        }
+        let cap = match (same(lo, lo), lo == 0, hi == n) {
+            (false, ..) | (true, false, false) => Cap::None,
+            (true, true, true) => Cap::Lone,
+            (true, ..) => Cap::End {
+                turn: pieces
+                    .get(lo..hi)
+                    .into_iter()
+                    .flatten()
+                    .map(|p| match p {
+                        Piece::Arc { angle, .. } => angle.abs(),
+                        _ => 0.0,
+                    })
+                    .sum(),
+            },
+        };
+        out.get_mut(lo..hi)
+            .into_iter()
+            .flatten()
+            .for_each(|c| *c = cap);
+        lo = hi;
+    }
+    out
 }
 
 /// The corner band about an arc piece's axis of `radius`: within it a profile vertex turns
@@ -2355,7 +2359,7 @@ pub(super) fn band(radius: f64, zone: f64, cap: Cap) -> f64 {
         Cap::Lone => zone,
         Cap::End { turn } => {
             let chord = 2.0 * fmath::sin(0.5 * turn.min(PI));
-            // a NaN chord (no turn) keeps the zone
+            // no turn (chord 0, or NaN) keeps the pin's band
             zone.max(pin.min(zone / chord))
         }
     }
@@ -2401,8 +2405,10 @@ fn keeps_off_axis(radial: f64, magnitudes: f64) -> bool {
 /// (a lone bend) has a cap at each end instead of walls, each cap's plane through the axis:
 /// the vertex is its places' common foot on the axis, on both caps exactly, at the same
 /// spread (PF3274). A run with a cap at one end only ([`Cap::End`], PF3340) takes the point
-/// between the cap's (the foot) and the walls' (the meeting) standing least far from the
-/// cap's plane and the wall's line, their misses equal. [`Refusal::TightArc`] when the two
+/// where the cap's plane and the wall's line meet, exact on both, where that passes the
+/// spread test below (PF3822); nearer a quarter turn, where they meet far off or never, the
+/// point between the cap's (the foot) and the walls' (the meeting) standing least far from
+/// the cap's plane and the wall's line, their misses equal. [`Refusal::TightArc`] when the two
 /// lines do not meet within twice the run's own spread (a run turning the path back on
 /// itself), or that reach passes the capture distance ([`Resolution::capture`]; a turn near
 /// a half one).
@@ -2458,6 +2464,19 @@ fn turns(
                 b += 1;
             }
             let at = place(a)?.point(q);
+            // how far a candidate vertex stands from the run's places, and the run's own spread
+            let spread_of = |point: Point3| -> Result<Spread, MakeError> {
+                let mut out = Spread {
+                    spread: 0.0,
+                    size: 0.0,
+                };
+                for k in a..=b {
+                    let p = place(k)?.point(q);
+                    out.spread = out.spread.max((point - p).length());
+                    out.size = out.size.max((at - p).length());
+                }
+                Ok(out)
+            };
             // a run that is the whole of an open path about one axis (a lone bend, PF3274)
             // has a cap at each end, each in a plane through that axis: the vertex is the
             // foot of its places on the axis, on both caps (their rims end on it exactly)
@@ -2485,42 +2504,49 @@ fn turns(
                 let met = m1 + (m2 - m1) * 0.5;
                 let met = if met.is_finite() { met } else { to + w * 0.5 };
                 // A run with a cap at one end of the open path and a wall at the other
-                // (PF3340): the cap lies in a plane through the axis, the wall's line through
-                // the place there stands off it by the place's distance from the axis, so no
-                // point lies on both. The vertex is the point between the cap's (the foot on
-                // the axis) and the walls' (`met`) that stands least far from either, their
-                // misses in proportion: `lambda` of the meeting's from the cap's plane, `1 -
-                // lambda` of the foot's from the wall's line.
+                // (PF3340, PF3822): the cap lies in a plane through the axis, the wall's line
+                // through the place there along the path. Turned `theta` (not a quarter turn)
+                // the two meet at one point, exact on both: in the bend's plane, with the cap's
+                // place `e` from the axis, `e / cos theta` from the axis along the cap, `e tan
+                // theta` from the wall's place along the wall (near the cap's place for a small
+                // turn, past the axis beyond a quarter turn). That point is the vertex where it
+                // passes the run's own test below (its spread within twice the run's, plus the
+                // zone), read from the shapes before anything is built. Nearer a quarter turn
+                // (where they are parallel and never meet) it lies too far, and the vertex is
+                // the point between the cap's (the foot on the axis) and the walls' (`met`)
+                // that stands least far from the cap's plane and the wall's line, their misses
+                // in proportion: `lambda` of the meeting's from the cap's plane, `1 - lambda`
+                // of the foot's from the wall's line.
                 match (runs.get(a).copied(), !closed && a == 0, !closed && b == n) {
                     (Some(Run::Arc { foot, axis, .. }), true, false)
                     | (Some(Run::Arc { foot, axis, .. }), false, true) => {
                         let (cap, wall) = if a == 0 { (pa, pb) } else { (pb, pa) };
                         let (c, wp) = (cap.point(q), wall.point(q));
-                        let f = foot + axis * axis.dot(c - foot);
                         let n_cap = cap.ex.cross(cap.ey);
                         let t = wall.ex.cross(wall.ey);
-                        let off_cap = ((met - c).dot(n_cap) / n_cap.length()).abs();
-                        let r = f - wp;
-                        let off_wall = (r - t * (r.dot(t) / t.dot(t))).length();
-                        let lambda = off_wall / (off_cap + off_wall);
-                        if lambda.is_finite() {
-                            f + (met - f) * lambda
+                        let meet = wp + t * ((c - wp).dot(n_cap) / t.dot(n_cap));
+                        if meet.is_finite() && spread_of(meet)?.passes(zone) {
+                            meet
                         } else {
-                            f
+                            let f = foot + axis * axis.dot(c - foot);
+                            let off_cap = ((met - c).dot(n_cap) / n_cap.length()).abs();
+                            let r = f - wp;
+                            let off_wall = (r - t * (r.dot(t) / t.dot(t))).length();
+                            let lambda = off_wall / (off_cap + off_wall);
+                            if lambda.is_finite() {
+                                f + (met - f) * lambda
+                            } else {
+                                f
+                            }
                         }
                     }
                     _ => met,
                 }
             };
-            let mut spread = 0.0_f64;
-            let mut size = 0.0_f64;
-            for k in a..=b {
-                let p = place(k)?.point(q);
-                spread = spread.max((point - p).length());
-                size = size.max((at - p).length());
-            }
+            let reach = spread_of(point)?;
+            let spread = reach.spread;
             // `max` drops a NaN: the point itself is read (no finite vertex is a tight arc)
-            if !point.is_finite() || spread > 2.0 * size + zone {
+            if !point.is_finite() || !reach.passes(zone) {
                 let run = runs.get(a).copied().unwrap_or(Run::Line);
                 let radius = match run {
                     Run::Arc { foot, u, .. } => (place(a)?.at - foot).dot(u),
@@ -2626,6 +2652,22 @@ fn turns(
         }
     }
     Ok((out, snaps))
+}
+
+/// How far a turned vertex stands from its run's places (`spread`, the most from any), and
+/// the run's own spread (`size`, the most any place stands from the first) (`turns`).
+#[derive(Debug, Clone, Copy)]
+struct Spread {
+    spread: f64,
+    size: f64,
+}
+
+impl Spread {
+    /// Whether the vertex's lines meet within twice the run's own spread, plus the zone: past
+    /// that the run turns the path back on itself (`turns`).
+    fn passes(self, zone: f64) -> bool {
+        self.spread <= 2.0 * self.size + zone
+    }
 }
 
 /// The sliver a wall on the horn torus leaves out: `surface` the horn torus [`wall`] made for
