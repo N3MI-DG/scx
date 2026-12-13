@@ -1928,3 +1928,79 @@ fn a_whole_circle_by_a_scaling_rail_is_a_frustum_side() {
         );
     }
 }
+
+/// PF3579 (tilt-review-1 F2): a chain leaning along the path's first line further than that
+/// line is long folds its walls: the first mitre plane meets the chain's own plane inside it.
+/// A point `w` of the chain reaches the mitre plane (normal `m`) at `5 - w . m / (z . m)` up
+/// the first line, which must stay past `0`, where it starts.
+///
+/// - The chain's plane holds `y` and `d = (0.2, 0, 1) / sqrt 1.04` (so it crosses the path,
+///   whose first line runs up `z` by 5, then along `x` by 5: the mitre `x + z = 5`). The
+///   chain `(0,0)-(1,3)` (`w = y + 3 d`) builds two planar trapezoids, the lines through its
+///   ends `|w - (w . z) z|` apart: up the line, sides `5` and `5 - (w_x + w_z)`; along the
+///   next, `5` and that plus the far point's run along `x` past the corner (the quarter turn
+///   about `y` takes `w` to `(w_z, 1, -w_x)`). The chain `(0,0)-(1,6)` reaches the mitre
+///   before its start: refused `MitresMeet` at the first piece, plain and kept upright to `y`
+///   alike.
+/// - The reviewer's case: the chain `(0,0)-(0,5)` in the plane `x = 0` up a 30-line polyline
+///   of a quarter circle of radius 20 in the `xz` plane (its first line `1.05` long, `0.026`
+///   off `z`), refused the same way.
+#[test]
+fn a_tilted_chain_leaning_past_its_first_mitre_is_refused() {
+    let d = Vec3::new(0.2, 0.0, 1.0).normalized().unwrap().as_vec();
+    let leaning = Frame::new(Point3::ORIGIN, Vec3::Y.cross(d), Vec3::Y).unwrap();
+    let turn = [
+        line(Point3::ORIGIN, p3(0.0, 0.0, 5.0)),
+        line(p3(0.0, 0.0, 5.0), p3(5.0, 0.0, 5.0)),
+    ];
+    let (body, _) = swept(&chain(&[[0.0, 0.0], [1.0, 3.0]]), &leaning, &turn);
+    assert_eq!(body.faces().len(), 2);
+    let w = Vec3::Y + d * 3.0;
+    let apart = Vec3::new(w.x, w.y, 0.0).length();
+    let short = 5.0 - (w.x + w.z);
+    let want = apart * (5.0 + short) / 2.0 + apart * (5.0 + (5.0 + w.z - w.x)) / 2.0;
+    near(area_of(&body), want, 1e-12);
+    let upright = PathFrame::Shaped(Shape {
+        orientation: scx_make::Orientation::Direction {
+            along: Vec3::Y.normalized().unwrap(),
+            least_sine: 1e-3,
+        },
+        ..Shape::PLAIN
+    });
+    for how in [PathFrame::Shaped(Shape::PLAIN), upright.clone()] {
+        let e = sweep_open(
+            &chain(&[[0.0, 0.0], [1.0, 6.0]]),
+            &leaning,
+            &path(&turn),
+            &how,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(e, MakeError::Refused(Refusal::MitresMeet { piece: 0 })),
+            "{how:?}: {e:?}"
+        );
+    }
+    let yz = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+    let quarter: Vec<Point3> = (0..=30)
+        .map(|i| {
+            let t = f64::from(i) / 30.0 * FRAC_PI_2;
+            let (s, c) = fmath::sin_cos(t);
+            p3(20.0 * (1.0 - c), 0.0, 20.0 * s)
+        })
+        .collect();
+    for how in [PathFrame::Shaped(Shape::PLAIN), upright] {
+        let e = sweep_open(
+            &chain(&[[0.0, 0.0], [0.0, 5.0]]),
+            &yz,
+            &path(&polyline(&quarter)),
+            &how,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(e, MakeError::Refused(Refusal::MitresMeet { piece: 0 })),
+            "{how:?}: {e:?}"
+        );
+    }
+}

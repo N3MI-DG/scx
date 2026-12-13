@@ -531,20 +531,21 @@ pub enum BooleanDefect {
     Draft,
     /// One component of the imprinted faces (faces joined across edges where the operands
     /// do not meet) took two answers: two seeds disagree, or a coincident piece is joined
-    /// to one that is not. The lowest face of the component.
+    /// to one that is not. The lowest face of the component, by the operand's face it was cut
+    /// from (`PF3597`).
     Seeds {
         /// The operand.
         operand: Operand,
-        /// The draft's face.
+        /// The operand's face.
         face: FaceId,
     },
     /// A face's piece the classification could not place against the other operand: no
     /// point inside it, or a point inside it on the other operand's boundary away from any
-    /// face coincident with it.
+    /// face coincident with it. The piece, by the operand's face it was cut from (`PF3597`).
     Classify {
         /// The operand.
         operand: Operand,
-        /// The draft's face.
+        /// The operand's face.
         face: FaceId,
     },
     /// A solid region of the built result whose certified volume is not above the cube of

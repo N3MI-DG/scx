@@ -97,8 +97,47 @@ pub(crate) struct Classes {
 /// How many edges' middles the fallback tries before a point inside the face.
 const MIDDLES: usize = 4;
 
-/// Classifies every face of `m`'s draft against the other operand.
+/// Classifies every face of `m`'s draft against the other operand. A defect at a piece
+/// ([`BooleanDefect::Seeds`], [`BooleanDefect::Classify`]) names the operand's face the piece
+/// was cut from, in the caller's numbering (`PF3597`): the draft's own numbering runs past
+/// the operands' (SolidCraft read "operand 1: f286" of a tool of 3 faces).
 pub(crate) fn classify(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    m: &Imprint,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Classes, BooleanError> {
+    classify_pieces(ops, ff, m, budget, stop).map_err(|e| in_operand(e, m))
+}
+
+/// `e` with a piece it names ([`BooleanDefect::Seeds`], [`BooleanDefect::Classify`]) named by
+/// the operand and face of the operand the imprint cut it from. Every draft face is a piece
+/// of one operand face (`Imprint::pieces`); one that is not is named as the draft has it.
+pub(crate) fn in_operand(e: BooleanError, m: &Imprint) -> BooleanError {
+    let of = |piece: FaceId| {
+        m.pieces
+            .iter()
+            .find(|(_, pieces)| pieces.contains(&piece))
+            .map(|(&(side, face), _)| (side.operand(), face))
+    };
+    match e {
+        BooleanError::Defect(BooleanDefect::Seeds { face, .. })
+            if let Some((operand, face)) = of(face) =>
+        {
+            BooleanError::Defect(BooleanDefect::Seeds { operand, face })
+        }
+        BooleanError::Defect(BooleanDefect::Classify { face, .. })
+            if let Some((operand, face)) = of(face) =>
+        {
+            BooleanError::Defect(BooleanDefect::Classify { operand, face })
+        }
+        e => e,
+    }
+}
+
+/// [`classify`], its defects naming the draft's pieces.
+fn classify_pieces(
     ops: Operands<'_>,
     ff: &FaceFace,
     m: &Imprint,

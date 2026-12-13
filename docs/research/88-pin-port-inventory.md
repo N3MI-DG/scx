@@ -100596,3 +100596,98 @@ solidcore bugs: none.
 - **Costs.** None: tests only, no kernel change. The new tests take about 7 s in the test profile.
 - retries: none. sampled: none. pin-shape: none. slow-downs: none (no code change). solidcore bugs: none (the
   pin's refusal is a limit, not a wrong answer).
+## place-tilt port slice 2 as built (PF3579, PF3578)
+
+- **An oblique chain's room to its mitres (PF3579), `walls::line_room`.** A section's room on a
+  line piece is the least travel between its two mitre planes: a point `w` off the start
+  reaches a mitre of normal `m` at `s = length - w . m / (t . m)`. With no corner at an end,
+  a square section stops on the plane square to the line, while an oblique one stops on its
+  own carried plane, where each point starts and ends as it lies (a zero slant). The square
+  rule was applied to oblique sections too. So a chain lying along the start's direction
+  further than the first line is long (the reviewer's `(0,0)-(0,5)` up a quarter polyline,
+  and SolidCraft's chain leaning past its first mitre) built a sheet that failed Full
+  `LoopsCross`. It is now refused `MitresMeet { piece: 0 }`, as the square sweep refuses
+  mitres that meet. The row suggested `Law(Crossing)` as on a line path, but the walls
+  cross the plane one way there. What fails is the room, and the refusal names that.
+- **Against the plane's normal round a bend (PF3578), `along::build`.** An oblique region
+  along a smooth open path is drawn with its loops run the way its walls cross its carried
+  plane (`crosses_one_way` now returns the sign). Before, the way was read from the normal
+  against the start tangent, which is zero for a plane holding the tangent. The quarter arc
+  about `+Z` of a section in `yz` (and about `-Z` in `zy`) therefore built inward and was
+  refused at Finish `Orientation(Inward)`. This is the procedural route's counterpart of
+  `walls::built`'s mirror (PF3080), decided once from the sign. A chain keeps its drawn side.
+
+Truth. The quarter arc is `(pi/2) x 4 x 11 = 69.115038378975` by Pappus (rectangle 2 x 2,
+centroid at radius 11), the same for both senses and both planes. The knife-edge family
+matches its integrals to 4e-16. The tilted chain `(0,0)-(1,3)` (plane holding `y` and
+`d = (0.2, 0, 1)/|.|`, up 5 then along x 5) is two trapezoids,
+`apart (5 + short)/2 + apart (5 + (5 + w_z - w_x))/2` with `apart = sqrt(w_x^2 + 1)` and
+`short = 5 - (w_x + w_z)`, met to 1e-12.
+
+Tests: `sweep_along::an_oblique_region_carried_against_its_plane_s_normal_round_a_bend_faces_out`
+and `sweep_open::a_tilted_chain_leaning_past_its_first_mitre_is_refused` (which includes the
+reviewer's polyline case under plain and `Direction`). Removed: none.
+
+Census (scx-make and scx-paths tests plus the reviewer's probe, 132 cases, main 58345a8171
+against slices 1 and 2 together): 0 built->built changed, 0 clean->unclean. Two built->refused,
+both this row's target, which was built and failed Full `LoopsCross`: the reviewer's
+`chain_yz_plain_poly` and `chain_yz_dir_poly`. Eight refused->built, all Full-clean: the
+quarter arcs and the knife-edge quarters.
+
+Cost (instructions:u for the op, the skip run subtracted, one pinned core, best of 3, release;
+main 58345a8171 vs this slice vs the pin's `solidcore_ops::sweep::sweep_placed`, `Follow`):
+
+| case | main | slice | pin |
+| --- | --- | --- | --- |
+| quarter arc, section in `yz`, about `+Z` | refused Inward, 274.58M | built, 6 faces, 276.38M | built, 154.54M |
+| tilted chain `(0,0)-(1,3)`, up then along | built, 0.167M | built, 0.166M | refused Status(1001), 0.130M |
+| tilted chain `(0,0)-(1,6)`, past its mitre | built (LoopsCross), 0.168M | refused MitresMeet, 0.037M | refused Status(1001), 0.129M |
+
+The quarter arc costs 0.65% more than main's failed build: its loops are drawn a second time
+(loops only, no walls; `// perf:`). Main already spent the cost of a whole build before it
+refused. The pin's time is the procedural walls' certified fit, already recorded at
+`along.rs` (`perf:` 941.6M vs 145.8M).
+
+retries: none (the way is decided once, from the sign). slow-downs: the second drawing of a
+region's loops when it runs against its normal (`// perf:`). sampled: none. pin-shape: none.
+solidcore bugs: none.
+## PF3596 + PF3597 as built (12-06, two-answers-1): a ray misses a face past its closed net's knots
+
+SolidCraft's aircraft, row B: two subtractions from the Fuselage (#263 CowlVent2L, 73 + 6 faces; #295
+CutsFuselage02, 102 + 3 faces) refused `Defect(Seeds { operand: Operand(1), face: FaceId(186 / 286) })`.
+
+- **Cause (PF3596), one for both, and the same as PF3595's.** The seeds were right. Stage 6's check of a seeded
+  component (`check_seed`, a point at an edge middle) read Out, but the point is inside. On #263 the point is on
+  the vent tool's edge; on #295 it is on the cutting cylinder's start circle. A tessellated winding there is 1,
+  and a mesh ray leaves through the skin face 94 twice. `classify_point`'s first ray met no face, so it read the
+  outside region. Face 94 lies on a net closed in u (period 1), and its uv box runs from u -0.281 to 0.281;
+  `nurbs_hits::intersect_core` cut the box to the net's knots, so the part below u = 0, where the ray crosses,
+  was never searched.
+- **Fix.** None of this branch's own: loose-section-1's PF3595 (`430637f4c4`, `seam_parts`, the box taken by
+  whole periods into the domain) landed on main first and fixes the same search. This branch built an equivalent
+  fix independently (per-copy search, hits moved back, seam twins dropped) and dropped it on rebase. On main
+  with PF3595 both records build: #263 79 faces, #295 104 faces.
+- **Errors in the caller's numbering (PF3597).** `Seeds` and `Classify` named a face of the imprint's draft
+  (f186 on a 6-face operand). `classify::in_operand` maps the piece back through `Imprint::pieces` to the
+  operand and face it was cut from. A face with no such piece keeps its draft id. The other defects already
+  name operand faces (Trace and Loops at imprint).
+- **Full check.** Neither result has a definite Full finding. Each has 7 undecided SSI pairs (Stalled,
+  Unresolved, Singular DegenerateForm), the same faces and points as the Fuselage input's own Full check (input
+  b is clean). The rig verdict reads that as a pass with a warning. The check takes about 30 minutes on each
+  record, almost all in those undecided pairs of the input.
+- **Census** (with the equivalent fix, before the rebase): `booleans_corpus_progress` and
+  `pin_tests_booleans_progress` pass with no moves; `t_rig` booleans/ gives 491 lines, the same as
+  `rig_count.txt`, and 208 checks with 0 failures.
+- **Cost** (instructions:u, one P-core, the boolean alone: the whole run less the record read, 13.0e9 on each).
+  #263: 17.74e9 before PF3595 (refused at stage 6) against 18.23e9 built (+2.8%, including the stages the
+  refusal never reached). #295: 5.32e9 against 5.46e9 (+2.7%). PF3597 adds a map lookup on the error path only.
+  **Pin:** it cannot run these cases. They are scx records captured from SolidCraft on scx, and the pin has no
+  reader for them. The reduced call (a curve against a face whose box runs past a closed NURBS net's knots) has
+  no pin counterpart: the pin's faces carry no such box.
+- **Tests.** `scx-surface/tests/seam_copies.rs` (5), through `intersect_curve` on an exact cylinder written as
+  a net closed in u: a line crossing the wall below the knots, on the net's own copy, and at the seam each cross
+  once, at the closed-form point with uv in the face's chart. A box wholly on the copy below finds its crossing.
+  A ruling below the knots, and the one on the seam, each overlap once. `scx-boolean` stage6
+  `a_defect_at_a_piece_names_the_operands_face`. None removed.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none. slow-downs: none of this branch's
+  (PF3595's per-part search is +2.7-2.8% on the two records).
