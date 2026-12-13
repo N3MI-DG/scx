@@ -232,7 +232,7 @@ pub fn split_faces(
             ops,
             pairs,
             &Given::NONE,
-            Proofs::Prove,
+            &mut crate::contact::Sampling::new(Proofs::Prove),
             &mut budget,
             cx.stop,
         )
@@ -360,7 +360,6 @@ pub fn split_faces(
         pinch: None,
         links: None,
         touches: Vec::new(),
-        sampled: Vec::new(),
     };
     let ff = FaceFace {
         sections: cuts

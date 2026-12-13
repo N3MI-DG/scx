@@ -117,6 +117,7 @@ use scx_algo::solution::SolutionObject;
 use scx_algo::split_tree::{NodeId, SplitTree};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::Licence;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -280,7 +281,7 @@ pub(crate) fn intersect_ranged(
     n: &NurbsSurface<3>,
     se: &Extent2d,
     res: Resolution,
-    mid: MidFoot,
+    mid: MidFoot<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -290,15 +291,15 @@ pub(crate) fn intersect_ranged(
 
 /// How [`Search::coincident`] drops the middle of the curve to the surface: by the certified
 /// global search, or (a decision site's sampled arm, [`Owed::CoincidenceCheck`]) by the pin's
-/// seeds and Newton.
+/// seeds and Newton, with the arm's licence, so no Prove code can ask for it.
 ///
 /// [`Owed::CoincidenceCheck`]: scx_num::cert::Owed::CoincidenceCheck
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MidFoot {
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum MidFoot<'a, 'f> {
     /// [`nurbs_invert::invert`].
     Certified,
-    /// [`nurbs_invert::sampled_invert`].
-    Sampled,
+    /// [`nurbs_invert::sampled_invert`], under the sampled arm's licence.
+    Sampled(&'a Licence<'f>),
 }
 
 /// [`intersect_in`] over `se`, or, where `se` runs past the domain's end in a direction
@@ -328,7 +329,7 @@ fn intersect_core(
     se: &Extent2d,
     tol: f64,
     fine: f64,
-    ranged: Option<MidFoot>,
+    ranged: Option<MidFoot<'_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -447,7 +448,7 @@ fn intersect_in(
     se: &Extent2d,
     tol: f64,
     fine: f64,
-    ranged: bool,
+    ranged: Option<MidFoot<'_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -527,7 +528,7 @@ fn searched(
     clip: Extent2d,
     tol: f64,
     fine: f64,
-    ranged: Option<MidFoot>,
+    ranged: Option<MidFoot<'_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -2634,7 +2635,7 @@ impl<'a> Search<'a> {
     /// coincident when its hits span more than one parameter and are not only the range's
     /// ends. Asked once per call, before the search, as the pin asks it; the feet are charged
     /// to `budget`.
-    fn coincident(&self, mid_foot: MidFoot, budget: &mut Budget) -> Result<bool, Halt> {
+    fn coincident(&self, mid_foot: MidFoot<'_, '_>, budget: &mut Budget) -> Result<bool, Halt> {
         let ce = self.ce;
         let degree = match self.c {
             Curve::Line(_) => 1,
@@ -2656,7 +2657,8 @@ impl<'a> Search<'a> {
             MidFoot::Certified => {
                 nurbs_invert::invert(self.n, p, None, Some(&domain), budget, self.stop)
             }
-            MidFoot::Sampled => nurbs_invert::sampled_invert(
+            MidFoot::Sampled(licence) => nurbs_invert::sampled_invert(
+                licence,
                 self.n,
                 p,
                 None,
@@ -3887,6 +3889,7 @@ mod tests {
             n,
             &se,
             res,
+            MidFoot::Certified,
             &mut Budget::unlimited(),
             &stop,
         )
@@ -3908,6 +3911,7 @@ mod tests {
             n,
             &se,
             res,
+            MidFoot::Certified,
             &mut Budget::unlimited(),
             &stop,
         )
@@ -3925,6 +3929,7 @@ mod tests {
             n,
             &inside,
             res,
+            MidFoot::Certified,
             &mut Budget::unlimited(),
             &stop,
         )

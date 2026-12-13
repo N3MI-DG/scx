@@ -88,6 +88,7 @@ use std::collections::{BinaryHeap, HashMap};
 
 use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::Licence;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -233,9 +234,12 @@ const SAMPLED_STARTS: usize = 8;
 ///   depends on another's result.
 ///
 /// No region is bounded, so the foot may be a local nearest only: the caller's decision is
-/// sampled. Its `uv` is placed against `domain` as [`invert`] places it. Charged to `budget`
-/// and polled against `stop` as [`invert`] is.
+/// sampled, and the caller is a decision site's sampled arm, whose `licence` it takes (research
+/// 105 §3.1, R4: no Prove code can call it). Its `uv` is placed against `domain` as [`invert`]
+/// places it. Charged to `budget` and polled against `stop` as [`invert`] is.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sampled_invert(
+    _licence: &Licence<'_>,
     n: &NurbsSurface<3>,
     p: Point3,
     near: Option<Point2>,

@@ -404,7 +404,7 @@ pub fn intersect_curve_ranged_sampled(
     stop: &Stop,
 ) -> Result<Unproved<(Vec<CurveSurfaceHit>, bool)>, SurfaceError> {
     let found = if let Surface::Nurbs(n) = s {
-        let mid = crate::nurbs_hits::MidFoot::Sampled;
+        let mid = crate::nurbs_hits::MidFoot::Sampled(licence);
         crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, budget, stop)?
     } else {
         intersect_curve(c, ce, s, se, res, budget, stop).map(|hits| (hits, false))?

@@ -34,6 +34,7 @@ use scx_brep::{Brep, Changes, CrossProof, Draft, Operand, RegionId};
 use crate::boolean::{Meet, NoItems, meet_sampling, same_document};
 use crate::build::{Built, build};
 use crate::cells::{Faces, Labels, Membership, Rule};
+use crate::contact::{Sampling, note_taken};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal};
 use crate::geom::Operands;
 use crate::given::Incidences;
@@ -216,17 +217,21 @@ pub(crate) fn merge_for<'a>(
             tool: Membership::of(i + 1).ok_or_else(build_defect)?,
         };
         let at = |e: BooleanError| e.at_step(k);
+        let mut sampling = Sampling::new(cx.settings.proofs);
         let (met, _) = meet_sampling(
             ops,
             &Incidences::NONE,
             None,
             doc,
             cx.settings.proofs,
-            cx.settings.proofs,
+            &mut sampling,
             &mut budget,
             cx.stop,
         )
-        .map_err(at)?;
+        .map_err(|e| {
+            let e = sampling.refused(cx, at(e));
+            note_taken(cx, &sampled, e)
+        })?;
         sampled.extend(met.sampled.iter().cloned());
         let Built {
             body,
@@ -246,7 +251,7 @@ pub(crate) fn merge_for<'a>(
             &mut budget,
             cx.stop,
         )
-        .map_err(at)?;
+        .map_err(|e| note_taken(cx, &sampled, at(e)))?;
         fold = Some(compose(fold, changes, &body, k));
         cells = Some(made.ok_or_else(build_defect)?);
         left = Held::Made(body);
@@ -257,17 +262,22 @@ pub(crate) fn merge_for<'a>(
         b: tool.get(),
     };
     let asked = pinch.filter(|_| cells.is_none());
+    let mut sampling = Sampling::new(cx.settings.proofs);
     let (met, _) = meet_sampling(
         ops,
         &Incidences::NONE,
         asked,
         doc,
         cx.settings.proofs,
-        cx.settings.proofs,
+        &mut sampling,
         &mut budget,
         cx.stop,
     )
-    .map_err(|e| if count > 2 { e.at_step(last) } else { e })?;
+    .map_err(|e| {
+        let e = if count > 2 { e.at_step(last) } else { e };
+        let e = sampling.refused(cx, e);
+        note_taken(cx, &sampled, e)
+    })?;
     Ok(Merged {
         wires,
         meet: met,
@@ -440,6 +450,22 @@ impl Fold<'_> {
         across: MergeFaces,
         cx: &mut Cx<'_>,
     ) -> Result<Selected, BooleanError> {
+        // stage 2's decisions, noted at body level where the selection refuses (row PF3627)
+        let taken: Vec<_> = self.sampled.iter().chain(&meet.sampled).cloned().collect();
+        self.selected(meet, rule, cells, prove, across, cx)
+            .map_err(|e| note_taken(cx, &taken, e))
+    }
+
+    /// [`Fold::built`] before a refusal's notes.
+    fn selected(
+        &self,
+        meet: Meet,
+        rule: &Rule<'_>,
+        cells: bool,
+        prove: Option<[bool; 2]>,
+        across: MergeFaces,
+        cx: &mut Cx<'_>,
+    ) -> Result<Selected, BooleanError> {
         let mut budget = cx.budget();
         budget.charge(self.work)?;
         let ops = Operands {
@@ -463,16 +489,18 @@ impl Fold<'_> {
                     && self.asked != Some(pinch)
                     && crate::mouth::pinches(ops, &meet.ff, pinch, &mut budget, cx.stop)? =>
             {
+                let mut sampling = Sampling::new(cx.settings.proofs);
                 let (mut again, _) = meet_sampling(
                     ops,
                     &Incidences::NONE,
                     Some(pinch),
                     *cx.doc,
                     cx.settings.proofs,
-                    cx.settings.proofs,
+                    &mut sampling,
                     &mut budget,
                     cx.stop,
-                )?;
+                )
+                .map_err(|e| sampling.refused(cx, e))?;
                 again.sampled.extend(meet.sampled.iter().cloned());
                 again
             }
@@ -507,6 +535,7 @@ impl Fold<'_> {
                     &built.origins,
                     &meet.ff,
                     &meet.asked,
+                    &meet.sampled,
                     inherit,
                 )
             });

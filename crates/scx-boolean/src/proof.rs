@@ -17,6 +17,9 @@
 //! - a face of an operand bounded by an edge stage 4 placed something on by a sampled or
 //!   retried route ([`FaceFace::feet`], `ranged`, `runs`, `retried`, `undecided`), and a face
 //!   read as another surface (a coincident pair's `film` above zero);
+//! - a face of an operand a stage-2 decision was read on or about whose sampled arm ran
+//!   ([`Taken`], row PF3627): its pieces are cut where the sampled answer says, so no pair of
+//!   them is certified;
 //! - a pair stage 4 never asked (its operand faces' boxes do not meet).
 //!
 //! Building it reads only what stage 4 and the build already hold.
@@ -25,21 +28,27 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Brep, CrossProof, FaceId, OperandFace};
 
+use crate::contact::Taken;
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side};
 
 /// The crossing proof of `body`, built from `ops` with each face's operand face `origins`
 /// and stage 4's answers `ff` over the pairs `asked`; each operand's own pairs held where
-/// `inherit` says (an operand the caller's check passed, not one built on the way).
+/// `inherit` says (an operand the caller's check passed, not one built on the way); no face
+/// stage 2's sampled decisions `sampled` name is proved.
 pub(crate) fn proved(
     body: &Brep,
     ops: Operands<'_>,
     origins: &BTreeMap<FaceId, (Side, FaceId)>,
     ff: &FaceFace,
     asked: &[(FaceId, FaceId)],
+    sampled: &[Taken],
     inherit: [bool; 2],
 ) -> CrossProof {
-    let mut banned: BTreeSet<(Side, FaceId)> = BTreeSet::new();
+    let mut banned: BTreeSet<(Side, FaceId)> = sampled
+        .iter()
+        .flat_map(|t| t.faces.iter().copied())
+        .collect();
     for &(side, e) in ff
         .feet
         .iter()

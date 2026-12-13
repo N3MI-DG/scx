@@ -36,10 +36,10 @@ pub(crate) fn face_foot(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Unproved<FaceFoot>, Refusal> {
-    budget.charge(1).map_err(|e| Refusal(e.into()))?;
+    budget.charge(1).map_err(|e| Refusal::of(e.into()))?;
     let operand = side.operand();
     let uv_box = face.uv_box().ok_or_else(|| {
-        Refusal(BooleanError::Defect(BooleanDefect::NoUvBox {
+        Refusal::of(BooleanError::Defect(BooleanDefect::NoUvBox {
             operand,
             face: face.id(),
         }))
@@ -48,7 +48,7 @@ pub(crate) fn face_foot(
         .surface()
         .invert_sampled(licence, p, None, Some(&uv_box), tol, budget, stop)
         .map_err(|e| {
-            Refusal(BooleanError::of_surface(
+            Refusal::of(BooleanError::of_surface(
                 e,
                 operand,
                 face.id(),
@@ -79,5 +79,5 @@ pub(crate) fn coincidence(
     on_surface: impl FnOnce(SurfaceError) -> BooleanError,
 ) -> Result<Unproved<(Vec<CurveSurfaceHit>, bool)>, Refusal> {
     intersect_curve_ranged_sampled(licence, c, ce, s, se, res, budget, stop)
-        .map_err(|e| Refusal(on_surface(e)))
+        .map_err(|e| Refusal::of(on_surface(e)))
 }

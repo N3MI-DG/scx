@@ -101891,3 +101891,56 @@ retries: none (the multi-start takes every start; the pin's grid retry is not po
 slow-downs: none under Prove/Defer; Sample is faster. pin-shape: seeds-and-Newton is the pin's
 route, kept as the Sample arm only; the scx idiom is the certified search (the Prove arm).
 solidcore bugs: none.
+
+## foot-sample port slice 2 as built (12-13, area-foot-sample-2-1, PF3627 fix round)
+
+Review fixes to slice 1 (no new sites, nothing new ported from the pin):
+
+- **A. A sampled decision bans its faces from the crossing proof.** `proof::proved` takes the
+  meet's `Taken` list and seeds its banned set with every (side, face) a decision was read on,
+  so no Met pair stands on a face whose contact was decided rather than proved.
+- **B. A refusal keeps the decisions taken before it.** `Found.sampled` and
+  `Interference.sampled` are gone. `contact::Sampling` holds the proofs, the decisions taken
+  and the sites whose arms refused (`contact::Refusal { inner, site }`, `Refusal::of`). On a
+  refusal, `Sampling::refused` settles each refused site's mark at body level
+  (`Cx::settle_err`), and `contact::note_taken` places each taken decision's mark
+  (`Cx::settle_mark`) at body level, both in `staged` and in every merge step
+  (`merge::Fold::built` now notes them on a build error as well).
+- **C. The sampled foot takes a licence.** `nurbs_hits::MidFoot` is
+  `Certified | Sampled(&Licence)`, and `nurbs_invert::sampled_invert` takes `&Licence`, as
+  `FitWithin` does; `intersect_in` and the ranged searches take `Option<MidFoot>`. The vf and
+  ef forks run on `(&mut *budget, stop)` of their own, not the caller's budget as their C.
+- **D. A decision no longer hides an older debt.** `Brep::owe` records a Decided note of a
+  kind an edge of the entity already records as done; otherwise it takes the first edge that
+  owes nothing, and joins onto an owing edge only where every edge owes. A face whose walls
+  owe their boundary curve (`Sampled { BoundaryCurve }`) keeps that record beside its Decided
+  one.
+
+**Census** (scx-boolean with `Settings::new()` forced to Sample): 1239 run, 1238 pass. The one
+failure, `stitched_back::permuted_sheets_of_a_boolean_union_give_the_same_bits` (two cubes, no
+NURBS, so no foot site fires), fails on main's `Brep::owe` too: stitch's `VolumeSign` mark
+goes on the unit's first face's first edge, and which edge that is depends on the sheet order.
+This was already on main and is outside this row.
+
+**Cost** (F24, a - b; instructions:u summed over cpu_atom and cpu_core, op = run less load
+0.20e9, release, one pinned core, main box under load):
+
+| mode | slice 1 | slice 2 | result |
+|---|---|---|---|
+| Prove | 59.23e9 | (hash unchanged) | identical (hash 51e63b4c) |
+| Defer | 57.82e9 | (hash unchanged) | identical (hash 9a132a3a) |
+| Sample | 30.21e9 | 31.67e9 | 46 faces, 111 edges; 7 edges Decided (was 4: D no longer folds them onto one edge) |
+
+Pin on the same operands: certify off 10.68e9, certify on 23.60e9. The Sample run checks clean
+under `Scope::Full`: 0 findings, 0 undecided. Proof: 0 Met pairs, 0 on a decided face. The
++4.8% is within this host's spread under load (the reviewer measured 31.19e9 for slice 1 on
+another host). Fixes A to D add no per-contact work beyond a push onto a Vec.
+
+**Tests.** Added to scx-boolean: `nurbs::faces_cut_by_a_sampled_decision_are_not_met` (A),
+`nurbs::a_refusal_after_a_sampled_decision_leaves_it_noted` (B), and Sample twins
+`nurbs::walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under_sample` and
+`nurbs::curved_walls_that_coincide_over_part_of_each_under_sample` (D). No test removed.
+
+retries: none. slow-downs: none under Prove/Defer; Sample is as in slice 1.
+sampled: SurfaceFoot (contact.rs vf) and CoincidenceCheck (contact.rs ef), both Prove + Sample
+arms (Prove = the certified search). pin-shape: as in slice 1. solidcore bugs: none.

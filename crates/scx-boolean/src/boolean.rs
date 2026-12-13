@@ -12,7 +12,7 @@ use scx_num::budget::{Budget, Stop};
 use crate::build::build;
 use crate::cells::{Labels, Rule};
 use crate::classify::{Classes, classify};
-use crate::contact::{Contact, Span, Touched, interferences};
+use crate::contact::{Contact, Sampling, Span, Touched, interferences, note_taken};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, face_face_sampled};
 use crate::geom::{Operands, Side};
@@ -339,20 +339,23 @@ pub(crate) fn staged(
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
+    let mut sampling = Sampling::new(cx.settings.proofs);
     let (met, found) = meet_sampling(
         ops,
         facts,
         crate::mouth::Pinch::of(rule),
         *cx.doc,
         cx.settings.proofs,
-        cx.settings.proofs,
+        &mut sampling,
         &mut budget,
         cx.stop,
-    )?;
+    )
+    .map_err(|e| sampling.refused(cx, e))?;
     let Meet {
         imprinted,
         classes,
         ff,
+        sampled,
         ..
     } = met;
     let built = build(
@@ -367,9 +370,10 @@ pub(crate) fn staged(
         *cx.doc,
         &mut budget,
         cx.stop,
-    )?;
+    )
+    .map_err(|e| note_taken(cx, &sampled, e))?;
     let (mut body, mut warnings) = (built.body, built.warnings);
-    let taken: Vec<_> = found.sampled.iter().map(|t| (t, true)).collect();
+    let taken: Vec<_> = sampled.iter().map(|t| (t, true)).collect();
     record_sampled(&mut body, &mut warnings, &taken, &built.origins, cx);
     Ok((
         Done::new(
@@ -463,12 +467,14 @@ pub(crate) fn meet(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Meet, Interference), BooleanError> {
-    meet_sampling(ops, facts, pinch, doc, proofs, Proofs::Prove, budget, stop)
+    let mut sampling = Sampling::new(Proofs::Prove);
+    meet_sampling(ops, facts, pinch, doc, proofs, &mut sampling, budget, stop)
 }
 
-/// [`meet`], with stage 2's decision sites run under `stage2` (row PF3627): the marks of
-/// those whose sampled arm ran are in the [`Interference`]'s `sampled`, for the caller to
-/// record on its result.
+/// [`meet`], with stage 2's decision sites run under `sampling`'s mode (row PF3627): the
+/// marks of those whose sampled arm ran are in the [`Meet`]'s `sampled`, for the caller to
+/// record on its result; where a stage refuses they are left in `sampling`, for the caller
+/// to note ([`Sampling::refused`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn meet_sampling(
     ops: Operands<'_>,
@@ -476,12 +482,12 @@ pub(crate) fn meet_sampling(
     pinch: Option<crate::mouth::Pinch>,
     doc: Document,
     proofs: Proofs,
-    stage2: Proofs,
+    sampling: &mut Sampling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Meet, Interference), BooleanError> {
     let given = Given::of(ops, facts)?;
-    let mut found = interfere_given(ops, &given, stage2, budget, stop)?;
+    let mut found = interfere_given(ops, &given, sampling, budget, stop)?;
     given.judge_edges(ops, &found, budget, stop)?;
     found.tangent = given.tangent_pairs();
     found.pinch = pinch;
@@ -513,7 +519,7 @@ pub(crate) fn meet_sampling(
         classes,
         ff,
         asked: found.pairs.clone(),
-        sampled: found.sampled.clone(),
+        sampled: sampling.take(),
     };
     Ok((met, found))
 }
@@ -576,10 +582,6 @@ pub(crate) struct Interference {
     /// The crossings stage 2 read as an end vertex's touch and left out of the contacts
     /// (PF3279, [`crate::points::face_touch_of_vertex`]).
     pub(crate) touches: Vec<crate::points::VertexTouch>,
-    /// The marks of stage 2's decision sites whose sampled arm ran (row PF3627,
-    /// [`crate::contact::Sampling`]), for the operation to record on its result. Empty
-    /// unless stage 2 ran under [`Proofs::Sample`].
-    pub(crate) sampled: Vec<crate::contact::Taken>,
 }
 
 impl Interference {
@@ -611,7 +613,13 @@ pub(crate) fn interfere(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
-    interfere_given(ops, &Given::NONE, Proofs::Prove, budget, stop)
+    interfere_given(
+        ops,
+        &Given::NONE,
+        &mut Sampling::new(Proofs::Prove),
+        budget,
+        stop,
+    )
 }
 
 /// Stages 1 to 3 over `ops`, no facts given, over only the pairs of `a`'s face `only` when
@@ -626,20 +634,21 @@ pub(crate) fn interfere_only(
     if let Some(face) = only {
         pairs.retain(|&(fa, _)| fa == face);
     }
-    interfere_pairs(ops, pairs, &Given::NONE, Proofs::Prove, budget, stop)
+    let mut sampling = Sampling::new(Proofs::Prove);
+    interfere_pairs(ops, pairs, &Given::NONE, &mut sampling, budget, stop)
 }
 
 /// Stages 1 to 3 over `ops`, the edge-face tests `given` covers read through it, stage 2's
-/// decision sites under `proofs` ([`crate::contact::Sampling`]).
+/// decision sites under `sampling` ([`Sampling`]).
 pub(crate) fn interfere_given(
     ops: Operands<'_>,
     given: &Given,
-    proofs: Proofs,
+    sampling: &mut Sampling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
     let pairs = face_pairs(ops, stop)?;
-    interfere_pairs(ops, pairs, given, proofs, budget, stop)
+    interfere_pairs(ops, pairs, given, sampling, budget, stop)
 }
 
 /// Stages 2 and 3 over `pairs` of `ops`.
@@ -647,11 +656,11 @@ pub(crate) fn interfere_pairs(
     ops: Operands<'_>,
     pairs: Vec<(FaceId, FaceId)>,
     given: &Given,
-    proofs: Proofs,
+    sampling: &mut Sampling,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
-    let found = interferences(ops, &pairs, given, proofs, budget, stop)?;
+    let found = interferences(ops, &pairs, given, sampling, budget, stop)?;
     let feet = found.contacts.iter().flat_map(Contact::feet).collect();
     let ranged = found
         .spans
@@ -680,7 +689,6 @@ pub(crate) fn interfere_pairs(
         ranged,
         readings: found.readings,
         touches: found.touches,
-        sampled: found.sampled,
         tangent: Vec::new(),
         pinch: None,
         links: None,

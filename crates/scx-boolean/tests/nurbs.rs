@@ -114,9 +114,20 @@ fn curved(body: &Brep) -> Brep {
 }
 
 fn run(a: &Brep, b: &Brep, which: BooleanOp, doc: Document) -> Result<Brep, BooleanError> {
+    run_with(a, b, which, doc, scx_num::cert::Proofs::Prove)
+}
+
+/// [`run`] under `proofs`.
+fn run_with(
+    a: &Brep,
+    b: &Brep,
+    which: BooleanOp,
+    doc: Document,
+    proofs: scx_num::cert::Proofs,
+) -> Result<Brep, BooleanError> {
     let mut scratch = Scratch::new();
     let stop = Stop::new();
-    let settings = Settings::new();
+    let settings = Settings::new().with_proofs(proofs);
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     boolean(a, b, which, &mut cx).map(|d| d.body)
 }
@@ -363,8 +374,7 @@ fn stage_two_feet_are_sampled_decisions_under_sample_only() {
             .into_iter()
             .filter(|o| matches!(o, Owed::SurfaceFoot | Owed::CoincidenceCheck))
             .collect();
-        // Both notes of a result are the whole body's and go on one edge, whose record keeps
-        // the lesser kind: the vertex foot, which the spheres' poles take.
+        // The vertex foot is taken at the spheres' poles.
         if proofs == Proofs::Sample {
             assert!(got.contains(&Owed::SurfaceFoot), "{got:?}");
         } else {
@@ -372,6 +382,119 @@ fn stage_two_feet_are_sampled_decisions_under_sample_only() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row PF3627 (foot-review-1 A): under `Proofs::Sample` a face whose pieces are cut where a
+/// stage-2 sampled decision says (a vertex's foot, an edge's coincidence check on a NURBS
+/// face) is no certified answer, so the crossing proof names no pair of the result on a face
+/// that owes such a decision `Met`: `check_since` asks those pairs again. NURBS blocks against
+/// a pocket, a stack, a post and a bore, and the NURBS cases; some must owe a decision.
+#[test]
+fn faces_cut_by_a_sampled_decision_are_not_met() {
+    use scx_num::cert::Proofs;
+    let doc = Document::default();
+    let stop = Stop::new();
+    let big = all(&cuboid([0.0; 3], [2.0, 2.0, 2.0], doc));
+    let mut list: Vec<(String, Brep, Brep, BooleanOp)> = Vec::new();
+    for (name, b) in [
+        ("pocket", cuboid([0.5, 0.5, 1.0], [1.5, 1.5, 2.0], doc)),
+        ("stack", cuboid([0.5, 0.5, 2.0], [1.5, 1.5, 3.0], doc)),
+        ("post", cyl([1.0, 1.0, 2.0], Z, X, 0.5, 1.0, doc)),
+        ("bore", cyl([1.0, 1.0, 1.0], Z, X, 0.5, 1.0, doc)),
+    ] {
+        for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
+            list.push((format!("{name} {op:?}"), big.clone(), all(&b), op));
+        }
+    }
+    for c in cases(doc) {
+        if c.now.is_none() {
+            list.push((c.name.to_string(), c.a, c.b, c.which));
+        }
+    }
+    let (mut owing, mut wrong) = (0, Vec::new());
+    for (name, a, b, op) in &list {
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let Ok((done, proof)) = scx_boolean::boolean_proved(a, b, *op, &mut cx) else {
+            continue;
+        };
+        let decided: std::collections::BTreeSet<scx_brep::EdgeId> =
+            scx_brep::op::decided(&done.body)
+                .into_iter()
+                .filter_map(|(e, o)| match (e, o) {
+                    (scx_brep::Entity::Edge(id), Owed::SurfaceFoot | Owed::CoincidenceCheck) => {
+                        Some(id)
+                    }
+                    _ => None,
+                })
+                .collect();
+        owing += usize::from(!decided.is_empty());
+        let marked = |f: FaceId| {
+            done.body
+                .face(f)
+                .is_some_and(|f| f.uses().any(|u| decided.contains(&u.edge().id())))
+        };
+        let ids: Vec<FaceId> = done.body.faces().map(scx_brep::Face::id).collect();
+        for (i, &x) in ids.iter().enumerate() {
+            for &y in ids.get(i + 1..).unwrap_or_default() {
+                if proof.why(x, y) == Some(scx_brep::CrossWhy::Met) && (marked(x) || marked(y)) {
+                    wrong.push(format!("{name}: {x:?} {y:?} Met"));
+                }
+            }
+        }
+    }
+    assert!(owing > 0, "no case owes a stage-2 decision");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row PF3627 (foot-review-1 B): a Boolean that refuses after stage 2 took a sampled decision
+/// leaves the decision noted in its context, at body level, so a caller that catches the
+/// refusal and builds on owes it. A NURBS block less a NURBS pocket is run under budgets cut
+/// short at every sixteenth of its work: under Sample some runs refuse after the decision
+/// and note it; under Prove no run notes one.
+#[test]
+fn a_refusal_after_a_sampled_decision_leaves_it_noted() {
+    use scx_num::cert::{Basis, Proofs};
+    let doc = Document::default();
+    let stop = Stop::new();
+    let a = all(&cuboid([0.0; 3], [2.0, 2.0, 2.0], doc));
+    let b = all(&cuboid([0.5, 0.5, 1.0], [1.5, 1.5, 2.0], doc));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let work = boolean(&a, &b, BooleanOp::Subtract, &mut cx)
+            .unwrap()
+            .report
+            .work;
+        let mut noted = 0;
+        for k in 1..16 {
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_budget(work * k / 16);
+            let mut scratch = Scratch::new();
+            let mark = scratch.owed_mark();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            if boolean(&a, &b, BooleanOp::Subtract, &mut cx).is_ok() {
+                continue;
+            }
+            let notes = scratch.take_owed(mark);
+            noted += usize::from(notes.iter().any(|n| {
+                matches!(
+                    n.basis,
+                    Basis::Decided {
+                        owed: Owed::SurfaceFoot | Owed::CoincidenceCheck
+                    }
+                ) && n.at.is_none()
+            }));
+        }
+        if proofs == Proofs::Sample {
+            assert!(noted > 0, "no refusal noted a decision");
+        } else {
+            assert_eq!(noted, 0);
+        }
+    }
 }
 
 /// A kept piece of a closed NURBS face crossed by its seam is two faces, one at each end of
@@ -590,6 +713,17 @@ fn a_closed_nets_seam_stays_where_its_faces_are_joined() {
 /// on each.
 #[test]
 fn curved_walls_that_coincide_over_part_of_each() {
+    curved_walls_that_coincide_over_part_of_each_under(scx_num::cert::Proofs::Prove);
+}
+
+/// [`curved_walls_that_coincide_over_part_of_each`] under `Proofs::Sample` (row PF3627, foot-review-1 D): stage 2's sampled decisions
+/// are recorded beside the debt the result already owes, never in its place.
+#[test]
+fn curved_walls_that_coincide_over_part_of_each_under_sample() {
+    curved_walls_that_coincide_over_part_of_each_under(scx_num::cert::Proofs::Sample);
+}
+
+fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Proofs) {
     let doc = Document::default();
     let r = 2.0_f64;
     let dir = |t: f64| [fmath::cos(t), fmath::sin(t), 0.0];
@@ -601,7 +735,7 @@ fn curved_walls_that_coincide_over_part_of_each() {
         let slab = made::block(&frame(o, Z, c), [8.0, 8.0, h + 2.0].map(mm), &doc)
             .unwrap()
             .body;
-        curved(&run(&rod, &slab, BooleanOp::Intersect, doc).unwrap())
+        curved(&run_with(&rod, &slab, BooleanOp::Intersect, doc, proofs).unwrap())
     };
     // the block past `d` in the direction `t` outside the rod, its sides `w` each way
     let hollow = |d: f64, w: f64, t: f64, z: f64, h: f64| {
@@ -611,7 +745,7 @@ fn curved_walls_that_coincide_over_part_of_each() {
         let block = made::block(&frame(o, Z, c), [3.0, 2.0 * w, h].map(mm), &doc)
             .unwrap()
             .body;
-        curved(&run(&block, &rod, BooleanOp::Subtract, doc).unwrap())
+        curved(&run_with(&block, &rod, BooleanOp::Subtract, doc, proofs).unwrap())
     };
     // twice the area under the circle from the middle to `x`
     let strip = |x: f64| x * (r * r - x * x).sqrt() + r * r * fmath::asin(x / r);
@@ -698,7 +832,7 @@ fn curved_walls_that_coincide_over_part_of_each() {
                 (BooleanOp::Subtract, true, vb - both),
             ] {
                 let (p, q) = if swap { (&b, &a) } else { (&a, &b) };
-                let got = run(p, q, op, doc)
+                let got = run_with(p, q, op, doc, proofs)
                     .map_err(|e| format!("{e:?}"))
                     .and_then(|x| {
                         // nothing to check, and nothing that could owe
@@ -746,6 +880,23 @@ fn curved_walls_that_coincide_over_part_of_each() {
 /// though no section of the pair is left to carry it.
 #[test]
 fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve() {
+    walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
+        scx_num::cert::Proofs::Prove,
+    );
+}
+
+/// [`walls_that_share_their_sides_are_united_and_owe_the_boundary_curve`] under `Proofs::Sample` (row PF3627, foot-review-1 D): stage 2's sampled decisions
+/// are recorded beside the debt the result already owes, never in its place.
+#[test]
+fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under_sample() {
+    walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
+        scx_num::cert::Proofs::Sample,
+    );
+}
+
+fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under(
+    proofs: scx_num::cert::Proofs,
+) {
     let doc = Document::default();
     for turn in [0.0_f64, 0.6131] {
         let (s, c) = fmath::sin_cos(turn);
@@ -756,11 +907,12 @@ fn walls_that_share_their_sides_are_united_and_owe_the_boundary_curve() {
             let block = made::block(&frame(o, Z, x), [8.0, 16.0, 12.0].map(mm), &doc)
                 .unwrap()
                 .body;
-            curved(&run(&drum, &block, BooleanOp::Intersect, doc).unwrap())
+            curved(&run_with(&drum, &block, BooleanOp::Intersect, doc, proofs).unwrap())
         };
         let (p, q) = (half(1.0), half(-1.0));
         for (a, b) in [(&p, &q), (&q, &p)] {
-            let got = run(a, b, BooleanOp::Union, doc).unwrap_or_else(|e| panic!("{turn}: {e:?}"));
+            let got = run_with(a, b, BooleanOp::Union, doc, proofs)
+                .unwrap_or_else(|e| panic!("{turn}: {e:?}"));
             let v = volume(&got).unwrap();
             let want = 250.0 * PI;
             assert!((v - want).abs() <= 1e-8 * want, "{turn}: {v} want {want}");

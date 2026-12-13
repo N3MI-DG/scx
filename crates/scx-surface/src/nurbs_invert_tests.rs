@@ -400,6 +400,32 @@ fn a_start_at_a_local_minimum_changes_nothing() {
     assert!(!any_nearer(&n, p, dist(none) - gap - 1e-12), "{none:?}");
 }
 
+/// [`sampled_invert`] of `p` on `n` (no domain) in the sampled arm of a `SurfaceFoot` fork
+/// under `Proofs::Sample`, whose licence it takes.
+fn sampled_foot(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    near: Option<Point2>,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Inversion<Point2>, SurfaceError> {
+    use scx_num::cert::{DecisionSite, Proofs};
+    let d = Proofs::Sample.fork_decision(
+        DecisionSite::SurfaceFoot,
+        &mut (budget, stop),
+        (),
+        |_, ()| -> Result<_, core::convert::Infallible> { unreachable!("Sample runs its arm") },
+        |run, licence, ()| {
+            let found = sampled_invert(licence, n, p, near, None, tol, run.0, run.1);
+            Ok(licence.unproved(found))
+        },
+    );
+    let d = d.unwrap_or_else(|e| match e {});
+    assert!(d.is_sampled());
+    d.settle_with(|_| {})
+}
+
 /// Row PF3627: the pin's global point solve in scx's form (`sampled_invert`, seeds from the
 /// patch tree and Newton) finds the certified foot of a point near a bumpy surface of 16384
 /// patches, in a few thousand units (a handful of patches, as the certified search), and
@@ -419,7 +445,7 @@ fn a_sampled_foot_near_the_surface_is_the_certified_one() {
             let certified = invert(&n, p, None, None, &mut budget, &stop).unwrap();
             certified_units += budget.used();
             let mut budget = Budget::unlimited();
-            let sampled = sampled_invert(&n, p, None, None, 1e-3, &mut budget, &stop).unwrap();
+            let sampled = sampled_foot(&n, p, None, 1e-3, &mut budget, &stop).unwrap();
             sampled_units += budget.used();
             assert_eq!(
                 matches!(sampled, Inversion::Inside(_)),
@@ -469,7 +495,7 @@ fn a_sampled_foot_takes_further_starts_only_off_the_surface() {
         .foot();
     let low = Point2::new(0.2 * m as f64, 0.5 * m as f64);
     let mut budget = Budget::unlimited();
-    let sampled = *sampled_invert(&n, p, Some(low), None, 1e-3, &mut budget, &stop)
+    let sampled = *sampled_foot(&n, p, Some(low), 1e-3, &mut budget, &stop)
         .unwrap()
         .foot();
     assert!(
@@ -481,7 +507,7 @@ fn a_sampled_foot_takes_further_starts_only_off_the_surface() {
     // On the surface: the first foot is within the tolerance and no further start is taken.
     let on = Point3::new(certified.point.x, certified.point.y, certified.point.z);
     let mut budget = Budget::unlimited();
-    let foot = *sampled_invert(&n, on, None, None, 1e-3, &mut budget, &stop)
+    let foot = *sampled_foot(&n, on, None, 1e-3, &mut budget, &stop)
         .unwrap()
         .foot();
     assert!(foot.distance < 1e-9, "{}", foot.distance);

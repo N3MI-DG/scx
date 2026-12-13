@@ -641,7 +641,9 @@ impl Surface {
         stop: &Stop,
     ) -> Result<Unproved<Inversion<Point2>>, SurfaceError> {
         let inv = match self {
-            Self::Nurbs(n) => nurbs_invert::sampled_invert(n, p, near, domain, tol, budget, stop)?,
+            Self::Nurbs(n) => {
+                nurbs_invert::sampled_invert(licence, n, p, near, domain, tol, budget, stop)?
+            }
             _ => self.invert(p, near, domain, budget, stop)?,
         };
         Ok(licence.unproved(inv))
