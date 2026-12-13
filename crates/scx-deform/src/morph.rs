@@ -1641,7 +1641,7 @@ pub fn morph(
             {
                 *curve = c;
             }
-            g.accuracy = Some(acc);
+            scx_brep::op::rewrite(&mut g.accuracy, Some(acc));
         }
     }
     for ((id, s), (_, b)) in surfaces.into_iter().zip(bounds) {
@@ -1649,7 +1649,7 @@ pub fn morph(
             rec.surface = s.fit;
             let uses = rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut());
             for (u, b) in uses.zip(b) {
-                u.bound = b;
+                scx_brep::op::rewrite(&mut u.bound, b);
             }
         }
     }
