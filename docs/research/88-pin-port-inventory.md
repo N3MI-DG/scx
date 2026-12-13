@@ -110401,3 +110401,58 @@ the joint's frame, does not.
   37.90M; half at -1.2e-5 2.03M vs 2.03M (pin 210.2M); three-quarter at -1.4e-5 2.07M vs 2.07M (pin refuses).
 - retries: none. slow-downs: none (a mapping per warning; see costs). sampled: none. pin-shape: none.
   solidcore bugs: none.
+
+## PF3853 as built (12-13, area-tilt-touch-5-1): a hole leaning half the zone from a touch opens a slot
+
+PF3316 slice 2. A hole tangent to a block's side at one edge (the pivot) and leaning away by
+half the zone over the face's half height stands 0 to the zone off the side. The depth rule
+reads that as a line contact and asks PF2786's mouth, whose lines stand the zone off at the
+far end and `zone - 2 lean_by` (here 1e-17) at the near one: they close onto the tangent
+ruling (half-width 1e-6 to 1e-5) and end on the touch, where no point ends them
+(`Defect(Trace)` r1, `Defect(LooseSection)` r10, and r1 at -0.99999e-6 too).
+
+Built (scx-ssi `analytic/section/mouth.rs`): where the lines would stand no farther apart than
+twice the tolerance and the zone (PF2957's crevice test) and the tangent ruling touches the
+plane at its near end (to the rounding of its stand-off there), the mouth is a slot: two lines
+from the near end standing the zone off the plane at the slot's top, `L = 2 (zone - w0) / (3 g)`
+along the axis (`g` the lean per height; the largest slot of this shape inside the wall under
+the zone, whose exact edge is a conic tipped at the far end), and the cylinder's circle there
+between them. The corners are branch points, so the Boolean ends the pieces there; only pieces
+within the zone of the plane are kept. Everything opened stands within the zone (clause (e)).
+The circle's records are certified: to the cylinder over the whole turn, to the plane by the
+sinusoid's exact extremes over the span (ends and turning points, in intervals). Where no slot
+fits, the lines are placed as before (PF2938's wall a hair short of an end: its ruling stands
+clear of the end, and the depth rule's answer builds the exact body). A true conic edge was
+not used: its tip lies on the slot's top edge and its ellipse's semi-axis (~1e7) fails the
+precision check.
+
+Results (closed-form volumes; the pin ba1011fe0d refuses this family, `Status(1001)`,
+tilt-touch-2; not re-run):
+
+| case | main | branch |
+|---|---|---|
+| r1 t -1e-6 pivot 0, r1 t 1e-6 pivot 10 | Defect(Trace) | 1 solid, 7 faces, Full clean, 1 warning, 1 record (0.0344 mm^2 opened) |
+| r10 t -1e-6 pivot 0 | Defect(LooseSection) | same form (0.109 mm^2 opened) |
+| r10 t 1e-6 pivot 10 | built, 2 VertexNotManifold, 2 records | same form, Full clean |
+| r1 t -0.99999e-6 pivot 0 | Defect(LooseSection) | same form |
+| -0.99e-6, -1.01e-6, -1.5e-6 | opened / exact | unchanged |
+
+Costs (op instructions:u, release, one P-core, 20 ops less 0 ops, best of 3; main 8472ce51ed ->
+branch): r1 -1e-6 p0 1.45M (Defect) -> 11.02M; r1 1e-6 p10 1.44M (Defect) -> 11.04M; r10 -1e-6
+p0 0.40M (Defect) -> 11.00M; r10 1e-6 p10 8.42M -> 10.97M; r1 -0.99999e-6 0.40M (Defect) ->
+10.97M; unchanged cases (r1/r10 -0.99e-6 24.4M, -1.01e-6 / -1.5e-6 4.4M, r1 1e-6 p0 9.39M, r25
+5.65M) equal within 0.1%. Pin: cannot run the case (refused).
+
+Census (booleans, booleans pin_tests, rig): the branch run's difftest and rig jobs pass against the blessed count files (no line lands worse): built -> refused 0, clean -> unclean 0. The four knife cases are not corpus cases.
+
+Tests: scx-boolean `tilted_touch_split::a_hole_leaning_half_the_zone_away_from_a_blocks_side_opens_a_slot`
+(the four knife cases: one solid, Full clean, every warning a FeatureRemoved, one record bounding
+the volume lost against the exact cut); scx-ssi `quadrics::a_plane_along_a_pin_leaning_half_the_zone_opens_a_slot`
+(two lines and an arc, the two corners listed and ending them, every point within its record,
+records within the zone, nothing past the slot's top). Also `faceface::dip_stretch`'s doc: the
+halving assumes one crossing per bracket; the caller's certified gap search covers the rest.
+None removed.
+
+retries: none. slow-downs: none on cases that built before (the slot runs only where main
+failed or left the vertex unclean). sampled: none (the arc's records are certified). pin-shape:
+none (no pin counterpart; the pin refuses). solidcore bugs: none new.
