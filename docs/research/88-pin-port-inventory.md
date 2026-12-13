@@ -109847,3 +109847,57 @@ Retries: none. Slow-downs: +0.04% to +0.14% on the cases above. The work added i
 distance per weld corner, one per vertex join, and a pass over the polygons of each moved
 plane plus their crossing polygons, only where a move passes `told`. Sampled: none.
 Pin-shape: none. Solidcore bugs: none.
+## PF3374, PF3372 as built (12-06, sweep-warn-1): every removal a sweep makes is said once in its result
+
+bend-band-2 left open (its Open (4)) that the joins of a sweep's parts dropped or misplaced the per-vertex
+`FeatureRemoved` warnings while the body's `Removed` records carried through them. PF3539 and PF3659 since carried
+most of them; what was left, in `scx-make` `sweep/`:
+
+- **ends** (`ends::carried`, the union of a path's two halves when it comes back onto its plane): a vertex
+  warning kept its operand's id unmapped. The tail is the union's tool (operand 1), so its id named another
+  vertex of the union: two half turns (radius 3 about `(3,0,0)`, then `1 + e` about `(5 - e,0,0)`), the 6 x 6
+  square `e` past the second axis, warned the start cap's corner `(1,-3,0)` on main. Now through
+  `cornered::vertex_taken` (operand 0 and 1 alike), else the united body's vertex within the zone of it (at
+  `e` = -1e-7 the tail's turned vertex lands on the head's end vertex and the union does not record the merge),
+  faces through `kept`/`taken`; the union's own warnings
+  (`report.warnings`, what it left out itself, already on its body) are added, as `cornered::unite` does.
+- **cornered**: the mitre cuts' own warnings (the `boolean_all` subtract's, each chain trim's, carried through the
+  later trims) and the stitch's (`sewn`) were dropped while their records stayed on the body; now added.
+- **one warning per record, never lost** (`cornered::warned`, used by ends, the cuts, `sewn` and `unite`): a
+  warning goes on the first entity its own maps to (a split face gave one warning per piece before); one whose
+  entity a join buries (or a region's: Booleans track no regions) goes on the new body's first solid region
+  (`cornered::solid_of`), as `scx_frames::member` does (PF3831), instead of being dropped.
+- **bent**: a lone bend's fin record was warned on every cap face (two per record); now once, on the first cap.
+- **sweep_path_reaching / scx-paths**: the re-wrap in bend-band-2's note is `scx_paths::path_sweep`'s exact
+  route, which carries `made.faces.warnings` since PF3350; a chain (open profile) never turns a vertex in place
+  (a V's tip within the zone of a half turn's axis refuses `TightArc`), so it has nothing to drop. Its region
+  test now asserts one warning per record.
+
+Every path asserts it: `assert_warned_per_record` (scx-make `tests/sweep.rs`): the `FeatureRemoved` warnings
+and the body's records agree in number and kind, each on a live face, vertex or solid region. It is now part of
+`assert_recorded` (every fin, crevice, tip, capped-bend and between-stretches test) and
+`assert_removed_as_warned` (the horn snaps, the half turn then a sharp corner through `cornered`). New:
+`a_path_back_onto_its_plane_warns_what_its_halves_removed` (ends, `e` -1e-7 .. -9e-6 past: Full clean, two
+records, two warnings, each on a vertex on the second axis, volume within the records' bound; main fails it).
+
+**PF3372**: the half and three-quarter bends short of a lone bend's axis by the zone (bend-band-2's "exact,
+Full clean, 1 undecided" at `e` -1e-5 .. -1.4e-5) are Full clean with nothing undecided on main c84c64fc
+already (a later fix; this branch changes nothing there). Pinned by
+`a_square_short_of_a_lone_half_or_three_quarter_bends_axis_by_the_zone_is_decided` (`e` -1e-5 .. -2e-5, both
+turns: exact volume, no record, no warning, Full clean, nothing undecided). The pin refuses half at -1e-5 and
+three-quarter at -1e-5 and -1.4e-5 (SMLib "result is not a closed solid") and builds half at -1.2e-5, -1.4e-5
+(exact).
+
+**Found, not fixed (row asked of the coordinator):** the same two half turns with the square *short* of the
+second axis by `e` under the zone refuse `TightArc { reach: e / cos(pi/2) }` (8.2e10 at 5e-6: the walls' half-turn
+vertex reach `e / |cos(theta/2)|`), main and branch alike; the pin builds them (904.77925 at 5e-6, truth
+904.77925). A lone half turn short of its axis from the plain frame builds (collapsed); the tail half, placed in
+the joint's frame, does not.
+
+- Tests: added 2 (above), strengthened `assert_recorded`, `assert_removed_as_warned`,
+  `the_exact_sweep_s_removal_reaches_the_caller`. No pin test (the pin has no warnings). No test removed.
+- Cost (op alone: the sweep less a run loading only; best of 3, `instructions:u`, one core; scx test profile,
+  main c84c64fc vs branch; the pin release): ends at `e` -5e-6 37.64M vs 37.65M (pin 891.1M), -1e-6 37.90M vs
+  37.90M; half at -1.2e-5 2.03M vs 2.03M (pin 210.2M); three-quarter at -1.4e-5 2.07M vs 2.07M (pin refuses).
+- retries: none. slow-downs: none (a mapping per warning; see costs). sampled: none. pin-shape: none.
+  solidcore bugs: none.
