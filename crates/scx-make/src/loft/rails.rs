@@ -75,7 +75,7 @@ use super::space::nearest;
 use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
 use crate::Made;
 use crate::error::MakeError;
-use crate::sweep::rail::{Rail, crossing_at};
+use crate::sweep::rail::{Meet, Meeting, Rail, RailFault, crossing_between, meeting_at};
 use crate::sweep::{RailFit, apply, rail_map};
 
 mod side_planes;
@@ -133,7 +133,14 @@ pub(super) fn loft_rails_within(
     }
     check_tolerance(tolerance, *doc)?;
     let crossed = crossed(rails);
-    let mut plan = Plan::new(sections, how, &crossed, *doc, budget, stop)?;
+    let to = Holds {
+        connectors: &how.connectors,
+        corners: &how.corners,
+        rails: &crossed,
+        within: tolerance.length().mm(),
+        ..Holds::default()
+    };
+    let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
     plan.owe(cx);
     if rails.len() >= 3 {
         plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
@@ -199,6 +206,7 @@ fn loft_rails_to_point_within(
         Holds {
             apex: Some(apex),
             rails: &crossed,
+            within: tolerance.length().mm(),
             ..Holds::default()
         },
         *doc,
@@ -232,35 +240,268 @@ pub(super) struct Crossing {
     pub(super) hit: Point3,
 }
 
-/// Where each of the `rails` crosses the plane of each section, by rail.
+/// Where each of the `rails` crosses the plane of each section, by rail; a rail that meets the
+/// plane more than once, or lies in it along a run, is met at the place on the section
+/// ([`meeting_at`], [`met_on`]) within `within` ([`Reach::within`]), `apex` the point the loft
+/// runs on to after the last section, if any. The meetings then must keep to the slab between
+/// each two sections ([`in_slab`]).
 pub(super) fn crossings(
     placed: &[Placed],
     rails: &[Rail],
     res: f64,
+    within: f64,
+    apex: Option<Point3>,
 ) -> Result<Vec<Vec<Crossing>>, LoftError> {
     if rails.is_empty() {
         return Ok(Vec::new());
     }
     // A plane's crossing does not depend on which way its normal faces.
-    let on = |(rail, r): (usize, &Rail)| {
-        let sections = placed.iter().enumerate();
-        sections
-            .map(|(section, p)| {
-                let unit =
-                    p.n.normalized()
-                        .ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?;
-                let (t, hit) = crossing_at(r, p.origin, unit, res).map_err(|fault| {
-                    LoftError::Refused(LoftRefusal::RailCrossing {
-                        rail,
-                        at: WireAt::Section(section),
-                        fault,
-                    })
-                })?;
-                Ok(Crossing { t, hit })
-            })
-            .collect()
+    let on = |(rail, r): (usize, &Rail)| -> Result<Vec<Crossing>, LoftError> {
+        let mut out: Vec<Crossing> = Vec::with_capacity(placed.len());
+        let mut order: Vec<Met> = Vec::with_capacity(placed.len());
+        for (section, p) in placed.iter().enumerate() {
+            let unit =
+                p.n.normalized()
+                    .ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?;
+            let refused = |fault| {
+                LoftError::Refused(LoftRefusal::RailCrossing {
+                    rail,
+                    at: WireAt::Section(section),
+                    fault,
+                })
+            };
+            let (crossing, met) = match meeting_at(r, p.origin, unit, res).map_err(refused)? {
+                Meeting::Crosses(t, hit) => (Crossing { t, hit }, Met::once(t)),
+                Meeting::Several { meets, lies } => {
+                    let prev = section.checked_sub(1).and_then(|k| placed.get(k));
+                    let next = placed.get(section + 1).map(Placed::centre).or(apex);
+                    let side = loft_side(prev.map(Placed::centre), next, p.origin, unit);
+                    let at = |q| Ok::<_, LoftError>((on_section(p, q).2, ()));
+                    let twice = || refused(RailFault::Twice);
+                    let (t, hit, ()) = met_on(&meets, within, side, at, twice)?;
+                    (Crossing { t, hit }, Met::of(t, &meets, lies))
+                }
+            };
+            if let (Some(i), Some(a)) = (section.checked_sub(1), order.last()) {
+                slab_between(i, a, &met).map_err(|a| a.refusal(rail))?;
+            }
+            out.push(crossing);
+            order.push(met);
+        }
+        one_way(&order, false).map_err(|a| a.refusal(rail))?;
+        Ok(out)
     };
     rails.iter().enumerate().map(on).collect()
+}
+
+/// A rail's meeting with one section, for [`in_slab`]: the parameter it is met at, and the
+/// parameters of every place it meets the section's plane ([`meeting_at`]; only `t` where it
+/// crosses it once, none for a section in space), `lies` where a run of the rail lies in the
+/// plane.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Met {
+    pub(super) t: f64,
+    pub(super) places: Vec<f64>,
+    pub(super) lies: bool,
+}
+
+impl Met {
+    /// Met at `t`, the plane's one crossing (or a section in space's nearest point).
+    pub(super) fn once(t: f64) -> Self {
+        Self {
+            t,
+            places: Vec::new(),
+            lies: false,
+        }
+    }
+
+    /// Met at `t`, one of the places `meets` of [`Meeting::Several`].
+    pub(super) fn of(t: f64, meets: &[Meet], lies: bool) -> Self {
+        Self {
+            t,
+            places: meets.iter().map(|m| m.t).collect(),
+            lies,
+        }
+    }
+}
+
+/// How a rail's meetings with the sections leave the slab the stations cut ([`in_slab`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Astray {
+    /// The rail meets `section`'s plane again between its meetings with it and a section
+    /// beside it: `fault` is [`RailFault::InPlane`] where a run of it lies in the plane,
+    /// else [`RailFault::Twice`] (the refusal [`crate::sweep::rail::crossing_at`] gives).
+    Plane { section: usize, fault: RailFault },
+    /// Its meetings' parameters do not run one way along it.
+    TurnsBack,
+}
+
+impl Astray {
+    /// The refusal for rail `rail`.
+    pub(super) fn refusal(self, rail: usize) -> LoftError {
+        LoftError::Refused(match self {
+            Self::Plane { section, fault } => LoftRefusal::RailCrossing {
+                rail,
+                at: WireAt::Section(section),
+                fault,
+            },
+            Self::TurnsBack => LoftRefusal::RailTurnsBack { rail },
+        })
+    }
+}
+
+/// Whether a rail met at `met` on each section, in order, keeps to the slab between each two
+/// sections, as each station between them (a plane cut of the sheet, met at its one crossing
+/// between the sections', [`crate::sweep::rail::crossing_between`]) needs (ld-review-2 G2):
+/// the rail meets neither section's plane strictly between its meetings with the two (a
+/// crossing, or an end of a run in it: there it leaves the slab, or runs along a section's
+/// plane off the section), and the meetings' parameters run one way along it. The pin walks a
+/// cursor along the rail from section to section (`rail_crossing`) and refuses a crossing
+/// behind it ("not reached"). `strict`: two sections met at one parameter turn back too (a
+/// loft with a section in space, as before).
+///
+/// # Errors
+///
+/// The first [`Astray::Plane`] by pairs of sections in order, then [`Astray::TurnsBack`].
+pub(super) fn in_slab(met: &[Met], strict: bool) -> Result<(), Astray> {
+    for (i, w) in met.windows(2).enumerate() {
+        if let [a, b] = w {
+            slab_between(i, a, b)?;
+        }
+    }
+    one_way(met, strict)
+}
+
+/// [`in_slab`]'s test of the pair of sections `i` and `i + 1`, met at `a` and `b`: neither
+/// plane is met strictly between. Run as each section is met, so a rail refuses at the first
+/// pair it leaves.
+///
+/// # Errors
+///
+/// [`Astray::Plane`] on the first of the two whose plane is met between.
+pub(super) fn slab_between(i: usize, a: &Met, b: &Met) -> Result<(), Astray> {
+    let (lo, hi) = if a.t <= b.t { (a.t, b.t) } else { (b.t, a.t) };
+    for (section, m) in [(i, a), (i + 1, b)] {
+        if m.places.iter().any(|&x| lo < x && x < hi) {
+            let fault = if m.lies {
+                RailFault::InPlane
+            } else {
+                RailFault::Twice
+            };
+            return Err(Astray::Plane { section, fault });
+        }
+    }
+    Ok(())
+}
+
+/// [`in_slab`]'s test that the meetings `met` run one way along the rail (`strict`: no two at
+/// one parameter).
+///
+/// # Errors
+///
+/// [`Astray::TurnsBack`].
+pub(super) fn one_way(met: &[Met], strict: bool) -> Result<(), Astray> {
+    let steps = met.windows(2).filter_map(|w| match w {
+        [a, b] => Some(b.t - a.t),
+        _ => None,
+    });
+    let (mut up, mut down, mut level) = (false, false, false);
+    for d in steps {
+        up |= d > 0.0;
+        down |= d < 0.0;
+        level |= d.is_nan() || d == 0.0;
+    }
+    if (up && down) || (strict && level) {
+        return Err(Astray::TurnsBack);
+    }
+    Ok(())
+}
+
+/// The side of a section's plane through `origin` square to the unit `n` that the loft lies on
+/// (`true` along `n`), read from a point of the section before it (`prev`) or of what comes
+/// after it (`next`, the next section or the apex): `None` where both are given (a section
+/// between two, the loft on both sides), neither is, or the point lies in the plane.
+pub(super) fn loft_side(
+    prev: Option<Point3>,
+    next: Option<Point3>,
+    origin: Point3,
+    n: UnitVec3,
+) -> Option<bool> {
+    let ((Some(q), None) | (None, Some(q))) = (prev, next) else {
+        return None;
+    };
+    let s = (q - origin).dot(n.as_vec());
+    (s != 0.0).then_some(s > 0.0)
+}
+
+/// Which of the places a rail meets a section's plane ([`Meeting::Several`]) meets the section:
+/// `distance` reads each place's distance from the section (and what else it reads), `within`
+/// is the loft's reach ([`Reach::within`]: the loft's tolerance, at least the resolution), and
+/// `side` the side of the plane the loft lies on ([`loft_side`]).
+///
+/// - The one place on the section, within `within`. The pin's `rail_crossing` takes the first
+///   crossing on from its cursor (an open rail turned to start nearest the first section, the
+///   last section's met from the rail's end) and refuses it off the section; a rail that meets
+///   the plane again away from the section (one running on past the last section and back
+///   across the first's plane away from it) is met where it meets the section, as the pin's.
+/// - With none on it, the nearest, which the reach then holds or refuses
+///   ([`LoftRefusal::OffSection`], as the pin refuses a crossing off the section).
+/// - With more than one on it, the one departure (where the rail leaves the plane, the pin's
+///   `plane_departures`; its `opened` opens a closed rail at its first departure on the
+///   section) that leaves toward the loft. A rail drawn along a section's edge is met where
+///   it leaves the section for the loft, so the leg lies on the section and the sheet holds
+///   the rest of the rail; the pin takes the rail's first point, folding its sheet back over
+///   the leg (docs/12 `rail-leg-inside-a-section`). Where no one departure leaves toward the
+///   loft (a section between two, or places that all cross), `twice()`: a sheet through
+///   either would fold.
+///
+/// "On the section" is the loft's tolerance, as the pin's (`d > tol` refused): a departure
+/// within it of the section lies on it.
+///
+/// # Errors
+///
+/// `distance`'s, and `twice()` for more than one place on the section and no one departure
+/// toward the loft among them.
+pub(super) fn met_on<T, E>(
+    meets: &[Meet],
+    within: f64,
+    side: Option<bool>,
+    mut distance: impl FnMut(Point3) -> Result<(f64, T), E>,
+    twice: impl Fn() -> E,
+) -> Result<(f64, Point3, T), E> {
+    let mut read = Vec::with_capacity(meets.len());
+    for m in meets {
+        let (d, x) = distance(m.at)?;
+        read.push((*m, d, x));
+    }
+    let on: Vec<usize> = (0..read.len())
+        .filter(|&i| read.get(i).is_some_and(|r| r.1 <= within))
+        .collect();
+    let pick = match on.as_slice() {
+        [i] => *i,
+        [] => (0..read.len())
+            .min_by(|&i, &j| {
+                let d = |k: usize| read.get(k).map_or(f64::NAN, |r| r.1);
+                d(i).total_cmp(&d(j))
+            })
+            .ok_or_else(&twice)?,
+        _ => {
+            let toward =
+                |i: &usize| side.is_some() && read.get(*i).is_some_and(|r| r.0.leaves == side);
+            match on
+                .iter()
+                .copied()
+                .filter(toward)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [i] => *i,
+                _ => return Err(twice()),
+            }
+        }
+    };
+    let (m, _, x) = read.into_iter().nth(pick).ok_or_else(twice)?;
+    Ok((m.t, m.at, x))
 }
 
 /// The pin's bar (SolidCraft's `section_normals`, #12031) on `|n . m|` for two sections' unit
@@ -675,13 +916,15 @@ impl<'a> Railed<'a> {
                 a0.u + f * (a1.u - a0.u)
             };
             let anchor = point_at(&row, u)?;
-            let (t, hit) = crossing_at(r, anchor, normal, self.res).map_err(|fault| {
-                LoftError::Refused(LoftRefusal::RailCrossing {
-                    rail,
-                    at: WireAt::Station { span, f },
-                    fault,
-                })
-            })?;
+            let between = (a0.t, a1.t);
+            let (t, hit) =
+                crossing_between(r, anchor, normal, self.res, between).map_err(|fault| {
+                    LoftError::Refused(LoftRefusal::RailCrossing {
+                        rail,
+                        at: WireAt::Station { span, f },
+                        fault,
+                    })
+                })?;
             us.push(u);
             ts.push(t);
             targets.push(hit + a0.nudge * (1.0 - f) + a1.nudge * f);

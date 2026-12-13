@@ -89,7 +89,6 @@ use super::slab::{SectionPlane, skinned};
 use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::{Defect, MakeError};
-use crate::sweep::rail::Rail;
 
 /// The highest degree of a skin across its sections, but for a square end of order 3 (degree
 /// `SQUARE_MOST_ORDER + 1`).
@@ -381,7 +380,7 @@ fn loft_within(
 ) -> Result<Made<LoftFaces>, MakeError> {
     let doc = cx.doc;
     let stop = cx.stop;
-    let mut plan = Plan::new(sections, how, &[], *doc, budget, stop)?;
+    let mut plan = Plan::new(sections, how, *doc, budget, stop)?;
     plan.owe(cx);
     if let Some(leaves) = leave::leaves_of(plan.ends)? {
         stop.check()?;
@@ -595,17 +594,14 @@ impl Plan {
     pub(super) fn new(
         sections: &[Section],
         how: &Loft,
-        rails: &[Rail],
         doc: Document,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, LoftError> {
         let to = Holds {
-            apex: None,
             connectors: &how.connectors,
             corners: &how.corners,
-            rails,
-            way: Way::Step,
+            ..Holds::default()
         };
         Self::build(sections, how.ends, to, doc, budget, stop)
     }

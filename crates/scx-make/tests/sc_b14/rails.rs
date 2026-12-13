@@ -10,10 +10,10 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 
 use scx_brep::Brep;
 use scx_make::loft::{
-    CurveSection, Loft, LoftError, LoftRefusal, Section, SpaceEnds, loft, loft_rails,
+    CurveSection, Loft, LoftError, LoftRefusal, Section, SpaceEnds, WireAt, loft, loft_rails,
     loft_rails_space, unify_columns,
 };
-use scx_make::{MakeError, RailFit};
+use scx_make::{MakeError, RailFault, RailFit};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length};
@@ -729,11 +729,14 @@ fn the_hull_through_the_apps_route_pairs_as_the_pin_does() {
 
 /// A straight bow drawn on y = 0 whose rails leave it along +y (a first leg `lead` long) before
 /// turning for the stern. The plane through the bow facing as the stern faces (x = 0) holds
-/// both rails' first legs, so it is not crossed; every rail crosses the drawn plane, which is
-/// kept. The sheet builds Full clean from either end, the rails on it. The pin meets the
-/// rails where they leave x = 0 (`polyline_plane_departures`, PF3556) and gives 2945.36836
-/// (lead 10) and 2795.39510 (lead 1); scx keeps the drawn plane, as before PF3076: 2951.987 and
-/// 2800.643.
+/// both rails' first legs: met on it at the bow, their first point, each rail would run along
+/// the plane off the bow before it leaves for the stern, out of the slab the stations cut
+/// (ld-review-2 G2). Every rail crosses the drawn plane once, so it is kept (`met_planes`); the
+/// sheet builds Full clean from either end, the rails on it, with main's areas 2951.987 (lead
+/// 10) and 2800.643 (lead 1). The bow drawn on x = 0 has no other plane: refused `InPlane` on
+/// the bow up front, as main. The pin meets the rails where they leave x = 0
+/// (`polyline_plane_departures`) and gives 2945.36836 and 2795.39510 (given the bow split where
+/// scx pairs it, 2938.96072 and 2788.81670, its sheet swinging 1.18 behind the bow).
 #[test]
 fn rails_leaving_a_straight_bow_along_its_drawn_normal_keep_its_plane() {
     let stern = CurveSection {
@@ -748,6 +751,8 @@ fn rails_leaving_a_straight_bow_along_its_drawn_normal_keep_its_plane() {
         curve: polyline(&[Point3::ORIGIN, p3(0.0, 0.0, 20.0)]),
         plane: Some((Point3::ORIGIN, UnitVec3::Y)),
     };
+    let mut drawn_x = bow.clone();
+    drawn_x.plane = Some((Point3::ORIGIN, UnitVec3::X));
     for (lead, want) in [(10.0, 2951.987), (1.0, 2800.643)] {
         let keel = vec![p3(0.0, 0.0, 0.0), p3(0.0, lead, 0.0), p3(100.0, 10.0, 0.0)];
         let sheer = vec![
@@ -762,6 +767,172 @@ fn rails_leaving_a_straight_bow_along_its_drawn_normal_keep_its_plane() {
             assert!(w < 1e-2, "lead {lead}: a rail is {w} mm off the sheet");
             let a = measure(&b).area;
             assert!(close(a, want, 1e-6), "lead {lead}: area {a} vs {want}");
+        }
+        let s = [drawn_x.clone(), stern.clone()];
+        let e = sheet(&s, &[keel.clone(), sheer.clone()], RailFit::Scale).unwrap_err();
+        assert!(
+            matches!(
+                e,
+                MakeError::Loft(LoftError::Refused(LoftRefusal::RailCrossing {
+                    at: WireAt::Section(0),
+                    fault: RailFault::InPlane,
+                    ..
+                }))
+            ),
+            "lead {lead}: {e:?}"
+        );
+    }
+}
+
+/// A straight bow drawn on y = 0, the keel straight, and the sheer flaring forward of the bow,
+/// `(0, 0, 20) -> (-f, 5, 20) -> (100, 40, 20)`: it leaves the bow behind the plane x = 0 the
+/// stern faces and crosses it again 5 aft (depart-review-1 F3). On that plane the sheer would be
+/// met at the bow, the one place on it, as the pin meets it, but its stretch aft then runs
+/// behind the plane, which no plane cut of the sheet beside the bow can hold; so the bow keeps
+/// its drawn plane, which every rail crosses once (`met_planes`, main's route choice). The sheet builds Full clean
+/// from either end, the rails on it, with main's areas. The pin keeps x = 0 and swings its
+/// sheet behind the bow: 2931.994171 (f 0.5) and 2960.048970 (f 3), either order.
+#[test]
+fn a_sheer_flaring_forward_of_a_straight_bow_is_met_at_the_bow() {
+    let stern = CurveSection {
+        curve: polyline(&[
+            p3(100.0, 10.0, 0.0),
+            p3(100.0, 30.0, 5.0),
+            p3(100.0, 40.0, 20.0),
+        ]),
+        plane: Some((p3(100.0, 0.0, 0.0), UnitVec3::X)),
+    };
+    let bow = CurveSection {
+        curve: polyline(&[Point3::ORIGIN, p3(0.0, 0.0, 20.0)]),
+        plane: Some((Point3::ORIGIN, UnitVec3::Y)),
+    };
+    let keel = vec![p3(0.0, 0.0, 0.0), p3(100.0, 10.0, 0.0)];
+    for (f, want) in [(0.5, 2923.594704), (3.0, 2964.238368)] {
+        let sheer = vec![p3(0.0, 0.0, 20.0), p3(-f, 5.0, 20.0), p3(100.0, 40.0, 20.0)];
+        for (k, s) in [[stern.clone(), bow.clone()], [bow.clone(), stern.clone()]]
+            .iter()
+            .enumerate()
+        {
+            let b = sheet(s, &[keel.clone(), sheer.clone()], RailFit::Scale).unwrap();
+            clean(&b);
+            let w = worst(&b, keel.iter().chain(&sheer));
+            assert!(w < 1e-2, "f {f}: a rail is {w} mm off the sheet");
+            let a = measure(&b).area;
+            assert!(close(a, want, 1e-6), "f {f}, order {k}: area {a} vs {want}");
+        }
+    }
+}
+
+/// The F3 sheer flaring forward of the bow (`a_sheer_flaring_forward_of_a_straight_bow_...`)
+/// with a curved bow drawn on x = 0, a quadratic bulging 4 either way in y: its plane is its
+/// own, so there is no other plane to meet the sheer on. The sheer is met at the bow, its one
+/// place on it, but crosses the bow's plane again before the stern, behind it, where no station
+/// can hold it (ld-review-2 G2): refused up front on the bow `Twice`, as main, from either end,
+/// not by a skin fit's defect or the station cap after splitting stations.
+#[test]
+fn a_sheer_flaring_forward_of_a_curved_bow_is_refused_on_the_bow() {
+    let stern = CurveSection {
+        curve: polyline(&[
+            p3(100.0, 10.0, 0.0),
+            p3(100.0, 30.0, 5.0),
+            p3(100.0, 40.0, 20.0),
+        ]),
+        plane: Some((p3(100.0, 0.0, 0.0), UnitVec3::X)),
+    };
+    let keel = vec![p3(0.0, 0.0, 0.0), p3(100.0, 10.0, 0.0)];
+    for bulge in [-4.0, 4.0] {
+        let bow = CurveSection {
+            curve: NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![[0.0, 0.0, 0.0], [0.0, bulge, 10.0], [0.0, 0.0, 20.0]],
+                None,
+            )
+            .unwrap(),
+            plane: Some((Point3::ORIGIN, UnitVec3::X)),
+        };
+        for f in [0.5, 3.0] {
+            let sheer = vec![p3(0.0, 0.0, 20.0), p3(-f, 5.0, 20.0), p3(100.0, 40.0, 20.0)];
+            for (s, at) in [
+                ([stern.clone(), bow.clone()], 1),
+                ([bow.clone(), stern.clone()], 0),
+            ] {
+                let e = sheet(&s, &[keel.clone(), sheer.clone()], RailFit::Scale).unwrap_err();
+                assert!(
+                    matches!(
+                        e,
+                        MakeError::Loft(LoftError::Refused(LoftRefusal::RailCrossing {
+                            rail: 1,
+                            at: WireAt::Section(k),
+                            fault: RailFault::Twice,
+                        })) if k == at
+                    ),
+                    "bulge {bulge} f {f}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The B14 hull with a curved bow drawn on y = 0, the keel's plane: a quadratic bulging `f`
+/// tolerances in x. Its plane is its own, and the keel lies in it all along, so the keel is
+/// met at the end of that run on the bow, its first point (PF3556); main refused it
+/// (`InPlane`). The sheet is Full clean from either end, the rails on it, between its sections.
+/// The pin, given the bow split where scx pairs it (at 0.627845 of its parameter), gives
+/// 3610.38068 at 2 tolerances and 3609.57404 (stern first) / 3609.56883 (bow first) at 10: scx
+/// is within 2.2e-6 of each. At 1.01 the pin's split halves lie within its tolerance of a line,
+/// so it turns their plane; there is no like-for-like figure.
+#[test]
+fn a_curved_bow_drawn_in_the_keels_plane_meets_the_keel_at_its_start() {
+    let stern = CurveSection {
+        curve: polyline(&[
+            p3(100.0, 0.0, 0.0),
+            p3(100.0, 30.0, 5.0),
+            p3(100.0, 40.0, 20.0),
+        ]),
+        plane: Some((p3(100.0, 0.0, 0.0), UnitVec3::X)),
+    };
+    let keel: Vec<Point3> = (0..=50).map(|i| p3(f64::from(i) * 2.0, 0.0, 0.0)).collect();
+    let sheer: Vec<Point3> = (0..=50)
+        .map(|i| {
+            let x = f64::from(i) * 2.0;
+            p3(x, fmath::sin(f64::from(i) * PI / 100.0) * 40.0, 20.0)
+        })
+        .collect();
+    let rails = [keel.clone(), sheer.clone()];
+    let t = tol(keel.iter().chain(&sheer));
+    for (f, pin) in [
+        (1.01, None),
+        (2.0, Some([3610.38068; 2])),
+        (10.0, Some([3609.57404, 3609.56883])),
+    ] {
+        let off = f * t.length().mm();
+        let bow = CurveSection {
+            curve: NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![[0.0, 0.0, 0.0], [off, 0.0, 10.0], [0.0, 0.0, 20.0]],
+                None,
+            )
+            .unwrap(),
+            plane: Some((Point3::ORIGIN, UnitVec3::Y)),
+        };
+        for (k, s) in [[stern.clone(), bow.clone()], [bow.clone(), stern.clone()]]
+            .iter()
+            .enumerate()
+        {
+            let b = sheet(s, &rails, RailFit::Scale).unwrap();
+            clean(&b);
+            let w = worst(&b, keel.iter().chain(&sheer));
+            assert!(w < 1e-2, "f {f}: a rail is {w} mm off the sheet");
+            let (lo, hi) = bbox(&b);
+            assert!(lo.x > -1e-3 && hi.x < 100.0 + 1e-3, "f {f}: {lo:?} {hi:?}");
+            if let Some(pin) = pin {
+                let a = measure(&b).area;
+                assert!(
+                    close(a, pin[k], 3e-6),
+                    "f {f}: area {a} vs the pin's {}",
+                    pin[k]
+                );
+            }
         }
     }
 }

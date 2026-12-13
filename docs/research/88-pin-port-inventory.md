@@ -103861,6 +103861,195 @@ pin-shape: none. solidcore bugs: none new.
   face feet on each face per plane pair's line with lying-hole crossings outside unions, and per
   union piece dropped across one; one set lookup per noted pair at the build. solidcore bugs:
   none new. pin-shape: none.
+
+## PF3556 (loft-depart-1) as built (12-06): a rail lying in a section's plane is met at the end of its run
+- **What moved.** The pin meets an open rail at its first point on a section's plane, walking
+  from the end nearest the first section (`rail_crossing`), and opens a closed rail at its first
+  departure on the section (`opened`, `plane_departures`: where a polyline crosses the plane or
+  a run of it along the plane ends). scx refused any rail with a span lying in the plane
+  (`RailCrossing InPlane`). `sweep::rail::meeting_at` now reads the whole rail against the
+  plane: it crosses once (`Meeting::Crosses`, as `crossing_at`), or lies in it along one run of
+  spans and meets it nowhere else (`Meeting::Runs`: the run's two ends, each the rail's own end
+  or a departure); a second run or crossing is `Twice`, a run touched from one side `Touches`.
+  `loft::rails::run_end` picks the run's end on the section: the nearest (within the resolution
+  counts as on it), a departure before the rail's own end where both are on it. Both loft paths
+  use it (`rails::crossings` for planar `loft_rails`, the planar section hits of
+  `loft_rails_space`). Spans of any degree and weight (Bernstein coefficients), not polylines.
+  `space::met_planes` loses loft-line-2's route choice (a straight section kept its drawn plane
+  where a rail missed the turned one, ruled temporary 12-12): the turned plane is always taken,
+  and a rail lying in it is met at its run's end.
+- **Result.** The sideways bow (rails leaving a straight bow along +y before turning for the
+  stern; PF3076 R1) now builds on the turned plane x = 0, the rails met at the bow, Full clean
+  from either end and from the bow drawn on x = 0: lead 10 2942.96516, lead 1 2800.52655 (main
+  and loft-line-2 kept the drawn plane, 2951.987 / 2800.643). The pin gives 2945.36836 /
+  2795.39510, but it pairs the bow (one line) with the stern's middle corner; given the bow split
+  where scx pairs it (z = 10.669757), it gives 2938.96072 / 2788.81670: scx is 1.4e-3 / 4.2e-3
+  over. Off the bow the stations land `lead` along y, so each sheet folds back along the rails'
+  first legs, and how the kernels span that jump sets the gap (the pin's lead 10 sheet swings
+  1.18 behind the bow, scx's stays within 1e-5). A curved bow drawn in the keel's plane (y = 0)
+  builds where main refused it: at 2 and 10 tolerances scx is within 2.2e-6 of the split pin
+  (3610.38068; 3609.57404 / 3609.56883); at 1.01 the pin's split halves are within tolerance of
+  a line and it turns their plane, so there is no like-for-like figure. The hull is unchanged
+  (3616.43697 both ends).
+- **Departs from the pin.** A first leg drawn along a section's edge (both run ends on it) is met
+  at the departure, so the leg lies on the section's edge and every station is the frustum's
+  row; the pin meets it at the rail's first point and folds its sheet back over the leg (volume
+  1973.329 where scx builds the frustum 2333.333). A first leg inside a section to its outline
+  builds the frustum where the pin refuses it ("2.000 mm from its curves"). Both in docs/12
+  `rail-leg-inside-a-section`. Closed rails are still refused by scx (rails covering a tube's
+  loop), so the pin's `opened` has no scx caller yet.
+- **Tests.** sweep::rail `a_rail_lying_in_a_plane_meets_it_at_the_ends_of_its_run` (crossing, a
+  first leg, a whole rail, an inner run, a run turning back, a run and a crossing, two runs);
+  loft_rails `a_rail_running_in_a_sections_plane_is_met_at_the_end_of_its_run_on_it` (edge leg
+  and inner leg, both the frustum, certified); sc_b14 `rails_leaving_a_straight_bow_along_its_plane_are_met_at_the_bow`
+  (replaces `rails_leaving_a_straight_bow_along_its_drawn_normal_keep_its_plane`, which pinned
+  loft-line-2's drawn-plane areas that the route choice gave; both leads, three orders) and
+  `a_curved_bow_drawn_in_the_keels_plane_meets_the_keel_at_its_start` (1.01, 2, 10 tolerances,
+  both orders, split-pin areas).
+- **Census.** scx-make, every test program and the lib (debug-opt test profile): 1749 pass, 20
+  skipped, 1 failed (`rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`,
+  red on main, PF3575); 0 built->refused, 0 clean->unclean against the base (loft-line-2's tip).
+- **Costs** (instructions:u, best of 3, one core; scx release example, base and tip built in one
+  target; pin release probe on the current pin, one call per process). Hull stern->bow 330.97M ->
+  331.44M (+0.14%), bow->stern 327.89M -> 329.71M (+0.55%); the pin 90.19M / 97.26M (the
+  existing loft cost, SD412). Sideways lead 10 stern->bow 260.91M -> 265.52M (+1.8%), bow->stern
+  243.16M -> 261.00M (+7.3%); lead 1 stern->bow 132.43M -> 169.96M (+28%): the base built these
+  on the drawn plane, the tip on the turned plane, where the sheet folds back over the rails'
+  first legs and needs more stations. The pin: lead 10 273.30M / 186.30M (scx 0.97x / 1.40x),
+  lead 1 153.60M (1.11x). Curved bow at 2 tolerances (refused on the base): 420.66M / 419.13M;
+  the pin 103.12M (stern->bow, 4.08x, as the hull).
+- retries: none (the route choice of loft-line-2 is removed; each rail's meeting is read once
+  from the whole rail, and its run's end decided from the section before anything is built).
+- slow-downs: one coefficient pass more per rail per planar section (`// perf:` in
+  `meeting_at`); the sideways bow costs more on the turned plane (+1.8% to +28%, a different
+  sheet), the hull within 0.6%.
+- sampled: none. pin-shape: none. solidcore bugs: `rail-leg-inside-a-section` (docs/12).
+
+## PF3556 fix (depart-fix-1) as built (12-13): a rail is met at its one place on the section, within the tolerance
+
+depart-review-1's FIX verdict on loft-depart-1. Ruling (b): on `Twice`, meet the rail where it
+meets the section within the tolerance, as the pin's `rail_crossing` cursor (first crossing on,
+`d > tol` refused).
+
+- **F1.** "On the section" is the loft's tolerance (`Holds::within`, `Reach::within =
+  max(res, tol)`), not the document's resolution. A rail running along a square's edge and
+  leaving it 5e-7, 2e-6 or 5e-5 off (either side; tolerance 1e-3, and 5e-7 at 1e-6) is met where
+  it leaves: the frustum 2333.33, where loft-depart-1 folded it. The pin folds every one of
+  these (1973.319..1973.338). Beyond the tolerance (2e-6, 5e-5 at 1e-6) both still fold:
+  Full clean, wall normals flipped, mass `StepControl` (PF3657, docs/12
+  `rail-leg-inside-a-section`).
+- **F2.** `sweep::rail::meeting_at` returns every place a rail meets a plane it meets more than
+  once (`Meeting::Several`: crossings, the rail's own ends, departures with the side they leave
+  to); `loft::rails::met_on` takes the one on the section, and with more than one on it the
+  departure leaving toward the loft (`loft_side`, from the next section or apex; none for a
+  middle section), else refused `Twice`. A rail coming up from below a corner, along the edge
+  and away upward is met where it leaves (frustum); one coming down onto the section and leaving
+  downward is refused `Touches`.
+- **F3.** Stations take the one crossing strictly between the two sections' meetings where their
+  plane meets the rail more than once (`crossing_between`, the pin's walk). The sheer flaring
+  forward of a straight bow, (0,0,20)->(-f,5,20)->(100,40,20), still cannot be built on the
+  turned plane by (b): met at the bow, its stretch aft of the bow (x<0) runs behind the plane,
+  which no plane-cut station can hold (stations split without end to a skin Defect
+  `ParametersNotIncreasing`). So `met_planes` keeps main's route choice, narrowed: the drawn
+  plane is kept where some rail does not meet the turned plane at one crossing (or along a run
+  and nothing else) and every rail crosses the drawn plane once. Areas are main's
+  2923.594704 / 2964.238368 (f 0.5 / 3, both orders); the pin 2931.994171 / 2960.048970 (its
+  sheet behind the bow). The sideways bow (rails along the bow's plane) keeps the turned plane.
+- **Tests.** loft_rails `a_rail_leaving_a_sections_edge_within_the_tolerance_is_met_where_it_leaves_for_the_loft`
+  (F1 at both tolerances, both sides; F2 from below and from above; 0 flipped wall normals on
+  every built case, via a 41x41 normal grid per wall) and
+  `a_rail_crossing_the_sections_planes_again_away_from_them_is_met_on_them` (a rail running on
+  past the last section and back across both planes: the frustum, exact; refused on main and on
+  loft-depart-1); sc_b14 `a_sheer_flaring_forward_of_a_straight_bow_is_met_at_the_bow` (F3, f 0.5
+  and 3, both orders, main's areas); sweep::rail's unit test reads the places.
+- **Census.** scx-make, every test program and the lib: 1760 pass, 20 skipped, 0 failed. t_rig
+  (`SCX_RIG_ONLY=loft`, recached) 11 pass; scx-offset railed/loft 24 pass. Against main
+  (0cc7a56e4d) on the probe cases: 0 built->refused; refused->built for the edge leg, the
+  departures within the tolerance, from below and the loop-back rail; the sideways lead 1 changes
+  sheet (drawn->turned plane, loft-depart-1's change). Against loft-depart-1: F3's four cases
+  refused->built.
+- **Costs** (instructions:u, best of 3, one core, main box, cpu_core + cpu_atom; scx release
+  example; pin release probe on ba1011fe0d, one call per process). main / loft-depart-1 / tip:
+  hull stern->bow 304.30M / 304.34M / 304.52M, bow->stern 302.33M / 302.22M / 302.75M; sideways
+  lead 10 240.56M / 244.26M / 244.32M and 240.72M / 239.68M / 239.71M; lead 1 131.19M / 155.84M /
+  155.87M. F3 f 0.5 94.91M / refused / 94.68M and 93.87M / - / 93.98M; f 3 117.63M / - / 117.60M
+  and 116.97M / - / 116.84M; the pin 153.34M / 174.90M and 158.68M / 183.82M (scx 0.62x / 0.54x /
+  0.74x / 0.64x). Square edge leg at 1e-6: refused / 1.63M / 1.63M; 5e-7 off: refused / 3292M
+  (fold) / 1.63M; from below: refused / 3126M (fold) / 1.64M; 5e-5 off at 1e-3: refused / 859M
+  (fold) / 1.63M; the pin 1466M / 1467M / 1466M / 1459M (folded; corner-start rail 283M).
+  Loop-back rail: refused / refused / 1.67M.
+- retries: none. `crossing_between` reads the rail's places once more where a station's plane
+  meets it at more than one (the plain crossing is tried first and its `Twice` fault falls
+  through to the full meeting): a second look at the same input, not a retry; declared here.
+- slow-downs: one meeting per rail on the drawn plane where some rail does not meet the turned
+  plane at one place (`// perf:` in `met_planes`); within 0.2% on the hull and leads.
+- sampled: none. pin-shape: none. solidcore bugs: `rail-leg-inside-a-section` (docs/12; the
+  departure within tolerance counts as on the section).
+
+## PF3556 fix round 2 (loft-depart-3) as built (12-13): a rail keeps to the slab between two sections
+
+ld-review-2's FIX verdict (G1, G2) on depart-fix-1. One rule, after each section's meeting is
+picked (`loft::rails::in_slab`, for both the section lofts' `crossings` and `loft_rails_space`'s
+`held`): a rail may not meet either section's plane strictly between its meetings with two
+sections in a row (a crossing, or an end of a run in the plane: there it leaves the slab the
+stations cut, or runs along a section's plane off the section), and its meetings' parameters
+must run one way along it. The first failure refuses up front with main's cause:
+`RailCrossing` on that section, `InPlane` where a run of the rail lies in its plane, else
+`Twice` (what `crossing_at` gives); then `RailTurnsBack` (strict, two sections at one parameter
+too, only with a section in space, as before). The pin walks a cursor from section to section
+(`rail_crossing`) and refuses a crossing behind it ("not reached").
+
+- **G1.** The edge leg with its departure 2e-6 / 5e-5 off the edge (either way) at the tolerance
+  1e-6 is met at the corner, but its run to the departure lies in the section's plane between
+  its meetings: refused `InPlane` on section 0, as main (depart-fix-1 built a fold there).
+- **G2.** Out-of-order rail through three squares: refused `Twice` on section 1, as main. Lone
+  departure leaving away from the loft: refused `InPlane` on section 0, as main. Curved bow F3
+  (bulge +-4, f 0.5 / 3, both orders): refused `Twice` on the bow, as main; no skin Defect, no
+  station cap.
+- **met_planes.** `all_meet` is replaced by the same test: a straight section takes its turned
+  plane unless the rails met on it fail `in_slab` against the planes beside it (those before as
+  taken, those after turned or drawn) and met on the drawn plane pass it (`Beside::keeps_to_slab`,
+  decided once, in section order, before the rails are met; not a retry). F3 keeps the drawn
+  plane, areas unchanged (2923.594704 / 2964.238368). The sideways bow (rails' first legs `lead`
+  along the turned plane x = 0, off the bow) fails it on the turned plane, like G1, so it is back
+  on its drawn plane with main's areas 2951.987 / 2800.643 (depart-fix-1 had 2942.96516 /
+  2800.52655 on the turned plane); the bow drawn on x = 0 has no other plane and is refused
+  `InPlane` up front, as main (depart-fix-1 built it). The sc_b14 test is main's again
+  (`rails_leaving_a_straight_bow_along_its_drawn_normal_keep_its_plane`), plus that refusal.
+- **Tests.** loft_rails `a_rail_leaving_the_slab_between_two_sections_is_refused_up_front` (G1 four
+  departures; out of order at 1e-6 and 1e-3; away at 1e-6 and 1e-3); sc_b14
+  `a_sheer_flaring_forward_of_a_curved_bow_is_refused_on_the_bow`; the sideways test as above. The
+  edge-leg, within-tolerance, from-below, loop-back, F3 straight and curved-keel tests unchanged.
+  Removed: sc_b14 `rails_leaving_a_straight_bow_along_its_plane_are_met_at_the_bow` (depart-fix-1's;
+  it proved the turned-plane sheet and the x = 0 drawing building; on purpose, replaced by main's
+  test as above, because the same rule that refuses G1 refuses that meeting).
+- **Census.** scx-make whole program 1770/1770 pass (20 skipped); scx-offset loft/rail 27/27;
+  t_rig (`SCX_RIG_ONLY=loft`, recached) 11/11. Against main (b5af947153): 0 built->refused, causes
+  of every probe refusal as main's; against depart-fix-1: the G1 departures and the sideways bow
+  drawn on x = 0 built->refused (main refused both), the sideways bow back to main's sheet.
+- **Costs** (cpu_core instructions:u, best of 3, perf and probe pinned to one P-core, main box;
+  scx test profile (optimized, debug assertions on), op = run minus a load-only run of 0.4815M).
+  main / tip: hull 342.89M / 343.28M (+0.11%) and 341.07M / 341.35M (+0.08%); sideways lead 10
+  278.15M / 278.49M (+0.12%) and 278.59M / 278.39M (-0.07%), lead 1 152.51M / 153.05M (+0.35%);
+  F3 straight f 0.5 110.07M / 110.15M (+0.08%) and 108.93M / 109.12M (+0.18%), f 3 137.61M /
+  137.63M (+0.02%) and 136.42M / 136.55M (+0.10%). The pin (release, depart-fix-1's figures) on
+  F3: 153.34M / 174.90M and 158.68M / 183.82M, so scx stays near 0.6-0.75x. Refused, whole run:
+  G1 2e-6 468.9k / 482.1k (op ~0 / ~0.5k), out of order 493.2k / 520.1k (op 11.7k / 38.5k), away
+  469.8k / 967.2k (op ~0 / 0.49M), curved bow f 0.5 1128.6k / 1717.5k and 1122.9k / 1718.3k (op
+  0.65M / 1.24M both orders); depart-fix-1 took 0.15-1.5 s on these. Each pair of sections is
+  tested as soon as the second is met, so a rail refuses at the first pair it leaves.
+- retries: none (`in_slab` and `Beside::keeps_to_slab` decide from the geometry before anything is
+  built; `keeps_to_slab` reads the drawn plane only where the turned plane fails, a route choice
+  as loft-line-2's, nothing re-run after a refusal). `crossing_between` unchanged (declared in
+  depart-fix-1's section).
+- slow-downs: built cases +0.02%..+0.35% (above; the meetings of `keeps_to_slab` on the planes
+  beside each straight section, `// perf:` in `met_planes`). Refused cases cost more than main's,
+  in microseconds: the pick on a plane met more than once (`met_on`'s distance reads; on a curved
+  section, curve inversions) runs before the slab test can refuse; away +0.49M, curved bow +0.59M,
+  out of order +27k (refusing at main's cost would need the refusal decided before the pick,
+  which the cause does not allow: the pick is what puts the other places between).
+- sampled: none. pin-shape: none. solidcore bugs: `rail-leg-inside-a-section` (docs/12: the
+  departure past the tolerance is now refused, as main).
 ## PF3144 as built (12-06)
 
 **Cause.** SolidCraft's union of two almost-overlapping bosses (gate-753 record 8: two r 0.18
