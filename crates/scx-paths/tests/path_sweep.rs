@@ -2849,8 +2849,10 @@ fn the_exact_sweep_s_removal_reaches_the_caller() {
     let gone = |w: &&scx_brep::op::Warning| {
         matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. })
     };
-    assert!(
-        made.faces.warnings.iter().any(|w| gone(&w)),
+    // PF3374: one per record on the body
+    assert_eq!(
+        made.faces.warnings.iter().filter(gone).count(),
+        made.body.removed().len(),
         "{:?}",
         made.faces.warnings
     );
