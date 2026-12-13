@@ -583,6 +583,18 @@ pub enum Note {
         /// Its two `VERTEX_POINT`s, as the file lists them.
         vertices: [u64; 2],
     },
+    /// Where one use of a loop ends and the next starts, two `VERTEX_POINT`s are written at
+    /// one point (their coordinates equal), and that point is a side of the face's B-spline
+    /// surface whose control points the file writes as one point: the loop's side there has
+    /// no length and is not written, so the two are one vertex, under the lower entity number,
+    /// and the loop is closed across that side by the surface's record (PF3204, SolidCraft
+    /// #14406). Two vertices at one point anywhere else stay two.
+    JoinedAtPole {
+        /// The face.
+        face: u64,
+        /// The two `VERTEX_POINT`s: the end of one use, the start of the next.
+        vertices: [u64; 2],
+    },
     /// The edge's certified length is no more than the document's zone: it is no edge at the
     /// document's resolution, its two `VERTEX_POINT`s are one vertex, under the lower entity number, and
     /// no loop uses it. A document whose resolution is as fine as the file's keeps it.

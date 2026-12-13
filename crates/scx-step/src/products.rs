@@ -252,7 +252,7 @@ pub(crate) fn tree(ps: &ProductStructure, lengths: &Lengths) -> Result<ProductTr
         let world = match (used, node.parent.map(|p| instances.get(p))) {
             (Some(o), Some(Some(parent))) => match parent.world {
                 World::Placed(parent) => match walk.occurrence(o, definition) {
-                    Ok(local) => World::Placed(parent * local),
+                    Ok(local) => composed(&parent, &local, o.entity),
                     Err(why) => World::Unplaced(why),
                 },
                 unplaced @ World::Unplaced(_) => unplaced,
@@ -461,7 +461,7 @@ impl Walk<'_> {
                                 World::Unplaced(Unplaced::Degenerate {
                                     entity: item.entity,
                                 }),
-                                |local| World::Placed(*w * local),
+                                |local| composed(w, &local, item.entity),
                             )
                         }
                         unplaced @ World::Unplaced(_) => *unplaced,
@@ -498,12 +498,30 @@ impl Walk<'_> {
             }),
             (Some(Ok(here)), Some(Ok(there))) if here != there => {
                 match Affine::uniform_scaling(Point3::ORIGIN, here / there) {
-                    Ok(s) => World::Placed(*w * s),
+                    Ok(s) => composed(w, &s, rep),
                     Err(_) => World::Unplaced(Unplaced::Degenerate { entity: rep }),
                 }
             }
             _ => *world,
         }
+    }
+}
+
+/// `outer` after `inner`, placed by `entity` (an occurrence, a mapped item or a
+/// representation): [`Unplaced::Degenerate`] naming it where the product leaves the finite
+/// range or loses an axis (scales whose product overflows, or underflows to nothing), so
+/// that one placement is not placed and the rest of the file still is (PF3203). Each map
+/// alone is regular; only their product is not.
+fn composed(outer: &Affine, inner: &Affine, entity: u64) -> World {
+    let map = *outer * *inner;
+    let regular = map.is_finite()
+        && [map.x_axis(), map.y_axis(), map.z_axis()]
+            .iter()
+            .all(|a| a.length() > 0.0);
+    if regular {
+        World::Placed(map)
+    } else {
+        World::Unplaced(Unplaced::Degenerate { entity })
     }
 }
 
