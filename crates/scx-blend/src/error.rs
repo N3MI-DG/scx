@@ -264,6 +264,11 @@ pub enum TraceError {
         edge: EdgeId,
         /// The span's spine parameters, start and end.
         t: [f64; 2],
+        /// Whether the sign is proved to turn over the span (proved one way at one end and
+        /// the other way at the other): the edge's wedge turns over, so no chamfer of held
+        /// setbacks follows it ([`ErrorKind::Refused`]). `false` where the enclosure is only
+        /// too wide to settle the sign ([`ErrorKind::Unsupported`]).
+        turns: bool,
     },
     /// The widest wedge along an edge of a chamfer of unequal sizes cannot be bounded
     /// (research 80 row `BL54b`): an edge without two pcurve uses, or whose faces' normals are
@@ -415,7 +420,11 @@ pub enum TraceError {
 }
 
 impl TraceError {
-    /// The cause's kind (research 62 §10).
+    /// The cause's kind (research 62 §10): [`ErrorKind::Refused`] where the input cannot be
+    /// built as asked (the answer stands: the caller changes the input), and
+    /// [`ErrorKind::Unsupported`] only where scx lacks the route or the proof (the pin or
+    /// another kernel would build it; [`TraceError::row`] names the row that builds it,
+    /// where there is one). Row `PF3727` audited every cause against that rule.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
@@ -436,12 +445,19 @@ impl TraceError {
             | Self::RailBelowResolution { .. }
             | Self::RailPastAxis { .. }
             | Self::Size { .. }
-            | Self::ContinuesTangentially { .. } => ErrorKind::Refused,
+            | Self::ContinuesTangentially { .. }
+            // a cusp whose faces agree to second order has no sector to blend, as a smooth
+            // edge has none (the pin's `sector_sides` refuses both, `EdgeFacesTangent`)
+            | Self::Osculating { .. }
+            // a wedge with no first station, or a size with no definition in a cusp (a law,
+            // a chord width, a chamfer other than equal distances; the pin's
+            // `other_sizes_stay_refused` refuses them too)
+            | Self::KnifeEdge { .. }
+            | Self::LeavesWedge { turns: true, .. } => ErrorKind::Refused,
             Self::Blend { cause } => cause.kind(),
             Self::Support { cause, .. } => cause.kind(),
-            Self::Osculating { .. }
-            | Self::RoundFades { .. }
-            | Self::KnifeEdge { .. }
+            // a fading round is not built (the pin's `RoundFades` is its `Unsupported` too)
+            Self::RoundFades { .. }
             | Self::NoFoot { .. }
             | Self::RegionUnproved { .. }
             | Self::Station { .. }
@@ -483,6 +499,19 @@ impl TraceError {
             Self::BallFolds { .. } => Some(Basis::Sampled {
                 owed: Owed::BallsFold,
             }),
+            _ => None,
+        }
+    }
+
+    /// The plan row that builds what was refused, where it is one (as
+    /// [`crate::InsertError::row`]); `None` for a refusal of the input and for a route no row
+    /// names yet.
+    #[must_use]
+    pub const fn row(&self) -> Option<&'static str> {
+        match self {
+            Self::AtSeam { .. } => Some("BL45f"),
+            Self::RollOn { .. } => Some("BL47b"),
+            Self::CreaseOnClosed { gap, zone, .. } if *gap > *zone => Some("PF2115"),
             _ => None,
         }
     }
@@ -857,7 +886,8 @@ impl PlanError {
         }
     }
 
-    /// A stable name.
+    /// A stable name: a trace cause's own ([`TraceError::name`]) for [`PlanError::Read`] and
+    /// [`PlanError::Trace`], so the refusal names what stopped the trace.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
@@ -867,11 +897,20 @@ impl PlanError {
             Self::NoVertex { .. } => "plan_no_vertex",
             Self::NoBend { .. } => "plan_no_bend",
             Self::IntoThePart { .. } => "plan_into_the_part",
-            Self::Read { .. } => "plan_read",
-            Self::Trace { .. } => "plan_trace",
+            Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.name(),
             Self::Exhausted(_) => "plan_exhausted",
             Self::Stopped => "plan_stopped",
             Self::Foot(_) => "plan_foot",
+        }
+    }
+
+    /// The plan row that builds what was refused, where it is one: a trace cause's own
+    /// ([`TraceError::row`]) for [`PlanError::Read`] and [`PlanError::Trace`].
+    #[must_use]
+    pub const fn row(&self) -> Option<&'static str> {
+        match self {
+            Self::Read { cause, .. } | Self::Trace { cause, .. } => cause.row(),
+            _ => None,
         }
     }
 }

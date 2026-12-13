@@ -1053,6 +1053,7 @@ impl InsertError {
     #[must_use]
     pub const fn row(&self) -> Option<&'static str> {
         match self {
+            Self::Plan(cause) => cause.row(),
             Self::Overflow(_) | Self::Unrolled { .. } => Some("BL16"),
             Self::Corner { kind, .. } => Some(match kind {
                 CornerKind::Join(JoinKind::Cliff) => "BL12",

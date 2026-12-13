@@ -8360,9 +8360,11 @@ impl<'a> Tracer<'a> {
         };
         let [s0, s1] = self.blend.supports();
         let [c0, c1] = span.cells();
+        // read only on the refusal path (row PF3727)
         let turned = || TraceError::LeavesWedge {
             edge: self.edge,
             t: [lo, hi],
+            turns: self.wedge_turns(span),
         };
         let (Some(n0), Some(n1)) = (s0.surface().normal_over(c0), s1.surface().normal_over(c1))
         else {
@@ -8381,6 +8383,42 @@ impl<'a> Tracer<'a> {
         } else {
             Err(turned())
         }
+    }
+
+    /// Whether `(n_1 x n_2) . T` of [`Self::in_wedge`] is proved of one sign at one end of
+    /// `span` and of the other at the other: the edge's wedge turns over between them (its
+    /// convexity changes), so no chamfer of held setbacks follows it and
+    /// [`TraceError::LeavesWedge`] refuses the input (row `PF3727`), not an enclosure too
+    /// wide to settle the sign. Each end's normals are enclosed over the stored rail's end
+    /// point padded by its certified deviation ([`RailSpan::deviation`]), a box that holds
+    /// the exact foot there, and `T` is the spine's derivative at the end, read from the
+    /// span's side.
+    fn wedge_turns(&self, span: &RailSpan) -> bool {
+        let [s0, s1] = self.blend.supports();
+        let t = span.t();
+        let controls = span.controls();
+        let [du0, dv0, du1, dv1] = span.deviation();
+        let pad = [Vec2::new(du0, dv0), Vec2::new(du1, dv1)];
+        let sign_at = |end: usize, at: f64, from: f64| -> Option<bool> {
+            let cell = |rail: usize| -> Option<Extent2d> {
+                let p = *controls.get(rail)?.get(end)?;
+                Extent2d::from_point(p)?.expanded_vec(*pad.get(rail)?)
+            };
+            let n0 = s0.surface().normal_over(cell(0)?)?;
+            let n1 = s1.surface().normal_over(cell(1)?)?;
+            let side = if at <= from {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            let tan = self.blend.spine().jet_over::<1>(Ivl::new(at, at), side).d[0];
+            wedge_sign(n0, n1, tan)
+        };
+        let [a, b] = t;
+        matches!(
+            (sign_at(0, a, b), sign_at(3, b, a)),
+            (Some(x), Some(y)) if x != y
+        )
     }
 
     /// Where rail `j` first leaves its face in the span `cur..knot` (along `dir`): the
@@ -8742,8 +8780,20 @@ impl<'a> Tracer<'a> {
 /// supports' normals at the feet and the spine's tangent keep the section's wedge turned
 /// one way (`Tracer::in_wedge`).
 fn wedge_kept(n0: Vec3<Ivl>, n1: Vec3<Ivl>, tan: Vec3<Ivl>) -> bool {
+    wedge_sign(n0, n1, tan).is_some()
+}
+
+/// The sign of `(n0 x n1) . tan` where the enclosure proves one (`true` above zero), `None`
+/// where it holds zero.
+fn wedge_sign(n0: Vec3<Ivl>, n1: Vec3<Ivl>, tan: Vec3<Ivl>) -> Option<bool> {
     let d = n0.cross(n1).dot(tan);
-    d.lo > 0.0 || d.hi < 0.0
+    if d.lo > 0.0 {
+        Some(true)
+    } else if d.hi < 0.0 {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// `at` moved by whole periods of `domain` to the turn nearest `to`; a direction without a

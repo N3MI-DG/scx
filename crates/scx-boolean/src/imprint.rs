@@ -128,6 +128,11 @@ pub(crate) struct Imprint {
     /// [`Owed::ScxRetry`] and that edge's pieces: recorded once each, on the whole draft
     /// where none of them is left.
     pub(crate) pairs: Vec<(Owed, Vec<EdgeId>)>,
+    /// For each face pair of [`FaceFace::decided`] (the march's sampled arm took its general
+    /// intersection, PF3302), the draft edges to record [`Basis::Decided`] owing
+    /// [`Owed::MarchCert`] on, the nearest first as [`Imprint::pairs`]': the mark is kept even
+    /// where the pair built no section (the faces read as not crossing).
+    pub(crate) decided: Vec<(Basis, Vec<EdgeId>)>,
     /// The edges of each merged face the build wrote only after its first splice walk was
     /// refused (`build::splice`'s chain: seams kept, the run-on, slits), to record owing
     /// [`Owed::ScxRetry`] (PF1251), one edge per face as a pair's.
@@ -178,6 +183,9 @@ impl Imprint {
         for (owed, edges) in &self.pairs {
             record_pair(&mut self.draft, *owed, edges);
         }
+        for (basis, edges) in &self.decided {
+            record_decided(&mut self.draft, *basis, edges);
+        }
         for edges in &self.spliced_late {
             record_pair(&mut self.draft, Owed::ScxRetry, edges);
         }
@@ -223,6 +231,43 @@ fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId]) {
     };
     if let Some(e) = draft.edge_mut(id) {
         e.accuracy = Some(owing(Basis::Sampled { owed }, e.accuracy.as_deref()));
+    }
+}
+
+/// Records a decision's `basis` (the march's sampled arm, `Basis::Decided` owing
+/// `Owed::MarchCert`, PF3302) for a face pair among `edges` (the pair's, nearest first), unless
+/// one of them records that decision already (a section traced from the pair). As
+/// [`record_pair`] and `Brep::owe` place a note: on the first of `edges` that owes nothing, else
+/// the draft's first edge that owes nothing, so a debt already recorded keeps its name and the
+/// decision sits beside it (PF3627 D); only where every edge owes one does the decision join
+/// over the first of `edges` (or of the draft), as a decision is never dropped.
+fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId]) {
+    let of = |id: EdgeId| {
+        let e = draft.edge(id)?;
+        let r = e.accuracy().map(|r| r.basis);
+        Some((id, r.and_then(|b| b.owes()), r.and_then(|b| b.decided())))
+    };
+    let near: Vec<_> = edges.iter().copied().filter_map(of).collect();
+    if near
+        .iter()
+        .any(|&(_, _, d)| d.is_some() && d == basis.decided())
+    {
+        return;
+    }
+    let all = || draft.edges().filter_map(|e| of(e.id()));
+    let free = |o: &(EdgeId, Option<Owed>, Option<Owed>)| o.1.is_none();
+    let Some((id, _, _)) = near
+        .iter()
+        .copied()
+        .find(free)
+        .or_else(|| all().find(free))
+        .or_else(|| near.first().copied())
+        .or_else(|| all().next())
+    else {
+        return;
+    };
+    if let Some(e) = draft.edge_mut(id) {
+        e.accuracy = Some(owing(basis, e.accuracy.as_deref()));
     }
 }
 
@@ -286,6 +331,11 @@ pub(crate) fn imprint(
         let pieces = b.edges.get(k).into_iter().flatten().map(|p| p.edge);
         (Owed::ScxRetry, pieces.collect())
     }));
+    let decided = ff
+        .decided
+        .iter()
+        .map(|&(faces, basis)| (basis, b.near_pair(ff, faces)))
+        .collect();
     let mut cuts = b.cuts;
     cuts.sort_unstable();
     cuts.dedup();
@@ -342,6 +392,7 @@ pub(crate) fn imprint(
         runs,
         retried,
         pairs,
+        decided,
         spliced_late: Vec::new(),
         proofs: b.proofs,
         opened: ff.opened.clone(),
@@ -998,7 +1049,17 @@ impl Build<'_> {
                 let Some(pc) = pc else { continue };
                 // A Sampled curve's record is on its edge alone (its deviation covers both
                 // pcurve images, BO40a).
-                let stated = s.stated.filter(|_| s.sampled.is_none());
+                // A curve the march's sampled arm took (PF3302) records its pcurves' readings on
+                // the decision's basis, as its edge: the trace a later check proves or refutes
+                // (scx-check's gaps), not a search here that would prove it now.
+                let decided = s
+                    .sampled
+                    .as_deref()
+                    .map(|r| r.basis)
+                    .filter(|b| b.decided().is_some());
+                let stated = s
+                    .stated
+                    .filter(|_| s.sampled.is_none() || decided.is_some());
                 let bound = stated
                     .map(|st| {
                         // The pcurve's image on the net, plus the net's gap from the face's
@@ -1013,6 +1074,11 @@ impl Build<'_> {
                             .map_or(0.0, Length::mm);
                         // A NaN side stays NaN (refused), never dropped by `max` (PF1570).
                         let worst = if on.is_nan() { on } else { on.max(chart) };
+                        if let Some(basis) = decided {
+                            let acc =
+                                Accuracy::new(Length::from_mm(worst)).ok_or_else(unbounded)?;
+                            return Ok(Arc::new(Recorded { acc, basis }));
+                        }
                         stated_record(Cert {
                             claim: Claim::PcurveOnSurface,
                             bound: Length::from_mm(worst),

@@ -90,7 +90,7 @@ use std::marker::PhantomData;
 
 use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Decision, DecisionSite, Owed, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
@@ -98,7 +98,8 @@ use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
-use crate::error::{SingularKind, SsiError};
+use crate::error::{Refusal, SingularKind, SsiError};
+use march::Rule;
 use pieces::{CellStore, Keep, SideId, turned};
 use touch_end::{TouchEnd, touch_end};
 pub use touch_end::{ball_box, height_hessian, height_hessian_over, tangency};
@@ -163,6 +164,7 @@ pub fn intersect(
         false,
         false,
         None,
+        Rule::CERTIFIED,
         budget,
         stop,
     )
@@ -204,6 +206,7 @@ pub fn intersect_kept<'s>(
         false,
         false,
         Some(&mut kept.store),
+        Rule::CERTIFIED,
         budget,
         stop,
     )
@@ -268,6 +271,7 @@ pub fn intersect_within(
         false,
         true,
         None,
+        Rule::CERTIFIED,
         budget,
         stop,
     )
@@ -330,6 +334,7 @@ pub fn intersect_sampled(
         true,
         false,
         None,
+        Rule::CERTIFIED,
         budget,
         stop,
     )
@@ -375,6 +380,7 @@ pub fn intersect_read(
         sampled,
         false,
         None,
+        Rule::CERTIFIED,
         budget,
         stop,
     )
@@ -419,10 +425,90 @@ pub fn intersect_crossing(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
+    crossing_by(
+        [a, b],
+        [ae, be],
+        acc,
+        gaps,
+        crossings,
+        (res, within),
+        sampled,
+        Rule::CERTIFIED,
+        budget,
+        stop,
+    )
+}
+
+/// [`intersect_crossing`] under the caller's `proofs`: the one fork of the decision site
+/// [`DecisionSite::MarchCert`] (row PF3302, research 105 §8.1). Under [`Proofs::Sample`] the
+/// march takes each span by the pin's span test instead of its proof (the march's `Rule`; the
+/// pin's marcher proves no span, `SurfaceIntersector::trace_curve`), and the answer comes back
+/// marked: a caller records `Basis::Decided` owing [`Owed::MarchCert`] on what it builds from
+/// it, the face pair included where nothing is left of it. Under [`Proofs::Prove`] and
+/// [`Proofs::Defer`] (a decision runs as under Prove there) it is [`intersect_crossing`]'s
+/// answer, unmarked, bit for bit.
+///
+/// # Errors
+///
+/// As [`intersect_crossing`], the sampled arm's marked as its ([`Refusal::sampled`]).
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_crossing_under(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    gaps: [Length; 2],
+    crossings: &[RimCrossing],
+    res: Resolution,
+    within: Length,
+    sampled: bool,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Decision<(Traced, Option<Owed>)>, Refusal> {
+    let ask = |rule: Rule, budget: &mut Budget| {
+        crossing_by(
+            [a, b],
+            [ae, be],
+            acc,
+            gaps,
+            crossings,
+            (res, within),
+            sampled,
+            rule,
+            budget,
+            stop,
+        )
+        .map_err(Refusal::from)
+    };
+    proofs.fork_decision(
+        DecisionSite::MarchCert,
+        budget,
+        (),
+        |budget, ()| ask(Rule::CERTIFIED, budget),
+        |budget, lic, ()| sampled::march_spans(lic, |rule| ask(rule, budget)),
+    )
+}
+
+/// [`intersect_crossing`] with the march's `rule`.
+#[allow(clippy::too_many_arguments)]
+fn crossing_by(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    acc: [Accuracy; 2],
+    gaps: [Length; 2],
+    crossings: &[RimCrossing],
+    (res, within): (Resolution, Length),
+    sampled: bool,
+    rule: Rule,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Traced, Option<Owed>), SsiError> {
     let gaps = gaps.map(Length::mm);
     let gaps = gaps.iter().any(|g| *g != 0.0).then_some(gaps);
     moved(
-        a, ae, b, be, acc, gaps, crossings, res, within, sampled, false, None, budget, stop,
+        a, ae, b, be, acc, gaps, crossings, res, within, sampled, false, None, rule, budget, stop,
     )
 }
 
@@ -440,6 +526,7 @@ fn moved(
     sampled: bool,
     refuses_loose: bool,
     store: Option<&mut CellStore>,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, Option<Owed>), SsiError> {
@@ -480,7 +567,7 @@ fn moved(
         }
         let keep = keep.take();
         match intersect_here(
-            a, ae, b, be, acc, gaps, crossings, res, within, keep, budget, stop,
+            a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
         ) {
             Ok(t) => Ok((t, None)),
             Err(e @ (SsiError::Budget(_) | SsiError::Stopped)) => Err(e),
@@ -547,6 +634,7 @@ fn intersect_here(
     res: Resolution,
     within: Length,
     keep: Keep<'_>,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -575,19 +663,19 @@ fn intersect_here(
         Some(true) => match closed()? {
             Some(t) => Ok(t),
             None => traced_here(
-                a, ae, b, be, acc, gaps, crossings, res, within, keep, budget, stop,
+                a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
             ),
         },
         Some(false) => {
             match traced_here(
-                a, ae, b, be, acc, gaps, crossings, res, within, keep, budget, stop,
+                a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
             ) {
                 Err(e) if !matches!(e, SsiError::Stopped) => closed()?.ok_or(e),
                 other => other,
             }
         }
         None => traced_here(
-            a, ae, b, be, acc, gaps, crossings, res, within, keep, budget, stop,
+            a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
         ),
     }
 }
@@ -605,6 +693,7 @@ fn traced_here(
     res: Resolution,
     within: Length,
     mut keep: Keep<'_>,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -653,13 +742,13 @@ fn traced_here(
         stop,
     )?;
     let found = survey.candidates();
-    match field::trace(
+    match field::trace_by(
         found,
         [a, b],
         [ae, be],
-        found.floor(),
-        within.mm(),
+        (found.floor(), within.mm()),
         &crossings,
+        rule,
         budget,
         stop,
     ) {
@@ -719,6 +808,7 @@ fn traced_here(
                             &back,
                             Some(within),
                             gaps,
+                            rule,
                             budget,
                             stop,
                         )
@@ -735,6 +825,7 @@ fn traced_here(
                     &ends,
                     Some(within),
                     gaps,
+                    rule,
                     budget,
                     stop,
                 )
@@ -753,6 +844,7 @@ fn traced_here(
         &[],
         Some(within),
         gaps,
+        rule,
         budget,
         stop,
     )
@@ -813,6 +905,7 @@ fn marched(
     touch: &[TouchEnd],
     aim: Option<Length>,
     gaps: Option<[f64; 2]>,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -822,7 +915,9 @@ fn marched(
     if let Some(t) = shared::shared_rims([a, b], [ae, be], tol, swap, budget, stop)? {
         return Ok(t);
     }
-    surveyed(a, ae, b, be, survey, swap, touch, aim, gaps, budget, stop)
+    surveyed(
+        a, ae, b, be, survey, swap, touch, aim, gaps, rule, budget, stop,
+    )
 }
 
 /// The survey's pairs settled, and the curves through its seeds and nodes marched.
@@ -836,6 +931,7 @@ fn surveyed(
     touch: &[TouchEnd],
     aim: Option<Length>,
     gaps: Option<[f64; 2]>,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -848,6 +944,7 @@ fn surveyed(
         touch,
         aim,
         gaps,
+        rule,
         budget,
         stop,
     )
@@ -867,6 +964,7 @@ fn settled(
     touch: &[TouchEnd],
     aim: Option<Length>,
     gaps: Option<[f64; 2]>,
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Traced, bool), SsiError> {
@@ -1041,6 +1139,7 @@ fn settled(
             aim,
             gaps,
             swap,
+            rule,
             budget,
             stop,
         )
