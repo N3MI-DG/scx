@@ -688,3 +688,59 @@ fn a_crossing_after_an_ask_left_out_names_the_callers_ask() {
         "{e:?}"
     );
 }
+
+/// A setback at a join of its chain (row PF3149): the 60 × 40 × 20 box's top back edge split
+/// at x = 20, both pieces rounded 5 as one chain. At the split vertex the round runs on into
+/// itself, a plain join with no corner to set back: a setback of 8 along the first piece there
+/// is named and the chain built as without it (before: built so and not named; the pin
+/// refuses the blend, `CornerRefused`). The same setback naming no vertex is asked at both
+/// of the piece's ends, where the round only ends (x = 0) and at the join: named at each and
+/// left out. Same volume as the plain chain, Full clean.
+#[test]
+fn a_setback_at_a_join_of_its_chain_is_named() {
+    let (b, [e1, e2], [start, mid, _]) = box_60_split();
+    let asks = [round_ask(vec![e1, e2], 5.0)];
+    let plain = with_cx(|cx| scx_blend::blend(&b, &asks, cx)).unwrap();
+    assert!(not_honoured(&plain).is_empty());
+    let w = vol(&plain.done.body);
+    let key = |(_, why): &(Entity, NotHonoured)| match why {
+        NotHonoured::SetbackAtRoundEnd { vertex } | NotHonoured::SetbackAtJoin { vertex } => {
+            Some(*vertex)
+        }
+        _ => None,
+    };
+    for (vertex, mut want) in [
+        (
+            Some(mid),
+            vec![(Entity::Edge(e1), NotHonoured::SetbackAtJoin { vertex: mid })],
+        ),
+        (
+            None,
+            vec![
+                (
+                    Entity::Edge(e1),
+                    NotHonoured::SetbackAtRoundEnd { vertex: start },
+                ),
+                (Entity::Edge(e1), NotHonoured::SetbackAtJoin { vertex: mid }),
+            ],
+        ),
+    ] {
+        let opts = BlendOptions {
+            setbacks: vec![SetBack {
+                edge: e1,
+                vertex,
+                distance: mm(8.0),
+            }],
+            ..BlendOptions::default()
+        };
+        let out = with_cx(|cx| scx_blend::blend_with(&b, &asks, &opts, cx))
+            .unwrap_or_else(|e| panic!("at {vertex:?}: {e:?}"));
+        let mut named = not_honoured(&out);
+        named.sort_by_key(key);
+        want.sort_by_key(key);
+        assert_eq!(named, want, "at {vertex:?}");
+        let v = vol(&out.done.body);
+        assert!((v - w).abs() <= 1e-9 * w, "at {vertex:?}: {v} vs {w}");
+        full_clean(&out.done.body, "join");
+    }
+}

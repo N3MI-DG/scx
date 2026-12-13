@@ -142,3 +142,100 @@ fn a_rail_end_on_its_wall_s_edge_is_on_the_wall() {
     );
     assert!(vol(&out) < vol(&one));
 }
+
+/// A setback at a bridged tight corner (row PF3149): the kite of
+/// [`a_rail_end_on_its_wall_s_edge_is_on_the_wall`], its two top edges and the upright's arc
+/// rounded 2 as one chain, with a setback of 1 asked along a top edge at its vertex on the
+/// arc. The bridge is one closed-form patch with no corner to set back: the setback is named
+/// and the bridge built as without it (before: the same body, not named; the pin refuses the
+/// blend, `CornerRefused`).
+#[test]
+fn a_setback_at_a_bridged_tight_corner_is_named() {
+    use scx_blend::{BlendOptions, SetBack, blend_with};
+    use scx_brep::Entity;
+    use scx_brep::op::{NotHonoured, WarningKind};
+    let doc = Document::default();
+    let (l, h) = (40.0_f64, 10.0_f64);
+    let t = 22.5_f64.to_radians();
+    let (ct, st) = (scx_num::fmath::cos(t), scx_num::fmath::sin(t));
+    let pts = [
+        [0.0, 0.0],
+        [l * ct, -l * st],
+        [l / ct, 0.0],
+        [l * ct, l * st],
+    ];
+    let segs = (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+        })
+        .collect();
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = Span::new(Length::from_mm(0.0), Length::from_mm(h));
+    let kite = made::extrude(&region, &Frame::WORLD, span, &doc)
+        .unwrap()
+        .body;
+    let upright = edge_at(&kite, Point3::new(0.0, 0.0, 0.5 * h));
+    let one = with_cx(|cx| blend(&kite, &[ask(vec![upright], 0.5)], cx))
+        .unwrap()
+        .done
+        .body;
+    let arc = one
+        .edges()
+        .find(|e| match e.shape() {
+            EdgeShape::Curve {
+                curve: curve @ Curve::Circle(_),
+                interval,
+            } => (curve.point(interval.mid()).z - h).abs() < 1e-9,
+            _ => false,
+        })
+        .unwrap();
+    let top = edge_at(&one, Point3::new(0.5 * l * ct, -0.5 * l * st, h));
+    let ends = one.edge(top).unwrap().ends();
+    let v = *ends
+        .iter()
+        .find(|v| arc.ends().contains(v))
+        .expect("the top edge meets the arc");
+    let asks = [ask(
+        vec![
+            top,
+            arc.id(),
+            edge_at(&one, Point3::new(0.5 * l * ct, 0.5 * l * st, h)),
+        ],
+        2.0,
+    )];
+    let plain = with_cx(|cx| blend(&one, &asks, cx)).unwrap().done.body;
+    let opts = BlendOptions {
+        setbacks: vec![SetBack {
+            edge: top,
+            vertex: Some(v),
+            distance: Length::from_mm(1.0),
+        }],
+        ..BlendOptions::default()
+    };
+    let out = with_cx(|cx| blend_with(&one, &asks, &opts, cx)).unwrap();
+    let named: Vec<_> = out
+        .done
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::PickNotHonoured { why } => Some((w.entity, why)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [(
+            Entity::Edge(top),
+            NotHonoured::SetbackAtBridge { vertex: v }
+        )]
+    );
+    let (a, b) = (vol(&out.done.body), vol(&plain));
+    assert!((a - b).abs() <= 1e-9 * b, "{a} vs {b}");
+    with_cx(|cx| {
+        let r = scx_check::check(&out.done.body, cx, Scope::Full).unwrap();
+        assert_eq!(r.class, Class::Solid);
+        assert!(r.list.is_empty(), "{:?}", r.list);
+    });
+}

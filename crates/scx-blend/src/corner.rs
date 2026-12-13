@@ -543,6 +543,12 @@ impl BlendOptions {
 
 /// The turn `corner` is asked (its edges' rules, row `PF1268`, else the blend's) and, unless
 /// that is the mitre, whether the swept turn builds it.
+///
+/// Under [`TurnChoice::Auto`] a turn with a setback asked at its vertex, along a round or its
+/// sharp edge, is not swept: the setback is honoured, the turn going where the mitre's does
+/// with that setback, the setback fill (row `PF3149`, 07 §12 rule 4; decided here from the
+/// options, before anything is built). An asked swept turn stays swept and its setback is
+/// named (`NotHonoured::SetbackAtSweptTurn`, `crate::blend_with`).
 fn asked_turn(
     body: &Brep,
     plan: &Plan,
@@ -552,11 +558,23 @@ fn asked_turn(
 ) -> (TurnChoice, Option<Result<(), SweptRefusal>>) {
     // MitreFirst is made Mitre or Auto before a pass (`crate::blend_with`); read alone it is
     // the mitre
+    let v = corner.vertex();
     let turn = opts
-        .turn_at(corner.blended(), corner.vertex())
+        .turn_at(corner.blended(), v)
         .mitre_first_as(TurnChoice::Mitre);
-    let swept = (turn != TurnChoice::Mitre)
-        .then(|| swept::classify(body, plan, asks, corner, turn == TurnChoice::Auto));
+    let set_back = || {
+        corner
+            .blended()
+            .iter()
+            .chain(corner.others())
+            .any(|&e| opts.asked(e, v).is_some())
+    };
+    let swept = match turn {
+        TurnChoice::Mitre => false,
+        TurnChoice::Auto => !set_back(),
+        _ => true,
+    };
+    let swept = swept.then(|| swept::classify(body, plan, asks, corner, turn == TurnChoice::Auto));
     (turn, swept)
 }
 

@@ -104266,3 +104266,100 @@ Routing: `insert.rs` branches on `kind() == Unsupported` in `others_then_trimmed
 Tests: `tests/error_kinds.rs` checks every cause's kind, the plan/insert name and row pass-through, the rows, and that the plan's own names are unchanged. `law_turn` now expects `trace_size`. Gap: no geometric case hits `LeavesWedge { turns: true }` (test-gaps line).
 
 Census (re-blessed `fillets`, `fillets_bt`, `fillets_pin_tests`, `blend_replay`, `rig`): 64 rows changed. Each one changes only its name (`plan_trace trace_x` or `plan_read trace_x` to `trace_x`, and rig's `plan_trace` to the trace cause). No outcome, bucket or pin column moved: 0 built->refused, 0 refused->built. No corpus row reaches the three reclassified causes. Retries: none. Slow-downs: `wedge_turns` runs only on the `LeavesWedge` refusal path (two normal enclosures and one spine jet), and no corpus case reaches it. Sampled: none. Pin-shape: none.
+
+## PF3727 as built (12-13, blend-kinds-1): scx-blend trace causes, kind by the input-or-route rule
+
+SolidCraft asked that refusals of the input read as `Refused` and only routes scx has not built
+read as `Unsupported`. Rule audited: **Refused** = the input cannot be built as asked (a correct,
+lasting answer; the user changes the input). **Unsupported** = scx lacks the route or the proof
+(the pin or another kernel would build it; a row should name it).
+
+Changes (scx-blend only; Display texts unchanged):
+
+| `TraceError` | old | new | why |
+|---|---|---|---|
+| `Osculating` | Unsupported | Refused | a cusp whose faces agree to second order has no sector to blend, like `Smooth` (already Refused); the pin's `sector_sides` refuses both (`EdgeFacesTangent`, InvalidInput) |
+| `KnifeEdge` | Unsupported | Refused | a wedge with no angle or non-finite or negative setbacks gives no first station; in a cusp only a radius round and an equal chamfer are defined (the pin's `other_sizes_stay_refused`) |
+| `LeavesWedge { turns: true }` (new field) | Unsupported | Refused | `(n1 x n2) . T` proved one sign at one end of the span and the other sign at the other end: the wedge turns over (convexity flips), so no held-setback chamfer follows it. Read only on the refusal path (`Tracer::wedge_turns`). The ends' normals are enclosed over the rail end padded by `RailSpan::deviation` |
+| `LeavesWedge { turns: false }` | Unsupported | Unsupported | the enclosure is too wide to settle the sign: a proof gap |
+
+Kept `Unsupported` after the audit, though the row named some as plainly geometric:
+- `RoundFades`: the pin's own `TraceFailure::RoundFades` is `Unsupported` ("not built yet"), and other kernels build a round that fades to a point.
+- `TangentEnd`: the pin runs the blend out where the faces turn tangent; that run-out is not built.
+- `AtSeam` (row BL45f), `RollOn` (BL47b), `CreaseOnClosed` (PF2115 past the zone): pieces not built.
+- `Folds`: a fold of the stations' planes is about parametrising by sections square to the spine (the centre-spine route takes over where it can); a ball's real fold is `BallFolds`, which is already Refused.
+- `Grazing`, `NoCrossing`, `Undecided`, `Procedural`, `JoinUncrossed`, `NoFoot`, `RegionUnproved`, `Station`, `Rail`, `Stalled`, `WedgeUnbounded`: these are certification or march gaps, not proofs that the input is wrong.
+- Everything else was already `Refused`.
+
+Names and rows: `PlanError::name()` gives the trace cause's own name for `Read` and `Trace` (`trace_*`; `plan_read` and `plan_trace` are gone), and `InsertError::Plan` passes it through. New `TraceError::row()` (AtSeam BL45f, RollOn BL47b, CreaseOnClosed past the zone PF2115, else None), `PlanError::row()` passes it through, and `InsertError::row()` takes it for `Plan`. The difftest labels in `t_fillets` and `t_blend_replay` no longer repeat the cause name. Count files were re-blessed for names only.
+
+Routing: `insert.rs` branches on `kind() == Unsupported` in `others_then_trimmed`, `flattened` and the end-face/setback wrapper. A reclassified cause in those passes now propagates instead of falling back. The re-blessed difftests are the check on this; see the census below.
+
+Tests: `tests/error_kinds.rs` checks every cause's kind, the plan/insert name and row pass-through, the rows, and that the plan's own names are unchanged. `law_turn` now expects `trace_size`. Gap: no geometric case hits `LeavesWedge { turns: true }` (test-gaps line).
+
+Census (re-blessed `fillets`, `fillets_bt`, `fillets_pin_tests`, `blend_replay`, `rig`): 64 rows changed. Each one changes only its name (`plan_trace trace_x` or `plan_read trace_x` to `trace_x`, and rig's `plan_trace` to the trace cause). No outcome, bucket or pin column moved: 0 built->refused, 0 refused->built. No corpus row reaches the three reclassified causes. Retries: none. Slow-downs: `wedge_turns` runs only on the `LeavesWedge` refusal path (two normal enclosures and one spine jet), and no corpus case reaches it. Sampled: none. Pin-shape: none.
+
+## PF3149 setback warnings slice 1 as built (12-13, area-setback-warn-1)
+
+Follow-up of pick-warn-2 under Brett's 12-12 pick-warnings ruling (07 §12 rule 4): the setback reads still
+dropped in silence. New `scx_brep::op::NotHonoured` causes: `SetbackAtJoin { vertex }`,
+`SetbackAtBridge { vertex }`, `SetbackAtSweptTurn { vertex }`. Decided up front in `blend_with`'s
+`unhonoured_setbacks` from the plan of the asks on the body (the one pick-warn-2 added), not a retry.
+
+- Join and bridge (scx-blend `insert.rs` `unhonoured_setbacks`): at a corner the plan makes a `Join` or a
+  `Bridge`, `corner::classify` with the setback asked gives a closed form (`Built`) that reads no setback
+  (`Join(Unequal)` goes to the setback fill and reads it, so it is not named). The setback is named and left out
+  as at a round's end (PF3126). The pin refuses each (`CornerRefused`: `blend.rs` `corners` sets a setback only
+  on an N x N convex corner or a Setback event): docs/12 `setback-at-closed-form-corner-refused`.
+- Swept turn: an asked swept turn (`TurnChoice::Swept`, or an edge's rule) keeps its torus and names a setback
+  along either round or along its sharp edge (`SetbackAtSweptTurn`). Under the default `Auto` a turn with a
+  setback asked at its vertex is no longer swept (`corner::asked_turn`): it goes to the setback fill, the route
+  the asked mitre takes with a setback (PF933), so the setback is honoured. Before, Auto swept it and dropped
+  the setback in silence. `MitreFirst`'s Auto run (RD77) reads the same, so its retry no longer drops a setback
+  either.
+- No vertex (the brief's second case): a setback naming no vertex on an asked edge is now named at each end
+  whose corner does not read it (round end, join, bridge, swept turn) and left out only where neither end reads
+  it; before only round ends were named, so a setback between a join and a round end was dropped unnamed.
+- Not covered (no case found, left as they were): meetings of three or more rounds whose route is a closed
+  form that may not read a setback (`support_ball`, `ThreeTwo`, `RailsCross`, `Mixed`'s two passes). Not
+  converted without a case; follow-up row asked.
+
+Cases moved: four, all were built with the setback dropped and no warning. The three below are now named.
+The swept turn under Auto is now honoured.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| boss base turn, setback 2, `Swept` | built, no warning | built, `SetbackAtSweptTurn` | `CornerRefused` |
+| same, `Auto` (default) | built swept, setback dropped | built by the setback fill (22 faces), honoured | `CornerRefused` |
+| chain past an upright's round, setback 3 at the join | built, no warning | built, `SetbackAtJoin` | `CornerRefused` |
+| kite bridge, setback 1 at the arc's end | built, no warning | built, `SetbackAtBridge` | `CornerRefused` |
+
+Costs are instructions:u, op minus load, best of 3, one core. scx uses the optimised test profile with debug
+assertions off. Noise is about 1M.
+
+| case | main | branch | pin (refuses) | pin, no setback |
+|---|---|---|---|---|
+| swept | 14.30M | 13.79M | 10.37M | 365.94M |
+| swept, no setback | 15.01M | 15.07M | - | 365.94M |
+| auto | 16.14M | 42.41M (setback fill built) | 19.29M | 372.27M |
+| auto, no setback | 15.57M | 15.23M | - | 372.27M |
+| join | 55.32M | 52.10M | 7.63M | 449.47M |
+| join, no setback | 51.46M | 48.71M | - | 449.47M |
+| bridge | 257.40M | 248.69M | 9.95M | 573.74M |
+| bridge, no setback | 152.49M | 147.83M | - | 573.74M |
+
+The one rise, auto at 2.6x, comes from building the asked setback, which main skipped. The added classify of
+each join, bridge or turn a setback is asked at stays within noise on these cases.
+
+Tests:
+- `sc::b5::setback::a_setback_at_a_join_of_its_chain_is_named`: the join is named, both with the vertex given
+  and with none given (end and join).
+- `swept_turn::a_setback_at_a_swept_turn_is_named_and_honoured_by_auto`: under `Swept`, named with the volume
+  unchanged; under `Auto`, honoured, and Auto minus Mitre gives the closed form.
+- `tight_on_wall_edge::a_setback_at_a_bridged_tight_corner_is_named`.
+
+No test was removed. The difftest fillets and blend-replay progress files are unchanged.
+
+retries: none. slow-downs: one `corner::classify` per join, bridge or turn a setback is asked at (`// perf:`
+in `unhonoured_setbacks`), within noise above. sampled: none. pin-shape: none. solidcore bugs:
+`setback-at-closed-form-corner-refused`.

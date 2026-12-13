@@ -1923,9 +1923,17 @@ fn one_pick_each(asks: &[BlendAsk]) -> Option<OnePickEach> {
 ///   A setback naming no vertex is asked at both ends: one warning for each end where the
 ///   round only ends, and the setback left out only where the round only ends at both (the
 ///   other end's corner reads it as before).
+/// - A setback along a blended edge at a join of its chain ([`NotHonoured::SetbackAtJoin`]),
+///   at a bridged tight corner ([`NotHonoured::SetbackAtBridge`]) or at a turn asked swept
+///   ([`NotHonoured::SetbackAtSweptTurn`]), where [`classify`] builds the corner as a closed
+///   form that reads no setback (row `PF3149`; the pin refuses each, `CornerRefused`). Named
+///   per end as at a round's end, a setback naming no vertex left out only where neither end
+///   reads it. Under [`TurnChoice::Auto`] a turn with a setback asked is not swept: the
+///   setback fill honours it (`corner::asked_turn`).
 /// - A setback along an edge no ask blends ([`NotHonoured::SetbackOnEdgeNotBlended`], row
 ///   `PF3127`), unless it is the sharp edge of a planned turn at the vertex it names (either
-///   end where it names none), which the turn's fill reads (row `PF933`).
+///   end where it names none), which the turn's fill reads (row `PF933`); at a turn asked
+///   swept it is named [`NotHonoured::SetbackAtSweptTurn`].
 ///
 /// The plan is read only where some setback's vertex is an end of its edge (or it names
 /// none).
@@ -2016,39 +2024,73 @@ fn unhonoured_setbacks(
         let Some(plan) = plan.as_ref() else {
             return (Vec::new(), false);
         };
+        // why the corner at `v` does not read a setback asked there along `edge`, if it does
+        // not: where the round only ends (row `PF3126`); at a join, a bridge or a turn asked
+        // swept, each a closed form with no corner to set back (row `PF3149`), as `classify`
+        // routes the corner with the setback asked. A corner it refuses is left to the blend,
+        // which refuses it the same way.
+        let unread = |v: VertexId, edge: EdgeId| -> Option<NotHonoured> {
+            let c = plan.corner(v)?;
+            if let CornerKind::End(_) = c.kind() {
+                return c
+                    .blended()
+                    .iter()
+                    .any(|e| asked_as(e) == edge)
+                    .then_some(NotHonoured::SetbackAtRoundEnd { vertex: v });
+            }
+            // only a join, a bridge and a turn are read here (row `PF3149`'s cases); a meeting
+            // of rounds is left to its routes, which set it back where one is asked
+            if !matches!(
+                c.kind(),
+                CornerKind::Join(_) | CornerKind::Bridge | CornerKind::Turn
+            ) {
+                return None;
+            }
+            // perf: one `classify` of each join, bridge or turn a setback is asked at (row
+            // `PF3149`); the blend classifies it again on its own plan
+            // the setback fill (`ViaSetback`) reads it; any other route is left as it was
+            match (c.kind(), classify(plan_body, plan, plan_asks, c, opts)) {
+                (CornerKind::Join(_), CornerRoute::Built(_)) => {
+                    Some(NotHonoured::SetbackAtJoin { vertex: v })
+                }
+                (CornerKind::Bridge, CornerRoute::Built(_)) => {
+                    Some(NotHonoured::SetbackAtBridge { vertex: v })
+                }
+                (_, CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept))) => {
+                    Some(NotHonoured::SetbackAtSweptTurn { vertex: v })
+                }
+                _ => None,
+            }
+        };
         if blended(s.edge) {
-            let round_ends = |v: &VertexId| {
-                plan.corner(*v).is_some_and(|c| {
-                    matches!(c.kind(), CornerKind::End(_))
-                        && c.blended().iter().any(|e| asked_as(e) == s.edge)
-                })
-            };
             let at: Vec<VertexId> = match s.vertex {
                 Some(v) => vec![v],
                 None if ends[0] == ends[1] => vec![ends[0]],
                 None => ends.to_vec(),
             };
-            let whys: Vec<NotHonoured> = at
-                .iter()
-                .filter(|v| round_ends(v))
-                .map(|&vertex| NotHonoured::SetbackAtRoundEnd { vertex })
-                .collect();
+            let whys: Vec<NotHonoured> = at.iter().filter_map(|&v| unread(v, s.edge)).collect();
             let none_read = whys.len() == at.len();
             (whys, none_read)
         } else {
-            let read = |v: &VertexId| {
+            // the sharp edge of a planned turn at the vertex the setback names (either end
+            // where it names none), read by the turn's fill (row `PF933`) unless the turn is
+            // asked swept
+            let turn_at = |v: &VertexId| {
                 plan.corner(*v)
                     .is_some_and(|c| c.kind() == CornerKind::Turn && c.others().contains(&s.edge))
             };
-            let read = match s.vertex {
-                Some(v) => read(&v),
-                None => ends.iter().any(read),
+            let at: Vec<VertexId> = match s.vertex {
+                Some(v) => vec![v],
+                None => ends.to_vec(),
             };
-            if read {
-                (Vec::new(), false)
-            } else {
+            let turns: Vec<VertexId> = at.iter().copied().filter(turn_at).collect();
+            let swept: Vec<NotHonoured> = turns.iter().filter_map(|&v| unread(v, s.edge)).collect();
+            if turns.is_empty() {
                 let why = NotHonoured::SetbackOnEdgeNotBlended { vertex: s.vertex };
                 (vec![why], true)
+            } else {
+                let none_read = swept.len() == turns.len();
+                (swept, none_read)
             }
         }
     };
