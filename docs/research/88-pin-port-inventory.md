@@ -100012,3 +100012,38 @@ SolidCraft's step_in cases of a block whose B-spline lid is split by a long spli
   are un-ignored. None removed.
 - retries: none added (the existing fall-back to one whole search where two pieces' ends differ
   is unchanged). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3096 + PF3097 fix round (12-12, area-step-4096-2): periodic overlap, probes, corners only past the cap
+
+The review of area-step-4096-1 (step-review-1) found three things; all fixed here.
+
+- **Periodic overlap (cross.rs).** `one_surface_overlap` took the two faces' uv boxes as they
+  were, so on a closed NURBS wall a face over the seam (its box past the base window) missed
+  the face it overlaps one period over, and the overlap went unreported. The boxes are now
+  intersected at each whole-period lift of `b`'s box that can reach `a`'s (`on_b` moved back
+  by the lift). Faces that only meet at the seam stay clean.
+- **Probes as tests** (`crates/scx-step/tests/sc_b19/one_surface.rs`, new): two lid faces
+  sharing only their split edge are clean (same surface, an equal copy, and the copy's sense
+  flipped); overlapping past the allowance gives `FacesCross`, under it `ShellsTouch`; a
+  u-reversed copy is not one surface (`SsiRefused`); a closed wall's faces overlapping across
+  the seam cross (both orders), meeting at the seam only gives no finding but the wall's own
+  creases (`SurfaceFlaw`).
+- **Cost of the uncapped pieces (fit_pcurve.rs).** One piece a kink made the past-cap fits of
+  traced sections (thousands of Hermite joints, which turn about 5e-4 each) join 12,000 to
+  38,000 control points: the net-pole plane test 140G -> 236G, the ball on a roll's face
+  224G -> 269G, the ball on a plane or a cone 31G -> 54G. A kink is now a corner where the
+  first derivative jumps by more than the aim over the shorter knot span either side (the
+  rational edge's Mobius weights change the speed 1.7x at every joint: all 1,700 corners;
+  the net-pole plane's past-cap fits: 1 to 3 corners in 4,000 to 12,800 kinks). Every kink
+  is still cut where the pieces fit under the cap; past it, corners only. Decided from the
+  curve before any fit, so no retry. Rejected: counting multiplicity (traced joints are full
+  multiplicity), a tangent-turn test (they really turn), fixed-size runs of kinks (the
+  rational edge's runs hit the cap again and refused), and the whole search first with
+  pieces on `Cap` (a retry, and about 800G on the rational edge).
+- **Costs** (instructions:u, test profile, one pinned core, main a99dade027 -> branch): net-pole
+  plane 140.2G -> 149.1G; ball on or near a roll's face 223.9G -> 230.4G; ball on a plane or a
+  cone 31.2-32.0G -> 33.7-34.7G; the rational edge refused at about 800G -> 55.0G built. Pin:
+  the ball on a plane or a cone 2.5G (release; solidcore has no pcurve fitter, SMLib trims);
+  the others have no pin twin. The slow-downs are the corner sort (two one-sided jets a kink)
+  and pieces between corners where main ran one search; `// perf:` at the site.
+- **Tests.** Six added in `one_surface.rs`; none removed.
