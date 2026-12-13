@@ -46,6 +46,7 @@ mod query;
 pub mod record;
 pub mod seam;
 mod since;
+mod slit;
 mod table;
 mod tables;
 mod touched;

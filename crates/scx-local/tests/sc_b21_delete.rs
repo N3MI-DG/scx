@@ -474,7 +474,6 @@ fn a_flat_on_a_boss_deleted_gives_the_round_boss() {
 /// flatted shaft's side split at z = 20, then the flat deleted: the shaft, `pi 10^2 40`, its
 /// side still in two pieces, four faces.
 #[test]
-#[ignore = "PF3200: a split shaft's flat is Unsupported, NeighbourCount 6"]
 fn a_split_on_a_shaft_stays_through_deleting_its_flat() {
     let flatted = flatted_shaft(8.0, 13.0);
     let round = |b: &Brep| {
@@ -499,6 +498,105 @@ fn a_split_on_a_shaft_stays_through_deleting_its_flat() {
     let back = healed("split shaft", &split, &flat, 4000.0 * PI);
     assert_eq!(back.faces().len(), 4);
     assert_eq!(round(&back).len(), 2);
+}
+
+/// PF3200's stack of three: the flatted shaft's side split at z = 13 and z = 26, the flat at
+/// x = 8 deleted, and the flat past the axis at x = -3 likewise: the shaft, `pi 10^2 40`, its
+/// side still in three pieces, five faces.
+#[test]
+fn two_splits_on_a_shaft_stay_through_deleting_its_flat() {
+    let round = |b: &Brep| {
+        faces_where(b, |s| match s {
+            Surface::Cylinder(c) => (c.radius().mm() - 10.0).abs() < 1e-9,
+            _ => false,
+        })
+    };
+    let level = |z: f64| {
+        Surface::Plane(Plane::new(frame(
+            [0.0, 0.0, z],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        )))
+    };
+    let (l13, l26) = (level(13.0), level(26.0));
+    for x in [8.0, -3.0] {
+        let what = format!("twice split shaft, flat at {x}");
+        let flatted = flatted_shaft(x, 13.0);
+        let side = round(&flatted);
+        assert_eq!(side.len(), 1, "{what}: {side:?}");
+        let tools = [Tool::Surface(&l13), Tool::Surface(&l26)];
+        let split = with_cx(|cx| split_faces(&flatted, &side, &tools, cx))
+            .unwrap()
+            .body;
+        assert_eq!(round(&split).len(), 3, "{what}");
+        let flat = on_plane(&split, [1.0, 0.0, 0.0], x);
+        assert_eq!(flat.len(), 1, "{what}: {flat:?}");
+        let back = healed(&what, &split, &flat, 4000.0 * PI);
+        assert_eq!(back.faces().len(), 5, "{what}");
+        assert_eq!(round(&back).len(), 3, "{what}");
+    }
+}
+
+/// A flatted shaft's side split by `tool`, its flat at `x` named (PF3200's reading round a
+/// split that is no level cut).
+fn split_flat(x: f64, tool: &Surface) -> (Brep, Vec<FaceId>) {
+    let flatted = flatted_shaft(x, 13.0);
+    let side = faces_where(&flatted, |s| matches!(s, Surface::Cylinder(_)));
+    let split = with_cx(|cx| split_faces(&flatted, &side, &[Tool::Surface(tool)], cx))
+        .unwrap()
+        .body;
+    let flat = on_plane(&split, [1.0, 0.0, 0.0], x);
+    assert_eq!(flat.len(), 1, "flat at {x}: {flat:?}");
+    (split, flat)
+}
+
+/// A stack that does not fuse is the neighbour count's refusal, as before the stack closure:
+/// a tilted plane through the shaft at x = -3 cuts the flat's wall in an ellipse the stack's
+/// spokes do not meet, and a cylinder across the shaft cuts it in a curve (a degree-two
+/// NURBS spoke, whose reach along it is unknown): each is `Unsupported`, never a
+/// `GapDoesNotClose` refusal nor a `NurbsInversion` defect.
+#[test]
+fn a_split_that_does_not_fuse_is_unsupported_not_refused_or_defect() {
+    let tilted = Surface::Plane(Plane::new(frame(
+        [0.0, 0.0, 20.0],
+        [0.3, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+    )));
+    let across = Surface::Cylinder(
+        scx_surface::Cylinder::new(
+            frame([0.0, 0.0, 20.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            mm(15.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let (split, flat) = split_flat(-3.0, &tilted);
+    let e = refused("tilted plane, flat at -3", &split, &flat);
+    assert!(
+        matches!(e, LocalError::Unsupported(_)),
+        "tilted plane: {e:?}"
+    );
+    for x in [8.0, -3.0] {
+        let (split, flat) = split_flat(x, &across);
+        let e = refused(&format!("y cylinder, flat at {x}"), &split, &flat);
+        assert!(
+            matches!(e, LocalError::Unsupported(_)),
+            "y cylinder, flat at {x}: {e:?}"
+        );
+    }
+}
+
+/// The guard: a tilted plane through the shaft with the flat at x = 8 still builds, the
+/// shaft's volume, `pi 10^2 40`.
+#[test]
+fn a_tilted_split_on_a_shaft_stays_through_deleting_its_flat() {
+    let tilted = Surface::Plane(Plane::new(frame(
+        [0.0, 0.0, 20.0],
+        [0.3, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+    )));
+    let (split, flat) = split_flat(8.0, &tilted);
+    healed("tilted plane, flat at 8", &split, &flat, 4000.0 * PI);
 }
 
 /// `x (100 - x^2)^(1/2)`'s and the circle segment's antiderivative over the shaft's section:
@@ -752,5 +850,52 @@ fn a_pocket_floor_on_a_shaft_is_refused_not_its_strip_dropped() {
             ),
             "{what}: {e:?}"
         );
+    }
+}
+
+/// A stack with a NURBS face is the neighbour count's, as before the stack closure (its faces
+/// fuse with themselves only on analytic surfaces, as a four-run wrap does): the split shaft
+/// with one piece of its side given as that piece's exact NURBS image, the flat at x = 8 or
+/// x = -3 deleted, is `Unsupported` (`NeighbourCount`), as main left it, never a pcurve
+/// defect from a fuse on the NURBS piece, and the route on reads no surface the stack
+/// continued.
+#[test]
+fn a_stack_with_a_nurbs_piece_is_the_neighbour_counts() {
+    let level = |z: f64| {
+        Surface::Plane(Plane::new(frame(
+            [0.0, 0.0, z],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        )))
+    };
+    for x in [8.0, -3.0] {
+        for levels in [vec![20.0], vec![13.0, 26.0]] {
+            let flatted = flatted_shaft(x, 13.0);
+            let side = faces_where(&flatted, |s| matches!(s, Surface::Cylinder(_)));
+            let cuts: Vec<Surface> = levels.iter().map(|z| level(*z)).collect();
+            let tools: Vec<Tool> = cuts.iter().map(Tool::Surface).collect();
+            let split = with_cx(|cx| split_faces(&flatted, &side, &tools, cx))
+                .unwrap()
+                .body;
+            let mut pieces = faces_where(&split, |s| matches!(s, Surface::Cylinder(_)));
+            pieces.sort();
+            assert_eq!(pieces.len(), levels.len() + 1, "flat at {x}, {levels:?}");
+            for &piece in &pieces {
+                let what = format!("flat at {x}, split at {levels:?}, {piece:?} NURBS");
+                let b = common::with_nurbs_image(&split, piece);
+                let flat = on_plane(&b, [1.0, 0.0, 0.0], x);
+                assert_eq!(flat.len(), 1, "{what}: {flat:?}");
+                let e = refused(&what, &b, &flat);
+                assert!(
+                    matches!(
+                        e,
+                        LocalError::Unsupported(scx_local::LocalCause::Delete(
+                            scx_local::DeleteUnsupported::NeighbourCount { .. }
+                        ))
+                    ),
+                    "{what}: {e:?}"
+                );
+            }
+        }
     }
 }

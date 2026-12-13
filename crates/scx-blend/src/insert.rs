@@ -2005,7 +2005,14 @@ fn unhonoured_setbacks(
     let plan = if planned {
         let mut budget = cx.budget();
         let tolerance = cx.doc.resolution().approx();
-        let plan = crate::plan::plan(plan_body, plan_asks, tolerance, &mut budget, cx.stop);
+        let plan = crate::plan::plan_under(
+            plan_body,
+            plan_asks,
+            tolerance,
+            &mut budget,
+            cx.stop,
+            cx.settings.proofs,
+        );
         cx.scratch.note_charged(budget.used());
         match plan {
             Ok(plan) => Some(plan),
@@ -4165,43 +4172,44 @@ pub(crate) fn runs_on_across_seams(
 fn faces_fit(
     body: &Brep,
     asks: &[BlendAsk],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
     scope: FitScope,
 ) -> Result<Option<InsertError>, InsertError> {
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
-    let mut least = LeastFit::default();
-    let mut offer = |e: EdgeId, fit: Option<(f64, f64, FitSite)>| {
-        if let (Some((fit, own, site)), Some(edge)) = (fit, body.edge(e)) {
-            least.offer(e, own, fit, crate::chain::accuracy(body, edge), site);
-        }
-    };
-    // under `OffKept`, the edges that do not roll over, sized only where none does (sizing
-    // them while one rolls is wasted: the rolled edges alone are named)
-    let mut unrolled = Vec::new();
-    let mut any_rolled = false;
+    // every edge's sizing read first, then the searches (sizing reads no search's answer):
+    // the balls' surfaces decide the route of their feet up front (row PF3745)
+    let mut sized = Vec::new();
     for ask in asks {
         for &e in &ask.edges {
-            let Some(sizing) = edge_sizing(body, e, ask, tolerance, scope, &mut budget, cx.stop)?
-            else {
-                continue;
-            };
-            if matches!(scope, FitScope::OffKept) && sizing.rolled.is_none() {
-                if !any_rolled {
-                    unrolled.push((e, sizing));
-                }
-                continue;
+            if let Some(sizing) = edge_sizing(body, e, ask, tolerance, scope, &mut budget, cx.stop)?
+            {
+                sized.push((e, sizing));
             }
-            any_rolled |= sizing.rolled.is_some();
-            offer(e, sizing.fit(body, e, &mut budget, cx.stop)?);
         }
     }
-    if !any_rolled {
-        for (e, sizing) in &unrolled {
-            offer(*e, sizing.fit(body, *e, &mut budget, cx.stop)?);
+    // under `OffKept`, the edges that do not roll over, sized only where none does (sizing
+    // them while one rolls is wasted: the rolled edges alone are named)
+    let any_rolled = sized.iter().any(|(_, s)| s.rolled.is_some());
+    let searched: Vec<&(EdgeId, EdgeSizing<'_>)> = sized
+        .iter()
+        .filter(|(_, s)| !matches!(scope, FitScope::OffKept) || s.rolled.is_some() || !any_rolled)
+        .collect();
+    let surfaces: Vec<&Surface> = searched.iter().flat_map(|(_, s)| s.ball.surfaces).collect();
+    let zone = body.resolution().zone().mm();
+    // the balls' feet through decision site FitFoot (row PF3745)
+    crate::fit::fit_feet(cx, &surfaces, zone, |feet, cx| {
+        let mut least = LeastFit::default();
+        for (e, sizing) in &searched {
+            if let (Some((fit, own, site)), Some(edge)) = (
+                sizing.fit(feet, body, *e, &mut budget, cx.stop)?,
+                body.edge(*e),
+            ) {
+                least.offer(*e, own, fit, crate::chain::accuracy(body, edge), site);
+            }
         }
-    }
-    Ok(least.refusal())
+        Ok(least.refusal())
+    })
 }
 
 /// The pin's `refuse_rolled_ends_unbuilt` (T-4583): rounds of several whose rail rolls over a
@@ -4306,7 +4314,7 @@ fn reaching_fit(
     asks: &[BlendAsk],
     face: FaceId,
     edge: EdgeId,
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     let Some(ask) = asks.iter().find(|a| a.edges.contains(&edge)) else {
         return Ok(None);
@@ -4328,9 +4336,11 @@ fn reaching_fit(
     if !crate::fit::wholly_off_face(body, &ball, rail, own, accuracy, &mut budget, cx.stop)? {
         return Ok(None);
     }
-    let Some((fit, site)) =
-        crate::fit::largest_reaching_face(body, edge, &ball, rail, own, &mut budget, cx.stop)?
-    else {
+    // the balls' feet through decision site FitFoot (row PF3745)
+    let reaching = crate::fit::fit_feet(cx, &ball.surfaces, ball.zone, |feet, cx| {
+        crate::fit::largest_reaching_face(feet, body, edge, &ball, rail, own, &mut budget, cx.stop)
+    })?;
+    let Some((fit, site)) = reaching else {
         return Ok(None);
     };
     // a size the round is still wholly off the face at is no fit (beyond the pin, which names
@@ -4383,7 +4393,7 @@ fn corners_fit(
     body: &Brep,
     asks: &[BlendAsk],
     corners: &[VertexId],
-    cx: &Cx<'_>,
+    cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     use crate::fit::{Round, corner_leaves_face};
     let mut budget = cx.budget();
@@ -4407,30 +4417,37 @@ fn corners_fit(
             rounds.push((Round { edge: e, ball }, ends, r.mm(), accuracy));
         }
     }
-    let mut least = LeastFit::default();
-    for (a, ends_a, own, accuracy) in &rounds {
-        let mut bound: Option<(f64, FitSite)> = None;
-        for (b, ends_b, ..) in &rounds {
-            if a.edge == b.edge {
-                continue;
-            }
-            for &corner in ends_a
-                .iter()
-                .filter(|v| ends_b.contains(v) && corners.contains(v))
-            {
-                let found = corner_leaves_face(body, a, b, corner, *own, &mut budget, cx.stop)?;
-                if let Some((limit, site)) = found
-                    && bound.is_none_or(|(l, _)| limit < l)
+    // the balls' feet through decision site FitFoot (row PF3745), the surfaces read
+    // before the fit
+    let surfaces: Vec<&Surface> = rounds.iter().flat_map(|(r, ..)| r.ball.surfaces).collect();
+    let zone = body.resolution().zone().mm();
+    crate::fit::fit_feet(cx, &surfaces, zone, |feet, cx| {
+        let mut least = LeastFit::default();
+        for (a, ends_a, own, accuracy) in &rounds {
+            let mut bound: Option<(f64, FitSite)> = None;
+            for (b, ends_b, ..) in &rounds {
+                if a.edge == b.edge {
+                    continue;
+                }
+                for &corner in ends_a
+                    .iter()
+                    .filter(|v| ends_b.contains(v) && corners.contains(v))
                 {
-                    bound = Some((limit, site));
+                    let found =
+                        corner_leaves_face(feet, body, a, b, corner, *own, &mut budget, cx.stop)?;
+                    if let Some((limit, site)) = found
+                        && bound.is_none_or(|(l, _)| limit < l)
+                    {
+                        bound = Some((limit, site));
+                    }
                 }
             }
+            if let Some((limit, site)) = bound {
+                least.offer(a.edge, *own, limit, *accuracy, site);
+            }
         }
-        if let Some((limit, site)) = bound {
-            least.offer(a.edge, *own, limit, *accuracy, site);
-        }
-    }
-    Ok(least.refusal())
+        Ok(least.refusal())
+    })
 }
 
 /// Whether `refused`'s fit on the face a round is off ([`FitScope::OnFace`]) is the largest
@@ -4467,7 +4484,14 @@ fn folds_past_fit(
     }
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
-    match crate::plan::plan(body, &past, tolerance, &mut budget, cx.stop) {
+    match crate::plan::plan_under(
+        body,
+        &past,
+        tolerance,
+        &mut budget,
+        cx.stop,
+        cx.settings.proofs,
+    ) {
         Ok(p) => Ok(p.rolled_over().iter().all(|s| s.edge != edge)),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
@@ -4543,7 +4567,7 @@ fn edge_fit(
     stop: &Stop,
 ) -> Result<Option<(f64, f64, FitSite)>, InsertError> {
     match edge_sizing(body, e, ask, tolerance, scope, budget, stop)? {
-        Some(sizing) => sizing.fit(body, e, budget, stop),
+        Some(sizing) => sizing.fit(crate::fit::Feet::Proved, body, e, budget, stop),
         None => Ok(None),
     }
 }
@@ -4568,12 +4592,14 @@ impl EdgeSizing<'_> {
     /// size, both in the ask's scale, and where the bound is; `None` where there is no bound.
     fn fit(
         &self,
+        feet: crate::fit::Feet<'_, '_>,
         body: &Brep,
         e: EdgeId,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<(f64, f64, FitSite)>, InsertError> {
         Ok(crate::fit::largest_size_on_its_faces(
+            feet,
             body,
             e,
             &self.ball,
@@ -5424,13 +5450,14 @@ fn unroomed(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<crate::crease_trim::Creased>, InsertError> {
-    let past = match crate::plan::plan_past(body, asks, tolerance, budget, cx.stop) {
-        Ok(p) => p,
-        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
-            return Err(InsertError::Plan(e));
-        }
-        Err(_) => return Ok(None),
-    };
+    let past =
+        match crate::plan::plan_past(body, asks, tolerance, budget, cx.stop, cx.settings.proofs) {
+            Ok(p) => p,
+            Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+                return Err(InsertError::Plan(e));
+            }
+            Err(_) => return Ok(None),
+        };
     crate::crease_trim::crease_trim(body, &past, kept, budget, cx)
 }
 
@@ -5447,6 +5474,7 @@ fn across_seams(
     tolerance: Length,
     budget: &mut Budget,
     stop: &Stop,
+    proofs: Proofs,
 ) -> Result<Plan, InsertError> {
     let unsettled = |p: &Plan| {
         p.overflows()
@@ -5463,7 +5491,8 @@ fn across_seams(
     if !unsettled(&plan) && !off(&plan) {
         return Ok(plan);
     }
-    let again = crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop);
+    let again =
+        crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop, proofs);
     match again {
         Ok(p) if !p.on_neighbours() && !unsettled(&p) && unsettled(&plan) => Ok(p),
         Ok(p) if p.on_neighbours() && p.overflows().is_empty() && off(&plan) => Ok(p),
@@ -5737,9 +5766,25 @@ fn blend_metered(
         return Err(InsertError::OtherDocument);
     }
     let tolerance = cx.doc.resolution().approx();
-    let plan = crate::plan::plan_after(body, asks, earlier, tolerance, budget, cx.stop)
-        .map_err(InsertError::Plan)?;
-    let plan = across_seams(body, asks, plan, tolerance, budget, cx.stop)?;
+    let plan = crate::plan::plan_after(
+        body,
+        asks,
+        earlier,
+        tolerance,
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+    )
+    .map_err(InsertError::Plan)?;
+    let plan = across_seams(
+        body,
+        asks,
+        plan,
+        tolerance,
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+    )?;
     let plan = swept_short(body, plan, asks, opts, budget)?;
     if plan.retried().is_some() {
         // a read of the plan took a refusal as the pin takes it (RD14, RD15)
@@ -6787,8 +6832,16 @@ fn passes(
         // perf: the decision reads the leave's rounds and end cuts once more, and a plan that
         // runs out is made twice (PF1204)
         let ran_out = if runs_out_first(body, plan, asks, routes, opts, budget, cx)? {
-            let plan = crate::plan::plan_run_out(body, asks, tolerance, plan, budget, cx.stop)
-                .map_err(InsertError::Plan)?;
+            let plan = crate::plan::plan_run_out(
+                body,
+                asks,
+                tolerance,
+                plan,
+                budget,
+                cx.stop,
+                cx.settings.proofs,
+            )
+            .map_err(InsertError::Plan)?;
             let routes = route(body, &plan, asks, opts);
             (!routes
                 .iter()
@@ -6934,7 +6987,8 @@ fn passes(
         }
         let mut part = part;
         let mut p =
-            crate::plan::plan(&at, &part, tolerance, budget, cx.stop).map_err(InsertError::Plan)?;
+            crate::plan::plan_under(&at, &part, tolerance, budget, cx.stop, cx.settings.proofs)
+                .map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
         let found = wraps(body, &p, &part);
         if !found.is_empty() {
@@ -6961,7 +7015,7 @@ fn passes(
                 }
                 bridged.push((arc, asked));
             }
-            p = crate::plan::plan(&at, &part, tolerance, budget, cx.stop)
+            p = crate::plan::plan_under(&at, &part, tolerance, budget, cx.stop, cx.settings.proofs)
                 .map_err(InsertError::Plan)?;
         }
         // row PF2005: a 3x2 corner of the asked plan whose two rounds this split puts in

@@ -252,6 +252,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`seam-split-blend-face`](#seam-split-blend-face): a blend running on across a closed support's seam is split into two faces there, though its surface runs on smoothly.
 
 - [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
+- [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
 
 **Suspected**
 
@@ -2308,6 +2309,17 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - solidcore (ba1011fe0d): `WallFolds.largest` is documented as the largest wall that works, and 7.3 reports 7.18439830925018; every wall tried from 7.184 down to 0.5 is refused too (not supported yet: an offset surface's normal is its base's only where it does not fold).
 - scx: `OffsetError::WallTooThin.room` is "the wall at or past which the offset folds or collapses, an upper bound on any wall that builds" (a fold's is the pin's search, sampled `Owed::FoldWall`), and a wall under it whose continuation is undefined is `OffsetError::ContinuationUndefined` naming the face and the wall. No search below the room (the coordinator's option b) unless asked for.
 - Evidence: scx-offset `folding_form_wall.rs`.
+- Seen: pin ba1011fe0d.
+
+### `repeated-pick-refused`
+
+**Differs on purpose (row `PF3201`, docs/07 section 12 rule 5, PF3132): a face listed twice in a fillet removal is refused by the pin's fillet removal; scx takes it as one pick.**
+
+- Input: the pin's `fillet_removal_check.rs` `incomplete_and_repeated_selections_leave_the_rounded_block_intact`, step `repeated`: a 20 x 12 x 8 block, its uprights rounded r3 and its top rim r1, the eight rim rounds asked with the first listed again.
+- Truth: the same eight rounds asked once each, the block with its four upright rounds, `8 (204 + 9 pi)`, area `728 + 66 pi` (the same replay's `removes_the_eight_top_rim_rounds_and_keeps_all_four_upright_rounds`).
+- solidcore (ba1011fe0d): its fillet removal refuses the repeated selection and leaves the block intact, as its test asserts. Its delete-face route (SolidCraft's `kernel-solidcore` `delete_face.rs`, `a_pick_that_heals_on_its_own_grows_nothing`) takes `[r1, r0, r1]` as two picks.
+- scx: `delete_faces` (and `remove_round_junction`, `remove_crossing_pair`) take a face listed twice as one pick and build the truth (`t_defeature_replay`, `match-truth`); `DeleteRefusal::RepeatedFace` is gone.
+- Evidence: research 88, "delete-heal-1 slice 1 as built".
 - Seen: pin ba1011fe0d.
 
 ## Suspected

@@ -61,6 +61,7 @@ mod corner;
 mod crease_closings;
 mod crease_curved_end;
 mod crease_pieces;
+mod crease_strip_fit;
 mod creased_arm;
 mod creased_island;
 mod creased_side_edges;

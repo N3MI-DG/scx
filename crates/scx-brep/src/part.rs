@@ -296,11 +296,13 @@ impl Brep {
         let mut d = self.edit();
         // Faces with kept material on a side stay; the rest go.
         let mut space_sides: Vec<(FaceId, FaceSide, RegionId)> = Vec::new();
+        let mut gone: BTreeSet<FaceId> = BTreeSet::new();
         for (f, rec) in self.tables().faces.iter() {
             let sides = rec.sides.map(new_region);
             let material = |n: Option<RegionId>| n.is_some_and(|n| kept.contains(&n));
             if !sides.iter().any(|&n| material(n)) {
                 d.remove_face(f);
+                gone.insert(f);
                 continue;
             }
             for (side, n) in [FaceSide::Front, FaceSide::Back].into_iter().zip(sides) {
@@ -394,6 +396,7 @@ impl Brep {
                 d.remove_region(r);
             }
         }
+        let closed = self.close_parted_slits(&mut d, &gone);
         // Edges and vertices nothing left uses.
         let mut used_edges: BTreeSet<EdgeId> = BTreeSet::new();
         let mut used_vertices: BTreeSet<VertexId> = BTreeSet::new();
@@ -408,6 +411,9 @@ impl Brep {
                 used_edges.extend(rec.loops.iter().flat_map(|l| &l.uses).map(|u| u.edge));
             }
         }
+        for e in &closed {
+            used_edges.remove(e);
+        }
         for (e, g) in self.tables().edges.iter() {
             if used_edges.contains(&e) {
                 used_vertices.extend(g.ends);
@@ -421,6 +427,73 @@ impl Brep {
             }
         }
         d.finish(doc).map_err(PartError::Unfinished)
+    }
+}
+
+impl Brep {
+    /// Takes out of the kept faces the slits that only a removed lump's faces parted (row
+    /// `PF3770`). Where two lumps touch along a line (an edge of four fins, PF3404), a face of
+    /// one that runs on across the line uses the edge twice, out and back on one pcurve, and
+    /// the other lump's fins part the two uses. With that lump removed the edge bounds
+    /// nothing: the face lies on both sides of it, a slit no valid solid holds, and the part
+    /// itself has no edge there (a cylinder lying along a slab, parted from it, is a
+    /// cylinder). So an edge whose every fin left is one kept face's, used twice in opposite
+    /// senses with pcurves naming one place of the surface (under half its wrap apart along
+    /// both directions, not a seam's period), and which had a fin on a removed face, goes:
+    /// its uses are taken out where the run between them runs out and back (a spur, or
+    /// nothing), as [`Draft::take_out_slits`] takes them (`crate::slit`). A slit across a
+    /// face's loop from one side to another is left as it is (which run is outer is not read
+    /// from the uses, and the check names it). Returns the edges taken out; they and their
+    /// ends then go with the other unused entities.
+    fn close_parted_slits(&self, d: &mut Draft, gone: &BTreeSet<FaceId>) -> BTreeSet<EdgeId> {
+        let mut closed = BTreeSet::new();
+        // Only edges a removed face used can have been parted: walk those faces alone. Such
+        // an edge has a removed fin and two kept ones, so an edge of two fins is never one.
+        let three = |e: EdgeId| {
+            self.tables()
+                .adjacency
+                .get(e)
+                .is_some_and(|a| a.fins.len() >= 3)
+        };
+        let mut parted: BTreeSet<EdgeId> = BTreeSet::new();
+        for &f in gone {
+            if let Some(rec) = self.tables().faces.get(f) {
+                let uses = rec.loops.iter().flat_map(|l| &l.uses);
+                parted.extend(uses.map(|u| u.edge).filter(|&e| three(e)));
+            }
+        }
+        let mut by_face: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
+        for e in parted {
+            let Some(adj) = self.tables().adjacency.get(e) else {
+                continue;
+            };
+            let mut left = adj
+                .fins
+                .iter()
+                .map(|x| x.face)
+                .filter(|x| !gone.contains(x));
+            if let (Some(a), Some(b), None) = (left.next(), left.next(), left.next())
+                && a == b
+                && crate::slit::slit_in(self.tables(), a, e)
+            {
+                by_face.entry(a).or_default().insert(e);
+            }
+        }
+        for (f, slits) in by_face {
+            let Some(rec) = self.tables().faces.get(f) else {
+                continue;
+            };
+            // Every slit of the face comes out whole, or none does: an edge no out-and-back
+            // run parts must not go while the face still uses it.
+            let Some(loops) = crate::slit::without(&rec.loops, &slits) else {
+                continue;
+            };
+            if let Some(face) = d.face_mut(f) {
+                face.loops = loops;
+                closed.extend(slits);
+            }
+        }
+        closed
     }
 }
 
