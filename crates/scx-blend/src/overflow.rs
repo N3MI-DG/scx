@@ -933,7 +933,7 @@ pub fn plan_overflow(
             Overflow::Leaves { chain, run, leave }
                 if past_nxn(body, plan, asks, chain, run, &leave) => {}
             // an end's overflow is found after the faces are solved, never in a plan
-            Overflow::Leaves { .. } | Overflow::End { .. } => {
+            Overflow::Leaves { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => {
                 return Err(refuse(RollWhy::Partway));
             }
             Overflow::Off { chain, edge, face } => {

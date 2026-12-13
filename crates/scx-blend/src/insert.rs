@@ -3058,6 +3058,70 @@ fn carried(ask: &BlendAsk, before: &Changes, at: &Brep) -> Vec<BlendAsk> {
     out
 }
 
+/// Row `PF3120`: the rails' meetings ([`crate::touch::meetings`]), searched before the insert
+/// writes anything, for a plan the crease trim could take whole: two chains or more, every one
+/// a convex round of constant radius ([`crate::Size::Radius`], a circle section) along lines
+/// and circles ([`crate::crease::crease_shaped`]), every corner built here. Where two of its
+/// rounds' rails cross on a support they share, short of free ends of both edges (the
+/// crossings past free ends of both are noted, as the insert notes them, for the pin's turns,
+/// [`crossing_in_turns`]), the meetings answer [`TouchError::Cross`] and the caller hands the
+/// plan to the crease trim ([`Overflow::Crosses`]): each round's band covers what the other
+/// keeps between the crossings, and the body less both rounds' regions is the joint request
+/// (the intersection of the two single rounds, ruling `PF2689`, the selection-intent rule).
+/// The pin refuses such pairs (`NoRoom`, its `refuse_overlapping_bands`). Where the trim does
+/// not build (a Boolean it needs unsupported, as for two hole rims' tori), the insert goes on
+/// and refuses the crossing (`BandsCross`) as before the row: a route decided from the rails
+/// before any face is written, whose refusal falls back to the one the plan had. `None` for any other plan: the insert searches the meetings
+/// itself ([`Insert::touch_knots`]), as before.
+///
+/// The supports are read from `body`: no face is written before the meetings, in the insert
+/// or here. The search's errors are returned inside, for the insert to answer as before.
+#[allow(clippy::too_many_arguments)]
+fn crossing_meetings(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    routes: &[(VertexId, CornerRoute)],
+    all: &[Vec<BlendFace>],
+    reach: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Option<Result<crate::touch::Met, TouchError>> {
+    let round = |a: &BlendAsk| {
+        matches!(a.size, crate::Size::Radius(_)) && a.section == scx_surface::blend::Section::Circle
+    };
+    if plan.chains().len() < 2
+        || !plan
+            .chains()
+            .iter()
+            .all(|c| c.bend() == Bend::Convex && asks.get(c.ask()).is_some_and(round))
+        || !routes
+            .iter()
+            .all(|(_, r)| matches!(r, CornerRoute::Built(_)))
+        || !crate::crease::crease_shaped(body, plan, cx.doc.resolution().approx().mm())
+    {
+        return None;
+    }
+    let edge = |(chain, face): (usize, usize)| {
+        all.get(chain)
+            .and_then(|got| got.get(face))
+            .map(BlendFace::edge)
+    };
+    let blended: Vec<EdgeId> = all.iter().flatten().map(BlendFace::edge).collect();
+    let past_ends = |x: &crate::touch::Cross| match x.faces.map(edge) {
+        [Some(a), Some(b)] => {
+            a != b
+                && past_free_end(body, a, &blended, x.point, reach)
+                && past_free_end(body, b, &blended, x.point, reach)
+        }
+        _ => false,
+    };
+    let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
+    Some(crate::touch::meetings(
+        all, surface, past_ends, reach, budget, cx.stop,
+    ))
+}
+
 /// Whether `p`'s foot on `edge` of `body` is an end of the edge that no other edge of
 /// `blended` meets, within `tol`: `p` lies past a free end of the edge (the pin's band check,
 /// `fillet_executive::session` `past_free_end`, #22798). The foot is past an end where it
@@ -4977,7 +5041,7 @@ fn runs_out_first(
             !crate::overflow::past_cap(body, plan, chain, run, &leave)
                 && !crate::overflow::past_nxn(body, plan, asks, chain, run, &leave)
         }
-        Overflow::Off { .. } | Overflow::End { .. } => true,
+        Overflow::Off { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => true,
         Overflow::Unsettled { .. } => false,
     });
     let Some(&Overflow::Leaves { chain, run, leave }) = first else {
@@ -7919,6 +7983,28 @@ fn once_routed(
     {
         return Ok(Pass::Overflows(o));
     }
+    // two rounds whose rails cross on a support they share (row PF3120): the crease trim's,
+    // decided here from the rails before anything is written; where the trim does not build
+    // (a Boolean it needs unsupported), the insert goes on to its band refusal
+    // (`BandsCross`), as before the row. The meetings found are the insert's own, not
+    // searched twice
+    let met = crossing_meetings(body, plan, asks, routes, &all, reach, budget, cx);
+    if let Some(Err(TouchError::Cross(x))) = &met
+        && let [(chain, _), (other, _)] = x.faces
+        && chain != other
+    {
+        let o = Overflow::Crosses {
+            chain,
+            other,
+            face: x.support,
+            at: x.point,
+        };
+        match crate::crease::crease(body, plan, asks, o, budget, cx) {
+            Ok(made) => return Ok(Pass::Made(Box::new(made))),
+            Err(e @ (InsertError::Stopped | InsertError::Exhausted(_))) => return Err(e),
+            Err(_) => {}
+        }
+    }
     let crowded = crowded_ends(body, plan, routes, all.iter().flatten());
     let open = open_run_outs(body, plan, &all, reach, budget, cx.stop)?;
     let mut draft = body.edit();
@@ -7956,6 +8042,7 @@ fn once_routed(
         joined: Vec::new(),
         planar: Vec::new(),
         stepped: Vec::new(),
+        met,
         stop: cx.stop,
         limit: cx.budget().limit(),
     };
@@ -8840,6 +8927,9 @@ struct Insert<'a> {
     /// edge, now its piece outside the step face, and its piece on the step face. The round
     /// takes both.
     stepped: Vec<(EdgeId, EdgeId)>,
+    /// The rails' meetings, found before the insert where [`crossing_meetings`] reads them
+    /// (row `PF3120`); [`Insert::touch_knots`] searches them itself otherwise.
+    met: Option<Result<crate::touch::Met, TouchError>>,
     stop: &'a Stop,
     /// The work limit of the operation's settings: each inversion that is not metered by a
     /// caller's budget starts from it (PF1489).
@@ -10865,48 +10955,48 @@ impl Insert<'_> {
                     || near_free_end(body, e, &blended, p, reach)
             })
         };
-        let meetings =
-            crate::touch::meetings(all, surface, past_ends, self.reach, budget, self.stop)
-                .map_err(|e| match e {
-                    TouchError::Exhausted(x) => InsertError::Exhausted(x),
-                    TouchError::Stopped => InsertError::Stopped,
-                    TouchError::Crossings { face, cause } => {
-                        InsertError::BandCrossings { face, cause }
-                    }
-                    TouchError::Cross(x) => match x.faces.map(edge) {
-                        [Some(a), Some(b)] => InsertError::BandsCross {
-                            edges: [a, b],
-                            face: x.support,
-                            at: x.point,
-                            past_ends: Vec::new(),
-                            near_ends: if a != b && near_ends(a, b, x.point) {
-                                vec![[a, b]]
-                            } else {
-                                Vec::new()
-                            },
-                        },
-                        _ => InsertError::Full,
+        let found = match self.met.take() {
+            Some(found) => found,
+            None => crate::touch::meetings(all, surface, past_ends, self.reach, budget, self.stop),
+        };
+        let meetings = found.map_err(|e| match e {
+            TouchError::Exhausted(x) => InsertError::Exhausted(x),
+            TouchError::Stopped => InsertError::Stopped,
+            TouchError::Crossings { face, cause } => InsertError::BandCrossings { face, cause },
+            TouchError::Cross(x) => match x.faces.map(edge) {
+                [Some(a), Some(b)] => InsertError::BandsCross {
+                    edges: [a, b],
+                    face: x.support,
+                    at: x.point,
+                    past_ends: Vec::new(),
+                    near_ends: if a != b && near_ends(a, b, x.point) {
+                        vec![[a, b]]
+                    } else {
+                        Vec::new()
                     },
-                    TouchError::PastEnds(xs) => {
-                        let pairs: Vec<[EdgeId; 2]> = xs
-                            .iter()
-                            .filter_map(|x| match x.faces.map(edge) {
-                                [Some(a), Some(b)] => Some([a, b]),
-                                _ => None,
-                            })
-                            .collect();
-                        match (xs.first(), pairs.first()) {
-                            (Some(x), Some(&edges)) => InsertError::BandsCross {
-                                edges,
-                                face: x.support,
-                                at: x.point,
-                                past_ends: pairs,
-                                near_ends: Vec::new(),
-                            },
-                            _ => InsertError::Full,
-                        }
-                    }
-                })?;
+                },
+                _ => InsertError::Full,
+            },
+            TouchError::PastEnds(xs) => {
+                let pairs: Vec<[EdgeId; 2]> = xs
+                    .iter()
+                    .filter_map(|x| match x.faces.map(edge) {
+                        [Some(a), Some(b)] => Some([a, b]),
+                        _ => None,
+                    })
+                    .collect();
+                match (xs.first(), pairs.first()) {
+                    (Some(x), Some(&edges)) => InsertError::BandsCross {
+                        edges,
+                        face: x.support,
+                        at: x.point,
+                        past_ends: pairs,
+                        near_ends: Vec::new(),
+                    },
+                    _ => InsertError::Full,
+                }
+            }
+        })?;
         self.bands_clear(all, budget)?;
         // a pair that meets at no vertex has none to record what it owes: each rail's own
         // first one does

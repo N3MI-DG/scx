@@ -100786,3 +100786,84 @@ op on the stadium is 4.95G (round 1, not re-measured; the op-only scx figure the
 Census: the sweep harness (sr3/sr4/sr6) on one binary before and after the fix round: every
 row the same; the stadium full disc r3 is exact from all ten starts. sampled: none.
 pin-shape: none. solidcore bugs: none.
+
+## PF3120 as built (12-06, round-pair-1): two rounds whose rails cross go to the crease trim up front
+
+**Report.** Two rounds asked together, #18563's part (the block cut by the sphere) drilled r 0.1 at (x, 15.6), its
+`x = 30` top edge rounded r and the drill's top rim 0.05, were refused `BandsCross` erratically: r 0.9 at x = 29 refused
+where r 1 built, r 1 at x = 28.9 refused where r 1.1 built.
+
+**Cause.** The round's rail on the top face is the line `x = 30 - r`. Where it runs through the drill (r 0.95 and 1 at 29,
+r 1.1 at 28.9) it leaves its face, the plan gets `Overflow::Leaves` and the crease trim (`crease::crease`, the body less
+both rounds' regions, the two single rounds' intersection, ruling PF2689) builds the pair. Where it only crosses the
+rim's rail, or is tangent to the drill (r 0.9 at 29, rail x = 29.1; r 1 at 28.9, rail x = 29), nothing overflows, the
+insert runs, and `touch::meetings` (the pin's `refuse_overlapping_bands`) refuses the crossing: `BandsCross`.
+
+**Pin, first.** Probe on the pin's `blend` (ba1011fe0d, release): every pair is `NoRoom` in both orders at y 15.6 and 15.3;
+each round alone builds (r 0.9 at 29: 59820.819610792532; r 1 at 29: 59819.534076637210; r 1 at 28.9:
+59819.534056977798; r 1.1 at 28.9: 59818.105323552780; the rim alone 59826.190379379877). docs/12
+`crossing-bands-refused-ridge-valid` already lists this refusal (row PF3011's entry); the new cases are the same bug.
+
+**Change.** For a plan of two or more chains, every one convex, constant radius, circular, along lines and circles (or
+NURBS proved lines: `crease::crease_shaped`, shared with `met_ends`), with every corner route built, `once_routed` now
+searches the rails' meetings before the insert (`insert::crossing_meetings`, the same `touch::meetings` call and
+past-ends closure as `touch_knots`). A crossing of two chains' rails on a face they share, short of free ends of both
+edges, hands the plan to the crease trim as `Overflow::Crosses { chain, other, face, at }`. Otherwise the result is kept
+on the `Insert` (`met`) and `touch_knots` takes it, so no search is made twice. Where the trim does not build (a Boolean
+it needs unsupported: two hole rims' tori, `bands_cross.rs`), the insert goes on with the same meetings and refuses
+`BandsCross` as on main. Plans outside that shape are unchanged.
+
+**Results.** Truth: `both_rounds_volume` (the pin's #18563 closed form for the round, less the drill where the round
+has not taken it, less the rim's spandrel by Pappus, plus what both take, by polar midpoint quadrature). Full clean in
+both orders at y 15.6 and 15.3, within 1e-11 relative (about 3e-10 absolute):
+
+| case | main | branch | truth |
+|---|---|---|---|
+| r 0.9 at 29 | BandsCross | 59820.819237674747 | 59820.819237674550 |
+| r 1 at 29 | 59819.533745902016 | same | 59819.533745901674 |
+| r 1 at 28.9 | BandsCross | 59819.533683727255 | 59819.533683726993 |
+| r 1.1 at 28.9 | 59818.104989876098 | same | 59818.104989876025 |
+| r 0.85 at 29 (rails touch) | BandsCross | 59821.408765482491 | 59821.408765482440 |
+| r 1.1 at 29, rim first | BandsCross | 59818.105246362407 | 59818.105246362269 |
+
+The A∩B Boolean of the two single rounds agrees where it builds (2e-11; at r 0.85 it refuses `SsiPair Cylinder×Torus
+Unresolved`). r 1.1 at 29: rim first builds (main refused `BandsCross`, the round alone refuses `Consumed`);
+edge first, the trim refuses its end cap and the insert refuses `BandsCross` as on main: an order dependence for row
+PF3121, not asserted.
+
+The roof of #21345 (`roof_cap.rs`, four slope edges converging on a cap 4 wide) at R3 and R4, past `w L / 57` where
+the top rails cross before the cap: main refused `TooLarge` naming that size (the pin refuses `BandsOverlap`); the
+branch builds Full clean at the test's mitred closed form (561.924077 and 1003.164795 taken, to 5e-8). The mitre at
+`x = 0` is the union of the rounds' regions: past it every point is nearer the other slope, whose round takes more.
+
+**Census** (branch vs base, the count files blessed on the branch): `fillets_corpus_progress`, `pin_tests_fillets_progress`,
+`bt_fillets_progress`, `blend_replay_progress`, `rig_corpus_progress`: one line moved, `pt-51030db325ff29be#0` (the
+roof above at R3) refused -> built; 0 built -> refused, 0 clean -> unclean. scx-blend's suite passes whole.
+
+**Costs** (op-only instructions:u, best of 3, one call per process, the run that blends minus the run that only builds
+the part; scx release with debug assertions off; the pin's probe release ba1011fe0d, its count includes the probe's
+volume and validity check):
+
+| case (drill x, r), order | main | branch | pin |
+|---|---|---|---|
+| 29, 0.9, er / re | 321M / 318M (BandsCross) | 1352M / 1321M (builds) | 874M (NoRoom); round alone 3745M |
+| 29, 1, er / re | 1393M / 1114M | 1393M / 1114M | 1971M (NoRoom); round alone 4163M |
+| 28.9, 1, er / re | 320M / 315M (BandsCross) | 1368M / 2057M (builds) | 563M (NoRoom); round alone 7866M |
+| 28.9, 1.1, er / re | 1406M / 1126M | 2092M / 1902M | 565M (NoRoom); round alone 5101M |
+| 29, 1.1, er / re | 322M / 316M (BandsCross) | 1377M (BandsCross) / 2877M (builds) | not measured |
+| 29, 0.85, er / re | 229M / 225M (BandsCross) | 500M / 491M (builds) | not measured |
+
+One slow-down: r 1.1 at 28.9 built on main by the insert with the rolled plan (the rail through the drill) and is
+now taken by the crease trim, which finds the crossing first: +49% (er) and +69% (re), same volume to 1e-11. Skipping
+the search when the plan rolls kept that case at main's cost but sent r 0.9 er to a refused first pass and a second
+(2087M): not kept. Filed as an SD row (number from the coordinator). r 1.1 at 29 edge first pays the failed trim
+(1377M against main's 322M) before the same refusal. The new builds cost what the crease trim costs, about the pin's
+round alone or less.
+
+**Tests** (`crates/scx-blend/tests/bands_past_end.rs`): `a_rim_whose_rail_crosses_a_rounds_rail_builds_whether_or_not_the_rail_runs_through_the_drill`
+(both sides of both flips, both orders, two drill places), `a_rim_whose_rail_touches_a_rounds_rail_builds_both_rounds`,
+`a_rim_first_with_a_round_tangent_to_its_drill_builds_at_both_rounds_volume`. `mitred_sphere_block_volume`
+(`pin_move_pm1_3cbd.rs`) is now `pub(crate)` for the truth. None removed.
+
+retries: none (the route is chosen before the insert). slow-downs: see costs. sampled: none. pin-shape: none.
+solidcore bugs: `crossing-bands-refused-ridge-valid` (existing entry; the pin refuses these pairs `NoRoom`).
