@@ -106101,3 +106101,66 @@ and left unblessed (the count files are Prove's): `cov-junction-boss-tilt-20-roo
 Tests: `slant_rim::a_round_is_traced_by_samples_under_sample_only` (the site's twin): under
 Prove and Defer nothing is decided, under Sample the round's edges owe `SampledTrace`; each
 body has the Prove body's faces and counts, passes the import check, areas within tolerance.
+## PF3769 as built (12-13, classify-sample-1, classify-sample-2): the band check's middles classified by the pin's ray fire under Sample
+
+Row PF3769 (tier S, fillet perf). On pt-6c56 `classify_point` was about 42% of the fillet band
+check (`band_cut::cuts_the_part`, the pin's `band_cuts_the_part_cached`), all of it the certified
+box search of each NURBS face a ray meets. The check is now the decision site `Owed::PointClass`
+(code 204, class `decision`): `cuts_the_part` forks at `DecisionSite::PointClass` (only where an
+ask is judged at all); the Prove arm is the old check, the Sample arm the same check with
+`Judge.licence` set, so each section's middle is classified by `scx_bodyq::classify_point_sampled`.
+Prove and Defer are unchanged. The fork is the site's one branch point (lint L1); the sampled arm
+is `band_cut::sampled::cuts_the_part` (L7). The other `classify_point` callers keep the certified
+classification (a follow-up row).
+
+The sampled classification keeps `classify_point`'s steps, rays, clean-hit rules and fallback;
+analytic faces are met in closed form as before. A NURBS face is met by
+`scx_surface::intersect_line_sampled` (`nurbs_ray.rs`), the pin's ray fire route
+(`p2::ray_fire_with_bbox_and_solver` -> `Surface::global_line_intersect` -> `LsiGlobalSolver`):
+
+- the patches the ray's box test keeps (the pin's solve cache is built with no chord or angle
+  limit, so its leaves are the Bezier patches);
+- in each, `local_solve_branch_keeping`'s guesses: the ray's stretch in the box, grown by twice
+  the tolerance and clipped just behind the start, its middle dropped to the tangent plane at the
+  patch middle; outside the patch, its tenth, then its ninth tenth; outside still, the clamped
+  guess and the patch middle against the stretch's middle, start and end;
+- each guess solved by `local_curve_intersect` (Newton on `S - L` at most 20 steps, the closest
+  pair within 5 degrees of the tangent plane, a root within `tol`), the same `Local` solve
+  PF3756's seeded curve search uses (`nurbs_hits::seeded::Local`, moved there from `Search`);
+- `add_sampled_roots` (the pin's search with "Certify geometry" off): the same solve from the
+  middles of a 3 x 3 grid of cells, the line parameter the foot of the cell's point, a root another
+  stands for (within `tol`) or meeting the surface within a sine of 1e-3 of its plane not added.
+
+The first version (a 5 x 5 grid and Gauss-Newton on the distance) missed crossings on wide
+rational patches of degree 1 (15858's loft, 175 misses on one face) and on wide biquadratic ones,
+so its census had 10 Sample built -> refused (blend_too_large). This port has none.
+
+Not ported (ledger `partial`): the pseudo-box narrowing of the stretch, the polar "single" test
+(so every kept patch runs the grid, `// perf:` in `Ray::patch`), the near-tangent extra guess, the
+boundary solves, trim splitting of the patches, and the pin's ray-only-then-full classify order.
+
+Cost, op only, instructions:u, one core (base caaefda2da, same host and build flags):
+
+| case | Prove base | Prove PF3769 | Sample base | Sample PF3769 | pin (certify off) |
+|---|---|---|---|---|---|
+| pt-6c56 | 22.69G | 22.68G | 17.81G | 12.93G | 2.99G |
+| pt-1a75 | 22.58G | 22.61G | 17.76G | 12.90G | 3.14G |
+| pt-bbc2 | 50.94G | 50.95G | 46.10G | 37.13G | 5.65G |
+| pt-1fa0 | 49.76G | 49.74G | 44.91G | 35.44G | 5.77G |
+
+Census (the fillet corpus, pin tests and bt, every mode, base and head on one host): no outcome
+and no mark changes anywhere (pt 1716, fillets 349, bt 202 cases). Op totals:
+
+| | Prove | Defer | Sample |
+|---|---|---|---|
+| pt base / PF3769 | 5698.3G / 5699.5G | 3559.3G / 3559.5G | 3266.0G / 3211.0G |
+| fillets base / PF3769 | 950.4G / 950.3G | 674.0G / 674.1G | 670.2G / 666.5G |
+| bt base / PF3769 | 833.7G / 833.9G | 511.7G / 511.7G | 482.9G / 481.9G |
+
+Tests: scx-surface `a_sampled_ray_finds_the_certified_crossings` (60 lines through a rolling
+rational bicubic) and `a_sampled_ray_meets_a_wide_rational_ruled_patch` (a 40-unit rational cubic
+x linear patch), each the certified search's crossings at the same places; scx-bodyq
+`a_sampled_classification_is_the_certified_one_and_is_marked` (the sampled classification of
+NURBS twins against the analytic bodies, the fork's mark). Retries: none. Slow-downs: the grid
+on every kept patch (above). Pin-shape: none (the guess list and the root list are read once).
+Solidcore bugs: none.

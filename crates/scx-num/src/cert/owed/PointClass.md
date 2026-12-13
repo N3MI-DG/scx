@@ -1,0 +1,18 @@
+Where a point lies against a body (row `PF3769`; the fillet band check's sections' middles,
+`scx_blend::band_cut::cuts_the_part`, `scx_bodyq::classify_point_sampled`), read under
+`Proofs::Sample` as the pin's `BrepQuery::point_3d_classify` reads it: its ray fire
+(`topology::brep::p2::ray_fire`, `SolverOperation::Rayfire`) meets each NURBS face by a walk of
+the surface's patches on the ray's box test and, in each patch kept, the pin's leaf solve
+(`SmLSIGlobalSolver::LocalSolve`: guesses from the ray's stretch in the patch's box, each
+solved by the local curve-surface Newton) and its search with "Certify geometry" off
+(`LsiGlobalSolver::add_sampled_roots`: the same Newton from a 3 x 3 grid of cells), in
+`scx_surface::intersect_line_sampled`. A crossing no start's Newton converges to is not seen
+and the ray may read the wrong region. Analytic faces, the boundary test, the clean-hit rules
+and the fallback are the certified ones, as under Prove.
+Arms prove+sample: the certified box search (`nurbs_hits`, `scx_bodyq::classify_point`) is
+the Prove arm and runs under `Proofs::Prove` and `Proofs::Defer`. A decision site (class
+`decision`): in or out picks a branch of the caller (the fillet band check keeps material or
+cuts), recorded `Basis::Decided` on the result, settled only by a re-run under Prove.
+Twin: scx-bodyq::nurbs_cast::a_sampled_classification_is_the_certified_one_and_is_marked
+Owed: none beyond the Prove arm, which scx has; a re-run under `Proofs::Prove` replaces the
+sampled reading.

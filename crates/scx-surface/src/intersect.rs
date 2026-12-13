@@ -447,6 +447,62 @@ pub fn intersect_curve_ranged_seeded(
     Ok(seeds.unproved(found))
 }
 
+/// [`intersect_curve`] of a line in the sampled arm of the decision site
+/// [`Owed::PointClass`](scx_num::cert::Owed::PointClass) (row PF3769; the licence is the
+/// arm's): on a NURBS surface the line's meetings as the pin's ray fire finds them, its tree
+/// walk by the line's box test and a local f64 solve in each patch kept (`nurbs_ray`), not the
+/// certified box search; a crossing Newton does not converge to is not seen. Every other
+/// surface, and a curve that is not a line, is [`intersect_curve`]'s. The hits are the arm's
+/// own reading, which it hands on only through its [`Unproved`] answer: no Prove code can call
+/// this without the licence.
+///
+/// # Errors
+///
+/// As [`intersect_curve`]; on a NURBS surface only [`SurfaceError::Exhausted`] and
+/// [`SurfaceError::Stopped`].
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_line_sampled(
+    licence: &Licence<'_>,
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
+    if let (Surface::Nurbs(n), Curve::Line(line)) = (s, c) {
+        let dir = line.direction();
+        let speed = dir.length();
+        if speed > 0.0 && speed.is_finite() {
+            let d = dir / speed;
+            let o = line.point(ce.min());
+            let len = (ce.max() - ce.min()) * speed;
+            let tol = res.zone().mm();
+            let hits =
+                crate::nurbs_ray::ray_hits_sampled(licence, n, o, d, len, se, tol, budget, stop)?
+                    .into_iter()
+                    .map(|h| match h {
+                        CurveSurfaceHit::Point {
+                            t,
+                            uv,
+                            point,
+                            contact,
+                        } => CurveSurfaceHit::Point {
+                            t: ce.min() + t / speed,
+                            uv,
+                            point,
+                            contact,
+                        },
+                        overlap @ CurveSurfaceHit::Overlap { .. } => overlap,
+                    })
+                    .collect();
+            return Ok(hits);
+        }
+    }
+    intersect_curve(c, ce, s, se, res, budget, stop)
+}
+
 /// Every run where `c` over `ce` comes within `reach` of the NURBS surface `s` in `se`, as
 /// [`intersect_curve`] at the tolerance `reach` reports them (crossings, a turning run's
 /// [`Contact::Tangent`] at its least distance, an overlap's range), with the search's boxes cut

@@ -142,7 +142,7 @@ use crate::trim_image::KNOT_RANGE_SLACK;
 mod extruded;
 mod flat;
 mod rim;
-mod seeded;
+pub(crate) mod seeded;
 mod stretches;
 
 /// A box's image size, in tolerances, at which it is undecided if nothing proved it.
@@ -175,7 +175,7 @@ type V3 = [Ivl; 3];
 
 /// Why a search stopped.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Halt {
+pub(crate) enum Halt {
     Exhausted(Exhausted),
     Stopped,
     Undecided(f64),

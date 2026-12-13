@@ -45,6 +45,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::NurbsSurface;
 
 use super::{Halt, Search, TOUCH_REL, dedup, order};
 use crate::intersect::{Contact, CurveSurfaceHit};
@@ -65,33 +66,33 @@ const LEAF_TURN_DEG: f64 = 15.0;
 /// A root the local solves found: the curve's parameter, the surface's, and the distance of
 /// the two points.
 #[derive(Debug, Clone, Copy)]
-struct Root {
-    t: f64,
-    uv: Point2,
-    gap: f64,
+pub(crate) struct Root {
+    pub(crate) t: f64,
+    pub(crate) uv: Point2,
+    pub(crate) gap: f64,
 }
 
 /// The patch's clip and the piece of `t` a local solve stays in.
 #[derive(Debug, Clone, Copy)]
-struct Cell {
-    u: Ivl,
-    v: Ivl,
-    t: Ivl,
+pub(crate) struct Cell {
+    pub(crate) u: Ivl,
+    pub(crate) v: Ivl,
+    pub(crate) t: Ivl,
 }
 
 impl Cell {
-    fn clamp(&self, uv: Point2) -> Point2 {
+    pub(crate) fn clamp(&self, uv: Point2) -> Point2 {
         Point2::new(
             uv.x.clamp(self.u.lo, self.u.hi),
             uv.y.clamp(self.v.lo, self.v.hi),
         )
     }
 
-    fn holds(&self, uv: Point2) -> bool {
+    pub(crate) fn holds(&self, uv: Point2) -> bool {
         self.u.lo <= uv.x && uv.x <= self.u.hi && self.v.lo <= uv.y && uv.y <= self.v.hi
     }
 
-    fn mid(&self) -> Point2 {
+    pub(crate) fn mid(&self) -> Point2 {
         Point2::new(self.u.mid(), self.v.mid())
     }
 }
@@ -99,6 +100,189 @@ impl Cell {
 /// The diagonal of a box.
 fn diagonal(b: &Extent3d) -> f64 {
     b.size().length()
+}
+
+/// The pin's local curve-surface solve on one NURBS surface (`Surface::local_curve_intersect`,
+/// floating point, nothing proved): shared by the curve search's sampled arm ([`Search::seeded`])
+/// and the ray fire's ([`crate::nurbs_ray`], row PF3769), each charging its own steps.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Local<'a> {
+    /// The surface.
+    pub(crate) n: &'a NurbsSurface<3>,
+    /// The curve.
+    pub(crate) c: &'a Curve,
+    /// The distance within which a pair is a root.
+    pub(crate) tol: f64,
+}
+
+impl Local<'_> {
+    /// `Surface::local_curve_intersect` in the cell from `(uv, t)`: Newton on `S - C`, then
+    /// where the curve lies near the tangent plane the closest pair where it is nearer; a root
+    /// within `tol` or none.
+    pub(crate) fn local_solve(
+        &self,
+        cell: &Cell,
+        uv: Point2,
+        t: f64,
+        tick: &mut dyn FnMut() -> Result<(), Halt>,
+    ) -> Result<Option<Root>, Halt> {
+        let (mut uv, mut t) = (cell.clamp(uv), t.clamp(cell.t.lo, cell.t.hi));
+        for _ in 0..LOCAL_STEPS {
+            tick()?;
+            let Some((s, su, sv)) = self.surface_jet(uv) else {
+                break;
+            };
+            let j = self.c.jet::<1>(t, Approach::Above);
+            let ct = j.d[0];
+            let f = s - j.point.to_vec();
+            // J = [Su, Sv, -C'], J d = -F by Cramer's rule.
+            let m = [su, sv, -ct];
+            let det = m[0].dot(m[1].cross(m[2]));
+            if !(det.is_finite() && det != 0.0) {
+                break;
+            }
+            let r = -f;
+            let du = r.dot(m[1].cross(m[2])) / det;
+            let dv = m[0].dot(r.cross(m[2])) / det;
+            let dt = m[0].dot(m[1].cross(r)) / det;
+            let next_uv = cell.clamp(Point2::new(uv.x + du, uv.y + dv));
+            let next_t = (t + dt).clamp(cell.t.lo, cell.t.hi);
+            let step = (next_uv.x - uv.x)
+                .abs()
+                .max((next_uv.y - uv.y).abs())
+                .max((next_t - t).abs());
+            (uv, t) = (next_uv, next_t);
+            let scale = 1.0 + uv.x.abs().max(uv.y.abs()).max(t.abs());
+            if step.is_nan() || step <= 4.0 * f64::EPSILON * scale {
+                break;
+            }
+        }
+        let mut gap = self.gap(uv, t);
+        if self.near_tangent_plane(uv, t)
+            && let Some((uv2, t2)) = self.closest_pair(cell, uv, t, tick)?
+        {
+            let gap2 = self.gap(uv2, t2);
+            if gap2 < gap {
+                (uv, t, gap) = (uv2, t2, gap2);
+            }
+        }
+        Ok((gap < self.tol).then_some(Root { t, uv, gap }))
+    }
+
+    /// The closest pair of the curve's piece and the patch's clip near `(uv, t)` (the pin's
+    /// `local_curve_solve` with `Minimize`): Newton on the gradient of half the squared gap
+    /// in `(u, v, t)` together, its Gauss-Newton part where the full Hessian is not positive,
+    /// clamped to the cell.
+    fn closest_pair(
+        &self,
+        cell: &Cell,
+        uv: Point2,
+        t: f64,
+        tick: &mut dyn FnMut() -> Result<(), Halt>,
+    ) -> Result<Option<(Point2, f64)>, Halt> {
+        let (mut uv, mut t) = (uv, t);
+        for _ in 0..LOCAL_STEPS {
+            tick()?;
+            let Ok(j) = self.n.jet::<2>(uv.to_array(), [Approach::Above; 2]) else {
+                return Ok(None);
+            };
+            let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
+            let (Some(s), Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) =
+                (p(0, 0), p(1, 0), p(0, 1), p(2, 0), p(1, 1), p(0, 2))
+            else {
+                return Ok(None);
+            };
+            let c = self.c.jet::<2>(t, Approach::Above);
+            let (ct, ctt) = (c.d[0], c.d[1]);
+            let r = s - c.point.to_vec();
+            let g = [r.dot(su), r.dot(sv), -r.dot(ct)];
+            // J^T J, and with the second-order terms the full Hessian of |r|^2 / 2.
+            let gn = [
+                [su.dot(su), su.dot(sv), -su.dot(ct)],
+                [su.dot(sv), sv.dot(sv), -sv.dot(ct)],
+                [-su.dot(ct), -sv.dot(ct), ct.dot(ct)],
+            ];
+            let mut h = gn;
+            h[0][0] += r.dot(suu);
+            h[0][1] += r.dot(suv);
+            h[1][0] += r.dot(suv);
+            h[1][1] += r.dot(svv);
+            h[2][2] -= r.dot(ctt);
+            let Some(d) = solve_pd(h).or_else(|| solve_pd(gn)).map(|m| m(g)) else {
+                return Ok(Some((uv, t)));
+            };
+            let next_uv = cell.clamp(Point2::new(uv.x - d[0], uv.y - d[1]));
+            let next_t = (t - d[2]).clamp(cell.t.lo, cell.t.hi);
+            let step = (next_uv.x - uv.x)
+                .abs()
+                .max((next_uv.y - uv.y).abs())
+                .max((next_t - t).abs());
+            (uv, t) = (next_uv, next_t);
+            let scale = 1.0 + uv.x.abs().max(uv.y.abs()).max(t.abs());
+            if step.is_nan() || step <= 4.0 * f64::EPSILON * scale {
+                break;
+            }
+        }
+        Ok(Some((uv, t)))
+    }
+
+    /// Whether the curve's tangent at `t` lies within [`TANGENT_PLANE_DEG`] of the surface's
+    /// tangent plane at `uv`.
+    fn near_tangent_plane(&self, uv: Point2, t: f64) -> bool {
+        let Some((_, su, sv)) = self.surface_jet(uv) else {
+            return false;
+        };
+        let Some(n) = su.cross(sv).normalized() else {
+            return false;
+        };
+        let Some(d) = self.c.tangent_dir(t, Approach::Above) else {
+            return false;
+        };
+        n.dot(*d).abs() <= fmath::sin(TANGENT_PLANE_DEG.to_radians())
+    }
+
+    /// The surface's point and first partials at `uv`.
+    pub(crate) fn surface_jet(&self, uv: Point2) -> Option<(Vec3, Vec3, Vec3)> {
+        let j = self.n.jet::<1>(uv.to_array(), [Approach::Above; 2]).ok()?;
+        let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
+        Some((p(0, 0)?, p(1, 0)?, p(0, 1)?))
+    }
+
+    /// The surface's point at `uv`.
+    pub(crate) fn surface_point(&self, uv: Point2) -> Option<Point3> {
+        let s = self.n.point(uv.to_array(), [Approach::Above; 2]).ok()?;
+        Some(Point3::new(s[0], s[1], s[2]))
+    }
+
+    /// The distance from the curve's point at `t` to the surface's at `uv`.
+    pub(crate) fn gap(&self, uv: Point2, t: f64) -> f64 {
+        self.surface_point(uv)
+            .map_or(f64::INFINITY, |s| (s - self.c.point(t)).length())
+    }
+
+    /// The pin's `tangent_drop`: `p` dropped to the surface's tangent plane at `uv`, the
+    /// parameters of the dropped point in that plane's frame (one Gauss-Newton step).
+    pub(crate) fn tangent_drop(&self, uv: Point2, p: Point3) -> Point2 {
+        let Some((s, su, sv)) = self.surface_jet(uv) else {
+            return uv;
+        };
+        let r = p.to_vec() - s;
+        let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let (g0, g1) = (r.dot(su), r.dot(sv));
+        let det = a * c - b * b;
+        if !(det.is_finite() && det != 0.0) {
+            return uv;
+        }
+        let next = Point2::new(
+            uv.x + (c * g0 - b * g1) / det,
+            uv.y + (a * g1 - b * g0) / det,
+        );
+        if next.x.is_finite() && next.y.is_finite() {
+            next
+        } else {
+            uv
+        }
+    }
 }
 
 impl Search<'_> {
@@ -253,9 +437,16 @@ impl Search<'_> {
         Ok(())
     }
 
-    /// `Surface::local_curve_intersect` in the cell from `(uv, t)`: Newton on `S - C`, then
-    /// where the curve lies near the tangent plane the closest pair where it is nearer; a root
-    /// within `tol` or none.
+    /// The local solve of the search's curve and surface ([`Local`]).
+    fn local(&self) -> Local<'_> {
+        Local {
+            n: self.n,
+            c: self.c,
+            tol: self.tol,
+        }
+    }
+
+    /// [`Local::local_solve`], charged as the search's steps.
     fn local_solve(
         &self,
         cell: &Cell,
@@ -263,159 +454,23 @@ impl Search<'_> {
         t: f64,
         budget: &mut Budget,
     ) -> Result<Option<Root>, Halt> {
-        let (mut uv, mut t) = (cell.clamp(uv), t.clamp(cell.t.lo, cell.t.hi));
-        for _ in 0..LOCAL_STEPS {
-            self.tick(budget)?;
-            let Some((s, su, sv)) = self.surface_jet(uv) else {
-                break;
-            };
-            let j = self.c.jet::<1>(t, Approach::Above);
-            let ct = j.d[0];
-            let f = s - j.point.to_vec();
-            // J = [Su, Sv, -C'], J d = -F by Cramer's rule.
-            let m = [su, sv, -ct];
-            let det = m[0].dot(m[1].cross(m[2]));
-            if !(det.is_finite() && det != 0.0) {
-                break;
-            }
-            let r = -f;
-            let du = r.dot(m[1].cross(m[2])) / det;
-            let dv = m[0].dot(r.cross(m[2])) / det;
-            let dt = m[0].dot(m[1].cross(r)) / det;
-            let next_uv = cell.clamp(Point2::new(uv.x + du, uv.y + dv));
-            let next_t = (t + dt).clamp(cell.t.lo, cell.t.hi);
-            let step = (next_uv.x - uv.x)
-                .abs()
-                .max((next_uv.y - uv.y).abs())
-                .max((next_t - t).abs());
-            (uv, t) = (next_uv, next_t);
-            let scale = 1.0 + uv.x.abs().max(uv.y.abs()).max(t.abs());
-            if step.is_nan() || step <= 4.0 * f64::EPSILON * scale {
-                break;
-            }
-        }
-        let mut gap = self.gap(uv, t);
-        if self.near_tangent_plane(uv, t)
-            && let Some((uv2, t2)) = self.closest_pair(cell, uv, t, budget)?
-        {
-            let gap2 = self.gap(uv2, t2);
-            if gap2 < gap {
-                (uv, t, gap) = (uv2, t2, gap2);
-            }
-        }
-        Ok((gap < self.tol).then_some(Root { t, uv, gap }))
+        self.local()
+            .local_solve(cell, uv, t, &mut || self.tick(budget))
     }
 
-    /// The closest pair of the curve's piece and the patch's clip near `(uv, t)` (the pin's
-    /// `local_curve_solve` with `Minimize`): Newton on the gradient of half the squared gap
-    /// in `(u, v, t)` together, its Gauss-Newton part where the full Hessian is not positive,
-    /// clamped to the cell.
-    fn closest_pair(
-        &self,
-        cell: &Cell,
-        uv: Point2,
-        t: f64,
-        budget: &mut Budget,
-    ) -> Result<Option<(Point2, f64)>, Halt> {
-        let (mut uv, mut t) = (uv, t);
-        for _ in 0..LOCAL_STEPS {
-            self.tick(budget)?;
-            let Ok(j) = self.n.jet::<2>(uv.to_array(), [Approach::Above; 2]) else {
-                return Ok(None);
-            };
-            let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
-            let (Some(s), Some(su), Some(sv), Some(suu), Some(suv), Some(svv)) =
-                (p(0, 0), p(1, 0), p(0, 1), p(2, 0), p(1, 1), p(0, 2))
-            else {
-                return Ok(None);
-            };
-            let c = self.c.jet::<2>(t, Approach::Above);
-            let (ct, ctt) = (c.d[0], c.d[1]);
-            let r = s - c.point.to_vec();
-            let g = [r.dot(su), r.dot(sv), -r.dot(ct)];
-            // J^T J, and with the second-order terms the full Hessian of |r|^2 / 2.
-            let gn = [
-                [su.dot(su), su.dot(sv), -su.dot(ct)],
-                [su.dot(sv), sv.dot(sv), -sv.dot(ct)],
-                [-su.dot(ct), -sv.dot(ct), ct.dot(ct)],
-            ];
-            let mut h = gn;
-            h[0][0] += r.dot(suu);
-            h[0][1] += r.dot(suv);
-            h[1][0] += r.dot(suv);
-            h[1][1] += r.dot(svv);
-            h[2][2] -= r.dot(ctt);
-            let Some(d) = solve_pd(h).or_else(|| solve_pd(gn)).map(|m| m(g)) else {
-                return Ok(Some((uv, t)));
-            };
-            let next_uv = cell.clamp(Point2::new(uv.x - d[0], uv.y - d[1]));
-            let next_t = (t - d[2]).clamp(cell.t.lo, cell.t.hi);
-            let step = (next_uv.x - uv.x)
-                .abs()
-                .max((next_uv.y - uv.y).abs())
-                .max((next_t - t).abs());
-            (uv, t) = (next_uv, next_t);
-            let scale = 1.0 + uv.x.abs().max(uv.y.abs()).max(t.abs());
-            if step.is_nan() || step <= 4.0 * f64::EPSILON * scale {
-                break;
-            }
-        }
-        Ok(Some((uv, t)))
-    }
-
-    /// Whether the curve's tangent at `t` lies within [`TANGENT_PLANE_DEG`] of the surface's
-    /// tangent plane at `uv`.
-    fn near_tangent_plane(&self, uv: Point2, t: f64) -> bool {
-        let Some((n, _)) = self.float_normal(uv.to_array()) else {
-            return false;
-        };
-        let Some(d) = self.c.tangent_dir(t, Approach::Above) else {
-            return false;
-        };
-        n.dot(*d).abs() <= fmath::sin(TANGENT_PLANE_DEG.to_radians())
-    }
-
-    /// The surface's point and first partials at `uv`.
-    fn surface_jet(&self, uv: Point2) -> Option<(Vec3, Vec3, Vec3)> {
-        let j = self.n.jet::<1>(uv.to_array(), [Approach::Above; 2]).ok()?;
-        let p = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
-        Some((p(0, 0)?, p(1, 0)?, p(0, 1)?))
-    }
-
-    /// The surface's point at `uv`.
+    /// [`Local::surface_point`].
     fn surface_point(&self, uv: Point2) -> Option<Point3> {
-        let s = self.n.point(uv.to_array(), [Approach::Above; 2]).ok()?;
-        Some(Point3::new(s[0], s[1], s[2]))
+        self.local().surface_point(uv)
     }
 
-    /// The distance from the curve's point at `t` to the surface's at `uv`.
+    /// [`Local::gap`].
     fn gap(&self, uv: Point2, t: f64) -> f64 {
-        self.surface_point(uv)
-            .map_or(f64::INFINITY, |s| (s - self.c.point(t)).length())
+        self.local().gap(uv, t)
     }
 
-    /// The pin's `tangent_drop`: `p` dropped to the surface's tangent plane at `uv`, the
-    /// parameters of the dropped point in that plane's frame (one Gauss-Newton step).
+    /// [`Local::tangent_drop`].
     fn tangent_drop(&self, uv: Point2, p: Point3) -> Point2 {
-        let Some((s, su, sv)) = self.surface_jet(uv) else {
-            return uv;
-        };
-        let r = p.to_vec() - s;
-        let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
-        let (g0, g1) = (r.dot(su), r.dot(sv));
-        let det = a * c - b * b;
-        if !(det.is_finite() && det != 0.0) {
-            return uv;
-        }
-        let next = Point2::new(
-            uv.x + (c * g0 - b * g1) / det,
-            uv.y + (a * g1 - b * g0) / det,
-        );
-        if next.x.is_finite() && next.y.is_finite() {
-            next
-        } else {
-            uv
-        }
+        self.local().tangent_drop(uv, p)
     }
 
     /// The parameter in `range` of the curve's point nearest `p`, by Gauss-Newton from `t`

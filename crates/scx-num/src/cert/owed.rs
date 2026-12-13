@@ -137,4 +137,5 @@ owed_kinds! {
     SampledEdgeChord = 202, "sampled_edge_chord", "solidcore_tess::mesher::edges::bisect_at", pending;
     FitFoot = 208, "fit_foot", "solidcore::surface::surface::p4::Surface::global_point_solve", decision;
     SampledTrace = 199, "sampled_trace", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
+    PointClass = 204, "point_class", "solidcore::query::brep::BrepQuery::point_3d_classify", decision;
 }
