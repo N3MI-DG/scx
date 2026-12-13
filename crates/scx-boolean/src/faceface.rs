@@ -6267,8 +6267,8 @@ fn sections(
 
 /// PF3545: the merged point of the vertex whose touch stage 2 read the crossing at `p` as
 /// ([`crate::points::face_touch_of_vertex`]), and how far `p` stands from it. `p` is a
-/// section's open end: the section left one face's box across the rim of an edge of that face
-/// (a seam it keeps), at the crossing of that edge with the other face. Stage 2 proved the
+/// section's open end: the section left one face's box across a seam of that face (an edge
+/// both of whose uses bound it), at the crossing of that edge with the other face. Stage 2 proved the
 /// edge from the crossing to its end vertex within the crossing's reach of the other face, so
 /// the section of the two faces ends at that vertex, not at the crossing (the 12-12 PF3279
 /// reading): the stretch past the crossing is under the resolution, and the touch's record
@@ -6290,12 +6290,21 @@ fn corner_of(
         if other.face.id() != vt.face || vt.at.distance(p) > reach {
             return None;
         }
-        let owns = mine
+        // The edge is a seam of the section's face (both its uses in the face's loops): past
+        // the crossing the section runs on in the same face, across the seam, to the vertex.
+        // Across any other edge it leaves the face there, and the crossing is its end: read
+        // at the vertex instead, the section would end a distance past the zone off its own
+        // geometry, a spread nothing removes (PF3434: the lens rim on a stem's end face and
+        // the dome's section on its side face both leave across the stem's corner edge,
+        // 8.9e-5 up from the corner it lies on within 1e-9, the rim never nearer the corner
+        // than that).
+        let uses = mine
             .face
             .loops()
             .flat_map(|l| l.uses().map(Use::record))
-            .any(|u| u.edge == vt.edge);
-        if !owns {
+            .filter(|u| u.edge == vt.edge)
+            .count();
+        if uses != 2 {
             return None;
         }
         let k = usize::from(vt.side == Side::B);
