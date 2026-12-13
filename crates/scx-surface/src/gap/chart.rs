@@ -329,16 +329,19 @@ impl OnOwnChart<'_> {
             budget
                 .charge(1)
                 .map_err(|e| (open(lower), Short::Exhausted(e)))?;
-            for q in [bez.first(), bez.last()].into_iter().flatten() {
-                let Some((l, u)) = at(*q) else {
-                    return Err((open(lower), Short::Precision));
-                };
+            // An end without an enclosed value raises neither end of the bracket: the piece's
+            // bound covers it.
+            for (l, u) in [bez.first(), bez.last()]
+                .into_iter()
+                .flatten()
+                .filter_map(|q| at(*q))
+            {
                 lower = lower.max(l);
                 upper_pts = upper_pts.max(u);
             }
-            let Some(upper) = self.ctx.bound(&bez) else {
-                return Err((open(lower), Short::Precision));
-            };
+            // A piece its Bernstein form does not bound yet (a long piece whose hull reaches
+            // the axis) is unbounded: the largest, so cut first.
+            let upper = self.ctx.bound(&bez).unwrap_or(f64::INFINITY);
             heap.push(BezPiece { upper, a, b, bez });
         }
         loop {
@@ -370,15 +373,12 @@ impl OnOwnChart<'_> {
             stop.check().map_err(|_| (now, Short::Stopped))?;
             budget.charge(2).map_err(|e| (now, Short::Exhausted(e)))?;
             let (l, r) = halves(&q.bez);
-            let Some((gl, gu)) = l.last().and_then(|x| at(*x)) else {
-                return Err((now, Short::Precision));
-            };
-            lower = lower.max(gl);
-            upper_pts = upper_pts.max(gu);
+            if let Some((gl, gu)) = l.last().and_then(|x| at(*x)) {
+                lower = lower.max(gl);
+                upper_pts = upper_pts.max(gu);
+            }
             for (a, b, bez) in [(q.a, m, l), (m, q.b, r)] {
-                let Some(upper) = self.ctx.bound(&bez) else {
-                    return Err((now, Short::Precision));
-                };
+                let upper = self.ctx.bound(&bez).unwrap_or(f64::INFINITY);
                 // A piece within the largest value seen raises neither end.
                 if upper > lower {
                     heap.push(BezPiece { upper, a, b, bez });

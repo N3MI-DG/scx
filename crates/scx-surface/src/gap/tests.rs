@@ -2454,6 +2454,39 @@ mod self_chart {
         }
     }
 
+    /// A one-span cubic whose control points run most of a turn round the axis: the span's
+    /// Bernstein form of `rho²` has negative coefficients, so neither the first pass nor the
+    /// whole span is bounded, and the search halves it until its pieces are.
+    #[test]
+    fn a_span_its_bernstein_form_cannot_bound_is_halved_until_it_can() {
+        let f = tilted();
+        let r = 2.0;
+        let s = cylinder(f, r);
+        let o = over(0.0, 1.0);
+        let ang = [0.0, 2.0, 4.0, 6.0_f64];
+        let c = cubic(
+            &f,
+            &core::array::from_fn::<_, 4, _>(|i| {
+                let a = ang[i];
+                (r * fmath::cos(a), r * fmath::sin(a), 0.1 * a)
+            }),
+        );
+        let ends = [Point2::new(0.0, 0.0), Point2::new(6.0, 0.6)];
+        let on = OnChart::new(c.clone(), s.chart().unwrap(), o, ends).unwrap();
+        let p = Curve2::OnChart(Arc::new(on));
+        assert!(chart::self_gap(&s, &p, &c, (0.0, 1.0), 1e-5).is_none());
+        let truth = sampled(&f, &c, r, o);
+        let width = truth / 100.0;
+        let mut budget = Budget::new(1_000_000);
+        let b =
+            pcurve_edge_gap(&s, &p, &c, &o, Aim::Width(width), &mut budget, &Stop::new()).unwrap();
+        assert!(b.width() <= width, "{b:?}");
+        assert!(
+            b.upper() >= truth && b.lower() <= truth + width,
+            "{b:?} vs {truth}"
+        );
+    }
+
     /// Over part of the curve, the pieces are clipped to it: the values at their ends are
     /// the part's, so the bracket is the part's own gap, not the whole curve's.
     #[test]
