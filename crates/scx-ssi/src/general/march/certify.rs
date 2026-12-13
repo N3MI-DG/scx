@@ -1517,6 +1517,14 @@ impl March<'_, '_> {
                 break;
             };
             if n.gap >= st.gap {
+                // PF3658: a step the gap did not shorten, whose first-order shortening of the
+                // gap lies within the gap's rounding, is converged: the lines meet nearest
+                // here, to rounding. Where the two lines run nearly parallel their columns
+                // are nearly so too, and the step to clear a residual gradient within a few
+                // roundings is long along the lines while it moves the gap by nothing:
+                // the gradient test (`nearest`) does not close, though no step can do better.
+                let shorter = (c0.dot(d) * x0 + c1.dot(d) * x1) / st.gap;
+                settled = st.gap > 0.0 && shorter.abs() <= floor(&st);
                 break;
             }
             let scale = next

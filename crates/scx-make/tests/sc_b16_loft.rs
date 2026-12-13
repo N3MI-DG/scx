@@ -1033,14 +1033,10 @@ fn square_to(at: Point3, t: Vec3) -> Frame {
     Frame::new(at, t, up.cross(t)).unwrap()
 }
 
-/// SolidCraft's `sweep_pipe_3d_corner_after_arc_builds_at_every_diameter` (#30355): a 3D arc
-/// followed by a line 2.4 degrees off its end tangent, swept by discs of diameter 1 to 30 from
-/// planes square to the arc's start (two choices of their x axis): valid, the volume `pi r^2 L`
-/// (the small mitre takes on one side what it gives on the other) to the application's 1e-3.
-/// (Case 2 is `a_pipe_round_a_square_corner_between_arcs_builds_at_every_diameter`.)
-#[test]
-#[ignore = "PF3093: the corner after a 3D arc is refused (CornerJoin) at d 3 to 12 and leaves the full check undecided at others"]
-fn sweep_pipe_3d_corner_after_arc_builds_at_every_diameter() {
+/// SolidCraft's case 1 path: a 3D arc followed by a line 2.4 degrees off its end tangent, its
+/// length, and the two planes square to the arc's start it is swept from (two choices of their
+/// x axis: `square`, `up x t`, and `turned`, the arc's axis x t).
+fn arc_then_line() -> ([Piece; 2], f64, [(&'static str, Frame); 2]) {
     let path1 = [
         arc3(
             p3(100.0, 0.0, 0.0),
@@ -1070,6 +1066,18 @@ fn sweep_pipe_3d_corner_after_arc_builds_at_every_diameter() {
         ("square", square_to(start, t)),
         ("turned", Frame::new(start, t, axis.cross(t)).unwrap()),
     ];
+    (path1, len, planes)
+}
+
+/// SolidCraft's `sweep_pipe_3d_corner_after_arc_builds_at_every_diameter` (#30355): a 3D arc
+/// followed by a line 2.4 degrees off its end tangent, swept by discs of diameter 1 to 30 from
+/// planes square to the arc's start (two choices of their x axis): valid, the volume `pi r^2 L`
+/// (the small mitre takes on one side what it gives on the other) to the application's 1e-3.
+/// (Case 2 is `a_pipe_round_a_square_corner_between_arcs_builds_at_every_diameter`.)
+#[test]
+#[ignore = "PF3093: the corner after a 3D arc leaves the full check undecided"]
+fn sweep_pipe_3d_corner_after_arc_builds_at_every_diameter() {
+    let (path1, len, planes) = arc_then_line();
     let (mut undecided, mut failed) = (Vec::new(), Vec::new());
     for (tag, plane) in planes {
         for d in [
@@ -1091,6 +1099,31 @@ fn sweep_pipe_3d_corner_after_arc_builds_at_every_diameter() {
         failed.is_empty() && undecided.is_empty(),
         "{failed:#?}\nundecided: {undecided:#?}"
     );
+}
+
+/// PF3658: case 1 at diameter 1 builds from both planes, valid (the full check finds nothing
+/// wrong; what it leaves undecided is PF3093's) at `pi r^2 L`. Since its runs are cut by their
+/// leads (PF3572) the arc's run keeps its own sweep past the mitre on the corner's inner side,
+/// where the line's cylinder crosses the arc's torus at a shallow angle; from the turned plane
+/// the branch there crosses a knot line of each within the resolution of each other, and the
+/// re-solve onto both lines converged at the gap's rounding without its gradient test closing
+/// (the lines run 2.4 degrees apart): it refused the union, `Unresolved` at the hinge.
+#[test]
+fn the_corner_after_a_3d_arc_builds_at_diameter_1_from_both_planes() {
+    let (path1, len, planes) = arc_then_line();
+    let r = 0.5;
+    for (tag, plane) in planes {
+        let what = format!("[{tag}] d = 1");
+        let b = swept(&disc(r), &plane, &path1).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        let (mut undecided, mut failed) = (Vec::new(), Vec::new());
+        sound(&what, &b, &mut undecided, &mut failed);
+        assert!(failed.is_empty(), "{failed:#?}");
+        let (v, want) = (volume(&b), PI * r * r * len);
+        assert!(
+            (v - want).abs() <= 1e-3 * want,
+            "{what}: volume {v}, want {want}"
+        );
+    }
 }
 
 /// The second case of SolidCraft's `sweep_pipe_3d_corner_after_arc_builds_at_every_diameter`
