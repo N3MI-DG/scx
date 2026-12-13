@@ -629,6 +629,36 @@ fn selected(
         }
         corner_slivers.push((area, named));
     }
+    // PF3435: each lens under the resolution a tangent point stood for in stage 4, read as
+    // that point: named and recorded as a corner's sliver is, the pieces of the pair's two
+    // faces whose uv boxes hold the point (every piece of a face where none does). The vertex made there holds the lens within the
+    // point's gap, so its area is at most the disc of that radius.
+    for dip in &ff.dips {
+        let mut named = Vec::new();
+        for (side, of) in [Side::A, Side::B].into_iter().zip(dip.faces) {
+            let Some(face) = ops.of(side).face(of) else {
+                continue;
+            };
+            let (uv, _, _) = crate::geom::surface_foot(face, side, dip.at, budget, stop)?;
+            let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
+            let holding: Vec<FaceId> = pieces
+                .iter()
+                .copied()
+                .filter(|&p| {
+                    m.draft
+                        .face(p)
+                        .and_then(scx_brep::Face::uv_box)
+                        .is_some_and(|b| b.contains_point(uv, 0.0))
+                })
+                .collect();
+            named.extend(if holding.is_empty() {
+                pieces.to_vec()
+            } else {
+                holding
+            });
+        }
+        corner_slivers.push((std::f64::consts::PI * dip.gap * dip.gap, named));
+    }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
     // PF2784: each piece on a face of the other side (a coincident pair's) the selection
@@ -1079,6 +1109,22 @@ fn selected(
             .zip(faces)
             .all(|(side, of)| kept.values().any(|k| (k.side, k.of) == (side, of)))
     };
+    // PF3522 (the coordinator's 12-12 thin-res-11 brief): a dip lens whose wall's other rim
+    // lies within the lens's gap of the plane ([`crate::faceface::lies_along`]) is a line
+    // contact, not one place: a result keeping both faces would hold the wall along the
+    // plane within the raised accuracy (a cylinder on its side leaning 2e-6, 1e-9 under a
+    // block's top: the union's shells touch along the generator). Main's refusal, kept; the
+    // strip's removal is the tangent-strip path's (PF3006), not built here. A result
+    // keeping one face leaves no touch and builds.
+    if let Some(dip) = ff
+        .dips
+        .iter()
+        .find(|d| keeps(d.faces) && crate::faceface::lies_along(ops, d.faces, d.gap))
+    {
+        return Err(BooleanError::Unsupported(BooleanUnsupported::TouchSpread {
+            faces: dip.faces,
+        }));
+    }
     // A tangent line or circle that ends inside a face (BO22): a section, or an edge of
     // one side lying inside the other's face. That face's trace drops it as a cut that
     // dangles, so where both sides of it are kept the result would lose the contact: the

@@ -62,8 +62,8 @@ use scx_num::interval::Ivl;
 use scx_num::invert::Inversion;
 use scx_num::tol::coincidence_reach_3d;
 use scx_num::units::{Accuracy, Length, Resolution};
-use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector3d::{Axis, Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection, IntersectionCurve, Overlap};
@@ -376,6 +376,10 @@ pub(crate) struct FaceFace {
     /// out (PF3279, [`crate::points::face_touch_of_vertex`]): the sliver each would have cut
     /// is removed, recorded by the build.
     pub(crate) vertex_touches: Vec<crate::points::VertexTouch>,
+    /// The lenses under the resolution, past what the operands cannot tell apart, that a
+    /// tangent point stands for (PF3435, [`Dip::Under`]): the build names the pieces beside
+    /// each and records it as removed.
+    pub(crate) dips: Vec<DipLens>,
 }
 
 impl FaceFace {
@@ -1139,7 +1143,7 @@ fn iso_line(pc: &NurbsCurve<2>) -> Option<Curve2> {
     }
     let origin = Point2::new(p0[0] - su * d.min(), p0[1]);
     Some(Curve2::Line(
-        scx_curve::Line2::new(origin, scx_num::vector2d::Vec2::new(su, 0.0)).ok()?,
+        scx_curve::Line2::new(origin, Vec2::new(su, 0.0)).ok()?,
     ))
 }
 
@@ -3922,14 +3926,35 @@ fn stage(
     found.points.extend(added);
     // A tangent point a proved dip ends a piece at records the spread to the piece's end
     // (`spread_end`), as the vertex made there records its gap.
-    for (i, by) in spreads {
+    for &(i, by, _) in &spreads {
         if let Some(q) = found.points.get_mut(i) {
             q.gap = q.gap.max(by);
         }
     }
+    // PF3435: each lens under the resolution a tangent point stands for, once per point and
+    // pair, at the point with its final gap.
+    for (i, _, gone) in spreads {
+        let (Some(faces), Some(q)) = (gone, found.points.get(i)) else {
+            continue;
+        };
+        if !out.dips.iter().any(|d| d.point == i && d.faces == faces) {
+            out.dips.push(DipLens {
+                point: i,
+                faces,
+                at: q.at,
+                gap: q.gap,
+            });
+        }
+    }
     crate::seam_strip::seam_strips(ops, &mut found.points, &mut out, budget, stop)?;
     out.edge_touches = edge_touches(ops, &found.points, &out.touches);
-    lone_lens(ops, &mut found.points, &out);
+    // One record per point: a lens held at a point a spread already removed is that lens.
+    for dip in lone_lens(ops, &mut found.points, &out) {
+        match out.dips.iter_mut().find(|d| d.point == dip.point) {
+            Some(d) => d.gap = d.gap.max(dip.gap),
+            None => out.dips.push(dip),
+        }
+    }
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
     out.feet.extend(found.ranged.iter().copied());
@@ -3948,7 +3973,11 @@ fn stage(
 /// runs `1e-3` along the wall, cut at the rim), and the vertex holds only its own place.
 // perf: one pass over the edge touches; per circle-on-plane touch three circle points, an
 // arc cosine and one pass over the section and lying ends.
-fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) {
+/// PF3435: a lens so held whose dip passes what the operands cannot tell apart
+/// ([`crate::points::own_accuracies`]) is under the resolution and gone, so it is returned, for
+/// the build to name and record ([`FaceFace::dips`]); within that it is an exact touch.
+fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) -> Vec<DipLens> {
+    let mut dips = Vec::new();
     for t in &out.edge_touches {
         let Some(i) = t.point else {
             continue;
@@ -3957,6 +3986,7 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) {
             continue;
         };
         let mut lens: Option<f64> = None;
+        let mut gone: Option<[FaceId; 2]> = None;
         for side in Side::BOTH {
             let (mine, theirs) = match side {
                 Side::A => (&q.on[0], &q.on[1]),
@@ -3986,8 +4016,19 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) {
                     continue;
                 };
                 let reach = ops.coincidence(recorded(ed.accuracy()), fc.accuracy());
-                if let Some(by) = touch_lens(ops, side.other(), ed, c, p, reach) {
+                if let Some((by, d)) = touch_lens(ops, side.other(), ed, c, p, reach) {
                     lens = Some(lens.map_or(by, |l| l.max(by)));
+                    let own =
+                        crate::points::own_accuracies(ops, side.other(), ed, None, fc, q.at, by);
+                    let wall = ed.fins().next().map(|f| f.face);
+                    if d > own
+                        && let Some(wall) = wall
+                    {
+                        gone = Some(match side {
+                            Side::A => [*face, wall],
+                            Side::B => [wall, *face],
+                        });
+                    }
                 }
             }
         }
@@ -4009,12 +4050,192 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) {
             .all(|x| x.at.distance(at) > by);
         if clear && let Some(q) = points.get_mut(i) {
             q.gap = by;
+            if let Some(faces) = gone {
+                dips.push(DipLens {
+                    point: i,
+                    faces,
+                    at,
+                    gap: by,
+                });
+            }
         }
     }
+    dips
+}
+
+/// Whether the curved face of the pair `faces` (side A's first) dips a circle edge under the
+/// pair's plane ([`touch_lens`]) and its nearest generator leaves the plane face standing
+/// within the dip lens's recorded `gap` of the plane (PF3522): the vertex standing for the
+/// lens, its accuracy raised to the gap, would hold the wall along the plane, a line contact
+/// and not one place ([`crate::build`] refuses a result keeping both faces).
+///
+/// The nearest generator runs from the dipping rim's nearest point to that of another circle
+/// edge of the wall, not dipping, standing clear of the plane; its height over the plane is
+/// linear along it. Where it leaves the plane face is the lower of its far end and the first
+/// place its foot on the plane crosses the face's boundary ([`leaves_face`], thin-review-11
+/// R1): a cylinder leaning `1e-5`, `1e-9` under a 20-wide block's top, running past the far
+/// edge, has its far rim `2e-4` clear against a gap of `7e-5`, yet the wall leaves the top at
+/// `1.5e-5`. Without a dipping circle the far rim is read alone.
+/// perf: per dip lens in a result keeping both its faces, one pass over the wall's edges and a
+/// lens read per circle, and one over the plane face's edges per clear circle.
+pub(crate) fn lies_along(ops: Operands<'_>, faces: [FaceId; 2], gap: f64) -> bool {
+    let [a, b] = faces;
+    let (Some(fa), Some(fb)) = (ops.a.face(a), ops.b.face(b)) else {
+        return false;
+    };
+    let (p, plane, wall, side) = match (fa.surface(), fb.surface()) {
+        (Surface::Plane(p), _) => (p, fa, fb, Side::B),
+        (_, Surface::Plane(p)) => (p, fb, fa, Side::A),
+        _ => return false,
+    };
+    let (q, n) = (p.frame().origin(), p.frame().z().as_vec());
+    // each circle's nearest point to the plane on its centre's side, and its height there
+    // (negative past the plane): the sinusoid `h_c + M cos(t - phi)` of [`touch_lens`]
+    let nearest = |c: &scx_curve::Circle| {
+        let h = |t: f64| (c.point(t) - q).dot(n);
+        let (h0, h1, h2) = (h(0.0), h(0.5 * PI), h(PI));
+        let hc = 0.5 * (h0 + h2);
+        let phi = fmath::atan2(h1 - hc, h0 - hc);
+        let t = if hc >= 0.0 { phi + PI } else { phi };
+        (c.point(t), hc.abs() - fmath::hypot(h0 - hc, h1 - hc))
+    };
+    let (mut dip, mut clear) = (None, Vec::new());
+    for u in wall.uses() {
+        let Some(ed) = ops.of(side).edge(u.record().edge) else {
+            continue;
+        };
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            ..
+        } = ed.shape()
+        else {
+            continue;
+        };
+        let reach = ops.coincidence(recorded(ed.accuracy()), plane.accuracy());
+        if touch_lens(ops, side, ed, c, p, reach).is_some() {
+            dip = dip.or_else(|| Some(nearest(c)));
+        } else {
+            clear.push(nearest(c));
+        }
+    }
+    // Only a circle standing clear of the plane: one under it is a dip or a cut of its own
+    // (a cone wall's rims either side of a tool's side plane), not the wall lying along it.
+    clear
+        .into_iter()
+        .filter(|&(_, near)| near >= 0.0)
+        .any(|(far, near)| {
+            let exit = dip.map_or(near, |(from, low)| {
+                let t = leaves_face(ops, side.other(), plane, p.frame(), from, far);
+                low + t * (near - low)
+            });
+            exit <= gap
+        })
+}
+
+/// The fraction of the way from `from` to `to` at which their feet on the plane of `frame`
+/// first cross the boundary of the plane face `face` of side `side`, `from`'s foot inside it;
+/// `1` where they do not ([`lies_along`]). A straight edge or a circle is met exactly; any
+/// other edge at the first place the feet enter its box, which is no later than where they
+/// meet it.
+// perf: one pass over the face's edges, a 2 x 2 solve or a quadratic each.
+fn leaves_face(
+    ops: Operands<'_>,
+    side: Side,
+    face: Face<'_>,
+    frame: &Frame,
+    from: Point3,
+    to: Point3,
+) -> f64 {
+    let foot = |x: Point3| {
+        let l = frame.to_local(x);
+        Point2::new(l.x, l.y)
+    };
+    let (s, e) = (foot(from), foot(to));
+    let d = e - s;
+    let mut first = 1.0_f64;
+    for u in face.uses() {
+        let Some(ed) = ops.of(side).edge(u.record().edge) else {
+            continue;
+        };
+        let met = match ed.shape() {
+            EdgeShape::Curve {
+                curve: Curve::Line(l),
+                interval,
+            } => {
+                // s + t d = a + k (b - a), k in [0, 1]
+                let (a, b) = (foot(l.point(interval.min())), foot(l.point(interval.max())));
+                let w = b - a;
+                let den = d.x * w.y - d.y * w.x;
+                let r = a - s;
+                let t = (r.x * w.y - r.y * w.x) / den;
+                let k = (r.x * d.y - r.y * d.x) / den;
+                ((0.0..=1.0).contains(&k) && t >= 0.0).then_some(t)
+            }
+            EdgeShape::Curve {
+                curve: Curve::Circle(c),
+                interval,
+            } => {
+                // |s + t d - o| = r, the hit's angle on the circle within the interval
+                let (o, r) = (foot(c.frame().origin()), c.radius().mm());
+                let f = s - o;
+                let (qa, qb, qc) = (d.dot(d), 2.0 * f.dot(d), f.dot(f) - r * r);
+                let disc = qb * qb - 4.0 * qa * qc;
+                let root = disc.max(0.0).sqrt();
+                [(-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa)]
+                    .into_iter()
+                    .filter(|&t| disc >= 0.0 && t >= 0.0)
+                    .find(|&t| {
+                        let at = frame.to_world(Point3::new(s.x + t * d.x, s.y + t * d.y, 0.0));
+                        let l = c.frame().to_local(at);
+                        let ang = fmath::atan2(l.y, l.x);
+                        let lo = interval.min();
+                        let k = ((lo - ang) / TAU).ceil();
+                        ang + k * TAU <= interval.max()
+                    })
+            }
+            EdgeShape::Curve { .. } => ed.bounding_box().and_then(|bx| enters_box(frame, bx, s, d)),
+            EdgeShape::Collapsed => None,
+        };
+        if let Some(t) = met.filter(|t| t.is_finite()) {
+            first = first.min(t);
+        }
+    }
+    first
+}
+
+/// The first `t >= 0` at which `s + t d` enters the box of the feet of `bx`'s corners on the
+/// plane of `frame` ([`leaves_face`]), `None` where it never does.
+fn enters_box(frame: &Frame, bx: Extent3d, s: Point2, d: Vec2) -> Option<f64> {
+    let (mut lo, mut hi) = (
+        Point2::new(f64::INFINITY, f64::INFINITY),
+        Point2::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
+    );
+    for x in [bx.min_at(Axis::X), bx.max_at(Axis::X)] {
+        for y in [bx.min_at(Axis::Y), bx.max_at(Axis::Y)] {
+            for z in [bx.min_at(Axis::Z), bx.max_at(Axis::Z)] {
+                let l = frame.to_local(Point3::new(x, y, z));
+                lo = Point2::new(lo.x.min(l.x), lo.y.min(l.y));
+                hi = Point2::new(hi.x.max(l.x), hi.y.max(l.y));
+            }
+        }
+    }
+    let mut span = (0.0_f64, f64::INFINITY);
+    for (si, di, lo, hi) in [(s.x, d.x, lo.x, hi.x), (s.y, d.y, lo.y, hi.y)] {
+        if di == 0.0 {
+            if si < lo || si > hi {
+                return None;
+            }
+        } else {
+            let (a, b) = ((lo - si) / di, (hi - si) / di);
+            span = (span.0.max(a.min(b)), span.1.min(a.max(b)));
+        }
+    }
+    (span.0 <= span.1).then_some(span.0)
 }
 
 /// The extent of the touch the end circle `c` of a cylinder or cone wall makes with the plane
-/// `p` at its lowest point, dipping past it inside the coincidence `reach` ([`lone_lens`]):
+/// `p` at its lowest point, dipping past it inside the coincidence `reach` ([`lone_lens`]),
+/// and the dip's depth less the rounding (a lower bound on it, PF3435):
 /// the farthest any point of the lens (the part of the solid past the plane) lies from the
 /// circle's lowest point, bounded above; `0` where the circle does not pass the plane. `None`
 /// where it dips past `reach` (a crossing, not a touch), where no wall of the edge `ed` is the
@@ -4047,7 +4268,7 @@ fn touch_lens(
     c: &scx_curve::Circle,
     p: &scx_surface::Plane,
     reach: f64,
-) -> Option<f64> {
+) -> Option<(f64, f64)> {
     let (q, n) = (p.frame().origin(), p.frame().z().as_vec());
     let h = |t: f64| (c.point(t) - q).dot(n);
     let (h0, h1, h2) = (h(0.0), h(0.5 * PI), h(PI));
@@ -4090,7 +4311,9 @@ fn touch_lens(
     }
     let deep = d / rise;
     let extent = deep * fmath::hypot(1.0, g) + chord * (1.0 + g.max(0.0) * deep / r).sqrt() + d;
-    extent.is_finite().then_some(extent.max(0.0))
+    extent
+        .is_finite()
+        .then_some((extent.max(0.0), d - 2.0 * rounding))
 }
 
 /// The tangent merged points where an edge or a vertex of one side touches the other side inside a
@@ -4331,7 +4554,7 @@ fn pairs(
     found: &Interference,
     (added, spreads, joins): (
         &mut Vec<Point>,
-        &mut Vec<(usize, f64)>,
+        &mut Vec<Spreading>,
         &mut Vec<pole_join::Join>,
     ),
     seeds: &[EdgeEnd],
@@ -5326,7 +5549,7 @@ fn sections(
     budget: &mut Budget,
     stop: &Stop,
     (out, off): (&mut Vec<Section>, &mut Vec<OffEdge>),
-    (spans, beside, spreads): (&[Span], &mut Vec<Span>, &mut Vec<(usize, f64)>),
+    (spans, beside, spreads): (&[Span], &mut Vec<Span>, &mut Vec<Spreading>),
     joins: &mut Vec<pole_join::Join>,
     (fresh, rulings, opened, welded): (&mut Vec<EdgeEnd>, &[Point3], bool, bool),
 ) -> Result<(), BooleanError> {
@@ -5493,7 +5716,14 @@ fn sections(
                 stop,
             )?;
             let across = ends.iter().any(|(u, _)| *u < t) && ends.iter().any(|(u, _)| *u > t);
-            if across {
+            // PF3435: the crossings are the dip's only where its depth is at the resolution or
+            // past it ([`crossings_depth`]); a dip under it is a lens the tangent point stands
+            // for, so the oblique cut stays and the spread removes the lens (a cylinder's rim
+            // leaning 0.1, 5e-6 under a block's top, the crossings 4.5e-3 either side).
+            if across
+                && crossings_depth(ops, q, &ends, of, reach, budget, stop)?
+                    .is_none_or(|d| d == Dip::AtZone)
+            {
                 crossed.extend(ends);
                 continue;
             }
@@ -5728,18 +5958,22 @@ fn sections(
                     } {
                         // The dip is proved a touch: the piece ends at its tangent point,
                         // which records the spread to the piece's open end.
+                        // PF3435: a dip proved under the resolution but past what the
+                        // operands cannot tell apart is a lens the point removes: the build
+                        // names and records it ([`Dip::Under`]).
                         Some(Spread {
                             point,
                             by,
                             proved: true,
                             rim,
-                        }) => match ends {
-                            [Some(i), None] if i != point => {
-                                spreads.push((point, by));
+                            depth,
+                        }) => match (ends, (depth == Some(Dip::Under)).then_some(faces)) {
+                            ([Some(i), None], gone) if i != point => {
+                                spreads.push((point, by, gone));
                                 Some([i, point])
                             }
-                            [None, Some(j)] if j != point => {
-                                spreads.push((point, by));
+                            ([None, Some(j)], gone) if j != point => {
+                                spreads.push((point, by, gone));
                                 Some([point, j])
                             }
                             // The piece runs from the tangent point itself into the proved
@@ -5749,8 +5983,18 @@ fn sections(
                             // PF2453, brep-bench utah-teapot: the handle's rim, tangent to the
                             // body's z = 0.9 ring edge at (-2, 0, 0.9), is cut by PF1818's
                             // margin clip 6.6e-5 along the dip.
-                            [Some(i), None] | [None, Some(i)] if i == point && rim => {
-                                spreads.push((point, by));
+                            // PF3435 (the 12-12 point-touch ruling): so is such a piece
+                            // on a line or a circle wherever the dip is proved under the
+                            // resolution, the depth being the class, not the edge's kind (a
+                            // cylinder's end rim leaning 0.1 or 0.5, 5e-6 under a block's
+                            // top: the top's section of the wall runs from the rim's lowest
+                            // point to the rim either side); at the resolution and past it
+                            // the dip is a crossing, refused here as before.
+                            ([Some(i), None] | [None, Some(i)], gone)
+                                if i == point
+                                    && (rim || matches!(depth, Some(Dip::Exact | Dip::Under))) =>
+                            {
+                                spreads.push((point, by, gone));
                                 continue;
                             }
                             _ => {
@@ -6196,6 +6440,24 @@ fn beside_pole(of: &[Of<'_>; 2], curve: &Curve, t: &Extent1d, zone: f64) -> bool
     })
 }
 
+/// A lens under the resolution a tangent merged point stands for (PF3435, [`FaceFace::dips`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct DipLens {
+    /// The merged point.
+    pub(crate) point: usize,
+    /// The pair whose section the point cut short: `a`'s face, then `b`'s.
+    pub(crate) faces: [FaceId; 2],
+    /// The point.
+    pub(crate) at: Point3,
+    /// The point's gap once every spread is recorded: the vertex made there holds the lens
+    /// within it, so the lens's area is at most `pi gap^2`.
+    pub(crate) gap: f64,
+}
+
+/// A tangent merged point that records a spread to a piece's end it stands for, by how far,
+/// and the pair's faces where that collapses a lens under the resolution ([`Dip::Under`]).
+type Spreading = (usize, f64, Option<[FaceId; 2]>);
+
 /// A kept piece's open end in the dip beside a tangent merged point ([`spread_end`]).
 struct Spread {
     /// The tangent merged point.
@@ -6211,6 +6473,180 @@ struct Spread {
     /// crossing with a third surface. Read only for a proved dip along an edge that is not a
     /// line or a circle, where the pin's tangency witness keeps the classifier's range.
     rim: bool,
+    /// How deep a proved dip runs past the other side's face ([`dip_depth`]); `None` where
+    /// the dip is not proved.
+    depth: Option<Dip>,
+}
+
+/// How deep the stretch of an edge a proved dip runs over stands past the other side's face
+/// (PF3435, the coordinator's 12-12 "point touch vs crossing" and "inside the coincidence"
+/// rulings: the lens is classed by its thickness, the depth `d` the edge dips past the face,
+/// not by its chord or its lean).
+/// Ordered by depth: `Exact < Under < AtZone`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Dip {
+    /// Within what the operands cannot tell apart ([`crate::points::own_accuracies`]): an
+    /// exact touch; the point stands for it and nothing is removed.
+    Exact,
+    /// Past that but under the resolution: a lens thinner than the resolution, gone. The
+    /// point stands for it, and the result names the pieces beside it and records it
+    /// ([`FaceFace::dips`]).
+    Under,
+    /// Not proved under the resolution: a true crossing, built as one, not as the point.
+    AtZone,
+}
+
+/// The depth class ([`Dip`]) of the dip a tangent merged point `q` stands for between the
+/// crossings `ends` [`dip_crossings`] found either side of it (PF3435, PF3458's route): the
+/// stretch of an edge through `q` between the two crossings on it, the deeper class where the
+/// stretch runs over a closed edge's ends. `None` where no edge through `q` holds a crossing
+/// either side of it or the stretch is not proved within the reach and the point's gap of the
+/// other face (the crossings are then kept as found).
+// perf: one curve-surface gap search per stretch (two over a closed edge's ends) plus
+// [`dip_depth`]'s, for a tangent point cut obliquely between crossings only.
+fn crossings_depth(
+    ops: Operands<'_>,
+    q: &Point,
+    ends: &[(f64, EdgeEnd)],
+    of: &[Of<'_>; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Dip>, BooleanError> {
+    let within = reach + q.gap;
+    let [oa, ob] = *of;
+    for (k, (side, on)) in Side::BOTH.into_iter().zip(&q.on).enumerate() {
+        let (mine, other) = if side == Side::A { (oa, ob) } else { (ob, oa) };
+        for (edge, tq) in through(mine, on) {
+            let Some(ed) = ops.of(side).edge(edge) else {
+                continue;
+            };
+            let EdgeShape::Curve { curve: e, interval } = ed.shape() else {
+                continue;
+            };
+            // The crossings' parameters on this edge, and how far the farthest stands off q.
+            let mut ts: Vec<f64> = Vec::new();
+            let mut length = 0.0_f64;
+            for (_, end) in ends {
+                for x in end.point.on.get(k).into_iter().flatten() {
+                    if let On::Edge { edge: g, t } = *x
+                        && g == edge
+                    {
+                        ts.push(t);
+                        length = length.max(end.point.at.distance(q.at));
+                    }
+                }
+            }
+            let below = ts
+                .iter()
+                .copied()
+                .filter(|&t| t < tq)
+                .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.max(t))));
+            let above = ts
+                .iter()
+                .copied()
+                .filter(|&t| t > tq)
+                .fold(None, |m: Option<f64>, t| Some(m.map_or(t, |m| m.min(t))));
+            let stretches: Vec<Extent1d> = match (below, above) {
+                (Some(lo), Some(hi)) => Extent1d::new(lo, hi).into_iter().collect(),
+                // Both crossings on one side of q's parameter: on a closed edge the stretch
+                // runs from the last of them round over the edge's ends to the first.
+                (Some(_), None) | (None, Some(_)) if ed.start().id() == ed.end().id() => {
+                    let (lo, hi) = ts
+                        .iter()
+                        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &t| {
+                            (a.min(t), b.max(t))
+                        });
+                    [
+                        Extent1d::new(hi, interval.max()),
+                        Extent1d::new(interval.min(), lo),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+                }
+                _ => Vec::new(),
+            };
+            if stretches.is_empty() {
+                continue;
+            }
+            let mut class: Option<Dip> = None;
+            for over in &stretches {
+                let gap = match curve_surface_gap(
+                    e,
+                    over,
+                    other.face.surface(),
+                    Aim::Against(within),
+                    budget,
+                    stop,
+                ) {
+                    Ok(gap) if gap.exceeds(within) == Some(false) => gap,
+                    Err(GapError::Undecided {
+                        why: Short::Stopped,
+                        ..
+                    }) => return Err(BooleanError::Cancelled),
+                    Ok(_) | Err(_) => return Ok(None),
+                };
+                let d = dip_depth(
+                    ops,
+                    side,
+                    ed,
+                    e,
+                    over,
+                    other.face,
+                    (q.at, length),
+                    gap,
+                    budget,
+                    stop,
+                )?;
+                class = Some(class.map_or(d, |c| c.max(d)));
+            }
+            return Ok(class);
+        }
+    }
+    Ok(None)
+}
+
+/// The depth class ([`Dip`]) of the stretch `over` of the edge `ed` of `side` (its curve
+/// `e`), proved within `within` of the other side's `face` (`proved`, the bracket that
+/// proved it), its points within `length` of `at`. The stretch runs from the dip's tangent
+/// point to a crossing, so its largest distance from the face is the dip's depth `d`. The
+/// one depth reading stage 4 makes of a proved dip: every route that collapses a dip to its
+/// tangent point ([`spread_end`]) classes it here.
+// perf: at most two more curve-surface gap searches per proved dip, each to a smaller aim
+// than the one that proved it; nothing where the proof already decides the class.
+#[expect(clippy::too_many_arguments, reason = "the dip's read-only context")]
+fn dip_depth(
+    ops: Operands<'_>,
+    side: Side,
+    ed: Edge<'_>,
+    e: &Curve,
+    over: &Extent1d,
+    face: Face<'_>,
+    (at, length): (Point3, f64),
+    proved: scx_surface::Bracket,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Dip, BooleanError> {
+    let own = crate::points::own_accuracies(ops, side, ed, None, face, at, length);
+    let zone = ops.a.resolution().zone().mm();
+    let under = |aim: f64, budget: &mut Budget| -> Result<bool, BooleanError> {
+        match curve_surface_gap(e, over, face.surface(), Aim::Against(aim), budget, stop) {
+            Ok(gap) => Ok(gap.upper() < aim),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => Err(BooleanError::Cancelled),
+            Err(_) => Ok(false),
+        }
+    };
+    if proved.upper() <= own || (own < zone && under(own, budget)?) {
+        Ok(Dip::Exact)
+    } else if proved.upper() < zone || under(zone, budget)? {
+        Ok(Dip::Under)
+    } else {
+        Ok(Dip::AtZone)
+    }
 }
 
 /// Whether a kept piece of a section ends open on an edge that dips across the other side's
@@ -6318,7 +6754,7 @@ fn spread_end(
                 if meets_again(ops, q, p, reach, budget, stop)? {
                     return Ok(None);
                 }
-                let proved = match Extent1d::new(tq.min(tp), tq.max(tp)) {
+                let depth = match Extent1d::new(tq.min(tp), tq.max(tp)) {
                     Some(over) => match curve_surface_gap(
                         e,
                         &over,
@@ -6327,15 +6763,27 @@ fn spread_end(
                         budget,
                         stop,
                     ) {
-                        Ok(gap) => gap.exceeds(within) == Some(false),
+                        Ok(gap) if gap.exceeds(within) == Some(false) => Some(dip_depth(
+                            ops,
+                            side,
+                            ed,
+                            e,
+                            &over,
+                            other.face,
+                            (q.at, off + d),
+                            gap,
+                            budget,
+                            stop,
+                        )?),
                         Err(GapError::Undecided {
                             why: Short::Stopped,
                             ..
                         }) => return Err(BooleanError::Cancelled),
-                        Err(_) => false,
+                        Ok(_) | Err(_) => None,
                     },
-                    None => false,
+                    None => None,
                 };
+                let proved = depth.is_some();
                 // The pin's witness takes the range only on an edge it does not decide (not a
                 // line or a circle); on those it keeps the refusal (brep-bench 3437's ring and
                 // extruded profile: the cap's rim circle).
@@ -6344,9 +6792,10 @@ fn spread_end(
                     && ends_on_rim(ops, other, p, reach, budget, stop)?;
                 return Ok(Some(Spread {
                     point: i,
-                    by: (p - q.at).length(),
+                    by: off,
                     proved,
                     rim,
+                    depth,
                 }));
             }
         }
@@ -6577,7 +7026,7 @@ fn hook_cut(
     ends: [usize; 2],
     reach: f64,
     faces: [FaceId; 2],
-    spreads: &mut Vec<(usize, f64)>,
+    spreads: &mut Vec<Spreading>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Extent1d, BooleanError> {
@@ -6621,7 +7070,7 @@ fn hook_cut(
                 faces,
             }));
         }
-        spreads.push((i, by));
+        spreads.push((i, by, None));
         kept = match if end == 0 {
             Extent1d::new(cut, kept.max())
         } else {
