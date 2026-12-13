@@ -106203,3 +106203,36 @@ and left unblessed (the count files are Prove's): `cov-junction-boss-tilt-20-roo
 Tests: `slant_rim::a_round_is_traced_by_samples_under_sample_only` (the site's twin): under
 Prove and Defer nothing is decided, under Sample the round's edges owe `SampledTrace`; each
 body has the Prove body's faces and counts, passes the import check, areas within tolerance.
+
+## PF3774 as built (12-13, check-dense-1): the crease proof's jets on a dense net
+
+The half-rim Boolean under Sample (PF3626's pin stations: 907 stations, a tube net of 888
+knot spans) spent 753 s in the Full check. 731 s of that was one pair: the tube wall
+against the block's top plane, in `band::crease::plane_crease_clean` (PF2576). A frame
+profile put 98% of it in `held` -> `Surface::jet1_over` -> `Patch::jet1_tight`
+(`power_to_bernstein`, `Bernstein2::mul_within`). Each "Beside the edge" box (a cell joined
+with the pcurve's enclosure over its range) covers thousands of the net's spans. All of
+them were expanded to Bernstein form, and the bound then failed: 1,927 calls, 27.9 million
+span jets.
+
+- **Fix.** `Surface::jet1_over_unless(uv, fails)` reads `jet1_over`'s parts (the same
+  period and knot cuts, the same `Patch::at` and `jet1_tight`) in a spread order: ends
+  first, then each run's middle. It returns `None` at the first partial hull that `fails`.
+  `held`'s bound `e |J d| / g + acc` is outward interval arithmetic and inclusion isotone,
+  so a failing partial hull means the whole hull fails too. Every answer is unchanged; a
+  passing hull is `jet1_over`'s, bit for bit (the hull is a min and max).
+- **Tried first.** A whole-span cache in `AlongKept`, like the `along` one, saved nothing:
+  the boxes' spans were almost all cut by a side or asked once. The pair took 967 s
+  instrumented either way.
+- **Cost (instructions:u, test profile, check only).** Half-rim Full check: 7,385G before,
+  142.6G after (the pair: 731 s to 3 s, the check 753 s to about 28 s). The pin's
+  `check(All)` on the same Boolean: 0.23G (67 ms). What is left is mostly pair (4,11),
+  about 13 s, a different proof path; it is unchanged. scx-check suite: 1,083.3G to 1,082.2G.
+- **Census.** A local build compared the old and new `held` on every call (assert equal)
+  across scx-check (unit 204, all 196) and difftest `t_booleans` + `t_fillets` (58,
+  including the corpus progress tests). No difference; the count files are unchanged.
+- **Tests.** `scx-surface` `enclose::tests::jet1_over_unless_is_jet1_over_or_gives_up_where_it_fails`
+  (dense, rational and periodic analytic surfaces; boxes over many spans, on a knot line,
+  past a period; a never-failing test gives `jet1_over`'s bits, and a width threshold gives
+  up exactly where the whole hull fails it), `spread_reads_every_index_once_ends_first`.
+- sampled: none. solidcore bugs: none. pin-shape: none.
