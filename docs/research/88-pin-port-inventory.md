@@ -106483,3 +106483,81 @@ Test: `closed::still::shared::the_band_cut_sections_read_unproved_are_the_proved
 (blend-track 3374's call 15, four edges, 32 stations each): the unproved section and the
 proved station agree on every station, and where both read one, faces, feet and centre are
 bit-identical.
+## PF3784 as built (12-06, fillet-perf-93fc): the blend rib cut through decision site MarchCert under Sample
+
+Profiles (release, op only, Sample, after PF3747) of the row's two cases:
+- pt-6a74: 95% `March::certify` under `geom::Ctx::cut_through_on` -> `cut_pieces` ->
+  `scx_ssi::general::intersect_within` (the round's cut by its end face, every span proved).
+  The pin cuts the round by its end face with the same marcher
+  (`SurfaceIntersector::trace_curve`), which proves no span. PF3302 forked the march only for
+  the Boolean (`intersect_crossing_under`).
+- pt-93fc: 61% `Tracer::knot_at_once` (`net::system_series` 43%, `trace::planes_may_fold` 31%),
+  the trace: row PF3742's decision site `SampledTrace`. Not changed here (see the hand-back).
+
+Built:
+- `scx_ssi::general::intersect_within_under`: `intersect_within` under the caller's proofs,
+  a second caller of the decision site `MarchCert` (Owed 194, `prove+sample`). Under
+  `Proofs::Sample` the march takes its spans by the pin's span test (`march_spans`, the march's
+  sampled `Rule`); under Prove and Defer the certified march, bit for bit (both arms share
+  `within_by`).
+- `geom::Ctx::cut_pieces` calls it with the run's proofs (`Ctx::proofs`; a net forced to Prove,
+  such as a lens or a roll-on piece, keeps its cut proved too). The mark rides on the piece
+  (`CutPiece::decided`) to the rib's edge record: `Basis::Decided { MarchCert }`, joined with
+  the tracing's own retry where it took one (Decided dominates `Basis::join`). A sampled arm's
+  refusal refuses the cut as the Prove arm's does.
+
+Test: `curved_end_face::a_sampled_rib_cut_is_decided_by_the_march_and_holds_the_truth`: the
+traced rib (two end faces and cliff, c 7 and 13, r 1) under Sample records
+`Decided { MarchCert }`, lies on both surfaces within its recorded bound and the body holds the
+closed-form truth within 1e-12; under Prove and Defer the rib is `Certified`.
+
+Census, base e72bb1d056 vs this branch, all three fillet corpora (2264 calls), release, harness
+checks on: Sample, Prove and Defer count files identical (0 built->refused, 0 clean->unclean).
+Sample op total 4359.6G -> 3974.1G (-385.6G, -8.8%); largest rise +0.06G (+0.6%,
+every-fillet-after-fillet-curvature-front-then-side-r3#3).
+
+The body check under Sample: a rib that is now `Decided { MarchCert }` was refused the knee pass
+(`scx_check::true_knee` read only certified crossings), so two results that passed it before
+failed test 14 / test 13 radius readings (1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3,
+24512-round-end-misses-tangency-by-1e-4-rad#5). `true_knee` now reads a Decided crossing on
+its recorded bound too (the edge is in `Findings::unchecked`, so the body is not proved either
+way): 1207#3 passes. 24512#5 still fails under Sample only: the sampled march's curve reads
+about 80 um at the knee where the crossing's true radius is about 75 um, 8% off against a
+sag bar of 6% for its bound 5.8e-7 mm. The pin refuses this call; Prove and Defer pass it.
+Open, a row from the coordinator (the sampled rib near a knee).
+
+| Case (Sample, op only, instructions:u) | Before | After | Pin, certify off | Pin, certify on |
+|---|---|---|---|---|
+| pt-6a74 | 75.65G | 0.519G | 0.313G | 0.562G |
+| concave-arc + front top edge r7 #5 | 86.79G | 8.16G | 8.14G | 12.9G |
+| concave-arc + front top edge r5 #5 | 87.29G | 9.09G | 8.59G | 12.1G |
+| concave-arc + front top edge #5 | 55.17G | 5.66G | 6.94G | 9.9G |
+| pt-93fc (unchanged, PF3742's trace) | 15.49G | 15.49G | 0.318G | 1.81G |
+
+(concave-arc pin figures from fillet-perf-plan §3, same host and method.) What is left of
+pt-6a74 (0.52G, 1.66x pin off): the trace 33% (PF3742), band_cut sections/contacts 10% (PF3746),
+first exit 7% (R2).
+
+sampled: `scx-ssi/src/general/mod.rs` `intersect_within_under`, decision site MarchCert (194),
+prove+sample; cases pt-6a74, the three concave-arc solver-residues cases, pt-6d53, 6e2a, c7cf
+and others in the census. retries: none. slow-downs: none measured (largest +0.6%).
+pin-shape: none. solidcore bugs: none.
+
+## step-note-1 as built (12-06): PF3814, PF3815 (step-review-1 follow-ups to step-import-3 slice 1)
+
+- **PF3814** (`assemble/pieces.rs::pieces`, `import.rs`): an open shell split into sheet pieces
+  (PF3207) now pushes `Note::SheetSplit { shell, pieces, within_uncertainty }`. The flag is true
+  where the pieces link by vertices within `Assembler::allowance()` (the file's stated
+  uncertainty, never below the zone), so the note can point the user to `close_gaps`; the same
+  sweep as the solid touching test (`parts_touch`, now with an optional fixed reach), no second
+  pass. No new refusal; the body is as built. The template-root filter in `products.rs` carries
+  a comment that it relies on a root's `parent` being `None`.
+- **PF3815**: the reviewer's probes (`sr_cone_seam_loop` 490 pi/3, `sr_cylinder_seam_loop_off_ref`
+  250 pi, `sr_torus_seam_loop` 45 pi^2 / area 30 pi^2 + 18 pi, `sr_sphere_band_tilted_placement`
+  pi (175 - 91/3) / area 95 pi) are in `tests/sc_b20_step.rs`, asserts as written.
+
+Tests: `a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps` now asserts one
+`SheetSplit { pieces: 6, within_uncertainty: true }` (gaps 1e-3, uncertainty 0.01);
+`periodic_knot_tubes_read_and_mesh` asserts `SheetSplit { pieces: 2, within_uncertainty: false }`
+for the one-shell tubes 700 mm apart and no note for the two-shell file. retries: none.
+slow-downs: none added (the extra sweep runs only for a sheet already split). sampled: none.
