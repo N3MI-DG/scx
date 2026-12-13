@@ -553,15 +553,31 @@ impl Build<'_> {
                     // A point joining two operands' vertices across a section
                     // (`faceface::joins`, PF3559) stands between them: `a`'s vertex moves to
                     // it, recording the members' spread, as a vertex made at a merged point
-                    // records its gap. Every other anchored point is at its vertex.
+                    // records its gap. Each joined vertex stood within its own accuracy of
+                    // its place, so the record also bounds each one's accuracy plus its
+                    // move (PF3617). Every other anchored point is at its vertex.
+                    let accuracy =
+                        |r: &VertexRecord| r.accuracy.as_ref().map_or(0.0, |a| a.acc.length().mm());
+                    let joined_b = on_b.iter().filter_map(|on| match *on {
+                        On::Vertex(vb) => self.ops.b.vertex(vb),
+                        _ => None,
+                    });
+                    let b_bound = joined_b
+                        .map(|v| accuracy(v.record()) + v.record().point.distance(p.at))
+                        .fold(0.0, f64::max);
                     if let Some(rec) = self.draft.vertex_mut(va)
                         && rec.point != p.at
                     {
+                        let bound = p
+                            .gap
+                            .max(accuracy(rec) + rec.point.distance(p.at))
+                            .max(b_bound);
                         rec.point = p.at;
-                        let had = rec.accuracy.as_ref().map_or(0.0, |r| r.acc.length().mm());
                         let size = p.at.x.abs().max(p.at.y.abs()).max(p.at.z.abs());
-                        if p.gap.is_nan() || (p.gap > gamma(64) * size && p.gap > had) {
-                            rec.accuracy = Some(measured(p.gap).ok_or_else(unbounded)?);
+                        // A NaN gap is recorded (refused), never left exact (PF1570).
+                        if p.gap.is_nan() || bound > gamma(64) * size {
+                            let bound = if p.gap.is_nan() { p.gap } else { bound };
+                            rec.accuracy = Some(measured(bound).ok_or_else(unbounded)?);
                         }
                     }
                     for on in on_b {

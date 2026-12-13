@@ -316,3 +316,135 @@ fn sheets_keep_their_sides_without_want_solid() {
     assert_eq!(regions(&out.done.body), (0, 0));
     assert_eq!(out.done.body.shells().count(), 1);
 }
+
+/// Each face of `b` by its box's middle, with its plane's natural normal.
+fn plane_normals(b: &Brep) -> Vec<(Point3, Vec3)> {
+    b.faces()
+        .map(|f| {
+            let scx_surface::Surface::Plane(p) = f.surface() else {
+                panic!("{}: not a plane", f.id());
+            };
+            (f.bounding_box().unwrap().mid(), Vec3::from(p.frame().z()))
+        })
+        .collect()
+}
+
+/// The normal of the face of `b` whose box's middle is `at`.
+fn normal_at(b: &[(Point3, Vec3)], at: Point3) -> Vec3 {
+    b.iter()
+        .find(|(m, _)| (*m - at).length() < 1e-9)
+        .map_or_else(|| panic!("no face at {at:?}"), |(_, n)| *n)
+}
+
+/// Every edge two faces share is used in opposite senses: the faces face one way.
+fn faces_one_way(b: &Brep) -> bool {
+    b.edges()
+        .all(|e| match e.fins().collect::<Vec<_>>().as_slice() {
+            [x, y] if x.face != y.face => x.sense != y.sense,
+            _ => true,
+        })
+}
+
+fn sheets_of(sheets: &[Brep], want: Want) -> Brep {
+    let doc = Document::default();
+    let mut scratch = Scratch::new();
+    let settings = Settings::new();
+    let stop = Stop::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    stitch(&refs(sheets), want, &mut cx).unwrap().done.body
+}
+
+/// Row `PF3566`, the pin's stitch (`OrientTrimmedSurfaces` with `just_unify_normals` on a
+/// body with lamina edges): an open box (a block less one face) stitched from sheets some of
+/// whose faces are turned comes out facing one way, the smaller set of faces facing
+/// differently turned over, on a tie the faces facing apart from the least face. For
+/// [`Want::Sheets`], and for [`Want::Closed`] whose joins leave it open.
+#[test]
+fn stitched_sheets_face_one_way_as_most_of_their_faces() {
+    let block = solid(Kind::Block, 0, 1);
+    let ids: Vec<FaceId> = block.faces().map(scx_brep::Face::id).collect();
+    let given = plane_normals(&block);
+    let open = |turn: &dyn Fn(usize) -> bool| {
+        let mut sheets = explode(&block, |f| turn(ids.iter().position(|&x| x == f).unwrap()));
+        sheets.pop();
+        sheets
+    };
+    // (faces turned of the five kept, whether the block's own sides win)
+    let cases: [(&dyn Fn(usize) -> bool, bool); 4] = [
+        (&|_| false, true),
+        (&|i| i == 2, true),
+        (&|i| i == 0 || i == 3, true),
+        (&|i| i != 4, false),
+    ];
+    for (k, (turn, own)) in cases.into_iter().enumerate() {
+        for want in [Want::Sheets, Want::Closed] {
+            let b = sheets_of(&open(turn), want);
+            assert_eq!(b.faces().count(), 5, "case {k}");
+            assert!(faces_one_way(&b), "case {k} {want:?}: faces face apart");
+            assert_eq!(regions(&b), (0, 0), "case {k}");
+            let got = plane_normals(&b);
+            for &(at, n) in given.iter().take(5) {
+                let m = normal_at(&got, at);
+                let same = (m - n).length() < 1e-12;
+                let back = (m + n).length() < 1e-12;
+                assert!(same || back, "case {k}: {at:?}");
+                assert_eq!(same, own, "case {k} {want:?}: the face at {at:?}");
+            }
+        }
+    }
+}
+
+/// [`stitched_sheets_face_one_way_as_most_of_their_faces`]'s tie: two walls of the block
+/// joined along an edge, the second turned, come out facing as the least face (the first
+/// wall, sheet 0's); with the first turned instead, as that turned first wall. Sheets that
+/// join nothing keep their sides.
+#[test]
+fn a_tie_faces_as_the_least_face_and_lone_sheets_keep_their_sides() {
+    let block = solid(Kind::Block, 0, 1);
+    let ids: Vec<FaceId> = block.faces().map(scx_brep::Face::id).collect();
+    let given = plane_normals(&block);
+    let all = explode(&block, |_| false);
+    let turned = explode(&block, |_| true);
+    // Two faces of the block that share an edge, and one apart from the first.
+    let share = |a: usize, b: usize| {
+        let edges = |i: usize| -> Vec<_> {
+            block
+                .face(ids[i])
+                .unwrap()
+                .record()
+                .loops
+                .iter()
+                .flat_map(|l| &l.uses)
+                .map(|u| u.edge)
+                .collect()
+        };
+        edges(a).iter().any(|e| edges(b).contains(e))
+    };
+    let first = 0;
+    let next = (1..6).find(|&j| share(first, j)).unwrap();
+    let apart = (1..6).find(|&j| !share(first, j)).unwrap();
+    // (the sheets, whether the least face is the block's own side)
+    for (sheets, own) in [
+        (vec![all[first].clone(), turned[next].clone()], true),
+        (vec![turned[first].clone(), all[next].clone()], false),
+    ] {
+        let b = sheets_of(&sheets, Want::Sheets);
+        assert!(faces_one_way(&b), "own {own}");
+        let got = plane_normals(&b);
+        for i in [first, next] {
+            let (at, n) = given[i];
+            let want = if own { n } else { -n };
+            assert!(
+                (normal_at(&got, at) - want).length() < 1e-12,
+                "own {own}: face {i}"
+            );
+        }
+    }
+    // Two sheets apart, one turned: each keeps its side.
+    let b = sheets_of(&[all[first].clone(), turned[apart].clone()], Want::Sheets);
+    let got = plane_normals(&b);
+    let (a0, n0) = given[first];
+    let (a1, n1) = given[apart];
+    assert!((normal_at(&got, a0) - n0).length() < 1e-12);
+    assert!((normal_at(&got, a1) + n1).length() < 1e-12);
+}

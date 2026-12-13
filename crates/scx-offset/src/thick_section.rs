@@ -32,8 +32,6 @@
 //! the faces turns a sheet not of revolution down; else a strip per face, one planar
 //! union, one revolve and the copy of its records.
 
-use std::collections::BTreeMap;
-
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, Entity, FaceId, Origin};
 use scx_curve::Curve;
@@ -73,12 +71,11 @@ enum Piece {
     },
 }
 
-/// The thickened sheet `body` over the span `[lo, hi]` along each face's up side (`sigma`
-/// its natural normal's sign), when the sheet is of revolution (module docs); `None` when
+/// The thickened sheet `body` over the span `[lo, hi]` along its up side (its faces'
+/// natural normals, which face one way), when the sheet is of revolution (module docs); `None` when
 /// the route does not read it.
 pub(crate) fn revolved(
     body: &Brep,
-    sigma: &BTreeMap<FaceId, f64>,
     [lo, hi]: [f64; 2],
     cx: &mut Cx<'_>,
 ) -> Option<Done<Thickened>> {
@@ -101,8 +98,7 @@ pub(crate) fn revolved(
     };
     let mut pieces: Vec<(FaceId, Piece)> = Vec::new();
     for f in body.faces() {
-        let s = sigma.get(&f.id()).copied()?;
-        pieces.push((f.id(), piece(f, s, o, y, &flat, tol)?));
+        pieces.push((f.id(), piece(f, o, y, &flat, tol)?));
     }
     let mut strips: Vec<Region> = Vec::new();
     for (_, p) in &pieces {
@@ -237,11 +233,10 @@ fn about(body: &Brep, (o, a): (Point3, Vec3)) -> Option<(Point3, Vec3)> {
     Some((o, a))
 }
 
-/// Face `f`'s meridian piece with its up side (`s` the natural normal's sign), from its
+/// Face `f`'s meridian piece with its up side (its natural normal), from its
 /// boundary circles' points in the half-plane and a point inside it.
 fn piece(
     f: scx_brep::Face<'_>,
-    s: f64,
     o: Point3,
     y: Vec3,
     flat: &dyn Fn(Point3) -> [f64; 2],
@@ -251,7 +246,7 @@ fn piece(
     let uv = Point2::new(0.5 * (b.min().x + b.max().x), 0.5 * (b.min().y + b.max().y));
     let surface = f.surface();
     let q = surface.point(uv);
-    let up = surface.normal(uv, [Approach::Above; 2])?.as_vec() * s;
+    let up = surface.normal(uv, [Approach::Above; 2])?.as_vec();
     let m = flat(q);
     let radial = {
         let v = q - o;

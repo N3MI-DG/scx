@@ -53,8 +53,13 @@ const UNIT: u64 = 1;
 /// material on one side), its material put on the side MA4's certified volume sign says is
 /// inside, and a closed set inside another (by point classification) made a cavity of it:
 /// a void region whose outer side is a shell of the container's solid. No surface is
-/// flipped: a face's sides record says which side the material is on. With
-/// [`Want::Sheets`] the result keeps the sheets' sides.
+/// flipped: a face's sides record says which side the material is on. A result left as
+/// sheets ([`Want::Sheets`], or [`Want::Closed`] when the joins do not close it) keeps the
+/// sheets' sides, and each connected set of its faces is made to face one way, as the pin's
+/// stitch does (row `PF3566`): labelled by parity across its edges from its least face, the
+/// smaller set of faces facing differently is turned over (on a tie, those facing apart from
+/// the least face). A set no labelling makes face one way (one-sided, or with an edge of more
+/// than two fins) is left as it is.
 ///
 /// # Errors
 ///
@@ -73,8 +78,9 @@ const UNIT: u64 = 1;
 ///   [`StitchUnsupported::SolidOperand`] for a sheet that is already a solid,
 ///   [`StitchUnsupported::Undecided`] for an open edge the edge stage left undecided,
 ///   [`StitchUnsupported::Sign`] and [`StitchUnsupported::Nesting`] where the volume sign or
-///   the point classification cannot answer yet; [`StitchUnsupported::TooLarge`] past the
-///   ids.
+///   the point classification cannot answer yet; for a result left as sheets,
+///   [`StitchUnsupported::Turn`] for a face turned to face its set's way whose pcurve cannot
+///   follow; [`StitchUnsupported::TooLarge`] past the ids.
 /// - [`StitchError::Exhausted`] when `cx`'s budget runs out, [`StitchError::Cancelled`]
 ///   when `cx.stop` is set, and [`StitchError::Defect`] for the method's own failure.
 pub fn stitch(sheets: &[&Brep], want: Want, cx: &mut Cx<'_>) -> Result<Stitched, StitchError> {
@@ -276,6 +282,7 @@ pub(crate) fn stitched(
     let (body, changes) = if orient {
         b.solid(&edges.left, *cx.doc, &mut budget, cx.stop)?
     } else {
+        b.face_one_way(*cx.doc)?;
         std::mem::replace(&mut b.draft, Draft::new())
             .finish(cx.doc)
             .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?
