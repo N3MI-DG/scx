@@ -107917,6 +107917,56 @@ pin retry). slow-downs: F21 Full +240% (decided where refused), ordinary fillet 
 unchanged; `// perf:` at both sites. pin-shape: none (scx-check has no pin counterpart). solidcore
 bugs: none.
 
+## PF3781 as built (12-13, f21-mitre-1/f21-mitre-2): F21's corners as creases
+
+F21 rounds the inner rim of F20's chamfer (edges 128, 130, 132, r 6.1). At V88/V89 the
+rounds of 128 and of 130/132 share the elliptic support F47 and overlap past the convex rib
+(edge 134, F20's chamfer faces folding by 6.7e-3 rad), so the truth is their crease (the
+union of the two rounds' removals), not the pin's one-section Join and not a pivot canal
+(PF3731, superseded). Main refused: the run of 130/132 stalls one past each turn.
+
+- **plan.** A stall one past a turn of two asked rounds (a vertex of three edges, two of
+  them asked, `plan::turn_of_two`) is settled as run out there; the turn's solve cuts the
+  run back at the rails' crossing.
+- **turn.** `stepped_mitre` takes the plan: the kept net is not continued past a held end
+  (`beyond_held`, `held_ends`; its sections close on a limit point there). Where the kept
+  face is a round on the shared support (`touches_support`), `p` is the rails' crossing read
+  off the rails alone, as `marched_mitre` reads it, chosen up front from the kept face.
+- **rib_march.** The last close at a tangent end (after the step can go no shorter) is taken
+  however far the end is. Its chord is cut into the pieces its sag bound asks, as before;
+  the old cap of 16 pieces of their own (which refused F21's 58) is gone: each piece adds a
+  state to the rib as a step does, so the march's own step limit (`STEPS` less the rib's
+  states) bounds them, and the pieces are charged to the budget as steps. Every piece is
+  still proved on both surfaces (`close_in`). No new constant.
+- **Result.** 46 faces (the pin's count), removed 54.522350930 (pin 54.521967830). Full:
+  no findings, nothing undecided (the three pairs (51,54), (54,55), (54,56) were rows PF3808/PF3809, merged before this landed).
+- **Independent truth.** Every mesh vertex (0.05 mm chord) of the three round faces (54,
+  55, 56; 338 mm^2) was measured against the true rolling ball between its edge's two F20
+  supports (F47 with 51, 52, 53), the ball centre solved independently (Newton on the two
+  support distances and the normal plane, generic surface inversion, no blend code):
+  worst |delta| 9.2e-7 mm, signed integral 8.7e-6 mm^3, |delta| integral bound 2.9e-5
+  mm^3; the mass bound at rel 1e-11 is 2.1e-6. True removed = 54.52236 +- 3.1e-5. scx is
+  within the bar; the pin's 54.521968 is 3.9e-4 low (12x the bar): its one section joins
+  the corner about 1e-4 mm off both balls.
+- **Census** (fillets, pin_tests, bt blessed, compared by row): built->refused 0,
+  clean->unclean 0; only the known stale rows pt-c74a6bf134757d2c / pt-df526fda97704212
+  (PF3812) move, as on main.
+- **Cost** (instructions:u, release, one core, best of 3, op = run minus load-only run;
+  pin: its release probe, one call per process). F21: branch 511G (builds), main 15.5G
+  (refuses), pin 5.70G: 90x the pin. Most of it is the proved meeting of the net's rail on
+  F20's chamfer face a few mrad from tangent (`// perf:` at `stepped_mitre`), a slow-down
+  filed as row PF3833; it does not hold this row (main refused F21). The 16-piece cap's
+  replacement adds no work there (one close of 58 pieces). Box corner fillet (30x20x10,
+  three edges at a corner, r 2): whole run 45.99M branch vs 45.90M main (+0.2%, within the
+  reps' spread 45.9-49.2M), pin op 7.06M (scx 6x the pin, unchanged from main).
+- **Tests.** `hell_rim_chamfer::f21_rounds_the_chamfers_inner_rim_with_creases` (was the
+  ignored `..._as_the_pin`): faces, volume, both creases on both rounds, Full
+  Full-clean (nothing undecided, after PF3808/PF3809). Removed on purpose:
+  `f21_is_refused_not_joined_across_the_opening_rib`, which proved main's refusal (Stalled
+  on edge 130) that this row lifts.
+- retries: none new (the last close is RD53's existing declared one, Owed::ScxRetry, now
+  reaching F21's far end). sampled: none. solidcore bugs: the pin's F21 corner (above).
+  pin-shape: none.
 ## PF3842 as built (12-13, merge-pcurve-1): the blend's join writer resolves gaps under the op's proofs
 
 pt-a424 (one fillet) cost 21.9G under Sample against 4.56G under Prove. Nearly all of the gap was `Draft::write_pcurves` from `scx_blend::made_merge::across_shared_nets`: the sampled nets give joined edges of many knots (two of 293 knots on a424) whose near-form gap to their faces (`BoundSite::PcurveEdgeGap`, Owed 179) the exact writer resolved with the certified interval search, about 115 ms a time, 4 times each (2 faces, 2 joins). The cause was `Mode::Exact`: it hard-coded `Proofs::Prove`, so the writer took the certified arm under every mode, though the site's fork has a Sample arm that reads the seen gap. Not a repeated re-resolve: the pass writes 20 faces, and keeping resolved uses across it alone gave 1.5%.

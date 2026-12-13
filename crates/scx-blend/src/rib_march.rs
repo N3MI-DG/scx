@@ -1433,14 +1433,12 @@ fn touching(pair: &Pair<'_>, st: State, p: Point3, reach: f64) -> Result<State, 
     if ok { Ok(st) } else { Err(Miss::Declined) }
 }
 
-/// The most pieces a closing chord is cut into ([`close_pieces`]); a chord whose bound asks
-/// more is refused.
-const CLOSE_PIECES: f64 = 16.0;
-
 /// The closing chord from `cur` to the tangent end `last`: the end's feet are taken again
 /// from `cur`'s parameters (so a periodic parameter does not wrap between them), and the
 /// chord must leave `cur` within [`CLOSE_TURN`] of the march's tangent `t`. It is cut into
-/// `pieces` equal pieces, checked once ([`close_in`]).
+/// `pieces` equal pieces, checked once ([`close_in`]). A piece is a step of the march (each
+/// adds one state to the rib), so the pieces are bounded by the march's steps left, not by a
+/// count of their own.
 /// Returns the states after `cur` to the end, each with its largest distance.
 fn close(
     pair: &Pair<'_>,
@@ -1463,7 +1461,7 @@ fn close(
     };
     let n = match pieces {
         Pieces::One => 1,
-        Pieces::Bound => close_pieces(pair, cur, &end)?,
+        Pieces::Bound { left } => close_pieces(pair, cur, &end, left)?,
     };
     close_in(pair, cur, &end, n)
 }
@@ -1479,17 +1477,20 @@ fn turn_of(cur: &State, last: &State, t: Vec3) -> f64 {
 enum Pieces {
     /// One: the march closes while it still steps.
     One,
-    /// As many as [`close_pieces`]'s sag bound asks.
-    Bound,
+    /// As many as [`close_pieces`]'s sag bound asks, at most `left`: the march's steps left
+    /// ([`STEPS`] less the rib's states).
+    Bound { left: u64 },
 }
 
 /// The pieces a closing chord from `cur` to `end` needs, from its sag bound: a pcurve's
 /// straight run over `d = end - cur` in parameters maps off its chord by the surface's
 /// second derivative along it, `|S''[d, d]| / 8` (Taylor's), at `cur`; doubled for what
 /// changes over the run, times [`ROOM`], and a piece's sag is the run's over the square of
-/// the pieces. `None` where the bound asks more than [`CLOSE_PIECES`] or a surface has no
-/// second derivatives there.
-fn close_pieces(pair: &Pair<'_>, cur: &State, end: &State) -> Option<usize> {
+/// the pieces. `None` where the bound asks more than the march's `left` steps (row `PF3781`:
+/// each piece is a state of the rib, as a step is, so [`STEPS`] bounds them; there was a cap
+/// of 16 of their own, which refused F21's close of 58) or a surface has no second
+/// derivatives there.
+fn close_pieces(pair: &Pair<'_>, cur: &State, end: &State, left: u64) -> Option<usize> {
     let mut sag: f64 = 0.0;
     for ((s, a), b) in pair.s.iter().zip(cur.uv).zip(end.uv) {
         let j = s.jet::<2>(a, [Approach::Above; 2]);
@@ -1499,7 +1500,9 @@ fn close_pieces(pair: &Pair<'_>, cur: &State, end: &State) -> Option<usize> {
         sag = sag.max(2.0 * ROOM * second.length() / 8.0);
     }
     let n = (sag / pair.tol).sqrt().ceil().max(1.0);
-    (n <= CLOSE_PIECES).then_some(n as usize)
+    // `n` is at least one and finite here; the cast saturates past `u64::MAX`
+    let n = n as u64;
+    (n <= left).then(|| usize::try_from(n).ok()).flatten()
 }
 
 /// [`close`]'s chord from `cur` to `end` in `n` equal pieces: the states between are the
@@ -1659,7 +1662,10 @@ fn march(
             // it, so the march closes from here where one straight chord holds, else steps
             // shorter. Where it can step no shorter (Newton's correction has lost its footing)
             // it closes once more, the chord cut into the pieces its sag bound asks
-            // ([`close_pieces`]), and refuses if that does not hold.
+            // ([`close_pieces`]), and refuses if that does not hold. That last close is taken
+            // however far the tangent end is (row PF3781): the chord is proved piece by piece
+            // on both surfaces ([`close_in`]), where surfaces that part slowly leave the march
+            // short of it by more than its longest step (F21: 0.63 mm of a 4.4 mm seam).
             let near = tangent && to_end.length() <= hmax;
             if near && let Some(run) = close(pair, &cur, &last, t, Pieces::One) {
                 rib.close_with(cur, run);
@@ -1668,7 +1674,10 @@ fn march(
             }
             h *= 0.5;
             if h.is_nan() || h <= tol {
-                if near && let Some(run) = close(pair, &cur, &last, t, Pieces::Bound) {
+                let left = STEPS.saturating_sub(rib.states.len() as u64);
+                if tangent && let Some(run) = close(pair, &cur, &last, t, Pieces::Bound { left }) {
+                    // each piece is charged as the step it stands for
+                    budget.charge(run.len() as u64)?;
                     rib.close_with(cur, run);
                     rib.retried = Some(turn_of(&cur, &last, t));
                     break;

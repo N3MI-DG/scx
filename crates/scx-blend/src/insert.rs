@@ -8027,6 +8027,7 @@ fn once_routed(
                 retried.extend(
                     corner::mitre(
                         body,
+                        plan,
                         &mut all,
                         *v,
                         reach,

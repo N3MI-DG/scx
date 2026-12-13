@@ -481,6 +481,32 @@ pub(crate) fn beyond(d: &Extent2d, k: f64) -> Option<Extent2d> {
     ))
 }
 
+/// [`beyond`] held at the net's `u` ends `held` marks (`[min, max]`): an end where the face's
+/// run ran out at a limit point of its sections (a turn's run-on that stalled, row `PF3781`,
+/// [`held_ends`]) is not continued, its end pieces shrinking toward that point, whose
+/// polynomials past it run wild; the run already reaches past the vertex there.
+fn beyond_held(d: &Extent2d, k: f64, held: [bool; 2]) -> Option<Extent2d> {
+    let w = beyond(d, k)?;
+    let (u, wu) = (d.x_interval(), w.x_interval());
+    let lo = if held[0] { u.min() } else { wu.min() };
+    let hi = if held[1] { u.max() } else { wu.max() };
+    Some(Extent2d::from_intervals(
+        Extent1d::new(lo, hi)?,
+        w.y_interval(),
+    ))
+}
+
+/// Per `u` end of face `f`'s net (`[min, max]`), whether its run ran out there at a stall
+/// ([`crate::trace::Run::stall`]): any stalled end, whether the plan settled it at a turn of
+/// two rounds (row `PF3781`), through a roll-on (row `PF1602`) or to an End (`Rims::to_ends`).
+fn held_ends(plan: &Plan, f: &BlendFace) -> [bool; 2] {
+    let Some(run) = run_of(plan, f.edge) else {
+        return [false; 2];
+    };
+    let ends = [run.stall(0).is_some(), run.stall(1).is_some()];
+    if f.against { [ends[1], ends[0]] } else { ends }
+}
+
 /// The parameter in `[from, to]` of a branch where its pcurve `on` reaches row `v`, by
 /// bisection from `from` (on one side of the row) toward `to` (on the other); `None` where
 /// the two are on one side.
@@ -4134,6 +4160,19 @@ fn split_of(
     Ok(if da < db { (b, a) } else { (a, b) })
 }
 
+/// Whether face `f` touches its supports along its rails: a circle-section round, analytic (a
+/// cylinder or torus) or a net (row `PF3781`).
+fn touches_support(f: &BlendFace) -> bool {
+    match (&f.exact, &f.surface) {
+        (Some(e), _) => matches!(e, ExactRound::Cylinder(_) | ExactRound::Torus(_)),
+        (None, Surface::Procedural(p)) => matches!(
+            p.definition(),
+            Definition::Blend(b) if b.base().blend().section() == Section::Circle
+        ),
+        (None, _) => false,
+    }
+}
+
 /// The parameter where the net's rail `curve` first meets `cut` over `over`, from its `from`
 /// end, and whether it meets it there alone; every meeting is isolated
 /// ([`scx_surface::intersect_curve`]), so both are proved. `None` where it meets none, or runs
@@ -4190,6 +4229,10 @@ pub(crate) fn first_meeting(
 /// (row `PF962`, the pin's `FilletXSideFace` end), the solve is the same but for `p`: the
 /// rails on the shared face cross there once, within the zone (two crossings, or none, are
 /// refused), and both end at `p`, so the net ends on the seam alone ([`FaceEnd::Rounded`]).
+/// Where the kept face is a round (row `PF3781`, F21's corners), it touches the shared support
+/// along its rail, so `p` is the rails' crossing read off the rails alone ([`crossing`]), as
+/// [`marched_mitre`] reads it, not proved once by the intersector; a kept net whose run ran out
+/// at a stall past the vertex is not continued past that end ([`held_ends`]).
 /// The analytic chamfer is cut by the net's side face as above.
 ///
 /// # Errors
@@ -4205,6 +4248,7 @@ pub(crate) fn first_meeting(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn stepped_mitre(
     body: &Brep,
+    plan: &Plan,
     all: &mut [Vec<BlendFace>],
     v: VertexId,
     [a, b]: [At; 2],
@@ -4234,7 +4278,8 @@ pub(crate) fn stepped_mitre(
         (fe.surface.clone(), face_box(fe).ok_or(CornerError::Shape)?)
     } else {
         let (s, d) = net_of(fe)?;
-        let d = beyond(&d, 0.375).ok_or(CornerError::NotNet { edge: fe.edge })?;
+        let d = beyond_held(&d, 0.375, held_ends(plan, fe))
+            .ok_or(CornerError::NotNet { edge: fe.edge })?;
         (
             widen(&s, d).ok_or(CornerError::NotNet { edge: fe.edge })?,
             d,
@@ -4260,11 +4305,23 @@ pub(crate) fn stepped_mitre(
             .filter(|o| o.length() > 0.0)
             .ok_or_else(|| apart(n_one.curve.point(from), low))?
     };
-    let (tp, p, once) = first_meeting(&n_one.curve, past, from, chamfer, res, budget, stop)?
-        .ok_or_else(|| apart(n_one.curve.point(from), low))?;
-    if shared && !once {
-        return Err(apart(n_one.curve.point(from), low));
-    }
+    // row PF3781: a kept round touches the shared support along its rail, so the net's rail
+    // meets it tangentially where the rails cross, an end no intersector isolates cheaply (at
+    // F21's corners the proof took most of a minute each): the crossing is read off the rails
+    // alone from the vertex's foot, as [`marched_mitre`] reads it, the route chosen from the
+    // kept face up front
+    let rails_only = shared && touches_support(fe);
+    let (tp, p) = if rails_only {
+        let at = body.vertex(v).ok_or(CornerError::Faces)?.point();
+        (from, at)
+    } else {
+        let (tp, p, once) = first_meeting(&n_one.curve, past, from, chamfer, res, budget, stop)?
+            .ok_or_else(|| apart(n_one.curve.point(from), low))?;
+        if shared && !once {
+            return Err(apart(n_one.curve.point(from), low));
+        }
+        (tp, p)
+    };
     // row PF2811: on the shared support `p` is where the two rails cross, read off the rails
     // themselves: the net's rail meets the other face there tangentially (the face touches
     // the support along its own rail), so a meeting `delta` off moves `p` by about
@@ -4287,6 +4344,9 @@ pub(crate) fn stepped_mitre(
     // the net's rail on the plane, back to the chamfer
     let start = end(&n_plane, at_n.2);
     let own = e_own.curve.point(end(&e_own, at_e.2));
+    // perf: row PF3781, F21: the net's rail on F20's chamfer face meets the kept round a few
+    // mrad from tangent (the chamfer folds by 6.7e-3 rad at the rib), and the proved meeting
+    // there is most of F21's build; declared as a slow-down
     let (tq, q, _) = first_meeting(
         &n_plane.curve,
         n_plane.over,
