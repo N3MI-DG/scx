@@ -1179,6 +1179,141 @@ fn a_nurbs_sphere_zone_keeps_its_seam_where_the_file_puts_it() {
     }
 }
 
+/// PF3728: a cap of a ball of radius `r` about `x` through the origin, from its pole at
+/// `x = -r` up to the latitude `top` (radians, `-pi/2 < top < pi/2`), its sphere written as
+/// the rational B-spline an exporter gives it: one turn of nine controls about `x` from the
+/// meridian through `start` (a unit vector square to `x`), counter-clockwise about `x` when
+/// `ccw`, else clockwise, by three controls along the meridian whose first row is the pole
+/// (all nine controls one point). The turn is the net's `u` (its `v` with `swap`). The cap is
+/// bounded by its rim and by the seam edge, the first meridian from the pole to the rim, used
+/// twice; a disc closes it.
+fn nurbs_cap_about_x(r: f64, top: f64, start: V, ccw: bool, swap: bool) -> Exchange {
+    let x = [1.0, 0.0, 0.0];
+    let side0 = cross3(x, start);
+    let side = if ccw { side0 } else { neg(side0) };
+    let mut w = W::default();
+    // the meridian's arc from the pole (latitude `-pi/2`) to `top`: its middle control where
+    // the tangents meet, its weight the half-angle's cosine
+    let half = 0.5 * (top + 0.5 * PI);
+    let meridian = [
+        (-r, 0.0, 1.0),
+        (-r, r * fmath::tan(half), fmath::cos(half)),
+        (r * fmath::sin(top), r * fmath::cos(top), 1.0),
+    ];
+    let at = |h: f64, q: f64, phi: f64| -> V {
+        std::array::from_fn(|k| {
+            h * x[k] + q * (fmath::cos(phi) * start[k] + fmath::sin(phi) * side[k])
+        })
+    };
+    // grid[i][j]: i round, j along the meridian
+    let mut grid = Vec::new();
+    for i in 0..9 {
+        let phi = f64::from(i) * PI / 4.0;
+        let (corner, wu) = if i % 2 == 0 {
+            (1.0, 1.0)
+        } else {
+            (2f64.sqrt(), 0.5 * 2f64.sqrt())
+        };
+        let row: Vec<(u64, f64)> = meridian
+            .iter()
+            .map(|&(h, q, wv)| (w.pt(at(h, q * corner, phi)), wu * wv))
+            .collect();
+        grid.push(row);
+    }
+    let (outer, inner) = if swap { (3, 9) } else { (9, 3) };
+    let mut rows = Vec::new();
+    let mut weights = Vec::new();
+    for a in 0..outer {
+        let (ids, ws): (Vec<String>, Vec<String>) = (0..inner)
+            .map(|b2| {
+                let (id, wt) = if swap { grid[b2][a] } else { grid[a][b2] };
+                (format!("#{id}"), real(wt))
+            })
+            .unzip();
+        rows.push(format!("({})", ids.join(",")));
+        weights.push(format!("({})", ws.join(",")));
+    }
+    let (round_m, round_k, arc_m, arc_k) = ("3,2,2,2,3", "0.,0.25,0.5,0.75,1.", "3,3", "0.,1.");
+    let (um, uk, vm, vk) = if swap {
+        (arc_m, arc_k, round_m, round_k)
+    } else {
+        (round_m, round_k, arc_m, arc_k)
+    };
+    let net = w.add(format!(
+        "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({}),.UNSPECIFIED.,.U.,.U.,.U.)\
+         B_SPLINE_SURFACE_WITH_KNOTS(({um}),({vm}),({uk}),({vk}),\
+         .UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))\
+         REPRESENTATION_ITEM('')SURFACE())",
+        rows.join(","),
+        weights.join(",")
+    ));
+    // the net's normal points out of the ball when its turn and its arc run as `u x v` does
+    let outward = ccw ^ swap;
+    let (h1, q1) = (r * fmath::sin(top), r * fmath::cos(top));
+    let (pole, rim_v) = (w.vertex(at(-r, 0.0, 0.0)), w.vertex(at(h1, q1, 0.0)));
+    let kr = w.circle([h1, 0.0, 0.0], x, start, q1);
+    let rim = w.add(format!("EDGE_CURVE('',#{rim_v},#{rim_v},#{kr},.T.)"));
+    // the seam: the first meridian from the pole to the rim, a circle about `start x x` from
+    // `start` (so it turns from `start` toward `x`, through the pole at `-x`)
+    let km = w.circle([0.0; 3], cross3(start, x), start, r);
+    let seam = w.add(format!("EDGE_CURVE('',#{pole},#{rim_v},#{km},.T.)"));
+    let uses = [w.oe(seam, true), w.oe(rim, false), w.oe(seam, false)];
+    let bx = w.bound(&uses, true, true);
+    let cap = w.face(&[bx], net, outward);
+    let p = w.plane([h1, 0.0, 0.0], x, start);
+    let o = w.oe(rim, true);
+    let bx = w.bound(&[o], true, true);
+    let disc = w.face(&[bx], p, true);
+    let shell = closed_shell(&mut w, &[cap, disc]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('cap',#{shell})"));
+    w.file_in(&[solid], 1e-7, false)
+}
+
+/// PF3728: the pole cap of [`nurbs_cap_about_x`], whose net has a row collapsed to the pole,
+/// is read as its sphere with the file's seam as the sphere's seam, both ways the net turns
+/// and with its turn as `u` or `v`. The closed-form axis skips the pole row (it has no arc),
+/// as the pin's `sm_TestForIsoCircles` skips a degenerate iso curve, so the sphere is framed
+/// on the net's turn (PF3709). With the pole row refusing the axis, the sphere kept the
+/// world's `z` frame: its seam ran inside the face (a slit) or the read refused
+/// (`step_waits_seamless`). Feature and full checks clean, volume the cap's,
+/// `pi (r^2 (h1 - h0) - (h1^3 - h0^3) / 3)` with `h0 = -r`.
+#[test]
+fn a_nurbs_sphere_cap_on_a_pole_row_keeps_its_seam_where_the_file_puts_it() {
+    let s45 = 0.5 * 2f64.sqrt();
+    for (r, top) in [(35.5, -0.4), (4.25, 0.9)] {
+        let (h0, h1) = (-r, r * fmath::sin(top));
+        let want = PI * (r * r * (h1 - h0) - (h1 * h1 * h1 - h0 * h0 * h0) / 3.0);
+        for start in [[0.0, 0.0, 1.0], [0.0, s45, -s45], [0.0, 0.6, 0.8]] {
+            for (ccw, swap) in [(true, false), (false, false), (true, true), (false, true)] {
+                let case = format!("r {r} top {top} start {start:?} ccw {ccw} swap {swap}");
+                let s = built(&nurbs_cap_about_x(r, top, start, ccw, swap));
+                assert_eq!(s.kind, SolidOrSheet::Solid, "{case}");
+                assert!(s.findings.list.is_empty(), "{case}: {:?}", s.findings.list);
+                for scope in [scx_check::Scope::Feature, scx_check::Scope::Full] {
+                    let doc = Document::default();
+                    let (settings, stop) = (Settings::new(), Stop::new());
+                    let mut scratch = Scratch::default();
+                    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let f = scx_check::check(&s.body, &mut cx, scope).unwrap();
+                    assert!(
+                        f.is_clean(),
+                        "{case} {scope:?}: {:?} {:?}",
+                        f.list,
+                        f.undecided
+                    );
+                }
+                // Two faces; the rim and the seam; the pole and the rim's vertex.
+                assert_eq!(counts(&s), [2, 2, 2, 3, 2], "{case}");
+                assert!(
+                    (vol(&s) - want).abs() < 1e-8 * want,
+                    "{case}: {} against {want}",
+                    vol(&s)
+                );
+            }
+        }
+    }
+}
+
 /// A ball octant of radius 5 (the pin's test): one spherical triangle (a quarter of the
 /// equator and two meridians meeting at a vertex on the north pole) and three planar quarter
 /// disks, the sphere's frame turned 15° from the first meridian. The pole vertex is written
