@@ -4,6 +4,7 @@
 
 mod boss_pin_tangent;
 mod check_budget;
+mod check_feature;
 mod check_record;
 mod clearance;
 mod contract;

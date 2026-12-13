@@ -36,7 +36,7 @@ use scx_surface::UvMap;
 use scx_testkit::bodies::made::{self, Span};
 use scx_testkit::bodies::{Kind, generate};
 
-const ACC: f64 = 1e-5;
+pub(crate) const ACC: f64 = 1e-5;
 
 fn finish(d: scx_brep::Draft) -> Brep {
     d.finish(&Document::default())
@@ -72,7 +72,7 @@ fn crosses(f: &Findings) -> Vec<&Finding> {
 
 /// The poking cavity: the body, the outer +x face, and the void's four faces at the poking
 /// edge with their depths' truths (in id order).
-fn poking(delta: f64) -> (Brep, FaceId, Vec<(FaceId, f64)>) {
+pub(crate) fn poking(delta: f64) -> (Brep, FaceId, Vec<(FaceId, f64)>) {
     let mut d = generate(Kind::Cavity, 0, 1).unwrap().draft;
     let points: Vec<(VertexId, Point3)> = d.vertices().map(|v| (v.id(), v.point())).collect();
     let lo = points.iter().fold([f64::INFINITY; 3], |m, (_, p)| {
