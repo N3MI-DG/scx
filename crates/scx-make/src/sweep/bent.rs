@@ -74,9 +74,9 @@ struct Bend {
     radius: f64,
     reach: f64,
     /// The direction in the profile's plane from the path toward the axis, and the band
-    /// about the axis within which the profile is not taken past it.
+    /// about the axis (each side) within which the profile is not taken past it.
     toward: (f64, f64),
-    near: f64,
+    near: super::walls::Band,
 }
 
 impl Bend {
@@ -93,7 +93,7 @@ impl Bend {
                 let one = core::slice::from_ref(g);
                 let most = reach(one, (dx, dy), zone);
                 let least = -reach(one, (-dx, -dy), zone);
-                least < self.radius - self.near && most > self.radius + self.near
+                least < self.radius - self.near.short && most > self.radius + self.near.past
             })
     }
 }
@@ -107,13 +107,13 @@ fn reached(
     zone: f64,
 ) -> Result<Vec<Option<Bend>>, MakeError> {
     // read only for an open path (`takes`, `plain`)
-    let capped = super::walls::capped(path, false);
+    let capped = super::walls::capped(path, false, zone);
     Ok(axes(profile, plane, path, zone, &capped)?
         .into_iter()
         .map(|b| {
             b.filter(|b| {
                 let cap = capped.get(b.piece).is_some_and(|c| c.any());
-                super::walls::past_band(b.radius - b.reach, b.near, cap)
+                super::walls::past_band(b.radius - b.reach, b.near.past, cap)
             })
         })
         .collect())
@@ -138,14 +138,14 @@ pub(super) fn on_axis(
     (path, closed): (&Path, bool),
     zone: f64,
 ) -> Result<Option<MakeError>, MakeError> {
-    let capped = super::walls::capped(path, closed);
+    let capped = super::walls::capped(path, closed, zone);
     Ok(axes(profile, plane, path, zone, &capped)?
         .into_iter()
         .flatten()
         .find(|b| {
             let gap = b.radius - b.reach;
             let cap = capped.get(b.piece).is_some_and(|c| c.any());
-            gap <= b.near && !super::walls::past_band(gap, b.near, cap)
+            gap <= b.near.short && !super::walls::past_band(gap, b.near.past, cap)
         })
         .map(|b| {
             MakeError::Refused(Refusal::TightArc {
@@ -174,7 +174,7 @@ fn axes(
             centre,
             axis,
             start,
-            ..
+            angle,
         } = *piece
         else {
             out.push(None);
@@ -201,6 +201,7 @@ fn axes(
                 radius,
                 zone,
                 capped.get(i).copied().unwrap_or(super::walls::Cap::None),
+                angle,
             ),
         }));
     }
@@ -488,7 +489,7 @@ fn sides(
     let lone = bend.piece == 0 && last && super::walls::lone_axis(path, false).is_some();
     // a cap at one end of the run, a stretch at the other (PF3340)
     let end = matches!(
-        super::walls::capped(path, false).get(bend.piece),
+        super::walls::capped(path, false, zone).get(bend.piece),
         Some(super::walls::Cap::End { .. })
     );
     let Some(&(

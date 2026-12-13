@@ -108035,3 +108035,74 @@ summed; scx test profile with debug assertions off; pin release `sweep` probe le
 - **Open:** under the zone at turns past a quarter the move `e tan(theta/2)` passes `e` (up to about 3.9 `e`
   where `turns`' TightArc spread test stops it), so a vertex under the zone may move more than the zone; not turning
   it leaves an inner arc whose edge is under the resolution (ShortPiece). Same floor as `Cap::Lone`/`Cap::End`.
+
+### PF3371 after review + fix round (12-06, stretch-band-fix-1)
+
+**Review** (stretch-band-review-1): the short-of-axis half held. Past the axis it regressed: closed paths with `e` in
+(zone, pin band] past their bends' axes (rounded rectangle even and offset, started mid-bend, a whole-turn torus;
+radius 2 and 1000; `e` 1.2e-5, 5e-5, 1e-4) went from built clean (recorded) to `TightArc`, because the narrowed band
+also narrowed `past_band` and closed paths have no by-sides route; open paths just past the zone went into `bent`'s
+weak band near the zone (`CornerJoin` refusals, testkit `UvGap`/`VertexOffEdge`) where main built clean.
+
+**F1: the band by side.** `band` now returns `Band { short, past }` (`walls.rs`); `AxisReach.near` and `bent::Bend.near`
+carry it. Past the axis a `Cap::Walls` run keeps the pin's band: its stretches' walls meet at the section's true
+corner, so turning the vertex in place there builds the truth (main's bodies are volume-exact, about 1e-12; the
+records' bounds cover the stretches' kite). Short of it the band stays `max(zone, min(pin, zone / tan(min(theta,
+pi)/2)))`. A run round the whole of a closed path (`Cap::Walls { whole }`, the run covering every piece; `turns`'
+`whole`) keeps the pin's band both sides. Readers: `past_band` takes `past`; the in-band test and `touch`'s inside
+take `short`; `touch`'s tangent test the wider side; `split_touches` the side its circle reaches to; `bent`
+`reached`/`on_axis` and `cuts_a_curve` the matching sides.
+
+**F3: the run through a closed path's start.** `capped` joined the first and last runs by exact centre and axis
+equality; a rounded square started mid-bend has its two half-bends' centres about 6e-15 apart, so each half kept an
+eighth turn's band (2.4 zones). The join now compares the two arcs within the zone (centres within it, axes parallel
+to within it at the radius). The flagged run `turns` walks cannot be read instead: `touch` needs the band before the
+flags exist. Joined, each half reads the quarter turn, and a half's own inner edge (chord `2 e sin(pi/8)`) is under
+the zone for `|e|` under 1.31e-5: on its true arc that half would refuse (`ShortPiece`), which main built by turning
+in place. So `band` also floors the short side at the piece's own edge, `min(pin, zone / (2 sin(min(angle,
+pi)/2)))` (`rail_width`'s chord, so no new constant): a piece too short to sweep its inner edge turns in place as
+the pin does. For whole bends it never binds (a quarter: 0.71 zone; small turns: past the pin's band).
+
+**Probe grid** (the reviewer's rv_* grid, 427 cases: open stretch-bend-stretch radius 2/1000 at 7 turns x 10
+offsets, closed rect/mid/corners/U/bend+corner, whole torus, the "more" grid; base main with PF3822, head this round; not committed): 376 same, 50 better, 0 worse. Better: short of the axis past the zone, every
+quarter (and 0.5-2.7 rad) bend on open, U, bend+corner, closed rect and closed corners paths now sweeps its true arc,
+exact and unrecorded (main collapsed it, recorded); closed mid-start at 5e-5 and 1e-4 likewise; open 2.7 and 3.1 rad
+at radius 1000 (and 3.1 at radius 2) short of the axis build exact where main refused `TightArc`. Past the axis every
+case is as main. The whole torus is as main both sides.
+
+**Census.** t_rig `sweeps/` (98 cases, 228 rows): every row the same as main (10 built rig, 87 built truth, 1
+check-fails on both): built->refused 0, clean->unclean 0. scx-make + scx-paths: 1965 passed. PF3822's turn-in-place
+cases (3pi/4 and 2 rad at +-9e-6, 2.8 rad at +-9e-6 and +-7e-6) are unchanged: `Cap::End`'s floor and `turns`'
+spread test are untouched and those tests pass as written.
+
+**Tests** (scx-make `tests/sweep.rs`): changed `a_square_about_a_bend_between_stretches_turns_in_place_only_under_the_zone`
+(past the axis within the pin's band: recorded, as main; beyond it by sides; short side unchanged). New:
+`a_closed_path_past_its_bends_axes_keeps_the_pins_band` (rect and mid-start, even and offset, radius 2 at 1.2e-5,
+radius 1000 at 1.2e-5/5e-5/1e-4: recorded within the bound of `h (24 l + pi (6 - e)^2 - 4 e^2)`),
+`a_closed_path_starting_mid_bend_reads_the_bend_whole` (short of the axis by 1.4e-5: rect and mid-start both on the true
+arc, exact, no record (mid-start turned in place before F3); by 1.2e-5: mid-start turns in place as main (the floor),
+rect on its true arc), `a_whole_turn_keeps_the_pins_band_both_sides` (torus, even and offset, radius 2 at +-1.2e-5,
+radius 1000 at +-1.2e-5/5e-5/1e-4), `a_bend_between_stretches_keeps_the_pins_band_past_the_axis` (the reviewer's open
+past-axis cases, 0.3-2.7 rad: recorded within the bound, as main). The mid-start test asked at 1.2e-5 "on its true
+arc" cannot be: that half's edge is under the resolution (ShortPiece), so it is pinned at 1.4e-5 and 1.2e-5 tests
+the floor. No test removed.
+
+**Cost** (instructions:u, op only, best of 3, one core, debug assertions off; pin = SolidCraft's solidcore kernel):
+
+| case | main | this | pin |
+|---|---|---|---|
+| closed rect, radius 1000, short 5e-5 | 4.46 M (collapsed, recorded) | 7.33 M (true arcs) | 17.7 G |
+| closed rect, radius 2, short 1.2e-5 | 4.53 M (collapsed) | 7.42 M (true arcs) | 8.22 G |
+| closed mid-start, radius 1000, short 1.4e-5 | 5.00 M (collapsed) | 8.25 M (true arcs) | 13.3 G |
+| closed mid-start, radius 2, short 1.2e-5 | 5.21 M (collapsed) | 7.13 M (mid bend turns in place, others true) | refuses (not a closed solid) |
+| closed rect, radius 1000, past 5e-5 | 4.47 M | 4.48 M (in place, as main) | 8.79 G |
+| open quarter, radius 1000, past 5e-5 | 1.57 M | 1.57 M (first round: 67 M by sides) | 2.93 G |
+| open quarter, radius 2, short 1.2e-5 | 1.57 M (collapsed) | 2.30 M (true arc) | 1.09 G |
+
+- retries: none. slow-downs: none against main past the axis (main's route again; the first round's by-sides
+  67-71 M is gone); short of the axis on closed paths the true arc (as the first round's open paths, +37-65% over
+  main's collapse: a true arc's faces against a collapsed corner; still about 1/1000 of the pin). The band is a few more flops per arc piece. sampled: none. solidcore bugs: none new.
+  pin-shape: none.
+- **Open:** the whole torus short of the axis keeps the pin's band: within it the vertex closes the tube's hole of
+  radius `|e|` and nothing is recorded (as on main; 1.2e-5 at radius 2 is above the zone): PF3851's floor. Widening
+  by-sides past the axis is PF3850.
