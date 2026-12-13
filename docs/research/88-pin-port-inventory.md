@@ -106823,6 +106823,52 @@ Cost (release, debug-assertions off, instructions:u on one core, cpu_core + cpu_
 Census: scx-taper's tests (all programs) pass; difftest `t_taper` (3 tests) and `t_rig` (every test, including `rig_corpus_progress`, the gate against `rig_count.txt`) pass: built to refused 0, clean to unclean 0.
 Retries: none. Slow-downs: none (a clone of the ridge's vertex list per wall top at a ridge). Sampled: none. Pin-shape: none (the pin merges collinear lines always; scx keeps them apart unless joined, PF3213). Solidcore bugs: none.
 
+## PF3083 proc-ssi-9 as built (12-06): failure 2, the open section cut at its edge's crossing
+- **Cause (proc-ssi-8's dump, confirmed).** In `rod_into_thread`
+  `a_far_turned_rod_moved_three_microns_back_keeps_no_piece_along_both_rims` the thread's start rim (operand A
+  edge 0, a fitted NURBS) stands 3.0e-6 off the rod wall at its vertex and crosses it 1.03e-3 on in its
+  parameter (6e-3 mm). On the tighter nets its run reads End 3.0e-6, Turn 7e-15, Root 1.03e-3, so stage 2
+  reads one Tangent at the vertex and no crossing (`passed_crossing` stands down where a run holds a turn).
+  The flank's section of the rod wall (796.552 -> 797.598) then had no point at the rim and was kept whole
+  past the flank's edge: `Unsupported(Nurbs, AfterFoot)` on edge 0. Main's coarser net read no turn and cut
+  the section at (797.41211, 505.31181, -900.38444).
+- **Fix (ruling (b), a geometric cut).** `faceface::sections`: an open section beside a tangent merged point
+  that cuts it nowhere is cut where an edge ending at that point crosses the other face's surface on the
+  section, as PF2250 cuts a closed section at a dip's crossings. It reuses `dip_crossings` (now given
+  `(reach, lying)`): with `lying` it takes only edges with an end at the point (a touch inside an edge is a
+  dip, whose section crossings are points already) and passes edges stage 2 read lying on the other face (a
+  span there). Each crossing is found at the rounding's resolution (zone/1024), certified on the section and
+  on the edge, and joined to the point by a stretch proved within the reach (`edge_end`). The far rod's
+  section is cut at (797.41211, 505.31181, -900.38444), main's point. isolate stays as main; no scale rule.
+- **ecf guard.** pt-ecf33cd2271a5893#0 (an arc tangent to a cylinder 6.65e-11 off at its end, its root 2.8e-5
+  back): the arc stays within the rounding's resolution of the cylinder to its root, so no crossing is read
+  and nothing is cut: clean, as on main.
+- **Two cases the first draft broke, now excluded.** `near_touch_tilt::a_cap_tilted_past_a_disc_rim_
+  intersects_clean` (a disc rim's dip under a tilted cap, touched inside the edge: cutting at the dip's
+  crossings left `Defect(Trace)`) and `fusion_arc::a_fusion_caps_spots_join_its_half_turn_along_an_arc_of_1_55`
+  (an edge touched inside, `Nurbs EdgeSurface` from the fine intersection): both from edges touched inside;
+  the rule takes edges ending at the point only.
+- **Costs (instructions:u, best of 3, one pinned core; probes as proc-ssi-8's; branch = all six PF3083/PF3776
+  commits, main = its base).**
+
+  | case | pin | main | branch |
+  |---|---|---|---|
+  | screw sweep, build | 7.118e9 | 1.123e9 | 1.114e9 |
+  | screw sweep, build + Full check | - | 24.75e9 | 39.95e9 |
+  | twist sweep, build | 0.612e9 | 17.4e6 | 18.1e6 |
+  | twist sweep, build + Full check | - | 0.299e9 | 4.640e9 |
+  | coil path, build | 0.103e9 | 42.2e6 | 40.2e6 |
+  | coil path, build + Full check | - | 2.085e9 | 9.936e9 |
+  | far turned rod, union (setup 0.133e9 subtracted) | not run (the rod's thread needs scx-make) | 27.09e9 | 27.67e9 |
+
+  Builds stay at or under main and far under the pin. The rod union is +2.1 % (the PF3083 nets plus this
+  rule's one fine curve-surface intersection per edge ending at an uncut tangent point). The Full check
+  grows 1.6x (screw), 15x (twist) and 4.8x (coil): it is the check's procedural nets at a third of the zone
+  (proc-ssi-8's re-land), not this rule (which is in `scx-boolean` only). It is test-side cost, caller-paid.
+- **Census (tip before the main rebase).** scx-boolean + scx-make 3063/3063; difftest progress tests each
+  alone (pin_tests_booleans, booleans, booleans_corpus, rig_corpus, fillets, fillets_corpus, blend_replay)
+  all pass: 0 built->refused, 0 clean->unclean. ecf clean; f2, B15 470, threaded_rim 7, rod_into_thread 18
+  (1 ignored), near_touch_tilt 20, fusion_arc 3 pass.
 ## PF3816 as built (12-13, lattice-1): the sampled lattice's lines divided per direction
 
 3604 under Sample spent 0.785G (the pin 0.041G) meshing face 8, a swept face whose `v` runs a

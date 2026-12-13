@@ -6048,7 +6048,7 @@ fn sections(
                 &[i],
                 of,
                 &on_curve,
-                reach,
+                (reach, None),
                 acc,
                 budget,
                 stop,
@@ -6069,6 +6069,59 @@ fn sections(
         kept_oblique.push((t, i));
     }
     cuts.extend(kept_oblique);
+    // PF3083: an open section beside a tangent point that cuts it nowhere (no cut on the curve
+    // at it, oblique or not) is cut where an edge ending at the point crosses the other face's
+    // surface on the section, as a closed one is below ([`dip_crossings`], PF2250). Stage 2
+    // reads an edge that leaves a surface within the reach at its end and crosses it further
+    // on as one touch at that end, where its run holds a turn of the distance; the crossing
+    // is then no contact, and the section through it kept whole ran on past the edge's face
+    // (rod_into_thread `a_far_turned_rod_moved_three_microns_back...`: the thread's start rim
+    // 3.0e-6 off the rod wall at its vertex crosses it 6e-3 on, where the flank's section of
+    // the wall meets the rim). The crossing is found at the rounding's resolution, certified
+    // on the section and on the edge, and joined to the point by a stretch of the edge
+    // proved within the reach of the other surface ([`edge_end`]): a geometric cut at the
+    // meeting of section and edge, not a reach rule. An edge tangent to the other surface at
+    // its end (an arc ending on a cylinder 6.65e-11 off it, pt-ecf33cd2271a5893) runs within
+    // the rounding's resolution of it to its crossing and reads no crossing there.
+    // perf: one curve-surface intersection per edge ending at such a tangent point (not lying
+    // on the other face), per open section of the pair beside it; nothing where no tangent
+    // point stands uncut.
+    if !closed && !speck {
+        let uncut: Vec<usize> = near
+            .iter()
+            .copied()
+            .filter(|&i| {
+                merged(points, i).is_some_and(|q| q.tangent) && !cuts.iter().any(|&(_, j)| j == i)
+            })
+            .collect();
+        if !uncut.is_empty() {
+            let found = dip_crossings(
+                ops,
+                ix,
+                points,
+                &uncut,
+                of,
+                &on_curve,
+                (reach, Some(spans)),
+                acc,
+                budget,
+                stop,
+            )?;
+            for (t, end) in found {
+                let p = end.point.at;
+                let held = cuts.iter().any(|&(u, j)| {
+                    merged(points, j).is_some_and(|m| c.curve.point(u).distance(p) <= reach + m.gap)
+                }) || crossed
+                    .iter()
+                    .map(|(_, e)| e)
+                    .chain(fresh.iter())
+                    .any(|e| e.point.at.distance(p) <= reach + e.point.gap);
+                if !held {
+                    crossed.push((t, end));
+                }
+            }
+        }
+    }
     for (t, end) in crossed {
         let [found, added] = points;
         cuts.push((t, found.len() + added.len() + fresh.len()));
@@ -6157,7 +6210,16 @@ fn sections(
     // the dip's crossings (PF2250, [`dip_crossings`]).
     if closed && cuts.is_empty() {
         let crossed = dip_crossings(
-            ops, ix, points, near, of, &on_curve, reach, acc, budget, stop,
+            ops,
+            ix,
+            points,
+            near,
+            of,
+            &on_curve,
+            (reach, None),
+            acc,
+            budget,
+            stop,
         )?;
         for (t, end) in crossed {
             let [found, added] = points;
@@ -8240,7 +8302,7 @@ fn dip_crossings(
     near: &[usize],
     of: &[Of<'_>; 2],
     on_curve: &Cuts<'_>,
-    reach: f64,
+    (reach, lying): (f64, Option<&[Span]>),
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -8263,6 +8325,22 @@ fn dip_crossings(
                 let Some(ed) = ops.of(side).edge(edge) else {
                     continue;
                 };
+                // With `lying` (an open section, PF3083), only an edge that ends at the point,
+                // where stage 2 read its touch at that end, and that stage 2 read lying on the
+                // other face nowhere (no span of it there): a touch inside an edge is a dip,
+                // the section's own crossings there are its points, and a lying edge stays on
+                // the face, no crossing to place.
+                if let Some(spans) = lying {
+                    let ends_here = on
+                        .iter()
+                        .any(|o| matches!(*o, On::Vertex(v) if ed.ends().contains(&v)));
+                    let lies = spans
+                        .iter()
+                        .any(|s| s.side == side && s.edge == edge && s.face == other.face.id());
+                    if !ends_here || lies {
+                        continue;
+                    }
+                }
                 let EdgeShape::Curve { curve: e, interval } = ed.shape() else {
                     continue;
                 };

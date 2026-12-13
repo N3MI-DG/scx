@@ -84,8 +84,10 @@ fn azimuth_slack(coords: f64, least: f64) -> f64 {
         * (core::f64::consts::PI + 1.0 + coords / least.max(f64::MIN_POSITIVE))
 }
 
-/// The shares of the resolution's approximation tolerance a wall's use takes: the stations'
-/// (the screw's net), the section's fit and the placed arcs' pcurves, adding to the whole.
+/// The shares of the resolution's net goal a wall's use takes: the stations' (the screw's
+/// net), the section's fit and the placed arcs' pcurves, adding to the whole. The goal, a
+/// third of the zone, keeps a wall read on its net (its accuracy and twice its bound) under
+/// the zone (row PF3083; at the approximation tolerance, half the zone, it was not).
 const STATION_SHARE: f64 = 0.5;
 const SECTION_SHARE: f64 = 0.25;
 const PLACED_SHARE: f64 = 0.25;
@@ -704,7 +706,10 @@ pub(super) fn build(
     cx: &mut scx_brep::op::Cx<'_>,
 ) -> Result<Made<ScrewFaces>, MakeError> {
     let doc = cx.doc;
-    let approx = doc.resolution().approx().mm();
+    // perf: the shares are of the net goal (a third of the zone, row PF3083), not the
+    // approximation tolerance: more stations and section spans (research 88, "PF3083
+    // proc-ssi-3 as built").
+    let approx = doc.resolution().net_goal().mm();
     // Each wall's surface reaches past its face's ridges by twice the largest accuracy an
     // entity of an operation may carry: a point within that of the face has its foot on the
     // surface, never past its side.

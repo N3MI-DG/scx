@@ -312,11 +312,15 @@ impl Branch {
         })
     }
 
-    /// How the surfaces meet along it: what its certificate claims.
+    /// How the surfaces meet along it: what its certificate claims. A branch through a
+    /// crossing strip ([`Certificate::walls`]) claims only [`CurveBound::ToSurfaces`] (its
+    /// spans proved against the walls are bound by their distance to both, PF3776), but the
+    /// surfaces cross there: it is [`Contact::Transversal`].
     #[must_use]
     pub const fn contact(&self) -> Contact {
         match self.certificate.curve {
             CurveBound::ToIntersection(_) => Contact::Transversal,
+            CurveBound::ToSurfaces(_) if self.certificate.walls.is_some() => Contact::Transversal,
             CurveBound::ToSurfaces(_) => Contact::Tangent,
         }
     }
@@ -399,7 +403,8 @@ pub struct Certificate {
     pub on_surface: [OnSurface; 2],
     /// The tighter bound a crossing's curve holds away from the nodes it ends at, where
     /// `curve` is the looser bound of its spans beside a node (row PF2451); `None` where
-    /// `curve` holds as tightly everywhere.
+    /// `curve` holds as tightly everywhere, or where the branch claims no crossing bound
+    /// ([`CurveBound::ToSurfaces`], PF3776).
     pub away: Option<Away>,
     /// Where a side was read through a net standing for its surface within a stated gap
     /// ([`intersect_read`](super::intersect_read), row PF2656): how far a crossing of the
@@ -417,7 +422,8 @@ pub struct Certificate {
     /// pieces ending at these points (ruling 12-12 "refit of a loose branch through a crossing
     /// strip", option (A)), with the span's proved bound in mm (its residuals on both
     /// surfaces, rounding included). Points, not parameters, so they hold through a reversal.
-    /// `None` where the branch has no such span, or a step that remade its curve dropped them.
+    /// `None` where the branch has no such span; empty where a step that remade its curve
+    /// dropped them (the branch still runs through the strip: [`Branch::contact`]).
     pub walls: Option<WallSpans>,
 }
 

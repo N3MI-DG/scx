@@ -891,20 +891,31 @@ fn a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record() {
             "{op:?} thread first {a_is_thread}: {:?}",
             done.body.removed()
         );
-        // aj-review-1 F1 (the 12-13 PF3545 ruling): the far end's tail, proved along the rim,
-        // widens its point past the zone (`3.67e-5`), so it is recorded at the point (a disc
-        // of that radius, past the zone's) and warned, never silent.
+        // aj-review-1 F1 (the 12-13 PF3545 ruling): where the march runs on past the far rim
+        // touch, the far end's tail, proved along the rim, widens its point past the zone
+        // (`3.67e-5` with the screw wall's net at half the zone), so it is recorded at the
+        // point (a disc of that radius, past the zone's) and warned, never silent. With the
+        // net at a third of the zone (PF3083) the march no longer runs on there and no point
+        // is held wider than `1.5e-6`; either way, every vertex held wider than the zone has a
+        // record of at least its disc.
         let zone = 1e-5;
-        assert!(
-            done.body
-                .removed()
-                .iter()
-                .any(|r| r.how == Removal::Collapsed
-                    && r.area > PI * zone * zone
-                    && r.area < PI * 1e-8),
-            "{op:?} thread first {a_is_thread}: {:?}",
-            done.body.removed()
-        );
+        for v in done.body.vertices() {
+            let Some(held) = v.accuracy().map(|r| r.acc.length().mm()) else {
+                continue;
+            };
+            if held > zone {
+                assert!(
+                    done.body
+                        .removed()
+                        .iter()
+                        .any(|r| r.how == Removal::Collapsed
+                            && r.area >= PI * held * held
+                            && r.area < PI * 1e-8),
+                    "{op:?} thread first {a_is_thread}: {held} {:?}",
+                    done.body.removed()
+                );
+            }
+        }
         assert!(
             done.report.warnings.iter().any(|w| matches!(
                 w.kind,
