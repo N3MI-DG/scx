@@ -890,7 +890,7 @@ mod tests {
 
     /// squeeze-review-1 (PF3608): the hull bound reads only the patches inside the other
     /// net's domain, so a face box past the domain is bounded by the piece boxes alone
-    /// (as scx-bodyq's hull_reach): a periodic ring's lean column on the wrapped copy, or a
+    /// (as `hull_reach` in scx-bodyq): a periodic ring's lean column on the wrapped copy, or a
     /// clamped wall's continuation past its end, crosses the plane the hulls read as clear.
     #[test]
     fn a_face_box_past_the_others_domain_is_not_bounded_by_its_hulls() {
