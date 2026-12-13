@@ -109119,3 +109119,36 @@ as before, the newly gone ones less (nothing is written). Retries: none. Slow-do
 (measured above). Sampled: none (closed forms, decided exactly from the moved planes up to
 rounding). Pin-shape: none. Solidcore bugs: none (the pin refuses every case here, a capability
 gap, not a wrong result).
+
+## PF3398 fix round 2 (12-06, shell-cavity-fix-2): a wedge under the zone only at its thinnest is refused
+
+Coordinator's wedge call (12-13, rulings "PF3398 fix round wedge call"): a wedge cavity whose
+rims stand within the zone only at its thinnest generator, past it elsewhere, must not go as a
+whole (that removes geometry past the resolution). `band::apart` now gives both bounds
+(`band::Apart`): `least`, the least gap along a generator times the lesser `|n . z|` (as
+before), and `most`, the greatest gap (least plus `2 c` times the difference of the ends'
+slopes) times the greater `|n . z|`, so no rim point on any generator stands further than it
+from the other end's plane. `cavity_gone` decides: `least >= zone` the band is written (as
+before); `least >= 0` and `most < zone`, under the zone along every generator, gone with the
+warning (`Flat`, as before); `least >= 0` and `most >= zone`, a mixed wedge, `Band`, which the
+writer's guard (`least >= zone`) declines, so it is refused naming the room (`WallTooThin`, the
+rod's wall), as main and the pin refuse it. Crossing planes keep the axial gate. Parallel ends
+(the slanted rods) have `least == most`, so their cases do not move. Building the
+thick part and removing only the sub-zone sliver is PF3889 (P).
+
+**Tests** (`crates/scx-offset/tests/band_rims.rs`): `a_wedge_under_the_zone_apart_is_gone`
+renamed `a_wedge_under_the_zone_only_at_its_thinnest_is_refused`: the same 45-degree wedges
+(cavity 0.75 zone; rims 0.7/0.9 zone apart and 1.05/1.2/1.4 zone along the thinnest
+generator, whose thickest stands 1.5 zones more) now expect `WallTooThin` naming the wall,
+the asked wall, room under it; 1.05/1.5 apart still built with the closed-form volume. Added
+`a_wedge_under_the_zone_along_every_generator_is_gone`: a shallow wedge (`tan a = 0.1`,
+thickest 0.15 zone over thinnest), least gaps 0.5/0.8 zone gone with the warning, Full clean;
+0.9 zone (1.05 at the thickest) refused naming the room; 1.05/1.5 zones apart built, closed
+form. `wedge()` takes the top's angle. No test removed.
+
+**Census.** scx-offset all tests pass (930/930); t_rig over the 249 lines whose key holds "shell" identical to `rig_count.txt` (0 moved).
+
+**Costs.** The decision adds one more product to the closed-form distance (a few flops per
+band decision). The 45-degree wedges under one zone apart go back to main's refusal
+(`WallTooThin`, main's cost, nothing written); built and gone cases as in fix round 1.
+Retries: none. Slow-downs: none. Sampled: none. Pin-shape: none. Solidcore bugs: none.

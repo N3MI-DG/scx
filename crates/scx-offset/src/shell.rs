@@ -1245,11 +1245,15 @@ pub(crate) fn decided(
 /// it at one; the closed and rounded routes refused `NoSolid` and `TopologyChanges`). So it is
 /// decided here from the moved end planes ([`band::rims_apart`]): where its rims stand at
 /// least the zone apart it is [`RodCavity::Band`], written in closed form ([`band`], row
-/// PF3398) or else refused naming the room; where they stand closer the cavity is thinner
-/// than the zone between its ends, gone as a square disc's under the zone is
-/// ([`RodCavity::Flat`], shell-cavity-review-1 F1). The rims' distance is the least gap along
-/// a generator times the lesser `|n . z|` of the ends, not the gap along the generator or the
-/// axis, which overstates it beside a slanted end. Where the moved ends cross inside the
+/// PF3398) or else refused naming the room; where they stand under the zone apart along
+/// every generator the cavity is thinner than the zone between its ends, gone as a square
+/// disc's under the zone is ([`RodCavity::Flat`], shell-cavity-review-1 F1); where only along
+/// some (a wedge, under the zone at its thinnest generator, past it at its thickest) a part
+/// past the zone stays, so it is not gone whole but refused naming the room, as the pin
+/// refuses it (PF3398 fix round; building that part is row PF3889). The rims' least distance
+/// is the least gap along a generator times the lesser `|n . z|` of the ends, not the gap
+/// along the generator or the axis, which overstates it beside a slanted end; their greatest
+/// the greatest gap times the greater `|n . z|` ([`band::Apart`]). Where the moved ends cross inside the
 /// cavity's cylinder the band is refused where its length along the axis ([`axial_length`])
 /// is at least the zone, and otherwise (no cavity stays, shell-review-3 F1) the general route
 /// answers.
@@ -1344,8 +1348,9 @@ pub(crate) fn cavity_gone(
     }
     // up to the intersection tolerance: written in closed form where its rims stand at least
     // the zone apart (shell-cavity-review-1 F1: the true distance, not the gap along a
-    // generator); gone where they stand closer, the cavity thinner than the zone between its
-    // ends as a square disc's under the zone is (`Flat`, the 12-12 sub-resolution ruling)
+    // generator); gone where they stand closer along every generator, the cavity thinner
+    // than the zone between its ends as a square disc's under the zone is (`Flat`, the 12-12
+    // sub-resolution ruling)
     if left > 0.5 * xsect {
         return None;
     }
@@ -1354,8 +1359,13 @@ pub(crate) fn cavity_gone(
         at: ends.map_or(r, |(_, meet)| r.min(meet)),
     };
     match band::rims_apart(body, &walls, &c, opened, w) {
-        Some(d) if d >= zone => Some(band),
-        Some(d) if d >= 0.0 => Some(RodCavity::Flat),
+        Some(d) if d.least >= zone => Some(band),
+        // under the zone along every generator: gone
+        Some(d) if d.least >= 0.0 && d.most < zone => Some(RodCavity::Flat),
+        // under the zone only along some (a wedge at its thinnest generator): a part past the
+        // zone stays, so it is not gone whole; refused naming the room, as the pin refuses it
+        // (PF3398 fix round; building the part past the zone is row PF3889)
+        Some(d) if d.least >= 0.0 => Some(band),
         // the moved ends cross inside the cavity's cylinder, or no single end each way: it
         // stays where it stays along the axis (shell-review-3 F1: where the moved end planes
         // leave the axis a length under the zone no cavity stays, and the general route
@@ -1730,8 +1740,8 @@ pub(crate) enum RodCavity {
     /// Gone as where the offset finds the walls meeting, the solid region named where no face
     /// is open (rows PF3129, PF3418): a rod with square ends whose end walls just meet (the
     /// cavity a disc thinner than the zone), a band cavity whose rims stand under the zone
-    /// apart (PF3398, the slanted counterpart), or a ball's cavity under the zone across
-    /// (PF3417).
+    /// apart along every generator (PF3398, the slanted counterpart), or a ball's cavity under
+    /// the zone across (PF3417).
     Flat,
     /// Refused naming the room ([`room`]) of the wall `at` which a rod's cavity vanishes (mm):
     /// a cavity from the zone to two zones across, which stays but is not built (`at` the

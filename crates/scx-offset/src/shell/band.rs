@@ -25,9 +25,10 @@
 //! Written only where each end is bounded by one closed edge and the rims stand at least the
 //! zone apart ([`apart`]: the least gap along a generator times the lesser `|n . z|` of the
 //! ends, not the gap along the generator alone, which overstates it beside a slanted end);
-//! a band cavity whose rims stand closer is thinner than the zone between its ends and gone
-//! ([`cavity_gone`](super::cavity_gone)); elsewhere the wall is refused naming the room, as
-//! before. A rim in several edges is not written: two half-circles of a diameter under
+//! a band cavity whose rims stand under the zone apart along every generator is thinner than
+//! the zone between its ends and gone ([`cavity_gone`](super::cavity_gone)); elsewhere (a
+//! wedge under the zone only at its thinnest generator among them) the wall is refused
+//! naming the room, as before. A rim in several edges is not written: two half-circles of a diameter under
 //! `sqrt 2` zones lie within the zone of each other both ways (the check reads them as one
 //! edge held twice), so the cavity's wall would have to be one face, not the rod's faces.
 
@@ -120,8 +121,9 @@ fn cavity(
         return None;
     }
     // the rims at least the zone apart ([`cavity_gone`](super::cavity_gone) reads a cavity
-    // whose rims stand closer as gone)
-    if !apart(&ends, c, cr).is_some_and(|d| d >= zone) {
+    // whose rims stand under it along every generator as gone; one under it only along some
+    // is refused naming the room)
+    if !apart(&ends, c, cr).is_some_and(|d| d.least >= zone) {
         return None;
     }
     // Each vertex where its generator, `cr` from the axis, meets its end's moved plane.
@@ -246,18 +248,15 @@ fn end_planes(
     Some(ends)
 }
 
-/// How far apart the rims of the cavity of radius `cr` about `c`'s axis stand, at least, on
-/// the rod's moved end planes `ends` (one each way along the axis, else `None`): the least gap
-/// along a generator of the cavity's cylinder times the lesser `|n . z|` of the two planes.
-/// Along the generator at the radial direction `e` an end stands at the height
-/// `(n . (O - o) - cr n . e) / (n . z)`, so the gap `g(e)` between the ends is least where `e`
-/// runs along the difference of their slopes. A rim's point on that generator lies `g(e)
-/// |n . z|` from the other end's plane (the generator meets that plane at the other rim's
-/// point, `g(e)` away along `z`), which holds the other rim: so the rims stand at least the
-/// least gap times the lesser `|n . z|` apart, the true distance where the planes are
-/// parallel (shell-cavity-review-1 F1: the gap along a generator alone overstates it beside a
-/// slanted end). Negative where the moved planes cross inside the cylinder.
-fn apart(ends: &BTreeMap<FaceId, End>, c: &Cylinder, cr: f64) -> Option<f64> {
+/// How far apart the rims of the cavity of radius `cr` about `c`'s axis stand on the rod's
+/// moved end planes `ends` (one each way along the axis, else `None`), at the generator where
+/// they stand closest and where they stand furthest ([`Apart`]). Along the generator at the
+/// radial direction `e` an end stands at the height `(n . (O - o) - cr n . e) / (n . z)`, so
+/// the gap `g(e)` between the ends is least where `e` runs along the difference of their
+/// slopes and greatest where it runs against it, the two `2 cr` times that difference apart.
+/// A rim's point on a generator lies `g(e) |n . z|` from the other end's plane, `n` that
+/// plane's normal (the generator meets it at the other rim's point, `g(e)` away along `z`).
+fn apart(ends: &BTreeMap<FaceId, End>, c: &Cylinder, cr: f64) -> Option<Apart> {
     let o = c.frame().origin();
     let z = c.frame().z().as_vec();
     let [a, b] = <[End; 2]>::try_from(ends.values().copied().collect::<Vec<_>>()).ok()?;
@@ -272,22 +271,42 @@ fn apart(ends: &BTreeMap<FaceId, End>, c: &Cylinder, cr: f64) -> Option<f64> {
         (end.n.dot(end.moved.origin() - o) / nz, tilt)
     };
     let ((h_top, s_top), (h_bot, s_bot)) = (rise(top), rise(bottom));
-    let gap = h_top - h_bot - cr * (s_top - s_bot).length();
-    let d = gap * top.n.dot(z).abs().min(bottom.n.dot(z).abs());
-    (!d.is_nan()).then_some(d)
+    let spread = cr * (s_top - s_bot).length();
+    let (nt, nb) = (top.n.dot(z).abs(), bottom.n.dot(z).abs());
+    let least = (h_top - h_bot - spread) * nt.min(nb);
+    let most = (h_top - h_bot + spread) * nt.max(nb);
+    (!least.is_nan() && !most.is_nan()).then_some(Apart { least, most })
+}
+
+/// How far apart a band cavity's rims stand ([`apart`]), read by
+/// [`cavity_gone`](super::cavity_gone) and [`cavity`]'s guard.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Apart {
+    /// At least: the least gap along a generator times the lesser `|n . z|` of the ends, so
+    /// each rim stands at least this far from the other's plane (the true distance where the
+    /// planes are parallel; shell-cavity-review-1 F1: the gap along a generator alone
+    /// overstates it beside a slanted end). Negative where the moved planes cross inside the
+    /// cylinder. From the zone on the band is written.
+    pub(super) least: f64,
+    /// At most: the greatest gap along a generator times the greater `|n . z|`, so on no
+    /// generator does a rim stand further than this from the other's plane. Under the zone
+    /// the cavity is thinner than the zone between its ends along every generator, and gone
+    /// (the 12-12 sub-resolution ruling); a wedge under the zone only at its thinnest
+    /// generator keeps a part past the zone, and is refused naming the room (PF3398 fix
+    /// round; building that part is row PF3889).
+    pub(super) most: f64,
 }
 
 /// [`apart`] for the cavity of the rod `body` (its wall faces `walls` on `c`) shelled by the
-/// wall `w`: how far apart its rims stand at least, read by
-/// [`cavity_gone`](super::cavity_gone) to tell a band cavity that stays from one thinner than
-/// the zone between its ends.
+/// wall `w`, read by [`cavity_gone`](super::cavity_gone) to tell a band cavity that stays from
+/// one thinner than the zone between its ends.
 pub(super) fn rims_apart(
     body: &Brep,
     walls: &[FaceId],
     c: &Cylinder,
     opened: &BTreeSet<FaceId>,
     w: f64,
-) -> Option<f64> {
+) -> Option<Apart> {
     apart(&end_planes(body, walls, opened, w)?, c, c.radius().mm() - w)
 }
 
