@@ -4587,6 +4587,9 @@ fn run<R: Reach>(
                     // is another section
                     let (folds, owed) = match route {
                         Some(r) => r,
+                        // row PF3857: an edge of one curvature never folds, decided as for a
+                        // line or a circle ([`of_one_curvature`])
+                        None if of_one_curvature(curve, budget, stop) => (false, false),
                         None => planes_may_fold(
                             curve,
                             moving(&tracer.blend, lims, tol),
@@ -4697,6 +4700,23 @@ fn moving(blend: &Blend, [a, b]: [f64; 2], tol: f64) -> ([f64; 2], bool) {
         ([lo, hi], hi < b)
     } else {
         ([a, a], false)
+    }
+}
+
+/// Row `PF3857`: whether the edge is of one curvature all along, so that its planes never fold
+/// ([`planes_may_fold`]): a line, a circle, or a rational spline that is exactly a circle
+/// ([`scx_surface::spline_circle`], the recognition the STEP reader and the swept surfaces
+/// take: its whole spline proved on the circle from its control points and weights, not at
+/// samples). A quarter circle stored as a rational quadratic (`pt-93fc`'s edge 3) is the
+/// circle it is; read as a free-form spline, its fold search refines the curvature of a
+/// curve whose curvature does not change. A spline it does not prove a circle (out of
+/// budget included) is decided as before this row. A route choice, as the rest: the run is
+/// certified by its own march.
+fn of_one_curvature(curve: &Curve, budget: &mut Budget, stop: &Stop) -> bool {
+    match curve {
+        Curve::Line(_) | Curve::Circle(_) => true,
+        Curve::Nurbs(n) => scx_surface::spline_circle(n, budget, stop).is_some(),
+        _ => false,
     }
 }
 
@@ -9513,6 +9533,54 @@ mod tests {
                 "{asked:?}"
             );
         }
+    }
+
+    /// Row `PF3857`: a quarter circle stored as a rational quadratic spline (`pt-93fc`'s edge
+    /// 3) is of one curvature, as the circle is, so its planes never fold and no search is
+    /// asked; the same spline with its middle weight moved off the circle's (an ellipse's
+    /// arc), the ellipse's own spline and a polynomial spline are not.
+    #[test]
+    fn a_spline_that_is_exactly_a_circle_is_of_one_curvature() {
+        use scx_curve::{Circle, Ellipse};
+        use scx_num::frame::{Frame, Sense};
+        use scx_nurbs::{KnotVector, NurbsCurve};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let quarter = Extent1d::new(0.0, core::f64::consts::FRAC_PI_2).unwrap();
+        let circle =
+            Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(3.0), Sense::Forward).unwrap());
+        let form = circle.nurbs_form(quarter).unwrap().curve;
+        assert!(form.is_rational());
+        let spline = Curve::Nurbs(Arc::clone(&form));
+        assert!(of_one_curvature(&spline, &mut budget, &stop));
+        // the middle weight off the circle's: an arc of an ellipse through the same ends
+        let mut weights = form.weights().unwrap().to_vec();
+        let mid = weights.len() / 2;
+        weights[mid] *= 1.01;
+        let knots = KnotVector::new(form.degree(), form.knots().to_vec()).unwrap();
+        let off = NurbsCurve::new(knots.clone(), form.points().to_vec(), Some(weights)).unwrap();
+        assert!(!of_one_curvature(
+            &Curve::Nurbs(Arc::new(off)),
+            &mut budget,
+            &stop
+        ));
+        let ellipse = Curve::Ellipse(
+            Ellipse::new(
+                Frame::WORLD,
+                Length::from_mm(2.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        assert!(!of_one_curvature(&ellipse, &mut budget, &stop));
+        let of_ellipse = Curve::Nurbs(ellipse.nurbs_form(quarter).unwrap().curve);
+        assert!(!of_one_curvature(&of_ellipse, &mut budget, &stop));
+        let polynomial = NurbsCurve::new(knots, form.points().to_vec(), None).unwrap();
+        assert!(!of_one_curvature(
+            &Curve::Nurbs(Arc::new(polynomial)),
+            &mut budget,
+            &stop
+        ));
     }
 
     /// Row `PF1724`: the centre's distance changes along the edge, so the decision reads its

@@ -265,8 +265,11 @@ fn cap_lump(d: f64, t: f64) -> f64 {
 /// coincidence of the face (its height affine along the wall, `9.99999998833e-6` at most), so
 /// the section is the rim's place: the common part is a lens under the resolution, gone in
 /// both orders, as at `2.9e-6` (the pin answers empty block first and refuses pin first,
-/// status 1001). At `3.1e-6` the rim rises past the resolution and both orders build the same
-/// body.
+/// status 1001). At `3.1e-6` the rim rises past the resolution (`1.01e-5`) and both orders
+/// build the closed-form lump (PF3832: the band ends at the crossing on the lump's side, and
+/// the wall's section, its samples within the rim's reach while the rim's top stands past it
+/// between them, stays the wall's), as the pin does not (empty block first, status 1001 pin
+/// first: docs/12 `thin-lens-intersection-empty`).
 #[test]
 fn a_pin_cap_whose_rim_reaches_a_hair_under_the_resolution_intersects_to_nothing() {
     for d in [2.9e-6, 3e-6] {
@@ -277,15 +280,25 @@ fn a_pin_cap_whose_rim_reaches_a_hair_under_the_resolution_intersects_to_nothing
             crate::x::gone(&got, cap_lump(d, 1e-4), &what);
         }
     }
-    let (a, b) = hanging_pin(3.1e-6, 1e-4);
-    let faces = [(&a, &b), (&b, &a)].map(|(x, y)| {
-        run(x, y, BooleanOp::Intersect)
-            .unwrap_or_else(|e| panic!("3.1e-6: {e:?}"))
-            .body
-            .faces()
-            .count()
-    });
-    assert_eq!(faces[0], faces[1]);
+    for d in [3.01e-6, 3.1e-6, 3.16e-6] {
+        let (a, b) = hanging_pin(d, 1e-4);
+        let exact = cap_lump(d, 1e-4);
+        for (x, y, first) in [(&a, &b, "block"), (&b, &a, "pin")] {
+            let got = run(x, y, BooleanOp::Intersect)
+                .unwrap_or_else(|e| panic!("{d} {first} first: {e:?}"));
+            assert_eq!(
+                (got.body.faces().count(), solids(&got.body)),
+                (3, 1),
+                "{d} {first} first"
+            );
+            assert!(got.body.removed().is_empty(), "{d} {first} first");
+            let v = volume(&got.body);
+            assert!(
+                (v - exact).abs() <= 1e-7 * exact,
+                "{d} {first} first: {v} against {exact}"
+            );
+        }
+    }
 }
 
 fn volume(b: &Brep) -> f64 {

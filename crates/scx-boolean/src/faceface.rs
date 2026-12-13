@@ -927,6 +927,80 @@ fn ruled_to_rim(
     Ok((!on.is_empty()).then_some(on))
 }
 
+/// Whether the stretch of the edge `e` of `side` between the points `ends` of a section's
+/// piece (`curve` over `t`) is proved to leave the other side's face's surface: past the
+/// edge's reach of it, each end's held gap ([`held_gap`]) given only to the stretch next to
+/// that end ([`window_within`], as a window between two crossings is read). The stretch is the
+/// edge's piece between the ends' feet that holds the foot of the piece's middle (the way
+/// round a closed edge). `false` where a foot is missing or owed, or the search leaves the gap
+/// undecided: the samples' reading then stands, owed as before ([`RunProof::Unproved`]).
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn stretch_leaves(
+    ops: Operands<'_>,
+    faces: &[Of<'_>],
+    side: Side,
+    e: EdgeId,
+    curve: &Curve,
+    t: Extent1d,
+    ends: [&Point; 2],
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(ed), Some(other)) = (ops.of(side).edge(e), faces.iter().find(|o| o.side != side))
+    else {
+        return Ok(false);
+    };
+    let EdgeShape::Curve {
+        curve: edge,
+        interval,
+    } = ed.shape()
+    else {
+        return Ok(false);
+    };
+    let reach = ops.coincidence(recorded(ed.accuracy()), acc);
+    let mut at = [0.0; 3];
+    for (slot, p) in at
+        .iter_mut()
+        .zip([ends[0].at, ends[1].at, curve.point(t.mid())])
+    {
+        match edge_foot(ed, side, p, reach, budget, stop)? {
+            Some(f) if f.owed.is_none() => *slot = f.t,
+            _ => return Ok(false),
+        }
+    }
+    let [t0, t1, tm] = at;
+    let gaps = [held_gap(ops, ends[0]), held_gap(ops, ends[1])];
+    let (lo, hi) = (t0.min(t1), t0.max(t1));
+    let (over, gaps) = if (lo..=hi).contains(&tm) {
+        (
+            Extent1d::new(lo, hi),
+            if t0 <= t1 { gaps } else { [gaps[1], gaps[0]] },
+        )
+    } else if let Some(period) = edge.domain().period()
+        && (interval.length() - period).abs() <= f64::EPSILON * period
+    {
+        // round the closed edge's seam: from the larger foot on to the smaller a turn later
+        (
+            Extent1d::new(hi, lo + period),
+            if t0 <= t1 { [gaps[1], gaps[0]] } else { gaps },
+        )
+    } else {
+        return Ok(false);
+    };
+    let Some(over) = over else {
+        return Ok(false);
+    };
+    match window_within(edge, over, gaps, other.face.surface(), reach, budget, stop) {
+        Ok(within) => Ok(!within),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(BooleanError::Cancelled),
+        Err(_) => Ok(false),
+    }
+}
+
 /// What a sub-span is, from its samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verdict {
@@ -1143,6 +1217,37 @@ fn judge(
             // nothing yet; it owes the run's proof only where it is placed along the edge.
             if proof == RunProof::Apart && faces.iter().any(|o| o.side != side) {
                 return Ok(Verdict::Beside(side, nearest));
+            }
+            // PF3832: a section's piece (`read` none) whose samples alone put it along the
+            // edge is the edge's place only where the edge's stretch between the piece's ends
+            // lies on the other side's face. The samples stop at eighths of the piece and may
+            // all fall where the edge is within the reach while it stands past it between them:
+            // a pin's cap tilted 1e-4 into a block's bottom, its rim's top 1.01e-5 into the
+            // block between two samples, the wall's section with the block's face read along
+            // the rim, so the wall's sliver under the rim was dropped and the rim, past the
+            // reach of the face, bounded the face's piece (a pcurve it cannot write,
+            // `OffSurface`). Where the stretch is proved to leave the face the piece is kept as
+            // it runs, as where a sample leaves it (the rim's top a hair higher). The midpoint
+            // the pin classifies by puts it on the edge: truth over pin.
+            // perf: one curve-surface gap search, only for a section's piece the run's
+            // certificate left unproved with both ends at points.
+            if proof == RunProof::Unproved
+                && read.is_none()
+                && let [Some(p), Some(q)] = ends
+                && stretch_leaves(
+                    ops,
+                    faces,
+                    side,
+                    nearest,
+                    curve,
+                    t,
+                    [p, q],
+                    acc,
+                    budget,
+                    stop,
+                )?
+            {
+                return Ok(Verdict::Keep);
             }
             let owing = match proof {
                 RunProof::Proved => None,

@@ -50,11 +50,12 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_ssi::general::SharedRegion;
 use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::contact::{Parts, pair_accuracy};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
-use crate::faceface::FaceFace;
+use crate::faceface::{Coincidence, FaceFace};
 use crate::geom::{Operands, Side, accuracy_near, face_foot, recorded};
 use crate::imprint::Imprint;
 
@@ -173,6 +174,9 @@ fn classify_pieces(
                 }
                 stop.check()?;
                 let q = inside(ops, m, side, p)?;
+                if !in_band(ops, m, side, p, c) {
+                    continue;
+                }
                 let other = ops.of(side.other());
                 let ot = on_theirs(ops, side, mine, theirs, q, budget, stop)?;
                 let g = match ot {
@@ -1701,6 +1705,59 @@ fn on_theirs(
         Some(UvSide::Outside) => Some(false),
         Some(UvSide::Near) | None => None,
     })
+}
+
+/// Whether the draft piece `p` of `side` lies in the shared region of the plane pair `c`
+/// (PF3832): its inner point inside one of the pair's polygons, or within the resolution of
+/// one's rim. Two planes crossing at a small angle share only their band about the crossing
+/// ([`scx_ssi::analytic`]'s plane band), which ends at the exact crossing on a side where the
+/// operands' material between them reaches past the resolution: a piece on that side, a
+/// lump's face, stands within the coincidence of the other plane near the crossing yet is
+/// no part of the band, so it is classed by where it lies, not read as one place with the
+/// other face. Any other pair (a surface not a plane, a region given by points) is read as
+/// before: `true`.
+fn in_band(ops: Operands<'_>, m: &Imprint, side: Side, p: FaceId, c: &Coincidence) -> bool {
+    let Some(view) = m.draft.face(p) else {
+        return true;
+    };
+    if !matches!(view.surface(), Surface::Plane(_)) {
+        return true;
+    }
+    let Some(uv) = view.inner_uv() else {
+        return true;
+    };
+    let reach = ops.a.resolution().zone().mm();
+    let mut polygons = Vec::with_capacity(c.shared.len());
+    for r in &c.shared {
+        match r {
+            SharedRegion::Polygon(o) => polygons.push(match side {
+                Side::A => &o.on_a,
+                Side::B => &o.on_b,
+            }),
+            SharedRegion::InBothFaces(_) => return true,
+        }
+    }
+    polygons
+        .into_iter()
+        .any(|poly| within_convex(poly, uv, reach))
+}
+
+/// Whether `q` lies inside the convex polygon `poly`, or within `reach` of its rim (a plane's
+/// uv is in mm).
+fn within_convex(poly: &[Point2], q: Point2, reach: f64) -> bool {
+    let turn: f64 = poly
+        .iter()
+        .zip(poly.iter().cycle().skip(1))
+        .map(|(a, b)| a.x * b.y - a.y * b.x)
+        .sum::<f64>()
+        .signum();
+    poly.iter()
+        .zip(poly.iter().cycle().skip(1))
+        .all(|(&a, &b)| {
+            let e = b - a;
+            let len = e.length();
+            len == 0.0 || turn * (e.x * (q.y - a.y) - e.y * (q.x - a.x)) / len >= -reach
+        })
 }
 
 /// A point inside the draft face `f` of `side`, away from its boundary.

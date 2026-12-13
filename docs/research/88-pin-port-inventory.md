@@ -107917,6 +107917,67 @@ pin retry). slow-downs: F21 Full +240% (decided where refused), ordinary fillet 
 unchanged; `// perf:` at both sites. pin-shape: none (scx-check has no pin counterpart). solidcore
 bugs: none.
 
+## PF3832 as built (12-13, lens-whole-1 and lens-whole-2): a cap's lump past the resolution built whole
+
+A pin (radius 0.07) under a 4 x 4 x 1 block's bottom face, its cap tilted `t` and its middle `d`
+into the block, the rim past the resolution at its top (`d + 0.07 sin t > 1e-5`). Main built only
+the lump's part past the plane band's end line and recorded the rest as opened (I 1.58e-10 of
+5.33e-8 at `t` 1e-4, `d` 3.1e-6), and lost the same stretch from the subtractions with no record.
+
+- `scx_ssi::analytic::band::planes` `Band::of` (lens-whole-1): on a side of the two planes'
+  crossing where operand material lies between the faces past the resolution (`material(side)`),
+  the band ends at the exact crossing (`g = 0`, the line both planes hold) instead of the line at
+  `tol / 2` past it: the stretch between is a part of the lump, not a film of its own (12-10
+  sub-resolution ruling (e)). Gap sides keep the `tol / 2` line (PF3261 unit tests unchanged).
+- `scx_boolean::classify` `in_band` (lens-whole-1): a piece of a plane coincident pair is read as
+  one place with the other face only where its inner uv lies in the pair's shared polygon (within
+  the zone of its rim); else it is classed by where it lies.
+- `scx_boolean::faceface` `stretch_leaves`, read in `judge` (lens-whole-2): the window just past
+  the resolution (rim top 1.0e-5 to 1.017e-5 in, `t` 1e-4 `d` 3.01e-6 to 3.16e-6) refused
+  `Defect(Loops)` with the band fix: the wall's section with the block's face was read along the
+  cap's rim by its samples (all within the rim's reach; the rim's top stands past it between the
+  samples at 4/8 and 5/8 of the piece), the run's certificate left it unproved, so the section was
+  dropped, its `stretch` made the rim a lying piece on the block's face, and the build joined the
+  rim on the face's piece and could not write its pcurve (`OffSurface`, miss 1.00999e-5 at the
+  rim's top). Now a section's piece read along an edge by its samples alone (`RunProof::Unproved`)
+  with both ends at points is kept as a section where the edge's stretch between its ends' feet
+  (the way round that holds the middle's foot) is proved to leave the other face's surface past
+  the reach (`window_within`, each end's held gap given only to the stretch beside it), as from
+  `d` 3.17e-6 up, where a sample itself leaves. An undecided gap search leaves the samples'
+  reading (owing `RunAlongSampled`, as before). The pin classifies such a piece by its midpoint
+  (`classify_face_interval`), on the edge: truth over pin.
+
+Results (block first and pin first, all six ops): `t` 1e-4 `d` 3.01e-6 to 3.25e-6 in steps of
+1e-8, and 3.5e-6, 4e-6, 8e-6; `t` 1.4e-4 `d` 2.5e-7 to 7e-6; `t` 2e-4 `d` -3.95e-6 to 6e-6: I is
+the closed-form lump (relative 5e-9 to 2e-8, the closed form's upright wall), nothing recorded; S
+both orders exact; U the exact union within its recorded `Closed` gap's bound (the gap the
+band closes on the cap's other side, 1.5e-9 to 3.4e-8 of volume).
+Under the resolution (`t` 1e-4 `d` up to 3e-6, `t` 1.4e-4 up to 2e-7, `t` 2e-4 up to -4e-6) the
+lump is gone and named as before; S and U unchanged. The pin: docs/12
+`thin-lens-intersection-empty` (empty block first, `Status(1001)` pin first).
+
+Tests: `near_touch_tilt::a_cap_band_intersection_records_the_band_it_leaves_out` replaced by
+`a_cap_band_intersection_builds_the_whole_lump` on purpose: it proved the partial build and its
+`Opened` record, which this row removes (the lump is past the resolution); the new test asserts
+the whole lump (1e-7), no record, the subtractions exact and the union's `Closed` record, at `d`
+3.01e-6, 3.1e-6, 3.2e-6 and 5e-6 in three frames, both orders. `a_cap_band_lens_past_the_resolution_builds`
+adds `d` 3.01e-6, 3.1e-6, 3.16e-6 (the window). `thin_intersect::a_pin_cap_whose_rim_reaches_a_hair_under_the_resolution_intersects_to_nothing`
+now asserts the closed-form lump at 3.01e-6, 3.1e-6, 3.16e-6 (it compared face counts at 3.1e-6).
+
+Cost, instructions:u per op (scx: test profile with debug assertions off, (6 reps - 1 rep) / 5,
+best of 3, one core; the pin: release probe, one call per process less a load-only run, best of
+3), I / U / S, block first then pin first, in millions:
+- `d` 3.1e-6 (the window; main builds the partial lump, wrong): main 15.3 15.0 / 15.9 16.5 /
+  16.1 17.6; branch 19.1 20.4 / 19.5 22.0 / 19.1 20.3 (+19% to +36%: the whole lump's faces, and
+  one curve-surface gap search per section piece read along the rim); the pin 68 519 / 400 82 /
+  80 503 (empty, 1001, built, 1001, wrong 16.0, 1001).
+- `d` 5e-6 (past the window): main 12.9 12.9 / 12.3 12.9 / 13.7 13.2; branch 11.5 11.5 / 12.1
+  12.5 / 12.6 12.7; the pin 51 469 / 160 64 / 63 488.
+- `d` 2.9e-6 (under the resolution, gone): main 6.5 7.1 / 8.2 8.5 / 8.3 7.1; branch 7.1 7.1 /
+  7.6 7.8 / 7.2 7.2 (I block first +9%); the pin 60 467 / 389 70 / 72 493.
+No case refuses on main or the branch; every scx op is under 0.3 times the pin's.
+Census (scx-difftest `booleans_corpus_progress`, `pin_tests_booleans_progress`,
+`rig_corpus_progress`, blessed): no count line moves (built->refused 0, clean->unclean 0).
 ## PF3781 as built (12-13, f21-mitre-1/f21-mitre-2): F21's corners as creases
 
 F21 rounds the inner rim of F20's chamfer (edges 128, 130, 132, r 6.1). At V88/V89 the
@@ -108833,3 +108894,199 @@ Check lines: retries: none (route chosen up front; diff checked). slow-downs: no
 feet and one strip bound per held section with a seam lying on its other face, only there (the
 mouth's second ask is gone on these cases, -84%). sampled: none. pin-shape: none. solidcore bugs:
 none new (`near-touch-union-two-lumps`). Ledger: no pin function (the pin has no held touch).
+## PF3857 as built (12-06, fold-circle-1): a spline that is exactly a circle never folds
+
+After PF3825, 82% of pt-93fc under Sample (5.86G) was `trace::planes_may_fold` on edge 3, a
+quarter circle stored as a rational quadratic NURBS: the fold route decision skipped its search
+only for `Curve::Line` and `Curve::Circle`, so for this edge it ran the zero search of `κ far - 1`
+and the piece-by-piece Krawczyk proof (`pieces_hold`) on a curve whose curvature does not change.
+
+Built: `trace::of_one_curvature` (a line, a circle, or a rational spline that
+`scx_surface::spline_circle` proves a circle) decides the route as for a circle, before the centre
+distances are read. `spline_circle` is the existing recognition (the pin's
+`topology::swept::spline_circle`, PF1123, used by the STEP reader and the swept surfaces): the
+circle through three of the spline's points, the whole spline proved on it from its control
+points and weights (`certificate::on_circle`, 1e-9 of the spline's size, the pin's constant), a
+monotone sweep, and a sagitta past 1e-6 of its size. A spline it does not prove a circle (out of
+budget included) is decided as before. No new constant, no Owed: it is a route choice certified
+in every mode, and the run on the route is certified by its own march as before. The pin takes
+the centre route here always; scx's edge march on the circle builds the same counts.
+
+Test: `trace::tests::a_spline_that_is_exactly_a_circle_is_of_one_curvature`: a circle's quarter
+as its rational quadratic form is of one curvature; the same spline with its middle weight moved
+1% (an ellipse's arc), the 2 x 1 ellipse and its spline form, and the polynomial spline on the
+circle's control points are not.
+
+Census, base (main fec988a4c9) vs branch, all three fillet corpora, release, harness checks on:
+count files identical under Prove, Defer and Sample; checks identical (Prove 1422/80/0,
+154/5/0, 298/24/0; Defer 1410/92/0, 153/6/0, 297/25/0; Sample 1407/94/1, 153/6/0, 295/26/1,
+the one fail being 1207-fillet-bar-top-edge-after-boss-arc-round#3 on base too).
+
+Cost (release, op only, instructions:u on one P-core; pin figures from PF3825, same pin):
+
+| Case, mode | Main | Branch | Pin, certify off | Pin, certify on |
+|---|---|---|---|---|
+| pt-93fc, Sample | 5.86G | 1.11G | 0.318G | 1.81G |
+| pt-93fc, Defer | 62.06G | 57.34G | | |
+| pt-93fc, Prove | 62.07G | 57.34G | | |
+| pt-6a74, Sample / Defer / Prove | 0.376G / 75.57G / 75.57G | same | 0.313G | 0.562G |
+| concave-arc + front top edge r7 #5, Sample / Defer / Prove | 8.24G / 87.46G / 91.73G | 8.24G / 87.46G / 91.74G | 8.14G | 12.9G |
+| concave-arc + front top edge r5 #5, Sample / Defer / Prove | 8.99G / 88.76G / 93.11G | same | 8.59G | 12.1G |
+| concave-arc + front top edge #5, Sample / Defer / Prove | 5.23G / 54.86G / 58.20G | 5.23G / 55.02G / 58.11G | 6.94G | 9.9G |
+| census (2264 calls), Sample | 1800.9G | 1795.8G | 2443.7G | - |
+| census, Defer | 4587.4G | 4583.8G | | |
+| census, Prove | 7328.2G | 7324.3G | | |
+
+Defer repeats differ by up to about 1.4% between runs of one binary (r7: 86.67G and 87.46G on
+main); the r7 Defer row is a repeat on both sides. pt-93fc under Sample is now 3.5x the pin
+with certify off and 0.62x with it on. What is left of it under Prove and Defer is the certified
+trace's Taylor nets (`blend::net::ser`), not this decision.
+
+retries: none. slow-downs: none (a spline_circle per rational-spline link decided, none for a
+polynomial one; census lower in every mode). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3477 as built (12-06, delete-extend-1): a crossed periodic spoke is refused before it runs the long way round
+
+- **The gap.** scx-local `delete::extend` (spokes run on as a face is deleted) is the other caller of
+  `Work::edge`, which runs a periodic curve on from its new start to the next turn of its end. It did not
+  run the passed-ends test every replacement runs after its edges (`Work::passed_ends`, PF1747, the pin's
+  `Winds`), so a spoke arc whose new end passed its far end came back the long way round (row from
+  replace-wrap-1, PF3447).
+- **An input.** The disc of radius 10 cut by `y <= 8`, a notch on its right (the wall `x = g` up to
+  `(g, 6.5)`, a face to the rim at 45 degrees, the short arc from there to `(6, 8)`), extruded 10; the
+  notch's upper face deleted. The wall runs on to the rim at `(g, sqrt(100 - g^2))`; for `g < 6` that is
+  past the arc's far end. Instrumented on main: `extend` is reached with the arc's ends crossed (1.02 to
+  10 zones, and g 5.5, 5), `Work::edge` gives the rest of the turn, and the patch is refused later
+  (`PatchIntersectsFace`, or `MeetsOtherFaces` at 1.02 and 1.5 zones).
+- **Fix.** `extend` runs `Work::passed_ends` on its out map (now `pub(crate)`) and refuses what it
+  returns (`EndsPassed`, or `SeamPassed`), from the ends' places, before anything is built. One test for
+  both callers; no second direction test. The doc says so and carries a `// perf:` line.
+- **Truth.** For `g > 6` the body is the disc with `x <= g`, `y <= 8` (6 faces); scx builds it Full clean
+  to 1e-12 at g 7.5, 6.5 and 1.02, 1.5, 3 zones short of `(6, 8)`, on main and on the branch. For `g < 6`
+  the arc is consumed (5 faces), a change of topology the heal does not make: refused `EndsPassed`.
+- **Pin** (ba1011fe0d, SolidCraft's `kernel-solidcore` `delete_faces`, release): builds g 7.5 to the
+  truth; refuses g 6.5, 3 zones short and 1.02 zones past "the neighbouring faces do not close the gap"; builds 10 zones past, g 5.5
+  and 5 as 6-face bodies its own check fails (docs/12 `delete-crossed-spoke-invalid-body`).
+- **Census.** scx-local, scx-offset, scx-blend tests (3945 pass) and difftest t_local, t_defeature_replay,
+  t_offset*, the booleans/fillets pin_tests and t_rig (29 pass, count files unchanged), instrumented: the
+  new refusal fires only in the new test (6 cases). 0 built->refused, 0 clean->unclean.
+- **Costs** (op alone: run less load-only run, instructions:u, best of 3, one pinned core; scx test binary
+  with debug assertions off on one host, main = the same tree with main's scx-local src; the pin's release
+  probe on another host, P-core, one call per process):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | g 7.5 (built) | 2,105,388 | 2,110,065 (+0.22%) | 28,447,060 (built) |
+  | g 6.5 (built) | 2,031,764 | 2,035,540 (+0.19%) | 7,802,793 (refused) |
+  | 3 zones short (built) | 2,011,137 | 2,013,647 (+0.12%) | 8,517,818 (refused) |
+  | g 5.5 (refused) | 1,123,651 | 934,966 (-16.8%) | 17,718,671 (built, invalid) |
+  | g 5 (refused) | 1,097,612 | 908,841 (-17.2%) | 16,950,544 (built, invalid) |
+  | 1.02 zones past (refused) | 1,182,179 | 897,730 (-24.1%) | 2,047,192 (refused) |
+  | 10 zones past (refused) | 1,095,095 | 906,073 (-17.3%) | 17,883,471 (built, invalid) |
+
+- Tests: `scx-local tests/delete_crossed_spoke.rs`
+  `a_spoke_arc_whose_ends_cross_is_refused_before_it_runs_the_long_way_round` (new). No pin test covers it.
+- Retries: none. Slow-downs: two feet per open periodic spoke on every extension (+0.12..0.22% on the
+  built cases above); refusals got cheaper. Sampled: none. Pin-shape: none. Solidcore bugs:
+  `delete-crossed-spoke-invalid-body`.
+## PF3478 as built (12-06, area-soup-join-1): the winding route reads a join's gap where the faces are
+
+PF3478 (replace-wrap-1) asked whether `scx-offset` `planar::Soup::groups` joins planes within
+the zone silently. PF3513 (area-wind-zone-1) already names and records every join of planes
+whose constants differ past `told`. What it left: a join compares directions within
+`SAME_DIR` (1e-12) as well as constants within the zone, and the gap it recorded was the
+constants' difference alone. Two planes that differ in direction meet somewhere; where they
+meet near the origin, their constants agree while the faces, far from it, stand apart by the
+tilt times their reach. Such a join moved a face past the rounding with no warning and no
+record.
+
+Built: `Builder::plane` keeps, per key, each joined plane that differs from the key's own at
+all (direction or constant), and `Soup::gaps` reads, after the weld, the largest distance
+between the key's plane and each of them over the corners of the key's polygons (the two
+planes differ by an affine function, so the most over a polygon is at a corner; the
+difference is read as one, its own rounding far under `told`). `Soup::groups` reads the
+distance between a polygon's plane and its group's the same way. A gap past `told` is a join
+named by `FeatureRemoved { Collapsed }` on the faces and step edges on the plane and recorded
+by a `Removed` bound `area x (gap + told)`, as PF3513 does. No tolerance or decision changed:
+which planes join is as before; only the gap reported changed.
+
+The pin has no counterpart: the winding route is scx's own (the pin builds each face as a
+sheet and merges them; research 80, "OF3b as built"), so no pin function or test maps here.
+
+Census (side channel, not committed): `scx-offset` 920 tests, 305 route entries, 52 key
+joins; 46 at gap 0 or the rounding (8.9e-16, under `told`), 4 the PF3513 cells (gap
+9.99999999962e-6, identical before and after), 2 the new test (tilt 5.0e-13, constants
+equal, gap 5.5e-12 against `told` 3.9e-14). `Soup::groups` never joined two keys (263
+group additions, all at gap 0: `Builder::plane` already deduplicates by the same rule). No
+existing case had a tilted join; no case moves. `scx-difftest` `t_offset*`/`t_rig` (23 tests) 8 route entries, no join; `pin_tests` (2 tests)
+never enter the route. All pass: 0 built->refused, 0 clean->unclean.
+
+Test: `planar::tests::a_tilt_under_same_dir_joined_is_named_where_the_faces_are`: a block
+whose top is two faces meeting over the origin, the right one tilted up 5e-12 over 10 mm,
+every face offset out by 1, through `planar_offset` directly: both top faces named, one
+`Collapsed` record, bound >= the wedge taken (half of 12 x 11 x 5.5e-12); `t = 0` says
+nothing. Main returns the same body with no warning and no record.
+
+Cost (instructions:u, cpu_atom + cpu_core summed, one pinned core, best of 4, scx test
+profile, debug assertions on; main b9dca48c9 vs branch): `step_landing::a_step_left_under_the_zone_is_gone_with_a_warning`
+(10 offsets, `k = -1` through the route's join): main 76.053M, branch 76.051M (no change
+past noise). The pin refuses `k = -1` (PF3513's probe, 826.3M) and has no winding route; the
+tilted block reaches the route only when called directly (the face-by-face path builds it).
+
+Retries: none. Slow-downs: none measurable (one more compare per plane lookup; per joined plane that differs, one pass over its polygons' corners). Sampled: none. Pin-shape: none. Solidcore bugs: none (the
+pin has no such join). Open: the weld (`Soup::weld`) and the segment arrangement join points
+within the zone; a point join that moves a corner past `told` is not named yet. Not this
+row's (it names plane joins); offered as a follow-up row.
+
+
+## PF3839 as built (12-06, offset-step-1): a ball asked with a landing tread moves on after the landing
+
+Case: the step bar of `warnings_carried` (riser 3 zones) with a ball r 3 beside it (a lump of its own), the ball's face and the tread both asked at 2.5 zones (`Join::Extend`). Each ask alone built (tread: the landing, 7 faces with the riser's `FeatureRemoved`; ball: 9 faces); both refused `TopologyChanges` on the riser and tread. Cause: the closed-form ball is no revolution to `revolved::carry` (`revolution_axis` reads only procedural and NURBS revolutions), so both asks went to the face-by-face join, and `passes::squeezed` read the move's events (faces closing on the way, the landing) only where every asked face was a level. With the ball asked, the landing was never read, and the tread's move to half a zone under the top refused in the replacement.
+
+Fix (`passes::squeezed`): the asked levels' events are read alone, at their one distance; an asked face that is no level moves on after, with the planes that did not land, on the body the events leave (`Squeezed::Closed`; never `Landed` while such a face is asked). Decided up front from the topology: where a face the events delete (a closing face, a landing plane, a face closing beside it) is such a face or shares an edge with one, the events are not read and the asks are joined as one move, as on main (`beside_others`). The deletion extends a deleted face's neighbours and the events read the faces beside the moved levels as staying, so a moving face may be neither. Result: 7 faces, Full clean, the riser named, one `Collapsed` record whose bound holds the volume moved (100 mm^2 x the half zone left); the ball is the ball of `3 + d`, exact.
+
+The revolved-carry route of PF3482 is reached by a revolution, not a closed-form ball: a spheroid (two procedural faces of revolution) beside the bar, asked whole with the tread, is carried (on its nets, `read_nets` then `revolved::carry`) and the tread lands on the carried body; the riser's warning reaches the result. That route already built on main (the rest is the tread alone); its end-to-end test is added here.
+
+Pin (ba1011fe0d, release probe, thread fixes on and off alike): the tread alone refuses `NoEffect`; the ball alone builds (9 faces, volume to 2e-16); both "builds" a body of one face, the ball alone, the bar gone (volume 113.100 of the truth 2113.106): `bug:offset-ball-and-landing-tread-drops-bar`.
+
+Census (side-channel hit file in `squeezed`, not committed: a hit wherever a non-level ask now takes the events' route): scx-offset's tests, scx-difftest t_rig (rig corpus with its gate), t_offset*, pin_cases, t_local, t_past_end: 953 passed, one hit, the new test. Built->refused 0, clean->unclean 0, no count file changed.
+
+Costs (instructions:u, op alone = the case run less the load-only run, best of 3, one pinned core; scx test profile, debug assertions on; pin release): ball and tread: main refused 1.167M, branch built 4.371M, pin 1666.3M (its wrong body). Tread alone: main 2.630M, branch 2.631M, pin refused 1218.6M. Ball alone: main 3.629M, branch 3.629M, pin 1093.9M.
+
+Tests: `warnings_carried::the_ball_moves_on_after_the_tread_lands` (fails on main: `TopologyChanges`), `warnings_carried::the_landing_after_a_carried_revolution_keeps_its_warning` (the revolved-carry route end to end; passes on main too). No pin test covers this (the pin has no test of a landing with another face asked). Gap: the `beside_others` decline (a non-level ask beside a closing face) has no constructed case (coord/test-gaps.md).
+Retries: none. Slow-downs: none (the partition of the asks is one pass; the decline check reads only the deleted faces' edges). Sampled: none. Pin-shape: none. Solidcore bugs: `offset-ball-and-landing-tread-drops-bar`.
+
+## PF3839 fix round + PF3848 as built (12-06, offset-step-fix-1)
+
+Review (offset-step-review-1) found PF3839 turning a refusal into a Full-unclean build: the step bar (riser 3 zones) with a ball r 3 six zones above its tread, tread and ball asked 2.5 zones. The tread landed first and the PF3448 sub-resolution join lifted it another half zone to `10 + 3z`; the ball, moved after, came down to `10 + 3.5z`: `ShellsTouch` between tread and ball, no warning. Made together the asks leave a zone between them.
+
+Fix (`passes::squeezed`): where the landing joins across a step under the resolution (`steps` not empty) and an asked face that is no level is asked, the events are read only where each such face's box, grown by its asked distance and the zone (what the join may leave a landed face off its ask), misses the box of the faces the landing changes (the faces it deletes and their edge neighbours, which the deletion extends; `reaches_changed`). Otherwise `Ok(None)`: the asks are joined as one move, as on main (here it refuses `TopologyChanges` as on main). Closing deletions and exact landings move no face off its ask and are not checked. The neighbours in the changed box also cover a landed-but-kept face bordering such a face. Boxes only: a miss proves the moved face cannot come near; a hit declines.
+
+PF3848 (`passes::closes`, read by `lens::empty` before `squeezed`): it required every ask to be a level, so with a ball asked the lens route deleted a closing chamfer alone and the move refused. It now splits the asks as `squeezed` does (one shared `split`: the levels at their one distance, the others after) and declines a face beside an asked non-level face (`beside_others`, as `squeezed` declines the events). Not exactly `squeezed`'s per-pass set: `closes` reads one face on the body as given, as before.
+
+Results: block 20 x 10 x 20, top chamfered on both edges, lowered 2 past them, plus a ball r 3 lump asked 0.5: main refused `TopologyChanges` (face 7), now 7 faces, Full clean, 3379.594380030 = truth 3200 + 4/3 pi 3.5^3. Floor raised 2 past its chamfer with a dome r 2 on the top asked 0.5 (newly built by PF3839): 9 faces, Full clean, 5072.724923475, exact, unchanged by the fix. The review case (ball six zones up): refuses `TopologyChanges` as on main (PF3839 tip: built unclean). PF3839's ball at x 37..43 still builds (7 faces, Full clean).
+
+Pin (ba1011fe0d, release probe): the review case builds a body of one face, the ball alone, the bar dropped (volume 113.100): `bug:offset-ball-and-landing-tread-drops-bar` again. The chamfer and dome cases ask two distances; the pin's `offset_faces` takes one, so it cannot run them.
+
+Census (side-channel hit file, not committed, on `decline`, `steps_others` and `closes_others`): scx-offset's 924 tests and scx-difftest t_offset*, t_rig (23 tests): all pass, count files unchanged; hits only in the new tests and `the_ball_moves_on_after_the_tread_lands` (steps with a ball, not declined). Built->refused 0, clean->unclean 0.
+
+Costs (instructions:u, op alone = case less load-only, best of 3, one pinned core, scx test profile, base 178666e2b1): top+ball main 8.068M refused -> 7.511M built (pin cannot run); floor+dome main 1.270M refused -> 8.614M built (pin cannot run); review case main 1.196M refused -> 1.267M refused (+5.9%: the levels' closings and landing are read before the decline; over the 0.5% refused bar, declared); PF3839 ball+tread 1.169M refused -> 4.401M built (pin 3002.7M on the review case, wrong body).
+
+Tests: `passes_with_ball::a_floor_raised_past_its_chamfer_with_a_dome_on_the_top_builds`, `passes_with_ball::a_top_lowered_past_its_chamfers_with_a_ball_asked_builds` (refused on main), `passes_with_ball::a_ball_reaching_a_landing_joined_across_a_step_declines_the_landing` (refuse or Full clean; built unclean on the PF3839 tip). No pin tests (the pin has no mixed-ask offset). Removed tests: none.
+Retries: none (the decline is decided up front from boxes; the joined move is the route main takes, not a retry after a failure). Slow-downs: the review case refuses at +5.9% of main's op (above); the box check is two box hulls over the deleted faces and their neighbours, only where a sub-resolution landing has a non-level ask. Sampled: none. Pin-shape: none. Solidcore bugs: `offset-ball-and-landing-tread-drops-bar` (the review case too).
+
+## PF3839 fix round 2 as built (12-06, offset-step-fix-2)
+
+Review (offset-step-review-2) found the fix-1 decline reading the changed faces from their boxes before the deletion: the step bar with a sloped underside running on past the tread's far end (profile (0,0), (20,0), (20,9), (60,10), (10,10), (10,10+3z), (0,10+3z), z 0..10), a ball r 3 at (63 + g z, 10 + 3z, 5), tread and ball asked 2.5z. The landing's deletion runs the sloped face on past its own box, about 120 zones along x to the top's height, so at g = 122.5 the ball moved after came within the touch allowance of the run-on: built 8 faces, Full-unclean `ShellsTouch` (main refuses `TopologyChanges`).
+
+Fix (`passes::squeezed`, `reaches_changed`): the landing's deletion runs first; the changed faces are the neighbours of the deleted faces (the face that stays among them) as they stand on the body the deletion leaves, run-on included. Each non-level asked face's box on that body, grown by its asked distance and the Full check's touch allowance between two faces (`coincidence_reach_3d` at the two faces' accuracies and the largest coordinate either box reaches; in place of fix 1's one zone, which was the touch allowance, not join slack), must miss their hull, or the landing is declined and the asks are joined as one move, as on main. Known limit, noted in the doc and not guarded: faces in the second ring (beside a neighbour, not beside a deleted face) are not read; where one meets an extended neighbour at a small angle its edge may slide by up to the step over the sine of that angle, so a lump beside such an edge is not seen (contrived).
+
+Results (the review case at g = 121.5, 122.5, 125, 130): 121.5, 122.5 and 125 refuse `TopologyChanges` as on main; 130 builds 8 faces, Full clean. g = 125 built Full clean on the fix-1 tip and now refuses (as main): the boxes are already grown by the resolution and the faces' records, so the decline is conservative by about three zones. The ball six zones above the tread still refuses as on main; `the_ball_moves_on_after_the_tread_lands` still builds.
+
+Pin (ba1011fe0d, release probe): every g builds a body of one face, the ball alone: `bug:offset-ball-and-landing-tread-drops-bar` again.
+
+Census (side-channel hit file, not committed, old vs new decision at every landing with steps and a non-level ask): scx-offset (925 tests) and scx-difftest t_rig (23 tests) pass, count files unchanged. Hits only in `passes_with_ball` (the new test: old declines none of the four g, new declines three; the six-zones case declined by both) and `warnings_carried::the_ball_moves_on_after_the_tread_lands` (declined by neither). Built->refused 0 against main, clean->unclean 0.
+
+Costs (instructions:u, op alone = case less load-only, best of 3, one pinned core, scx test profile, base 9ad75b45b0): ball six zones up main 1.197M refused -> 2.109M refused (+76%; fix 1 1.267M); run-on g 122.5 main 1.234M refused -> 2.224M refused (+80%; fix 1 4.917M built unclean); g 125 main 1.234M refused -> 2.230M refused (+81%; fix 1 4.866M built clean). Pin on g 122.5 and 125: 1931.8M and 1932.5M (release, wrong body).
+
+Tests: `passes_with_ball::a_ball_beyond_a_sloped_run_on_never_builds_unclean` (g 121.5, 122.5, 125, 130: refuse or Full clean; built unclean at 122.5 on the fix-1 tip). No pin tests. Removed tests: none.
+Retries: none (the decline is decided from the deleted body before the move, not after a failure). Slow-downs: declined landings now pay for the deletion: +76-81% of main's op on the refused tread-and-ball cases (above, `// perf:` at the site); otherwise one box per neighbour of the deleted faces. Sampled: none. Pin-shape: none. Solidcore bugs: `offset-ball-and-landing-tread-drops-bar` (the run-on case too).
