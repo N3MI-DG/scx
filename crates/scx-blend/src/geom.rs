@@ -83,7 +83,9 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded};
+use scx_num::cert::{
+    Basis, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
+};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -2870,7 +2872,7 @@ impl NetAsk<'_> {
 #[derive(Debug)]
 struct NetRefusal {
     cause: NetError,
-    sampled: Option<scx_num::cert::Site>,
+    sampled: Option<Site>,
 }
 
 impl NetRefusal {
@@ -2890,14 +2892,14 @@ impl From<NetError> for NetRefusal {
 }
 
 impl scx_num::cert::MarkSampled for NetRefusal {
-    fn sampled(site: scx_num::cert::Site, inner: Self) -> Self {
+    fn sampled(site: Site, inner: Self) -> Self {
         Self {
             cause: inner.cause,
             sampled: Some(site),
         }
     }
 
-    fn unmark(self) -> Result<(scx_num::cert::Site, Self), Self> {
+    fn unmark(self) -> Result<(Site, Self), Self> {
         match self.sampled {
             Some(site) => Ok((
                 site,
@@ -6293,8 +6295,10 @@ impl Ctx<'_> {
         } else {
             net.closed(&closes)?
         };
+        // a debt kind's net is Sampled; the decision site SampledTrace's (row PF3742) is
+        // Decided, the basis its site's mark records
         let basis = match owed {
-            Some(owed) => Some(Basis::Sampled { owed }),
+            Some(owed) => Some(owed.site().map_or(Basis::Sampled { owed }, Site::basis)),
             // the sampled arm's net decided the mitre, unless it is the exact net (a revolved
             // or walled round), which both arms build alike (`Blend::to_nurbs_deferred`)
             None => net.deferred().map(|(_, basis)| decided.unwrap_or(basis)),
@@ -6306,13 +6310,16 @@ impl Ctx<'_> {
     /// owes: across a face's own seam (research 80 `SE1j`, [`Owed::TraceAtSeam`]), on a
     /// trace its box test held under the rails' steps (row `BB1b`,
     /// [`Owed::TraceContraction`]), beside a mitre of two net rounds (row `BL61b`,
-    /// [`Owed::MitreNet`]), or up to a closing piece on a net support (row PF840,
+    /// [`Owed::MitreNet`]), traced sampled because the caller samples (row PF3742,
+    /// [`Owed::SampledTrace`]), or up to a closing piece on a net support (row PF840,
     /// [`Self::vanishes_on_a_net`], [`Owed::VanishingNet`]). Each is read from the run and
     /// its supports, before any net is built.
     fn sampled_net(&self) -> Option<Owed> {
         // each kind spelled out, so the sampled ledger finds its site
         match self.run.sampled() {
             Some(Owed::TraceContraction) => Some(Owed::TraceContraction),
+            // a decision site's kind (only the fork's sampled arm writes one on a run)
+            Some(owed) if owed.site().is_some() => Some(owed),
             Some(_) => Some(Owed::TraceAtSeam),
             None if self.net == NetBy::MitreSampled => Some(Owed::MitreNet),
             None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),

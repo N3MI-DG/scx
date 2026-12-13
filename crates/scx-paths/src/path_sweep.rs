@@ -20,7 +20,14 @@
 //! - **The stations** are `scx_make::fractions`' convention: one per degree of the tangent's
 //!   turn plus the twist, between `MIN_SKIN_STATIONS` and `MAX_SKIN_STATIONS`, evenly in arc
 //!   length, every joint of the path included. Each is placed by the sweep's own shape laws
-//!   (`scx_make::placement_at`: orientation, twist, end scale).
+//!   (`scx_make::placement_at`: orientation, twist, end scale). Under Sample
+//!   (PF3626) a path with a free-form span by shape laws with no twist and no end scale takes
+//!   the pin's own stations instead (module `pin_stations`, `create_sweep_scale`'s: a station
+//!   at every joint, each span halved to the pin's chord tolerance, half the zone, ten times
+//!   coarser past its `MAXPTS`, [`Owed::PinRetry`] on [`PathSwept::retried`]); the skin is
+//!   sampled in every mode ([`Owed::PathSkin`]), so the station rule is fidelity, not
+//!   proof. Sample only: the stations decide the tube's shape (a sampled decision,
+//!   `Proofs::samples`), so Defer keeps Prove's.
 //! - **The walls** of an open path with no corner are the loft through the placed sections
 //!   (`scx_make::loft::loft`), whose certificate bounds the skin's distance from each
 //!   section; the holes of the region are lofted the same way and subtracted in one Boolean
@@ -155,6 +162,8 @@
 //! | `sweep_whole_sides`, `sweep_sheet_point_path_whole_curves` (`smlib_sweeps::sweep`'s `curves`, `join_profile_pieces`: one B-spline per run) | [`sweep_point_path_joined`], [`sweep_point_path_open_joined`]: the joined runs above |
 //! | guide rails (`smlib_sweeps::sweep_controlled`, `sweep_path::controlled_stations`) | the rails route above, Sampled [`Owed::PathSkin`]; at a corner, the rails cut there (`run_rails`, `cornered_controlled`) |
 
+mod sampled;
+
 use core::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -174,7 +183,7 @@ use scx_make::{
     placement_at_corner, profile_reach, sheet,
 };
 use scx_num::budget::Budget;
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, DecisionSite, Owed};
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -307,6 +316,10 @@ pub struct PathSwept {
     /// [`crate::SweepFold::Allow`], which builds them, marking the body for
     /// [`crate::combine_folded`].
     pub folds: Vec<Fold>,
+    /// [`Owed::PinRetry`] where the pin's station rule (Sample, PF3626,
+    /// `crate::pin_stations`) made a run's polyline again at ten times the tolerance, past
+    /// the pin's `MAXPTS` (its own loop in `srf_adv::p6::sweep_scale`); `None` otherwise.
+    pub retried: Option<Owed>,
 }
 
 /// The planar `region` of `plane` swept along `path` by `frame` (module docs). `plane`'s
@@ -666,6 +679,7 @@ fn swept(
                 placed: [a, b, c],
                 middle: 0.5,
                 folds: Vec::new(),
+                retried: None,
             },
         });
     }
@@ -818,7 +832,24 @@ fn swept(
         _ => profile,
     };
     let loops = profile.loops();
-    let (mut runs, placed, middle, creases) = walk.stations(plane, &laws, zone, reach, &loops)?;
+    // the pin's stations are its sampled decision of the tube's shape (PF3626): the site
+    // `PathStations`, whose Sample arm takes the pin's station rule and whose Prove arm the
+    // turn rule's; the mark is the whole body's, every face being lofted through them
+    let stations = |pin_rule| walk.stations(plane, &laws, (zone, pin_rule), reach, &loops);
+    let decided = cx.fork_decision_when(
+        DecisionSite::PathStations,
+        (),
+        // the decision is the body's only where the pin's rule really places the stations
+        |_, ()| Ok(walk.pins_stations(&laws)),
+        |_, ()| stations(false),
+        |_, lic, ()| sampled::pin_stations(lic, stations),
+    )?;
+    let (mut runs, placed, middle, creases, retried) = cx.settle(decided, None);
+    if retried.is_some() {
+        // RD90: the pin's MAXPTS loop ran (its own retry), recorded on the result as the
+        // operation settles its notes
+        cx.scratch.owe(Owed::PinRetry, None);
+    }
     // an oblique profile keeps clear of itself where the path comes back near itself
     // (PF2805, `scx_make::Stretches`), read through the stations' own frames
     if lean > 1.0 && matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN) {
@@ -838,11 +869,12 @@ fn swept(
             if let ([run], true) = (runs.as_slice(), shifted) {
                 joined(region, run, &kept, cx, budget)?
             } else if let ([run], false) = (runs.as_slice(), walk.closed) {
-                lofted(region, run, &kept, &creases, cx, budget)?
+                let cut = creases.first().map_or(&[][..], Vec::as_slice);
+                lofted(region, run, &kept, cut, cx, budget)?
             } else {
                 stitched(
                     region,
-                    &runs,
+                    (&runs, &creases),
                     &loops,
                     &kept,
                     walk.closed,
@@ -872,6 +904,7 @@ fn swept(
             placed,
             middle,
             folds,
+            retried,
         },
     })
 }
@@ -964,11 +997,12 @@ fn joined(
 /// the runs meeting on their shared mitre sections, an open path's ends capped, all stitched
 /// into one solid (a hole's tube round a closed path is a cavity of it). Round a path that
 /// closes `smooth`ly, a run that comes back to its first section is skinned closed smoothly
-/// across it (`scx_make::loft::loft_sheet_round`, PF3568).
+/// across it (`scx_make::loft::loft_sheet_round`, PF3568); otherwise each run's sheet is
+/// creased at its `creases` (the pin's run joints under Sample, PF3665).
 #[allow(clippy::too_many_arguments)]
 fn stitched(
     region: &Region,
-    runs: &[Vec<Placed>],
+    (runs, creases): (&[Vec<Placed>], &[Vec<usize>]),
     loops: &[&[Segment]],
     kept: &[Option<Vec<bool>>],
     closed: bool,
@@ -980,16 +1014,19 @@ fn stitched(
     let mut sheets = Vec::with_capacity(loops.len() * runs.len() + 2);
     for (l, segments) in loops.iter().enumerate() {
         let flat = loop_sides(segments, kept_at(kept, l), zone)?;
-        for run in runs {
+        for (i, run) in runs.iter().enumerate() {
             let sections = run
                 .iter()
                 .map(|p| sides(p, &flat))
                 .collect::<Result<Vec<_>, _>>()?;
+            let cut = creases.get(i).map_or(&[][..], Vec::as_slice);
             let sheet = cx.metered(budget, |cx| {
                 if smooth {
                     loft_sheet_round(&sections, ROUND_DEGREE, cx)
-                } else {
+                } else if cut.is_empty() {
                     loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
+                } else {
+                    loft_sheet_with_corners(&sections, cut, cx)
                 }
             })?;
             sheets.push(sheet.body);
@@ -1022,22 +1059,27 @@ fn sheets(
     segments: &[Segment],
     runs: &[Vec<Placed>],
     kept: Option<&[bool]>,
-    creases: &[usize],
+    creases: &[Vec<usize>],
     smooth: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Brep, PathSweepCause> {
     let flat = loop_sides(segments, kept, cx.doc.resolution().zone().mm())?;
     let mut sheets = Vec::with_capacity(runs.len());
-    for run in runs {
+    for (i, run) in runs.iter().enumerate() {
         let sections = run
             .iter()
             .map(|p| sides(p, &flat))
             .collect::<Result<Vec<_>, _>>()?;
-        let sheet = cx.metered(budget, |cx| match (runs.len(), creases) {
-            (1, [_, ..]) => loft_sheet_with_corners(&sections, creases, cx),
-            _ if smooth => loft_sheet_round(&sections, ROUND_DEGREE, cx),
-            _ => loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx),
+        let cut = creases.get(i).map_or(&[][..], Vec::as_slice);
+        let sheet = cx.metered(budget, |cx| {
+            if smooth {
+                loft_sheet_round(&sections, ROUND_DEGREE, cx)
+            } else if cut.is_empty() {
+                loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
+            } else {
+                loft_sheet_with_corners(&sections, cut, cx)
+            }
         })?;
         sheets.push(sheet.body);
     }
@@ -1604,14 +1646,32 @@ impl<'a> Walk<'a> {
         Ok(out)
     }
 
+    /// Whether the pin's station rule places the stations (PF3626): a path with a free-form
+    /// span, by shape laws with no twist and no end scale; the other laws the pin places by
+    /// other rules. The one test of [`Walk::stations`]'s `pin_rule` and of the decision's mark.
+    fn pins_stations(&self, laws: &Laws<'_>) -> bool {
+        let free_form = self.segs.iter().any(|s| matches!(s, PathSeg::Bezier(_)));
+        free_form
+            && matches!(laws, Laws::Shaped(shape) if shape.twist == 0.0 && shape.end_scale == 1.0)
+    }
+
     /// The sections at the stations, in runs between the corners (module docs): each run's
     /// last section the mitre its next run starts on, the square stations near a mitre slid
     /// towards it ([`Walk::ramp`]). `reach` is the profile's, unscaled.
+    ///
+    /// Where the stations go is a fork (PF3626, the skin [`Owed::PathSkin`] in every mode):
+    /// with `pin_rule` (under `Proofs::samples`: the pin's sampled decision, Sample only) a
+    /// path with a free-form span by shape laws with no twist and no end scale takes the pin's
+    /// stations ([`crate::pin_stations`]: a station at every joint, each span halved to the
+    /// pin's chord tolerance), which reports whether the pin's coarsening loop ran (the last
+    /// element, [`Owed::PinRetry`]); otherwise (Prove and Defer, and the laws the pin places by
+    /// other rules) one station per degree of the tangent's turn and the twist, evenly in arc
+    /// length, every joint added.
     fn stations(
         &self,
         plane: &Frame,
         laws: &Laws<'_>,
-        zone: f64,
+        (zone, pin_rule): (f64, bool),
         reach: f64,
         loops: &[&[Segment]],
     ) -> Result<Stations, PathSweepCause> {
@@ -1678,10 +1738,38 @@ impl<'a> Walk<'a> {
         // the even fractions, but one within `zone` of a joint along the path, which the joint
         // stands for (two stations there would be one section twice)
         let near_joint = |u: f64| joints.iter().any(|&j| (u - j).abs() * self.total <= zone);
-        let mut at: Vec<f64> = (0..=n)
-            .map(|j| j as f64 / n as f64)
-            .filter(|&u| !near_joint(u))
-            .collect();
+        let mut retried = None;
+        let mut run_cuts = Vec::new();
+        let mut at: Vec<f64> = if pin_rule && self.pins_stations(laws) {
+            // Sample arm (PF3626): the pin's stations; Prove keeps the turn rule below
+            let pin = crate::pin_stations::pin_stations(self.segs, &self.lengths, self.total, zone)
+                .ok_or(PathCause::Interval)?;
+            // perf: fewer stations than the turn rule's on a dense path; the halving is one
+            // pass per span, again for each tenfold coarsening (RD90)
+            // The pin's own retry (RD90, `srf_adv::p6::sweep_scale`): a run's polyline past
+            // MAXPTS made again at ten times the tolerance, recorded owing PinRetry.
+            retried = pin.coarsened.then_some(Owed::PinRetry);
+            run_cuts = pin.cuts;
+            // a vertex within `zone` of a joint or of the station before stands for it, as
+            // the turn rule's do (the pin drops only those within a hundredth of its tolerance)
+            let mut kept: Vec<f64> = Vec::with_capacity(pin.at.len());
+            for u in pin.at {
+                let crowded = kept.last().is_some_and(|&v| (u - v) * self.total <= zone);
+                if !near_joint(u) && !crowded {
+                    kept.push(u);
+                } else if u == 1.0 && crowded && kept.len() > 1 {
+                    // the path's end replaces the vertex just before it
+                    kept.pop();
+                    kept.push(u);
+                }
+            }
+            kept
+        } else {
+            (0..=n)
+                .map(|j| j as f64 / n as f64)
+                .filter(|&u| !near_joint(u))
+                .collect()
+        };
         at.extend(joints.iter().copied());
         at.sort_by(f64::total_cmp);
         at.dedup();
@@ -2001,11 +2089,46 @@ impl<'a> Walk<'a> {
         for (run, ends) in runs.iter_mut().zip(slides) {
             self.ramp(run, ends)?;
         }
-        let creases = match runs.as_slice() {
-            [run] if !creased.is_empty() => creases(run, &creased),
-            _ => Vec::new(),
-        };
-        Ok((runs, placed, middle, creases))
+        // each run's skin is cut at an oblique profile's creases (one run only) and, under the
+        // pin's stations, where one of the pin's runs meets the next: the pin skins its straight
+        // and curved runs each on its own (`sweep_scale`), and one skin through its stations
+        // across such a joint (a few long chords beside many short ones) strays from the
+        // profile's sweep there (PF3665: a line run on into a quarter arc, -1.2e-5 of the
+        // volume)
+        let one = runs.len() == 1;
+        let creases: Vec<Vec<usize>> = runs
+            .iter()
+            .map(|run| {
+                let mut cut: Vec<f64> = run_cuts.clone();
+                if one {
+                    cut.extend(creased.iter().copied());
+                }
+                cut.sort_by(f64::total_cmp);
+                cut.dedup();
+                if cut.is_empty() {
+                    Vec::new()
+                } else {
+                    creases(run, &cut)
+                }
+            })
+            .collect();
+        // a closed path's one run closing on its corner comes back onto its first section, where
+        // a skin is not cut: there the run is split at its cuts into runs that meet on them,
+        // stitched as at a corner
+        if self.closes_on_corner()
+            && let ([run], [cut]) = (runs.as_slice(), creases.as_slice())
+            && !cut.is_empty()
+        {
+            let mut parts = Vec::with_capacity(cut.len() + 1);
+            let mut from = 0;
+            for &k in cut.iter().chain(core::iter::once(&(run.len() - 1))) {
+                parts.push(run.get(from..=k).ok_or(PathSweepCause::Station)?.to_vec());
+                from = k;
+            }
+            let none = vec![Vec::new(); parts.len()];
+            return Ok((parts, placed, middle, none, retried));
+        }
+        Ok((runs, placed, middle, creases, retried))
     }
 
     /// Slides the square stations of `run` near its mitres onto them (module docs): a station
@@ -2049,7 +2172,13 @@ impl<'a> Walk<'a> {
 /// The runs of sections, the profile's placements at the start, half way and the end, the
 /// fraction of the half way one, and the sections of the one run the skin is cut at
 /// ([`creases`]).
-type Stations = (Vec<Vec<Placed>>, [Placement; 3], f64, Vec<usize>);
+type Stations = (
+    Vec<Vec<Placed>>,
+    [Placement; 3],
+    f64,
+    Vec<Vec<usize>>,
+    Option<Owed>,
+);
 
 /// How far a mitre moves the profile along the path from the square section at its corner:
 /// the profile's point `q` by `off + sx q.x + sy q.y` (affine in `q`), at most `most`.

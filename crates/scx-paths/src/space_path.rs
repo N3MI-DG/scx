@@ -274,6 +274,17 @@ impl SpaceBezier {
         Some((self.point(x)?, self.derivative(x)?.normalized()?.as_vec()))
     }
 
+    /// The length from the start to the parameter `x` (0 to 1), by the same arc-length
+    /// quadrature as [`SpaceBezier::length`] and [`SpaceBezier::param_along`] (its inverse).
+    #[must_use]
+    pub fn length_to(&self, x: f64) -> Option<f64> {
+        let table = self.lengths()?;
+        let x = x.clamp(0.0, 1.0);
+        let k = ((x * LENGTH_PIECES as f64).floor() as usize).min(LENGTH_PIECES - 1);
+        let a = k as f64 / LENGTH_PIECES as f64;
+        Some(table.get(k)? + self.length_between(a, x)?)
+    }
+
     /// The parameter of the point `f` (0 to 1) of the way along the span by length (its
     /// arc-length quadrature, [`SpaceBezier::along`]'s).
     #[must_use]
