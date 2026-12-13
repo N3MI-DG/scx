@@ -109347,3 +109347,64 @@ Check lines: sampled: none. retries: none. slow-downs: see the cost table in the
 (one outline read per across-face candidate on the narrower-hole path; the height filter's
 skip is gone, so lumps above the plane now get their surface compare). pin-shape: none (no
 pin hole). solidcore bugs: none.
+
+## PF3891 corner-param-1 step 1 (12-06): Prove display on the PF3866 corner patches
+
+Status: measured and diagnosed only. Brett 12-13: the proved mesh is rarely used and a slower
+Prove path is acceptable while the sampled path exists, so PF3891 moved to P late. Step 2 (the
+patch rebuild) was not started; these notes are its starting point.
+
+**Setup.** The PF3866 body (cylinder r 29.786 h 10, block 54.8 x 45.6 x 10 at z 6 cut, r 0.5
+face fillet on the pocket floor), seam +x, made by a local merge of area-tess-corner-1's tess
+fix (uncommitted work at the time) with area-blend-net-1's PF3868 knot-insertion WIP. Not
+pushed. `display_plan` with `MeshTolerance::display(chord)`, test profile (opt-level 2, debug
+assertions on), one run each:
+
+| chord | Defer | Prove | Prove tris (corner faces 33-40) |
+|---|---|---|---|
+| 0.085 | 0.073 s, 8362 tris (2808) | 34.9 s | 159862 (138120) |
+| 0.0256 | 0.052 s, 11694 tris (4304) | 68.7 s | 267998 (237508) |
+
+For comparison (from the PF3891 row): the tess fix alone took 31-46 s at 0.085 and 146 s at
+0.0256 under Prove; main takes 0.9 s but leaves the 8 corner faces out. The knot fix halves the
+fine chord and leaves 0.085 where it was: the time is the patch's parametrization, not its net
+size. Every face meshed, none lenient. The record was 4.92 MB; each corner patch is degree
+10 x 5, 112 x 87 knots.
+
+**Diagnosis.** Each corner face is the 3x2 mixed patch (`mixed::three_two::corner`). Its
+corners are fv1 = P(0,0) on the floor, fv2 = P(1,0) on Eu's line 0.5 below the floor, and the
+point side fv0 at v = 1 on Eu's line 0.5 above the floor. The angle between Su and Sv, in
+degrees (faces 33/34/37/38; faces 35/36/39/40 in brackets):
+- along v = 0 (rib e): 9.2 at fv1, 52 at mid-side, 8.3 at fv2 (15.6, 69, 14.6);
+- along u = 1 (the contact along Eu's line): 8.3 the whole way (14.6);
+- along u = 0 (rib c): 9 to 80, varying.
+
+These are not artifacts of the net. At fv2 the convex round's section (rib e) reaches the side
+face tangentially, so it runs almost along Eu's line, and the u = 1 field inherits that angle.
+At fv1 both ribs leave the floor in its tangent plane at the small angle a 157-degree plan
+corner leaves between the two rails' normals. The proved chord and turn bounds divide by
+|Su x Sv|. Along v = 0 that is small at both ends, and along u = 1 it is small the whole
+length, so the lattice crowds a whole strip, not one corner.
+
+**The pin.** It builds the same patch. `create_corner_patch_3x2` combines the on-edge pair and
+calls `create_corner_patch_default`, which collapses the RailXEdgeuse vertex (fv0, as scx
+does) and fills it with `corner_blend_4` Coons from the same tangent fields. The pin's mesher
+samples and needs no |Su x Sv| bound, so it does not see the crowding.
+
+**Design notes for step 2 (not built).**
+- A small corner angle at fv1 is the face's own geometry, so no parametrization removes it. What
+  can be removed is a small angle along a whole side. Splitting the three-sided patch at an
+  inner point into three four-sided patches puts the narrow parametric angle only at the true
+  small corners. Split points at mid-sides make straight corners (about 180 degrees split into
+  two), and the centre gets about 120 degrees. The crowding then shrinks to a neighbourhood of
+  fv1 and fv2 instead of the strip v < 1/64 and the u = 1 side.
+- Alternatively, collapse the side whose two corners are narrowest (fv2's tangent meeting).
+  This departs from the pin's RailXEdgeuse rule, so it needs a ruling, and it still leaves fv1.
+- Either way: same exact sides and supports, the tangent fields as they are (Owed::MixedCorner
+  stays), `tangent_to_sides` run on each piece. No bound loosened, no new constants. The new
+  internal seams must close to the kernel's accuracy, which needs a test.
+- Measure first: how much of the Prove time is the 1/|Su x Sv| factor and how much is the
+  degree-10 net's enclosure cost per cell. The 0.085 time did not move with the net-size fix.
+
+Check lines: sampled: none (no code). retries: none. slow-downs: none (no code). pin-shape:
+none. solidcore bugs: none.
