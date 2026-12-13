@@ -610,7 +610,28 @@ fn swept(
     // closed path take the skin below (PF1275), decided up front; but a region translated
     // round corners, run by run on the exact walls (PF1961 pinched, PF1973 any region).
     // A chain likewise takes `sweep_open`'s walls (KC-18 items 1, 2 and 4).
-    let exact = match (free, profile) {
+    // A profile tilted from the path's start, turned or sized by a twist or an end scale
+    // (PF3565), takes the skin below, decided up front: the pin's `controlled_stations`
+    // carries it from where it lies, turning and sizing it about the start's tangent, and the
+    // exact walls carry only a plain profile tilted (PF1046). One square to the start but
+    // facing back stays on the exact walls, which take it as facing on; with no twist or
+    // scale the route is as before.
+    let tilted_laws = match frame {
+        PathFrame::Shaped(shape) => {
+            let start = segs.first().and_then(PathSeg::tangents).map(|(t, _)| t);
+            (shape.twist != 0.0 || shape.end_scale != 1.0)
+                && !matches!(shape.orientation, scx_make::Orientation::Parallel { .. })
+                && start.and_then(Vec3::normalized).is_some_and(|t| {
+                    let n = plane.z().as_vec();
+                    let facing = if n.dot(t.as_vec()) < 0.0 { -n } else { n };
+                    // a plane holding the tangent is refused on the exact walls by name
+                    (facing - t.as_vec()).length() > G1_TANGENTS
+                        && n.dot(t.as_vec()).abs() > gamma(8)
+                })
+        }
+        PathFrame::Railed { .. } => false,
+    };
+    let exact = match (free || tilted_laws, profile) {
         (false, Carried::Region(region)) => {
             let p = scx_make::sweep_path(&path.pieces()?, region, res).map_err(PathCause::from)?;
             scx_make::has_region_walls(&p, frame, res).then_some(p)
@@ -705,7 +726,7 @@ fn swept(
         PathFrame::Railed { .. } => 1.0,
     };
     let walk = Walk::new(&segs, res, reach * most)?;
-    let lean = walk.lean(plane, start, frame, (&profile.loops(), zone))?;
+    let lean = walk.lean(plane, start, frame, (&profile.loops(), zone, reach))?;
     // a profile square to the path must not reach a bend's centre of curvature (PF1091),
     // as `scx_make::sweep` reads its arcs: decided up front, certified (module `bend`); an
     // oblique one's walls must cross its plane one way, the same rule for its reach read
@@ -800,7 +821,7 @@ fn swept(
     let (mut runs, placed, middle, creases) = walk.stations(plane, &laws, zone, reach, &loops)?;
     // an oblique profile keeps clear of itself where the path comes back near itself
     // (PF2805, `scx_make::Stretches`), read through the stations' own frames
-    if lean > 1.0 {
+    if lean > 1.0 && matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN) {
         walk.clear_of_itself(&runs, plane, start, (reach, &curvature), zone)?;
     }
     // round a closed path that closes smoothly the skin closes smoothly too (PF3568)
@@ -1176,8 +1197,10 @@ impl<'a> Walk<'a> {
 
     /// How far a plain profile drawn oblique to the path at its start leans (PF2693): `1 /
     /// |n . t0|`, `n` its plane's normal and `t0` the start's unit tangent; `1` for a profile
-    /// square to the path (within [`G1_TANGENTS`]), for laws or rails, and along a closed path
-    /// or one with a corner (which take only a square profile, [`Walk::stations`]).
+    /// square to the path (within [`G1_TANGENTS`]), for rails, and along a closed path or one
+    /// with a corner (which take only a square profile, [`Walk::stations`]). A profile tilted
+    /// under a twist or an end scale leans by [`Walk::law_lean`] (PF3565), `reach` the
+    /// profile's from its plane's origin.
     ///
     /// The profile is carried rigidly by the rotation-minimising frame, which turns at `kappa
     /// B` per unit of path (`B` the binormal): its point `w` off the path crosses its carried
@@ -1198,11 +1221,18 @@ impl<'a> Walk<'a> {
         plane: &Frame,
         (p0, t0): (Point3, UnitVec3),
         frame: &PathFrame,
-        (loops, zone): (&[&[Segment]], f64),
+        (loops, zone, reach): (&[&[Segment]], f64, f64),
     ) -> Result<f64, PathSweepCause> {
         let tilt = (plane.z().as_vec() - t0.as_vec()).length();
-        let plain = matches!(frame, PathFrame::Shaped(shape) if *shape == Shape::PLAIN);
-        if !plain || tilt <= G1_TANGENTS || self.closed || !self.corners.is_empty() {
+        let shape = match frame {
+            PathFrame::Shaped(shape) => shape,
+            PathFrame::Railed { .. } => return Ok(1.0),
+        };
+        if *shape != Shape::PLAIN {
+            let offset = plane.origin().distance(p0);
+            return self.law_lean(plane, t0, shape, (reach + offset, offset, zone));
+        }
+        if tilt <= G1_TANGENTS || self.closed || !self.corners.is_empty() {
             return Ok(1.0);
         }
         let across = plane.z().dot(*t0).abs();
@@ -1219,6 +1249,106 @@ impl<'a> Walk<'a> {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }).into());
         }
         Ok(1.0 / across)
+    }
+
+    /// How far a profile tilted from the path's start leans under a twist or an end scale
+    /// (PF3565), decided from the laws before any station; `1` where the laws do not carry
+    /// it tilted (square to the start within [`G1_TANGENTS`], facing either way, as
+    /// `scx_make::placement_at` reads it; parallel; no twist or scale; a plane holding the
+    /// start's tangent, off the start or twisted through corners, refused `Placement` by
+    /// [`Walk::stations`]).
+    ///
+    /// The laws carry the profile's point `p` (taken from the path's start, at most `r` =
+    /// `reach` from it) to `C(s) + F(s) M(s) p`: `F` the rotation-minimising frame from the
+    /// start's, `M = R S` the twist `R`, a turn by `theta(s)` about `t0`, after the scale `S`,
+    /// by `k(s)` square to `t0` and none along it. Both laws are linear in arc length
+    /// (`scx_make::sweep`), so `theta' = twist / L`, `k' = (end_scale - 1) / L` and `k` lies
+    /// between 1 and the end scale. The walls fold where the Jacobian of that map in `(s, p)`
+    /// changes sign. With `c = |n . t0|`, `sigma = |n x t0|`, `n_perp` the part of `n` square
+    /// to `t0` and `w = k^2 c t0 + k n_perp` (`M e_u x M e_v = det(M) M^-T n = R w`), the
+    /// Jacobian is
+    ///
+    /// `k^2 c` + `(M' p) . R w` + `(Omega x M p) . R w`,
+    ///
+    /// the first term the tangent's own (`R` keeps `t0`); the second the twist's `theta' k (t0
+    /// x S p) . n_perp` plus the scale's `k' k p_perp . n_perp`, at most `sigma r (k^2
+    /// |theta'| + k |k'|)` in size; the third the frame's turn (`Omega` its rate in the
+    /// start's axes, `|Omega| = kappa`), at most `kappa max(k, 1) r |w|`. Divided by `k^2`,
+    /// the walls cross every section one way wherever
+    ///
+    /// `kappa r W(k) < m(k)`, `m(k) = c - sigma r (|theta'| + |k'| / k)`, `W(k) = max(k, 1)
+    /// sqrt(k^2 c^2 + sigma^2) / k`.
+    ///
+    /// `m` is least at the least `k` and `W` greatest at an end of `k`'s range, so the walls
+    /// do not fold where `m` at the least scale is positive, and the bend rule (module `bend`)
+    /// holds for the reach times `W`'s greatest over `m`'s least: the lean. For a plain
+    /// profile that is `1 / c`, [`Walk::lean`]'s; for a square one the end scale, as the
+    /// square sweep reads it. On a straight path (`kappa = 0`) the bound is the law's own, so
+    /// a twisted bar leaning 30 degrees folds within a few turns over a few times its width:
+    /// the bound is sufficient, not necessary (`r` bounds `|p_perp|` and the twist's and
+    /// scale's terms at once), so it refuses a little early. The pin's `controlled_stations`
+    /// carries such a profile without a test and folds the walls. A direction kept upright
+    /// (`Orientation::Direction`) also spins the frame about the tangent off a plane path,
+    /// which the bound does not read, as [`Walk::stations`] does not for one with no twist
+    /// (PF3091).
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::Law`] [`scx_make::LawFault::Crossing`] where `m` at the least scale is not
+    /// positive, at the first fraction of the path where `m(k)` is not.
+    fn law_lean(
+        &self,
+        plane: &Frame,
+        t0: UnitVec3,
+        shape: &Shape,
+        (r, offset, zone): (f64, f64, f64),
+    ) -> Result<f64, PathSweepCause> {
+        let n = plane.z().as_vec();
+        let t = t0.as_vec();
+        let c = n.dot(t).abs();
+        let facing = if n.dot(t) < 0.0 { -n } else { n };
+        let (twist, end) = (shape.twist, shape.end_scale);
+        let carried = (facing - t).length() > G1_TANGENTS
+            && c > gamma(8)
+            && offset <= zone
+            && (twist != 0.0 || end != 1.0)
+            && twist.is_finite()
+            && end.is_finite()
+            && end > 0.0
+            && !matches!(shape.orientation, scx_make::Orientation::Parallel { .. })
+            && !self.twists_through_corners(shape);
+        if !carried {
+            return Ok(1.0);
+        }
+        let sigma = n.cross(t).length();
+        let (turn, grow) = (twist.abs() / self.total, (end - 1.0).abs() / self.total);
+        let (least, most) = (end.min(1.0), end.max(1.0));
+        let margin = |k: f64| c - sigma * r * (turn + grow / k);
+        let low = margin(least);
+        if low.is_nan() || low <= 0.0 {
+            // the first fraction where `m(k)` is not positive: at the start when the twist's
+            // term alone is not, else where `k` falls to `sigma r |k'| / (c - sigma r theta')`
+            let spare = c - sigma * r * turn;
+            let at = if spare > 0.0 && end < 1.0 {
+                ((1.0 - sigma * r * grow / spare) / (1.0 - end)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            return Err(
+                MakeError::Refused(Refusal::Law(scx_make::LawFault::Crossing {
+                    stop: Stop::At(at),
+                }))
+                .into(),
+            );
+        }
+        let wide = fmath::hypot(most * c, sigma).max(fmath::hypot(c, sigma / least));
+        Ok(wide / low)
+    }
+
+    /// A tilted profile twisted through a corner stays refused `Placement` (PF3672, PF3708):
+    /// the mitred corner section misses the arriving run's walls.
+    fn twists_through_corners(&self, shape: &Shape) -> bool {
+        shape.twist != 0.0 && !self.corners.is_empty()
     }
 
     /// An oblique plain profile's sections, placed at the stations `runs` (one run: a smooth
@@ -1505,23 +1635,29 @@ impl<'a> Walk<'a> {
             && matches!(laws, Laws::Shaped(shape) if **shape == Shape::PLAIN)
             && !self.closed
             && self.corners.is_empty();
-        // A profile not square to the path by guide rails or kept upright to a direction, with
-        // no twist or end scale (PF3091: SolidCraft's square and circle drawn flat at a dense
-        // polyline's start, half a step off its first line), is carried from where it lies,
-        // as the pin's `controlled_stations` and `railed_stations` place it: every station's
-        // map, taken from the start's frame to its own, moves the profile as drawn. Its
-        // plane must cross the path (the pin's `crossing_check`, refused as a plain one's
-        // is, `|n . t0|` past its rounding). A twist or end scale is not ported tilted: the
-        // pin turns and sizes about the start's tangent, these laws about the plane's normal.
+        // A profile not square to the path by guide rails, kept upright to a direction, or
+        // turned or sized by a twist or an end scale (PF3091: SolidCraft's square and circle
+        // drawn flat at a dense polyline's start, half a step off its first line; PF3565) is
+        // carried from where it lies, as the pin's `controlled_stations` and
+        // `railed_stations` place it: every station's map, taken from the start's frame to
+        // its own, moves the profile as drawn, the twist turning and the scale sizing it about
+        // the start's tangent (`scx_make::placement_at`). Its plane must cross the path (the
+        // pin's `crossing_check`, refused as a plain one's is, `|n . t0|` past its rounding).
+        // A twist and an end scale together through corners stay refused tilted: the skin
+        // there fails Full for a square profile too (PF3672), and a tilted one is not built
+        // with the same findings.
         let lawful_tilt = tilt > G1_TANGENTS
             && plane.z().dot(*t0).abs() > gamma(8)
             && match laws {
                 Laws::Railed { .. } => true,
-                Laws::Shaped(shape) => {
-                    matches!(shape.orientation, scx_make::Orientation::Direction { .. })
-                        && shape.twist == 0.0
-                        && shape.end_scale == 1.0
-                }
+                Laws::Shaped(shape) if self.twists_through_corners(shape) => false,
+                Laws::Shaped(shape) => match shape.orientation {
+                    scx_make::Orientation::Direction { .. } => true,
+                    scx_make::Orientation::Perpendicular => {
+                        shape.twist != 0.0 || shape.end_scale != 1.0
+                    }
+                    _ => false,
+                },
             };
         if !(offset <= zone && (!square || oblique || lawful_tilt || tilt <= G1_TANGENTS)) {
             return Err(MakeError::Refused(Refusal::Placement { offset, tilt }).into());

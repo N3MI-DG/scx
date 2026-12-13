@@ -850,6 +850,20 @@ fn a_circle_along_tangent_3d_arcs_with_a_tiny_rounded_bridge_is_a_tube() {
     assert_eq!(report.class, scx_check::Class::Solid);
 }
 
+/// The body is one solid with no finding at all (`Scope::Full`, nothing undecided).
+fn full(body: &Brep, what: &str) {
+    let d = doc();
+    let mut plain = scx_brep::op::PlainCx::new();
+    let report = scx_check::check(body, &mut plain.cx(&d), scx_check::Scope::Full).unwrap();
+    assert!(
+        report.list.is_empty() && report.undecided.is_empty(),
+        "{what}: {:?} {:?}",
+        report.list,
+        report.undecided
+    );
+    assert_eq!(report.class, scx_check::Class::Solid, "{what}");
+}
+
 /// The body is one valid solid.
 fn solid(body: &Brep) {
     let d = doc();
@@ -1941,7 +1955,7 @@ fn an_oblique_profile_is_carried_along_a_coil_seam() {
 /// PF2693: an oblique profile whose walls would not cross its plane one way is refused as
 /// the exact sweep refuses one (`LawFault::Crossing`): the coil's radial plane holds the
 /// helix's tangent (the spans' to rounding), so the bend carries its points back across it. A plane holding a straight
-/// span's tangent is `Refusal::Placement`, as before; laws still need a square profile.
+/// span's tangent is `Refusal::Placement`, as before.
 #[test]
 fn an_oblique_profile_that_would_fold_is_refused() {
     let path = coil_seam();
@@ -1982,14 +1996,24 @@ fn an_oblique_profile_that_would_fold_is_refused() {
         twist: 1.0,
         ..Shape::PLAIN
     };
-    let e = sweep(&circle(0.5), &leaning, &path, twisted).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            PathSweepCause::Make(MakeError::Refused(Refusal::Placement { .. }))
-        ),
-        "{e:?}"
+    // PF3565: a twist turns the leaning circle about the start's tangent, through its
+    // centre, as the pin's `controlled_stations` does (no longer `Placement`). With the
+    // centroid on the path the twist's term integrates to nothing, so the volume is the
+    // carried one, `pi r^2 |n . t0| L`, held to the plain sweep's bound above (1.1e-8 by
+    // the skin), and the body is Full clean.
+    let segs = path.segs().unwrap();
+    let length: f64 = segs.iter().map(|s| s.length().unwrap()).sum();
+    let t0 = segs[0].tangents().unwrap().0.normalized().unwrap().as_vec();
+    let (body, basis, _) = sweep(&circle(0.5), &leaning, &path, twisted).unwrap();
+    full(&body, "twisted leaning");
+    assert_eq!(
+        basis,
+        Some(Basis::Sampled {
+            owed: Owed::PathSkin
+        })
     );
+    let carried = PI * 0.25 * length * Vec3::Y.dot(t0).abs();
+    near(volume(&body), carried, 5e-8, "twisted leaning");
 }
 
 /// PF2805 on the skin route: cs-review-1's back-loop as Bezier spans (up 10, round a half
