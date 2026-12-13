@@ -259,8 +259,9 @@ fn a_lens_along_an_edge_is_walked_as_a_face_of_its_own() {
 }
 
 /// Whether [`Build::lenses_apart`] reads the edge of `kind` from `(0, 0)` to `(L, 0)` and the
-/// cubic section through `net` (`(0, 0)`'s end first) as a lens, both on the plane `z = 0`.
-fn read_as_lens(kind: Kind, net: [[f64; 2]; 4]) -> bool {
+/// cubic section through `net` (`(0, 0)`'s end first) as a lens, both on the plane `z = 0`;
+/// the section made first (so read as the first of the pair) where `section_first`.
+fn read_as_lens(kind: Kind, net: [[f64; 2]; 4], section_first: bool) -> bool {
     let doc = Document::default();
     let (a, other) = (unit(doc), unit(doc));
     let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
@@ -270,10 +271,15 @@ fn read_as_lens(kind: Kind, net: [[f64; 2]; 4]) -> bool {
             .unwrap()
     };
     let (p0, p1) = (v(&mut b, 0.0), v(&mut b, L));
-    let e = add(&mut b, edge_curve(kind, false), [p0, p1]);
-    let s = add(&mut b, bezier(net, false), [p0, p1]);
+    let (e, s) = if section_first {
+        let s = add(&mut b, bezier(net, false), [p0, p1]);
+        (add(&mut b, edge_curve(kind, false), [p0, p1]), s)
+    } else {
+        let e = add(&mut b, edge_curve(kind, false), [p0, p1]);
+        (e, add(&mut b, bezier(net, false), [p0, p1]))
+    };
     let mut halves: Vec<Half> = Vec::new();
-    for x in [e, s] {
+    for x in if section_first { [s, e] } else { [e, s] } {
         for sense in [Sense::Forward, Sense::Reversed] {
             halves.push(b.half(x, sense).unwrap());
         }
@@ -281,7 +287,9 @@ fn read_as_lens(kind: Kind, net: [[f64; 2]; 4]) -> bool {
     let up = Vec3::new(0.0, 0.0, 1.0);
     let normals = BTreeMap::from([(p0, up), (p1, up)]);
     let zone = doc.resolution().zone().mm();
-    let got = b.lenses_apart(&halves, &normals, zone, &Stop::new()).unwrap();
+    let got = b
+        .lenses_apart(&halves, &normals, zone, &Stop::new())
+        .unwrap();
     let pair = if e < s { [e, s] } else { [s, e] };
     assert!(got.iter().all(|x| *x == pair), "{kind:?}: {got:?}");
     got.contains(&pair)
@@ -291,8 +299,10 @@ fn read_as_lens(kind: Kind, net: [[f64; 2]; 4]) -> bool {
 /// cross (lens-review-1): a section that passes round the edge's far end (disjoint, its
 /// ends `G` above at the first vertex and `G` below at the second), one that crosses the edge
 /// once between those ends, and one whose ends both stand `G` above but whose middle dips
-/// across the edge and back (the side test passes; the disjointness proof fails). The
-/// section `G` beside the edge on one side all along is marked, so the test reads the rule.
+/// across the edge and back (the side test passes; the disjointness proof fails), each read
+/// first or second; nor an arc far off its chord whose ends stand a merge past the chord's
+/// along it. The section `G` beside the edge on one side all along is marked, so the test
+/// reads the rule.
 #[test]
 fn lenses_apart_marks_no_pair_on_opposite_sides_or_crossing() {
     let g = 3.0 * Document::default().resolution().zone().mm();
@@ -304,18 +314,45 @@ fn lenses_apart_marks_no_pair_on_opposite_sides_or_crossing() {
         // [`section`]'s net on the upper side
         let beside = [[0.0, g], [L / 3.0, m], [2.0 * L / 3.0, m + 2.0 * g], [L, g]];
         assert!(
-            read_as_lens(kind, beside),
+            read_as_lens(kind, beside, false),
             "{kind:?}: the section on one side all along is no lens"
         );
         let round_the_end = [[0.0, g], [2.0 * L, 2.0], [2.0 * L, -2.0], [L, -g]];
         let across_once = [[0.0, g], [L / 3.0, m], [2.0 * L / 3.0, m], [L, -g]];
-        let dips_across = [[0.0, g], [L / 3.0, m - 0.05], [2.0 * L / 3.0, m - 0.05], [L, g]];
+        let dips_across = [
+            [0.0, g],
+            [L / 3.0, m - 0.05],
+            [2.0 * L / 3.0, m - 0.05],
+            [L, g],
+        ];
         for (name, net) in [
             ("round the end", round_the_end),
             ("across once", across_once),
             ("dips across", dips_across),
         ] {
-            assert!(!read_as_lens(kind, net), "{kind:?} {name}: read as a lens");
+            for first in [false, true] {
+                assert!(
+                    !read_as_lens(kind, net, first),
+                    "{kind:?} {name} (section first {first}): read as a lens"
+                );
+            }
         }
+    }
+    // An arc standing far off its chord, its ends a merge (`G`) past the chord's ends along
+    // it (cap-review-8's cap rim and crossing line in `near_touch_tilt`): across the arc's
+    // steep directions that offset reads as a side, but across the chord's it is nothing, so
+    // the ends stand apart along the chord, not across it. Read first, the arc would be a
+    // lens with its chord; no pair is.
+    let arc = [
+        [-g, 0.0],
+        [L / 3.0, 3.0],
+        [2.0 * L / 3.0, 3.0],
+        [L + g, 0.0],
+    ];
+    for first in [false, true] {
+        assert!(
+            !read_as_lens(Kind::Line, arc, first),
+            "an arc and its chord (arc first {first}): read as a lens"
+        );
     }
 }

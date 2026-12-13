@@ -474,7 +474,12 @@ mod tests {
     /// piece, so the triangle bound's sum, which would record up to `KA` more, is not taken.
     #[test]
     fn a_lens_proved_without_its_end_balls_records_the_reach() {
-        let keep = bezier([[0.0, 0.0], [10.0 / 3.0, 0.0], [20.0 / 3.0, 0.0], [10.0, 0.0]]);
+        let keep = bezier([
+            [0.0, 0.0],
+            [10.0 / 3.0, 0.0],
+            [20.0 / 3.0, 0.0],
+            [10.0, 0.0],
+        ]);
         let h = A / 2.0;
         let other = bezier([[0.0, h], [10.0 / 3.0, h], [20.0 / 3.0, h], [10.0, h]]);
         let t = Extent1d::new(0.0, 1.0).unwrap();

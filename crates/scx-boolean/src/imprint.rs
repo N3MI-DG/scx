@@ -2441,8 +2441,9 @@ impl Build<'_> {
 
     /// The pairs of edges among `halves` that bound a lens whose two sides never cross
     /// (`PF3671`, [`next`]'s lens rule), each pair ascending: they join the same two vertices,
-    /// their own end points stand apart by more than the zone across the first one's
-    /// direction at both vertices, on the same side at both (about each vertex's normal), and
+    /// their own end points stand apart by more than the zone across each one's direction at
+    /// both vertices (across, not only along), each on one side of the other at both (about
+    /// each vertex's normal), and
     /// their curves are proved to share no point ([`Curve::proved_disjoint`]). Each then keeps
     /// to that side of the other all along the lens, so the side their end points stand on at
     /// either vertex is the side they lie on beyond it: one order at both ends. A merge that
@@ -2510,6 +2511,24 @@ impl Build<'_> {
                         continue;
                     };
                     if ga.abs() <= zone || gb.abs() <= zone || (ga > 0.0) != (gb > 0.0) {
+                        continue;
+                    }
+                    // And `p`'s across `q`, on the other side: the ends stand apart across both
+                    // directions, not along them. An arc and its chord meeting at a wide angle,
+                    // their ends a merge apart along the chord, are no lens: across the arc's
+                    // direction that offset reads as a side, across the chord's it does not
+                    // (cap-review-8's cap rim and crossing line in `near_touch_tilt`).
+                    let (Some(ha), Some(hb)) = (
+                        across(na, q.leave, q.a, p.a),
+                        across(nb, q.arrive, q.b, p.b),
+                    ) else {
+                        continue;
+                    };
+                    if ha.abs() <= zone
+                        || hb.abs() <= zone
+                        || (ha > 0.0) == (ga > 0.0)
+                        || (hb > 0.0) == (gb > 0.0)
+                    {
                         continue;
                     }
                     let (Some(gp), Some(gq)) = (self.geometry(p.edge), self.geometry(q.edge))
