@@ -48,6 +48,27 @@ pub(crate) struct Film {
     pub(crate) toward: Option<Vec3>,
 }
 
+/// A dent the selection leaves unmade where two faces cross within coincidence (PF3875): the
+/// cap of a tool dipping a hair under a face's plane, its lump past the plane thinner than the
+/// resolution, is not cut from the result (the build reads the pair as one place), though the
+/// cells beside the lump differ in kind (a void lump between a void and a solid cell). The
+/// surfaces cross under the patch (the offset reads both signs), so the lump is a wedge, no
+/// face moved as a whole; where the surfaces stay on one side the film is a face that moved
+/// within the resolution, which is not a feature and is not read here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Dent {
+    /// `a`'s face, then `b`'s.
+    pub(crate) faces: [FaceId; 2],
+    /// An upper bound on the pair's area, in mm².
+    pub(crate) area: f64,
+    /// For `b`'s surface at or past `a`'s along `a`'s normal (`s >= 0`), then behind it: the
+    /// operand whose surface bounds the exact solid there, where a dent is read.
+    pub(crate) owner: [Option<Side>; 2],
+    /// Where `a`'s face is planar, its normal: the direction from `a`'s surface toward `b`'s
+    /// where `s >= 0`.
+    pub(crate) normal: Option<Vec3>,
+}
+
 /// A pair stage 4 did not find coincident whose faces classification still read as one
 /// place: a piece of one operand's face, bounded by no section, lying on a face of the
 /// other within coincidence ([`crate::classify::Classes::lying`]; a tool top tilted a hair
@@ -79,7 +100,8 @@ pub(crate) struct Lone {
 /// points, and at a lone piece's vertices; an offset within the feet's rounding (or a read
 /// net's film) is one place there. Two faces on one surface stand apart nowhere: not asked.
 ///
-/// Its work is nothing for a pair whose film would not be left out either way; else one
+/// Its work is nothing for a pair whose film would not be left out either way (nor a dent
+/// read, PF3875); else one
 /// foot on `b`'s face per point asked, and on `a`'s for a lone piece's vertex (a projection
 /// for a plane).
 ///
@@ -94,8 +116,9 @@ pub(crate) fn films(
     labels: Labels<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Film>, BooleanError> {
+) -> Result<(Vec<Film>, Vec<Dent>), BooleanError> {
     let mut out: Vec<Film> = Vec::new();
+    let mut dents: Vec<Dent> = Vec::new();
     let paired: Vec<[FaceId; 2]> = ff.coincident.iter().map(|c| c.faces).collect();
     let asks = ff
         .coincident
@@ -138,15 +161,34 @@ pub(crate) fn films(
             Some(false) => &[false],
             None => &[true, false],
         };
-        if [1.0, -1.0]
-            .into_iter()
-            .all(|s| towards.iter().all(|&t| how(s, t).is_none()))
-        {
+        // PF3875: the cell between void, one cell beside it solid: the solid's side, as which of
+        // the two surfaces bounds it (the cell below `a`'s and `b`'s lower surface, or above
+        // the upper).
+        let dent = |s: f64, toward: bool| {
+            let [below, between, above] = slab(labels, cells, b_back, s, toward);
+            let solid = |m| (rule.solid)(m);
+            (!solid(between) && solid(below) != solid(above)).then(|| {
+                // `a`'s surface at 0 and `b`'s at `s`: the lower is `b`'s where `s < 0`.
+                if solid(below) == (s < 0.0) {
+                    Side::B
+                } else {
+                    Side::A
+                }
+            })
+        };
+        if [1.0, -1.0].into_iter().all(|s| {
+            towards
+                .iter()
+                .all(|&t| how(s, t).is_none() && dent(s, t).is_none())
+        }) {
             continue;
         }
         // perf: one foot on `b`'s face per point asked (and on `a`'s for a lone piece), only
-        // where the selection would leave a film out one way or the other (PF2783).
+        // where the selection would leave a film or a dent out one way or the other (PF2783,
+        // PF3875).
         let mut ways: [Option<Removal>; 2] = [None, None];
+        let mut owner: [Option<Side>; 2] = [None, None];
+        let mut crossing = [false; 2];
         for (uv, p) in ask.at {
             let p = match (uv, p) {
                 (_, Some(p)) => p,
@@ -163,10 +205,10 @@ pub(crate) fn films(
             if let Some(slot) = ways.get_mut(i) {
                 *slot = slot.or(how(s, toward));
             }
-        }
-        let mut found = ways.into_iter().flatten().peekable();
-        if found.peek().is_none() {
-            continue;
+            if let (Some(slot), Some(c)) = (owner.get_mut(i), crossing.get_mut(i)) {
+                *c = true;
+                *slot = slot.or(dent(s, toward));
+            }
         }
         let area = match ask.area {
             Area::Shared(c) => area(c, face_a),
@@ -176,6 +218,20 @@ pub(crate) fn films(
             Surface::Plane(pl) => Some(pl.frame().z().as_vec()),
             _ => None,
         };
+        // PF3875: read where the surfaces cross under the patch (the offset is read on both
+        // sides of `a`'s surface).
+        if crossing == [true; 2] && owner.iter().any(Option::is_some) {
+            dents.push(Dent {
+                faces: ask.faces,
+                area,
+                owner,
+                normal,
+            });
+        }
+        let mut found = ways.into_iter().flatten().peekable();
+        if found.peek().is_none() {
+            continue;
+        }
         let mut seen: Vec<Removal> = Vec::new();
         for how in found {
             if !seen.contains(&how) {
@@ -195,7 +251,7 @@ pub(crate) fn films(
             }
         }
     }
-    Ok(out)
+    Ok((out, dents))
 }
 
 /// The pairs of `lone` pieces not among the coincident pairs `paired`, each asked once: at all

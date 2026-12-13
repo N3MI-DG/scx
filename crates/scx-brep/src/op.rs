@@ -1199,7 +1199,10 @@ pub enum Removal {
     /// voids are one (a pocket's tool whose top lies a hair under the plate's top).
     Opened,
     /// A gap between two solids, thinner than the resolution at every point, is closed: the
-    /// solids are one (two blocks a hair apart, united).
+    /// solids are one (two blocks a hair apart, united). Also a dent a subtraction would cut,
+    /// thinner than the resolution where a tool's face crosses the solid's at a shallow angle
+    /// (a pin's tilted cap dipping a hair under a block's face): the void it would leave is
+    /// filled, the face left where it stood (PF3875).
     Closed,
     /// A face no wider than the edges either side of it reach is made one of them, the faces
     /// beside it meeting along it ([`WarningKind::LensDropped`],

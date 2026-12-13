@@ -109404,3 +109404,105 @@ not checked in. No test removed.
 
 Check lines: sampled: none. retries: none. slow-downs: none measured (table above).
 pin-shape: none. solidcore bugs: none.
+## PF3875 as built (12-13, area-lens-dent-1): a cap's sub-resolution dent is named and recorded under Subtract
+
+The same scene as PF3832 (a pin of radius 0.07 under a 4 x 4 x 1 block's bottom face, its cap tilted
+`t` and its middle `d` into the block). Where the lump past the face is thinner than the resolution
+the cap and the face are one place; the intersection and the union already named and recorded what
+that leaves out. Both subtractions left the lump uncut (block 16.0 against 16 - 5.2e-8 at `t` 1e-4,
+`d` 3e-6) with no warning and no record.
+
+- `scx_boolean::removed::films` (new `Dent`, read beside the films): at a coincident pair whose
+  surfaces cross under the patch (the offset read at the points asked takes both signs) the cells
+  below, between and above are read for the dent's pattern (void between, exactly one side solid),
+  and which operand's surface bounds that solid at each sign. Where the surfaces stay on one side
+  the film is a face moved within the resolution, as before, and nothing is read.
+- `scx_boolean::build` (after the films): for the operand that bounds the exact solid, if every
+  piece of its face lying on the pair is dropped by the build and none kept, and the pair's depth
+  on that side of the crossing is proved under the zone (`guard::pair_depth`, the intersection's
+  own reading), the dropped pieces are named `FeatureRemoved { Closed }` and the result records
+  `Removed { Closed, area, area x zone }`. The body is unchanged. `Removal::Closed`'s doc now
+  covers it (the void the cut would leave is filled); no new kind, so no record-format change.
+- Past the resolution nothing changes: the whole lump is cut (PF3832) and nothing is named.
+
+Results (both orders, S): `t` 1e-4 `d` 2.9e-6, 3e-6, -2e-6; `t` 1.4e-4 `d` 1e-7, 2e-7; `t` 2e-4 `d`
+-5e-6, -4.1e-6, -4e-6 each one `Closed` warning and record, bound 1.3e-7 to 2.0e-7 against a volume
+difference 1.0e-8 to 5.2e-8. `t` 1e-4 `d` 3.005e-6 up, `t` 1.4e-4 `d` 2.1e-7 up, `t` 2e-4 `d`
+-3.9e-6 up: unchanged, nothing named, volumes exact (1e-15). `d` -1e-5 (cap wholly off the face):
+nothing. I and U are unchanged on all of them.
+
+Test: `near_touch_tilt::a_cap_dent_under_the_resolution_is_named_and_recorded_in_both_subtractions`
+(the grid above, both orders, one clean solid, volume within the record's bound, warning and record
+exactly below the resolution).
+
+Cost, instructions:u per op (test profile, debug assertions on both sides, (6 reps - 1) / 5, best of 3,
+one core, server host), main / branch, millions: `d` 2.9e-6 S 11.194 / 11.208 (b-p), 11.211 / 11.227 (p-b);
+3e-6 S 12.602 / 12.617, 12.512 / 12.527; 5e-6 S 14.993 / 15.022, 15.063 / 15.065; `t` 2e-4 `d` -5e-6 S
+10.883 / 10.900, 11.779 / 11.803; I and U within 0.01% on all. The pin (PF3832 section, release probe,
+same scene): `d` 2.9e-6 S 72 M block first, 493 M refused (1001) pin first. No case refuses on either side.
+Census (booleans_corpus_progress, pin_tests_booleans_progress, rig_corpus_progress, blessed on the
+branch): no count file changes.
+- retries: none. slow-downs: none (+0.1% to +0.3% on S where a pair is read, from one more foot per
+  asked point of a coincident pair whose cells read a dent). sampled: none. pin-shape: none.
+  solidcore bugs: none new (the pin leaves the lump uncut too, and says nothing).
+
+## PF3891 corner-param-1 step 1 (12-06): Prove display on the PF3866 corner patches
+
+Status: measured and diagnosed only. Brett 12-13: the proved mesh is rarely used and a slower
+Prove path is acceptable while the sampled path exists, so PF3891 moved to P late. Step 2 (the
+patch rebuild) was not started; these notes are its starting point.
+
+**Setup.** The PF3866 body (cylinder r 29.786 h 10, block 54.8 x 45.6 x 10 at z 6 cut, r 0.5
+face fillet on the pocket floor), seam +x, made by a local merge of area-tess-corner-1's tess
+fix (uncommitted work at the time) with area-blend-net-1's PF3868 knot-insertion WIP. Not
+pushed. `display_plan` with `MeshTolerance::display(chord)`, test profile (opt-level 2, debug
+assertions on), one run each:
+
+| chord | Defer | Prove | Prove tris (corner faces 33-40) |
+|---|---|---|---|
+| 0.085 | 0.073 s, 8362 tris (2808) | 34.9 s | 159862 (138120) |
+| 0.0256 | 0.052 s, 11694 tris (4304) | 68.7 s | 267998 (237508) |
+
+For comparison (from the PF3891 row): the tess fix alone took 31-46 s at 0.085 and 146 s at
+0.0256 under Prove; main takes 0.9 s but leaves the 8 corner faces out. The knot fix halves the
+fine chord and leaves 0.085 where it was: the time is the patch's parametrization, not its net
+size. Every face meshed, none lenient. The record was 4.92 MB; each corner patch is degree
+10 x 5, 112 x 87 knots.
+
+**Diagnosis.** Each corner face is the 3x2 mixed patch (`mixed::three_two::corner`). Its
+corners are fv1 = P(0,0) on the floor, fv2 = P(1,0) on Eu's line 0.5 below the floor, and the
+point side fv0 at v = 1 on Eu's line 0.5 above the floor. The angle between Su and Sv, in
+degrees (faces 33/34/37/38; faces 35/36/39/40 in brackets):
+- along v = 0 (rib e): 9.2 at fv1, 52 at mid-side, 8.3 at fv2 (15.6, 69, 14.6);
+- along u = 1 (the contact along Eu's line): 8.3 the whole way (14.6);
+- along u = 0 (rib c): 9 to 80, varying.
+
+These are not artifacts of the net. At fv2 the convex round's section (rib e) reaches the side
+face tangentially, so it runs almost along Eu's line, and the u = 1 field inherits that angle.
+At fv1 both ribs leave the floor in its tangent plane at the small angle a 157-degree plan
+corner leaves between the two rails' normals. The proved chord and turn bounds divide by
+|Su x Sv|. Along v = 0 that is small at both ends, and along u = 1 it is small the whole
+length, so the lattice crowds a whole strip, not one corner.
+
+**The pin.** It builds the same patch. `create_corner_patch_3x2` combines the on-edge pair and
+calls `create_corner_patch_default`, which collapses the RailXEdgeuse vertex (fv0, as scx
+does) and fills it with `corner_blend_4` Coons from the same tangent fields. The pin's mesher
+samples and needs no |Su x Sv| bound, so it does not see the crowding.
+
+**Design notes for step 2 (not built).**
+- A small corner angle at fv1 is the face's own geometry, so no parametrization removes it. What
+  can be removed is a small angle along a whole side. Splitting the three-sided patch at an
+  inner point into three four-sided patches puts the narrow parametric angle only at the true
+  small corners. Split points at mid-sides make straight corners (about 180 degrees split into
+  two), and the centre gets about 120 degrees. The crowding then shrinks to a neighbourhood of
+  fv1 and fv2 instead of the strip v < 1/64 and the u = 1 side.
+- Alternatively, collapse the side whose two corners are narrowest (fv2's tangent meeting).
+  This departs from the pin's RailXEdgeuse rule, so it needs a ruling, and it still leaves fv1.
+- Either way: same exact sides and supports, the tangent fields as they are (Owed::MixedCorner
+  stays), `tangent_to_sides` run on each piece. No bound loosened, no new constants. The new
+  internal seams must close to the kernel's accuracy, which needs a test.
+- Measure first: how much of the Prove time is the 1/|Su x Sv| factor and how much is the
+  degree-10 net's enclosure cost per cell. The 0.085 time did not move with the net-size fix.
+
+Check lines: sampled: none (no code). retries: none. slow-downs: none (no code). pin-shape:
+none. solidcore bugs: none.
