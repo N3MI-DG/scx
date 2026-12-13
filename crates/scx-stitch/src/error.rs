@@ -172,6 +172,15 @@ pub enum StitchUnsupported {
         /// The wire edge or the lone vertex.
         at: Entity,
     },
+    /// A face the orientation of a result left as sheets turns over (row `PF3566`, the pin's
+    /// `SmFace::SwapUV`) whose pcurve cannot follow its reversed surface yet
+    /// ([`scx_brep::Draft::turn_over`]): the sheet face it stands for.
+    Turn {
+        /// The sheet.
+        operand: Operand,
+        /// The face.
+        face: FaceId,
+    },
     /// More sheets than an [`Operand`] numbers, or more entities than a body's ids hold.
     TooLarge,
 }
@@ -337,6 +346,7 @@ impl StitchError {
             Self::Unsupported(StitchUnsupported::Sign { .. }) => "sign_pending",
             Self::Unsupported(StitchUnsupported::Nesting { .. }) => "nesting_pending",
             Self::Unsupported(StitchUnsupported::Loose { .. }) => "loose",
+            Self::Unsupported(StitchUnsupported::Turn { .. }) => "turn",
             Self::Unsupported(StitchUnsupported::TooLarge) => "too_large",
             Self::Exhausted { .. } => "exhausted",
             Self::Cancelled => "cancelled",
@@ -427,6 +437,10 @@ impl fmt::Display for StitchError {
             Self::Unsupported(StitchUnsupported::Loose { at }) => {
                 write!(f, "{at}: a wire or lone vertex, which sewing would lose")
             }
+            Self::Unsupported(StitchUnsupported::Turn { operand, face }) => write!(
+                f,
+                "{operand}: {face}: a pcurve cannot follow the face turned over to face its sheet's way"
+            ),
             Self::Unsupported(StitchUnsupported::TooLarge) => {
                 f.write_str("more sheets or entities than ids hold")
             }

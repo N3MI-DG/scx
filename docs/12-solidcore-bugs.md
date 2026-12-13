@@ -3333,3 +3333,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds the truth (69.270 for the D; every case above exact, Full clean, one solid, every start both ways). The run through the bend is swept by sides with straight leads past its two corners and cut by each lead's part past its mitre alone (`sweep::cornered`, `Section::lead_cutter`), never a box that reaches the run's own sweep by the other corner. Where the two leads of that run would cut each other's kept outer corners (a bar wider than the base, 4.1 and 4.5 on the 4-wide D on legs), refused `Refusal::TightArc` at the bend, decided before anything is swept.
 - Evidence: research 88, "PF3072 review fixes (sweep-reach-2) as built" and "sweep-review-2 F3 and PF3357 (sweep-reach-3) as built".
 - Seen: pin ba1011fe0d.
+
+### `arc-corner-box-cut-short`
+
+**A pin bug (SolidCraft's sweep in the pin): a plain sweep through a corner next to an arc piece loses swept points on the corner's inner side.**
+
+- Input: a circular segment, an arc of radius 3 through 300 or 240 degrees closed by its chord, a corner at each end of the chord, the bar `[-w, w]` 1 high swept round it (sweep-review-5's harness, scx-make `sweep::a_circular_segment_sweeps_its_points_at_its_corners`). The same loss at every corner next to an arc where the section has some of itself on the inner side: the bar off the path `[-1, -0.3]`, the holed bar, the quarter turn off a line (`sweep::a_corner_on_an_arc_is_mitred_by_its_runs`), the closed D.
+- Truth: the swept point set and the corners' outer wedges, in closed form the segment grown by `w` less the segment shrunk by `w`: 37.413171 (300 degrees, `w = 1`), 74.799338 (`w = 2`), 35.496137 (240 degrees, `w = 1`); 10.230836 for `[-1, -0.3]` at 300 degrees (an independent polygon union).
+- solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `sweep`, release): 37.412621, 74.770175, 35.487449 and 10.222291; the holed bar 1 at 300 degrees 32.439448 against 32.449393. `cornered` cuts each run with `mitre_cutter`'s box past each mitre plane; next to an arc the box also takes a part of the run's own piece on the corner's inner side, which no other run holds.
+- scx: builds the truth (every case above but the holed bar: exact, Full clean): each run is cut by its leads' parts past the mitre planes alone (`sweep::cornered`, `Section::lead_cutter`). Where those cutters would take a part of the sweep, a mitre inside a run would leave swept points out, or the section is holed, scx keeps the pin's boxes (and its answer, short for the holed bar), decided before any run is swept.
+- Evidence: research 88, "PF3572 (sweep-seg-1) as built".
+- Seen: pin ba1011fe0d.
