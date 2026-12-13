@@ -537,6 +537,68 @@ fn two_splits_on_a_shaft_stay_through_deleting_its_flat() {
     }
 }
 
+/// A flatted shaft's side split by `tool`, its flat at `x` named (PF3200's reading round a
+/// split that is no level cut).
+fn split_flat(x: f64, tool: &Surface) -> (Brep, Vec<FaceId>) {
+    let flatted = flatted_shaft(x, 13.0);
+    let side = faces_where(&flatted, |s| matches!(s, Surface::Cylinder(_)));
+    let split = with_cx(|cx| split_faces(&flatted, &side, &[Tool::Surface(tool)], cx))
+        .unwrap()
+        .body;
+    let flat = on_plane(&split, [1.0, 0.0, 0.0], x);
+    assert_eq!(flat.len(), 1, "flat at {x}: {flat:?}");
+    (split, flat)
+}
+
+/// A stack that does not fuse is the neighbour count's refusal, as before the stack closure:
+/// a tilted plane through the shaft at x = -3 cuts the flat's wall in an ellipse the stack's
+/// spokes do not meet, and a cylinder across the shaft cuts it in a curve (a degree-two
+/// NURBS spoke, whose reach along it is unknown): each is `Unsupported`, never a
+/// `GapDoesNotClose` refusal nor a `NurbsInversion` defect.
+#[test]
+fn a_split_that_does_not_fuse_is_unsupported_not_refused_or_defect() {
+    let tilted = Surface::Plane(Plane::new(frame(
+        [0.0, 0.0, 20.0],
+        [0.3, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+    )));
+    let across = Surface::Cylinder(
+        scx_surface::Cylinder::new(
+            frame([0.0, 0.0, 20.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            mm(15.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let (split, flat) = split_flat(-3.0, &tilted);
+    let e = refused("tilted plane, flat at -3", &split, &flat);
+    assert!(
+        matches!(e, LocalError::Unsupported(_)),
+        "tilted plane: {e:?}"
+    );
+    for x in [8.0, -3.0] {
+        let (split, flat) = split_flat(x, &across);
+        let e = refused(&format!("y cylinder, flat at {x}"), &split, &flat);
+        assert!(
+            matches!(e, LocalError::Unsupported(_)),
+            "y cylinder, flat at {x}: {e:?}"
+        );
+    }
+}
+
+/// The guard: a tilted plane through the shaft with the flat at x = 8 still builds, the
+/// shaft's volume, `pi 10^2 40`.
+#[test]
+fn a_tilted_split_on_a_shaft_stays_through_deleting_its_flat() {
+    let tilted = Surface::Plane(Plane::new(frame(
+        [0.0, 0.0, 20.0],
+        [0.3, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+    )));
+    let (split, flat) = split_flat(8.0, &tilted);
+    healed("tilted plane, flat at 8", &split, &flat, 4000.0 * PI);
+}
+
 /// `x (100 - x^2)^(1/2)`'s and the circle segment's antiderivative over the shaft's section:
 /// the area of the disc of radius 10 beyond `x = d`, integrated, as SolidCraft's test writes
 /// it.

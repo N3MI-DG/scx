@@ -94,8 +94,8 @@ use scx_brep::{
     Brep, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FaceId, FaceRecord, FaceSide, LoopRecord,
     ShellId, UseGeom, VertexId, VertexRecord,
 };
-use scx_curve::Curve;
 use scx_curve::plane_of::PlaneError;
+use scx_curve::{Curve, CurveError, Unsupported as CurveUnsupported};
 use scx_num::budget::Budget;
 use scx_num::error::ErrorKind;
 use scx_num::expansion::Expansion;
@@ -4647,8 +4647,6 @@ fn collapse(
     given: (&BTreeMap<FaceId, Length>, bool),
     plan: &mut Plan,
 ) -> Result<Extent3d, LocalError> {
-    let body = work.body;
-    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
     let Some(runs) = runs_of(c) else {
         return Err(DeleteUnsupported::NeighbourCount {
             faces: faces.to_vec(),
@@ -4679,6 +4677,40 @@ fn collapse(
         }
         .into());
     }
+    // A stack that does not fuse is the cycle `plan` read before the stack closure existed:
+    // its refusals and failures are the neighbour count's, so `plan` routes it on to a band
+    // and the extended-surface rebuild as it always did (a route, not a retry). Only a stop
+    // and an exhausted budget are the caller's, and pass.
+    let closed = collapse_runs(work, faces, (runs, stack), given, plan);
+    match closed {
+        Err(
+            LocalError::Stopped
+            | LocalError::Defect(
+                LocalDefect::Curve(CurveError::Exhausted(_))
+                | LocalDefect::Surface(SurfaceError::Exhausted(_)),
+            )
+            | LocalError::Boolean(_),
+        ) => closed,
+        Err(_) if stack => Err(DeleteUnsupported::NeighbourCount {
+            faces: faces.to_vec(),
+            count: k,
+        }
+        .into()),
+        closed => closed,
+    }
+}
+
+/// [`collapse`] on the runs of the cycle: `stack` where they read as a stack ([`stack_at`]).
+fn collapse_runs(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    (runs, stack): (Vec<Run>, bool),
+    given: (&BTreeMap<FaceId, Length>, bool),
+    plan: &mut Plan,
+) -> Result<Extent3d, LocalError> {
+    let body = work.body;
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let k = runs.len();
     // One face on both opposite runs of four (a flat or keyway across a shaft or bore, CO28):
     // the face closes round on itself, so the only closure is the fuse with itself.
     let wraps = k == 4
@@ -6214,7 +6246,14 @@ fn straight(
     let point = |v: VertexId| -> Result<Point3, LocalError> {
         Ok(work.body.vertex(v).ok_or_else(|| absent(v.into()))?.point())
     };
-    let (ip, iq) = (c.invert(point(from)?, None)?, c.invert(point(to)?, None)?);
+    // A NURBS curve of degree 2 or more has no closed-form inversion: where a point's reach
+    // along it is unknown, there is no reach (`None`), not a defect.
+    let (ip, iq) = match (c.invert(point(from)?, None), c.invert(point(to)?, None)) {
+        (Ok(ip), Ok(iq)) => (ip, iq),
+        (Err(CurveError::Unsupported(CurveUnsupported::NurbsInversion)), _)
+        | (_, Err(CurveError::Unsupported(CurveUnsupported::NurbsInversion))) => return Ok(None),
+        (Err(e), _) | (_, Err(e)) => return Err(e.into()),
+    };
     let (fp, fq) = (ip.foot(), iq.foot());
     if fp.distance > work.tol || fq.distance > work.tol {
         return Ok(None);
@@ -6867,7 +6906,7 @@ fn on_own_face(work: &mut Work<'_, '_>, f: FaceId, e: &Straight) -> Result<bool,
         Ok(on) => Ok(on),
         Err(scx_bodyq::BodyqError::Cancelled) => Err(LocalError::Stopped),
         Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
-            Err(scx_curve::CurveError::Exhausted(scx_num::budget::Exhausted { limit }).into())
+            Err(CurveError::Exhausted(scx_num::budget::Exhausted { limit }).into())
         }
         Err(_) => Ok(true),
     }

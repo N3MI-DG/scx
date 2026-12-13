@@ -105848,3 +105848,11 @@ Check lines: sampled: none. retries: none added; the draft's existing replacemen
   across the gap as a new edge the heal does not merge across (`Plan::splits`), so the side stays in its pieces.
   Truth: the round shaft, pi 10^2 40, four faces, the side in two (`scx-local`
   `sc_b21_delete::a_split_on_a_shaft_stays_through_deleting_its_flat`, un-ignored). The four-run path is unchanged.
+- **PF3200 fix round (delete-heal-2, 12-13).** Review found a stack that does not fuse gave the wrong error class.
+  `collapse` now runs its body as `collapse_runs`; where the cycle is a stack, any non-build other than a stop or an
+  exhausted budget is `NeighbourCount { count: k }`, the error at base, so `plan` routes it on to a band and the
+  extended-surface rebuild as before (a route, not a retry). `straight` takes a NURBS spoke of degree 2 or more
+  (no closed-form inversion) as unknown reach, `None`, instead of a `NurbsInversion` defect. Tests
+  (`sc_b21_delete`): `a_split_that_does_not_fuse_is_unsupported_not_refused_or_defect` (tilted plane at x = -3,
+  y cylinder r15 at x = 8 and -3: Unsupported) and the guard `a_tilted_split_on_a_shaft_stays_through_deleting_its_flat`
+  (tilted plane, x = 8, builds pi 10^2 40).
