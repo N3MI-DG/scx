@@ -172,12 +172,9 @@ fn f21_built() -> (Brep, Brep) {
 /// count), removing 54.522350930 against the pin's 54.521967830: the pin joins each corner
 /// across one section, about 1e-4 mm off, where the crease follows both balls. Each
 /// crease lies on both rounds' own surfaces (their definitions, not their nets).
-/// Full finds nothing wrong and leaves three pairs undecided, all along the slowly parting
-/// joints of the round of 128: its creases with 130 and 132 (row PF3808: they part at 3.4e-3
-/// rad, read as smooth joints, and the marched seam's accuracy leaves no room in the
-/// allowance) and its joint with F20's chamfer face beside the rib (row PF3809: the rail's
-/// pcurve on that face is bounded at 9.83e-6 of the 1e-5 allowance). PF3808/PF3809 make this
-/// Full-clean.
+/// Full finds nothing wrong and decides every pair, along the slowly parting joints of the
+/// round of 128 too: its creases with 130 and 132 (row PF3808) and its joint with F20's
+/// chamfer face beside the rib (row PF3809).
 #[test]
 fn f21_rounds_the_chamfers_inner_rim_with_creases() {
     let (b, body) = f21_built();
@@ -188,17 +185,7 @@ fn f21_rounds_the_chamfers_inner_rim_with_creases() {
     assert!((removed - PIN_F21_REMOVED).abs() <= 1e-3, "{removed}");
     let found = with_cx(|cx| scx_check::check(&body, cx, scx_check::Scope::Full)).unwrap();
     assert!(found.list.is_empty(), "{found:?}");
-    let pairs: Vec<(u32, u32)> = found
-        .undecided
-        .iter()
-        .map(|u| match u {
-            scx_check::Undecided::SsiRefused { a, b, .. } => (a.raw(), b.raw()),
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    // undecided until PF3809 (51, 54: the round of 128 on F20's chamfer face) and PF3808
-    // (54, 55 and 54, 56: its creases); any other pair, or any finding, fails
-    assert_eq!(pairs, [(51, 54), (54, 55), (54, 56)], "{found:?}");
+    assert!(found.undecided.is_empty(), "{found:?}");
     // the creases: edges between the round of 128 and those of 130 and 132, both of whose
     // surfaces hold every point within the resolution's zone
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());

@@ -107679,7 +107679,7 @@ union of the two rounds' removals), not the pin's one-section Join and not a piv
   states) bounds them, and the pieces are charged to the budget as steps. Every piece is
   still proved on both surfaces (`close_in`). No new constant.
 - **Result.** 46 faces (the pin's count), removed 54.522350930 (pin 54.521967830). Full:
-  no findings, three pairs undecided (51,54), (54,55), (54,56): rows PF3808/PF3809.
+  no findings, nothing undecided (the three pairs (51,54), (54,55), (54,56) were rows PF3808/PF3809, merged before this landed).
 - **Independent truth.** Every mesh vertex (0.05 mm chord) of the three round faces (54,
   55, 56; 338 mm^2) was measured against the true rolling ball between its edge's two F20
   supports (F47 with 51, 52, 53), the ball centre solved independently (Newton on the two
@@ -107700,8 +107700,8 @@ union of the two rounds' removals), not the pin's one-section Join and not a piv
   three edges at a corner, r 2): whole run 45.99M branch vs 45.90M main (+0.2%, within the
   reps' spread 45.9-49.2M), pin op 7.06M (scx 6x the pin, unchanged from main).
 - **Tests.** `hell_rim_chamfer::f21_rounds_the_chamfers_inner_rim_with_creases` (was the
-  ignored `..._as_the_pin`): faces, volume, both creases on both rounds, Full with exactly
-  the three undecided pairs. Removed on purpose:
+  ignored `..._as_the_pin`): faces, volume, both creases on both rounds, Full
+  Full-clean (nothing undecided, after PF3808/PF3809). Removed on purpose:
   `f21_is_refused_not_joined_across_the_opening_rib`, which proved main's refusal (Stalled
   on edge 130) that this row lifts.
 - retries: none new (the last close is RD53's existing declared one, Owed::ScxRetry, now
