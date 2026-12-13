@@ -107571,3 +107571,31 @@ PF2563 (narrow tubes) and PF2846 (plane) pattern, not a retry of an operation; n
 pin retry). slow-downs: F21 Full +240% (decided where refused), ordinary fillet check
 unchanged; `// perf:` at both sites. pin-shape: none (scx-check has no pin counterpart). solidcore
 bugs: none.
+
+
+## PF3831 as built (12-13, frames-warn-1): a member's sweep warnings reach its caller
+
+`scx_frames::member` swept the section, subtracted the cut ends' tools in one Boolean and
+returned `Report::empty`: the sweep's `FeatureRemoved` / `CornerNotMitred` warnings
+(`SweepFaces::warnings`, PF3345/PF3346/PF3539) and the Boolean's own never reached
+`Framed::warnings`.
+
+Built: the member's report holds the sweep's warnings and the Boolean's. The sweep's are on
+its own body's entities, so with a cut end they go through the Boolean's changes
+(`scx_frames::member::carried`; no cut end: as they are, the sweep's body is the result).
+`EntityChanges::kept` (scx-brep, the generic form of scx-make's `kept_all`, which now calls
+it) gives every entity of the result that an entity of the Boolean's first operand went to:
+itself while live, the survivor of a merge, each piece of a split, each new entity naming
+it. A warning goes to each of them. A warning whose entity is gone with nothing taking its
+place, or that names a region or shell (`Changes` does not track them), keeps its kind on the
+result's first solid region, the entity the sweep's own region-level warning already uses
+(`CornerNotMitred`): the entity type has no "none", and dropping it would hide a feature the
+sweep did leave out (the body's `Brep::removed` record stays, so the warning count and the
+records agree). Sorted, each once; the body's Sampled/Decided marks are re-read by `Done::new`.
+Unchanged: `Framed::faces` (the sweep's own ids), `changes` (none), `report.raised`.
+- tests added: scx-frames `member::a_swept_feature_s_removal_reaches_the_member_s_caller`
+  (a 6 x 6 section 1e-6 past a lone bend's axis: two `FeatureRemoved`, with square ends and
+  with a cut end), lib `member::tests::warnings_follow_merges_and_splits_and_a_lost_entity_goes_to_the_solid`.
+  None removed.
+- retries: none (diff checked). slow-downs: none added (one pass over the sweep's warnings,
+  none on a clean member). sampled: none. solidcore bugs: none. pin-shape: none.

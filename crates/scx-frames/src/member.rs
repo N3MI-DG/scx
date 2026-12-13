@@ -22,8 +22,8 @@
 //! R17). Bend clearance is the sweep's refusal of a section reaching an arc's axis.
 
 use scx_boolean::{BooleanOp, boolean_all};
-use scx_brep::op::{Cx, Done, Outcome, Report};
-use scx_brep::{Brep, Changes, FaceId};
+use scx_brep::op::{Cx, Done, Outcome, Report, Warning};
+use scx_brep::{Brep, Changes, Entity, FaceId};
 use scx_make::{
     Path, PathFrame, Piece, Shape, Station, Stop, SweepFaces, block, cylinder, frames, sweep,
 };
@@ -351,7 +351,7 @@ impl Outcome for Framed {
         Cow::Borrowed(&self.done.changes)
     }
 
-    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+    fn warnings(&self) -> Cow<'_, [Warning]> {
         Cow::Borrowed(&self.done.report.warnings)
     }
 
@@ -541,15 +541,19 @@ pub fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError> {
             tools.push(block(&frame, size, cx)?.body);
         }
     }
-    let (body, work) = if tools.is_empty() {
-        (made.body, 0)
+    // What the sweep left out (PF3831) is on its own body's entities: carried through the
+    // Boolean's changes onto the result's, with the Boolean's own warnings beside.
+    let (body, work, warnings) = if tools.is_empty() {
+        (made.body, 0, made.faces.warnings.clone())
     } else {
         let refs: Vec<&Brep> = tools.iter().collect();
         let done = boolean_all(&made.body, &refs, BooleanOp::Subtract, cx)?;
         if done.body.faces().len() == 0 {
             return Err(FramesError::EndsCross);
         }
-        (done.body, done.report.work)
+        let mut warnings = carried(&made.faces.warnings, &done.changes, &done.body);
+        warnings.extend(done.report.warnings.iter().copied());
+        (done.body, done.report.work, warnings)
     };
     let at = |which: Which| match m.cope(which) {
         Some(c) => faces_on(&body, c.fits(), zone),
@@ -563,9 +567,119 @@ pub fn member(m: &Member, cx: &mut Cx<'_>) -> Result<Framed, FramesError> {
         done: Done::new(
             body,
             Changes::default(),
-            Report::empty(budget.used().saturating_add(work)),
+            Report::new(
+                warnings,
+                Vec::new(),
+                Vec::new(),
+                budget.used().saturating_add(work),
+            ),
         ),
         faces: made.faces,
         ends,
     })
+}
+
+/// `warnings`, on entities of the body a Boolean was given, on the entities of its result:
+/// each on every entity of its kind `changes` sends it to (a split's pieces, the survivor of
+/// a merge). A warning whose entity the Boolean removed with nothing taking its place, or
+/// that names a region or shell (the Boolean does not track them), keeps its kind on the
+/// result's first solid region: the kind says what the sweep left out, which the cut does not
+/// undo, and the region is where the sweep's own region-level warnings sit
+/// (`CornerNotMitred`). Sorted, each once. The sweep's warnings carry no ids in their kinds.
+fn carried(warnings: &[Warning], changes: &Changes, body: &Brep) -> Vec<Warning> {
+    let solid = body.lumps().next().map(Entity::Region);
+    let mut out: Vec<Warning> = Vec::new();
+    for w in warnings {
+        let to: Vec<Entity> = match w.entity {
+            Entity::Face(f) => changes
+                .faces
+                .kept(f)
+                .into_iter()
+                .map(Entity::Face)
+                .collect(),
+            Entity::Edge(e) => changes
+                .edges
+                .kept(e)
+                .into_iter()
+                .map(Entity::Edge)
+                .collect(),
+            Entity::Vertex(v) => changes
+                .vertices
+                .kept(v)
+                .into_iter()
+                .map(Entity::Vertex)
+                .collect(),
+            Entity::Region(_) | Entity::Shell(_) => Vec::new(),
+        };
+        let to = if to.is_empty() {
+            solid.into_iter().collect()
+        } else {
+            to
+        };
+        out.extend(to.into_iter().map(|entity| Warning { entity, ..*w }));
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    //! [`carried`]: where a Boolean's changes put the sweep's warnings.
+
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use scx_brep::op::{PlainCx, Removal, WarningKind};
+    use scx_brep::{Merge, Split};
+
+    #[test]
+    fn warnings_follow_merges_and_splits_and_a_lost_entity_goes_to_the_solid() {
+        let doc = scx_brep::Document::default();
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let size = [Length::from_mm(2.0); 3];
+        let body = block(&frame, size, &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let f: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
+        let v: Vec<_> = body.vertices().map(scx_brep::Vertex::id).collect();
+        let solid = Entity::Region(body.lumps().next().unwrap());
+        let how = WarningKind::FeatureRemoved {
+            how: Removal::Collapsed,
+        };
+        let on = |entity| Warning { entity, kind: how };
+
+        let mut changes = Changes::default();
+        // f0 merged into f1; f2 removed; v0 split into v0 and v1.
+        changes.faces.merged.push(Merge {
+            survivor: f[1],
+            absorbed: vec![f[0]],
+            taken: Vec::new(),
+        });
+        changes.faces.removed.push(f[2]);
+        changes.vertices.split.push(Split {
+            from: v[0],
+            pieces: vec![v[0], v[1]],
+        });
+        let got = carried(
+            &[
+                on(Entity::Face(f[0])),
+                on(Entity::Face(f[2])),
+                on(Entity::Vertex(v[0])),
+                on(Entity::Face(f[3])),
+                on(solid),
+            ],
+            &changes,
+            &body,
+        );
+        let mut want = vec![
+            on(Entity::Face(f[1])),
+            on(solid),
+            on(Entity::Vertex(v[0])),
+            on(Entity::Vertex(v[1])),
+            on(Entity::Face(f[3])),
+        ];
+        want.sort();
+        assert_eq!(got, want);
+    }
 }
