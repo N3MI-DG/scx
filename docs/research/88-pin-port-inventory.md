@@ -101277,8 +101277,12 @@ thread's 1e-13 under it, the rod's within 2e-6), so `faceface::judge` sends it t
 middle against the thread's face decided it: Outside on main, Inside with the middle 3e-12 along. Kept, it doubled
 the rod's own edge (the edge's stage-2 spans carry it already) and the imprint's trace refused the rod's wall. The
 rounding decided main's drop as much as the branch's keep. Fix, `scx_boolean` `faceface::across`: a middle within
-coincidence of a rim of every face runs along the nearest of those rims (`Verdict::Along`, its stretch standing for
-it only where stage 2 left none) instead of the uv test. Test
+coincidence of a rim of every face, the nearest of those rims within the rounding of the copies of it
+(`rounding_of_copies`), runs along that rim (`Verdict::Along`, its stretch standing for it only where stage 2 left
+none) instead of the uv test. The first form, any middle within coincidence of both rims, failed CI: a sliver from
+rim to rim is that too, and is a section (`pf48_49`, `run_along`, `seam_hair`, `thin_lens`, `crossed_cylinders`,
+`ops_cases` and three corpus cases refused `ThinnerThanResolution`). The bands are row for row the same under both
+forms. Test
 `rod_into_thread::a_far_turned_rod_moved_three_microns_back_keeps_no_piece_along_both_rims` (the union, Full clean
 at the moved rod's volume); the frame runs of both tests share `turned_builds_clean`.
 
