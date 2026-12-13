@@ -52,8 +52,9 @@ struct Band {
     rounding: f64,
     /// The band: the shared region less the pieces past each emitted band-end line.
     poly: Vec<Point2>,
-    /// The sides of the crossing (`+1` or `-1`, the sign of `g`) that keep a band-end line.
-    sides: Vec<f64>,
+    /// The sides of the crossing (`+1` or `-1`, the sign of `g`) that keep a band-end line,
+    /// each with whether the line is the crossing itself (else it stands midway at `tol`).
+    sides: Vec<(f64, bool)>,
 }
 
 impl Band {
@@ -178,8 +179,20 @@ impl Band {
                 }
                 continue;
             }
-            band = half_plane(&band, [side * a, side * b, side * c - cut]);
-            sides.push(side);
+            // Operand material between the faces on this side is a lump (or a dent) that
+            // reaches past the resolution, `top` at its deepest: geometry at or past the
+            // resolution stays whole (Brett's 12-10 sub-resolution ruling, clause (e); PF3832).
+            // Its stretch from the crossing to the band-end line is thinner than the
+            // resolution, but it is a part of that lump, not a film of its own, so the band
+            // ends at the exact crossing on this side (the line both planes hold, `g = 0`),
+            // and only the side within the tolerance is one place. Folding that stretch into
+            // the band kept the lump's part past the line alone and recorded the rest as
+            // removed (a pin's cap 3.1e-6 into a block at a tilt of 1e-4: 1.58e-10 of its
+            // 5.33e-8 built).
+            let at_crossing = material(side);
+            let end = if at_crossing { 0.0 } else { cut };
+            band = half_plane(&band, [side * a, side * b, side * c - end]);
+            sides.push((side, at_crossing));
         }
         if band.is_empty() {
             return None;
@@ -231,11 +244,17 @@ pub(in crate::analytic) fn planes(
     let (k0, p0) = (fs.origin(), fp.origin());
     let m0 = se.mid();
     let (mut curves, mut points) = (Vec::new(), Vec::new());
-    for &side in &band.sides {
-        // `k`'s point at `g = side tol` nearest the extent's middle, moved midway to its foot.
-        let t = (side * tol - g(m0)) / g2;
-        let p = k.point(Point2::new(m0.x + t * a, m0.y + t * b));
-        let m = p - n * (0.5 * side * tol);
+    for &(side, at_crossing) in &band.sides {
+        // `k`'s point at `g = side tol` nearest the extent's middle, moved midway to its foot;
+        // where the band ends at the crossing, `k`'s point at `g = 0`, on both planes.
+        let m = if at_crossing {
+            let t = -g(m0) / g2;
+            k.point(Point2::new(m0.x + t * a, m0.y + t * b))
+        } else {
+            let t = (side * tol - g(m0)) / g2;
+            let p = k.point(Point2::new(m0.x + t * a, m0.y + t * b));
+            p - n * (0.5 * side * tol)
+        };
         let near = nk.dot(m - k0).abs().max(n.dot(m - p0).abs()) + band.rounding;
         let raw = Raw::new(
             Shape::Line {

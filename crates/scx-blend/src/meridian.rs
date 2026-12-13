@@ -259,7 +259,7 @@ pub(crate) fn rail_below_resolution(
     // new vertices as one ([`crate::insert::vertex_reach`] at the largest bound a closed-form
     // run keeps, [`crate::closed::SHARE`] of the tolerance): else a rail just past two zones
     // builds with its two ends one vertex, its corner not manifold (row PF3396)
-    let resolution = (2.0 * body.resolution().zone().mm())
+    let resolution = scx_brep::least_pole_reach(body.resolution())
         .max(crate::insert::vertex_reach(tol, crate::closed::SHARE * tol));
     let point_zero = EFF_ZERO * (1.0 + edge_radius);
     let mut worst: Option<RailBelow> = None;

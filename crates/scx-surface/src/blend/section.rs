@@ -26,7 +26,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 
-use super::{Blend, Fullness, Section, SectionError, SmoothOrder, Station};
+use super::{Blend, FeetNear, Fullness, Section, SectionError, SmoothOrder, Station};
 
 mod area;
 mod cells;
@@ -207,14 +207,15 @@ struct Wedge {
 }
 
 impl Wedge {
-    fn of(station: &Station) -> Self {
-        let c = vec(station.centre());
-        let [f1, f2] = station.feet();
+    fn of(station: &FeetNear) -> Self {
+        let c = vec(station.centre);
+        let [f1, f2] = station.feet;
+        let [r, _] = station.offsets;
         Self {
             c,
             a: vec(f1) - c,
             b: vec(f2) - c,
-            r: station.radius(),
+            r,
         }
     }
 
@@ -270,7 +271,22 @@ impl Blend {
         station: &Station,
         memo: &mut SectionMemo,
     ) -> Result<SectionCurve, SectionError> {
-        let [f1, f2] = station.feet();
+        self.section_near(&station.near(), memo)
+    }
+
+    /// [`Blend::section_at`] at feet Newton left unproved ([`Blend::feet_from`]): the same
+    /// curve from the same values, for a caller that samples (the pin's sampled fit solves
+    /// its stations in `f64` and proves none, row `PF3856`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Blend::section_at`].
+    pub fn section_near(
+        &self,
+        station: &FeetNear,
+        memo: &mut SectionMemo,
+    ) -> Result<SectionCurve, SectionError> {
+        let [f1, f2] = station.feet;
         let plain = |curve| SectionCurve {
             curve,
             weight: None,
@@ -281,7 +297,7 @@ impl Blend {
             Section::Circle => circle(&Wedge::of(station)).map(plain),
             Section::Conic(rho) => {
                 let wedge = Wedge::of(station);
-                let apex = match station.offsets() {
+                let apex = match station.offsets {
                     [r1, r2] if r1 != r2 => wedge.apex_of_tangents()?,
                     _ => wedge.apex(wedge.a, wedge.b)?.0,
                 };
@@ -370,7 +386,7 @@ pub(super) fn onto_normal(n: usize, jets: &mut [[Vec3; feet::JETS]; 2], normals:
 
 fn smooth(
     blend: &Blend,
-    station: &Station,
+    station: &FeetNear,
     order: SmoothOrder,
     fullness: Fullness,
     memo: &mut SectionMemo,

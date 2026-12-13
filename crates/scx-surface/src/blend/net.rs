@@ -699,17 +699,17 @@ fn controls<T: Field>(layout: Layout, feet: &Feet<T>, o: Vec3) -> Option<Vec<Hom
 /// The feet of the station `s` of `blend`; the normals are its radii's, or where the
 /// radius runs to zero the supports' own there. A touch circle's `m'` is the middle of the
 /// centre's series' first coefficient at the station ([`centre_rate`]).
-fn station_feet(blend: &Blend, s: &Station) -> Feet<f64> {
-    let [f1, f2] = s.feet();
+fn station_feet(blend: &Blend, s: &FeetNear) -> Feet<f64> {
+    let [f1, f2] = s.feet;
     let (f, c, [r1, r2]) = (
         [f1 - Point3::ORIGIN, f2 - Point3::ORIGIN],
-        s.centre() - Point3::ORIGIN,
-        s.offsets(),
+        s.centre - Point3::ORIGIN,
+        s.offsets,
     );
     let [p1, p2] = f;
     let vanishes = blend.vanishes();
     let own = vanishes
-        .then(|| station::feet_at(blend, s.t(), s.uv()))
+        .then(|| station::feet_at(blend, s.t, s.uv))
         .flatten();
     Feet {
         f,
@@ -727,10 +727,10 @@ fn station_feet(blend: &Blend, s: &Station) -> Feet<f64> {
 /// The centre's tangent `m'` along the spine at the station `s`: the middle of the first
 /// coefficient of the centre's series, the feet proved about `s` by Krawczyk's test at its
 /// own `t` (the series the net's knots read, row `PF1092`); `None` where it is not proved.
-fn centre_rate(blend: &Blend, s: &Station) -> Option<Vec3> {
-    let x = station_x(s);
-    let ov = station::over(blend, Ivl::from(s.t()), Approach::Above, x)?;
-    let sol = station_solved(blend, Ivl::from(s.t()), Approach::Above, x, &ov, 2)?;
+fn centre_rate(blend: &Blend, s: &FeetNear) -> Option<Vec3> {
+    let x = feet_x(s);
+    let ov = station::over(blend, Ivl::from(s.t), Approach::Above, x)?;
+    let sol = station_solved(blend, Ivl::from(s.t), Approach::Above, x, &ov, 2)?;
     let d = sol.feet.c.map(|c| c.at(1));
     let d = Vec3::new(d.x.mid(), d.y.mid(), d.z.mid());
     (d.is_finite() && d.dot(d) > 0.0).then_some(d)
@@ -754,7 +754,7 @@ impl Blend {
             t: s.t(),
             residual: None,
         };
-        let d = centre_rate(self, s).ok_or(undecided)?;
+        let d = centre_rate(self, &s.near()).ok_or(undecided)?;
         let m = f0 - c;
         let centre = c + d * (m.dot(d) / d.dot(d));
         let r = (f0 - centre).length();
@@ -1267,13 +1267,13 @@ fn progress_over(blend: &Blend, a: f64, b: f64, seeds: &Seeds) -> Option<f64> {
 fn section_controls(
     blend: &Blend,
     layout: Layout,
-    s: &Station,
+    s: &FeetNear,
     memo: &mut SectionMemo,
 ) -> Result<Vec<Hom<f64>>, NetError> {
     if let Some(c) = controls(layout, &station_feet(blend, s), Vec3::new(0.0, 0.0, 0.0)) {
         return Ok(c);
     }
-    let curve = blend.section_at(s, memo).map_err(NetError::Section)?;
+    let curve = blend.section_near(s, memo).map_err(NetError::Section)?;
     let c = curve.curve();
     let w = c.weights();
     Ok(c.points()
@@ -1719,11 +1719,12 @@ fn knot(
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<Knot, NetError> {
+    if how.samples() {
+        let s = station::sampled(blend, t).map_err(NetError::Station)?;
+        return sampled_knot(blend, layout, t, &s, feet_x(&s), memo, how);
+    }
     let s = station::solve(blend, t).map_err(NetError::Station)?;
     let x = station_x(&s);
-    if how.samples() {
-        return sampled_knot(blend, layout, t, &s, x, memo);
-    }
     let ts = Ivl::from(t);
     // enclosed about the station's centre (row `MR1z`): an enclosure about the world's origin
     // carries each weight's width times the distance, so far out it is wider than any
@@ -1773,23 +1774,25 @@ fn knot(
             });
         }
     }
-    sampled_knot(blend, layout, t, &s, x, memo)
+    sampled_knot(blend, layout, t, &s.near(), x, memo, how)
 }
 
 /// The span end at `t` from the station `s` there in `f64`: the section's control points,
-/// with central differences along `t` (the pin's sampled fit reads no enclosure).
+/// with central differences along `t` of two more stations, solved as `how` decides spans
+/// ([`station_as`]; the pin's sampled fit reads no enclosure).
 fn sampled_knot(
     blend: &Blend,
     layout: Layout,
     t: f64,
-    s: &Station,
+    s: &FeetNear,
     x: [f64; 4],
     memo: &mut SectionMemo,
+    how: How,
 ) -> Result<Knot, NetError> {
     let q = section_controls(blend, layout, s, memo)?;
     let step = 1.0e-5 * t.abs().max(1.0);
     let mut side = |dt: f64| -> Option<Vec<Hom<f64>>> {
-        let s = station::solve(blend, t + dt).ok()?;
+        let s = station_as(blend, t + dt, how).ok()?;
         section_controls(blend, layout, &s, memo).ok()
     };
     let (lo, hi) = (side(-step), side(step));
@@ -2184,7 +2187,11 @@ fn closed_controls(
     let sq = blend.extrusion_round()?;
     let o = sm.centre() - Point3::ORIGIN;
     let corner = sq.corner(blend, sm.t(), o)?;
-    let mid = controls(layout, &station_feet(blend, sm), Vec3::new(0.0, 0.0, 0.0))?;
+    let mid = controls(
+        layout,
+        &station_feet(blend, &sm.near()),
+        Vec3::new(0.0, 0.0, 0.0),
+    )?;
     let agree = [
         (a.t, a.q.as_slice()),
         (b.t, b.q.as_slice()),
@@ -2436,13 +2443,34 @@ fn certified<'a>(spans: impl Iterator<Item = &'a SpanBound>, open: bool) -> Opti
     Some(most)
 }
 
-/// The largest distance between the net and the blend at the span's sample points.
-fn sampled(blend: &Blend, layout: Layout, a: &Knot, b: &Knot, memo: &mut SectionMemo) -> f64 {
+/// The station of `blend` at `t` as `how` decides spans: proved for a certified net, where a
+/// sampled distance only sizes the splits of a span whose certificate failed; in `f64`
+/// alone where the net is decided by the pin's sampled fit, as the pin solves its stations
+/// ([`station::sampled`], row `PF3856`: the proof was most of a sampled net's cost, and
+/// nothing of the sampled fit reads it).
+fn station_as(blend: &Blend, t: f64, how: How) -> Result<FeetNear, StationError> {
+    if how.samples() {
+        station::sampled(blend, t)
+    } else {
+        station::solve(blend, t).map(|st| st.near())
+    }
+}
+
+/// The largest distance between the net and the blend at the span's sample points, their
+/// stations solved as `how` decides spans ([`station_as`]).
+fn sampled(
+    blend: &Blend,
+    layout: Layout,
+    a: &Knot,
+    b: &Knot,
+    memo: &mut SectionMemo,
+    how: How,
+) -> f64 {
     let c = coefs(a, b);
     let mut most = 0.0_f64;
     for &s in &SAMPLE_U {
         let t = a.t + s * (b.t - a.t);
-        let Ok(st) = station::solve(blend, t) else {
+        let Ok(st) = station_as(blend, t, how) else {
             return f64::INFINITY;
         };
         let Ok(exact) = section_controls(blend, layout, &st, memo) else {
@@ -3312,7 +3340,7 @@ fn wide_angle(blend: &Blend, cuts: &[f64]) -> bool {
     });
     cuts.iter().copied().chain(mids).any(|t| {
         station::solve(blend, t).is_ok_and(|s| {
-            let f = station_feet(blend, &s);
+            let f = station_feet(blend, &s.near());
             if f.vanishes {
                 let [m1, m2] = f.m;
                 return (m1 + m2).length() / 2.0 < WIDE;
@@ -3377,7 +3405,7 @@ fn decide(
         if how.samples() {
             // the pin's sampled fit: a span is kept where its sample points are within
             // the allowance, else halved
-            let s = sampled(blend, layout, &p.lo, &p.hi, memo);
+            let s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
             let over = !(s <= allow) && p.depth < MAX_DEPTH;
             if over
                 && bisect(
@@ -3418,7 +3446,7 @@ fn decide(
             Cert::Over(bound) => if p.depth < MAX_DEPTH {
                 None
             } else {
-                let s = sampled(blend, layout, &p.lo, &p.hi, memo);
+                let s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
                 Some(SpanProof::Unproven {
                     sampled: s,
                     why: Undecided::Floor,
@@ -3453,7 +3481,7 @@ fn decide(
                 x.unwrap_or(SpanProof::Certified { bound: f64::NAN })
             }),
             Cert::Failed(why) => {
-                let s = sampled(blend, layout, &p.lo, &p.hi, memo);
+                let s = sampled(blend, layout, &p.lo, &p.hi, memo, how);
                 if split(why, s) {
                     match bisect(
                         blend,
@@ -3571,14 +3599,14 @@ fn bisect(
 ) -> Result<(), Option<SpanProof>> {
     let mid = 0.5 * (lo.t + hi.t);
     if !(mid > lo.t && mid < hi.t) {
-        let s = sampled(blend, layout, &lo, &hi, memo);
+        let s = sampled(blend, layout, &lo, &hi, memo, how);
         return Err(Some(SpanProof::Unproven {
             sampled: s,
             why: Undecided::Floor,
         }));
     }
     let Ok(m) = knot(blend, layout, mid, memo, how) else {
-        let s = sampled(blend, layout, &lo, &hi, memo);
+        let s = sampled(blend, layout, &lo, &hi, memo, how);
         return Err(Some(SpanProof::Unproven {
             sampled: s,
             why: Undecided::Floor,

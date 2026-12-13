@@ -921,6 +921,12 @@ fn station_x(s: &Station) -> [f64; 4] {
     [p.x, p.y, q.x, q.y]
 }
 
+/// [`station_x`] of feet Newton left unproved.
+fn feet_x(s: &FeetNear) -> [f64; 4] {
+    let [p, q] = s.uv;
+    [p.x, p.y, q.x, q.y]
+}
+
 /// The cubic Hermite interpolant of the stored data at `t`.
 fn hermite(a: &RailKnot, b: &RailKnot, t: f64) -> [f64; 4] {
     let h = b.t() - a.t();
@@ -1200,9 +1206,10 @@ impl Blend {
         let t = s.t();
         let x = station_x(s);
         let d = SAMPLED_STEP * (1.0 + t.abs());
+        // the neighbours solved as the pin's are, in `f64` with no proof (row PF3856)
         let near = |u: f64| {
-            station::solve_from(self, u, x)
-                .map(|st| station_x(&st))
+            station::feet_from(self, u, x)
+                .map(|st| feet_x(&st))
                 .map_err(|_| RailError::NoBox { t: [t, t] })
         };
         let (lo, hi) = (near(t - d)?, near(t + d)?);
@@ -1251,8 +1258,9 @@ impl Blend {
         for f in SAMPLED_AT {
             let u = a.t() + f * h;
             let fit = hermite(a, b, u);
-            let st = station::solve_from(self, u, fit).map_err(|_| RailError::NoBox { t })?;
-            let x = station_x(&st);
+            // solved as the pin's are, in `f64` with no proof (row PF3856)
+            let st = station::feet_from(self, u, fit).map_err(|_| RailError::NoBox { t })?;
+            let x = feet_x(&st);
             for (i, dv) in deviation.iter_mut().enumerate() {
                 *dv = dv.max(2.0 * (at4(x, i) - at4(fit, i)).abs());
             }

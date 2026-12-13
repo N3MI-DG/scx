@@ -332,12 +332,14 @@ fn a_turned_cap_band_intersection_under_the_resolution_is_gone() {
     }
 }
 
-/// cap-review-3 F2 and PF3331: a cap whose rim stands past the resolution beyond the band's
-/// far end (`d` +3.05e-6: 1.005e-5 at its highest; +3.2e-6: 1.02e-5; +5e-6: 1.2e-5) keeps
-/// the lens of its wall between the rim, proved off the face's plane, and the face's trace:
-/// every operation builds clean in each frame, the intersection the cap's part past the band
-/// (the band's own part is one place with the face, so within the band's area times the
-/// resolution of the closed-form lump), the subtractions the operands less exactly that, the
+/// cap-review-3 F2, PF3331 and PF3832: a cap whose rim stands past the resolution beyond the
+/// band's far end (`d` +3.01e-6: 1.001e-5 at its highest; +3.05e-6: 1.005e-5; +3.16e-6:
+/// 1.016e-5, where the wall's section was read along the rim and refused `Defect(Loops)`;
+/// +3.2e-6: 1.02e-5; +5e-6: 1.2e-5) keeps the lens of its wall between the rim, proved off the
+/// face's plane, and the face's trace: every operation builds clean in each frame, the
+/// intersection the closed-form lump (within the band's area times the resolution here; to
+/// 1e-7 of it in [`a_cap_band_intersection_builds_the_whole_lump`]), the subtractions the
+/// operands less exactly that, the
 /// union within the same of the summed volume less it. (Main built some of these and failed
 /// the rest; the band failed them all `Defect(Trace)`: the lens's end jets read the trace as
 /// crossing back out of its rim.)
@@ -345,7 +347,7 @@ fn a_turned_cap_band_intersection_under_the_resolution_is_gone() {
 fn a_cap_band_lens_past_the_resolution_builds() {
     let pin_volume = PI * R * R * H;
     let slack = PI * R * R * 1e-5;
-    for d in [3.05e-6, 3.2e-6, 5e-6] {
+    for d in [3.01e-6, 3.05e-6, 3.1e-6, 3.16e-6, 3.2e-6, 5e-6] {
         let t = 1e-4;
         let lump = cap_lump(d, t);
         for (az, spin) in [(0.0, 0.0), (0.0, 0.7), (0.6, 0.0)] {
@@ -403,19 +405,23 @@ fn removals<I>(d: &Done<I>) -> (Vec<Removal>, Vec<Removal>) {
     (named, d.body.removed().iter().map(|r| r.how).collect())
 }
 
-/// The 12-12 ruling "PF3261 band intersection": where the band makes a cap's intersection
-/// build only its part past the band (`d` +3.2e-6: 4.455e-10 against the closed-form lump
-/// 5.4529e-8, which main built), the band's own part, one place with the face, is gone as
-/// thinner than the resolution: the band's coincident pair's film is opened
-/// ([`Removal::Opened`]), named, and recorded with the band's area times the resolution,
-/// which with the built volume covers the closed-form lump. The union closes the gap the band
-/// spans on the cap's other side ([`Removal::Closed`]), recorded so its volume and the bound
-/// cover the exact union. The subtractions leave nothing out (the face moves within the
-/// band, solid on one side of it and void on the other): no warning, no record.
+/// PF3832 (the 12-10 sub-resolution ruling (e): geometry at or past the resolution stays):
+/// a cap whose rim stands past the resolution, from just past it (`d` +3.01e-6: 1.001e-5 at
+/// its highest; +3.1e-6: 1.01e-5) on, intersects to the whole closed-form lump, nothing left
+/// out, in each frame and order. The band about the crossing of the two planes ends at the
+/// crossing on the lump's side, so the lump's stretch between the crossing and the band's old
+/// end line (within the tolerance of the face, but a part of the lump, no film of its own) is
+/// built, not opened and recorded as the 12-12 "PF3261 band intersection" ruling had it (main
+/// built 4.455e-10 of 5.4529e-8 at +3.2e-6). Just past the resolution the rim's top stands past
+/// the reach of the face between the samples of the wall's section, which are within it: the
+/// section stays the wall's, not the rim's (it was read along the rim, and the rim, joined on
+/// the face's piece, could not be written on it: `Defect(Loops)`). The union closes the gap
+/// the band spans on the cap's other side ([`Removal::Closed`]), recorded so its volume and the
+/// bound cover the exact union; the subtractions are the operands less exactly the lump.
 #[test]
-fn a_cap_band_intersection_records_the_band_it_leaves_out() {
+fn a_cap_band_intersection_builds_the_whole_lump() {
     let pin_volume = PI * R * R * H;
-    for d in [3.05e-6, 3.2e-6, 5e-6] {
+    for d in [3.01e-6, 3.1e-6, 3.2e-6, 5e-6] {
         let t = 1e-4;
         let lump = cap_lump(d, t);
         for (az, spin) in [(0.0, 0.0), (0.0, 0.7), (0.6, 0.0)] {
@@ -424,15 +430,13 @@ fn a_cap_band_intersection_records_the_band_it_leaves_out() {
                 let at = |op: &str| format!("d {d:e} az {az} spin {spin} {op} {order}");
                 let what = at("I");
                 let i = built_done(x, y, BooleanOp::Intersect, &what);
-                let (named, recorded) = removals(&i);
-                assert!(
-                    !named.is_empty() && named.iter().all(|&h| h == Removal::Opened),
-                    "{what}: {named:?}"
-                );
-                assert_eq!(recorded, [Removal::Opened], "{what}");
+                assert_eq!(removals(&i), (vec![], vec![]), "{what}");
+                // the closed form holds the wall upright: its lean is below 1e-7 of the lump
                 let v = volume(&i.body);
-                assert!(v < lump, "{what}: {v} against {lump}");
-                crate::x::removal_recorded(&i, lump - v, &what);
+                assert!(
+                    (v - lump).abs() <= 1e-7 * lump,
+                    "{what}: {v} against {lump}"
+                );
 
                 let what = at("U");
                 let u = built_done(x, y, BooleanOp::Union, &what);
@@ -449,6 +453,16 @@ fn a_cap_band_intersection_records_the_band_it_leaves_out() {
                 let what = at("S");
                 let s = built_done(x, y, BooleanOp::Subtract, &what);
                 assert_eq!(removals(&s), (vec![], vec![]), "{what}");
+                let want = if order == "block and pin" {
+                    16.0
+                } else {
+                    pin_volume
+                } - lump;
+                let v = volume(&s.body);
+                assert!(
+                    (v - want).abs() <= 1e-7 * lump,
+                    "{what}: {v} against {want}"
+                );
             }
         }
     }

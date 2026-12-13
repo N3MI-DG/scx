@@ -430,3 +430,40 @@ fn a_joint_a_sliver_from_a_spines_knot_is_at_it() {
         );
     }
 }
+
+/// Row PF3856: the sampled rail reads its stations as the pin's sampled trace does, Newton's
+/// feet with no proof. Where the proofs hold they are the proved stations' values, so the
+/// knots' rates and the spans' deviations are those read from proved stations.
+#[test]
+fn a_sampled_rail_reads_the_proved_stations_values() {
+    let b = corner(knotted(1, 1.0));
+    let x = |s: &super::Station| super::station_x(s);
+    let proved = |t: f64, seed: [f64; 4]| x(&station::solve_from(&b, t, seed).unwrap());
+    let ts = [0.2, 0.35, 0.6];
+    let mut knots = Vec::new();
+    for t in ts {
+        let s = station::solve(&b, t).unwrap();
+        let k = b.rail_knot_sampled(&s).unwrap();
+        let d = super::SAMPLED_STEP * (1.0 + t.abs());
+        let (lo, hi) = (proved(t - d, x(&s)), proved(t + d, x(&s)));
+        for i in 0..4 {
+            let dx = (hi[i] - lo[i]) / (2.0 * d);
+            assert_eq!(k.dx[i].to_bits(), dx.to_bits(), "{t} {i}");
+        }
+        knots.push(k);
+    }
+    for w in knots.windows(2) {
+        let [a, z] = w else { continue };
+        let span = b.rail_span_sampled(a, z).unwrap();
+        let mut deviation = [0.0_f64; 4];
+        for f in super::SAMPLED_AT {
+            let u = a.t() + f * (z.t() - a.t());
+            let fit = super::hermite(a, z, u);
+            let at = proved(u, fit);
+            for (i, dv) in deviation.iter_mut().enumerate() {
+                *dv = dv.max(2.0 * (at[i] - fit[i]).abs());
+            }
+        }
+        assert_eq!(span.deviation(), deviation);
+    }
+}

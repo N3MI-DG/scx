@@ -96,6 +96,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`tilted-touch-cut-fails-check`](#tilted-touch-cut-fails-check): a hole tilted a ten-millionth of a radian into a block's side, where untilted it would touch the side along a line, cuts the block into a body that fails solidcore's own check.
 - [`strip-corner-intersect-wrong-volume`](#strip-corner-intersect-wrong-volume): a box intersected with a triangular prism, the box's side a strip 1.5e-5 to 1.8e-5 wide, gives a body 10% too big.
 - [`pins-beside-block-union-turned-frame-wrong`](#pins-beside-block-union-turned-frame-wrong): two touching pins, a block 5e-6 beside one of them and the block they stand in, united, give a negative volume, a refusal or a volume 2.5e-3 off when the scene is turned in space, and fail solidcore's own check unturned.
+- [`offset-ball-and-landing-tread-drops-bar`](#offset-ball-and-landing-tread-drops-bar): offsetting a ball and a step's tread raised to just under its top, in one body, gives the ball alone: the bar is gone.
 
 **Wrong intersections, projections and sections**
 
@@ -622,6 +623,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Same class (PF1115, 12-05): the #25023 notch (a torus of radii 1.8 and 0.6 less an r 0.07 notch whose wall crosses the seam meridian at d = 1e-6 and 5e-6, the meridian 8.93e-6 off the wall between its crossings). solidcore builds the closed form (three faces, its check passes). Not this class after all (PF3419, 12-12): a seam bounds no material, so the strip beside it is no sliver; scx now ends the section where it leaves the seam, a point of its own (`edge_end`), and builds the closed form too. Evidence: `crates/scx-boolean/tests/seam_hair.rs`.
 - Same class (PF2681, 12-06): a radius 3 pin through a radius 3 hole in a 5 deep plate, its axis 1e-7 to 1e-5 off the hole's. The truth is a crescent at most that wide, `5 (pi r^2 - lens)`, 3e-6 to 3e-4 mm³. solidcore returns an empty common part. scx returns it empty too, named and recorded over the crescent (PF3173), and still refuses at the zone itself. `scx_boolean::interference` answers Touch below the zone. Evidence: `crates/scx-boolean/tests/pin_in_hole.rs`.
 - Same class (PF3269, PF3270, 12-13): a pin (radius 0.07) hanging under a block's face, its cap tilted 1e-4 or 2e-4, intersected. Where the cap's rim reaches under the resolution into the block (`d` 2.9e-6 and 3e-6 at 1e-4, `d` -8e-6 at 2e-4), the pin answers empty with the block first and refuses `Status(1001)` with the pin first; scx is gone in both orders, named and recorded. Past the resolution (`d` 3.1e-6 at 1e-4, the rim 1.01e-5 in; `d` -2e-6 at 2e-4, 1.2e-5 in) the pin still answers empty or 1001. scx builds the lump at its closed form at -2e-6 in both orders; at 3.1e-6 it builds the part past the resolution, the same in both orders, and records the rest as removed. Evidence: `crates/scx-boolean/tests/thin_intersect.rs`; research 88, "PF3269/PF3270 thin-lens-1 as built".
+- Same class, widened (PF3832, 12-13): the same pin, block 4 x 4 x 1, its rim past the resolution: at tilt 1e-4 `d` 3.01e-6 to 8e-6 (the rim 1.001e-5 to 1.5e-5 in), at 1.4e-4 `d` 2.5e-7 to 7e-6, at 2e-4 `d` -3.95e-6 to 6e-6. Truth: the lump past the chord where the cap crosses the face, `sin t` times the disc segment's first moment about the chord (closed form, `cap_lump`). The pin (ba1011fe0d release probe, one call per process) answers empty with the block first and `Status(1001)` with the pin first at every probed case (t 1e-4 `d` 3.1e-6 to 6e-6, t 1.4e-4 `d` 1e-6 to 7e-6, t 2e-4 `d` 4e-6 to 5e-6), and empty in both orders at t 2e-4 `d` 6e-6. scx builds the whole lump at its closed form (relative 5e-9 to 2e-8, the closed form's upright wall) in both orders with nothing recorded; the subtractions are the operands less exactly the lump, and the union the summed volume less it, its within-side gap closed and recorded. Under the resolution (the rim no more than 1e-5 in) the lump is gone as above. Evidence: `crates/scx-boolean/tests/thin_intersect.rs` (`a_pin_cap_whose_rim_reaches_a_hair_under_the_resolution_intersects_to_nothing`), `crates/scx-boolean/tests/near_touch_tilt.rs` (`a_cap_band_intersection_builds_the_whole_lump`); research 88, "PF3832 as built".
 - Seen: earlier pin; current pin for PF2681 and PF3269/PF3270.
 
 ### `hair-apart-balls-whole-ball`
@@ -1117,6 +1119,18 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: every order, every frame: `p1 u q` two solids sharing the line (D5); the union one solid, Full clean, the two crevices recorded closed, the volume 16.005710267463 (2.34e-9 over the exact union, under the bound of about 4.8e-9) in every order and frame to 1.3e-11. Before PF3538 scx refused `blk, p2, (p1 u q)` unturned and `p1 u q` turned (`Defect(Build)`). Test: `crates/scx-boolean/tests/crevice_frames.rs`, `a_pin_and_its_beside_block_united_last_close_both_crevices_in_every_frame`.
 - Evidence: research 88, "PF3437 as built".
 - Seen: current pin.
+
+### `offset-ball-and-landing-tread-drops-bar`
+
+**A pin bug: a ball and a stepped bar in one body, the ball's face and the step's tread offset together by 2.5e-5 (the riser 3e-5 tall), give a body of one face, the ball; the bar is gone.**
+
+- Input: an L-section bar 10 deep (floor 20 wide at y = 10, the left half raised by a riser 3e-5 tall) and a ball r 3 at (40, 5, 5), united (two lumps); `offset_faces` of the tread and the ball's face by 2.5e-5 (scx-offset `warnings_carried::the_ball_moves_on_after_the_tread_lands`, row `PF3839`).
+- Truth: the bar with its tread raised to half the resolution under the top, which the resolution cannot hold apart from the top: the bar with its tread raised, 10 (20 (10 + d) + 10 (3e-5 - d)) = 2000.0055 (2000.006 with the half-resolution sliver removed, as scx builds it), and the ball of r 3.000025, 4/3 pi r^3 = 113.100163; together 2113.1057 (closed forms).
+- solidcore (ba1011fe0d, release probe of `solidcore_ops::offset_faces`, thread fixes on and off): Ok, one face, one edge, two vertices, volume 113.100163: the ball alone. The tread alone refuses `NoEffect`; the ball alone builds 2113.1032 (9 faces, the bar as given).
+- scx: 7 faces, Full clean, volume 2113.1062 (the bar to its top: the sliver, 5e-4, removed), the riser named by `FeatureRemoved` and one `Collapsed` record bounding it.
+- Also: the bar with a sloped underside running on past the tread (research 88, "PF3839 fix round 2 as built"), the ball beyond its far end: one face, the ball alone, at every gap tried.
+- Evidence: research 88, "PF3839 as built".
+- Seen: pin ba1011fe0d.
 
 ## Wrong intersections, projections and sections
 
