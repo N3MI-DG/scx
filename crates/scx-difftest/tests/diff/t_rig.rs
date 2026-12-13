@@ -363,6 +363,9 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
     let mut first_unsaved: Option<String> = None;
     // each body a call made: the call's index, op and operand slots (for the check)
     let mut made_by: BTreeMap<String, (usize, String, Vec<String>)> = BTreeMap::new();
+    let retruth = RETRUTHED.iter().find(|t| t.case == key);
+    // the bodies the retruthed call built
+    let mut kept: Option<Vec<Brep>> = None;
     let steps = case["calls"].as_array().cloned().unwrap_or_default();
     for (i, s) in steps.iter().enumerate() {
         let op = s["op"].as_str().unwrap_or("").to_owned();
@@ -446,6 +449,11 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
                 format!("{op} {scx} pin={pin}{record}"),
             ));
         }
+        if let (Some(t), Ok(made)) = (retruth, &got)
+            && t.call == i
+        {
+            kept = Some(made.clone());
+        }
         match got {
             Ok(made) => {
                 // a call making fewer bodies than the trace names (a split that left the
@@ -502,13 +510,23 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
     let bodies = e["body_count"]
         .as_u64()
         .or_else(|| case["rig"]["measured"]["body_count"].as_u64());
-    let expects_refusal = matches!(e["outcome"].as_str(), Some("refused" | "solid_or_refused"));
+    let expects_refusal =
+        retruth.is_none() && matches!(e["outcome"].as_str(), Some("refused" | "solid_or_refused"));
     let whole = if let Some(f) = first_fail {
         let truth = expects_refusal && f.starts_with("refused ");
         if truth {
             f.replacen("refused ", "refused truth ", 1)
         } else {
             f
+        }
+    } else if let Some(t) = retruth {
+        let v: Result<f64, String> = kept.iter().flatten().map(scx_volume).sum();
+        match v {
+            Err(w) => format!("built unchecked volume {w}"),
+            Ok(v) if within(v, t.volume, &serde_json::json!({ "rel": 1e-8 })) => {
+                format!("built truth {}", t.row)
+            }
+            Ok(v) => format!("differs truth {}", bucket(rel(v, t.volume))),
         }
     } else if results.is_empty() || results.iter().any(Option::is_none) {
         "input no result built".to_owned()
@@ -634,6 +652,26 @@ const ALLOWED: &[Allowed] = &[Allowed {
     case: "fillets/report-peg-front-and-concave-chamfers-together-d2",
     volume: 9374.142833,
     row: "PF1480",
+}];
+
+/// A case whose expected refusal a ruling replaced with the volume of the body one call
+/// builds.
+struct Retruth {
+    case: &'static str,
+    call: usize,
+    volume: f64,
+    row: &'static str,
+}
+
+/// Rule B (row `PF3326`, ruled by the owner 12-13): where no one-after-the-other body exists,
+/// equal sizes included, the asked rounds build `A ∩ B`. The 80 x 15 x 20 box's two end
+/// verticals at 7.51 expected a refusal naming 7.5 (past the full round); they build the box
+/// less the union of the two rounds' corner sections, 23515.857399105 (t_fillets `TRUTHS`).
+const RETRUTHED: &[Retruth] = &[Retruth {
+    case: "fillets/4782-fillet-two-end-verticals-past-a-full-round",
+    call: 3,
+    volume: 23_515.857_399_105,
+    row: "PF3326",
 }];
 
 /// The PF row allowing case `key` to build volume `v`, where one does.

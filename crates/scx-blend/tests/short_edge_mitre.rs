@@ -1420,8 +1420,8 @@ fn a_floor_round_whose_band_crosses_the_top_front_band_goes_first() {
 /// Row `PF3281` (rule B): the larger of two crossing parallel bands goes first whichever edge
 /// it rounds. The floor round 12 with the top round 9, and the floor round 9 with the top
 /// round 12, build the same body, the pin's larger-first build (47502.567734 both; the pin
-/// refuses them smaller first, `TooLarge`, `RailLeavesFace`). Equal rounds (11 and 11) have no
-/// larger: they are refused as before (the pin refuses them too).
+/// refuses them smaller first, `TooLarge`, `RailLeavesFace`). Equal rounds have no larger
+/// ([`two_equal_crossing_front_bands_build_a_and_b`]).
 #[test]
 fn the_larger_of_two_crossing_front_bands_goes_first() {
     for (r, t) in [(12.0, 9.0), (9.0, 12.0)] {
@@ -1433,5 +1433,134 @@ fn the_larger_of_two_crossing_front_bands_goes_first() {
             "r {r} t {t}: {v} != the pin's larger first 47502.567734"
         );
     }
-    assert!(front_and_top_front_at(11.0, 11.0).is_err());
+}
+
+/// The 50 x 50 x 20 block with the edge through `at` rounded alone at `r`.
+fn block_round_alone(at: Point3, r: f64, cx: &mut Cx<'_>) -> Brep {
+    let body = block(L50, H20);
+    let asks = [BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    blend(&body, &asks, cx)
+        .unwrap_or_else(|e| panic!("{r} at {at:?} alone: {e:?}"))
+        .done
+        .body
+}
+
+/// Row `PF3326` (rule B, approved by the owner 12-13): two equal rounds whose bands cross on
+/// the front face (the floor and top front rounds at `r`, `2r > 20`) have no one-after-the-
+/// other body (the second's ball, as large as the first's cylinder, fits neither on the strip
+/// left nor inside the cylinder), so the joint ask builds the two single rounds' `A ∩ B` (by
+/// scx Boolean, to 1e-6), Full-clean, with a crease where the two cylinders meet. Main refused
+/// them: `TooLarge` (fits 10) at 11 to 15, `Unrolled` (both rounds off the face) at 21 and
+/// 25. The pin refuses 11 (`TooLarge`).
+#[test]
+fn two_equal_crossing_front_bands_build_a_and_b() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    for r in [10.5, 11.0, 15.0, 21.0, 25.0] {
+        let v = volume_of(&front_and_top_front_at(r, r).unwrap_or_else(|e| panic!("r {r}: {e:?}")));
+        let w = front_and_top_front_a_and_b(r, &mut cx);
+        assert!((v - w).abs() < 1e-6, "r {r}: {v} != A ∩ B {w}");
+    }
+    let v = volume_of(&front_and_top_front_at(11.0, 11.0).unwrap());
+    assert!((v - 47_404.834_812).abs() < 1e-5, "R11 twice: {v}");
+}
+
+/// The 50 x 50 x 20 block's floor and top front edges, each rounded alone at `r`,
+/// intersected by scx Boolean: their `A ∩ B` (row `PF3326`).
+fn front_and_top_front_a_and_b(r: f64, cx: &mut Cx<'_>) -> f64 {
+    let a = block_round_alone(Point3::new(0.5 * L50, 0.0, 0.0), r, cx);
+    let b = block_round_alone(Point3::new(0.5 * L50, 0.0, H20), r, cx);
+    let and = scx_boolean::boolean(&a, &b, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    volume_of(&and)
+}
+
+/// Row `PF3326` (ruled 12-13, the carry is per edge): one ask holding both the floor and the
+/// top front edges at one radius builds as the two asks do. At 11 and 21 the bands cross: the
+/// floor round goes first and the top front edge alone is carried, `A ∩ B` (by scx Boolean,
+/// to 1e-6); at 5 they do not cross and build together, equal to `A ∩ B` too (the rounds
+/// apart). Each body Full-clean.
+#[test]
+fn one_ask_holding_both_crossing_front_edges_builds_a_and_b() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    for r in [11.0, 21.0, 5.0] {
+        let body = block(L50, H20);
+        let asks = [BlendAsk {
+            edges: vec![
+                edge_at(&body, Point3::new(0.5 * L50, 0.0, 0.0)),
+                edge_at(&body, Point3::new(0.5 * L50, 0.0, H20)),
+            ],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }];
+        let out = blend(&body, &asks, &mut cx)
+            .unwrap_or_else(|e| panic!("r {r}: {e:?}"))
+            .done
+            .body;
+        let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "r {r}: {:?}", found.list);
+        let (v, w) = (volume_of(&out), front_and_top_front_a_and_b(r, &mut cx));
+        assert!((v - w).abs() < 1e-6, "r {r}: {v} != A ∩ B {w}");
+    }
+}
+
+/// Row `PF3326` (ruled 12-13, the carry is per edge): a prism along `x`, 40 long, the
+/// 50 x 20 block's section in front of a step up to 40 at `y` 25. Its floor front edge is
+/// asked at 11; the top front edge, whose band crosses the floor round's, is asked at 11 in
+/// one ask with the step's root, concave, which crosses nothing. Only the top front edge is
+/// carried: the step's root is rounded in the pass after the floor round (carried, a concave
+/// edge is refused, `Swallowed` `Adds`). The body is the floor round and the root round
+/// together, less what the top front round alone takes from the prism (two scx Booleans, to
+/// 1e-6), Full-clean.
+#[test]
+fn a_carried_edge_takes_only_itself_out_of_its_ask() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let step = || {
+        prism_x(&[
+            [0.0, 0.0],
+            [L50, 0.0],
+            [L50, 40.0],
+            [25.0, 40.0],
+            [25.0, H20],
+            [0.0, H20],
+        ])
+    };
+    let body = step();
+    let ff = edge_at(&body, Point3::new(20.0, 0.0, 0.0));
+    let tf = edge_at(&body, Point3::new(20.0, 0.0, H20));
+    let root = edge_at(&body, Point3::new(20.0, 25.0, H20));
+    let ask = |edges: Vec<EdgeId>| BlendAsk {
+        edges,
+        size: Size::Radius(mm(11.0)),
+        section: Section::Circle,
+    };
+    let out = blend(&body, &[ask(vec![ff]), ask(vec![tf, root])], &mut cx)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    let both = blend(&body, &[ask(vec![ff]), ask(vec![root])], &mut cx)
+        .unwrap()
+        .done
+        .body;
+    let top = blend(&body, &[ask(vec![tf])], &mut cx).unwrap().done.body;
+    let taken = scx_boolean::boolean(&step(), &top, scx_boolean::BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let truth = scx_boolean::boolean(&both, &taken, scx_boolean::BooleanOp::Subtract, &mut cx)
+        .unwrap()
+        .body;
+    let (v, w) = (volume_of(&out), volume_of(&truth));
+    assert!((v - w).abs() < 1e-6, "{v} != {w}");
 }

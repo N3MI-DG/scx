@@ -258,6 +258,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
 - [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
+- [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 
 **Suspected**
 
@@ -2385,6 +2386,14 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - scx: `delete_faces` (and `remove_round_junction`, `remove_crossing_pair`) take a face listed twice as one pick and build the truth (`t_defeature_replay`, `match-truth`); `DeleteRefusal::RepeatedFace` is gone.
 - Evidence: research 88, "delete-heal-1 slice 1 as built".
 - Seen: pin ba1011fe0d.
+
+### `equal-crossing-rounds-built-a-and-b`
+
+**Two equal rounds whose bands cross on the face they share build their `A ∩ B`; the pin refuses them.** These are two equal convex rounds on the two parallel edges of one plane face, wider together than the face, their bands overlapping along both edges' whole length. No body exists with one round built after the other: the second ball is as large as the first's cylinder, so it fits neither on the strip left nor inside the cylinder. solidcore refuses the joint ask `TooLarge` (`BandsOverlap`) and names the size that fits. Rule B (row `PF3326`, approved by the owner 12-13) builds the two single rounds' `A ∩ B` instead: each edge rounded alone, the bodies intersected. That is the body less the union of the two corner sections.
+- Input and truth: the 80 x 15 x 20 box, its two end verticals at 7.51 (corpus `4782-fillet-two-end-verticals-past-a-full-round#3`). The case expected a refusal naming 7.5; the closed form of `A ∩ B` is 23515.857399105. The 30 x 2 x 10 wall, both top edges at 1.5 and 1.8 (the pin's `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits`, `pt-bd0da9f55677d1b6`, `pt-390d2b9d8eb655cf`): 571.876557235 and 561.216717781. The 50 x 50 x 20 block's floor and top front edges at 10.5 to 25: scx Boolean `A ∩ B` to 1e-6.
+- solidcore: `TooLarge` at 7.5, 1.0 and 10 respectively (at 21 and 25 on the block, `BlendFailed` 1001).
+- scx: `A ∩ B`, Full-clean; t_fillets `TRUTHS` and t_rig `RETRUTHED` hold these volumes in place of the case's expected refusal. Equal bands that cross over only part of their length (the #871 part's window edge beside the top's side) build together, as before.
+- Evidence: research 88, "PF3326 as built"; scx-blend `short_edge_mitre.rs`. Current pin.
 
 ## Suspected
 

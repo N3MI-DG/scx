@@ -1463,7 +1463,10 @@ fn tolerances_and_refusals(cs: &mut Vec<Case>) {
         },
     );
 
-    // a wall 2 thick, both top edges rounded or chamfered 1.5: refused naming the fit
+    // a wall 2 thick, both top edges rounded or chamfered 1.5. The pin refuses the round
+    // naming the fit (`TooLarge`); rule B (row PF3326, ruled by the owner 12-13) builds the two
+    // rounds' `A ∩ B` where no one-after-the-other body exists: the wall less the union of the
+    // two corner sections, 571.876557235 (t_fillets `TRUTHS`, `pt-bd0da9f55677d1b6`)
     let wall = || bx([0.0; 3], [30.0, 2.0, 10.0]);
     let wall_edges = [[15.0, 0.0, 10.0], [15.0, 2.0, 10.0]];
     case(
@@ -1477,7 +1480,7 @@ fn tolerances_and_refusals(cs: &mut Vec<Case>) {
                     &b,
                     &[round(&es, 1.5)],
                     &BlendOptions::default(),
-                    &Want::Refusal,
+                    &Want::Volume(571.876_557_235, 1e-8),
                 ))
             })
         },
