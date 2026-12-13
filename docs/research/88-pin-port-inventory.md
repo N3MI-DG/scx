@@ -108612,3 +108612,24 @@ is swept exactly; the refusals came from two writers, not from the band.
   every shape on main and branch (a rim chord under the resolution: by the 12-12 ruling it should be gone with a
   warning, not refused); triangle/kite inside the zone (k -0.999..-0.5, +0.9..+0.99) still `NeedsFit` and k
   +1..+2 `BendCut` undecided, as on main (in the band; not this row).
+
+## PF3373 fix round as built (12-06, sweep-defects-fix-1): the pole reach from the check, reversed line rims
+
+Review (sweep-defects-review-1) found the widened revolved routing wrong outside lone bends, and the two-zone
+literal untied to the check.
+
+- **Least pole reach.** `scx_brep::least_pole_reach(res)` is `2 x reach(None, res)`: the use's budget plus its
+  edge's (`rb + re`, `use_check`'s call of `pole_check`), each at least the zone. The sweep's cone test (`wall()`)
+  and scx-blend's rail-below test (`meridian.rs`, PF1834) call it instead of `2.0 * zone`. It is the check's
+  reach only while the rim and its uses carry no recorded accuracy above the zone (a sweep's exact rims do not).
+- **Reversed line rims.** On a bend between line pieces, or one ending the path, the line rim a revolved cone
+  wall takes is the edge `Assembly::line` made from the lower vertex id to the higher, which can run against the
+  segment (sense reversed). `general_wall` wrote its pcurve `v = -t` regardless, end for end on such a rim
+  (`UseEndOffVertex`, gap sqrt 45, the triangle's side). It now writes `v = t - 1` (`s = 1 - t`) there: exact.
+  Lone bends never met it (their rims run with the segment).
+- **Holds, inclusive.** An arc ending exactly at its circle's point nearest the axis holds it (the ring torus
+  read) as one passing through it does.
+- **Probe grid** (reviewer's probe; chain = line 5, quarter bend rho 2, line 5; end-capped = line 5, bend;
+  lone, lone 3pi/2; triangle, kite, circle; k 1..3 zones short, 168 cases): main vs branch below.
+- **Test:** `a_revolved_cone_wall_on_a_bend_between_lines_reads_its_reversed_rims` (triangle 1.5 zones short,
+  chain and end-capped: Full and testkit clean, no record or warning, Pappus volume).

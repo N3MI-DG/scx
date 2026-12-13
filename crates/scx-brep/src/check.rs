@@ -13,6 +13,7 @@
 
 mod geometry;
 
+pub use geometry::least_pole_reach;
 pub(crate) use geometry::{along_collapsed, ends_on_vertices, joint_off_pole};
 mod orient;
 pub(crate) use orient::shells_enclose;

@@ -4367,10 +4367,24 @@ fn a_bend_between_stretches_keeps_the_pins_band_past_the_axis() {
 /// short of its axis (the line `x = 2` in the section): Full and testkit clean, nothing
 /// undecided, no record or warning, the volume Pappus's `theta x area x (2 - centroid x)`.
 fn assert_short_of_a_lone_bend(loops: &[Vec<Seg>], theta: f64, area: f64, cx: f64, what: &str) {
+    assert_short_of_a_bend(loops, &lone_arc(2.0, theta), (0.0, theta), area, cx, what);
+}
+
+/// As [`assert_short_of_a_lone_bend`] on `pieces`, whose arcs turn `theta` about axes `2`
+/// from the profile's origin and whose lines run `straight` in all: the volume `area x
+/// straight + theta x area x (2 - centroid x)`.
+fn assert_short_of_a_bend(
+    loops: &[Vec<Seg>],
+    pieces: &[Piece],
+    (straight, theta): (f64, f64),
+    area: f64,
+    cx: f64,
+    what: &str,
+) {
     let made = sweep(
         &region(loops),
         &plain(),
-        &path(&lone_arc(2.0, theta)),
+        &path(pieces),
         &PLAIN,
         &mut PlainCx::new().cx(&doc()),
     );
@@ -4389,7 +4403,7 @@ fn assert_short_of_a_lone_bend(loops: &[Vec<Seg>], theta: f64, area: f64, cx: f6
         m.faces.warnings
     );
     let mass = measure_to(&m.body, 1e-13).unwrap();
-    let truth = theta * area * (2.0 - cx);
+    let truth = area * straight + theta * area * (2.0 - cx);
     let off = (mass.volume - truth).abs();
     assert!(
         off <= mass.error.volume + 1e-13 * truth,
@@ -4443,5 +4457,34 @@ fn a_circle_the_zone_short_of_a_lone_bends_axis_sweeps_its_ring_torus() {
                 &what,
             );
         }
+    }
+}
+
+/// PF3373: the triangle 1.5 zones short of the axis of a quarter bend between two lines,
+/// and of one ending the path. Its apex's line sweeps, on the bend, a cone whose apex is
+/// within the check's least pole reach of its rim, written as the revolution of the line;
+/// that rim is the line edge the line pieces' walls share, which runs from the segment's
+/// end to its start, so the revolution's pcurve on it runs `v = t - 1`. Written `v = -t`
+/// it ran end for end and the finish refused `Defect(Finish(UseEndOffVertex))`; as a cone
+/// (main before) it refused `DogLeg`.
+#[test]
+fn a_revolved_cone_wall_on_a_bend_between_lines_reads_its_reversed_rims() {
+    let zone = doc().resolution().zone().mm();
+    let a = 2.0 - 1.5 * zone;
+    let tri = polygon(&[[a - 6.0, -3.0], [a, 0.0], [a - 6.0, 3.0]]);
+    let cases: [(&str, Vec<Piece>, f64); 2] = [
+        ("line, bend, line", bent(5.0, 2.0, 5.0), 10.0),
+        ("line, bend", bent(5.0, 2.0, 0.0), 5.0),
+    ];
+    for (what, pieces, straight) in cases {
+        let what = format!("triangle 1.5 zones short, {what}");
+        assert_short_of_a_bend(
+            std::slice::from_ref(&tri),
+            &pieces,
+            (straight, FRAC_PI_2),
+            18.0,
+            a - 4.0,
+            &what,
+        );
     }
 }

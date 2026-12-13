@@ -60,6 +60,7 @@ pub use changes::{
     Carry, Changes, Coincidence, EntityChanges, LineageError, Merge, Operand, Origin, Origins,
     Split, Touch, Tracked, carry,
 };
+pub use check::least_pole_reach;
 pub use cross_proof::{CrossProof, CrossWhy, OperandFace};
 pub use document::Document;
 pub use draft::{

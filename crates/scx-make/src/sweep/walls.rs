@@ -1700,16 +1700,22 @@ fn wall(
                         ((rb, hb), (ra, ha))
                     };
                     // The cone's apex stands `slant` from the near rim, the circle of radius
-                    // `sr` about the axis. Within the check's least pole reach of it (two
-                    // zones: a use's budget and its edge's, each at least the zone, `scx_brep`
-                    // check `pole_check`) that rim's pcurve would run along the pole's line,
-                    // which the check cannot tell from a dog-leg (PF3373: a triangle's apex a
-                    // zone to 1.8 zones short of a lone bend's axis, its rim 1.1 x that from
-                    // the apex). The same cone is then written as the revolution of the line
-                    // (`revolved_rim`), whose generator keeps off the axis: no pole, its
-                    // pcurves written out (`Build::general_wall`).
+                    // `sr` about the axis. Within the check's least pole reach of it
+                    // ([`scx_brep::least_pole_reach`]: a use's budget and its edge's) that
+                    // rim's pcurve would run along the pole's line, which the check cannot
+                    // tell from a dog-leg (PF3373: a triangle's apex a zone to 1.8 zones short
+                    // of a lone bend's axis, its rim 1.1 x that from the apex). The same cone
+                    // is then written as the revolution of the line (`revolved_rim`), whose
+                    // generator keeps off the axis: no pole, its pcurves written out
+                    // (`Build::general_wall`). The least reach is the check's only while the
+                    // rim and its uses carry no recorded accuracy above the zone, as a
+                    // sweep's exact rims do.
                     let slant = sr * fmath::hypot(1.0, (bh - sh) / (br - sr));
-                    if turning == Turning::No && sr > 0.0 && slant <= 2.0 * zone {
+                    let pole_reach = scx_brep::least_pole_reach(
+                        Resolution::new(Length::from_mm(zone))
+                            .ok_or(MakeError::Defect(Defect::Interval))?,
+                    );
+                    if turning == Turning::No && sr > 0.0 && slant <= pole_reach {
                         return revolved_rim(place, (seg, form), at, foot, axis);
                     }
                     let half_angle = fmath::atan((sr - br) / (s.sign() * (sh - bh)));
@@ -1742,8 +1748,9 @@ fn wall(
                     // its rims then a zone off it).
                     let snapped = matches!(turning, Turning::Snapped);
                     let toward = place.coords(u * -1.0);
-                    let holds =
-                        g.sweep >= TAU || within(fmath::atan2(toward.1, toward.0), g.a0, g.sweep);
+                    // inclusive: an arc ending exactly at that point holds it too
+                    let off = (fmath::atan2(toward.1, toward.0) - g.a0).rem_euclid(TAU);
+                    let holds = g.sweep >= TAU || off <= g.sweep;
                     let ring = (matches!(turning, Turning::InPlace(_))
                         || (matches!(turning, Turning::No) && holds))
                         && keeps_off_axis(
@@ -3976,6 +3983,23 @@ impl<'p, 'd> Build<'p, 'd> {
                             ),
                             *edge,
                         ),
+                        // a line's rim whose segment runs from the higher vertex id to the
+                        // lower is the edge `Assembly::line` made the other way (sense
+                        // reversed): its `t` runs against the segment over the same `[0, 1]`,
+                        // the segment's `s = 1 - t`, so `v = -s = t - 1` (PF3373: a cone wall
+                        // written as its line's revolution on a bend between line pieces)
+                        None if sense == Sense::Reversed && matches!(seg, Segment::Line { .. }) => {
+                            (
+                                Curve2::Line(
+                                    Line2::new(
+                                        Point2::new(u, -(along.min() + along.max())),
+                                        Vec2::new(0.0, 1.0),
+                                    )
+                                    .map_err(defect)?,
+                                ),
+                                along,
+                            )
+                        }
                         None => (
                             Curve2::Line(
                                 Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, -1.0))
