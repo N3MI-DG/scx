@@ -34,6 +34,9 @@ pub struct FootedFaces {
     pub corners: Vec<(SegmentRef, FaceId)>,
 }
 
+/// Roles only: nothing to say ([`scx_make::Record`]).
+impl scx_make::Record for FootedFaces {}
+
 /// Why no footed extrusion was made.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]

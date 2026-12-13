@@ -106823,6 +106823,77 @@ Cost (release, debug-assertions off, instructions:u on one core, cpu_core + cpu_
 Census: scx-taper's tests (all programs) pass; difftest `t_taper` (3 tests) and `t_rig` (every test, including `rig_corpus_progress`, the gate against `rig_count.txt`) pass: built to refused 0, clean to unclean 0.
 Retries: none. Slow-downs: none (a clone of the ridge's vertex list per wall top at a ridge). Sampled: none. Pin-shape: none (the pin merges collinear lines always; scx keeps them apart unless joined, PF3213). Solidcore bugs: none.
 
+## PF3350 design (12-06, made-warn-1): a warning channel for makers
+
+**Problem.** `scx_make::Made<R>` is `{ body, faces: R }`. A maker that leaves out geometry
+thinner than the resolution (the 12-12 sub-resolution ruling: gone, with a warning) has no
+place to say so but its own record: the sweep carries them on `SweepFaces::warnings` (PF3345,
+PF3346, PF3539, the interim). An app that holds results as `&dyn Outcome` cannot see them, and
+nothing else in `Outcome` says what an operation warned.
+
+**Shape built.**
+1. `Outcome::warnings(&self) -> Cow<'_, [Warning]>`, a **required** method (not a defaulted
+   empty one, see objection 1). Every result that holds a `Done`/`Report` lends its warnings
+   (`Done`, `Featured`, `Opened`, `Filled`, `Weld` and the 22 `done`-wrappers); a result made
+   from nothing with no report (`Swept`, `Loaded`, `Built`, the mesh rebuilds) gives the
+   body's own Sampled/Decided records read when asked (`marked`, as `Done::new` reads them,
+   PF3740).
+2. `scx_make::Record`, a trait on the record `R` with one defaulted method,
+   `fn warnings(&self) -> &[Warning] { &[] }`. `impl<R: Record> Outcome for Made<R>` gives
+   `marked(faces.warnings().to_vec(), &body)`: the record's warnings plus the body's Sampled
+   and Decided records, in entity then kind order, built when asked (one pass over edges and
+   vertices; nothing when not asked). `SweepFaces` and `PathSwept` override it; every other
+   record is a one-line `impl Record for XFaces {}`. No `Made { .. }` literal changes.
+3. `PathSwept` (scx-paths) gains `warnings`: `sweep_point_path`'s exact route dropped the
+   sweep's warnings; it now carries them on.
+
+**Alternatives rejected.** (a) A `warnings` field on `Made`: ~170 literals in 15 crates
+change, and every role-only maker writes `warnings: Vec::new()`. (b) Read every warning off
+the body: `Brep::removed` records how much was left out (area, bound) but not the entity, so
+`FeatureRemoved` could not name a face or vertex. (c) Inherent `impl Made<SweepFaces> { fn
+warnings }`: no specialization, so `Outcome::warnings` on `Made<SweepFaces>` would still answer
+empty through the trait, the silent loss this row exists to fix.
+
+**Adversarial read: the three strongest objections, answered.**
+1. *API surface: a defaulted `Outcome::warnings` lets every result answer "nothing" by
+   omission.* Agreed, and it is why the method is required on `Outcome`: 34 existing impls
+   answer it (mechanical, borrowing their report), and a new result type cannot compile
+   without saying where its warnings are. The default survives only on `Record`, whose
+   implementors are plain role structs; a record that holds warnings has a `warnings` field
+   beside the `impl`, visible at vet, and the one maker family that removes geometry today
+   (sweep: walls, bent, cornered, ends) overrides it. The trait bound (`R: Record`) is the
+   cost: a downstream record type needs one line to be an `Outcome`; the compiler names it.
+2. *docs/07 §11 (no serde, no `Display` on value types): does a warning channel pull in a
+   rendering or wire format?* No. `Warning` stays `{ entity, kind }`, `Debug` only, no serde;
+   the method hands the typed values out and the app says how to show them (SolidCraft names
+   the pick or face). `Cow` keeps the borrowed path free and adds no new type.
+3. *A caller that takes `made.body` (or `into_body`) and drops the rest loses the warnings.*
+   True for any channel that is not inside the body. What survives: the body's own
+   `Brep::removed` records (area and volume bound, carried by every later op that reads the
+   body, PF2821) and its Sampled/Decided records (read by any later `Done::new`). What is lost
+   is the entity naming. In-workspace droppers found: `scx_paths::sweep_point_path` (fixed
+   here, `PathSwept::warnings`); `scx_frames` member (sweeps then subtracts; its `Done` would
+   need the sweep's ids carried through the Boolean's changes: filed as a row, not built
+   here). `Made` is not `#[must_use]`-able per field, so the rule stays: a composite maker
+   that reads a sweep carries its warnings to its own result.
+
+## PF3350 as built (12-06, made-warn-1)
+
+As designed above. `Outcome::warnings` (required) on all 34 impls; `scx_make::Record`
+(defaulted, one-line impls for the 42 role-only records in scx-make (a `says_nothing!` list) and 5 elsewhere);
+`SweepFaces` and `PathSwept` override it. `Made`'s answer adds the body's Sampled/Decided
+records (`marked`), as `Done::new` does (PF3740). No pin function ported (scx API only); no
+ledger keys. Bodies unchanged: no maker's geometry path is touched (`PathSwept` only moves
+the sweep's warnings on).
+- tests added: scx-make `sweep::a_turned_vertex_s_removal_reaches_the_caller` (walls, PF3345),
+  `a_horn_snap_s_removal_reaches_the_caller` (PF3346), `a_fin_s_removal_by_sides_reaches_the_caller`
+  (`bent`), `a_cornered_sweep_s_removal_reaches_the_caller` (PF3539); scx-paths
+  `path_sweep::the_exact_sweep_s_removal_reaches_the_caller` (the dropper fixed). None removed.
+- retries: none (diff checked). slow-downs: none added; `Made::warnings` is one pass over the
+  body's edges and vertices only when asked (not measured: no op runs it).
+- sampled: none. solidcore bugs: none. pin-shape: none.
+- left: `scx_frames` member drops its sweep's warnings (needs ids through the Boolean); row
+  asked of the coordinator.
 ## PF3805 as built (12-06)
 
 - **The slits.** After PF3770/PF3771, 51 Boolean results in scx-boolean's algebra laws (19

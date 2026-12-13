@@ -111,6 +111,9 @@ pub struct FacetedFaces {
     pub faces: Vec<FaceSource>,
 }
 
+/// Roles only: nothing to say ([`scx_make::Record`]).
+impl scx_make::Record for FacetedFaces {}
+
 /// A face and the mesh triangles it stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FaceSource {

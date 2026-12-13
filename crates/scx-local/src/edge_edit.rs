@@ -100,6 +100,10 @@ impl Outcome for EdgeSplit {
         Cow::Borrowed(&self.done.changes)
     }
 
+    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+        Cow::Borrowed(&self.done.report.warnings)
+    }
+
     fn into_body(self) -> Brep {
         self.done.body
     }
@@ -220,6 +224,10 @@ impl Outcome for EdgeInFace {
 
     fn changes(&self) -> Cow<'_, Changes> {
         Cow::Borrowed(&self.done.changes)
+    }
+
+    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+        Cow::Borrowed(&self.done.report.warnings)
     }
 
     fn into_body(self) -> Brep {

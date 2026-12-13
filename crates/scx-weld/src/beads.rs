@@ -276,6 +276,13 @@ impl Outcome for Weld {
         }
     }
 
+    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+        match self {
+            Self::Alone { bead, .. } => Cow::Borrowed(&bead.done.report.warnings),
+            Self::Corners { done, .. } => Cow::Borrowed(&done.report.warnings),
+        }
+    }
+
     fn into_body(self) -> Brep {
         match self {
             Self::Alone { bead, .. } => bead.done.body,
