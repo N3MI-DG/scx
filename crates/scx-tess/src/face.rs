@@ -167,9 +167,24 @@ fn mesh_all(
                 face: face_index(face),
             }));
         }
-        meet(body, spec, ids, jobs, run, budget, stop)
+        let met = meet(body, spec, ids, jobs, run, budget, stop);
+        whole(run, met)
     };
     Ok(rounds(body, spec, Capture::default(), on, budget, meshed, met)?.mesh)
+}
+
+/// [`meet`]'s answer `met` for a strict run, which meshes every face or none: a face whose
+/// mend refused ([`mend`] took it out of the mesh, into [`Points::refused`]) refuses the run
+/// with its reason, as it would have in its own round. [`plan_run`] names such a face among the
+/// unmeshed instead. A budget or a stop from `meet` ends the run first.
+fn whole<T>(run: &mut Run<T>, met: Result<Vec<Again>, TessError>) -> Result<Vec<Again>, TessError> {
+    match met {
+        Err(e) if e.ends_run() => Err(e),
+        met => match core::mem::take(&mut run.points.refused).into_iter().next() {
+            Some(refused) => Err(refused.reason),
+            None => met,
+        },
+    }
 }
 
 /// The wireframe `on` with its polylines [`repair`]ed, `None` for nothing to mend.
@@ -2207,6 +2222,56 @@ mod tests {
                 Err(TessError::Defect(TessDefect::Crack { .. }))
             ));
         }
+    }
+
+    /// A face whose mend refused is out of the mesh ([`mend`], PF1587): the check of the faces
+    /// kept passes the mesh with its hole, so the strict run refuses with the mend's reason
+    /// ([`whole`], tess-review-1 F1); a budget or a stop from the check ends the run first, and
+    /// with no face refused the check's answer stands.
+    #[test]
+    fn a_face_whose_mend_refused_refuses_the_strict_run() {
+        /// `v` without the entries `keep` does not hold.
+        fn pick<X>(v: &mut Vec<X>, keep: &[bool]) {
+            let mut k = keep.iter();
+            v.retain(|_| *k.next().unwrap());
+        }
+
+        let doc = scx_brep::Document::default();
+        let body = block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
+        let mut mesh = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let ids: Vec<FaceId> = body.faces().map(Face::id).collect();
+        let gone = face_index(ids[0]);
+        // Out of the mesh as `mend` takes a face whose re-mesh refused.
+        let keep: Vec<bool> = mesh.face_of.iter().map(|f| *f != gone).collect();
+        pick(&mut mesh.triangles, &keep);
+        pick(&mut mesh.normals, &keep);
+        pick(&mut mesh.face_of, &keep);
+        mesh.chord_bound.retain(|c| c.0 != gone);
+        let reason = TessError::Defect(TessDefect::Refinement { face: gone });
+        let mut run = Run {
+            mesh,
+            params: Vec::new(),
+            points: Points::default(),
+            out: (),
+            wire_points: 0,
+            pinched: Vec::new(),
+        };
+        run.points.refused.push(RefusedFace { face: gone, reason });
+        // The faces kept meet: the hole alone would pass.
+        let kept_ids = kept(&ids, &run.points.refused);
+        assert_eq!(kept_ids.len(), ids.len() - 1);
+        assert!(meets(&body, &run.mesh, &kept_ids).is_ok());
+        assert_eq!(whole(&mut run, Ok(Vec::new())).err(), Some(reason));
+        // Taken: a second answer has nothing refused left.
+        assert!(whole(&mut run, Ok(Vec::new())).is_ok());
+        run.points.refused.push(RefusedFace { face: gone, reason });
+        assert_eq!(
+            whole(&mut run, Err(TessError::Cancelled)).err(),
+            Some(TessError::Cancelled)
+        );
     }
 
     /// A block's mesh passes the crack check; the same mesh with one triangle turned over

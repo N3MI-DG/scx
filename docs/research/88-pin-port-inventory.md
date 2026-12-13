@@ -101238,8 +101238,23 @@ run). Tests: `scx-tess face::tests::a_chord_of_another_face_on_an_edge_is_along_
 0.25 and coarse; each under Prove, Defer and Sample `display_plan` and `plan`, every face with
 triangles). Removed: none.
 
-retries: none new by the note's shapes; declared: a face meshed again (the existing doubled-chord
-mend) where a chord of it lies on an edge, decided by the mesh's counts, previously a Crack refusal.
+retries: none: refinement route (tess-review-1 ruling, no tag): the face meshed again where a chord
+of it lies on an edge is the existing doubled-chord mend's route, decided by an exact fact of the
+mesh, one point added at the chord's uv middle, nothing loosened.
 slow-downs: none measured on the unchanged path; the mend re-meshes one face where it fires
 (`// perf:` at the site). sampled: none. pin-shape: none. solidcore bugs:
 ball-strip-meshed-onto-box-corner.
+
+### PF3640 fix round (12-13, crack-tess-2): a face whose mend refused refuses the strict run
+
+tess-review-1 F1: `mend` takes a face whose re-mesh refuses out of the mesh into
+`Points::refused` (PF1587). `plan_run` names it unmeshed, but the strict path (`mesh_all`, behind
+`tessellate`/`tessellate_faces`) never read it: `meets` checks the kept faces, so the hole passed
+and `tessellate` returned Ok without the face. `mesh_all`'s check now goes through `whole`:
+after `meet`, the first refused face's reason is the run's error (a budget or a stop from `meet`
+first). Test: `face::tests::a_face_whose_mend_refused_refuses_the_strict_run` (a block mesh with a
+face taken out as `mend` takes it: `meets` passes the hole, `whole` refuses with the reason). No
+strict-path mend failure was found among the review probe's 1603 meshes, so the test puts the
+mend's refused face in place rather than forcing one through `mesh_face`.
+retries: none. slow-downs: none (one empty-list check per round). sampled: none. pin-shape: none.
+solidcore bugs: none.
