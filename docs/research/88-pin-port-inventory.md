@@ -100027,3 +100027,15 @@ the orient pass and the sense map are gone, one pass over the edges takes their 
 retries: none (the pin's 165-degree re-collection is not ported: such sets are left as they are). slow-downs:
 the orientation pass, under 1% of the stitch on the open box. sampled: none. pin-shape: none (a parity labelling over the draft's adjacency, one turn call).
 solidcore bugs: none.
+
+Fix round (12-06, stitch-orient-2, after stitch-review-1): the NURBS arm of `Draft::transform`'s `mapped` rebuilt
+a pcurve with `NurbsCurve::new(points, weights)`, which recomputes the homogeneous points; for a rational curve
+made by `insert_knot`, `split` or `elevate` the stored `w P` are not `P * w` to the bit, so the image was off by up
+to ~2e-15 while the use kept its Certified record as carried exactly. New `scx_nurbs::NurbsCurve::reflected`
+(reverse.rs) negates chosen coordinates of both the points and the stored homogeneous points (`from_valid_parts`,
+infallible); `mapped` uses it, so the carry is exact. Tests: `reverse::tests::
+reflected_negates_a_rational_curve_bit_for_bit` (rational curves knot-inserted once and twice, split both sides,
+elevated; every stored part and 101 values per curve equal the negation, zero's sign aside) and the transform test
+now carries an elevated, knot-inserted rational line pcurve, checked part by part and by value (it fails with the
+old arm). retries: none. slow-downs: none measured (one copy pass as before, without the multiply). sampled: none.
+pin-shape: none. solidcore bugs: none.

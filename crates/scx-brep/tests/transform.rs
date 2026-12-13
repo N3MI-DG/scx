@@ -556,8 +556,9 @@ fn a_kept_certificate_covers_the_maps_rounding_far_from_the_origin() {
 
 /// Row PF1662 (b): a reversed sheet keeps a use's certificate only where its pcurve was carried
 /// exactly. A quad sheet, every use certified, one use's line pcurve given as the same line on
-/// the plane's chart and another's as the same line in NURBS form: the reversal maps the lines
-/// by its uv map and the NURBS line by its control points (row PF3566), but makes the chart's
+/// the plane's chart and another's as the same line in rational NURBS form (elevated, a knot
+/// inserted): the reversal maps the lines by its uv map and the NURBS line by its control and
+/// homogeneous points, bit for bit (row PF3566), but makes the chart's
 /// one again (`pcurve_of` on the reversed plane), so its certificate, which read the old
 /// pcurve, is kept as `Unproven` with its bound; every other use stays certified.
 #[test]
@@ -574,7 +575,7 @@ fn a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven() {
         })
         .collect();
     let mut d = b.edit();
-    let (on_chart, as_nurbs) = {
+    let (on_chart, as_nurbs, line) = {
         let f = d.face_mut(face).unwrap();
         let mut uses = f.loops.iter_mut().flat_map(|l| &mut l.uses);
         let u = uses.next().unwrap();
@@ -600,13 +601,33 @@ fn a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven() {
         let (t0, t1) = (interval.min(), interval.max());
         let (p0, p1) = (curve.point(t0), curve.point(t1));
         let knots = KnotVector::new(1, vec![t0, t0, t1, t1]).unwrap();
-        let line = NurbsCurve::new(knots, vec![[p0.x, p0.y], [p1.x, p1.y]], None).unwrap();
+        // Rational with an even weight (the same parameter as the line), elevated and with a
+        // knot inserted, so its stored homogeneous points are what those edits computed, not
+        // its points times its weights to the bit: the image must carry them as stored.
+        let line = NurbsCurve::new(
+            knots,
+            vec![[p0.x, p0.y], [p1.x, p1.y]],
+            Some(vec![0.7, 0.7]),
+        )
+        .unwrap()
+        .elevate(1)
+        .unwrap()
+        .insert_knot(t0 + 0.41 * (t1 - t0), 1)
+        .unwrap();
         u.geom = UseGeom::Pcurve {
-            curve: Curve2::Nurbs(Arc::new(line)),
+            curve: Curve2::Nurbs(Arc::new(line.clone())),
             interval: *interval,
         };
-        (on_chart, u.edge)
+        (on_chart, u.edge, line)
     };
+    let off = line
+        .points()
+        .iter()
+        .zip(line.weights().unwrap())
+        .zip(line.weighted_points().unwrap())
+        .filter(|&((p, &w), h)| p.map(|x| x * w) != *h)
+        .count();
+    assert!(off > 0, "the test needs stored w P that differ from P * w");
     let b = d.finish(&doc()).unwrap().0;
     let mut d = b.edit();
     d.reverse_sheet(&doc()).unwrap();
@@ -618,13 +639,14 @@ fn a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven() {
             assert_eq!(rec.acc.length().mm(), bound);
             let is_picked = f.id() == face && u.edge().id() == on_chart;
             if f.id() == face && u.edge().id() == as_nurbs {
-                assert!(matches!(
-                    u.geom(),
-                    UseGeom::Pcurve {
-                        curve: Curve2::Nurbs(_),
-                        ..
-                    }
-                ));
+                let UseGeom::Pcurve {
+                    curve: Curve2::Nurbs(n),
+                    ..
+                } = u.geom()
+                else {
+                    panic!("the NURBS pcurve was not carried: {:?}", u.geom());
+                };
+                assert_carried_exactly(&line, n);
                 nurbs += 1;
             }
             match rec.basis {
@@ -639,6 +661,27 @@ fn a_reversed_sheet_keeps_a_remade_uses_certificate_only_as_unproven() {
     }
     assert_eq!((remade, nurbs), (1, 1));
     assert!(kept > 1);
+}
+
+/// `image` is `curve` with each coordinate kept or negated, the V coordinate negated (a plane
+/// turned over), exactly: knots, weights, stored homogeneous points, points and values.
+fn assert_carried_exactly(curve: &NurbsCurve<2>, image: &NurbsCurve<2>) {
+    let sign = [1.0, -1.0];
+    let flip = |x: &[f64; 2]| [sign[0] * x[0], sign[1] * x[1]];
+    assert_eq!(image.knot_vector(), curve.knot_vector());
+    assert_eq!(image.weights(), curve.weights());
+    let wp: Vec<_> = curve.weighted_points().unwrap().iter().map(flip).collect();
+    assert_eq!(image.weighted_points().unwrap(), wp.as_slice());
+    let pts: Vec<_> = curve.points().iter().map(flip).collect();
+    assert_eq!(image.points(), pts.as_slice());
+    let d = curve.domain();
+    for i in 0..=100 {
+        let t = d.min() + (d.max() - d.min()) * f64::from(i) / 100.0;
+        let p = curve.point(t, scx_nurbs::Approach::Above).unwrap();
+        let q = image.point(t, scx_nurbs::Approach::Above).unwrap();
+        // Equal as numbers: bit for bit but for the sign of a zero.
+        assert_eq!(q, flip(&p), "at {t}");
+    }
 }
 
 /// A body mapped there and back keeps no more than the first trip gave it: a use's record is

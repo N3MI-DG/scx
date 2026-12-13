@@ -862,13 +862,10 @@ fn mapped(curve: &Curve2, uv: &UvMap, domain: &UvDomain) -> Option<Curve2> {
             .map(Curve2::AngleWave)
         }
         // A coordinate kept or negated (a face turned over, `Draft::turn_over`): the control
-        // points' images are exact, so the curve's is (row `PF3566`).
+        // points and a rational curve's stored homogeneous points are negated as they are, so
+        // the image is exact, bit for bit (row `PF3566`; `NurbsCurve::reflected`).
         Curve2::Nurbs(n) if [p, s].iter().all(|x| x.abs() == 1.0) && [cu, cv] == [0.0; 2] => {
-            let points = n.points().iter().map(|&[x, y]| [p * x, s * y]).collect();
-            let weights = n.weights().map(<[f64]>::to_vec);
-            scx_nurbs::NurbsCurve::new(n.knot_vector().clone(), points, weights)
-                .ok()
-                .map(|n| Curve2::Nurbs(Arc::new(n)))
+            Some(Curve2::Nurbs(Arc::new(n.reflected([p < 0.0, s < 0.0]))))
         }
         _ => None,
     }
