@@ -103861,3 +103861,44 @@ pin-shape: none. solidcore bugs: none new.
   face feet on each face per plane pair's line with lying-hole crossings outside unions, and per
   union piece dropped across one; one set lookup per noted pair at the build. solidcore bugs:
   none new. pin-shape: none.
+## PF3144 as built (12-06)
+
+**Cause.** SolidCraft's union of two almost-overlapping bosses (gate-753 record 8: two r 0.18
+cylinders 1e-5 into each other on a r 1.5 base, 7 faces) keeps the overlap as one straight
+edge that is both bosses' seam: four uses, the two walls back to back across it. The tess
+fold check (`face::folded`) paired every leaning triangle with every other face's triangle on
+the side. Across such an edge a wall's triangle meets two of the other wall's: the one beside
+it about the edge, which runs the side the other way, and the one across the line from it,
+which runs it the same way and whose normal is opposite by the bars' shape. That second pair
+was taken for a fold, so every cut round halved the line's segments (34 points to 31559 over
+the 16 rounds) and the last refused `Folded { face 9 }`, about 40 s.
+
+**Fix.** `Beside` records which way its triangle runs the side in the mesh (`up`, turned for a
+flipped face). Where a side has more than two triangles (counted once, lazily, the first time
+a pair runs a side the same way), a pair running it the same way is not compared: they are
+not neighbours about the edge. Two-triangle sides are compared as before, both ways (a sheet
+whose faces run an edge the same way is unchanged). No tolerance or constant added.
+
+**Result.** The record meshes at every chord tried (0.0735 to 1e-4, Prove and Defer, plan and
+`tessellate`); the oracle's only findings are the line's four-use edge and its two ends,
+which are the body's own topology; volumes are within the chord bound of 28.347620956.
+
+**Cost** (instructions:u, op = run less load-only, test profile, one P-core, best of 3; main
+box): record 8 at chord 0.0735 Prove: main 1152.84e9 (refuses `Folded`), branch 0.61e6
+(66 triangles). Pin, same body through STEP (it reads it: 7 faces, 9 edges), `plan` at
+`MeshTolerance::chord(0.0735)`, release: 9.79e6 (162 triangles; it does not check folds).
+A body without crowded sides is unchanged: lofted tube display plan at 0.01, 3.207e9 -> 3.214e9
+(+0.2%); at 0.002, 14.502e9 -> 14.497e9 (-0.03%), both within noise.
+
+**Tests.** `mend::walls_back_to_back_across_a_line_with_four_uses_mesh`: two r 1 bars 8e-6
+into each other (exactly tangent bars are refused by the draft's radial order), the line their
+shared seam; chords 0.4, 0.1, 0.01, 0.001 mesh and plan (plan triangles = mesh triangles), only
+the line's four uses reported by the oracle, the triangles beside each other about the line
+stand back to back (no corner behind the other's plane), volume within the chord of 2 pi. On
+main it refuses `Folded { face 3 }` at chord 0.4 after 214 s. The unit test
+`face::tests::a_fold_across_an_edge_is_found_against_the_other_face_alone` gains the new field.
+No test removed; no pin test (the pin does not check folds).
+
+retries: none. slow-downs: none (the side count runs only where a pair runs a side the same
+way). sampled: none. pin-shape: none. solidcore bugs: none (the pin meshes the body without a
+fold check; scx's mesh holds no fold).
