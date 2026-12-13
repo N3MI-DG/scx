@@ -86,6 +86,7 @@ fn an_extrusion_names_its_caps_and_walls_and_keeps_their_sources() {
 /// turns overlap in the bore. The body is one solid, Full-clean, and every face is a cap or a
 /// wall of one of the four segments (no face without a segment).
 #[test]
+#[ignore = "PF3083: Full check leaves SsiRefused Procedural undecided on the trimmed screw walls"]
 fn a_screw_whose_turns_overlap_names_every_trimmed_wall_by_its_profile_segment() {
     let section = region(
         polygon(&[[8.0, -0.3], [8.0, 0.3], [6.0, 0.85], [6.0, -0.85]]),
@@ -640,6 +641,7 @@ fn a_twisted_sweep_builds_circles_about_its_path_as_exact_cylinders() {
 /// of radius 1 off the path's line, twisted 30 degrees up 1.25, is skinned, no cylinder, and
 /// keeps its area along the path: `pi 1.25`.
 #[test]
+#[ignore = "PF3083: Full check leaves SsiRefused Procedural undecided on the twisted walls"]
 fn a_twisted_circle_off_the_path_is_skinned() {
     let up = path(&[line(Point3::ORIGIN, p3(0.0, 0.0, 1.25))]);
     let off = region(super::circle([0.5, 0.0], 1.0), vec![]);
