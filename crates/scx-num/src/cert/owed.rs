@@ -133,4 +133,5 @@ owed_kinds! {
     TurnNet = 201, "turn_net", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
     MitreTrace = 205, "mitre_trace", "solidcore::blend::fillet_intersector::FilletIntersector::test_span_accuracy", decision;
     CurveSurfaceSeeds = 200, "curve_surface_seeds", "solidcore::surface::surface::p8::Surface::global_curve_intersect", decision;
+    SampledEdgeChord = 202, "sampled_edge_chord", "solidcore_tess::mesher::edges::bisect_at", pending;
 }

@@ -132,6 +132,7 @@ pub fn display_mesh(
         &[],
         Capture::default(),
         Quality::Sampled,
+        Quality::Proved,
         budget,
         stop,
     )?;
