@@ -12,7 +12,7 @@ use scx_num::cert::Proofs;
 use super::face_face::{X, Z, cyl};
 use super::whole::{area, checked, face_from, near, volume};
 use super::{cuboid, run};
-use crate::classify::{Class, check_seed, classify};
+use crate::classify::{Class, check_seed, classify, in_operand};
 use crate::faceface::face_face;
 use crate::geom::{Operands, Side};
 use crate::imprint::imprint;
@@ -60,6 +60,51 @@ fn a_wrong_seed_is_a_seeds_defect() {
     for p in unchecked {
         assert_eq!(m.draft.face(p).unwrap().uses().count(), 1, "{p:?}");
     }
+}
+
+/// PF3597: a defect at a piece names the operand's face it was cut from, as the caller numbers
+/// it, not the draft's piece (SolidCraft read "operand 1: f286" of a tool of 3 faces). Every
+/// piece of the plate less a cylinder through it, named in a Seeds and a Classify defect.
+#[test]
+fn a_defect_at_a_piece_names_the_operands_face() {
+    let doc = Document::default();
+    let a = cuboid([-2.0, -2.0, 0.0], [2.0, 2.0, 1.0], doc);
+    let b = cyl([0.0, 0.0, -1.0], Z, X, 1.0, 3.0, doc);
+    let ops = Operands { a: &a, b: &b };
+    let mut budget = Budget::unlimited();
+    let stop = Stop::new();
+    let mut i = run(&a, &b).unwrap();
+    let f = face_face(ops, &mut i, &mut budget, &stop).unwrap();
+    let m = imprint(ops, &i, &f, doc, Proofs::Prove, &mut budget, &stop).unwrap();
+    let mut past = 0;
+    for (&(side, of), pieces) in &m.pieces {
+        let body = if side == Side::A { &a } else { &b };
+        assert!(body.face(of).is_some(), "{of:?}");
+        for &p in pieces {
+            past += usize::from(body.face(p).is_none());
+            let draft = Side::B.other().operand();
+            let seeds = BooleanError::Defect(BooleanDefect::Seeds {
+                operand: draft,
+                face: p,
+            });
+            let named = BooleanError::Defect(BooleanDefect::Seeds {
+                operand: side.operand(),
+                face: of,
+            });
+            assert_eq!(in_operand(seeds, &m), named, "{p:?}");
+            let classify = BooleanError::Defect(BooleanDefect::Classify {
+                operand: draft,
+                face: p,
+            });
+            let named = BooleanError::Defect(BooleanDefect::Classify {
+                operand: side.operand(),
+                face: of,
+            });
+            assert_eq!(in_operand(classify, &m), named, "{p:?}");
+        }
+    }
+    // The draft numbers pieces past the operands' own faces: the case the caller misread.
+    assert!(past > 0);
 }
 
 /// An L: [0, 2] x [0, 1] x [0, 1] with [0, 1] x [0, 1] x [1, 2] on it, made two ways. As
