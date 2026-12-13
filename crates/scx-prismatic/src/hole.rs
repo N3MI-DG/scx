@@ -948,28 +948,38 @@ fn enclosing(
         let Some(region) = met.region(lump) else {
             continue;
         };
-        'faces: for shell in region.shells() {
+        // The face ranges along the axis, read once: the rise below is read only for a lump that
+        // reaches the datum plane (some face with its top at or past it, within two zones), as
+        // the material the datum would sit in does. A lump wholly short of the plane that
+        // shares a surface and side with a face the datum sits on is that face's other side
+        // across a wider hole (the opposite wall of a bore), not its rise (PF3234 review).
+        let mut faces = Vec::new();
+        for shell in region.shells() {
             for (face, _) in shell.faces() {
-                if rises_from(met, face, body, &on, cx)? {
-                    found.insert(lump);
-                    break 'faces;
-                }
                 let r = face_range_along(face, n).map_err(query)? - Ivl::from(base);
-                if r.lo < -zone || r.hi > zone {
-                    continue;
-                }
-                // A tube or a boss standing on the plane that stops short of the first wall
-                // is not the material the datum would sit in: material ahead of the datum
-                // decides nothing about it (PF3220 review 2: E2b, E3).
-                if !reaches_wall(face, at, radius, zone) {
-                    continue;
-                }
-                let held = point_within_face_outline(met, face.id(), o, tol, &mut budget, cx.stop)
-                    .map_err(query)?;
-                if held.is_some() {
-                    found.insert(lump);
-                    break 'faces;
-                }
+                faces.push((face, r));
+            }
+        }
+        let reaches = faces.iter().any(|(_, r)| r.hi >= -2.0 * zone);
+        for (face, r) in faces {
+            if reaches && rises_from(met, face, body, &on, cx)? {
+                found.insert(lump);
+                break;
+            }
+            if r.lo < -zone || r.hi > zone {
+                continue;
+            }
+            // A tube or a boss standing on the plane that stops short of the first wall
+            // is not the material the datum would sit in: material ahead of the datum
+            // decides nothing about it (PF3220 review 2: E2b, E3).
+            if !reaches_wall(face, at, radius, zone) {
+                continue;
+            }
+            let held = point_within_face_outline(met, face.id(), o, tol, &mut budget, cx.stop)
+                .map_err(query)?;
+            if held.is_some() {
+                found.insert(lump);
+                break;
             }
         }
     }

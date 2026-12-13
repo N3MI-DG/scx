@@ -105737,3 +105737,15 @@ the origin, and per met face a surface compare against each such face (`// perf:
 
 Check lines: sampled: none. retries: none. slow-downs: +0.18% / +0.31% on the enclosing-path
 tests (above), none elsewhere. pin-shape: none (no pin hole). solidcore bugs: none.
+
+**Fix round (hole-review-1, 12-13).** A Ø3 pilot through a tube's Ø8 bore wall at (4, 0, 20),
+then a Ø6 hole 4 deep on its axis (seam at +y), drilled the opposite wall too (removed 488.62,
+hole first 171.089): the opposite wall is the same cylinder surface with its material on the
+same side, so `rises_from` took it as the entry face's rise. The rise is now read only for a
+lump that reaches the datum plane (some face whose range along the axis, from the plane, has
+its top at or past -2 zone); the opposite wall lies wholly short of it. The ranges are read
+once per lump and reused by the plane test. Test `a_pilot_on_a_bore_wall_does_not_make_the_opposite_wall_its_rise`
+(seams +y and -y, both orders, 171.089 each, the opposite wall solid; fails on the old code).
+Not in scope: seam at +x or a crease (PF3800), the slot strip (PF3801). Cost (instructions:u,
+test profile, best of 3, one core): the enclosing-path tests within noise of the first round
+(counterbore on a slope 169.4M / 173.8M, bore tests +0% to +3%, base noise itself up to 7%).

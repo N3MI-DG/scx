@@ -332,6 +332,43 @@ fn a_bore_wall_across_a_bore_as_wide_as_the_hole_is_left() {
     }
 }
 
+/// PF3234 review: a Ø3 pilot drilled through the bore wall at (4, 0, 20), then a Ø6 hole 4
+/// deep on its axis, takes what the other order takes (`rises_from` once read the opposite wall
+/// of the bore, the same cylinder surface with its material on the same side, as the entry
+/// face's rise and drilled it through). Both orders, the seam turned to +y and to -y.
+#[test]
+fn a_pilot_on_a_bore_wall_does_not_make_the_opposite_wall_its_rise() {
+    for seam in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
+        let body = tube(seam);
+        let at = frame([4.0, 0.0, 20.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let pilot = Hole {
+            at,
+            shape: Shape::Simple { diameter: 3.0 },
+            depth: Depth::Through,
+        };
+        let h = Hole {
+            at,
+            shape: Shape::Simple { diameter: 6.0 },
+            depth: Depth::Blind(4.0),
+        };
+        // Hole first, the pilot then drilling through both walls, is the reference (171.089).
+        let first = drilled(&drilled(&body, &h), &pilot);
+        let removed = vol(&body) - vol(&first);
+        for (tag, b) in [
+            ("pilot first", drilled(&drilled(&body, &pilot), &h)),
+            ("hole first", first),
+        ] {
+            sound(tag, &b);
+            near(vol(&body) - vol(&b), removed, tag);
+            assert!(
+                solid_at(&b, [-5.0, 0.0, 20.0]),
+                "{tag}: the opposite wall stays"
+            );
+            assert!(!solid_at(&b, [6.0, 0.0, 20.0]), "{tag}: the hole is cut");
+        }
+    }
+}
+
 /// A Ø3 hole through the 40 x 30 x 20 slab at (20, 15): a pilot already drilled on the axis
 /// of the holes below.
 fn piloted(body: &Brep, top: f64) -> Brep {
