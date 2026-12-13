@@ -36884,14 +36884,6 @@ Area ops-misc1 took over the curve_class rows left open by area classify.
 - Tests: `torus_corner::a_torus_round_and_the_upright_round_turn_with_their_side_rails_apart` added (8 builds against the pin's volumes). The ignored `the_corner_and_the_turn_beside_the_torus_build` is renamed `one_round_at_a_tenth_builds` and now lists only the single round at 0.1: the turn is the new test, and the three-edge corner is `torus_ball_corner`'s (fcorner7). Removed: none.
 - Ledger: no state change. The pin keys (`calc_fillet_int_side_face_with_*`, `adjust_concave_corner_topology_with`) are not this area's and already read replaced / not-needed.
 - sampled: the cut, `turn.rs` `net_side_turn` (Owed::SideFaceTurn); the mitre where the intersector declines (Owed::RibTangentEnd / RibTrace, `net_mitre`'s march). The box ∩ torus turn's mitre is traced (certified).
-- **Cost** (instructions:u, release, one core, best of 3, op = run minus load-only run;
-  pin: its release probe, one call per process). F21: branch 511G (builds), main 15.5G
-  (refuses), pin 5.70G: 90x the pin. Most of it is the proved meeting of the net's rail on
-  F20's chamfer face a few mrad from tangent (`// perf:` at `stepped_mitre`), a slow-down
-  filed as its own row; it does not hold the row (F21 was refused). The 64-piece cap's
-  replacement adds no work there (one close of 58 pieces). Box corner fillet (30x20x10,
-  three edges at a corner, r 2): whole run 45.99M branch vs 45.90M main (+0.2%, within the
-  reps' spread 45.9-49.2M), pin op 7.06M (scx 6x the pin, unchanged from main).
 - retries: none new. `net_side_turn` calls `net_mitre`'s existing `traced_or_marched` (the intersector, then the march on `Trace` refusal), a fallback already on main; and `Accuracy::new(gap).unwrap_or(ZERO)` for the cut's record, as `side_turn` writes it.
 - solidcore bugs: none.
 ## sweep-surf1 port slice 3 as built (12-05)
@@ -107699,6 +107691,14 @@ union of the two rounds' removals), not the pin's one-section Join and not a piv
 - **Census** (fillets, pin_tests, bt blessed, compared by row): built->refused 0,
   clean->unclean 0; only the known stale rows pt-c74a6bf134757d2c / pt-df526fda97704212
   (PF3812) move, as on main.
+- **Cost** (instructions:u, release, one core, best of 3, op = run minus load-only run;
+  pin: its release probe, one call per process). F21: branch 511G (builds), main 15.5G
+  (refuses), pin 5.70G: 90x the pin. Most of it is the proved meeting of the net's rail on
+  F20's chamfer face a few mrad from tangent (`// perf:` at `stepped_mitre`), a slow-down
+  filed as row PF3833; it does not hold this row (main refused F21). The 16-piece cap's
+  replacement adds no work there (one close of 58 pieces). Box corner fillet (30x20x10,
+  three edges at a corner, r 2): whole run 45.99M branch vs 45.90M main (+0.2%, within the
+  reps' spread 45.9-49.2M), pin op 7.06M (scx 6x the pin, unchanged from main).
 - **Tests.** `hell_rim_chamfer::f21_rounds_the_chamfers_inner_rim_with_creases` (was the
   ignored `..._as_the_pin`): faces, volume, both creases on both rounds, Full with exactly
   the three undecided pairs. Removed on purpose:

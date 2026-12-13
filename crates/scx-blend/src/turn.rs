@@ -496,8 +496,9 @@ fn beyond_held(d: &Extent2d, k: f64, held: [bool; 2]) -> Option<Extent2d> {
     ))
 }
 
-/// Per `u` end of face `f`'s net (`[min, max]`), whether its run ran out there at a stall the
-/// plan settled at a turn of two rounds (row `PF3781`, [`crate::trace::Run::stall`]).
+/// Per `u` end of face `f`'s net (`[min, max]`), whether its run ran out there at a stall
+/// ([`crate::trace::Run::stall`]): any stalled end, whether the plan settled it at a turn of
+/// two rounds (row `PF3781`), through a roll-on (row `PF1602`) or to an End (`Rims::to_ends`).
 fn held_ends(plan: &Plan, f: &BlendFace) -> [bool; 2] {
     let Some(run) = run_of(plan, f.edge) else {
         return [false; 2];

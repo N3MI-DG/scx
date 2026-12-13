@@ -2647,7 +2647,7 @@ fn plan_body(
                             .as_ref()
                             .is_some_and(|on| on.iter().any(|l| l.end() == end && l.smooth()));
                         let turn_end = match ev.get(end) {
-                            Some(&v) => turn_of_two(body, v, run.edge(), &order)?,
+                            Some(&v) => turn_of_two(body, v, run.edge(), &order, &links)?,
                             None => false,
                         };
                         if let Some(stalled) = run.stall(end)
@@ -3391,8 +3391,19 @@ pub(crate) fn open_at(body: &Brep, v: VertexId) -> bool {
 }
 
 /// Whether `v` is a turn of two asked rounds (row `PF3781`): a vertex of three edges, `e`
-/// and one other of `asked` among them.
-fn turn_of_two(body: &Brep, v: VertexId, e: EdgeId, asked: &[EdgeId]) -> Result<bool, PlanError> {
+/// and one other of `asked` among them, not a link of one chain (a vertex in `links`, where
+/// the two asked edges run on into each other: a stall toward the join there with no roll-on
+/// refuses by name, row `PF1602`).
+fn turn_of_two(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    asked: &[EdgeId],
+    links: &BTreeMap<VertexId, [EdgeId; 2]>,
+) -> Result<bool, PlanError> {
+    if links.contains_key(&v) {
+        return Ok(false);
+    }
     let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
     let at: Vec<EdgeId> = vertex.edges().map(scx_brep::Edge::id).collect();
     let others = at.iter().filter(|&&x| x != e && asked.contains(&x)).count();
@@ -5373,8 +5384,36 @@ fn one_side(body: &Brep, edges: [EdgeId; 2], sizes: [&Size; 2]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{HIGHEST_ORDER, height_series};
-    use scx_num::vector3d::Vec3;
+    use super::{BTreeMap, EdgeId, HIGHEST_ORDER, height_series, turn_of_two};
+    use scx_brep::Document;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_testkit::bodies::made;
+
+    /// A block's corner is a turn of two asked rounds (row `PF3781`) unless it is a link of
+    /// one chain, where the two run on into each other: a stall toward the join there is not
+    /// settled as a turn's run-out, so it refuses by name (row `PF1602`).
+    #[test]
+    fn a_link_of_one_chain_is_not_a_turn_of_two() {
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let body = made::block(&frame, [Length::from_mm(10.0); 3], &Document::default())
+            .unwrap()
+            .body;
+        let v = body.vertices().next().unwrap();
+        let at: Vec<EdgeId> = v.edges().map(scx_brep::Edge::id).collect();
+        assert_eq!(at.len(), 3);
+        let asked = [at[0], at[1]];
+        let mut links = BTreeMap::new();
+        assert!(turn_of_two(&body, v.id(), at[0], &asked, &links).unwrap());
+        links.insert(v.id(), [at[0], at[1]]);
+        assert!(!turn_of_two(&body, v.id(), at[0], &asked, &links).unwrap());
+    }
 
     /// A circle of radius `r` through the origin, tangent to x there, centre at (0, r): its
     /// height over x is `r - sqrt(r^2 - x^2) = x^2/(2r) + x^4/(8r^3) + x^6/(16 r^5)`, read
