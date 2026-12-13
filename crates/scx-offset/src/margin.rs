@@ -441,6 +441,31 @@ pub(crate) fn extension_margins(
     })
 }
 
+/// The sides of `face`'s box its use of `edge` lies on, read at the margins' stations
+/// ([`EDGE_SAMPLES`]): all four for one that leaves the sides, none where the face has no
+/// such use or no box.
+pub(crate) fn use_sides(face: Face<'_>, edge: scx_brep::EdgeId) -> [bool; 4] {
+    let Some(fb) = face.uv_box() else {
+        return [false; 4];
+    };
+    let mut on = OnSides::NONE;
+    for lp in face.loops() {
+        for u in lp.uses().filter(|u| u.edge().id() == edge) {
+            let (EdgeShape::Curve { interval, .. }, UseGeom::Pcurve { curve, .. }) =
+                (u.edge().shape(), u.geom())
+            else {
+                continue;
+            };
+            let (lo, hi) = (interval.min(), interval.max());
+            let uvs: Vec<Point2> = (0..=EDGE_SAMPLES)
+                .map(|i| curve.point(lo + (hi - lo) * f64::from(i) / f64::from(EDGE_SAMPLES)))
+                .collect();
+            on = on.or(OnSides::of(fb, &uvs));
+        }
+    }
+    on.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

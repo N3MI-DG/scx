@@ -16,13 +16,14 @@ use scx_make::{Span, Turn};
 use scx_num::frame::Frame;
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_offset::Thicken;
+use scx_offset::{OffsetError, OffsetUnsupported, SheetWhy, Thicken};
 use scx_planar::{Polycurve, Region, Segment, Sense};
 
 use super::{
-    all_faces, area, at, block, centroid, common, copy_faces, counts, cylinder, frame, mm, near,
-    offset_copy_ids, p2, patch_in, plane_normal, polygon, reach_box, rel, solid_shells, sound,
-    span_of, sphere, split_by_plane, thick, torus, trim_by_plane, turned, turned_ids, vol, with_cx,
+    all_faces, area, at, block, centroid, common, copy_faces, counts, cylinder, face_at, frame, mm,
+    near, offset_copy_ids, p2, patch_in, plane_normal, polygon, reach_box, rel, solid_shells,
+    sound, span_of, sphere, split_by_plane, thick, torus, trim_by_plane, turned, turned_ids, vol,
+    with_cx,
 };
 
 fn out(t: f64) -> Thicken {
@@ -218,9 +219,10 @@ fn a_sheet_turned_in_part_keeps_each_faces_side() {
 }
 
 /// [`a_sheet_turned_in_part_keeps_each_faces_side`]'s refusal: the L with only its first wall
-/// turned faces two ways, and a thicken grows a sheet one way, so it refuses either way.
+/// turned faces two ways, and a thicken grows a sheet one way, so it refuses either way,
+/// naming the two walls (the pin: "thickening a sheet whose faces face different ways (faces 0
+/// and 1)"; row `PF3086`). Before the turn, and with both turned, it builds (the test above).
 #[test]
-#[ignore = "PF3086: scx thickens it, following one face's side (1920 out, 2080 in)"]
 fn a_sheet_turned_in_part_is_not_thickened() {
     let l = vec![
         Segment::line(p2(0.0, 0.0), p2(30.0, 0.0)),
@@ -228,10 +230,32 @@ fn a_sheet_turned_in_part_is_not_thickened() {
     ];
     let s = extrude_sheet(&at([0.0; 3]), l, 20.0);
     let m = turned(&s, &[[10.0, 0.0, 10.0]]);
-    for side in [out(2.0), inward(2.0)] {
-        let r = thick(&m, side);
-        assert!(r.is_err(), "faces facing apart: {:?}", r.map(|b| vol(&b)));
+    let a = face_at(&m, [10.0, 0.0, 10.0]);
+    let b = face_at(&m, [30.0, 10.0, 10.0]);
+    let want = SheetWhy::FacingApart {
+        faces: [a.min(b), a.max(b)],
+    };
+    for side in [out(2.0), inward(2.0), both(2.0)] {
+        match thick(&m, side) {
+            Err(OffsetError::Unsupported(OffsetUnsupported::Sheet(why))) => {
+                assert_eq!(why, want, "{side:?}");
+            }
+            r => panic!("faces facing apart, {side:?}: {:?}", r.map(|b| vol(&b))),
+        }
     }
+    // unturned, the L thickens one way: into the corner or round it (the test above)
+    let (n0, n1) = (
+        plane_normal(&s, [10.0, 0.0, 10.0]),
+        plane_normal(&s, [30.0, 10.0, 10.0]),
+    );
+    let into_corner = n0[1] > 0.0 && n1[0] < 0.0;
+    let unturned = vol(&thick(&s, out(2.0)).unwrap());
+    near(
+        "unturned",
+        unturned,
+        if into_corner { 1920.0 } else { 2080.0 },
+        1e-9,
+    );
 }
 
 /// `a_turned_wall_offsets_and_thickens_to_its_new_side`: a wall (y = 0 from x = 0 to 10, 10 up

@@ -54,9 +54,14 @@ pub fn cube(lo: f64, side: f64) -> Brep {
 }
 
 pub fn run(sheets: &[&Brep]) -> Result<Stitched, StitchError> {
+    run_under(sheets, scx_num::cert::Proofs::Prove)
+}
+
+/// [`run`] under `proofs`.
+pub fn run_under(sheets: &[&Brep], proofs: scx_num::cert::Proofs) -> Result<Stitched, StitchError> {
     let doc = Document::default();
     let mut scratch = Scratch::new();
-    let settings = Settings::new();
+    let settings = Settings::new().with_proofs(proofs);
     let stop = Stop::new();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     stitch(sheets, Want::Solid, &mut cx)

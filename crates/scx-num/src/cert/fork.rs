@@ -100,6 +100,18 @@ pub struct Unproved<T> {
     site: Site,
 }
 
+impl<T> Unproved<T> {
+    /// A value computed from this one, still unproved and of the same site: for a sampled
+    /// helper whose answer the arm reads into the fork's value (its value still leaves only
+    /// through the fork).
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Unproved<U> {
+        Unproved {
+            value: f(self.value),
+            site: self.site,
+        }
+    }
+}
+
 /// Where a `_noting` fork's holder wrote the site's note when the sampled arm started (an
 /// index into its own list of notes, scx-brep's scratch).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
