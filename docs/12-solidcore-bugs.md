@@ -3426,4 +3426,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`): w 1.5e-5, 1.6e-5, 1.8e-5: 6 faces, volume 4399.996400 / 4399.996160 / 4399.995680 (about s² more than the truth); w 2e-5: `Status(1001)`. w 1.9e-5 and 3e-5 and up are right; w 1.4e-5 and under build the triangle (5 faces), its volume within the strip's of the truth.
 - scx: past the zone (1.0001e-5 and up) the strip is a face, 6 faces at the closed form; at the zone and under it is gone with a `FeatureRemoved` warning and a removed record (5 faces).
 - Evidence: research 88, "PF3679 (merge-reach-1) as built".
+
+### `taper-closing-hole-refused`
+
+**An answer that differs on purpose: a tapered extrusion whose hole closes partway up is refused by the pin and built by scx as the blind cone it leaves.**
+
+- Input: a disc r 5 with a hole r 0.3, tapered from 0 up 2 with every wall leaning 10 degrees out of the material (SolidCraft's +10; scx `Taper` -10 degrees): the hole shrinks to its centre at `0.3 / tan 10` = 1.70 (scx-taper `sc_b24_taper::a_tapered_hole_that_closes_builds_its_blind_cone`, PF3212).
+- Truth: the frustum less the hole's cone, a valid solid with the hole a blind cone open at the bottom: `pi ((5 + 2t)^3 - 125) / (3t) - pi 0.3^3 / (3t)`, `t = tan 10`.
+- solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `extrude_tapered_between`, release): refused, "the taper closes the profile" (its own test `tapered_extrude_closes_a_narrow_slot_and_refuses_a_closing_hole`). The same test builds a slot closing partway up, the same kind of closing.
+- scx: builds it, Full clean, four faces (the start ring, the outer cone, the hole's cone to its apex, a whole disc on top), the volume to 1e-12.
+- Evidence: research 88, "PF3212 + PF3213 (area-taper-port-1) as built".
 - Seen: pin ba1011fe0d.
