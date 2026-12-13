@@ -3,12 +3,13 @@
 
 use scx_brep::{Brep, Entity, RegionId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Licence;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::near::nearest_region;
 use crate::on::on_entity;
-use crate::rays::{Cast, RAYS, cast};
+use crate::rays::{Cast, RAYS, cast, cast_sampled};
 
 /// Where a point lies against a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -47,11 +48,46 @@ pub fn classify_point(
     classify_with(body, p, &RAYS, budget, stop)
 }
 
+/// The Sample arm of [`Owed::PointClass`](scx_num::cert::Owed::PointClass) (row PF3769): where
+/// `p` lies against `body` as the pin's `BrepQuery::point_3d_classify` reads it, its rays
+/// meeting each NURBS face by the pin's ray fire (a tree walk and a local f64 solve,
+/// [`scx_surface::intersect_line_sampled`]) instead of the certified box search. The steps,
+/// the rays and their order, the clean-hit rules and the fallback are [`classify_point`]'s, so
+/// only a NURBS crossing the local solve misses can change the answer. Charged and stopped as
+/// [`classify_point`]. Only a sampled arm calls it (it takes the arm's licence), and the
+/// answer is that arm's own reading, which leaves it only through the arm's
+/// [`Unproved`](scx_num::cert::Unproved).
+///
+/// # Errors
+///
+/// As [`classify_point`].
+pub fn classify_point_sampled(
+    licence: &Licence<'_>,
+    body: &Brep,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<PointClass, BodyqError> {
+    classify_by(body, p, &RAYS, Some(licence), budget, stop)
+}
+
 /// [`classify_point`] with the rays `rays` tried in order before the fallback.
 pub(crate) fn classify_with(
     body: &Brep,
     p: Point3,
     rays: &[Vec3],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<PointClass, BodyqError> {
+    classify_by(body, p, rays, None, budget, stop)
+}
+
+/// [`classify_with`], each ray read by the pin's ray fire where `sampled` lends the licence.
+fn classify_by(
+    body: &Brep,
+    p: Point3,
+    rays: &[Vec3],
+    sampled: Option<&Licence<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<PointClass, BodyqError> {
@@ -79,7 +115,11 @@ pub(crate) fn classify_with(
     // Each ray runs past the far side of the body's box.
     let len = body_box.max_distance_to_point(p) * 1.0625 + 1.0;
     for &d in rays {
-        if let Cast::Clean(r) = cast(body, p, d, len, budget, stop)? {
+        let read = match sampled {
+            Some(licence) => cast_sampled(licence, body, p, d, len, budget, stop)?,
+            None => cast(body, p, d, len, budget, stop)?,
+        };
+        if let Cast::Clean(r) = read {
             return Ok(PointClass::In(r.unwrap_or_else(|| body.outside().id())));
         }
     }

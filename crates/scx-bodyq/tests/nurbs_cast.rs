@@ -96,3 +96,52 @@ fn a_nurbs_cylinder_classifies_as_the_analytic_one() {
 fn a_nurbs_sphere_classifies_as_the_analytic_one() {
     agree_on("sphere");
 }
+
+/// The Sample arm of `Owed::PointClass` (row PF3769): a body whose every face is NURBS
+/// classifies by the pin's ray fire (`classify_point_sampled`, under a `Proofs::Sample` fork of
+/// the site) as the analytic body does, and the fork's decision carries the site's mark.
+#[test]
+fn a_sampled_classification_is_the_certified_one_and_is_marked() {
+    use scx_bodyq::classify_point_sampled;
+    use scx_num::cert::{DecisionSite, Proofs, Site};
+    let mut checked = 0;
+    for (name, body, csg) in common::primitives() {
+        if !(name.starts_with("block") || name.starts_with("cylinder")) {
+            continue;
+        }
+        let twin = common::nurbs_twin(&body);
+        let (lo, hi) = csg.bounds().unwrap();
+        for p in box_points(lo, hi, 0.2, 12, 7) {
+            let q = Point3::new(p[0], p[1], p[2]);
+            let a = class(&body, p);
+            let mut budget = Budget::unlimited();
+            let d = Proofs::Sample
+                .fork_decision(
+                    DecisionSite::PointClass,
+                    &mut budget,
+                    q,
+                    |_, _| -> Result<_, core::convert::Infallible> {
+                        unreachable!("Sample samples")
+                    },
+                    |budget, licence, q| {
+                        let c = classify_point_sampled(licence, &twin, q, budget, &Stop::new())
+                            .unwrap_or_else(|e| panic!("{name} {p:?}: {e:?}"));
+                        Ok(licence.unproved(c))
+                    },
+                )
+                .unwrap_or_else(|e| match e {});
+            assert_eq!(
+                d.mark().map(|m| m.site()),
+                Some(Site::Decision(DecisionSite::PointClass)),
+                "{name} {p:?}"
+            );
+            let b = d.settle_with(|_| {});
+            assert!(
+                same(&csg, p, a, b),
+                "{name} {p:?}: analytic {a:?}, NURBS {b:?}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 50, "{checked}");
+}

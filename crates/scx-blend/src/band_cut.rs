@@ -27,12 +27,14 @@
 
 #![allow(clippy::neg_cmp_op_on_partial_ord)] // `!(a > b)` is NaN-safe
 
+mod sampled;
+
 use scx_bodyq::PointClass;
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, UvSide, VertexId};
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, DecisionSite, Licence, Owed};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -83,6 +85,26 @@ pub(crate) fn cuts_the_part(
     asks: &[BlendAsk],
     cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
+    let judged = |a: &BlendAsk| scaled(&a.size, 1.0).is_some() && !a.edges.is_empty();
+    let d = cx.fork_decision_when(
+        DecisionSite::PointClass,
+        (),
+        |_, ()| Ok(asks.iter().any(judged)),
+        |cx, ()| judge(body, asks, cx, None),
+        |cx, licence, ()| sampled::cuts_the_part(licence, body, asks, cx),
+    )?;
+    Ok(cx.settle(d, None))
+}
+
+/// [`cuts_the_part`], the sections' middles classified by the pin's ray fire where `licence`
+/// is given (the sampled arm of [`DecisionSite::PointClass`], row PF3769), else by the
+/// certified classification.
+fn judge(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+    licence: Option<&Licence<'_>>,
+) -> Result<Option<InsertError>, InsertError> {
     // perf: 32 station solves and judgements per asked convex edge on every convex blend,
     // as the pin's check (instructions:u, check on vs off, same binary, 12-09): fillets corpus
     // +0.8%, blend-track +3.7%, pin tests within noise; per case up to 4-7x on small cases
@@ -98,6 +120,7 @@ pub(crate) fn cuts_the_part(
         stop: cx.stop,
         rims: crate::closed::Rims::new(body),
         unjudged: false,
+        licence,
     };
     let mut all: Vec<Sections> = Vec::new();
     for (a, ask) in asks.iter().enumerate() {
@@ -277,7 +300,7 @@ fn scaled(size: &Size, f: f64) -> Option<Size> {
 /// What a section is judged in: the body, the asks, the trace's tolerance and the stop, and
 /// the rims every station reads the body's faces through, which keep what one station reads
 /// for the next (row `PF2412`).
-struct Judge<'a> {
+struct Judge<'a, 'f> {
     body: &'a Brep,
     asks: &'a [BlendAsk],
     tolerance: Length,
@@ -285,6 +308,9 @@ struct Judge<'a> {
     rims: crate::closed::Rims<'a>,
     /// A section was not judged: the pin finds none there.
     unjudged: bool,
+    /// The sampled arm's licence (row PF3769): the sections' middles are classified by the
+    /// pin's ray fire ([`scx_bodyq::classify_point_sampled`]).
+    licence: Option<&'a Licence<'f>>,
 }
 
 /// One section along an edge, as [`Judge::sections`] read it.
@@ -333,7 +359,7 @@ impl Sections {
     }
 }
 
-impl Judge<'_> {
+impl Judge<'_, '_> {
     /// The sections of the blend of ask `a` on edge `e` (the pin's `band_sections`): `None`
     /// for an edge that is not convex or a size that is not a constant ball.
     fn sections(
@@ -513,7 +539,14 @@ impl Judge<'_> {
         let Some(over) = over else {
             return Ok(true);
         };
-        match scx_bodyq::classify_point(self.body, middle, budget, self.stop) {
+        let class = match self.licence {
+            // the arm's own reading: its answer is the arm's, marked by its fork
+            Some(licence) => {
+                scx_bodyq::classify_point_sampled(licence, self.body, middle, budget, self.stop)
+            }
+            None => scx_bodyq::classify_point(self.body, middle, budget, self.stop),
+        };
+        match class {
             Ok(PointClass::In(r)) => {
                 if self.body.region(r).is_some_and(scx_brep::Region::is_solid) {
                     return Ok(true);
