@@ -107701,3 +107701,42 @@ Unchanged: `Framed::faces` (the sweep's own ids), `changes` (none), `report.rais
   None removed.
 - retries: none (diff checked). slow-downs: none added (one pass over the sweep's warnings,
   none on a clean member). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3829 as built (12-13, rod-perf-1): the tangent trace keeps its lines' boxes across the pairs
+
+Slanted-rod screw sweeps 0 and 4 (`sweep_screw::slanted_rods_screwed_have_the_pins_volumes`, the
+probe set of PF3246) cost about 1.5x the pin. Profile (LBR call stacks, cases 4, 3, 5, 0): 46% of
+case 4 and 36% of case 0 was `Curve::enclose_over` under `rim_curves::runs_near`, called from
+`tangent::trace`'s search of the rest (`runs_through` per survey pair per traced line). Each call
+made a fresh `CurveBoxes`, so every pair halved the same ranges of the same lines again. Case 3
+(no tangent trace) spent nothing there; cases 0, 4 and 5 grew with the number of pairs.
+
+Fix (`scx_ssi::general::tangent::trace`): each traced line's `CurveBoxes` is kept across the
+pairs, as `rim_curves`' own search of the rest keeps them (PF3239), and asked through `runs_near`.
+A box is a function of the line and the range's bits alone, so each decision, the stretch found
+and the budget charged are the ones made afresh: no result moves. Not a pin route question: the
+pin's search of the rest is its own; this only stops scx repeating work.
+
+Cost (scx-make test program, debug-assertions off, instructions:u, cpu_core + cpu_atom, one core,
+best of 3, op = run with the sweep minus load-only; pin: release probe, one call per process,
+same subtraction):
+
+| case (d, phi, turn, rise) | main | branch | pin |
+|---|---|---|---|
+| 0 (3, 15, 180, 4) | 42.62G | 24.67G | 28.76G |
+| 1 (3, 5, 90, 1) | 22.38G | 13.41G | 24.46G |
+| 2 (2, 15, 120, 2) | 24.04G | 17.22G | 25.76G |
+| 3 (3, 15, 90, -2) | 10.87G | 10.87G | 12.31G |
+| 4 (3, -15, 90, 2) | 41.80G | 20.53G | 27.92G |
+| 5 (3, 15, 90, 2) | 21.66G | 14.38G | 25.79G |
+
+Volumes identical to 12 digits on all six. Tests: `general::tests::rim_curves::kept_boxes_of_a_traced_line_answer_as_fresh_ones`
+(kept boxes of a cubic NURBS line, the traced lines' kind, answer every region, repeated and in any
+order, with the stretch and charge of fresh boxes; the PF3239 test covers a straight line).
+Census (prove, blessed): fillets corpus, bt, pin tests and blend replay unchanged by this slice;
+the bless rewrites two stale pin-test lines, `pt-c74a6bf134757d2c#0` and `pt-df526fda97704212#0`
+(`failed` in the file, `built MISSED owed=MitreNet` now), which main builds the same way (both
+cases run alone at main: one body each, warned), so they are not this slice's and are left as
+they are.
+Retries: none. Slow-downs: none (a kept map per traced line for the trace's lifetime). Sampled:
+none. Pin-shape: none. Solidcore bugs: none.
