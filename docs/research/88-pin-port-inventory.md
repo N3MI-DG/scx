@@ -110915,3 +110915,45 @@ plane47 U non-manifold; the pin is invalid on plane39 and plane47 everywhere.
 
 Check lines: sampled: none. retries: none. slow-downs: none (see cost). pin-shape: none.
 solidcore bugs: none.
+
+## PF3393 as built (12-14, rod-block-1): a rod rising through a block's top from just under it
+
+Row PF3393: a block less a rod (radius 2, length 10 or 100) whose top ruling, the seam, stands a hair under the block's top at the near cap and rises along it. On main these were refused: `Defect(Trace)` for (-9e-6, 2e-5) at L10, and at L100 for rise 1.95e-5 and for (-5e-6, 1.6e-5); `Unsupported(LoopSense)` for (-1.05e-5, 1.5e-5) and (-1e-5, 1.5e-5) at L10 (`d0` is the seam's height over the top at the near cap, `rise` its rise over the rod's length).
+
+Sweep on main 06c44b137 (`d0` from -1.1e-5 to -4e-6 in steps of 5e-7 and `rise` from 1.4e-5 to 2.2e-5, at both lengths; then a wider sweep of `d0` -3e-5 to -1e-6 and `rise` 1e-5 to 1e-3; then `d0` within 1e-10 of -1e-5): `Defect(Trace)` wherever the seam's far end stands past the zone over the top and the crossing slope is under about zone/r; `Unsupported(LoopSense)` at L10 for `d0` <= -1e-5 with a low slope; `ThinnerThanResolution` for a seam a hair less than the zone under the top.
+
+Causes, and what was built:
+- `Defect(Trace)`: where the seam crosses the top, the slot's end is an ellipse of the top through the rod whose vertex is on the seam. The ellipse is nearly a line pair, with a curvature of 1.7e5 at its vertex. In `imprint::next`, `lens_touch` read the ellipse's branch leaving that vertex square to the seam as a lens touch: 90 degrees squared is under 2 x zone x 1.7e5. The curvature rule then sent the seam's halves round to the far side, and the cycle walk reused a half. A touch read by the curvatures alone holds only if the curvatures hold out to where the curves would cross again; this one falls to nothing within 6e-6 of the vertex. Now, where the directions are apart (not along each other) but `lens_touch` ties them, the side is read first where the two curves part past the zone (`parted`, the chords already used for a lens with no curvature). The curvatures decide only where that is not proved. The same order is used between two tied candidates. Pairs truly along each other keep the curvature rule as before.
+- `Unsupported(LoopSense)`: the same misread walk on the block's top. It builds once the walk is right, with no change of its own.
+- PF3420 (rod-contact-1, routed here): TT4 (PF3316 slice 1, 073f7a4c18) stopped `lens_touch` from tying curves past a right angle (`cos(angle) > 0`). That cleared the `Defect(Trace)` for directions past 90 degrees, but a square meeting reads `cos` a hair over 0. On main 8472ce51ed the walk then failed one stage later: `Defect(Seeds)` on the rod's face over most of the band, for example L10 (-3e-6, 1.5e-5), rise 1.5e-5 to 3e-5 at `d0` -5e-6 to -1e-7, and rise 1.2e-5 at -1e-6 and -1e-7. `Unsupported(LoopSense)` stayed at `d0` -1e-5. With this slice on top of TT4, rod-contact-1's L10 grid builds in full (`d0` -1e-5 to -1e-7, rise 5e-6 to 5e-5, 88 cases). The two changes work together: TT4 settles the obtuse meetings by direction, and this slice settles the square and acute ones where the curves part past the zone.
+- `ThinnerThanResolution`: `guard::line_bend` bounded a cylinder's wall bend along a line with `|w|^2 + NORMAL_ROUNDING`, where `w` is the line's direction less its axial part. For a line along a ruling, `w` is nought, but the bound stays the rounding itself: 1.6e-9 over L10 and 1.6e-7 over L100. A seam 9.999e-6 under the top was therefore not proved under the resolution. The bound is now `(|w| + NORMAL_ROUNDING)^2`, which also covers `|w|` near 1. The old form was short there by `2|w| NORMAL_ROUNDING - NORMAL_ROUNDING`.
+
+Results (branch, full sweeps): every case with the seam within the zone under the top at the near cap and past it over the top further on builds one solid. The wall between the seam and the top, up to the crossing, is pinched to an edge of four fins, with a FeatureRemoved warning and a record, and the slot past it is cut exactly. Lost volume is within the record's bound of the truth (truth: the rod less its segments over the top, integrated along it). Every case starting at or more than the zone under the top builds exactly, with no warning, no record and no four-fin edge. Volume against the truth is within the mass read's accuracy (1e-11 relative; under 5e-10 at L100). The Full check is clean on all of them, except where `d0 + rise` is exactly 1e-5 (the far cap's seam exactly the zone over the top). There it builds as on main, `FacesCross AtAllowance` undecided (the PF3733 knife-edge), and is not changed by this slice.
+
+Left: L100 with `d0` exactly -1e-5 refuses `ThinnerThanResolution` (and `Unsupported(NonManifold)` at rise 2e-5). The near cap's wall is exactly the zone, read 1.0000000127e-5, and the lying piece stage 4 makes there is not built as a wall. `d0` = -1.00001e-5 and -9.9999e-6 both build. This is a measure-zero knife-edge at the zone; a follow-up row is suggested in the hand-back. At L10 the same `d0` builds exactly.
+
+Pin (ba1011fe0d, probe of the same scene): builds every case of the first sweep exactly, with the sub-resolution wall kept (the pin has no zone ruling). Volume is at the truth to 1e-12, faces/edges/vertices [9, 19, 13]. In the wider sweeps it refuses 40 of 184 cases with `Status(1001)`, for example (-9e-6, 3e-5), (-5e-6, 3e-5) to 6e-5, (-1e-6, 2.2e-5) to 6e-5, and (-1.1e-5 to -3e-5, 5e-5) at both lengths. scx builds all of these.
+
+Tests: `crates/scx-boolean/tests/rod_under_top.rs`:
+- `a_rod_rising_through_a_blocks_top_from_within_the_zone_under_it_is_pinched_then_cut` (nine cases, L10 and L100, including the four refused rows and a seam 9.999e-6 under);
+- `a_rod_rising_through_a_blocks_top_from_the_zone_under_it_or_more_is_cut_exactly` (eight cases, including both LoopSense rows).
+
+PF3420's L10 cases (-3e-6, 1.5e-5), (-1e-7, 1.2e-5), (-8e-6, 2e-5), (-1e-5, 1.2e-5) and (-1e-5, 3e-5) are in the two lists. Both tests fail on main 8472ce51ed (with TT4).
+
+`thin_at_the_zone::a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_within_the_zone` now Full-checks its pinched rods (PF3420): nothing found on any of them. Three are left undecided and named in the test: (-5e-6, 1.5e-5), the `d0 + rise` = zone knife-edge (`FacesCross` AtAllowance, PF3733); and (0, 1e-4) and (0, 1e-3), `RadialOrder` Tangent at the start of the four-fin edge, where the seam touches the top. These undecided readings are the same on main. They are not this slice's work; a follow-up row is suggested.
+
+Census (test profile; branch on 8472ce51ed): scx-boolean's tests all pass (963 in the test program, plus lib and doc tests). `pin_tests_booleans_progress`, `booleans_corpus_progress` and the rig's booleans (`SCX_RIG_ONLY=booleans/`) pass against their count files, so no case went from built to refused and none from clean to unclean.
+
+Cost (instructions:u, the op alone, best of 3 on one pinned core, with debug-assertions off; pin release probe):
+
+| case | main 8472ce51ed | branch | pin |
+|---|---|---|---|
+| L10 (-9e-6, 1.5e-5), pinched | 2.43M | 2.43M | 261.9M |
+| L10 (-1.1e-5, 1e-3), exact | 3.49M | 3.49M | 124.2M |
+| L100 (-9.5e-6, 1.5e-5), pinched | 2.46M | 2.46M | 294.1M |
+| L10 (-3e-6, 1.5e-5) | 2.57M, refused `Seeds` | 4.53M, built | 414.3M |
+| L10 (-1e-5, 1.5e-5) | 408.9M, refused `LoopSense` | 13.4M, built | 292.2M |
+
+The `parted` reading runs only where `lens_touch` ties two directions that are not along each other.
+
+retries: none. slow-downs: none (cases built on both sides unchanged; the newly built ones cost what their walk needs). sampled: none (`parted` and `line_bend` are closed forms already used for this order). solidcore bugs: none (the pin builds every case of the first sweep exactly; its `Status(1001)` refusals in the wider sweeps are refusals, not wrong answers). pin-shape: none.

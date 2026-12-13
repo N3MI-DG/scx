@@ -1056,6 +1056,19 @@ fn a_rod_tilted_a_hair_under_a_blocks_top_opens_only_where_its_mouth_stays_withi
             .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
         scx_check::contract(&got.body, &mut cx, Contacts::Radial)
             .unwrap_or_else(|e| panic!("{tag}: contract {e:?}"));
+        // Full check (PF3420): nothing found, and clean but where the check cannot yet decide.
+        // At (-5e-6, 1.5e-5) the seam's far end stands exactly the zone over the top: the top
+        // and the slot's wall there cross by the zone itself (the knife-edge PF3733 reads),
+        // `FacesCross` undecided. At (0, 1e-4) and (0, 1e-3) the four-fin edge starts where
+        // the seam touches the top, its fins' order there `RadialOrder` undecided (Tangent).
+        let found = scx_check::check(&got.body, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{tag}: Full {:?}", found.list);
+        let undecided = [(-5e-6, 1.5e-5), (0.0, 1e-4), (0.0, 1e-3)].contains(&(d0, rise));
+        assert!(
+            undecided || found.undecided.is_empty(),
+            "{tag}: Full undecided {:?}",
+            found.undecided
+        );
         assert_eq!(
             got.body.edges().filter(|e| e.fins().len() == 4).count(),
             1,
