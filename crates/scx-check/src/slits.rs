@@ -16,6 +16,12 @@
 //! `PF3648`: a shaft's side face fused over itself, held as two bands joined by a slit,
 //! passed every test).
 //!
+//! **Only an edge the face alone uses.** Where a body touches itself along a line (an edge
+//! of four fins or more, a cylinder lying on another face along a ruling), a face that runs
+//! on across the line uses its edge twice with one pcurve, and the other face's fins part
+//! the two: that is a contact, ordered by the radial pass, not a slit. So only an edge every
+//! use of which is this face's is asked.
+//!
 //! **The test.** Both pcurves are the edge's over its interval, so at its middle `s` both
 //! lift to one point of the edge. Their uv points there are enclosed
 //! ([`Curve2::point_over`] at `s`) and the offset between them taken along each direction.
@@ -58,6 +64,12 @@ pub(crate) fn run(
             else {
                 continue;
             };
+            // An edge another face also uses is a line the body touches itself along (four
+            // fins or more, the radial pass's), where a face that runs on across it uses it
+            // twice with one pcurve by right.
+            if e.uses().any(|w| w.face().id() != face.id()) {
+                continue;
+            }
             uses.push((e.id(), curve, 0.5 * (interval.min() + interval.max())));
         }
         uses.sort_by_key(|&(e, ..)| e);

@@ -435,7 +435,8 @@ pub enum Finding {
         /// Two corners of its uv box where the surface turns opposite ways.
         at: [Point2; 2],
     },
-    /// Under [`Scope::Full`] and [`Scope::Feature`]: the face uses `edge` twice and the two
+    /// Under [`Scope::Full`] and [`Scope::Feature`]: the face uses `edge` twice, no other face
+    /// uses it (four fins or more are a contact, the radial pass's), and the two
     /// pcurves are not a period apart, a slit, not a seam (row `PF3668`, [`crate::slits`]):
     /// at the edge's middle their uv offset along each direction is certified under half
     /// that direction's period (or its domain's width; any offset where the direction is

@@ -100814,14 +100814,26 @@ pin-shape: none. solidcore bugs: none.
   (a plane face with a spur from its corner: found; without it: clean; Import does not ask);
   `seams_are_not_slits` (cylinder, tilted cylinder, cone, cone to an apex, sphere, torus and
   their closed NURBS twins but the apex cone's: Full and Feature clean). None removed.
-- **Census.** Full over the difftest suites (every result checked through `checks.rs`) and the
-  scx-check tests runs on the branch's CI run.
+- **Contacts are not slits.** Where a body touches itself along a line (an edge of four fins
+  or more: a cylinder lying on a cone's ruling, cylinders touching along a line), a face that
+  runs on across the line uses its edge twice with one pcurve, the other face's fins between
+  the two. That is a contact the radial pass orders, so only an edge every use of which is the
+  face's own is asked. The first CI run, without that, failed six scx-boolean line-contact
+  tests and 30 booleans pin cases on it; with it they pass.
+- **Census.** Full over the difftest suites (every result checked through `checks.rs`), the rig
+  and the scx-check tests, on the branch's CI run. One real slit found: the rig's
+  `surfaces/cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring` #1 stitch, whose plane
+  ring keeps its stitched cut as an edge used twice with one pcurve (the pin builds the same;
+  truth has no edge there): solidcore bug `stitch-own-cut-left-as-slit`, row PF3689 (P), rig
+  row now `check-fails #1 stitch Slit PF3689` (was `built rig`).
 - **Costs** (instructions:u, Full on the PF3327 F24 result body, 46 faces, test profile
   (optimized, debug assertions on), one pinned core, best of 3, the body's read included on
   both sides, about 0.29G): main 268e33789a 143.267G -> branch
-  143.273G (+6M, +0.004%, inside the 40M spread of the runs). The pass walks each face's uses
+  143.273G (+6M, +0.004%) with the first form; with the contact rule (final), a second round
+  of three each: main 143.306G -> branch 143.296G (-10M). Both inside the 40M spread of the
+  runs: no measurable change. The pass walks each face's uses
   once and encloses two pcurve points per edge used twice. The pin has no counterpart (no
   slit test), so no pin figure.
 - **retries:** none. A non-finite enclosure counts as no slit (the gaps list the edge as
   `NotFinite`). **slow-downs:** the per-face walk above, within noise on F24. **sampled:** none.
-  **pin-shape:** none. **solidcore bugs:** none.
+  **pin-shape:** none. **solidcore bugs:** `stitch-own-cut-left-as-slit` (above).
