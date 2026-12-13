@@ -474,7 +474,6 @@ fn a_flat_on_a_boss_deleted_gives_the_round_boss() {
 /// flatted shaft's side split at z = 20, then the flat deleted: the shaft, `pi 10^2 40`, its
 /// side still in two pieces, four faces.
 #[test]
-#[ignore = "PF3200: a split shaft's flat is Unsupported, NeighbourCount 6"]
 fn a_split_on_a_shaft_stays_through_deleting_its_flat() {
     let flatted = flatted_shaft(8.0, 13.0);
     let round = |b: &Brep| {
@@ -499,6 +498,43 @@ fn a_split_on_a_shaft_stays_through_deleting_its_flat() {
     let back = healed("split shaft", &split, &flat, 4000.0 * PI);
     assert_eq!(back.faces().len(), 4);
     assert_eq!(round(&back).len(), 2);
+}
+
+/// PF3200's stack of three: the flatted shaft's side split at z = 13 and z = 26, the flat at
+/// x = 8 deleted, and the flat past the axis at x = -3 likewise: the shaft, `pi 10^2 40`, its
+/// side still in three pieces, five faces.
+#[test]
+fn two_splits_on_a_shaft_stay_through_deleting_its_flat() {
+    let round = |b: &Brep| {
+        faces_where(b, |s| match s {
+            Surface::Cylinder(c) => (c.radius().mm() - 10.0).abs() < 1e-9,
+            _ => false,
+        })
+    };
+    let level = |z: f64| {
+        Surface::Plane(Plane::new(frame(
+            [0.0, 0.0, z],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        )))
+    };
+    let (l13, l26) = (level(13.0), level(26.0));
+    for x in [8.0, -3.0] {
+        let what = format!("twice split shaft, flat at {x}");
+        let flatted = flatted_shaft(x, 13.0);
+        let side = round(&flatted);
+        assert_eq!(side.len(), 1, "{what}: {side:?}");
+        let tools = [Tool::Surface(&l13), Tool::Surface(&l26)];
+        let split = with_cx(|cx| split_faces(&flatted, &side, &tools, cx))
+            .unwrap()
+            .body;
+        assert_eq!(round(&split).len(), 3, "{what}");
+        let flat = on_plane(&split, [1.0, 0.0, 0.0], x);
+        assert_eq!(flat.len(), 1, "{what}: {flat:?}");
+        let back = healed(&what, &split, &flat, 4000.0 * PI);
+        assert_eq!(back.faces().len(), 5, "{what}");
+        assert_eq!(round(&back).len(), 3, "{what}");
+    }
 }
 
 /// `x (100 - x^2)^(1/2)`'s and the circle segment's antiderivative over the shaft's section:

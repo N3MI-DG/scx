@@ -105826,3 +105826,25 @@ Cost: op alone (op run minus load-only run), `instructions:u`, best of 3, one pi
 Built cases are 0.002x the pin. The ordinary draft never reaches the roof route: unchanged.
 
 Check lines: sampled: none. retries: none added; the draft's existing replacement -> roof route on `GapDoesNotClose` (CO30, `scx-local` `draft.rs`) is unchanged and now also takes these two cases (it was there before this row; not tagged, listed here for the vet). slow-downs: none measured (the ordinary draft is unchanged; the two cases were refused, now built at the roof's cost; `within_zone` runs only for an event inside the zone above the top). pin-shape: none (the pin has no roof route; it builds the ridge by its offset engine's vanishing face and refuses the apex). solidcore bugs: none (the pin's apex refusal is a limit, not a wrong answer).
+
+## delete-heal-1 slice 1 as built (12-13): PF3201 a face picked twice is one pick; PF3200 a split shaft's flat
+
+- **PF3201.** `delete_faces` (through `delete_facing`), `remove_round_junction` and `remove_crossing_pair` take a
+  face listed twice as one pick (docs/07 section 12 rule 5, PF3132) instead of refusing `RepeatedFace`; the variant
+  is gone (nothing else made it). SolidCraft's `[r1, r0, r1]` on the half ball's rim rounds builds 250 pi / 3
+  (`scx-blend` `sc_b21_delete::a_round_picked_twice_heals_as_picked_once`, un-ignored). The pin's fillet removal
+  refuses a repeated selection (`fillet_removal_check.rs`
+  `incomplete_and_repeated_selections_leave_the_rounded_block_intact#repeated`): that replay row moves
+  refused-by-name -> match-truth (the eight rim rounds off, `8 (204 + 9 pi)`), docs/12 `repeated-pick-refused`.
+  `delete::a_face_listed_twice_is_refused` became `a_face_listed_twice_is_one_pick` (it proved the refusal; now
+  the step heals as with each face once, 2640 + 40 pi, counts [10, 24, 16]); `junction::the_pins_preconditions_are_refused_by_name`
+  asks that the repeated pick answers as the single pick.
+- **PF3200.** A flat across a shaft whose side was split across the flat has a cycle of 2n + 2 runs: a cap, the
+  side's n pieces up one edge of the flat, the other cap, the same pieces back down. `collapse` took 3 or 4 runs
+  only (`NeighbourCount { count: 6 }`). A **stack** (`stack_at`, from the faces alone) now goes to `fuse_stack`,
+  the four-run self fuse of `fuse_pair` for n faces: each piece fuses with itself the short way round (or past
+  half a turn where `closes_round`), the same refusals as a self pair (`past_half_turn`, `on_own_face`); its rungs
+  run on along the spokes (`straight`): the caps' rims (as before) and, between two pieces, their split, carried
+  across the gap as a new edge the heal does not merge across (`Plan::splits`), so the side stays in its pieces.
+  Truth: the round shaft, pi 10^2 40, four faces, the side in two (`scx-local`
+  `sc_b21_delete::a_split_on_a_shaft_stays_through_deleting_its_flat`, un-ignored). The four-run path is unchanged.

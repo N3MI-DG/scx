@@ -130,9 +130,10 @@ fn the_pins_preconditions_are_refused_by_name() {
     );
     // A face picked twice is one pick (docs/07 section 12 rule 5, PF3201): the answer is the
     // one for the face picked once.
-    let once = with_cx(|cx| remove_round_junction(&b, &[rounds[0]], cx)).map(|d| d.body.faces().count());
-    let twice =
-        with_cx(|cx| remove_round_junction(&b, &[rounds[0], rounds[0]], cx)).map(|d| d.body.faces().count());
+    let once =
+        with_cx(|cx| remove_round_junction(&b, &[rounds[0]], cx)).map(|d| d.body.faces().count());
+    let twice = with_cx(|cx| remove_round_junction(&b, &[rounds[0], rounds[0]], cx))
+        .map(|d| d.body.faces().count());
     assert_eq!(format!("{twice:?}"), format!("{once:?}"));
     assert!(matches!(
         with_cx(|cx| remove_round_junction(&b, &[], cx)),

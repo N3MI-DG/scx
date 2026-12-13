@@ -904,6 +904,10 @@ struct Plan {
     /// The deleted faces of the pieces with a cycle left open: the regions on their two sides
     /// become one ([`crate::remove`]'s regions merged), so the solid they bounded is opened.
     opened: BTreeSet<FaceId>,
+    /// New edges (by index into `edges`) between two neighbours on one surface that stay
+    /// two faces: a stack's split carried across the gap ([`fuse_stack`], PF3200). The heal
+    /// does not merge across them.
+    splits: BTreeSet<usize>,
 }
 
 /// The rebuild of each of `cycles`: the one of a loop in `loops` whose edge it holds, else
@@ -4665,7 +4669,10 @@ fn collapse(
     {
         return Ok(patch);
     }
-    if k != 3 && k != 4 {
+    // A stack of faces each met twice round the cycle, between two caps (a shaft's flat
+    // whose wall is split across it, PF3200): read from the faces alone ([`stack_at`]).
+    let stack = k >= 6 && !stack_at(&runs).is_empty();
+    if k != 3 && k != 4 && !stack {
         return Err(DeleteUnsupported::NeighbourCount {
             faces: faces.to_vec(),
             count: k,
@@ -4679,7 +4686,7 @@ fn collapse(
         && runs.iter().map(|r| r.face).collect::<BTreeSet<_>>().len() == 3;
     let mut seen = BTreeSet::new();
     for r in &runs {
-        if !seen.insert(r.face) && !wraps {
+        if !seen.insert(r.face) && !wraps && !stack {
             return Err(DeleteUnsupported::RepeatedNeighbour { face: r.face }.into());
         }
         let s = body
@@ -4765,7 +4772,7 @@ fn collapse(
             return Err(junction_at(&carried, r.junction));
         };
         // Round a wrapping face, one rim edge may be the spoke at both its ends.
-        let again = spokes.iter().any(|(e, _)| *e == s) && !wraps;
+        let again = spokes.iter().any(|(e, _)| *e == s) && !wraps && !stack;
         if !pair || again || !shared_ok(body, plan, s, r.junction)? {
             return Err(junction_at(&carried, r.junction));
         }
@@ -4812,7 +4819,17 @@ fn collapse(
 
     // The candidates: one point for three runs, each opposite pair for four.
     let mut found: Vec<Candidate> = Vec::new();
-    if wraps {
+    if stack {
+        // Each stacked face is one surface with itself, and the caps are apart across the
+        // stack: nothing meets; the stack fuses below ([`fuse_stack`]), on its spokes alone.
+        if !riders.is_empty() || spokes.len() != k {
+            return Err(DeleteUnsupported::NeighbourCount {
+                faces: faces.to_vec(),
+                count: k,
+            }
+            .into());
+        }
+    } else if wraps {
         // The repeated face is one surface with itself: nothing meets across it. The other
         // pair, two distinct faces, may close to an edge with the repeated face's rim run on
         // round to it (PF1796: a chamfer between a shaft flat's top and the shaft's wall at
@@ -6282,6 +6299,9 @@ fn fuse_pair(
     reach: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
 ) -> Result<Option<Extent3d>, LocalError> {
+    if runs.len() >= 6 && carried.is_empty() {
+        return fuse_stack(work, faces, runs, spokes, reach, plan);
+    }
     if runs.len() != 4 {
         return Ok(None);
     }
@@ -6493,6 +6513,179 @@ fn fuse_pair(
     plan.open.extend(spokes.iter().map(|(e, _)| *e));
     plan.fuse.push((a.face, c.face));
     Ok(Some(patch))
+}
+
+/// Run `r`'s bounds taken out of its loop, `list` put in their place.
+fn put_run(plan: &mut Plan, r: &Run, list: Vec<(Ins, Sense)>) -> Result<(), LocalError> {
+    plan.touched.insert(r.face);
+    let b0 = *nth(&r.bounds, 0)?;
+    let ed = plan.edits.entry((r.face, b0.lp)).or_default();
+    ed.out.extend(r.bounds.iter().map(|x| x.pos));
+    ed.new.entry(b0.pos).or_default().extend(list);
+    Ok(())
+}
+
+/// The starts `s` (`s <= n`, of the two mirror readings) at which the cycle's `k = 2n + 2`
+/// runs (`n >= 2`) read as a stack: a cap `runs[s]`, the faces `P_1 .. P_n` on
+/// `runs[s + 1 ..= s + n]`, a second cap `runs[s + n + 1]`, then the same faces back down,
+/// `P_i` on `runs[s + 2n + 2 - i]` too; each cap met on that one run alone. From the faces
+/// alone: no geometry is read.
+fn stack_at(runs: &[Run]) -> Vec<usize> {
+    let k = runs.len();
+    if k < 6 || !k.is_multiple_of(2) {
+        return Vec::new();
+    }
+    let n = (k - 2) / 2;
+    let face = |i: usize| runs.get(i % k).map(|r| r.face);
+    (0..=n)
+        .filter(|&s| {
+            let caps = [face(s), face(s + n + 1)];
+            caps[0] != caps[1]
+                && (1..=n).all(|i| {
+                    face(s + i) == face(s + 2 * n + 2 - i)
+                        && !caps.contains(&face(s + i))
+                        && (1..i).all(|j| face(s + j) != face(s + i))
+                })
+        })
+        .collect()
+}
+
+/// A stack's fuse (PF3200; the four-run self fuse of [`fuse_pair`] for `n` faces): a shaft's
+/// flat whose wall is split across it deleted. Each stacked face `P_i` fuses with itself
+/// across the gap as a face paired with itself does in a four-run fuse, the short way round
+/// (or past half a turn where it closes round, [`closes_round`]); its two rungs are the new
+/// edges straight on along the spokes at its run's two ends ([`straight`]). The bottom and
+/// top rungs are the caps' new edges, each taking its cap's run; a middle rung, between
+/// `P_i` and `P_{i+1}`, carries their split across the gap and stays an edge between two
+/// faces ([`Plan::splits`]), on one surface though they are. Each far run takes its upper
+/// rung, the near run reversed (kept: the face's seam) and its lower rung. `None` where a
+/// rung does not reach its far junction, a self fuse is refused as in [`fuse_pair`], or the
+/// cycle is no stack; two readings are ambiguous.
+fn fuse_stack(
+    work: &mut Work<'_, '_>,
+    faces: &[FaceId],
+    runs: &[Run],
+    spokes: &[(EdgeId, Curve)],
+    reach: &BTreeMap<FaceId, Length>,
+    plan: &mut Plan,
+) -> Result<Option<Extent3d>, LocalError> {
+    let k = runs.len();
+    let n = (k - 2) / 2;
+    let body = work.body;
+    let gone: BTreeSet<FaceId> = faces.iter().copied().collect();
+    let run = |i: usize| nth(runs, i % k);
+    let spoke = |i: usize| nth(spokes, i % k);
+    let mut found = Vec::new();
+    'start: for s in stack_at(runs) {
+        // Rung j: the new edge from the near junction (where P_j meets P_{j+1}, or the
+        // caps') to the far one, with the sense a run from the near side takes it.
+        let mut rungs: Vec<(Straight, Sense)> = Vec::with_capacity(n + 1);
+        for j in 0..=n {
+            let got = if j == 0 {
+                // The bottom cap's run, from the far junction to the near one.
+                let (sp, from, to) = (spoke(s + 2 * n + 1)?, run(s + 2 * n + 1)?, run(s)?);
+                straight(work, sp.0, &sp.1, from.junction, to.junction)?
+                    .map(|e| (e.3.reversed(), e))
+            } else {
+                let (sp, from, to) = (spoke(s + j)?, run(s + j)?, run(s + 2 * n + 1 - j)?);
+                straight(work, sp.0, &sp.1, from.junction, to.junction)?.map(|e| (e.3, e))
+            };
+            let Some((near, e)) = got else {
+                continue 'start;
+            };
+            rungs.push((e, near));
+        }
+        for i in 1..=n {
+            let f = run(s + i)?.face;
+            let (lo, hi) = (&nth(&rungs, i - 1)?.0, &nth(&rungs, i)?.0);
+            if [lo, hi].iter().any(|e| past_half_turn(&e.0, e.1))
+                && !closes_round(work, &gone, f, [&lo.0, &hi.0])?
+            {
+                continue 'start;
+            }
+            // perf: a stack reads each rung's middle against the faces it bounds, as a self
+            // fuse does (one foot and the face's loop edges per rung and face; PF3200).
+            if on_own_face(work, f, lo)? || on_own_face(work, f, hi)? {
+                continue 'start;
+            }
+        }
+        found.push((s, rungs));
+    }
+    let (s, rungs) = match found.len() {
+        0 => return Ok(None),
+        1 => found.remove(0),
+        _ => {
+            return Err(DeleteUnsupported::Ambiguous {
+                faces: faces.to_vec(),
+            }
+            .into());
+        }
+    };
+    let prior = placed(plan);
+    if runs.iter().any(|r| prior.contains_key(&r.junction))
+        || spokes.iter().any(|(e, _)| plan.spokes.contains_key(e))
+    {
+        return Err(DeleteUnsupported::Interacting {
+            face: *nth(faces, 0)?,
+        }
+        .into());
+    }
+    let piece = |j: usize| -> Result<(Curve, f64, f64), LocalError> {
+        let e = &nth(&rungs, j)?.0;
+        Ok((e.0.clone(), e.1.min(), e.1.max()))
+    };
+    let (bottom, top) = (run(s)?, run(s + n + 1)?);
+    let mut each = vec![
+        (
+            bottom.face,
+            face_curves(body, bottom.face)?,
+            vec![piece(0)?],
+        ),
+        (top.face, face_curves(body, top.face)?, vec![piece(n)?]),
+    ];
+    for i in 1..=n {
+        let f = run(s + i)?.face;
+        each.push((f, face_curves(body, f)?, vec![piece(i - 1)?, piece(i)?]));
+    }
+    grown_reach(work, faces, &each, reach)?;
+    let held = work.held;
+    let mut patch: Option<Extent3d> = None;
+    let mut at = Vec::with_capacity(n + 1);
+    for (j, (e, _)) in rungs.iter().enumerate() {
+        let b = held.curve(&e.0, e.1.min(), e.1.max())?;
+        patch = Some(patch.map_or(b, |p| p.union(b)));
+        if j != 0 && j != n {
+            plan.splits.insert(plan.edges.len());
+        }
+        at.push(plan.edges.len());
+        plan.edges.push((e.0.clone(), e.1, e.2));
+    }
+    let new =
+        |j: usize| -> Result<(usize, Sense), LocalError> { Ok((*nth(&at, j)?, nth(&rungs, j)?.1)) };
+    // The caps: the bottom's run goes from the far side to the near, the top's from the near.
+    let (i0, s0) = new(0)?;
+    put_run(plan, bottom, vec![(Ins::New(i0), s0.reversed())])?;
+    let (i1, s1) = new(n)?;
+    put_run(plan, top, vec![(Ins::New(i1), s1)])?;
+    for i in 1..=n {
+        let (near, far) = (run(s + i)?, run(s + 2 * n + 2 - i)?);
+        let ((up, su), (down, sd)) = (new(i)?, new(i - 1)?);
+        let mut back = vec![(Ins::New(up), su.reversed())];
+        for x in near.bounds.iter().rev() {
+            let u = bound_use(body, x)?;
+            back.push((Ins::Old(u.edge), u.sense.reversed()));
+            plan.kept.insert(u.edge);
+        }
+        back.push((Ins::New(down), sd));
+        plan.touched.insert(near.face);
+        put_run(plan, far, back)?;
+        plan.fuse.push((near.face, far.face));
+    }
+    // The caps' spokes; a middle spoke stays the split it is.
+    for i in [s + 2 * n + 1, s, s + n, s + n + 1] {
+        plan.open.insert(spoke(i)?.0);
+    }
+    patch.map(Some).ok_or_else(|| LocalDefect::NoBox.into())
 }
 
 /// A fuse's side edge `e` (its curve, interval, ends in the curve's order and the sense its side
@@ -8034,11 +8227,14 @@ fn apply(
     open.extend(new_ids.iter().copied());
     open.extend(plan.kept.iter().copied());
     open.extend(plan.open.iter().copied());
-    let protected: BTreeSet<EdgeId> = body
+    let mut protected: BTreeSet<EdgeId> = body
         .edges()
         .map(scx_brep::Edge::id)
         .filter(|e| !open.contains(e) && !edges.contains(e))
         .collect();
+    for &i in &plan.splits {
+        protected.insert(*nth(&new_ids, i)?);
+    }
     // A loop left open opens the solid its piece bounded: the regions on the deleted faces'
     // two sides become one and the shells are read again, as `remove_faces` does (PF2132).
     if !plan.opened.is_empty() {
