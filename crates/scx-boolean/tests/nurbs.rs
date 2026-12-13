@@ -313,9 +313,10 @@ fn nurbs_faces_reach_their_stage() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Row PF3627: stage 2's two decision sites on NURBS faces, a vertex's foot
-/// ([`Owed::SurfaceFoot`]) and an edge's coincidence check ([`Owed::CoincidenceCheck`]),
-/// take the pin's seeds and Newton under `Proofs::Sample` only. Every case closes on the same
+/// Rows PF3627, PF3756: stage 2's decision sites on NURBS faces, a vertex's foot
+/// ([`Owed::SurfaceFoot`]), an edge's coincidence check ([`Owed::CoincidenceCheck`]) and its
+/// meetings with the face ([`Owed::CurveSurfaceSeeds`]), take the pin's seeds and Newton under
+/// `Proofs::Sample` only. Every case closes on the same
 /// volume under Prove, Defer and Sample; under Sample the result owes the decisions
 /// (`Decided`, recorded on the body and warned), under Prove and Defer neither.
 #[test]
@@ -352,14 +353,17 @@ fn stage_two_feet_are_sampled_decisions_under_sample_only() {
                     owed.insert(o);
                 }
             }
-            let marked = scx_brep::op::decided(&done.body)
-                .iter()
-                .any(|&(_, o)| matches!(o, Owed::SurfaceFoot | Owed::CoincidenceCheck));
+            let marked = scx_brep::op::decided(&done.body).iter().any(|&(_, o)| {
+                matches!(
+                    o,
+                    Owed::SurfaceFoot | Owed::CoincidenceCheck | Owed::CurveSurfaceSeeds
+                )
+            });
             let warned = done.report.warnings.iter().any(|w| {
                 matches!(
                     w.kind,
                     WarningKind::Decided {
-                        owed: Owed::SurfaceFoot | Owed::CoincidenceCheck
+                        owed: Owed::SurfaceFoot | Owed::CoincidenceCheck | Owed::CurveSurfaceSeeds
                     }
                 )
             });
@@ -372,11 +376,22 @@ fn stage_two_feet_are_sampled_decisions_under_sample_only() {
         }
         let got: std::collections::BTreeSet<Owed> = owed
             .into_iter()
-            .filter(|o| matches!(o, Owed::SurfaceFoot | Owed::CoincidenceCheck))
+            .filter(|o| {
+                matches!(
+                    o,
+                    Owed::SurfaceFoot | Owed::CoincidenceCheck | Owed::CurveSurfaceSeeds
+                )
+            })
             .collect();
-        // The vertex foot is taken at the spheres' poles.
+        // The vertex foot is taken at the spheres' poles; an edge meeting a NURBS face is
+        // checked for coincidence and its meetings seeded, the two together.
         if proofs == Proofs::Sample {
             assert!(got.contains(&Owed::SurfaceFoot), "{got:?}");
+            assert_eq!(
+                got.contains(&Owed::CoincidenceCheck),
+                got.contains(&Owed::CurveSurfaceSeeds),
+                "{got:?}"
+            );
         } else {
             assert!(got.is_empty(), "{proofs:?} {got:?}");
         }
@@ -484,7 +499,7 @@ fn a_refusal_after_a_sampled_decision_leaves_it_noted() {
                 matches!(
                     n.basis,
                     Basis::Decided {
-                        owed: Owed::SurfaceFoot | Owed::CoincidenceCheck
+                        owed: Owed::SurfaceFoot | Owed::CoincidenceCheck | Owed::CurveSurfaceSeeds
                     }
                 ) && n.at.is_none()
             }));

@@ -330,6 +330,15 @@ impl Sampling {
         }))
     }
 
+    /// The mark of a decision forked inside another's sampled arm (row PF3756: the
+    /// curve-surface search inside the coincidence check's), settled there and carried out
+    /// with its value, kept as [`Self::keep`] keeps one.
+    fn keep_mark(&mut self, mark: Option<Mark>, at: impl FnOnce() -> Vec<(Side, FaceId)>) {
+        if let Some(mark) = mark {
+            self.taken.push(Taken { mark, faces: at() });
+        }
+    }
+
     /// The decisions taken so far, for the operation to record on its result.
     pub(crate) fn take(&mut self) -> Vec<Taken> {
         core::mem::take(&mut self.taken)
@@ -2462,22 +2471,30 @@ fn ef(
         Ok(match given.edge(side, e, f) {
             None if let Some(t) = own() => (vec![CurveSurfaceHit::Overlap { t }], false),
             None => {
-                let d = sampling.proofs.fork_decision_when(
+                let proofs = sampling.proofs;
+                let d = proofs.fork_decision_when(
                     DecisionSite::CoincidenceCheck,
                     &mut (&mut *budget, stop),
                     (curve, interval, &*surface, uv_box),
                     |_, _| Ok(nurbs),
                     |run, (c, ce, s, se)| {
                         intersect_curve_ranged(c, ce, s, se, res, run.0, run.1)
+                            .map(|found| (found, None))
                             .map_err(|x| Refusal::of(on_surface(x)))
                     },
-                    |run, l, at| sampled::coincidence(l, at, res, run.0, run.1, on_surface),
+                    // The search after the check is the decision site
+                    // `DecisionSite::CurveSurfaceSeeds` (row PF3756), forked inside the
+                    // check's sampled arm; its mark rides out with the value.
+                    |run, l, at| sampled::checked_then_seeded(proofs, l, run, at, res, on_surface),
                 );
-                sampling.keep(d, || {
+                let faces = || {
                     let mut at = vec![(fside, f)];
                     at.extend(ed.fins().map(|fin| (side, fin.face)));
                     at
-                })?
+                };
+                let (found, seeds) = sampling.keep(d, faces)?;
+                sampling.keep_mark(seeds, faces);
+                found
             }
             Some(lies) => {
                 let hits =

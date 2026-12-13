@@ -104968,3 +104968,101 @@ none. solidcore bugs: none (the pin's Join here is within its own looser toleran
   cached surface lookup per face, loops walked only on faces with a collapsed B-spline side; PF3202 one
   `slit_path` per loop on faces with more than one loop. The pin was not run on these cases.
 - retries: none. sampled: none. solidcore bugs: none new. pin-shape: none. slow-downs: none measured.
+## PF3756 as built (12-13, f24-ef-sample-1): stage 2's edge-face meetings by the pin's seeds and Newton under Sample
+
+Row PF3756 (tier S). Under `Proofs::Sample` stage 2's edge-face search (`contact::ef` ->
+`intersect_curve_ranged` -> `nurbs_hits::searched`) still ran the certified branch and bound
+(`global_solve::<Search>`), 5.6G of F24's 25.6G (the pin about 1.3G here). It is now the decision
+site `Owed::CurveSurfaceSeeds` (code 200, class `decision`), forked inside `CoincidenceCheck`'s
+sampled arm (`sampled::checked_then_seeded`, since the search reads the check's answer); both marks
+are kept (`Sampling::keep_mark`). Prove and Defer are unchanged.
+
+The sampled arm (`scx_surface::intersect_curve_ranged_seeded`, `nurbs_hits/seeded.rs`
+`Search::seeded`) follows the pin's `Surface::global_curve_intersect_from` route through
+`CsiGlobalSolver`:
+
+- pairs: each patch (grown by `tol`) against the curve's pieces, halved while a piece turns more
+  than 15 degrees (the pin's curve-cache `angle_tol_deg`) or is more than twice the patch's size,
+  halves whose boxes miss the patch dropped;
+- `LocalSolve`'s guesses (patch and piece middles, the bigger-curve foot, `tangent_drop`, the
+  fallback guesses), then `local_curve_intersect`: Newton on `S - C` at most 20 steps, and within 5
+  degrees of the tangent plane a closest pair (Newton on the squared gap in `(u, v, t)`) where it
+  does better; a root within `tol`;
+- the curve's ends dropped to the surface (the span-end point solves);
+- the combining: roots within `tol` are one, neighbours whose middle lies within `tol` are a run;
+  a run reaching both curve ends is an overlap, any other run a touch; a lone root a crossing or
+  touch by the curve's side of the surface at the middles to its neighbours.
+- A root on a side line of the face's extent (within `tol`, no seam), away from the curve's ends,
+  hands the call to the certified search (`// perf:` in `searched`): there the curve may run along
+  the face's edge, which the pin reads by its boundary-iso coincidence check (not ported). PF1793's
+  round lying along a face's side needs it.
+
+Lines keep the certified search (the pin's line intersector route). Not ported (ledger `partial`):
+`nearby_intersection`'s second guess, the boundary-iso coincidence check, interior C0 knots of the
+curve as span ends, `cs_are_perpen_disjoint`, the closed-curve run wrap.
+
+Cost, F24 (PF3327 operands, a minus the tube), op only (run minus load), instructions:u on cpu_core,
+one core, same host, best of 3:
+
+| | Prove | Defer | Sample |
+|---|---|---|---|
+| scx base 04c69d7494 | 56.24G | 54.71G | 25.71G |
+| scx PF3756 | 56.24G | 54.71G | 20.68G (-5.03G) |
+| pin ba1011fe0d (certify off / on) | | | 10.64G / 23.71G |
+
+Same answer in every mode: 46 faces, 111 edges; Prove and Defer bodies hash the same as before;
+the Sample body passes Full with 0 findings. Census (Settings forced to Sample, the scx-boolean
+suite, the old arm and the new on one build): the same 5 failures in both (cross_proof x3, split,
+stitched_back, all failing before this row too); the 75 seeded calls the suite reaches give the
+certified search's hits, count and kinds, every one.
+
+Tests: scx-surface `seeded_meetings_are_the_searched_ones` (crossings, a crest touch on an edge
+line, an end on the sheet, against the certified search); scx-boolean
+`stage_two_feet_are_sampled_decisions_under_sample_only` extended to `CurveSurfaceSeeds` (marked
+and warned under Sample only, with `CoincidenceCheck`). Retries: none. Slow-downs: the edge-line
+hand-over above pays the seeds and then the certified search. Pin-shape: none (the pin's solver
+state, guess lists and solution records are a root list read once). Solidcore bugs: none.
+## PF3183 + PF3184 hole-runon-1 as built (12-13): kept material no plane parts is cut out of the tool; the countersink runs on
+
+Site: `scx-prismatic` `hole.rs` (`tool`, `run_on`, `profile`). The pin has no hole feature: no
+pin figures, no ledger keys.
+
+- PF3183. Where a kept lump of the body met with the run-on's column reaches down to within two
+  zones of the entry's top, no plane across the axis parts it from the entry; main refused
+  `CutCause::RunOnBlocked`. Now those lumps (exact pieces of the body, taken with
+  `Brep::part`) are subtracted from the tool, as SolidCraft's `hole_run_on` cuts its near
+  pieces out of its tools, and the run-on reaches halfway to the remaining (parted) kept lumps'
+  lowest point, or across the box. One more Boolean, only on such holes. `RunOnBlocked` stays
+  for a re-entry below another entry lump's top, and for kept material filling a cavity of the
+  entry (`PartError::Uncontained`).
+- PF3184. The countersink's profile gains the run-on: its first wall is the cone's rim,
+  continued behind the datum plane as a cylinder, under the same `run_on` rule as the plain
+  hole and the counterbore. On a flat face with nothing behind the datum plane the result is
+  unchanged (`cuts::a_countersink_is_a_frustum_over_a_cylinder`, same volumes).
+
+Tests (`tests/sc_b25_hole.rs`): `material_no_plane_parts_from_the_entry_is_refused` became
+`material_no_plane_parts_from_the_entry_is_cut_out_of_the_tool` (same step + floating block,
+now built: removed `pi 25 3 + 6 (25 acos 0.2 - sqrt 24)`, the block whole, Full clean; it
+proved the refusal, which is what this row removes); added
+`a_bore_wall_across_a_bore_as_wide_as_the_hole_is_left` (SolidCraft's
+`opposite_bore_wall_sharing_entry_region_stays_uncut` case itself: Ø8 from a Ø8 bore, lumps
+touching at two points; removed `pi 128 - 512/3`, both seam places),
+`a_countersink_from_a_datum_inside_the_plate_runs_on_to_its_face` (`pi (25 + 39 + 4)`; main
+`pi 43`), `a_tilted_countersink_takes_the_faces_rise_over_its_rim` (point check). scx-prismatic
+109 tests pass.
+
+Cost (instructions:u, one build host, one pinned core, best of 3, test profile; op = probe with the
+hole less the body-only run; main 13b10828df vs branch; no pin hole feature):
+
+| case | main | branch |
+|---|---|---|
+| countersink on a slab (nothing behind the datum) | 19.48M | 19.70M (+1.1%, the run-on's prefilter) |
+| countersink from a datum 1 under the plate's top | 31.00M (cover left) | 35.89M (+15.8%, the run-on Intersect) |
+| step + floating block (Ø10) | 9.40M refused | 49.12M built |
+| Ø8 from a Ø8 bore | 604.0M refused | 2011.2M built (tangent lumps: Intersect, part, tool subtract) |
+
+Check lines: sampled: none. retries: none (the cut-out is decided up front from the lumps'
+certified heights). slow-downs: countersink +1.1% where nothing lies behind the datum, +15.8%
+where the run-on meets material (the same Intersect plain holes pay); refused -> built cases
+pay one more Boolean (`// perf:` at `hole.rs::tool`). pin-shape: none (no pin hole). solidcore
+bugs: none.
