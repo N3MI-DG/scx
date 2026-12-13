@@ -1059,6 +1059,16 @@ pub enum WarningKind {
         /// Why no geometry honours it.
         why: NotHonoured,
     },
+    /// A sweep's path corner, numbered `corner` along the path, built as the union of its
+    /// runs (the swept points and the corner's outer wedge), not mitred: next to an arc of
+    /// more than a half turn whose run the corner's mitre line never cuts through (it misses
+    /// the circle the section's nearest point to the axis sweeps), the mitre does not say how
+    /// far that run is cut. Decided from the geometry before anything is swept (row
+    /// `PF3722`); on the body's solid region.
+    CornerNotMitred {
+        /// The corner's number along the path.
+        corner: usize,
+    },
 }
 
 /// Why a pick is not honoured ([`WarningKind::PickNotHonoured`]).

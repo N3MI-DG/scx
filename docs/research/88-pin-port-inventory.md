@@ -104945,3 +104945,74 @@ extruded, a two-distance chamfer: still Behind),
 retries: none. slow-downs: none (a Behind candidate adds two edge readings, two side-edge
 inversions and two side readings, once per joint at plan time). sampled: none. pin-shape:
 none. solidcore bugs: none (the pin's Join here is within its own looser tolerance).
+
+## PF3722 (sweep-corner-vol-1): PF3469 mitre at arc corners
+
+SolidCraft's `sweeps_tests::non_coplanar_arc_corner_trims_cleanly_along_corner_axis` built
+59.263944 on scx main against its 57.1327 bound. Bisect of gates 780..782: PF3572 (SG1,
+merged in gate 781) cut each run at a corner next to an arc by its lead's part past the
+mitre alone, the swept points and the corner's outer wedge, on purpose (the 12-12 union
+rulings). Brett ruled PF3469 on 12-13: at a sharp sweep path corner the body is the
+mitre-trimmed one. That replaces the union rulings; the change below applies it.
+
+**Change** (`sweep::cornered`):
+
+- Each run of a solid is cut at each corner by the box's face on the mitre plane
+  (`Section::lead_cutter` with `mitre`), its own piece's sweep behind the plane included,
+  kept to the joint's half of its own arc (`joint_half`: the plane through the arc's axis and
+  its middle) and short of a past-half-turn arc's far end (PF3571). The lead's part past the
+  plane still decides the route and cuts runs swept by sides (module `bent`, unchanged).
+  `mitres_keep_sweep` and its routing are gone.
+- A wall of a mitre-cut run that the cuts or the union leave no face of is `Wall::Buried`
+  (the mitre-trimmed body really keeps none of it: the D on no legs under `R[0.3, 1]`, the
+  arc's inner wall wholly behind both mitres). Main refused these `CornerWallLost`.
+- Where a corner's mitre line misses the circle the section's nearest point sweeps about an
+  arc of more than a half turn, or the section reaches that arc's axis, the mitre does not
+  say how far it cuts the arc run (coordinator's ruling 12-13). That corner keeps its leads'
+  parts past the plane, decided from the geometry before any sweep, and the body carries a
+  `WarningKind::CornerNotMitred { corner }` (new, scx-brep) on its solid region. Nothing is
+  built twice and nothing falls back after a failure.
+
+**Volumes** (SolidCraft's test, Prove = Defer = Sample): main 59.263944266; branch
+57.110301145 = `33.6 + 1.6 + 8 pi - R`, `R = int_0^4 (4 - x)(sqrt(10.1^2 - x^2) -
+sqrt(9.9^2 - x^2)) dx = 1.622440`; the pin 57.110301145. The 0.0224 below SolidCraft's
+`1.6 (20 + 5 pi)` is real: the arc bends out of the corner's plane, so its sweep behind the
+mitre (`R`) is not the lead's triangle past it (1.6). Inside SolidCraft's relative 1e-3.
+
+**Pin agreement** (generic pin probe on dumped harness inputs, 21 cases changed against main
+sampled over every family): 17 equal to 1e-6. The 4 others are arcs past a half turn whose
+far sweep the pin's box takes (docs/12 `arc-corner-box-cut-short`).
+
+**Census** (sweep-review harness, 11,233 cases, against main): built->refused 0,
+clean->unclean 0, refused->built 568. 314 built cases take the union route at one corner or
+more (sector 240: 152, segment 240: 66, sector 300: 32, D legs 0: 30, segment 120: 24,
+lens: 10); 252 of them match the swept-set truth exactly. One moved-origin case (lens
+`R[-2.2, 5.5]`, 22561 away) is `CornerJoin` where the unmoved one builds; main refused both.
+Before the bury and union-route parts, the mitre alone gave 223 built->refused
+(`CornerWallLost`) and 12 clean->unclean (segment 240 under the triangle, two
+`VertexNotManifold`).
+
+**Cost** (SolidCraft's case, op = run less load, instructions:u, best of 3, one pinned core,
+test profile): main 27.83e6, branch 25.95e6 (-6.7%), all three proof modes alike; the pin
+433.7e6 (another host).
+
+**Tests** re-expected (old -> new):
+`sweep::a_corner_on_an_arc_is_mitred_by_its_runs` 25.709948 -> 25.709880 (`10 + 5 pi +
+1/8 - mitre_bite(10.5, outer)`); `sweep::a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_swept_points`
+renamed `..._is_mitred`, 59.263944 -> 57.110301; `sweep::a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs`
+51.411539 -> 51.411356; `sweep::a_circular_segment_sweeps_its_points_at_its_corners`
+renamed `a_circular_segment_is_mitred_at_its_corners`, the union closed form -> the mitred
+segment's (`segment_mitre_hole`), equal to the pin (37.412621, 74.770175, 35.487449), `w =
+2.5` the union kept with two `CornerNotMitred` (93.450651);
+`sweep::a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect` gains
+the trapezium (refused -> built) and asserts the warnings;
+`sweep_corner_faces::a_square_round_a_corner_into_an_arc_names_its_corner_faces` and
+`a_circle_round_a_corner_into_an_arc_names_its_corner_faces` back to the mitre's faces
+(2 / 2 corner faces, 3 with 2 on the mitre plane). Removed: the unit test
+`a_mitre_keeps_the_sweep_where_the_section_holds_its_inner_side` and its helper `keeps`,
+which proved the routing to keep the swept set next to an arc; that routing is gone on
+purpose.
+
+retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs:
+`arc-corner-box-cut-short` (withdrawn for arcs up to a half turn; kept, with numbers, past
+it).

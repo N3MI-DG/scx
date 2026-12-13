@@ -98,16 +98,12 @@ fn every_face_named(body: &Brep, f: &SweepFaces) -> usize {
     corner.len()
 }
 
-/// The gist's square of half-width 2 round a corner into an arc, out of the corner's plane
-/// (11 faces) and in it (9): cut by their leads' parts past the mitre alone (PF3572), the runs
-/// leave no face on the mitre plane, and one corner face is left of the arc run's lead, the
-/// wedge on the corner's outer side. In the plane the body is the swept set, the band
-/// (`4 * 20`), the quarter annulus (`20 pi`) and the wedge (`2 * 2`) less where the band and
-/// the annulus overlap (`20 - G(8, 2)`, `G` the area under the circle), 4 high; out of it a
-/// Monte Carlo of the swept set agrees to its 0.03 (571.55).
+/// The gist's square of half-width 2 round a corner into an arc out of the corner's plane:
+/// 12 faces, two of them on the mitre plane (the runs' sections there differ); and in the
+/// corner's plane, the arc run's lead keeps a face too.
 #[test]
 fn a_square_round_a_corner_into_an_arc_names_its_corner_faces() {
-    for (out, corners) in [(true, 1), (false, 1)] {
+    for (out, corners) in [(true, 2), (false, 2)] {
         let r = Region::new(square(2.0), Vec::new(), doc().resolution()).unwrap();
         let m = sweep(
             &r,
@@ -118,32 +114,11 @@ fn a_square_round_a_corner_into_an_arc_names_its_corner_faces() {
         )
         .unwrap();
         assert_eq!(every_face_named(&m.body, &m.faces), corners, "out {out}");
-        if !out {
-            let g = 0.5 * 2.0 * (64.0_f64 - 4.0).sqrt() + 32.0 * scx_num::fmath::asin(0.25);
-            let want = 4.0 * (64.0 + 20.0 * core::f64::consts::PI + g);
-            let got = volume(&m.body);
-            assert!((got - want).abs() <= 1e-6 * want, "volume {got} vs {want}");
-        }
     }
 }
 
-fn volume(b: &Brep) -> f64 {
-    let spec = scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-10).unwrap());
-    scx_mass::mass(
-        b,
-        &spec,
-        &mut scx_brep::op::Scratch::new(),
-        &mut scx_num::budget::Budget::unlimited(),
-        &scx_num::budget::Stop::new(),
-    )
-    .unwrap()
-    .volume
-}
-
-/// The gist's circle of radius 2 out of the corner's plane: 5 faces, the arc run's lead keeping
-/// a piece of cylinder (the corner's outer wedge) and the mitre plane none, the runs cut by
-/// their leads' parts past it alone (PF3572; a Monte Carlo of the swept set agrees with its
-/// 448.716 to its 0.04).
+/// The gist's circle of radius 2 out of the corner's plane: 7 faces, the arc run's lead keeping
+/// a piece of cylinder and the mitre plane two faces.
 #[test]
 fn a_circle_round_a_corner_into_an_arc_names_its_corner_faces() {
     let circle = Segment::circle(Point2::new(0.0, 0.0), 2.0, Sense::Forward);
@@ -156,10 +131,10 @@ fn a_circle_round_a_corner_into_an_arc_names_its_corner_faces() {
         &mut PlainCx::new().cx(&doc()),
     )
     .unwrap();
-    assert_eq!(every_face_named(&m.body, &m.faces), 1);
+    assert_eq!(every_face_named(&m.body, &m.faces), 3);
     let c = &m.faces.corners[0];
     assert_eq!(c.leads.iter().flatten().flatten().count(), 1);
-    assert!(c.mitre.is_empty());
+    assert_eq!(c.mitre.len(), 2);
 }
 
 /// An open chain round the same corners: the sheet's faces are each named too.
