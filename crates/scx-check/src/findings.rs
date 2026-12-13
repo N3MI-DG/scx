@@ -133,6 +133,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::NurbsError;
 use scx_ssi::SsiError;
+use scx_ssi::general::March;
 use scx_surface::{Bracket, Flaw};
 
 use crate::clearance;
@@ -1178,8 +1179,27 @@ pub fn faces_cross_pairs(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
+    faces_cross_pairs_marched(body, pairs, March::PROVED, budget, stop)
+}
+
+/// [`faces_cross_pairs`] with the general intersector's march `march`: the same answer under
+/// [`March::PROVED`]. Under [`March::sampled`] (made only with a fork's licence) each branch
+/// it traces is taken by the pin's span test instead of proved, so a finding or its absence is
+/// what those samples read: the caller's fork marks what it decides from it (a blend's room
+/// check under `Proofs::Sample`, decision site `RoomCross`, row `PF3871`).
+///
+/// # Errors
+///
+/// As [`faces_cross_pairs`].
+pub fn faces_cross_pairs_marched(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    march: March,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Vec<Finding>, Vec<Undecided>), CheckError> {
     stop.check().map_err(|_| CheckError::Cancelled)?;
-    let crossed = cross::run_pairs(body, pairs, false, budget, stop)?;
+    let crossed = cross::run_pairs_marched(body, pairs, false, march, budget, stop)?;
     let (mut list, mut undecided) = (crossed.list, crossed.undecided);
     list.sort_by_key(gaps::finding_key);
     undecided.sort_by_key(gaps::undecided_key);

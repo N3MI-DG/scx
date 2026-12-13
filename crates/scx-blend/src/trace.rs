@@ -4605,6 +4605,7 @@ fn run<R: Reach>(
                             ([ta, tb], at_first.t()),
                             |t, budget| centre_at(&tracer, &reading, [ta, tb], t, budget, stop),
                             centre_over_piece(&tracer.blend, &at_first),
+                            !tracer.knots_by_newton(),
                             tol,
                             budget,
                             stop,
@@ -4836,7 +4837,8 @@ fn centre_over_piece<'b>(
 /// station (a fold where `κ (x - c) · N` reaches 1, or where no section is found within the
 /// `link`), undone where `κ near` stays over 1 all along. Returns whether the planes may fold
 /// (then the centre curve's route, the pin's) and whether the edge's march so chosen owes
-/// the proof (`Owed::FoldUnproved`).
+/// the proof (`Owed::FoldUnproved`). With `pieces` false (a run traced sampled, row PF3872)
+/// no piece is proved: the probes decide and nothing is owed.
 /// A route choice, not a claim: the run on either route is certified by its own march.
 #[allow(clippy::too_many_arguments)]
 fn planes_may_fold(
@@ -4846,6 +4848,7 @@ fn planes_may_fold(
     (link, tm): ([f64; 2], f64),
     mut centre_at: impl FnMut(f64, &mut Budget) -> Result<Option<Point3>, TraceError>,
     mut centre: impl FnMut([f64; 2], f64, &mut Budget) -> Result<Option<Vec3<Ivl>>, TraceError>,
+    pieces: bool,
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -4947,25 +4950,36 @@ fn planes_may_fold(
     // the centres' path and the branch ends; or `φ` straddles 1 down to the least piece) the
     // decision is row PF1724's probes, below, as before this row, and an edge march so chosen
     // owes the proof (`Owed::FoldUnproved`); row PF2688 takes the first of these up front, below
+    // a run traced sampled (row PF3872, the decision site SampledTrace's sampled arm under the
+    // caller's `Proofs::Sample`) asks no proof of the pieces: its knots are solved by Newton
+    // and its spans measured in `f64`, so the route is PF1724's probes from the start, as
+    // before PF2590 (c). The run already carries that site's mark (`Basis::Decided`), whose
+    // arm this choice is, so nothing more is owed for it (pt-2ed1184276428415,
+    // pt-c968874193b59312: the pieces' Krawczyk tests were most of the cost of a case the pin
+    // refuses)
     let mut sides = [false; 2];
-    let proved = pieces_hold(
-        over,
-        tm,
-        budget,
-        |piece, from, budget| {
-            let Some(x) = centre(piece, from, budget)? else {
-                return Ok(None);
-            };
-            let jet = curve.enclose_derivs_over::<2>(Ivl::new(piece[0], piece[1]));
-            let [d1, d2] = jet.d;
-            let s2 = d1.dot(d1);
-            let k = (d2 - d1 * (d2.dot(d1) / s2)) * (Ivl::from(1.0) / s2);
-            let p = jet.point;
-            let off = Vec3::new(x.x - p.x, x.y - p.y, x.z - p.z);
-            Ok(Some(k.dot(off)))
-        },
-        &mut sides,
-    )?;
+    let proved = if pieces {
+        pieces_hold(
+            over,
+            tm,
+            budget,
+            |piece, from, budget| {
+                let Some(x) = centre(piece, from, budget)? else {
+                    return Ok(None);
+                };
+                let jet = curve.enclose_derivs_over::<2>(Ivl::new(piece[0], piece[1]));
+                let [d1, d2] = jet.d;
+                let s2 = d1.dot(d1);
+                let k = (d2 - d1 * (d2.dot(d1) / s2)) * (Ivl::from(1.0) / s2);
+                let p = jet.point;
+                let off = Vec3::new(x.x - p.x, x.y - p.y, x.z - p.z);
+                Ok(Some(k.dot(off)))
+            },
+            &mut sides,
+        )?
+    } else {
+        Pieces::Straddles
+    };
     // proved under 1 on every piece: the planes never fold. Proved over 1 on every piece is
     // left to the probes as well: the knife-tip loop's edge 9 at r 6 (`knife_tip_loop.rs`,
     // the sphere's seam at +X) is proved over 1 all along, and its edge march is refused
@@ -5038,9 +5052,9 @@ fn planes_may_fold(
     // as it can only undo one (the same answer as reading it first, without its search
     // where none is found)
     if folds && kappa(a) * near >= 1.0 && zeros(near, budget)?.is_none_or(|z| z.is_empty()) {
-        return Ok((false, true));
+        return Ok((false, pieces));
     }
-    Ok((folds, !folds))
+    Ok((folds, pieces && !folds))
 }
 
 /// The least share of the run a piece of [`pieces_hold`] is halved to.
@@ -5691,10 +5705,10 @@ fn march_run<R: Reach>(
 
 /// How far a span from `a` to `b` reaches: the farthest either foot moves along it.
 fn reach(a: &RailKnot, b: &RailKnot) -> f64 {
-    a.station()
-        .feet()
+    a.near()
+        .feet
         .iter()
-        .zip(b.station().feet())
+        .zip(b.near().feet)
         .map(|(p, q)| (q - *p).length())
         .fold(0.0, f64::max)
 }
@@ -7017,6 +7031,15 @@ impl<'a> Tracer<'a> {
         self.sampled.is_some()
     }
 
+    /// Whether the march solves its knots by Newton alone ([`Blend::rail_knot_sampled_from`],
+    /// row PF3872): only the trace the caller samples (`Owed::SampledTrace`, made by the
+    /// decision site's sampled arm under `Proofs::Sample`). The pin's other sampled traces
+    /// (across a seam, on a round, held by the contraction), which Prove mode takes too, keep
+    /// their proved knot stations.
+    fn knots_by_newton(&self) -> bool {
+        self.sampled == Some(Owed::SampledTrace)
+    }
+
     /// The rail knot at the station `s`, the spine read from `side`: certified, or sampled on
     /// a sampled trace.
     fn rail_knot(&self, s: &Station, side: Approach) -> Result<RailKnot, RailError> {
@@ -7027,6 +7050,18 @@ impl<'a> Tracer<'a> {
             self.joined(&k)?;
             Ok(k)
         }
+    }
+
+    /// The proved station of the knot `k` ([`Blend::knot_station`]): its own, or, for a knot
+    /// of the trace the caller samples (solved by Newton alone, row PF3872), the station
+    /// proved from the same seed where an exit reads one.
+    fn knot_station(&self, k: &RailKnot) -> Result<Station, TraceError> {
+        self.blend
+            .knot_station(k)
+            .map_err(|cause| TraceError::Station {
+                edge: self.edge,
+                cause,
+            })
     }
 
     /// The knot `k`, at a knot of the spine, for the span on its other side
@@ -7077,7 +7112,7 @@ impl<'a> Tracer<'a> {
             0.0
         };
         let reach = (t1 - cur.t()).abs().max(JOINT_REACH) + past;
-        let from = cur.station().uv();
+        let from = cur.near().uv;
         let Some(line) = self.blend.crossed_line(from, cur.ahead(dir * reach)) else {
             return Ok(None);
         };
@@ -7241,11 +7276,11 @@ impl<'a> Tracer<'a> {
         j: usize,
         v: VertexId,
         plain: bool,
-        end: &Station,
+        end: &FeetNear,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<bool, TraceError> {
-        let (Some(&face), Some(&foot)) = (self.faces.get(j), end.feet().get(j)) else {
+        let (Some(&face), Some(&foot)) = (self.faces.get(j), end.feet.get(j)) else {
             return Ok(false);
         };
         let Ok(cands) = crate::leave::candidates(self.body, self.edge, face) else {
@@ -7307,11 +7342,11 @@ impl<'a> Tracer<'a> {
             } else {
                 perp(d1) * (1.0 / (s * n2))
             };
-            let g = 1.0 - (k.station().centre() - j.point).dot(curv);
+            let g = 1.0 - (k.near().centre - j.point).dot(curv);
             return !(g > 0.0);
         }
         let [d1, d2] = j.d;
-        let g = d1.length_squared() - (k.station().centre() - j.point).dot(d2);
+        let g = d1.length_squared() - (k.near().centre - j.point).dot(d2);
         !(g > 0.0)
     }
 
@@ -7440,9 +7475,9 @@ impl<'a> Tracer<'a> {
         };
         let (a, b) = if dir > 0.0 { (cur, knot) } else { (knot, cur) };
         let mid = self.station_at(a, b, 0.5 * (bracket[1] + knot.t()), budget)?;
-        let feet: Option<Vec<Point3>> = [&out, &mid, knot.station()]
+        let feet: Option<Vec<Point3>> = [out.feet(), mid.feet(), knot.near().feet]
             .iter()
-            .map(|s| s.feet().get(j).copied())
+            .map(|f| f.get(j).copied())
             .collect();
         Ok(match feet {
             Some(feet) => !own.holds(&feet, budget)?,
@@ -8065,10 +8100,10 @@ impl<'a> Tracer<'a> {
             if (!here.inside_edge(knot.t()) || settled)
                 && off_face
                 && cur
-                    .station()
-                    .feet()
+                    .near()
+                    .feet
                     .iter()
-                    .zip(knot.station().feet())
+                    .zip(knot.near().feet)
                     .all(|(a, b)| (b - *a).length() * scale < here.tol)
             {
                 creeps = true;
@@ -8230,7 +8265,7 @@ impl<'a> Tracer<'a> {
                 for (j, slot) in found.iter_mut().enumerate() {
                     if let Some((bracket, _)) = slot
                         && bracket[1] == limit
-                        && here.on_seam_at_join(j, v, plain, knot.station(), budget, stop)?
+                        && here.on_seam_at_join(j, v, plain, &knot.near(), budget, stop)?
                     {
                         *slot = None;
                     }
@@ -8423,7 +8458,7 @@ impl<'a> Tracer<'a> {
     ) -> Result<Sampled<'a>, TraceError> {
         let Some(line) = self
             .blend
-            .crossed_line(cur.station().uv(), cur.ahead(t1 - cur.t()))
+            .crossed_line(cur.near().uv, cur.ahead(t1 - cur.t()))
         else {
             return Ok(Sampled::Uncrossed);
         };
@@ -8441,8 +8476,8 @@ impl<'a> Tracer<'a> {
             // raises a Defect here (its bracket misses); scx joins only where the join is
             // within the tolerance traced to ([`valley_gap`], PF1718), else the pin's Defect,
             // typed.
-            let (a, b) = (cur.station(), joint.far_knot.station());
-            let (s, [fa, fb]) = (line.support, [a.feet(), b.feet()]);
+            let (a, b) = (cur.near(), joint.far_knot.near());
+            let (s, [fa, fb]) = (line.support, [a.feet, b.feet]);
             let (Some(pa), Some(pb), Some(qa), Some(qb)) =
                 (fa.get(s), fb.get(s), fa.get(s ^ 1), fb.get(s ^ 1))
             else {
@@ -8450,7 +8485,7 @@ impl<'a> Tracer<'a> {
                     t: [joint.t, joint.t],
                 }));
             };
-            let gap = valley_gap([a.centre(), b.centre()], [*pa, *pb], [*qa, *qb], a.radius());
+            let gap = valley_gap([a.centre, b.centre], [*pa, *pb], [*qa, *qb], a.offsets[0]);
             if !(gap <= self.tol) {
                 return Err(rail(RailError::KnotLine {
                     t: [joint.t, joint.t],
@@ -8570,7 +8605,7 @@ impl<'a> Tracer<'a> {
     /// never read as the trace running out (research 80, `BL8n` decision 3).
     fn knot_free(&self, cur: &RailKnot, t1: f64) -> Result<(), TraceError> {
         let ahead = cur.ahead(t1 - cur.t());
-        let from = cur.station().uv();
+        let from = cur.near().uv;
         if self.blend.crosses_line(from, ahead) {
             let t = [cur.t().min(t1), cur.t().max(t1)];
             return Err(TraceError::Rail {
@@ -8752,7 +8787,16 @@ impl<'a> Tracer<'a> {
             edge: self.edge,
             cause,
         };
-        let knot = if self.sampled() {
+        let knot = if self.knots_by_newton() {
+            // the knot as the pin's sampled trace solves it, Newton's feet with no proof
+            // (row PF3872); a station is proved from the same seed only where an exit reads one
+            let knot = self
+                .blend
+                .rail_knot_sampled_from(t1, seed)
+                .map_err(station)?;
+            budget.charge(1)?;
+            knot
+        } else if self.sampled() {
             let st = self.blend.station_from(t1, seed).map_err(station)?;
             budget.charge(1)?;
             self.rail_knot(&st, side)
@@ -8906,7 +8950,7 @@ impl<'a> Tracer<'a> {
             .find_map(|(t, v)| v.filter(|_| t == knot.t()))
             .and_then(|v| self.body.vertex(v));
         if let Some(v) = end {
-            let mut from = *cur.station();
+            let mut from = self.knot_station(cur)?;
             for _ in 0..64 {
                 let near = from
                     .feet()
@@ -8939,7 +8983,7 @@ impl<'a> Tracer<'a> {
             j,
             [a, b],
             [cur.t(), knot.t()],
-            *knot.station(),
+            self.knot_station(knot)?,
             CELL_DEPTH,
             &mut track,
             budget,
@@ -9413,6 +9457,7 @@ mod tests {
                 link,
                 pt,
                 at,
+                true,
                 tol,
                 &mut budget,
                 &stop,
@@ -9462,6 +9507,7 @@ mod tests {
                 (link, 0.5 * (run[0] + run[1])),
                 pt,
                 at,
+                true,
                 1e-9,
                 &mut budget,
                 &stop,
@@ -9516,6 +9562,7 @@ mod tests {
                     (run, 0.5 * (run[0] + run[1])),
                     pt,
                     at,
+                    true,
                     1e-9,
                     &mut budget,
                     &stop,
@@ -9616,6 +9663,7 @@ mod tests {
                 link,
                 pt,
                 at,
+                true,
                 1e-9,
                 &mut budget,
                 &stop,
@@ -9625,6 +9673,57 @@ mod tests {
         };
         assert!(!folds([0.4, 0.4]));
         assert!(folds([0.4, 0.6]));
+    }
+
+    /// Row `PF3872`: a run traced sampled asks no proof of the pieces (`pieces` false): the
+    /// route is the probes' from the start, the centre over a piece is never enclosed, and
+    /// nothing is owed for the choice (the sampled trace's own mark covers it). On the ellipse
+    /// 2 by 1 (curvature 1/4 to 2) a centre 1 off on the convex side never folds, proved so
+    /// piece by piece when asked and read from the probes when not; one on the concave side
+    /// folds either way.
+    #[test]
+    fn a_sampled_run_takes_the_fold_route_from_the_probes_alone() {
+        use scx_curve::Ellipse;
+        use scx_num::frame::{Frame, Sense};
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let ellipse = Curve::Ellipse(
+            Ellipse::new(
+                Frame::WORLD,
+                Length::from_mm(2.0),
+                Length::from_mm(1.0),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        let run = [0.0, core::f64::consts::FRAC_PI_2];
+        let mut decide = |side: f64, pieces: bool| {
+            let mut enclosed = 0usize;
+            let at = |piece: [f64; 2], _: f64, _: &mut Budget| {
+                enclosed += 1;
+                Ok(Some(toward_origin_over(&ellipse, piece, side)))
+            };
+            let pt = |t: f64, _: &mut Budget| Ok(Some(toward_origin(&ellipse, t, side)));
+            let decided = planes_may_fold(
+                &ellipse,
+                (run, false),
+                [1.0, 1.0],
+                (run, 0.5 * (run[0] + run[1])),
+                pt,
+                at,
+                pieces,
+                1e-9,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            (decided, enclosed)
+        };
+        let (proved, asked) = decide(-1.0, true);
+        assert_eq!(proved, (false, false));
+        assert!(asked > 0);
+        assert_eq!(decide(-1.0, false), ((false, false), 0));
+        assert_eq!(decide(1.0, false), ((true, false), 0));
+        assert!(decide(1.0, true).0.0);
     }
 
     /// Row `PF1724`: a centre on the edge's convex side never folds its planes, however far
@@ -9660,6 +9759,7 @@ mod tests {
                 (run, 0.5 * (run[0] + run[1])),
                 pt,
                 at,
+                true,
                 1e-9,
                 &mut budget,
                 &stop,

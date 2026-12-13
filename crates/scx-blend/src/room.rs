@@ -82,6 +82,7 @@
 use core::fmt;
 use std::collections::BTreeSet;
 
+use scx_brep::op::Cx;
 use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Face, FaceId, FaceRecord, FaceSide, LoopRecord, UseGeom,
     UvSide, VertexId,
@@ -89,9 +90,11 @@ use scx_brep::{
 use scx_check::{CheckError, Finding};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::DecisionSite;
 use scx_num::units::{Accuracy, Length, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_ssi::general::March;
 use scx_surface::Surface;
 use scx_surface::blend::{Section, Size};
 
@@ -302,7 +305,7 @@ pub(crate) fn room(
     made: &[MadeFace],
     fills: &[MadeFill],
     budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<(), InsertError> {
     let made_ids: BTreeSet<FaceId> = made
         .iter()
@@ -323,7 +326,7 @@ pub(crate) fn room(
             });
         }
     }
-    breaks(out, changes, made, fills, budget, stop)
+    breaks(out, changes, made, fills, budget, cx)
 }
 
 /// The crossing half of [`room`]: whether a new face of `out` breaks through a wall. Asked
@@ -340,8 +343,9 @@ pub(crate) fn breaks(
     made: &[MadeFace],
     fills: &[MadeFill],
     budget: &mut Budget,
-    stop: &Stop,
+    cx: &mut Cx<'_>,
 ) -> Result<(), InsertError> {
+    let stop = cx.stop;
     let mut new: Vec<(FaceId, Breaker)> = made
         .iter()
         .map(|m| {
@@ -428,10 +432,6 @@ pub(crate) fn breaks(
     if pairs.is_empty() {
         return Ok(());
     }
-    let lift = |e| match e {
-        CheckError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
-        _ => InsertError::Stopped,
-    };
     let (near, far): (Vec<_>, Vec<_>) = if cfg!(debug_assertions) {
         pairs
             .into_iter()
@@ -451,19 +451,21 @@ pub(crate) fn breaks(
     let (partners, far): (Vec<_>, Vec<_>) = far.into_iter().partition(|&(a, b)| {
         (made_ids.contains(&a) && partnered(a, b)) || (made_ids.contains(&b) && partnered(b, a))
     });
-    let (mut found, _undecided) =
-        scx_check::faces_cross_pairs(out, &far, budget, stop).map_err(lift)?;
-    if !partners.is_empty() {
-        let cap = NEIGHBOUR_WORK
-            .saturating_mul(partners.len() as u64)
-            .min(budget.remaining());
-        let mut share = Budget::new(cap);
-        let (more, _undecided) =
-            scx_check::faces_cross_pairs(out, &partners, &mut share, stop).map_err(lift)?;
-        // the share is at most what was left, so this charge fits
-        budget.record(share.used());
-        found.extend(more);
-    }
+    // the decision site RoomCross (row PF3871): under `Proofs::Sample` the far and partner
+    // pairs are asked with the general intersector's sampled march (the pin's span test, no
+    // span proved), and whatever is decided from them is marked; the pin has no room check
+    // at all, so its marcher is the nearest pin method. Prove and Defer ask them proved.
+    let mut found = if far.is_empty() && partners.is_empty() {
+        Vec::new()
+    } else {
+        let asked = cx.fork_decision(
+            DecisionSite::RoomCross,
+            &mut *budget,
+            |_, budget| far_crossings(out, &far, &partners, March::PROVED, budget, stop),
+            |_, lic, budget| sampled::far_crossings(lic, out, &far, &partners, budget, stop),
+        )?;
+        cx.settle(asked, None)
+    };
     if !near.is_empty() {
         // row BL28's pairs share at most `NEIGHBOUR_WORK` each (module docs)
         let cap = NEIGHBOUR_WORK
@@ -528,6 +530,69 @@ pub(crate) fn breaks(
         depth: Length::from_mm(depth),
         fit: fit.map(Length::from_mm),
     })))
+}
+
+/// The crossings of the far pairs `far` (from the pass's whole budget) and the partner pairs
+/// `partners` (at most `NEIGHBOUR_WORK` each on average, module docs, row NP1) of `out`,
+/// asked with the general intersector's march `march`: the far pairs' findings, then the
+/// partner pairs'.
+fn far_crossings(
+    out: &Brep,
+    far: &[(FaceId, FaceId)],
+    partners: &[(FaceId, FaceId)],
+    march: March,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Finding>, InsertError> {
+    let (mut found, _undecided) =
+        scx_check::faces_cross_pairs_marched(out, far, march, budget, stop).map_err(lift)?;
+    if !partners.is_empty() {
+        let cap = NEIGHBOUR_WORK
+            .saturating_mul(partners.len() as u64)
+            .min(budget.remaining());
+        let mut share = Budget::new(cap);
+        let (more, _undecided) =
+            scx_check::faces_cross_pairs_marched(out, partners, march, &mut share, stop)
+                .map_err(lift)?;
+        // the share is at most what was left, so this charge fits
+        budget.record(share.used());
+        found.extend(more);
+    }
+    Ok(found)
+}
+
+/// The crossing test's refusal as the room check's.
+fn lift(e: CheckError) -> InsertError {
+    match e {
+        CheckError::Exhausted { limit } => InsertError::Exhausted(Exhausted { limit }),
+        _ => InsertError::Stopped,
+    }
+}
+
+/// The sampled arm of the decision site `RoomCross` (row PF3871): the only way the room check
+/// asks its pairs with the sampled march.
+mod sampled {
+    use scx_brep::{Brep, FaceId};
+    use scx_check::Finding;
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Licence, Unproved};
+    use scx_ssi::general::March;
+
+    use crate::InsertError;
+
+    /// [`super::far_crossings`] with the general intersector's sampled march: each traced
+    /// branch taken by the pin's span test (`SurfaceIntersector::trace_curve`), none proved.
+    pub(super) fn far_crossings(
+        lic: &Licence<'_>,
+        out: &Brep,
+        far: &[(FaceId, FaceId)],
+        partners: &[(FaceId, FaceId)],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Unproved<Vec<Finding>>, InsertError> {
+        super::far_crossings(out, far, partners, March::sampled(lic), budget, stop)
+            .map(|f| lic.unproved(f))
+    }
 }
 
 /// A unit normal of an analytic face's surface at its uv origin.

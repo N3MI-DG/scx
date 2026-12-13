@@ -108716,6 +108716,39 @@ Left on pt-859a under Sample (80.8G, LBR profile): `scx_blend::room::breaks` -> 
 Tests: `blend::net::tests::a_sampled_station_is_the_proved_one_without_its_proof` (circle, G2 and rim-chord blends: `station::sampled` equals `solve(..).near()`, `section_near` equals `section_at`, the sampled knots equal those read from proved stations, and the span's sampled distance is bit-equal both ways); `blend::rail::tests::a_sampled_rail_reads_the_proved_stations_values` (the sampled knots' rates and spans' deviations equal those from proved stations). No test removed.
 
 retries: none. slow-downs: Sample pt-2ed1184276428415 2.59 -> 7.42G and pt-c968874193b59312 2.62 -> 5.78G (refused both sides; they now reach the pin's refusal class); everything else equal or cheaper. sampled: no new site (`station::sampled` is read only inside the sampled net's arm, `Owed::BlendNet`, and the sampled trace's, `Owed::TraceAtSeam` / `SampledTrace`). pin-shape: none. solidcore bugs: none.
+## PF3871/PF3872 as built (12-13, sample-859a-2): the room check and the sampled trace's knots under Sample
+
+After PF3856, pt-859a cost 80.7G under Sample (pin 34.5G certify off, refused). Its profile: BL40's room check (`room::breaks` -> `scx_check::faces_cross_pairs`, certified crossing tests; the pin has none) about 30%; the march's knot stations (`Tracer::knot_at_once` -> `station_from`, Krawczyk's proof of every knot) about 16%. Two Sample cases the pin refuses, pt-2ed1184276428415 and pt-c968874193b59312, cost 7.42G and 5.78G (pin 0.95G, 0.89G): about 80% of each was `planes_may_fold`'s `pieces_hold` (row PF2590 (c)), Krawczyk's test of the edge's stations piece by piece to choose the run's route.
+
+Fix:
+- PF3871 (`scx-blend` `room`, `scx-check` `cross`/`findings`, `scx-ssi` `general`): a new decision site `RoomCross` (Owed 210, class decision; pin method `SurfaceIntersector::trace_curve`) forks the room check's far and partner pair asks. Prove arm: as before (`March::PROVED`). Sample arm (`room::sampled::far_crossings`): the same pairs asked through `scx_check::faces_cross_pairs_marched` with `March::sampled(lic)`, the general SSI's sampled march rule (MarchCert's sampled arm: the pin's span test, no Krawczyk), so the crossings found are sampled. `general::March` names the rule; `general::intersect_marched` and `KeptCells::marched` carry it into both of `cross::pair`'s paths. The result carries `Basis::Decided` for `Owed::RoomCross` (its warning). BL28's near pairs (debug only) are unchanged. `room::room`/`breaks` take the op's `Cx`.
+- PF3872 (`scx-surface` `blend::rail`, `scx-blend` `trace`): a `RailKnot` holds its station as `KnotAt::Proved(Station)` or `KnotAt::Sampled { near: FeetNear, seed }` (the type split by how it was solved). Under the trace the caller samples (`Owed::SampledTrace`, `Tracer::knots_by_newton`) `knot_at_once` solves the knot by `Blend::rail_knot_sampled_from` (Newton's feet, `feet_from`, no proof); a station is proved from the same seed (`Blend::knot_station`, bit-identical to the old one) only where an exit or a carried span reads one. The other sampled traces (TraceAtSeam, TraceOnRound, BallNotEnclosed, TraceContraction, run under Prove) keep proved knots. Under that trace `planes_may_fold` takes `pieces` false: no piece is proved, the route is PF1724's probes from the start (as before PF2590 (c)), and nothing is owed for the choice (the run already carries SampledTrace's Decided mark, whose arm the choice is).
+
+Costs (op instructions:u, one P-core, release with line tables; main = de02e28ff5; pin certify on / off from docs/88 PF3856 as built, same pin):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 367.18 -> 367.11G | 118.44 -> 118.46G | 80.74 -> 76.09G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.48 -> 4.49G | 3.64 -> 3.64G | 1.48 -> 1.33G | 4.59 / 3.16G |
+| pt-6c56 | 20.83 -> 20.84G | 15.92 -> 15.92G | 5.78 -> 5.61G | 17.90 / 2.99G |
+| pt-bbc2 | 46.65 -> 46.66G | 41.74 -> 41.75G | 13.36 -> 13.19G | 20.81 / 5.65G |
+| pt-2ed1 | 27.68 -> 27.68G | 27.68 -> 27.68G | 7.42 -> 0.46G | 0.95G (pin refuses) |
+| pt-c968 | 220.52 -> 220.56G | 220.52 -> 220.56G | 5.78 -> 0.22G | 0.89G (pin refuses) |
+| pt-13a2 | 170.71 -> 170.74G | 170.71 -> 170.74G | 0.30 -> 0.16G | (pin refuses) |
+
+On pt-859a under Sample the room check fell from about 24G to 14.6G (19% of 76.1G): what remains is the general SSI's field path (`general::moved` -> `field::traced`, `zeros::Trace`), which the march rule does not reach. The knot stations' Krawczyk tests are gone; Newton's feet (`feet_from`, about 11%, PF3856's central-difference knot reads three of them) take their place. Left for later: the field path under a sampled rule, `geom::Ctx::on_support` SSI (about 11%), `shape_check::corner` (about 7%).
+
+Census (fillets, fillets pin_tests, bt, rig, blend replay; Prove, Defer, Sample; every count line main vs branch): Prove and Defer identical. Sample:
+- `4143-fillet-notch-rim-on-bspline-ramp#3`: built sampled `owed=FoldUnproved` -> built, checked against its truth, nothing owed beyond SampledTrace's mark.
+- pt-6f3a7fc59b261c24, pt-b527babfa5f81020 (pin built): built `owed=FoldUnproved` -> built, no FoldUnproved (route from the probes under the sampled trace).
+- pt-2ed1184276428415 (pin refused): refused `geom_past_side_edge fits 3.9704410` -> unsupported `trace_stalled` (the probes' route, the edge's march, stalls), 7.42 -> 0.46G.
+- pt-c968874193b59312 (pin refused): refused `geom_passes_over_end_face fits 0` -> unsupported `trace_rail`, 5.78 -> 0.22G (its class before PF3856).
+- pt-13a20d764d5c5b14 (pin refused): unsupported `trace_station` either way, the message's t and residual differ in the last digits (Newton's knots).
+- No case built changes to refused or back.
+
+Tests: `scx-blend` `hollow::the_room_check_is_a_sampled_decision_under_sample_only` (in Prove, Defer and Sample: r 5 builds at the same volume, marked `Owed::RoomCross` only under Sample; r 7 is refused BreaksThrough with fit 4+2√2 in every mode); `trace::tests::a_sampled_run_takes_the_fold_route_from_the_probes_alone` (with `pieces` false no piece is enclosed, the probes decide, nothing owed; proved route unchanged when asked). No test removed.
+
+retries: none. slow-downs: none (every case measured equal or cheaper). sampled: new site `RoomCross` (Owed 210, decision), arms prove (certified pairs, `March::PROVED`) + sample (`March::sampled`); PF3872 adds no site (Newton's knots and the probes' route are SampledTrace's sampled arm). pin-shape: none. solidcore bugs: none.
 ## PF3671 as built (12-06, lens-walk-1): a lens along an edge is walked alike at both ends
 - **Cause.** #779 TvcMountTrim17 intersects `TvcMountC` (after PF3603) with TvcKeep17. B's face 56 is a
   sphere of radius 49 that passes within `1e-5` to `4.8e-5` of five of A's edges (166, 167, 236, 254, 388),
