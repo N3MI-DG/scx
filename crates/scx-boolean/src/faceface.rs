@@ -331,6 +331,10 @@ pub(crate) struct FaceFace {
     /// The touches of a union welded at the resolution in their place ([`crate::weld`]):
     /// each pair's sections are its weld's curve.
     pub(crate) welds: Vec<crate::weld::Weld>,
+    /// The touches of a union overlapping under the resolution whose weld's band these faces
+    /// cannot hold, kept as touches with the neck removed ([`crate::weld::Welded::Held`],
+    /// PF3421): the build names the pieces about each and records its band.
+    pub(crate) held: Vec<crate::weld::Weld>,
     /// The curved NURBS edges a sample or a contact was placed on through its foot, by
     /// side: what builds from them owes
     /// [`Owed::NurbsEdgeFoot`](scx_num::cert::Owed::NurbsEdgeFoot) (80 `BO23k` as built).
@@ -5326,8 +5330,14 @@ fn pairs(
                 // PF2785: a union's touch where the solids overlap is its weld's curve.
                 let (answer, weld) =
                     crate::weld::weld(ops, [face_a, face_b], [&ua, &ub], [pa_acc, pb_acc], answer)?;
-                welded = weld.is_some();
-                out.welds.extend(weld);
+                match weld {
+                    crate::weld::Welded::Weld(w) => {
+                        welded = true;
+                        out.welds.push(w);
+                    }
+                    crate::weld::Welded::Held(w) => out.held.push(w),
+                    crate::weld::Welded::No => {}
+                }
                 closed = Closed::Solved(answer);
             }
         }
@@ -5537,8 +5547,18 @@ fn pairs(
             )?;
         }
         if welded {
-            for p in weld_seams(ops, &of, &found_here.curves, reach, budget, stop)? {
+            for (p, short) in weld_seams(ops, &of, &found_here.curves, reach, budget, stop)? {
                 let i = found.points.len() + added.len();
+                // PF3421: the circle's piece between two seams' crossings, shorter than the
+                // reach, is gone into the one point: named and recorded as a dip's lens.
+                if let Some(gap) = short {
+                    out.dips.push(DipLens {
+                        point: i,
+                        faces: [fa, fb],
+                        at: p.at,
+                        gap,
+                    });
+                }
                 ix.add(i, &p);
                 near.push(i);
                 added.push(p);
@@ -5829,20 +5849,26 @@ fn pole_points(
 /// seam is an edge both of whose uses are the face's. A weld does no seam work outside welds.
 ///
 /// Two crossings within `reach` of each other:
-/// - on the two faces' seams at one place, within the feet's rounding (two balls' poles
-///   under the touch, their seams in one half-plane, PF2915): one point, at the circle's
-///   middle between them, its foot on each seam taken there and proved within `reach`;
-/// - on the two faces' seams farther apart (one ball's seam turned less than `reach / r`
-///   from the other's): the piece of the circle between them is an edge shorter than the
-///   resolution, which no body of it holds; at one vertex, the circle's piece beside it
-///   would run across the other face's seam in its uv;
+/// - on the two faces' seams: one point, at the circle's middle between them, its foot on
+///   each seam taken there and proved within `reach`. At one place, within the feet's
+///   rounding (two balls' poles under the touch, their seams in one half-plane, PF2915),
+///   nothing is lost. Farther apart (one ball's seam turned less than `reach / r` from the
+///   other's) the piece of the circle between them would be an edge shorter than the
+///   resolution, which no body holds: it is gone into the point (PF3421, Brett's 12-12
+///   sub-resolution rule, removed with a warning, never refused), and the point is returned
+///   with the crossings' distance (closed form, the circle's points at the two roots), for
+///   the build to name and record as a dip's lens ([`DipLens`]);
 /// - on one face's seam (the circle grazes the seam's half-plane): the circle runs across the
-///   seam for less than the resolution, an edge as short.
+///   seam for less than the resolution, an edge as short. [`crate::weld::weld`] holds the
+///   touch for such a circle before it is made (its `grazes_seam`), so none reaches here.
+///
+/// Each point is returned with that distance where its crossings were two places, else
+/// `None`.
 ///
 /// # Errors
 ///
-/// [`BooleanRefusal::ShorterThanResolution`] for two crossings within `reach` that are not
-/// one place; [`BooleanRefusal::ThinnerThanResolution`] on the pair where a crossing lies
+/// [`BooleanRefusal::ShorterThanResolution`] for two crossings on one face's seam within
+/// `reach`; [`BooleanRefusal::ThinnerThanResolution`] on the pair where a crossing lies
 /// outside the other face or a merged point's feet are not within `reach` of both seams;
 /// [`BooleanUnsupported::Nurbs`] where a seam's foot owes a proof; the feet's errors.
 fn weld_seams(
@@ -5852,7 +5878,7 @@ fn weld_seams(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Point>, BooleanError> {
+) -> Result<Vec<(Point, Option<f64>)>, BooleanError> {
     let thin = || {
         BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
             faces: [of[0].face.id(), of[1].face.id()],
@@ -5920,9 +5946,13 @@ fn weld_seams(
                     !done.get(*j).copied().unwrap_or(true) && q.3.distance(p) <= reach
                 });
             let mut on: [Vec<On>; 2] = Default::default();
+            let mut short_by = None;
             let (at, gap) = if let Some((j, &(l, other_edge, s, q))) = with {
-                if l == k || q.distance(p) > crate::guard::feet_rounding(faces, p) {
+                if l == k {
                     return Err(short());
+                }
+                if q.distance(p) > crate::guard::feet_rounding(faces, p) {
+                    short_by = Some(q.distance(p));
                 }
                 if let Some(slot) = done.get_mut(j) {
                     *slot = true;
@@ -5980,14 +6010,17 @@ fn weld_seams(
                 }
                 (p, foot.distance.max(theirs.distance))
             };
-            out.push(Point {
-                at,
-                anchor: None,
-                gap,
-                on,
-                tangent: false,
-                banded: false,
-            });
+            out.push((
+                Point {
+                    at,
+                    anchor: None,
+                    gap,
+                    on,
+                    tangent: false,
+                    banded: false,
+                },
+                short_by,
+            ));
         }
     }
     Ok(out)

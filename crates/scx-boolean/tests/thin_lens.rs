@@ -595,58 +595,107 @@ fn turned_ball(c: [f64; 3], xa: f64, doc: Document) -> Brep {
     sphere(&f, Length::from_mm(R), &doc).unwrap().body
 }
 
-/// What is wrong with the union of `x` and `y` (none when right): built, it is one solid
-/// that passes the full check, its volume `want` within 1e-9; refused, only by the names of
-/// a weld the resolution cannot hold (no defect, no unsupported loop). Whether it built.
-fn weld_or_named(
+/// How a union of two balls (or a ball and a block) overlapping under the resolution came
+/// out ([`weld_or_held`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Union {
+    /// Welded: one solid. `collapsed` is whether a short piece of the weld's circle was
+    /// gone into one point (PF3421, a `FeatureRemoved` (collapsed) warning and record).
+    Welded { collapsed: bool },
+    /// Held at the touch (PF3421): two solids meeting at the point, the neck removed.
+    Held,
+    /// Refused (no case should be, under Brett's 12-12 sub-resolution rule).
+    Refused,
+}
+
+/// What is wrong with the union of `x` and `y` (none when right), and how it came out.
+/// Welded: one solid that passes the full check, its volume `want` within 1e-9. Held at the
+/// touch (PF3421): two solids that pass the full check, the pieces about the touch named
+/// `FeatureRemoved` (collapsed) and the result recording the band, whose bound holds the
+/// volume's distance from `want` (the neck the two solids no longer share). Refused only by
+/// the names of a weld the resolution cannot hold (no defect, no unsupported loop).
+fn weld_or_held(
     x: &Brep,
     y: &Brep,
     want: f64,
     doc: Document,
     wrong: &mut Vec<String>,
     at: &str,
-) -> bool {
-    match run(x, y, BooleanOp::Union, doc) {
-        Ok(u) => {
-            let (v, _) = measure(&u);
-            if solids(&u) != 1 || (v - want).abs() > 1e-9 * want {
-                wrong.push(format!(
-                    "{at}: {} solids, volume {v} (want {want})",
-                    solids(&u)
-                ));
-            }
+) -> Union {
+    match run_done(x, y, BooleanOp::Union, doc) {
+        Ok(done) => {
+            let u = &done.body;
+            let (v, _) = measure(u);
             let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let found = scx_check::check(&u, &mut cx, scx_check::Scope::Full).unwrap();
+            let found = scx_check::check(u, &mut cx, scx_check::Scope::Full).unwrap();
             if !found.is_clean() {
                 wrong.push(format!(
                     "{at}: full check {:?} {:?}",
                     found.list, found.undecided
                 ));
             }
-            true
+            let named = done.report.warnings.iter().any(|w| {
+                w.kind
+                    == WarningKind::FeatureRemoved {
+                        how: Removal::Collapsed,
+                    }
+            });
+            let collapsed: f64 = u
+                .removed()
+                .iter()
+                .filter(|r| r.how == Removal::Collapsed)
+                .map(|r| r.bound)
+                .sum();
+            if named != (collapsed > 0.0) {
+                wrong.push(format!("{at}: named {named}, recorded {collapsed:e}"));
+            }
+            match solids(u) {
+                1 => {
+                    if (v - want).abs() > 1e-9 * want {
+                        wrong.push(format!("{at}: welded, volume {v} (want {want})"));
+                    }
+                    Union::Welded { collapsed: named }
+                }
+                2 => {
+                    if !named || (v - want).abs() > collapsed {
+                        wrong.push(format!(
+                            "{at}: held, volume {v} (want {want}), named {named}, bound \
+                             {collapsed:e}"
+                        ));
+                    }
+                    Union::Held
+                }
+                n => {
+                    wrong.push(format!("{at}: {n} solids, volume {v} (want {want})"));
+                    Union::Refused
+                }
+            }
         }
         Err(BooleanError::Refused(
             BooleanRefusal::ThinnerThanResolution { .. } | BooleanRefusal::ShorterThanResolution,
-        )) => false,
+        )) => Union::Refused,
         Err(e) => {
             wrong.push(format!("{at}: {e:?}"));
-            false
+            Union::Refused
         }
     }
 }
 
-/// PF2785: two balls pole to pole, the second's seam turned `alpha` from
-/// the first's, so the weld's circle (radius `r`, about 7.4e-3 here) crosses the two seams
-/// `r alpha` apart. At one place (alpha 0) the crossing is one point on both seams; apart by
-/// more than the reach, two points; between, the circle's piece between them is an edge
-/// shorter than the resolution, refused by that name (it was a defect of the build: one
-/// vertex left the circle across the other seam in its uv). Both orders, two overlaps.
+/// PF2785, PF3421: two balls pole to pole, the second's seam turned `alpha` from the first's,
+/// so the weld's circle (radius `r`, about 7.4e-3 here) crosses the two seams `r alpha` apart.
+/// At one place (alpha 0) the crossing is one point on both seams; apart by more than the
+/// reach, two points. Between, the circle's piece between them would be an edge shorter than
+/// the resolution: it was refused by that name (and before that a defect of the build: one
+/// vertex left the circle across the other seam in its uv). Under Brett's 12-12
+/// sub-resolution rule it is gone into one point, named and recorded (`FeatureRemoved`,
+/// collapsed), and the weld is built, one clean solid. Both orders, two overlaps.
 #[test]
-fn a_weld_crossing_two_turned_seams_is_built_or_refused_by_name() {
+fn a_weld_crossing_two_turned_seams_within_the_reach_is_built_with_the_short_piece_named() {
     let doc = doc(1e-5);
     let bv = 4.0 / 3.0 * PI * R * R * R;
     let mut wrong = Vec::new();
+    let mut collapsed = 0;
     for o in [1e-6, 5e-6] {
         let want = 2.0 * bv - 2.0 * cap(R, o / 2.0);
         for alpha in [0.0, 1e-4, 5e-4, 1e-3, 1.3e-3, 1.4e-3, 2e-3, 0.5] {
@@ -654,25 +703,42 @@ fn a_weld_crossing_two_turned_seams_is_built_or_refused_by_name() {
             let b = turned_ball([0.0, 0.0, 2.0 * R - o], alpha, doc);
             for (order, (x, y)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
                 let at = format!("o {o} alpha {alpha} order {order}");
-                let built = weld_or_named(x, y, want, doc, &mut wrong, &at);
-                if !built && (alpha == 0.0 || alpha >= 1.4e-3) {
-                    wrong.push(format!("{at}: refused, the seams one place or apart"));
+                match weld_or_held(x, y, want, doc, &mut wrong, &at) {
+                    Union::Welded { collapsed: true } => {
+                        collapsed += 1;
+                        if alpha == 0.0 || alpha >= 1.4e-3 {
+                            wrong
+                                .push(format!("{at}: a piece named, the seams one place or apart"));
+                        }
+                    }
+                    Union::Welded { collapsed: false } => {
+                        if alpha > 0.0 && alpha <= 1e-3 {
+                            wrong.push(format!("{at}: the short piece not named"));
+                        }
+                    }
+                    other => wrong.push(format!("{at}: {other:?}")),
                 }
             }
         }
     }
+    if collapsed == 0 {
+        wrong.push("no short piece named".into());
+    }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// PF2785: a ball's seam grazing the weld's circle, its meridian `frac`
-/// of the circle's radius from the circle's centre. The crossings are found in closed form
-/// (no samples to miss). Up to 0.995 the circle crosses the seam well apart and is built: the
+/// PF2785, PF3421: a ball's seam grazing the weld's circle, its meridian `frac` of the
+/// circle's radius from the circle's centre. The crossings are found in closed form (no
+/// samples to miss). Up to 0.995 the circle crosses the seam well apart and is built: the
 /// seam's dip inside the band is not cut onto the circle (it was an unsupported loop sense:
-/// the dip, 2.2e-4 inside, cut the circle's piece across the seam at its apex). From 0.999,
-/// where the circle's piece across the seam stands within the resolution of it, refused by
-/// name; past 1.0 the circle misses the seam and is built.
+/// the dip, 2.2e-4 inside, cut the circle's piece across the seam at its apex). At 0.999 the
+/// circle's stretch past the seam stands within the coincidence of it, leaving a sliver of
+/// the face the band cannot hold: it was refused as thinner than the resolution. Under Brett's
+/// 12-12 sub-resolution rule the touch is held (two solids meeting at the point, the 12-12
+/// ruling's (b)), the neck removed, named and recorded. From 1.0 the circle reaches the seam's
+/// plane at most at one point, or misses it, and is built.
 #[test]
-fn a_weld_grazing_a_seam_is_built_or_refused_by_name() {
+fn a_weld_grazing_a_seam_is_built_or_held_at_the_touch() {
     let doc = doc(1e-5);
     let bv = 4.0 / 3.0 * PI * R * R * R;
     let mut wrong = Vec::new();
@@ -686,9 +752,16 @@ fn a_weld_grazing_a_seam_is_built_or_refused_by_name() {
             let b = turned_ball([d * phi.cos(), d * phi.sin(), 0.0], 0.0, doc);
             for (order, (x, y)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
                 let at = format!("o {o} frac {frac} order {order}");
-                let built = weld_or_named(x, y, want, doc, &mut wrong, &at);
-                if !built && (frac <= 0.995 || frac > 1.0) {
-                    wrong.push(format!("{at}: refused"));
+                let got = weld_or_held(x, y, want, doc, &mut wrong, &at);
+                let held = frac == 0.999;
+                if got
+                    != (if held {
+                        Union::Held
+                    } else {
+                        Union::Welded { collapsed: false }
+                    })
+                {
+                    wrong.push(format!("{at}: {got:?}"));
                 }
             }
         }
@@ -795,8 +868,9 @@ fn a_union_welded_in_any_frame_is_one_clean_solid() {
         let want = ball(r1) + ball(r2) - common(d, r1, r2);
         for (order, (x, y)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
             let at = format!("case {i} r {r1}/{r2} o {o} order {order}");
-            if !weld_or_named(x, y, want, doc, &mut wrong, &at) {
-                wrong.push(format!("{at}: refused"));
+            let got = weld_or_held(x, y, want, doc, &mut wrong, &at);
+            if !matches!(got, Union::Welded { .. }) {
+                wrong.push(format!("{at}: {got:?}"));
             }
         }
     }
@@ -891,6 +965,41 @@ fn a_weld_names_and_records_the_crevice_it_closes() {
                         "{tag}: {r:?} against disc {disc:e}, volume off {:e}",
                         v - want
                     ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// PF3421 / PF3939: a ball's touch on a block's top a few thousandths from its edge, where the
+/// weld's band reaches the top's boundary (its circle clipped by the face). Held at the touch,
+/// the ball dips under the block's side face by up to 4e-6 there and the two solids fail the
+/// full check (`ShellsTouch`), so the union is refused by name as on main until that crossing
+/// is read too (PF3939); never built unclean. Both orders, two overlaps.
+#[test]
+fn a_weld_clipped_by_its_face_is_refused_by_name_not_built_unclean() {
+    let doc = doc(1e-5);
+    let mut wrong = Vec::new();
+    for o in [1e-6, 5e-6] {
+        for e in [3e-3, 8e-3] {
+            let blk = block(
+                &at([-10.0, -10.0, -10.0]),
+                [20.0, 20.0, 10.0].map(Length::from_mm),
+                &doc,
+            )
+            .unwrap()
+            .body;
+            let b = ball([10.0 - e, 0.0, R - o], doc);
+            for (order, (x, y)) in [(&blk, &b), (&b, &blk)].into_iter().enumerate() {
+                match run(x, y, BooleanOp::Union, doc) {
+                    Err(BooleanError::Refused(BooleanRefusal::ThinnerThanResolution {
+                        ..
+                    })) => {}
+                    other => wrong.push(format!(
+                        "o {o} e {e} order {order}: {:?}",
+                        other.map(|u| solids(&u))
+                    )),
                 }
             }
         }

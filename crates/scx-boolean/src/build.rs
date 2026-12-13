@@ -775,13 +775,25 @@ fn selected(
     // that point: named and recorded as a corner's sliver is, the pieces of the pair's two
     // faces whose uv boxes hold the point (every piece of a face where none does). The vertex made there holds the lens within the
     // point's gap, so its area is at most the disc of that radius.
-    for dip in &ff.dips {
+    // PF3421: a union's touch whose weld's band the faces cannot hold is kept, the neck
+    // under the resolution removed ([`crate::weld::Welded::Held`]): named the same way, its
+    // band recorded ([`crate::weld::Weld::area`], the bound the weld itself records).
+    let dips = ff
+        .dips
+        .iter()
+        .map(|d| (d.faces, d.at, d.gap, core::f64::consts::PI * d.gap * d.gap))
+        .chain(
+            ff.held
+                .iter()
+                .map(|w| (w.faces, w.at, w.radius + w.rounding, w.area())),
+        );
+    for (faces, at, gap, area) in dips {
         let mut named = Vec::new();
-        for (side, of) in [Side::A, Side::B].into_iter().zip(dip.faces) {
+        for (side, of) in [Side::A, Side::B].into_iter().zip(faces) {
             let Some(face) = ops.of(side).face(of) else {
                 continue;
             };
-            let (uv, _, _) = crate::geom::surface_foot(face, side, dip.at, budget, stop)?;
+            let (uv, _, _) = crate::geom::surface_foot(face, side, at, budget, stop)?;
             let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
             let holding: Vec<FaceId> = pieces
                 .iter()
@@ -799,8 +811,8 @@ fn selected(
                 holding
             });
         }
-        recorded.push((dip.faces, Place::Ball(dip.at, dip.gap)));
-        corner_slivers.push((std::f64::consts::PI * dip.gap * dip.gap, named));
+        recorded.push((faces, Place::Ball(at, gap)));
+        corner_slivers.push((area, named));
     }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
     let lone_last = cls.owner.iter().filter(|(f, _)| lone(f));
