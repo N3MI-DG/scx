@@ -1286,6 +1286,110 @@ fn nurbs_faces_that_are_not_one_surfaces_pieces_grow_face_by_face() {
     assert!((hi - 20.0).abs() < 1e-12, "{hi}");
 }
 
+/// A bilinear NURBS patch through four net points (row-major `[u0v0, u0v1, u1v0, u1v1]`), a
+/// one-face sheet.
+fn bilinear_patch(pts: Vec<[f64; 3]>) -> Brep {
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let s = NurbsSurface::new(k(), k(), Net::new(2, 2, pts).unwrap(), None).unwrap();
+    scx_make::nurbs_sheet(s, None, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body
+}
+
+/// Two bilinear patches stitched along their shared side, a two-face sheet.
+fn stitched(a: &Brep, b: &Brep) -> Brep {
+    with_cx(|cx| scx_stitch::stitch(&[a, b], scx_stitch::Want::Sheets, cx).unwrap())
+        .done
+        .body
+}
+
+/// The trapezoid in y = 0 (its top from x = 3 to x = 10 at z = 10, its seam side x = 10).
+fn trapezoid() -> Brep {
+    bilinear_patch(vec![
+        [0.0, 0.0, 0.0],
+        [3.0, 0.0, 10.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 10.0],
+    ])
+}
+
+/// Face by face (PF3217), the trapezoid beside a wall standing at x = 10 (a crease along the
+/// seam), both tops picked: the faces stop at 4.945 and 5 on the seam, so the grown faces do
+/// not meet again and the extension is refused as `Parts`, naming the seam.
+#[test]
+fn faces_grown_across_a_crease_that_stop_apart_on_the_seam_are_refused_as_parts() {
+    let a = trapezoid();
+    let b = bilinear_patch(vec![
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 10.0],
+        [10.0, 10.0, 0.0],
+        [10.0, 10.0, 10.0],
+    ]);
+    let s = stitched(&a, &b);
+    assert_eq!(s.faces().count(), 2);
+    let seam = edge_through(&s, [10.0, 0.0, 5.0]);
+    let ea = edge_through(&s, [6.5, 0.0, 10.0]);
+    let eb = edge_through(&s, [10.0, 5.0, 10.0]);
+    let r = run(&s, &[ea, eb], 5.0, Continuation::Natural);
+    assert_eq!(refusal(r.unwrap_err()), ExtendRefusal::Parts(seam));
+}
+
+/// Face by face (PF3217), a trapezoid beside a coplanar rectangle (one plane, a tangent
+/// seam), the trapezoid's top picked alone: its seam side stops at 4.945 where the
+/// rectangle's stops at 5, so the faces part along the seam: `Parts` naming it.
+#[test]
+fn coplanar_faces_grown_face_by_face_that_stop_apart_on_the_seam_are_refused_as_parts() {
+    let a = trapezoid();
+    let b = bilinear_patch(vec![
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 10.0],
+        [20.0, 0.0, 0.0],
+        [20.0, 0.0, 10.0],
+    ]);
+    let s = stitched(&a, &b);
+    assert_eq!(s.faces().count(), 2);
+    let seam = edge_through(&s, [10.0, 0.0, 5.0]);
+    let ea = edge_through(&s, [6.5, 0.0, 10.0]);
+    let r = run(&s, &[ea], 5.0, Continuation::Natural);
+    assert_eq!(refusal(r.unwrap_err()), ExtendRefusal::Parts(seam));
+}
+
+/// The same faces as equal rectangles beside each other, one top picked: both stop at 15 on
+/// the seam, the faces meet again and the sheet builds with the same counts, 200 plus the
+/// 10 x 5 grown on each: area 300, `Full` clean.
+#[test]
+fn equal_rectangles_grown_face_by_face_meet_on_the_seam() {
+    let a = bilinear_patch(vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 10.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 10.0],
+    ]);
+    let b = bilinear_patch(vec![
+        [10.0, 0.0, 0.0],
+        [10.0, 0.0, 10.0],
+        [20.0, 0.0, 0.0],
+        [20.0, 0.0, 10.0],
+    ]);
+    let s = stitched(&a, &b);
+    let ea = edge_through(&s, [5.0, 0.0, 10.0]);
+    let out = natural(&s, ea, 5.0);
+    assert_eq!(counts(&out), counts(&s));
+    assert!(
+        (total_area(&out) - 300.0).abs() < 1e-6,
+        "{}",
+        total_area(&out)
+    );
+    let found = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
+    assert!(
+        found.is_clean() && found.class == Class::Sheet,
+        "{:?}",
+        found.list
+    );
+}
+
 /// The pin's flat arch (`coplanar_faces_are_extended_as_one_plane_face`, ops
 /// `merged_extended`): the line from (10, 0) to (0, 0) skinned to the half circle about
 /// (5, 5) of radius 5, two plane faces of one plane with their seam at x = 5. Its bottom,
