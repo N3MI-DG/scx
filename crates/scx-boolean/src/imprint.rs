@@ -2453,7 +2453,7 @@ impl Build<'_> {
     /// other). Two disjoint curves whose ends stand on opposite sides (one passes the other's
     /// end, as a short section past a corner does) are no lens, nor are curves that meet.
     // perf: added work (PF3671): per pair of edges joining the same two vertices in a traced
-    // face (a lens; few), two dot products, and where the sides agree one disjointness proof,
+    // face (a lens; few), four dot products, and where the sides agree one disjointness proof,
     // which halves box pairs up to its own depth and piece limits.
     fn lenses_apart(
         &self,

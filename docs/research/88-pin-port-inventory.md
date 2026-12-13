@@ -108560,6 +108560,24 @@ none. Pin-shape: none. Solidcore bugs: none.
   tolerance). This is accepted by the coordinator's 12-13 ruling (rulings.md, "#779 refused->built with sampled
   TrimShape findings"). PF3740 (S) owes the missing sampled warning: `report.warnings` is empty on all three.
   PF3741 (P) owes the end-snapped short-piece trims.
+- **A lens stands apart across both curves** (fix 4). `Build::lenses_apart` read main's cap-review-8 cap rim
+  and its crossing line (`near_touch_tilt`) as a lens: the arc's ends stand a merge apart from the line's along
+  the line, which reads as a side across the arc's steep direction only. A pair is now a lens only where each
+  one's end points stand more than the zone across the other's direction at both vertices, on opposite sides
+  of each other (the second reading is the first seen from the other curve). The negative test adds an arc
+  whose ends stand a merge past its chord's along it, read either way round.
+- **#779 Full findings: from main, not the lens rule.** A/B of the #779 probe on the same operand records (the
+  re-imported `TvcMountC` and the dropped records, against the same tool body); counts intersect/union/subtract:
+  - `7ae74e0170` (PF3671 + PF3705 on the old base `4d0cbf6eaf`, lens-review-1's tip): re-import 4/5/4, drop 6/5/4;
+  - `de0d4e9e9f` (the same two commits rebased on `ab10255b74`, before this round): re-import 6/5/8, drop 8/5/8;
+  - `17e1598041` (this round): re-import 6/5/8, drop 8/5/8, the same findings at the same places.
+  The extra findings come with main's 147 commits between the two bases (scx-boolean's PF3261/PF3262 cap
+  bands, PF3434, PF3608 and PF3627 among them; not bisected). They are the same class: the end-snapped trim
+  kinks lens-review-1 saw in the union (near `t` 2.6938 and 0.11476) now also show in intersect and subtract,
+  and the kinks near `t` 32.82 and 78.18 read `1.7e-4` to `1.8e-4` (were `4.2e-5` to `4.5e-5`). Every one is
+  `TrimShape` `Sharp`, `Sampled { owed: TrimShape }`, within its own tolerance (worst `1.85e-4` against
+  `3.5e-4`); volumes agree with the old base to `2e-11` relative. This is the class the 12-13 ruling accepted
+  (PF3740, PF3741).
 - **Tests.**
   - `imprint::doubled::tests::a_lens_proved_without_its_end_balls_records_the_reach`: a section `A / 2` beside
     a straight NURBS edge, given the end balls, records the reach `A`, not the sum `A + KA`.
