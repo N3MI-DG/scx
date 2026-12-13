@@ -102245,6 +102245,10 @@ profile, best of 3; main / fix 1 as first built / now):
 | scx-ssi cyl_torus `a_square_pair_at_its_node_gap_...` | 7.77G | 9.70G (+24.9%) | 9.66G (+24.3%) |
 | scx-ssi `knot_saddle::...has_four_arms` | refuses | 2.546G | 2.547G |
 
+Rebased onto main 474a3f4ef2 (same host and profile), main / now: crossing_nodes 48.24G /
+47.71G (-1.1%), sm0 74.12G / 73.90G (-0.3%), square pair 7.89G / 9.77G (+23.9%), knot_saddle
+four arms refuses / 2.657G. On that base the probe's 126 answers are unchanged on both sides.
+
 The square pair's slow-down does not depend on the region's size (0.25, 0.5 or 1 times the
 reach all land within 0.4%). On main, that test's edge solves refuse after 24 floor boxes and
 the pair is taken whole. Now they finish, with 218 boxes taken by the node, and the march
