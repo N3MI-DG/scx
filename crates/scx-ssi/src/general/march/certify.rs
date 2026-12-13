@@ -772,7 +772,6 @@ impl March<'_, '_> {
             },
         );
         let [oa, ob] = on;
-        let away = away(&vs, &spans, round).filter(|a| a.within.mm() < up(dist + round));
         let definitions = self.gaps.and_then(|_| definitions(&vs, &spans, round));
         // The spans proved against the walls, as the refit of a loose branch keeps them
         // (ruling 12-12, option (A)): the same choice from where the ends lie as their proof.
@@ -798,6 +797,14 @@ impl March<'_, '_> {
         } else {
             CurveBound::ToSurfaces(bound)
         };
+        // `away` is a crossing's bound (distance from the intersection) away from the nodes; a
+        // walls-proved span is bound only by its distance to both walls (PF3776), so a branch
+        // with one states none.
+        let away = walls
+            .is_empty()
+            .then(|| away(&vs, &spans, round))
+            .flatten()
+            .filter(|a| a.within.mm() < up(dist + round));
         let walls = (!walls.is_empty()).then(|| walls.into());
         Ok((
             vs,

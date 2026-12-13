@@ -403,7 +403,8 @@ pub struct Certificate {
     pub on_surface: [OnSurface; 2],
     /// The tighter bound a crossing's curve holds away from the nodes it ends at, where
     /// `curve` is the looser bound of its spans beside a node (row PF2451); `None` where
-    /// `curve` holds as tightly everywhere.
+    /// `curve` holds as tightly everywhere, or where the branch claims no crossing bound
+    /// ([`CurveBound::ToSurfaces`], PF3776).
     pub away: Option<Away>,
     /// Where a side was read through a net standing for its surface within a stated gap
     /// ([`intersect_read`](super::intersect_read), row PF2656): how far a crossing of the
