@@ -2414,6 +2414,112 @@ mod self_chart {
         assert!(decided >= 3, "{decided}");
     }
 
+    /// A width the first pass cannot meet is searched on the same Bézier pieces (row
+    /// PF3790): the bracket is as narrow as asked, holds the sampled supremum, and costs a
+    /// few dozen pieces where the field's interval jets took thousands of points.
+    #[test]
+    fn a_narrow_width_is_met_on_the_spans_bezier_pieces() {
+        let f = tilted();
+        let r = 2.0;
+        let s = cylinder(f, r);
+        let o = over(0.0, 2.0);
+        let ang = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0_f64];
+        let c = cubic(
+            &f,
+            &ang.map(|a| (r * fmath::cos(a), r * fmath::sin(a), 0.1 * a)),
+        );
+        let p = pcurve_of(&c, &s, o, coarse()).unwrap();
+        assert!(matches!(p, Curve2::OnChart(_)), "{p:?}");
+        let truth = sampled(&f, &c, r, o);
+        let width = truth / 1000.0;
+        let mut budget = Budget::new(1_000_000);
+        let b =
+            pcurve_edge_gap(&s, &p, &c, &o, Aim::Width(width), &mut budget, &Stop::new()).unwrap();
+        assert!(b.width() <= width, "{b:?}");
+        assert!(
+            b.upper() >= truth && b.lower() <= truth + width,
+            "{b:?} vs {truth}"
+        );
+        assert!(budget.used() <= 200, "{}", budget.used());
+        // The same pieces under a budget that runs out: the bracket reached, never a pass.
+        let mut short = Budget::new(3);
+        match pcurve_edge_gap(&s, &p, &c, &o, Aim::Width(width), &mut short, &Stop::new()) {
+            Err(GapError::Undecided { reached, .. }) => {
+                assert!(
+                    reached.upper() >= truth && reached.lower() <= truth,
+                    "{reached:?}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Over part of the curve, the pieces are clipped to it: the values at their ends are
+    /// the part's, so the bracket is the part's own gap, not the whole curve's.
+    #[test]
+    fn a_part_of_the_curve_is_bracketed_on_that_part_alone() {
+        let f = tilted();
+        let r = 2.0;
+        let s = cylinder(f, r);
+        let whole = over(0.0, 2.0);
+        let ang = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0_f64];
+        let c = cubic(
+            &f,
+            &ang.map(|a| (r * fmath::cos(a), r * fmath::sin(a), 0.1 * a)),
+        );
+        let p = pcurve_of(&c, &s, whole, coarse()).unwrap();
+        for (a, b) in [(0.0, 0.3), (0.35, 1.7), (1.9, 2.0)] {
+            let part = over(a, b);
+            let truth = sampled(&f, &c, r, part);
+            let width = truth.max(1e-9) / 1000.0;
+            let mut budget = Budget::new(1_000_000);
+            let got = pcurve_edge_gap(
+                &s,
+                &p,
+                &c,
+                &part,
+                Aim::Width(width),
+                &mut budget,
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(got.width() <= width, "{a} {b}: {got:?}");
+            assert!(
+                got.upper() >= truth && got.lower() <= truth + width,
+                "{a} {b}: {got:?} vs {truth}"
+            );
+        }
+    }
+
+    /// On a torus the pieces bound `|d - r|` and the ends read it: a cubic bowing off a
+    /// parallel of the tube is bracketed to the width asked.
+    #[test]
+    fn a_cubic_beside_a_torus_parallel_is_bracketed_to_the_width() {
+        let f = tilted();
+        let (big, small) = (1.5, 0.5);
+        let s = torus(f, big, small);
+        let o = over(0.0, 2.0);
+        let rr = big + small;
+        let ang = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0_f64];
+        let c = cubic(
+            &f,
+            &ang.map(|a| (rr * fmath::cos(a), rr * fmath::sin(a), 0.0)),
+        );
+        let p = pcurve_of(&c, &s, o, coarse()).unwrap();
+        assert!(matches!(p, Curve2::OnChart(_)), "{p:?}");
+        // On the outer equator the tube's distance is `rho - big - small`.
+        let truth = sampled(&f, &c, rr, o);
+        let width = truth / 1000.0;
+        let mut budget = Budget::new(1_000_000);
+        let b =
+            pcurve_edge_gap(&s, &p, &c, &o, Aim::Width(width), &mut budget, &Stop::new()).unwrap();
+        assert!(b.width() <= width, "{b:?}");
+        assert!(
+            b.upper() >= truth && b.lower() <= truth + width,
+            "{b:?} vs {truth}"
+        );
+    }
+
     #[test]
     fn a_plane_bounds_the_height() {
         let f = tilted();

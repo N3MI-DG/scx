@@ -26,13 +26,24 @@
 //! [`Ivl`]) a few times: the Bernstein bound's excess shrinks with the square of the length.
 //!
 //! The pass gives an upper bound only. The caller returns it when it meets the aim and runs
-//! the search otherwise, so a decision is never weaker than the search's.
+//! [`self_gap_search`] otherwise: the same spans' Bézier pieces, bounded the same way, with
+//! the gap's values at their ends for the lower end, the piece of the largest bound halved
+//! until the bracket meets the aim (row PF3790). It replaces, for these shapes, the field
+//! search's interval jets of the chart pcurve, which took thousands of points to narrow a
+//! many-span edge's bracket to a sixty-fourth of the zone (a hole's or a pattern's imprint,
+//! and every such edge a document's import writes).
+
+use core::cmp::Ordering;
+use std::collections::BinaryHeap;
 
 use scx_curve::{ChartKind, Curve, Curve2, ParamShift};
+use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
-use scx_num::interval::{Ivl, round_up};
+use scx_num::interval::{Ivl, round_down, round_up};
+use scx_nurbs::NurbsCurve;
 
 use super::compose::Scaled;
+use super::{Aim, Bracket, Short};
 use crate::surface::Surface;
 
 /// Halvings of a span whose bound misses the target, at most.
@@ -71,91 +82,8 @@ pub(super) fn self_gap(
     (lo, hi): (f64, f64),
     target: f64,
 ) -> Option<SelfGap> {
-    let (Curve2::OnChart(on), Curve::Nurbs(c)) = (pcurve, curve) else {
-        return None;
-    };
-    let chart = surface.chart()?;
-    if *on.chart() != chart || on.shift() != ParamShift::NONE {
-        return None;
-    }
-    let same = match on.curve() {
-        Curve::Nurbs(d) => std::sync::Arc::ptr_eq(c, d) || **c == **d,
-        _ => false,
-    };
-    if !same {
-        return None;
-    }
-    let covers = |a: f64, b: f64| a <= lo && hi <= b;
-    let dom = c.domain();
-    if !covers(dom.min(), dom.max()) {
-        return None;
-    }
-    match pcurve.domain() {
-        ParamDomain::Bounded(e) if covers(e.min(), e.max()) => {}
-        _ => return None,
-    }
-    let shape = match chart.kind() {
-        ChartKind::Plane => Shape::Plane,
-        ChartKind::Cylinder { radius } => Shape::Cylinder(radius.mm()),
-        ChartKind::Cone => {
-            let Surface::Cone(c) = surface else {
-                return None;
-            };
-            // `z` below is the frame's own; the cone's height runs along it by its sense.
-            Shape::Cone(c.radius().mm(), c.slope() * c.sense().sign())
-        }
-        ChartKind::Sphere => {
-            let Surface::Sphere(s) = surface else {
-                return None;
-            };
-            Shape::Sphere(s.radius().mm())
-        }
-        ChartKind::Torus { major } => {
-            let Surface::Torus(t) = surface else {
-                return None;
-            };
-            Shape::Torus(major.mm(), t.minor().mm())
-        }
-        _ => return None,
-    };
-    let frame = chart.frame();
-    let o = frame.origin();
-    let z = frame.z().as_vec();
-    let lift = |v: [f64; 3]| v.map(Ivl::from);
-    let o = lift([o.x, o.y, o.z]);
-    let z = lift([z.x, z.y, z.z]);
-    let zz = dot(z, z);
-    if !zz.is_positive() {
-        return None;
-    }
-    let ctx = Ctx {
-        shape,
-        o,
-        z,
-        zn: zz.sqrt(),
-        weights: weights(c.degree()),
-        rational: c.weights().is_some(),
-    };
-    let (knots, p) = (c.knots(), c.degree());
-    // Homogeneous points `(w P, w)`; a polynomial curve's weight is exactly one.
-    let pts: Vec<[f64; 4]> = match (c.weighted_points(), c.weights()) {
-        (Some(wp), Some(w)) => {
-            if !w.iter().all(|x| *x > 0.0) {
-                return None;
-            }
-            wp.iter()
-                .zip(w)
-                .map(|(q, w)| [q[0], q[1], q[2], *w])
-                .collect()
-        }
-        _ => c.points().iter().map(|q| [q[0], q[1], q[2], 1.0]).collect(),
-    };
-    // A rational span's points lie in the hull of its control points (positive weights).
-    let hull_scale = c
-        .points()
-        .iter()
-        .flat_map(|q| q.iter().map(|x| x.abs()))
-        .fold(0.0, f64::max);
+    let on = OnOwnChart::of(surface, pcurve, curve, (lo, hi))?;
+    let (knots, p) = (on.c.knots(), on.c.degree());
     let mut upper = 0.0_f64;
     let mut spans = 0_u64;
     let mut scale = 0.0_f64;
@@ -168,25 +96,296 @@ pub(super) fn self_gap(
             continue;
         }
         spans += 1;
-        let bez = bezier(knots, &pts, p, k)?;
-        if ctx.rational {
-            scale = hull_scale;
-        } else {
-            for q in &bez {
-                scale = scale.max(q[..3].iter().map(|x| x.mag()).fold(0.0, f64::max));
+        let bez = bezier(knots, &on.pts, p, k, (a, b))?;
+        scale = on.scale(scale, &bez);
+        upper = upper.max(on.ctx.piece(&bez, target, DEPTH)?);
+    }
+    let upper = round_up(upper + AXES * on.pad(scale));
+    upper.is_finite().then_some(SelfGap { upper, spans })
+}
+
+/// A chart pcurve read through its curve's spans ([`self_gap`]'s shapes): the curve, its
+/// homogeneous points and the shape's frame.
+struct OnOwnChart<'a> {
+    c: &'a NurbsCurve<3>,
+    ctx: Ctx,
+    /// Homogeneous points `(w P, w)`; a polynomial curve's weight is exactly one.
+    pts: Vec<[f64; 4]>,
+    /// The largest coordinate of the control points (a rational span lies in their hull).
+    hull_scale: f64,
+}
+
+impl<'a> OnOwnChart<'a> {
+    fn of(
+        surface: &Surface,
+        pcurve: &Curve2,
+        curve: &'a Curve,
+        (lo, hi): (f64, f64),
+    ) -> Option<Self> {
+        let (Curve2::OnChart(on), Curve::Nurbs(c)) = (pcurve, curve) else {
+            return None;
+        };
+        let chart = surface.chart()?;
+        if *on.chart() != chart || on.shift() != ParamShift::NONE {
+            return None;
+        }
+        let same = match on.curve() {
+            Curve::Nurbs(d) => std::sync::Arc::ptr_eq(c, d) || **c == **d,
+            _ => false,
+        };
+        if !same {
+            return None;
+        }
+        let covers = |a: f64, b: f64| a <= lo && hi <= b;
+        let dom = c.domain();
+        if !covers(dom.min(), dom.max()) {
+            return None;
+        }
+        match pcurve.domain() {
+            ParamDomain::Bounded(e) if covers(e.min(), e.max()) => {}
+            _ => return None,
+        }
+        let shape = match chart.kind() {
+            ChartKind::Plane => Shape::Plane,
+            ChartKind::Cylinder { radius } => Shape::Cylinder(radius.mm()),
+            ChartKind::Cone => {
+                let Surface::Cone(c) = surface else {
+                    return None;
+                };
+                // `z` below is the frame's own; the cone's height runs along it by its sense.
+                Shape::Cone(c.radius().mm(), c.slope() * c.sense().sign())
+            }
+            ChartKind::Sphere => {
+                let Surface::Sphere(s) = surface else {
+                    return None;
+                };
+                Shape::Sphere(s.radius().mm())
+            }
+            ChartKind::Torus { major } => {
+                let Surface::Torus(t) = surface else {
+                    return None;
+                };
+                Shape::Torus(major.mm(), t.minor().mm())
+            }
+            _ => return None,
+        };
+        let frame = chart.frame();
+        let o = frame.origin();
+        let z = frame.z().as_vec();
+        let lift = |v: [f64; 3]| v.map(Ivl::from);
+        let o = lift([o.x, o.y, o.z]);
+        let z = lift([z.x, z.y, z.z]);
+        let zz = dot(z, z);
+        if !zz.is_positive() {
+            return None;
+        }
+        let ctx = Ctx {
+            shape,
+            o,
+            z,
+            zn: zz.sqrt(),
+            weights: weights(c.degree()),
+            rational: c.weights().is_some(),
+        };
+        let pts: Vec<[f64; 4]> = match (c.weighted_points(), c.weights()) {
+            (Some(wp), Some(w)) => {
+                if !w.iter().all(|x| *x > 0.0) {
+                    return None;
+                }
+                wp.iter()
+                    .zip(w)
+                    .map(|(q, w)| [q[0], q[1], q[2], *w])
+                    .collect()
+            }
+            _ => c.points().iter().map(|q| [q[0], q[1], q[2], 1.0]).collect(),
+        };
+        let hull_scale = c
+            .points()
+            .iter()
+            .flat_map(|q| q.iter().map(|x| x.abs()))
+            .fold(0.0, f64::max);
+        Some(Self {
+            c,
+            ctx,
+            pts,
+            hull_scale,
+        })
+    }
+
+    /// `scale` widened to the coordinates of a piece's points.
+    fn scale(&self, scale: f64, bez: &[[Ivl; 4]]) -> f64 {
+        if self.ctx.rational {
+            return self.hull_scale;
+        }
+        bez.iter().fold(scale, |s, q| {
+            s.max(q[..3].iter().map(|x| x.mag()).fold(0.0, f64::max))
+        })
+    }
+
+    /// The size the frame's [`AXES`] pad is taken of, for points of coordinates up to `scale`.
+    fn pad(&self, scale: f64) -> f64 {
+        (match self.ctx.shape {
+            Shape::Plane => 0.0,
+            Shape::Cylinder(r) | Shape::Sphere(r) => r,
+            Shape::Cone(r, k) => r + k.abs() * scale,
+            Shape::Torus(major, minor) => major + minor,
+        }) + scale
+            + self.ctx.o.iter().map(|x| x.mag()).fold(0.0, f64::max)
+    }
+}
+
+/// [`self_gap`]'s spans searched to `aim` (row PF3790): the gap is bounded over Bézier pieces
+/// by [`Ctx::bound`] and at their ends by [`Ctx::at`], and the piece of the largest bound is
+/// halved (de Casteljau) until the bracket meets the aim, one budget unit per piece bounded.
+/// The pieces are cut in the same order whatever the aim, which only says when to stop
+/// ([`GapRoute::Analytic`](super::GapRoute::Analytic)). Each piece is clipped to `[lo, hi]`,
+/// so the ends' values are points of the range. `None` where [`self_gap`] has no shape for
+/// the inputs (decided by the inputs alone, before any piece is bounded), else the bracket
+/// or [`Short`] with the bracket reached.
+pub(super) fn self_gap_search(
+    surface: &Surface,
+    pcurve: &Curve2,
+    curve: &Curve,
+    (lo, hi): (f64, f64),
+    aim: Aim,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Result<Bracket, (Bracket, Short)>> {
+    let on = OnOwnChart::of(surface, pcurve, curve, (lo, hi))?;
+    Some(on.search((lo, hi), aim, budget, stop))
+}
+
+/// A Bézier piece of [`self_gap_search`] over `[a, b]`, by its bound.
+struct BezPiece {
+    upper: f64,
+    a: f64,
+    b: f64,
+    bez: Vec<[Ivl; 4]>,
+}
+
+impl PartialEq for BezPiece {
+    fn eq(&self, o: &Self) -> bool {
+        self.cmp(o) == Ordering::Equal
+    }
+}
+impl Eq for BezPiece {}
+impl PartialOrd for BezPiece {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for BezPiece {
+    /// The larger bound first, then the earlier piece: deterministic.
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.upper
+            .total_cmp(&o.upper)
+            .then_with(|| o.a.total_cmp(&self.a))
+    }
+}
+
+impl OnOwnChart<'_> {
+    fn search(
+        &self,
+        (lo, hi): (f64, f64),
+        aim: Aim,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Bracket, (Bracket, Short)> {
+        let (knots, p) = (self.c.knots(), self.c.degree());
+        let open = |lower: f64| Bracket {
+            lower,
+            upper: f64::INFINITY,
+        };
+        // Every piece and every end in [lo, hi]: the pad is taken of the widest.
+        let mut first = Vec::new();
+        let mut scale = 0.0_f64;
+        let last = knots.len().saturating_sub(p + 1);
+        for (k, w) in knots.windows(2).enumerate().take(last).skip(p) {
+            let &[a, b] = w else {
+                continue;
+            };
+            let (a, b) = (a.max(lo), b.min(hi));
+            if a >= b {
+                continue;
+            }
+            let Some(bez) = bezier(knots, &self.pts, p, k, (a, b)) else {
+                return Err((open(0.0), Short::Precision));
+            };
+            scale = self.scale(scale, &bez);
+            first.push((a, b, bez));
+        }
+        let pad = AXES * self.pad(scale);
+        // The gap at an end, from the ideal shape's to the surface's: within `pad`.
+        let at = |q: [Ivl; 4]| {
+            self.ctx
+                .at(q)
+                .map(|g| (round_down(g.lo - pad).max(0.0), g.hi))
+        };
+        let mut lower = 0.0_f64;
+        let mut upper_pts = 0.0_f64;
+        let mut heap = BinaryHeap::new();
+        let mut stuck = f64::NEG_INFINITY;
+        for (a, b, bez) in first {
+            budget
+                .charge(1)
+                .map_err(|e| (open(lower), Short::Exhausted(e)))?;
+            for q in [bez.first(), bez.last()].into_iter().flatten() {
+                let Some((l, u)) = at(*q) else {
+                    return Err((open(lower), Short::Precision));
+                };
+                lower = lower.max(l);
+                upper_pts = upper_pts.max(u);
+            }
+            let Some(upper) = self.ctx.bound(&bez) else {
+                return Err((open(lower), Short::Precision));
+            };
+            heap.push(BezPiece { upper, a, b, bez });
+        }
+        loop {
+            let top = heap
+                .peek()
+                .map_or(f64::NEG_INFINITY, |q| q.upper)
+                .max(upper_pts)
+                .max(stuck);
+            let up = round_up(top + pad);
+            let now = Bracket {
+                lower,
+                upper: if up.is_finite() {
+                    up.max(lower)
+                } else {
+                    f64::INFINITY
+                },
+            };
+            if aim.met(now) {
+                return Ok(now);
+            }
+            let Some(q) = heap.pop() else {
+                return Err((now, Short::Precision));
+            };
+            let m = q.a + (q.b - q.a) / 2.0;
+            if !(m > q.a && m < q.b) {
+                stuck = stuck.max(q.upper);
+                continue;
+            }
+            stop.check().map_err(|_| (now, Short::Stopped))?;
+            budget.charge(2).map_err(|e| (now, Short::Exhausted(e)))?;
+            let (l, r) = halves(&q.bez);
+            let Some((gl, gu)) = l.last().and_then(|x| at(*x)) else {
+                return Err((now, Short::Precision));
+            };
+            lower = lower.max(gl);
+            upper_pts = upper_pts.max(gu);
+            for (a, b, bez) in [(q.a, m, l), (m, q.b, r)] {
+                let Some(upper) = self.ctx.bound(&bez) else {
+                    return Err((now, Short::Precision));
+                };
+                // A piece within the largest value seen raises neither end.
+                if upper > lower {
+                    heap.push(BezPiece { upper, a, b, bez });
+                }
             }
         }
-        upper = upper.max(ctx.piece(&bez, target, DEPTH)?);
     }
-    let pad = match shape {
-        Shape::Plane => 0.0,
-        Shape::Cylinder(r) | Shape::Sphere(r) => r,
-        Shape::Cone(r, k) => r + k.abs() * scale,
-        Shape::Torus(major, minor) => major + minor,
-    } + scale
-        + o.iter().map(|x| x.mag()).fold(0.0, f64::max);
-    let upper = round_up(upper + AXES * pad);
-    upper.is_finite().then_some(SelfGap { upper, spans })
 }
 
 /// `sup |S(p(t)) - C(t)|` over `[lo, hi]` when `surface` is a plane and `pcurve` a B-spline in
@@ -287,6 +486,30 @@ impl Ctx {
         let gl = self.piece(&l, target, depth - 1)?;
         let gr = self.piece(&r, target, depth - 1)?;
         Some(g.min(gl.max(gr)))
+    }
+
+    /// The gap at one homogeneous point `(w P, w)`, from the ideal shape, enclosed: `|z|`,
+    /// `|rho - r|`, `|rho - (r + k z)|`, `||q| - r|`, or on a torus `|d - r|` with `d` the
+    /// distance from the tube's centre circle. `None` where the weight is not positive.
+    fn at(&self, b: [Ivl; 4]) -> Option<Ivl> {
+        if !b[3].is_positive() {
+            return None;
+        }
+        let q = sub([b[0] / b[3], b[1] / b[3], b[2] / b[3]], self.o);
+        let h = dot(q, self.z) / self.zn;
+        let rho = || (dot(q, q) - h * h).sqrt();
+        let g = match self.shape {
+            Shape::Plane => h,
+            Shape::Cylinder(r) => rho() - Ivl::from(r),
+            Shape::Cone(r, k) => rho() - (Ivl::from(r) + Ivl::from(k) * h),
+            Shape::Sphere(r) => dot(q, q).sqrt() - Ivl::from(r),
+            Shape::Torus(major, minor) => {
+                let off = rho() - Ivl::from(major);
+                (off * off + h * h).sqrt() - Ivl::from(minor)
+            }
+        };
+        let g = Ivl::new(g.mig(), g.mag());
+        g.is_finite().then_some(g)
     }
 
     /// The Bernstein bound of the gap over a Bézier piece.
@@ -453,12 +676,18 @@ fn weights(p: usize) -> Vec<Vec<Ivl>> {
         .collect()
 }
 
-/// The Bézier points of span `k` (`knots[k] < knots[k + 1]`) of a degree-`p` B-spline, as
-/// blossoms `B(a^(p-j) b^j)`, enclosed; the points are homogeneous, `(w P, w)`.
-fn bezier(knots: &[f64], pts: &[[f64; 4]], p: usize, k: usize) -> Option<Vec<[Ivl; 4]>> {
+/// The Bézier points of span `k` (`knots[k] < knots[k + 1]`) of a degree-`p` B-spline over
+/// `[a, b]` inside it, as blossoms `B(a^(p-j) b^j)`, enclosed; the points are homogeneous,
+/// `(w P, w)`.
+fn bezier(
+    knots: &[f64],
+    pts: &[[f64; 4]],
+    p: usize,
+    k: usize,
+    (a, b): (f64, f64),
+) -> Option<Vec<[Ivl; 4]>> {
     let first = k.checked_sub(p)?;
     let local = pts.get(first..=k)?;
-    let (a, b) = (*knots.get(k)?, *knots.get(k + 1)?);
     let mut out = Vec::with_capacity(p + 1);
     let mut d: Vec<[Ivl; 4]> = Vec::with_capacity(p + 1);
     for j in 0..=p {
