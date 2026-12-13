@@ -107127,3 +107127,52 @@ Also composed the same way: scx-local's replacement after its crossing-loop reso
 
 Tests: `warnings_carried::the_move_under_a_carried_round_keeps_its_warning` (a round on the bar's far bottom edge, its end face moved with a tread landed under the resolution: the riser's `FeatureRemoved` reaches the result; fails on main, the warning dropped by the blends route's step); unit tests `blends::pf3482::the_turns_warning_survives_the_round_made_again` (`follow`), `standing::tests::the_moves_warning_survives_the_feature_put_back` (`without`), `holes::tests::the_moves_warning_survives_the_holes_drilled_again` (`drilled`), each a step that names a removal; `scx_brep::op::tests::composed_results_keep_every_steps_warnings`. The revolved-carry route was tried with a ball beside the step (ball and tread asked at 2.5 zones): the offset refuses `TopologyChanges` on main and on the branch while the tread alone builds (7 faces, warning) and the ball alone builds, so no test reaches that route yet (row suggested). Other routes: coord/test-gaps.md.
 Retries: none. Slow-downs: none measured as added: composing sorts and merges the warning lists (empty on almost every step); the terms route now counts its side solids' Booleans' work, which it left out. Sampled: none. Pin-shape: none. Solidcore bugs: none.
+
+## PF3318 as built (12-06, thin-cone-1): the film between two cones is bounded as between two cylinders
+
+thin-res-2 (PF3173) left `thin_wall`'s cone wall under the resolution refused: `guard::film_bound` bounded a
+coincident pair's film for planes, cylinders and balls only, so a cone-cone film was not proved under the zone
+(12-10 (e)) where the same cylinder wall was gone. Brett 12-12: sub-resolution geometry is removed with a warning.
+
+- **Bound (exact geometry, no new constant).** `film_bound` reads a cylinder as a cone of slope 0
+  (`round_axis`: origin, the direction `v` runs, radius at `v = 0`, slope). A point `q` of `b`'s surface is
+  `rB + kB vB` from `b`'s axis, so `rho - rA - kA vA` (`rho` its distance from `a`'s axis) is at most the axes'
+  distance over the box's heights (the cylinder arm's term, unchanged) plus `|(rB + kB vB) - (rA + kA vA)|`, an
+  affine function read at the box's corners. Times `cos aA` it bounds `q`'s distance from `a`'s generator line in
+  its half-plane, which lies in `a`'s nappe on the apex's open side; past `a`'s apex plane by `d` the nappe is at
+  most `d` farther (the foot falls behind the apex by at most `d`). `d` is read at the box's corners, and, where
+  every generator of a cone `b` climbs along `a`'s opening (`cos(aB + t) >` the normal's rounding), at `b`'s apex
+  (the least over `b`'s whole nappe): the face's box is grown by its records (by the zone past a shared apex), which
+  alone would read a zone past the apex. Rounding: the coordinates' as before, grown by the cone terms' magnitude
+  and by `1/|kA|` for the apex quotient. Two cylinders read bit for bit as before (`k = 0`, `cos = 1`, no apex
+  term, the cylinder's rounding unchanged). Coaxial, shifted and tilted cones, frusta and a cone with a
+  cylinder take the one arm.
+- **Tests** (`scx-boolean` `thin_wall`): `cylinder_and_cone_walls_well_below_the_resolution_are_gone` (was
+  `..._gone_and_a_cone_wall_refused`): the cone wall 1e-6 is gone, named, one record, as the cylinder's;
+  `cone_walls_off_axis_or_of_frusta_below_the_resolution_are_gone`: a coaxial frustum (5e-6), an inner cone
+  shifted 2e-6, one tilted 4e-7, a frustum shifted and tilted, each empty, named, record bound over the outer's
+  volume less the inner's, one record per removed film (the wall, plus the base and top wedges where tilted: the
+  cylinders under the same move record the same films); `cone_walls_just_above_the_resolution_square_to_their_generators_are_built`:
+  apex cone `w` 1.2e-5 (1.073e-5 square to the generators) and frustum 1.1e-5 (1.054e-5) built to their closed
+  forms. Cylinder tests unchanged and passing. No pin test exists for this (the pin has no film guard; brep-bench
+  `tangent/cone-hollowed-to-a-thousandth-wall` is the existing above-resolution test).
+- **Pin** (release probe, one call per process): all five below-resolution cases empty (apex 1e-6, frustum 5e-6,
+  apex shifted, apex tilted, frustum shifted+tilted); it builds `w` 1.02e-5..1.15e-5 cone walls, which scx main and
+  branch refuse `ThinWall` before the guard (unchanged by this row; see the side row in the hand-back).
+- **Census** (`SCX_BLESS_BOOLEANS=1`, `booleans_corpus_progress` + `pin_tests_booleans_progress`): no
+  count line moved (built -> refused 0, no changed row).
+- **Cost** (test profile with debug assertions off, instructions:u on one core, cpu_core + cpu_atom,
+  best of 3, op = run minus load-only; pin release probe, the same):
+
+  | case | main (refused) | branch (gone) | pin (empty) |
+  |---|---|---|---|
+  | apex cone w 1e-6 | 5.68M | 6.18M | 24.0M |
+  | frustum w 5e-6 | 38.1M | 39.6M | 65.0M |
+  | apex w 4e-6 shifted 2e-6 | 64.8M | 61.1M | 6.50G |
+  | apex w 3e-6 tilted 4e-7 | 58.7M | 58.8M | 6.50G |
+  | frustum w 4e-6 shifted 2e-6 tilted 2e-7 | 228.1M | 232.1M | 96.4M |
+
+  The frustum shifted and tilted is 2.41x the pin on branch and 2.37x on main (the build before the guard; not
+  added here).
+- retries: none. slow-downs: refused -> gone costs up to +0.5M (apex 1e-6, +8.8%; the build past the guard);
+  the film bound adds a few flops per cone pair. sampled: none. solidcore bugs: none. pin-shape: none.
