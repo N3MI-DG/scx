@@ -109847,3 +109847,51 @@ Retries: none. Slow-downs: +0.04% to +0.14% on the cases above. The work added i
 distance per weld corner, one per vertex join, and a pass over the polygons of each moved
 plane plus their crossing polygons, only where a move passes `told`. Sampled: none.
 Pin-shape: none. Solidcore bugs: none.
+
+## round-ssi-1 slice 1 as built (12-13): PF3438, past a joint's end
+
+PF3438 (SolidCraft's wall-on-tiles round, sc_size, chain on the wall's front foot): the Full
+check left the pair f46 (wall cylinder) / f52 (the round) undecided, SSI Unresolved at 0.25 to
+0.49 and FacesCross AtAllowance at 0.2. Cause: a blend face is asked as its exact net, and the
+net runs on past its trim along the rail side (v = 1) past the rail's end vertex V63, where the
+rail e105 meets e100 (f46 x end face) and e108 (f52 x end face). There it stays tangent to f46,
+outside f52's trim (above e108). The shared edge's side band on f52 stops at V63, so the box's
+strip past the band's stretch went to the asks with the rest of the box, and the ask met that
+out-of-trim tangent contact (0.44 from V63 at r 0.4) and refused.
+
+Rule (scx-check `cross` module doc, "Past a joint's end"; `band::Strip::outside_past`): for each
+side band of a slow joint, the strip past its stretch toward each end vertex of the edge is
+halved along the side up to `PAST_HALVINGS` (6) times and its pieces proved Outside the face by
+the certified cell test (`Face::side_of_cell`) are taken out of every ask, from the strip's far
+end to the first piece not proved; then the same at half the width beside the side, from
+where the wider box stopped, and so on (nested boxes, since the face's other edge comes in
+toward the side near the vertex). Every point taken lies in a cell proved to hold no point of
+the face, so no common point is lost. Decided from the bands and trims before any ask, not
+after a refusal; no tolerance or constant beyond the piece count (a method constant).
+
+Result on the sweep (Full check, sc_size wall-on-tiles):
+- clean now at 0.2, 0.35, 0.4 and 0.49 (main: undecided at all four);
+- 0.25 and 0.3: SSI Unresolved -> FacesCross AtAllowance (still undecided);
+- 0.45 and 0.48: still SSI Unresolved, in the sliver beside V63's own foot.
+Volumes and face counts are unchanged at every size. What is left is V63 itself. A cell that
+touches the foot only reads Near, because the faces truly touch there. That needs V63's corner
+ball, which `corner::local` leaves Tangent (`general::tangency` slides along the contact line;
+with V's feet as the apex the cone took every bin). That is a follow-up row.
+
+Tests: `sc_size::a_round_just_under_the_radius_named_over_the_face_it_ends_on_checks_clean` is
+un-ignored (r 0.4 Full clean). New: `sc_size::rounds_up_to_the_radius_named_over_the_face_they_end_on_check_clean`
+(0.2, 0.35 and 0.49 Full clean, volume within 1e-7 of the pin's; the furthest gap is 1.2e-8 at
+0.49). None removed.
+
+Census (scx-check test program 401/401; fillets corpus/bt/pin tests, blend replay and rig
+corpus blessed under Prove, plus Defer and Sample against the blessed files): 0 built->refused,
+0 clean->unclean in all three modes. Prove moves only the 2 stale pin-tests lines main already
+shows (PF3863). Defer passes. Sample's failure lines are a subset of main's 80 (78, none new).
+
+Costs (instructions:u, cpu_atom + cpu_core summed, best of 3, taskset one core; scx test
+profile; Full check = run with the check minus without): r 0.4: main 40.56G, branch 20.53G;
+r 0.2: main 18.09G, branch 15.61G. The pin (release probe, check All, figures from round-clean-3,
+12-12): 0.72G and 0.50G. The cut asks are fewer and smaller. The added cell tests run only
+on slow joints, and only where a side band stops short of the box.
+retries: none. slow-downs: none (the check costs less on both sizes). sampled: none. pin-shape: none.
+solidcore bugs: none.

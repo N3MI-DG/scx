@@ -232,13 +232,39 @@ fn a_round_passing_over_the_face_it_ends_on_names_the_radius_that_fits() {
 }
 
 /// SolidCraft `blend.rs::a_round_passing_over_the_face_it_ends_on_names_the_radius_that_fits`
-/// (the check): the round at 0.4 checks clean.
+/// (the check): the round at 0.4 checks clean. The round's net runs on past its trim beside
+/// the wall it rolls on, still tangent to it past the rail's end, and the Full check takes
+/// that strip, proved outside the round, out of its asks (row `PF3438`; `scx-check` `cross`
+/// module doc, "Past a joint's end").
 #[test]
-#[ignore = "PF3041: the round at 0.4 builds with loops crossing on the plate's next round"]
 fn a_round_just_under_the_radius_named_over_the_face_it_ends_on_checks_clean() {
     let (body, chain) = wall_on_tiles();
     let rounded = blend(&body, &[round_ask(chain, 0.4)]).unwrap();
     full_clean(&rounded, "0.4");
+}
+
+/// The round of [`a_round_just_under_the_radius_named_over_the_face_it_ends_on_checks_clean`]
+/// at other sizes up to the one named: each checks clean (row `PF3438`) and adds the pin's
+/// volume. The pin's volumes; scx's are within 1.3e-8 of them relatively (0.49 the furthest,
+/// its net's fit), so the bar is 1e-7. At 0.25, 0.3, 0.45 and 0.48 the round's rail ends so
+/// near the next round's edge that the pair is left undecided at that vertex, the strip
+/// beside it not proved outside the round; those are not asserted here.
+#[test]
+fn rounds_up_to_the_radius_named_over_the_face_they_end_on_check_clean() {
+    let (body, chain) = wall_on_tiles();
+    for (r, pin) in [
+        (0.2, 9_783.907_771_128_221),
+        (0.35, 9_783.984_514_706_082),
+        (0.49, 9_784.087_870_759_282),
+    ] {
+        let rounded = blend(&body, &[round_ask(chain.clone(), r)]).unwrap();
+        full_clean(&rounded, &format!("{r}"));
+        let v = vol(&rounded);
+        assert!(
+            (v - pin).abs() < 1e-7 * pin,
+            "{r}: {v} against the pin's {pin}"
+        );
+    }
 }
 
 /// The wall on the two tiles ([`a_round_passing_over_the_face_it_ends_on_names_the_radius_that_fits`])

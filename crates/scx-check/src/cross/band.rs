@@ -387,7 +387,7 @@ use core::cell::OnceCell;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, VertexId};
+use scx_brep::{Brep, CellSides, Edge, EdgeId, EdgeShape, Face, FaceId, UseGeom, UvSide, VertexId};
 use scx_curve::plane_of::{PlaneOf, plane_of};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::Budget;
@@ -444,6 +444,13 @@ const VANISH_LEVELS: u32 = 6;
 /// at most about thirty pieces at such an end, and only where a run reaches past its ball.
 /// A choice of method like [`MAX_FINER`].
 const CAPPED_LEVELS: u32 = 16;
+
+/// How many times [`Strip::outside_past`] halves a band's strip past its stretch, along the
+/// side and across it (row `PF3438`). A method constant, not a tolerance: every piece taken is
+/// proved outside the face by its own cell test, so it widens no bound; it only sets how near
+/// the edge's end vertex the boxes taken can reach (the finest piece a 64th of the strip each
+/// way). The rest of the strip is asked as before.
+const PAST_HALVINGS: u32 = 6;
 
 /// A cut of the edge's parameter into pieces: `n` equal ones, except that at each end the
 /// first `k` of them may be graded (`graded`, `(k, m)` per end; `(0, 0)` keeps the end's
@@ -745,6 +752,92 @@ impl Strip {
         band.off_stretch(band.with_across(bx, lo, hi)?)
             .into_iter()
             .min_by(|p, q| off(p).total_cmp(&off(q)))
+    }
+
+    /// The parts of a side band's strip of `bx` past its stretch toward the uv point `at`
+    /// ([`Strip::run_toward`]) that `sides` proves outside its face (`cross` module doc, "Past a
+    /// joint's end", row `PF3438`), as boxes from the strip's far end toward `at`, nested and
+    /// narrowing toward the side. The strip is taken across its whole width, then at half that
+    /// width beside the side, and so on, [`PAST_HALVINGS`] times; at each width it is halved
+    /// along the side, at most [`PAST_HALVINGS`] times, and the pieces proved
+    /// [`UvSide::Outside`] are taken from where the wider box stopped toward `at`, until the
+    /// first that is not. Narrower boxes reach nearer `at`, where the face's other edges come
+    /// in toward the side. Empty for a tube or a band along the whole side. Every point of a
+    /// box lies in a piece proved to hold no point of the face, so no common point of the pair
+    /// has these parameters on it.
+    pub(super) fn outside_past(
+        &self,
+        bx: Extent2d,
+        at: Point2,
+        sides: &mut CellSides<'_>,
+    ) -> Vec<Extent2d> {
+        let Self::Side(band, _) = self else {
+            return Vec::new();
+        };
+        let Some(run) = self.run_toward(bx, at) else {
+            return Vec::new();
+        };
+        // The coordinate along the side: `v` where the band runs across `u`.
+        let along_v = band.across == 0;
+        let (lo, hi, a) = if along_v {
+            (run.y_min(), run.y_max(), at.y)
+        } else {
+            (run.x_min(), run.x_max(), at.x)
+        };
+        // The strip's extent across, from the side inward.
+        let (c_lo, c_hi) = if along_v {
+            (run.x_min(), run.x_max())
+        } else {
+            (run.y_min(), run.y_max())
+        };
+        let piece = |s: f64, t: f64, w: f64| {
+            let (s, t) = (s.min(t), s.max(t));
+            let (c0, c1) = if band.high {
+                ((c_hi - w).max(c_lo), c_hi)
+            } else {
+                (c_lo, (c_lo + w).min(c_hi))
+            };
+            if along_v {
+                Extent2d::from_bounds(c0, s, c1, t)
+            } else {
+                Extent2d::from_bounds(s, c0, t, c1)
+            }
+        };
+        // From the far end toward `at`.
+        let (far, near) = if (a - lo).abs() <= (a - hi).abs() {
+            (hi, lo)
+        } else {
+            (lo, hi)
+        };
+        let mut out = Vec::new();
+        let mut reached = far;
+        let mut width = c_hi - c_lo;
+        for _ in 0..=PAST_HALVINGS {
+            let from = reached;
+            let mut stack = vec![(reached, near, 0_u32)];
+            while let Some((f, n, depth)) = stack.pop() {
+                let Some(cell) = piece(f, n, width) else {
+                    break;
+                };
+                match sides.side_of(cell) {
+                    Some(UvSide::Outside) => reached = n,
+                    Some(UvSide::Near) | None if depth < PAST_HALVINGS => {
+                        let m = 0.5 * (f + n);
+                        // the near half after the far one: the stack takes the far half first
+                        stack.push((m, n, depth + 1));
+                        stack.push((f, m, depth + 1));
+                    }
+                    _ => break,
+                }
+            }
+            if reached != from
+                && let Some(o) = piece(far, reached, width)
+            {
+                out.push(o);
+            }
+            width *= 0.5;
+        }
+        out
     }
 
     /// `bx` less the band.
