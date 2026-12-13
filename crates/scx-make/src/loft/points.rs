@@ -169,6 +169,7 @@ pub fn loft_paired_points(
             corners: &[],
             rails: &rails,
             way: Way::Step,
+            within: 0.0,
         };
         let mut budget = cx.budget();
         let made = matched(sections, to, res, &mut budget, cx.stop);

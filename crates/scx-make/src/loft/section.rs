@@ -737,6 +737,10 @@ pub(super) struct Holds<'a> {
     pub(super) corners: &'a [usize],
     /// The rails the loft runs along.
     pub(super) rails: &'a [Rail],
+    /// How far from a section a rail meeting its plane more than once may meet it
+    /// ([`Reach::within`](super::rails::Reach)): the loft's tolerance; below the resolution
+    /// (as by default), the resolution.
+    pub(super) within: f64,
     /// Which way the first normal points.
     pub(super) way: Way,
 }
@@ -808,7 +812,7 @@ pub(super) fn matched(
     let kept: Vec<Section> = sections.iter().map(Section::without_points).collect();
     let sections = kept.as_slice();
     let (loops, turned) = Loops::new(sections, to.apex, to.way, res)?;
-    let crossings = crossings(&loops.placed, to.rails, res)?;
+    let crossings = crossings(&loops.placed, to.rails, res, res.max(to.within), to.apex)?;
     let runs = sections.iter().any(|s| s.joins.is_some());
     // One or two rails turn the smooth sections and circles of a loft in runs (the pin's app asks
     // it of no other).

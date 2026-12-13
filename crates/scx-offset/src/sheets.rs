@@ -206,7 +206,7 @@ impl OffsetSheetsError {
         match self {
             Self::NoFaces => "offset_sheets_no_faces",
             Self::NotAim { .. } => "offset_sheets_not_aim",
-            Self::Faces(_) => "offset_sheets_faces",
+            Self::Faces(e) => e.name(),
             Self::NeedsEdgeCurves { .. } => "offset_sheets_needs_edge_curves",
             Self::Edge { .. } => "offset_sheets_edge_image",
             Self::Pcurves { .. } => "offset_sheets_pcurves",

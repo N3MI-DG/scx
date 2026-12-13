@@ -213,11 +213,13 @@ impl PatchCause {
         match self {
             Self::Patch { cause, .. } => cause.kind(),
             Self::Pcurve { cause, .. } => cause.kind(),
-            Self::NotALoop { .. }
-            | Self::NotOneLoop { .. }
-            | Self::Neighbour { .. }
-            | Self::CrownAtG0 { .. } => ErrorKind::Unsupported,
-            Self::NoEdges
+            Self::NotALoop { .. } | Self::Neighbour { .. } | Self::CrownAtG0 { .. } => {
+                ErrorKind::Unsupported
+            }
+            // picks that make more than one loop ask one patch of several holes: the caller
+            // picks one loop (row `PF3739`)
+            Self::NotOneLoop { .. }
+            | Self::NoEdges
             | Self::NotOpen { .. }
             | Self::SupportFace { .. }
             | Self::OffSupport { .. }

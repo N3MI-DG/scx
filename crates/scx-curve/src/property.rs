@@ -278,15 +278,16 @@ pub enum PropertyError {
 }
 
 impl PropertyError {
-    /// The error's kind.
+    /// The error's kind: [`ErrorKind::Unsupported`] for a range past the breaks a search
+    /// takes and an answer the search cannot place about the horizon (a method's limit, row
+    /// `PF3739`); the other causes are the caller's.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
+            Self::Breaks | Self::Horizon => ErrorKind::Unsupported,
             Self::Range { .. }
             | Self::Tolerance { .. }
-            | Self::Breaks
             | Self::Parallel
-            | Self::Horizon
             | Self::Stationary { .. } => ErrorKind::Refused,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,

@@ -81,7 +81,8 @@ use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::grid::{Cap, Cells, Flat, Grid, Points, cap_face, finish_solid};
 use super::guide::{Rounds, Start, WireAt, check_tolerance, rounds};
 use super::rails::{
-    Anchor, MAX_RAILS, Parts, Railed, Reach, centroid, heading, middle, section_normals,
+    Anchor, MAX_RAILS, Met, Parts, Railed, Reach, centroid, heading, in_slab, loft_side, met_on,
+    middle, one_way, section_normals, slab_between,
 };
 use super::two_rails::{sheet, unit};
 use super::warp::{WARP_SPANS, point_at, points_of, refine};
@@ -89,7 +90,7 @@ use crate::Made;
 use crate::assembly::Assembly;
 use crate::error::MakeError;
 use crate::sweep::RailFit;
-use crate::sweep::rail::{Rail, crossing_at};
+use crate::sweep::rail::{Meeting, Rail, RailFault, meeting_at};
 
 /// A section of [`loft_rails_space`]: one open curve, and the plane it lies in, if it does.
 #[derive(Debug, Clone, PartialEq)]
@@ -361,6 +362,8 @@ fn held(
         &crossed,
         tolerance.length().mm(),
         res,
+        budget,
+        stop,
     )?;
     let planes: Vec<Option<Vec3>> = drawn.iter().map(|p| p.map(|(_, n)| n)).collect();
     let normals = section_normals(&planes, |k| {
@@ -376,30 +379,56 @@ fn held(
     let mut held = Vec::new();
     for (rail, (r, crossing)) in rails.iter().zip(&crossed).enumerate() {
         let mut per: Vec<Anchor> = Vec::with_capacity(sections.len());
+        let mut order: Vec<Met> = Vec::with_capacity(sections.len());
         for (section, ((drawn, on), (c, n))) in drawn
             .iter()
             .zip(&on_curves)
             .zip(curves.iter().zip(&normals))
             .enumerate()
         {
-            // A planar section is met where the rail crosses its plane, one in space where
-            // the rail passes nearest; either within the reach.
-            let hit = if let Some((origin, _)) = *drawn {
+            // A planar section is met where the rail crosses its plane, or at the end of its
+            // run along the plane that lies on the section; one in space where the rail passes
+            // nearest; either within the reach.
+            let (hit, met) = if let Some((origin, _)) = *drawn {
                 let unit = n
                     .normalized()
                     .ok_or_else(|| refused(LoftRefusal::StepInPlane))?;
-                let (t, point) = crossing_at(crossing, origin, unit, res).map_err(|fault| {
+                let crossing_refused = |fault| {
                     refused(LoftRefusal::RailCrossing {
                         rail,
                         at: WireAt::Section(section),
                         fault,
                     })
-                })?;
-                let foot = nearest(on, point, budget, stop)?;
-                Hit { t, point, foot }
+                };
+                match meeting_at(crossing, origin, unit, res).map_err(crossing_refused)? {
+                    Meeting::Crosses(t, point) => {
+                        let foot = nearest(on, point, budget, stop)?;
+                        (Hit { t, point, foot }, Met::once(t))
+                    }
+                    Meeting::Several { meets, lies } => {
+                        let beside = |k: usize| curves.get(k).map(|c| point_at(c, 0.5));
+                        let prev = section.checked_sub(1).and_then(beside).transpose()?;
+                        let next = beside(section + 1).transpose()?;
+                        let side = loft_side(prev, next, origin, unit);
+                        let distance = |q| {
+                            let foot = nearest(on, q, budget, stop)?;
+                            Ok::<_, LoftError>((foot.distance, foot))
+                        };
+                        let twice = || crossing_refused(RailFault::Twice);
+                        let (t, point, foot) = met_on(&meets, reach.within, side, distance, twice)?;
+                        (Hit { t, point, foot }, Met::of(t, &meets, lies))
+                    }
+                }
             } else {
-                space_hit(r, on, c, reach.within, budget, stop)?
+                let hit = space_hit(r, on, c, reach.within, budget, stop)?;
+                let met = Met::once(hit.t);
+                (hit, met)
             };
+            // The rail keeps to the slab between this section and the one before.
+            if let (Some(i), Some(a)) = (section.checked_sub(1), order.last()) {
+                slab_between(i, a, &met).map_err(|a| a.refusal(rail))?;
+            }
+            order.push(met);
             held.extend(reach.meet(rail, section, hit.foot.distance)?);
             per.push(Anchor {
                 t: hit.t,
@@ -408,15 +437,9 @@ fn held(
                 nudge: hit.foot.point - hit.point,
             });
         }
-        let steps = || {
-            per.windows(2).filter_map(|w| match *w {
-                [a, b] => Some(b.t - a.t),
-                _ => None,
-            })
-        };
-        if any_space && !(steps().all(|d| d > 0.0) || steps().all(|d| d < 0.0)) {
-            return Err(refused(LoftRefusal::RailTurnsBack { rail }).into());
-        }
+        // The meetings run one way along the rail (with a section in space strictly, as
+        // before).
+        one_way(&order, any_space).map_err(|a| a.refusal(rail))?;
         anchors.push(per);
     }
     // A tube's seam is moved, the same way on every section, to where no rail's run between
@@ -485,13 +508,24 @@ const SQUARE_TO_LINE: f64 = 1e-6;
 /// nearest section with a plane that is not straight faces, or along the loft (to the next
 /// section's middle, the last from the one before) when there is none. A curved section's
 /// curve fixes its plane, which is kept as drawn; so is a straight one's where no facing
-/// turns square to its line past [`SQUARE_TO_LINE`], and so is a straight one where some rail
-/// does not cross the turned plane exactly once but every rail crosses the drawn plane (rails
-/// that leave a straight bow along its drawn plane's normal run in the turned plane: the pin
-/// meets them where they leave it, `polyline_plane_departures`, which scx has not yet, PF3556).
+/// turns square to its line past [`SQUARE_TO_LINE`]. A rail that runs in the plane taken is
+/// met at the end of its run on the section ([`meeting_at`], PF3556).
+///
+/// A straight section keeps its drawn plane instead where the rails met on the turned plane
+/// leave the slab between it and a section beside it, and met on the drawn plane do not
+/// ([`Beside::keeps_to_slab`], the test [`in_slab`] puts to every rail once the planes are taken,
+/// ld-review-2 G2). A rail met on the section's plane but meeting it again before the next
+/// section (depart-review-1 F3: a sheer flaring forward of a straight bow, behind the turned
+/// plane and back across it), or running along it off the section, cannot be held by any
+/// station of scx's, each a plane cut of the sheet between the two sections' planes. The pin's
+/// sheet swings behind the bow instead. Each straight section is decided in order, against the
+/// planes taken for the sections before it and the turned (else drawn) planes of those after;
+/// once, from the geometry, before the rails are met; not a retry.
 ///
 /// `curves` are the sections' curves on `[0, 1]`, `on` the same as [`Curve`]s; `rails` the
-/// rails as crossed, `res` the document's resolution ([`crossing_at`]).
+/// rails as crossed, `res` the document's resolution ([`meeting_at`]), `tol` the loft's
+/// tolerance.
+#[allow(clippy::too_many_arguments)]
 fn met_planes(
     sections: &[CurveSection],
     curves: &[NurbsCurve<3>],
@@ -499,13 +533,9 @@ fn met_planes(
     rails: &[Rail],
     tol: f64,
     res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<Option<(Point3, Vec3)>>, LoftError> {
-    // Every rail crosses the plane through `p` square to `n` exactly once (the sign of `n`
-    // does not matter to `crossing_at`).
-    let all_cross = |p: Point3, n: Vec3| {
-        n.normalized()
-            .is_some_and(|u| rails.iter().all(|r| crossing_at(r, p, u, res).is_ok()))
-    };
     let lines: Vec<Option<Vec3>> = on
         .iter()
         .zip(curves)
@@ -524,15 +554,20 @@ fn met_planes(
             _ => centroid(c, j).map(Some),
         }
     };
+    // Each section's plane, a straight one's turned (`met`), and the drawn plane of each that
+    // turned it (`redrawn`).
+    let mut redrawn = Vec::with_capacity(sections.len());
     let mut met = Vec::with_capacity(sections.len());
     for (i, s) in sections.iter().enumerate() {
         let Some((origin, normal)) = s.plane else {
             met.push(None);
+            redrawn.push(None);
             continue;
         };
         let drawn = Some((origin, normal.as_vec()));
         let Some(d) = lines.get(i).copied().flatten() else {
             met.push(drawn);
+            redrawn.push(None);
             continue;
         };
         let mid = middle(i)?.unwrap_or(origin);
@@ -558,16 +593,123 @@ fn met_planes(
             .filter_map(|r| r.normalized().map(UnitVec3::as_vec))
             .map(|r| r - d * r.dot(d))
             .find(|n| n.length() > SQUARE_TO_LINE);
-        // perf: up to two crossings more per rail per straight planar section (the turned plane,
-        // and the drawn one where a rail misses the turned one); the turned plane's are found
-        // again when the rails are met.
-        let kept = match square {
-            Some(n) if all_cross(mid, n) || !all_cross(origin, normal.as_vec()) => (mid, n),
-            _ => (origin, normal.as_vec()),
+        if let Some(n) = square {
+            met.push(Some((mid, n)));
+            redrawn.push(drawn);
+        } else {
+            met.push(drawn);
+            redrawn.push(None);
+        }
+    }
+    let within = res.max(tol);
+    let to = Beside {
+        curves,
+        on,
+        rails,
+        within,
+        res,
+    };
+    for i in 0..sections.len() {
+        let (Some(Some(drawn)), Some(Some(turn))) = (redrawn.get(i).copied(), met.get(i).copied())
+        else {
+            continue;
         };
-        met.push(Some(kept));
+        // perf: per straight planar section, each rail met on its turned plane and on the
+        // planes beside it (the inversions of `met_on` where a plane is met more than once),
+        // and on the drawn plane too where the turned one fails; found again when the rails
+        // are met.
+        if !to.keeps_to_slab(i, turn, &met, budget, stop)?
+            && to.keeps_to_slab(i, drawn, &met, budget, stop)?
+            && let Some(m) = met.get_mut(i)
+        {
+            *m = Some(drawn);
+        }
     }
     Ok(met)
+}
+
+/// What [`met_planes`] meets the rails with: the sections' `curves` on `[0, 1]` and `on` as
+/// [`Curve`]s, the `rails` as crossed, the reach `within` ([`Reach::within`]) and the
+/// resolution `res`.
+struct Beside<'a> {
+    curves: &'a [NurbsCurve<3>],
+    on: &'a [Curve],
+    rails: &'a [Rail],
+    within: f64,
+    res: f64,
+}
+
+impl Beside<'_> {
+    /// Whether every rail, met on section `i` taken on the `plane` (a point and a normal), and
+    /// on the sections beside it taken on the planes `met` (each `None` in space, which is not
+    /// tested), keeps to the slabs between them ([`in_slab`]); a rail that cannot be met on the
+    /// plane does not.
+    fn keeps_to_slab(
+        &self,
+        i: usize,
+        plane: (Point3, Vec3),
+        met: &[Option<(Point3, Vec3)>],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, LoftError> {
+        for r in self.rails {
+            let Some(here) = self.meet(r, i, plane, budget, stop)? else {
+                return Ok(false);
+            };
+            let mut row = Vec::with_capacity(3);
+            if let Some(j) = i.checked_sub(1)
+                && let Some(Some(p)) = met.get(j)
+                && let Some(m) = self.meet(r, j, *p, budget, stop)?
+            {
+                row.push(m);
+            }
+            row.push(here);
+            if let Some(Some(p)) = met.get(i + 1)
+                && let Some(m) = self.meet(r, i + 1, *p, budget, stop)?
+            {
+                row.push(m);
+            }
+            if in_slab(&row, false).is_err() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Where `rail` meets section `k` taken on the `plane`, as the rails are met once the
+    /// planes are taken ([`meeting_at`], [`met_on`]); `None` where it cannot be met so (the
+    /// meeting proper then refuses).
+    fn meet(
+        &self,
+        rail: &Rail,
+        k: usize,
+        (p, n): (Point3, Vec3),
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<Met>, LoftError> {
+        let (Some(unit), Some(section)) = (n.normalized(), self.on.get(k)) else {
+            return Ok(None);
+        };
+        let (meets, lies) = match meeting_at(rail, p, unit, self.res) {
+            Err(_) => return Ok(None),
+            Ok(Meeting::Crosses(t, _)) => return Ok(Some(Met::once(t))),
+            Ok(Meeting::Several { meets, lies }) => (meets, lies),
+        };
+        let beside = |j: usize| self.curves.get(j).map(|c| point_at(c, 0.5));
+        let prev = k.checked_sub(1).and_then(beside).transpose()?;
+        let next = beside(k + 1).transpose()?;
+        let side = loft_side(prev, next, p, unit);
+        // `None` for no one place on the section (`met_on`'s `twice`).
+        let distance = |q| match nearest(section, q, budget, stop) {
+            Ok(foot) => Ok((foot.distance, ())),
+            Err(e) => Err(Some(e)),
+        };
+        match met_on(&meets, self.within, side, distance, || None) {
+            Ok((t, _, ())) => Ok(Some(Met::of(t, &meets, lies))),
+            Err(None) => Ok(None),
+            Err(Some(e)) => Err(e),
+        }
+    }
 }
 
 /// The caps of a closed loft on the planes of its first and last `sections`, each normal
@@ -992,7 +1134,18 @@ mod tests {
             .iter()
             .map(|c| Curve::Nurbs(Arc::new(c.clone())))
             .collect();
-        met_planes(sections, &curves, &on, &[], 1e-3, 1e-5).unwrap()
+        let mut budget = Budget::unlimited();
+        met_planes(
+            sections,
+            &curves,
+            &on,
+            &[],
+            1e-3,
+            1e-5,
+            &mut budget,
+            &Stop::new(),
+        )
+        .unwrap()
     }
 
     /// SolidCraft's `section_planes` (#4056): a straight section drawn on XZ takes the plane

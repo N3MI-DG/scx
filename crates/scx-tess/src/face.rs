@@ -1296,6 +1296,9 @@ fn folded(mesh: &Mesh, points: &Points) -> Vec<Again> {
         }
     }
     let kept = |i: usize| first.get(i).copied().unwrap_or(NONE);
+    // The kept sides more than two triangles have (an edge more than two faces use), found the
+    // first time a pair runs one the same way.
+    let mut crowded: Option<Vec<[u32; 2]>> = None;
     for (&[a, b, c], face) in mesh.triangles.iter().zip(&mesh.face_of) {
         // The sample of a side is one of its ends: all NONE, and no side of the triangle is kept.
         if kept(a as usize) & kept(b as usize) & kept(c as usize) == NONE {
@@ -1307,10 +1310,22 @@ fn folded(mesh: &Mesh, points: &Points) -> Vec<Again> {
             while let Some(lean) = points.beside.get(k) {
                 k = next.get(k).copied().unwrap_or(NONE);
                 let at = |i: u32| mesh.positions.get(i as usize).copied();
-                if lean.side == side
-                    && lean.face != face_id(*face)
-                    && let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c))
+                if lean.side != side || lean.face == face_id(*face) {
+                    continue;
+                }
+                // Two triangles running a side the same way, where more than two have it, are
+                // not beside each other about its edge: each is across from one running it the
+                // other way, and two faces that only touch along the edge (two bosses meeting
+                // along a line, PF3144) stand back to back across it, a fold in no mesh.
+                if lean.up == (p < q)
+                    && crowded
+                        .get_or_insert_with(|| crowded_sides(mesh, points))
+                        .binary_search(&side)
+                        .is_ok()
                 {
+                    continue;
+                }
+                if let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c)) {
                     let n = (b - a).cross(c - a);
                     if folds(n, lean.normal) {
                         found.push(Again {
@@ -1324,6 +1339,27 @@ fn folded(mesh: &Mesh, points: &Points) -> Vec<Again> {
         }
     }
     found
+}
+
+/// The sides of `points.beside`, sorted, that more than two triangles of `mesh` have.
+#[cold]
+fn crowded_sides(mesh: &Mesh, points: &Points) -> Vec<[u32; 2]> {
+    let mut sides: Vec<[u32; 2]> = points.beside.iter().map(|b| b.side).collect();
+    sides.sort_unstable();
+    sides.dedup();
+    let mut count = vec![0usize; sides.len()];
+    for &[a, b, c] in &mesh.triangles {
+        for (p, q) in [(a, b), (b, c), (c, a)] {
+            if let Ok(k) = sides.binary_search(&[p.min(q), p.max(q)])
+                && let Some(n) = count.get_mut(k)
+            {
+                *n += 1;
+            }
+        }
+    }
+    let mut more = count.iter().map(|&n| n > 2);
+    sides.retain(|_| more.next().unwrap_or(false));
+    sides
 }
 
 /// The face of each triangle of `mesh` with the side `[a, b]`, in either direction.
@@ -2442,18 +2478,27 @@ mod tests {
         };
         // The first triangle's side on an edge, and the other face's triangle there.
         let [a, b, c] = mesh.triangles[0];
-        let (side, other) = [[a, b], [b, c], [c, a]]
+        let (side, other, up) = [[a, b], [b, c], [c, a]]
             .into_iter()
             .find_map(|[p, q]| {
                 let back = |t: &[u32; 3]| t.contains(&p) && t.contains(&q);
                 let other = (1..mesh.triangles.len()).find(|&k| back(&mesh.triangles[k]))?;
-                (mesh.face_of[other] != mesh.face_of[0]).then_some(([p.min(q), p.max(q)], other))
+                (mesh.face_of[other] != mesh.face_of[0]).then_some((
+                    [p.min(q), p.max(q)],
+                    other,
+                    p < q,
+                ))
             })
             .unwrap();
         let found = |normal: Vec3, face: FaceId| {
             let mut points = Points::default();
             points.vertices = body.vertices().len();
-            points.beside.push(Beside { side, normal, face });
+            points.beside.push(Beside {
+                side,
+                normal,
+                face,
+                up,
+            });
             let found = folded(&mesh, &points);
             let found = found.iter().map(|f| (f.face, f.side, f.across));
             found.collect::<Vec<_>>()

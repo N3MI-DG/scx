@@ -112,10 +112,13 @@ fn no_one_half_is_a_typed_cause() {
         Err(TroughError::OnEdge { .. })
     ));
     // On the axis: the same plane, the same cause.
-    assert!(matches!(
-        facing_trough(&c, O, Vec3::X, &the_box(), res()),
-        Err(TroughError::OnEdge { .. })
-    ));
+    let on_axis = facing_trough(&c, O, Vec3::X, &the_box(), res());
+    assert!(matches!(on_axis, Err(TroughError::OnEdge { .. })));
+    // A pick that names neither half is the caller's to move (row PF3739).
+    assert_eq!(
+        on_axis.map_err(|e| e.kind()),
+        Err(scx_num::error::ErrorKind::Refused)
+    );
     // Numbers that are not finite.
     let pick = O + Vec3::new(10.0, 0.0, 0.0);
     assert_eq!(

@@ -157,11 +157,14 @@ pub enum CubicError {
 }
 
 impl CubicError {
-    /// The error's kind.
+    /// The error's kind: [`ErrorKind::Refused`] for a control point that builds no curve,
+    /// [`ErrorKind::Unsupported`] for a test the check could not decide (a proof not made,
+    /// row `PF3739`), and the search's own.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::NotFinite | Self::Undecided { .. } => ErrorKind::Refused,
+            Self::NotFinite => ErrorKind::Refused,
+            Self::Undecided { .. } => ErrorKind::Unsupported,
             Self::Search(e) => e.kind(),
         }
     }

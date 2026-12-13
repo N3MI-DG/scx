@@ -520,8 +520,8 @@ pub enum LoftRefusal {
         /// Where along the matched sections.
         at: f64,
     },
-    /// A rail's parameters at the sections of a loft with a section in space do not run one
-    /// way: it turns back between sections.
+    /// A rail's parameters at the sections do not run one way: it turns back between sections
+    /// (with a section in space, two sections met at one parameter too; `in_slab`).
     RailTurnsBack {
         /// Which rail.
         rail: usize,
