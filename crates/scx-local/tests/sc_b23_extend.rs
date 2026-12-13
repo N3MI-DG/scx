@@ -463,9 +463,10 @@ fn spline_spans() -> Brep {
 /// SolidCraft's `a_sheet_of_tangent_faces_grows_face_by_face` (`surface_extend.rs`, #3830):
 /// the end generator (x = 45) grown 10, the last span continued as itself: 10 x 20 more, past
 /// x = 50, the faces and edges as many as before; the middle span's top edge grown 5 takes its
-/// tangent neighbours with it: the whole spline 25 tall, the area 25/20 of the sheet's.
+/// tangent neighbours with it: the whole spline 25 tall, the area 25/20 of the sheet's. Each
+/// face grows on its own surface (PF3217, SolidCraft's `continued`), the seams shared, and the
+/// Full check finds nothing.
 #[test]
-#[ignore = "PF3217: extend_sheet refuses tangent NURBS faces that are not pieces of one surface (NotPieces)"]
 fn a_sheet_of_tangent_faces_grows_face_by_face() {
     let s = spline_spans();
     assert_eq!(s.faces().count(), 3);
@@ -479,6 +480,7 @@ fn a_sheet_of_tangent_faces_grows_face_by_face() {
     );
     assert_eq!(counts(&end), counts(&s));
     assert!(vbox(&end)[3] > 50.0, "{:?}", vbox(&end));
+    full_clean(&end);
     let up = natural(&s, &[[22.5, 2.5, 20.0]], 5.0);
     assert!(
         rel(total_area(&up), base * 1.25) < 1e-9,
@@ -488,6 +490,59 @@ fn a_sheet_of_tangent_faces_grows_face_by_face() {
     );
     assert_eq!(counts(&up), counts(&s));
     assert!((vbox(&up)[5] - 25.0).abs() < 1e-9);
+    full_clean(&up);
+}
+
+/// Two cubic spans meeting at a right angle at (15, 5), extruded 0..20: NURBS faces across a
+/// crease, grown face by face (PF3217, SolidCraft's `grown`). One top edge alone would run its
+/// face up past the other's: refused, naming the other face's top edge to pick too. Both
+/// picked, both grow 5: the area 25/20 of the sheet's, the counts kept, 25 tall.
+#[test]
+fn a_crease_between_spline_faces_grows_only_when_both_edges_are_picked() {
+    let c = |a: [f64; 2], b: [f64; 2], d: [f64; 2], e: [f64; 2]| {
+        Segment::cubic(
+            p2(a[0], a[1]),
+            p2(b[0], b[1]),
+            p2(d[0], d[1]),
+            p2(e[0], e[1]),
+        )
+    };
+    let s = walls(
+        vec![
+            c([0.0, 0.0], [5.0, 0.0], [10.0, 5.0], [15.0, 5.0]),
+            c([15.0, 5.0], [15.0, 10.0], [20.0, 15.0], [25.0, 15.0]),
+        ],
+        0.0,
+        20.0,
+    );
+    assert_eq!(s.faces().count(), 2);
+    let first = edge_through(&s, [7.5, 2.5, 20.0]);
+    let second = edge_through(&s, [18.125, 11.875, 20.0]);
+    match refusal(run(&s, &[first], 5.0).unwrap_err()) {
+        ExtendRefusal::PickAcross(e) => assert_eq!(e, second),
+        other => panic!("{other:?}"),
+    }
+    let base = total_area(&s);
+    let up = run(&s, &[first, second], 5.0).unwrap().body;
+    assert!(
+        rel(total_area(&up), base * 1.25) < 1e-9,
+        "{} vs {}",
+        total_area(&up),
+        base * 1.25
+    );
+    assert_eq!(counts(&up), counts(&s));
+    assert!((vbox(&up)[5] - 25.0).abs() < 1e-9);
+    full_clean(&up);
+}
+
+/// The Full check finds nothing on `b`, a sheet.
+fn full_clean(b: &Brep) {
+    let found = with_cx(|cx| scx_check::check(b, cx, scx_check::Scope::Full)).unwrap();
+    assert!(
+        found.is_clean() && found.class == Class::Sheet,
+        "{:?}",
+        found.list
+    );
 }
 
 /// SolidCraft's `a_crease_grows_only_when_both_edges_are_picked` (`surface_extend.rs`): an L of

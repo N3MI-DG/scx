@@ -105988,6 +105988,26 @@ Built cases are 0.002x the pin. The ordinary draft never reaches the roof route:
 
 Check lines: sampled: none. retries: none added; the draft's existing replacement -> roof route on `GapDoesNotClose` (CO30, `scx-local` `draft.rs`) is unchanged and now also takes these two cases (it was there before this row; not tagged, listed here for the vet). slow-downs: none measured (the ordinary draft is unchanged; the two cases were refused, now built at the roof's cost; `within_zone` runs only for an event inside the zone above the top). pin-shape: none (the pin has no roof route; it builds the ridge by its offset engine's vanishing face and refuses the apex). solidcore bugs: none (the pin's apex refusal is a limit, not a wrong answer).
 
+## PF3217, PF3218, PF3219 as built (12-13): SolidCraft B22/B23 surfacing ports
+
+**PF3217.** A sheet of NURBS faces that are not the pieces of one surface now grows face by face (`Grow::face_by_face`). It no longer refuses `ExtendUnsupported::NotPieces`, which is gone. This ports SolidCraft's kernel `surface_extend::continued` over `grown` (#3830):
+- `grown` collects the faces to grow and the edge each grows past. These are the picked edges plus, across each side a grown edge lengthens, the continuing edge of the face across when the two meet tangent. Tangency is proved all along the side with `tangent_all_along` at `TANGENT_ANGLE`. A refuted, undecided or out-of-budget answer counts as a crease, as SolidCraft's `smooth_joins` treats an undecided edge.
+- Across a crease, the face across must grow its continuing edge too, else `ExtendRefusal::PickAcross(edge)` (SolidCraft's "pick that face's edge too").
+- Each face grows alone through `grown_pieces`, as a one-face sheet with no cuts.
+- The plans are joined. A corner two faces move must land within tolerance, and a seam's run-on must lie on the other face's grown surface (`pcurve_of`, as the writer will ask). Otherwise the result is `ExtendRefusal::Parts(edge)`, which stands for SolidCraft's sew refusal.
+- Every edge at a moved corner must be run on, else `ExtendUnsupported::Vertex`.
+- A face asked to grow past two edges is `NotSide`, as a one-face sheet with two picks is.
+
+The pin has no such route: its ops `pieces_extended` falls through to `side_extended`, which refuses non-plane faces. So the pin refuses where this branch builds. Tests:
+- `sc_b23_extend::a_sheet_of_tangent_faces_grows_face_by_face` is un-ignored. Its truths are exact: area 25/20, the same counts, 25 tall, and it is Full clean.
+- New: `a_crease_between_spline_faces_grows_only_when_both_edges_are_picked`. One pick gives PickAcross, naming the other top edge; both picks build.
+- `extend.rs` `nurbs_faces_that_are_not_one_surfaces_pieces_are_refused` was rewritten on purpose as `..._grow_face_by_face`. It asserted the NotPieces refusal; the bump face now grows alone, with the counts kept, more area, x in [-5, 0) and Full clean.
+
+**PF3218.** This was a test flaw, not a fill fault. Through a point, the hexagonal rim fills as `Fill::Iso` with six faces about the centre. The test measured the point's foot on the last face, which is 3.03e-5 off, past its side. The nearest face is 2.5e-7 off. The test now takes the nearest face and holds it to 1e-5, the floor of the fill's face tolerance, and checks the reported point deviation against the same bound. No tolerance was loosened.
+
+**PF3219.** The saddle rim (one closed edge) already fills on main, through PF3248's height-field route, as `Fill::Matched` with one face. The test is un-ignored and asserts that.
+
+Check lines: sampled: none. retries: none. slow-downs: none on built cases (face by face runs only where main refused NotPieces). pin-shape: none (SolidCraft's walk ported as one free function over scx records). solidcore bugs: none.
 ## delete-heal-1 slice 1 as built (12-13): PF3201 a face picked twice is one pick; PF3200 a split shaft's flat
 
 - **PF3201.** `delete_faces` (through `delete_facing`), `remove_round_junction` and `remove_crossing_pair` take a
