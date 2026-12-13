@@ -102132,3 +102132,93 @@ another host). Fixes A to D add no per-contact work beyond a push onto a Vec.
 retries: none. slow-downs: none under Prove/Defer; Sample is as in slice 1.
 sampled: SurfaceFoot (contact.rs vf) and CoincidenceCheck (contact.rs ef), both Prove + Sample
 arms (Prove = the certified search). pin-shape: as in slice 1. solidcore bugs: none.
+
+## PF3138 as built (12-06, near-face-round-1): a used-up face within the vertex reach beside an asked edge
+
+**Case.** A two-edge round a zone to two zones short of its face's size: the 50 x 50 x 20
+block's floor front edge with the front-left upright (both at R, or the upright at 5), and the
+10 x 10 x 3 block's top front edge with its upright, at R from H - 2e-5 to H - 1.001e-5. Main
+refused it at finish (`LoopOrientation`), then by name (`Consumed`, row `PF3177`); at
+10 x 10 x 3 r = 3 - 1.5e-5 it built a Full-clean body whose volume refused (`NoBox`). The same
+band beside the left face's top edge (row `PF3151`) refused `Trim`, and the three-edge floor
+corner (`PF3177`) `Consumed`. The pin refuses the whole band (1001, `NotSolid`, `NoRoom`, from
+3e-5 short and on through H).
+
+**Cause.** The round leaves the front face a strip wider than the zone (1e-5) and narrower
+than the reach at which the insert makes two new vertices one (`insert::vertex_reach`,
+4 x approx = 2e-5 before the runs' fit bound). The strip's short sides collapse (row `BL33`),
+its long sides fold together, and what is left is the upright round's rail closed on one
+point, still that round's edge. `rest::rests` (rows `PF835`, `PF2782`) reads the face off only
+within the zone, so the band fell between the reading and the insert.
+
+**Change.** `rest::rests` also reads the face used up, and the rail off it, where the strip is
+narrower than that reach and another asked edge meets the face as `PF2782`, `PF3151` and
+`PF3185` read it. `used_up` takes the width past the rail as a parameter (the zone, or the
+reach). A face not used up keeps the zone, and so does a used-up face with no asked edge
+there. The crease trim then builds the two rounds' `A ∩ B`, as within the zone, with the strip
+where it is kept (equal radii: 8 faces).
+
+**Results** (all Full-clean; truth: closed forms in `short_edge_mitre.rs`):
+
+| case, R short of H | main | branch | truth / check | pin |
+|---|---|---|---|---|
+| 50x50x20 both R, 2e-5 / 1.5e-5 / 1.2e-5 / 1.001e-5 | Consumed | 44758.121011 / .118582 / .117124 / .116157 | `mitred_on`, equal to 1e-6 | 1001 |
+| 10x10x3 both r, same | Consumed | 277.480367 / .480297 / .480254 / .480226 | `mitred`, equal to 1e-6 | 1001 |
+| 50x50x20 R + upright 5, same | Consumed | 45676.255842 / .253719 / .252445 / .251600 | `floor_and_upright_by_parts` | 1001 |
+| R + left top 5, 2e-5 / 1.5e-5 / 1.2e-5 | Trim | 45440.005978 / .003834 / .002547 | `front_and_left_top_by_parts` | NotSolid |
+| three-edge corner, 2e-5 / 1.5e-5 / 1.2e-5 | Consumed | 45483.588455 / .586354 / .585094 | `A ∩ B ∩ C`, scx Boolean | NoRoom |
+| leaning-in front (prism), 1.5e-5 / 1e-5 short | Consumed | 34105.800261 / .797890 | `A ∩ B`, scx Boolean | 1001 (wedge) |
+
+Each edge of the band: 2.001e-5 short builds as before (strip of 8 faces, the setback fill for
+the corner, `Trim` for the left top round). The cliff of the three-edge corner (setback fill,
+then `A ∩ B ∩ C`) and of the left top round (`Trim`, then both alone) moves from the zone to the
+reach. Also refused on main in its band and built now, Full-clean and continuous: the
+leaning-out front (strip 1.5e-5 to 2e-5) and a plan whose left side is a convex cylinder
+(radius 60, centre 60 in from the left). Two more cylinder-left plans (a convex arc through
+the corners, a concave one) build through the band on the branch (main not probed).
+
+**Open (not this row).**
+- With both rounds at R (50 x 50 x 20 and 10 x 10 x 3), from about 9e-6 to 1e-5 short of H
+  (inside the zone) the crease trim's Boolean refuses `ShorterThanResolution` (and
+  `ChainCutTwice` at exactly 1e-5 on 10 x 10 x 3). The same on main; 8.5e-6 short and less
+  builds. A separate cause (scx-boolean, the edge-too-short finish), suggested row.
+- The reviewer's cylinder-left `Swallowed{Boolean Unsupported Nurbs, AfterFoot}` at R20 - 1e-6
+  did not reproduce on today's main with the three plans above; its plan was not recorded.
+
+**Tests.** `short_edge_mitre.rs`: new `a_round_within_the_reach_of_the_face_mitres_with_the_upright`
+(both blocks, equal radii and the upright at 5, both band edges),
+`a_floor_round_within_the_reach_of_the_height_meets_the_left_top_round_as_both_alone`,
+`a_floor_round_within_the_reach_of_a_leaning_face_builds_both_rounds_alone`. Changed on
+purpose: `a_floor_round_a_zone_short_of_the_height_refuses_the_corner_by_name` (proved
+`PF3177`'s `Consumed` from 2e-5 to 1.2e-5 short, which now build `A ∩ B ∩ C`) became
+`a_floor_round_within_the_reach_of_the_height_builds_the_corner_as_all_three_alone` (both band
+edges); `a_floor_round_just_short_of_the_height_refuses_the_left_top_round_by_name` keeps its
+`Trim` at 3e-5 and 2.001e-5 short (2e-5 and 1.5e-5 now build). No pin test (the pin refuses).
+
+**Measured** (instructions:u, one pinned core, best of 3, op only: the probe with the blend
+less the probe building the body; scx: scx-blend test profile with debug assertions off, main
+= the branch with `rest.rs` reverted, one tree; pin: its release probe, `blend` alone; the pin's
+lean case is a 50-long wedge, scx's a 40-long prism):
+
+| case | main | branch | pin (refused) | pin built, 1e-4 short |
+|---|---|---|---|---|
+| 50x50x20 both R, 1.5e-5 short | 21.86M (refused) | 88.42M | 40.18M | 99.48M |
+| 10x10x3 both r, 1.5e-5 short | 21.98M (refused) | 72.60M | 39.88M | 107.27M |
+| R + upright 5, 1.5e-5 short | 26.26M (refused) | 84.84M | 1299.19M | 1321.19M |
+| R + left top 5, 1.5e-5 short | 27.14M (refused) | 138.06M | 418.14M | (refuses) |
+| three-edge corner, 1.5e-5 short | 32.98M (refused) | 200.49M | 45.58M | (refuses) |
+| leaning-in front, 1e-5 short | 94.18M (refused) | 105.17M | 1355.71M | 1394.42M |
+| both R, R19.9 (unchanged) | 23.609M | 23.620M | 105.99M | |
+| R + upright 5, R19.9 | 30.270M | 30.282M | | |
+| floor front alone R19.9 / R20 | 12.274M / 56.900M | 12.279M / 56.941M | 4.71M (R19.9) | |
+| both R, R20 | 95.134M | 95.190M | 1001 | |
+| three-edge corner, 3e-5 short (setback) | 36.637M | 36.654M | NoRoom | |
+
+The band's builds cost what the within-zone builds cost (R20: 95.2M); the corner's
+`A ∩ B ∩ C` is 4.4x the pin's refusal, which builds nothing there. Unchanged cases +0.04% to
++0.07% (within noise; the face is read at the reach first, then at the zone only where used up).
+
+Check lines: sampled: none. retries: none (the route is chosen from the face's width up
+front). slow-downs: unchanged builds +0.04% to +0.07% (above); refused cases now build at
+their neighbours' cost. pin-shape: none. solidcore bugs: none (the pin refuses; no wrong
+answer). Ledger: no pin function (the pin refuses before any such face).
