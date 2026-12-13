@@ -47,7 +47,7 @@ use scx_brep::{
 };
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Reads, Recorded};
+use scx_num::cert::{Basis, Owed, Proofs, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::vector3d::{Point3, Vec3};
@@ -98,7 +98,9 @@ fn taken(body: &Brep, plan: &Plan, asks: &[BlendAsk]) -> Option<Taken> {
     let [run] = one.trace()?.runs() else {
         return None;
     };
-    if run.sampled().is_some() || run.edge() != link.edge() {
+    // a run the plan traced sampled because the caller samples (row PF3742,
+    // `Owed::SampledTrace`) is taken: the route traces the round again, certified
+    if run.sampled().is_some_and(|o| o.site().is_none()) || run.edge() != link.edge() {
         return None;
     }
     let walls: Vec<_> = run
@@ -242,6 +244,9 @@ pub(crate) fn ring(
         doc.resolution().approx(),
         budget,
         cx.stop,
+        // the route is certified whole (module docs): its round is traced so under any
+        // proofs, as its net is built
+        Proofs::Prove,
     )
     .map_err(InsertError::Plan)?;
     let run = match past.chains() {
@@ -710,7 +715,7 @@ fn ring_wall(
             draft,
             cut,
             (r1.curve.point(t) - curve.point(on.at)).length(),
-            scx_num::cert::Owed::RailEnd,
+            Owed::RailEnd,
         );
     }
     let lower = if starts_low { seam } else { upper };

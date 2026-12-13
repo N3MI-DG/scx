@@ -5,12 +5,13 @@
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, UvSide, VertexId};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{DecisionSite, Owed};
 use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -313,8 +314,10 @@ impl Run {
     /// rail runs across its face's own seam, its support unrolled there (research 80
     /// `SE1h`, `SE1j`) or a net with its period (research 88 `PF717`),
     /// [`Owed::TraceContraction`] where the certified march's steps are held far under the
-    /// rails' own by its box test (row `BB1b`). Such a run's net is built by the pin's
-    /// sampled fit and recorded as owing this. `None` for a certified trace.
+    /// rails' own by its box test (row `BB1b`), [`Owed::SampledTrace`] where the caller
+    /// samples (row PF3742, a decision site: its faces record `Basis::Decided`). Such a run's
+    /// net is built by the pin's sampled fit and recorded as owing this. `None` for a
+    /// certified trace.
     #[must_use]
     pub const fn sampled(&self) -> Option<Owed> {
         self.sampled
@@ -1228,6 +1231,19 @@ fn trace_links(
             .copied()
             .unwrap_or([None; 2])
     };
+    let whole = ChainSamples {
+        body,
+        chain,
+        rims,
+        tol: tolerance.mm(),
+        scales: links
+            .iter()
+            .map(|l| size_of(l.edge()).scale().mm())
+            .collect(),
+        past: !past.is_empty() || past_link.is_some(),
+        stop,
+        answer: std::cell::OnceCell::new(),
+    };
     let ask_of = |e: EdgeId,
                   m: crate::chain::Measured,
                   joins: [Option<VertexId>; 2],
@@ -1267,6 +1283,7 @@ fn trace_links(
         plain: joins.map(|j| j.is_some_and(|v| chain.plain_at(v))),
         route: None,
         crossed: [false; 2],
+        whole: Some(&whole),
         stop,
     };
     // per link, its end on the section of the link before across a sharp side edge by the
@@ -2136,7 +2153,64 @@ struct LinkAsk<'a, 'b> {
     /// marched on past the join there as at a rolled join ([`rolls_onto`]), so that the
     /// section holding the crossing's ball past the join is on this link's spine.
     crossed: [bool; 2],
+    /// Row PF3742: whether the link's chain may be traced sampled, asked once for the whole
+    /// chain ([`ChainSamples`]); `None` (a first station's read) keeps the certified march.
+    whole: Option<&'a ChainSamples<'a, 'b>>,
     stop: &'a Stop,
+}
+
+/// Row PF3742: whether a chain's links may be traced sampled (the decision site
+/// `SampledTrace`'s `when`), asked of the whole chain at its first link's fork and kept for
+/// the rest, so that no chain joins a sampled run to a certified one. A chain whose links
+/// scx finishes by a certified step the sampled march does not feed is traced certified
+/// throughout: a link toward an end where its faces meet tangentially (its closing piece,
+/// research 80 `BL52d`), into a corner (another asked edge's blend at an end that is no
+/// join of its chain), or a chain run on past a net's open end (the lens of row PF997).
+/// Read only where the mode takes the site, so Prove and Defer do none of its work.
+struct ChainSamples<'a, 'b> {
+    body: &'a Brep,
+    chain: &'a Chain,
+    rims: &'a closed::Rims<'b>,
+    /// The chain's tolerance, and per link its size's scale, in mm.
+    tol: f64,
+    scales: Vec<f64>,
+    /// Whether the chain runs on past an open end ([`trace_past`]).
+    past: bool,
+    stop: &'a Stop,
+    answer: std::cell::OnceCell<bool>,
+}
+
+impl ChainSamples<'_, '_> {
+    /// Whether every link of the chain may be traced sampled; a link whose ends cannot be
+    /// read is traced certified, and so is its chain.
+    fn allows(&self, budget: &mut Budget) -> bool {
+        *self.answer.get_or_init(|| self.read(budget))
+    }
+
+    fn read(&self, budget: &mut Budget) -> bool {
+        if self.past {
+            return false;
+        }
+        self.chain.links().iter().enumerate().all(|(k, link)| {
+            let e = link.edge();
+            let Ok((joins, _)) = link_context(self.body, self.chain, k, *link) else {
+                return false;
+            };
+            let Some(edge) = self.body.edge(e) else {
+                return false;
+            };
+            let cornered = edge
+                .ends()
+                .iter()
+                .any(|&v| !joins.contains(&Some(v)) && self.rims.runs_on(v, e));
+            let scale = self.scales.get(k).copied().unwrap_or(1.0);
+            !cornered
+                && curve_of(self.body, e).is_ok_and(|(_, ts)| {
+                    vanishing(self.body, e, ts, joins, self.tol / scale, budget, self.stop)
+                        .is_ok_and(|v| v == [None, None])
+                })
+        })
+    }
 }
 
 impl LinkAsk<'_, '_> {
@@ -2187,6 +2261,7 @@ impl LinkAsk<'_, '_> {
             self.sections,
             self.route,
             self.crossed,
+            self.whole,
             budget,
             self.stop,
         )
@@ -2468,6 +2543,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
                 sections: [None; 2],
                 route: None,
                 crossed: [false; 2],
+                whole: None,
                 stop,
             },
             retried: unfolded.retried,
@@ -3022,6 +3098,31 @@ struct Back {
     exits: [Option<[f64; 2]>; 2],
 }
 
+/// The sampled arm of the decision site `SampledTrace` (row PF3742): the only way a plan's
+/// tracer becomes the pin's sampled one because the caller samples.
+mod sampled {
+    use std::convert::Infallible;
+
+    use scx_num::cert::{Licence, Unproved};
+
+    use super::Tracer;
+
+    /// `tracer` as the pin's sampled trace ([`scx_num::cert::Owed::SampledTrace`]): its knots
+    /// solved and its spans measured in `f64` ([`Tracer::sampled`]). Never fails (the fork's
+    /// arms share one error type).
+    #[allow(clippy::unnecessary_wraps)] // the fork's arm type
+    pub(super) fn tracer<'a>(
+        lic: &Licence<'_>,
+        tracer: Tracer<'a>,
+    ) -> Result<Unproved<Tracer<'a>>, Infallible> {
+        Ok(lic.unproved(Tracer {
+            // the licence's own site's kind: only the fork's sampled arm writes it
+            sampled: Some(lic.site().owed()),
+            ..tracer
+        }))
+    }
+}
+
 struct Tracer<'a> {
     body: &'a Brep,
     edge: EdgeId,
@@ -3318,6 +3419,7 @@ fn run<R: Reach>(
     sections: [Option<radial::EndPlane>; 2],
     route: Option<(bool, bool)>,
     crossed: [bool; 2],
+    whole: Option<&ChainSamples<'_, '_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
@@ -3962,6 +4064,37 @@ fn run<R: Reach>(
         runs_out: rims.to_ends(e),
         settles: rims.settles_stalls(),
         ..tracer
+    };
+    // The decision site SampledTrace's one fork (row PF3742): under the caller's
+    // `Proofs::Sample` a run traced certified otherwise is the pin's sampled trace from its
+    // first knot, its knots solved and its spans measured in `f64`; the mark rides on the
+    // tracer (`Tracer::sampled`) to the run and the faces built from it (`Basis::Decided`).
+    // A run already sampled for its own reason keeps that kind (asked before either arm runs),
+    // and so does every link of a chain scx finishes by a certified step the sampled march
+    // does not feed ([`ChainSamples`], asked once per chain): toward an end where its faces
+    // meet tangentially, closed on the vertex by its certified closing piece (research 80
+    // `BL52d`, [`Tracer::close`]), into a corner, where another asked edge's blend meets it
+    // at an end that is not a join of its chain (the corner's solve, mitre and loops read the
+    // runs' certified ends), or on past a net's open end ([`Tracer::past`]), whose net past
+    // the chain's end is cut to decide that end (the lens of row PF997, proved, research 99
+    // §3). A chain is decided whole: a sampled link's net joined to a certified one's fails
+    // to close the chain's loop. The run's own ends are asked again (its piece of the edge,
+    // row PF1703, may end short of the edge's).
+    let tracer = match rims.proofs().fork_decision_when(
+        DecisionSite::SampledTrace,
+        &mut (),
+        tracer,
+        |(), t| {
+            Ok(t.sampled.is_none()
+                && t.vanish == [None, None]
+                && t.past == [false; 2]
+                && whole.is_some_and(|w| w.allows(budget)))
+        },
+        |(), t| Ok::<_, Infallible>(t),
+        |(), lic, t| sampled::tracer(lic, t),
+    ) {
+        Ok(d) => d.settle_with(|_| ()),
+        Err(never) => match never {},
     };
     // on the centre's conic (row `PF901` group 11, [`centre`]), each first foot is the centre's.
     // Between two cylinders of one radius meeting in an ellipse about where their axes meet

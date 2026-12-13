@@ -426,3 +426,68 @@ fn a_slanted_rims_round_under_defer_has_its_bounds_deferred() {
     assert!(owed.iter().all(|(_, o)| *o == Owed::BlendNet), "{owed:?}");
     assert_eq!(sampled_warnings(&fast), sampled_warnings(&proved));
 }
+
+/// The decision site `SampledTrace`'s twin (row PF3742, named in `Owed::SampledTrace`'s doc):
+/// the slanted rim's round, marched on the cut and the cylinder, is traced by the pin's sampled
+/// trace under `Proofs::Sample` only. Under Prove and Defer nothing in the body is decided;
+/// under Sample its edges are, owing `SampledTrace`. Each body has the Prove body's faces,
+/// kind for kind, and its counts, passes the import check, and each face's area is within the
+/// approximation tolerance of the Prove face's (as the Defer twin above).
+#[test]
+fn a_round_is_traced_by_samples_under_sample_only() {
+    use scx_brep::op::{Proofs, decided};
+    use scx_num::cert::Owed;
+    let body = cut();
+    let mut edges = rims(&body, true);
+    edges.extend(rims(&body, false));
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(1.0)),
+        section: Section::Circle,
+    }];
+    let built = |proofs: Proofs| {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        blend_with(&body, &asks, &BlendOptions::default(), &mut cx)
+            .unwrap()
+            .done
+            .body
+    };
+    let proved = built(Proofs::Prove);
+    let kinds = |b: &Brep| {
+        b.faces()
+            .map(|f| core::mem::discriminant(f.surface()))
+            .collect::<Vec<_>>()
+    };
+    let t = Document::default().resolution().approx().mm();
+    for (proofs, sampled) in [
+        (Proofs::Prove, false),
+        (Proofs::Defer, false),
+        (Proofs::Sample, true),
+    ] {
+        let out = if proofs == Proofs::Prove {
+            proved.clone()
+        } else {
+            built(proofs)
+        };
+        with_cx(|cx| {
+            let report = scx_check::check(&out, cx, Scope::Import).unwrap();
+            assert_eq!(report.class, Class::Solid, "{proofs:?}: {report:?}");
+            scx_check::contract(&out, cx, Contacts::Refused).unwrap();
+        });
+        assert_eq!(kinds(&out), kinds(&proved), "{proofs:?}");
+        assert_eq!(
+            (out.edges().count(), out.vertices().count()),
+            (proved.edges().count(), proved.vertices().count()),
+            "{proofs:?}"
+        );
+        for (a, b) in out.faces().zip(proved.faces()) {
+            let (a, b) = (area(a), area(b));
+            assert!((a - b).abs() <= t * b, "{proofs:?}: {a} != {b} (t {t})");
+        }
+        let traced = decided(&out).iter().any(|(_, o)| *o == Owed::SampledTrace);
+        assert_eq!(traced, sampled, "{proofs:?}: {:?}", decided(&out));
+    }
+}
