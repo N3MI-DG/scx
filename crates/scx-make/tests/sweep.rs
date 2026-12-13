@@ -3982,3 +3982,120 @@ fn a_bend_capped_at_one_end_turns_its_vertex_onto_the_caps_plane_and_the_wall() 
         }
     }
 }
+
+/// A stretch of 10 along `+z`, a bend of `theta` and radius `rho` about `+y` (centre
+/// `(rho, 0, 10)`), and a stretch of 10 along the bend's end tangent.
+fn stretch_bend_stretch(rho: f64, theta: f64) -> Vec<Piece> {
+    let end = p3(
+        rho - rho * fmath::cos(theta),
+        0.0,
+        10.0 + rho * fmath::sin(theta),
+    );
+    let tangent = Vec3::new(fmath::sin(theta), 0.0, fmath::cos(theta));
+    vec![
+        line(Point3::ORIGIN, p3(0.0, 0.0, 10.0)),
+        Piece::Arc {
+            centre: p3(rho, 0.0, 10.0),
+            axis: unit(0.0, 1.0, 0.0),
+            start: p3(0.0, 0.0, 10.0),
+            angle: theta,
+        },
+        line(end, end + tangent * 10.0),
+    ]
+}
+
+/// The 6 x 6 square reaching `e` past (short of, `e < 0`) the axis of [`stretch_bend_stretch`],
+/// swept: the result, and the truth. Short of the axis the stretches and the bend's sector
+/// meet only on its end planes: `3 theta (r1^2 - e^2) + 720`, `r1 = 6 - e`. Past it the side
+/// past the axis sweeps round inside the stretches, whose strips past the axis overlap in the
+/// kite between the axis and the walls' meeting, `e^2 tan(theta / 2)` across, 6 high:
+/// `3 theta r1^2 + 720 - 6 e^2 tan(theta / 2)`.
+fn walled_square(
+    e: f64,
+    rho: f64,
+    theta: f64,
+) -> (Result<scx_make::Made<SweepFaces>, MakeError>, f64) {
+    let a = rho + e;
+    let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+    let made = sweep(
+        &region(&[sq]),
+        &plain(),
+        &path(&stretch_bend_stretch(rho, theta)),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    );
+    let r1 = 6.0 - e;
+    let truth = if e > 0.0 {
+        3.0 * theta * r1 * r1 + 720.0 - 6.0 * e * e * fmath::tan(0.5 * theta)
+    } else {
+        3.0 * theta * (r1 * r1 - e * e) + 720.0
+    };
+    (made, truth)
+}
+
+/// PF3371: the 6 x 6 square about the axis of a quarter bend between two stretches, radius 2
+/// and 1000 (the pin's corner band `zone_for_size(radius) √2` is 1.41 and 14.1 zones), `e`
+/// from 1.3e-4 past the axis to 1.3e-4 short of it. Turned in place, the vertex moves to the
+/// walls' meeting, `|e|` from its places, filling the crease short of the axis
+/// (`0.41 |e|` thick): from the zone on, the bend sweeps by sides past the axis and on its
+/// true arc short of it, exactly the truth with nothing recorded; under the zone the vertex
+/// turns in place, recorded and warned, within the records' bound of the truth. Every body
+/// Full and testkit clean. Before, main turned every vertex within the pin's band in place,
+/// collapsing up to `5.8e-5` (radius 1000) of the crease, recorded against ruling (e).
+#[test]
+fn a_square_about_a_bend_between_stretches_turns_in_place_only_under_the_zone() {
+    let zone = doc().resolution().zone().mm();
+    for rho in [2.0, 1000.0] {
+        for e in [
+            1.3e-4, 5e-5, 2e-5, 1.4e-5, 1.2e-5, 1.01e-5, 9e-6, 5e-6, 1e-6, 0.0, -1e-6, -5e-6,
+            -9e-6, -1.01e-5, -1.2e-5, -1.4e-5, -2e-5, -5e-5, -1.3e-4,
+        ] {
+            let what = format!("radius {rho}, e = {e:e}");
+            let (made, truth) = walled_square(e, rho, FRAC_PI_2);
+            let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+            let (b, faces) = (m.body, m.faces);
+            if e.abs() < zone && e != 0.0 {
+                assert_recorded(&b, &faces, truth, scx_brep::op::Removal::Collapsed, &what);
+                continue;
+            }
+            assert_full(&b, &what);
+            let bad = violations(&b.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            // on the axis (`e = 0`) the vertex's move is its places' rounding, recorded or not
+            let bound: f64 = b.removed().iter().map(|r| r.bound).sum();
+            if e != 0.0 {
+                assert!(b.removed().is_empty(), "{what}: {:?}", b.removed());
+                assert!(faces.warnings.is_empty(), "{what}: {:?}", faces.warnings);
+            }
+            let mass = measure_to(&b, 1e-13).unwrap();
+            let off = (mass.volume - truth).abs();
+            assert!(
+                off <= bound + mass.error.volume,
+                "{what}: volume {} vs {truth} (off {off:e}, measured to {:e})",
+                mass.volume,
+                mass.error.volume
+            );
+        }
+    }
+}
+
+/// PF3371: a bend between two stretches turning little keeps the pin's band where the
+/// vertex's move to the walls' meeting, `|e| tan(theta / 2)`, stays under the zone: turning
+/// 0.05 rad at radius 1000, the square reaching up to 1.3e-4 past or short of the axis turns
+/// its vertex in place (moved at most 3.3e-6), recorded and warned, Full and testkit clean
+/// within the records' bound of the truth, as main built it.
+#[test]
+fn a_bend_between_stretches_turning_little_keeps_the_pins_band() {
+    for e in [1.3e-4, 5e-5, 2e-5, -2e-5, -5e-5, -1.3e-4] {
+        let what = format!("e = {e:e}");
+        let (made, truth) = walled_square(e, 1000.0, 0.05);
+        let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        assert_recorded(
+            &m.body,
+            &m.faces,
+            truth,
+            scx_brep::op::Removal::Collapsed,
+            &what,
+        );
+    }
+}

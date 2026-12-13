@@ -107969,3 +107969,69 @@ Unchanged: `Framed::faces` (the sweep's own ids), `changes` (none), `report.rais
   None removed.
 - retries: none (diff checked). slow-downs: none added (one pass over the sweep's warnings,
   none on a clean member). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3371 as built (12-06, stretch-band-1): a bend between stretches turns in place only where the move is under the zone
+
+**Case.** A profile reaching `e` past (or short of) the axis of an arc piece with walls at both ends (a stretch either
+side, or a closed path's neighbouring runs: `Cap::None` before) kept the pin's corner band, `near =
+zone_for_size(radius) √2` (1.41 zones at radius 2, 14.1 at radius 1000). Every outer vertex within it turned in place
+to the walls' meeting and was recorded `Removed` + `FeatureRemoved` (bend-band-2), however far it moved: against
+12-10 ruling (e) from the zone on.
+
+**What turning in place removes.** The vertex moves from each of its places to the walls' meeting, `e tan(theta/2)`
+along the walls (`theta` the run's turn). Short of the axis it fills the crease between the inner wall's arc of radius
+`e` and the meeting, `e (sec(theta/2) - 1)` thick at most (<= the move); a profile segment oblique to the move moves by
+a sliver no thicker than the move; past the axis the stretches' strips already hold the corner (their overlap is the
+kite `e^2 tan(theta/2)` between the axis and the meeting), so nothing is lost there. So everything collapsed is thinner
+than the move.
+
+**Fix** (scx-make `sweep/walls.rs`, on bend-vertex-1's `capped`): `Cap::Walls { turn }` for a run with walls at both
+ends (every arc run of a closed path, the run through its start joined), `Cap::None` now only for lines. `band` for it
+is `max(zone, min(pin, zone / tan(min(theta, pi)/2)))`: the pin's band only while the move stays under the zone. A
+quarter turn gets the zone; 0.05 rad at radius 1000 keeps the pin's (move 2.5% of `e`). From the band on, the bend
+sweeps by sides past the axis (`bent`, unchanged) and on its true arc short of it. The band stays closed (`gap <=
+near`) as on main. No new constant (`zone`, the pin's band, the turn).
+
+**Probe** (6 x 6 square, stretch 10, bend, stretch 10; truth `3 theta (r1^2 - r0^2) + 720 - 6 max(e,0)^2 tan(theta/2)`):
+
+| radius, turn, e | main | branch | pin (`sweep`, release) |
+|---|---|---|---|
+| 2, quarter, 1.2e-5 .. 1.4e-5 | turned, 2 records | by sides, exact, no record | refused (not a closed solid) |
+| 2, quarter, -1.2e-5, -1.4e-5 | turned, crease filled, 2 records | true arc, exact | built, +2.5e-10 / +3.4e-10 over truth (crease filled) |
+| 1000, quarter, 1.2e-5 .. 1.3e-4 | turned, 2 records | by sides, exact | refused 1.2e-5 .. 2e-5; built exact 5e-5, 1.3e-4 |
+| 1000, quarter, -1.2e-5 .. -1.3e-4 | turned, 2 records | true arc, exact | built (crease filled at 1.2e-5, 1.4e-5) |
+| `|e|` < zone, any | turned, recorded | same | built |
+| 1000, 0.05 rad, `|e|` to 1.3e-4 | turned, recorded | same (pin's band kept) | refused at 5e-5 |
+
+**Census.** scx-make + scx-paths nextest 1961 passed (on main c671b9c4dc with PF3822). `t_rig` `sweeps/` (98 cases, 228 rows) re-blessed with no
+change to `rig_count.txt`: built->refused 0, clean->unclean 0.
+
+**Tests** (scx-make `tests/sweep.rs`): `a_square_about_a_bend_between_stretches_turns_in_place_only_under_the_zone`
+(radius 2 and 1000, 19 offsets: from the zone on no record, no warning, Full + testkit clean, volume = truth within
+measurement; under it recorded, warned, within the bound; fails on main at radius 2, e 1.4e-5) and
+`a_bend_between_stretches_turning_little_keeps_the_pins_band`. `a_bar_within_tolerance_of_the_corner_centres_keeps_its_offset`
+(#23517, delta 1.2e-5 now on the true arc) passes unchanged. No pin test (the pin's sweep tests have no bend between
+stretches in its band). No test removed.
+
+**Cost** (instructions:u, op only: op run less load-only run, best of 3, core 2 of one host, cpu_core + cpu_atom
+summed; scx test profile with debug assertions off; pin release `sweep` probe less a load-only run; base 10cc2cb7a6):
+
+| radius, turn, e | main | branch | pin |
+|---|---|---|---|
+| 2, quarter, 1.2e-5 | 1.60 M (collapsed) | 70.61 M by sides, exact | 535.1 M refused |
+| 2, quarter, -1.2e-5 | 1.60 M (collapsed) | 2.32 M true arc, exact | 1,087.0 M built |
+| 2, quarter, 5e-6 | 1.60 M | 1.60 M (+0.1%) | 419.9 M built |
+| 1000, quarter, 5e-5 | 1.59 M (collapsed) | 67.28 M by sides, exact | 2,931.4 M built |
+| 1000, quarter, -5e-5 | 1.59 M (collapsed) | 2.32 M true arc, exact | 210.0 M built |
+| 1000, quarter, 1.2e-5 | 1.59 M (collapsed) | 69.34 M by sides, exact | 539.3 M refused |
+| 1000, 0.05 rad, 5e-5 | 1.52 M | 1.52 M (+0.1%) | 111.0 M refused |
+| 2, quarter, 1e-3 (by sides on main too) | 70.92 M | 70.92 M | 1,176.0 M built |
+
+- retries: none. slow-downs: past the axis between the zone and the pin's band the bend now sweeps by sides,
+  1.6 M -> 67-71 M (42-44x main's collapse; 0.02-0.13x the pin's op); short of it 1.6 M -> 2.3 M (+45%, the true
+  arc's walls). Main's figure there was the wrong body. sampled: none. solidcore bugs: none new (the pin fills the
+  crease short of the axis within its band, the sub-resolution ruling's answer when thinner than the zone; past it
+  refuses). pin-shape: none.
+- **Open:** under the zone at turns past a quarter the move `e tan(theta/2)` passes `e` (up to about 3.9 `e`
+  where `turns`' TightArc spread test stops it), so a vertex under the zone may move more than the zone; not turning
+  it leaves an inner arc whose edge is under the resolution (ShortPiece). Same floor as `Cap::Lone`/`Cap::End`.

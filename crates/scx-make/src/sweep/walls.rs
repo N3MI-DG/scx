@@ -42,7 +42,9 @@
 //!   A bend with a cap at one end and a wall at the other ([`Cap::End`], PF3340) keeps the
 //!   pin's band only where the vertex's turn moves it less than the zone, else the zone
 //!   ([`band`]); its vertex is where the cap's plane meets the wall's line, or, nearer a
-//!   quarter turn where they meet far off or never, between the two (`turns`, PF3822).
+//!   quarter turn where they meet far off or never, between the two (`turns`, PF3822). A
+//!   bend between walls ([`Cap::Walls`], PF3371) keeps the pin's band only where the
+//!   vertex's move to the walls' meeting stays under the zone.
 //!   It must lie between lines of the outer loop, where an arc's circle touches the axis
 //!   (an outer arc or circle touching it inside itself is split there first: the pin's horn
 //!   bend, [`Wall::Split`], each part's wall a horn torus closing to the touch), or at the
@@ -2261,8 +2263,14 @@ pub(super) fn lone_axis(path: &Path, closed: bool) -> Option<(Point3, Vec3)> {
 /// [`lone_axis`] reads them) ends ([`capped`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Cap {
-    /// A wall at both ends (or no arc).
+    /// No arc.
     None,
+    /// A wall at both ends: a stretch (or a closed path's next run) either side; the run
+    /// turns `turn` in all (PF3371).
+    Walls {
+        /// The run's whole turn.
+        turn: f64,
+    },
     /// A cap at each end: a lone bend ([`lone_axis`]).
     Lone,
     /// A cap at one end of the open path, a wall at the other; the run turns `turn` in all
@@ -2276,13 +2284,14 @@ pub(super) enum Cap {
 impl Cap {
     /// Whether the run has a cap at either end.
     pub(super) fn any(self) -> bool {
-        self != Self::None
+        matches!(self, Self::Lone | Self::End { .. })
     }
 }
 
 /// For each piece of `path` (by its index in [`Path::joints`]), how its run of arcs about its
-/// axis ends ([`Cap`]): at a cap where it reaches an end of the open path. All
-/// [`Cap::None`] on a closed path.
+/// axis ends ([`Cap`]): at a cap where it reaches an end of the open path, else at walls
+/// ([`Cap::Walls`], every arc of a closed path; a run round the whole of a closed path turns
+/// all of it). [`Cap::None`] for a line.
 pub(super) fn capped(path: &Path, closed: bool) -> Vec<Cap> {
     let pieces: Vec<Piece> = path.joints().map(|(p, ..)| *p).collect();
     let n = pieces.len();
@@ -2297,37 +2306,59 @@ pub(super) fn capped(path: &Path, closed: bool) -> Vec<Cap> {
         ) => c == d && (x.as_vec() == y.as_vec() || x.as_vec() == y.as_vec() * -1.0),
         _ => false,
     };
+    let turn = |lo: usize, hi: usize| -> f64 {
+        pieces
+            .get(lo..hi)
+            .into_iter()
+            .flatten()
+            .map(|p| match p {
+                Piece::Arc { angle, .. } => angle.abs(),
+                _ => 0.0,
+            })
+            .sum()
+    };
     let mut out = vec![Cap::None; n];
-    if closed {
-        return out;
-    }
     // each run `lo..hi` of arcs about one axis (`same` is an equivalence on arcs), once
+    let mut runs = Vec::new();
     let mut lo = 0;
     while lo < n {
         let mut hi = lo + 1;
         while hi < n && same(hi, lo) {
             hi += 1;
         }
-        let cap = match (same(lo, lo), lo == 0, hi == n) {
-            (false, ..) | (true, false, false) => Cap::None,
-            (true, true, true) => Cap::Lone,
-            (true, ..) => Cap::End {
-                turn: pieces
-                    .get(lo..hi)
-                    .into_iter()
-                    .flatten()
-                    .map(|p| match p {
-                        Piece::Arc { angle, .. } => angle.abs(),
-                        _ => 0.0,
-                    })
-                    .sum(),
-            },
+        let cap = match (same(lo, lo), closed, lo == 0, hi == n) {
+            (false, ..) => Cap::None,
+            (true, true, ..) | (true, false, false, false) => Cap::Walls { turn: turn(lo, hi) },
+            (true, false, true, true) => Cap::Lone,
+            (true, false, ..) => Cap::End { turn: turn(lo, hi) },
         };
+        runs.push((lo, hi, cap));
+        lo = hi;
+    }
+    // a closed path's run through its start: its first and last runs are one
+    if let (
+        true,
+        [
+            (_, h0, Cap::Walls { turn: t0 }),
+            ..,
+            (l1, _, Cap::Walls { turn: t1 }),
+        ],
+    ) = (closed, &runs[..])
+        && same(0, n - 1)
+    {
+        let joined = Cap::Walls { turn: *t0 + *t1 };
+        let (h0, l1) = (*h0, *l1);
+        for (lo, hi, cap) in &mut runs {
+            if *hi <= h0 || *lo >= l1 {
+                *cap = joined;
+            }
+        }
+    }
+    for (lo, hi, cap) in runs {
         out.get_mut(lo..hi)
             .into_iter()
             .flatten()
             .for_each(|c| *c = cap);
-        lo = hi;
     }
     out
 }
@@ -2352,10 +2383,30 @@ pub(super) fn capped(path: &Path, closed: bool) -> Vec<Cap> {
 /// it in place builds (`e sin theta <= 2 e sin(theta / 2)`, the turned places' spread): the
 /// band is the pin's only as far as that chord stays under the zone,
 /// `zone / (2 sin(min(theta, pi) / 2))`, and never below the zone.
+///
+/// A bend with walls at both ends ([`Cap::Walls`], PF3371: a stretch either side, or a
+/// closed path's neighbouring runs): the vertex turning in place stands where the walls'
+/// lines meet, `e tan(theta / 2)` from each of its places (`e` its reach past or short of
+/// the axis, `theta` the run's turn). Short of the axis that fills the crease between the
+/// inner wall's arc of radius `e` and the meeting, `e (sec(theta / 2) - 1)` thick at most;
+/// a profile segment oblique to the move moves by a sliver no thicker than the move; past
+/// the axis the stretches already hold the corner. Everything it collapses is then thinner
+/// than the move, so the band is the pin's only as far as the move stays under the zone,
+/// `zone / tan(min(theta, pi) / 2)`, and never below the zone: a quarter turn gets the zone
+/// (the pin's band reaches 14 zones at radius 1000), a small turn keeps the pin's. From the
+/// band on, the bend sweeps by sides past the axis ([`super::bent`]) and on its true arc short
+/// of it.
 pub(super) fn band(radius: f64, zone: f64, cap: Cap) -> f64 {
     let pin = zone.max(zone_for_size(radius).mm() * SQRT_2);
     match cap {
         Cap::None => pin,
+        Cap::Walls { turn } => {
+            // the walls' meeting stands `e tan(theta / 2)` from each place; past a half
+            // turn (and at no turn, NaN) the zone
+            let moved = fmath::tan(0.5 * turn.min(PI));
+            // no turn moves nothing: the pin's band
+            zone.max(pin.min(zone / moved))
+        }
         Cap::Lone => zone,
         Cap::End { turn } => {
             let chord = 2.0 * fmath::sin(0.5 * turn.min(PI));
