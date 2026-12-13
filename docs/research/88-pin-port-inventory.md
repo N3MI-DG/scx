@@ -102251,6 +102251,154 @@ retries: none. slow-downs: none under Prove/Defer; Sample is as in slice 1.
 sampled: SurfaceFoot (contact.rs vf) and CoincidenceCheck (contact.rs ef), both Prove + Sample
 arms (Prove = the certified search). pin-shape: as in slice 1. solidcore bugs: none.
 
+## PF3138 as built (12-06, near-face-round-1): a used-up face within the vertex reach beside an asked edge
+
+**Case.** A two-edge round a zone to two zones short of its face's size: the 50 x 50 x 20
+block's floor front edge with the front-left upright (both at R, or the upright at 5), and the
+10 x 10 x 3 block's top front edge with its upright, at R from H - 2e-5 to H - 1.001e-5. Main
+refused it at finish (`LoopOrientation`), then by name (`Consumed`, row `PF3177`); at
+10 x 10 x 3 r = 3 - 1.5e-5 it built a Full-clean body whose volume refused (`NoBox`). The same
+band beside the left face's top edge (row `PF3151`) refused `Trim`, and the three-edge floor
+corner (`PF3177`) `Consumed`. The pin refuses the whole band (1001, `NotSolid`, `NoRoom`, from
+3e-5 short and on through H).
+
+**Cause.** The round leaves the front face a strip wider than the zone (1e-5) and narrower
+than the reach at which the insert makes two new vertices one (`insert::vertex_reach`,
+4 x approx = 2e-5 before the runs' fit bound). The strip's short sides collapse (row `BL33`),
+its long sides fold together, and what is left is the upright round's rail closed on one
+point, still that round's edge. `rest::rests` (rows `PF835`, `PF2782`) reads the face off only
+within the zone, so the band fell between the reading and the insert.
+
+**Change.** `rest::rests` also reads the face used up, and the rail off it, where the strip is
+narrower than that reach and another asked edge meets the face as `PF2782`, `PF3151` and
+`PF3185` read it. `used_up` takes the width past the rail as a parameter (the zone, or the
+reach). A face not used up keeps the zone, and so does a used-up face with no asked edge
+there. The crease trim then builds the two rounds' `A ∩ B`, as within the zone, with the strip
+where it is kept (equal radii: 8 faces).
+
+**Results** (all Full-clean; truth: closed forms in `short_edge_mitre.rs`):
+
+| case, R short of H | main | branch | truth / check | pin |
+|---|---|---|---|---|
+| 50x50x20 both R, 2e-5 / 1.5e-5 / 1.2e-5 / 1.001e-5 | Consumed | 44758.121011 / .118582 / .117124 / .116157 | `mitred_on`, equal to 1e-6 | 1001 |
+| 10x10x3 both r, same | Consumed | 277.480367 / .480297 / .480254 / .480226 | `mitred`, equal to 1e-6 | 1001 |
+| 50x50x20 R + upright 5, same | Consumed | 45676.255842 / .253719 / .252445 / .251600 | `floor_and_upright_by_parts` | 1001 |
+| R + left top 5, 2e-5 / 1.5e-5 / 1.2e-5 | Trim | 45440.005978 / .003834 / .002547 | `front_and_left_top_by_parts` | NotSolid |
+| three-edge corner, 2e-5 / 1.5e-5 / 1.2e-5 | Consumed | 45483.588455 / .586354 / .585094 | `A ∩ B ∩ C`, scx Boolean | NoRoom |
+| leaning-in front (prism), 1.5e-5 / 1e-5 short | Consumed | 34105.800261 / .797890 | `A ∩ B`, scx Boolean | 1001 (wedge) |
+
+Each edge of the band: 2.001e-5 short builds as before (strip of 8 faces, the setback fill for
+the corner, `Trim` for the left top round). The cliff of the three-edge corner (setback fill,
+then `A ∩ B ∩ C`) and of the left top round (`Trim`, then both alone) moves from the zone to the
+reach. Also refused on main in its band and built now, Full-clean and continuous: the
+leaning-out front (strip 1.5e-5 to 2e-5) and a plan whose left side is a convex cylinder
+(radius 60, centre 60 in from the left). Two more cylinder-left plans (a convex arc through
+the corners, a concave one) build through the band on the branch (main not probed).
+
+**Open (not this row).**
+- With both rounds at R (50 x 50 x 20 and 10 x 10 x 3), from about 9e-6 to 1e-5 short of H
+  (inside the zone) the crease trim's Boolean refuses `ShorterThanResolution` (and
+  `ChainCutTwice` at exactly 1e-5 on 10 x 10 x 3). The same on main; 8.5e-6 short and less
+  builds. A separate cause (scx-boolean, the edge-too-short finish), suggested row.
+- The reviewer's cylinder-left `Swallowed{Boolean Unsupported Nurbs, AfterFoot}` at R20 - 1e-6
+  did not reproduce on today's main with the three plans above; its plan was not recorded.
+
+**Tests.** `short_edge_mitre.rs`: new `a_round_within_the_reach_of_the_face_mitres_with_the_upright`
+(both blocks, equal radii and the upright at 5, both band edges),
+`a_floor_round_within_the_reach_of_the_height_meets_the_left_top_round_as_both_alone`,
+`a_floor_round_within_the_reach_of_a_leaning_face_builds_both_rounds_alone`. Changed on
+purpose: `a_floor_round_a_zone_short_of_the_height_refuses_the_corner_by_name` (proved
+`PF3177`'s `Consumed` from 2e-5 to 1.2e-5 short, which now build `A ∩ B ∩ C`) became
+`a_floor_round_within_the_reach_of_the_height_builds_the_corner_as_all_three_alone` (both band
+edges); `a_floor_round_just_short_of_the_height_refuses_the_left_top_round_by_name` keeps its
+`Trim` at 3e-5 and 2.001e-5 short (2e-5 and 1.5e-5 now build). No pin test (the pin refuses).
+
+**Measured** (instructions:u, one pinned core, best of 3, op only: the probe with the blend
+less the probe building the body; scx: scx-blend test profile with debug assertions off, main
+= the branch with `rest.rs` reverted, one tree; pin: its release probe, `blend` alone; the pin's
+lean case is a 50-long wedge, scx's a 40-long prism):
+
+| case | main | branch | pin (refused) | pin built, 1e-4 short |
+|---|---|---|---|---|
+| 50x50x20 both R, 1.5e-5 short | 21.86M (refused) | 88.42M | 40.18M | 99.48M |
+| 10x10x3 both r, 1.5e-5 short | 21.98M (refused) | 72.60M | 39.88M | 107.27M |
+| R + upright 5, 1.5e-5 short | 26.26M (refused) | 84.84M | 1299.19M | 1321.19M |
+| R + left top 5, 1.5e-5 short | 27.14M (refused) | 138.06M | 418.14M | (refuses) |
+| three-edge corner, 1.5e-5 short | 32.98M (refused) | 200.49M | 45.58M | (refuses) |
+| leaning-in front, 1e-5 short | 94.18M (refused) | 105.17M | 1355.71M | 1394.42M |
+| both R, R19.9 (unchanged) | 23.609M | 23.620M | 105.99M | |
+| R + upright 5, R19.9 | 30.270M | 30.282M | | |
+| floor front alone R19.9 / R20 | 12.274M / 56.900M | 12.279M / 56.941M | 4.71M (R19.9) | |
+| both R, R20 | 95.134M | 95.190M | 1001 | |
+| three-edge corner, 3e-5 short (setback) | 36.637M | 36.654M | NoRoom | |
+
+The band's builds cost what the within-zone builds cost (R20: 95.2M); the corner's
+`A ∩ B ∩ C` is 4.4x the pin's refusal, which builds nothing there. Unchanged cases +0.04% to
++0.07% (within noise; the face is read at the reach first, then at the zone only where used up).
+
+Check lines: sampled: none. retries: none (the route is chosen from the face's width up
+front). slow-downs: unchanged builds +0.04% to +0.07% (above); refused cases now build at
+their neighbours' cost. pin-shape: none. solidcore bugs: none (the pin refuses; no wrong
+answer). Ledger: no pin function (the pin refuses before any such face).
+
+## PF3138 review fix (12-06, near-face-round-2): a notched front within the vertex reach
+
+**Case** (review FIX 1). The 50 x 50 x 20 block less a 10 x 10 notch through its front
+(plan (0,0) (20,0) (20,10) (30,10) (30,0) (50,0) (50,50) (0,50)); its floor front edge 0..20
+at R = 20 - 2e-5 .. 20 - 1.2e-5, with the front-left upright at 5 or the notch's convex side
+edge (20, 0, z) at 3. Main built both (`A ∩ B`, through its insert route); the slice above
+read the strip used up and refused the band, a refused hole between two builds:
+`Crease Boolean ThinnerThanResolution` and `Corner { End(RunsOut) }`.
+
+**Cause.** With the face used up the floor round goes first (`overflow_first`, `PF1271`) and
+leaves the upright a piece 1.2e-5 to 2e-5 long (the strip's width), standing on the strip and
+tangent at its foot to the floor round's cylinder. The second pass rounds that piece: for the
+front-left upright the crease trim's end wall reads the cylinder at a touching chord and its
+Boolean refuses the sliver; for the notch side edge the rail on the notch wall runs out at
+the march reach (about 3 x 3) short of the cylinder.
+
+**Change.** `overflow_first` reads an asked edge that the lead cut down to pieces each within
+the insert's vertex reach (`vertex_reach(approx, 0)`, the same 4 x approx as the reading, with
+the coordinates' rounding past it, `zone_reach_3d`), the edge itself being longer, as taken
+away whole: its round is carried alone (`carry_swallowed`, `PF2798`), `A ∩ B`, as within the
+zone. Decided from the pieces' geometry before the second pass; no retry. An edge already that
+short before the lead keeps the old route.
+
+**Results** (all Full-clean, 13 faces; truth: the single rounds' `A ∩ B` by scx Boolean):
+
+| case, R short of 20 | main | slice above | this fix = truth | pin |
+|---|---|---|---|---|
+| notched, + front-left upright 5, 2e-5 / 1.5e-5 / 1.2e-5 | built = truth | ThinnerThanResolution | 46251.472731 / .471895 / .471394 | builds 46283.1887 (the floor round alone's volume: the upright round lost) |
+| notched, + notch side edge 3, same | built = truth | Corner End(RunsOut) | 46274.273003 / .272153 / .271643 | 1001 (CalcFilletIntSideFace) |
+| PF3185: 50 x 50 x 20, floor front R + top front 5, 2e-5 / 1.5e-5 / 1.2e-5 / 1.001e-5 | BandsCross | built | built, = `front_then_top_front` to 1e-9 (45271.516422 at 2e-5) | (not probed) |
+
+Both band edges unchanged (2.001e-5: 13 faces; 1e-5: 12 faces), so the band is continuous.
+The review's probe set (`nfr_variants`, `nfr_shapes`, `nfr_more`, 279 cells) run on the slice
+and on this fix: only the six cells above change. The PF3185 top-front row was built by the
+slice above and is now recorded and tested. Upright 25 at 1.5e-5 short (`Swallowed Boolean
+Defect(Trace)`) is row `PF3687`, unchanged. The pin's front-left result equals the floor
+round alone on both sides of the band too (a standing pin difference, not this band).
+
+**Measured** (instructions:u, one pinned core, best of 3, op only; scx test profile with debug
+assertions off, the slice above vs this fix in one tree; pin: its release probe, `fillet_radii`):
+
+| case | slice above | this fix | pin |
+|---|---|---|---|
+| notched + upright 5, 1.5e-5 short | 128.87M (refused) | 113.08M | 334.71M |
+| notched + notch side 3, 1.5e-5 short | 94.60M (refused) | 111.93M | 1262.94M (refused) |
+| notched + upright 5, 2.001e-5 / 1e-5 (unchanged) | 69.038M / 165.635M | 69.038M / 165.640M | 339.72M / 335.84M |
+| notched + notch side 3, 2.001e-5 / 1e-5 (unchanged) | 70.842M / 159.211M | 70.844M / 159.215M | 1219.56M / 1219.38M |
+
+**Tests.** `short_edge_mitre.rs`: new
+`a_floor_round_within_the_reach_of_a_notched_front_builds_both_rounds_alone` (both uprights,
+2.001e-5 to 1e-5 short) and
+`a_floor_round_within_the_reach_of_the_height_with_the_top_front_round_goes_first` (`PF3185`
+band, to 1e-8). No test removed or changed. No pin test (the pin refuses or loses a round).
+
+retries: none (decided from geometry before the second pass). slow-downs: none (the changed
+cells were refusals; unchanged cells within 0.003%). sampled: none. pin-shape: none.
+solidcore bugs: none new (the pin's lost upright round on the notched front noted above,
+not catalogued here). Ledger: no pin function.
 ## PF3656 (saddle-knot-1) as built (12-13): a saddle's node on a knot line keeps its four arms
 
 A plane through a NURBS saddle whose node lies on a knot line traced one or two of the node's
