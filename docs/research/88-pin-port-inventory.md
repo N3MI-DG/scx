@@ -108556,6 +108556,29 @@ cases run alone at main: one body each, warned), so they are not this slice's an
 they are.
 Retries: none. Slow-downs: none (a kept map per traced line for the trace's lifetime). Sampled:
 none. Pin-shape: none. Solidcore bugs: none.
+
+## PF3856 as built (12-13, sample-859a-1): the sampled fit's stations are solved as the pin's, with no proof
+
+pt-859a (one fillet) cost 128.8G under Sample against the pin's 34.5G (certify off; the pin refuses the case, `corner_edges_not_computed`, so its figure is its cost to that refusal). A profile of the op (LBR call stacks, one P-core) put half of it in `scx_surface::blend::station::proved_from`: Krawczyk's proof of each station, run on the stations that only the pin's sampled fit reads. The sampled net (`net::sampled`, the span's distance at its sample points, 15.5%; `net::sampled_knot`'s two neighbouring stations, 6.2%; `net::knot` under a sampled `How`) and the sampled trace (`Blend::rail_span_sampled`, 11.5%; `Blend::rail_knot_sampled`'s two neighbours, 8.7%) each called `station::solve`/`solve_from` and read only the feet's parameters, feet, centre and offsets, never the proved box or bound. The pin solves those stations by Newton in `f64` and proves none (`blend::fillet_solver`).
+
+Fix (`scx-surface` blend): `station::sampled` (Newton's feet seeded at the rails, `feet_from`, no proof). `net::station_as(blend, t, how)` is the fork, on the existing `How`: under `How::Sampled` / `How::Deferred` (the pin's sampled fit) the station is `station::sampled`; under `How::Certified` it is the proved station's own values (`Station::near`), so a certified net's split sizing where a certificate failed is unchanged. `net::sampled` and `net::sampled_knot` take `how`; `net::knot` under a sampled `How` takes `station::sampled`. `rail_knot_sampled` and `rail_span_sampled` solve their stations by `feet_from` (they are the sampled trace's own arms). To read a section at unproved feet, `Blend::section_near(&FeetNear, ..)` is the section's body and `Blend::section_at(&Station, ..)` reads it at `station.near()`; `section_controls`, `station_feet`, `centre_rate`, `Wedge::of` and `feet::feet_jets` take `&FeetNear` (they read only those values). Where the proof holds, Newton's root is the same value bit for bit (the proof only boxes it), so the nets and rails are the same.
+
+Costs (op instructions:u, one P-core, release with line tables (debug-assertions off); main = bb1923915a; pin certify on / off from the fillet-perf-1 recorder run, same pin):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 367.14 -> 367.16G | 226.84 -> 207.79G | 128.80 -> 80.78G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.49 -> 4.49G | 6.48 -> 6.38G | 2.83 -> 1.48G | 4.59 / 3.16G |
+| pt-6c56 | 21.42 -> 20.83G | 16.60 -> 15.92G | 6.83 -> 5.78G | 17.90 / 2.99G |
+| pt-bbc2 | 47.22 -> 46.65G | 42.39 -> 41.74G | 14.38 -> 13.36G | 20.81 / 5.65G |
+
+Census (fillets, fillets pin_tests, bt; Prove, Defer, Sample; every count line main vs branch): Prove and Defer identical. Sample: three cases the pin refuses ("too large") change their refusal, built 0 -> 0: pt-13a20d764d5c5b14 `trace_rail` (a neighbouring station not proved) -> `trace_station` (0.37 -> 0.30G); pt-2ed1184276428415 unsupported `trace_rail` -> refused `geom_past_side_edge fits 3.9704410` (the pin's own refusal "builds at a Radius of 3.970440963887304"; 2.59 -> 7.42G, pin 0.95G); pt-c968874193b59312 unsupported `trace_rail` -> refused `geom_passes_over_end_face fits 0` (pin: too large, "Distance of 0.977"; 2.62 -> 5.78G, pin 0.89G). They now run on past the station the pin never proves, as the pin does, and refuse later; the two dearer refusals are stated, not hidden (slow-downs below).
+
+Left on pt-859a under Sample (80.8G, LBR profile): `scx_blend::room::breaks` -> `scx_check::faces_cross_pairs` (BL40's room check, certified crossing tests; the pin has no such check) about 30%; `geom::groups::shared` SSI (`on_shared`/`on_support`) about 15%; the march's own knot stations (`Tracer::knot_at_once` -> `station_from`, proved: a `RailKnot` holds a `Station`) about 8%; `scx_curve::shape_check::corner` about 6%; `band_cut::sampled::sections` about 6%.
+
+Tests: `blend::net::tests::a_sampled_station_is_the_proved_one_without_its_proof` (circle, G2 and rim-chord blends: `station::sampled` equals `solve(..).near()`, `section_near` equals `section_at`, the sampled knots equal those read from proved stations, and the span's sampled distance is bit-equal both ways); `blend::rail::tests::a_sampled_rail_reads_the_proved_stations_values` (the sampled knots' rates and spans' deviations equal those from proved stations). No test removed.
+
+retries: none. slow-downs: Sample pt-2ed1184276428415 2.59 -> 7.42G and pt-c968874193b59312 2.62 -> 5.78G (refused both sides; they now reach the pin's refusal class); everything else equal or cheaper. sampled: no new site (`station::sampled` is read only inside the sampled net's arm, `Owed::BlendNet`, and the sampled trace's, `Owed::TraceAtSeam` / `SampledTrace`). pin-shape: none. solidcore bugs: none.
 ## PF3671 as built (12-06, lens-walk-1): a lens along an edge is walked alike at both ends
 - **Cause.** #779 TvcMountTrim17 intersects `TvcMountC` (after PF3603) with TvcKeep17. B's face 56 is a
   sphere of radius 49 that passes within `1e-5` to `4.8e-5` of five of A's edges (166, 167, 236, 254, 388),

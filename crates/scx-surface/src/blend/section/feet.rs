@@ -23,7 +23,7 @@ use scx_nurbs::Approach;
 
 use super::tay::{Tay, pow_n, tay_sqrt};
 use crate::Surface;
-use crate::blend::{Blend, Station};
+use crate::blend::{Blend, FeetNear};
 
 /// The coefficients kept: `e^0` to `e^4`.
 pub(crate) const JETS: usize = 5;
@@ -114,16 +114,16 @@ pub(crate) type Jets = ([[Vec3; JETS]; 2], [Vec3; 2]);
 
 /// The coefficients `c[i][k]` of the feet's curves at `station` of `blend` (module docs),
 /// and each support's unit normal at its foot.
-pub(crate) fn feet_jets(blend: &Blend, station: &Station) -> Result<Jets, NoJets> {
+pub(crate) fn feet_jets(blend: &Blend, station: &FeetNear) -> Result<Jets, NoJets> {
     let [s1, s2] = blend.supports();
-    let [uv1, uv2] = station.uv();
+    let [uv1, uv2] = station.uv;
     let (sg1, sg2) = (s1.side().sign(), s2.side().sign());
     let t1 = Taylor::at(s1.surface(), uv1).ok_or(NoJets(Some(0)))?;
     let t2 = Taylor::at(s2.surface(), uv2).ok_or(NoJets(Some(1)))?;
-    let sj = blend.spine().jet::<1>(station.t(), Approach::Above);
+    let sj = blend.spine().jet::<1>(station.t, Approach::Above);
     let [d] = sj.d;
     let c = sj.point - scx_num::vector3d::Point3::ORIGIN;
-    let r = station.radius();
+    let [r, _] = station.offsets;
     let lift = |v: Vec3| Vec3::new(T5::lift(v.x), T5::lift(v.y), T5::lift(v.z));
     let (cs, ds) = (lift(c), lift(d));
 

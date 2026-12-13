@@ -227,8 +227,55 @@ fn the_bound_is_at_least_the_sampled_distance() {
             };
             let [lo, hi] = [s.along().min(), s.along().max()]
                 .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
-            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo);
+            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
             assert!(seen <= bound, "{seen} > {bound}");
+        }
+    }
+}
+
+/// Row PF3856: the sampled fit solves its stations as the pin does, Newton's feet with no
+/// proof, and they are the proved stations' own values where the proof holds; so the
+/// sampled distance of a span and its sampled knots are the same whichever way their
+/// stations are solved, and the sections read the same from either.
+#[test]
+fn a_sampled_station_is_the_proved_one_without_its_proof() {
+    let cases = [
+        (square(1.0, Section::Circle, bent(1.0)), run(1.2, 1.9)),
+        (square(1.0, g(SmoothOrder::G2), bent(1.0)), run(1.2, 1.9)),
+        (
+            with_section(&rim(), Section::Chord),
+            run(0.0, core::f64::consts::FRAC_PI_2),
+        ),
+    ];
+    for (b, along) in cases {
+        let (lo, hi) = (along.min(), along.max());
+        let mut memo = super::SectionMemo::new();
+        for i in 0..=8 {
+            let t = lo + (hi - lo) * f64::from(i) / 8.0;
+            let proved = super::station::solve(&b, t).unwrap();
+            let sampled = super::station::sampled(&b, t).unwrap();
+            assert_eq!(sampled, proved.near(), "at {t}");
+            let a = b.section_at(&proved, &mut memo).unwrap();
+            let s = b.section_near(&sampled, &mut memo).unwrap();
+            assert_eq!(a.curve(), s.curve(), "at {t}");
+        }
+        let n = net(&b, along, 1e-5);
+        for s in n.spans() {
+            let [a, z] = [s.along().min(), s.along().max()];
+            // the sampled knots as they were read before, from proved stations
+            let mut from_proved = |t: f64| {
+                let st = super::station::solve(&b, t).unwrap();
+                let x = super::station_x(&st);
+                let how = super::How::Certified;
+                super::sampled_knot(&b, n.layout, t, &st.near(), x, &mut memo, how).unwrap()
+            };
+            let (pa, pz) = (from_proved(a), from_proved(z));
+            let [sa, sz] = [a, z]
+                .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Sampled).unwrap());
+            assert_eq!((&sa, &sz), (&pa, &pz));
+            let proved = super::sampled(&b, n.layout, &pa, &pz, &mut memo, super::How::Certified);
+            let sampled = super::sampled(&b, n.layout, &sa, &sz, &mut memo, super::How::Sampled);
+            assert_eq!(proved.to_bits(), sampled.to_bits());
         }
     }
 }
@@ -287,7 +334,7 @@ fn a_bound_holds_on_both_sides_of_a_spines_knot() {
                 let [lo, hi] = [s.along().min(), s.along().max()].map(|t| {
                     super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap()
                 });
-                let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo);
+                let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
                 assert!(seen <= bound, "{seen} > {bound} at {m} on {:?}", s.along());
             }
         }
@@ -461,7 +508,7 @@ fn a_bound_holds_on_both_sides_of_a_supports_knot_line() {
             for i in 1..16 {
                 let t = lo + (hi - lo) * f64::from(i) / 16.0;
                 let st = super::station::solve(&b, t).unwrap();
-                let exact = super::section_controls(&b, n.layout, &st, &mut memo).unwrap();
+                let exact = super::section_controls(&b, n.layout, &st.near(), &mut memo).unwrap();
                 for k in 0..=8 {
                     let tau = f64::from(k) / 8.0;
                     let p = super::eval_layout(n.layout, &exact, tau).unwrap();
@@ -500,7 +547,7 @@ fn a_smooth_bound_is_at_least_the_sampled_distance() {
             };
             let [lo, hi] = [s.along().min(), s.along().max()]
                 .map(|t| super::knot(&b, n.layout, t, &mut memo, super::How::Certified).unwrap());
-            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo);
+            let seen = super::sampled(&b, n.layout, &lo, &hi, &mut memo, super::How::Certified);
             assert!(seen <= bound, "{seen} > {bound}");
         }
     }
