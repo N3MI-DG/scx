@@ -95,6 +95,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`sheet-sweep-drops-leg-along-path`](#sheet-sweep-drops-leg-along-path): an L-shaped chain swept along a straight spline, in a plane a hair off holding the path, comes back as the band of one leg: the other leg, along the path, is dropped with no error.
 - [`tilted-touch-cut-fails-check`](#tilted-touch-cut-fails-check): a hole tilted a ten-millionth of a radian into a block's side, where untilted it would touch the side along a line, cuts the block into a body that fails solidcore's own check.
 - [`strip-corner-intersect-wrong-volume`](#strip-corner-intersect-wrong-volume): a box intersected with a triangular prism, the box's side a strip 1.5e-5 to 1.8e-5 wide, gives a body 10% too big.
+- [`pins-beside-block-union-turned-frame-wrong`](#pins-beside-block-union-turned-frame-wrong): two touching pins, a block 5e-6 beside one of them and the block they stand in, united, give a negative volume, a refusal or a volume 2.5e-3 off when the scene is turned in space, and fail solidcore's own check unturned.
 
 **Wrong intersections, projections and sections**
 
@@ -1104,6 +1105,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (ba1011fe0d, probe of `solidcore_ops::sweep::loft`): the wedge and the half-disc wedge refused `Status(1001)`; the 15 x 10 one built, volume 618.7184335382291, 6 faces, with `SmTrimmingTools` tests 3 and 4 failing ("Face Loop has bad orientation", "Face Loop has zero area") in its own check. Two triangles sharing one corner build right (166.666666666667, check clean).
 - scx: the wedges built, Full clean, the shared side's wall collapsed onto the edge the caps share (polygons through `loft::flat`'s polyhedron, curved sections through the skin with the shared corners one vertex each); the 15 x 10 one refused by name (`LoftRefusal::Folded`) before any body is made. Building it split is a post-parity row.
 - Evidence: research 88, "PF3059 as built".
+- Seen: current pin.
+
+### `pins-beside-block-union-turned-frame-wrong`
+
+**Two touching pins, a small block 5e-6 beside one of them and the block they stand through, united, give a wrong body in turned frames: a negative volume, a refusal, or a volume 2.5e-3 off depending on the order. Unturned, every order fails solidcore's own check.**
+
+- Input: the block `[-2, 2] x [-2, 2] x [0, 1]`; pins `p1`, `p2` of radius 0.07 and height 0.3 standing from z = -0.14 on axes x = 1.5, y = -0.07 and y = 0.07 (touching along a line); the block `q` of 0.1 x 0.1 x 0.3 from (1.5 + 0.07 + 5e-6, -0.12, -0.14), its face 5e-6 off `p1`'s wall. United in the orders `blk, p2, (p1 u q)`, `p2, blk, (p1 u q)`, `(p1 u q), blk, p2`, `blk, (p1 u q), p2`, `(p1 u q), p2, blk`, `p2, (p1 u q), blk`, each in four frames: the axes; turned 30 degrees about z and moved by (3, -7, 1.5); turned 0.7 about the axis (1, 2, 3) and moved by (-11, 4, 23); the same turn moved by (1e5, -1e5, 1e5) (crevice-review-2's scene, PF3437).
+- Truth: a rigid motion leaves the volume alone. `p1 u q` is two solids of `0.3 (0.01 + pi 0.07^2)` = 0.0076181412; the whole union is one solid of `16 + 0.14 (0.01 + 2 pi 0.07^2)` = 16.0057102651 (closed form; the two crevices, the gap under `q` and the line between the pins, are each under the resolution and closed into it, adding at most their recorded bound).
+- solidcore (ba1011fe0d, probe): unturned, every order builds 22 faces and 16.005710265120726, its level-2 check failing ("Face Loops must be disjoint"). Turned about z: `p1 u q` volume -0.0016181412 with "Bad Inner shells" (`q u p1` right); every order using it refuses or comes back empty. Turned far off: `(p1 u q), p2, blk` gives 16.0081732736 and `p2, (p1 u q), blk` 16.0035551324 (the others 16.0057102650). Turned near the origin it is right and its check passes.
+- scx: every order, every frame: `p1 u q` two solids sharing the line (D5); the union one solid, Full clean, the two crevices recorded closed, the volume 16.005710267463 (2.34e-9 over the exact union, under the bound of about 4.8e-9) in every order and frame to 1.3e-11. Before PF3538 scx refused `blk, p2, (p1 u q)` unturned and `p1 u q` turned (`Defect(Build)`). Test: `crates/scx-boolean/tests/crevice_frames.rs`, `a_pin_and_its_beside_block_united_last_close_both_crevices_in_every_frame`.
+- Evidence: research 88, "PF3437 as built".
 - Seen: current pin.
 
 ## Wrong intersections, projections and sections

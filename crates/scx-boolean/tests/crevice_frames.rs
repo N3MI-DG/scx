@@ -49,6 +49,14 @@ impl Turned {
         Self { m, o }
     }
 
+    /// The axis frame: no turn, at the origin.
+    const fn axis() -> Self {
+        Self {
+            m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            o: [0.0; 3],
+        }
+    }
+
     fn turn(&self, v: [f64; 3]) -> [f64; 3] {
         self.m
             .map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
@@ -249,5 +257,52 @@ fn a_wall_block_and_two_pins_close_both_crevices_in_turned_frames() {
         ] {
             assert_joined(&body, Some(want), &format!("{name} {what}"));
         }
+    }
+}
+
+/// The scene of [`a_pin_beside_a_block_closes_its_crevice_in_turned_frames`] in the orders
+/// that unite `p1 u q` last (PF3437, crevice-review-2): `blk, p2, (p1 u q)` refused
+/// `Defect(Build)` in the axis frame and `p1 u q` itself in the turned frame before PF3538's
+/// plane merge at a line. Both orders of `p1 u q` share the line (two solids, D5) and every
+/// order closes both crevices into one solid of the volume `blk, p1, q, p2` gives, in the axis
+/// frame and the turned ones.
+#[test]
+fn a_pin_and_its_beside_block_united_last_close_both_crevices_in_every_frame() {
+    let r = 0.07;
+    let want = 16.0 + 0.14 * (0.1 * 0.1 + 2.0 * core::f64::consts::PI * r * r);
+    let frames = turned();
+    let axis = [("axis", Turned::axis())];
+    for (name, t) in axis.iter().chain(frames.iter()) {
+        let blk = t.block([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]);
+        let p1 = t.cylinder([1.5, -r, -0.14], r, 0.3);
+        let q = t.block([1.5 + r + 5e-6, -r - 0.05, -0.14], [0.1, 0.1, 0.3]);
+        let p2 = t.cylinder([1.5, r, -0.14], r, 0.3);
+        let p1q = union(&p1, &q, name);
+        for (what, pair) in [("p1 u q", &p1q), ("q u p1", &union(&q, &p1, name))] {
+            assert_eq!(solids(pair), 2, "{name} {what}");
+            assert_eq!(
+                pair.edges().filter(|e| e.fins().len() == 4).count(),
+                1,
+                "{name} {what}"
+            );
+        }
+        let blk_p2 = union(&blk, &p2, name);
+        let mut vols = Vec::new();
+        for (what, body) in [
+            ("blk, p2, (p1 u q)", union(&blk_p2, &p1q, name)),
+            ("p2, blk, (p1 u q)", in_turn(&[&p2, &blk, &p1q], name)),
+            ("(p1 u q) u (blk u p2)", union(&p1q, &blk_p2, name)),
+            ("(p1 u q), p2, blk", in_turn(&[&p1q, &p2, &blk], name)),
+            ("p2, (p1 u q), blk", in_turn(&[&p2, &p1q, &blk], name)),
+            ("(p1 u q), blk, p2", in_turn(&[&p1q, &blk, &p2], name)),
+        ] {
+            assert_joined(&body, Some(want), &format!("{name} {what}"));
+            assert_eq!(body.removed().len(), 2, "{name} {what}");
+            vols.push(volume(&body));
+        }
+        let (lo, hi) = vols
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(l, h), &v| (l.min(v), h.max(v)));
+        assert!(hi - lo <= 1e-9, "{name}: {vols:?}");
     }
 }

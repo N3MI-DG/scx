@@ -107327,3 +107327,80 @@ retries: none. slow-downs: none added (Prove/Defer unchanged within 0.1%; SD266 
 trace's certified stations (Defer the same). pin-shape: none (the blend is built once per
 edge and remade per trial size, as the pin's solver is; no setter on a shared solver).
 solidcore bugs: none.
+## PF3318 as built (12-06, thin-cone-1): the film between two cones is bounded as between two cylinders
+
+thin-res-2 (PF3173) left `thin_wall`'s cone wall under the resolution refused: `guard::film_bound` bounded a
+coincident pair's film for planes, cylinders and balls only, so a cone-cone film was not proved under the zone
+(12-10 (e)) where the same cylinder wall was gone. Brett 12-12: sub-resolution geometry is removed with a warning.
+
+- **Bound (exact geometry, no new constant).** `film_bound` reads a cylinder as a cone of slope 0
+  (`round_axis`: origin, the direction `v` runs, radius at `v = 0`, slope). A point `q` of `b`'s surface is
+  `rB + kB vB` from `b`'s axis, so `rho - rA - kA vA` (`rho` its distance from `a`'s axis) is at most the axes'
+  distance over the box's heights (the cylinder arm's term, unchanged) plus `|(rB + kB vB) - (rA + kA vA)|`, an
+  affine function read at the box's corners. Times `cos aA` it bounds `q`'s distance from `a`'s generator line in
+  its half-plane, which lies in `a`'s nappe on the apex's open side; past `a`'s apex plane by `d` the nappe is at
+  most `d` farther (the foot falls behind the apex by at most `d`). `d` is read at the box's corners, and, where
+  every generator of a cone `b` climbs along `a`'s opening (`cos(aB + t) >` the normal's rounding), at `b`'s apex
+  (the least over `b`'s whole nappe): the face's box is grown by its records (by the zone past a shared apex), which
+  alone would read a zone past the apex. Rounding: the coordinates' as before, grown by the cone terms' magnitude
+  and by `1/|kA|` for the apex quotient. Two cylinders read bit for bit as before (`k = 0`, `cos = 1`, no apex
+  term, the cylinder's rounding unchanged). Coaxial, shifted and tilted cones, frusta and a cone with a
+  cylinder take the one arm.
+- **Tests** (`scx-boolean` `thin_wall`): `cylinder_and_cone_walls_well_below_the_resolution_are_gone` (was
+  `..._gone_and_a_cone_wall_refused`): the cone wall 1e-6 is gone, named, one record, as the cylinder's;
+  `cone_walls_off_axis_or_of_frusta_below_the_resolution_are_gone`: a coaxial frustum (5e-6), an inner cone
+  shifted 2e-6, one tilted 4e-7, a frustum shifted and tilted, each empty, named, record bound over the outer's
+  volume less the inner's, one record per removed film (the wall, plus the base and top wedges where tilted: the
+  cylinders under the same move record the same films); `cone_walls_just_above_the_resolution_square_to_their_generators_are_built`:
+  apex cone `w` 1.2e-5 (1.073e-5 square to the generators) and frustum 1.1e-5 (1.054e-5) built to their closed
+  forms. Cylinder tests unchanged and passing. No pin test exists for this (the pin has no film guard; brep-bench
+  `tangent/cone-hollowed-to-a-thousandth-wall` is the existing above-resolution test).
+- **Pin** (release probe, one call per process): all five below-resolution cases empty (apex 1e-6, frustum 5e-6,
+  apex shifted, apex tilted, frustum shifted+tilted); it builds `w` 1.02e-5..1.15e-5 cone walls, which scx main and
+  branch refuse `ThinWall` before the guard (unchanged by this row; see the side row in the hand-back).
+- **Census** (`SCX_BLESS_BOOLEANS=1`, `booleans_corpus_progress` + `pin_tests_booleans_progress`): no
+  count line moved (built -> refused 0, no changed row).
+- **Cost** (test profile with debug assertions off, instructions:u on one core, cpu_core + cpu_atom,
+  best of 3, op = run minus load-only; pin release probe, the same):
+
+  | case | main (refused) | branch (gone) | pin (empty) |
+  |---|---|---|---|
+  | apex cone w 1e-6 | 5.68M | 6.18M | 24.0M |
+  | frustum w 5e-6 | 38.1M | 39.6M | 65.0M |
+  | apex w 4e-6 shifted 2e-6 | 64.8M | 61.1M | 6.50G |
+  | apex w 3e-6 tilted 4e-7 | 58.7M | 58.8M | 6.50G |
+  | frustum w 4e-6 shifted 2e-6 tilted 2e-7 | 228.1M | 232.1M | 96.4M |
+
+  The frustum shifted and tilted is 2.41x the pin on branch and 2.37x on main (the build before the guard; not
+  added here).
+- retries: none. slow-downs: refused -> gone costs up to +0.5M (apex 1e-6, +8.8%; the build past the guard);
+  the film bound adds a few flops per cone pair. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF3475 as built (12-06, marks-decided-1): a sampled decision's mark is never erased by a carry
+
+Row PF3475 (sites-review-1 R6): `Basis::owes()` did not count `Decided`, so the carry sites that keep a record only while it owes something (`Draft::transform`'s `map`, `Brep::owe`'s placement, scx-deform's `scaled`) would drop a Decided mark. The structural fix was already on main from PF3301 slice 1: `owes()` is an exhaustive match over every `Basis` variant with no wildcard, Sampled, Deferred and Decided giving `Some`. So a new variant must be classed there, and every carry that asks `owes()` keeps all three marks. This slice adds the tests that were missing for those sites, and fixes the two carries that asked a narrower predicate.
+
+- `scx_blend::insert` `pass_on` (a vertex replaced by one the round makes, or merged into another, PF853): it passed on a Sampled record (`owed()`) and a Deferred one (`deferred()`), but not a Decided one, so the mark was lost with the old vertex. It now passes on anything `owes()` names, joined into the new vertex's record.
+- `scx_boolean::build::record_mouth_corners` (PF3159): it wrote the corner's `Certified(CurveOnSurfaces)` record over any piece whose record was not Sampled, which erased a Decided mark. It now skips a Decided piece as it skips a Sampled one. A Deferred estimate is still replaced, because the proof has run. Under Prove a Decided piece cannot occur (decisions are only taken under Sample), and under Sample the check decides the corner's allowance by the pin's sampled gap (PF3509).
+
+Tests (each fails on main where it guards a fix, and passes on the branch):
+- `scx-blend` `decided_marks::a_rounded_edges_marked_ends_pass_their_mark_on`: a block's edge with both ends Decided is rounded r1; the round replaces both ends, and the result still lists a Decided vertex. Fails on main.
+- `scx-boolean` `thin_at_the_zone::an_opened_mouth_keeps_a_decided_mark_on_the_rim`: the lying-rod case of PF2887/PF3159, psi 0 and 90, d = 1e-6, 0, -1e-6. On an unmarked rod, the cap rims' pieces take the corner certificate. On a rod with every edge Decided, every rim piece in the result is still Decided. Fails on main.
+- `scx-deform` `jacobian::a_bent_block_keeps_its_decided_marks`: an edge and a vertex marked Decided keep the mark through a bend, which stretches every kept record (`scaled`).
+- `scx-brep` `sampled::a_decided_mark_is_kept_by_later_notes`: a Decided edge stays Decided after a later retry note on it (`Brep::owe`), after a deferral noted on it or on its face, and after a uniform scaling (`Draft::transform`'s `map`). `sample_sites::a_transform_keeps_the_mark` already covered the transform under a rotation.
+
+The other carry sites were audited with a grep over every `.accuracy =` / `.bound =` assignment in library code (142 sites). 42 sites rewrite a kept entity's record (a re-measured raise, a re-proved bound, or `None` after re-curving) without asking for its basis. They drop Sampled and Deferred marks as well as Decided ones. These are in scx-stitch, scx-repair, scx-local, scx-offset, scx-boolean's imprint and lens, crease_trim, and morph. They are slice 2 (one shared helper, `op::rewrite`).
+
+Census (test profile, `SCX_DIFFTEST_PROOFS=sample`, count files re-blessed and diffed between base and head, plus a side-channel count of each built body's Sampled, Deferred and Decided marks; not committed): `pin_tests_booleans_progress`, `booleans_corpus_progress` and `pin_tests_fillets_progress` pass on both sides. `fillets_corpus_progress` stops on both sides at the same Sample-only check failure on main (1207-fillet-bar-top-edge-after-boss-arc-round#3, CurveShape:Radius + TrimShape:Sharp; not this slice's). Across 3560 bodies, 2392 of them Decided-marked, the four count files and the per-body mark counts are identical between base and head. No built/refused change and no mark change on these suites; the fixed carries are reached only by the new tests.
+Retries: none. Slow-downs: none (one predicate per carried record). Sampled: none (no new sampled site; the slice keeps existing marks). Pin-shape: none. Solidcore bugs: none.
+
+## PF3437 as built (12-06, pin-join-1)
+
+Row: crevice-review-2's pre-existing pins-in-block refusals: `blk, p2, (p1 u q)` in turn gave `Defect(Build)` unturned, and `p1 u q` gave `Defect(Build)` in the general frame (scene: block `[-2, 2]^2 x [0, 1]`, pins r 0.07 h 0.3 from z -0.14 at y = -+0.07, block `q` 0.1 x 0.1 x 0.3 its face 5e-6 off `p1`).
+
+Finding: both already build on main b9835cac6. A probe (every Boolean `Defect(Build)` site traced, four frames: axes, turned 30 degrees about z, general turn near and 1e5 off the origin; `p1 u q` both orders; the six orders that unite `p1 u q` last or with `p2` first, and `(p1 u q) u (blk u p2)`) hits no `Defect(Build)` anywhere. `p1 u q` is two solids sharing the line (D5) in every frame; every union is one solid, Full clean, two Closed records (bound 4.71e-9 to 4.83e-9), volume 16.005710267450 to 16.005710267463 (exact union 16.0057102651 plus 2.34e-9). Fixed by PF3538/PF3528 (crevice-join-3, 18a90d311: the closed crevice's mouth stand-off recorded, plane faces merged at a line), whose test covered `blk, p1, q, p2`, `blk, (p1 u q), p2`, `A u blk`, `blk u A` turned only.
+
+Built: a regression test only, no kernel change. `crates/scx-boolean/tests/crevice_frames.rs` `a_pin_and_its_beside_block_united_last_close_both_crevices_in_every_frame`: axis, near and far frames; both orders of `p1 u q` (two solids, one four-fin edge); six orders (`blk, p2, (p1 u q)`, `p2, blk, (p1 u q)`, `(p1 u q) u (blk u p2)`, `(p1 u q), p2, blk`, `p2, (p1 u q), blk`, `(p1 u q), blk, p2`) one solid, Full clean, two Closed records, volume in [exact, exact + bound], all orders within 1e-9 of each other. `Turned::axis()` added for the axis frame.
+
+Pin (ba1011fe0d, probe, the same scene moved by `Body::transform`): unturned every order 22 faces, 16.005710265120726, its level-2 check failing (Face Loops must be disjoint); turned about z `p1 u q` volume -0.0016181 (Bad Inner shells), every order using it refused or empty; general turn near the origin right, check clean; far off two orders 16.0081732736 and 16.0035551324. docs/12 `pins-beside-block-union-turned-frame-wrong`. The pin keeps both crevices open (the exact union's volume); scx closes them by the sub-resolution ruling (docs/12 `near-touch-union-two-lumps`).
+
+retries: none (no code). slow-downs: none (no code; test adds about 0.3 s to scx-boolean's test program). sampled: none. pin-shape: none.

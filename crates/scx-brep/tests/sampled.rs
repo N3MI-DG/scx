@@ -414,3 +414,47 @@ fn a_finished_operation_warns_of_every_sampled_record_its_body_holds() {
         }]
     );
 }
+
+const DECIDED: Basis = Basis::Decided {
+    owed: Owed::MarchCert,
+};
+
+/// Row PF3475: a sampled decision's mark (`Basis::Decided`) on an edge and its face's uses is
+/// never erased by a later note on them (`Brep::owe`, `owes()` counting Decided): a retry's
+/// Sampled note joins under it, a deferral noted on the edge or its face goes elsewhere or is
+/// warned of, and the body still lists the decision. A transform keeps it as well.
+#[test]
+fn a_decided_mark_is_kept_by_later_notes() {
+    use scx_brep::op::{PlainCx, Scratch, decided, settle};
+    let d = doc();
+    let (s, e) = produced(&built(), DECIDED);
+    let f = s.faces().next().unwrap().id();
+    assert!(decided(&s).contains(&(Entity::Edge(e), Owed::MarchCert)));
+    // a retry noted on the decided edge
+    let mut scratch = Scratch::new();
+    let mark = scratch.owed_mark();
+    scratch.owe(Owed::PinRetry, Some(Entity::Edge(e)));
+    let mut r = s.clone();
+    let _ = settle(&mut r, &mut scratch, mark);
+    assert_eq!(r.edge(e).unwrap().accuracy().unwrap().basis, DECIDED);
+    // a deferral noted on the edge, and one on its face
+    for at in [Entity::Edge(e), Entity::Face(f)] {
+        let mut plain = PlainCx::new();
+        let mut cx = plain.cx(&d);
+        let mark = cx.scratch.owed_mark();
+        let _ = cx.defer_at(Owed::FitWithin, Some(at));
+        let mut body = s.clone();
+        let _ = settle(&mut body, cx.scratch, mark);
+        assert_eq!(
+            body.edge(e).unwrap().accuracy().unwrap().basis,
+            DECIDED,
+            "{at:?}"
+        );
+        assert_eq!(decided(&body), decided(&s), "{at:?}");
+    }
+    let a = Affine::uniform_scaling(Point3::new(0.0, 0.0, 0.0), 2.0).unwrap();
+    let mut t = s.edit();
+    t.transform(&a, &d).unwrap();
+    let t = t.finish(&d).unwrap().0;
+    assert_eq!(t.edge(e).unwrap().accuracy().unwrap().basis, DECIDED);
+}
