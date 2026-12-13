@@ -99969,3 +99969,44 @@ removed.
 
 retries: none. slow-downs: none (measured cases cheaper, or newly built). sampled: none. pin-shape: none.
 solidcore bugs: none (the pin refuses past the axis from 1e-7; scx builds, the removal warned and recorded).
+
+## PF3232 as built (12-12 to 12-13, crease-ssi-1 to crease-ssi-4): a carried edge's offsets meet across their gap
+
+SolidCraft's refit shell (PF3490, -0.8 under `Join::Extend`) carries 16 near-tangent smooth
+creases (`stations::smooth_image`, the mean of the two faces' moves). Where the moves part
+between an edge's ends, the two offsets leave a gap along it (6.8e-4 here); the carried edge
+ran in the gap, its pcurves outside their nets' domains, and Full left the 16 face pairs
+across the creases undecided (route B of the 12-12 ruling: make the faces truly meet).
+
+- **Gap.** `stations::gaps` reads each carried edge's gap from its moves (`parting_gap`: the
+  moves' difference along the face's into-direction, `into = natural normal x run`, the loop
+  convention; a unit test holds the sign: a box edge shelled outward parts by the distance,
+  inward overlaps). `join::gap_room` gives each face beside a gap that much room on the sides
+  holding the edge (`margin::use_sides`), and `meet_surface` grows its base by it.
+- **Natural, not Ruled.** Ruled growth that narrow (a tangent-only joint) made the net's refit
+  run past 20 minutes (crease-ssi-2). Over the gap's width `w` the two continuations differ
+  by about `k w^2 / 2`: on the case `w` 6.8e-4 on all 16 edges and the faces' curvature along
+  them at most 0.147, so up to 3.3e-7 (measured by crease-review-1 growing each face both ways; the first estimate k w^2 / 2 = 3.4e-8 was low), under the zone (1e-5) and the edges' records.
+- **Record.** The carried edge's record is its stations' measured distance off the two nets
+  the faces' offsets are fitted as (two more inversions a station), not the moves' half
+  difference plus the nets' aim (5e-6): 1.76e-6 and 2.71e-6 on the case's creases in Defer (Prove: 1.81e-6 and 4.86e-6; main recorded
+  7.65e-4 and 7.63e-4). Still `Basis::Sampled`, owing `Owed::CreaseStations` (Sample arm
+  only; a Prove arm needs an enclosure of `C(t)` against both nets between stations, which is
+  the check's band proof below, not cheap).
+- **Full stays undecided** (the 12-12 ruling, option a), as on main: the nets meet to
+  4.3e-7 along the edges and the edge lies within 1.8e-6 of both, but the band proof drops
+  the start runs of the floored tubes. With near-ideal input (use bounds 3.3e-6, a certified
+  image link 5.2e-6) edge 101's `band_of` reads Not at n 8/16/32 (site 4, no depth) and
+  Failing at n 64 to 512, its start run dropped (lo 0.094 at n 64, 0.055 at 128, 0.043 at
+  256, 0.035 at 512, of the run (0.125, 0.875)); the two nets coincide there to about 1e-12.
+  Filed as the check row PF3644.
+- **Costs** (instructions:u, op minus load (0.04e9), one pinned core, server test profile
+  with debug assertions on). Defer, best of 3: main 115.24e9, branch 187.66e9 (1.63x; of
+  the 72.4e9 added, 59.8e9 is the gaps pass and the faces beside a gap made again, 12.6e9 the
+  record's net inversions). Prove, best of 2: main 588.04e9, branch 1153.81e9 (1.96x; the
+  grown nets certified again). Wall: Defer 16.6 s, Prove 75.2 s (main Prove 58.8 s). Both
+  modes build the same 36 faces with the same Full verdict as main (16 undecided; unchecked
+  16 under Defer, 0 under Prove). The pin refuses the case after 333.5e9 (26.6 s, its
+  release probe). The slow-down is PF3643 (SD421).
+- retries: none. sampled: `stations::smooth_image` record, `Owed::CreaseStations`, Sample arm
+  (Prove arm pending). pin-shape: none. solidcore bugs: none (the pin refuses the case).
