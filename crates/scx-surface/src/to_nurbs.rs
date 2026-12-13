@@ -144,11 +144,12 @@ pub(crate) fn restrict(
         (ParamAxis::U, over.x_interval(), have.x_interval()),
         (ParamAxis::V, over.y_interval(), have.y_interval()),
     ];
-    let mut s = Cow::Borrowed(n);
     // The spans `over` meets each way first, so the splits edit only their lines, each
     // across only the spans `over` meets the other way (bit for bit the lines a split of the
-    // whole surface gives them: a line's split reads only that line and the knots).
-    for (axis, want, have) in axes {
+    // whole surface gives them: a line's split reads only that line and the knots). Both
+    // ways are cut in one copy of the net (`spans_both`, row PF3327).
+    let mut cut = [None, None];
+    for ((axis, want, have), slot) in axes.into_iter().zip(&mut cut) {
         let (lo, hi) = (want.min(), want.max());
         if lo == hi {
             return Err(SurfaceError::EmptyExtent { axis, at: lo });
@@ -160,12 +161,14 @@ pub(crate) fn restrict(
                 max: hi,
             });
         }
-        if (lo > have.min() || hi < have.max())
-            && let Some(piece) = s.spans(axis, lo, hi).map_err(SurfaceError::Nurbs)?
-        {
-            s = Cow::Owned(piece);
+        if lo > have.min() || hi < have.max() {
+            *slot = Some((lo, hi));
         }
     }
+    let mut s = match n.spans_both(cut).map_err(SurfaceError::Nurbs)? {
+        Some(piece) => Cow::Owned(piece),
+        None => Cow::Borrowed(n),
+    };
     for (axis, want, have) in axes {
         let (lo, hi) = (want.min(), want.max());
         if lo > have.min() {

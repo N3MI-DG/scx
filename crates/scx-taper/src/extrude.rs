@@ -156,6 +156,83 @@ pub fn extrude(
     taper: Taper,
     cx: &mut Cx<'_>,
 ) -> Result<Made<TaperFaces>, TaperError> {
+    extrude_joined(region, &[], frame, span, taper, cx)
+}
+
+/// [`extrude`] with the region's segments known by the sides they were drawn as: `joins` as
+/// [`scx_make::extrude_joined`] reads them (`joins[l][i]` where segment `i` of loop `l`, as
+/// given, goes on segment `i - 1`; a missing entry `false`). Each joined run of lines that
+/// carry on one another straight is drafted as the one line it is, one sloped wall
+/// ([`scx_make::straight_runs`]), as the pin's taper merges them (`kernel-solidcore`
+/// `smlib_tapered`, #1788); every other joint keeps its walls apart, as the pin's taper does.
+/// [`TaperFaces::walls`] gives each segment its run's wall, and a corner at a run's end names
+/// the run's last segment along the loop. At angle 0 it is [`scx_make::extrude_joined`].
+///
+/// # Errors
+///
+/// As [`extrude`]; and [`TaperRefusal::Runs`] where the merged profile is not a region.
+pub fn extrude_joined(
+    region: &Region,
+    joins: &[Vec<bool>],
+    frame: &Frame,
+    span: Span,
+    taper: Taper,
+    cx: &mut Cx<'_>,
+) -> Result<Made<TaperFaces>, TaperError> {
+    if taper.angle == 0.0 || !joins.iter().flatten().any(|&j| j) {
+        return drafted(region, joins, frame, span, taper, cx);
+    }
+    let runs = scx_make::straight_runs(region, joins)
+        .map_err(|why| TaperError::Refused(TaperRefusal::Runs { why }))?;
+    let made = drafted(&runs.region, &[], frame, span, taper, cx)?;
+    if !runs.any_merged() {
+        return Ok(made);
+    }
+    let Made { body, faces } = made;
+    let walls = core::iter::once(region.outer())
+        .chain(region.holes())
+        .enumerate()
+        .map(|(l, lp)| {
+            (0..lp.segments().len())
+                .map(|i| {
+                    runs.merged(l, i)
+                        .and_then(|m| faces.walls.get(l).and_then(|w| w.get(m)))
+                        .copied()
+                        .ok_or(TaperError::Defect(TaperDefect::Plan))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let corners = faces
+        .corners
+        .iter()
+        .map(|&(at, f)| {
+            let segment = runs
+                .last_given(loop_index(at.in_loop), at.segment)
+                .ok_or(TaperError::Defect(TaperDefect::Plan))?;
+            Ok((SegmentRef { segment, ..at }, f))
+        })
+        .collect::<Result<Vec<_>, TaperError>>()?;
+    Ok(Made {
+        body,
+        faces: TaperFaces {
+            walls,
+            corners,
+            ..faces
+        },
+    })
+}
+
+/// [`extrude_joined`] once its straight runs are merged: `joins` reach only the straight
+/// extrusion at angle 0.
+fn drafted(
+    region: &Region,
+    joins: &[Vec<bool>],
+    frame: &Frame,
+    span: Span,
+    taper: Taper,
+    cx: &mut Cx<'_>,
+) -> Result<Made<TaperFaces>, TaperError> {
     let doc = cx.doc;
     cx.stop.check()?;
     if region.resolution() != doc.resolution() {
@@ -175,7 +252,7 @@ pub fn extrude(
         }));
     }
     if taper.angle == 0.0 {
-        return straight(region, frame, span, cx);
+        return straight(region, joins, frame, span, cx);
     }
     let draft = Draft::new(taper.angle)
         .map_err(|_| TaperError::Refused(TaperRefusal::AngleOutOfRange { angle: taper.angle }))?;
@@ -209,18 +286,20 @@ pub fn extrude(
     })
 }
 
-/// [`extrude`] at angle 0: the straight extrusion, [`scx_make::extrude`] of the region as
-/// given, as the pin's `extrude` routes an undrafted profile (`solidcore-sweep`
+/// [`extrude`] at angle 0: the straight extrusion, [`scx_make::extrude_joined`] of the region as
+/// given with its joins, as the pin's `extrude` routes an undrafted profile (`solidcore-sweep`
 /// `sweep::extrude::extrude`: no draft, `create_linear_sweep`; the ops edge's `draft != 0.0`).
 /// No corner rule applies and no cubic is read as its chord (that read is the drafted
 /// profile's). The one end cap is [`TaperFaces::ends`]' only face; there are no corners.
 fn straight(
     region: &Region,
+    joins: &[Vec<bool>],
     frame: &Frame,
     span: Span,
     cx: &mut Cx<'_>,
 ) -> Result<Made<TaperFaces>, TaperError> {
-    let made = scx_make::extrude(region, frame, span, cx).map_err(TaperError::Straight)?;
+    let made =
+        scx_make::extrude_joined(region, joins, frame, span, cx).map_err(TaperError::Straight)?;
     let f = made.faces;
     Ok(Made {
         body: made.body,
@@ -768,23 +847,27 @@ impl Build<'_> {
                 .map(|m| m.0.clone())
                 .ok_or(TaperError::Defect(TaperDefect::Plan))?;
             let mut uses: Vec<(EdgeId, Sense)> = Vec::new();
+            // each edge's uses: forward, reversed, and the faces using it
+            let mut count: BTreeMap<EdgeId, (usize, usize, BTreeSet<FaceId>)> = BTreeMap::new();
             for f in &faces {
                 if let Some(m) = self.made.get(f) {
                     uses.extend(m.1.iter().copied());
+                    for &(e, s) in &m.1 {
+                        let c = count.entry(e).or_default();
+                        if s == Sense::Forward {
+                            c.0 += 1;
+                        } else {
+                            c.1 += 1;
+                        }
+                        c.2.insert(*f);
+                    }
                 }
             }
-            let mut count: BTreeMap<EdgeId, (usize, usize)> = BTreeMap::new();
-            for &(e, s) in &uses {
-                let c = count.entry(e).or_default();
-                if s == Sense::Forward {
-                    c.0 += 1;
-                } else {
-                    c.1 += 1;
-                }
-            }
+            // An edge between two bands goes; a whole circle's seam, used both ways by its
+            // one band, stays (PF3212: the outer cone across a hole's closing).
             let inside: BTreeSet<EdgeId> = count
                 .iter()
-                .filter(|(_, c)| **c == (1, 1))
+                .filter(|(_, c)| c.0 == 1 && c.1 == 1 && c.2.len() == 2)
                 .map(|(e, _)| *e)
                 .collect();
             uses.retain(|u| !inside.contains(&u.0));

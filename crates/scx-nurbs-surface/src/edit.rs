@@ -342,6 +342,62 @@ impl<const D: usize> NurbsSurface<D> {
     ///
     /// Errs with [`NurbsSurfaceError::Edit`] when an end is not finite or `hi <= lo`.
     pub fn spans(&self, axis: ParamAxis, lo: f64, hi: f64) -> Result<Option<Self>> {
+        let mut over = [None, None];
+        if let Some(slot) = over.get_mut(axis_index(axis)) {
+            *slot = Some((lo, hi));
+        }
+        self.spans_both(over)
+    }
+
+    /// [`Self::spans`] along u and v at once, `over` by axis (`None`: that direction whole),
+    /// the net copied once: bit for bit [`Self::spans`] along u then along v. A long surface
+    /// cut along its short direction first copied every line of the long one (a swept tube of
+    /// 888 spans, row PF3327: 4.3% of its Boolean was that copy). `None` where neither
+    /// direction drops a span.
+    ///
+    /// Errs as [`Self::spans`], u's first.
+    pub fn spans_both(&self, over: [Option<(f64, f64)>; 2]) -> Result<Option<Self>> {
+        let [u, v] = [ParamAxis::U, ParamAxis::V].map(|axis| {
+            over.get(axis_index(axis))
+                .copied()
+                .flatten()
+                .map(|(lo, hi)| self.span_lines(axis, lo, hi))
+                .transpose()
+                .map(Option::flatten)
+        });
+        let (u, v) = (u?, v?);
+        if u.is_none() && v.is_none() {
+            return Ok(None);
+        }
+        let whole = |axis: ParamAxis| {
+            let n = self.knot_vector(axis).point_count();
+            (0..n, self.knot_vector(axis).clone())
+        };
+        let (rows, u) = u.unwrap_or_else(|| whole(ParamAxis::U));
+        let (cols, v) = v.unwrap_or_else(|| whole(ParamAxis::V));
+        let points = self
+            .points()
+            .block(rows.clone(), cols.clone())
+            .ok_or(PIECES)?;
+        let rational = match self.weights().zip(self.weighted_points()) {
+            None => None,
+            Some((w, wp)) => Some((
+                w.block(rows.clone(), cols.clone()).ok_or(PIECES)?,
+                wp.block(rows, cols).ok_or(PIECES)?,
+            )),
+        };
+        Ok(Some(Self::from_valid_parts(u, v, points, rational)))
+    }
+
+    /// The lines of the net along `axis` (rows for u, columns for v) that the knot spans
+    /// `[lo, hi]` meets read, with those spans' knots ([`Self::spans`]); `None` where that is
+    /// every line.
+    fn span_lines(
+        &self,
+        axis: ParamAxis,
+        lo: f64,
+        hi: f64,
+    ) -> Result<Option<(core::ops::Range<usize>, KnotVector)>> {
         let knots = self.knot_vector(axis);
         let edit = |cause| NurbsSurfaceError::Edit { axis, cause };
         if !lo.is_finite() || !hi.is_finite() || lo >= hi {
@@ -369,20 +425,7 @@ impl<const D: usize> NurbsSurface<D> {
         }
         let kept = knots.knots().get(first..=last + p + 1).ok_or(PIECES)?;
         let cut = KnotVector::new(p, kept.to_vec()).map_err(edit)?;
-        let lines = first..last + 1;
-        let points = self.points().slab(axis, lines.clone()).ok_or(PIECES)?;
-        let rational = match self.weights().zip(self.weighted_points()) {
-            None => None,
-            Some((w, wp)) => Some((
-                w.slab(axis, lines.clone()).ok_or(PIECES)?,
-                wp.slab(axis, lines).ok_or(PIECES)?,
-            )),
-        };
-        let (u, v) = match axis {
-            ParamAxis::U => (cut, self.knot_vector(ParamAxis::V).clone()),
-            ParamAxis::V => (self.knot_vector(ParamAxis::U).clone(), cut),
-        };
-        Ok(Some(Self::from_valid_parts(u, v, points, rational)))
+        Ok(Some((first..last + 1, cut)))
     }
 
     /// The same surface with u and v exchanged, `S'(v, u) = S(u, v)` exactly (the pin's
@@ -595,6 +638,14 @@ impl NurbsSurface<3> {
             slope: c.slope,
             across: c.across,
         })
+    }
+}
+
+/// `axis`'s index in a pair by axis, u first.
+const fn axis_index(axis: ParamAxis) -> usize {
+    match axis {
+        ParamAxis::U => 0,
+        ParamAxis::V => 1,
     }
 }
 
@@ -863,6 +914,51 @@ mod tests {
             assert!(s.spans(ParamAxis::V, f64::NAN, 0.5).is_err());
         }
         assert!(edits > 500, "{edits}");
+    }
+
+    /// Cutting both ways at once is cutting along u, then along v, bit for bit (row PF3327):
+    /// the same knots and the same net, one way or both, with the same errors.
+    #[test]
+    fn spans_both_as_one_way_then_the_other() {
+        let mut both = 0;
+        for d in surfaces(5) {
+            let s = build(&d);
+            let at = |axis: ParamAxis| {
+                let (low, high) = s.knot_vector(axis).ends();
+                let mut at: Vec<f64> = s.knots(axis).to_vec();
+                at.extend([0.37, 0.61, 0.123]);
+                at.retain(|&t| low <= t && t <= high);
+                at.sort_by(f64::total_cmp);
+                at.dedup();
+                let mut ranges: Vec<Option<(f64, f64)>> = vec![None];
+                for (k, &lo) in at.iter().enumerate() {
+                    ranges.extend(at.iter().skip(k + 1).map(|&hi| Some((lo, hi))));
+                }
+                ranges
+            };
+            for u in at(ParamAxis::U) {
+                for v in at(ParamAxis::V) {
+                    let mut one = s.clone();
+                    let mut cut_any = false;
+                    for (axis, r) in [(ParamAxis::U, u), (ParamAxis::V, v)] {
+                        if let Some((lo, hi)) = r
+                            && let Some(piece) = one.spans(axis, lo, hi).unwrap()
+                        {
+                            one = piece;
+                            cut_any = true;
+                        }
+                    }
+                    let got = s.spans_both([u, v]).unwrap();
+                    assert_eq!(got.is_some(), cut_any, "{s} {u:?} {v:?}");
+                    assert_eq!(got.unwrap_or_else(|| s.clone()), one, "{s} {u:?} {v:?}");
+                    both += 1;
+                }
+            }
+            assert!(s.spans_both([Some((0.5, 0.5)), None]).is_err());
+            assert!(s.spans_both([None, Some((f64::NAN, 0.5))]).is_err());
+            assert_eq!(s.spans_both([None, None]).unwrap(), None);
+        }
+        assert!(both > 500, "{both}");
     }
 
     /// Near-coincident knots among them (the curve elevation's knot removal no longer

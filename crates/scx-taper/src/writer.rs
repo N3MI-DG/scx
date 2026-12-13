@@ -184,10 +184,19 @@ impl<'d> Writer<'d> {
                 let u = *uses.get(k).ok_or_else(defect)?;
                 lp.push(u);
                 let at = ends(&u).ok_or_else(defect)?[1];
-                let next = from
-                    .get(&at)
-                    .and_then(|l| l.iter().find(|&&j| !used.get(j).copied().unwrap_or(true)))
-                    .copied();
+                // Never back along the edge just taken while another use leaves `at`: a
+                // whole circle's seam is used up and down by one face (PF3212).
+                let free: Vec<usize> = from.get(&at).map_or_else(Vec::new, |l| {
+                    l.iter()
+                        .copied()
+                        .filter(|&j| !used.get(j).copied().unwrap_or(true))
+                        .collect()
+                });
+                let next = free
+                    .iter()
+                    .copied()
+                    .find(|&j| uses.get(j).is_some_and(|w| w.0 != u.0))
+                    .or_else(|| free.first().copied());
                 match next {
                     Some(j) => k = j,
                     None if at == first => break,

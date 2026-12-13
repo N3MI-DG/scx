@@ -3081,8 +3081,11 @@ fn close_gaps_leaves_a_closed_solid_as_written() {
 fn a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps() {
     let ex = gapped_box(1e-3, 0.01, true);
     let off = imported(&ex, &ReadOptions::default());
-    // As written, one shell of six faces that do not meet is not a shell.
-    assert!(matches!(off.unbuilt[0].why, BuildError::Unfinished(_)));
+    // As written, six faces that share no edge: six one-face sheets (PF3207), not one shell.
+    assert!(off.unbuilt.is_empty(), "{:?}", off.unbuilt);
+    let shells: usize = off.built.iter().map(|s| counts(s)[1]).sum();
+    let faces: usize = off.built.iter().map(|s| counts(s)[2]).sum();
+    assert_eq!((shells, faces), (6, 6));
     let on = imported(&ex, &ReadOptions::default().closing_gaps());
     assert!(on.unbuilt.is_empty(), "{:?}", on.unbuilt);
     let s = &on.built[0];
