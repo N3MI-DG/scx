@@ -15,7 +15,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
-use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 
 use crate::changes::Changes;
@@ -23,7 +22,7 @@ use crate::document::Document;
 use crate::error::TableFull;
 use crate::finish::Unfinished;
 use crate::id::{EdgeId, FaceId, RegionId, ShellId, VertexId};
-use crate::record::{EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, ShellRecord, UseGeom};
+use crate::record::{EdgeShape, FaceRecord, FaceSide, Fin, ShellRecord};
 use crate::table::{Id, Table};
 use crate::{Brep, Draft, IdMap};
 
@@ -441,18 +440,26 @@ impl Brep {
     /// cylinder). So an edge whose every fin left is one kept face's, used twice in opposite
     /// senses with pcurves naming one place of the surface (under half its wrap apart along
     /// both directions, not a seam's period), and which had a fin on a removed face, goes:
-    /// its uses are taken out where they run out and back (a loop of nothing but such uses,
-    /// or two such uses next to each other at a spur's end). A slit across a face's loop
-    /// from one side to another is left as it is (taking it out would join two loops, and the
-    /// check names it). Returns the edges taken out; they and their ends then go with the
-    /// other unused entities.
+    /// its uses are taken out where the run between them runs out and back (a spur, or
+    /// nothing), as [`Draft::take_out_slits`] takes them (`crate::slit`). A slit across a
+    /// face's loop from one side to another is left as it is (which run is outer is not read
+    /// from the uses, and the check names it). Returns the edges taken out; they and their
+    /// ends then go with the other unused entities.
     fn close_parted_slits(&self, d: &mut Draft, gone: &BTreeSet<FaceId>) -> BTreeSet<EdgeId> {
         let mut closed = BTreeSet::new();
-        // Only edges a removed face used can have been parted: walk those faces alone.
+        // Only edges a removed face used can have been parted: walk those faces alone. Such
+        // an edge has a removed fin and two kept ones, so an edge of two fins is never one.
+        let three = |e: EdgeId| {
+            self.tables()
+                .adjacency
+                .get(e)
+                .is_some_and(|a| a.fins.len() >= 3)
+        };
         let mut parted: BTreeSet<EdgeId> = BTreeSet::new();
         for &f in gone {
             if let Some(rec) = self.tables().faces.get(f) {
-                parted.extend(rec.loops.iter().flat_map(|l| &l.uses).map(|u| u.edge));
+                let uses = rec.loops.iter().flat_map(|l| &l.uses);
+                parted.extend(uses.map(|u| u.edge).filter(|&e| three(e)));
             }
         }
         let mut by_face: BTreeMap<FaceId, BTreeSet<EdgeId>> = BTreeMap::new();
@@ -467,7 +474,7 @@ impl Brep {
                 .filter(|x| !gone.contains(x));
             if let (Some(a), Some(b), None) = (left.next(), left.next(), left.next())
                 && a == b
-                && self.slit_in(a, e)
+                && crate::slit::slit_in(self.tables(), a, e)
             {
                 by_face.entry(a).or_default().insert(e);
             }
@@ -476,89 +483,17 @@ impl Brep {
             let Some(rec) = self.tables().faces.get(f) else {
                 continue;
             };
-            let mut loops = rec.loops.clone();
-            for l in &mut loops {
-                take_out_and_back(&mut l.uses, &slits);
-            }
-            loops.retain(|l| !l.uses.is_empty());
-            // An edge is taken out whole or not at all.
-            let left = |e: EdgeId| {
-                loops
-                    .iter()
-                    .flat_map(|l| &l.uses)
-                    .filter(|u| u.edge == e)
-                    .count()
-            };
-            if slits.iter().any(|&e| left(e) == 1) {
+            // Every slit of the face comes out whole, or none does: an edge no out-and-back
+            // run parts must not go while the face still uses it.
+            let Some(loops) = crate::slit::without(&rec.loops, &slits) else {
                 continue;
-            }
+            };
             if let Some(face) = d.face_mut(f) {
                 face.loops = loops;
                 closed.extend(slits);
             }
         }
         closed
-    }
-
-    /// Whether face `f` uses edge `e` twice, in opposite senses, with pcurves at one place of
-    /// its surface at the edge's middle: under half the surface's wrap apart along both
-    /// directions (its period, the width of a domain with two ends), so not a seam.
-    fn slit_in(&self, f: FaceId, e: EdgeId) -> bool {
-        let (Some(face), Some(edge)) = (self.tables().faces.get(f), self.tables().edges.get(e))
-        else {
-            return false;
-        };
-        let EdgeShape::Curve { interval, .. } = &edge.shape else {
-            return false;
-        };
-        let s = 0.5 * (interval.min() + interval.max());
-        let uses: Vec<_> = face
-            .loops
-            .iter()
-            .flat_map(|l| &l.uses)
-            .filter(|u| u.edge == e)
-            .collect();
-        let [a, b] = uses.as_slice() else {
-            return false;
-        };
-        let (UseGeom::Pcurve { curve: ca, .. }, UseGeom::Pcurve { curve: cb, .. }) =
-            (&a.geom, &b.geom)
-        else {
-            return false;
-        };
-        if a.sense == b.sense {
-            return false;
-        }
-        let (pa, pb) = (ca.point(s), cb.point(s));
-        let dom = face.surface.domain();
-        let wrap = |p: ParamDomain| match p {
-            ParamDomain::Periodic { period, .. } => period,
-            ParamDomain::Bounded(x) => x.length(),
-            _ => f64::INFINITY,
-        };
-        (pb.x - pa.x).abs() < 0.5 * wrap(dom.u) && (pb.y - pa.y).abs() < 0.5 * wrap(dom.v)
-    }
-}
-
-/// Takes out of `uses` (one loop, cyclic) every use of an edge in `slits` that runs out and
-/// back: two uses of one edge next to each other, until none is left; a loop made of nothing
-/// else ends empty.
-fn take_out_and_back(uses: &mut Vec<EdgeUse>, slits: &BTreeSet<EdgeId>) {
-    loop {
-        let n = uses.len();
-        let pair = (0..n).find(|&i| {
-            let (Some(a), Some(b)) = (uses.get(i), uses.get((i + 1) % n)) else {
-                return false;
-            };
-            n >= 2 && a.edge == b.edge && a.sense != b.sense && slits.contains(&a.edge)
-        });
-        let Some(i) = pair else {
-            return;
-        };
-        let j = (i + 1) % n;
-        // the later index first, so the earlier stays put
-        uses.remove(i.max(j));
-        uses.remove(i.min(j));
     }
 }
 

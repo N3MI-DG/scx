@@ -63,6 +63,7 @@ mod sheet_blend;
 mod sheet_side;
 mod sphere;
 mod spline_body;
+mod straight_runs;
 mod sweep;
 mod sweep_drum;
 mod sweep_envelope;
@@ -141,6 +142,7 @@ pub use spline_body::{
     BodyKind, CavityCause, SplineBody, SplineBodyFaces, SplineBodyFault, SplineEdge, SplineFace,
     SplinePcurve, spline_body,
 };
+pub use straight_runs::{StraightRuns, straight_runs};
 pub use sweep::skin::{
     MapFault, chain_skin_runs, halves, halves_chain, mapped, run_form, section_frame, skin_runs,
 };

@@ -34,7 +34,7 @@ use crate::replace::absent;
 /// # Errors
 ///
 /// [`LocalRefusal::NoFaces`] and [`LocalRefusal::NoFace`] for an empty selection or a face not
-/// in `body`; [`DeleteRefusal::RepeatedFace`], [`DeleteRefusal::Disconnected`] and
+/// in `body` (a face listed twice is one pick); [`DeleteRefusal::Disconnected`] and
 /// [`DeleteRefusal::LoopCount`] (want 1); then those of [`delete_faces`](crate::delete_faces).
 pub fn remove_round_junction(
     body: &Brep,
@@ -68,14 +68,13 @@ fn remove_extended(
     let Some(&first) = faces.iter().min() else {
         return Err(LocalRefusal::NoFaces.into());
     };
+    // A face picked twice is one pick (docs/07 section 12 rule 5).
     let mut picked = BTreeSet::new();
     for &f in faces {
         if body.face(f).is_none() {
             return Err(LocalRefusal::NoFace(f).into());
         }
-        if !picked.insert(f) {
-            return Err(DeleteRefusal::RepeatedFace { face: f }.into());
-        }
+        picked.insert(f);
     }
     let joined = joined_from(body, &picked, first)?;
     if let Some(&face) = picked.difference(&joined).next() {

@@ -70,6 +70,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
+use scx_surface::patch::Jet1;
 use scx_surface::{AlongKept, Surface};
 
 /// The most cells one pair is cut into: past it the pair is not decided here and is asked
@@ -489,27 +490,32 @@ fn held(
         return false;
     };
     let h = cell.union(qb);
-    let Some(jet) = surface.jet1_over(h) else {
-        return false;
-    };
     let (du, dv) = (Ivl::from(d.x), Ivl::from(d.y));
-    let jd = [
-        jet.su.x * du + jet.sv.x * dv,
-        jet.su.y * du + jet.sv.y * dv,
-        jet.su.z * du + jet.sv.z * dv,
-    ];
-    let climb = jd[0] * Ivl::from(n.x) + jd[1] * Ivl::from(n.y) + jd[2] * Ivl::from(n.z);
-    let g = climb.mig();
-    if g.is_nan() || g <= 0.0 || !climb.is_finite() {
-        return false;
-    }
-    let len = (jd[0] * jd[0] + jd[1] * jd[1] + jd[2] * jd[2]).sqrt().hi;
-    // `e |J d| / g + acc`, rounded up.
-    let bound = (Ivl::from(c.e) * Ivl::from(len))
-        .div_ulp(Ivl::from(g))
-        .add_ulp(Ivl::from(c.acc))
-        .hi;
-    bound.is_finite() && bound <= allowed
+    // `e |J d| / g + acc`, rounded up; `None` where the climb `g` is not proved above zero.
+    // Outward interval arithmetic throughout, so a wider jet never gives a smaller bound:
+    // the jet is read part by part and given up at the first hull already past the
+    // allowance (`Surface::jet1_over_unless`, row PF3774).
+    let bound = |jet: &Jet1| {
+        let jd = [
+            jet.su.x * du + jet.sv.x * dv,
+            jet.su.y * du + jet.sv.y * dv,
+            jet.su.z * du + jet.sv.z * dv,
+        ];
+        let climb = jd[0] * Ivl::from(n.x) + jd[1] * Ivl::from(n.y) + jd[2] * Ivl::from(n.z);
+        let g = climb.mig();
+        if g.is_nan() || g <= 0.0 || !climb.is_finite() {
+            return None;
+        }
+        let len = (jd[0] * jd[0] + jd[1] * jd[1] + jd[2] * jd[2]).sqrt().hi;
+        Some(
+            (Ivl::from(c.e) * Ivl::from(len))
+                .div_ulp(Ivl::from(g))
+                .add_ulp(Ivl::from(c.acc))
+                .hi,
+        )
+    };
+    let within = |jet: &Jet1| bound(jet).is_some_and(|b| b.is_finite() && b <= allowed);
+    surface.jet1_over_unless(h, |j| !within(j)).is_some()
 }
 
 /// The uv direction whose image climbs steepest over the plane at `at`, `G^-1 grad h` with

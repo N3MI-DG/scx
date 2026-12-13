@@ -739,7 +739,6 @@ impl Draft {
         self.at().vertices()
     }
 
-    #[cfg(test)]
     pub(crate) const fn tables(&self) -> &Tables {
         &self.t
     }
