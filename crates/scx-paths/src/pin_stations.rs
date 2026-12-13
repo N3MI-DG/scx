@@ -89,16 +89,20 @@ fn lerp(a: H, b: H, t: f64) -> H {
 fn point(c: &[H], x: f64) -> Option<Point3> {
     let mut w = c.to_vec();
     while w.len() > 1 {
-        w = w.windows(2).map(|p| lerp(p[0], p[1], x)).collect();
+        w = w
+            .iter()
+            .zip(w.iter().skip(1))
+            .map(|(&p, &q)| lerp(p, q, x))
+            .collect();
     }
     euclid(*w.first()?)
 }
 
 /// The pieces of `seg` (index `i`): a line one span of degree one, an arc the pin's
 /// quadratic spans of at most a quarter turn, a free-form span itself.
-fn pieces_of(i: usize, seg: &PathSeg) -> Option<Vec<Piece>> {
+fn pieces_of(i: usize, seg: &PathSeg) -> Vec<Piece> {
     let h = |p: Point3, w: f64| [p.x * w, p.y * w, p.z * w, w];
-    Some(match *seg {
+    match *seg {
         PathSeg::Line { a, b } => vec![Piece {
             ctrl: vec![h(a, 1.0), h(b, 1.0)],
             seg: i,
@@ -148,7 +152,7 @@ fn pieces_of(i: usize, seg: &PathSeg) -> Option<Vec<Piece>> {
             k: 0,
             of: 1,
         }],
-    })
+    }
 }
 
 /// The pieces joined into one B-spline of degree `degree` (each piece one unit of its
@@ -203,7 +207,11 @@ fn halves(c: &[H]) -> (Vec<H>, Vec<H>) {
     while let (Some(&f), Some(&l)) = (w.first(), w.last()) {
         before.push(f);
         after.push(l);
-        w = w.windows(2).map(|p| lerp(p[0], p[1], 0.5)).collect();
+        w = w
+            .iter()
+            .zip(w.iter().skip(1))
+            .map(|(&p, &q)| lerp(p, q, 0.5))
+            .collect();
     }
     after.reverse();
     (before, after)
@@ -292,7 +300,7 @@ pub(crate) fn pin_stations(
 ) -> Option<PinStations> {
     let mut pieces = Vec::new();
     for (i, s) in segs.iter().enumerate() {
-        pieces.extend(pieces_of(i, s)?);
+        pieces.extend(pieces_of(i, s));
     }
     // the joined B-spline's degree: every piece raised to the highest
     // (`scx_nurbs::bezier::elevate`, the pin's `elevate_to_common_degree`)

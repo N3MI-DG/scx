@@ -14,6 +14,7 @@ use scx_make::{PathFrame, Shape};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed, Proofs};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -37,7 +38,7 @@ fn volume(b: &Brep) -> f64 {
 /// handles), alternating left and right, joined G1 in the plane z = 0; and its length.
 fn s_path(n: usize) -> (Vec<PathSeg>, f64) {
     let turn = PI / 6.0;
-    let h = 4.0 / 3.0 * (turn / 4.0).tan();
+    let h = 4.0 / 3.0 * fmath::tan(turn / 4.0);
     let (mut p, mut dir) = (Point3::ORIGIN, Vec3::X);
     let mut segs = Vec::new();
     let mut length = 0.0;
@@ -45,7 +46,7 @@ fn s_path(n: usize) -> (Vec<PathSeg>, f64) {
         let side = if i % 2 == 0 { 1.0 } else { -1.0 };
         let normal = Vec3::new(-dir.y, dir.x, 0.0) * side;
         let centre = p + normal;
-        let (c, s) = (turn.cos(), turn.sin());
+        let (c, s) = (fmath::cos(turn), fmath::sin(turn));
         let out = Vec3::new(
             dir.x * c - side * dir.y * s,
             side * dir.x * s + dir.y * c,
@@ -160,7 +161,7 @@ fn past_the_pins_thousand_points_sample_coarsens_and_owes_the_retry() {
 /// through its even stations keeps one wall, its volume within 1.2e-7 (unchanged here).
 #[test]
 fn sample_cuts_the_wall_where_the_pins_runs_meet() {
-    let (rho, h) = (5.0, 4.0 / 3.0 * (PI / 8.0).tan() * 5.0);
+    let (rho, h) = (5.0, 4.0 / 3.0 * fmath::tan(PI / 8.0) * 5.0);
     let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
     let segs = vec![
         PathSeg::Bezier(
@@ -197,7 +198,7 @@ fn sample_cuts_the_wall_where_the_pins_runs_meet() {
 /// it comes back onto its first section; under Sample it is split at the pin's run joint
 /// into two runs stitched there, as at a corner. A disc of radius 0.5 keeps the volume
 /// `pi r^2 L` to 1e-6 (one skin through the pin's stations: +3.7e-6). The pin refuses this
-/// sweep (NotSolid).
+/// sweep (`NotSolid`).
 #[test]
 fn sample_splits_a_run_closing_on_its_corner_at_the_pins_run_joint() {
     let back = SpaceBezier::cubic([

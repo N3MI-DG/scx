@@ -43,9 +43,8 @@ fn ring(n: u32) -> Stretches {
         ];
         let at = [f64::from(i) / f64::from(n), f64::from(i + 1) / f64::from(n)];
         // the curvature bound: the ring's own, rounded up
-        stretches
-            .span(&ctrl, (turned(a), turned(b)), 0.1 * (1.0 + 1e-12), at)
-            .unwrap();
+        let took = stretches.span(&ctrl, (turned(a), turned(b)), 0.1 * (1.0 + 1e-12), at);
+        assert!(took.is_some(), "span {i} of {n}");
     }
     stretches
 }
