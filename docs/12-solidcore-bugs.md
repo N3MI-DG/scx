@@ -137,6 +137,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`dimple-near-pole-mesh-fold`](#dimple-near-pole-mesh-fold): a ball dimpled a hair from its cutter's pole meshes with a triangle folded over at the pole, or not at all.
 - [`grid-thinned-chord-not-held`](#grid-thinned-chord-not-held): a face whose lattice passes 150 000 points is thinned to that and meshed, with the chord no longer held.
 - [`loft-display-mesh-misses-chord-and-angle`](#loft-display-mesh-misses-chord-and-angle): a fuselage loft meshed at chord 0.1 has triangles up to 0.109 off the face, and the display angle of 20 deg is missed by a triangle whose corner normals turn 84 deg.
+- [`ball-strip-meshed-onto-box-corner`](#ball-strip-meshed-onto-box-corner): a ball nicked by a box's corner edge meshes the ball's thin strip over the edge as the edge itself, so one segment is a side of four triangles.
 
 **Curves and surfaces**
 
@@ -1449,6 +1450,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Evidence: a pin probe of `solidcore_tess::plan` that writes the mesh and the skin surface, read back by an scx probe that measures each triangle as above; research 88, "PF2872 slice 1 as built". Row PF2872.
 - Seen: pin `ba1011fe0d`.
 
+### `ball-strip-meshed-onto-box-corner`
+
+**A ball nicked by a box's corner edge meshes the ball's thin strip over the edge as the edge itself, so one segment of the display mesh is a side of four triangles.**
+
+- Input: SolidCraft's case of row PF3640: the ball of centre (14.938670915913058, 13.171055926570212, 22.792862182703146), radius 9.104281534836868, less the box from (10.966927336824401, 5.007326404301019, 0) to (13.966927336824401, 8.007326404301019, 23.864512514165163) (6 faces). The box's vertical corner edge lies 0.03 mm inside the ball from z 22.11 to 23.48, so the ball's face runs over it as a strip that deep. Meshed by chord alone at a hundredth of the vertices' box diagonal (0.2035) and at 0.05 to 0.5.
+- Truth: the ball's strip and the two box walls meet only along the edge's two ends' arcs and the edge, so in a closed mesh of the body each segment is a side of exactly two triangles. The ball's chord between the edge's two ends sags 0.026 from the ball (1.37 long, radius 9.1), so it is within every chord above, but it lies on the edge's segment: a mesh taking it has that segment on four triangles, the body touching itself there.
+- solidcore (`ba1011fe0d`, `solidcore_tess::plan` then `TessPlan::evaluate`, sides welded by exact position): at every chord from 0.05 to 0.5 one side, (10.9669, 5.0073, 22.1097) to (10.9669, 5.0073, 23.4760), is on four triangles (the two walls' and two of the ball's); every other side is on two. No error, no face named.
+- scx: the ball's face splits that chord at its middle on the ball, so the segment is on the two walls' triangles alone (row PF3640, `scx-boolean sphere_box_meshes`). Before, scx refused the display plan, `Crack` on the edge.
+- Evidence: a pin probe counting each side's triangles in the evaluated mesh; scx-tess `cracks`' census of the same mesh; research 88, "PF3640 (crack-tess-1) as built".
+- Seen: pin `ba1011fe0d`.
+
 ## Curves and surfaces
 
 ### `deform-kept-tangent-turns-end-over`
@@ -2250,6 +2262,7 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - scx: builds both, within 1e-15 of the truth (`oracles.rs`, `rounds_both_sides_of_the_thin_wall_meet_at_the_ridge_s_volume`, `ring_chamfers_crossing_at_the_corners_meet_the_ridge_s_volume`), under the 12-06 ruling (kept boss in a band: a valid body at the solid's closed form is SCX-BETTER where the pin refuses).
 - Seen: current pin (ba1011fe0d). A refusal by solidcore, listed because scx answers differently on purpose.
 - Also (row PF3011): #18563's part (the block cut by the sphere, `crates/scx-blend/tests/bands_past_end.rs`) drilled r 0.1 at (29, 15.6), its `x = 30` top edge rounded 1 and the drill's top rim 0.05 in one ask. The round's rail `x = 29` runs through the drill past the edge's end and crosses the rim's rail. Truth: the two single rounds' intersection, 59819.533745902001 (the part and the round alone from the pin's #18563 closed form less the drill, the rim alone by Pappus, what both take off, 4.400877e-5, by quadrature). solidcore: `NoRoom` (probe at ba1011fe0d; it builds each alone at scx's volumes, 59819.534076637217 and 59826.190379379877). scx: builds it Full-clean in either order, 59819.533745902016 (`a_rim_whose_rail_crosses_a_rounds_rail_past_its_edges_end_is_crease_trimmed`). A rolling ball on the round's cylinder would take 4.103018e-4 off the round alone (59819.533666335), where the ridge takes 3.307e-4; the ridge is this entry's answer, as for the other inputs.
+- Also (row PF3120): the same part with the rim and the round asked where the round's rail only crosses the rim's rail or touches the drill (r 0.9 with the drill at x = 29, r 1 at x = 28.9, r 0.85 at 29, both drill places y 15.6 and 15.3). solidcore: `NoRoom` in both orders (probe at ba1011fe0d; each round alone builds). scx: builds the two single rounds' intersection, Full clean, within 1e-11 of a quadrature truth (`a_rim_whose_rail_crosses_a_rounds_rail_builds_whether_or_not_the_rail_runs_through_the_drill`); before the row scx refused these too (`BandsCross`). The #21345 roof with a cap 4 wide at R3 and R4 likewise (the pin `BandsOverlap`): the mitred body, at its closed form (`roof_cap.rs`).
 
 ### `thread-end-beside-crease-faces-cross`
 
@@ -3342,5 +3355,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the swept point set and the corners' outer wedges, in closed form the segment grown by `w` less the segment shrunk by `w`: 37.413171 (300 degrees, `w = 1`), 74.799338 (`w = 2`), 35.496137 (240 degrees, `w = 1`); 10.230836 for `[-1, -0.3]` at 300 degrees (an independent polygon union).
 - solidcore (ba1011fe0d, SolidCraft's `kernel-solidcore` `sweep`, release): 37.412621, 74.770175, 35.487449 and 10.222291; the holed bar 1 at 300 degrees 32.439448 against 32.449393. `cornered` cuts each run with `mitre_cutter`'s box past each mitre plane; next to an arc the box also takes a part of the run's own piece on the corner's inner side, which no other run holds.
 - scx: builds the truth (every case above but the holed bar: exact, Full clean): each run is cut by its leads' parts past the mitre planes alone (`sweep::cornered`, `Section::lead_cutter`). Where those cutters would take a part of the sweep, a mitre inside a run would leave swept points out, or the section is holed, scx keeps the pin's boxes (and its answer, short for the holed bar), decided before any run is swept.
-- Evidence: research 88, "PF3572 (sweep-seg-1) as built".
+- An arc of more than a half turn comes back round its axis into its own lead's strip, beyond the plane through the axis and its far end; the box takes that part of its sweep too (PF3571): the bar `w = 2.5` at 300 degrees 92.483867 against the closed form 93.450651, `R[-3, 3]` 106.72668 against 111.967979, Holed3 94.26753 against 98.810433 (pin). scx keeps each lead's cutter short of that plane where the arc sweeps all the lead holds beyond it (exact at `w = 2.5`), and refuses `TightArc` where a cutter or box would still take the arc's sweep (holed sections); at reach 3 the short cutters' subtract does not finish and is refused.
+- Evidence: research 88, "PF3572 (sweep-seg-1) as built" and "PF3571 (sweep-seg-2) as built".
+- Seen: pin ba1011fe0d.
+
+### `stitch-own-cut-left-as-slit`
+
+**A pin bug (the stitch): a sheet stitched to itself along a cut keeps the cut as an edge its one plane face uses twice with one pcurve: a slit, not a seam.**
+
+- Input: rig case `surfaces/cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring`, call #1 stitch (tolerance 3.12e-4): one plane sheet, the ring r 10..15 at z = 10 cut along one line, its two cut edges and their end vertices coincident.
+- Truth: the case's own expected answer, one plane face, the annulus r 10..15 (area 392.699), with two free circles and no other edge.
+- solidcore (ba1011fe0d, `heal/stitch/p2.rs` `do_stitching_body` and `glue_edges_at_vertex`): glues the two cut edges into one line edge the face uses twice (3 edges, 2 vertices). On a plane the two pcurves are one line, so the face lies on both sides of that edge.
+- scx: builds the same body (`scx_stitch::own`, PF1467, the pin's route); the full check reports it as `Finding::Slit` (PF3668), and the rig row is `check-fails #1 stitch Slit PF3689`. The fix (merge the face across the edge and drop it) is row PF3689.
+- Evidence: research 88, "PF3668 as built".
 - Seen: pin ba1011fe0d.

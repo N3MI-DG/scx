@@ -928,7 +928,9 @@ impl Build<'_> {
                     let shift = if contact {
                         e
                     } else {
-                        self.net_shift(s, [ga.gap, gb.gap]).ok_or_else(unbounded)?
+                        let walls = ff.net_reads.get(&s.faces).map(|[a, b]| [a, b]);
+                        self.net_shift(s, [ga.gap, gb.gap], walls)
+                            .ok_or_else(unbounded)?
                     };
                     let wide = match geom.accuracy.as_deref() {
                         Some(r) => Recorded {
@@ -1033,12 +1035,25 @@ impl Build<'_> {
     /// `sqrt(g_a^2 + g_b^2 + 2 |cos theta| g_a g_b) / sin theta`; the largest. Samples as the
     /// pin's sampled span test takes them (`SPAN_SAMPLES` points inside each knot span, and
     /// the knots), each at the pcurves' uv (a side with none at the curve point's foot).
+    /// Where the faces meet at a vanishing angle (a section running into a touch, row PF3006,
+    /// coordinator 12-12 "`net_shift` at a section end inside the touch") the angle form blows
+    /// up, while the moved crossing stays within the strip about the section where the walls
+    /// the section was traced on (`walls`, the nets) stand within the gaps of each other: a
+    /// sample's shift is the smaller of the angle form and that strip's half-width, read to
+    /// second order from the walls' certified bend ([`scx_ssi::general::crossing_reach`]).
     /// Sampled, not a bound (the least angle may fall between samples); proof owed by
     /// `Owed::NetGap`. `None` where no sample has both normals, or the faces are parallel at
-    /// one (no shift is bounded there).
+    /// one and no strip bound is read there (no shift is bounded there).
     // perf: per net section without a proved bound, two pcurve points and two normals per
-    // sample (seven per knot span); an inversion per sample for a side with no pcurve.
-    fn net_shift(&self, s: &crate::faceface::Section, g: [f64; 2]) -> Option<f64> {
+    // sample (seven per knot span); an inversion per sample for a side with no pcurve. The
+    // strip's half-width (four interval Hessians, two balls) only at a sample whose angle form
+    // passes the largest shift so far (row PF3006).
+    fn net_shift(
+        &self,
+        s: &crate::faceface::Section,
+        g: [f64; 2],
+        walls: Option<[&Surface; 2]>,
+    ) -> Option<f64> {
         let [fa, fb] = s.faces;
         let surf = [
             self.ops.a.face(fa)?.surface(),
@@ -1107,7 +1122,20 @@ impl Build<'_> {
                 let (na, nb) = (na.as_vec(), nb.as_vec());
                 let sin = na.cross(nb).length();
                 let cos = na.dot(nb).abs();
-                let q = (ga * ga + gb * gb + 2.0 * cos * ga * gb).sqrt() / sin;
+                let angle = (ga * ga + gb * gb + 2.0 * cos * ga * gb).sqrt() / sin;
+                // The strip's half-width only where it could set the largest shift.
+                let q = if worst.is_some_and(|w| angle <= w) {
+                    angle
+                } else {
+                    let strip = walls.and_then(|w| {
+                        let along = s.curve.tangent_dir(t, Approach::Above)?.as_vec();
+                        scx_ssi::general::crossing_reach(w, [pa, pb], along, ga + gb)
+                    });
+                    match strip {
+                        Some(w) if w < angle || angle.is_nan() => w,
+                        _ => angle,
+                    }
+                };
                 if !q.is_finite() {
                     return None;
                 }

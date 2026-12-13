@@ -182,6 +182,38 @@ pub fn sharp_end_cut(
     if !(tol.is_finite() && radius_at(c, at, side).is_some_and(|r| r < tol)) {
         return Ok(None);
     }
+    let Some(cut) = past_turn(c, end, tol, true, |_| true) else {
+        return Ok(None);
+    };
+    let rest = if end == 0 {
+        Extent1d::new(cut, hi)
+    } else {
+        Extent1d::new(lo, cut)
+    };
+    let Some(Ok(rest)) = rest.map(|r| c.trimmed(r)) else {
+        return Ok(None);
+    };
+    Ok(passes_radius(&rest, res, budget, stop)?.then_some(cut))
+}
+
+/// The reading just past the last turn sharper than `tol` that [`sharp_end_cut`]'s scan meets
+/// from `end` towards the middle, the scan read only while `within` holds of its places (in
+/// order from `end`); `sharp` says whether the end itself is read sharp. `None` where no turn
+/// is met, or the scan ends inside one.
+fn past_turn(
+    c: &NurbsCurve<3>,
+    end: usize,
+    tol: f64,
+    mut sharp: bool,
+    mut within: impl FnMut(f64) -> bool,
+) -> Option<f64> {
+    let domain = c.domain();
+    let (lo, hi) = (domain.min(), domain.max());
+    let side = if end == 0 {
+        Approach::Above
+    } else {
+        Approach::Below
+    };
     let mid = 0.5 * (lo + hi);
     // The readings from `end` to the middle, in that order.
     let mut breaks: Vec<f64> = c
@@ -198,11 +230,13 @@ pub fn sharp_end_cut(
         breaks.reverse();
     }
     let mut cut = None;
-    let mut sharp = true;
-    for w in breaks.windows(2) {
+    'scan: for w in breaks.windows(2) {
         let &[a, b] = w else { continue };
         for i in 1..=SCAN_PER_SPAN {
             let u = a + (b - a) * f64::from(i) / f64::from(SCAN_PER_SPAN);
+            if !within(u) {
+                break 'scan;
+            }
             let r = radius_at(c, u, side).unwrap_or(f64::INFINITY);
             if r < tol {
                 sharp = true;
@@ -212,7 +246,35 @@ pub fn sharp_end_cut(
             }
         }
     }
-    let Some(cut) = cut.filter(|_| !sharp) else {
+    cut.filter(|_| !sharp)
+}
+
+/// Where to end `c` short of its end `end` (0: the start, 1: the end) so that the rest passes
+/// test 14 ([`ShapeTest::Radius`]) with the curve's own geometry, past a turn sharper than the
+/// test's tolerance that lies near the end without reaching it (PF3545: a traced section that
+/// runs along a rim into a node where the rim and the section cross, and leaves it along the
+/// section, turning between the two within the node's reach). As [`sharp_end_cut`], but the
+/// end's own radius need not be below the tolerance, and the scan reads only the places where
+/// `within` holds, from the end inwards (the caller's region about the end's point). `None`
+/// where no such turn lies there, or the rest is not certified to pass.
+///
+/// # Errors
+///
+/// The check's ([`ShapeCheck::run`]): the budget and the stop.
+pub fn turn_near_end_cut(
+    c: &NurbsCurve<3>,
+    end: usize,
+    within: impl FnMut(f64) -> bool,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, PropertyError> {
+    let (lo, hi) = (c.domain().min(), c.domain().max());
+    let tol = radius_tol(c);
+    if !tol.is_finite() {
+        return Ok(None);
+    }
+    let Some(cut) = past_turn(c, end, tol, false, within) else {
         return Ok(None);
     };
     let rest = if end == 0 {
@@ -382,6 +444,47 @@ mod tests {
         let hairpin = bezier([[0., 0., 0.], [0.7, h, 0.], [0.3, h, 0.], [1., 0., 0.]]);
         assert!(!passes(&hairpin));
         assert!(split(&hairpin).is_none());
+    }
+
+    /// PF3545: a turn near an end that does not reach it. The cubic runs down from
+    /// `(10, 2e-3)` (its radius there about twelve times the tolerance), turns at `(10, 0)`
+    /// sharper than the tolerance within its first span (to `0.1`, a double knot) and runs
+    /// straight on to the origin. [`sharp_end_cut`] leaves it (the end's own radius passes);
+    /// [`turn_near_end_cut`] cuts past the turn where the rest passes test 14, and cuts nothing
+    /// where the scan may not reach the turn, nor at the far end.
+    #[test]
+    fn a_turn_near_an_end_is_cut_past() {
+        let knots = KnotVector::new(3, vec![0., 0., 0., 0., 0.1, 0.1, 1., 1., 1., 1.]).unwrap();
+        let c = NurbsCurve::new(
+            knots,
+            vec![
+                [10.0, 2e-3, 0.0],
+                [10.0, 0.0, 0.0],
+                [10.0 - 5e-4, 0.0, 0.0],
+                [10.0 - 2e-2, 0.0, 0.0],
+                [5.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ],
+            None,
+        )
+        .unwrap();
+        assert!(!passes(&c));
+        let (mut b, s) = (Budget::unlimited(), Stop::new());
+        let res = Resolution::DEFAULT;
+        assert_eq!(sharp_end_cut(&c, 0, res, &mut b, &s).unwrap(), None);
+        let at = turn_near_end_cut(&c, 0, |_| true, res, &mut b, &s)
+            .unwrap()
+            .unwrap();
+        assert!(at > 0.0 && at <= 0.1, "{at}");
+        assert!(passes(&c.trimmed(Extent1d::new(at, 1.0).unwrap()).unwrap()));
+        assert_eq!(
+            turn_near_end_cut(&c, 0, |u| u < 1e-9, res, &mut b, &s).unwrap(),
+            None
+        );
+        assert_eq!(
+            turn_near_end_cut(&c, 1, |_| true, res, &mut b, &s).unwrap(),
+            None
+        );
     }
 
     /// PF2422: the curve with a sharp end is ended short of it where the rest passes test 14

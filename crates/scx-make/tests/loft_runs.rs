@@ -228,6 +228,31 @@ fn a_spline_and_its_copy_are_one_smooth_wall() {
     }
 }
 
+/// A slender closed curve, 200 long and 2 wide, of four cubics joined tangentially, after an
+/// ellipse's quarters: its tips turn at a radius near 0.0102 mm, a thousand times the zone.
+fn slender() -> Vec<Segment> {
+    let (a, b, k) = (100.0, 1.0, 0.5523);
+    let c = |p: [Q; 4]| Segment::cubic(pt(p[0]), pt(p[1]), pt(p[2]), pt(p[3]));
+    vec![
+        c([[a, 0.0], [a, k * b], [k * a, b], [0.0, b]]),
+        c([[0.0, b], [-k * a, b], [-a, k * b], [-a, 0.0]]),
+        c([[-a, 0.0], [-a, -k * b], [-k * a, -b], [0.0, -b]]),
+        c([[0.0, -b], [k * a, -b], [a, -k * b], [a, 0.0]]),
+    ]
+}
+
+/// PF3602 (a fin's airfoil, its blunt trailing edge turning at 0.0101 mm): a closed run is
+/// one curve over one unit of parameter, and test 14 reads its radius against a ten-thousandth
+/// of its control box over its parameter length, here 0.02 mm, so the rows failed it for a
+/// shape that is fine. They are written over their length, the heal's rule decided by the
+/// maker, and check clean with the prism's volume.
+#[test]
+fn a_slender_section_with_tight_tips_is_lofted_clean() {
+    let m = made(&[drawn(0.0, slender()), drawn(10.0, slender())]);
+    assert_eq!(m.faces.walls.len(), 1);
+    near(volume_of(&m.body), enclosed(&slender()) * 10.0, 1e-11);
+}
+
 /// The area the cubics enclose: Green's integral, of degree 5, by Gauss's rule of 3 points.
 fn enclosed(segments: &[Segment]) -> f64 {
     let x = 0.6_f64.sqrt() / 2.0;

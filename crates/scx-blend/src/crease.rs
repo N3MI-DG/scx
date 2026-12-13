@@ -268,7 +268,7 @@ pub(crate) fn leaves(body: &Brep, plan: &Plan) -> Option<Overflow> {
     all.iter().copied().find(|o| match o {
         Overflow::Leaves { chain, run, leave } => !past_cap(body, plan, *chain, *run, leave),
         Overflow::Off { .. } => true,
-        Overflow::Unsettled { .. } | Overflow::End { .. } => false,
+        Overflow::Unsettled { .. } | Overflow::End { .. } | Overflow::Crosses { .. } => false,
     })
 }
 
@@ -718,24 +718,7 @@ pub(crate) fn meet(
 /// face as rounds of any edge. The pin's `trim_at_creases` trims any blend's sheet; this
 /// crease trim takes only those rounds.
 fn met_ends(body: &Brep, plan: &Plan, tol: f64, gap: f64) -> Option<Overflow> {
-    if !plan.overflows().is_empty() {
-        return None;
-    }
-    let crease_shaped = |e: EdgeId| {
-        body.edge(e).is_some_and(|edge| match edge.shape() {
-            EdgeShape::Curve { curve, interval } => match curve {
-                Curve::Line(_) | Curve::Circle(_) => true,
-                Curve::Nurbs(_) => line_of(curve, *interval, tol).is_some(),
-                _ => false,
-            },
-            EdgeShape::Collapsed => false,
-        })
-    };
-    if !plan
-        .chains()
-        .iter()
-        .all(|p| p.chain().links().iter().all(|l| crease_shaped(l.edge())))
-    {
+    if !plan.overflows().is_empty() || !crease_shaped(body, plan, tol) {
         return None;
     }
     let mut ends: Vec<(usize, VertexId, FaceId, Option<EndSection>)> = Vec::new();
@@ -794,6 +777,25 @@ fn met_ends(body: &Brep, plan: &Plan, tol: f64, gap: f64) -> Option<Overflow> {
         ends.push((chain, c.vertex(), g, here));
     }
     None
+}
+
+/// Whether every edge of `plan`'s chains is one the crease trim's rounds take: a line (a
+/// NURBS edge proved a line within `tol`) or a circle (row PF1906). The trim's other checks
+/// (the faces, the ends) are its own, made when it is entered.
+pub(crate) fn crease_shaped(body: &Brep, plan: &Plan, tol: f64) -> bool {
+    let shaped = |e: EdgeId| {
+        body.edge(e).is_some_and(|edge| match edge.shape() {
+            EdgeShape::Curve { curve, interval } => match curve {
+                Curve::Line(_) | Curve::Circle(_) => true,
+                Curve::Nurbs(_) => line_of(curve, *interval, tol).is_some(),
+                _ => false,
+            },
+            EdgeShape::Collapsed => false,
+        })
+    };
+    plan.chains()
+        .iter()
+        .all(|p| p.chain().links().iter().all(|l| shaped(l.edge())))
 }
 
 /// A run-out end's section on its end face's plane ([`end_section`]): the triangle of the
@@ -1098,7 +1100,8 @@ const fn overflow_chain(o: &Overflow) -> usize {
         Overflow::Leaves { chain, .. }
         | Overflow::Off { chain, .. }
         | Overflow::Unsettled { chain, .. }
-        | Overflow::End { chain, .. } => chain,
+        | Overflow::End { chain, .. }
+        | Overflow::Crosses { chain, .. } => chain,
     }
 }
 

@@ -607,6 +607,7 @@ fn a_certificate_becomes_records_with_the_callers_keys() {
         on_surface: [OnSurface::Exact, OnSurface::Within(mm(2e-7))],
         away: None,
         definitions: None,
+        walls: None,
     };
     let curve = c.curve.cert(reads);
     assert_eq!(
