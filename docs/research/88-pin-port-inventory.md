@@ -104606,4 +104606,11 @@ Refused. Retries: none. Slow-downs: none (a kind or name match only). Sampled: n
     A tilted sphere's form over caps from either pole, whole and part turn, must keep the form's
     axis and seam.
   - The pin's `test_for_iso_circles` has no unit test of its own; already covered by the two above.
-- retries: none. sampled: none. pin-shape: none. solidcore bugs: none.
+- **Cost** (`instructions:u`, cpu_core, release, one pinned core, best of 3; import and Feature
+  check of every body in `v16_parts`, all 113 built on both sides, 110 Feature clean on both):
+  main 244.964G -> branch 245.846G (+0.882G, +0.36%; the three runs agree to 0.02G). The pin
+  refuses TvcMountC at read (26 faces without exact pcurves), so it has no like-for-like figure.
+- retries: none. slow-downs: +0.36% on `v16_parts` (above). Added work: one scan per net line for
+  a collapsed line (it stops at the first control off the first), and nets with a pole or apex
+  row now read the axis from their other lines instead of stopping. No SD row (under 1.2x).
+  sampled: none. pin-shape: none. solidcore bugs: none.
