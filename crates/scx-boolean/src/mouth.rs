@@ -20,7 +20,10 @@
 //! The mouth closes wherever its lines cross a boundary edge of either face: a face beside
 //! the plane's, the quadric face's end rim (a rod lying in a block), or the plane face's own
 //! rim (a hole whose flat end touches a bore). The edge's stretch between the lines lies
-//! within the zone of the other face and bounds the opening there (PF2887). An opening that
+//! within the zone of the other face and bounds the opening there (PF2887). A slot (a hole
+//! leaning half the zone along a wall from a pivot at its end, PF3853) closes inside both
+//! faces too: at its top, the hole's circle between its lines' ends, the answer's two corners
+//! (branch points, merged points of their own). An opening that
 //! leaves solids sharing nothing splits the body, and is refused by the guard (clause (c),
 //! PF2784), but for an exact line touch whose line is the sole link between the material
 //! either side (a trough touching a block's bottom along its whole length, a disc tangent to
