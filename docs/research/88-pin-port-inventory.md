@@ -109478,3 +109478,37 @@ none. solidcore bugs: none.
   each). Which of the three edits settles them was not split out. Count files unchanged
   (built -> refused 0, clean -> unclean 0); the rig's checks line is the same (929 clean, 74
   warned, 2 fail). `scx-boolean` all 951, `scx-check`, `scx-ssi` pass.
+
+## PF3367 + PF3368 CI fix (12-06, point-touch-4): has_width's chord on planes only; a shared vertex skipped only where the faces only touch
+
+The first CI run of point-touch-2's branch failed 5 tests and one difftest. Each was traced to
+one of the two edits by a local toggle on the same build.
+- **`Overlap::has_width` (PF3368), 4 tests**: `scx-make` `sweep_screw` (the bar screwed partway,
+  through, and moved to the bench's start: `ThinWall` refusals) and `scx-blend`
+  `creased_side_edges::a_chain_of_short_walls_shares_the_bound_along_it` (no result). On the
+  screwed bar the piece `(0, 0) (4 pi, 0) (4 pi, 1) (0, 1)` on a procedural (swept) face read a
+  chord distance of `-3.9e-14` for its two-turn side, the middle `1.0` (reach `1e-5`): a curved
+  side's chord is not the side, and here it passes within a rounding of the centroid's point.
+  The chord reading was wrong there, not the rounding (subtracted once). **Fix**: the chord is
+  read only on a plane, where a side's image is its chord exactly (PF3368's #22582 clip is on a
+  plane); on any other surface the side's middle, a point of the side, as on main. No new
+  constant.
+- **`records_near`'s shared-vertex skip (PF3367), 1 test + the difftest**: `scx-offset`
+  `offset_tube_flare::a_tube_joined_to_a_flared_loft_shells_six_thick_open_at_both_ends`
+  (`FacesUndecided` `TangentCorner`) and `t_defeature_replay` (two new `FacesCross`:
+  `single_face_fillet1019_8`, #3218's top fillet on a tangent fillet). The shell's faces 7/17
+  share an edge ending at a tangent corner recorded `2.3e-3`; without that record in the pair's
+  allowance the crossing search held the corner's traced branch open `0.016` from the corner
+  (its certificate `2.0e-3` wide; the ball's hold reaches only `2.3e-3`). **Fix**:
+  `shared_corner` skips a vertex only where both faces use it and no edge the two share ends
+  there: a point where the pair only touches (PF3367's lens vertex). A vertex at the end of a
+  shared edge counts for the pair as that edge's record does, as on main. The crossing pass's
+  hold of a piece's point within a shared vertex's record stays.
+- **Tests.** The 5 tests and `t_defeature_replay` pass, with `point_touch` (all), `scx-check`
+  `cross::`, `scx-ssi` `has_width`, `t_rig`. `scx-check`
+  `a_pair_takes_the_records_near_its_overlap_only` again expects the shared edge's vertex's
+  `3e-3` (a shared edge ends there), also alone; the touch-only vertex case stays covered by
+  `point_touch::a_shared_vertexs_record_does_not_hide_a_touch_away_from_it` and the unites tests.
+- **Cost.** Not re-measured: the PF3367 and #22582 cases run the same code as point-touch-2's
+  figures (planes; the lens vertex shares no edge); elsewhere both edits return to main's reading.
+- retries: none. slow-downs: none. sampled: none. solidcore bugs: none. pin-shape: none.
