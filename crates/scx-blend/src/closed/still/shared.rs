@@ -18,7 +18,7 @@ use scx_surface::blend::Section;
 use super::SHARE;
 use crate::Size;
 use crate::closed::Rims;
-use crate::trace::contacts_along;
+use crate::trace::{At, contacts_along, sections_along};
 
 /// 3374's body before call 15, as scx reads the pin's record of it.
 fn part() -> Brep {
@@ -134,4 +134,79 @@ fn one_reading_of_the_still_ball_serves_every_station_of_the_edge() {
         );
     }
     assert!(4 * together < apart, "together {together}, apart {apart}");
+}
+
+/// Row `PF3811`: the band-cut check reads its sections without their proofs
+/// ([`crate::trace::sections_along`]), each Newton's root from the same seeds as the proved
+/// station ([`contacts_along`]). On every station of call 15's four edges (the still ball's
+/// edge 72 and the three that roll) the two give the same answer, and where both read a
+/// section the same faces, feet and centre, bit for bit.
+#[test]
+fn the_band_cut_sections_read_unproved_are_the_proved_stations() {
+    let part = part();
+    let chain = asked(&part);
+    let size = Size::Radius(Length::from_mm(2.0));
+    let tol = part.resolution().approx();
+    let mut read = 0;
+    for e in chain {
+        let at = stations(&part, e);
+        let mut proved = Vec::new();
+        contacts_along(
+            &part,
+            &chain,
+            e,
+            &size,
+            Section::Circle,
+            tol,
+            &at,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+            &Rims::new(&part),
+            |c| {
+                proved.push(match c {
+                    At::Contact(c) => Some(Some((c.faces, c.station.near()))),
+                    At::None => Some(None),
+                    At::Unsolved => None,
+                });
+                true
+            },
+        )
+        .unwrap();
+        let mut near = Vec::new();
+        sections_along(
+            &part,
+            &chain,
+            e,
+            &size,
+            Section::Circle,
+            tol,
+            &at,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+            &Rims::new(&part),
+            |c| {
+                near.push(match c {
+                    At::Contact(c) => Some(Some((c.faces, c.near))),
+                    At::None => Some(None),
+                    At::Unsolved => None,
+                });
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(near.len(), at.len(), "edge {e:?}");
+        for (k, (p, n)) in proved.iter().zip(&near).enumerate() {
+            let same = match (p, n) {
+                (Some(Some((pf, p))), Some(Some((nf, n)))) => {
+                    read += 1;
+                    pf == nf && p.uv == n.uv && p.feet == n.feet && p.centre == n.centre
+                }
+                (p, n) => {
+                    p.is_none() == n.is_none() && p.flatten().is_none() && n.flatten().is_none()
+                }
+            };
+            assert!(same, "edge {e:?} station {k}: proved {p:?}, unproved {n:?}");
+        }
+    }
+    assert!(read > 0, "no section read on any edge");
 }
