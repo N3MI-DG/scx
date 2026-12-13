@@ -1743,6 +1743,9 @@ fn near_cells(
     halvings: u32,
 ) -> Vec<(Extent2d, Option<Extent3d>)> {
     let mut kept = Vec::new();
+    // The boundary's enclosures each cell's query works out, kept for the next cells (row
+    // PF3710: cells about one point halve the same pieces down the same ranges).
+    let mut sides = region.map(Face::cell_sides);
     // Each cell with its depth and whether the boundary proved a cell holding it inside.
     let mut cells = vec![(bx, 0_u32, false)];
     while let Some((cell, depth, held)) = cells.pop() {
@@ -1759,7 +1762,7 @@ fn near_cells(
         if past {
             continue;
         }
-        let side = region.filter(|_| !held).map(|f| f.side_of_cell(cell));
+        let side = sides.as_mut().filter(|_| !held).map(|s| s.side_of(cell));
         if side == Some(Some(UvSide::Outside)) {
             continue;
         }

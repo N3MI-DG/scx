@@ -6,8 +6,9 @@
 //! keeps the part whole less the fit margin.
 //!
 //! **The sections.** At the middles of the pin's 32 equal steps of each asked convex edge
-//! ([`STEPS`]), the ball's section ([`crate::trace::contacts_at`]: its centre and its feet on
-//! the two faces' surfaces) keeps material behind it ([`Station::keeps`]) where its middle
+//! ([`STEPS`]), the ball's section ([`crate::trace::sections_along`]: its centre and its feet
+//! on the two faces' surfaces, Newton's root without its proof, as the pin's `ball_section_at`
+//! solves it; row `PF3811`) keeps material behind it ([`Station::keeps`]) where its middle
 //! lies in the part or on its boundary, a body edge crosses the station's plane inside the
 //! region between the section and the centre, or the section crosses a face's surface inside
 //! the face. A section with none of these takes all of the part between its rails there.
@@ -48,7 +49,7 @@ use scx_surface::blend::Section;
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve};
 
 use crate::plan::FIT_MARGIN;
-use crate::trace::Contact;
+use crate::trace::SectionNear;
 use crate::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError};
 
 /// The pin's `STEPS`: the sections lie at the middles of this many equal steps of the edge.
@@ -109,8 +110,11 @@ fn judge(
     // as the pin's check (instructions:u, check on vs off, same binary, 12-09): fillets corpus
     // +0.8%, blend-track +3.7%, pin tests within noise; per case up to 4-7x on small cases
     // (blend-track 3374 second bore +1.2e11 to +1.8e11, pin test 54a25f72 4.5e7 -> 3.4e8).
-    // SD266; not yet tried: one solve per chain instead of per station, crossings
-    // against the edges near the band only.
+    // SD266. PF3811 (12-13): sections are Newton's roots without the station proofs, as
+    // the pin solves them; the floor + top-front round pair FF10+TF5 (op only, release)
+    // 22.4M -> 6.9M against the pin's 7.8M, one round 11.4M -> 3.6M (pin 4.5M). Not yet
+    // tried: one solve per chain instead of per station, crossings against the edges near
+    // the band only.
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
     let mut j = Judge {
@@ -260,8 +264,8 @@ fn kept_across(body: &Brep, s: &Sections, all: &[Sections]) -> [Option<f64>; 2] 
 /// far side, its centre `R + r` from the sphere's centre where the round's balls stand at
 /// `R - r`). Ends that do not collapse (a NURBS patch's edge) are not read: past them the
 /// surface's continuation is a fair extension of the face, as T-4812's reach test reads it.
-fn foot_past_a_pole(body: &Brep, c: &Contact) -> bool {
-    c.faces.iter().zip(c.station.uv()).any(|(&f, uv)| {
+fn foot_past_a_pole(body: &Brep, c: &SectionNear) -> bool {
+    c.faces.iter().zip(c.near.uv).any(|(&f, uv)| {
         body.face(f).is_some_and(|face| {
             let surface = face.surface();
             let (lo, hi) = match surface.domain().v {
@@ -415,7 +419,7 @@ impl Judge<'_, '_> {
         let contacts = self.contacts(&chain, e, &ask.size, ask.section, &at, budget)?;
         for (s, c) in stations.iter_mut().zip(contacts) {
             if let (Some(c), Some((at, _))) = (c, s.plane) {
-                s.reach = at.distance(c.station.centre());
+                s.reach = at.distance(c.near.centre);
                 // row PF2688: a foot past a pole of its surface is another root of the
                 // ball's equations, not a ball of this band (`foot_past_a_pole`): the section
                 // is not judged, as T-4812's foreign sections are not
@@ -444,10 +448,10 @@ impl Judge<'_, '_> {
         section: Section,
         at: &[Option<f64>],
         budget: &mut Budget,
-    ) -> Result<Vec<Option<Contact>>, InsertError> {
+    ) -> Result<Vec<Option<SectionNear>>, InsertError> {
         let asked: Vec<Option<f64>> = at.iter().filter_map(|t| t.map(Some)).collect();
         let mut got = Vec::with_capacity(asked.len());
-        let read = crate::trace::contacts_along(
+        let read = crate::trace::sections_along(
             self.body,
             chain,
             e,
@@ -460,7 +464,7 @@ impl Judge<'_, '_> {
             &self.rims,
             |c| {
                 got.push(match c {
-                    crate::trace::At::Contact(c) => Some(*c),
+                    crate::trace::At::Contact(c) => Some(c),
                     crate::trace::At::None | crate::trace::At::Unsolved => None,
                 });
                 true
@@ -497,12 +501,12 @@ impl Judge<'_, '_> {
     fn keeps(
         &mut self,
         s: &mut Station,
-        c: &Contact,
+        c: &SectionNear,
         chord: bool,
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
-        let centre = c.station.centre();
-        let [rail1, rail2] = c.station.feet();
+        let centre = c.near.centre;
+        let [rail1, rail2] = c.near.feet;
         let (a, b) = (rail1 - centre, rail2 - centre);
         let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
         let det = aa * bb - ab * ab;

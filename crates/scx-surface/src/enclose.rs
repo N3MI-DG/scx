@@ -183,9 +183,12 @@ impl Surface {
     }
 
     /// [`Surface::along`] over `uv` with what does not depend on the direction worked out
-    /// once: for a NURBS surface each part's middle point, partials and box, so the range
-    /// along any direction is then a few dot products ([`AlongForm::along`] gives the same
-    /// bits as [`Surface::along`]). Any other kind keeps its own formula per direction. For a
+    /// once: for a NURBS surface each part's middle point, partials and box, for an analytic
+    /// kind each part's middle point, partials and natural enclosure, so the range along any
+    /// direction is then a few dot products ([`AlongForm::along`] gives the same bits as
+    /// [`Surface::along`]); a procedural surface's as its [`Surface::along`] reads it (its
+    /// exact net's, or its closed form's as an analytic kind's), else its own formula per
+    /// direction. For a
     /// caller that asks the same box along several directions.
     ///
     /// `None` when the box cannot be enclosed (as [`Surface::along`] along every direction).
@@ -193,16 +196,45 @@ impl Surface {
     pub fn along_form(&self, uv: Extent2d) -> Option<AlongForm<'_>> {
         Some(match self {
             Self::Nurbs(n) => AlongForm::Parts(nurbs_form(n, uv)?),
-            _ => AlongForm::Kind(self, uv),
+            Self::Procedural(p) => {
+                if let Some(n) = p.exact_net()
+                    && p.net_over(&uv).is_some()
+                {
+                    AlongForm::Parts(nurbs_form(n, uv)?)
+                } else if let Some(c) = p.closed_form() {
+                    let (cu, cv) = p.cuts(1);
+                    AlongForm::Analytic(along_parts(
+                        (uv.min().x, uv.max().x),
+                        (uv.min().y, uv.max().y),
+                        cu,
+                        cv,
+                        |a, b, n| c.eval(a, b, n),
+                        |a, b, n| c.eval(a, b, n),
+                    )?)
+                } else {
+                    AlongForm::Kind(self, uv)
+                }
+            }
+            _ => AlongForm::Analytic(self.kind_form(uv)?),
         })
     }
 
     /// [`Surface::along`] along `d`, its components as intervals.
     fn along_d(&self, d: [Ivl; 3], uv: Extent2d) -> Option<Along> {
+        match self {
+            Self::Nurbs(n) => nurbs_along(n, d, uv),
+            Self::Procedural(p) => procedural_along(p, d, uv),
+            _ => along_kind(&self.kind_form(uv)?, d),
+        }
+    }
+
+    /// An analytic kind's [`along_parts`] terms over `uv` with the direction left out; `None`
+    /// for a NURBS or procedural surface and where the box's arcs cannot be cut.
+    fn kind_form(&self, uv: Extent2d) -> Option<Vec<KindPart>> {
         let u = (uv.min().x, uv.max().x);
         let v = (uv.min().y, uv.max().y);
         // The kind's own formula twice, in the ring of values with partials and in intervals.
-        macro_rules! along {
+        macro_rules! form {
             ($s:expr, $cu:expr, $cv:expr) => {{
                 let s = $s;
                 along_parts(
@@ -210,20 +242,18 @@ impl Surface {
                     v,
                     $cu,
                     $cv,
-                    d,
                     |a, b, n| s.eval(a, b, n),
                     |a, b, n| s.eval(a, b, n),
                 )
             }};
         }
         match self {
-            Self::Plane(s) => along!(s, (None, 1), (None, 1)),
-            Self::Cylinder(s) => along!(s, (Some(s.arcs()), 1), (None, 1)),
-            Self::Cone(s) => along!(s, (Some(cone::U), 1), (None, 1)),
-            Self::Sphere(s) => along!(s, (Some(sphere::U), 1), (Some(sphere::V), 1)),
-            Self::Torus(s) => along!(s, (Some(torus::TURN), 1), (Some(torus::TURN), 1)),
-            Self::Nurbs(n) => nurbs_along(n, d, uv),
-            Self::Procedural(p) => procedural_along(p, d, uv),
+            Self::Plane(s) => form!(s, (None, 1), (None, 1)),
+            Self::Cylinder(s) => form!(s, (Some(s.arcs()), 1), (None, 1)),
+            Self::Cone(s) => form!(s, (Some(cone::U), 1), (None, 1)),
+            Self::Sphere(s) => form!(s, (Some(sphere::U), 1), (Some(sphere::V), 1)),
+            Self::Torus(s) => form!(s, (Some(torus::TURN), 1), (Some(torus::TURN), 1)),
+            Self::Nurbs(_) | Self::Procedural(_) => None,
         }
     }
 
@@ -759,21 +789,21 @@ impl Ring for Grad {
     }
 }
 
-/// The hull over the parts of `u x v` of each part's mean-value range along `d` (see
-/// [`Surface::range_along`]): `eval_g` is the kind's formula in [`Grad`], `eval_i` in
-/// intervals.
+/// An analytic kind's terms over each part of `u × v` (cut at its arcs' breaks), the
+/// direction left out: [`along_kind`] takes the dot products, the range along a direction
+/// the hull of the parts' mean-value ranges met with the natural enclosure. `None` where the
+/// arcs cannot be cut.
 fn along_parts(
     u: (f64, f64),
     v: (f64, f64),
     cut_u: (Option<Arcs>, usize),
     cut_v: (Option<Arcs>, usize),
-    d: [Ivl; 3],
     eval_g: impl Fn(Grad, Grad, Point2) -> Point3<Grad>,
     eval_i: impl Fn(Ivl, Ivl, Point2) -> Point3<Ivl>,
-) -> Option<Along> {
+) -> Option<Vec<KindPart>> {
     let us = parts(u, cut_u)?;
     let vs = parts(v, cut_v)?;
-    let mut out: Option<Along> = None;
+    let mut out = Vec::with_capacity(us.len() * vs.len());
     for &(u0, u1) in &us {
         for &(v0, v1) in &vs {
             let (ui, vi) = (Ivl::new(u0, u1), Ivl::new(v0, v1));
@@ -794,24 +824,54 @@ fn along_parts(
                 },
                 near,
             );
-            // The kind's formula in intervals over the part: tight where it is monotone per arc.
-            let natural = dot_ivl(d, eval_i(ui, vi, near));
-            let su = dot_ivl(d, Point3::new(g.x.u, g.y.u, g.z.u));
-            let sv = dot_ivl(d, Point3::new(g.x.v, g.y.v, g.z.v));
-            let m = dot_ivl(d, eval_i(Ivl::from(mu), Ivl::from(mv), near));
-            let (hu, hv) = (ivl_half(ui, mu), ivl_half(vi, mv));
-            let mean = m + su * Ivl::new(-hu, hu) + sv * Ivl::new(-hv, hv);
-            let r = meet(mean, natural);
-            if !r.is_finite() {
-                return None;
-            }
-            let a = Along {
-                range: r,
-                du: su,
-                dv: sv,
-            };
-            out = Some(out.map_or(a, |o| o.hull(a)));
+            out.push(KindPart {
+                // The kind's formula in intervals over the part: tight where it is monotone
+                // per arc.
+                natural: eval_i(ui, vi, near),
+                su: Point3::new(g.x.u, g.y.u, g.z.u),
+                sv: Point3::new(g.x.v, g.y.v, g.z.v),
+                mid: eval_i(Ivl::from(mu), Ivl::from(mv), near),
+                hu: ivl_half(ui, mu),
+                hv: ivl_half(vi, mv),
+            });
         }
+    }
+    Some(out)
+}
+
+/// One part of an analytic kind's [`along_parts`]: the point enclosed over it, its two
+/// partials over it, the point at its middle and `|x - m|` along each side.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct KindPart {
+    natural: Point3<Ivl>,
+    su: Point3<Ivl>,
+    sv: Point3<Ivl>,
+    mid: Point3<Ivl>,
+    hu: f64,
+    hv: f64,
+}
+
+/// [`Surface::along`] along `d` from an analytic kind's parts: the hull over the parts of
+/// each one's mean-value range met with its natural enclosure; `None` when a part's range is
+/// not finite (or there is no part).
+fn along_kind(parts: &[KindPart], d: [Ivl; 3]) -> Option<Along> {
+    let mut out: Option<Along> = None;
+    for p in parts {
+        let natural = dot_ivl(d, p.natural);
+        let su = dot_ivl(d, p.su);
+        let sv = dot_ivl(d, p.sv);
+        let m = dot_ivl(d, p.mid);
+        let mean = m + su * Ivl::new(-p.hu, p.hu) + sv * Ivl::new(-p.hv, p.hv);
+        let r = meet(mean, natural);
+        if !r.is_finite() {
+            return None;
+        }
+        let a = Along {
+            range: r,
+            du: su,
+            dv: sv,
+        };
+        out = Some(out.map_or(a, |o| o.hull(a)));
     }
     out
 }
@@ -891,7 +951,10 @@ fn patch_along(
 pub enum AlongForm<'s> {
     /// A NURBS surface's parts, each [`patch_along`]'s terms before the dot product.
     Parts(Vec<AlongPart>),
-    /// Any other kind over the box, worked out per direction.
+    /// An analytic kind's parts, each [`along_parts`]'s terms before the dot product.
+    Analytic(Vec<KindPart>),
+    /// A procedural surface without a closed form or exact net over the box, worked out per
+    /// direction.
     Kind(&'s Surface, Extent2d),
 }
 
@@ -939,6 +1002,7 @@ impl AlongForm<'_> {
         let d = [Ivl::from(dir.x), Ivl::from(dir.y), Ivl::from(dir.z)];
         match self {
             Self::Parts(parts) => parts.iter().map(|p| p.along_d(d)).reduce(Along::hull),
+            Self::Analytic(parts) => along_kind(parts, d),
             Self::Kind(s, uv) => s.along_d(d, *uv),
         }
     }
@@ -958,7 +1022,7 @@ impl AlongForm<'_> {
                 [one] => Some(*one),
                 _ => None,
             },
-            Self::Kind(..) => None,
+            Self::Analytic(_) | Self::Kind(..) => None,
         }
     }
 }
@@ -1347,15 +1411,15 @@ fn procedural_along(p: &Procedural, d: [Ivl; 3], uv: Extent2d) -> Option<Along> 
     let v = (uv.min().y, uv.max().y);
     let (cu, cv) = p.cuts(1);
     if let Some(c) = p.closed_form() {
-        return along_parts(
+        let parts = along_parts(
             u,
             v,
             cu,
             cv,
-            d,
             |a, b, n| c.eval(a, b, n),
             |a, b, n| c.eval(a, b, n),
-        );
+        )?;
+        return along_kind(&parts, d);
     }
     let range = if let Some((n, bound)) = p.net_over(&uv) {
         let r = net_range_along(n, d, uv)?;

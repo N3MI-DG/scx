@@ -12,7 +12,7 @@ use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 use scx_surface::Surface;
 
-use crate::boundary::{Boundary, UvSide};
+use crate::boundary::{Boundary, Enclosed, UvSide};
 use crate::cells::{FaceCell, SurfaceBox, UvExtent, curve_box, grown};
 use crate::id::ShellId;
 use crate::record::{EdgeGeom, EdgeShape, FaceRecord, LoopRecord, UseGeom, VertexRecord};
@@ -157,7 +157,7 @@ impl<S: Stage> Face<'_, S> {
     }
 }
 
-impl<S: Stage> Face<'_, S> {
+impl<'a, S: Stage> Face<'a, S> {
     /// Where the whole of the uv box `cell` lies against the face's region:
     /// [`UvSide::Outside`] or [`UvSide::Inside`] only when no piece of the boundary can
     /// reach the cell and the pcurves' enclosures show the side, else [`UvSide::Near`]
@@ -166,6 +166,34 @@ impl<S: Stage> Face<'_, S> {
     #[must_use]
     pub fn side_of_cell(self, cell: Extent2d) -> Option<UvSide> {
         Boundary::of(self.rec).side_cell(self.rec, cell)
+    }
+
+    /// [`Face::side_of_cell`] for many cells, the pcurves' enclosures each query works out
+    /// kept for the next ([`CellSides`]).
+    #[must_use]
+    pub fn cell_sides(self) -> CellSides<'a> {
+        CellSides {
+            rec: self.rec,
+            kept: Enclosed::default(),
+        }
+    }
+}
+
+/// A face's [`Face::side_of_cell`] asked of many cells ([`Face::cell_sides`]): each answer
+/// the same, bit for bit, as [`Face::side_of_cell`]'s, the pcurves' enclosures its halvings
+/// work out kept for the next query (a quadtree's cells near one point halve the same
+/// pieces down the same ranges). Memory grows with the distinct enclosures asked: drop it
+/// with the batch of cells.
+#[derive(Debug)]
+pub struct CellSides<'a> {
+    rec: &'a FaceRecord,
+    kept: Enclosed,
+}
+
+impl CellSides<'_> {
+    /// [`Face::side_of_cell`] of `cell`.
+    pub fn side_of(&mut self, cell: Extent2d) -> Option<UvSide> {
+        Boundary::of(self.rec).side_cell_kept(self.rec, cell, Some(&mut self.kept))
     }
 }
 
