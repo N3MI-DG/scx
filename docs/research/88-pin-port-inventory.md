@@ -112581,3 +112581,72 @@ All three count files were identical in every version. Not landed. The code is k
   - Cost estimate: sample's 0.87G plus about 6.8M a certified span. With 5% of pt-93fc's 5.5k spans near, that is about 2 to 3G, about 1.5 times the pin. The 5% is a guess; measure the crossing's run first.
 
 Check lines: sampled: none. retries: none landed. slow-downs: none landed. pin-shape: none. solidcore bugs: none.
+## PF3281 as built (12-06, r20-band-3): the larger of two crossing parallel bands goes first
+
+**Case.** The 50 x 50 x 20 block, its floor front edge rounded at R and its top front edge at
+5, two asks in one call. For 15 < R < 20 the two rounds take parallel strips of the front face
+(R and 5 high) that overlap all along: no joint body has both rounds on the face. Main
+refused them `BandsCross` (the crossing found by `crossing_meetings`, the crease trim's
+attempt failing); the pin refuses the joint ask (`NoRoom`) and builds the body one round after
+the other, larger first (smaller first it refuses, `TooLarge`, `RailLeavesFace`).
+
+**Change** (rule B, 12-12 coordinator ruling for review, rows `PF3326`). `overflow_first` also
+leads with the larger of two convex rounds whose bands cross on a plane face they share, the
+bands parallel (`larger_of_crossing_bands`): each a round of one radius along one straight edge
+between two planes (its run the cylinder `Run::exact` reads), with no overflow of its chain in
+the plan (its rails wholly on its faces); the axes parallel within the tolerance over the
+edges' length, the edges side by side along the axis, and the strips (edge to the axis's foot
+on the plane) overlapping across the face by more than the tolerance. The larger round goes
+first and the smaller rounds what it leaves (`left_of`), its ball on the top and the floor
+round's cylinder where the strip left is narrower than its ball: the pin's one-after-the-other
+body, continuous with `PF3185`'s build at 20. Equal radii lead neither (refused as before, as
+the pin); a chain that leads one pair and follows another leaves the plan as it was. Bands
+that only touch (R 15) build together as before. A band that leaves its face is excluded: the
+notched block's floor round at the height leaves its L-shaped front, where the joint ask keeps
+`A ∩ B` (row `PF3185`'s review; the pin refuses it both ways). Decided from the plan before
+anything is built; no retry.
+
+| case | main | branch | closed form | pin joint | pin larger first |
+|---|---|---|---|---|---|
+| FF15.5 + TF5 | BandsCross | 47150.917213 | 47150.917213 | NoRoom | 47150.917213 |
+| FF17 + TF5 | BandsCross | 46592.025756 | 46592.025756 | NoRoom | 46592.025756 |
+| FF19.5 + TF5 | BandsCross | 45506.907493 | 45506.907493 | | 45506.907493 |
+| FF19.9 + TF5 | BandsCross | 45319.016469 | 45319.016469 | NoRoom | 45319.016469 |
+| FF19.99 + TF5 | BandsCross | 45276.267325 | 45276.267325 | | 45276.267325 |
+| FF19.999 + TF5 | BandsCross | 45271.983036 | 45271.983036 | | |
+| FF12 + TF9 | BandsCross | 47502.567734 | | NoRoom | 47502.567734 |
+| FF9 + TF12 | BandsCross | 47502.567734 | | NoRoom | 47502.567734 (TF first) |
+| FF11 + TF11 | refused | refused (same) | | TooLarge | TooLarge |
+
+All built bodies Full-clean. PF3326's other cases: FF21 + TF21 (equal) unchanged.
+
+**Tests** (`short_edge_mitre.rs`): `a_floor_round_whose_band_crosses_the_top_front_band_goes_first`
+(15.5 .. 20 - 1e-4 against the closed form `front_then_top_front` and the pin's larger-first
+values; 15, touching, as before), `the_larger_of_two_crossing_front_bands_goes_first` (12 / 9
+both ways against the pin; 11 / 11 refused). No pin test (the pin refuses the joint asks).
+
+**Census** (scx-difftest `fillets_corpus_progress`, `pin_tests_fillets_progress`,
+`bt_fillets_progress`, `blend_replay_progress`, `rig_corpus_progress`, blessed on the branch):
+built -> refused 0, clean -> unclean 0, no row moved by this change. Two pin-test rows
+(`pt-c74a6bf134757d2c`, `pt-df526fda97704212`, a rim round across a loft's creases, eight
+edges at one size 2) bless `failed` -> `built MISSED owed=MitreNet`; with every size equal the
+new lead is empty and the plan is untouched, so that move is not this change's (the count left
+as on main).
+
+**Measured** (instructions:u, one pinned core, best of 3, the blend alone: run minus the run
+building only the body and picks; scx test profile with debug assertions off, one tree, main =
+the branch with `insert.rs` reverted, AMD 9900X; pin = its release probe, one blend call per
+process, the two-feature build as two calls, i9-13900 P-core):
+
+| case | main | branch | pin joint | pin larger first |
+|---|---|---|---|---|
+| FF19.9 + TF5 | 21.25M (BandsCross) | 55.01M (built) | 39.82M (NoRoom) | 167.50M |
+| FF19.99 + TF5 | 21.25M (BandsCross) | 55.02M (built) | 34.07M (NoRoom) | 133.37M |
+| FF12 + TF9 | 21.30M (BandsCross) | 66.87M (built) | | 115.11M |
+| FF10 + TF5 (ordinary) | 23.932M | 23.933M (+0.005%) | 7.80M (built) | |
+| FF11 + TF11 (refused) | 197.029M | 197.032M (+0.002%) | 1753.77M (TooLarge) | |
+
+Built cases are 0.33x / 0.41x / 0.58x the pin's larger-first build. The ordinary FF10 + TF5
+is 3.07x the pin's joint build on main and on the branch alike (not this row's; the band test
+adds a few dot products). Retries: none (the order is read from the plan before anything is
+built). Slow-downs: none beyond the cases now built. Sampled: none. Pin-shape: none.

@@ -6144,8 +6144,14 @@ fn overflow_first(
                     .any(|l| a.edges.contains(&l.edge()))
             })
     };
+    // row PF3281 (rule B, 12-12): of two rounds whose parallel bands cross on a plane face
+    // they share, the larger goes first and the smaller rounds what it leaves
+    let larger = larger_of_crossing_bands(body, plan, asks, cx.doc.resolution().approx().mm());
     let lead_of = |i: usize| {
         (convex_first && convex.iter().any(|c| holds(c, i)))
+            || larger
+                .iter()
+                .any(|&k| plan.chains().get(k).is_some_and(|c| holds(c, i)))
             || plan.overflows().iter().any(|o| match *o {
                 Overflow::Off { chain, .. } => {
                     plan.chains().get(chain).is_some_and(|c| holds(c, i))
@@ -6654,6 +6660,134 @@ fn short_of_reach(body: &Brep, e: EdgeId, reach: f64) -> bool {
         Some(EdgeShape::Collapsed) => true,
         None => false,
     }
+}
+
+/// Row `PF3281` (rule B, ruled 12-12 for review, rows `PF3326`): the chains of `plan` that go
+/// first because their band on a plane face crosses the band of a smaller round on the same
+/// face, the two bands parallel. The 50 x 50 x 20 block's floor front round at 19.9 and its
+/// top front round at 5 take strips 19.9 and 5 high of the 20-high front face: the two
+/// overlap all along, and no joint body has both rounds on the face (main refused
+/// `BandsCross`, the pin `NoRoom`). Both build one after the other, larger first (the pin's
+/// two-feature body, 45319.016469 at 19.9): the floor round first, then the top round on
+/// what it leaves, its ball on the top and the floor round's cylinder (the strip left is
+/// narrower than its ball), continuous with the build at 20 (row `PF3185`).
+///
+/// A band here is a round of one radius along one straight edge between two planes, its run
+/// the cylinder [`crate::trace::Run::exact`] reads, with no rail leaving its faces (no
+/// overflow of the chain in the plan): on a support plane it is the strip between the edge
+/// and the axis's foot on the plane. Two such chains on one plane cross
+/// where their edges run side by side (their axes parallel within `tol` over the edges'
+/// length, and their extents along the axis overlap by more than `tol`) and their strips
+/// overlap across the face by more than `tol`; bands that only touch build together, as
+/// before. The larger round (radius past the other's by more than `tol`) leads; equal radii
+/// lead neither (no one-after-the-other body is preferred). Empty where a chain both leads
+/// one pair and follows another (no single order), or where nothing crosses.
+///
+/// Decided from the plan, before anything is built: no retry. Closed form: a few dot
+/// products per pair of chains.
+fn larger_of_crossing_bands(body: &Brep, plan: &Plan, asks: &[BlendAsk], tol: f64) -> Vec<usize> {
+    struct Band {
+        chain: usize,
+        faces: [FaceId; 2],
+        ends: [Point3; 2],
+        axis: (Point3, Vec3),
+        r: f64,
+    }
+    let bands: Vec<Band> = plan
+        .chains()
+        .iter()
+        .enumerate()
+        .filter_map(|(chain, c)| {
+            let ask = asks.get(c.ask())?;
+            let crate::Size::Radius(r) = ask.size else {
+                return None;
+            };
+            // a band wholly on its faces: no rail of the chain leaves them (the notched
+            // block's floor round at the height leaves its L-shaped front, where the joint
+            // ask builds `A ∩ B`, row `PF3185`'s review)
+            let overflows = plan.overflows().iter().any(|o| match *o {
+                Overflow::Leaves { chain: k, .. }
+                | Overflow::Off { chain: k, .. }
+                | Overflow::Unsettled { chain: k, .. }
+                | Overflow::End { chain: k, .. } => k == chain,
+                Overflow::Crosses {
+                    chain: k, other, ..
+                } => k == chain || other == chain,
+            });
+            if overflows
+                || c.bend() != Bend::Convex
+                || ask.section != scx_surface::blend::Section::Circle
+                || c.chain().links().len() != 1
+            {
+                return None;
+            }
+            let [run] = c.trace()?.runs() else {
+                return None;
+            };
+            let Some(scx_surface::blend::ExactRound::Cylinder(cyl)) = run.exact() else {
+                return None;
+            };
+            let edge = body.edge(run.edge())?;
+            let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                return None;
+            };
+            crate::flat::line_of(curve, *interval, tol)?;
+            let frame = cyl.frame();
+            Some(Band {
+                chain,
+                faces: run.faces(),
+                ends: [edge.start().point(), edge.end().point()],
+                axis: (frame.origin(), Vec3::from(frame.z())),
+                r: r.mm(),
+            })
+        })
+        .collect();
+    let (mut lead, mut follow) = (Vec::new(), Vec::new());
+    for (k, a) in bands.iter().enumerate() {
+        for b in bands.iter().skip(k + 1) {
+            let Some(n) = a.faces.iter().find(|f| b.faces.contains(f)).and_then(|&f| {
+                match body.face(f).map(scx_brep::Face::surface) {
+                    Some(Surface::Plane(p)) => Some(Vec3::from(p.frame().z())),
+                    _ => None,
+                }
+            }) else {
+                continue;
+            };
+            let d = a.axis.1;
+            let long = (a.ends[1] - a.ends[0])
+                .length()
+                .max((b.ends[1] - b.ends[0]).length());
+            if d.cross(b.axis.1).length() * long > tol {
+                continue;
+            }
+            let Some(u) = n.cross(d).normalized().map(Vec3::from) else {
+                continue;
+            };
+            let o = a.ends[0];
+            let span = |p: Point3, q: Point3, w: Vec3| {
+                let (x, y) = ((p - o).dot(w), (q - o).dot(w));
+                (x.min(y), x.max(y))
+            };
+            let overlap = |x: (f64, f64), y: (f64, f64)| x.1.min(y.1) - x.0.max(y.0);
+            // along the axis: the edges side by side; across the face: the strips
+            let along = overlap(span(a.ends[0], a.ends[1], d), span(b.ends[0], b.ends[1], d));
+            let across = overlap(span(a.ends[0], a.axis.0, u), span(b.ends[0], b.axis.0, u));
+            if along <= tol || across <= tol {
+                continue;
+            }
+            if a.r > b.r + tol {
+                lead.push(a.chain);
+                follow.push(b.chain);
+            } else if b.r > a.r + tol {
+                lead.push(b.chain);
+                follow.push(a.chain);
+            }
+        }
+    }
+    if lead.iter().any(|c| follow.contains(c)) {
+        return Vec::new();
+    }
+    lead
 }
 
 /// What a first pass `done` left of the edge `e` of the body it was run on: the edge itself

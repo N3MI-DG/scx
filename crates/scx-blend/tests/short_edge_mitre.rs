@@ -599,6 +599,11 @@ fn a_round_within_the_reach_of_the_face_mitres_with_the_upright() {
 /// The 50 x 50 x 20 block with its floor's front edge rounded at `r` and its top front edge at
 /// 5, two asks in one call (row `PF3185`): the body checked Full-clean, or the refusal.
 fn front_and_top_front(r: f64) -> Result<Brep, scx_blend::InsertError> {
+    front_and_top_front_at(r, 5.0)
+}
+
+/// [`front_and_top_front`] with the top front edge rounded at `t`.
+fn front_and_top_front_at(r: f64, t: f64) -> Result<Brep, scx_blend::InsertError> {
     let body = block(L50, H20);
     let ask = |at: Point3, r: f64| BlendAsk {
         edges: vec![edge_at(&body, at)],
@@ -607,7 +612,7 @@ fn front_and_top_front(r: f64) -> Result<Brep, scx_blend::InsertError> {
     };
     let asks = [
         ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
-        ask(Point3::new(0.5 * L50, 0.0, H20), 5.0),
+        ask(Point3::new(0.5 * L50, 0.0, H20), t),
     ];
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -1378,4 +1383,55 @@ fn a_disc_floor_rim_round_past_the_height_rounds_the_top_rim_it_leaves() {
         let v = volume_of(&disc_rims(r, t));
         assert!((v - truth).abs() < 1e-6, "r {r} t {t}: {v} != {truth}");
     }
+}
+
+/// Row `PF3281` (rule B, rows `PF3326`): short of the height the floor front round and the top
+/// front round take parallel strips of the front face that overlap all along (`r + 5 > 20`):
+/// no joint body has both on the face, and main refused the pair (`BandsCross`; the pin
+/// `NoRoom`). The larger round now goes first and the smaller rounds what it leaves, its
+/// ball on the top and the floor round's cylinder: the body the pin builds one after the
+/// other (45319.016469 at 19.9, 45276.267325 at 19.99), the closed form, continuous with 20
+/// ([`a_floor_round_as_high_as_the_block_with_the_top_front_round_goes_first`]). At 15 the
+/// strips only touch and the two build together, as before.
+#[test]
+fn a_floor_round_whose_band_crosses_the_top_front_band_goes_first() {
+    for (r, pin) in [
+        (15.5, Some(47_150.917_213)),
+        (17.0, Some(46_592.025_756)),
+        (19.5, Some(45_506.907_493)),
+        (19.9, Some(45_319.016_469)),
+        (19.99, Some(45_276.267_325)),
+        (19.999, None),
+        (H20 - 1e-4, None),
+        (15.0, None),
+    ] {
+        let v = volume_of(&front_and_top_front(r).unwrap_or_else(|e| panic!("r {r}: {e:?}")));
+        let truth = front_then_top_front(r);
+        assert!((v - truth).abs() < 1e-6, "r {r}: {v} != {truth}");
+        if let Some(pin) = pin {
+            assert!(
+                (v - pin).abs() < 1e-6,
+                "r {r}: {v} != the pin's one after the other {pin}"
+            );
+        }
+    }
+}
+
+/// Row `PF3281` (rule B): the larger of two crossing parallel bands goes first whichever edge
+/// it rounds. The floor round 12 with the top round 9, and the floor round 9 with the top
+/// round 12, build the same body, the pin's larger-first build (47502.567734 both; the pin
+/// refuses them smaller first, `TooLarge`, `RailLeavesFace`). Equal rounds (11 and 11) have no
+/// larger: they are refused as before (the pin refuses them too).
+#[test]
+fn the_larger_of_two_crossing_front_bands_goes_first() {
+    for (r, t) in [(12.0, 9.0), (9.0, 12.0)] {
+        let v = volume_of(
+            &front_and_top_front_at(r, t).unwrap_or_else(|e| panic!("r {r} t {t}: {e:?}")),
+        );
+        assert!(
+            (v - 47_502.567_734).abs() < 1e-6,
+            "r {r} t {t}: {v} != the pin's larger first 47502.567734"
+        );
+    }
+    assert!(front_and_top_front_at(11.0, 11.0).is_err());
 }
