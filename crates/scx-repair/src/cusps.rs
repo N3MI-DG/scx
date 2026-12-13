@@ -19,6 +19,8 @@
 //!    one affine change of parameter onto `[0, max(length, 1)]`: the radius test's tolerance
 //!    is the control box over the parameter length (the pin's `bounded_scale`), so a
 //!    compressed parameter fails it for a shape that is fine. The geometry is the same.
+//!    The rule, with the pin's five-step length, is [`scx_curve::length_shift`], which a
+//!    loft's maker reads too (PF3602).
 //! 3. **Split** (14.2, `try_split_3d_cusp_edge`): the edge cut at each failing parameter
 //!    strictly inside it (moved onto a knot within `1e-7` of the interval's length, the
 //!    pin's snap), each piece's curve and NURBS pcurves cut to the piece
@@ -75,12 +77,14 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Done, Report, Skipped, settle};
 use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Entity, FaceId, UseGeom};
 use scx_check::{Finding, Findings, TrimFault, Undecided};
-use scx_curve::{Curve, Curve2, ParamShift, PropertyError, ShapeTest, split_sharp_ends};
+use scx_curve::{
+    Curve, Curve2, PropertyError, ShapeTest, length_shift, shifted_nurbs, split_sharp_ends,
+};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
-use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs::NurbsCurve;
 
 use crate::error::{CuspCause, RepairCause, RepairDefect, RepairError};
 use crate::heal::OnItemFailure;
@@ -164,39 +168,11 @@ fn trim(d: &mut Draft, body: &Brep, e: EdgeId) -> Option<Vec<EdgeId>> {
     Some(vec![e])
 }
 
-/// `c` on the parameter `shift` maps to (its knots moved; the order of distinct knots kept).
-fn shifted(c: &NurbsCurve<3>, shift: ParamShift) -> Option<NurbsCurve<3>> {
-    let knots: Vec<f64> = c.knots().iter().map(|&t| shift.apply(t)).collect();
-    let kept = c
-        .knots()
-        .windows(2)
-        .zip(knots.windows(2))
-        .all(|(a, b)| matches!((a, b), ([a0, a1], [b0, b1]) if (a0 < a1) == (b0 < b1)));
-    if !kept {
-        return None;
-    }
-    let kv = KnotVector::new(c.knot_vector().degree(), knots).ok()?;
-    NurbsCurve::new(kv, c.points().to_vec(), c.weights().map(<[f64]>::to_vec)).ok()
-}
-
 /// Edit 2: the edge and its pcurves on `[0, max(length, 1)]`, where its interval is shorter
 /// than half that.
 fn reparametrize(d: &mut Draft, body: &Brep, e: EdgeId) -> Option<Vec<EdgeId>> {
     let (c, ivl) = nurbs_of(body, e)?;
-    // The target is a choice of scale, not a certificate (the pin reads a five-point
-    // approximate length): the bracket to the zone is plenty.
-    let zone = body.resolution().zone().mm();
-    let len = c.length_bracket(ivl, zone).ok()?;
-    let len = 0.5 * (len.lower + len.upper);
-    if !(len.is_finite() && len > 0.0) {
-        return None;
-    }
-    let target = len.max(1.0);
-    if ivl.length() >= 0.5 * target {
-        return None;
-    }
-    // t' = (t - lo) / ((hi - lo) / target)
-    let shift = ParamShift::try_affine(-ivl.min(), ivl.length() / target)?;
+    let shift = length_shift(&c, ivl)?;
     let base = if c.domain() == ivl {
         c
     } else {
@@ -205,7 +181,7 @@ fn reparametrize(d: &mut Draft, body: &Brep, e: EdgeId) -> Option<Vec<EdgeId>> {
             _ => return None,
         }
     };
-    let curve = Curve::Nurbs(Arc::new(shifted(&base, shift)?));
+    let curve = Curve::Nurbs(Arc::new(shifted_nurbs(&base, shift)?));
     let interval = shift.extent(ivl)?;
     let edge = body.edge(e)?;
     let mut uses = Vec::new();

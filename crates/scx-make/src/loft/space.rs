@@ -225,6 +225,7 @@ fn tube(done: Rounds, caps: Option<[Cap; 2]>, doc: Document) -> Result<Made<Spac
             inner: Vec::new(),
         },
         flat: Flat::Skin,
+        own_length: &[],
     }
     .write(&mut asm)?;
     let ends = match caps {

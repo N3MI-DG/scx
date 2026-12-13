@@ -552,6 +552,9 @@ fn run_case(key: &str, path: &Path, check: bool) -> (Lines, Saves, Checks) {
 const CHECK_ROWS: &[(&str, &str, &str)] = &[
     ("boolean", "EdgesWithinCoincidence", "PF2119"),
     ("loft", "FacesCross,RadialOrder", "PF2124"),
+    // The stitch's own pass leaves a sheet's glued cut as a slit (the flat ring's), as the
+    // pin does; the truth has no edge there (PF3668 found it).
+    ("stitch", "Slit", "PF3689"),
 ];
 
 /// The case's result bodies that a call made, each checked as SolidCraft checks it

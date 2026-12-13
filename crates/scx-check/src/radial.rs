@@ -781,7 +781,8 @@ impl<'a> Edgewise<'a> {
     /// the edge) and run opposite ways. Both uvs then name the same point up to a period,
     /// so the normals agree and the leaving directions are exact opposites everywhere
     /// (`C = -|p|^2`, angle pi), save where the normal vanishes (a pole or apex), which
-    /// orders nothing.
+    /// orders nothing. A face that uses the edge twice with pcurves not a period apart (a
+    /// slit, not a seam) is opposed too: its order is right, and [`crate::slits`] reports it.
     fn opposed(&self, k: usize) -> bool {
         let Some(p) = self.pairs.get(k) else {
             return false;

@@ -560,6 +560,42 @@ fn a_rod_moved_back_past_the_crossings_uncertainty_keeps_its_crossing() {
     }
 }
 
+/// PF3006 slice 2: the rod moved `1e-6` along `y` or across along `x` ([`SEAMS`]' first). The
+/// walls' sections run up into the rims' touches through the crossing stretch's coincidence
+/// strip, where a point within the coincidence of both walls can lie `tol / rate` from their
+/// crossing, so no span there proves to the intersection; those spans are proved against the
+/// walls instead (within the coincidence of both, the edge's own invariant), and the march's
+/// sections end on the stretch. Each answer builds clean with no Full finding, at the moved
+/// rod's volume within the removed wedges' bounds: a section that leaves the strip (the `x`
+/// move's, which stand off the rim past `tol / rate`) is kept, never dropped with the wedge.
+#[test]
+#[ignore = "PF3006: the strip spans prove only within the coincidence, looser than the refit's bar; the rest of the branch does not refit"]
+fn a_rod_moved_a_micron_ends_its_sections_on_the_rim_s_strip() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    for d in [[0.0, 1e-6], [1e-6, 0.0]] {
+        let common = overlap_at(d);
+        for (op, a_is_thread, truth) in [
+            (BooleanOp::Union, true, thread + rod - common),
+            (BooleanOp::Subtract, false, rod - common),
+            (BooleanOp::Subtract, true, thread - common),
+        ] {
+            let got = run_nudged(op, a_is_thread, SEAMS[0], d);
+            clean(&got);
+            let doc = Document::default();
+            let mut cx = PlainCx::new();
+            let full = scx_check::check(&got, &mut cx.cx(&doc), scx_check::Scope::Full)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            assert!(full.list.is_empty(), "{d:?} {op:?}: {:?}", full.list);
+            let removed: f64 = got.removed().iter().map(|r| r.bound).sum();
+            let v = volume(&got);
+            assert!(
+                (v - truth).abs() <= 1e-9 + removed,
+                "{d:?} {op:?} thread first {a_is_thread}: {v} vs {truth} (removed {removed})"
+            );
+        }
+    }
+}
+
 /// The rod's and the thread's common volume by quadrature, apart from the kernel: for each
 /// `(x, z)` the rod holds `y` within `sqrt(0.16 - (x - 5.5)^2)` of `0.5`, the thread (the
 /// point turned back by its angle `t = atan2(-z, x)` about the y axis, risen `t / pi` at
@@ -804,10 +840,15 @@ fn a_turned_rod_moved_back_reads_the_seams_crossing_as_the_corner() {
 /// were recorded as crossings there, widened by the gaps over the vanishing sine (`0.59` mm,
 /// a body with two `WideEdge` findings and a `CurveShape`), which the plain frame records as
 /// contacts. Where the walls are proved within the coincidence the record now takes the
-/// contact form in either frame. Each answer is then a Full-clean body at the moved rod's
-/// volume or a refusal, never a body whose edges stand off their faces: the turned frame's
-/// trace still leaves fragments along the shared rim past the seam's crossing (the stage-1
-/// arc join, its own row), which the build refuses.
+/// contact form in either frame, so no edge stands off its faces.
+///
+/// PF3545: each of the four answers builds, Full clean at the moved rod's volume, with the
+/// corner's sliver recorded. The turned frame's trace ends the long section at the seam's
+/// crossing, which stage 2 reads as the corner's touch, and runs along the shared rim past it
+/// and past the far rim touch: the section's end there is the corner's point, the piece from
+/// the crossing back to the corner is the sliver, and the far end is cut past the march's
+/// turn from the rim onto the section, its tail proved along the rim and recorded with a
+/// warning (main refuses all four, `Nurbs AfterFoot`).
 #[test]
 fn a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record() {
     let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
@@ -832,9 +873,8 @@ fn a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record() {
         let stop = Stop::new();
         let settings = Settings::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let Ok(done) = boolean(a, b, op, &mut cx) else {
-            continue;
-        };
+        let done = boolean(a, b, op, &mut cx)
+            .unwrap_or_else(|e| panic!("{op:?} thread first {a_is_thread}: {e:?}"));
         let mut pcx = PlainCx::new();
         let full = scx_check::check(&done.body, &mut pcx.cx(&doc), scx_check::Scope::Full)
             .unwrap_or_else(|e| panic!("{e:?}"));
@@ -843,10 +883,229 @@ fn a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record() {
             "{op:?} thread first {a_is_thread}: {:?}",
             full.list
         );
+        assert!(
+            done.body
+                .removed()
+                .iter()
+                .any(|r| r.how == Removal::Collapsed),
+            "{op:?} thread first {a_is_thread}: {:?}",
+            done.body.removed()
+        );
+        // aj-review-1 F1 (the 12-13 PF3545 ruling): the far end's tail, proved along the rim,
+        // widens its point past the zone (`3.67e-5`), so it is recorded at the point (a disc
+        // of that radius, past the zone's) and warned, never silent.
+        let zone = 1e-5;
+        assert!(
+            done.body
+                .removed()
+                .iter()
+                .any(|r| r.how == Removal::Collapsed
+                    && r.area > PI * zone * zone
+                    && r.area < PI * 1e-8),
+            "{op:?} thread first {a_is_thread}: {:?}",
+            done.body.removed()
+        );
+        assert!(
+            done.report.warnings.iter().any(|w| matches!(
+                w.kind,
+                WarningKind::FeatureRemoved {
+                    how: Removal::Collapsed
+                }
+            )),
+            "{op:?} thread first {a_is_thread}: {:?}",
+            done.report.warnings
+        );
         let v = volume(&done.body);
         assert!(
             (v - truth).abs() <= 1e-9,
             "{op:?} thread first {a_is_thread}: {v} vs {truth}"
         );
     }
+}
+
+/// PF3546: the rod moved back `1e-9` across the rim, seamed as [`SEAMS`]' first, in the plain
+/// frame and turned off the axes (z `(0.3, -0.5, 0.8)`). The subtractions read the wall
+/// between the thread's rim and the rod's wall (and the rod's rim and the screw wall) as a
+/// wall `1.01e-9` deep at each lying piece's middle; the pieces are arcs, which no lean bounds
+/// along, so the wall was not proved under the resolution all along and the answers were
+/// refused `ThinnerThanResolution`. Each piece is now bounded all along by its certified
+/// distance from the other face (its surface, or a rim edge of it): the sub-resolution wall is
+/// gone, named `FeatureRemoved` (opened) and recorded, and each answer builds Full clean at
+/// the moved rod's volume (the pin builds both in the plain frame).
+#[test]
+fn a_rod_moved_back_a_nanometre_leaves_its_lying_walls_out() {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    let dx = -1e-9;
+    let common = overlap_at([dx, 0.0]);
+    let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let turned = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
+    for g in [plain, turned] {
+        for (a_is_thread, truth) in [(false, rod - common), (true, thread - common)] {
+            let doc = Document::default();
+            let (seam, rod_x) = SEAMS[0];
+            let (wound, rodb) = bodies_in(doc, seam, rod_x, [dx, 0.0], &g);
+            let (a, b) = if a_is_thread {
+                (&wound, &rodb)
+            } else {
+                (&rodb, &wound)
+            };
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let settings = Settings::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(a, b, BooleanOp::Subtract, &mut cx)
+                .unwrap_or_else(|e| panic!("thread first {a_is_thread}: {e:?}"));
+            let got = done.body;
+            let mut pcx = PlainCx::new();
+            let full = scx_check::check(&got, &mut pcx.cx(&doc), scx_check::Scope::Full)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            assert!(
+                full.list.is_empty(),
+                "thread first {a_is_thread}: {:?}",
+                full.list
+            );
+            let v = volume(&got);
+            assert!(
+                (v - truth).abs() <= 1e-9,
+                "thread first {a_is_thread}: {v} vs {truth}"
+            );
+            let how = Removal::Opened;
+            assert!(
+                done.report
+                    .warnings
+                    .iter()
+                    .any(|w| w.kind == WarningKind::FeatureRemoved { how }),
+                "thread first {a_is_thread}: {:?}",
+                done.report.warnings
+            );
+            let removed = got.removed();
+            assert!(
+                removed
+                    .iter()
+                    .any(|r| r.how == how && r.bound <= r.area * 1e-5 * (1.0 + 1e-12)),
+                "thread first {a_is_thread}: {removed:?}"
+            );
+        }
+    }
+}
+
+/// The bodies turned by `angle` about `(1, 2, 3)` and moved by `o`, the rod moved by `d`
+/// ([`SEAMS`]' `k`th): each answer builds Full clean at the moved rod's volume, within the
+/// removed wedges' bounds.
+fn turned_builds_clean(k: usize, d: [f64; 2], angle: f64, o: [f64; 3], ops: &[(BooleanOp, bool)]) {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    // Turned by `angle` about the unit axis `k` (Rodrigues), moved by `o` where a point.
+    let axis = [
+        0.267_261_241_912_424_4,
+        0.534_522_483_824_848_8,
+        0.801_783_725_737_273_2,
+    ];
+    let (c, s) = (fmath::cos(angle), fmath::sin(angle));
+    let map = |p: [f64; 3], is_point: bool| {
+        let kd = axis[0] * p[0] + axis[1] * p[1] + axis[2] * p[2];
+        let kx = [
+            axis[1] * p[2] - axis[2] * p[1],
+            axis[2] * p[0] - axis[0] * p[2],
+            axis[0] * p[1] - axis[1] * p[0],
+        ];
+        core::array::from_fn(|i| {
+            p[i] * c + kx[i] * s + axis[i] * kd * (1.0 - c) + if is_point { o[i] } else { 0.0 }
+        })
+    };
+    let g = frame(
+        map([0.0; 3], true),
+        map([0.0, 0.0, 1.0], false),
+        map([1.0, 0.0, 0.0], false),
+    );
+    let common = overlap_at(d);
+    for &(op, a_is_thread) in ops {
+        let truth = match (op, a_is_thread) {
+            (BooleanOp::Union, _) => thread + rod - common,
+            (_, true) => thread - common,
+            (_, false) => rod - common,
+        };
+        let doc = Document::default();
+        let (seam, rod_x) = SEAMS[k];
+        let (wound, rodb) = bodies_in(doc, seam, rod_x, d, &g);
+        let (a, b) = if a_is_thread {
+            (&wound, &rodb)
+        } else {
+            (&rodb, &wound)
+        };
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let settings = Settings::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(a, b, op, &mut cx)
+            .unwrap_or_else(|e| panic!("{op:?} thread first {a_is_thread}: {e:?}"));
+        clean(&done.body);
+        let mut pcx = PlainCx::new();
+        let full = scx_check::check(&done.body, &mut pcx.cx(&doc), scx_check::Scope::Full)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(
+            full.list.is_empty(),
+            "{op:?} thread first {a_is_thread}: {:?}",
+            full.list
+        );
+        let removed: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+        let v = volume(&done.body);
+        assert!(
+            (v - truth).abs() <= 1e-9 + removed,
+            "{op:?} thread first {a_is_thread}: {v} vs {truth} (removed {removed})"
+        );
+    }
+}
+
+/// PF3006 slice 2: the rod moved `1e-7` across along `x` ([`SEAMS`]' first), both bodies
+/// turned `0.7` rad about `(1, 2, 3)` and moved by `(3, -2, 1)`. The march's spans proved
+/// against the walls inside the rim's crossing strip enclose the crossing's points but not
+/// its direction: in this frame the first span of a section leaving the touch hooked back
+/// against its own chord (a `CurveShape` and a `Sharp` trim on the body), and the refit
+/// kept it as traced. A kept span that folds back at an end is re-traced as any other. Each
+/// answer builds Full clean at the moved rod's volume, within the removed wedges' bounds.
+#[test]
+fn a_turned_and_moved_rod_a_tenth_of_a_micron_across_keeps_no_folded_strip_span() {
+    let all = [
+        (BooleanOp::Union, true),
+        (BooleanOp::Subtract, false),
+        (BooleanOp::Subtract, true),
+    ];
+    turned_builds_clean(0, [1e-7, 0.0], 0.7, [3.0, -2.0, 1.0], &all);
+}
+
+/// PF3006 slice 2: the rod moved `3e-6` back along `x` ([`SEAMS`]' second, the seams at 45
+/// degrees), both bodies turned `2.1` rad about `(1, 2, 3)` and moved by `(800, 500, -900)`.
+/// A piece of the thread's rim stretch runs from the touch to the march's end on the rod's
+/// rim, its every sample on both faces' rims: the thread's `1e-13` under it, the rod's within
+/// `2e-6`. Its middle's uv against the thread's face read Inside or Outside by rounding (the
+/// march's end moved `8e-8` and the verdict with it); kept, the piece doubled the rod's own
+/// edge and the imprint's trace refused the rod's wall. A piece whose middle lies on a rim of
+/// both faces runs along the rims. The union builds Full clean at the moved rod's volume.
+#[test]
+fn a_far_turned_rod_moved_three_microns_back_keeps_no_piece_along_both_rims() {
+    turned_builds_clean(
+        1,
+        [-3e-6, 0.0],
+        2.1,
+        [800.0, 500.0, -900.0],
+        &[(BooleanOp::Union, true)],
+    );
+}
+
+/// PF3593: the rod moved `1e-7` across along `x` ([`SEAMS`]' second), both bodies moved by
+/// `(1000, -700, 300)`. The thread's rim stretch ends where the walls touch, and there the
+/// sine of the normals' angle along it reads `+2.8e-14` (`-4.7e-15` at the origin): its
+/// rounding, which put no sign change in the touch scan. The walk ran on along the stretch
+/// to a node inside it, and the section through the bend at the stretch's end came out
+/// with a `TrimShape` `Sharp` finding on the thread's face. The end is the touch where the
+/// sine, carried on at its slope, reaches zero within the resolution past it. Each answer
+/// builds Full clean at the moved rod's volume, within the removed wedges' bounds.
+#[test]
+fn a_far_rod_moved_a_tenth_of_a_micron_across_ends_its_section_at_the_stretch_s_end() {
+    let all = [
+        (BooleanOp::Union, true),
+        (BooleanOp::Subtract, false),
+        (BooleanOp::Subtract, true),
+    ];
+    turned_builds_clean(1, [1e-7, 0.0], 0.0, [1000.0, -700.0, 300.0], &all);
 }

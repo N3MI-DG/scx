@@ -109,6 +109,7 @@ mod shifted_corner;
 mod sliver;
 mod slot_skew;
 mod small_parts;
+mod sphere_box_meshes;
 mod sphere_run_on;
 mod split;
 mod split_faces;

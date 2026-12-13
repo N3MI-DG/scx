@@ -22,6 +22,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface, SurfaceKind};
+use scx_tess_model::EdgeIndex;
 
 use crate::boundary::{Cut, Reach, faulty, hopeful, mendable, repair};
 use crate::cdt::{CdtError, Lenient, triangulate_as};
@@ -166,9 +167,24 @@ fn mesh_all(
                 face: face_index(face),
             }));
         }
-        meet(body, spec, ids, jobs, run, budget, stop)
+        let met = meet(body, spec, ids, jobs, run, budget, stop);
+        whole(run, met)
     };
     Ok(rounds(body, spec, Capture::default(), on, budget, meshed, met)?.mesh)
+}
+
+/// [`meet`]'s answer `met` for a strict run, which meshes every face or none: a face whose
+/// mend refused ([`mend`] took it out of the mesh, into [`Points::refused`]) refuses the run
+/// with its reason, as it would have in its own round. [`plan_run`] names such a face among the
+/// unmeshed instead. A budget or a stop from `meet` ends the run first.
+fn whole<T>(run: &mut Run<T>, met: Result<Vec<Again>, TessError>) -> Result<Vec<Again>, TessError> {
+    match met {
+        Err(e) if e.ends_run() => Err(e),
+        met => match core::mem::take(&mut run.points.refused).into_iter().next() {
+            Some(refused) => Err(refused.reason),
+            None => met,
+        },
+    }
 }
 
 /// The wireframe `on` with its polylines [`repair`]ed, `None` for nothing to mend.
@@ -1180,23 +1196,43 @@ fn meet<T>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Again>, TessError> {
-    let Met { doubled, pinched } = cracks(body, &run.mesh, ids)?;
+    let Met {
+        doubled,
+        pinched,
+        along,
+    } = cracks(body, &run.mesh, ids)?;
     run.pinched = pinched;
+    // A point in a plane would leave its two triangles where they were: curved faces alone.
+    let curved = |face: &FaceId| {
+        let work = jobs.iter().find(|(f, _)| f.id() == *face);
+        work.is_some_and(|(_, w)| !matches!(w, Work::Plane(_)))
+    };
+    // A chord along an edge is split in its face, as a chord two faces share is (below); in a
+    // plane it is a crack.
+    let mut split = Vec::with_capacity(along.len());
+    for a in along {
+        if !curved(&a.face) {
+            return Err(TessError::Defect(TessDefect::Crack { edge: a.edge }));
+        }
+        split.push(Again {
+            face: a.face,
+            side: a.side,
+            across: None,
+        });
+    }
     if !doubled.is_empty() {
-        // The first curved one: a point in a plane would leave its two triangles where they were.
-        let curved = |face: &FaceId| {
-            let work = jobs.iter().find(|(f, _)| f.id() == *face);
-            work.is_some_and(|(_, w)| !matches!(w, Work::Plane(_)))
-        };
-        let split = doubled.iter().filter_map(|&side| {
+        // The first curved one.
+        split.extend(doubled.iter().filter_map(|&side| {
             let face = faces_on(&run.mesh, side).find(curved)?;
             Some(Again {
                 face,
                 side,
                 across: None,
             })
-        });
-        let split = split.collect();
+        }));
+    }
+    if !split.is_empty() {
+        // perf: a face meshed again only where a chord lies on an edge or two faces share one.
         mend(body, spec, split, jobs, run, budget, stop)?;
         run.pinched = meets(body, &run.mesh, &kept(ids, &run.points.refused))?;
     }
@@ -1219,7 +1255,14 @@ fn kept(ids: &[FaceId], refused: &[RefusedFace]) -> Vec<FaceId> {
 /// Refuses a chord two of the meshed faces `ids` still share inside; the edge segments where
 /// they touch.
 fn meets(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Vec<PinchedSide>, TessError> {
-    let Met { doubled, pinched } = cracks(body, mesh, ids)?;
+    let Met {
+        doubled,
+        pinched,
+        along,
+    } = cracks(body, mesh, ids)?;
+    if let Some(a) = along.first() {
+        return Err(TessError::Defect(TessDefect::Crack { edge: a.edge }));
+    }
     match doubled.first().and_then(|c| faces_on(mesh, *c).next()) {
         None => Ok(pinched),
         Some(face) => Err(TessError::Defect(TessDefect::Doubled {
@@ -1500,6 +1543,19 @@ struct Met {
     doubled: Vec<[u32; 2]>,
     /// The edge segments where the body touches itself ([`pinch`]).
     pinched: Vec<PinchedSide>,
+    /// The edge segments a third face's triangles also have as a side inside it ([`along`]).
+    along: Vec<Along>,
+}
+
+/// An edge segment `side` (mesh indices, the lower first) of `edge`'s polyline that `face`, not
+/// one of the edge's faces, has as a side of two of its triangles (one each way round): a chord
+/// of `face` between two of its boundary nodes, as straight as the edge there and so the same
+/// segment of the mesh. Splitting the chord at its `uv` middle in `face` takes it off the edge.
+#[derive(Debug, PartialEq)]
+struct Along {
+    edge: EdgeIndex,
+    face: FaceId,
+    side: [u32; 2],
 }
 
 /// The crack statement, checked: each segment of each edge's polyline is a triangle side
@@ -1508,6 +1564,7 @@ struct Met {
 /// one face), or is a [`pinch`]. An edge with more than two uses (non-manifold) is checked for their number,
 /// not direction.
 fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
+    let mut found = Vec::new();
     // A side as one number, its start the high half: sorted in half the time of a pair.
     let key = |a: u32, b: u32| u64::from(a) << 32 | u64::from(b);
     let mut sides: Vec<u64> = Vec::with_capacity(3 * mesh.triangles.len());
@@ -1580,9 +1637,20 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
                     }
                 }
             };
-            if !ok {
-                return Err(TessError::Defect(TessDefect::Crack { edge: line.edge }));
+            if ok {
+                continue;
             }
+            if uses == 2
+                && let Some(face) = along(body, mesh, ids, edge, [p, q], same_way)
+            {
+                found.push(Along {
+                    edge: line.edge,
+                    face,
+                    side: [p.min(q), p.max(q)],
+                });
+                continue;
+            }
+            return Err(TessError::Defect(TessDefect::Crack { edge: line.edge }));
         }
     }
     let mut doubled = Vec::new();
@@ -1597,7 +1665,54 @@ fn cracks(body: &Brep, mesh: &Mesh, ids: &[FaceId]) -> Result<Met, TessError> {
     if !doubled.is_empty() {
         off_edges(mesh, &mut doubled);
     }
-    Ok(Met { doubled, pinched })
+    Ok(Met {
+        doubled,
+        pinched,
+        along: found,
+    })
+}
+
+/// The face, not one of `edge`'s two, whose triangles have the segment `pq` of `edge`'s
+/// polyline as a side once each way round, where `edge`'s faces have it as their own
+/// (one each, the opposite way round, or the same way where `same_way`): a chord of that
+/// face lying on the edge ([`Along`]). `None` for any other count, a crack.
+#[cold]
+fn along(
+    body: &Brep,
+    mesh: &Mesh,
+    ids: &[FaceId],
+    edge: scx_brep::Edge<'_>,
+    [p, q]: [u32; 2],
+    same_way: bool,
+) -> Option<FaceId> {
+    let own: Vec<FaceId> = edge.uses().map(|u| u.face().id()).collect();
+    // Each held triangle on the side: its face and whether it runs `p` to `q`.
+    let mut on = Vec::new();
+    for (&[a, b, c], f) in mesh.triangles.iter().zip(&mesh.face_of) {
+        let f = face_id(*f);
+        if ids.binary_search(&f).is_err() {
+            continue;
+        }
+        for (x, y) in [(a, b), (b, c), (c, a)] {
+            if (x, y) == (p, q) || (x, y) == (q, p) {
+                on.push((f, x == p));
+            }
+        }
+    }
+    if on.len() != 4 {
+        return None;
+    }
+    let (mine, other): (Vec<_>, Vec<_>) = on.into_iter().partition(|(f, _)| own.contains(f));
+    let [(f0, d0), (f1, d1)] = *mine.as_slice() else {
+        return None;
+    };
+    let [(g0, e0), (g1, e1)] = *other.as_slice() else {
+        return None;
+    };
+    let edge_ok = f0 != f1 && (d0 == d1) == same_way;
+    // The other face's two triangles on the side: one each way round, as at a chord inside it.
+    let chord = g0 == g1 && e0 != e1 && body.face(g0).is_some();
+    (edge_ok && chord).then_some(g0)
 }
 
 /// Whether the segment `pq` of `edge`'s polyline, a side of two triangles each way round
@@ -2059,6 +2174,105 @@ mod tests {
 
     use super::*;
     use crate::curved::Beside;
+
+    /// A chord of a third face lying on an edge segment (two of its triangles on the segment,
+    /// one each way round: PF3640's ball strip over a box corner) is found as [`Along`] that
+    /// face, not a crack; a third triangle of it there, or two the same way round, is a crack.
+    #[test]
+    fn a_chord_of_another_face_on_an_edge_is_along_not_a_crack() {
+        let doc = scx_brep::Document::default();
+        let body = block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
+        let mut base = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let mut ids: Vec<FaceId> = body.faces().map(Face::id).collect();
+        ids.sort_unstable();
+        let line = base.edges[0].clone();
+        let (p, q) = (line.points[0], line.points[1]);
+        let edge = body.edge(edge_id(line.edge)).unwrap();
+        let own: Vec<FaceId> = edge.uses().map(|u| u.face().id()).collect();
+        let third = ids.iter().copied().find(|f| !own.contains(f)).unwrap();
+        // A point of the mesh on no polyline: the chord's triangles' third corner.
+        let x = u32::try_from(base.positions.len()).unwrap();
+        base.positions.push(Point3::new(5.0, 5.0, 5.0));
+        let with = |tris: &[[u32; 3]]| {
+            let mut m = base.clone();
+            for t in tris {
+                m.triangles.push(*t);
+                m.face_of.push(face_index(third));
+            }
+            m
+        };
+        let met = cracks(&body, &with(&[[p, q, x], [q, p, x]]), &ids).unwrap();
+        assert_eq!(
+            met.along,
+            vec![Along {
+                edge: line.edge,
+                face: third,
+                side: [p.min(q), p.max(q)],
+            }]
+        );
+        for bad in [
+            with(&[[p, q, x], [q, p, x], [p, q, x]]),
+            with(&[[p, q, x], [p, q, x]]),
+        ] {
+            assert!(matches!(
+                cracks(&body, &bad, &ids),
+                Err(TessError::Defect(TessDefect::Crack { .. }))
+            ));
+        }
+    }
+
+    /// A face whose mend refused is out of the mesh ([`mend`], PF1587): the check of the faces
+    /// kept passes the mesh with its hole, so the strict run refuses with the mend's reason
+    /// ([`whole`], tess-review-1 F1); a budget or a stop from the check ends the run first, and
+    /// with no face refused the check's answer stands.
+    #[test]
+    fn a_face_whose_mend_refused_refuses_the_strict_run() {
+        /// `v` without the entries `keep` does not hold.
+        fn pick<X>(v: &mut Vec<X>, keep: &[bool]) {
+            let mut k = keep.iter();
+            v.retain(|_| *k.next().unwrap());
+        }
+
+        let doc = scx_brep::Document::default();
+        let body = block(&Frame::WORLD, [Length::from_mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let spec = TessSpec::new(Length::from_mm(0.1), doc.resolution()).unwrap();
+        let mut mesh = tessellate(&body, &spec, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let ids: Vec<FaceId> = body.faces().map(Face::id).collect();
+        let gone = face_index(ids[0]);
+        // Out of the mesh as `mend` takes a face whose re-mesh refused.
+        let keep: Vec<bool> = mesh.face_of.iter().map(|f| *f != gone).collect();
+        pick(&mut mesh.triangles, &keep);
+        pick(&mut mesh.normals, &keep);
+        pick(&mut mesh.face_of, &keep);
+        mesh.chord_bound.retain(|c| c.0 != gone);
+        let reason = TessError::Defect(TessDefect::Refinement { face: gone });
+        let mut run = Run {
+            mesh,
+            params: Vec::new(),
+            points: Points::default(),
+            out: (),
+            wire_points: 0,
+            pinched: Vec::new(),
+        };
+        run.points.refused.push(RefusedFace { face: gone, reason });
+        // The faces kept meet: the hole alone would pass.
+        let kept_ids = kept(&ids, &run.points.refused);
+        assert_eq!(kept_ids.len(), ids.len() - 1);
+        assert!(meets(&body, &run.mesh, &kept_ids).is_ok());
+        assert_eq!(whole(&mut run, Ok(Vec::new())).err(), Some(reason));
+        // Taken: a second answer has nothing refused left.
+        assert!(whole(&mut run, Ok(Vec::new())).is_ok());
+        run.points.refused.push(RefusedFace { face: gone, reason });
+        assert_eq!(
+            whole(&mut run, Err(TessError::Cancelled)).err(),
+            Some(TessError::Cancelled)
+        );
+    }
 
     /// A block's mesh passes the crack check; the same mesh with one triangle turned over
     /// is a crack on the edges along that triangle.

@@ -710,6 +710,7 @@ pub(super) fn branch(
             ],
             away: None,
             definitions: None,
+            walls: None,
         },
     }))
 }

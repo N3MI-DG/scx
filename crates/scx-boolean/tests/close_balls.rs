@@ -24,7 +24,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::sphere;
+use scx_testkit::bodies::made::{block, sphere};
 
 const R: f64 = 5.0;
 
@@ -377,6 +377,134 @@ fn poles_joined_on_the_circle_record_their_own_accuracies_and_moves() {
                 );
             }
             assert!(seen > 0, "{tag}: no joined vertex");
+        }
+    }
+}
+
+/// PF3599: the same balls with both seams in the default frame (x along +x): each seam
+/// passes the crossing circle `d / 2` from the other, so each lies on the other ball within
+/// reach (a lying piece each), from one pole join to the other. Both are one edge
+/// (`pole_join::seams`), as the pin keeps A's seam; with the two left apart, the faces
+/// were traced from pieces that met nowhere (`imprint_trace`). The union and intersection
+/// in both orders are built Full-clean at the closed-form lens. The pin returns the whole
+/// ball for all three at 1.1e-5 and 1.6e-5 (`bug:hair-apart-balls-whole-ball`).
+#[test]
+fn balls_a_hair_apart_with_their_seams_together_join_the_seams() {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let c = Point3::new(0.0, 0.0, R);
+    for d in [1.1e-5, 1.6e-5] {
+        let (a, b) = (ball(c, doc), ball(c + Vec3::new(0.0, d, 0.0), doc));
+        for op in [BooleanOp::Union, BooleanOp::Intersect] {
+            for (p, q, o) in [(&a, &b, "ab"), (&b, &a, "ba")] {
+                let tag = format!("d {d} {op:?} {o}");
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done =
+                    boolean(p, q, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {}", e.name()));
+                let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(
+                    found.is_clean(),
+                    "{tag}: {:?} {:?}",
+                    found.list,
+                    found.undecided
+                );
+                let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+                let v = scx_mass::volume(
+                    &done.body,
+                    acc,
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value;
+                let w = want(op, d);
+                assert!((v - w).abs() <= 1e-8, "{tag}: {v} against {w}");
+            }
+        }
+    }
+}
+
+/// The ball at `c` cut by the plane `x = cut` through its poles, the half on the `keep` side
+/// of it (`+1.0` for `x >= cut`): its crease, the great circle in that plane, bounds both the
+/// sphere's face and the flat one.
+fn half_ball(c: Point3, cut: f64, keep: f64, doc: Document) -> Brep {
+    let (lo, hi) = if keep > 0.0 {
+        (cut, cut + R + 1.0)
+    } else {
+        (cut - R - 1.0, cut)
+    };
+    let frame = Frame::new(
+        Point3::new(lo, c.y - R - 1.0, c.z - R - 1.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let size = [hi - lo, 2.0 * R + 2.0, 2.0 * R + 2.0].map(Length::from_mm);
+    let slab = block(&frame, size, &doc).unwrap().body;
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    boolean(&ball(c, doc), &slab, BooleanOp::Intersect, &mut cx)
+        .unwrap_or_else(|e| panic!("half ball: {}", e.name()))
+        .body
+}
+
+/// PF3599 review: only seam edges join. `a` is the ball cut to `x >= 0`, `b` the same ball
+/// moved `d` along x and cut to `x <= d`: each crease (the great circle through the poles in
+/// the cut plane) lies on the other's sphere within `d^2 / 2R`, between the two pole joins,
+/// and the two are proved together within twice the reach. But a crease bounds two faces:
+/// joining them glued the intersection's two discs along one edge with the sphere's rim band
+/// lost (Full: `FacesCross` undecided), and built the subtraction with `a`'s crease as the edge
+/// of `b`'s plane, `d` off it (records of `d`). Each run is refused (as before the seam join)
+/// or built Full-clean at the closed form with no edge recorded past the resolution. The
+/// slab between the planes holds `pi (R^2 d - 7 d^3 / 12)` of both balls.
+#[test]
+fn pole_join_creases_stay_apart() {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let c = Point3::new(0.0, 0.0, R);
+    for d in [1.1e-5, 1.9e-5] {
+        let a = half_ball(c, 0.0, 1.0, doc);
+        let b = half_ball(c + Vec3::new(d, 0.0, 0.0), d, -1.0, doc);
+        let both = PI * (R * R * d - 7.0 * d * d * d / 12.0);
+        let half = 2.0 / 3.0 * PI * R * R * R;
+        for (op, w) in [
+            (BooleanOp::Intersect, both),
+            (BooleanOp::Subtract, half - both),
+        ] {
+            for (p, q, o) in [(&a, &b, "ab"), (&b, &a, "ba")] {
+                let tag = format!("d {d} {op:?} {o}");
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let Ok(done) = boolean(p, q, op, &mut cx) else {
+                    continue;
+                };
+                let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(
+                    found.is_clean(),
+                    "{tag}: {:?} {:?}",
+                    found.list,
+                    found.undecided
+                );
+                for e in done.body.edges() {
+                    let rec = e.accuracy().map(|r| r.acc.length().mm());
+                    assert!(
+                        rec.is_none_or(|mm| mm <= 1e-5),
+                        "{tag}: edge {:?} records {rec:?}",
+                        e.id()
+                    );
+                }
+                let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+                let v = scx_mass::volume(
+                    &done.body,
+                    acc,
+                    &mut Scratch::new(),
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+                .value;
+                assert!((v - w).abs() <= 1e-8, "{tag}: {v} against {w}");
+            }
         }
     }
 }
