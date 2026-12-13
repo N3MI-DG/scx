@@ -107969,3 +107969,57 @@ Unchanged: `Framed::faces` (the sweep's own ids), `changes` (none), `report.rais
   None removed.
 - retries: none (diff checked). slow-downs: none added (one pass over the sweep's warnings,
   none on a clean member). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3838 as built (12-06)
+
+- **The four.** After PF3805, four results of scx-boolean's algebra laws were unclean under
+  Feature and Full, `VertexNotManifold` alone (no slit), the same on main: the torus (major 5,
+  minor 1.5 about `(5, 5, 5)`) absorbing its piece with `flush` (the box `[5, 15] x [5, 15] x
+  [0, 10]`, whose sides `x = 5` and `y = 5` run through the torus's axis) and with
+  `sphereOnFace` (radius 4 about `(10, 2, 6)`): `torus u (torus ^ X)` and `torus ^ (torus u X)`.
+  The other operand order already built clean.
+- **Where it is made.** `one_loop` (`crates/scx-boolean/src/build.rs`). The piece's face and
+  the rest of the torus lie on one surface, so the merge leaves the torus's one face with two
+  loops: the piece (`u` 0..1/4 turn) and the rest (`u` 1/4..1), each running across the `v`
+  seam, sharing the tube's circles at `u = 0` (the `u` seam) and `u = pi/2`. Each end vertex
+  (on the outer equator, the `v` seam) is so at two places of each loop, a `v` period apart.
+  `one_loop` joined at the first pair of positions it found for the lowest shared vertex: a
+  corner of one loop and the diagonal corner of the other. Moved by a whole period in both `u`
+  and `v`, the two pieces met at that one point and shared no edge at one place: the face ran
+  from one to the other through the vertex alone (`VertexNotManifold`, 2 pieces), and nothing
+  was left for PF3805's take-out.
+- **The fix.** `along_shared` (same file): where the two loops use one edge in opposite
+  senses, its images whole periods apart, the join starts and ends at that edge (the first
+  loop's last use, the other's first). Moved by those periods the two uses lie at one place,
+  side by side, and PF3805's take-out removes the edge: the loops are joined along it. Where no
+  shared edge is so, the join stays at the shared vertex as before. The choice of the join
+  positions is the only change; no tolerance, no retry.
+- **Truth.** All four are the torus's one face again, Feature and Full clean, volume
+  `2 pi^2 R r^2` = 222.066099024511 to 1e-9. The pin: all four clean, 222.06609902451052
+  (flush) and 222.06609902451055 (sphereOnFace).
+- **Census** (scx-boolean algebra laws, all 62 tests incl. the ignored `known_*`, every
+  Boolean result checked under Feature and Full, fix on/off by a local toggle): 3839 results
+  both ways; unclean 4 -> 0; clean -> unclean 0; refused 12 -> 12, the same; only the four
+  results changed. `known_loops` and `known_uvundecided` fail the same both ways (their
+  known causes). difftest (blessed, fix on): `booleans_corpus_progress`,
+  `pin_tests_booleans_progress` and `rig_corpus_progress` leave their count files unchanged.
+- **Tests** (`crates/scx-boolean/tests/loop_join_slit.rs`):
+  `a_torus_absorbing_a_piece_across_both_seams_keeps_no_pinched_vertex`: flush and
+  sphereOnFace, the outer union and intersection in both operand orders, Feature and Full
+  clean, one face, volume `2 pi^2 R r^2`. Fails on main (`VertexNotManifold`). None removed.
+- **Costs** (instructions:u, op alone = run minus the run skipping the outer op, release,
+  best of 3, one pinned core; scx from the release test program with the fix switched by a
+  local toggle, not committed; the pin from its release probe, one call per process):
+  - `torus u (torus ^ flush)`: main 42,042,946, branch 30,489,726 (-27%); pin 495,871,481
+    (scx 0.06x).
+  - `torus ^ (torus u flush)`: main 41,937,813, branch 30,370,180 (-28%); pin 503,248,384
+    (0.06x).
+  - `torus u (torus ^ sphereOnFace)`: main 2,228,172,402, branch 803,473,656 (-64%); pin
+    3,849,025,753 (0.21x).
+  - `torus ^ (torus u sphereOnFace)`: main 2,182,198,399, branch 757,182,353 (-65%); pin
+    3,707,154,011 (0.20x).
+  - `torus u (torus ^ boxA)` (PF3805's case, not reached): main 12,335,859,138, branch
+    12,335,863,454 (+0.00%).
+- retries: none (the join is placed once; no route is tried again). slow-downs: none
+  (all four cheaper; added work: one pass over the two loops' use pairs per join). sampled:
+  none. solidcore bugs: none. pin-shape: none.
