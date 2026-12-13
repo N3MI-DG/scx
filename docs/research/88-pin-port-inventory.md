@@ -100691,3 +100691,98 @@ CutsFuselage02, 102 + 3 faces) refused `Defect(Seeds { operand: Operand(1), face
   `a_defect_at_a_piece_names_the_operands_face`. None removed.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none. slow-downs: none of this branch's
   (PF3595's per-part search is +2.7-2.8% on the two records).
+
+## PF3573 as built (12-13, area-edge-surf-1): a stretch's rim along a tight end's spindle wall
+
+A full disc of radius 3 swept round a stadium with end radius 2 refused at all ten starts
+(`CornerJoin(Unsupported(Nurbs { EdgeSurface }))`). The bent route's first union is a stretch's
+cylinder against its end's near side. That side's wall is a spindle revolution: its generator
+(the disc's circle, as a NURBS curve) crosses the bend's axis. The two solids share the rim
+half-circle, and the wall is tangent to the cylinder all along it. Stage 4's tangent-point
+rescue (`dip_crossings`, PF2250) asked `intersect_curve` for two edges against the raw
+procedural wall, and no route took either:
+
+- **The rim circle (`scx_surface::intersect::across_axis`).** A circle in a plane through a
+  revolution's axis, centred off the axis, now takes the meridian-plane reduction (PF2641),
+  placed by its NURBS form over the whole turn. Where the turned generator over the face's `v`
+  is proved an arc of a circle (`Curve::as_arc_within`) whose centre, radius and plane lie
+  within the zone of the curve's (each gap counted), the answer is the overlap over that arc,
+  cut to the curve's extent, in closed form. Otherwise the meetings decide as before. A circle
+  centred on the axis stays with `meridian` (its tip touch).
+- **The seam line touching the wall at the rim's end (`scx-boolean` `dip_crossings`).** The
+  other face is now read as stage 2 reads it: as itself where a closed form takes the pair,
+  else through its net (`read_as`), with the resolution widened by the net's bound. Before,
+  every such pair refused, so only refusals change.
+
+The pin builds the case through SMLib's revolve and `global_curve_intersect` with its
+coincident drop. Here nothing is sampled: the arc is proved, and the net reading is the one
+stage 2 already uses.
+
+Truth. The stadium is 866.750774 by the sweep harness's integral. scx builds
+866.7507849000611 from all ten starts, Full-clean, two shells, the pin's number to the last
+digit. The stretch with its end is `pi R^2 L + pi (A D - M)`: the cylinder plus Pappus over
+the disc's part beyond the axis (its part across the axis turns inside the cylinder), with `M`
+the first moment of the segment past the axis. That is 464.350213251148. The pin builds
+464.35021325114843.
+
+Census. The sweep harness was run on one binary with the change off and on. sr3/sr4 rows are
+identical. In sr6, the ten stadium full-disc r3 rows go REFUSED -> exact, and nothing else
+changes. 0 built->refused, 0 clean->unclean. scx-boolean, scx-surface and scx-make pass, except
+for one meridian tip test; that is why circles centred on the axis are left to `meridian`.
+
+Cost (instructions:u for the op, load subtracted, one pinned core, best of 3, one call per
+process; scx in the test profile, the pin's release probe):
+
+| case | main | branch | pin |
+| --- | --- | --- | --- |
+| stadium, full disc r3 | refused | 32.47G | 4.95G |
+| stretch + end | refused | 8.15G | 1.73G |
+
+The three runs agree to 0.03%. Only cases that refused before take the new work.
+
+Tests: `scx-surface` `across_axis::{a_circle_on_a_spindle_rim_overlaps_it_over_its_arc,
+a_meridian_circle_crosses_a_spindle_twice}`; `scx-make` `sweep_stadium::{a_spindle_end_unites_with_its_stretch_tangent_along_the_rim,
+a_stretch_and_its_spindle_end_sweep_as_one, a_full_disc_round_a_tight_stadium_sweeps_from_every_start}`.
+Removed: none.
+
+Left out: the same stadium with a full disc r2.5 still refuses in the second union
+(`SsiPair { Cylinder, Procedural, Unresolved }`), row PF3638.
+
+retries: none. slow-downs: none added; the case costs 6.6x the pin. sampled: none. pin-shape:
+none. solidcore bugs: none.
+
+### PF3573 fix round (12-13, area-edge-surf-2): the circle route only where the generator is its arc
+
+edge-review-1 found the circle route too wide: every off-axis circle in a plane through the
+axis of a revolution with a pole took `across_axis`, so `reads_exactly_along` said true and
+stage 2 read such pairs through the meetings instead of the net. A circle 30 tolerances off the
+spindle wall then gave two crossings where the net reads the true two overlaps
+(0.696-0.763, 3.838-3.905), and one 3 tolerances off gave crossings where the net leaves it
+undecided.
+
+- `AcrossAxis::of` now takes the resolution and takes a circle only where the whole generator,
+  turned into the circle's half, is proved an arc of it within that resolution (`arc_on`, the
+  same test `hits` uses over the face's `v`). Decided up front from the definitions; every
+  other circle keeps the net. `reads_exactly_along` takes the resolution the caller then reads
+  at: stage 2 asks at the operation's resolution (at most its reach), `dip_crossings` at its
+  fine resolution.
+- In the circle's own half, where `of` proved the arc but the face's part of the generator
+  is too short for the proof, `hits` refuses (`Undecided`) rather than run the meetings.
+- `dip_crossings`: the `unwrap_or(fine)` on the widened resolution is commented as never taken
+  (the gap is 0 or a net bound within the zone).
+- Doc note: the `apart` bound is not strict at the arc's far end (about one more centre gap).
+- The stadium test's constant is the closed form 866.750784900061, held to 1e-9.
+
+Tests added: `across_axis::{a_circle_within_the_tolerance_of_the_spindle_rim_overlaps_it,
+a_circle_off_the_spindle_rim_keeps_the_net}`; `a_meridian_circle_crosses_a_spindle_twice`
+now reads through the net (the same two crossings). Removed: none.
+
+retries: none. slow-downs: one arc proof (`as_arc_within`) more per `AcrossAxis::of` call for
+a circle against a pole revolution in a plane through its axis. Measured on the scx-make test
+`sweep_stadium::a_full_disc_round_a_tight_stadium_sweeps_from_every_start` (ten stadium builds
+with their Full checks, test profile, one pinned core, instructions:u, 3 runs each): before the
+fix round 376.027-376.055G, after 377.909-377.939G, +0.50% (about 0.19G a build). The pin's
+op on the stadium is 4.95G (round 1, not re-measured; the op-only scx figure there is 32.47G).
+Census: the sweep harness (sr3/sr4/sr6) on one binary before and after the fix round: every
+row the same; the stadium full disc r3 is exact from all ten starts. sampled: none.
+pin-shape: none. solidcore bugs: none.

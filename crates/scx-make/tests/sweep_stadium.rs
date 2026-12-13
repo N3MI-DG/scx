@@ -1,0 +1,236 @@
+// Written for solidcorex. Apache-2.0.
+//! A full disc swept round a stadium whose ends are tighter than the disc (row PF3573): end
+//! radius 2, disc radius 3. Each end's wall is a spindle revolution whose generator crosses
+//! the bend's axis, tangent to the stretch's cylinder along the rim half-circle they share;
+//! the cylinder's seam line touches the wall at its end. The pin builds it (`swept_run`'s
+//! unions); scx refused the first union at those two contacts (`Nurbs { EdgeSurface }`).
+//!
+//! Judged by the full check and the volume: a stretch and one end by Pappus (the end's disc
+//! part past the axis turns inside the stretch's cylinder), the whole stadium against the
+//! sweep harness's truth, from each of its ten starts.
+
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_brep::{Brep, Document};
+use scx_check::{Class, Scope};
+use scx_make::{Path, PathFrame, Piece, Shape, sweep};
+use scx_mass::{MassSpec, RelAccuracy, mass};
+use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_planar::{Region, Segment};
+
+/// The disc's radius.
+const R: f64 = 3.0;
+/// The ends' radius: under `R`, so each end's disc crosses its axis.
+const D: f64 = 2.0;
+/// The stretches' length.
+const L: f64 = 10.0;
+/// The stadium's volume in closed form, `(2A - lens) L + 2 pi (A D - M)`: the two stretches'
+/// cylinder union and two Pappus ends, each end's disc part past its axis turning inside the
+/// cylinder (edge-review-1; the pin builds 866.7507849000611, the sweep harness's numeric
+/// integral is 866.750774).
+const STADIUM: f64 = 866.750_784_900_061;
+
+fn p3(x: f64, z: f64) -> Point3 {
+    Point3::new(x, 0.0, z)
+}
+
+fn line(a: [f64; 2], b: [f64; 2]) -> Piece {
+    Piece::Line {
+        from: p3(a[0], a[1]),
+        to: p3(b[0], b[1]),
+    }
+}
+
+/// An arc about the y axis through `c`, from `a`, by `angle` (signed about +y).
+fn arc(c: [f64; 2], a: [f64; 2], angle: f64) -> Piece {
+    Piece::Arc {
+        centre: p3(c[0], c[1]),
+        axis: Vec3::new(0.0, angle.signum(), 0.0).normalized().unwrap(),
+        start: p3(a[0], a[1]),
+        angle: angle.abs(),
+    }
+}
+
+/// The stadium: the lower stretch, the right end, the upper stretch, the left end.
+fn stadium() -> Vec<Piece> {
+    vec![
+        line([0.0, -D], [L, -D]),
+        arc([L, 0.0], [L, -D], -PI),
+        line([L, D], [0.0, D]),
+        arc([0.0, 0.0], [0.0, D], -PI),
+    ]
+}
+
+/// `p`'s two ends (an arc's turned about its y axis by the right-hand rule).
+fn ends(p: &Piece) -> (Point3, Point3) {
+    match *p {
+        Piece::Line { from, to } => (from, to),
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => {
+            let phi = angle * axis.as_vec().y;
+            let (s, c) = (fmath::sin(phi), fmath::cos(phi));
+            let w = start - centre;
+            let end = centre + Vec3::new(w.x * c + w.z * s, 0.0, -w.x * s + w.z * c);
+            (start, end)
+        }
+        Piece::Helix { .. } => panic!("no helix here"),
+    }
+}
+
+/// `p` run the other way.
+fn reversed(p: &Piece) -> Piece {
+    match *p {
+        Piece::Line { from, to } => Piece::Line { from: to, to: from },
+        Piece::Arc {
+            centre,
+            axis,
+            angle,
+            ..
+        } => Piece::Arc {
+            centre,
+            axis: -axis,
+            start: ends(p).1,
+            angle,
+        },
+        Piece::Helix { .. } => panic!("no helix here"),
+    }
+}
+
+/// The stadium's ten starts: each piece first, either way, and the middle of the first
+/// stretch.
+fn starts() -> Vec<(String, Vec<Piece>)> {
+    let fwd = stadium();
+    let back: Vec<Piece> = fwd.iter().rev().map(reversed).collect();
+    let mut out = Vec::new();
+    for (way, round) in [("f", fwd), ("r", back)] {
+        for k in 0..round.len() {
+            let mut q = round.clone();
+            q.rotate_left(k);
+            out.push((format!("{way}{k}"), q));
+        }
+        // from the middle of the first stretch
+        let mut q = round.clone();
+        let k = q
+            .iter()
+            .position(|p| matches!(p, Piece::Line { .. }))
+            .unwrap();
+        q.rotate_left(k);
+        let (a, b) = ends(&q[0]);
+        let m = a.lerp(b, 0.5);
+        q[0] = Piece::Line { from: m, to: b };
+        q.push(Piece::Line { from: a, to: m });
+        out.push((format!("{way}mid"), q));
+    }
+    out
+}
+
+fn full_disc(doc: Document) -> Region {
+    let (a, b) = (Point2::new(0.0, -R), Point2::new(0.0, R));
+    let o = Point2::new(0.0, 0.0);
+    Region::new(
+        vec![
+            Segment::arc(o, a, b, Sense::Forward),
+            Segment::arc(o, b, a, Sense::Forward),
+        ],
+        vec![],
+        doc.resolution(),
+    )
+    .unwrap()
+}
+
+/// The plain sweep of the full disc along `pieces`, square to the path at its start.
+fn swept(pieces: &[Piece], doc: Document) -> Brep {
+    let t = pieces[0].tangents().unwrap().0.as_vec();
+    let start = ends(&pieces[0]).0;
+    let frame = Frame::new(start, t, Vec3::new(0.0, 1.0, 0.0).cross(t)).unwrap();
+    let path = Path::new(pieces, doc.resolution()).unwrap();
+    sweep(
+        &full_disc(doc),
+        &frame,
+        &path,
+        &PathFrame::Shaped(Shape::PLAIN),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"))
+    .body
+}
+
+/// Checked clean as one solid; its volume.
+fn clean_volume(b: &Brep, doc: Document) -> f64 {
+    let found = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{found:?}");
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+    assert_eq!(found.class, Class::Solid);
+    let spec = MassSpec::new(RelAccuracy::new(1e-10).unwrap());
+    mass(
+        b,
+        &spec,
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .volume
+}
+
+/// A stretch and the end after it: the stretch's cylinder, and Pappus over the disc's part
+/// on the far side of the end's axis (its part across the axis turns into the cylinder):
+/// `pi R^2 L + pi (A D - M)`, `M` the first moment about the axis of the segment past it.
+fn stretch_and_end() -> f64 {
+    let a = PI * R * R;
+    let h = (R * R - D * D).sqrt();
+    let segment = R * R * fmath::acos(D / R) - D * h;
+    let m = D * segment - 2.0 / 3.0 * h * h * h;
+    a * L + PI * (a * D - m)
+}
+
+#[test]
+fn a_spindle_end_unites_with_its_stretch_tangent_along_the_rim() {
+    // The Boolean alone: the end's spindle wall against the stretch's cylinder, tangent along
+    // the rim half-circle (a circle edge on a revolution in a plane through its axis) and
+    // touched at the rim's end by the cylinder's seam line.
+    let doc = Document::default();
+    let st = stadium();
+    let stretch = swept(&st[..1], doc);
+    let end = swept(&st[1..2], doc);
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = boolean(&stretch, &end, BooleanOp::Union, &mut cx)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .body;
+    let v = clean_volume(&body, doc);
+    let want = stretch_and_end();
+    assert!((v - want).abs() <= 1e-9 * want, "volume {v} want {want}");
+}
+
+#[test]
+fn a_stretch_and_its_spindle_end_sweep_as_one() {
+    let doc = Document::default();
+    let v = clean_volume(&swept(&stadium()[..2], doc), doc);
+    let want = stretch_and_end();
+    assert!((v - want).abs() <= 1e-9 * want, "volume {v} want {want}");
+}
+
+#[test]
+fn a_full_disc_round_a_tight_stadium_sweeps_from_every_start() {
+    let doc = Document::default();
+    for (name, pieces) in starts() {
+        let v = clean_volume(&swept(&pieces, doc), doc);
+        assert!(
+            (v - STADIUM).abs() <= 1e-9 * STADIUM,
+            "{name}: volume {v} want {STADIUM}"
+        );
+    }
+}

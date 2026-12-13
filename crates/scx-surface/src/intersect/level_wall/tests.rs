@@ -84,7 +84,7 @@ fn a_rod_s_half_rim_touches_the_wall_of_its_other_half_at_their_shared_ends_only
     let (s, se) = wall(ext(0.0, PI), 4.0, ext(0.0, PI));
     let c = circle(Point3::new(5.0, 0.0, 0.0), 1.0);
     let ce = ext(PI, 2.0 * PI);
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     let h = hits(&c, &ce, &s, &se);
     assert_eq!(h.len(), 2, "{h:?}");
     point_at(&h[0], &c, &s, PI, Contact::Tangent);
@@ -125,7 +125,7 @@ fn a_level_line_crosses_the_wall_inside_its_window_only() {
     let (s, se) = wall(ext(0.0, PI), 4.0, ext(0.0, PI));
     let c = Curve::Line(Line::new(Point3::new(-3.0, 5.0, 1.0), Vec3::X).unwrap());
     let ce = ext(0.0, 6.0);
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     let h = hits(&c, &ce, &s, &se);
     // The wall's circle about (0, 5, 1) meets the line at x = -1 (inside the window) and at
     // x = 1 (outside it).
@@ -178,7 +178,7 @@ fn an_upright_line_through_the_generator_s_end_touches_the_wall_there() {
     let (s, se) = wall(ext(0.0, PI), 4.0, ext(0.0, PI));
     let c = upright(4.0, 0.0);
     let ce = ext(0.0, 2.0);
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     let h = hits(&c, &ce, &s, &se);
     assert_eq!(h.len(), 1, "{h:?}");
     point_at(&h[0], &c, &s, 1.0, Contact::Tangent);

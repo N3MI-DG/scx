@@ -68,7 +68,7 @@ fn the_rod_s_upright_edge_touches_its_rim_s_wall_at_their_vertex_only() {
     let (s, se) = wall(-8.0);
     let c = Curve::Line(Line::new(Point3::new(3.5, 0.0, 0.0), Vec3::Z).unwrap());
     let ce = Extent1d::new(0.0, 1.0).unwrap();
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     let h = hits(&c, &ce, &s, &se);
     assert_eq!(h.len(), 1, "{h:?}");
     let CurveSurfaceHit::Point { t, uv, contact, .. } = h[0] else {

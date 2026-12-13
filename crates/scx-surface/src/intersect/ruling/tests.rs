@@ -55,12 +55,12 @@ fn a_line_on_an_end_ruling_square_to_the_axis_lies_on_the_wall_there_only() {
     // The start ruling, and past both of its ends: the stretch over the generator.
     let c = line(Point3::new(1.0, 0.0, 0.0), Vec3::X);
     let ce = Extent1d::new(-0.5, 1.5).unwrap();
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     assert_eq!(hits(&c, &ce, &s, &se), overlap(0.0, 1.0));
     // The end ruling two turns on, six up, run the other way.
     let c = line(Point3::new(2.0, 0.0, 12.0), -Vec3::X);
     let ce = Extent1d::new(0.0, 1.0).unwrap();
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     assert_eq!(hits(&c, &ce, &s, &se), overlap(0.0, 1.0));
     // A face cut short of the end ruling: no contact.
     let short = Extent2d::from_intervals(
@@ -77,7 +77,7 @@ fn a_line_on_an_end_ruling_along_the_axis_lies_on_the_wall_there_only() {
     // The end ruling a quarter turn on, lifted a pitch's quarter: the stretch of v in 0..1.
     let c = line(Point3::new(0.0, 2.0, 1.5 - 1.0), Vec3::Z);
     let ce = Extent1d::new(0.0, 3.0).unwrap();
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     assert_eq!(hits(&c, &ce, &s, &se), overlap(1.0, 2.0));
     // Ending on the ruling's top corner: one place.
     let ce = Extent1d::new(-1.0, 1.0).unwrap();
@@ -102,13 +102,14 @@ fn other_lines_and_walls_take_the_net() {
     };
     assert!(Ruling::of(&aslant, &ce, q).is_none());
     let off = line(Point3::new(1.0, 1e-9, 0.0), Vec3::X);
-    assert!(!crate::reads_exactly_along(&off, &ce, &s));
+    assert!(!crate::reads_exactly_along(&off, &ce, &s, res()));
     // A generator along the axis over more than a whole turn, and a slanted one.
     let (s, _) = wall(Point3::new(2.0, 0.0, 0.0), Vec3::Z, turn);
     assert!(!crate::reads_exactly_along(
         &line(Point3::new(2.0, 0.0, 0.0), Vec3::Z),
         &ce,
-        &s
+        &s,
+        res()
     ));
     let slant = Vec3::new(0.0, 1.0, 1.0);
     let (s, _) = wall(
@@ -119,7 +120,8 @@ fn other_lines_and_walls_take_the_net() {
     assert!(!crate::reads_exactly_along(
         &line(Point3::new(2.0, 0.0, 0.0), slant),
         &ce,
-        &s
+        &s,
+        res()
     ));
 }
 
@@ -131,7 +133,7 @@ fn an_edge_longer_than_the_generator_lies_on_the_wall_over_the_generator() {
     let (s, se) = wall(Point3::new(4.0, 8.0, -1.0), Vec3::new(0.0, -8.0, 0.0), turn);
     let c = line(Point3::new(4.0, -8.0, -1.0), Vec3::new(0.0, 16.0, 0.0));
     let ce = Extent1d::new(0.0, 1.0).unwrap();
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     assert_eq!(hits(&c, &ce, &s, &se), overlap(0.5, 1.0));
 }
 
@@ -145,7 +147,7 @@ fn a_line_on_a_ruling_between_the_ends_lies_on_the_wall_there_only() {
     let (s, se) = wall(Point3::new(1.0, 0.0, 0.0), Vec3::X, turn);
     let ce = Extent1d::new(0.0, 1.0).unwrap();
     let mid = line(Point3::new(-1.0, 0.0, 3.0), -Vec3::X);
-    assert!(crate::reads_exactly_along(&mid, &ce, &s));
+    assert!(crate::reads_exactly_along(&mid, &ce, &s, res()));
     near_overlap(&hits(&mid, &ce, &s, &se), 0.0, 1.0);
     // A face cut short of that ruling: no contact.
     let short = Extent2d::from_intervals(
@@ -158,7 +160,7 @@ fn a_line_on_a_ruling_between_the_ends_lies_on_the_wall_there_only() {
     // definition's angle, the face's `u` the net's parameter there.
     let (sn, cs) = (fmath::sin(1.0), fmath::cos(1.0));
     let at = line(Point3::new(cs, sn, 3.0 / PI), Vec3::new(cs, sn, 0.0));
-    assert!(crate::reads_exactly_along(&at, &ce, &s));
+    assert!(crate::reads_exactly_along(&at, &ce, &s, res()));
     near_overlap(&hits(&at, &ce, &s, &se), 0.0, 1.0);
 
     let turn = Extent1d::new(0.0, 1.5 * PI).unwrap();
@@ -166,7 +168,7 @@ fn a_line_on_a_ruling_between_the_ends_lies_on_the_wall_there_only() {
     let r = core::f64::consts::SQRT_2;
     let c = line(Point3::new(r, r, 0.75 - 1.0), Vec3::Z);
     let ce = Extent1d::new(0.0, 3.0).unwrap();
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     near_overlap(&hits(&c, &ce, &s, &se), 1.0, 2.0);
 }
 

@@ -62,7 +62,7 @@ fn path(p: Point3, back: bool) -> Curve {
 fn hits(c: &Curve, s: &Surface, se: &Extent2d) -> Vec<CurveSurfaceHit> {
     let Curve::Nurbs(n) = c else { panic!() };
     let ce = n.domain();
-    assert!(reads_exactly_along(c, &ce, s));
+    assert!(reads_exactly_along(c, &ce, s, res()));
     intersect_curve(
         c,
         &ce,

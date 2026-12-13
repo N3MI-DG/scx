@@ -97,7 +97,7 @@ fn the_generator_lies_on_its_screw_wall_at_the_turn_s_start() {
         Extent1d::new(0.0, 1.0).unwrap(),
         Extent1d::new(0.25, 0.6).unwrap(),
     ] {
-        assert!(crate::reads_exactly_along(&c, &ce, &s));
+        assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
         assert_eq!(hits(&c, &ce, &s, &se), overlap(ce));
     }
 }
@@ -109,7 +109,7 @@ fn the_generator_moved_to_the_turn_s_end_lies_on_its_rim_there() {
         let (s, se) = wall(turn);
         let c = moved(end);
         let ce = Extent1d::new(0.0, 1.0).unwrap();
-        assert!(crate::reads_exactly_along(&c, &ce, &s), "{end}");
+        assert!(crate::reads_exactly_along(&c, &ce, &s, res()), "{end}");
         assert_eq!(hits(&c, &ce, &s, &se), overlap(ce), "{end}");
     }
 }
@@ -214,7 +214,7 @@ fn the_rim_s_own_half_lies_on_its_wall() {
     let c = rim(Sense::Forward);
     for k in [0.0, 1.0, -1.0] {
         let ce = Extent1d::new(FRAC_PI_2 + TAU * k, 3.0 * FRAC_PI_2 + TAU * k).unwrap();
-        assert!(crate::reads_exactly_along(&c, &ce, &s));
+        assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
         assert_eq!(hits(&c, &ce, &s, &se), overlap(ce), "{k}");
         // a part of it, and the half run back
         let part = Extent1d::new(2.0 + TAU * k, 4.0 + TAU * k).unwrap();
@@ -236,7 +236,7 @@ fn the_rim_s_other_half_meets_its_wall_at_the_two_vertices_only() {
     let (s, se) = rim_wall(8.0);
     let c = rim(Sense::Forward);
     let ce = Extent1d::new(3.0 * FRAC_PI_2, 5.0 * FRAC_PI_2).unwrap();
-    assert!(crate::reads_exactly_along(&c, &ce, &s));
+    assert!(crate::reads_exactly_along(&c, &ce, &s, res()));
     let h = hits(&c, &ce, &s, &se);
     assert_eq!(h.len(), 2, "{h:?}");
     let (t0, uv0, c0) = touch(&h[0]);
