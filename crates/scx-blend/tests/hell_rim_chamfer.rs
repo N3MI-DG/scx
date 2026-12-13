@@ -8,7 +8,9 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, InsertError, PlanError, Size, TraceError, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
@@ -148,13 +150,14 @@ const F21_PICKS: [[f64; 3]; 3] = [
 /// and adds three faces (43 -> 46).
 const PIN_F21_REMOVED: f64 = 54.521_967_830;
 
-/// Row PF3165, F21 on scx's F20. On F20 as built today (five faces) the march along edge 130
-/// stalls at t 0.843. On the lifted F20 (ribs at the crossings, not the pin's vertex planes,
-/// `f20_chamfers_the_rim_in_three_faces_as_the_pin`): link 130's rail on the F6 chamfer face ends 0.10 mm short of the plane of link
-/// 128's Join section at the rib vertex (`JoinUncrossed`), where the pin solves that end's ball
-/// on its supports extended (WR-609). Open: the follow-up of PF3165.
+/// Row PF3165, F21 on scx's F20. The rounds of 128 and 130 meet across F20's rib (edge 134),
+/// whose faces are tangent at V89 but open to 6.2e-3 rad where the rounds' feet meet it: no
+/// one section holds both balls (1.1e-4 mm apart in the pin's plane), so the joint is not
+/// joined (`join_gap::feet_within`) and F21 refuses. The pin's Join on its own F20 is that
+/// approximation. Open: the true corner, a fourth face where the ball pivots over the convex
+/// rib (row PF3731), and the pin's `FilletXSideFace` turn (row PF3732).
 #[test]
-#[ignore = "PF3165 follow-up: F21 stalls on edge 130 (JoinUncrossed on the lifted F20)"]
+#[ignore = "PF3731: the ball pivoting over F20's rib between the rounds of 128 and 130"]
 fn f21_rounds_the_chamfers_inner_rim_as_the_pin() {
     let b = f20(&before_f20());
     let before = vol(&b);
@@ -176,4 +179,26 @@ fn f21_rounds_the_chamfers_inner_rim_as_the_pin() {
         (removed - PIN_F21_REMOVED).abs() <= 1e-6 * PIN_F21_REMOVED,
         "{removed}"
     );
+}
+
+/// Row PF3165: F21 is refused, typed, not joined at V89 (the rib's faces open past the
+/// first-order angle where the rounds' feet meet it, `join_gap::feet_within`): with the joint
+/// read as a turn the march of edge 130 stalls past V89 (row PF3732), not the Join's
+/// `JoinUncrossed` it gave on a section no plane holds.
+#[test]
+fn f21_is_refused_not_joined_across_the_opening_rib() {
+    let b = f20(&before_f20());
+    let ask = BlendAsk {
+        edges: F21_PICKS.iter().map(|p| edge_near(&b, *p)).collect(),
+        size: Size::Radius(Length::from_mm(6.1)),
+        section: Section::Circle,
+    };
+    match with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx)) {
+        Err(InsertError::Plan(PlanError::Trace {
+            cause: TraceError::Stalled { edge, .. },
+            ..
+        })) => assert_eq!(edge, EdgeId::from_raw(130)),
+        Err(e) => panic!("{e} {e:?}"),
+        Ok(_) => panic!("built"),
+    }
 }

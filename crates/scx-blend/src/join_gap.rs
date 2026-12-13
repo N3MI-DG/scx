@@ -886,7 +886,81 @@ pub(crate) fn joins_across(
     if over_side(body, v, blended, side, xsect_tol, spans, budget, stop)? {
         return Ok(Some(Across::Over));
     }
-    Ok(tangent_within(&at_v, behind(size, xsect_tol, TANGENCY_TOL)).then_some(Across::Behind))
+    let angle = behind(size, xsect_tol, TANGENCY_TOL);
+    if !tangent_within(&at_v, angle) {
+        return Ok(None);
+    }
+    // the gap is made where the section's feet are, not at `v` (row PF3165): the side
+    // faces' angle there bounds it as the angle at `v` does under the walls' model
+    Ok(
+        feet_within(body, v, blended, side, [lo, hi], angle, budget, stop)?
+            .then_some(Across::Behind),
+    )
+}
+
+/// Whether `side`'s two faces are tangent within `angle` (radians) where each blend of
+/// `blended`'s section at `v` meets `side` (row `PF3165`): at the point of `side`, over its
+/// interval `over`, nearest the blend's foot on its wall, `v` stepped by the blend's setback
+/// on that wall along the edge's binormal into it ([`Size::at_wedge`] at the edge's wedge at
+/// `v`). #16627's first-order gap, `2 size tan(a / 2)`, is made between the two blends'
+/// feet, so `a` is the side faces' angle there. Under the walls' model (each wall ruled
+/// along the shared face's normal) that angle is the one at `v`; a side edge whose faces run
+/// tangent at `v` and open along it (hell.sc F21's rib V89, 6.6e-8 rad at `v`, 6.2e-3 rad
+/// at the feet 2.4 mm along it) is not within the bound, and the joint turns. A foot that
+/// cannot be placed (no wall of the blend on `side`, a size that gives no setback at the
+/// edge, a side edge that does not invert) is read at `v` alone, as before this row. That is
+/// decided once, from the geometry, before any trace; not a retry.
+///
+/// # Errors
+///
+/// The readings' [`TraceError`] causes; a spent budget or a stop in the side edge's
+/// inversion.
+#[allow(clippy::too_many_arguments)]
+fn feet_within(
+    body: &Brep,
+    v: VertexId,
+    blended: [(EdgeId, &BlendAsk); 2],
+    side: EdgeId,
+    over: [f64; 2],
+    angle: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, TraceError> {
+    let side_faces: Vec<FaceId> = body
+        .edge(side)
+        .ok_or(TraceError::NoEdge { edge: side })?
+        .fins()
+        .map(|f| f.face)
+        .collect();
+    let (curve, _) = curve_of(body, side)?;
+    let Some(domain) = scx_num::extent1d::Extent1d::new(over[0], over[1]) else {
+        // no interval to invert over: the reading at `v` stands
+        return Ok(true);
+    };
+    for (e, ask) in blended {
+        let r = read(body, e, end_at(body, e, v)?.0, budget, stop)?;
+        let Some(k) = r.faces.iter().position(|f| side_faces.contains(f)) else {
+            continue;
+        };
+        let wedge = fmath::acos(r.into[0].dot(r.into[1]).clamp(-1.0, 1.0));
+        let Ok(at) = ask.size.at_wedge(e, r.faces, wedge, ask.section) else {
+            continue;
+        };
+        let (Some(&back), Some(&into)) = (at.setbacks.get(k), r.into.get(k)) else {
+            continue;
+        };
+        let foot = r.p + into * back;
+        let t = match curve.invert_within(foot, Some(&domain), budget, stop) {
+            Ok(x) => x.foot().at,
+            Err(scx_curve::CurveError::Exhausted(x)) => return Err(TraceError::Exhausted(x)),
+            Err(scx_curve::CurveError::Stopped) => return Err(TraceError::Stopped),
+            Err(_) => continue,
+        };
+        if !tangent_within(&read(body, side, t, budget, stop)?, angle) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the two faces of `side` are both planes, so the blends turn on their exact planar

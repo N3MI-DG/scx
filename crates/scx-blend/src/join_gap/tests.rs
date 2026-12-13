@@ -328,3 +328,182 @@ fn equal_chamfers_join_over_past_the_first_order_angle() {
     }));
     assert_eq!(got, None);
 }
+
+/// Row PF3165: hell.sc's F21 joint V89. The rounds of edges 128 and 130 (F47 with the F20
+/// chamfer faces F51 and F52) run on into each other across the chamfer's rib, edge 134. Its
+/// faces are tangent at V89 within 6.6e-8 rad, inside #16627's first-order angle, but they
+/// open to 6.2e-3 rad where the rounds' feet meet the rib, 2.4 mm along it: their balls in
+/// one plane stand 1.1e-4 mm apart, past the intersection tolerance. Read at the feet, the
+/// joint is not joined; read at V89 alone, it would be.
+#[test]
+fn a_side_edge_tangent_at_its_vertex_but_opening_along_it_does_not_join() {
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::{Document, EdgeShape, VertexId};
+    use scx_num::units::Length;
+    use scx_num::vector3d::Point3;
+    use scx_surface::blend::Section;
+
+    let doc = Document::default();
+    let before = scx_record::read_text(
+        include_str!("../../tests/data/hell_before_f20.txt"),
+        &doc,
+        scx_record::Limits::default(),
+    )
+    .unwrap();
+    let edge_near = |b: &Brep, at: [f64; 3]| {
+        let at = Point3::new(at[0], at[1], at[2]);
+        b.edges()
+            .map(|e| {
+                let d = match e.shape() {
+                    EdgeShape::Curve { curve, interval } => (0..=400)
+                        .map(|i| {
+                            let t = interval.min() + interval.length() * f64::from(i) / 400.0;
+                            (curve.point(t) - at).length()
+                        })
+                        .fold(f64::INFINITY, f64::min),
+                    EdgeShape::Collapsed => f64::INFINITY,
+                };
+                (d, e.id())
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap()
+            .1
+    };
+    // F20, as `tests/hell_rim_chamfer.rs` makes it
+    let picks = [
+        [
+            -28.799_988_800_904_52,
+            -10.155_161_466_099_05,
+            18.799_997_258_488_74,
+        ],
+        [
+            -10.306_868_698_517_416,
+            -21.903_173_332_160_936,
+            23.471_996_479_382_955,
+        ],
+        [
+            -10.306_868_698_517_414,
+            -21.903_173_332_160_932,
+            14.128_003_520_617_04,
+        ],
+    ];
+    let ask = BlendAsk {
+        edges: picks.iter().map(|p| edge_near(&before, *p)).collect(),
+        size: Size::Chamfer(crate::size::Chamfer::Equal(Length::from_mm(5.0))),
+        section: Section::Chord,
+    };
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = crate::blend_with(&before, &[ask], &crate::BlendOptions::default(), &mut cx)
+        .unwrap()
+        .done
+        .body;
+    let (a, b, side) = (
+        EdgeId::from_raw(128),
+        EdgeId::from_raw(130),
+        EdgeId::from_raw(134),
+    );
+    let v = VertexId::from_raw(89);
+    let asks = [BlendAsk {
+        edges: vec![a, b],
+        size: Size::Radius(Length::from_mm(6.1)),
+        section: Section::Circle,
+    }];
+    let ask_of: BTreeMap<EdgeId, usize> = [(a, 0), (b, 0)].into_iter().collect();
+    let mut spans = Spans::new(&asks, &ask_of);
+    let mut budget = Budget::unlimited();
+    let blended = [(a, &asks[0]), (b, &asks[0])];
+    // at the vertex alone the faces are within the first-order angle
+    let angle = behind(6.1, 2.0 * body.resolution().zone().mm(), TANGENCY_TOL);
+    let (t, _, _) = end_at(&body, side, v).unwrap();
+    let at_v = read(&body, side, t, &mut budget, &stop).unwrap();
+    assert!(tangent_within(&at_v, angle));
+    // where the feet are they are not: the joint turns
+    let got = joins_across(&body, v, blended, side, &mut spans, &mut budget, &stop).unwrap();
+    assert_eq!(got, None);
+}
+
+/// Row PF3165, the control: two walls tangent at the joint all along their side edge (two
+/// arcs meeting tangentially, extruded: the walls ruled along the top's normal) keep their
+/// Join behind the second blend, read at the feet as at the vertex.
+#[test]
+fn walls_tangent_all_along_the_side_edge_still_join_behind() {
+    use crate::size::Chamfer;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_make::Span;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_planar::{Region, Segment};
+    use scx_surface::blend::Section;
+    use std::f64::consts::PI;
+
+    let p = Point2::new;
+    let v = p(0.0, 0.0);
+    let (c1, c2) = (p(0.0, 50.0), p(0.0, 40.0));
+    let a = c1 + (v - c1).rotate(-PI / 3.0);
+    let e = c2 + (v - c2).rotate(PI / 3.0);
+    let doc = Document::default();
+    let segs = vec![
+        Segment::arc(c1, a, v, Sense::Forward),
+        Segment::arc(c2, v, e, Sense::Forward),
+        Segment::line(e, p(0.0, 60.0)),
+        Segment::line(p(0.0, 60.0), a),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let body = scx_make::extrude(
+        &region,
+        &Frame::WORLD,
+        Span::new(Length::from_mm(0.0), Length::from_mm(2.0)),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let near = |q: Point3| {
+        body.edges()
+            .find(|x| match x.shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    (curve.point(interval.mid()) - q).length() < 1e-6
+                }
+                scx_brep::EdgeShape::Collapsed => false,
+            })
+            .unwrap()
+            .id()
+    };
+    let top = |c: Point2, turn: f64| {
+        let m = c + (v - c).rotate(turn);
+        near(Point3::new(m.x, m.y, 2.0))
+    };
+    let edges = [top(c1, -PI / 6.0), top(c2, PI / 6.0)];
+    let side = near(Point3::new(0.0, 0.0, 1.0));
+    let corner = body
+        .vertices()
+        .find(|x| (x.point() - Point3::new(0.0, 0.0, 2.0)).length() < 1e-9)
+        .unwrap()
+        .id();
+    // a chamfer of two distances takes no over-side model: the first-order bound decides,
+    // read at the feet (measured along the top, which both edges share, so both set back)
+    let faces_of =
+        |e: EdgeId| -> Vec<FaceId> { body.edge(e).unwrap().fins().map(|f| f.face).collect() };
+    let top_face = faces_of(edges[0])
+        .into_iter()
+        .find(|f| faces_of(edges[1]).contains(f))
+        .unwrap();
+    let asks = [BlendAsk {
+        edges: edges.to_vec(),
+        size: Size::Chamfer(Chamfer::Distances {
+            first: Length::from_mm(1.0),
+            second: Length::from_mm(1.0),
+            along: top_face,
+        }),
+        section: Section::Chord,
+    }];
+    let ask_of: BTreeMap<EdgeId, usize> = edges.iter().map(|&x| (x, 0)).collect();
+    let mut spans = Spans::new(&asks, &ask_of);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let blended = [(edges[0], &asks[0]), (edges[1], &asks[0])];
+    let got = joins_across(&body, corner, blended, side, &mut spans, &mut budget, &stop);
+    assert_eq!(got.unwrap(), Some(Across::Behind));
+}
