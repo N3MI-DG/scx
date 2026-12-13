@@ -303,6 +303,10 @@ fn profile(
             }
             // Its first wall, the cone's rim, runs on behind the datum plane as the other
             // shapes' do (PF3184).
+            if lead <= 0.0 {
+                // No run-on (reach 0): the rim starts on the datum plane, no zero-length wall.
+                return Ok(vec![(0.0, 0.0), (rc, 0.0), (r, cone), (r, end), (0.0, end)]);
+            }
             Ok(vec![
                 (0.0, -lead),
                 (rc, -lead),
@@ -532,6 +536,8 @@ fn run_on(
         (top, back_at, kept) = parted(&entry, false, cx)?;
     }
     if entry.is_empty() && lowest(&kept) - top <= 2.0 * zone {
+        // (The 2-zone bar is PF3220's: the parting plane sits halfway between the entry's top
+        // and the lump's floor, so a gap over 2 zones keeps it more than one zone clear of both.)
         // No entry, and kept material on the datum plane: the tool starts there.
         return Ok(RunOn {
             reach: 0.0,
@@ -568,6 +574,10 @@ fn run_on(
                 }
                 // A removed (entry or parted) lump with no space around it: material filling
                 // a kept lump's cavity, which no cut of the tool parts either.
+                // `NotLump` is not reached (the lumps come from this body's own regions): typed,
+                // no panic. `PartError` is non-exhaustive: a kind added later blocks it too.
+                #[allow(clippy::match_same_arms)]
+                PartError::Uncontained { .. } | PartError::NotLump { .. } => CutCause::RunOnBlocked,
                 _ => CutCause::RunOnBlocked,
             },
         )

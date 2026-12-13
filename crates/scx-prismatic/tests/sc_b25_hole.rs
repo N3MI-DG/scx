@@ -931,3 +931,64 @@ fn a_tilted_countersink_takes_the_faces_rise_over_its_rim() {
         "past the rim stays"
     );
 }
+
+/// PF3184 with no run-on (reach 0, hole-review-1): a countersink (Ø4, Ø10 at the datum, 90
+/// degrees) at the floor of a Ø6 pocket, kept material on the datum plane and no entry, runs
+/// from the datum plane itself (no zero-length wall behind it) and removes the frustum
+/// `pi / 3 3 (25 + 10 + 4)` and the hole `pi 4 2`, as main did.
+#[test]
+fn a_countersink_at_a_narrow_pockets_floor_builds() {
+    let pocket = Hole {
+        at: down(20.0, 15.0, 20.0),
+        shape: Shape::Simple { diameter: 6.0 },
+        depth: Depth::Blind(6.0),
+    };
+    let body = drilled(&cuboid([0.0; 3], [40.0, 30.0, 20.0]), &pocket);
+    let h = Hole {
+        at: down(20.0, 15.0, 14.0),
+        shape: Shape::Countersink {
+            diameter: 4.0,
+            sink_diameter: 10.0,
+            angle: PI / 2.0,
+        },
+        depth: Depth::Blind(5.0),
+    };
+    let b = drilled(&body, &h);
+    sound("countersink at the pocket floor", &b);
+    near(vol(&body) - vol(&b), PI * 39.0 + PI * 8.0, "removed");
+}
+
+/// The same countersink pointing out of a block's top face removes nothing: `Misses`, as the
+/// plain hole does (hole-review-1).
+#[test]
+fn a_countersink_pointing_out_of_a_block_takes_nothing() {
+    let block = cuboid([0.0; 3], [20.0, 20.0, 10.0]);
+    let at = frame([10.0, 10.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for diameter in [4.0, 10.0] {
+        let shape = if diameter < 5.0 {
+            Shape::Countersink {
+                diameter,
+                sink_diameter: 10.0,
+                angle: PI / 2.0,
+            }
+        } else {
+            Shape::Simple { diameter }
+        };
+        let h = Hole {
+            at,
+            shape,
+            depth: Depth::Blind(5.0),
+        };
+        let e = run(|cx| hole(&block, &h, cx)).expect_err("removes nothing");
+        assert!(
+            matches!(
+                e,
+                FeatureError::Op {
+                    cause: CutCause::Misses,
+                    ..
+                }
+            ),
+            "{diameter}: {e}"
+        );
+    }
+}
