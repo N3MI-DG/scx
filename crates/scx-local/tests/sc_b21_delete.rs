@@ -391,9 +391,58 @@ fn a_flat_on_a_shaft_deleted_gives_the_round_shaft() {
 /// `deleting_a_flat_past_the_axis_gives_the_round_shaft` (kernel `delete_face.rs`): the flat
 /// at x = -3, past the axis, deleted: the cylinder grows back round more than half a turn.
 #[test]
-#[ignore = "PF3099: the flat past the axis is refused, GapDoesNotClose NoMeet"]
 fn a_flat_past_the_axis_deleted_gives_the_round_shaft() {
     round_shaft_back("flat at -3", &flatted_shaft(-3.0, 11.0), -3.0);
+}
+
+/// PF3099's class: flats ever further past the axis, to a sliver of the shaft left at
+/// x = -9.99; each deleted, the cylinder grows back round its whole turn but the sliver's.
+#[test]
+fn flats_further_past_the_axis_deleted_give_the_round_shaft() {
+    for x in [-1.0, -5.0, -9.99] {
+        round_shaft_back(&format!("flat at {x}"), &flatted_shaft(x, 11.0), x);
+    }
+}
+
+/// PF3099's guard: a slot across the shaft's top (y from -1 to 1, z from 30), its wall at
+/// y = -1 deleted. The shaft's side would have to run round the far side through the other
+/// wall's rulings, so the side does not close round over the gap (the pin's `wraps_loops`)
+/// and the delete is refused, as the pin refuses it.
+#[test]
+fn a_slot_wall_across_a_shaft_stays_refused() {
+    let slotted = minus(
+        &cylinder([0.0; 3], [0.0, 0.0, 1.0], 10.0, 40.0),
+        &block([-11.0, -1.0, 30.0], [11.0, 1.0, 41.0]),
+    );
+    let wall = on_plane(&slotted, [0.0, 1.0, 0.0], -1.0);
+    assert_eq!(wall.len(), 1, "{wall:?}");
+    let e = refused("slot wall", &slotted, &wall);
+    assert!(
+        matches!(e, LocalError::Refused(_) | LocalError::Unsupported(_)),
+        "{e:?}"
+    );
+}
+
+/// PF3099's cone analogue (the pin's `delete_faces` builds both): a frustum, radius 10 at
+/// z = 0 to 6 at z = 40, flatted at x = 5 (short of the axis) and at x = -3 (past it), each
+/// flat deleted: the frustum back, `pi 40 (10^2 + 10 6 + 6^2) / 3`, its area the side
+/// `pi (10 + 6) sqrt(4^2 + 40^2)` and the caps `pi (10^2 + 6^2)`, three faces.
+#[test]
+fn a_flat_on_a_frustum_deleted_gives_the_round_frustum() {
+    let frustum = turned(&[[0.0, 0.0], [10.0, 0.0], [6.0, 40.0], [0.0, 40.0]]);
+    for x in [5.0, -3.0] {
+        let what = format!("frustum flat at {x}");
+        let flatted = minus(&frustum, &block([x, -11.0, -1.0], [13.0, 11.0, 41.0]));
+        let flat = on_plane(&flatted, [1.0, 0.0, 0.0], x);
+        assert_eq!(flat.len(), 1, "{what}: {flat:?}");
+        let back = healed(&what, &flatted, &flat, PI * 40.0 * 196.0 / 3.0);
+        close(
+            &what,
+            total_area(&back),
+            PI * (16.0 * (16.0f64 + 1600.0).sqrt() + 136.0),
+        );
+        assert_eq!(back.faces().len(), 3, "{what}");
+    }
 }
 
 /// `deleting_a_flat_away_from_the_seam_gives_the_round_shaft` (kernel `delete_face.rs`): the
