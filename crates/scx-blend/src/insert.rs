@@ -12197,8 +12197,9 @@ impl Insert<'_> {
 
     /// Passes what vertex `from` owes to `to`, which takes its place: a vertex made at it by a
     /// later pass, or one it is merged into (row `PF853`). A Deferred record (a proof skipped
-    /// under `Proofs::Defer`, row PF2482) is passed on as a Sampled one is, joined into
-    /// `to`'s by [`Basis::join`], so a vertex merged into a Certified one keeps its mark.
+    /// under `Proofs::Defer`, row PF2482) or a Decided one (a sampled decision under
+    /// `Proofs::Sample`, row PF3475) is passed on as a Sampled one is, joined into `to`'s by
+    /// [`Basis::join`], so a vertex merged into a Certified one keeps its mark.
     fn pass_on(&mut self, from: VertexId, to: VertexId) {
         let rec = self.draft.vertex(from).and_then(scx_brep::Vertex::accuracy);
         let Some(r) = rec else {
@@ -12207,7 +12208,7 @@ impl Insert<'_> {
         let gap = r.acc.length().mm();
         if let Some(owed) = r.basis.owed() {
             self.owe(to, gap, owed);
-        } else if r.basis.deferred().is_some() {
+        } else if r.basis.owes().is_some() {
             mark_vertex(self.draft, to, gap, r.basis);
         }
     }
