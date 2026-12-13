@@ -109848,6 +109848,115 @@ distance per weld corner, one per vertex join, and a pass over the polygons of e
 plane plus their crossing polygons, only where a move passes `told`. Sampled: none.
 Pin-shape: none. Solidcore bugs: none.
 
+## round-ssi-1 slice 1 as built (12-13): PF3438, past a joint's end
+
+PF3438 (SolidCraft's wall-on-tiles round, sc_size, chain on the wall's front foot): the Full
+check left the pair f46 (wall cylinder) / f52 (the round) undecided, SSI Unresolved at 0.25 to
+0.49 and FacesCross AtAllowance at 0.2. Cause: a blend face is asked as its exact net, and the
+net runs on past its trim along the rail side (v = 1) past the rail's end vertex V63, where the
+rail e105 meets e100 (f46 x end face) and e108 (f52 x end face). There it stays tangent to f46,
+outside f52's trim (above e108). The shared edge's side band on f52 stops at V63, so the box's
+strip past the band's stretch went to the asks with the rest of the box, and the ask met that
+out-of-trim tangent contact (0.44 from V63 at r 0.4) and refused.
+
+Rule (scx-check `cross` module doc, "Past a joint's end"; `band::Strip::outside_past`): for each
+side band of a slow joint, the strip past its stretch toward each end vertex of the edge is
+halved along the side up to `PAST_HALVINGS` (6) times and its pieces proved Outside the face by
+the certified cell test (`Face::side_of_cell`) are taken out of every ask, from the strip's far
+end to the first piece not proved; then the same at half the width beside the side, from
+where the wider box stopped, and so on (nested boxes, since the face's other edge comes in
+toward the side near the vertex). Every point taken lies in a cell proved to hold no point of
+the face, so no common point is lost. Decided from the bands and trims before any ask, not
+after a refusal; no tolerance or constant beyond the piece count (a method constant).
+
+Result on the sweep (Full check, sc_size wall-on-tiles):
+- clean now at 0.2, 0.35, 0.4 and 0.49 (main: undecided at all four);
+- 0.25 and 0.3: SSI Unresolved -> FacesCross AtAllowance (still undecided);
+- 0.45 and 0.48: still SSI Unresolved, in the sliver beside V63's own foot.
+Volumes and face counts are unchanged at every size. What is left is V63 itself. A cell that
+touches the foot only reads Near, because the faces truly touch there. That needs V63's corner
+ball, which `corner::local` leaves Tangent (`general::tangency` slides along the contact line;
+with V's feet as the apex the cone took every bin). That is a follow-up row.
+
+Tests: `sc_size::a_round_just_under_the_radius_named_over_the_face_it_ends_on_checks_clean` is
+un-ignored (r 0.4 Full clean). New: `sc_size::rounds_up_to_the_radius_named_over_the_face_they_end_on_check_clean`
+(0.2, 0.35 and 0.49 Full clean, volume within 1e-7 of the pin's; the furthest gap is 1.2e-8 at
+0.49). None removed.
+
+Census (scx-check test program 401/401; fillets corpus/bt/pin tests, blend replay and rig
+corpus blessed under Prove, plus Defer and Sample against the blessed files): 0 built->refused,
+0 clean->unclean in all three modes. Prove moves only the 2 stale pin-tests lines main already
+shows (PF3863). Defer passes. Sample's failure lines are a subset of main's 80 (78, none new).
+
+Costs (instructions:u, cpu_atom + cpu_core summed, best of 3, taskset one core; scx test
+profile; Full check = run with the check minus without): r 0.4: main 40.56G, branch 20.53G;
+r 0.2: main 18.09G, branch 15.61G. The pin (release probe, check All, figures from round-clean-3,
+12-12): 0.72G and 0.50G. The cut asks are fewer and smaller. The added cell tests run only
+on slow joints, and only where a side band stops short of the box.
+retries: none. slow-downs: none (the check costs less on both sizes). sampled: none. pin-shape: none.
+solidcore bugs: none.
+
+## round-ssi-2 slice 1 as built (12-13): PF3438, the asks past a joint's end
+
+round-ssi-1's slice (above) failed CI on six scx-blend tests. Traced:
+- open_round_seam x3 and mixed_end_overflow tilt_20/tilt_40 (FacesCross FOUND, plate f1 /
+  root round f12, depth lower bound 1.14e-5 against 1.0e-5): not a branch scored across a
+  box's edge. The nested boxes stand on the round's band side (v = 0, the rail on the plate)
+  and narrow toward the rail's end vertex; `corner::less_all` cut the rest of the round's box
+  into its fewest boxes, here slabs along the side, the lowest `[4.348, 8.218] x [0, 0.00082]`.
+  That slab's whole image lies within the coincidence of the plate (the round leaves the plate
+  at second order), so the intersector answered a shared region with width, the pair was read
+  as one surface ("Coincident surfaces"), and the plate's boundary edge x = -3.111 (the cap's
+  line, past the rail's end) was scored against the round's `sd`: 1.49e-5 inside the round,
+  9.6e-6 off its surface. Main asks the round's box whole there and gets no shared region.
+- sc_g2 g2_fillet_on_concave_edge... (SsiRefused Unresolved, earlier Precision): the fillet's
+  end edge runs straight across the strip at u = 1.03 (its cap), so each narrower width went on
+  halving what was left from where the wider stopped and crept up on 1.03 by ever smaller
+  steps, leaving an ask `[1.0300000000000047, 1.030000000000146] x [-1, -6.7e-5]`, 1.4e-13 wide,
+  which the intersector refused.
+
+Fix (scx-check `cross` module doc, "Past a joint's end"): the rest of each ask is cut across the
+band's side (`corner::less_along`, the `less_all` sweep along the side's coordinate), so the
+stretch along the joint stays one ask as tall as the box, as on main; and in
+`band::Strip::outside_past` no piece along the side is cut shorter than half the first width's
+finest (a 128th of the strip). Both are choices of how the same uv set is split into asks and
+how far the method halves; every box taken is still proved Outside by the certified cell test,
+and the union of the asks is unchanged by the first. No tolerance or new constant.
+
+Results: the six tests pass; the wall-on-tiles sizes keep round-ssi-1's results (0.2, 0.35, 0.4,
+0.49 Full clean).
+
+Tests: new `scx-check` unit test `cross::corner::tests::a_box_less_nested_boxes_on_a_side_is_cut_across_the_side`
+(the cut across tiles the box with the nested boxes and keeps the stretch on the side one box
+the box's height; the fewest-box cut leaves a slab on the side no taller than the narrowest
+box). The six failing tests are the regression guard for both causes. None removed.
+
+Census (scx-blend and scx-check test programs 2816/2816; fillets corpus/bt/pin tests, blend
+replay and rig blessed under Prove, plus Defer and Sample against the blessed files, main run
+the same way): 0 built->refused, 0 clean->unclean in all three modes. Prove moves only the two
+stale pin-tests lines main shows (PF3863); rig unchanged. Defer fails on main's own
+3366-shell-of-a-tapered-vase... (a shell result, the same on main). Sample's 77 lines are the
+same 77 as main's.
+
+Costs (instructions:u, best of 3, one core, scx test profile; Full check = with the check minus
+without; the pin a release probe, check All, one call per process, measured again 12-13 on the
+same host):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| wall-on-tiles r 0.4, Full check | 40.57G | 20.61G | 0.32G |
+| wall-on-tiles r 0.2, Full check | 18.15G | 15.59G | 0.47G |
+| open_round_seam flush test (4 rounds + Full checks) | 264.98G | 264.89G | - |
+| sc_g2 g2_fillet_on_concave_edge... test | 21.00G | 21.07G (+0.34%) | - |
+
+The pin's figures are under round-ssi-1's (0.72G / 0.50G, from round-clean-3 on another host).
+Both stay far over 1.5x the pin, as on main: the check is not the pin's (sampled), recorded, not
+a slow-down of this row.
+retries: none. slow-downs: sc_g2 g2_fillet test +0.34% (21.00G -> 21.07G, the added cell side
+tests and cut asks on its slow joints); no case-cost run (per gate batch, by the coordinator).
+sampled: none. pin-shape: none. solidcore bugs: none.
+Left: wall-on-tiles 0.25/0.3 (AtAllowance) and 0.45/0.48 (Unresolved at V63's foot) need V63's
+corner ball (suggested row in the hand-back).
 ## PF3843 as built (12-06, cone-wall-1): coaxial cones are one by their distance square to the walls
 
 Row PF3843 (thin-cone-1 after PF3318): `thin_wall`'s cone walls `w` 1.02e-5..1.15e-5 across refused `ThinWall` in
