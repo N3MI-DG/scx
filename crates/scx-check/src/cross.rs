@@ -513,7 +513,7 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis, closure};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_ssi::general::{self, Away, Branch, CurveBound, OnSurface, SharedRegion, Traced};
+use scx_ssi::general::{self, Away, Branch, CurveBound, March, OnSurface, SharedRegion, Traced};
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{
     Aim, AlongKept, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError,
@@ -582,6 +582,21 @@ pub(crate) fn run_pairs(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Found, CheckError> {
+    run_pairs_marched(body, pairs, touch, March::PROVED, budget, stop)
+}
+
+/// [`run_pairs`] with the general intersector's march `march` ([`general::March`]): the same
+/// answer under [`March::PROVED`]; under a sampled march, each branch the general intersector
+/// traces is taken by the pin's span test, so the findings are what those samples read
+/// (row `PF3871`, for a caller's sampled arm).
+pub(crate) fn run_pairs_marched(
+    body: &Brep,
+    pairs: &[(FaceId, FaceId)],
+    touch: bool,
+    march: March,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Found, CheckError> {
     let mut out = Found::default();
     let n = pairs.len();
     // Each face's speeds over its box, worked out at its first pair and kept for the rest
@@ -599,7 +614,7 @@ pub(crate) fn run_pairs(
     let mut kept_speeds = band::KeptSpeeds::default();
     // Each face's cells over each box it is asked over, and their box tree, as the general
     // intersector reads them ([`general::KeptCells`], row PF3428), kept for its other pairs.
-    let mut cells = general::KeptCells::new();
+    let mut cells = general::KeptCells::marched(march);
     // Each face's other uses' pcurve boxes as the tubes read them ([`band::KeptBoxes`], row
     // PF3710), kept for its other edges and pairs.
     let mut boxes = band::KeptBoxes::default();
@@ -1866,7 +1881,18 @@ fn pair<'b>(
                 Some((ka, kb)) => general::intersect_kept(
                     ka, &ea, kb, &eb, asked_accs, res, within, cells, budget, stop,
                 ),
-                None => general::intersect(sa, &ea, sb, &eb, asked_accs, res, within, budget, stop),
+                None => general::intersect_marched(
+                    sa,
+                    &ea,
+                    sb,
+                    &eb,
+                    asked_accs,
+                    res,
+                    within,
+                    cells.march(),
+                    budget,
+                    stop,
+                ),
             };
             match asked {
                 // A net within a bound of its face widens each branch's distance from the

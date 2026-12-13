@@ -175,7 +175,8 @@ pub fn intersect(
 /// `kept` for the caller's later pairs on the same surface over the same extent, and taken
 /// from it where an earlier pair kept them (row PF3428: a body's check asks each face in many
 /// pairs). The cells depend on the surface and the extent alone, so the answer is the same
-/// bits as [`intersect`]'s, its work charged to `budget` alike, unit for unit.
+/// bits as [`intersect`]'s, its work charged to `budget` alike, unit for unit. The march is
+/// `kept`'s ([`KeptCells::marched`]); [`intersect`]'s where it was made by [`KeptCells::new`].
 ///
 /// # Errors
 ///
@@ -193,6 +194,7 @@ pub fn intersect_kept<'s>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
+    let rule = kept.march.0;
     moved(
         a,
         ae,
@@ -206,7 +208,80 @@ pub fn intersect_kept<'s>(
         false,
         false,
         Some(&mut kept.store),
-        Rule::CERTIFIED,
+        rule,
+        budget,
+        stop,
+    )
+    .map(|(t, _)| t)
+}
+
+/// How [`intersect_kept`] and [`intersect_marched`] take a branch's spans, for a caller outside
+/// this crate that forks its own decision on the answer: [`March::PROVED`] (every span proved,
+/// [`intersect`]'s), or [`March::sampled`], the march's sampled arm (each span taken by the
+/// pin's span test, as the decision site `DecisionSite::MarchCert`'s sampled arm takes it),
+/// made only with a fork's licence. A caller that takes a sampled march's answer records its own
+/// site's mark on what it decides from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct March(Rule);
+
+impl March {
+    /// Every span proved: [`intersect`]'s march.
+    pub const PROVED: Self = Self(Rule::CERTIFIED);
+
+    /// The pin's sampled march (`SurfaceIntersector::trace_curve`, no span proved), for the
+    /// sampled arm of the caller's fork that holds `lic`.
+    #[must_use]
+    pub const fn sampled(lic: &scx_num::cert::Licence<'_>) -> Self {
+        Self(Rule::sampled(lic))
+    }
+
+    /// Whether spans are taken by the pin's samples.
+    #[must_use]
+    pub const fn samples(self) -> bool {
+        self.0.samples()
+    }
+}
+
+impl Default for March {
+    fn default() -> Self {
+        Self::PROVED
+    }
+}
+
+/// [`intersect`] with the march `march`: [`intersect`]'s answer, bit for bit, under
+/// [`March::PROVED`]. Under [`March::sampled`] a branch's [`Certificate`] states what the pin's
+/// span test read, not a proof.
+///
+/// # Errors
+///
+/// As [`intersect`].
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_marched(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+    within: Length,
+    march: March,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
+    moved(
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        None,
+        &[],
+        res,
+        within,
+        false,
+        false,
+        None,
+        march.0,
         budget,
         stop,
     )
@@ -220,14 +295,31 @@ pub fn intersect_kept<'s>(
 #[derive(Debug, Default)]
 pub struct KeptCells<'s> {
     store: CellStore,
+    march: March,
     surfaces: PhantomData<&'s Surface>,
 }
 
 impl KeptCells<'_> {
-    /// An empty store.
+    /// An empty store, its pairs marched with every span proved.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty store whose pairs [`intersect_kept`] marches by `march`. The cells depend on
+    /// the surface and the extent alone, so either march keeps the same ones.
+    #[must_use]
+    pub fn marched(march: March) -> Self {
+        Self {
+            march,
+            ..Self::default()
+        }
+    }
+
+    /// The march its pairs are asked with.
+    #[must_use]
+    pub const fn march(&self) -> March {
+        self.march
     }
 
     /// How many surface-and-extent entries are kept.

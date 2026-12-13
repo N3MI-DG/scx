@@ -145,8 +145,8 @@ pub use findings::{
     FacePair, FeatureScope, Finding, Findings, PAIRS_OWED, Scope, ShapeOpen, Spent, Taken,
     TrimFault, Undecided, VanishingTouch, Why, check, check_edit, check_feature, check_proved,
     check_since, edge_gaps, faces_cross, faces_cross_except, faces_cross_new, faces_cross_pairs,
-    faces_cross_since, gaps, loops_cross, pairs_since, pairs_taken, shapes, trim_shape,
-    tube_clearance, vertex_clearance,
+    faces_cross_pairs_marched, faces_cross_since, gaps, loops_cross, pairs_since, pairs_taken,
+    shapes, trim_shape, tube_clearance, vertex_clearance,
 };
 pub use knee::{Knee, true_knee};
 pub use largest_gap::{Along, Gap, GapAt, largest_gap};
