@@ -72,8 +72,8 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, Definition, GapError, GapRoute, PcurveAim, PcurveError, PcurveFitError, Pole,
     Short, Standing, Surface, curve_surface_gap, pcurve_edge_gap, pcurve_gap_route,
-    pcurve_of_projection, pcurve_seen_gap, pcurve_standing, ruling_past_apex, spline_off_plane,
-    spline_pcurve, standing_of,
+    pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing, ruling_past_apex,
+    spline_off_plane, spline_pcurve, standing_of,
 };
 
 use crate::check::jumps;
@@ -922,9 +922,12 @@ impl Draft {
                                 Standing::Near if bound.is_none() => match (proof, held) {
                                     (Some(gap), _) => certified(gap),
                                     (None, Some(r)) => Some(r),
-                                    (None, None) => certified(standing_off(
-                                        edge, surface, &pc, curve, interval, zone, re,
-                                    )?),
+                                    (None, None) => standing_off_under(
+                                        proofs,
+                                        (edge, surface, &pc, curve, interval),
+                                        zone,
+                                        re,
+                                    )?,
                                 },
                                 // On it at the samples: a spline may leave it between them.
                                 Standing::Exact if bound.is_none() && proof.is_none() => {
@@ -1904,6 +1907,56 @@ fn standing_off(
     }
 }
 
+/// The record of a use whose edge's curve stands off its pcurve by more than rounding: the
+/// sample site [`BoundSite::PcurveEdgeGap`](scx_num::cert::BoundSite::PcurveEdgeGap)
+/// ([`pcurve_gap_under`], row PF3758), shared with the Blend's insert (row PF3744).
+///
+/// - Prove arm: [`standing_off`], its certified gap, recorded [`certified`].
+/// - Sampled arm, under [`Proofs::Sample`] only: the pin's trim with "Certify geometry" off
+///   (`solidcore::topology::edgeuse::p3::sampled_trim_raise_distance`): a use whose largest
+///   distance seen at the pin's samples, twice over, is within its reach (the zone or the
+///   edge's, the wider) records that twice, at least the fine width of an exact use (a
+///   thousandth of the zone), with the stamp's basis, `Deferred { PcurveEdgeGap }`. Any
+///   other use is searched as under Prove, so a [`PcurveWriteError::PastReach`] refusal is
+///   always proved. The imprint writer reaches it with its caller's proofs
+///   ([`Draft::fitted_loops`] and its kin); the exact writers ([`Draft::exact_loops`] and its
+///   kin) have no proofs and prove.
+///
+/// [`Proofs::Defer`] and [`Proofs::Prove`] run the Prove arm, as before.
+///
+/// # Errors
+///
+/// As [`standing_off`], where the Prove arm runs.
+fn standing_off_under(
+    proofs: Proofs,
+    (edge, surface, pc, curve, interval): (EdgeId, &Surface, &Curve2, &Curve, Extent1d),
+    zone: f64,
+    re: f64,
+) -> Result<Option<Arc<Recorded>>, PcurveWriteError> {
+    let reach = Length::from_mm(zone.max(re));
+    let est = pcurve_gap_under(
+        proofs,
+        (surface, pc, curve, &interval),
+        reach,
+        || {
+            Ok::<_, core::convert::Infallible>(standing_off(
+                edge, surface, pc, curve, interval, zone, re,
+            ))
+        },
+        // at least the fine width of an exact use, a thousandth of the zone, as the Blend's
+        // insert states it (`Insert::gap_between`): a use seen on its curve at every sample
+        // still records a width
+        |twice| Ok(twice.max(Length::from_mm(zone / 1024.0))),
+    );
+    let Ok(est) = est;
+    let (gap, stamp) = est.into_parts();
+    let gap = gap?;
+    Ok(match stamp.into_basis() {
+        Some(basis) => Accuracy::new(gap).map(|acc| Arc::new(Recorded { acc, basis })),
+        None => certified(gap),
+    })
+}
+
 /// The points a use's gap search evaluates at most.
 fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
     /// Points evaluated at most, besides `PER_KNOT`. Over the corpora the median search takes
@@ -2208,9 +2261,12 @@ fn given_bound(
     }
     match standing_of(&g.pcurve, curve, surface, interval) {
         Standing::Exact => between_bound(g.edge, surface, &g.pcurve, curve, interval, zone, tube),
-        Standing::Near => {
-            standing_off(g.edge, surface, &g.pcurve, curve, interval, zone, tube).map(certified)
-        }
+        Standing::Near => standing_off_under(
+            proofs,
+            (g.edge, surface, &g.pcurve, curve, interval),
+            zone,
+            tube,
+        ),
     }
 }
 
