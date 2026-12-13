@@ -104945,6 +104945,84 @@ extruded, a two-distance chamfer: still Behind),
 retries: none. slow-downs: none (a Behind candidate adds two edge readings, two side-edge
 inversions and two side readings, once per joint at plan time). sampled: none. pin-shape:
 none. solidcore bugs: none (the pin's Join here is within its own looser tolerance).
+## PF3747 as built (12-13, fillet-net-1): the turn mitre's nets sampled under Sample
+
+Two decision sites, both Sample-only. Prove and Defer are unchanged.
+
+- **`TurnNet` (Owed 201, `geom::Ctx::closing_net`).** This is the net of a run at a turn mitre
+  whose solve reads the net as a surface (`NetPlan::turned`, `NetBy::Turn`, row PF2539).
+  - Prove arm: the certified net (`Blend::to_nurbs_across`), as before, under Prove and Defer.
+  - Sample arm: the pin's sampled fit (`Blend::to_nurbs_deferred`, `geom::sampled::turn_net`),
+    recorded `Basis::Decided { TurnNet }`. An exact (revolved or walled) net is the same under
+    both arms and keeps its own basis.
+  - Shared-net groups take `NetBy::Turn` runs as they took them before, as `NetBy::Fit` runs.
+    The group's context keeps its first member's `net`, so a turned first member's net is still
+    certified under Defer.
+- **`MitreTrace` (Owed 205, `turn::traced_mitre`).** This is the intersector's branch of the two
+  nets where its certificate is wider than `res.approx()`.
+  - Prove and Defer: refused as before, so the march (RD48) is tried.
+  - Sample: taken on the pin's sampled check, each pcurve within the tolerance at every station
+    (`geom::sampled_gap`, the check `traced_rounds` uses for `RibTangentEnd`).
+    `turn::sampled::mitre_trace` records `Basis::Decided { MitreTrace }` on the rib.
+  - Proofs reach this check by plumbing `corner::mitre` -> `net_mitre` / `net_side_turn` ->
+    `Nets::proofs`.
+  - Without this site, the sampled nets turned solidcraft#20980's crease-r2#8 from built to
+    refused (`blend_mitre`, `Uncertified`; PF2539's history).
+
+Not changed:
+- **Roll-on pieces** (`chain_faces`, `proofs: Proofs::Prove`). An experiment that sent them
+  through the caller's proofs under Sample moved no named case. They need a fork of their own,
+  since switching them to the caller's proofs would also defer them under Defer. Left pending.
+- **`NetPlan::PROVED`.** `crease_ring` (pt-4544, 85% of its cost) refuses a face whose `sampled`
+  is set (`RollWhy::NotExact`), so its net stays certified (coordinator, 12-13). Accepting a
+  sampled face would need three things:
+  - its `round_sheet` and crease trace (`notch`, "one certified arc from rail 0 to the shared
+    edge") taken on the sampled net under Sample;
+  - the closing check ("the net closes on itself within its bound") read against the sampled
+    net's allowance;
+  - the face's basis carried onto the written sheet as a mark, never a refusal.
+  `walks_past` (`past_ends.rs`) is hot in no profile.
+
+Census on base e1e6beb6eb vs this branch, all three fillet corpora (2264 calls), release,
+instructions:u op-only:
+- Prove and Defer count files are identical, with totals 7510.6G / 7510.1G and 4725.9G /
+  4727.2G.
+- The Sample count files are identical too: 0 built->refused, 0 clean->unclean. The Sample
+  total is 4718.5G -> 4545.0G (-173.5G, -3.7%).
+
+Named cases, Sample, with the pin with certify off on the same case and profile:
+
+| Case | Before | After | Pin, certify off | Pin, certify on |
+|---|---|---|---|---|
+| pt-93fc | 62.10G | 15.48G | 0.318G | 1.81G |
+| pt-9c40 | 23.72G | 6.74G | 1.80G | |
+| pt-3b55 | 23.72G | 6.74G | 1.80G | |
+| pt-0627 | 11.93G | 5.23G | 1.76G | |
+| pt-bac8 | 11.93G | 5.23G | 1.77G | |
+| pt-4544 (unchanged, `crease_ring`) | 22.02G | 22.02G | 2.61G | |
+| pt-0157 | 63.68G | 37.03G | 19.58G | |
+| pt-62d2 | 62.64G | 37.21G | 20.92G | |
+| 20980 crease-r2#8 | 23.19G | 6.26G | 3.50G | |
+| 16936 groove-after-hip | 14.08G | 6.67G | | |
+| 16936 hip-after-groove | 5.04G | 2.14G | | |
+| 18653 | 2.03G | 0.34G | | |
+
+One case is worse: pt-6a74 75.62G -> 77.66G (+2.7%) under Sample (the pin is 0.31G; the case is
+already far over).
+
+Fold rows: PF616, PF1016, PF1193, SD46 (pt-b527, pt-6f3a7), SD236 (pt-11f8, pt-3b8a) and SD279
+(groove block) moved by less than 1%. These sites are not their cost, so all stay open.
+
+Tests:
+- `t_fillets::a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only` (`TurnNet` twin,
+  pt-9c40): Prove and Defer mark nothing, Sample marks it, and the volumes agree within 1e-6.
+- `t_fillets::a_net_mitre_s_uncertified_branch_is_a_sampled_decision_under_sample_only`
+  (`MitreTrace` twin, 20980 crease-r2#8): built under all three modes, marked only under Sample.
+- `geom::tests::a_turn_mitre_s_nets_are_proved_under_defer` now covers Sample.
+- No test removed.
+
+retries: none. sampled: TurnNet prove+sample; MitreTrace prove(refuse)+sample. slow-downs:
+pt-6a74 +2.7% Sample. pin-shape: none. solidcore bugs: none.
 
 ## PF3722 (sweep-corner-vol-1): PF3469 mitre at arc corners
 

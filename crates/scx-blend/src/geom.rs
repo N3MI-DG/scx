@@ -83,7 +83,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
-use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Proofs, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -123,6 +123,7 @@ const CHECKS: usize = 9;
 const PAD: f64 = 0.25;
 
 mod groups;
+mod sampled;
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
@@ -1311,10 +1312,13 @@ pub(crate) struct NetPlan<'a> {
     pub(crate) mitred: &'a [EdgeId],
     /// The runs at a turn mitre whose solve reads their nets as surfaces (`corner::mitre`:
     /// the nets' general intersection and its certificate, the rails' feet on a shared
-    /// support against the zone): their nets are proved under any proofs (row PF2539), as
-    /// that solve decides on the net itself, and a sampled net (within the allowance but
-    /// not as near as a certified one) has turned its decisions (`blend_mitre`,
-    /// `blend_corner_solve`, a marched rib in place of the intersector's).
+    /// support against the zone): their nets are proved under [`Proofs::Prove`] and
+    /// [`Proofs::Defer`] (row PF2539), as that solve decides on the net itself, and a sampled
+    /// net (within the allowance but not as near as a certified one) has turned its
+    /// decisions (`blend_mitre`, `blend_corner_solve`, a marched rib in place of the
+    /// intersector's). Under [`Proofs::Sample`] they are the pin's sampled fit, the solve
+    /// deciding on them as the pin's does ([`NetBy::Turn`], the
+    /// [`DecisionSite::TurnNet`](scx_num::cert::DecisionSite::TurnNet) fork, row PF3747).
     pub(crate) turned: &'a [EdgeId],
     /// The caller's proofs, for every other run.
     pub(crate) proofs: Proofs,
@@ -1334,7 +1338,7 @@ impl NetPlan<'_> {
         if self.mitred.contains(&edge) {
             (NetBy::MitreSampled, self.proofs)
         } else if self.turned.contains(&edge) {
-            (NetBy::Fit, Proofs::Prove)
+            (NetBy::Turn, self.proofs)
         } else {
             (NetBy::Fit, self.proofs)
         }
@@ -2826,6 +2830,85 @@ enum NetBy {
     /// The pin's sampled fit: the run ends at a mitre of two net rounds, whose rib is
     /// sampled already (`turn::round_mitre`, row `BL61b`, `Owed::MitreNet`).
     MitreSampled,
+    /// The run is at any other turn mitre, whose solve reads its net as a surface
+    /// (`corner::mitre`, rows PF2539, PF3747): the certified net, or under
+    /// [`Proofs::Sample`] the pin's sampled fit, through the
+    /// [`DecisionSite::TurnNet`](scx_num::cert::DecisionSite::TurnNet) fork
+    /// ([`Ctx::closing_net`]).
+    Turn,
+}
+
+/// What a run's net is built from: its blend over `along`, the rail joints its trace crossed
+/// and its exact stations, to `tol` by `fit` ([`Ctx::closing_net`]).
+#[derive(Debug, Clone, Copy)]
+struct NetAsk<'a> {
+    blend: &'a Blend,
+    along: Extent1d,
+    joints: &'a [scx_surface::blend::NetJoint],
+    stations: &'a [f64],
+    tol: f64,
+    fit: NetFit,
+}
+
+impl NetAsk<'_> {
+    /// The certified net ([`Blend::to_nurbs_across`]).
+    fn certified(&self, budget: &mut Budget, stop: &Stop) -> Result<BlendNet, NetError> {
+        self.blend.to_nurbs_across(
+            self.along,
+            self.joints,
+            self.stations,
+            self.tol,
+            self.fit,
+            budget,
+            stop,
+        )
+    }
+}
+
+/// A net's refusal from either arm of the [`DecisionSite::TurnNet`] fork, with the site whose
+/// sampled arm refused it (R3: so no catch takes it for an ordinary refusal).
+#[derive(Debug)]
+struct NetRefusal {
+    cause: NetError,
+    sampled: Option<scx_num::cert::Site>,
+}
+
+impl NetRefusal {
+    /// The net's own refusal, whichever arm gave it.
+    fn cause(self) -> NetError {
+        self.cause
+    }
+}
+
+impl From<NetError> for NetRefusal {
+    fn from(cause: NetError) -> Self {
+        Self {
+            cause,
+            sampled: None,
+        }
+    }
+}
+
+impl scx_num::cert::MarkSampled for NetRefusal {
+    fn sampled(site: scx_num::cert::Site, inner: Self) -> Self {
+        Self {
+            cause: inner.cause,
+            sampled: Some(site),
+        }
+    }
+
+    fn unmark(self) -> Result<(scx_num::cert::Site, Self), Self> {
+        match self.sampled {
+            Some(site) => Ok((
+                site,
+                Self {
+                    cause: self.cause,
+                    sampled: None,
+                },
+            )),
+            None => Err(self),
+        }
+    }
 }
 
 /// A ready run's face built ([`build_face`]), with its turned-back ends.
@@ -6166,21 +6249,45 @@ impl Ctx<'_> {
         });
         let open = open.ok_or(NetError::Refused)?;
         let owed = self.sampled_net();
-        let build = match owed {
-            Some(_) => Blend::to_nurbs_sampled,
-            None if self.proofs.defers() => Blend::to_nurbs_deferred,
-            None => Blend::to_nurbs_across,
+        let (joints, stations) = (self.run.joints(), self.run.stations());
+        let (tol, fit) = (self.tol, self.fit);
+        let mut decided = None;
+        let net = match owed {
+            Some(_) => self
+                .blend
+                .to_nurbs_sampled(open, joints, stations, tol, fit, budget, stop)?,
+            // a turn mitre's solve decides on this net (rows PF2539, PF3747): certified, or
+            // under Proofs::Sample the pin's sampled fit, the decisions then the pin's
+            None if self.net == NetBy::Turn => {
+                let ask = NetAsk {
+                    blend: self.blend,
+                    along: open,
+                    joints,
+                    stations,
+                    tol,
+                    fit,
+                };
+                self.proofs
+                    .fork_decision(
+                        DecisionSite::TurnNet,
+                        &mut (&mut *budget, stop),
+                        ask,
+                        |run, ask| ask.certified(run.0, run.1).map_err(NetRefusal::from),
+                        |run, lic, ask| sampled::turn_net(lic, &ask, run.0, run.1),
+                    )
+                    // a refused net refuses the chain (`GeomError::Net`) as the certified
+                    // net's would: nothing is built to carry the mark, and no caller reads a
+                    // net's refusal as a route to another build
+                    .map_err(NetRefusal::cause)?
+                    .settle_with(|mark| decided = Some(mark.site().basis()))
+            }
+            None if self.proofs.defers() => self
+                .blend
+                .to_nurbs_deferred(open, joints, stations, tol, fit, budget, stop)?,
+            None => self
+                .blend
+                .to_nurbs_across(open, joints, stations, tol, fit, budget, stop)?,
         };
-        let net = build(
-            self.blend,
-            open,
-            self.run.joints(),
-            self.run.stations(),
-            self.tol,
-            self.fit,
-            budget,
-            stop,
-        )?;
         let net = if closes.is_empty() {
             net
         } else {
@@ -6188,7 +6295,9 @@ impl Ctx<'_> {
         };
         let basis = match owed {
             Some(owed) => Some(Basis::Sampled { owed }),
-            None => net.deferred().map(|(_, basis)| basis),
+            // the sampled arm's net decided the mitre, unless it is the exact net (a revolved
+            // or walled round), which both arms build alike (`Blend::to_nurbs_deferred`)
+            None => net.deferred().map(|(_, basis)| decided.unwrap_or(basis)),
         };
         Ok((net, basis))
     }
@@ -8498,10 +8607,11 @@ mod tests {
         assert!((d - core::f64::consts::SQRT_2).abs() < 1e-12, "{d}");
     }
 
-    /// Row PF2539: under [`Proofs::Defer`] a run whose net a turn mitre's solve reads is
-    /// proved and fitted to the allowance; a run at a mitre of two net rounds keeps the pin's
-    /// sampled fit under the caller's proofs; any other run takes the caller's proofs. Under
-    /// Prove nothing is deferred.
+    /// Rows PF2539, PF3747: a run whose net a turn mitre's solve reads goes through the
+    /// `TurnNet` fork under the caller's proofs (proved under Prove and Defer, the pin's
+    /// sampled fit under Sample: [`Ctx::closing_net`]); a run at a mitre of two net rounds
+    /// keeps the pin's sampled fit under the caller's proofs; any other run takes the caller's
+    /// proofs.
     #[test]
     fn a_turn_mitre_s_nets_are_proved_under_defer() {
         use super::{NetBy, NetPlan};
@@ -8512,14 +8622,14 @@ mod tests {
             EdgeId::from_raw(2),
             EdgeId::from_raw(3),
         );
-        for proofs in [Proofs::Prove, Proofs::Defer] {
+        for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
             let nets = NetPlan {
                 mitred: &[round],
                 turned: &[turn],
                 proofs,
             };
             assert_eq!(nets.of(round), (NetBy::MitreSampled, proofs));
-            assert_eq!(nets.of(turn), (NetBy::Fit, Proofs::Prove));
+            assert_eq!(nets.of(turn), (NetBy::Turn, proofs));
             assert_eq!(nets.of(other), (NetBy::Fit, proofs));
         }
         assert_eq!(NetPlan::PROVED.of(other), (NetBy::Fit, Proofs::Prove));

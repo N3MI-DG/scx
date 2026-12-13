@@ -173,7 +173,7 @@ struct Member {
 /// lone face's does.
 fn eligible(it: &Item<'_>) -> bool {
     let r = &it.ready;
-    it.net == NetBy::Fit
+    matches!(it.net, NetBy::Fit | NetBy::Turn)
         && matches!(it.run.blend().section(), Section::Chord | Section::Circle)
         && r.exact.is_none()
         && it.run.closed().is_none()
@@ -344,7 +344,7 @@ fn plane_of(it: &Item<'_>) -> Option<Plane> {
         return None;
     };
     let r = &it.ready;
-    let ok = it.net == NetBy::Fit
+    let ok = matches!(it.net, NetBy::Fit | NetBy::Turn)
         && it.run.closed().is_none_or(|c| c.pole.is_none())
         && it.run.closes().iter().all(Option::is_none)
         && r.caps.iter().all(Option::is_none)
@@ -658,7 +658,7 @@ fn group(
         blend: jr.run.blend(),
         tol,
         fit,
-        net: NetBy::Fit,
+        net: m0.net,
         proofs: m0.proofs,
         res,
         stop,

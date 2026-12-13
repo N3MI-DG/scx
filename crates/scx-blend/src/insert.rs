@@ -7971,8 +7971,17 @@ fn once_routed(
                 budget.charge(1)?;
                 // a nets' mitre the march found after the intersector declined (RD48)
                 retried.extend(
-                    corner::mitre(body, &mut all, *v, reach, res, budget, cx.stop)
-                        .map_err(solve)?,
+                    corner::mitre(
+                        body,
+                        &mut all,
+                        *v,
+                        reach,
+                        res,
+                        budget,
+                        cx.stop,
+                        cx.settings.proofs,
+                    )
+                    .map_err(solve)?,
                 );
             }
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)) => {
