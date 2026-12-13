@@ -137,6 +137,12 @@ mod tips;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deleted {}
 
+impl scx_brep::op::NoSkips for Deleted {
+    fn never<T>(self) -> T {
+        match self {}
+    }
+}
+
 /// Why a gap does not close.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, Tangency, outward_plane, tangent_all_along};
 use scx_boolean::{BooleanError, BooleanOp};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{
     Brep, Changes, EdgeId, Entity, EntityChanges, Face, FaceId, FaceSide, Origin, Origins,
 };
@@ -534,24 +534,27 @@ pub(crate) fn without<K>(
             Err(OffsetError::Stopped) => return Err(OffsetError::Stopped),
             Err(_) => return Ok(None),
         };
-        let changes = part.changes.then(lifted.changes, &lifted.body, |o| o);
-        let work = part.report.work.saturating_add(lifted.report.work);
-        Done::new(lifted.body, changes, Report::empty(work))
+        part.then(lifted.kind())
     };
     renamed(&mut rest.changes, &owned);
-    let mut work = rest.report.work.saturating_add(part.report.work);
     let moved = act(&rest.body, cx)?;
-    work = work.saturating_add(moved.report.work);
     let Some(whole) = settled(solid_boolean(&moved.body, &part.body, BooleanOp::Union, cx))? else {
         return Ok(None);
     };
-    work = work.saturating_add(whole.report.work);
     let changes = rest.changes.then(moved.changes, &moved.body, |o| o).then(
         put_back(whole.changes, &part.changes, body),
         &whole.body,
         |o| o,
     );
-    Ok(Some(Done::new(whole.body, changes, Report::empty(work))))
+    // Every step's report stands in the result's (row `PF3482`): the cut, the part (lifted),
+    // the move and the union.
+    let report = rest
+        .report
+        .kind()
+        .then(part.report.kind())
+        .then(moved.report)
+        .then(whole.report.kind());
+    Ok(Some(Done::new(whole.body, changes, report)))
 }
 
 /// A block on the plane over all of `standing`, with room around and above it.
@@ -658,5 +661,69 @@ fn owned(o: Origin) -> Vec<Origin> {
     match o {
         Origin::Operand(..) => Vec::new(),
         o => vec![o],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_brep::op::{PlainCx, Removal, Report, Warning, WarningKind};
+    use scx_brep::{Document, Entity};
+
+    use super::*;
+    use crate::join::Offset;
+
+    /// A box of `size` at `corner`.
+    fn block(corner: [f64; 3], size: [f64; 3], cx: &mut Cx<'_>) -> Brep {
+        let [x, y, z] = corner;
+        let f = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        scx_make::block(&f, size.map(Length::from_mm), cx)
+            .unwrap()
+            .body
+    }
+
+    /// Row PF3482: what the move of the rest says reaches the result of the feature taken
+    /// off and put back. A boss standing on a plate is taken off, the rest "moved" by a
+    /// step that names a feature it removed, and put back: the warning stands.
+    #[test]
+    fn the_moves_warning_survives_the_feature_put_back() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let plate = block([0.0, 0.0, 0.0], [10.0, 10.0, 2.0], cx);
+        let boss = block([4.0, 4.0, 2.0], [2.0, 2.0, 2.0], cx);
+        let body = solid_boolean(&plate, &boss, BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+        let faces: BTreeSet<FaceId> = body
+            .faces()
+            .filter(|f| {
+                f.bounding_box()
+                    .is_some_and(|b| b.min().z > 1.0 && b.max().z > 2.5)
+            })
+            .map(Face::id)
+            .collect();
+        assert_eq!(faces.len(), 5);
+        let standing = Standing {
+            origin: Point3::new(0.0, 0.0, 2.0),
+            up: Vec3::Z,
+            faces,
+        };
+        let named = Warning {
+            entity: Entity::Face(FaceId::from_raw(1)),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Collapsed,
+            },
+        };
+        let done = without(&body, &standing, Length::ZERO, cx, |b, cx| {
+            let (body, changes) = b.edit().finish(cx.doc).unwrap();
+            let mut report = Report::<Offset>::empty(0);
+            report.warnings.push(named);
+            Ok(Done::new(body, changes, report))
+        })
+        .unwrap()
+        .unwrap();
+        assert!(done.report.warnings.contains(&named), "{:?}", done.report);
     }
 }

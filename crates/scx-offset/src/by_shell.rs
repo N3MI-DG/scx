@@ -290,7 +290,7 @@ pub(crate) fn offset_faces_by_shell(
     let every =
         |b: &Brep, d: Length| -> Vec<(FaceId, Length)> { b.faces().map(|f| (f.id(), d)).collect() };
     let grown = shell_offset(&solid, &every(&solid, d), d, join, cx)?;
-    let mut work = grown.report.work;
+    let mut report: Report<Offset> = grown.report.kind();
     let mut changes = cut.then(grown.changes, &grown.body, |o| o);
     let mut made = grown.body;
     let minus = Length::from_mm(-d.mm());
@@ -300,10 +300,10 @@ pub(crate) fn offset_faces_by_shell(
             Err(e) if vanishes(&e) => continue,
             other => other?,
         };
-        work = work.saturating_add(shrunk.report.work);
+        report = report.then(shrunk.report.kind());
         let done = solid_boolean(&made, &shrunk.body, BooleanOp::Subtract, cx)
             .map_err(OffsetError::Boolean)?;
-        work = work.saturating_add(done.report.work);
+        report = report.then(done.report.kind());
         let own = operands_as(done.changes, |x| offset_origins(&shrunk.changes, x));
         changes = changes.then(own, &done.body, |o| o);
         made = done.body;
@@ -311,5 +311,5 @@ pub(crate) fn offset_faces_by_shell(
             return Err(OffsetError::NoSolid);
         }
     }
-    Ok(Done::new(made, changes, Report::empty(work)))
+    Ok(Done::new(made, changes, report))
 }

@@ -57,7 +57,7 @@ use std::collections::BTreeMap;
 
 use scx_blend::{BlendAsk, BlendOptions, Breaker, InsertError, Size, TurnChoice};
 use scx_bodyq::{BodyqError, ConvexAlong, TubeRegularity, convex_along, tube_regularity};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, FaceId, FaceSide};
 use scx_num::fmath::tan;
 use scx_num::units::Length;
@@ -156,9 +156,7 @@ pub(crate) fn round(
         })?;
     let done = blended.done;
     gate(&done.body, cx)?;
-    let work = ext.report.work.saturating_add(done.report.work);
-    let changes = ext.changes.then(done.changes, &done.body, |o| o);
-    Ok(Done::new(done.body, changes, Report::empty(work)))
+    Ok(ext.then(done.kind()))
 }
 
 /// The first asked cone face, in ask order, that reaches its apex where the offsets part

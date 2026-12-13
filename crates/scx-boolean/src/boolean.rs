@@ -37,6 +37,12 @@ pub enum BooleanOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoItems {}
 
+impl scx_brep::op::NoSkips for NoItems {
+    fn never<T>(self) -> T {
+        match self {}
+    }
+}
+
 /// The Boolean `op` of `a` and `b`, built in `a.edit()`: `a` is operand 0 and `b` operand 1
 /// in the result's lineage (72 §5.4).
 ///

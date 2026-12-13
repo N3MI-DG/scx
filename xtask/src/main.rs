@@ -1000,6 +1000,36 @@ fn derivation_against_pin(root: &Path, head: &str) -> Vec<String> {
     out
 }
 
+/// Row PF3482: an offset made of steps composes their reports (`Report::then`, `Done::then`),
+/// so what a step says (a feature removed under the resolution) reaches the caller. No file of
+/// scx-offset's sources reads a step's work alone (`.report.work`), the shape of a report
+/// rebuilt from the work with the step's warnings dropped.
+fn composed_reports(root: &Path) -> Result<String, String> {
+    let mut files = Vec::new();
+    rust_files(&root.join("crates/scx-offset/src"), &mut files)?;
+    let mut bad = String::new();
+    for f in &files {
+        let shown = f.strip_prefix(root).unwrap_or(f).display().to_string();
+        for (i, line) in read(f)?.lines().enumerate() {
+            if line.contains(".report.work") {
+                let _ = writeln!(
+                    bad,
+                    "{shown}:{}: a step's work read alone: compose its report (Report::then)",
+                    i + 1
+                );
+            }
+        }
+    }
+    if bad.is_empty() {
+        Ok(format!(
+            "composed reports: {} scx-offset files",
+            files.len()
+        ))
+    } else {
+        Err(bad)
+    }
+}
+
 fn headers(root: &Path) -> Result<String, String> {
     let mut files = Vec::new();
     for dir in ["crates", "xtask"] {
@@ -1358,6 +1388,7 @@ fn lint(root: &Path) -> Result<String, String> {
     println!("{}", layers(root)?);
     println!("{}", own_workspace_lints(root)?);
     println!("{}", headers(root)?);
+    println!("{}", composed_reports(root)?);
     println!("{}", display_lint::check(root)?);
     println!("{}", value_lint::check(root)?);
     println!("{}", ledger::check(root)?);

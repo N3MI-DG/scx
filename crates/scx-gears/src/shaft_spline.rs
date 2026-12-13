@@ -19,7 +19,7 @@
 
 use scx_bodyq::End;
 use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done, NoSkips, Report};
 use scx_brep::{Brep, Changes};
 use scx_check::Contacts;
 use scx_make::{MakeError, Span, Turn, extrude, revolve};
@@ -242,7 +242,8 @@ fn tool(
 struct Steps {
     body: Brep,
     changes: Option<Changes>,
-    work: u64,
+    /// Every step's report, composed (row `PF3482`: what a step says reaches the result).
+    report: Report<NoItems>,
 }
 
 impl Steps {
@@ -250,12 +251,12 @@ impl Steps {
         Self {
             body: body.clone(),
             changes: None,
-            work: 0,
+            report: Report::empty(0),
         }
     }
 
-    fn push<C>(&mut self, done: Done<C>) {
-        self.work += done.report.work;
+    fn push<C: NoSkips>(&mut self, done: Done<C>) {
+        self.report.extend(done.report.kind());
         self.changes = Some(match self.changes.take() {
             None => done.changes,
             Some(c) => c.then(done.changes, &done.body, |o| o),
@@ -284,7 +285,7 @@ impl Steps {
     /// The contract on the whole edit of `base`.
     fn exit(self, base: &Brep, cx: &mut Cx<'_>) -> Result<Featured<NoItems>, Error> {
         let changes = self.changes.unwrap_or_else(|| Changes::made(&self.body));
-        let done = Done::new(self.body, changes, Report::empty(self.work));
+        let done = Done::new(self.body, changes, self.report);
         exit_since(Feature::ShaftSpline, base, done, cx, Contacts::Refused)
     }
 }
@@ -678,17 +679,13 @@ fn grow_stretch(
     // What lies past the stretch, joined on again.
     let rest = boolean(&input, &t, BooleanOp::Subtract, cx)
         .map_err(|e| fail(Stage::Boolean, SplineCause::Boolean(e)))?;
-    let work = part.work + rest.report.work;
     let joined = boolean(&rest.body, &part.body, BooleanOp::Union, cx)
         .map_err(|e| fail(Stage::Boolean, SplineCause::Boolean(e)))?;
     // The step, as one edit of the input: what is past, then joined; the stretch's own
     // history is that of the tool's operand.
     let changes = rest.changes.then(joined.changes, &joined.body, |o| o);
-    steps.push(Done::<NoItems>::new(
-        joined.body,
-        changes,
-        Report::empty(work + joined.report.work),
-    ));
+    let report = part.report.then(rest.report).then(joined.report);
+    steps.push(Done::<NoItems>::new(joined.body, changes, report));
     Ok(())
 }
 

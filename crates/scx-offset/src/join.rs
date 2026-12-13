@@ -94,6 +94,12 @@ pub enum Join {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Offset {}
 
+impl scx_brep::op::NoSkips for Offset {
+    fn never<T>(self) -> T {
+        match self {}
+    }
+}
+
 /// `body` with each face of `asks` offset by its distance away from the material (positive
 /// grows a solid there), joined by `join` (module docs).
 ///
@@ -275,11 +281,7 @@ fn offset_faces_as(
         Ok(Some(c)) if c.rest.is_empty() => gate(&c.body, cx)
             .map(|()| Gated::passed(Done::new(c.body, c.changes, Report::empty(c.work)))),
         Ok(Some(c)) => joined(&c.body, &c.rest, offsetting, join, cx).map(|g| {
-            g.after(|done| {
-                let work = c.work.saturating_add(done.report.work);
-                let changes = c.changes.then(done.changes, &done.body, |o| o);
-                Done::new(done.body, changes, Report::empty(work))
-            })
+            g.after(|done| Done::new(c.body, c.changes, Report::empty(c.work)).then(done))
         }),
     };
     match made {
@@ -329,13 +331,7 @@ fn joined(
             .copied()
             .filter(|&(f, _)| cut.body.face(f).is_some())
             .collect();
-        return Ok(
-            joined(&cut.body, &rest, offsetting, join, cx)?.after(|done| {
-                let work = cut.report.work.saturating_add(done.report.work);
-                let changes = cut.changes.then(done.changes, &done.body, |o| o);
-                Done::new(done.body, changes, Report::empty(work))
-            }),
-        );
+        return Ok(joined(&cut.body, &rest, offsetting, join, cx)?.after(|done| cut.then(done)));
     }
     // A lens whose offset is empty is deleted, its neighbours meeting across it, and the
     // rest offset; the offset must keep inside the lens's moved plane (the pin's
@@ -350,11 +346,7 @@ fn joined(
             .collect();
         let made = joined(&lens.cut.body, &rest, offsetting, join, cx)?;
         lens.inside(body, &made.done.body, cx)?;
-        return Ok(made.after(|done| {
-            let work = lens.cut.report.work.saturating_add(done.report.work);
-            let changes = lens.cut.changes.then(done.changes, &done.body, |o| o);
-            Done::new(done.body, changes, Report::empty(work))
-        }));
+        return Ok(made.after(|done| lens.cut.kind().then(done)));
     }
     match join {
         // A feature standing on a moved plane over a round on it comes off, the plane moves
@@ -489,18 +481,9 @@ fn extend_resolved_gated(
                 .copied()
                 .filter(|&(f, _)| pre.body.face(f).is_some())
                 .collect();
-            Ok(banded(&pre.body, &rest, offsetting, cx)?.after(|done| {
-                let work = pre.report.work.saturating_add(done.report.work);
-                let changes = pre.changes.then(done.changes, &done.body, |o| o);
-                // The landing's warnings (a step under the resolution joined across,
-                // `crate::passes`) stand with the rest of the move's.
-                let mut report = Report::empty(work);
-                report.warnings = pre.report.warnings;
-                report.warnings.extend(done.report.warnings);
-                report.warnings.sort();
-                report.warnings.dedup();
-                Done::new(done.body, changes, report)
-            }))
+            // The landing's warnings (a step under the resolution joined across,
+            // `crate::passes`) stand with the rest of the move's.
+            Ok(banded(&pre.body, &rest, offsetting, cx)?.after(|done| pre.then(done)))
         }
         None => banded(body, asks, offsetting, cx),
     }
@@ -521,11 +504,7 @@ fn banded(
     let Some(cut) = crate::closes::without_band(body, asks, cx)? else {
         return gated(body, asks, offsetting, cx);
     };
-    Ok(gated(&cut.body, asks, offsetting, cx)?.after(|done| {
-        let work = cut.report.work.saturating_add(done.report.work);
-        let changes = cut.changes.then(done.changes, &done.body, |o| o);
-        Done::new(done.body, changes, Report::empty(work))
-    }))
+    Ok(gated(&cut.body, asks, offsetting, cx)?.after(|done| cut.then(done)))
 }
 
 /// [`extend_resolved`]'s join on `body` as it stands: extended, gated, and resolved by winding
@@ -589,18 +568,12 @@ fn extended(
         match scx_local::resolve_crossing_loops(&done.body, &planes, &moved, cx)
             .map_err(|e| replaced(body, asks, e, budget))?
         {
-            Some(r) => {
-                let changes = done.changes.then(r.changes, &r.body, |o| o);
-                let work = done.report.work.saturating_add(r.report.work);
-                Done::new(r.body, changes, Report::empty(work))
-            }
-            None => Done::new(done.body, done.changes, Report::empty(done.report.work)),
+            Some(r) => done.then(r.kind()),
+            None => done,
         };
-    Ok(Done::new(
-        done.body,
-        done.changes,
-        Report::empty(done.report.work.saturating_add(budget.used())),
-    ))
+    let mut done: Done<Offset> = done.kind();
+    done.report = done.report.plus_work(budget.used());
+    Ok(done)
 }
 
 /// The replacement with every asked face on its offset's surface, NURBS faces on nets grown
