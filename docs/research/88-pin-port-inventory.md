@@ -107280,3 +107280,48 @@ Retries: none. Slow-downs: none measured as added: composing sorts and merges th
   (merge-reach-1's release probe of ba1011fe0d): 2e-5 12.8e6 (refused), 8.5e-6 to 1e-5 about 183.6e6.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none. slow-downs: +0.13e6 (+3.4%) on the repro
   where an edge is shortened (piece boxes); none measured where nothing is shortened (w 2e-5, 0).
+
+## PF3793 fix round as built (12-13, merge-reach-4): a closed form's crossing carries its solve's error
+
+- **Bar.** For a closed-form edge (`points::shortened_in`, not iterative) the numeric zero is now the sum of the
+  two largest member errors (`points::closed_form_errors`, each member was solved against one crossed face or
+  edge, so two stand apart by at most the two largest), floored at twice the coordinate rounding. A face
+  crossing's error is its solved point's rounding off the surface over the sine of the edge's angle to it:
+  `guard::coords_rounding(far + terms, origins) / sine`, where `scx_surface::closed_crossing` reads the sine
+  (|grad . d| / (|grad| |d|) at the member's parameter) and `terms` (new `Target::equation_terms`, the size of the
+  implicit equation's terms over |grad|: plane 0, cylinder rad2 + r^2, cone rad2 + (|r| + |kz|)^2, sphere
+  rad2 + z^2 + r^2, torus s^2 + 4R^2 rad2 with s = rad2 + z^2 + |R^2 - r^2|, and the hyperboloid and oblique
+  analogues). A member on an edge of the other side whose curve is closed form adds that two-curve crossing's
+  error, `coords_rounding(far, origins) / sine` of the curves' angle. A face or edge the edge runs along (sine
+  times the edge's size within the contacts' reach, the stretch the solver reads as an overlap) adds nothing: an
+  edge lying in a plane would otherwise read a sine of the rounding's and hide every strip it bounds. Derived
+  from the solver's arithmetic, no new constant: the 16-ulp `COORD_ROUNDINGS` is kept.
+- **Truth.** `scx-surface` `intersect::closed_crossings_stand_within_their_stated_error`: random lines and
+  conics against planes, cylinders, cones, spheres and tori (40 seeds), each crossing against testkit T2's
+  double-double root: 1935 crossings, the worst at 0.080 of its stated error (12x room).
+- **Strips.** `merge_reach` unchanged and passing: L20 w1e-11, L100 w1e-10, L1000 w1e-10 and w1e-9 still warn
+  (bars 5.9e-13, 3.0e-12, 3.0e-11); w = 0 silent at every size.
+- **Census** (merges past the accuracies and rounding that main keeps silent and that now warn, by spread
+  decade; one logger on the rebased tree, so the merge-reach-3 counts are re-read with it). scx-boolean,
+  scx-make and scx-blend: merge-reach-3 250 (1e-14 11, 1e-13 135, 1e-12 91, 1e-11 7, 1e-10 6) -> 59 (1e-13 16,
+  1e-12 30, 1e-11 7, 1e-10 6). Difftest progress: 68 (1e-13 26, 1e-12 41, 1e-11 1) -> 7 (1e-13 1, 1e-12 5,
+  1e-11 1). Of the 59, 8 are `merge_reach`'s own strips. The other 51 are merges this bound cannot separate
+  from a real strip, mostly edges running nearly along a seam or rim the solve reads as an overlap (no error
+  added): `revolve_sheet_tp` cone-wall rim cuts 16 + 6, `run_along` tilted cut 7, `seam_hair` 3 + 4,
+  `short_edge_mitre` 5 + 2, `ops_cases` near-meeting bore 4, `seam_vertex_ball` 2, `basin_walls` 2.
+- **Now silent where main warned.** 160 in the crate programs (1e-12 6, 1e-11 98, 1e-10 12, 1e-9 2, 1e-7 12,
+  1e-6 30) and 2 in difftest: pieces narrower than their crossings' own solve error, at grazing angles.
+  `turned_cubes` a million out 42 (1.8e-7..9e-6 along lines at sine ~6e-6 to planes 1e6 out, bar 1.2e-3: 2.6e-11
+  off the plane, under its rounding), turned 42 and in place 24 (1e-11..1e-10), `boxes_a_hair_apart` turned 20,
+  `interference` screw cuts 16 + union 4, `near_touch_tilt` 8, `revolve_sheet_tp` steep wall 2, `sc::b5::rounds`
+  2. Every test still passes. These pieces are within the exact crossing's uncertainty, so no warning is
+  correct; the volumes they carry are below the rounding.
+- **Census checks.** scx-boolean, scx-make, scx-blend 5471 of 5471 pass. Difftest progress (booleans corpus
+  and pin tests, fillets corpus, pin tests and bt, blend replay, rig) pass; reblessed count files change only in
+  the two `fillets_pin_tests` rows of PF3812 (left alone). Built -> refused 0, clean -> unclean 0.
+- **Cost** on PF3679's repro (instructions:u, as merge-reach-3), main -> branch: w 2e-5 3.493e6 -> 3.494e6;
+  1e-5 3.693e6 -> 3.837e6 (+3.9%, merge-reach-3 +3.4%); 9e-6 3.695e6 -> 3.838e6; 8.5e-6 3.695e6 -> 3.839e6;
+  1e-11 3.619e6 (silent) -> 3.913e6 (2 records); 0 3.654e6 -> 3.663e6 (+0.2%). The crossing angles are read
+  only where a spread passes twice the coordinate rounding. Pin, same cases: 12.8e6 (2e-5), about 183.6e6.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none. slow-downs: +0.01e6 over merge-reach-3
+  where an edge is shortened; +0.2% at w = 0.

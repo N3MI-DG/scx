@@ -36,7 +36,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{
     Cone, Contact, CurveSurfaceHit, Cylinder, OnSurface, Plane, Sphere, Surface, SurfaceError,
-    Torus, curve_on_surface, intersect_curve, intersect_curve_apart,
+    Torus, closed_crossing, curve_on_surface, intersect_curve, intersect_curve_apart,
 };
 use scx_testkit::analytic;
 use scx_testkit::curve_surface::{self as t2, CurveKind, Meeting, SurfaceKind};
@@ -505,6 +505,78 @@ fn random_pairs_match_t2() {
         stats.crossings > 1000 && stats.open_crossings > 300,
         "{stats:?}"
     );
+}
+
+/// The largest coordinate magnitude of `p`.
+fn inf(p: Point3) -> f64 {
+    p.x.abs().max(p.y.abs()).max(p.z.abs())
+}
+
+/// The curve's frame origin (a line's origin).
+fn curve_origin(c: &Curve) -> Point3 {
+    match c {
+        Curve::Line(k) => k.origin(),
+        Curve::Circle(k) => k.frame().origin(),
+        Curve::Ellipse(k) => k.frame().origin(),
+        Curve::Parabola(k) => k.frame().origin(),
+        Curve::Hyperbola(k) => k.frame().origin(),
+        _ => unreachable!("the closed-form curves only"),
+    }
+}
+
+/// PF3793 fix round: every crossing `intersect_curve` solves in closed form stands within its
+/// stated error of T2's exact root (double-double): 16 ulps (scx-boolean's
+/// `COORD_ROUNDINGS`) of its coordinates, twice the frames' origins and the surface
+/// equation's terms ([`closed_crossing`]), over the sine of the curve's angle to the surface.
+/// The model is first order; crossings closer to tangent than a millionth are left to the
+/// tangent rule and not read here.
+#[test]
+fn closed_crossings_stand_within_their_stated_error() {
+    let (mut crossings, mut worst) = (0_usize, 0.0_f64);
+    for seed in 0..40 {
+        let mut rng = Rng::new(0x5_06_00 + seed);
+        for s in surfaces(&mut rng) {
+            let se = full(&s.s);
+            let o = Point3::new(s.kit_origin()[0], s.kit_origin()[1], s.kit_origin()[2]);
+            for p in curves(&mut rng, o) {
+                let Some(roots) = truth(&p, &s) else {
+                    continue;
+                };
+                for h in run(&p, &s, &se, 1e-6).unwrap() {
+                    let CurveSurfaceHit::Point {
+                        t,
+                        point,
+                        contact: Contact::Crossing,
+                        ..
+                    } = h
+                    else {
+                        continue;
+                    };
+                    let x = closed_crossing(&p.c, &p.ce, &s.s, t).expect("a closed form");
+                    if x.sine < 1e-6 {
+                        continue;
+                    }
+                    let near = roots
+                        .iter()
+                        .map(|(q, ..)| (*q - point).length())
+                        .fold(f64::INFINITY, f64::min);
+                    let origins = inf(o).max(inf(curve_origin(&p.c)));
+                    let bound =
+                        16.0 * f64::EPSILON * (inf(point) + 2.0 * origins + x.terms) / x.sine;
+                    worst = worst.max(near / bound);
+                    crossings += 1;
+                    assert!(
+                        near <= bound,
+                        "a crossing {near:e} from T2's root, past its stated {bound:e} \
+                         ({x:?}): {point:?} on {:?}",
+                        s.s
+                    );
+                }
+            }
+        }
+    }
+    eprintln!("{crossings} crossings, the worst at {worst} of its stated error");
+    assert!(crossings > 1000, "{crossings}");
 }
 
 impl Surf {
