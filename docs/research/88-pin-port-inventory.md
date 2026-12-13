@@ -100839,5 +100839,14 @@ pin-shape: none. solidcore bugs: none.
   sharp trim (`threaded_rim`, three chamfers of a threaded rim: `TrimShape` Sharp, radius 2e-10); an end within a
   billionth of a span of the station is taken at the station (the end moves along the section by at most that).
   Both latent on main, met there by no station.
+- **Fix round (proc-ssi-4, ps-review-3 FIX).** The billionth-of-a-span rule was a constant in turn angle, bounded in
+  no length and in no error budget. `Ctx::hair` now decides in 3D: the end is taken at the station only when every
+  control point of the dropped piece (weights of one sign, so the whole piece by the convex hull) stands, with the
+  rounding, within the closed form's leftover slack of the kept end, `slack = tol - (wall.bound() + rounding +
+  level.deviation)` (`cut` already refuses a negative one). The moved end then stands within the curve's own error
+  plus the slack, the tolerance, of the true end: accounted, no new constant. Nits: `screw_plane_tests` read the
+  net's own bound (`net_reach`: `bound() + 1e-9`) in place of 1e-5; `path/tests.rs` asserts the net bound under
+  `net_goal`. retries: none. slow-downs: one Bezier split and a few distances per curve end, only at an end in a
+  span short of the curve's end (not measured: no op-level change expected). sampled: none.
 - retries: none. slow-downs: build +2-9% (more stations and spans); Full check costs more because it now checks
   instead of refusing. sampled: none. solidcore bugs: none. pin-shape: none. Ledger: no keys.

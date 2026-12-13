@@ -560,6 +560,7 @@ fn cut(
         v: [v0, v1],
         wall,
         n,
+        slack: tol - (wall.bound() + rounding + level.deviation),
         ext: Extent {
             cutter,
             tol,
@@ -891,6 +892,9 @@ struct Ctx<'a> {
     wall: &'a Procedural,
     /// The level function's normal part: the plane's normal.
     n: Vec3,
+    /// What the tolerance leaves past the curves' own error (the net's bound, the rounding
+    /// and the level's deviation): how far a curve's end may stand from the true one.
+    slack: f64,
     ext: Extent<'a>,
     order: Order,
 }
@@ -1165,6 +1169,27 @@ impl Ctx<'_> {
         Some(())
     }
 
+    /// Whether the section's piece over `[lo, hi]` of the span `s` lies within the slack of
+    /// its end `keep` (0 at `lo`, 1 at `hi`) in 3D: every control point of the piece is, with
+    /// its rounding, and the weights keep one sign, so the whole piece is (the convex hull).
+    /// Dropping the piece then moves the curve's end by no more than the slack.
+    fn hair(&self, s: &Span, [lo, hi]: [f64; 2], keep: usize) -> bool {
+        let [ta, tb] = s.t;
+        let x = [(lo - ta) / (tb - ta), (hi - ta) / (tb - ta)];
+        let Some(part) = part_of(&s.quartic(), x, [false, false]) else {
+            return false;
+        };
+        if !(part.iter().all(|p| p[3] > 0.0) || part.iter().all(|p| p[3] < 0.0)) {
+            return false;
+        }
+        let at = |p: &[f64; 4]| Point3::new(p[0] / p[3], p[1] / p[3], p[2] / p[3]);
+        let Some(end) = part.get(keep * part.len().saturating_sub(1)).map(at) else {
+            return false;
+        };
+        part.iter()
+            .all(|p| at(p).distance(end) + self.ext.rounding <= self.slack)
+    }
+
     /// The section over `[a, b]`, where it lies inside the rows, as one rational quartic
     /// (cubic pieces raised where an end is a ruling's, `ends`), clipped to the plane's
     /// extent.
@@ -1176,22 +1201,22 @@ impl Ctx<'_> {
     ) -> Option<()> {
         // An end a hair short of a span's end (a row's crossing found by its span a few
         // thousand roundings before the station): taken at the station, so no span of the
-        // curve is a sliver whose pieces read as a sharp turn. The end moves along the
-        // section by at most a billionth of the span (row PF3083).
+        // curve is a sliver whose pieces read as a sharp turn. Only where the dropped piece
+        // lies within the slack of the station ([`Ctx::hair`]): the end then stands within
+        // the curve's error plus the slack, the tolerance, of the true end (row PF3083).
         let (mut a, mut b) = (a, b);
-        let hair = |lo: f64, hi: f64, [ta, tb]: [f64; 2]| hi - lo <= 1e-9 * (tb - ta);
         let inside = |a: f64, b: f64| self.spans.iter().filter(move |s| s.t[1] > a && s.t[0] < b);
         if !ends[0]
             && let Some(s) = inside(a, b).next()
             && s.t[1] < b
-            && hair(a, s.t[1], s.t)
+            && self.hair(s, [a, s.t[1]], 1)
         {
             a = s.t[1];
         }
         if !ends[1]
             && let Some(s) = inside(a, b).next_back()
             && s.t[0] > a
-            && hair(s.t[0], b, s.t)
+            && self.hair(s, [s.t[0], b], 0)
         {
             b = s.t[0];
         }
