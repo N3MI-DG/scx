@@ -107304,3 +107304,66 @@ Built: a regression test only, no kernel change. `crates/scx-boolean/tests/crevi
 Pin (ba1011fe0d, probe, the same scene moved by `Body::transform`): unturned every order 22 faces, 16.005710265120726, its level-2 check failing (Face Loops must be disjoint); turned about z `p1 u q` volume -0.0016181 (Bad Inner shells), every order using it refused or empty; general turn near the origin right, check clean; far off two orders 16.0081732736 and 16.0035551324. docs/12 `pins-beside-block-union-turned-frame-wrong`. The pin keeps both crevices open (the exact union's volume); scx closes them by the sub-resolution ruling (docs/12 `near-touch-union-two-lumps`).
 
 retries: none (no code). slow-downs: none (no code; test adds about 0.3 s to scx-boolean's test program). sampled: none. pin-shape: none.
+
+## PF3808 + PF3809 as built (12-06)
+
+Both rows are scx-check's Full check on F21 (`hell_rim_chamfer`, the radius 6.1 round of three
+rib edges, built as a mitre of round 128 against rounds 130 and 132 by row PF3781): three pairs
+were left `SsiRefused { Procedural }`, each a smooth joint between two procedural faces whose
+band no count proved, and such a pair with no band is refused before anything is asked.
+
+- PF3808, F54/F55 and F54/F56 along edges 143 and 142: creases parting 3.4e-3 rad short of a
+  straight angle, so read as smooth joints (`crate::SMOOTH`). Both edges are marched seams
+  recorded at 3.47e-6, so each side's accuracy is 3.50e-6 and the least bound through the edge,
+  `2 acc + acc'`, is 1.05e-5 against the allowance 1e-5: no count can prove a band through the
+  edge, and `band_of` returned before any search (a smooth joint's tubes are not linked through
+  the images). The images are 5.47e-6 apart (certified, `images_apart`).
+- PF3809, F51/F54 along edge 137: round 128's rail on the rib round; its pcurve on F51 has the
+  recorded bound 9.83e-6 and F54's is exact, so the least bound is 9.83e-6, under the allowance by
+  1.7e-7, no room for any count, and the refit (`fitted`) does not find more. The images are
+  6.75e-6 apart.
+
+Route taken (the brief's "tubes before band_of gives up", no tolerance or constant moved): where a
+face is procedural (`refused_unbanded`), a smooth joint's tubes are linked through the images
+(`Images::of`, the certified link the side bands and creases already use): up front where the
+least bound reaches the allowance (no count can prove through the edge, so nothing proved before
+changes), and after every other search (full width, plane, narrow tubes) where it does not, so
+every band proved before is proved as it was. Not taken where neither face is procedural: there
+the pair asked whole may decide what a linked band's dropped runs leave open (`split_invariance`
+`dprism_none_round`, the reason the link is not taken at smooth joints). The other route, a
+crease test reading the edge's recorded accuracy, was not taken: the same link decides the
+pairs, and calling a 3.4e-3 rad parting a crease changes the band's reach, grading and balls on
+every near-smooth edge, a wider change for the same result. The producer refit for PF3809 (a
+tighter rail pcurve on the rib round) was not needed once the check links the images; the rail
+is in f21-mitre-1's area (PF3781).
+
+Census (fillets, fillets_bt, fillets pin tests, booleans, booleans pin tests progress suites,
+base 5b1e6facfd vs branch, every body the suites check): warned 202 -> 200, clean -> warned 0,
+fail 0 both, count files unchanged (no built -> refused). Moved: fillets pin tests
+`pt-c74a6bf134757d2c` and its twin `pt-df526fda97704212` (eight smooth joints, edges 40 to 47,
+between the blend's procedural faces, decided by the link after the other searches). F21 (record
+of f21-mitre-1's build, not yet on main): 3 undecided -> Full-clean.
+
+Tests: `t_fillets::a_mitre_net_s_smooth_joint_with_a_round_is_decided_through_the_images` (the
+two pin test cases build, Solid, no finding, nothing undecided; undecided on base). F21's own
+test (f21-mitre-1's, asserting three undecided pairs) flips to Full-clean when PF3781 lands.
+Removed tests: none.
+
+Cost (instructions:u, one build host, one pinned core, best of 3, test profile; base 5b1e6facfd):
+
+| case | base | branch |
+|---|---|---|
+| F21 Full check (record read + check) | 151.6e9, 3 undecided | 516.1e9 (+240%), clean |
+| pin test `a_chain_round_rolling_from_the_strip_onto_the_90_round_builds_on_the_pin_s_bodies` (two rounds + Full checks) | 57.86e9 | 57.84e9 (-0.03%) |
+
+The F21 growth is the general intersector's asks on the three newly banded pairs (perf: band
+proofs under 0.1% of the samples; NURBS enclosures and interval products in the SSI dominate):
+work where the pairs were refused at once. The pin cannot read scx's record; its own Full check
+of its F21 body was not measured. SD row asked of the coordinator.
+
+Check lines: sampled: none. retries: one, declared: the linked search runs after every other
+band search fails on a procedural pair (PF3809), a proof search over a stated sizing in the
+PF2563 (narrow tubes) and PF2846 (plane) pattern, not a retry of an operation; no Owed tag (no
+pin retry). slow-downs: F21 Full +240% (decided where refused), ordinary fillet check
+unchanged; `// perf:` at both sites. pin-shape: none (scx-check has no pin counterpart). solidcore
+bugs: none.

@@ -1387,8 +1387,10 @@ fn band_of(
         // A smooth joint's tubes are linked so too where a face is procedural (row PF3808,
         // module doc, "Linked where nothing else proves"): without a band the pair is refused
         // before anything is asked, and no count proves one through the edge.
-        // perf: row PF3808: an image link and a band search where the pair was refused at
-        // once (F21's two round-against-mitre creases, decided).
+        // perf: row PF3808 (SD row asked): an image link and a band search where the pair was
+        // refused at once, then the banded pair's asks: F21's whole Full check 151.6e9 ->
+        // 516.1e9 instructions (test profile, with PF3809), its three pairs decided; nearly all
+        // of it the general intersector's asks beside the new bands.
         if tubed && !floored && !tube_link && !refused_unbanded {
             return None;
         }
@@ -1689,9 +1691,10 @@ fn band_of(
     // the counts searched once more with the sides as the last search left them (module doc,
     // "Linked where nothing else proves", row PF3809). Every band proved before is proved as
     // it was; the pair was refused before anything was asked.
-    // perf: row PF3809: one image link and one more search over every count, only on a
-    // procedural pair whose band no other search proves (F21's rib round against the mitre
-    // net, decided).
+    // perf: row PF3809 (SD row asked): one image link and one more search over every count,
+    // only on a procedural pair whose band no other search proves, then the banded pair's
+    // asks (F21's rib round against the mitre net, decided; F21's whole cost at PF3808's site
+    // above). The fillets, booleans and their pin tests' census: 2 bodies decided, none worse.
     if via.is_some() {
         return None;
     }
