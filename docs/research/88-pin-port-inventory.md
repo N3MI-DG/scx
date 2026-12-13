@@ -108527,4 +108527,16 @@ none. Pin-shape: none. Solidcore bugs: none.
     the chain is found through operand vertices only, not through a vertex with no operand piece or with
     three sections.
   - `scx-curve` `stays_within::the_farthest_from_a_segment_is_read_on_the_hull`.
+  - `scx-make` `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`
+    widened (coordinator ruling, PF3705, for review). Reach before the fold folds that case's section
+    beside the thread's edge (`2.84e-5` off, within its own end gap), so the rim fragment that made three
+    of its answers refuse is gone: Union in both orders and Subtract rod-first now build, within
+    `1.2e-10` of the true volume; Subtract thread-first still refuses. Each carries one `CurveShape`
+    `Radius` (test 14) on the traced section's near-tangent end. That is a true turn, not a fit or
+    parametrisation fault: the section is arc-length parametrised (speed `1.0000`, parameter length
+    `1.06980` against arc `1.06980`), so test 14's tolerance is `9.87e-5` either way, and the radius
+    over arc length falls to `8.4e-5` to `8.7e-5` over the end's last `13 um`. Over that stretch the
+    curve lies within `1e-13` to `3e-12` of both faces' surfaces. The rod is `1e-10` off tangency, and
+    the section is hyperbola-like with a tight vertex. The test accepts exactly that one finding on the
+    named edge for those three answers; any other finding, or a second one, still fails.
   - None removed.
