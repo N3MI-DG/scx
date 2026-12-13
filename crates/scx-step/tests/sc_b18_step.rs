@@ -774,9 +774,9 @@ fn a_face_across_a_seam_moved_beside_a_knot_is_kept() {
 /// `a_bore_tangent_to_a_floor_imports_whichever_way_its_line_edges_are_paired` (#20534): a bore
 /// touching a flat face along a line, so four faces meet there; the line written as one edge
 /// out and back, or as two coincident edges, one per floor. Both are the same closed solid: the
-/// block less the bore and the slot's section inside it.
+/// block less the bore and the slot's section inside it. The bore keeps the line as a slit
+/// out and back inside it (PF3202).
 #[test]
-#[ignore = "PF3202: the bore face with a slit loop waits step_waits_seamless"]
 fn a_bore_tangent_to_a_floor_imports_whichever_way_its_line_edges_are_paired() {
     let (zc, big, small) = (0.5_f64, 8.0_f64, 5.0_f64);
     let expected = 30.0 * 30.0 * 12.0
@@ -790,6 +790,7 @@ fn a_bore_tangent_to_a_floor_imports_whichever_way_its_line_edges_are_paired() {
         let what = format!("per side {per_side}");
         let b = solid(&bore_tangent_to_floor(per_side), &what);
         near(vol(&b.body), expected, 1e-4, &what);
+        full_solid(&b.body, &what);
     }
 }
 
