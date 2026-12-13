@@ -491,7 +491,7 @@ pub fn spline_pcurve(
         defer: aim.proofs.defers(),
         deferred: false,
     };
-    let kinks = curve_kinks(curve, over, aim.degree);
+    let kinks = curve_kinks(curve, over, aim.degree, within);
     let net = match surface {
         Surface::Nurbs(n) => Some(&**n),
         _ => net,
@@ -550,21 +550,67 @@ pub fn spline_pcurve(
 /// to a piece's end costs its fit next to nothing.
 const KINK_ROOM: f64 = 1e-6;
 
+/// A parameter at which a fit is cut ([`fit_by_pieces`]): where the uv is less smooth than a
+/// fit of degree `p` (`C^(p-1)`), and whether it is a corner there, one the fit must cut at
+/// where one search has not room to halve to every kink: a curve's knot
+/// whose first derivative jumps by more than the aim over the shorter of its two knot spans
+/// ([`jump_past_aim`]), a face's line of a knot of multiplicity at least its degree, or a seam.
+#[derive(Clone, Copy, Debug)]
+struct Kink {
+    at: f64,
+    corner: bool,
+}
+
 /// The parameters inside `over` at which the curve is less smooth than a fit of degree `p`
-/// (`C^(p-1)`): a NURBS curve's knots of multiplicity `m` on degree `q` with `q - m < p - 1`.
-fn curve_kinks(curve: &Curve, over: Extent1d, p: usize) -> Vec<f64> {
+/// (`C^(p-1)`): a NURBS curve's knots of multiplicity `m` on degree `q` with `q - m < p - 1`;
+/// each a corner where [`jump_past_aim`] for `within`.
+fn curve_kinks(curve: &Curve, over: Extent1d, p: usize, within: f64) -> Vec<Kink> {
     let Curve::Nurbs(n) = curve else {
         return Vec::new();
     };
     let (lo, hi) = (over.min(), over.max());
     let kv = n.knot_vector();
-    let mut out: Vec<f64> = Vec::new();
-    for &k in n.knots() {
-        if lo < k && k < hi && out.last() != Some(&k) && n.degree() + 1 < kv.multiplicity(k) + p {
-            out.push(k);
+    let mut distinct: Vec<f64> = n.knots().to_vec();
+    distinct.dedup();
+    let mut out: Vec<Kink> = Vec::new();
+    for w in distinct.windows(3) {
+        let &[before, k, after] = w else {
+            continue;
+        };
+        if lo < k && k < hi && n.degree() + 1 < kv.multiplicity(k) + p {
+            out.push(Kink {
+                at: k,
+                corner: jump_past_aim(n, k, (k - before).min(after - k), within),
+            });
         }
     }
     out
+}
+
+/// Whether the curve's first derivative jumps at the knot `k` by more than `within` over `h`
+/// (the shorter of its two knot spans), or cannot be read there: a fit `C1` across `k` that
+/// stays within `within` over the spans either side has a derivative within about `within /
+/// h` of both one-sided ones, so a larger jump is one the search can only meet by halving
+/// towards `k` (row PF3096's rational edge, whose Mobius weights change the speed by 1.7 at
+/// every joint, jumps of the curve's whole speed); a smaller one it may span (a traced
+/// section's Hermite pieces, which turn about 5e-4 at a joint and are spanned many at a
+/// time). Decided from the curve before any fit, in the edge's own length units.
+fn jump_past_aim(n: &NurbsCurve<3>, k: f64, h: f64, within: f64) -> bool {
+    let (Ok((_, [below])), Ok((_, [above]))) = (
+        n.jet::<1>(k, Approach::Below),
+        n.jet::<1>(k, Approach::Above),
+    ) else {
+        return true;
+    };
+    let jump = below
+        .iter()
+        .zip(&above)
+        .map(|(x, y)| (x - y) * (x - y))
+        .sum::<f64>()
+        .sqrt();
+    // A NaN reads as a jump.
+    let reach = jump * h;
+    reach.is_nan() || reach > within
 }
 
 /// A source over one piece of its domain, between two kinks.
@@ -599,12 +645,25 @@ impl<S: CurveFn<2>> CurveFn<2> for Piece<'_, S> {
 ///
 /// Kinks within [`KINK_ROOM`] of the interval's width of an end or of the last one kept are
 /// dropped. Where a piece's end points differ (a source whose point at a parameter is not the
-/// same bits twice), or the pieces would need more control points than one fit may have, the
-/// whole interval is fitted at once instead.
+/// same bits twice), the whole interval is fitted at once instead.
+///
+/// Where the pieces at every kink would need more control points than one search may have
+/// ([`MAX_CONTROL_POINTS`], the pin's `most`), the fit is cut at the corners only ([`Kink`]:
+/// where the derivative jumps past the aim), decided from the kinks before anything more is
+/// fitted. Between corners one search runs over the other joints, as the whole interval's
+/// did (a traced section's thousands of Hermite joints, which turn a little each and which
+/// one search spans many at a time: one piece a joint would join to 12,000 to 38,000 control
+/// points, row PF3096's review). Each piece's search is capped, not the joined curve: an edge
+/// of more corners than the cap's spans (a rational spline of 1,728 cubic Bezier spans, each
+/// joint a corner, row PF3096) takes one piece a span, as SMLib's trim takes one Bezier piece
+/// a span of the edge, where one search over the whole interval would halve towards a knot
+/// at every corner and stop at the cap; with no corner the whole interval is one search, as
+/// before. The pieces are joined pairwise, neighbours first, so the join copies each control
+/// point about `log2(pieces)` times, not once per piece.
 fn fit_by_pieces<S: CurveFn<2>>(
     source: &S,
     may: bool,
-    kinks: impl FnOnce() -> Result<Vec<f64>, PcurveFitError>,
+    kinks: impl FnOnce() -> Result<Vec<Kink>, PcurveFitError>,
     aim: &FitAim<2>,
     gap: &mut EdgeGap<'_>,
     budget: &mut Budget,
@@ -623,18 +682,29 @@ fn fit_by_pieces<S: CurveFn<2>>(
     let over = source.domain();
     let (lo, hi) = (over.min(), over.max());
     let room = KINK_ROOM * (hi - lo);
-    kinks.sort_by(f64::total_cmp);
-    let mut ends = vec![lo];
-    for k in kinks {
-        if ends.last().is_some_and(|&e| k - e > room) && hi - k > room {
-            ends.push(k);
+    kinks.sort_by(|x, y| x.at.total_cmp(&y.at));
+    // The pieces' ends at the kinks kept (every kink, or the corners only).
+    // perf: two one-sided jets a kink to sort corners (about 6% on a past-cap fit of a few
+    // corners, 145 to 149G on the net-pole plane test), and a fit of pieces between corners
+    // where main ran one search (33.7G against 31.5G on the ball on a plane or a cone).
+    let ends_at = |corners_only: bool| {
+        let mut ends = vec![lo];
+        for k in kinks.iter().filter(|k| k.corner || !corners_only) {
+            if ends.last().is_some_and(|&e| k.at - e > room) && hi - k.at > room {
+                ends.push(k.at);
+            }
         }
+        ends.push(hi);
+        ends
+    };
+    let mut ends = ends_at(false);
+    if (ends.len() - 1) * (aim.degree + 1) > MAX_CONTROL_POINTS {
+        ends = ends_at(true);
     }
-    ends.push(hi);
-    if ends.len() == 2 || (ends.len() - 1) * (aim.degree + 1) > MAX_CONTROL_POINTS {
+    if ends.len() == 2 {
         return fit_within_by(source, aim, gap, budget, stop);
     }
-    let mut whole: Option<Fitted<2>> = None;
+    let mut fits: Vec<Fitted<2>> = Vec::with_capacity(ends.len() - 1);
     for w in ends.windows(2) {
         let &[a, b] = w else {
             continue;
@@ -654,37 +724,50 @@ fn fit_by_pieces<S: CurveFn<2>>(
                 .filter(|&t| a < t && t < b)
                 .collect(),
         };
-        let fit = fit_within_by(&piece, aim, gap, budget, stop)?;
-        whole = Some(match whole {
-            None => fit,
-            Some(last) => {
-                let Ok(curve) = last.curve.joined(&fit.curve, 0.0) else {
-                    return fit_within_by(source, aim, gap, budget, stop);
-                };
-                let ended = if last.ended != Ended::Within {
-                    last.ended
-                } else if curve.points().len() > MAX_CONTROL_POINTS {
-                    Ended::Cap
-                } else {
-                    fit.ended
-                };
-                let mut spans = last.spans;
-                spans.extend(fit.spans);
-                Fitted {
-                    curve,
-                    spans,
-                    bound: last.bound.max(fit.bound),
-                    fits: last.fits + fit.fits,
-                    start: None,
-                    end: None,
-                    ended,
-                    deferred: last.deferred.or(fit.deferred),
-                }
-            }
-        });
+        fits.push(fit_within_by(&piece, aim, gap, budget, stop)?);
     }
-    whole.ok_or(PcurveFitError::Defect {
+    // Neighbours joined pairwise, round after round, until one curve is left.
+    while fits.len() > 1 {
+        let mut next = Vec::with_capacity(fits.len().div_ceil(2));
+        let mut rest = fits.into_iter();
+        while let Some(first) = rest.next() {
+            let Some(second) = rest.next() else {
+                next.push(first);
+                break;
+            };
+            let Some(both) = joined(first, second) else {
+                return fit_within_by(source, aim, gap, budget, stop);
+            };
+            next.push(both);
+        }
+        fits = next;
+    }
+    fits.pop().ok_or(PcurveFitError::Defect {
         reason: "an interval has at least one piece",
+    })
+}
+
+/// The fit of two neighbouring pieces, `first` then `second`, joined end to end (C0 at the
+/// joint): `None` where their end points differ. It ends as the first piece that does not
+/// end [`Ended::Within`] does, else as `second`.
+fn joined(first: Fitted<2>, second: Fitted<2>) -> Option<Fitted<2>> {
+    let curve = first.curve.joined(&second.curve, 0.0).ok()?;
+    let ended = if first.ended == Ended::Within {
+        second.ended
+    } else {
+        first.ended
+    };
+    let mut spans = first.spans;
+    spans.extend(second.spans);
+    Some(Fitted {
+        curve,
+        spans,
+        bound: first.bound.max(second.bound),
+        fits: first.fits + second.fits,
+        start: None,
+        end: None,
+        ended,
+        deferred: first.deferred.or(second.deferred),
     })
 }
 
@@ -1687,24 +1770,32 @@ impl<'a> InverseSource<'a> {
 
     /// The lines of the face, in `u` and in `v`, less smooth than a fit of degree `p`
     /// (`C^(p-1)`): an interior knot of multiplicity `m` on degree `q` with `q - m < p - 1`,
-    /// and in a direction with a period, the seam (taken as not smooth).
-    fn lines(n: &NurbsSurface<3>, period: &[Option<f64>; 2], p: usize) -> [Vec<f64>; 2] {
+    /// and in a direction with a period, the seam (taken as not smooth, a corner); each with
+    /// whether it is a corner ([`Kink`]: `m >= q`).
+    fn lines(n: &NurbsSurface<3>, period: &[Option<f64>; 2], p: usize) -> [Vec<Kink>; 2] {
         [ParamAxis::U, ParamAxis::V].map(|axis| {
             let kv = n.knot_vector(axis);
             let d = kv.domain();
-            let mut lines: Vec<f64> = Vec::new();
+            let mut lines: Vec<Kink> = Vec::new();
             for &x in kv.knots() {
+                let m = kv.multiplicity(x);
                 if d.min() < x
                     && x < d.max()
-                    && lines.last() != Some(&x)
-                    && kv.degree() + 1 < kv.multiplicity(x) + p
+                    && lines.last().map(|l| l.at) != Some(x)
+                    && kv.degree() + 1 < m + p
                 {
-                    lines.push(x);
+                    lines.push(Kink {
+                        at: x,
+                        corner: kv.degree() <= m,
+                    });
                 }
             }
             let k = usize::from(axis == ParamAxis::V);
             if period.get(k).copied().flatten().is_some() {
-                lines.push(d.min());
+                lines.push(Kink {
+                    at: d.min(),
+                    corner: true,
+                });
             }
             lines
         })
@@ -1718,8 +1809,8 @@ impl<'a> InverseSource<'a> {
     fn kinks(
         &self,
         n: &NurbsSurface<3>,
-        lines: &[Vec<f64>; 2],
-    ) -> Result<Vec<f64>, PcurveFitError> {
+        lines: &[Vec<Kink>; 2],
+    ) -> Result<Vec<Kink>, PcurveFitError> {
         let mut out = Vec::new();
         for (k, (axis, lines)) in [ParamAxis::U, ParamAxis::V]
             .into_iter()
@@ -1736,7 +1827,7 @@ impl<'a> InverseSource<'a> {
             let copy = |line: f64, x: f64| period.map_or(line, |per| nearest(line, x, per));
             let on = |x: f64| {
                 let tol = KINK_ROOM * (d.max() - d.min());
-                lines.iter().any(|&l| (x - copy(l, x)).abs() <= tol)
+                lines.iter().any(|l| (x - copy(l.at, x)).abs() <= tol)
             };
             let mut last: Option<(f64, f64)> = None;
             for &(t, uv) in &self.walk {
@@ -1746,13 +1837,16 @@ impl<'a> InverseSource<'a> {
                 }
                 if let Some((t0, x0)) = last {
                     let (a, b) = (x0.min(x), x0.max(x));
-                    for &line in lines {
-                        let mut v = copy(line, a);
+                    for line in lines {
+                        let mut v = copy(line.at, a);
                         if v < a {
                             v += period.unwrap_or(f64::INFINITY);
                         }
                         while v < b {
-                            out.push(self.crossing(t0, t, |uv| of(uv) - v)?);
+                            out.push(Kink {
+                                at: self.crossing(t0, t, |uv| of(uv) - v)?,
+                                corner: line.corner,
+                            });
                             let Some(per) = period else { break };
                             v += per;
                         }

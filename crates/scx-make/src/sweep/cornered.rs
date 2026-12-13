@@ -19,13 +19,25 @@
 //!   there, far enough that every point of the section reaches the corner's mitre plane (the
 //!   plane through the joint halving the corner): a section point standing `a` on the far
 //!   side of the plane needs `a / cos(angle / 2)` ([`lead`]).
-//! - **Cuts.** Each run loses what lies past its mitre planes near the corner: a box on the far
-//!   side of each plane, fitted in the corner's frame (the plane's normal, the corner's axis
-//!   and their cross product) round the section swept over the lead and back across to the
-//!   plane, and padded by how far the next arc's turn moves the section over that stretch
-//!   ([`cutter`], SolidCraft's `mitre_cutter`, #13543 and #23185). The box is local, not a
-//!   half-space: a run that curls back past its own mitre plane far from the corner (#13543)
-//!   keeps what lies there. Both boxes are subtracted in one Boolean.
+//! - **Cuts.** Each run loses its leads' parts past its mitre planes: each lead's part past
+//!   the plane square to it at the joint (where the lead starts), past the mitre plane and
+//!   within the section's reach across it, extruded along the corner's axis
+//!   ([`Section::lead_cutter`], PF3572). Every point of the run itself is a point of the
+//!   sweep: SolidCraft's box on the far side of each mitre plane, fitted in the corner's
+//!   frame round the section swept over the lead and back across to the plane
+//!   ([`Section::cutter`], `mitre_cutter`, #13543 and #23185), takes some of the run's own
+//!   piece on the corner's inner side next to an arc, and the sweep falls short of its points
+//!   there (sweep-seg-1: the circular segment, every profile; the pin builds the same short
+//!   bodies, docs/12 `arc-corner-box-cut-short`). The boxes stay where the lead cutters
+//!   would not give the swept set, decided before any run is swept, and then for every run of
+//!   the sweep (main's answer, as it was): a lead's cutter meeting the run's own other
+//!   pieces' sweep (a line's band, or an arc's annulus sectors: one turning back past a half
+//!   turn into its own lead's strip), a mitre between two lines of a run leaving swept points
+//!   out on its inner side ([`mitres_keep_sweep`]: a section off the path there; the
+//!   mitre-or-union semantics of such a corner is PF3469's, and main builds it mitred), or a
+//!   holed section (its cavities' semantics at a corner, PF3469). A run swept by sides keeps
+//!   its lead cutters or refuses ([`bent::tight`]). All of a run's cutters are subtracted in
+//!   one Boolean.
 //! - **Union.** The cut runs are united neighbours first, in a balanced tree (SolidCraft's
 //!   `joined_runs`), each meeting the next across its mitre plane.
 //!
@@ -49,8 +61,7 @@
 //! of it nor past it by more than the band) is refused [`Refusal::TightArc`] before any run
 //! is built ([`bent::on_axis`]): the walls turn a vertex or edge there about the axis in
 //! place, these cut runs do not (sweep-review-5 FIX 1). A path cut only at its corners next
-//! to an arc piece keeps main's answers there (PF3537 open: the D on no legs fails, the lens
-//! of two arcs builds exact, a circular segment builds short).
+//! to an arc piece is not refused there (PF3537 open).
 //!
 //! **Sheets** (an open chain's walls, [`sweep_open`](crate::sweep_open), KC-18; SolidCraft's
 //! `sweep_sheet` through its `cornered`). The runs, leads and cutter boxes are the solid's.
@@ -89,7 +100,7 @@ use scx_num::frame::Frame;
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_planar::{Polycurve, Region, Segment};
+use scx_planar::{Polycurve, Region, RegionBooleanError, RegionOp, Segment};
 use scx_stitch::{StitchError, Want, stitch};
 use scx_surface::Surface;
 
@@ -434,6 +445,76 @@ impl Section<'_> {
         Some((corners, vec![t, w, u]))
     }
 
+    /// Convex prisms (corners and the directions of their faces and edges, as
+    /// [`prisms_apart`] takes them) holding the section's sweep, placed at `start`, about
+    /// `axis` through `centre` by `angle`: its points keep their distance from the axis and
+    /// their height along it, so the annulus sector between the least and the greatest
+    /// distance (the section's reach in from and out along the radius at `start`, its reach
+    /// along the tangent widening the greatest and the angle) over the heights it reaches,
+    /// cut in sectors of at most a sixteenth of a turn, each held by the quadrilateral of
+    /// its inner chord and the outer radius over the cosine of half its angle. Empty for a
+    /// degenerate arc.
+    fn arc_hulls(
+        &self,
+        centre: Point3,
+        axis: UnitVec3,
+        start: Point3,
+        angle: f64,
+    ) -> Vec<(Vec<Point3>, Vec<Vec3>)> {
+        let a = axis.as_vec();
+        let off = start - centre;
+        let h0 = off.dot(a);
+        let radial = off - a * h0;
+        let (Some(e1), true) = (radial.normalized(), angle.is_finite()) else {
+            return Vec::new();
+        };
+        let e1 = e1.as_vec();
+        let e2 = a.cross(e1);
+        let radius = radial.dot(e1);
+        let tangential = self.reach(start, e2).max(self.reach(start, -e2)).max(0.0);
+        let inner = (radius - self.reach(start, -e1)).max(0.0);
+        let outer = (radius + self.reach(start, e1)).max(0.0);
+        let outer = scx_num::fmath::hypot(outer, tangential);
+        let (h_lo, h_hi) = (h0 - self.reach(start, -a), h0 + self.reach(start, a));
+        // a point off the normal plane sits up to this much further round
+        let pad = if tangential > self.zone {
+            scx_num::fmath::atan2(tangential, inner).min(core::f64::consts::PI)
+        } else {
+            0.0
+        };
+        let (lo, hi) = if angle >= 0.0 {
+            (-pad, angle + pad)
+        } else {
+            (angle - pad, pad)
+        };
+        let step = core::f64::consts::PI / 8.0;
+        let count = ((hi - lo) / step).ceil().clamp(1.0, 64.0);
+        let delta = (hi - lo) / count;
+        let far = outer / scx_num::fmath::cos(delta / 2.0);
+        let at = |phi: f64, r: f64| {
+            let (sin, cos) = scx_num::fmath::sin_cos(phi);
+            centre + (e1 * cos + e2 * sin) * r
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let count = count as usize;
+        (0..count)
+            .map(|j| {
+                #[allow(clippy::cast_precision_loss)]
+                let (p0, p1) = (lo + delta * j as f64, lo + delta * (j + 1) as f64);
+                let outline = [at(p0, inner), at(p1, inner), at(p1, far), at(p0, far)];
+                let mut corners = Vec::with_capacity(8);
+                let mut dirs = vec![a];
+                for (k, q) in outline.iter().enumerate() {
+                    let r = outline.get((k + 1) % 4).copied().unwrap_or(*q);
+                    dirs.push(r - *q);
+                    dirs.push((r - *q).cross(a));
+                    corners.extend([*q + a * h_lo, *q + a * h_hi]);
+                }
+                (corners, dirs)
+            })
+            .collect()
+    }
+
     /// The part of the cutter box `boxed` ([`Section::cutter`], at the mitre `m` of a run leaving
     /// along `dir` past it) that the run's lead can reach: what lies past the plane through the
     /// joint square to `dir` (the lead starts there) and within the section's reach across `dir`
@@ -441,11 +522,12 @@ impl Section<'_> {
     /// frame (`z` the corner's axis, `x` the box's `cut x axis`), its outline in that frame's
     /// `x, y` plane and its height along `z`.
     ///
-    /// A run swept by sides (module `bent`) is cut by these, not by the boxes: past its bend's
-    /// axis it sweeps back round near its own corners, and a box at one corner takes what it
-    /// sweeps there (sweep-review-2 F3: the semicircle on legs closed by a base whose mitres
-    /// meet, each box taking the foot of the other leg). The lead's part past the mitre plane
-    /// is all a cut owes: every point of the run itself is a point of the sweep.
+    /// A solid's runs are cut by these, not by the boxes (PF3572): next to an arc the box
+    /// takes a part of the run's own piece on the corner's inner side, and past a bend's axis
+    /// a run swept by sides sweeps back round near its own corners, where a box at one corner
+    /// takes what it sweeps (sweep-review-2 F3: the semicircle on legs closed by a base whose
+    /// mitres meet, each box taking the foot of the other leg). The lead's part past the
+    /// mitre plane is all a cut owes: every point of the run itself is a point of the sweep.
     fn lead_cutter(
         &self,
         m: &Mitre,
@@ -522,6 +604,92 @@ struct LeadCut {
     cut: Vec<Point2>,
     kept: Vec<Point2>,
     height: f64,
+}
+
+/// Whether each mitred corner between two line pieces of `given` (a run's own pieces, whose
+/// sections `section` places, by piece) keeps the sweep there: every point the arriving or
+/// leaving line's placements sweep past the mitre is in the other's placements. A section
+/// point `l` in on the corner's inner side (turning through `theta`), at height `u` along
+/// its axis, is swept past the mitre onto the points `l'` in of `[l cos theta, l]` at that
+/// height in the other's section (the line from it square to the other line); so it keeps
+/// the sweep where the section holds the rectangle from `min(0, w cos theta)` to its reach
+/// `w` in across its whole height, and that is asked of the planar Boolean (any rectangle
+/// part left, or a Boolean undecided, keeps the mitre unproved: `false`). A corner with
+/// nothing on its inner side keeps it. `Ok(false)` as well for a section not placed in a
+/// plane through the corner's axis (a tilted run: not proved).
+///
+/// # Errors
+///
+/// A [`Defect`] when a station does not place; [`MakeError::Stopped`] when stopped.
+fn mitres_keep_sweep<'a>(
+    r: &Region,
+    given: &[Piece],
+    section: impl Fn(usize) -> Result<Section<'a>, MakeError>,
+    res: Resolution,
+    cx: &mut Cx<'_>,
+) -> Result<bool, MakeError> {
+    for (k, pair) in given.windows(2).enumerate() {
+        let [
+            Piece::Line { from: a0, to: a1 },
+            Piece::Line { from: b0, to: b1 },
+        ] = *pair
+        else {
+            continue;
+        };
+        let (Some(ta), Some(tb)) = ((a1 - a0).normalized(), (b1 - b0).normalized()) else {
+            continue;
+        };
+        let (ta, tb) = (ta.as_vec(), tb.as_vec());
+        // no corner: the line goes on (a closed path started inside it), as `cuts` reads it
+        if (tb - ta).length() <= G1_TANGENTS {
+            continue;
+        }
+        let cos = ta.dot(tb);
+        // the leaving line's inner side, and the corner's axis
+        let (Some(inner), Some(axis)) = ((tb * cos - ta).normalized(), ta.cross(tb).normalized())
+        else {
+            continue;
+        };
+        let (inner, axis) = (inner.as_vec(), axis.as_vec());
+        let sec = section(k + 1)?;
+        let zone = sec.zone;
+        if sec.x.cross(sec.y).cross(tb).length() > zone {
+            return Ok(false);
+        }
+        let w = sec.reach(b0, inner);
+        if w <= zone {
+            continue;
+        }
+        let (u_lo, u_hi) = (-sec.reach(b0, -axis), sec.reach(b0, axis));
+        let lo = (w * cos).min(0.0);
+        let at = |l: f64, u: f64| {
+            let q = b0 + inner * l + axis * u - sec.origin;
+            Point2::new(q.dot(sec.x), q.dot(sec.y))
+        };
+        let corners = [at(lo, u_lo), at(w, u_lo), at(w, u_hi), at(lo, u_hi)];
+        let segs: Vec<Segment> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .map(|(&a, &b)| Segment::line(a, b))
+            .collect();
+        let Ok(rect) = Region::new(segs, Vec::new(), res) else {
+            return Ok(false);
+        };
+        let mut budget = cx.budget();
+        match scx_planar::boolean(
+            &[&rect],
+            &[r],
+            RegionOp::Subtract,
+            res,
+            &mut budget,
+            cx.stop,
+        ) {
+            Ok(left) if left.is_empty() => {}
+            Err(RegionBooleanError::Stopped) => return Err(MakeError::Stopped(Stopped)),
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// The convex outline `poly` where `a x + b y + c >= 0` (one Sutherland-Hodgman pass).
@@ -1220,7 +1388,7 @@ fn swept(
     // each run's route (its leads and given pieces), frame, whether it sweeps by sides, and its
     // cutters, for every run before any is swept: a run refused for its cutters
     // ([`bent::tight`]) costs no sweep
-    let routed = |p: &Planned| -> Result<Routed, MakeError> {
+    let routed = |p: &Planned, cx: &mut Cx<'_>| -> Result<Routed, MakeError> {
         let (a0, px, py) = p.start;
         let b1 = p.end.0;
         let (t0, t1, pre, post) = (p.t0, p.t1, p.pre, p.post);
@@ -1262,7 +1430,7 @@ fn swept(
             Profile::Chain(_) => false,
         };
         let mut boxes = Vec::with_capacity(2);
-        let mut leads_past = Vec::with_capacity(2);
+        let mut leads_past: Vec<LeadCut> = Vec::with_capacity(2);
         // by lead, the given piece it goes on from
         let mut lead_of = Vec::with_capacity(2);
         if let (Some(head), Some(tail)) = (p.given.first(), p.given.last()) {
@@ -1272,7 +1440,10 @@ fn swept(
             ] {
                 let Some(m) = m else { continue };
                 let boxed = section(at).cutter(&m, exit, dir, lead, arc(piece))?;
-                if by_sides {
+                // a solid's run is cut by its leads' parts past the mitres alone: every point
+                // of the run itself is a point of the sweep, and next to an arc piece the box
+                // takes some of it on the corner's inner side (PF3572)
+                if matches!(profile, Profile::Region(_)) {
                     leads_past.push(section(at).lead_cutter(&m, exit, dir, lead, &boxed)?);
                     lead_of.push(if exit {
                         p.given.len().saturating_sub(1)
@@ -1283,11 +1454,17 @@ fn swept(
                 boxes.push(boxed);
             }
         }
-        // each lead's cutter must leave the other's kept part whole: two leads of one run
-        // side by side, a cutter reaching the other's kept outer corner (a section reaching
-        // across more than the piece between them: sweep-review-2 F3, the D on legs with a
-        // bar wider than its base) would take a part of the sweep no other run holds
-        if let ([a, b], Profile::Region(r)) = (&leads_past[..], profile) {
+        // A lead's cutter that takes a part of the sweep no other run holds is the by-sides
+        // route's refusal (`bent::tight`); any other run then keeps main's route, cut by its
+        // boxes (decided here from the geometry, before any sweep): two leads of one run side
+        // by side, a cutter reaching the other's kept outer corner (a section reaching across
+        // more than the piece between them: sweep-review-2 F3, the D on legs with a bar wider
+        // than its base), or a lead reaching across the run's own line pieces beyond the one
+        // it goes on from (sweep-review-3 F1: the D on unequal legs, the short leg's lead
+        // taking the long leg's foot); sharing less than the zone (a band ending on the lead's
+        // square plane) is apart
+        let mut takes_kept = false;
+        if let [a, b] = &leads_past[..] {
             let shares = |c: &LeadCut, k: &LeadCut| {
                 !prisms_apart(
                     prism(&c.frame, &c.cut, c.height),
@@ -1295,32 +1472,69 @@ fn swept(
                     zone,
                 )
             };
-            if shares(a, b) || shares(b, a) {
-                return Err(renamed(bent::tight(r, &frame, &route, zone)?, index));
-            }
+            takes_kept = shares(a, b) || shares(b, a);
         }
-        // nor may it take a part of the run's own line pieces beyond the one it goes on from:
-        // their sweep is the sweep's, and a lead of the run reaching across them (a section
-        // reaching across more than the piece between, sweep-review-3 F1: the D on unequal
-        // legs, the short leg's lead taking the long leg's foot) would cut it from the one
-        // body; sharing less than the zone (a band ending on the lead's square plane) is apart
-        if let Profile::Region(r) = profile {
-            for (c, k_own) in leads_past.iter().zip(&lead_of) {
+        if !takes_kept {
+            'leads: for (c, k_own) in leads_past.iter().zip(&lead_of) {
                 let cut = prism(&c.frame, &c.cut, c.height);
                 for (k, piece) in p.given.iter().enumerate() {
-                    let (Piece::Line { from, to }, false) = (*piece, k == *k_own) else {
+                    let own = k == *k_own;
+                    if own && matches!(piece, Piece::Line { .. }) {
                         continue;
-                    };
+                    }
                     let i = p.run.pieces.get(k).copied().unwrap_or(s);
                     let st = stations.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
                     let sec = section((st.at, st.turn.apply(x), st.turn.apply(y)));
-                    let Some(band) = sec.band(from, to, c.frame.z().as_vec()) else {
-                        continue;
+                    // an arc's sweep, its own included: one turning back past the plane
+                    // square to it at its joint (a sector of more than a half turn) comes
+                    // back into its own lead's strip (sweep-seg-1: the 300 degree sector)
+                    let hulls = match *piece {
+                        Piece::Line { from, to } => sec
+                            .band(from, to, c.frame.z().as_vec())
+                            .into_iter()
+                            .collect(),
+                        // a run swept by sides is cut along its bend's axis (module `bent`)
+                        Piece::Arc {
+                            centre,
+                            axis,
+                            start,
+                            angle,
+                        } if !by_sides => sec.arc_hulls(centre, axis, start, angle),
+                        Piece::Arc { .. } | Piece::Helix { .. } => Vec::new(),
                     };
-                    if !prisms_apart(cut.clone(), band, -zone) {
-                        return Err(renamed(bent::tight(r, &frame, &route, zone)?, index));
+                    if hulls
+                        .into_iter()
+                        .any(|h| !prisms_apart(cut.clone(), h, -zone))
+                    {
+                        takes_kept = true;
+                        break 'leads;
                     }
                 }
+            }
+        }
+        // and the mitres inside the run must keep the sweep: the box route's answer (main's)
+        // for a run that would otherwise hold a mitred corner off the swept set or a holed
+        // section, so the cutters change no answer but where they make it the swept one
+        if let (Profile::Region(r), false, false) = (profile, by_sides, takes_kept) {
+            takes_kept = !r.holes().is_empty()
+                || !mitres_keep_sweep(
+                    r,
+                    &p.given,
+                    |k| {
+                        let i = p.run.pieces.get(k).copied().unwrap_or(s);
+                        let st = stations.get(i).ok_or(MakeError::Defect(Defect::Interval))?;
+                        Ok(section((st.at, st.turn.apply(x), st.turn.apply(y))))
+                    },
+                    res,
+                    cx,
+                )?;
+        }
+        if takes_kept {
+            match profile {
+                Profile::Region(r) if by_sides => {
+                    return Err(renamed(bent::tight(r, &frame, &route, zone)?, index));
+                }
+                _ => leads_past.clear(),
             }
         }
         Ok(Routed {
@@ -1331,24 +1545,26 @@ fn swept(
             leads_past,
         })
     };
-    // only a path swept in its smooth runs has runs swept by sides, whose cutters may refuse
-    // it: routed up front then; any other run is routed as it is swept, so a run the walls
-    // refuse costs no later run's cutters (as on main)
-    let prepared = if every {
-        planned
+    // every run routed up front: a run whose leads' cutters would take a part of the sweep
+    // (or whose own mitre would leave some out, or a holed section) keeps main's boxes, and
+    // then so does every run of the sweep but one swept by sides, so the sweep is main's
+    // answer there and not part one way, part the other
+    let mut prepared = planned
+        .iter()
+        .map(|p| routed(p, cx))
+        .collect::<Result<Vec<Routed>, MakeError>>()?;
+    if matches!(profile, Profile::Region(_))
+        && prepared
             .iter()
-            .map(|p| routed(p).map(Some))
-            .collect::<Result<Vec<Option<Routed>>, MakeError>>()?
-    } else {
-        planned.iter().map(|_| None).collect()
-    };
+            .any(|r| !r.by_sides && r.leads_past.is_empty())
+    {
+        for r in prepared.iter_mut().filter(|r| !r.by_sides) {
+            r.leads_past.clear();
+        }
+    }
     let mut parts = Vec::new();
     let mut basis = None;
-    for (p, ready) in planned.into_iter().zip(prepared) {
-        let routed = match ready {
-            Some(r) => r,
-            None => routed(&p)?,
-        };
+    for (p, routed) in planned.into_iter().zip(prepared) {
         let Planned {
             entry,
             exit,
@@ -1422,23 +1638,23 @@ fn swept(
         let mut mitres = Vec::new();
         let (body, map_changes) = match profile {
             Profile::Region(_) => {
+                // each lead's outline extruded along the corner's axis (PF3572: a box would
+                // take a part of the run itself on the corner's inner side); a run whose
+                // leads' cutters would take a part of the sweep keeps its boxes (as on main)
+                // perf: the union then meets more of each lead (PF3072's rectangle +5.5-12%)
                 let mut blocks = Vec::with_capacity(boxes.len());
-                if by_sides {
-                    // the lead's outline extruded along the corner's axis in place of each box
-                    // perf: the union then meets more of each lead (PF3072's rectangle +5.5-12%)
-                    for c in &leads_past {
-                        let (frame, outline, height) = (&c.frame, &c.cut, &c.height);
-                        let segs: Vec<Segment> = outline
-                            .iter()
-                            .zip(outline.iter().cycle().skip(1))
-                            .map(|(&a, &b)| Segment::line(a, b))
-                            .collect();
-                        let face = Region::new(segs, Vec::new(), res)?;
-                        let span =
-                            crate::extrude::Span::new(Length::ZERO, Length::from_mm(*height));
-                        blocks.push(crate::extrude::extrude(&face, frame, span, cx)?.body);
-                    }
-                } else {
+                for c in &leads_past {
+                    let (frame, outline, height) = (&c.frame, &c.cut, &c.height);
+                    let segs: Vec<Segment> = outline
+                        .iter()
+                        .zip(outline.iter().cycle().skip(1))
+                        .map(|(&a, &b)| Segment::line(a, b))
+                        .collect();
+                    let face = Region::new(segs, Vec::new(), res)?;
+                    let span = crate::extrude::Span::new(Length::ZERO, Length::from_mm(*height));
+                    blocks.push(crate::extrude::extrude(&face, frame, span, cx)?.body);
+                }
+                if leads_past.is_empty() {
                     for (frame, size) in &boxes {
                         blocks.push(block(frame, *size, cx)?.body);
                     }
@@ -2000,6 +2216,75 @@ mod tests {
         )
         .unwrap();
         block(&frame, size.map(Length::from_mm), cx).unwrap()
+    }
+
+    /// A bar `[a0, a1]` across (along the section's `y`, the corner's inner side `+y` of
+    /// the leaving line for a turn left) and 1 high, at a corner of the plane `z = 0` turning
+    /// `turn` left: whether its mitre keeps the sweep.
+    fn keeps(a0: f64, a1: f64, turn: f64) -> bool {
+        let doc = Document::default();
+        let res = doc.resolution();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let bar = [(a0, 0.0), (a1, 0.0), (a1, 1.0), (a0, 1.0)].map(|(l, u)| Point2::new(u, l));
+        let segs: Vec<Segment> = bar
+            .iter()
+            .zip(bar.iter().cycle().skip(1))
+            .map(|(&a, &b)| Segment::line(a, b))
+            .collect();
+        let r = Region::new(segs, Vec::new(), res).unwrap();
+        let (sin, cos) = scx_num::fmath::sin_cos(turn);
+        let corner = Point3::new(10.0, 0.0, 0.0);
+        let given = [
+            Piece::Line {
+                from: Point3::ORIGIN,
+                to: corner,
+            },
+            Piece::Line {
+                from: corner,
+                to: corner + Vec3::new(cos, sin, 0.0) * 10.0,
+            },
+        ];
+        // the section's x the height (+z), y across: z x tangent, the left of travel
+        let outer = r.outer().segments();
+        let section = |k: usize| {
+            let t = if k == 0 {
+                Vec3::new(1.0, 0.0, 0.0)
+            } else {
+                Vec3::new(cos, sin, 0.0)
+            };
+            let z = Vec3::new(0.0, 0.0, 1.0);
+            Ok(Section {
+                outer,
+                origin: if k == 0 { Point3::ORIGIN } else { corner },
+                x: z,
+                y: z.cross(t),
+                zone: res.zone().mm(),
+            })
+        };
+        mitres_keep_sweep(&r, &given, section, res, cx).unwrap()
+    }
+
+    /// sweep-seg-1 (PF3572): a mitre between two lines keeps the sweep only where the section
+    /// holds, across its height, the points its inner side is swept onto past the mitre: a
+    /// bar across the path at a square or gentler corner, wide enough on the outer side at a
+    /// sharper one; not a bar off the path on the inner side (it leaves the corner's inside
+    /// out), nor one that reaches farther in than `-cos(turn)` times its reach out.
+    #[test]
+    fn a_mitre_keeps_the_sweep_where_the_section_holds_its_inner_side() {
+        let quarter = core::f64::consts::FRAC_PI_2;
+        assert!(keeps(-1.0, 1.0, quarter));
+        assert!(keeps(-1.0, 1.0, quarter / 2.0));
+        assert!(keeps(-1.0, -0.3, quarter), "nothing on the inner side");
+        assert!(!keeps(0.3, 1.0, quarter), "the bar's inside off the path");
+        assert!(
+            keeps(-0.6, 1.0, 2.0 * quarter * 2.0 / 3.0),
+            "out 0.6 >= in 1 x 0.5"
+        );
+        assert!(
+            !keeps(-0.4, 1.0, 2.0 * quarter * 2.0 / 3.0),
+            "out 0.4 < in 1 x 0.5"
+        );
     }
 
     /// A 10 x 4 x 4 block united with a 2 x 6 x 2 bar through the middle of its bottom face

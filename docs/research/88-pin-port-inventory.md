@@ -99685,6 +99685,79 @@ retries: none (the mirror is decided from the first plan's sign). slow-downs: a 
 oblique region builds its first plan for the sign only (`// perf:`). sampled: the
 `lawful_tilt` skin is under the existing `Owed::PathSkin`. pin-shape: none. solidcore bugs:
 none.
+
+## PF3572 (sweep-seg-1) as built (12-06): runs cut by their leads, not by boxes
+
+- **Truth.** Sweep-review-5's harness flagged segment 300 short of the truth at every reach, the holed bar too. The
+  truth there is the swept point set and the corners' outer wedges: closed forms for the segment (grown by `w` less
+  shrunk by `w`: 37.413171 at `w = 1`, 74.799338 at `w = 2`, 35.496137 at 240 degrees), an independent polygon union
+  for the bar off the path (10.230836). Main and the pin (SolidCraft's `kernel-solidcore` `sweep` at ba1011fe0d) both
+  build 37.412621, 74.770175, 35.487449 and 10.222291 (docs/12 `arc-corner-box-cut-short`).
+- **Cause.** `Section::cutter` (SolidCraft's `mitre_cutter`) cuts each run with a box past each mitre plane. Next
+  to an arc the box also takes a part of the run's own piece on the corner's inner side, and no other run holds it.
+- **Fix** (`sweep::cornered`). A solid's runs are cut by `Section::lead_cutter`, each lead's part past the plane
+  square to it at the joint and past the mitre, within the section's reach (already the by-sides route's cut). The
+  boxes stay, for every run of that sweep, wherever the lead cutters would not give the swept set. That is decided
+  from the geometry before any run is swept:
+  - A lead's cutter meets the sweep of the run's own other pieces. That covers a line's band, as before, and now an
+    arc's annulus sectors (`Section::arc_hulls`): an arc turning back past a half turn reaches its own lead's strip
+    (the 300 degree sector).
+  - A mitre between two lines of the run would leave swept points out (`mitres_keep_sweep`). A section point `l` in
+    on the inner side is swept past the mitre onto `[l cos theta, l]` in the other line's section. So the mitre
+    keeps the sweep where the section holds the rectangle from `min(0, w cos theta)` to its reach `w` in, across
+    its height (a planar Boolean; no new constant).
+  - The section is holed (the cavity semantics are PF3469's).
+  - A run swept by sides keeps its lead cutters or refuses as before.
+- **Result** (harness sr3/sr4, 11734 rows, main c8e6ffae69 vs the branch):
+
+  | change | rows |
+  |---|---|
+  | BAD -> exact | 418 |
+  | REFUSED -> exact | 261 |
+  | SEM2 -> exact (main matched the mitre-clip semantics only) | 82 |
+  | Refusal kind `Unsupported` -> `Refused` (bent tight) | 41 |
+  | refused -> wrong | 0 |
+  | built -> refused | 0 |
+  | exact -> worse | 0 |
+
+  Every other row is the same. sr6_mirror and sr6_axis are rows without a harness truth; checked against a polygon
+  union:
+  - D legs 1 `R[-1.99, 1.99]`: refused before, now built at 48.867435 (truth 48.867434).
+  - Segment 120, the half disc r3: refused before, now built at 93.087521 (a 128-point quadrature over the
+    slices gives 93.087653).
+  - The lens, the half disc: was 36.719921, now 48.368547 (quadrature 48.368577).
+- **Cost** (`instructions:u`, the sweep alone, median of 3): the lead cutters' union meets more of each lead.
+
+  | case | main | branch | change | pin |
+  |---|---|---|---|---|
+  | segment 300 `R[-1, 1]` | 38.2M | 52.9M | +39% | 982M |
+  | segment 300 `R[-2, 2]` | 43.3M | 59.4M | +37% | 768M |
+  | segment 240 `R[-1, 1]` | 39.8M | 59.0M | +48% | 640M |
+  | D legs 0 `R[-0.5, 0.5]` | 41.1M | 59.7M | +45% | |
+  | lens | 63.9M | 62.4M | -2% | |
+  | rect one r2 | 2.91M | 2.91M | 0% | |
+
+  The pin runs on the same path and section.
+- **Tests** (scx-make):
+  - New: `sweep::a_circular_segment_sweeps_its_points_at_its_corners` (closed forms, with the pin's numbers checked
+    short) and `cornered::tests::a_mitre_keeps_the_sweep_where_the_section_holds_its_inner_side`.
+  - Re-expected to the swept set:
+    - `a_corner_on_an_arc_is_mitred_by_its_runs`: 25.709948, was 25.709880.
+    - `a_closed_path_closing_on_an_arc_corner_is_mitred_by_its_runs`: 51.411539, was 51.411356.
+    - `a_corner_on_an_arc_bending_along_the_corner_axis_keeps_its_swept_points`: the closed form 59.263944, was
+      SolidCraft's area times length to 1e-3, 57.13. A Monte Carlo agrees to 0.012. Its check that no vertex lies
+      below the arm's floor past the mitre is removed on purpose: the arc's own sweep lies there.
+    - `a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect`: the bar and the triangle build
+      the harness's truth; the trapezium keeps `CornerWallLost`.
+    - `sweep_corner_faces`: the square and the circle leave one corner face, the outer wedge, and none on the mitre
+      plane. The in-plane square is checked against its closed form 570.654352.
+- **Left.** BAD rows go from 1370 to 953 (segment 300: 129 to 51), every one left at main's answer (boxes). The
+  segment 300 rows left are those reaching the arc's axis from the inner side (reach 3, radius 3: `R[-3, 3]`, Tri3,
+  Trap3, `R[-3, -0.9]`), whose leads meet the arc's own sweep, or holed (Holed1-3). PF3469 decides mitre or union at an
+  inner line-line corner; scx keeps main's mitre and main's refusals. PF3571 and PF3573 are unchanged
+  (holed: the boxes; by sides: the route).
+- retries: none. slow-downs: +37-48% on cornered solids cut by lead cutters (above). sampled: none. pin-shape: none.
+  solidcore bugs: `arc-corner-box-cut-short` (added).
 ## PF3435 + PF3522 as built (12-06, area-thin-res-11): one dip classifier, the low-lean unions held
 
 - Stage 4 classes every proved dip once (`Dip {Exact, Under, AtZone}`, `dip_depth`):
@@ -100039,3 +100112,81 @@ elevated; every stored part and 101 values per curve equal the negation, zero's 
 now carries an elevated, knot-inserted rational line pcurve, checked part by part and by value (it fails with the
 old arm). retries: none. slow-downs: none measured (one copy pass as before, without the multiply). sampled: none.
 pin-shape: none. solidcore bugs: none.
+## PF3096 + PF3097 as built (12-12, area-step-4096-1): long spline edges on a split lid
+
+SolidCraft's step_in cases of a block whose B-spline lid is split by a long spline edge
+(`crates/scx-step/tests/sc_b19/spline.rs`, both tests un-ignored).
+
+- **PF3096, the fit.** The edge (a rational cubic of 1,728 spans, 5,185 control points, every
+  joint of multiplicity 3 and so a kink of the uv) has no closed-form pcurve on the lid, so the
+  writer fits one. `fit_by_pieces` (scx-surface `fit_pcurve.rs`) cuts the fit at the kinks, but
+  fell back to one search over the whole interval wherever the pieces' count times `p + 1`
+  passed `MAX_CONTROL_POINTS` (4,096, the pin's `most` for one `refit_within` search), and
+  marked a joined fit past 4,096 control points `Ended::Cap`. The whole-interval search then
+  halved towards a knot at every kink, reached the cap after about a minute and refused
+  (`Pending { waits: PcurveFit }`). The cap now bounds each piece's search only, as the pin
+  passes it to one search; the joined curve is not capped (SMLib's trim takes one Bezier piece
+  a span of the edge, the same count). No new constant. The pieces are joined pairwise,
+  neighbours first (about `log2(pieces)` copies of each control point, not one per piece).
+- **PF3097, the check.** The two halves of the lid share one NURBS surface. The closed forms do
+  not answer a NURBS pair, so Full asked the general intersector, which finds a contact of every
+  order along the faces and refuses (`SsiRefused { Singular { DegenerateForm } }`). scx-check
+  `cross.rs` now reads two faces whose surfaces are equal (one surface in one
+  parameterization), where the closed forms do not answer, by the existing coincident rule, the
+  shared piece being the faces' common uv box (module doc, "One NURBS surface"): unshared
+  boundaries are scored against the other face's `sd`, so two halves sharing an edge are clean
+  and a face reaching into the other still crosses it. A surface crossing itself between the two
+  regions is not asked here, as for one face over both regions (crate doc).
+- **Truth.** 100,000 mm^3 (50 times the integral over [0, 100] of 10 + 0.003 x^2), seven faces
+  for the rational edge; volume to 1e-9 relative on all three bodies, Full clean.
+- **The pin.** solidcore alone cannot build these: its import builds only straight (u, v)
+  trims on a spline surface and leaves both lid faces out without SMLib's trims (the pin's
+  `a_spline_top_split_by_an_edge_with_a_trim_past_4096_points_imports_closed` doc,
+  kernel-solidcore step_in tests). No pin cost.
+- **Costs** (instructions:u, best of 2-3, one pinned core, each test alone; test profile, debug
+  assertions on; main -> branch on one host): the rational edge's import and Full 800.07G
+  (refused after the whole search's cap) -> 52.89G; the 1,368- and 5,000-pole imports with
+  Full's defect pass 37.84G -> 15.34G (the general intersector's refusal on the lid pair is
+  gone); the Full-decides twin 14.98G (main stops at the first body's undecided pair) ->
+  14.76G (both bodies). The new work: one surface comparison per face pair whose closed forms
+  do not answer (exits at the first unequal field of two different surfaces).
+- **Tests.** The pin's `a_spline_top_split_by_an_edge_with_a_trim_past_4096_points_imports_closed`
+  is already ported (same name); SolidCraft's rational case (#28105) and the Full-check twin
+  are un-ignored. None removed.
+- retries: none added (the existing fall-back to one whole search where two pieces' ends differ
+  is unchanged). sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3096 + PF3097 fix round (12-12, area-step-4096-2): periodic overlap, probes, corners only past the cap
+
+The review of area-step-4096-1 (step-review-1) found three things; all fixed here.
+
+- **Periodic overlap (cross.rs).** `one_surface_overlap` took the two faces' uv boxes as they
+  were, so on a closed NURBS wall a face over the seam (its box past the base window) missed
+  the face it overlaps one period over, and the overlap went unreported. The boxes are now
+  intersected at each whole-period lift of `b`'s box that can reach `a`'s (`on_b` moved back
+  by the lift). Faces that only meet at the seam stay clean.
+- **Probes as tests** (`crates/scx-step/tests/sc_b19/one_surface.rs`, new): two lid faces
+  sharing only their split edge are clean (same surface, an equal copy, and the copy's sense
+  flipped); overlapping past the allowance gives `FacesCross`, under it `ShellsTouch`; a
+  u-reversed copy is not one surface (`SsiRefused`); a closed wall's faces overlapping across
+  the seam cross (both orders), meeting at the seam only gives no finding but the wall's own
+  creases (`SurfaceFlaw`).
+- **Cost of the uncapped pieces (fit_pcurve.rs).** One piece a kink made the past-cap fits of
+  traced sections (thousands of Hermite joints, which turn about 5e-4 each) join 12,000 to
+  38,000 control points: the net-pole plane test 140G -> 236G, the ball on a roll's face
+  224G -> 269G, the ball on a plane or a cone 31G -> 54G. A kink is now a corner where the
+  first derivative jumps by more than the aim over the shorter knot span either side (the
+  rational edge's Mobius weights change the speed 1.7x at every joint: all 1,700 corners;
+  the net-pole plane's past-cap fits: 1 to 3 corners in 4,000 to 12,800 kinks). Every kink
+  is still cut where the pieces fit under the cap; past it, corners only. Decided from the
+  curve before any fit, so no retry. Rejected: counting multiplicity (traced joints are full
+  multiplicity), a tangent-turn test (they really turn), fixed-size runs of kinks (the
+  rational edge's runs hit the cap again and refused), and the whole search first with
+  pieces on `Cap` (a retry, and about 800G on the rational edge).
+- **Costs** (instructions:u, test profile, one pinned core, main a99dade027 -> branch): net-pole
+  plane 140.2G -> 149.1G; ball on or near a roll's face 223.9G -> 230.4G; ball on a plane or a
+  cone 31.2-32.0G -> 33.7-34.7G; the rational edge refused at about 800G -> 55.0G built. Pin:
+  the ball on a plane or a cone 2.5G (release; solidcore has no pcurve fitter, SMLib trims);
+  the others have no pin twin. The slow-downs are the corner sort (two one-sided jets a kink)
+  and pieces between corners where main ran one search; `// perf:` at the site.
+- **Tests.** Six added in `one_surface.rs`; none removed.
