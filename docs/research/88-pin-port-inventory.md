@@ -103970,3 +103970,69 @@ be left to check except the whole trace, and that is the decision's own re-run.
   dense cubic), exactly where Prove reaches it. The bicylinder in the new test is one such run. slow-downs: none measured on F24 (above). The
   added work is a per-pair scan of the draft's edges for a free one, only where a decision is
   recorded and no edge of the pair is free. pin-shape: none.
+## PF3608 as built (12-06, area-squeeze-ssi-1): two bands stacked on one oblique section plane
+
+SolidCraft's fin joins #737 (JoinFinBands) and #756 (JoinFinSlotBands) refused `SsiPair` `Unresolved`. Both join
+a lofted fin with a thin band under it to a lofted band above.
+
+- **Cause.** The squeezed face's geometry is fine. Operand a's thin band (0.6 along the normal, degree 1 across,
+  its top section started at another point of the outline than its bottom) and operand b's wall share their
+  section: the same closed curve to 1e-13, on one plane oblique to the axes, with the seams 0.003 apart in
+  parameter. The walls leave that rim nearly in line, so the two solids meet only along it. Stage 2's edge-face
+  tests answer the rim, and `tangent_along::stands_clear` (PF2714) is meant to skip the face pair. It bounded how
+  far the other wall reaches past the rim plane by the corners of its pieces' boxes. An oblique wall's
+  axis-aligned box reaches past the plane by the wall's slant, so nothing was proved. The general intersector
+  then traced the two near-tangent walls along the rim and refused at seam and knot points (residual about 8e-6).
+- **Fix.** For a NURBS face, `stands_clear` also bounds that reach by its Bezier patches' control points along the
+  plane's normal (`NurbsSurface::hulls_over`, kept on the surface; a patch with positive weights lies in its
+  control hull), in interval arithmetic, and takes the tighter of the box and hull bounds. Nothing else changes:
+  the same proof, with a sharper input.
+- **Results.** #737: 5 faces, volume 26146.745095132, which is the operands' sum (truth: they touch only on
+  the plane). #756: volume 27414.78113, also the sum. Both orders build. The pin builds both with 5 faces and a
+  volume 1.5e-8 relative above the sum. The Full check finds only what the operands carry (CurveShape,
+  TrimShape: PF3602's class). It also leaves one undecided pair (`SsiRefused` `Unresolved`, 8.7e-6 / 9.6e-6) at
+  b's seam vertex on the joined walls: the check's own crossing search on a near-tangent shared rim, filed
+  as PF3699.
+- **Cost** (instructions:u, one P-core, the union alone: the run less the record read; scx is the test
+  profile with debug assertions off, the pin is release). #737: main 22.33e9 (refused) against 16.07e9 built
+  (-28%). #756: 35.71e9 against 17.50e9 (-51%). The refusals spent their time tracing the rim. **Pin:** 3.77e9
+  and 3.89e9 on the same records read from STEP. The hulls are built once per surface, and only when the box
+  bound is reached.
+- **Tests.** `tangent_along` `a_wall_leaving_an_oblique_rim_plane_is_bounded_by_its_hulls`: degree-2 walls on an
+  oblique plane. The box bound reads more than 0.1 past the plane, the hull bound 0, and a wall that does
+  poke past gives no proof. `scx-make` `loft_stacked_bands`: three thin-ellipse band pairs on the fin's plane
+  with different seam starts. All three refuse on main (`SsiPair` `Unresolved`), and now build Full clean with the
+  volume of the sum. No SolidCraft data is checked in. None removed.
+- retries: none. slow-downs: none (both records are faster). sampled: none. pin-shape: none. solidcore bugs:
+  none.
+## PF3727 as built (12-13, blend-kinds-1): scx-blend trace causes, kind by the input-or-route rule
+
+SolidCraft asked that refusals of the input read as `Refused` and only routes scx has not built
+read as `Unsupported`. Rule audited: **Refused** = the input cannot be built as asked (a correct,
+lasting answer; the user changes the input). **Unsupported** = scx lacks the route or the proof
+(the pin or another kernel would build it; a row should name it).
+
+Changes (scx-blend only; Display texts unchanged):
+
+| `TraceError` | old | new | why |
+|---|---|---|---|
+| `Osculating` | Unsupported | Refused | a cusp whose faces agree to second order has no sector to blend, like `Smooth` (already Refused); the pin's `sector_sides` refuses both (`EdgeFacesTangent`, InvalidInput) |
+| `KnifeEdge` | Unsupported | Refused | a wedge with no angle or non-finite or negative setbacks gives no first station; in a cusp only a radius round and an equal chamfer are defined (the pin's `other_sizes_stay_refused`) |
+| `LeavesWedge { turns: true }` (new field) | Unsupported | Refused | `(n1 x n2) . T` proved one sign at one end of the span and the other sign at the other end: the wedge turns over (convexity flips), so no held-setback chamfer follows it. Read only on the refusal path (`Tracer::wedge_turns`). The ends' normals are enclosed over the rail end padded by `RailSpan::deviation` |
+| `LeavesWedge { turns: false }` | Unsupported | Unsupported | the enclosure is too wide to settle the sign: a proof gap |
+
+Kept `Unsupported` after the audit, though the row named some as plainly geometric:
+- `RoundFades`: the pin's own `TraceFailure::RoundFades` is `Unsupported` ("not built yet"), and other kernels build a round that fades to a point.
+- `TangentEnd`: the pin runs the blend out where the faces turn tangent; that run-out is not built.
+- `AtSeam` (row BL45f), `RollOn` (BL47b), `CreaseOnClosed` (PF2115 past the zone): pieces not built.
+- `Folds`: a fold of the stations' planes is about parametrising by sections square to the spine (the centre-spine route takes over where it can); a ball's real fold is `BallFolds`, which is already Refused.
+- `Grazing`, `NoCrossing`, `Undecided`, `Procedural`, `JoinUncrossed`, `NoFoot`, `RegionUnproved`, `Station`, `Rail`, `Stalled`, `WedgeUnbounded`: these are certification or march gaps, not proofs that the input is wrong.
+- Everything else was already `Refused`.
+
+Names and rows: `PlanError::name()` gives the trace cause's own name for `Read` and `Trace` (`trace_*`; `plan_read` and `plan_trace` are gone), and `InsertError::Plan` passes it through. New `TraceError::row()` (AtSeam BL45f, RollOn BL47b, CreaseOnClosed past the zone PF2115, else None), `PlanError::row()` passes it through, and `InsertError::row()` takes it for `Plan`. The difftest labels in `t_fillets` and `t_blend_replay` no longer repeat the cause name. Count files were re-blessed for names only.
+
+Routing: `insert.rs` branches on `kind() == Unsupported` in `others_then_trimmed`, `flattened` and the end-face/setback wrapper. A reclassified cause in those passes now propagates instead of falling back. The re-blessed difftests are the check on this; see the census below.
+
+Tests: `tests/error_kinds.rs` checks every cause's kind, the plan/insert name and row pass-through, the rows, and that the plan's own names are unchanged. `law_turn` now expects `trace_size`. Gap: no geometric case hits `LeavesWedge { turns: true }` (test-gaps line).
+
+Census (re-blessed `fillets`, `fillets_bt`, `fillets_pin_tests`, `blend_replay`, `rig`): 64 rows changed. Each one changes only its name (`plan_trace trace_x` or `plan_read trace_x` to `trace_x`, and rig's `plan_trace` to the trace cause). No outcome, bucket or pin column moved: 0 built->refused, 0 refused->built. No corpus row reaches the three reclassified causes. Retries: none. Slow-downs: `wedge_turns` runs only on the `LeavesWedge` refusal path (two normal enclosures and one spine jet), and no corpus case reaches it. Sampled: none. Pin-shape: none.
