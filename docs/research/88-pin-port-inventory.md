@@ -107673,3 +107673,29 @@ PF2563 (narrow tubes) and PF2846 (plane) pattern, not a retry of an operation; n
 pin retry). slow-downs: F21 Full +240% (decided where refused), ordinary fillet check
 unchanged; `// perf:` at both sites. pin-shape: none (scx-check has no pin counterpart). solidcore
 bugs: none.
+
+## PF3842 as built (12-13, merge-pcurve-1): the blend's join writer resolves gaps under the op's proofs
+
+pt-a424 (one fillet) cost 21.9G under Sample against 4.56G under Prove. Nearly all of the gap was `Draft::write_pcurves` from `scx_blend::made_merge::across_shared_nets`: the sampled nets give joined edges of many knots (two of 293 knots on a424) whose near-form gap to their faces (`BoundSite::PcurveEdgeGap`, Owed 179) the exact writer resolved with the certified interval search, about 115 ms a time, 4 times each (2 faces, 2 joins). The cause was `Mode::Exact`: it hard-coded `Proofs::Prove`, so the writer took the certified arm under every mode, though the site's fork has a Sample arm that reads the seen gap. Not a repeated re-resolve: the pass writes 20 faces, and keeping resolved uses across it alone gave 1.5%.
+
+Fix: `Mode::Exact` carries the proofs it resolves under; the existing callers pass `Proofs::Prove` (unchanged). `KeptUses::under(proofs)` keeps a pass's resolved uses with its proofs, `KeptUses::forget(edge)` drops an edge that changed, and the new `Draft::write_pcurves_kept` / `Draft::join_curves_at_kept` write through one. `across_shared_nets` holds one `KeptUses` per face under `cx.settings.proofs`, moves an absorbed face's into its survivor's, and forgets both edges of every join. Same bodies in every mode (census below; a local check compared kept against freshly written records on every write of the fillet census in Prove and Sample: equal). The join loop in scx-boolean's insert (`continued`) and `made_merge::merged` still write under Prove; not measured as costly.
+
+Also: `checks::KNOWN` entries take `under: Option<Proofs>`; 1207-fillet-bar-top-edge-after-boss-arc-round#3 (CurveShape:Radius, TrimShape:Sharp) is listed under Sample only, row PF3841, so `fillets_corpus_progress` passes under Sample.
+
+Costs (op instructions:u, one P-core; main -> branch; pin certify on / off):
+
+| case | Prove | Defer | Sample | pin |
+|---|---|---|---|---|
+| pt-a424 | 4.56 -> 4.49G | 6.55 -> 6.48G | 21.89 -> 2.84G | 4.59 / 3.16G |
+| pt-859a | 367.16 -> 367.20G | 226.81 -> 226.83G | 232.78 -> 130.44G | 285.0 / 34.5G |
+| 1207#3 | 16.74G | 8.61G | 4.07G (all unchanged) | 4.34 / 0.67G |
+| pt-fcf2 | 1.94G | 1.94G | 1.33G (unchanged) | 18.65G |
+| pt-ca38 | 1.90G | 1.90G | 1.28G (unchanged) | 17.31G |
+| pt-5a14 | 1.50G | 1.50G | 1.04G (unchanged) | 24.46G |
+| pt-7f6f | 1.33G | 1.33G | 0.71G (unchanged) | 17.15G |
+
+Census (fillets, fillets pin_tests, bt; Prove, Defer, Sample): count files identical main vs branch in each mode; built -> refused 0, clean -> unclean 0.
+
+Tests: `heal::joins_through_one_kept_equal_the_joins_written_anew` (two lattices and three cylinders, merged; every vertex joined by `join_curves_at` and by `join_curves_at_kept` through one kept: equal results and bodies); `checks::tests::a_case_listed_under_one_mode_is_read_under_it_only`. No test removed.
+
+retries: none. slow-downs: none. sampled: no new site; `PcurveEdgeGap` (Owed 179, prove + sample arms) is now reached under Sample from the blend's join writer, its Sample arm marking the body. pin-shape: none. solidcore bugs: none.

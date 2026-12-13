@@ -45,7 +45,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, FaceId};
+use scx_brep::{Brep, Changes, EdgeId, FaceId, KeptUses};
 use scx_num::units::Length;
 use scx_surface::Surface;
 
@@ -182,9 +182,11 @@ pub(crate) fn merged(
 /// joined, as [`merged`] does after its merges: on the curve the two share with the faces'
 /// pcurves running on ([`scx_brep::Draft::join_edges_at`]) where they do, else with the
 /// faces' pcurves written anew ([`scx_brep::Draft::join_curves_at`]); `made`
-/// names each merged face by its survivor. A merge the draft refuses leaves the two faces as
-/// they are (decided per rib, as the pin's clean-up leaves an edge it cannot delete; not a
-/// retry of the blend), as does a join refused at a vertex.
+/// names each merged face by its survivor. The pass resolves each use of an edge it leaves
+/// as it is once, and a joined curve's gap under the operation's proofs
+/// ([`scx_brep::Draft::join_curves_at_kept`], row PF3842). A merge the draft refuses leaves
+/// the two faces as they are (decided per rib, as the pin's clean-up leaves an edge it cannot
+/// delete; not a retry of the blend), as does a join refused at a vertex.
 pub(crate) fn across_shared_nets(
     draft: &mut scx_brep::Draft,
     joined: &[EdgeId],
@@ -194,6 +196,8 @@ pub(crate) fn across_shared_nets(
 ) {
     let mut into: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     let mut seen: BTreeSet<EdgeId> = BTreeSet::new();
+    // each face's uses as the joins resolved them ([`scx_brep::Draft::join_curves_at_kept`])
+    let mut kept: BTreeMap<FaceId, KeptUses> = BTreeMap::new();
     for &e in joined {
         if !seen.insert(e) {
             continue;
@@ -230,13 +234,30 @@ pub(crate) fn across_shared_nets(
             continue;
         };
         into.insert(m.absorbed, m.survivor);
+        // the survivor holds the absorbed face's uses on the same surface; the merge changes
+        // no edge it keeps (row PF3842)
+        if let Some(a) = kept.remove(&m.absorbed) {
+            kept.entry(m.survivor)
+                .or_insert_with(|| KeptUses::under(cx.settings.proofs))
+                .put_back(a);
+        }
         for v in ends {
             if draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
                 // perf: the pcurves running on are joined as they stand; only a join whose
                 // pcurves do not (refused for that, the draft unchanged) writes the faces'
-                // loops again, the one route the pin has
-                if draft.join_edges_at(v, &BTreeSet::new()).is_err() {
-                    let _kept = draft.join_curves_at(v, cx.doc);
+                // loops again, the one route the pin has, each use resolved once over the
+                // pass where its edge stays as it is (row PF3842)
+                match draft.join_edges_at(v, &BTreeSet::new()) {
+                    Ok(j) => {
+                        for k in kept.values_mut() {
+                            k.forget(j.survivor);
+                            k.forget(j.absorbed);
+                        }
+                    }
+                    Err(_) => {
+                        let _kept =
+                            draft.join_curves_at_kept(v, cx.doc, cx.settings.proofs, &mut kept);
+                    }
                 }
             }
         }
