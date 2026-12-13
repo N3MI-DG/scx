@@ -109889,3 +109889,66 @@ warning and a record; above that it is built to its closed form; no refusal eith
   slow-downs: the tilted apex band above, 17.3G -> 4705G to the same refusal (`// perf:` at the coaxial band);
   a closed-form foot and a normal per piece reaching exact_side; the witness skipped (cheaper) on an opened empty
   result. sampled: none. solidcore bugs: none new (`resolution-sized-features`). pin-shape: none.
+
+### PF3843 fix round as built (12-06, cone-wall-fix-1; cone-wall-review-1 FIX)
+
+- **Correction to the section above.** "Inner shifted 2e-6: refused on main and branch alike for every `w`" is
+  wrong. Inner shifted 2e-6, apex, `w` 1.05e-5, subtract: main refuses `ThinnerThanResolution` in 1.2 s, the
+  branch `Unsupported(SsiPair)` after 216 s (the PF2749 band's general trace, as the tilted case). Tracked in
+  PF3869, not fixed here. Also: `classify::exact_side`'s analytic arm takes the closed-form foot of every analytic
+  surface (planes, spheres and tori too, not only cones); it is read only for pieces stage 4 left unplaced.
+- **FIX1, a shell against a cone one with its inner wall.** `S = O - I` (cone 5 less cone `5 - ww`, `ww` 5e-5 or
+  1e-3) and `J` a cone `dl` out from `I` (apex: `dl` 1.02e-5..1.11e-5; frusta to top 2: 1.02e-5..1.04e-5).
+  On the branch `S ∩ J`, `S - J` and `J - S` gave `Defect(Build)` (main: `ThinWall`). Cause: change (1),
+  `coaxial::lines`, not exact_side. `S`'s inner wall and `J` are one surface square to the generators, but the base
+  plane (and a frustum's top) meets them in two circles `dl` apart, past the zone, so the base ring between them is
+  a same-facing coincident piece (a cap) on `S`'s and `J`'s bases, while the walls are an opposite-facing
+  coincident pair. The selection placed the two apart (intersect: walls dropped, ring kept; subtract: `a`'s wall
+  kept, ring dropped): an open edge. exact_side is not reached in these cases. New `build::caps`: before the
+  selection, an opposite coincident wall pair whose outlines part across such caps is found (a cap is a flat piece
+  every edge of which is on the two walls' outlines, with an edge only on each). Where the rule keeps the common
+  part only (intersect), the film between the walls is gone and its caps with it: `S ∩ J` is empty, named, one
+  `Opened` record over the film's closed form. Otherwise each wall is classed by its exact side of the other
+  (`classify::inside` + `exact_side`): `J - S` is `I` to the closed form (apex; rel 2e-16), `S ∪ J` is `O`.
+  `S - J` (and frusta `J - S`) now refuse by name, `ShorterThanResolution`: stage 2 merged the two walls' seam
+  lines, so `J`'s kept wall's seam carries a 4.7e-6 piece from `J`'s base vertex to `S`'s, `dl` apart. The exact
+  answer needs the imprint not to merge them: PF3884 (P, coordinator ruling 12-13 option A; keeping the film past
+  the zone unmarked was rejected). `dl` 1e-5 unchanged from main (`S - J` keeps the film, rel 0.25).
+- **FIX2, the witness.** `opened_whole` no longer skips `refute_empty` whole. `refute_empty` takes `opened`; with
+  it, only a film's own vertices are passed over (`witness::on_film`: a face at the vertex within the zone of a face
+  of the other operand on another surface, by `guard::pair_depth`); every other vertex is asked, so a lump the
+  selection lost elsewhere is still refuted. The reviewer's lumps probes are tests: `(cone + block) - inner`
+  8.000, `(O + O2) - (Iw + I2 3e-5)` 3.1416e-3, the corner cut 7.000, each to 1e-9 with the film's record.
+- **FIX3, a tip dropped by a union.** `O ∪ T`, `T` on `O`'s base to an apex `dl` higher: one surface to the
+  resolution (they part by `dl sin a` at the apex), so the union kept `O`'s copy and dropped `T`'s tip (5.5e-4 mm^3
+  at 2.1e-5) with no record. `caps::parted_copies`: a coincident pair of one same-facing piece a side whose
+  outlines part past the zone (a vertex of one farther than the zone from every vertex of the other). After the
+  selection, where it kept one copy, the dropped copy's reach, solid in the exact result, is recorded `Opened`
+  with a `FeatureRemoved` warning on the kept piece; the kept copy's reach, void in it, `Closed`. Bound: the
+  larger piece's uv-box area times the zone. `T` first keeps `T`'s copy: exact, nothing recorded; 5e-6 is under
+  the zone: nothing recorded. Side effect, on purpose: coaxial `O ∩ I` at `w` 1.05e-5 and 1.1e-5 (and the
+  lumps intersect) built `O` (rel 4.2e-6 over `I`) with no record; they now carry a `Closed` record and a warning.
+- **Tests.** `scx-boolean` `thin_wall::a_shell_against_a_cone_one_with_its_inner_wall_square_to_the_generators`
+  (six apex/frustum cases: `S ∩ J` gone + recorded, `S - J` refused `ShorterThanResolution`, apex `J - S` to 1e-9);
+  `thin_wall::a_cone_unioned_with_one_a_hair_taller_records_the_tip_it_drops` (1.5e-5, 2.1e-5 recorded; reversed
+  exact, none; 5e-6 none); `thin_wall::an_opened_film_does_not_hide_another_lump_of_the_result` (the three lumps
+  probes). `src/tests/witness.rs` calls pass `opened` false. No pin test.
+- **Census** (`SCX_BLESS_BOOLEANS=1` `booleans_corpus_progress`, `pin_tests_booleans_progress`; `SCX_BLESS_RIG=1
+  SCX_RIG_ONLY=booleans/` `rig_corpus_progress`): no count line moved. `scx-boolean` whole test program and lib: pass.
+- **Cost** (instructions:u, one core, best of 3, op = case minus operands-only; scx: test profile, debug assertions
+  off, `w` 5e-5 shell, `dl` 1.05e-5, tip 2.1e-5; pin: ba1011fe0d release probe, one call per process):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | `S ∩ J` | 56.3M (refused) | 56.5M (gone) | 11.29G (built) |
+  | `S - J` | 56.3M (refused) | 56.5M (refused, PF3884) | 11.28G (built) |
+  | `J - S` | 57.0M (refused) | 64.0M (built) | 22.73G (built) |
+  | `O ∪ T` tip | 31.6M (refused) | 39.2M (built, recorded) | 4.98G (`Status(1001)`) |
+  | `(O + block) - Iw` | 17.46G (refused) | 17.50G (built) | 4.05G (built) |
+
+  The lumps case's cost is stage 2's base-circle stretch, on main as on the branch (above; not added here).
+- retries: none. slow-downs: `J - S` +12% and the tip union +24% over main's refusals (the exact-side reads of the
+  capped walls, and the union now built); `caps::capped` and `caps::parted_copies` per Boolean read the coincident
+  pairs' pieces' edges and vertices (a few per pair; `// perf:` at each); `witness::on_film` only on an empty result
+  recording an opened film (`// perf:`). sampled: none. solidcore bugs: none new (the pin errs `Status(1001)` on the
+  tip union). pin-shape: none.
