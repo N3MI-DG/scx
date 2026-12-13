@@ -463,6 +463,120 @@ fn a_tube_on_the_datum_that_stops_short_of_the_first_wall_is_kept() {
     }
 }
 
+/// PF3181: a Ø10 hole 2 deep from a datum inside the lower plate (z = 3) at (8, 20), its
+/// run-on column over the wall (x < 5) that joins the plates. The column's material is one
+/// lump holding the origin, but along the axis it comes back after air at the upper plate's
+/// floor (z = 14): the run-on ends there. It takes the lower plate's `pi 25 5` and the wall's
+/// segment in the column up to z = 14 (`8 (25 acos 0.6 - 12)`), and leaves the upper plate
+/// whole (main drilled the upper plate's disc too).
+#[test]
+fn an_entry_that_comes_back_after_air_is_drilled_up_to_where_it_does() {
+    let part = slotted_part();
+    let h = Hole {
+        at: down(8.0, 20.0, 3.0),
+        shape: Shape::Simple { diameter: 10.0 },
+        depth: Depth::Blind(2.0),
+    };
+    let b = drilled(&part, &h);
+    sound("re-entry", &b);
+    let segment = 25.0 * scx_num::fmath::acos(0.6) - 3.0 * 4.0;
+    near(
+        vol(&part) - vol(&b),
+        PI * 25.0 * 5.0 + 8.0 * segment,
+        "removed",
+    );
+    assert!(!solid_at(&b, [8.0, 20.0, 2.0]) && solid_at(&b, [8.0, 20.0, 0.5]));
+    assert!(!solid_at(&b, [4.0, 20.0, 10.0]) && solid_at(&b, [2.0, 20.0, 10.0]));
+    assert!(solid_at(&b, [8.0, 20.0, 15.0]), "the upper plate is whole");
+}
+
+/// A tube about the z axis, radii 4 and 15, from z = 0 to 40.
+fn tube() -> Brep {
+    combine(
+        &tube_cyl(0.0, 0.0, 0.0, 15.0, 40.0),
+        &tube_cyl(0.0, 0.0, -1.0, 4.0, 42.0),
+        BooleanOp::Subtract,
+    )
+}
+
+/// PF3181, after SolidCraft's `opposite_bore_wall_sharing_entry_region_stays_uncut`: a Ø10
+/// hole 4 deep drilled outward (+x) from the Ø8 bore of a tube at (4, 0, 20). Its run-on
+/// column, wider than the bore, crosses it to the opposite wall, joined to the entry beside
+/// the bore, and comes back after air above the bore's axis (x = 0): the run-on ends there.
+/// It takes the column from x = 0 to 8 less the bore's share of it there,
+/// `pi 25 8 - int 2 sqrt(16 - y^2) sqrt(25 - y^2) dy` over `|y| < 4` (summed with `y = 4 sin
+/// t`, smooth and periodic, so the trapezoid rule is exact to rounding); the opposite wall
+/// and the tube's sides above x = 0 stay. (SolidCraft's own case, a column as wide as the
+/// bore, touches the opposite wall only at two points on the bore's rim: two lumps meeting
+/// at the parting height, refused `RunOnBlocked` as on main; cutting such material out of
+/// the tool is PF3183.)
+#[test]
+fn a_bore_wall_across_the_bore_from_the_entry_is_left() {
+    let body = tube();
+    let h = Hole {
+        at: frame([4.0, 0.0, 20.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        shape: Shape::Simple { diameter: 10.0 },
+        depth: Depth::Blind(4.0),
+    };
+    let b = drilled(&body, &h);
+    sound("bore", &b);
+    let n = 4096;
+    let bore: f64 = (0..n)
+        .map(|k| {
+            let t = 2.0 * PI * f64::from(k) / f64::from(n);
+            let (st, ct) = scx_num::fmath::sin_cos(t);
+            // y = 4 sin t over a whole turn counts each y twice: half of it.
+            0.5 * 2.0 * 16.0 * ct * ct * (25.0 - 16.0 * st * st).sqrt()
+        })
+        .sum::<f64>()
+        * 2.0
+        * PI
+        / f64::from(n);
+    near(vol(&body) - vol(&b), PI * 25.0 * 8.0 - bore, "removed");
+    assert!(!solid_at(&b, [6.0, 0.0, 20.0]) && !solid_at(&b, [2.0, 4.5, 20.0]));
+    assert!(solid_at(&b, [-4.5, 0.0, 20.0]), "the opposite wall stays");
+    assert!(
+        solid_at(&b, [-2.0, 4.5, 20.0]),
+        "the side above x = 0 stays"
+    );
+}
+
+/// PF3182, SolidCraft's `an_explicit_direction_away_from_the_face_drills_nothing_and_says_so`
+/// and `a_tilted_direction_away_from_the_face_removes_only_the_wedge_under_its_start`: a Ø4
+/// hole 5 deep on the top face of a 20 x 20 x 10 block at (10, 10), its axis pointing out of
+/// the material. It enters nothing there, so the block behind the datum is not its to cut:
+/// straight up it removes nothing (`Misses`, where main drilled the block through); tilted
+/// 0.3 from the face's normal its disc dips under the face in a wedge, `2/3 2^3 0.3` = 1.6,
+/// all it takes.
+#[test]
+fn a_hole_pointing_out_of_the_material_takes_nothing_behind_its_datum() {
+    let block = cuboid([0.0; 3], [20.0, 20.0, 10.0]);
+    let up = Hole {
+        at: frame([10.0, 10.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        shape: Shape::Simple { diameter: 4.0 },
+        depth: Depth::Blind(5.0),
+    };
+    let e = run(|cx| hole(&block, &up, cx)).expect_err("removes nothing");
+    assert!(
+        matches!(
+            e,
+            FeatureError::Op {
+                cause: CutCause::Misses,
+                ..
+            }
+        ),
+        "{e}"
+    );
+    let tilted = Hole {
+        at: frame([10.0, 10.0, 10.0], [0.3, 0.0, 1.0], [1.0, 0.0, -0.3]),
+        ..up
+    };
+    let b = drilled(&block, &tilted);
+    sound("tilted", &b);
+    near(4000.0 - vol(&b), 2.0 / 3.0 * 8.0 * 0.3, "wedge");
+    assert!(solid_at(&b, [10.0, 10.0, 9.0]));
+}
+
 /// SolidCraft's `two_separate_bodies_sketch_touching_one_drills_it_not_the_far_one`: two
 /// 40 x 40 x 6 boxes, the lower from z = 0 and the upper from z = 14. A Ø10 hole 9 deep down
 /// from the lower one's top face drills through it (`pi 25 6`); the upper body is not drilled.

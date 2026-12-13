@@ -104400,3 +104400,41 @@ Tests: scx-offset `tests/error_kinds.rs` (TubeFolds, TubeNotCertified, the PF294
 and Faces pass-through); kind asserts added in scx-surface `facing_trough` and `sc_b32_axis` (a
 procedural revolution), scx-repair `patch`, scx-frames `trim` and `cope`; scx-dxf `write` expects
 Refused. Retries: none. Slow-downs: none (a kind or name match only). Sampled: none. Pin-shape: none.
+## PF3181/PF3182 hole-reentry-1 as built (12-06): a hole keeps what comes back after air, and enters only into material
+
+Site: `scx-prismatic` `hole.rs` run-on (after PF3220). No sampling; no pin figure (the pin has
+no hole feature).
+
+- PF3181 (re-entry). An entry lump that comes back after air inside the column is no longer
+  drilled whole. The faces of the entry lump are read for *underside* parts (normal out of the
+  material leaning along the axis toward the plane, so air lies just below). The lowest such
+  height past the zone, U, caps the run-on, so the part that comes back, and all of the lump
+  above U, is kept. Exact per face kind: a plane by its normal; a cylinder square to the axis
+  and a sphere by the axis's or centre's height (concave/convex cases); a cylinder along the
+  axis never leans; any other kind only when `face_normal_angle` proves it wholly under.
+  The face heights from the PF3220 span loop are reused (no second range read). In the bore
+  cases U equals SolidCraft's entry-face rise R.
+- PF3182 (entering). `enters()`: origin in solid enters; on a face, enters iff the face's
+  outward normal at the origin leans against the axis (`n·z < 0`, no normal = enters); on an
+  edge or vertex enters (main's reading). When it does not enter there is no entry lump and the
+  tool starts at the datum plane: a straight hole fails `CutCause::Misses`, a tilted one takes
+  only the wedge ahead of the plane.
+
+Tests (`tests/sc_b25_hole.rs`): `an_entry_that_comes_back_after_air_is_drilled_up_to_where_it_does`
+(slotted part, removed 482.158 exact; main 953.397), `a_bore_wall_across_the_bore_from_the_entry_is_left`
+(Ø10 from a Ø8 bore wall, removed 399.168; main 1331.516),
+`a_hole_pointing_out_of_the_material_takes_nothing_behind_its_datum` (straight: Misses, main
+drilled the block; tilted: removes 1.6).
+
+Costs (instructions:u, cpu_core, best of 5, main 474a3f4ef2 vs branch): simple hole 191.57M vs
+191.57M; slanted 129.08M vs 129.11M (+0.02%); datum inside 58.43M vs 58.44M (+0.03%); slope on
+a drilled hole 149.87M vs 149.87M; row of holes 350.61M vs 350.61M; re-entry test 99.18M vs
+73.81M (less is drilled). Pin: no hole feature.
+
+Not done: a column equal to the bore (tangent lumps touching at the parting height) is
+RunOnBlocked on main and here (PF3183); a face of another kind that leans both ways is not read
+(lump drilled whole, as before); origin on an edge or vertex keeps main's reading; a wall below
+the re-entry height in the wall-beside-hole class is drilled where SolidCraft keeps all above R
+(PF3234 class).
+
+retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none.

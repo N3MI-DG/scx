@@ -20,9 +20,10 @@
 //! wall's cylinder over the box's reach behind the plane) in one Boolean, and the column's
 //! lumps are read:
 //!
-//! - an *entry* lump holds the datum's origin (in it or on its boundary): the material the
-//!   datum sits in, or the entry face's own rise about the axis where that face is tilted or
-//!   curved. It is drilled;
+//! - an *entry* lump holds the datum's origin (in it, or on its boundary where the axis goes
+//!   into the material there: PF3182): the material the datum sits in, or the entry face's
+//!   own rise about the axis where that face is tilted or curved. It is drilled, up to where
+//!   it first comes back after air along the axis (PF3181, below);
 //! - where the origin lies in the body's air (the axis of a hole already drilled), a lump
 //!   whose face on the datum plane closes round the origin (the origin is in that face's
 //!   opening) and reaches the first wall all round (its outline is the column's cap circle) is
@@ -41,6 +42,23 @@
 //! by a plane across the axis: [`CutCause::RunOnBlocked`]. SolidCraft cuts such material out
 //! of its tools instead; that is not built here.
 //!
+//! **Re-entry** (PF3181). An entry lump may come back after air inside the column: a wall in
+//! the column joining the entry to a plate across a gap, or a bore's far wall joined to the
+//! entry round the bore. Its faces' parts whose normal out of the material leans along the
+//! axis, toward the plane, have air just below them; the lowest such point past the zone is
+//! where the lump comes back, read exactly (a plane leans one way; a cylinder square to the
+//! axis and a sphere part their leaning points at their axis's or centre's height). The
+//! run-on ends there at most, so what comes back, and all of the lump above that height, is
+//! kept. A face of another kind that leans both ways is not read (the lump is drilled whole
+//! through it, as before).
+//!
+//! **Entering** (PF3182). A datum on the body enters it only where the axis goes into the
+//! material there: the face through the origin has its normal out of the material leaning
+//! against the axis. A datum on a face with its axis pointing out of the material enters
+//! nothing; the material behind it is not the hole's, so the tool starts at the datum plane
+//! and takes only what lies ahead of it (nothing: [`CutCause::Misses`]). An origin on an edge
+//! or a vertex is read as entering, as before.
+//!
 //! So "a datum plane inside the body" continues the wall up to the surface only where the
 //! origin is in material, on it, or in an opening the material on the datum plane closes
 //! round. An origin in air that nothing closes round takes no run-on through rising
@@ -48,14 +66,17 @@
 //! drilled there, leaves the face's rise above the datum plane standing (the entry face's
 //! own rise cannot be told from a wall beside the hole there; PF3220 "Not done (e)").
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+use core::f64::consts::FRAC_PI_2;
 
 use scx_bodyq::{
-    PointClass, box_along, classify_point, face_range_along, point_within_face_outline,
+    PointClass, box_along, classify_point, face_normal_angle, face_normal_at, face_range_along,
+    point_within_face_outline,
 };
 use scx_boolean::{BooleanOp, NoItems, boolean};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, EdgeShape, Entity, Face, FaceSide, RegionId};
+use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, FaceSide, RegionId};
 use scx_curve::Curve;
 use scx_make::{Turn, revolve};
 use scx_num::frame::Frame;
@@ -65,6 +86,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::Vec3;
 use scx_planar::{Region, Segment};
 use scx_record::{ReadError, Record, Sink, Source, WriteError, tags};
+use scx_surface::Surface;
 
 use crate::cut::{CutCause, CutError, Order, Quantity, fail, size, span_along, subtract};
 use crate::error::Stage;
@@ -398,12 +420,16 @@ fn run_on(
     let mut entry: BTreeSet<RegionId> =
         match classify_point(&met, at.origin(), &mut budget, cx.stop).map_err(query)? {
             PointClass::In(r) => BTreeSet::from([r]),
-            PointClass::On(e) => lumps_at(&met, e),
+            // On the lumps' boundary: theirs only where the axis goes into the material
+            // there (PF3182).
+            PointClass::On(e) if enters(body, at, cx)? => lumps_at(&met, e),
             // A class this crate does not read places the origin in no lump.
             _ => BTreeSet::new(),
         };
     entry.retain(|&r| met.lumps().any(|l| l == r));
     let mut spans = Vec::new();
+    // Each face's heights, read once: for the spans and for re-entries.
+    let mut heights = BTreeMap::new();
     for lump in met.lumps() {
         let Some(region) = met.region(lump) else {
             continue;
@@ -412,6 +438,7 @@ fn run_on(
         for shell in region.shells() {
             for (face, _) in shell.faces() {
                 let r = behind(face).map_err(query)?;
+                heights.insert(face.id(), r);
                 span = Some(span.map_or(r, |s| Ivl::new(s.lo.min(r.lo), s.hi.max(r.hi))));
             }
         }
@@ -419,35 +446,189 @@ fn run_on(
             spans.push((lump, span));
         }
     }
-    let parted = |entry: &BTreeSet<RegionId>| {
-        let (mut top, mut low) = (0.0_f64, f64::INFINITY);
+    // The entry's top, the kept lumps' lowest point and the lowest re-entry (PF3181): an
+    // entry lump that comes back after air is drilled only up to where it first does.
+    let parted = |entry: &BTreeSet<RegionId>, cx: &mut Cx<'_>| {
+        let (mut top, mut low, mut back_at) = (0.0_f64, f64::INFINITY, f64::INFINITY);
         for (lump, span) in &spans {
             if entry.contains(lump) {
-                top = top.max(span.hi);
+                let again = reentry(&met, *lump, &heights, at, zone, cx)?;
+                if let Some(u) = again {
+                    back_at = back_at.min(u);
+                }
+                top = top.max(again.map_or(span.hi, |u| span.hi.min(u)));
             } else {
                 low = low.min(span.lo);
             }
         }
-        (top, low)
+        Ok::<_, CutError>((top, low, back_at))
     };
-    let (mut top, mut low) = parted(&entry);
+    let (mut top, mut low, mut back_at) = parted(&entry, cx)?;
     if entry.is_empty() && low.is_finite() && low - top <= 2.0 * zone {
         // The origin is in no lump. If it is in the body's air and material on the datum
         // plane closes round it (the axis of a hole already drilled), that material is the
         // datum's: see the module.
         entry = enclosing(body, &met, at, radius, zone, cx)?;
-        (top, low) = parted(&entry);
+        (top, low, back_at) = parted(&entry, cx)?;
     }
-    if !low.is_finite() {
-        return Ok(lead);
-    }
-    if low - top > 2.0 * zone {
-        Ok(0.5 * (top + low))
+    let reach = if !low.is_finite() {
+        lead
+    } else if low - top > 2.0 * zone {
+        0.5 * (top + low)
     } else if entry.is_empty() {
-        Ok(0.0)
+        return Ok(0.0);
     } else {
-        Err(fail(f, Stage::Make, CutCause::RunOnBlocked))
+        return Err(fail(f, Stage::Make, CutCause::RunOnBlocked));
+    };
+    // A re-entry below another entry lump's top: no plane parts them.
+    if back_at < top {
+        return Err(fail(f, Stage::Make, CutCause::RunOnBlocked));
     }
+    Ok(reach.min(back_at))
+}
+
+/// Whether the hole's axis goes into `body`'s material at the datum's origin, which lies on
+/// the boundary of the body met with the run-on's column (PF3182): the origin is inside the
+/// material, or on a face whose normal out of the material leans against the axis. A datum
+/// on a face with its axis pointing out of the material enters nothing there, so the
+/// material behind it is not the hole's. An origin on an edge or a vertex is read as
+/// entering, as before (its faces' normals there are not read).
+fn enters(body: &Brep, at: &Frame, cx: &mut Cx<'_>) -> Result<bool, CutError> {
+    let query = |e| fail(Feature::Hole, Stage::Make, CutCause::Query(e));
+    let mut budget = cx.budget();
+    let o = at.origin();
+    Ok(
+        match classify_point(body, o, &mut budget, cx.stop).map_err(query)? {
+            PointClass::In(r) => body.region(r).is_some_and(scx_brep::Region::is_solid),
+            PointClass::On(Entity::Face(face)) => {
+                face_normal_at(body, face, o, &mut budget, cx.stop)
+                    .map_err(query)?
+                    // No normal there (a pole, an apex): read as entering, as before.
+                    .is_none_or(|n| n.dot(at.z().as_vec()) < 0.0)
+            }
+            _ => true,
+        },
+    )
+}
+
+/// The least height behind the datum plane, past the resolution's `zone`, at which `lump` of
+/// `met` (the body met with the run-on's column) comes back after air along the axis
+/// (PF3181): the lowest point of its faces' parts whose normal out of the material leans
+/// along the axis, toward the plane, so that air lies just below them inside the column.
+/// `None` where it never does: every line along the axis meets the lump in one stretch from
+/// the plane, and the whole lump is the entry's.
+fn reentry(
+    met: &Brep,
+    lump: RegionId,
+    heights: &BTreeMap<FaceId, Ivl>,
+    at: &Frame,
+    zone: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<f64>, CutError> {
+    let Some(region) = met.region(lump) else {
+        return Ok(None);
+    };
+    let mut least: Option<f64> = None;
+    for shell in region.shells() {
+        for (face, _) in shell.faces() {
+            let Some(&h) = heights.get(&face.id()) else {
+                continue;
+            };
+            if let Some(u) = underside(met, face, h, at, zone, cx)? {
+                least = Some(least.map_or(u, |l| l.min(u)));
+            }
+        }
+    }
+    Ok(least)
+}
+
+/// The lowest height behind the datum plane, past `zone`, of `face`'s points whose normal
+/// out of the material leans along the axis (`z`, toward the plane): air lies just below
+/// them. Exact by the surface's form where the part is not the whole face: a plane leans
+/// one way; a cylinder square to the axis or a sphere parts its leaning points at the
+/// height of its axis or centre (above it for a bore or a cavity, below for a rod or a
+/// ball). A face whose lean over its height stays within `zone` across the axis does not
+/// lean (a wall along the axis). Any other face counts only if its normals are proved to
+/// lean along the axis all over (a proved angle interval); one that leans both ways is not
+/// read (the lump is drilled whole through it, as before).
+fn underside(
+    met: &Brep,
+    face: Face<'_>,
+    h: Ivl,
+    at: &Frame,
+    zone: f64,
+    cx: &mut Cx<'_>,
+) -> Result<Option<f64>, CutError> {
+    let query = |e| fail(Feature::Hole, Stage::Make, CutCause::Query(e));
+    let z = at.z().as_vec();
+    let o = at.origin().to_vec();
+    // `h`: the face's heights behind the plane (along -z, from it).
+    if h.hi <= zone {
+        return Ok(None);
+    }
+    // The normal out of the material is the surface's along its sense, reversed where the
+    // face's front is the material.
+    let out = if face.shell(FaceSide::Front).region().is_solid() {
+        -1.0
+    } else {
+        1.0
+    };
+    // How far across the axis a lean of sine `s` toward the plane reaches over the face's
+    // height: within the zone it is no overhang.
+    let overhangs = |s: f64| s > 0.0 && (h.hi - h.lo) * s > zone * (1.0 - s * s).sqrt();
+    // The height of an axis or a centre `c` along unit `a` over the face, from the plane.
+    let parting = |c: Vec3, a: Option<Vec3>| -> Result<Ivl, CutError> {
+        let base = Ivl::from(-z.dot(c - o));
+        Ok(match a {
+            Some(a) => {
+                let t = face_range_along(face, a).map_err(query)? - Ivl::from(a.dot(c));
+                base + Ivl::from(-z.dot(a)) * t
+            }
+            None => base,
+        })
+    };
+    // A convex (`radial` out of the material) round surface leans toward the plane below
+    // its parting height, a concave one above it.
+    let round = |p: Ivl, radial: f64| {
+        if radial > 0.0 {
+            (p.lo > zone && h.lo < p.lo - zone).then_some(h.lo.max(zone))
+        } else {
+            (h.hi > p.hi + zone).then_some(h.lo.max(p.lo).max(zone))
+        }
+    };
+    match face.surface() {
+        Surface::Plane(p) => {
+            let s = p.normal(Point2::new(0.0, 0.0)).as_vec().dot(z) * out;
+            return Ok(overhangs(s).then_some(h.lo.max(zone)));
+        }
+        Surface::Cylinder(c) => {
+            // Its normals are square to its axis, so they lean toward the plane by at most
+            // the sine of the axis's angle to the hole's (none for a wall along the axis,
+            // as the run-on column's own).
+            let a = c.frame().z().as_vec();
+            let az = a.dot(z);
+            if !overhangs((1.0 - az * az).max(0.0).sqrt()) {
+                return Ok(None);
+            }
+            let p = parting(c.frame().origin().to_vec(), Some(a))?;
+            if p.hi - p.lo <= zone {
+                return Ok(round(p, out * c.sense().sign()));
+            }
+        }
+        Surface::Sphere(c) => {
+            let p = parting(c.frame().origin().to_vec(), None)?;
+            return Ok(round(p, out * c.sense().sign()));
+        }
+        _ => {}
+    }
+    let mut budget = cx.budget();
+    let Some([lo, hi]) =
+        face_normal_angle(met, face.id(), z, &mut budget, cx.stop).map_err(query)?
+    else {
+        return Ok(None);
+    };
+    let lean = scx_num::fmath::cos(lo);
+    Ok((hi < FRAC_PI_2 && overhangs(lean)).then_some(h.lo.max(zone)))
 }
 
 /// The lumps of `met` (the body met with the run-on's column) that close round the datum's
