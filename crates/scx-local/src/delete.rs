@@ -6324,6 +6324,19 @@ fn fuse_pair(
             {
                 continue;
             }
+            // A self pair's new edge runs over the gap, never over the face itself: a spoke
+            // that is a pocket's wall edge runs on round the strip the face keeps past the
+            // pocket's floor (PF3648: a shaft's floor past the axis, the walls grown over the
+            // strip and the strip dropped). Then the pair is not a fuse; the gap is the
+            // pocket's, which the pin refuses (`wraps_loops`: the end walls stand past the
+            // rims).
+            // perf: a self fuse reads each new edge's middle against the pair's face (one
+            // foot and the face's loop edges; PF3648).
+            if a.face == c.face
+                && (on_own_face(work, a.face, &eb)? || on_own_face(work, a.face, &ed)?)
+            {
+                continue;
+            }
             // Carried seams stand on the side runs only.
             if carried
                 .iter()
@@ -6654,6 +6667,22 @@ fn closes_round(
         }
     }
     Ok(true)
+}
+
+/// Whether new edge `e`'s middle lies on face `f` ([`scx_bodyq::face_contains`]: on its
+/// surface inside its loops, or on one of its edges). A query the face cannot answer (a
+/// surface the foot does not take) is not proved off the face, so it counts as on it: the
+/// fuse is then not taken and the gap refuses as it would without it.
+fn on_own_face(work: &mut Work<'_, '_>, f: FaceId, e: &Straight) -> Result<bool, LocalError> {
+    let mid = e.0.point(0.5 * (e.1.min() + e.1.max()));
+    match scx_bodyq::face_contains(work.body, f, mid, work.budget, work.stop) {
+        Ok(on) => Ok(on),
+        Err(scx_bodyq::BodyqError::Cancelled) => Err(LocalError::Stopped),
+        Err(scx_bodyq::BodyqError::Exhausted { limit }) => {
+            Err(scx_curve::CurveError::Exhausted(scx_num::budget::Exhausted { limit }).into())
+        }
+        Err(_) => Ok(true),
+    }
 }
 
 /// Whether `ivl` of `c` runs over more than half of `c`'s turn (never for a curve that does

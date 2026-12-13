@@ -718,3 +718,39 @@ fn a_box_top_replaced_by_a_plane_just_above_moves_to_it() {
     sound("replaced top", &done.body);
     assert_eq!(class(&done.body), Class::Solid);
 }
+
+/// PF3648: a pocket across a shaft (the box `x0 <= x`, `z0 <= z <= z1`), its floor at
+/// `x = x0` deleted. The shaft's side meets the gap along both of its rulings, but the
+/// pocket's end walls stand inside the solid, so the side neither closes round over the gap
+/// nor fuses the short way, round the strip it keeps past the floor (main laid the walls over
+/// that strip and dropped it: a clean "Solid" of `2000 pi`). Refused, as the pin refuses
+/// every one (`healing this selection requires planar neighbours`); the pocketed shaft is
+/// left whole.
+#[test]
+fn a_pocket_floor_on_a_shaft_is_refused_not_its_strip_dropped() {
+    for (x0, z0, z1) in [
+        (-3.0, 10.0, 30.0),
+        (-1.0, 10.0, 30.0),
+        (-5.0, 10.0, 30.0),
+        (3.0, 10.0, 30.0),
+        (8.0, 10.0, 30.0),
+        (-3.0, 10.0, 41.0),
+        (-3.0, -1.0, 30.0),
+    ] {
+        let what = format!("pocket floor at x = {x0}, z {z0}..{z1}");
+        let pocketed = minus(
+            &cylinder([0.0; 3], [0.0, 0.0, 1.0], 10.0, 40.0),
+            &block([x0, -11.0, z0], [13.0, 11.0, z1]),
+        );
+        let floor = on_plane(&pocketed, [1.0, 0.0, 0.0], x0);
+        assert_eq!(floor.len(), 1, "{what}: {floor:?}");
+        let e = refused(&what, &pocketed, &floor);
+        assert!(
+            matches!(
+                e,
+                LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose { .. }))
+            ),
+            "{what}: {e:?}"
+        );
+    }
+}
