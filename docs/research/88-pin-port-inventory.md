@@ -108557,6 +108557,82 @@ they are.
 Retries: none. Slow-downs: none (a kept map per traced line for the trace's lifetime). Sampled:
 none. Pin-shape: none. Solidcore bugs: none.
 
+## PF3373 as built (12-06, sweep-defects-1): a lone bend's cone walls near the pole, and the circle at the band's edge
+
+A profile wholly short of a lone bend's axis (an arc path about one axis, capped both ends) by the zone up to
+1.8 zones was refused `Defect(Finish(DogLeg))` (a triangle's or kite's apex) or `Defect(Pcurve(NeedsFit))` (a
+circle exactly the zone short). The lone bend's open band (`gap < zone`) leaves all of them outside, so each wall
+is swept exactly; the refusals came from two writers, not from the band.
+
+- **Cone walls near the pole.** The apex's two lines sweep cones whose apexes stand `slant = sr sqrt(1 +
+  slope^2)` from the near rim (1.12 e for the triangle, 1.41 e for the kite). The check's pole rule
+  (`scx_brep` check `pole_check`) treats a pcurve end within a use's budget plus its edge's (each at least the
+  zone, so at least two zones) of a pole as at the pole; within that the rim's pcurve, written straight in the
+  cone's `(u, v)`, reads as a dog-leg along the pole's line. `wall()` now writes such a cone (`Turning::No`,
+  `sr > 0`, `slant <= 2 zone`) as the revolution of its line (`revolved_rim`, the same procedural revolution the
+  spindle torus uses, PF1604), whose generator keeps off the axis: no pole, pcurves written out by
+  `Build::general_wall` (its arc-run Procedural branch now covers any revolution on an arc piece, not only a
+  spindle arc). The two zones are the check's own least pole reach (as PF1834 blend-limit1), not a new tolerance.
+  The surface is the same cone exactly.
+- **Circle at the band's edge.** A circle exactly the zone short: `turns` reads its reach (the point nearest the
+  axis) and leaves it outside the band (`Turning::No`), but `wall()` read `cr - r` again and took the horn torus
+  to rounding, a zone off the circle (`NeedsFit`). Now an arc holding its circle's nearest point whose ends do not
+  turn is the exact ring torus, by the band's one decision (as PF3539 for `Snapped`).
+- **Sweep** (scx-make probe, e = k zone short, k from -3 to +3 in steps to 0.001 zone near -1, turns 1, pi/2,
+  3pi/4, 3pi/2, square/triangle/kite/circle): the only changes from main are triangle and kite k in [-1.8, -1.0]
+  (DogLeg -> built, volume to 3e-13 of Pappus) and circle k = -1.0 (NeedsFit -> built exact). Everything clean
+  on Full and testkit, except the kite at turns 3pi/4 to 3 rad at k -1.05..-1.0: no findings, two undecided
+  `LoopsCross { why: Precision }` on the caps at the apex (Open below).
+- **Pin** (release probe): builds the triangle at k -1.5..-1.01 (at -1.0 exactly "not a closed solid"), the kite
+  at all k, the circle at -1.0 (133.24010354690438 at pi/2; scx 133.2401035469044); refuses the square
+  -1.4..-1.0 (not a closed solid; scx builds them).
+- **Tests** (`scx-make` `sweep`): `a_cone_wall_whose_apex_is_within_the_pole_reach_of_its_rail_builds_exactly`
+  (triangle and kite, k 1.0..1.5 zones short, turns pi/2 and 3pi/2: Full and testkit clean, nothing undecided, no
+  record or warning, Pappus volume) and `a_circle_the_zone_short_of_a_lone_bends_axis_sweeps_its_ring_torus`
+  (k 1.0, 1.001, 1.01; turns pi/2, 3pi/4, 3pi/2; the same).
+- **Census:** t_rig `sweeps/` (98 cases) unchanged against `rig_count.txt`; scx-make + scx-paths 1960 pass.
+- **Cost** (test profile with debug assertions off, instructions:u on one core, best of 3, op = run minus
+  load-only; pin release probe, the same; turn pi/2 unless named):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | triangle 1.2 zones short | 0.40M (DogLeg) | 1.57M | 219.4M |
+  | kite 1.2 zones short | 0.87M (DogLeg) | 3.70M | 170.7M |
+  | triangle 1.01 zones short | 0.40M (DogLeg) | 1.57M | 220.8M |
+  | circle the zone short | 0.46M (NeedsFit) | 2.30M | 608.4M |
+  | triangle 1.2 zones short, turn 3pi/2 | 0.41M (DogLeg) | 2.34M | 727.5M |
+  | triangle 3 zones short (cone, unchanged) | 3.48M | 3.48M | 219.4M |
+  | square 1.2 zones short (unchanged) | 1.79M | 1.79M | 55.7M (refused) |
+
+  Refused -> built costs the build; the revolved cone wall is cheaper than the cone it replaces (1.57M against
+  3.48M for the same triangle 3 zones short). Built cases unchanged.
+- retries: none. sampled: none. slow-downs: none (refused -> built only). solidcore bugs: none new (pin's
+  triangle at the zone and square -1.4..-1.0 zones "not a closed solid"). pin-shape: none.
+- **Open:** the kite's cap `LoopsCross` undecided above; theta = 1 rad refuses `ShortPiece` at k -1.01..-1.0 for
+  every shape on main and branch (a rim chord under the resolution: by the 12-12 ruling it should be gone with a
+  warning, not refused); triangle/kite inside the zone (k -0.999..-0.5, +0.9..+0.99) still `NeedsFit` and k
+  +1..+2 `BendCut` undecided, as on main (in the band; not this row).
+
+## PF3373 fix round as built (12-06, sweep-defects-fix-1): the pole reach from the check, reversed line rims
+
+Review (sweep-defects-review-1) found the widened revolved routing wrong outside lone bends, and the two-zone
+literal untied to the check.
+
+- **Least pole reach.** `scx_brep::least_pole_reach(res)` is `2 x reach(None, res)`: the use's budget plus its
+  edge's (`rb + re`, `use_check`'s call of `pole_check`), each at least the zone. The sweep's cone test (`wall()`)
+  and scx-blend's rail-below test (`meridian.rs`, PF1834) call it instead of `2.0 * zone`. It is the check's
+  reach only while the rim and its uses carry no recorded accuracy above the zone (a sweep's exact rims do not).
+- **Reversed line rims.** On a bend between line pieces, or one ending the path, the line rim a revolved cone
+  wall takes is the edge `Assembly::line` made from the lower vertex id to the higher, which can run against the
+  segment (sense reversed). `general_wall` wrote its pcurve `v = -t` regardless, end for end on such a rim
+  (`UseEndOffVertex`, gap sqrt 45, the triangle's side). It now writes `v = t - 1` (`s = 1 - t`) there: exact.
+  Lone bends never met it (their rims run with the segment).
+- **Holds, inclusive.** An arc ending exactly at its circle's point nearest the axis holds it (the ring torus
+  read) as one passing through it does.
+- **Probe grid** (reviewer's probe; chain = line 5, quarter bend rho 2, line 5; end-capped = line 5, bend;
+  lone, lone 3pi/2; triangle, kite, circle; k 1..3 zones short, 168 cases): main vs branch below.
+- **Test:** `a_revolved_cone_wall_on_a_bend_between_lines_reads_its_reversed_rims` (triangle 1.5 zones short,
+  chain and end-capped: Full and testkit clean, no record or warning, Pappus volume).
 ## PF3856 as built (12-13, sample-859a-1): the sampled fit's stations are solved as the pin's, with no proof
 
 pt-859a (one fillet) cost 128.8G under Sample against the pin's 34.5G (certify off; the pin refuses the case, `corner_edges_not_computed`, so its figure is its cost to that refusal). A profile of the op (LBR call stacks, one P-core) put half of it in `scx_surface::blend::station::proved_from`: Krawczyk's proof of each station, run on the stations that only the pin's sampled fit reads. The sampled net (`net::sampled`, the span's distance at its sample points, 15.5%; `net::sampled_knot`'s two neighbouring stations, 6.2%; `net::knot` under a sampled `How`) and the sampled trace (`Blend::rail_span_sampled`, 11.5%; `Blend::rail_knot_sampled`'s two neighbours, 8.7%) each called `station::solve`/`solve_from` and read only the feet's parameters, feet, centre and offsets, never the proved box or bound. The pin solves those stations by Newton in `f64` and proves none (`blend::fillet_solver`).
