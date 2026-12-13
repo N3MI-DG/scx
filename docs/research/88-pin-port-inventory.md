@@ -102776,3 +102776,51 @@ that, a point nearer the cut than the oblique point takes it only where it lies 
   own work is one `on_edge_from` read per candidate point past the reach and nearer than the oblique point (none in
   the suites but the tack and rod cases). retries: none. slow-downs: as the table (SD per the slice). sampled: none.
   solidcore bugs: none new. pin-shape: none.
+
+## PF3434 step 2 slice 1, op 1 after AJ2 (12-06, tack-pole-12): `corner_of` reads only across a seam
+
+After the rebase over AJ2 (PF3545), the tack's sign -1 rows at 1e-9..1e-6 refused at op 1 in both frames
+(`e19 NURBS not intersected (imprint)`), and `a_sliver_past_the_stem_end_is_gone_with_a_record` failed. Traced: both
+sections leaving the stem's corner edge (B edge 8, x = 50, y = -4) at C, where it leaves the dome 8.889e-5 up from the
+stem's corner, were read by `faceface::corner_of` as ending at the corner's merged point: the lens rim (dome x end face)
+and the dome's section of the side face y = -4. Stage 2 reads C as the corner vertex's touch (the edge from C down
+lies on the dome within 1e-9, `face_touch_of_vertex`), and `corner_of` took any edge of the section's face. So the rim,
+a quarter circle about the corner that never comes nearer it than 8.9e-5, was joined to the corner with an 8.9e-5
+spread no record covers, the same corner the oblique drop (`on_edge_from`) had just ruled off that curve.
+
+- **Which gives way.** `corner_of`'s own reading is that past the crossing the section runs on in the same face,
+  across a seam it keeps, to the vertex (PF3545's rod: the long section ends across the thread wall's seam, and its
+  continuation on the other side of the seam is the sliver back to the corner). Across any other edge the section
+  leaves its face at the crossing, which is its true end. `corner_of` now reads only an edge the section's face uses
+  twice (a seam); the corner edge is used once by each of its two faces, so C stays a point of its own (`edge_end`, as
+  before AJ2) and the oblique drop's reading stands. Both rules are kept: the seam reading is the one PF3545 proved,
+  and no spread past the zone is left without a record (the 12-13 PF3545 ruling).
+- **Instrumented** (local only): the tack's four reads all name B edge 8, vertex 3, the dome, with one use in the
+  section's face; the rod tests reach no `corner_of` read past the face check.
+- **Matrix** (`zz_probe_poke`, 32 rows, ops 1 / 2 / 4) vs main 2668f27c4b: built 17 -> 23 at each stop, 0 built ->
+  refused, 0 clean -> unclean, identical to tack-pole-11's pre-AJ2 tip. Rebased again onto d3a921f42f: identical.
+- **rod_into_thread** (`zz_rod_probe`, 24 answers) vs main: identical categories, volumes within 2e-16 of each other.
+  Three `rod_into_thread` tests (`a_far_rod_moved_a_tenth_of_a_micron_across_ends_its_section_at_the_stretch_s_end`,
+  `a_far_turned_rod_moved_three_microns_back_keeps_no_piece_along_both_rims`,
+  `a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`) fail identically on main 2668f27c4b, on the
+  branch without this commit and with it (same errors); other branches' CI runs show the first two failing too.
+- **Census** (on 2668f27c4b): scx-boolean + scx-make 3017/3020 (the three main failures above); difftest
+  `pin_tests_booleans_progress` blessed with no count-file change; `t_rig` passes.
+- **Tests.** `sc_weld_tack::a_sliver_past_the_stem_end_is_gone_with_a_record` (both frames) fails without this commit
+  and passes with it; the rod and `tangent_node` tests guard the seam reading. No test removed.
+- **Cost** (instructions:u, one pinned core, best of 3, scx test profile (debug assertions on), one server; the
+  probe's run to op 2 runs all four ops, so "after the plate" is the four-op run minus the run to op 1; pin release
+  numbers from tack-pole-9's section, same cases and pin):
+
+  | case (e, sign, frame) | main 2668f27c4b: after the plate / all 4 | branch | pin |
+  |---|---|---|---|
+  | 1e-9 -1 moved | 1,428,840,988 / 2,185,307,557 | 1,908,688,547 / 2,895,074,090 (+34% / +32%) | refuses op 1 (Status 1001); 3,632,197,500 to its refusal |
+  | 1e-9 -1 plain | 1,246,763,432 / 2,143,276,800 | 1,740,957,993 / 2,579,303,348 (+40% / +20%) | op 1 14,680,339,194; all 4 18,864,479,053 |
+  | 1e-5 -1 plain (refused -> built) | refuses at op 0: 4,977,327,506 | 1,564,891,906 / 2,572,632,910 | not run |
+  | 1e-7 -1 moved | 1,390,435,151 / 2,422,847,737 | 2,293,664,706 / 3,247,348,674 (+65% / +34%) | not run |
+  | -1e-7 -1 plain (unchanged route) | 1,836,668,127 / 2,968,138,109 | 1,931,481,274 / 3,068,681,709 (+5.2% / +3.4%) | not run |
+  | `tacks_build_from_their_record` (48 Booleans) | 59,057,060,695 | 59,073,122,422 (+0.027%) | not run |
+
+  The rises are the slice's (the closed wafer and the sliver's removal); this commit's own work is a count of the
+  edge's uses in the face's loops where `any` stopped at the first (`// perf:` at `corner_of`).
+- retries: none. slow-downs: as the table (the slice's). sampled: none. solidcore bugs: none new. pin-shape: none.
