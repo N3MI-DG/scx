@@ -100558,6 +100558,61 @@ solidcore bugs: none.
   joined along one is not a face. (2) Post-parity: delete of a pocket floor on a shaft that
   removes the end walls too and builds the round shaft (the truth; the pin refuses).
 
+## place-tilt port slice 2 as built (PF3579, PF3578)
+
+- **An oblique chain's room to its mitres (PF3579), `walls::line_room`.** A section's room on a
+  line piece is the least travel between its two mitre planes: a point `w` off the start
+  reaches a mitre of normal `m` at `s = length - w . m / (t . m)`. With no corner at an end,
+  a square section stops on the plane square to the line, while an oblique one stops on its
+  own carried plane, where each point starts and ends as it lies (a zero slant). The square
+  rule was applied to oblique sections too. So a chain lying along the start's direction
+  further than the first line is long (the reviewer's `(0,0)-(0,5)` up a quarter polyline,
+  and SolidCraft's chain leaning past its first mitre) built a sheet that failed Full
+  `LoopsCross`. It is now refused `MitresMeet { piece: 0 }`, as the square sweep refuses
+  mitres that meet. The row suggested `Law(Crossing)` as on a line path, but the walls
+  cross the plane one way there. What fails is the room, and the refusal names that.
+- **Against the plane's normal round a bend (PF3578), `along::build`.** An oblique region
+  along a smooth open path is drawn with its loops run the way its walls cross its carried
+  plane (`crosses_one_way` now returns the sign). Before, the way was read from the normal
+  against the start tangent, which is zero for a plane holding the tangent. The quarter arc
+  about `+Z` of a section in `yz` (and about `-Z` in `zy`) therefore built inward and was
+  refused at Finish `Orientation(Inward)`. This is the procedural route's counterpart of
+  `walls::built`'s mirror (PF3080), decided once from the sign. A chain keeps its drawn side.
+
+Truth. The quarter arc is `(pi/2) x 4 x 11 = 69.115038378975` by Pappus (rectangle 2 x 2,
+centroid at radius 11), the same for both senses and both planes. The knife-edge family
+matches its integrals to 4e-16. The tilted chain `(0,0)-(1,3)` (plane holding `y` and
+`d = (0.2, 0, 1)/|.|`, up 5 then along x 5) is two trapezoids,
+`apart (5 + short)/2 + apart (5 + (5 + w_z - w_x))/2` with `apart = sqrt(w_x^2 + 1)` and
+`short = 5 - (w_x + w_z)`, met to 1e-12.
+
+Tests: `sweep_along::an_oblique_region_carried_against_its_plane_s_normal_round_a_bend_faces_out`
+and `sweep_open::a_tilted_chain_leaning_past_its_first_mitre_is_refused` (which includes the
+reviewer's polyline case under plain and `Direction`). Removed: none.
+
+Census (scx-make and scx-paths tests plus the reviewer's probe, 132 cases, main 58345a8171
+against slices 1 and 2 together): 0 built->built changed, 0 clean->unclean. Two built->refused,
+both this row's target, which was built and failed Full `LoopsCross`: the reviewer's
+`chain_yz_plain_poly` and `chain_yz_dir_poly`. Eight refused->built, all Full-clean: the
+quarter arcs and the knife-edge quarters.
+
+Cost (instructions:u for the op, the skip run subtracted, one pinned core, best of 3, release;
+main 58345a8171 vs this slice vs the pin's `solidcore_ops::sweep::sweep_placed`, `Follow`):
+
+| case | main | slice | pin |
+| --- | --- | --- | --- |
+| quarter arc, section in `yz`, about `+Z` | refused Inward, 274.58M | built, 6 faces, 276.38M | built, 154.54M |
+| tilted chain `(0,0)-(1,3)`, up then along | built, 0.167M | built, 0.166M | refused Status(1001), 0.130M |
+| tilted chain `(0,0)-(1,6)`, past its mitre | built (LoopsCross), 0.168M | refused MitresMeet, 0.037M | refused Status(1001), 0.129M |
+
+The quarter arc costs 0.65% more than main's failed build: its loops are drawn a second time
+(loops only, no walls; `// perf:`). Main already spent the cost of a whole build before it
+refused. The pin's time is the procedural walls' certified fit, already recorded at
+`along.rs` (`perf:` 941.6M vs 145.8M).
+
+retries: none (the way is decided once, from the sign). slow-downs: the second drawing of a
+region's loops when it runs against its normal (`// perf:`). sampled: none. pin-shape: none.
+solidcore bugs: none.
 ## PF3596 + PF3597 as built (12-06, two-answers-1): a ray misses a face past its closed net's knots
 
 SolidCraft's aircraft, row B: two subtractions from the Fuselage (#263 CowlVent2L, 73 + 6 faces; #295
