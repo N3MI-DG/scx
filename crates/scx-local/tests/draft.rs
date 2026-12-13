@@ -379,6 +379,59 @@ fn a_face_with_no_draft_smooth_to_a_face_asked_is_refused() {
     );
 }
 
+/// `body` with face `f` stored as a NURBS plane with a knot inserted at mid-span in each
+/// direction, or its degree raised by 2 in each (`elevate`): the same plane, a Full-clean
+/// body, as a STEP import may store a side.
+fn knotted(body: &Brep, f: FaceId, elevate: bool) -> Brep {
+    use scx_nurbs_surface::ParamAxis;
+    let nb = with_nurbs_image_over(body, f, 0.0);
+    let Surface::Nurbs(n) = nb.face(f).unwrap().surface().clone() else {
+        panic!("not a NURBS image")
+    };
+    let mut m = (*n).clone();
+    for ax in [ParamAxis::U, ParamAxis::V] {
+        let ks = m.knots(ax);
+        let mid = 0.5 * (ks[0] + ks[ks.len() - 1]);
+        m = if elevate {
+            m.elevate(ax, 2).unwrap()
+        } else {
+            m.insert_knot(ax, mid, 1).unwrap()
+        };
+    }
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let d0 = doc();
+    let mut d = nb.edit();
+    d.face_mut(f).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(m));
+    d.write_pcurves_fitting(f, &d0, scx_brep::op::Proofs::Prove, &mut budget, &stop)
+        .unwrap();
+    d.finish(&d0).map_err(|u| u.cause).unwrap().0
+}
+
+/// Row `PF3130`, review: a cube side stored as a NURBS plane with a knot inserted, or its
+/// degree raised, is not read as a sweep along the pull, so its wall is not built yet
+/// (`NotSweptAlongPull`). That is a limit of the draft, not a face with no draft: asked with
+/// the other three sides it is refused as alone, never left undrafted and named.
+#[test]
+fn a_knotted_or_raised_nurbs_side_among_others_is_refused_as_alone() {
+    let b = cube();
+    let t = 5.0 * DEG;
+    let sides = b.faces.sides.to_vec();
+    let s0 = sides[0];
+    for elevate in [false, true] {
+        let kb = knotted(&b.body, s0, elevate);
+        assert_eq!(class(&kb), Class::Solid);
+        assert_eq!(
+            refusal(draft(&kb, &[s0], &floor(), up(), t)),
+            DraftRefusal::NotSweptAlongPull { face: s0 }
+        );
+        assert_eq!(
+            refusal(draft(&kb, &sides, &floor(), up(), t)),
+            DraftRefusal::NotSweptAlongPull { face: s0 },
+            "elevate {elevate}"
+        );
+    }
+}
+
 #[test]
 fn bad_calls_are_refused() {
     let b = cube();

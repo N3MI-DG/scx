@@ -1144,9 +1144,10 @@ pub enum NotHonoured {
     },
     /// The pick (a face asked drafted) has no drafted surface under the draft asked, for
     /// `why`, decided from the face and the draft alone before anything is built; no other
-    /// asked face meets it across an edge not proved a crease, so the rest is drafted as if
-    /// it had not been asked (row `PF3130`). Where another asked face meets it smoothly (one
-    /// wall), its loss would change that face's result, and the draft is refused instead.
+    /// asked face meets it across an edge with no point proved a crease, so the rest is
+    /// drafted as if it had not been asked (row `PF3130`). Where another asked face meets it
+    /// smoothly (one wall), its loss would change that face's result, and the draft is refused
+    /// instead.
     NotDrafted {
         /// Why the face has no drafted surface.
         why: Undrafted,
@@ -1174,12 +1175,8 @@ pub enum Undrafted {
     NeutralPlanePastApex,
     /// The drafted cone's half-angle reaches a quarter turn.
     ConeCloses,
-    /// The NURBS face is not swept along the pull.
-    NotSweptAlongPull,
     /// The swept face's drafted wall folds over its heights.
     WallFolds,
-    /// The swept face's drafted wall has no net its shape allows.
-    WallNet,
 }
 
 /// How a feature thinner than the resolution left a result ([`Removed`]).

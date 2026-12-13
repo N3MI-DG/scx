@@ -68,8 +68,9 @@ pub fn draft_faces(
     let mark = cx.scratch.owed_mark();
     // The faces drafted, and a warning for each asked with no draft of its own, read once up
     // front, so the blends follow the faces the draft moves (row `PF3130`).
-    // perf: the asked faces' new surfaces are made once more here than on main (one wall net
-    // fit per NURBS face asked; planes, cylinders and cones are closed forms).
+    // perf: each asked face is read once more here than on main: a plane's, cylinder's or
+    // cone's closed form, a NURBS face's wall stated and its fold checked; no wall net is
+    // fitted here (`draft_picks`).
     let picks = scx_local::draft_picks(body, faces, neutral, pull, angle, cx)
         .map_err(OffsetError::Local)?;
     drafted(body, &picks.kept, neutral, pull, angle, cx).map(|mut done| {

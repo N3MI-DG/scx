@@ -302,6 +302,26 @@ fn a_spline_sides_draft_narrows_each_section_by_its_inward_offset() {
     );
     assert!(rel(m(&d).volume, want) < 1e-9, "{} vs {want}", m(&d).volume);
     assert_eq!((solid_shells(&d), d.faces().len()), (1, 3));
+    // row `PF3130`: the side asked with the top (across the pull) is the same body, the top
+    // named; the side's wall is read up front without its net (`draft_picks`) and made once
+    let top = face_at(&part, [0.0, 0.0, h]);
+    let both = [[30.0, 0.0, 10.0], [0.0, 0.0, h]];
+    let done = draft_at(&part, &both, &level(0.0), UnitVec3::Z, 3.0 * DEG).unwrap();
+    assert_eq!(
+        done.report.warnings,
+        [scx_brep::op::Warning {
+            entity: Entity::Face(top),
+            kind: scx_brep::op::WarningKind::PickNotHonoured {
+                why: scx_brep::op::NotHonoured::NotDrafted {
+                    why: scx_brep::op::Undrafted::PlaneAcrossPull,
+                },
+            },
+        }]
+    );
+    assert_eq!(
+        scx_record::encode(&done.body).unwrap(),
+        scx_record::encode(&d).unwrap()
+    );
 }
 
 /// `draft_on_a_cylinder_side_makes_a_frustum` (`engine/src/tests.rs`), #547: a cylinder's side

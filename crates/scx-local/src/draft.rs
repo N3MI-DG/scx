@@ -37,10 +37,13 @@
 //! ([`NotHonoured::NotDrafted`]). This is decided from each face and the draft alone before
 //! anything is built, each face's surface made once: no draft is tried again without it. It
 //! is refused instead, as alone, where every face asked has no draft, and where another asked
-//! face that drafts meets it across an edge not proved a crease
-//! ([`tangent_all_along`] at [`TANGENT_ANGLE`]): faces joined smoothly are one wall, and
-//! leaving one undrafted would change the others' result. Caller errors (a face named twice
-//! or not in the body, one with no material side) and what is not built yet stay refusals.
+//! face that drafts meets it across an edge with no point proved a crease
+//! ([`tangent_all_along`] at [`TANGENT_ANGLE`] refutes tangency at one point at least): faces
+//! joined smoothly are one wall, and leaving one undrafted would change the others' result.
+//! An edge tangent over only part of its length passes as a crease. Caller errors (a face
+//! named twice or not in the body, one with no material side) and what is not built yet stay
+//! refusals: a NURBS face not read as a sweep along the pull, and a drafted wall whose net is
+//! not fitted, are refused, never left undrafted.
 //!
 //! Positive `theta` turns every outward normal toward the pull. Spheres and tori are
 //! [`DraftRefusal::NotPlaneOrCone`]; a procedural face to be drafted is
@@ -331,8 +334,8 @@ pub enum DraftUnsupported {
 /// A face asked with others that has no drafted surface of its own is left as it was and
 /// named by a [`WarningKind::PickNotHonoured`] warning ([`NotHonoured::NotDrafted`]), the rest
 /// drafted as if it had not been asked, unless every face has none or it meets a face that
-/// drafts across an edge not proved a crease (module docs, "A face with no draft among
-/// others", row `PF3130`).
+/// drafts across an edge with no point proved a crease (module docs, "A face with no draft
+/// among others", row `PF3130`).
 ///
 /// The work in the report is [`replace_faces`]' plus the break-through check's surface and
 /// curve-surface intersections.
@@ -341,7 +344,8 @@ pub enum DraftUnsupported {
 ///
 /// [`LocalRefusal::OtherDocument`], [`LocalRefusal::NoFaces`], [`LocalRefusal::NoFace`],
 /// [`ReplaceRefusal::Repeated`] and [`LocalRefusal::Draft`] ([`DraftRefusal`]) for input the
-/// draft does not take (a face with no draft only as above: the first such face's refusal); [`LocalCause::Draft`] ([`DraftUnsupported`]) and
+/// draft does not take (a face with no draft only as above: the first such face's refusal);
+/// [`LocalCause::Draft`] ([`DraftUnsupported`]) and
 /// [`LocalCause::NoUvBox`] for faces not handled yet, and [`DraftUnsupported::Roof`] for a
 /// roof that fails its check; every error of [`replace_faces`];
 /// [`LocalError::Stopped`] when the stop flag was set.
@@ -372,9 +376,15 @@ pub fn draft_faces(
         angle,
         tol: body.resolution().xsect().mm(),
     };
-    let (made, unhonoured) = picked(body, faces, &draft, cx)?;
-    let kept: Vec<FaceId> = made.0.iter().map(|x| x.0).collect();
-    let mut done = draft_made(body, &kept, made, (neutral, pull, angle), &draft, cx)?;
+    let (each, unhonoured) = picked(body, faces, &draft, Depth::Made, cx)?;
+    let mut done = draft_made(
+        body,
+        &each.kept,
+        each.made,
+        (neutral, pull, angle),
+        &draft,
+        cx,
+    )?;
     if !unhonoured.is_empty() {
         let warnings = &mut done.report.warnings;
         warnings.extend(unhonoured);
@@ -398,14 +408,16 @@ pub struct DraftPicks {
 
 /// The faces of `faces` [`draft_faces`] drafts with the same arguments, and the warnings it
 /// gives for the rest, decided before anything is built: for a caller that drafts with more
-/// around it (`scx_offset`'s draft, whose blends follow) and must read the same picks.
+/// around it (`scx_offset`'s draft, whose blends follow) and must read the same picks. No
+/// drafted wall's net is fitted here, only its fold checked: a refusal of the fit alone is the
+/// whole draft's, met when [`draft_faces`] makes the faces kept.
 ///
 /// # Errors
 ///
 /// [`draft_faces`]' refusals of its input ([`LocalRefusal::OtherDocument`],
 /// [`LocalRefusal::NoFaces`], [`LocalRefusal::NoFace`], [`ReplaceRefusal::Repeated`],
-/// [`LocalRefusal::Draft`]) and [`LocalCause::Draft`] for a face not handled yet;
-/// [`LocalError::Stopped`] when the stop flag was set.
+/// [`LocalRefusal::Draft`]) and [`LocalCause::Draft`] for a face not handled yet, but those
+/// of a drafted wall's net fit; [`LocalError::Stopped`] when the stop flag was set.
 pub fn draft_picks(
     body: &Brep,
     faces: &[FaceId],
@@ -431,9 +443,9 @@ pub fn draft_picks(
         angle,
         tol: body.resolution().xsect().mm(),
     };
-    let (made, warnings) = picked(body, faces, &draft, cx)?;
+    let (each, warnings) = picked(body, faces, &draft, Depth::Read, cx)?;
     Ok(DraftPicks {
-        kept: made.0.iter().map(|x| x.0).collect(),
+        kept: each.kept,
         warnings,
     })
 }
@@ -556,19 +568,41 @@ type Made = (
 /// A face asked that has no drafted surface: its refusal asked alone, and why.
 type NoDraft = (FaceId, DraftRefusal, Undrafted);
 
-/// Each of `faces` with its new surface under the draft `draft` ([`Made`]), and the faces
-/// that have none, each decided once from the face and the draft alone; caller errors and
-/// faces not handled yet are refused at once.
+/// How far [`made_each`] goes with a face that drafts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Depth {
+    /// Its new surface is made: a drafted wall's net fitted.
+    Made,
+    /// Only whether it drafts is read: a drafted wall is stated and its fold checked, its net
+    /// not fitted ([`wall::wall_checked`]), so it has no entry in [`Each::made`].
+    Read,
+}
+
+/// What [`made_each`] reads of the faces asked.
+struct Each {
+    /// The faces that draft, in the order asked.
+    kept: Vec<FaceId>,
+    /// Their new surfaces ([`Made`]); at [`Depth::Read`] none for a drafted wall.
+    made: Made,
+    /// The faces with no draft.
+    not: Vec<NoDraft>,
+}
+
+/// Each of `faces` with its new surface under the draft `draft` ([`Made`], to `depth`), and
+/// the faces that have none, each decided once from the face and the draft alone; caller
+/// errors and faces not handled yet are refused at once.
 fn made_each(
     body: &Brep,
     faces: &[FaceId],
     draft: &Pull,
-) -> Result<(Made, Vec<NoDraft>), LocalError> {
+    depth: Depth,
+) -> Result<Each, LocalError> {
     let mut seen = BTreeSet::new();
     let mut with = Vec::with_capacity(faces.len());
     let mut moves = Vec::with_capacity(faces.len());
     let mut leans = BTreeMap::new();
     let mut fits = BTreeMap::new();
+    let mut kept = Vec::with_capacity(faces.len());
     let mut not = Vec::new();
     for &f in faces {
         let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
@@ -594,7 +628,7 @@ fn made_each(
                     {
                         leans.insert(f, lean);
                     }
-                    Ok(Ok((s, mv)))
+                    Ok(Ok(Some((s, mv))))
                 }
                 Err(r) => none(r),
             },
@@ -606,7 +640,7 @@ fn made_each(
                     sense: c.sense(),
                 };
                 match cone_draft(&axial, out, draft, f) {
-                    Ok(m) => Ok(Ok(round_lean(m, &mut leans, f))),
+                    Ok(m) => Ok(Ok(Some(round_lean(m, &mut leans, f)))),
                     Err(r) => none(r),
                 }
             }
@@ -618,55 +652,74 @@ fn made_each(
                     sense: c.sense(),
                 };
                 match cone_draft(&axial, out, draft, f) {
-                    Ok(m) => Ok(Ok(round_lean(m, &mut leans, f))),
+                    Ok(m) => Ok(Ok(Some(round_lean(m, &mut leans, f)))),
                     Err(r) => none(r),
                 }
             }
             Surface::Sphere(_) | Surface::Torus(_) => {
                 none(DraftRefusal::NotPlaneOrCone { face: f })
             }
-            Surface::Nurbs(n) => match wall::wall_draft(n, out, draft, f, body.resolution()) {
-                Ok((s, mv, lean, fit)) => {
-                    leans.insert(f, lean);
-                    if let Some(fit) = fit {
-                        fits.insert(f, fit);
+            Surface::Nurbs(n) => {
+                let res = body.resolution();
+                let wall = match depth {
+                    Depth::Made => {
+                        wall::wall_draft(n, out, draft, f, res).map(|(s, mv, lean, fit)| {
+                            leans.insert(f, lean);
+                            if let Some(fit) = fit {
+                                fits.insert(f, fit);
+                            }
+                            Some((s, mv))
+                        })
                     }
-                    Ok(Ok((s, mv)))
+                    Depth::Read => wall::wall_checked(n, out, draft, f, res).map(|_| None),
+                };
+                match wall {
+                    Ok(m) => Ok(Ok(m)),
+                    Err(LocalError::Refused(LocalRefusal::Draft(r))) => none(r),
+                    Err(e) => Err(e),
                 }
-                Err(LocalError::Refused(LocalRefusal::Draft(r))) => none(r),
-                Err(e) => Err(e),
-            },
+            }
             _ => Err(DraftUnsupported::NotAnalytic { face: f }.into()),
         }?;
         match made {
-            Ok((surface, mv)) => {
-                with.push((f, surface));
-                moves.push((f, mv));
+            Ok(m) => {
+                kept.push(f);
+                if let Some((surface, mv)) = m {
+                    with.push((f, surface));
+                    moves.push((f, mv));
+                }
             }
             Err(n) => not.push(n),
         }
     }
-    Ok(((with, moves, leans, fits), not))
+    Ok(Each {
+        kept,
+        made: (with, moves, leans, fits),
+        not,
+    })
 }
 
 /// [`made_each`], with the faces that have no draft left out and each named by a warning
 /// (module docs, "A face with no draft among others"); refused, as alone, by the first face
 /// asked with no draft where none drafts or where it meets a face that drafts across an edge
-/// not proved a crease.
+/// with no point proved a crease; [`LocalDefect::Tangency`] where that proof fails on a
+/// valid body.
 fn picked(
     body: &Brep,
     faces: &[FaceId],
     draft: &Pull,
+    depth: Depth,
     cx: &mut Cx<'_>,
-) -> Result<(Made, Vec<Warning>), LocalError> {
-    let (made, not) = made_each(body, faces, draft)?;
+) -> Result<(Each, Vec<Warning>), LocalError> {
+    let mut each = made_each(body, faces, draft, depth)?;
+    let not = core::mem::take(&mut each.not);
     let Some(&(_, first, _)) = not.first() else {
-        return Ok((made, Vec::new()));
+        return Ok((each, Vec::new()));
     };
-    if made.0.is_empty() {
+    if each.kept.is_empty() {
         return Err(first.into());
     }
-    let drafts: BTreeSet<FaceId> = made.0.iter().map(|x| x.0).collect();
+    let drafts: BTreeSet<FaceId> = each.kept.iter().copied().collect();
     let mut budget = cx.budget();
     let mut warnings = Vec::with_capacity(not.len());
     for (f, refusal, why) in not {
@@ -681,13 +734,20 @@ fn picked(
             }
             // perf: one tangency proof per edge between a face with no draft and a face that
             // drafts, only where some face asked has no draft (row `PF3130`).
+            // A crease is read where the faces' angle is refuted below `TANGENT_ANGLE` at one
+            // point of the edge (`NotTangent`); an edge tangent over only part of its length
+            // passes as one.
             match tangent_all_along(body, e, TANGENT_ANGLE, &mut budget, cx.stop) {
                 Ok(Tangency::NotTangent { .. }) => {}
-                Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
-                // Tangent, or not proved a crease: one wall, refused as the face alone.
-                Ok(Tangency::Tangent { .. } | Tangency::Undecided { .. }) | Err(_) => {
+                // Tangent, or undecided (at the asked angle to rounding, the budget run out,
+                // or a face the proof cannot read yet): not read as a crease, so one wall,
+                // refused as the face alone.
+                Ok(Tangency::Tangent { .. } | Tangency::Undecided { .. })
+                | Err(BodyqError::Exhausted { .. } | BodyqError::Unsupported(_)) => {
                     return Err(refusal.into());
                 }
+                Err(BodyqError::Cancelled) => return Err(LocalError::Stopped),
+                Err(other) => return Err(LocalDefect::Tangency(other).into()),
             }
         }
         warnings.push(Warning {
@@ -697,7 +757,7 @@ fn picked(
             },
         });
     }
-    Ok((made, warnings))
+    Ok((each, warnings))
 }
 
 /// The new surface of each of `faces` under the draft [`draft_faces`] makes with the same
@@ -730,10 +790,10 @@ pub fn draft_surfaces(
         angle,
         tol: body.resolution().xsect().mm(),
     };
-    let (made, not) = made_each(body, faces, &draft)?;
-    match not.first() {
+    let each = made_each(body, faces, &draft, Depth::Made)?;
+    match each.not.first() {
         Some(&(_, refusal, _)) => Err(refusal.into()),
-        None => Ok(made.0),
+        None => Ok(each.made.0),
     }
 }
 
@@ -1732,8 +1792,10 @@ impl DraftRefusal {
     /// Why the face this names has no drafted surface, where this refusal says it of one
     /// face alone, decided from that face and the draft before anything is built (row
     /// `PF3130`): `None` for a refusal of the whole draft (the angle, a pull in the neutral
-    /// plane), of the caller's input (a face with no material side), or one met while
-    /// building (a break-through, a wall passed).
+    /// plane), of the caller's input (a face with no material side), one met while
+    /// building (a break-through, a wall passed), or a limit of what is built so far, not of
+    /// the face ([`Self::NotSweptAlongPull`] for a NURBS face not read as a sweep along the
+    /// pull, [`Self::WallNet`] for a drafted wall whose net is not fitted).
     #[must_use]
     pub const fn undrafted(&self) -> Option<Undrafted> {
         Some(match self {
@@ -1745,10 +1807,13 @@ impl DraftRefusal {
             Self::AxisNotAlongPull { .. } => Undrafted::AxisNotAlongPull,
             Self::NeutralPlanePastApex { .. } => Undrafted::NeutralPlanePastApex,
             Self::ConeCloses { .. } => Undrafted::ConeCloses,
-            Self::NotSweptAlongPull { .. } => Undrafted::NotSweptAlongPull,
             Self::WallFolds { .. } => Undrafted::WallFolds,
-            Self::WallNet { .. } => Undrafted::WallNet,
-            Self::AngleOutOfRange
+            // A NURBS face not read as a sweep along the pull (a plane side stored with a
+            // knot inserted or its degree raised), and a wall whose net is not fitted, have
+            // a drafted surface this draft does not build yet: refused, never left undrafted.
+            Self::NotSweptAlongPull { .. }
+            | Self::WallNet { .. }
+            | Self::AngleOutOfRange
             | Self::NoMaterialSide { .. }
             | Self::PullInNeutralPlane { .. }
             | Self::AxisInNeutralPlane { .. }
