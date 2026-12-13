@@ -106443,6 +106443,63 @@ span jets.
   up exactly where the whole hull fails it), `spread_reads_every_index_once_ends_first`.
 - sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF3710 as built (12-13, check-thread-1): the Full check on thread bodies, same proofs, less work
+
+**Case.** Each modelled-thread result's Full check, booleans `threads/1395-long-external-m6-thread-24-turns#6`
+first: the op is 18.0e9 instructions (pin 27.0e9); its Full check was 440e9. The growth came
+from OSS4's corner charts (SD347) and BT5a's linked tubes (`Images::of`, SD349). The pin has no
+Full check to compare with.
+
+**Profile** (1395, main): `images_apart` 45% (119 shared edges a turn long, 3,000 to 9,000
+mean value theorem pieces each; per piece three `Surface::along` calls, one per axis, each
+working out the same partials), the corner cells' `side_of_cell` 38% of the check's wall time
+(1,254 quadtrees of ~375 cells; two thirds of their boundary halvings repeat an enclosure an
+earlier cell of the same tree already worked out), and the tubes' "other uses" boxes for the
+thread's core face (248 tubes, ~1,900 boxes each, the same boxes every time).
+
+**Fix.** Three memos, each returning the bits a fresh evaluation gives, so no answer, finding
+or budget charge changes:
+
+- `scx-surface`: `Surface::along_form` gives an analytic kind (and a procedural surface's
+  closed form or exact net) its terms once, `AlongForm::Analytic` of `KindPart`s; `along_d`
+  is now `along_kind(kind_form)`, the same operations in the same order. `scx-check`
+  `tangent_over` reads the three axes from one form.
+- `scx-brep`: `Face::cell_sides` gives a `CellSides` that answers `side_of_cell` and keeps
+  the pcurve enclosures `halve` and `split` work out (by loop, use and parameter bits).
+  `near_cells` asks its quadtree through one.
+- `scx-check`: `band::KeptBoxes`, kept by `run_pairs` across pairs, holds each face's other
+  uses' piece boxes for `Tube::pieces`. Each read still charges the budget one unit.
+
+Not done: fewer or wider `images_apart` pieces (a second-order bound) would cut the piece
+count but change the budget's use, so exhausted pairs could decide differently.
+
+**Cost** (instructions:u, cpu_core plus cpu_atom, release, one pinned core):
+
+| | before | after | change |
+|---|---|---|---|
+| 1395 Full check | 439.97e9 | 260.13e9 | -40.9% |
+| 24 thread results' Full checks | 6029.7e9 | 4014.1e9 | -33.4% |
+| same 24 cases, op only (difftest, check skipped) | 1201.3e9 | 1201.4e9 | +0.01% |
+| scx-check unit tests (test profile) | 634.1e9 | 597.1e9 | -5.8% |
+| scx-check integration tests | 1804.9e9 | 1655.6e9 | -8.3% |
+| 66 sampled non-thread result checks | 988.7e9 | 878.6e9 | -11.1% |
+
+Per thread result: -28% to -59% where the result is a real thread (4726, M48x0.75, -59%);
+the three 3368 faceted-prism cases are unchanged (+0.00% to +0.01%). The worst of the sampled
+non-thread checks is +0.20% (a 0.05e9 check). Per op: -0.04% to +0.11%. The pin has no Full check.
+
+**Census.** Every booleans, booleans pin-test, fillets (corpus, BT, pin-test) and blend-replay
+result (3,993 bodies, dumped from the difftest) checked Full with `CHECK_BUDGET` before and
+after: 3,992 identical, findings, undecided lists and work units alike (5 with findings, 256
+with undecided ones). One body (`fillets_pin_tests pt-f3e98520707d64ab#0`) does not decode
+from its record on either side. scx-brep, scx-surface and scx-check tests pass.
+
+**Tests.** scx-brep `kept_enclosures_give_the_answers_of_none_kept`: a quadtree of cells about
+a point of a circle and of a 40-span NURBS loop, each cell's answer with the enclosures kept
+equal to the answer asked afresh. No test removed.
+
+retries: none. slow-downs: none (op +0.01%; the worst sampled check +0.20% on a 0.05e9 check).
+sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF3811 as built (12-13)
 
 Row PF3811 (everyday-op perf, tier S): the floor + top-front round pair on a 50x50x20 block
