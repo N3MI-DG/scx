@@ -1976,13 +1976,19 @@ fn across(
     if let Some(v) = collapsed(ops, faces, curve, t, ends, middle, acc) {
         return Ok(v);
     }
-    // A middle within coincidence of a rim of every face lies where the two faces' rims meet:
-    // the uv test there reads the side of a boundary the point is on, a rounding's choice
-    // (PF3006: a thread's rim 1e-13 under a piece's middle read Outside, and Inside 3e-12
-    // along, where the march's end moved; kept, the piece doubled the rod's own edge and the
-    // trace refused the face). Such a piece is the rims', not a section: it runs along the
-    // nearest of them, its stretch standing for it where stage 2 left none.
+    // A middle on a rim of one face, within the rounding of the copies (`rounding_of_copies`),
+    // and within coincidence of a rim of every other: the uv test there reads which side of
+    // the rim the point is on, a rounding's choice (PF3006: a thread's rim 1e-13 under a
+    // piece's middle read Outside, and Inside 3e-12 along, where the march's end moved; kept,
+    // the piece doubled the rod's own edge and the imprint's trace refused the rod's wall).
+    // Such a piece is that rim, not a section: it runs along it, its stretch standing for it
+    // where stage 2 left none. A middle merely within coincidence of both rims (a sliver from
+    // rim to rim) is a section, decided by its uv as before.
     // perf: one place per face, only for a piece no end decides that reaches its middle.
+    let size = [middle.x, middle.y, middle.z]
+        .into_iter()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    let rounding = scx_num::tol::rounding_of_copies(size).mm();
     let mut rims: Option<(Side, EdgeId, f64)> = None;
     for of in faces {
         let Place::Boundary(edges) = place(ops, ix, *of, middle, acc, Want::All, budget, stop)?
@@ -1996,7 +2002,9 @@ fn across(
             }
         }
     }
-    if let Some((side, e, _)) = rims {
+    if let Some((side, e, d)) = rims
+        && d <= rounding
+    {
         return Ok(Verdict::Along(side, e));
     }
     let mut on = None;
