@@ -46,6 +46,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::hull::Hulls;
 use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::Surface;
 
@@ -330,8 +331,10 @@ pub(crate) fn stands_clear(
     };
     // perf: one certified box per knot piece of the other face, read once and only after a
     // rim passed `side`'s sign test, for a pair the general intersector would otherwise
-    // trace (PF2714).
+    // trace (PF2714); a NURBS other's Bézier hulls over its box with them (PF3608: kept on
+    // the surface, shared with every later reader).
     let boxes: std::cell::OnceCell<Option<Vec<Extent3d>>> = std::cell::OnceCell::new();
+    let hulls: std::cell::OnceCell<Option<Hulls>> = std::cell::OnceCell::new();
     let d = n.domain();
     for axis in [ParamAxis::U, ParamAxis::V] {
         for high in [false, true] {
@@ -352,9 +355,24 @@ pub(crate) fn stands_clear(
             let Some((o, z)) = rim_plane(n, axis, high) else {
                 continue;
             };
+            // The tighter of two bounds, each holding the other face over its box: its
+            // pieces' boxes, read at their corners, and for a NURBS face its Bézier patches'
+            // control points (convex hulls), read along the normal. A wall rising from the
+            // plane along a rim of its own has its rim row on the plane and the rest of its
+            // hull past it, which the hull bound reads as a rounding, where a box of an
+            // oblique wall's piece reaches past the plane by its slant (PF3608: two lofted
+            // bands on one section).
             let beyond = |s: f64| {
                 let b = boxes.get_or_init(|| other.piece_boxes(other_uv));
-                past(b.as_deref()?, o, z, s)
+                let by_boxes = past(b.as_deref()?, o, z, s)?;
+                let h = hulls.get_or_init(|| match other {
+                    Surface::Nurbs(m) => m.hulls_over(&other_uv),
+                    _ => None,
+                });
+                Some(match h.as_ref().and_then(|h| past_hulls(h, o, z, s)) {
+                    Some(by_hulls) => by_hulls.min(by_boxes),
+                    None => by_boxes,
+                })
             };
             for contact in [Contact::Crossing, Contact::Tangent] {
                 if let Tangent::Proved { delta } =
@@ -425,6 +443,29 @@ fn past(boxes: &[Extent3d], o: Point3, z: Vec3, s: f64) -> Option<f64> {
             }
             most = most.max(v);
         }
+    }
+    Some(most)
+}
+
+/// [`past`] read from the convex hulls of a NURBS face's Bézier patches over its box: the
+/// most `s h` over their control points (a patch with positive weights lies in their hull,
+/// so `h`, linear, is at most its greatest over them), at least zero. `None` when not finite.
+fn past_hulls(hulls: &Hulls, o: Point3, z: Vec3, s: f64) -> Option<f64> {
+    let len = (Ivl::from(z.x) * Ivl::from(z.x)
+        + Ivl::from(z.y) * Ivl::from(z.y)
+        + Ivl::from(z.z) * Ivl::from(z.z))
+    .sqrt();
+    let zo = Ivl::from(o.x) * Ivl::from(z.x)
+        + Ivl::from(o.y) * Ivl::from(z.y)
+        + Ivl::from(o.z) * Ivl::from(z.z);
+    let mut most = 0.0_f64;
+    for hull in (0..).map_while(|k| hulls.get(k)) {
+        let h = (hull.range_along(z) - zo) / len;
+        let v = if s > 0.0 { h.hi } else { -h.lo };
+        if !v.is_finite() {
+            return None;
+        }
+        most = most.max(v);
     }
     Some(most)
 }
@@ -763,6 +804,61 @@ mod tests {
             stands_clear(&rising(), &whole(), &past, square(), bar * (1.0 - 1e-9)),
             None
         );
+    }
+
+    /// A wall of degree 1 across standing on the oblique plane through the origin with
+    /// normal `(0, 0.6, 0.8)`: its rim row the bowed curve in the plane, its far row `h`
+    /// along the normal and slid `slide` across the plane, so the wall leans.
+    fn oblique(h: f64, slide: f64) -> Surface {
+        let (e1, e2, n) = (
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.8, -0.6),
+            Vec3::new(0.0, 0.6, 0.8),
+        );
+        let along = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points: Vec<[f64; 3]> = [(0.0, 0.0), (5.0, -2.0), (10.0, 0.0)]
+            .iter()
+            .flat_map(|&(x, bow)| {
+                [0.0, 1.0].map(move |j| e1 * x + e2 * (bow + j * slide) + n * (j * h))
+            })
+            .map(|p| [p.x, p.y, p.z])
+            .collect();
+        Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(along, across, Net::new(3, 2, points).unwrap(), None).unwrap(),
+        ))
+    }
+
+    /// Two lofted bands on one section (PF3608, SolidCraft's #737 fin bands): a wall rising
+    /// from an oblique plane and one falling from it along the same rim meet only along the
+    /// rim. The boxes of the falling wall's pieces reach past the plane by its slant, too far
+    /// for a proof; the control points of its patches lie on or below the plane, so the
+    /// hull bound reads its reach as a rounding and the pair is proved, either way round.
+    #[test]
+    fn a_wall_leaving_an_oblique_rim_plane_is_bounded_by_its_hulls() {
+        let (up, down) = (oblique(1.0, 0.5), oblique(-0.6, 0.3));
+        for (net, other) in [(&up, &down), (&down, &up)] {
+            let d = stands_clear(net, &whole(), other, whole(), REACH);
+            assert!(d.is_some_and(|d| d < 1e-12), "{d:?}");
+        }
+        // The boxes alone: the falling wall's reach past the plane is its slant, not a
+        // rounding.
+        let Surface::Nurbs(n) = &up else {
+            panic!("a net")
+        };
+        let (o, z) = rim_plane(n, ParamAxis::V, false).unwrap();
+        let boxes = down.piece_boxes(whole()).unwrap();
+        let by_boxes = past(&boxes, o, z, 1.0).unwrap();
+        assert!(by_boxes > 0.1, "{by_boxes}");
+        let Surface::Nurbs(m) = &down else {
+            panic!("a net")
+        };
+        let by_hulls = past_hulls(&m.hulls_over(&whole()).unwrap(), o, z, 1.0).unwrap();
+        assert!(by_hulls < 1e-12, "{by_hulls}");
+        // A falling wall that dips back above the plane is still refused: the hulls bound
+        // the reach, they do not hide it.
+        let poking = oblique(0.6, 0.3);
+        assert_eq!(stands_clear(&up, &whole(), &poking, whole(), REACH), None);
     }
 
     /// sa-review-1's ring (PF2733): a closed square wall of degree 1 along `u` (period 1,
