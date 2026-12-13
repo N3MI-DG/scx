@@ -1574,7 +1574,12 @@ impl<'a> Search<'a> {
         let kv = self.n.knot_vector(axis);
         let knots = kv.knots();
         let p = self.n.degree(axis);
-        let smooth = |k: f64| knots.iter().filter(|&&q| q == k).count() < p;
+        // The knots are in order: a knot's multiplicity is the run of it, found by halving,
+        // not by a pass over them all at each span walked (PF3666: a sweep's skin through the
+        // pin's 907 stations walked every span of it at every part, and its cut ran past
+        // 1000 s).
+        let smooth =
+            |k: f64| knots.partition_point(|&q| q <= k) - knots.partition_point(|&q| q < k) < p;
         // `[lo, hi]` walking out from the clip (`up`: from `lo`), its parts in that order
         let side = |lo: f64, hi: f64, up: bool| -> Option<Vec<(usize, Ivl)>> {
             let a = kv.span(lo, Approach::Above).ok()?;
