@@ -48,6 +48,7 @@ mod lumps;
 mod march_cert;
 mod mass_memo;
 mod merge;
+mod merge_reach;
 mod near_records;
 mod near_touch_tilt;
 mod nodal_mass;

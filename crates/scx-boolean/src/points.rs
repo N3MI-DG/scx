@@ -150,6 +150,39 @@ fn components(
             }
         }
     }
+    // PF3679: two crossings of one edge within the larger reach of each other are one place
+    // (Brett's 12-12 sub-resolution ruling): the edge's piece between them is shorter than
+    // the resolution, and no body holds it. Their midpoints can stand past the reach where a
+    // contact's other member lies off the edge (the edge passing another edge `w` off it,
+    // `w` under the zone, and crossing a face beside that edge: the midpoints stand
+    // `w sqrt(5) / 2` apart), so the members on the edge are read too. Tangent contacts are
+    // placed only along their stretch ([`one_touch`]) and left out.
+    // perf: one map entry per contact's edge member; a pairwise scan within each edge's
+    // crossings (an edge has a few).
+    let mut on_edge: BTreeMap<(Side, EdgeId), Vec<usize>> = BTreeMap::new();
+    for (i, c) in contacts.iter().enumerate() {
+        if c.tangent {
+            continue;
+        }
+        for side in Side::BOTH {
+            if let On::Edge { edge, .. } = member(c, side).on {
+                on_edge.entry((side, edge)).or_default().push(i);
+            }
+        }
+    }
+    for ((side, _), at) in &on_edge {
+        for (k, &i) in at.iter().enumerate() {
+            for &j in at.iter().skip(k + 1) {
+                let (Some(ci), Some(cj)) = (contacts.get(i), contacts.get(j)) else {
+                    continue;
+                };
+                let d = member(ci, *side).point.distance(member(cj, *side).point);
+                if d <= ci.reach.max(cj.reach) {
+                    sets.join(i, j);
+                }
+            }
+        }
+    }
     // A tangent contact of two edges and a contact of one of them with an end vertex of the
     // other, joined along the stretch between them that the two edges share.
     for (i, c) in contacts.iter().enumerate() {
@@ -410,6 +443,32 @@ pub(crate) struct VertexTouch {
     /// "inside the coincidence" ruling); `true` where a sliver thinner than the resolution
     /// but past those accuracies may be cut, which is recorded and warned.
     pub(crate) removes: bool,
+}
+
+/// PF3679: an edge's piece between two of its crossings that stage 3 made one point (within
+/// the larger reach of each other, [`components`]): shorter than the resolution, so no body
+/// holds it, and gone with the faces' strip beside it (Brett's 12-12 sub-resolution
+/// ruling). Only crossings farther apart than the operands can tell apart (the edge's own
+/// recorded accuracy, the largest of the other side's members', and the rounding of copies;
+/// the coordinator's 12-12 "inside the coincidence" ruling) remove a piece; within that the
+/// two are one exact place, and no `Shortened` is made.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Shortened {
+    /// The side of the edge.
+    pub(crate) side: Side,
+    /// The edge.
+    pub(crate) edge: EdgeId,
+    /// The merged point.
+    pub(crate) at: Point3,
+}
+
+/// Stage 3's merged points (see [`merge`]) and the edge pieces they shortened away.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Merged {
+    /// The merged points, in order.
+    pub(crate) points: Vec<Point>,
+    /// Each edge two of whose crossings one point holds, once per point and edge.
+    pub(crate) shortened: Vec<Shortened>,
 }
 
 /// PF3279, route (A) of the coordinator's 12-12 ruling: the vertex of `side` that the crossing
@@ -1254,11 +1313,13 @@ pub(crate) fn merge(
     contacts: &[Contact],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<Point>, BooleanError> {
+) -> Result<Merged, BooleanError> {
     let mut drafts = Vec::new();
+    let mut shortened = Vec::new();
     for group in split_chains(ops, touched, contacts, budget, stop)? {
         let of = || group.iter().filter_map(|&i| contacts.get(i));
         spread(ops, &group, contacts)?;
+        shortened.extend(shortened_in(ops, of()));
         let tangent = of().any(|c| c.tangent);
         let banded = of().any(|c| c.banded);
         let on = [
@@ -1308,7 +1369,76 @@ pub(crate) fn merge(
             .fold(0.0, f64::max);
         out.push(point);
     }
-    Ok(out)
+    Ok(Merged {
+        points: out,
+        shortened,
+    })
+}
+
+/// The crossings of one edge: each one's place, its parameter on the edge and the other
+/// member's recorded accuracy.
+type Crossings = Vec<(Point3, f64, f64)>;
+
+/// The edges two crossings of which (no tangent contact) one component `group` holds, each
+/// with the place they merge to (the members' mean), where the piece between them is removed:
+/// the two members farthest apart on the edge stand past the edge's own recorded accuracy,
+/// the largest recorded accuracy of the other side's members and the rounding of copies.
+// perf: per merged point, one pass over its contacts and a sort of its edge members; only
+// a point holding two members of one edge reads accuracies.
+fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>) -> Vec<Shortened> {
+    let mm = |a: Option<scx_num::Accuracy>| a.map_or(0.0, |a| a.length().mm());
+    let own = |side: Side, on: On| -> f64 {
+        let of = ops.of(side);
+        match on {
+            On::Vertex(v) => mm(of.vertex(v).and_then(|v| recorded(v.accuracy()))),
+            On::Edge { edge, .. } => mm(of.edge(edge).and_then(|e| recorded(e.accuracy()))),
+            On::Face { face, .. } => mm(of.face(face).and_then(scx_brep::Face::accuracy)),
+        }
+    };
+    let mut by_edge: BTreeMap<(Side, EdgeId), Crossings> = BTreeMap::new();
+    for c in group.filter(|c| !c.tangent) {
+        for side in Side::BOTH {
+            if let On::Edge { edge, t } = member(c, side).on {
+                let theirs = member(c, side.other());
+                by_edge.entry((side, edge)).or_default().push((
+                    member(c, side).point,
+                    t,
+                    own(side.other(), theirs.on),
+                ));
+            }
+        }
+    }
+    let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
+    let mut out = Vec::new();
+    for ((side, edge), at) in by_edge {
+        if at.len() < 2 {
+            continue;
+        }
+        let spread = at
+            .iter()
+            .flat_map(|(p, ..)| at.iter().map(move |(q, ..)| p.distance(*q)))
+            .fold(0.0, f64::max);
+        let (lo, hi) = at.iter().fold(
+            (f64::INFINITY, f64::NEG_INFINITY),
+            |(lo, hi), &(_, t, _)| (lo.min(t), hi.max(t)),
+        );
+        let theirs = at.iter().map(|&(.., a)| a).fold(0.0, f64::max);
+        let mine = own(side, On::Edge { edge, t: 0.0 });
+        // Within those accuracies the crossings are one exact place, and so are crossings
+        // whose parameters on the edge differ by no more than the numeric zero of a curve
+        // parameter (`EPS_PARAM`, the pin's `SM_EFF_ZERO_PARAM`: the same crossing found by
+        // two contacts' solvers): nothing is removed.
+        if spread <= mine + theirs + rounding || hi - lo <= scx_num::consts::EPS_PARAM {
+            continue;
+        }
+        let points: Vec<Point3> = at.iter().map(|&(p, ..)| p).collect();
+        out.push(Shortened {
+            side,
+            edge,
+            at: mean(&points),
+        });
+    }
+    out
 }
 
 /// Clause (f) of Brett's 12-10 sub-resolution ruling (PF2789): the places of the contacts of

@@ -130,7 +130,8 @@ fn merged(far: f64, tangent: bool, a_hi: f64, turn: f64) -> Result<Vec<Seen>, Bo
         &contacts,
         &mut Budget::unlimited(),
         &Stop::new(),
-    )?;
+    )?
+    .points;
     let mut seen: Vec<_> = points.iter().map(|p| (p.anchor, p.at)).collect();
     seen.sort_by(|p, q| p.1.x.total_cmp(&q.1.x));
     Ok(seen)

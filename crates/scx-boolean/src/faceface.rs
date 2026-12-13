@@ -405,6 +405,9 @@ pub(crate) struct FaceFace {
     /// out (PF3279, [`crate::points::face_touch_of_vertex`]): the sliver each would have cut
     /// is removed, recorded by the build.
     pub(crate) vertex_touches: Vec<VertexTouch>,
+    /// The edges stage 3 shortened ([`crate::points::Shortened`], PF3679), for the build to
+    /// name and record what each removed.
+    pub(crate) shortened: Vec<crate::points::Shortened>,
     /// The lenses under the resolution, past what the operands cannot tell apart, that a
     /// tangent point stands for (PF3435, [`Dip::Under`]): the build names the pieces beside
     /// each and records it as removed.
@@ -4707,6 +4710,7 @@ fn pairs(
     let res = ops.a.resolution();
     let mut out = FaceFace {
         vertex_touches: found.touches.clone(),
+        shortened: found.shortened.clone(),
         ..FaceFace::default()
     };
     let mut beside = Vec::new();

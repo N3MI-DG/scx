@@ -591,24 +591,33 @@ fn selected(
     let mut corner_slivers: Vec<(f64, Vec<FaceId>)> = Vec::new();
     // PF3444: a reading whose piece stands within the operands' own accuracies removes
     // nothing, so it is neither recorded nor warned.
-    for t in ff.vertex_touches.iter().filter(|t| t.removes) {
+    // PF3679: so is the piece between two crossings of one edge stage 3 made one point
+    // ([`crate::points::Shortened`]): the strip it bounded lies on the edge's faces, named
+    // and recorded the same way (Brett's 12-12 sub-resolution ruling: gone, never silently).
+    let touches = ff
+        .vertex_touches
+        .iter()
+        .filter(|t| t.removes)
+        .map(|t| (t.side, t.edge, t.at));
+    let shortened = ff.shortened.iter().map(|t| (t.side, t.edge, t.at));
+    for (side, edge, at) in touches.chain(shortened) {
         let mut faces: Vec<FaceId> = ops
-            .of(t.side)
-            .edge(t.edge)
+            .of(side)
+            .edge(edge)
             .map_or_default(|e| e.fins().map(|f| f.face).collect());
         faces.sort_unstable();
         faces.dedup();
         let mut named = Vec::new();
         let mut area = 0.0;
         for of in faces {
-            let Some(face) = ops.of(t.side).face(of) else {
+            let Some(face) = ops.of(side).face(of) else {
                 continue;
             };
             area += face.uv_box().map_or(f64::INFINITY, |b| {
                 crate::removed::area_over_cells(face.surface(), b)
             });
-            let (uv, _, _) = crate::geom::surface_foot(face, t.side, t.at, budget, stop)?;
-            let pieces = m.pieces.get(&(t.side, of)).map_or(&[][..], Vec::as_slice);
+            let (uv, _, _) = crate::geom::surface_foot(face, side, at, budget, stop)?;
+            let pieces = m.pieces.get(&(side, of)).map_or(&[][..], Vec::as_slice);
             let holding: Vec<FaceId> = pieces
                 .iter()
                 .copied()
@@ -1369,7 +1378,10 @@ fn selected(
     m.record_sampled();
     // PF1574: a result edge shorter than the resolution (a slab whose thickness is the
     // resolution within rounding, its edges across it measured a hair under) is a body this
-    // document cannot hold, as a sliver thinner than it is: refused, not a defect.
+    // document cannot hold, as a sliver thinner than it is: refused, not a defect. A piece
+    // of an operand edge between crossings within the reach is gone before this, at stage 3
+    // (PF3679, `points::shortened_in`); what reaches here is a body the draft holds whole,
+    // where no edge can be taken out without rebuilding its faces.
     let (body, changes) = m.draft.finish(&doc).map_err(|e| match e.cause {
         scx_brep::FinishCause::Geometry(scx_brep::GeometryCause::EdgeTooShort { .. }) => {
             BooleanError::Refused(BooleanRefusal::ShorterThanResolution)
