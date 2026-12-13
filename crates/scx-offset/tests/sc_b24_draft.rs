@@ -302,6 +302,26 @@ fn a_spline_sides_draft_narrows_each_section_by_its_inward_offset() {
     );
     assert!(rel(m(&d).volume, want) < 1e-9, "{} vs {want}", m(&d).volume);
     assert_eq!((solid_shells(&d), d.faces().len()), (1, 3));
+    // row `PF3130`: the side asked with the top (across the pull) is the same body, the top
+    // named; the side's wall is read up front without its net (`draft_picks`) and made once
+    let top = face_at(&part, [0.0, 0.0, h]);
+    let both = [[30.0, 0.0, 10.0], [0.0, 0.0, h]];
+    let done = draft_at(&part, &both, &level(0.0), UnitVec3::Z, 3.0 * DEG).unwrap();
+    assert_eq!(
+        done.report.warnings,
+        [scx_brep::op::Warning {
+            entity: Entity::Face(top),
+            kind: scx_brep::op::WarningKind::PickNotHonoured {
+                why: scx_brep::op::NotHonoured::NotDrafted {
+                    why: scx_brep::op::Undrafted::PlaneAcrossPull,
+                },
+            },
+        }]
+    );
+    assert_eq!(
+        scx_record::encode(&done.body).unwrap(),
+        scx_record::encode(&d).unwrap()
+    );
 }
 
 /// `draft_on_a_cylinder_side_makes_a_frustum` (`engine/src/tests.rs`), #547: a cylinder's side
@@ -413,6 +433,38 @@ fn draft_tilts_a_side_and_keeps_its_id() {
         ),
         "{e:?}"
     );
+}
+
+/// Row `PF3130` (07 §12 rule 4): the same block's side asked with its top, which is across the
+/// pull and has no draft of its own, drafts the side alone (the same body, to the record
+/// bytes) and names the top by `PickNotHonoured { NotDrafted { PlaneAcrossPull } }`; the top
+/// meets the side at a right angle, a crease, so leaving it changes nothing the side asks.
+/// At a zero angle the block comes back as it was, the top still named.
+#[test]
+fn a_top_asked_with_a_side_is_named_and_the_side_drafted() {
+    let b = block([0.0; 3], [40.0, 30.0, 20.0]);
+    let top = face_at(&b, [20.0, 15.0, 20.0]);
+    let named = vec![scx_brep::op::Warning {
+        entity: Entity::Face(top),
+        kind: scx_brep::op::WarningKind::PickNotHonoured {
+            why: scx_brep::op::NotHonoured::NotDrafted {
+                why: scx_brep::op::Undrafted::PlaneAcrossPull,
+            },
+        },
+    }];
+    let both = [[40.0, 15.0, 10.0], [20.0, 15.0, 20.0]];
+    let alone = draft_at(&b, &both[..1], &level(0.0), UnitVec3::Z, 5.0 * DEG).unwrap();
+    let done = draft_at(&b, &both, &level(0.0), UnitVec3::Z, 5.0 * DEG).unwrap();
+    sound("side and top", &done.body);
+    assert_eq!(done.report.warnings, named);
+    assert!(alone.report.warnings.is_empty());
+    assert_eq!(
+        scx_record::encode(&done.body).unwrap(),
+        scx_record::encode(&alone.body).unwrap()
+    );
+    let flat = draft_at(&b, &both, &level(0.0), UnitVec3::Z, 0.0).unwrap();
+    assert_eq!(flat.report.warnings, named);
+    assert!(rel(vol(&flat.body), 24000.0) < 1e-12);
 }
 
 /// The ring of `kernel-solidcore/src/modify_history_tests.rs`'s `thin_ring`: radii 50 and 25,

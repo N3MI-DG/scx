@@ -104764,3 +104764,91 @@ one face (pointing into it) while the other face leans away reads as not enterin
 reading needs the edge's convexity); on the face beside it, it enters.
 
 retries: none. slow-downs: NURBS/blend/cone/tilted-torus entry faces +6.0% op-only (NURBS probe), ball +1.5%. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3130 pick warnings for draft as built (12-06): a face with no draft among others is named, the rest drafted
+
+- **Rule.** 07 §12 rule 4 (row `PF3114`'s audit, item 5): a pick nothing honours is named by a warning and the rest
+  built, decided up front; a pick whose loss changes the other picks' result keeps refusing.
+- **Per site.**
+  - `scx-local` `draft_faces`: converted. Each face's drafted surface is made once (`made_each`); a face whose
+    `DraftRefusal` has an `undrafted()` reading (nine kinds after the fix round below: not a plane or cone, plane
+    across the pull, plane parallel to the neutral plane, hinge along the pull, angle too steep, axis not along the
+    pull, neutral plane past the apex, cone closes, wall folds) is left as it was and named by
+    `PickNotHonoured { NotDrafted { why } }`. Still refused: every face with no draft (the first face's refusal, as
+    main); a face with no draft that a drafted face meets across an edge with no point proved a crease
+    (`tangent_all_along` at `TANGENT_ANGLE`, only `NotTangent` passes; the face's loss would change the drafted
+    face's wall); caller errors (angle out of range, no material side, pull in the neutral plane, axis in the
+    neutral plane) and the after-build refusals (breaks through, misses wall); `Unsupported`. `draft_picks` gives
+    callers the same reading; `draft_surfaces` stays strict.
+  - `scx-local` `replace_faces`: none. Its only up-front per-face refusal past caller errors is
+    `ReplaceUnsupported::Procedural`, not built yet, so it stays refused.
+  - `scx-offset`: none of its own. Its collapse refusals are consumed by the routes after the build (row
+    `PF3131`); the rest are `Unsupported` or caller errors. Its `draft_faces` (blends follow) reads
+    `draft_picks` first and drafts the kept faces only, merging the warnings.
+- **Not a retry.** No face is tried, refused and dropped: each is classified once from its geometry and the draft
+  before anything is built, and the rest is built once.
+- **Pin.** ba1011fe0d's `offset::draft` refuses the cube's sides plus top `Unsupported("a drafted plane is not
+  parallel to the pull")`; docs/12 `draft-face-with-no-draft-refused`.
+- **Cost** (instructions:u, best of 3, one pinned core, op run less skip run; scx test profile, pin release probe;
+  one build host, one PMU). Cube 10, sides at 5 degrees about the floor, pulled up; "both" adds the top.
+
+  | case | main 474a3f4ef2 | branch | pin |
+  |---|---|---|---|
+  | scx-local sides | 2156862 | 2153819 | 763680792 |
+  | scx-local sides + top | 26987 (refused) | 2312166 (built, warns) | 509170 (refused) |
+  | scx-offset sides | 2256420 | 2277610 (+0.9%, the `draft_picks` pass) | as above |
+  | scx-offset sides + top | 93086 (refused) | 2437425 (built, warns) | as above |
+
+- **Tests.** `draft::a_face_with_no_draft_among_others_is_named_and_the_rest_drafted` (cube top, angle 0, cylinder
+  end, oblique neutral plane AngleTooSteep, every face with no draft refused),
+  `draft::a_face_with_no_draft_smooth_to_a_face_asked_is_refused` (stadium flat and round),
+  `sc_b24_draft::a_top_asked_with_a_side_is_named_and_the_side_drafted`.
+- retries: none. slow-downs: `// perf:` at `picked` (one tangency proof per edge between a face with no draft and a
+  drafted face, only when some face has none) and at scx-offset `draft_faces` (the asked faces' surfaces made once
+  more: one wall net fit per NURBS face, closed forms otherwise); with several faces every face's surface is made
+  before refusing, where main stopped at the first.
+
+## PF3130 fix round as built (12-13): review local-review-1
+
+- **Tangency proof errors.** `picked` no longer turns every `tangent_all_along` error into the face's refusal:
+  `Defect` (and `Refused`) is `LocalDefect::Tangency`, `Cancelled` is `Stopped`, and `Exhausted` and
+  `Unsupported` are read as undecided, so the face is refused as alone, as `Tangent` and `Undecided` are
+  (blend.rs's mapping of the same proof).
+- **Two kinds are limits, not faces with no draft.** `DraftRefusal::undrafted()` is `None` for
+  `NotSweptAlongPull` (a NURBS side not read as a sweep along the pull: a cube side stored as a NURBS plane with a
+  knot inserted, or degree-elevated, built undrafted at 873.87 among the other sides on the old tip) and for
+  `WallNet` (every cause: hermite spans past `MAX_OFFSET_SPANS`, not proved, profile, `NotWithin`, not planar, and
+  the hermite fold below the pin's 0.1 speed ratio, which is a fit limit near a fold, not a fold). Both stay
+  refusals, as on main; `Undrafted::NotSweptAlongPull` and `Undrafted::WallNet` are gone. Nine kinds remain.
+- **No net fit in `draft_picks`.** `wall::wall_draft` is split: `wall_checked` reads the face as a sweep, states the
+  `DraftWall` and checks its fold (everything that decides whether the face has a drafted surface); `wall_draft`
+  adds the net (`Procedural::new`). `made_each` takes a `Depth`: `draft_faces` and `draft_surfaces` make
+  (`Depth::Made`), `draft_picks` reads (`Depth::Read`, no net). A refusal of the fit alone (`WallNet`,
+  `WallNotCertified`) is met by `draft_faces` on the kept faces, as on main. scx-offset's extra pass is now one
+  closed form per plane, cylinder or cone and one fold check per NURBS face.
+- **Wording.** "An edge not proved a crease" overstated `NotTangent` (a refutation at one parameter): docs now say
+  "an edge with no point proved a crease"; an edge tangent over only part of its length passes as a crease
+  (module docs).
+- **Cost** (instructions:u, best of 3, taskset core 5, one call per process: op run less load-only run; scx in
+  the release profile, `cargo test --release`, debug assertions off; pin release probe `offset::draft`; one
+  build host). main 58b3fbc04a, old tip = 830033ef7f rebased (54be11ec01), new = this round.
+
+  | case | main | old tip | new | pin |
+  |---|---|---|---|---|
+  | scx-local cube sides 5 deg | 1685079 | 1683994 | 1684666 | 755141119 |
+  | scx-local sides + top | 29038 (refused) | 1839650 (built, warns) | 1840623 (built, warns) | 510690 (refused) |
+  | scx-offset cube sides | 1773338 | 1798118 | 1796919 (+1.33%) | as above |
+  | scx-offset sides + top | 89199 (refused) | 1955162 (built, warns) | 1956656 (built, warns) | as above |
+  | scx-offset spline side 3 deg | 5267679599 | 5386753709 (+2.26%) | 5275110023 (+0.14%) | refuses, see below |
+  | scx-offset spline side + top | 358403440 (refused) | 5388516287 (built, warns) | 5276767844 (built, warns) | 751337600 (refused) |
+
+  Pin "sides" rechecked: 755.1M op-only, and the same 755.1M after a first draft of another cube in the same
+  process, so it is the pin's draft (its closed-contract check included), not setup. The pin's spline case is
+  the same closed outline extruded by `extrude_planar_regions` (eight cubic side faces; solidcore-ops has no
+  one-face joined spline extrude): it refuses `OffsetRefused { ReachUncertified }` after 969.8M; with the top it
+  refuses `Unsupported("a drafted plane is not parallel to the pull")` after 751.3M.
+- **Tests.** `draft::a_knotted_or_raised_nurbs_side_among_others_is_refused_as_alone` (the reviewer's two cubes,
+  refused `NotSweptAlongPull` alone and among the sides); `sc_b24_draft::a_spline_sides_draft_narrows_each_section_by_its_inward_offset`
+  now also asks the side with the top (same bytes as the side alone, the top named), through `Depth::Read`.
+- retries: none. sampled: none. slow-downs: scx-offset cube sides +23.6K (+1.33%, the `draft_picks` pass), spline
+  side +7.4M (+0.14%, one more fold check); `// perf:` at both sites. solidcore bugs: none new. pin-shape: none.

@@ -153,6 +153,35 @@ pub(super) fn wall_draft(
     face: FaceId,
     res: Resolution,
 ) -> Result<(Surface, Move, Lean, Option<Accuracy>), LocalError> {
+    let (wall, lean) = wall_checked(net, out, d, face, res)?;
+    let surface = Procedural::new(wall).map_err(|e| wall_error(e, face))?;
+    let NetProof::Certified { bound } = surface.proof() else {
+        return Err(DraftUnsupported::WallNotCertified { face }.into());
+    };
+    Ok((
+        Surface::Nurbs(Arc::clone(surface.shared_net())),
+        Move::Wall,
+        lean,
+        Accuracy::new(Length::from_mm(bound)),
+    ))
+}
+
+/// [`wall_draft`] up to its net: the face read as a sweep along the pull and its drafted
+/// wall stated, its fold checked, and the wall's lean; no net is fitted. Whether the face has
+/// a drafted surface at all is decided here (row `PF3130`): what the fit alone refuses
+/// ([`DraftRefusal::WallNet`], [`DraftUnsupported::WallNotCertified`]) is a limit of the net,
+/// not of the wall.
+///
+/// # Errors
+///
+/// [`wall_draft`]'s, but those of the net's fit.
+pub(super) fn wall_checked(
+    net: &NurbsSurface<3>,
+    out: f64,
+    d: &Pull,
+    face: FaceId,
+    res: Resolution,
+) -> Result<(DraftWall, Lean), LocalError> {
     let not_swept = || LocalError::from(DraftRefusal::NotSweptAlongPull { face });
     let straight = |axis| net.degree(axis) == 1 && net.knots(axis).len() == 4;
     let swapped = if straight(ParamAxis::V) {
@@ -251,19 +280,13 @@ pub(super) fn wall_draft(
     if let Fold::Undecided { .. } = wall.fold() {
         return Err(DraftUnsupported::WallUndecided { face }.into());
     }
-    let surface = Procedural::new(wall).map_err(folds)?;
-    let NetProof::Certified { bound } = surface.proof() else {
-        return Err(DraftUnsupported::WallNotCertified { face }.into());
-    };
     Ok((
-        Surface::Nurbs(Arc::clone(surface.shared_net())),
-        Move::Wall,
+        wall,
         Lean::Wall {
             generator,
             range,
             slope,
         },
-        Accuracy::new(Length::from_mm(bound)),
     ))
 }
 
