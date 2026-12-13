@@ -31,6 +31,7 @@ mod radial_order;
 mod radial_order_kinked;
 mod shells_touch;
 mod since;
+mod slits;
 mod structure;
 mod surface_health;
 mod tp_kernel_placement;

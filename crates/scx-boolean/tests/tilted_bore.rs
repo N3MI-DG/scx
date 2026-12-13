@@ -239,3 +239,56 @@ fn a_wider_tilted_bore_whose_rim_runs_along_the_hole_is_refused() {
     let got = run(&plate(), &ring(3e-5, 7.5e-6), BooleanOp::Subtract);
     assert!(thinner(&got), "{:?}", got.map(|b| b.faces().count()));
 }
+
+/// The plate whose pilot hole steps at `h` from radius `lo` below to 1.5 above: the hole's
+/// upper wall's bottom rim lies at the step.
+fn stepped_plate(lo: f64, h: f64) -> Brep {
+    let slab = block(
+        &upright([-10.0, -10.0, 0.0]),
+        [20.0, 20.0, 2.5].map(Length::from_mm),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let bored = run(
+        &slab,
+        &cyl(&upright([0.0, 0.0, -1.0]), lo, 5.0),
+        BooleanOp::Subtract,
+    )
+    .unwrap();
+    run(
+        &bored,
+        &cyl(&upright([0.0, 0.0, h]), 1.5, 4.0 - h),
+        BooleanOp::Subtract,
+    )
+    .unwrap()
+}
+
+/// PF3546 (lw-review-1): the pilot hole stepped at the counterbore's floor (radius 1.4 or 1.49
+/// below, the step at 1.5 or `3e-6` either side), the crescent thinner than the resolution at
+/// the floor. The floor's rim now lies within the zone of the hole's upper wall's bottom rim,
+/// but the crescent above it stands on the plate under the step (the wall does not end at
+/// the rim) and grows past the zone: refused as on the plain plate, not pinched to an edge
+/// (which left it `Unsupported(NonManifold)`).
+#[test]
+fn a_tilted_bore_over_a_stepped_hole_whose_crescent_is_thinner_at_the_floor_is_refused() {
+    let mut wrong = Vec::new();
+    for (lo, h) in [
+        (1.4, 1.5),
+        (1.49, 1.5),
+        (1.4, 1.5 + 3e-6),
+        (1.4, 1.5 - 3e-6),
+    ] {
+        let plate = stepped_plate(lo, h);
+        for (a, w) in [(8e-6, 0.0), (1.5e-5, 0.0)] {
+            let got = run(&plate, &ring(a, w), BooleanOp::Subtract);
+            if !thinner(&got) {
+                wrong.push(format!(
+                    "{lo} {h} {a} {w}: {:?}",
+                    got.map(|b| b.faces().count())
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

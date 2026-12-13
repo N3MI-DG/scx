@@ -3345,3 +3345,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: builds the truth (every case above but the holed bar: exact, Full clean): each run is cut by its leads' parts past the mitre planes alone (`sweep::cornered`, `Section::lead_cutter`). Where those cutters would take a part of the sweep, a mitre inside a run would leave swept points out, or the section is holed, scx keeps the pin's boxes (and its answer, short for the holed bar), decided before any run is swept.
 - Evidence: research 88, "PF3572 (sweep-seg-1) as built".
 - Seen: pin ba1011fe0d.
+
+### `stitch-own-cut-left-as-slit`
+
+**A pin bug (the stitch): a sheet stitched to itself along a cut keeps the cut as an edge its one plane face uses twice with one pcurve: a slit, not a seam.**
+
+- Input: rig case `surfaces/cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring`, call #1 stitch (tolerance 3.12e-4): one plane sheet, the ring r 10..15 at z = 10 cut along one line, its two cut edges and their end vertices coincident.
+- Truth: the case's own expected answer, one plane face, the annulus r 10..15 (area 392.699), with two free circles and no other edge.
+- solidcore (ba1011fe0d, `heal/stitch/p2.rs` `do_stitching_body` and `glue_edges_at_vertex`): glues the two cut edges into one line edge the face uses twice (3 edges, 2 vertices). On a plane the two pcurves are one line, so the face lies on both sides of that edge.
+- scx: builds the same body (`scx_stitch::own`, PF1467, the pin's route); the full check reports it as `Finding::Slit` (PF3668), and the rig row is `check-fails #1 stitch Slit PF3689`. The fix (merge the face across the edge and drop it) is row PF3689.
+- Evidence: research 88, "PF3668 as built".
+- Seen: pin ba1011fe0d.
