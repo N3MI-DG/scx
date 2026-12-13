@@ -387,7 +387,7 @@ fn skin_along(
             ..s.clone()
         })
         .collect();
-    let mut plan = Plan::new(&straight, &Loft::new(), &[], doc, budget, stop)?;
+    let mut plan = Plan::new(&straight, &Loft::new(), doc, budget, stop)?;
     plan.owe(cx);
     let along: Vec<f64> = crossings
         .iter()

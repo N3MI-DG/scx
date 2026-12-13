@@ -781,6 +781,45 @@ fn rails_leaving_a_straight_bow_along_its_plane_are_met_at_the_bow() {
     }
 }
 
+/// A straight bow drawn on y = 0, the keel straight, and the sheer flaring forward of the bow,
+/// `(0, 0, 20) -> (-f, 5, 20) -> (100, 40, 20)`: it leaves the bow behind the plane x = 0 the
+/// stern faces and crosses it again 5 aft (depart-review-1 F3). On that plane the sheer would be
+/// met at the bow, the one place on it, as the pin meets it, but its stretch aft then runs
+/// behind the plane, which no plane cut of the sheet beside the bow can hold; so the bow keeps
+/// its drawn plane, which every rail crosses once (`met_planes`, main's route choice). The sheet builds Full clean
+/// from either end, the rails on it, with main's areas. The pin keeps x = 0 and swings its
+/// sheet behind the bow: 2931.994171 (f 0.5) and 2960.048970 (f 3), either order.
+#[test]
+fn a_sheer_flaring_forward_of_a_straight_bow_is_met_at_the_bow() {
+    let stern = CurveSection {
+        curve: polyline(&[
+            p3(100.0, 10.0, 0.0),
+            p3(100.0, 30.0, 5.0),
+            p3(100.0, 40.0, 20.0),
+        ]),
+        plane: Some((p3(100.0, 0.0, 0.0), UnitVec3::X)),
+    };
+    let bow = CurveSection {
+        curve: polyline(&[Point3::ORIGIN, p3(0.0, 0.0, 20.0)]),
+        plane: Some((Point3::ORIGIN, UnitVec3::Y)),
+    };
+    let keel = vec![p3(0.0, 0.0, 0.0), p3(100.0, 10.0, 0.0)];
+    for (f, want) in [(0.5, 2923.594704), (3.0, 2964.238368)] {
+        let sheer = vec![p3(0.0, 0.0, 20.0), p3(-f, 5.0, 20.0), p3(100.0, 40.0, 20.0)];
+        for (k, s) in [[stern.clone(), bow.clone()], [bow.clone(), stern.clone()]]
+            .iter()
+            .enumerate()
+        {
+            let b = sheet(s, &[keel.clone(), sheer.clone()], RailFit::Scale).unwrap();
+            clean(&b);
+            let w = worst(&b, keel.iter().chain(&sheer));
+            assert!(w < 1e-2, "f {f}: a rail is {w} mm off the sheet");
+            let a = measure(&b).area;
+            assert!(close(a, want, 1e-6), "f {f}, order {k}: area {a} vs {want}");
+        }
+    }
+}
+
 /// The B14 hull with a curved bow drawn on y = 0, the keel's plane: a quadratic bulging `f`
 /// tolerances in x. Its plane is its own, and the keel lies in it all along, so the keel is
 /// met at the end of that run on the bow, its first point (PF3556); main refused it

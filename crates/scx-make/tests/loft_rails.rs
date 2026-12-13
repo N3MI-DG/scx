@@ -17,14 +17,15 @@
 use scx_brep::op::PlainCx;
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Document};
-use scx_make::RailFit;
 use scx_make::loft::{
     Loft, LoftError, LoftFaces, LoftRefusal, MAX_RAILS, Section, WireAt, loft_rails,
     loft_rails_to_point,
 };
 use scx_make::{Made, MakeError};
+use scx_make::{RailFault, RailFit};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
+use scx_num::domain::ParamDomain;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -1064,6 +1065,138 @@ fn a_rail_running_in_a_sections_plane_is_met_at_the_end_of_its_run_on_it() {
     let m = railed(&sections, core::slice::from_ref(&inner), 1e-6).unwrap();
     assert_valid(&m.body);
     assert_certified(&m, 1, 1e-6);
+    let v = volume_of(&m.body);
+    assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
+}
+
+/// How many neighbouring pairs of a 41 x 41 grid of normals over each of `m`'s walls point
+/// apart (dot below 0): a sheet folding back over itself flips them; the Full check does not
+/// see it (depart-review-1).
+fn normal_flips(m: &Made<LoftFaces>) -> usize {
+    const N: u32 = 40;
+    let mut flips = 0;
+    for &f in &m.faces.walls {
+        let s = m.body.face(f).unwrap().surface();
+        let d = s.domain();
+        // a plane wall does not fold
+        let (ParamDomain::Bounded(u), ParamDomain::Bounded(v)) = (d.u, d.v) else {
+            continue;
+        };
+        let at = |i: u32, j: u32| {
+            let (fu, fv) = (f64::from(i) / f64::from(N), f64::from(j) / f64::from(N));
+            let uv = Point2::new(
+                u.min() + fu * (u.max() - u.min()),
+                v.min() + fv * (v.max() - v.min()),
+            );
+            s.normal(uv, [Approach::Above; 2])
+        };
+        for i in 0..=N {
+            for j in 0..=N {
+                let Some(n) = at(i, j) else { continue };
+                for (a, b) in [(i + 1, j), (i, j + 1)] {
+                    if a <= N
+                        && b <= N
+                        && let Some(m) = at(a, b)
+                        && n.as_vec().dot(m.as_vec()) < 0.0
+                    {
+                        flips += 1;
+                    }
+                }
+            }
+        }
+    }
+    flips
+}
+
+// depart-review-1 F1, F2: a rail whose run along the bottom square's edge leaves the plane
+// within the loft's tolerance of the section is met where it leaves toward the loft, not at
+// the run's other end (the corner, which folds the sheet back over the leg): "on the section"
+// is the loft's tolerance, as the pin's (`d > tol` refused), not the resolution. Departures
+// 5e-7, 2e-6 and 5e-5 off the edge (each way) at the tolerance 1e-3, and 5e-7 at 1e-6, give
+// the frustum. A rail that comes up from below to the corner, runs along the edge and leaves
+// upward has two departures on the section: the one leaving toward the loft is met, the
+// frustum again. One that comes down to the corner and leaves upward again only touches the
+// plane. None of these builds a wall whose normals flip.
+#[test]
+fn a_rail_leaving_a_sections_edge_within_the_tolerance_is_met_where_it_leaves_for_the_loft() {
+    let sections = [
+        Section::new(level(0.0), square(5.0)),
+        Section::new(level(10.0), square(10.0)),
+    ];
+    let want = 10.0 * (100.0 + 400.0 + 200.0) / 3.0;
+    let frustum = |rail: &NurbsCurve<3>, tolerance: f64| {
+        let m = railed(&sections, core::slice::from_ref(rail), tolerance).unwrap();
+        assert_valid(&m.body);
+        assert_eq!(normal_flips(&m), 0, "{rail:?} at {tolerance}");
+        let v = volume_of(&m.body);
+        assert!(
+            (v - want).abs() <= 1e-6 * want,
+            "{v} vs {want}: {rail:?} at {tolerance}"
+        );
+    };
+    let edge = |off: f64| {
+        polyline(&[
+            [-5.0, -5.0, 0.0],
+            [0.0, -5.0 - off, 0.0],
+            [0.0, -10.0, 10.0],
+        ])
+    };
+    for off in [5e-7, 2e-6, 5e-5] {
+        for sign in [1.0, -1.0] {
+            frustum(&edge(sign * off), 1e-3);
+        }
+    }
+    for sign in [1.0, -1.0] {
+        frustum(&edge(sign * 5e-7), 1e-6);
+    }
+    let from_below = polyline(&[
+        [-8.0, -8.0, -3.0],
+        [-5.0, -5.0, 0.0],
+        [0.0, -5.0, 0.0],
+        [0.0, -10.0, 10.0],
+    ]);
+    frustum(&from_below, 1e-6);
+    frustum(&from_below, 1e-3);
+    let from_above = polyline(&[
+        [-8.0, -8.0, 3.0],
+        [-5.0, -5.0, 0.0],
+        [0.0, -5.0, 0.0],
+        [0.0, -10.0, 10.0],
+    ]);
+    let e = railed(&sections, core::slice::from_ref(&from_above), 1e-6).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            LoftError::Refused(LoftRefusal::RailCrossing {
+                fault: RailFault::Touches,
+                ..
+            })
+        ),
+        "{e:?}"
+    );
+}
+
+// depart-review-1 F3, the pin's way (ruling (b)): a rail that runs on past the last section and
+// back down across both sections' planes, away from them, meets each plane twice. It is met at
+// the one place on each section (the pin's `rail_crossing` takes the first crossing on from
+// its cursor), and each station between at its one crossing between the sections' (the
+// pin's walk): the frustum's corner line, so the frustum, with no wall normal flipped.
+#[test]
+fn a_rail_crossing_the_sections_planes_again_away_from_them_is_met_on_them() {
+    let sections = [
+        Section::new(level(0.0), square(5.0)),
+        Section::new(level(10.0), square(10.0)),
+    ];
+    let rail = polyline(&[
+        [-5.0, -5.0, 0.0],
+        [-10.0, -10.0, 10.0],
+        [-15.0, -15.0, 20.0],
+        [40.0, 40.0, -5.0],
+    ]);
+    let m = railed(&sections, core::slice::from_ref(&rail), 1e-6).unwrap();
+    assert_valid(&m.body);
+    assert_eq!(normal_flips(&m), 0);
+    let want = 10.0 * (100.0 + 400.0 + 200.0) / 3.0;
     let v = volume_of(&m.body);
     assert!((v - want).abs() <= 1e-9 * want, "{v} vs {want}");
 }

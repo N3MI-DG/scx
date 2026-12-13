@@ -75,7 +75,7 @@ use super::space::nearest;
 use super::warp::{WARP_SPANS, point_at, points_of, refine, warp_station, with_points};
 use crate::Made;
 use crate::error::MakeError;
-use crate::sweep::rail::{Meeting, Rail, crossing_at, meeting_at};
+use crate::sweep::rail::{Meet, Meeting, Rail, RailFault, crossing_between, meeting_at};
 use crate::sweep::{RailFit, apply, rail_map};
 
 mod side_planes;
@@ -133,7 +133,14 @@ pub(super) fn loft_rails_within(
     }
     check_tolerance(tolerance, *doc)?;
     let crossed = crossed(rails);
-    let mut plan = Plan::new(sections, how, &crossed, *doc, budget, stop)?;
+    let to = Holds {
+        connectors: &how.connectors,
+        corners: &how.corners,
+        rails: &crossed,
+        within: tolerance.length().mm(),
+        ..Holds::default()
+    };
+    let mut plan = Plan::build(sections, how.ends, to, *doc, budget, stop)?;
     plan.owe(cx);
     if rails.len() >= 3 {
         plan.curves = refine(&plan.curves, WARP_SPANS.max(rails.len()))?;
@@ -199,6 +206,7 @@ fn loft_rails_to_point_within(
         Holds {
             apex: Some(apex),
             rails: &crossed,
+            within: tolerance.length().mm(),
             ..Holds::default()
         },
         *doc,
@@ -232,13 +240,16 @@ pub(super) struct Crossing {
     pub(super) hit: Point3,
 }
 
-/// Where each of the `rails` crosses the plane of each section, by rail; a rail lying in the
-/// plane along a run is met at the end of the run on the section ([`meeting_at`],
-/// [`run_end`]).
+/// Where each of the `rails` crosses the plane of each section, by rail; a rail that meets the
+/// plane more than once, or lies in it along a run, is met at the place on the section
+/// ([`meeting_at`], [`met_on`]) within `within` ([`Reach::within`]), `apex` the point the loft
+/// runs on to after the last section, if any.
 pub(super) fn crossings(
     placed: &[Placed],
     rails: &[Rail],
     res: f64,
+    within: f64,
+    apex: Option<Point3>,
 ) -> Result<Vec<Vec<Crossing>>, LoftError> {
     if rails.is_empty() {
         return Ok(Vec::new());
@@ -251,18 +262,22 @@ pub(super) fn crossings(
                 let unit =
                     p.n.normalized()
                         .ok_or(LoftError::Refused(LoftRefusal::StepInPlane))?;
-                let met = meeting_at(r, p.origin, unit, res).map_err(|fault| {
+                let refused = |fault| {
                     LoftError::Refused(LoftRefusal::RailCrossing {
                         rail,
                         at: WireAt::Section(section),
                         fault,
                     })
-                })?;
-                let (t, hit) = match met {
+                };
+                let (t, hit) = match meeting_at(r, p.origin, unit, res).map_err(refused)? {
                     Meeting::Crosses(t, hit) => (t, hit),
-                    Meeting::Runs(ends) => {
+                    Meeting::Several(meets) => {
+                        let prev = section.checked_sub(1).and_then(|k| placed.get(k));
+                        let next = placed.get(section + 1).map(Placed::centre).or(apex);
+                        let side = loft_side(prev.map(Placed::centre), next, p.origin, unit);
                         let at = |q| Ok::<_, LoftError>((on_section(p, q).2, ()));
-                        let (t, hit, ()) = run_end(ends, res, at)?;
+                        let twice = || refused(RailFault::Twice);
+                        let (t, hit, ()) = met_on(&meets, within, side, at, twice)?;
                         (t, hit)
                     }
                 };
@@ -273,37 +288,91 @@ pub(super) fn crossings(
     rails.iter().enumerate().map(on).collect()
 }
 
-/// Where a rail lying in a section's plane along a run ([`Meeting::Runs`](crate::sweep::rail::Meeting::Runs)) meets the section:
-/// the run's end nearest it by `distance` (the distance and what else it reads), where both
-/// lie on it within `res` a departure (where the rail leaves the plane) before the rail's own
-/// end. The pin takes an open rail's first point on the plane (`rail_crossing`, its rail
-/// turned to start nearest the first section) and opens a closed rail, which has no end, at
-/// its first departure on the section (`opened`, `plane_departures`, SolidCraft's
-/// `loft_rails.rs`); both are an end of such a run on the section, and scx, whose rails run
-/// either way, reads which from the section (PF3556). Where both ends lie on the section (a
-/// first leg drawn along a section's edge) the pin takes the rail's own end, and its sheet
-/// folds back over the leg between the section and the first station off it; scx takes the
-/// departure, so the leg lies on the section's edge and the sheet holds the rest of the rail
-/// (docs/12 `rail-leg-inside-a-section`).
+/// The side of a section's plane through `origin` square to the unit `n` that the loft lies on
+/// (`true` along `n`), read from a point of the section before it (`prev`) or of what comes
+/// after it (`next`, the next section or the apex): `None` where both are given (a section
+/// between two, the loft on both sides), neither is, or the point lies in the plane.
+pub(super) fn loft_side(
+    prev: Option<Point3>,
+    next: Option<Point3>,
+    origin: Point3,
+    n: UnitVec3,
+) -> Option<bool> {
+    let ((Some(q), None) | (None, Some(q))) = (prev, next) else {
+        return None;
+    };
+    let s = (q - origin).dot(n.as_vec());
+    (s != 0.0).then_some(s > 0.0)
+}
+
+/// Which of the places a rail meets a section's plane ([`Meeting::Several`]) meets the section:
+/// `distance` reads each place's distance from the section (and what else it reads), `within`
+/// is the loft's reach ([`Reach::within`]: the loft's tolerance, at least the resolution), and
+/// `side` the side of the plane the loft lies on ([`loft_side`]).
+///
+/// - The one place on the section, within `within`. The pin's `rail_crossing` takes the first
+///   crossing on from its cursor (an open rail turned to start nearest the first section, the
+///   last section's met from the rail's end) and refuses it off the section; a rail that meets
+///   the plane again away from the section (one running on past the last section and back
+///   across the first's plane away from it) is met where it meets the section, as the pin's.
+/// - With none on it, the nearest, which the reach then holds or refuses
+///   ([`LoftRefusal::OffSection`], as the pin refuses a crossing off the section).
+/// - With more than one on it, the one departure (where the rail leaves the plane, the pin's
+///   `plane_departures`; its `opened` opens a closed rail at its first departure on the
+///   section) that leaves toward the loft. A rail drawn along a section's edge is met where
+///   it leaves the section for the loft, so the leg lies on the section and the sheet holds
+///   the rest of the rail; the pin takes the rail's first point, folding its sheet back over
+///   the leg (docs/12 `rail-leg-inside-a-section`). Where no one departure leaves toward the
+///   loft (a section between two, or places that all cross), `twice()`: a sheet through
+///   either would fold.
+///
+/// "On the section" is the loft's tolerance, as the pin's (`d > tol` refused): a departure
+/// within it of the section lies on it.
 ///
 /// # Errors
 ///
-/// `distance`'s.
-pub(super) fn run_end<T, E>(
-    ends: [(f64, Point3, bool); 2],
-    res: f64,
+/// `distance`'s, and `twice()` for more than one place on the section and no one departure
+/// toward the loft among them.
+pub(super) fn met_on<T, E>(
+    meets: &[Meet],
+    within: f64,
+    side: Option<bool>,
     mut distance: impl FnMut(Point3) -> Result<(f64, T), E>,
+    twice: impl Fn() -> E,
 ) -> Result<(f64, Point3, T), E> {
-    let [(ta, pa, da), (tb, pb, db)] = ends;
-    let (d0, x0) = distance(pa)?;
-    let (d1, x1) = distance(pb)?;
-    // on the section within the resolution counts as on it, then a departure first
-    let rank = |d: f64, departure: bool| (if d <= res { 0.0 } else { d }, !departure);
-    if rank(d1, db) < rank(d0, da) {
-        Ok((tb, pb, x1))
-    } else {
-        Ok((ta, pa, x0))
+    let mut read = Vec::with_capacity(meets.len());
+    for m in meets {
+        let (d, x) = distance(m.at)?;
+        read.push((*m, d, x));
     }
+    let on: Vec<usize> = (0..read.len())
+        .filter(|&i| read.get(i).is_some_and(|r| r.1 <= within))
+        .collect();
+    let pick = match on.as_slice() {
+        [i] => *i,
+        [] => (0..read.len())
+            .min_by(|&i, &j| {
+                let d = |k: usize| read.get(k).map_or(f64::NAN, |r| r.1);
+                d(i).total_cmp(&d(j))
+            })
+            .ok_or_else(&twice)?,
+        _ => {
+            let toward =
+                |i: &usize| side.is_some() && read.get(*i).is_some_and(|r| r.0.leaves == side);
+            match on
+                .iter()
+                .copied()
+                .filter(toward)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                [i] => *i,
+                _ => return Err(twice()),
+            }
+        }
+    };
+    let (m, _, x) = read.into_iter().nth(pick).ok_or_else(twice)?;
+    Ok((m.t, m.at, x))
 }
 
 /// The pin's bar (SolidCraft's `section_normals`, #12031) on `|n . m|` for two sections' unit
@@ -718,13 +787,15 @@ impl<'a> Railed<'a> {
                 a0.u + f * (a1.u - a0.u)
             };
             let anchor = point_at(&row, u)?;
-            let (t, hit) = crossing_at(r, anchor, normal, self.res).map_err(|fault| {
-                LoftError::Refused(LoftRefusal::RailCrossing {
-                    rail,
-                    at: WireAt::Station { span, f },
-                    fault,
-                })
-            })?;
+            let between = (a0.t, a1.t);
+            let (t, hit) =
+                crossing_between(r, anchor, normal, self.res, between).map_err(|fault| {
+                    LoftError::Refused(LoftRefusal::RailCrossing {
+                        rail,
+                        at: WireAt::Station { span, f },
+                        fault,
+                    })
+                })?;
             us.push(u);
             ts.push(t);
             targets.push(hit + a0.nudge * (1.0 - f) + a1.nudge * f);
