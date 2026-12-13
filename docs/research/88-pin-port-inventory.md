@@ -106498,3 +106498,235 @@ decides them up front from closed forms, exactly (no sampling, no tolerance rais
 - retries: none (one up-front decision). slow-downs: the post certificate reads the faces and
   edges once on bodies that fail the rod certificate (measured: +0.03M on the post at 1.5 zone,
   +0.03M at wall 0.4, noise level). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3340 as built (12-06, bend-end-1): a bend capped at one end turns in place only under the zone
+
+The case: a section reaching `e` past (or short of) the axis of a bend that has a cap at one
+end of the open path and a stretch's wall at the other, in both orders. At a quarter turn
+the cap's plane (through the axis) and the stretch's wall through the vertex's place stand
+`|e|` apart and parallel, so no point lies on both. The truth has a step between them: past
+the axis, the section's strip from the axis to the place (`e` wide); short of it, a sliver
+of the cylinder of radius `|e|`. Main used the pin's band (`near` = 1.41e-5 at radius 2)
+and met the two lines at the wall's meeting, which stands `|e|` off the cap. For `|e|` from
+about 5e-6 to 1.4e-5 its pcurves failed the writer (`Defect` OffSurface / NeedsFit).
+
+- **Band** (`walls::band`, `Cap`, `capped`): each arc piece's run about its axis is read as
+  `Cap::None` (walls both ends), `Cap::Lone` (a cap each end, band the zone, PF3274) or
+  `Cap::End { turn }` (a cap at one end). Turning a vertex in place collapses a step that
+  stands at most the chord of its turn off (`e sin theta <= 2 e sin(theta/2)`). So the
+  `End` band is the pin's only while that chord stays under the zone:
+  `max(zone, min(pin, zone / (2 sin(min(theta, pi)/2))))`. A quarter turn gets the zone; a
+  small turn (0.2) keeps the pin's band, so main's builds there are unchanged. From the
+  band on, the bend sweeps by sides (`bent`), as a lone bend does. A capped band is open
+  (`past_band`).
+- **Vertex** (`walls::turns`): for a one-cap run, the vertex is the point on the segment
+  from the foot on the axis (on the cap) to the walls' meeting (on the wall's line) whose
+  misses from the cap's plane and the wall's line are equal (`e/2` at a quarter turn,
+  under the writer's `approx`).
+- **At the zone** (`bent::Fin::of`): `e == zone` is refused `BendCut(Undecided)` in both
+  orders, as for a lone bend (before, the stretch-first order gave Defect EdgeTooShort).
+- **Truth** (quarter turn, both orders, 26 values of `e` from 0 through the zone to past
+  `near`): closed-form volume `3 theta (r1^2 - max(-e, 0)^2) + 360`, Full clean, no testkit
+  flags. For `0 < |e| < zone` there are two `Removal::Collapsed` records and two
+  FeatureRemoved warnings, with the volume within the removed bound. From the zone on there
+  are no records or warnings and the volume is within measurement error.
+- **Probe across turns** (branch vs main, 232 cases): 150 clean->clean, 52 refused->clean,
+  30 refused->refused (with different refusals), 0 clean->refused. Left open: PF3822
+  (non-quarter turn within the zone, e.g. 3pi/4 at +-9e-6 NeedsFit, where the minimax miss
+  is 0.707e; theta 1 at +-zone ShortPiece; idea: the exact vertex where the cap plane meets
+  the wall) and PF3823 (past the zone inside the pin band at non-quarter turns: CornerJoin
+  Defect Piece / UndecidedSpan / ChainCutTwice; main refuses these too).
+- **Pin**: refuses +-1.2e-5 (`NotSolidBecause(PointersInvalid)`) and +-1e-3
+  (`SectionPastCorner`); it builds +-5e-6 without removing anything.
+- **Cost** (instructions:u, op only, best of 3; scx test profile with debug-assertions off;
+  pin release). Bend first / stretch first:
+  - e = 1.2e-5: main refused (0.35M); branch 43.2M / 44.7M by sides; pin refused after
+    1,367M / 1,350M.
+  - e = -1.2e-5: main refused (0.35M); branch 2.09M; pin refused after 1,369M / 1,350M.
+  - e = 5e-6: main 1.55M; branch 1.77M (+0.22M, +14%: the `capped` read and the minimax
+    vertex); pin 232M / 173M.
+  - e = -5e-6: main refused (0.35M); branch 1.77M; pin 352M / 341M.
+  - e = 1e-3: main 41.83M / 46.98M; branch 41.85M / 47.03M (+0.05%); pin refused at 0.15M.
+- **Census**: scx-make + scx-paths nextest 1949 passed. The t_rig `sweeps/` rows match
+  `rig_count.txt` exactly (228 rows): built->refused 0, clean->unclean 0.
+- **Tests** (`scx-make` `tests/sweep.rs`):
+  `a_square_within_the_band_about_a_bend_capped_at_one_end_is_the_truth` and
+  `a_bend_capped_at_one_end_turns_in_place_only_under_the_zone` (theta 0.2 across the pin
+  band, 3pi/4 at +-5e-6, both orders: recorded collapse).
+- retries: none. slow-downs: +14% (0.22M instructions) on a one-cap bend that turns in
+  place. sampled: none. solidcore bugs: none (the pin refuses the case past the zone).
+  pin-shape: none.
+## PF3710 as built (12-13, check-thread-1): the Full check on thread bodies, same proofs, less work
+
+**Case.** Each modelled-thread result's Full check, booleans `threads/1395-long-external-m6-thread-24-turns#6`
+first: the op is 18.0e9 instructions (pin 27.0e9); its Full check was 440e9. The growth came
+from OSS4's corner charts (SD347) and BT5a's linked tubes (`Images::of`, SD349). The pin has no
+Full check to compare with.
+
+**Profile** (1395, main): `images_apart` 45% (119 shared edges a turn long, 3,000 to 9,000
+mean value theorem pieces each; per piece three `Surface::along` calls, one per axis, each
+working out the same partials), the corner cells' `side_of_cell` 38% of the check's wall time
+(1,254 quadtrees of ~375 cells; two thirds of their boundary halvings repeat an enclosure an
+earlier cell of the same tree already worked out), and the tubes' "other uses" boxes for the
+thread's core face (248 tubes, ~1,900 boxes each, the same boxes every time).
+
+**Fix.** Three memos, each returning the bits a fresh evaluation gives, so no answer, finding
+or budget charge changes:
+
+- `scx-surface`: `Surface::along_form` gives an analytic kind (and a procedural surface's
+  closed form or exact net) its terms once, `AlongForm::Analytic` of `KindPart`s; `along_d`
+  is now `along_kind(kind_form)`, the same operations in the same order. `scx-check`
+  `tangent_over` reads the three axes from one form.
+- `scx-brep`: `Face::cell_sides` gives a `CellSides` that answers `side_of_cell` and keeps
+  the pcurve enclosures `halve` and `split` work out (by loop, use and parameter bits).
+  `near_cells` asks its quadtree through one.
+- `scx-check`: `band::KeptBoxes`, kept by `run_pairs` across pairs, holds each face's other
+  uses' piece boxes for `Tube::pieces`. Each read still charges the budget one unit.
+
+Not done: fewer or wider `images_apart` pieces (a second-order bound) would cut the piece
+count but change the budget's use, so exhausted pairs could decide differently.
+
+**Cost** (instructions:u, cpu_core plus cpu_atom, release, one pinned core):
+
+| | before | after | change |
+|---|---|---|---|
+| 1395 Full check | 439.97e9 | 260.13e9 | -40.9% |
+| 24 thread results' Full checks | 6029.7e9 | 4014.1e9 | -33.4% |
+| same 24 cases, op only (difftest, check skipped) | 1201.3e9 | 1201.4e9 | +0.01% |
+| scx-check unit tests (test profile) | 634.1e9 | 597.1e9 | -5.8% |
+| scx-check integration tests | 1804.9e9 | 1655.6e9 | -8.3% |
+| 66 sampled non-thread result checks | 988.7e9 | 878.6e9 | -11.1% |
+
+Per thread result: -28% to -59% where the result is a real thread (4726, M48x0.75, -59%);
+the three 3368 faceted-prism cases are unchanged (+0.00% to +0.01%). The worst of the sampled
+non-thread checks is +0.20% (a 0.05e9 check). Per op: -0.04% to +0.11%. The pin has no Full check.
+
+**Census.** Every booleans, booleans pin-test, fillets (corpus, BT, pin-test) and blend-replay
+result (3,993 bodies, dumped from the difftest) checked Full with `CHECK_BUDGET` before and
+after: 3,992 identical, findings, undecided lists and work units alike (5 with findings, 256
+with undecided ones). One body (`fillets_pin_tests pt-f3e98520707d64ab#0`) does not decode
+from its record on either side. scx-brep, scx-surface and scx-check tests pass.
+
+**Tests.** scx-brep `kept_enclosures_give_the_answers_of_none_kept`: a quadtree of cells about
+a point of a circle and of a 40-span NURBS loop, each cell's answer with the enclosures kept
+equal to the answer asked afresh. No test removed.
+
+retries: none. slow-downs: none (op +0.01%; the worst sampled check +0.20% on a 0.05e9 check).
+sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3811 as built (12-13)
+
+Row PF3811 (everyday-op perf, tier S): the floor + top-front round pair on a 50x50x20 block
+(FF10 + TF5, `short_edge_mitre` family) cost scx about three times the pin. Profile
+(instructions:u, LBR call graphs): 65-71% of scx's op sat in the band-cut check (PF1258,
+`band_cut::cuts_the_part`), each of its 32 sections per asked convex edge solved through
+`trace::contacts_along` -> `first_station` -> `Blend::station_from`, whose Krawczyk proof is
+most of the cost. The pin's `ball_section_at` / `keeps_material_nearest` solve each section by
+Newton alone, and the check's judgement is sampled whatever the sections' proofs
+(`Owed::BandCutSections`).
+
+As built: a new `Reach` arm `SectionAt` (`trace::sections_along`) runs `AtFirst`'s route
+(the same seeds, reseed and too-tight / rail-past-axis reads, now in `first_reads`, shared
+with `march_run`) but takes the first section from `Blend::feet_from` (the root
+`station_from` proves), kept where its residual settles to `SETTLED` of the tolerance and
+`Undecided` otherwise, as an unproved station is everywhere else. `band_cut` reads its
+sections from it; every other caller of `contacts_along` is unchanged.
+
+- retries: none new (the reseed is `first_station`'s, now shared by both arms through
+  `first_solved`).
+- slow-downs: none; the op is cheaper on every case measured.
+- sampled: unchanged site, `Owed::BandCutSections`; the sections inside the sampled
+  judgement are now unproved.
+- pin-shape: none.
+- solidcore bugs: none.
+
+Cost (instructions:u, op only, release, best of 3; pin = the pin's own op on the same body):
+
+| case | pin | before | after | result |
+|---|---|---|---|---|
+| FF10 + TF5 | 7.80M | 22.38M | 6.88M | built, 8 faces, Full clean (same) |
+| FF5 + TF5 | 7.79M | 22.37M | 6.86M | built (same) |
+| FF19.9 + TF5 | 34.14M (refuses) | 19.86M | 4.40M | refused `BandsCross` (same) |
+| FF10 alone | 4.52M | 11.41M | 3.63M | built, 7 faces (same) |
+| TF5 alone | 4.54M | 11.36M | 3.59M | built, 7 faces (same) |
+
+Test: `closed::still::shared::the_band_cut_sections_read_unproved_are_the_proved_stations`
+(blend-track 3374's call 15, four edges, 32 stations each): the unproved section and the
+proved station agree on every station, and where both read one, faces, feet and centre are
+bit-identical.
+## PF3784 as built (12-06, fillet-perf-93fc): the blend rib cut through decision site MarchCert under Sample
+
+Profiles (release, op only, Sample, after PF3747) of the row's two cases:
+- pt-6a74: 95% `March::certify` under `geom::Ctx::cut_through_on` -> `cut_pieces` ->
+  `scx_ssi::general::intersect_within` (the round's cut by its end face, every span proved).
+  The pin cuts the round by its end face with the same marcher
+  (`SurfaceIntersector::trace_curve`), which proves no span. PF3302 forked the march only for
+  the Boolean (`intersect_crossing_under`).
+- pt-93fc: 61% `Tracer::knot_at_once` (`net::system_series` 43%, `trace::planes_may_fold` 31%),
+  the trace: row PF3742's decision site `SampledTrace`. Not changed here (see the hand-back).
+
+Built:
+- `scx_ssi::general::intersect_within_under`: `intersect_within` under the caller's proofs,
+  a second caller of the decision site `MarchCert` (Owed 194, `prove+sample`). Under
+  `Proofs::Sample` the march takes its spans by the pin's span test (`march_spans`, the march's
+  sampled `Rule`); under Prove and Defer the certified march, bit for bit (both arms share
+  `within_by`).
+- `geom::Ctx::cut_pieces` calls it with the run's proofs (`Ctx::proofs`; a net forced to Prove,
+  such as a lens or a roll-on piece, keeps its cut proved too). The mark rides on the piece
+  (`CutPiece::decided`) to the rib's edge record: `Basis::Decided { MarchCert }`, joined with
+  the tracing's own retry where it took one (Decided dominates `Basis::join`). A sampled arm's
+  refusal refuses the cut as the Prove arm's does.
+
+Test: `curved_end_face::a_sampled_rib_cut_is_decided_by_the_march_and_holds_the_truth`: the
+traced rib (two end faces and cliff, c 7 and 13, r 1) under Sample records
+`Decided { MarchCert }`, lies on both surfaces within its recorded bound and the body holds the
+closed-form truth within 1e-12; under Prove and Defer the rib is `Certified`.
+
+Census, base e72bb1d056 vs this branch, all three fillet corpora (2264 calls), release, harness
+checks on: Sample, Prove and Defer count files identical (0 built->refused, 0 clean->unclean).
+Sample op total 4359.6G -> 3974.1G (-385.6G, -8.8%); largest rise +0.06G (+0.6%,
+every-fillet-after-fillet-curvature-front-then-side-r3#3).
+
+The body check under Sample: a rib that is now `Decided { MarchCert }` was refused the knee pass
+(`scx_check::true_knee` read only certified crossings), so two results that passed it before
+failed test 14 / test 13 radius readings (1207-fillet-bar-top-edge-after-boss-arc-round-r0-5#3,
+24512-round-end-misses-tangency-by-1e-4-rad#5). `true_knee` now reads a Decided crossing on
+its recorded bound too (the edge is in `Findings::unchecked`, so the body is not proved either
+way): 1207#3 passes. 24512#5 still fails under Sample only: the sampled march's curve reads
+about 80 um at the knee where the crossing's true radius is about 75 um, 8% off against a
+sag bar of 6% for its bound 5.8e-7 mm. The pin refuses this call; Prove and Defer pass it.
+Open, a row from the coordinator (the sampled rib near a knee).
+
+| Case (Sample, op only, instructions:u) | Before | After | Pin, certify off | Pin, certify on |
+|---|---|---|---|---|
+| pt-6a74 | 75.65G | 0.519G | 0.313G | 0.562G |
+| concave-arc + front top edge r7 #5 | 86.79G | 8.16G | 8.14G | 12.9G |
+| concave-arc + front top edge r5 #5 | 87.29G | 9.09G | 8.59G | 12.1G |
+| concave-arc + front top edge #5 | 55.17G | 5.66G | 6.94G | 9.9G |
+| pt-93fc (unchanged, PF3742's trace) | 15.49G | 15.49G | 0.318G | 1.81G |
+
+(concave-arc pin figures from fillet-perf-plan §3, same host and method.) What is left of
+pt-6a74 (0.52G, 1.66x pin off): the trace 33% (PF3742), band_cut sections/contacts 10% (PF3746),
+first exit 7% (R2).
+
+sampled: `scx-ssi/src/general/mod.rs` `intersect_within_under`, decision site MarchCert (194),
+prove+sample; cases pt-6a74, the three concave-arc solver-residues cases, pt-6d53, 6e2a, c7cf
+and others in the census. retries: none. slow-downs: none measured (largest +0.6%).
+pin-shape: none. solidcore bugs: none.
+
+## step-note-1 as built (12-06): PF3814, PF3815 (step-review-1 follow-ups to step-import-3 slice 1)
+
+- **PF3814** (`assemble/pieces.rs::pieces`, `import.rs`): an open shell split into sheet pieces
+  (PF3207) now pushes `Note::SheetSplit { shell, pieces, within_uncertainty }`. The flag is true
+  where the pieces link by vertices within `Assembler::allowance()` (the file's stated
+  uncertainty, never below the zone), so the note can point the user to `close_gaps`; the same
+  sweep as the solid touching test (`parts_touch`, now with an optional fixed reach), no second
+  pass. No new refusal; the body is as built. The template-root filter in `products.rs` carries
+  a comment that it relies on a root's `parent` being `None`.
+- **PF3815**: the reviewer's probes (`sr_cone_seam_loop` 490 pi/3, `sr_cylinder_seam_loop_off_ref`
+  250 pi, `sr_torus_seam_loop` 45 pi^2 / area 30 pi^2 + 18 pi, `sr_sphere_band_tilted_placement`
+  pi (175 - 91/3) / area 95 pi) are in `tests/sc_b20_step.rs`, asserts as written.
+
+Tests: `a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps` now asserts one
+`SheetSplit { pieces: 6, within_uncertainty: true }` (gaps 1e-3, uncertainty 0.01);
+`periodic_knot_tubes_read_and_mesh` asserts `SheetSplit { pieces: 2, within_uncertainty: false }`
+for the one-shell tubes 700 mm apart and no note for the two-shell file. retries: none.
+slow-downs: none added (the extra sweep runs only for a sheet already split). sampled: none.

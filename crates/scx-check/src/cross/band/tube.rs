@@ -97,14 +97,16 @@
 //! asked in far fewer boxes than one per piece and its fragments.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
-use scx_brep::{EdgeUse, Face, Use, UseGeom};
+use scx_brep::{EdgeUse, Face, FaceId, Use, UseGeom};
 use scx_curve::Curve2;
 use scx_num::budget::Budget;
 use scx_num::eft;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
+use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
@@ -141,6 +143,17 @@ pub(super) type Laid = (Vec<Piece>, Vec<(Extent2d, Extent2d)>);
 
 /// The budget ran out.
 pub(super) struct Spent;
+
+/// The boxes of a face's other uses' pcurve pieces as [`Tube::pieces`] reads them, kept for
+/// the face's other edges and pairs (row `PF3710`): keyed by the face, the loop and use, and
+/// the piece's parameter bits, each the bits of `uv_box(enclose_over(a, b))` asked afresh,
+/// and charged to the budget as an enclosure each time it is read, so the work counted is
+/// the same. A face of many edges (a thread's core, a turn's flanks along it) reads every
+/// other use's pieces for each of its edges at each count of pieces: once each now.
+#[derive(Default)]
+pub(in crate::cross) struct KeptBoxes(
+    HashMap<(FaceId, usize, usize, u64, u64), Option<Extent2d>, FixedState>,
+);
 
 /// One face's tube: its surface and pcurve, as the pair is asked.
 pub(super) struct Tube<'a> {
@@ -673,6 +686,7 @@ impl Tube<'_> {
         span: (f64, f64),
         cuts: Cut,
         far: &mut f64,
+        kept: &mut KeptBoxes,
         budget: &mut Budget,
     ) -> Result<Option<Laid>, Spent> {
         let points = cuts.points(span);
@@ -726,7 +740,12 @@ impl Tube<'_> {
                         let c = cuts.both_ends().points((interval.min(), interval.max()));
                         for (&a, &b) in c.iter().zip(c.iter().skip(1)) {
                             budget.charge(1).map_err(|_| Spent)?;
-                            let Some(e) = uv_box(curve.enclose_over(a, b)) else {
+                            let key = (self.face.id(), li, k, a.to_bits(), b.to_bits());
+                            let e = *kept
+                                .0
+                                .entry(key)
+                                .or_insert_with(|| uv_box(curve.enclose_over(a, b)));
+                            let Some(e) = e else {
                                 return Ok(None);
                             };
                             others.push(e);

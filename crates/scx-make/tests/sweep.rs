@@ -3693,3 +3693,155 @@ fn a_half_turn_then_a_sharp_corner_warns_what_it_removed() {
         assert_removed_as_warned(&made, &what);
     }
 }
+
+/// A bend of `theta` (radius 2 about `+y`) with a stretch of 10 along its tangent after it
+/// (`bend_first`) or before it.
+fn bend_and_stretch(theta: f64, bend_first: bool) -> Vec<Piece> {
+    let y = unit(0.0, 1.0, 0.0);
+    if bend_first {
+        let end = p3(2.0 - 2.0 * fmath::cos(theta), 0.0, 2.0 * fmath::sin(theta));
+        let tangent = Vec3::new(fmath::sin(theta), 0.0, fmath::cos(theta));
+        vec![
+            Piece::Arc {
+                centre: p3(2.0, 0.0, 0.0),
+                axis: y,
+                start: Point3::ORIGIN,
+                angle: theta,
+            },
+            line(end, end + tangent * 10.0),
+        ]
+    } else {
+        vec![
+            line(Point3::ORIGIN, p3(0.0, 0.0, 10.0)),
+            Piece::Arc {
+                centre: p3(2.0, 0.0, 10.0),
+                axis: y,
+                start: p3(0.0, 0.0, 10.0),
+                angle: theta,
+            },
+        ]
+    }
+}
+
+/// The 6 x 6 square reaching `e` past (short of, `e < 0`) the axis of a bend of `theta`
+/// with a stretch of 10 at its other end, swept: the result, and the truth. The side past the
+/// axis sweeps round inside the stretch (turned at most a half turn), so the swept set is the
+/// near side's sector and the stretch: `3 theta (r1^2 - r0^2) + 6 x 6 x 10`, `r1 = 6 - e`,
+/// `r0 = max(-e, 0)`.
+fn capped_square(
+    e: f64,
+    theta: f64,
+    bend_first: bool,
+) -> (Result<scx_make::Made<SweepFaces>, MakeError>, f64) {
+    let a = 2.0 + e;
+    let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+    let made = sweep(
+        &region(&[sq]),
+        &plain(),
+        &path(&bend_and_stretch(theta, bend_first)),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    );
+    let (r1, r0) = (6.0 - e, (-e).max(0.0));
+    (made, 3.0 * theta * (r1 * r1 - r0 * r0) + 360.0)
+}
+
+/// PF3340: the 6 x 6 square within the corner band about the axis of a quarter bend (radius
+/// 2) with a cap at one end and a stretch at the other, both orders, `e` from 1e-3 past the
+/// axis to 1e-3 short of it. The stretch's wall by the vertex is parallel to the cap, `|e|`
+/// apart, so the truth has a step between them that turning the vertex in place collapses:
+/// from the zone on the bend sweeps by sides past the axis and as it lies short of it,
+/// exactly; under the zone the vertex turns in place between the cap's plane and the wall,
+/// `|e| / 2` from each, recorded and warned, the body within the records' bound of the truth.
+/// Every body Full clean with nothing undecided and testkit clean. Exactly at the zone past
+/// the axis the side past it is a strip the resolution wide whose cap edges are not provably
+/// longer: undecided by name, as a lone bend's is. Before, main refused `Defect(Pcurve)`
+/// (`OffSurface` or `NeedsFit`) from about half the zone to the pin's band `1.41e-5`.
+#[test]
+fn a_square_within_the_band_about_a_bend_capped_at_one_end_is_the_truth() {
+    let zone = doc().resolution().zone().mm();
+    for bend_first in [true, false] {
+        for e in [
+            1e-3, 1e-4, 2e-5, 1.4e-5, 1.2e-5, 1.01e-5, 1e-5, 9e-6, 7e-6, 5e-6, 1e-6, 1e-7, 1e-9,
+            0.0, -1e-9, -1e-7, -1e-6, -5e-6, -7e-6, -9e-6, -1e-5, -1.01e-5, -1.2e-5, -1.4e-5,
+            -1e-4, -1e-3,
+        ] {
+            let what = format!("bend first {bend_first}, e = {e:e}");
+            let (made, truth) = capped_square(e, FRAC_PI_2, bend_first);
+            if e == zone {
+                assert!(
+                    matches!(
+                        made,
+                        Err(MakeError::Unsupported(Unsupported::BendCut(
+                            scx_planar::RegionBooleanError::Undecided
+                        )))
+                    ),
+                    "{what}: {made:?}"
+                );
+                continue;
+            }
+            let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+            let (b, faces) = (m.body, m.faces);
+            assert_full(&b, &what);
+            let bad = violations(&b.edit(), Tolerance::default());
+            assert!(bad.is_empty(), "{what}: {bad:?}");
+            assert_caps(&b, &faces, &what);
+            let bound: f64 = b.removed().iter().map(|r| r.bound).sum();
+            let mass = measure_to(&b, 1e-13).unwrap();
+            let off = (mass.volume - truth).abs();
+            if e.abs() < zone && e != 0.0 {
+                assert_eq!(b.removed().len(), 2, "{what}");
+                assert_eq!(faces.warnings.len(), 2, "{what}: {:?}", faces.warnings);
+                assert!(
+                    off <= bound + mass.error.volume,
+                    "{what}: volume {} vs {truth} (off {off:e}, bound {bound:e})",
+                    mass.volume
+                );
+            } else {
+                assert!(b.removed().is_empty(), "{what}: {:?}", b.removed());
+                assert!(faces.warnings.is_empty(), "{what}: {:?}", faces.warnings);
+                assert!(
+                    off <= mass.error.volume,
+                    "{what}: volume {} vs {truth} (off {off:e}, measured to {:e})",
+                    mass.volume,
+                    mass.error.volume
+                );
+            }
+        }
+    }
+}
+
+/// PF3340: a bend capped at one end turning little keeps the pin's band where the vertex's
+/// turn moves it less than the zone (`walls::band`): turning 0.2 rad, the square reaching up
+/// to the pin's band past or short of the axis (`1.41e-5` at radius 2) turns its vertex in
+/// place, the step it collapses `e sin 0.2` thin, recorded and warned, Full and testkit clean
+/// within the records' bound of the truth, as main built it (the exact routes would refuse:
+/// the side past the axis turns less than the resolution, and the inner wall's edges short of
+/// it are shorter than it). Turning three-eighths of a turn, `5e-6` past or short, the vertex
+/// stands `|e| / sqrt 2` from the cap's plane and the stretch's wall: built, where main's
+/// vertex stood `2.4 |e|` off the cap (`Defect(Pcurve(OffSurface))`).
+#[test]
+fn a_bend_capped_at_one_end_turns_in_place_only_under_the_zone() {
+    for (theta, es) in [
+        (
+            0.2,
+            &[1.4e-5, 1.2e-5, 1e-5, 5e-6, -5e-6, -1e-5, -1.2e-5, -1.4e-5][..],
+        ),
+        (0.75 * PI, &[5e-6, -5e-6][..]),
+    ] {
+        for bend_first in [true, false] {
+            for &e in es {
+                let what = format!("theta {theta}, bend first {bend_first}, e = {e:e}");
+                let (made, truth) = capped_square(e, theta, bend_first);
+                let m = made.unwrap_or_else(|err| panic!("{what}: {err:?}"));
+                assert_recorded(
+                    &m.body,
+                    &m.faces,
+                    truth,
+                    scx_brep::op::Removal::Collapsed,
+                    &what,
+                );
+            }
+        }
+    }
+}
