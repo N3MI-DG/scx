@@ -1060,11 +1060,13 @@ pub enum WarningKind {
         why: NotHonoured,
     },
     /// A sweep's path corner, numbered `corner` along the path, built as the union of its
-    /// runs (the swept points and the corner's outer wedge), not mitred: next to an arc of
-    /// more than a half turn whose run the corner's mitre line never cuts through (it misses
-    /// the circle the section's nearest point to the axis sweeps), the mitre does not say how
-    /// far that run is cut. Decided from the geometry before anything is swept (row
-    /// `PF3722`); on the body's solid region.
+    /// runs (the swept points and the corner's outer wedge), not mitred, where the mitre does
+    /// not say how far a run is cut: next to an arc of more than a half turn whose run the
+    /// corner's mitre line never cuts through (it misses the circle the section's nearest
+    /// point to the axis sweeps), or where the mitre's cut would reach past its own piece
+    /// into another's sweep. Decided from the geometry before anything is swept (row
+    /// `PF3722`); on the body's solid region. Corners cut by the plain boxes, and the corners
+    /// of a run swept by sides (always united), are not named.
     CornerNotMitred {
         /// The corner's number along the path.
         corner: usize,

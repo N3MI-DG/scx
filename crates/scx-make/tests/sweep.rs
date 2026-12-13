@@ -1239,6 +1239,65 @@ fn segment_mitre_hole(radius: f64, phi: f64, w: f64) -> Option<f64> {
     Some(hole)
 }
 
+/// sweep-review-1 (PF3722): the 60 degree sector of radius 5 (a radius out along `+x`, the arc
+/// about `+z`, the radius back) under a bar reaching `w` in and `o` out, 1 high, mitred at its
+/// three corners. Each run's mitre cut trims its own piece's sweep only, kept to that piece's
+/// side of the joint where the run goes on: at the arc's ends the box's face on the mitre
+/// plane of the run of the two radii reaches past the apex's mitre into the other radius's
+/// sweep, and cutting there lost a part of the body, Full clean (27.803963 and 141.932369;
+/// main refused the first `CornerWallLost` and built the second as the swept points' union,
+/// 142.101364). The pieces' trimmed sweeps meet only on their mitre lines, which give the
+/// body: the sector of radius `5 + o` (its points short of an arc end's mitre the radius's
+/// band, past it the arc's annulus); less, where the bar reaches in short of the meeting of the
+/// apex's mitre with an arc end's, `z = 5 / (1 + sqrt 3)` in from the radius, the triangle
+/// between those two mitres past the bar's inner wall on each side (a hole through the body,
+/// `(1 + sqrt 3)(z - w)^2 / 2` each); plus each radius's band outside the sector, `5 o`, with
+/// the corner pieces past its two ends, the square `o^2` at the arc's end and `o^2 sqrt 3 / 2`
+/// at the apex. The pin builds the same (28.002375, 141.979629).
+#[test]
+fn a_sector_is_mitred_where_its_arc_ends_mitres_reach_across_the_apex() {
+    let (radius, phi) = (5.0_f64, PI / 3.0);
+    let tip = p3(radius * fmath::cos(phi), radius * fmath::sin(phi), 0.0);
+    let pieces = [
+        line(Point3::ORIGIN, p3(radius, 0.0, 0.0)),
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, 0.0, 1.0),
+            start: p3(radius, 0.0, 0.0),
+            angle: phi,
+        },
+        line(tip, Point3::ORIGIN),
+    ];
+    // the section's `y` is `-y`: in, towards the arc's axis, is `-y`
+    let frame = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let root3 = 3.0_f64.sqrt();
+    let meet = radius / (1.0 + root3);
+    for (w, o, pin) in [(2.0, 0.8, 28.002_375), (1.6, 4.0, 141.979_629)] {
+        let bar = polygon(&[[0.0, -w], [1.0, -w], [1.0, o], [0.0, o]]);
+        let m = sweep(
+            &region(&[bar]),
+            &frame,
+            &path(&pieces),
+            &PLAIN,
+            &mut PlainCx::new().cx(&doc()),
+        )
+        .unwrap();
+        let short = (meet - w).max(0.0);
+        let want = (radius + o) * (radius + o) * phi / 2.0 - (1.0 + root3) * short * short
+            + 2.0 * (radius * o + o * o + o * o * root3 / 2.0);
+        assert_volume(&m.body, want, "sector");
+        assert!((want - pin).abs() < 1e-6, "the pin's {pin} vs {want}");
+        let bad = violations(&m.body.edit(), Tolerance::default());
+        assert!(bad.is_empty(), "{bad:?}");
+        assert!(m.faces.warnings.is_empty(), "{:?}", m.faces.warnings);
+    }
+}
+
 /// PF3571 (seg-review-1 FIX 1): the circular segment (radius 3) with the bar `[-w, w]` 1 high
 /// where each lead itself, not only its cutter, reaches back past the plane through the axis
 /// and its arc's far end: 330 degrees at `w = 2.5` (half a unit off the axis, the chord's
@@ -3012,8 +3071,8 @@ fn a_bar_reaching_to_a_bends_axis_round_a_closed_path_is_refused() {
 /// the mitre leaves the arc run's cut undefined: both corners are built as their runs' union,
 /// each named by a `CornerNotMitred` warning (PF3722), the bar and the triangle the swept set
 /// (sweep-review-5's polygon union: 7.227052 to 1.6e-7 and 17.190959 to 4.1e-4). The
-/// trapezium, refused `CornerWallLost` before, builds Full clean too (30.039821, no
-/// independent truth). The pin's boxes take the arc's sweep: it fails the bar ("nothing is
+/// trapezium, refused `CornerWallLost` before, builds Full clean too, the swept set as well
+/// (the same polygon union: 30.039821 to 4e-15). The pin's boxes take the arc's sweep: it fails the bar ("nothing is
 /// left") and builds the triangle 8.113014 and the trapezium 14.185654.
 #[test]
 fn a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect() {
@@ -3022,17 +3081,17 @@ fn a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect() {
         (
             "bar [0.6, 2]",
             polygon(&[[0.6, 0.0], [2.0, 0.0], [2.0, 1.0], [0.6, 1.0]]),
-            Some(7.227_052),
+            7.227_052,
         ),
         (
             "triangle 2",
             polygon(&[[-2.0, 0.0], [2.0, 0.0], [0.6, 1.0]]),
-            Some(17.190_959),
+            17.190_959,
         ),
         (
             "trapezium 2",
             polygon(&[[-1.0, 0.0], [2.0, 0.0], [1.2, 1.0], [-2.0, 1.0]]),
-            None,
+            30.039_821,
         ),
     ] {
         let m = sweep(
@@ -3043,10 +3102,8 @@ fn a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect() {
             &mut PlainCx::new().cx(&doc()),
         )
         .unwrap();
-        if let Some(want) = want {
-            let got = measure_to(&m.body, 1e-9).unwrap().volume;
-            assert!((got - want).abs() <= 5e-4, "{what}: volume {got} vs {want}");
-        }
+        let got = measure_to(&m.body, 1e-9).unwrap().volume;
+        assert!((got - want).abs() <= 5e-4, "{what}: volume {got} vs {want}");
         let unmitred = m
             .faces
             .warnings

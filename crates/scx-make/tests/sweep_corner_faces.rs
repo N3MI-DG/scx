@@ -100,7 +100,13 @@ fn every_face_named(body: &Brep, f: &SweepFaces) -> usize {
 
 /// The gist's square of half-width 2 round a corner into an arc out of the corner's plane:
 /// 12 faces, two of them on the mitre plane (the runs' sections there differ); and in the
-/// corner's plane, the arc run's lead keeps a face too.
+/// corner's plane, the arc run's lead keeps a face too. In the plane the body is the mitred
+/// one (PF3469), 4 high: the band to the mitre line `x + y = 20` (`4 * 20`, its lead's wedge
+/// past the joint included), the quarter annulus (`20 pi`) less its part short of the mitre
+/// next to the corner (the arc's first half: the triangle under the mitre line from the axis
+/// out to where it meets the inner circle, `5 (5 - sqrt 7)`, less the circle's sector there,
+/// `32 atan((5 - sqrt 7) / (5 + sqrt 7))`) and the arc run's lead's wedge past the mitre
+/// (`2 * 2 / 2`).
 #[test]
 fn a_square_round_a_corner_into_an_arc_names_its_corner_faces() {
     for (out, corners) in [(true, 2), (false, 2)] {
@@ -114,7 +120,28 @@ fn a_square_round_a_corner_into_an_arc_names_its_corner_faces() {
         )
         .unwrap();
         assert_eq!(every_face_named(&m.body, &m.faces), corners, "out {out}");
+        if !out {
+            let root7 = 7.0_f64.sqrt();
+            let short =
+                5.0 * (5.0 - root7) - 32.0 * scx_num::fmath::atan2(5.0 - root7, 5.0 + root7);
+            let want = 4.0 * (80.0 + 20.0 * core::f64::consts::PI - short + 2.0);
+            let got = volume(&m.body);
+            assert!((got - want).abs() <= 1e-6 * want, "volume {got} vs {want}");
+        }
     }
+}
+
+fn volume(b: &Brep) -> f64 {
+    let spec = scx_mass::MassSpec::new(scx_mass::RelAccuracy::new(1e-10).unwrap());
+    scx_mass::mass(
+        b,
+        &spec,
+        &mut scx_brep::op::Scratch::new(),
+        &mut scx_num::budget::Budget::unlimited(),
+        &scx_num::budget::Stop::new(),
+    )
+    .unwrap()
+    .volume
 }
 
 /// The gist's circle of radius 2 out of the corner's plane: 7 faces, the arc run's lead keeping

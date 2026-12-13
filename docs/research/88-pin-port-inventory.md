@@ -105016,3 +105016,75 @@ purpose.
 retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs:
 `arc-corner-box-cut-short` (withdrawn for arcs up to a half turn; kept, with numbers, past
 it).
+
+## PF3722 fix round (sweep-corner-vol-2) as built
+
+sweep-review-1 returned FIX on the first round: the 60 degree sector under a section reaching
+well in built short of the mitred body (`R[-2, 0.8]` 27.803963 against the pin's 28.002375,
+and `R[-1.6, 4]` 141.932369 where main built the union 142.101364), every wall of a mitre-cut
+run could vanish (`Wall::Buried`), and the box route carried false `CornerNotMitred` warnings.
+
+**Cause of the short sector.** The run of the two radii goes on through the apex. Its cut at
+an arc end (the box's face on that end's mitre plane) reached across the apex's mitre into
+the other radius's sweep, and took a part of the body no other run holds.
+
+**Change** (`sweep::cornered`):
+
+- Each run-end mitre cut is kept to its own piece's side of the plane halving the joint where
+  the run goes on (`kept_to`, `joint_bound`): clipped in the cutter's plane where that plane
+  leans along the corner's axis by no more than the zone over the cutter's height, else kept
+  whole only if it lies wholly on that side, the corner otherwise left to its leads' cutters
+  (`CornerNotMitred`). A piece split where a closed path starts (two lines, or two arcs of
+  one circle, `one_piece`) counts as one piece.
+- A mitre cut that would reach a third piece of its run where that piece keeps its sweep (on
+  its side of its own two ends' planes, by more than the zone) leaves the corner to its
+  leads' cutters with a `CornerNotMitred` warning, decided before any sweep.
+- Walls a mitre may bury are decided up front from the geometry, for Region runs only
+  (`behind_walls`): a line piece's wall where its parallelogram, clipped to the piece's own
+  side of its ends' planes (a split line taken whole), is empty; an arc piece's wall where the
+  depth over each half of its sweep, linear in the reach and a sinusoid in the angle
+  (`sine_max`), stays within the zone behind that half's mitre; a wall of a run a corner leaves
+  to its leads' cutters. Any other wall lost keeps `CornerWallLost`.
+- The box route clears the mitre cuts with the lead cutters, so its corners carry no warning
+  (sector 300 `R[-2, 2]`: 140.793874 with 2 warnings before, none now). Runs swept by sides are
+  cut as the union with no warning (documented).
+- `Section::axis_along` replaces the bare `1e-9` axis-parallel test (in
+  `mitre_misses_inner_circle` and `joint_half`) with a bound derived from the zone over the
+  section's reach; `joint_half`'s lift is checked against the zone.
+
+**Sector 60** (scx, pin): `R[-2, 0.8]` 28.002375, 28.002375; `R[-2, -0.6]` 5.498788, 5.498788;
+`R[-2.2, 5.5]` 225.621302, 225.621302; `R[-1.6, 4]` 141.979629, 141.979629 (main 142.101364,
+the union; the mitre under PF3469); every start alike, Full clean, no warning. `R[-3, 1.2]`
+and the trapezia 3 and 4 and holed sections 3 and 4 stay refused `CornerWallLost`, as on
+main: the inner wall there is neither wholly behind the mitres nor shown inside another run.
+
+**Census** (sweep-review harness, every family, against main e1e6beb6): built->refused 0,
+clean->unclean 0, refused->built 496, built with a changed volume 606, moved-origin built 64
+more (no moved case lost; the two lens `CornerJoin` rows are PF3755). Every refused->built or
+changed row equals the union truth, the half-plane truth, the pin or the joint-half model
+(rect sections) but 161, each the first round's value: 12 rect, 149 trapezium, triangle or
+holed sections with no independent model. The rect rows: segment 300 `R[-1.6, 4]` (6 starts)
+147.132543 against the pin 147.039652 and joint-half 146.425341 (main 147.139024, the union;
+an arc past a half turn, where scx's local box reading is not the joint-half model's);
+segment 120 `R[-0.8, 2]` (4 starts) 45.682831 against the pin 45.511573 (the chord's mitres
+meet inside the section; the joint-half model gives 45.682801 started inside
+the chord and 42.218699 started at a corner, so it does not define this case); sector 150
+`R[-4, -1.2]` started inside a radius (2 starts) 10.532062, every other start's value and the
+joint-half model's started at a corner (10.532042; started inside, 11.441878). Against the
+first round: 72 rows refused as on main (40 sector 60, which built short; 32 sector 300, which
+built the pin's box answer with a false warning), 66 now equal the pin or the joint-half
+model, 8 sector 60 holed rows equal the pin, 150 false warnings gone.
+
+**Cost** (SolidCraft's case, test run less load, instructions:u, best of 3, one pinned core):
+main 67.84e6, branch 62.09e6 (-8.5%); the pin 433.7e6 (first round, op only, another host).
+
+**Tests**: `sweep::a_sector_is_mitred_where_its_arc_ends_mitres_reach_across_the_apex` (new:
+the sector's closed form, equal to the pin at 28.002375 and 141.979629; on the first round
+27.803963 and 141.932369);
+`sweep::a_section_edge_on_the_axis_of_a_half_turn_next_to_corners_is_not_a_defect` asserts
+the trapezium's union truth 30.039821; `sweep_corner_faces::a_square_round_a_corner_into_an_arc_names_its_corner_faces`
+checks the in-plane square's mitre closed form again. None removed.
+
+retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs:
+`arc-corner-box-cut-short` re-scoped (scx's joint-half reading named as its definition of the
+mitre; the pin differs at arcs of a half turn or less too).
