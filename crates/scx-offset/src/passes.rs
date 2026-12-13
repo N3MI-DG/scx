@@ -53,10 +53,10 @@ use scx_curve::{Curve, PointQuery, Zero};
 use scx_local::{LocalError, delete_faces};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
-use scx_num::extent3d::Hull3d;
+use scx_num::extent3d::{Extent3d, Hull3d};
 use scx_num::fmath;
-use scx_num::tol::rounding_of_copies;
-use scx_num::units::Length;
+use scx_num::tol::{coincidence_reach_3d, rounding_of_copies};
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
@@ -125,14 +125,18 @@ pub(crate) fn squeezed(
         if beside_others(cur, &gone, &other_faces) {
             return Ok(None);
         }
+        let cut = deleted(cur, &gone, &moved, cx)?;
         // A join across a step under the resolution leaves the landed faces up to a zone off
         // the asked move (module docs): an asked face that is no level, moved after on that
-        // body, may then come under the resolution of them where the asked moves made
-        // together leave it apart (row PF3839 fix round). Read only where none reaches them.
-        if !steps.is_empty() && reaches_changed(cur, &gone, &others, tol) {
+        // body, may then come within the touch allowance of them where the asked moves made
+        // together leave it apart (row PF3839 fix rounds). Read only where none reaches them
+        // as the deletion leaves them.
+        // perf: the deletion runs before this decline, so a declined landing pays for it:
+        // the refused tread-and-ball cases cost 2.1-2.2M instructions against main's 1.2M
+        // (+76-81%), PF3839 fix round 2.
+        if !steps.is_empty() && reaches_changed(cur, &cut.body, &gone, &others) {
             return Ok(None);
         }
-        let cut = deleted(cur, &gone, &moved, cx)?;
         // A record must bound what it removes: where the area replaced has no bound, the
         // landing is not taken and the move goes on as if it did not land.
         let Some(records) = step_records(cur, &cut.body, &steps, tol) else {
@@ -196,38 +200,78 @@ fn beside_others(body: &Brep, faces: &[FaceId], others: &[FaceId]) -> bool {
         })
 }
 
-/// Whether an asked face that is no level (`others`) may reach the faces a landing changes:
-/// its box grown by its asked distance and the zone `tol` (what the join may leave a landed
-/// face off its asked move) does not miss the box of the faces `gone` deletes and their
-/// neighbours, which the deletion extends. A face with no box reaches. Boxes only: a miss
-/// proves the others' moves after cannot come near the landing; a hit declines it.
-fn reaches_changed(body: &Brep, gone: &[FaceId], others: &[(FaceId, Length)], tol: f64) -> bool {
+/// Whether an asked face that is no level (`others`) may reach the faces a landing changes,
+/// as they stand on `after`, `before` less the faces `gone` (the landed planes and the faces
+/// closing with them): the neighbours of `gone` on `before`, the face that stays among them,
+/// which the deletion extends over their place (a sloped neighbour's run-on past its own
+/// box included). An asked face reaches where its box on `after`, grown by its asked
+/// distance and the touch allowance the full check reads between two faces
+/// ([`coincidence_reach_3d`] at their accuracies and the largest coordinate either box
+/// reaches), does not miss the box of those faces. A face with no box, or not on `after`,
+/// reaches. Boxes only: a miss proves the others' moves after cannot come within the touch
+/// allowance of the landing; a hit declines it.
+///
+/// Faces in the second ring (beside a neighbour of `gone`, beside no face of `gone`) are not
+/// read: where one meets an extended neighbour at a small angle, its edge there may slide by
+/// up to the landing's step over the sine of that angle, and an asked face that is no level
+/// beside such an edge is not seen. Contrived (a lump on a second-ring face, near that edge);
+/// noted, not guarded.
+fn reaches_changed(
+    before: &Brep,
+    after: &Brep,
+    gone: &[FaceId],
+    others: &[(FaceId, Length)],
+) -> bool {
     if others.is_empty() {
         return false;
     }
     let mut hull = Hull3d::EMPTY;
+    let mut acc = Accuracy::ZERO;
     for &f in gone {
-        let Some(face) = body.face(f) else {
+        let Some(face) = before.face(f) else {
             return true;
         };
-        let near =
-            core::iter::once(f).chain(face.uses().flat_map(|u| u.edge().fins().map(|x| x.face)));
-        for g in near {
-            let Some(b) = body.face(g).and_then(scx_brep::Face::bounding_box) else {
+        for g in face.uses().flat_map(|u| u.edge().fins().map(|x| x.face)) {
+            if gone.contains(&g) {
+                continue;
+            }
+            let Some(near) = after.face(g) else {
+                return true;
+            };
+            let Some(b) = near.bounding_box() else {
                 return true;
             };
             hull.add_extent(b);
+            if let Some(a) = near.accuracy().filter(|&a| a > acc) {
+                acc = a;
+            }
         }
     }
     let Some(changed) = hull.finish() else {
         return true;
     };
+    let res = after.resolution();
     others.iter().any(|&(f, d)| {
-        body.face(f)
-            .and_then(scx_brep::Face::bounding_box)
-            .and_then(|b| b.expanded(d.mm().abs() + tol))
+        let Some(face) = after.face(f) else {
+            return true;
+        };
+        let Some(b) = face.bounding_box() else {
+            return true;
+        };
+        let size = largest_coordinate(&b).max(largest_coordinate(&changed));
+        let a = face.accuracy().unwrap_or(Accuracy::ZERO);
+        let reach = coincidence_reach_3d(res, a, acc, size).mm();
+        b.expanded(d.mm().abs() + reach)
             .is_none_or(|b| b.min_distance_squared(&changed) <= 0.0)
     })
+}
+
+/// The largest coordinate, in absolute value, that `e` reaches.
+fn largest_coordinate(e: &Extent3d) -> f64 {
+    [e.min(), e.max()]
+        .iter()
+        .flat_map(|p| [p.x, p.y, p.z])
+        .fold(0.0, |m: f64, x| m.max(x.abs()))
 }
 
 /// Whether `c` is a face that the move of `asks` closes on the way, as [`squeezed`] reads

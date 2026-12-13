@@ -109,3 +109,41 @@ fn a_ball_reaching_a_landing_joined_across_a_step_declines_the_landing() {
         Err(e) => panic!("{e:?}"),
     }
 }
+
+/// The step bar with a sloped underside running on past the tread's far end (a wedge from
+/// (20, 9) to (60, 10) under it), a ball of radius 3 floating `g` zones beyond the tread's
+/// far end, tread and ball asked 2.5 zones (PF3839 fix round 2). The landing's deletion runs
+/// the sloped face on past its own box, 120 zones along x to the top's height; read from the
+/// boxes before the deletion, the ball at 122.5 zones moved after came within the touch
+/// allowance of that run-on and built `ShellsTouch` (Full-unclean). Each result refuses as
+/// on main or builds Full-clean.
+#[test]
+fn a_ball_beyond_a_sloped_run_on_never_builds_unclean() {
+    let zone = scx_brep::Document::default().resolution().zone().mm();
+    let top = 10.0 + 3.0 * zone;
+    let bar = extrude_xy(
+        polygon(&[
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 9.0],
+            [60.0, 10.0],
+            [10.0, 10.0],
+            [10.0, top],
+            [0.0, top],
+        ]),
+        0.0,
+        10.0,
+    );
+    let d = 2.5 * zone;
+    for g in [121.5, 122.5, 125.0, 130.0] {
+        let c = [63.0 + g * zone, 10.0 + 3.0 * zone, 5.0];
+        let b = union(&bar, &sphere(c, 3.0));
+        let tread = face_at(&b, [30.0, 10.0, 5.0]);
+        let ball = face_at(&b, [c[0], c[1] + 3.0, 5.0]);
+        match with_cx(|cx| offset_faces(&b, &[(tread, mm(d)), (ball, mm(d))], Join::Extend, cx)) {
+            Ok(made) => sound(&format!("sloped run-on, ball at {g} zones"), &made.body),
+            Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {}
+            Err(e) => panic!("{g}: {e:?}"),
+        }
+    }
+}
