@@ -43,6 +43,7 @@ mod part;
 pub mod pcurve;
 mod proof;
 mod query;
+pub mod radial_tie;
 pub mod record;
 pub mod seam;
 mod since;
