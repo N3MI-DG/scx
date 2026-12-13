@@ -105547,3 +105547,29 @@ replacement's section in the gate). sampled: `scx-local` `replace::trace_with`, 
 pin method `SurfaceIntersector::trace_curve`. The face offset's sampled net fit
 (PF2827, `OffsetFit`) is no longer taken by `offset_faces`. pin-shape: none. solidcore bugs:
 none.
+
+## PF3214 (area-draft-1) as built (12-06): drafted sides that close exactly on the top
+
+SolidCraft B24 (`a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid`): a block's four sides drafted `atan 0.8` about the bottom, pull `+z`. On 60 x 40 x 25 they meet in a ridge 20 long and on 40 x 40 x 25 in an apex, both exactly at the top's height (`20 / 0.8 = 25`). Both refused `Local(Replace(GapDoesNotClose))`.
+
+Cause: the replacement cannot drop a face whose loop shrinks to nothing (the top), so it refuses `GapDoesNotClose`; the draft then tries the roof route (CO30, `scx-local` `roof.rs`), which runs the floor polygon's straight-skeleton wavefront and writes the roof when every ridge lies under the top. Its test was `h >= top - zone` -> not this route, so a front whose last event is *at* the top (the top's area going to zero exactly there) fell back to the replacement's refusal.
+
+Fix (`roof_draft`): an event within the zone of the top's height is taken when it closes the whole front (no loop left after it): the top then has no area and goes, the ridge or apex on it. An event a little above the top (within the zone) is taken only where every front vertex at the top's height lies within the zone of its point at the event in 3D (`Skel::within_zone`), so the remnant the top would keep is the ridge or apex to the resolution: a coincidence, nothing removed, no warning owed. An event past the top by more than the zone, or one that leaves front at the top, is still not this route's (the replacement's frustum, or its refusal, as on main). No new constant: the zone is the one the route already reads.
+
+Cases: 60 x 40 x 25 refused -> built 23333.3333333333 (truth `40 20 25 / 2 + 40^2 25 / 3`, to 1e-9), [5, 9, 6], full check clean (the pin: the same volume and counts, check clean). 40 x 40 x 25 refused -> built the pyramid 13333.33 (`40^2 25 / 3`), [5, 8, 5], full check clean: beyond the pin, which refuses `OffsetRefused EdgeVanishes`; SolidCraft's expectation (12-13 do-what-users-expect).
+
+Tests: `sc_b24_draft::a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid` and `..._in_a_ridge_at_the_top_makes_a_roof` un-ignored (scx-offset). `draft_roof::sides_that_close_on_the_top_end_in_its_apex_or_ridge` (scx-local: 10 x 10 x 5 at 45 deg, apex on the top; 30 x 10 x 5, ridge on the top; volume, area, counts, class, bytes of a second run) and `draft_roof::sides_that_close_just_past_the_top_keep_it` (closing 1e-3 above the top: the replacement's frustum, 6 faces, closed form). No test removed.
+
+Census: scx-local + scx-offset tests 1519 passed. Only cases the replacement refused `GapDoesNotClose` can reach the change; difftest draft rows (4, all built) do not. `t_rig` with `SCX_RIG_ONLY=draft`: 11 passed (every draft line as blessed). Built -> refused 0, clean -> unclean 0.
+
+Cost: op alone (op run minus load-only run), `instructions:u`, best of 3, one pinned core, release with debug assertions off, both sides on the same host:
+
+| case | main | branch | pin |
+|---|---|---|---|
+| 60 x 40 x 25 (ridge) | 1.101M refused | 1.418M built | 804.49M built |
+| 40 x 40 x 25 (apex) | 1.103M refused | 1.386M built | 747.04M refused |
+| 40 x 30 x 20, side x = 40 at 5 deg (ordinary) | 1.1320M | 1.1318M | not run |
+
+Built cases are 0.002x the pin. The ordinary draft never reaches the roof route: unchanged.
+
+Check lines: sampled: none. retries: none added; the draft's existing replacement -> roof route on `GapDoesNotClose` (CO30, `scx-local` `draft.rs`) is unchanged and now also takes these two cases (it was there before this row; not tagged, listed here for the vet). slow-downs: none measured (the ordinary draft is unchanged; the two cases were refused, now built at the roof's cost; `within_zone` runs only for an event inside the zone above the top). pin-shape: none (the pin has no roof route; it builds the ridge by its offset engine's vanishing face and refuses the apex). solidcore bugs: none (the pin's apex refusal is a limit, not a wrong answer).
