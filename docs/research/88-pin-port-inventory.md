@@ -103097,6 +103097,299 @@ retries: none. slow-downs: cyl_torus square pair +24.3% over main (SD428, `// pe
 `Survey::edges`' node check); the row's own cases add the lost arms' march (table above);
 crossing_nodes and sm0 now at or below main. sampled: none. pin-shape: none. solidcore bugs:
 `plane-saddle-node-extra-curves`.
+## PF3434 step 2 slice 1 as built (12-06, tack-pole-7): a sub-resolution wafer past a plate's end face closed at op 0
+
+Rulings (12-12): tack-pole-2 Q1 (a) and Q2, the "PF3434 step 2 - slice by op" ruling, Brett's 12-12 sub-resolution
+rule (thinner than the resolution is gone with a warning, never refused). Built by tack-pole-6, finished by tack-pole-7.
+
+- **Exact wafer (commit 1).** contact: a tangent hit of a line edge on a NURBS face becomes the two proved crossings
+  either side (`net_line_crossings`, as PF2234 reads a sphere). faceface: `net_inside_between_crossings` (line against
+  NURBS) in `stretch` and `crossing_runs`. classify: `exact_side` places a piece read On a NURBS face of the other
+  operand by its proved height off that surface past both faces' accuracies, the rounding of copies and the foot
+  search's certified gap (`Surface::invert_gapped`, new).
+- **Closure (commit 2, `build/wafer.rs`, called in `build::selected` before the lens pass, non-cellular builds).** A lid
+  is a plane draft face with one loop of exactly two runs: one with a plane face F1 of its own operand (A..B), one with
+  a single NURBS face D of the other. Its inside point under the zone off D (certified foot + gap) picks it; the pick
+  proves nothing. D is traced against F1's plane over F1's uv box grown by the lid's box size; the branch through A and
+  B (certified curve foot within vertex reach + trace bound) is cut to [tA, tB]. Two proofs, both certified, must
+  pass: (1) the arc C: control points of the split piece off the lid's plane, plus the trace bound and the rounding of
+  copies, under the zone; (2) the cap of D that goes (between its run with the lid and C): D's certified range along
+  the lid's normal (`Surface::range_along`, interval mean-value form) over the cap's uv box (the hull of the enclosures
+  of the rim uses' pcurves and of C's new pcurve on D: a bounded region lies in its boundary's box), plus the rounding
+  of copies, under the zone (new in tack-pole-7, the open proof of tack-pole-6's handoff). C replaces the F1 run in F1
+  and the D run in D (`fitted_loops_alone`, Prove, every use proved). The lid, both runs and their inner vertices are
+  removed; `FeatureRemoved{Opened}` on the lid; `Removed{Opened, area_over(lid box), area x zone}`. Any failed step
+  leaves the draft as it was (decided before any edit; not a retry).
+- **Matrix** (`zz_probe_poke`, local only, 20 cases: e 1e-9..1e-5 past, sign +-1, both frames, plus 12 e < 0). Op 0
+  alone: main 1 of 20 positive-e cases built (1e-9 -1 moved, 2 faces), branch 10 of 20 (every sign -1: 1e-9..1e-6
+  closed to 2 faces, volume 206.85383727340 = (2/3) pi 5 r^2 to 1e-13; 1e-5 kept as the exact 3-face wafer, at the
+  zone); all Full clean; the cap proof passes on all 8 closed cases (same matrix as without it). Sign +1 unchanged
+  class (walk lost, piece not placed, TouchSpread, Thinner). e < 0: 12/12 built on both. All four ops: main 1 of 20
+  (1e-9 -1 moved, 3 faces, Full clean, volume 103.426918636701 = the pin's 103.42691863670), branch 0 of 20: **that
+  case goes built -> refused** (op 1, the stem: TouchSpread operand 0 f1 / operand 1 f3), on the closed body's vertices
+  A, B on the stem's end plane. The pin refuses it (op 1 Status(1001)). Open for the coordinator (op 1 is slice 2).
+- **Tests.** scx-make `sc_weld_tack::a_wafer_past_the_plate_end_is_closed_by_the_top_plane` (e 1e-9, 1e-8, 1e-7,
+  1e-6, both frames: 2 faces, Full clean, Opened recorded, volume within the recorded bound of the closed form);
+  `tack_upto` helper. No test removed. The probe `zz_probe_poke` (local only) is not committed.
+- **Cost** (instructions:u, one pinned core, best of 3; scx test profile (debug assertions on), pin release;
+  op 0 alone = run with op 0 minus run stopping before it):
+
+  | case (e, sign, frame) | main | branch | pin |
+  |---|---|---|---|
+  | 1e-7 -1 plain (main refused, branch built) | 708,998,261 | 813,603,501 | 3,737,131,889 |
+  | 1e-7 -1 moved (refused -> built) | 986,163,027 | 962,133,101 | 2,726,456,355 |
+  | 1e-9 -1 plain (refused -> built) | 795,421,637 | 822,434,614 | 3,594,391,230 |
+  | 1e-5 -1 plain (refused -> built, kept 3 faces; the lid foot runs, no closure) | 691,424,915 | 1,026,876,960 | 2,298,436,736 |
+  | pole 5 inside the plate, sign -1 (plain Boolean, no lid) | 502,069,812 | 502,072,789 (+0.0006%) | 188,216,876 |
+  | pole 5 inside, sign +1 | 502,106,799 | 502,103,491 | 195,739,760 |
+  | `tacks_build_from_their_record` (48 Booleans, whole test) | 59,351,646,869 | 59,369,875,683 (+0.031%) | not run |
+
+  Built cases are 0.22x-0.45x the pin. The plain Boolean pays the `runs()` scan of each plane face's loop (+0.0006%);
+  the certified foot runs only where a plane face has the two-run shape against a NURBS face.
+- retries: none (a failed fit, a missing branch, an arc or cap past the zone leaves the draft as it was, chosen before
+  any edit). slow-downs: one certified foot per plane face of the two-run shape against a NURBS face, in every
+  non-cellular Boolean (`// perf:` at `lid_height`); one plane-vs-NURBS trace, curve inversions and one range_along per
+  lid under the zone (`// perf:` at the trace); `exact_side` one foot + normal per piece left unplaced by every other
+  reading (`// perf:` there); measured above (plain +0.0006%, record test +0.031%). sampled: none (the lid pick reads
+  one point's height but decides nothing; both closure claims are certified). solidcore bugs: none. pin-shape: none.
+
+## PF3434 step 2 slice 1, op 1 as built (12-06, tack-pole-8 and tack-pole-9): the sliver past the stem's end face
+
+Ruling (12-12, coordinator, tack-pole-8 trace): option (A), the 4-op 1e-9 sign -1 moved case stays a must-build; its
+op-1 sliver (the dome's tip 1e-9 past the stem's end face x = 50, under the resolution) is removed with a warning and a
+record (Brett's 12-12 sub-resolution rule), never refused. Same branch as op 0 (the two commits above), one more commit.
+
+- **One-sided line dip (faceface, contact; tack-pole-8).** `net_line_crossings` returns `LineDip`: `Two` as before, or
+  `Past { crossing, end }` where one root is proved inside the edge's interval and the other root's start lies past
+  the interval's end (the edge's end vertex stands in the dip), the one crossing farther than reach from that end.
+  contact `ef` keeps that one crossing in place of the tangent hit; `net_inside_between_crossings` reads the dip's
+  stretch. The stem's corner edge (x = 50, y = -4) ends at P = (50, -4, 0), within 1e-9 of the tip, and leaves the
+  tip at Q, 8.9e-5 up: op 1's TouchSpread (main and the op-0 branch) is gone; Q is a merged point of its own.
+- **The wall's depth (guard, tack-pole-9).** Op 1 then refused `ThinnerThanResolution f1/f3` in `pinched_corner`:
+  stage 4 reads the corner edge's piece P..Q as lying on the dome D, the selection makes the sliver between it and D
+  solid between two voids, and a straight piece on a NURBS face had no depth bound (`line_spread` is infinite there).
+  `net_line_depth` bounds it, certified: no point of the piece is farther from D than from `S(g(s))`, `g` the uv
+  segment between its ends' feet, and `p(s) - S(g(s))` is the chord of the ends' offsets but for S's bend along g,
+  at most `1/8 |du^2 S_uu + 2 du dv S_uv + dv^2 S_vv|` with the second partials enclosed over the feet's uv box
+  (`Surface::jet_over`); plus the feet's rounding. Proved under the zone, `pinched_corner`'s own reading is
+  `Pinched { depth < zone }`: `thin.pinch` (PF3319), the build drops the sliver with its piece of the end face, names
+  the kept pieces `FeatureRemoved{Opened}` and records `Removed{Opened}` (smaller face's area x zone). One classifier:
+  the same reading that refused it now bounds it; no second judge, no closure needed.
+- **Not built: the 3-run lid closure** (tack-pole-8 handoff step 2). Once the guard proves the wall, the build already
+  leaves the body the quarter dome (3 faces, Full clean, volume at the closed form), so `wafer::close` is unchanged.
+- **Matrix** (`zz_probe_poke`, local only; e 1e-9..1e-5 past, sign +-1, both frames, plus 12 e < 0), main 58345a8171
+  vs branch, every built body Full clean on both: op 0 alone 13 -> 22 built; ops 0-1 13 -> 16; all four ops 13 -> 16
+  (refused -> built: 1e-9 -1 plain, 1e-5 -1 both frames; 1e-9 -1 moved built on both, volume 103.42691863670082 main,
+  103.42691863670125 branch, closed form 103.4269186367). 0 built -> refused, 0 clean -> unclean. Positive-e rows still
+  refused on both change their reasons (op 1 now reaches `e19 NURBS not intersected`, ThinWall f1/f3, the draft not
+  closing; next slices).
+- **Tests.** scx-make `sc_weld_tack::a_sliver_past_the_stem_end_is_gone_with_a_record` (e 1e-9, sign -1, both frames:
+  the stem's cut records one more Opened removal than the plate's; 4 ops give 3 faces, Full clean, volume within the
+  recorded bound of (1/3) pi (L/2) r^2). scx-boolean `tests::face_face::a_line_dipping_into_a_net_past_its_end_crosses_once`
+  (a NURBS ellipsoid's tip, a line 1e-9 inside it: `Two` over both crossings, `Past` with the edge ending at the
+  nearest approach). No test removed.
+- **Cost** (instructions:u, one pinned core, best of 3, scx test profile (debug assertions on) on one host, pin release
+  on another; op 1 = run to op 1 minus run to op 0; the pin refuses op 1 moved (Status 1001), builds plain):
+
+  | case (e, sign, frame) | main | branch | pin |
+  |---|---|---|---|
+  | 1e-9 -1 moved, op 1 (built both) | 1,443,470,346 | 1,797,403,266 (+24.5%) | refuses; 3,632,197,500 to its refusal |
+  | 1e-9 -1 moved, all 4 ops | 2,118,241,074 | 2,770,960,106 (+30.8%) | refuses at op 1 |
+  | 1e-9 -1 plain, op 1 (refused -> built) | refused at op 1 (798,888,432 in all) | 1,611,155,078 | 14,680,339,194 (0.11x) |
+  | 1e-9 -1 plain, all 4 ops | 798,888,432 (refused) | 2,436,782,187 | 18,864,479,053 |
+  | 1e-5 -1 plain, all 4 ops (refused -> built) | 694,894,256 (refused) | 2,610,916,876 | not run |
+  | 1e-7 -1 moved, all 4 ops (refused both) | 991,483,291 (op 0) | 2,546,713,753 (op 0 builds, op 1 refuses) | not run |
+  | 1e-5 +1 plain, all 4 ops (refused both) | 846,585,212 | 781,940,985 | not run |
+  | -1e-7 -1 plain, all 4 ops (unchanged route) | 2,984,467,680 | 2,984,836,677 (+0.012%) | not run |
+  | `tacks_build_from_their_record` (48 Booleans) | 59,354,087,379 | 59,372,755,837 (+0.031%) | not run |
+
+  The moved 1e-9 op 1 meets a different op-0 body on each side (main's carries a 1.1e-4 touch spread; the branch's the
+  closed wafer), so its +24.5% is the whole op, not the new code alone. The new work: per tangent line-on-NURBS hit,
+  as before, two solves (`Past` only changes which result is kept); per straight lying piece on a NURBS face where the
+  selection could lose its wall, two feet and one second-order jet enclosure (`net_line_depth`; before, such a piece
+  was always refused).
+- retries: none. slow-downs: the table's (moved 1e-9 op 1 +24.5%, 4 ops +30.8% vs main; 1e-7 -1 moved refuses at op 1
+  where main refused at op 0, 2.57x main's cost, op 0 now built); `// perf:` at `net_line_depth` (work per
+  piece) and at `net_line_crossings`. sampled: none (`net_line_depth` is an enclosure; the crossings are Krawczyk
+  proofs). solidcore bugs: none new (the pin's op-1 refusal of the moved frame is a pin gap, ruled must-build).
+  pin-shape: none.
+
+## PF3434 step 2 slice 1, op 1 after MR1 as built (12-06, tack-pole-10): the oblique cut at the rim's centre
+
+Ruling (12-13, coordinator, for review): option (b) of the tack-pole-9 handoff, an oblique cut must not take a point the
+curve does not pass through; no wider records. After MR1 (`imprint::reaching` reads an end only within zone + the
+vertex's record) the sliver test refused op 1 (`Unsupported(Nurbs e19 AfterFoot)`): the lens rim past the stem's end
+face, a quarter circle 8.9e-5 across, was cut at the stem's corner (its centre, 8.889e-5 off the curve, accepted by the
+capture distance with 6e-10 to spare, the faces meeting at 1.3e-3 degrees). The true end is the wafer corner on the rim.
+
+- **Read as built.** Taken literally, (b) drops every oblique cut: by construction the curve never comes within the
+  point's own gap (else `Cuts::at` would have taken it), and the lens tests (PF3435, PF3522) need theirs. Built
+  instead as PF2234's rule for any point: an oblique cut goes where another point lies on the curve within the reach
+  at the cut or nearer it than the oblique point itself (`faceface::sections`). Here the wafer corner lies 9e-6 (plain
+  frame) or 1.0103e-5 (moved frame, just past the reach, so "within the reach" alone missed it) along the curve from the cut.
+- **The sliver's two pieces (classify).** With the rim ending on the wafer corner, the dome's quarter-lens (A f1) was
+  read lying On the end face (B f3) by its point, but the end face's piece bounded by the same three edges was seeded
+  In across the section, 2.2e-9 at its deepest, and the selection kept it alone (its rim with one fin). `copies`: a
+  piece of a plane face, a component of its own, bounded by exactly the edges of a piece found lying on that plane, is
+  its copy and takes its class (both On; the region between them lies in the slab of the lying piece's reach). Both go by
+  the coincident rule, and the guard's pinch removes the sliver with a record, as in tack-pole-9's section above.
+- **Frame-free plane bound (classify).** In the moved frame `lies_on` read the dome's piece 8.4e-5 off the end face:
+  `far_from` takes the piece's box in the world's axes, and a 1e-9 sliver on a turned plane has a box 8.9e-5 deep along
+  the plane's normal. `plane_far`: the height off the plane at the uv box's middle plus the most `n.S_u`, `n.S_v`
+  (`jet1_over`, certified) change it over the half widths, the mean value form, independent of the frame
+  (1e-9 here). It runs only where `far_from`, `turned_far` and `slice_far` did not place the piece.
+- **Census** (oblique acceptances, local trace only; scx-boolean, scx-make, difftest boolean corpora). Removed: 50
+  acceptances in the difftest corpora whose nearest on-curve point lies at the cut (0 to 3e-16, s = 0 coincident
+  duplicates), `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record` (on-curve point
+  1.84e-5 from the cut, oblique point 2.84e-5), and the tack's (both frames). Kept: every other acceptance, including
+  all the PF2530/PF2532 and PF3435/PF3522 lens ones (no point on the curve). Both difftest count files bless identical
+  (no outcome change); scx-boolean 1233/1233, scx-make 1752/1752.
+- **Matrix** (`zz_probe_poke`, local; 32 rows: e 1e-9..1e-5 past both signs, both frames, plus 12 e < 0), main
+  ae71f7ea91 vs the branch (all four commits): built 17 -> 23 at op 0 alone, ops 0-1 and all four ops; refused -> built
+  1e-8 -1 plain, 1e-7 +-1 plain, 1e-6 -1 plain, 1e-5 -1 both frames. 0 built -> refused, 0 clean -> unclean. Every
+  built 4-op body has 3 faces at the closed form 103.4269186367 (branch 103.42691863670049..125; main's moved 1e-6
+  103.4269186351577). Positive-e rows still refused change their reasons (ThinWall pairs -> `f0 and f3 meet within the
+  resolution`, 1e-8 +1 plain a piece not placed).
+- **Tests.** scx-boolean `classify::tests::a_piece_on_a_turned_plane_is_near_it_in_any_frame` (a piece turned 1e-5 off a
+  turned plane: `plane_far` within 2x the corners' true height, the world box > 1e-5). scx-make
+  `sc_weld_tack::a_sliver_past_the_stem_end_is_gone_with_a_record` passes again in both frames. No test removed.
+- **Cost** (instructions:u, one pinned core, best of 3, scx test profile (debug assertions on), one host; op 1 = run
+  to op 1 minus run to op 0; pin release numbers from tack-pole-9's section, the same cases and pin):
+
+  | case (e, sign, frame) | main ae71f7ea91 | branch | pin |
+  |---|---|---|---|
+  | 1e-9 -1 moved, op 1 | 1,420,356,553 | 1,932,798,214 (+36%) | refuses (Status 1001); 3,632,197,500 to its refusal |
+  | 1e-9 -1 moved, all 4 ops | 2,162,636,511 | 2,880,722,834 (+33%) | refuses at op 1 |
+  | 1e-9 -1 plain, op 1 | 1,274,459,180 | 1,760,976,385 (+38%) | 14,680,339,194 |
+  | 1e-9 -1 plain, all 4 ops | 2,191,094,952 | 2,564,837,059 (+17%) | 18,864,479,053 |
+  | 1e-5 -1 plain, all 4 ops (refused -> built) | 5,000,526,312 (refused) | 2,652,966,853 | not run |
+  | 1e-7 -1 moved, all 4 ops | 2,466,502,163 | 3,228,866,822 (+31%) | not run |
+  | -1e-7 -1 plain, all 4 ops (unchanged route) | 3,045,648,902 | 3,059,040,705 (+0.4%) | not run |
+  | `tacks_build_from_their_record` (48 Booleans) | 58,917,530,095 | 58,925,474,017 (+0.013%) | not run |
+
+  The 1e-9 op 1 meets a different op-0 body on each side (main's carries the 1.1e-4 touch spread; the branch's the
+  closed wafer) and the branch's op 1 removes the sliver through the guard's pinch, so the rows are the whole branch, not
+  this commit alone (the commit before it refused op 1). This commit's own work: one comparison per oblique cut against
+  the other cuts (the retain loop already there); per piece placed lying by its point on a plane, one edge-set
+  comparison per piece of that face (`copies`); per piece left unplaced by the three box readings, two jet enclosures
+  (`plane_far`).
+- retries: none. slow-downs: the table's (the branch's 1e-9 op 1 +36..38% vs main, whole op); `// perf:` at `copies`
+  and `plane_far`. sampled: none (`plane_far` is an interval enclosure; the retain is exact distances). solidcore bugs:
+  none new (the pin refuses the moved 1e-9 op 1, a pin gap, ruled must-build). pin-shape: none.
+
+## PF3434 step 2 slice 1, op 1 fix round as built (12-06, tack-pole-11): the oblique drop needs an edge link
+
+tack-review-1 (FIX): "nearer the cut than the oblique point" tied nothing to the point, so an unrelated crossing up to the
+capture distance away could take its place. Now (`faceface::sections`): any point on the curve within the reach and its
+own gap of the cut still takes it (PF2234's rule, for any point: this covers the s = 0 coincident duplicates); past
+that, a point nearer the cut than the oblique point takes it only where it lies on an edge of the oblique point:
+`on_edge_from` (new: the point lies on an edge of one side that ends at a vertex the oblique point is of that side),
+`shares_edge`, `on_edge_of`. Otherwise the cut stands, as on main.
+
+- **The tack.** The oblique point is the stem's corner (B vertex 3, on A's lens-rim edge); the wafer corner lies on the
+  stem's end-face bottom edge (B edge 2, at t = 0.99999 of 1, 8.9e-5 from its end at the corner) where it crosses the rim.
+  The reviewer's predicted link (the stem's corner edge) is not the one the points carry, and none of the three
+  existing helpers sees this one (`on_edge_of`'s second clause needs the wafer corner on a face of A; it is A's vertex),
+  hence `on_edge_from`. Plain frame: taken within the reach (8.957e-6); moved frame: 1.0103e-5, past the reach, taken by
+  `on_edge_from`. `a_sliver_past_the_stem_end_is_gone_with_a_record` passes in both frames.
+- **rod_into_thread.** Every drop there has an edge link: `a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`
+  (near 1.843e-5, off 2.836e-5) by `on_edge_from` and `on_edge_of`; `a_rod_moved_back_a_nanometre_leaves_its_lying_walls_out`
+  (near 1.55e-5, off 2.366e-5) by `shares_edge`. Per-op outcomes, main bedbf5c1a3 vs the branch, 24 answers (dx -1e-11,
+  -1e-10, -1e-9; plain and turned; union and subtraction both ways): identical categories. The 20 built answers are Full
+  clean on both sides, each within 1.16e-10 of the quadrature truth `overlap_at` (1e-14 apart between the sides); the 4
+  turned dx -1e-10 answers refuse on both (`Unsupported(Nurbs AfterFoot)`; two name the other operand's edge).
+- **Census** (local drop log; scx-boolean + scx-make 3002/3002, difftest pin_tests_booleans_progress +
+  booleans_corpus_progress blessed: no count-file change): 73 drop decisions, none an unlinked point nearer than the
+  oblique point (the narrowing changes no outcome in the suites). Within-reach drops: 39 in the difftest corpora, 2 rod,
+  4 tack, 4 screw_boolean, 5 seam_strip_19680, 1 sweep_solid; linked drops: the tack (4) and the two rod tests (14).
+- **Tack matrix** (`zz_probe_poke`, 32 rows x ops 1/2/4) vs main bedbf5c1a3: built 17 -> 23 at each stop, 0 built ->
+  refused, 0 clean -> unclean; identical to tack-pole-10's branch but for one refusal's face name. Built 4-op bodies at
+  103.42691863670049..125 (closed form 103.4269186367).
+- **Both-frames probe and test.** `sc_weld_tack::an_oblique_vertex_beside_an_unrelated_crossing_keeps_its_cut`: a roof
+  vertex yv (2e-5..8e-5) off the section of a plane tilted tan 0.1 / 0.05, B's side edge crossing it at xb (5e-6..1e-4),
+  plain and moved (37 degrees about (1, 2, 3), + (10, -20, 5)), intersect and subtract, against the closed form. Main
+  and the branch give identical outcomes on all 144 probe rows (xb up to 1e-3): built Full clean at the closed form
+  (|dv| <= 1.8e-13) or refused (`imprint's walk lost its way`) alike. The test asserts every answer is refused or Full
+  clean at the closed form, and that the 56 answers main builds build. The previous tip (unnarrowed) built 32 of the
+  refused rows (xb 2e-5 / 4e-5, yv 5e-5 / 8e-5, both frames) Full clean within 1.4e-14 of the closed form: an
+  unrelated crossing standing in happened to give an acceptable body there, but nothing proves it, and the ruling keeps
+  main's refusal. The refusal is a gap to fix by finding the true crossing (sent to the coordinator).
+  At xb = 1e-3 (outside the test) main and the branch both build intersections with a Full `FacesCross` finding (yv
+  5e-5 / 8e-5 at tan 0.1, every yv at tan 0.05): an existing main defect, sent to the coordinator for a row.
+- **Rebase.** Onto bedbf5c1a3. guard.rs met PF3546's `lying_cap`: a line on a NURBS face takes the smaller of
+  `net_line_depth` (+ the feet's rounding) and `lying_cap`, both certified, so main's rim cap holds where the net's bend
+  proves less; other pieces as PF3546 has them.
+- **Cost** (instructions:u, one pinned core, best of 3, scx test profile (debug assertions on), one server, the
+  whole branch vs main bedbf5c1a3; op 1 = run to op 1 minus run to op 0; pin release numbers from tack-pole-9's
+  section, the same cases and pin):
+
+  | case (e, sign, frame) | main | branch | pin |
+  |---|---|---|---|
+  | 1e-9 -1 moved, op 1 | 1,441,026,129 | 1,961,481,801 (+36%) | refuses (Status 1001); 3,632,197,500 to its refusal |
+  | 1e-9 -1 moved, all 4 ops | 2,121,404,427 | 2,932,594,625 (+38%) | refuses at op 1 |
+  | 1e-9 -1 plain, op 1 | 1,297,680,187 | 1,801,511,318 (+39%) | 14,680,339,194 |
+  | 1e-9 -1 plain, all 4 ops | 2,166,754,368 | 2,625,383,574 (+21%) | 18,864,479,053 |
+  | 1e-5 -1 plain, all 4 ops (refused -> built) | 5,443,158,104 (refused) | 2,606,068,752 | not run |
+  | 1e-7 -1 moved, all 4 ops | 2,439,850,159 | 3,316,027,252 (+36%) | not run |
+  | -1e-7 -1 plain, all 4 ops (unchanged route) | 2,977,646,820 | 2,977,918,452 (+0.01%) | not run |
+  | `tacks_build_from_their_record` (48 Booleans) | 59,221,317,646 | 59,241,502,504 (+0.03%) | not run |
+
+  The rises are the slice's (the closed wafer and the sliver's removal, as in tack-pole-10's table); this round's
+  own work is one `on_edge_from` read per candidate point past the reach and nearer than the oblique point (none in
+  the suites but the tack and rod cases). retries: none. slow-downs: as the table (SD per the slice). sampled: none.
+  solidcore bugs: none new. pin-shape: none.
+
+## PF3434 step 2 slice 1, op 1 after AJ2 (12-06, tack-pole-12): `corner_of` reads only across a seam
+
+After the rebase over AJ2 (PF3545), the tack's sign -1 rows at 1e-9..1e-6 refused at op 1 in both frames
+(`e19 NURBS not intersected (imprint)`), and `a_sliver_past_the_stem_end_is_gone_with_a_record` failed. Traced: both
+sections leaving the stem's corner edge (B edge 8, x = 50, y = -4) at C, where it leaves the dome 8.889e-5 up from the
+stem's corner, were read by `faceface::corner_of` as ending at the corner's merged point: the lens rim (dome x end face)
+and the dome's section of the side face y = -4. Stage 2 reads C as the corner vertex's touch (the edge from C down
+lies on the dome within 1e-9, `face_touch_of_vertex`), and `corner_of` took any edge of the section's face. So the rim,
+a quarter circle about the corner that never comes nearer it than 8.9e-5, was joined to the corner with an 8.9e-5
+spread no record covers, the same corner the oblique drop (`on_edge_from`) had just ruled off that curve.
+
+- **Which gives way.** `corner_of`'s own reading is that past the crossing the section runs on in the same face,
+  across a seam it keeps, to the vertex (PF3545's rod: the long section ends across the thread wall's seam, and its
+  continuation on the other side of the seam is the sliver back to the corner). Across any other edge the section
+  leaves its face at the crossing, which is its true end. `corner_of` now reads only an edge the section's face uses
+  twice (a seam); the corner edge is used once by each of its two faces, so C stays a point of its own (`edge_end`, as
+  before AJ2) and the oblique drop's reading stands. Both rules are kept: the seam reading is the one PF3545 proved,
+  and no spread past the zone is left without a record (the 12-13 PF3545 ruling).
+- **Instrumented** (local only): the tack's four reads all name B edge 8, vertex 3, the dome, with one use in the
+  section's face; the rod tests reach no `corner_of` read past the face check.
+- **Matrix** (`zz_probe_poke`, 32 rows, ops 1 / 2 / 4) vs main 2668f27c4b: built 17 -> 23 at each stop, 0 built ->
+  refused, 0 clean -> unclean, identical to tack-pole-11's pre-AJ2 tip. Rebased again onto d3a921f42f: identical.
+- **rod_into_thread** (`zz_rod_probe`, 24 answers) vs main: identical categories, volumes within 2e-16 of each other.
+  Three `rod_into_thread` tests (`a_far_rod_moved_a_tenth_of_a_micron_across_ends_its_section_at_the_stretch_s_end`,
+  `a_far_turned_rod_moved_three_microns_back_keeps_no_piece_along_both_rims`,
+  `a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`) fail identically on main 2668f27c4b, on the
+  branch without this commit and with it (same errors); other branches' CI runs show the first two failing too.
+- **Census** (on 2668f27c4b): scx-boolean + scx-make 3017/3020 (the three main failures above); difftest
+  `pin_tests_booleans_progress` blessed with no count-file change; `t_rig` passes.
+- **Tests.** `sc_weld_tack::a_sliver_past_the_stem_end_is_gone_with_a_record` (both frames) fails without this commit
+  and passes with it; the rod and `tangent_node` tests guard the seam reading. No test removed.
+- **Cost** (instructions:u, one pinned core, best of 3, scx test profile (debug assertions on), one server; the
+  probe's run to op 2 runs all four ops, so "after the plate" is the four-op run minus the run to op 1; pin release
+  numbers from tack-pole-9's section, same cases and pin):
+
+  | case (e, sign, frame) | main 2668f27c4b: after the plate / all 4 | branch | pin |
+  |---|---|---|---|
+  | 1e-9 -1 moved | 1,428,840,988 / 2,185,307,557 | 1,908,688,547 / 2,895,074,090 (+34% / +32%) | refuses op 1 (Status 1001); 3,632,197,500 to its refusal |
+  | 1e-9 -1 plain | 1,246,763,432 / 2,143,276,800 | 1,740,957,993 / 2,579,303,348 (+40% / +20%) | op 1 14,680,339,194; all 4 18,864,479,053 |
+  | 1e-5 -1 plain (refused -> built) | refuses at op 0: 4,977,327,506 | 1,564,891,906 / 2,572,632,910 | not run |
+  | 1e-7 -1 moved | 1,390,435,151 / 2,422,847,737 | 2,293,664,706 / 3,247,348,674 (+65% / +34%) | not run |
+  | -1e-7 -1 plain (unchanged route) | 1,836,668,127 / 2,968,138,109 | all 4: 2,969,734,153 (+0.05%; best of 6, runs spread 2.97e9..3.09e9; the branch without this commit 2,962,911,958) | not run |
+  | `tacks_build_from_their_record` (48 Booleans) | 59,057,060,695 | 59,073,122,422 (+0.027%) | not run |
+
+  The rises are the slice's (the closed wafer and the sliver's removal); the branch without this commit refused the
+  1e-9 and 1e-7 moved rows at op 1. This commit's own work is a count of the edge's uses in the face's loops where
+  `any` stopped at the first; at -1e-7 `corner_of` is not reached past its face check (instrumented), so the route
+  there is unchanged.
+- **CI**: PASS fbeb6c54ea (tree b7fc24b30a, base 635d298ee3), 18000 tests and every difftest, `rod_into_thread`
+  included (the three local failures above do not occur there).
+- retries: none. slow-downs: as the table (the slice's). sampled: none. solidcore bugs: none new. pin-shape: none.
 Check lines: retries: none. sampled: none. slow-downs: one polygon clip and up to four
 half-plane clips per plane pair under the bar (`// perf:` at `planes`); refused d +5e-6 (all
 ops) about 4x main and d -5e-6 I 3x main; built t 1.4286e-4 U +8.4%, S +11.6% (table above).

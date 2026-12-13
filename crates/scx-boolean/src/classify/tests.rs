@@ -13,7 +13,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
-use super::{Turned, far_from, piece_reach, strip_gap, turned_box_far};
+use super::{Turned, far_from, piece_reach, plane_far, strip_gap, turned_box_far};
 
 fn corners(lo: [f64; 3], hi: [f64; 3]) -> [Point3; 8] {
     core::array::from_fn(|i| {
@@ -201,6 +201,38 @@ fn a_groove_sliver_tangent_to_a_slanted_plane_is_bounded_by_its_angles() {
     }
     let boxed = far_from(&Surface::Plane(plane), &corners(lo, hi)).unwrap();
     assert!(boxed > 1e-3, "{boxed}");
+}
+
+/// PF3434: a piece 2e-4 across turned 1e-5 off a plane, both turned in the world, is bounded
+/// within the plane's coincidence by the mean value over its box, as it is in the plane's
+/// own frame; its box in the world's axes is far from the plane.
+#[test]
+fn a_piece_on_a_turned_plane_is_near_it_in_any_frame() {
+    let n = Vec3::new(0.48, -0.6, 0.64);
+    let po = Point3::new(52.4, 2.1, -9.9);
+    let g = Plane::new(Frame::new(po, n, Vec3::new(0.8, 0.6, 0.0)).unwrap());
+    let tilt = Vec3::new(0.8, 0.6, 0.0) * 1e-5;
+    let piece = Plane::new(Frame::new(po, n + tilt, Vec3::new(0.0, 0.8, 0.6)).unwrap());
+    let w = 1e-4;
+    let uv = Extent2d::from_bounds(-w, -w, w, w).unwrap();
+    let got = plane_far(&Surface::Plane(piece), uv, &Surface::Plane(g)).unwrap();
+    let up = *g.frame().z();
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    let mut truth: f64 = 0.0;
+    for (u, v) in [(-w, -w), (-w, w), (w, -w), (w, w)] {
+        let q = piece.point(Point2::new(u, v));
+        truth = truth.max((q - po).dot(up).abs());
+        for (k, x) in [q.x, q.y, q.z].into_iter().enumerate() {
+            (lo[k], hi[k]) = (lo[k].min(x), hi[k].max(x));
+        }
+    }
+    assert!(
+        got >= truth && got <= 2.0 * truth + 1e-12,
+        "{got} against {truth}"
+    );
+    assert!(got < 1e-8, "{got}");
+    let boxed = far_from(&Surface::Plane(g), &corners(lo, hi)).unwrap();
+    assert!(boxed > 1e-5, "{boxed}");
 }
 
 /// A cone's piece against a plane it crosses: the bound holds over a fine sampling of the

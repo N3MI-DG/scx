@@ -5818,20 +5818,44 @@ fn sections(
     };
     let all: Vec<(f64, usize)> = cuts.iter().chain(&widened).copied().collect();
     oblique.retain(|&cut| !stands_beside(cut, &all));
-    // A tangent point cut only obliquely where another point lies on the curve within the
-    // reach is not that crossing: the curve's place there is the other point's (PF2234: the
-    // graze's edge touch, 2.1e-5 below the cap's top on the sphere's seam, read the top as its
-    // oblique cut beside the seam's own point there).
+    // A point cut only obliquely where another point lies on the curve within the reach,
+    // and within the reach and its own gap of the cut, is not that crossing: the curve's place
+    // there is the other point's, and the cut would join the curve to a point it does not
+    // pass through (PF2234: the graze's edge touch, 2.1e-5 below the cap's top on the sphere's
+    // seam, read the top as its oblique cut beside the seam's own point there). Tangent or
+    // not. Farther from the cut, but nearer it than the point itself, the other point is that
+    // crossing only where it lies on an edge of the point ([`on_edge_from`], [`on_edge_of`],
+    // [`shares_edge`]):
+    // the edge runs from the point to the curve and meets it there, so the curve's place by
+    // the point is where that edge crosses it. An unrelated crossing (another edge's) says
+    // nothing about where the point's own edges meet the curve, and the cut stands as on main
+    // (PF3434: the rim of a lens 8.9e-5 across, where a dome grazes a stem's end face, cut at
+    // the stem's corner, the rim's centre, 8.9e-5 off it and held only by the capture
+    // distance, 9e-6 to 1.01e-5 from the wafer corner where the stem's end-face edge from that
+    // corner crosses the rim; the faces meet at 1.3e-3 degrees there, so the oblique bound
+    // reaches past the whole rim).
     oblique.retain(|&(t, i)| {
         let at = c.curve.point(t);
-        !merged(points, i).is_some_and(|p| p.tangent && p.at.distance(at) > reach + p.gap)
-            || !cuts.iter().any(|&(u, j)| {
-                j != i
-                    && merged(points, j).is_some_and(|q| {
-                        let on = c.curve.point(u);
-                        q.at.distance(on) <= reach && on.distance(at) <= reach + q.gap
-                    })
-            })
+        let Some(p) = merged(points, i) else {
+            return true;
+        };
+        let off = p.at.distance(at);
+        if off <= reach + p.gap {
+            return true;
+        }
+        !cuts.iter().any(|&(u, j)| {
+            j != i
+                && merged(points, j).is_some_and(|q| {
+                    let on = c.curve.point(u);
+                    let near = on.distance(at);
+                    q.at.distance(on) <= reach
+                        && (near <= reach + q.gap
+                            || near < off
+                                && (on_edge_from(ops, p, q)
+                                    || shares_edge(p, q)
+                                    || on_edge_of(ops, p, q, line)))
+                })
+        })
     });
     // So is a point that cuts the curve only through its gap (its own place farther than the
     // reach off the curve, its members spread), beside a cut of a point within the reach on
@@ -6403,8 +6427,8 @@ fn sections(
 
 /// PF3545: the merged point of the vertex whose touch stage 2 read the crossing at `p` as
 /// ([`crate::points::face_touch_of_vertex`]), and how far `p` stands from it. `p` is a
-/// section's open end: the section left one face's box across the rim of an edge of that face
-/// (a seam it keeps), at the crossing of that edge with the other face. Stage 2 proved the
+/// section's open end: the section left one face's box across a seam of that face (an edge
+/// both of whose uses bound it), at the crossing of that edge with the other face. Stage 2 proved the
 /// edge from the crossing to its end vertex within the crossing's reach of the other face, so
 /// the section of the two faces ends at that vertex, not at the crossing (the 12-12 PF3279
 /// reading): the stretch past the crossing is under the resolution, and the touch's record
@@ -6426,12 +6450,21 @@ fn corner_of(
         if other.face.id() != vt.face || vt.at.distance(p) > reach {
             return None;
         }
-        let owns = mine
+        // The edge is a seam of the section's face (both its uses in the face's loops): past
+        // the crossing the section runs on in the same face, across the seam, to the vertex.
+        // Across any other edge it leaves the face there, and the crossing is its end: read
+        // at the vertex instead, the section would end a distance past the zone off its own
+        // geometry, a spread nothing removes (PF3434: the lens rim on a stem's end face and
+        // the dome's section on its side face both leave across the stem's corner edge,
+        // 8.9e-5 up from the corner it lies on within 1e-9, the rim never nearer the corner
+        // than that).
+        let uses = mine
             .face
             .loops()
             .flat_map(|l| l.uses().map(Use::record))
-            .any(|u| u.edge == vt.edge);
-        if !owns {
+            .filter(|u| u.edge == vt.edge)
+            .count();
+        if uses != 2 {
             return None;
         }
         let k = usize::from(vt.side == Side::B);
@@ -6555,7 +6588,10 @@ fn stretch(
     });
     // Between two crossings the edge is proved to make with the other surface, the edge is
     // inside it, not along it: the piece is dropped with no stretch (PF2234).
-    if t.is_some_and(|t| inside_between_crossings(line, t, other.face.surface(), reach)) {
+    if let Some(w) = t
+        && (inside_between_crossings(line, w, other.face.surface(), reach)
+            || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
+    {
         return Ok(None);
     }
     Ok(t.map(|t| Span {
@@ -6681,7 +6717,11 @@ fn crossing_runs(
                     // parting of one and a half zones (a shank 1.5e-5 off its hole).
                     // A window between two crossings the edge is proved to make with the
                     // surface is inside it, not on it (PF2234).
-                    if inside_between_crossings(curve, over, other.face.surface(), reach) {
+                    if inside_between_crossings(curve, over, other.face.surface(), reach)
+                        || net_inside_between_crossings(
+                            other, curve, *interval, over, reach, budget, stop,
+                        )?
+                    {
                         continue;
                     }
                     let mid = curve.point(over.mid());
@@ -7288,6 +7328,51 @@ fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> 
     between && depth_in_cylinder(o + d * mid, c, z, r).lo > reach
 }
 
+/// PF3434: [`inside_between_crossings`] for a line edge `e` (over `interval`) against a
+/// NURBS face `other`: the stretch `t` lies between the two crossings
+/// [`net_line_crossings`] proves either side of its middle, farther apart than `reach`
+/// (two places, not one point), each end of `t` between them or within `reach` of one. A
+/// plate's end edge dipping 1e-9..1e-5 into a weld tack's ellipsoid between crossings
+/// 1.8e-4..5.6e-3 apart does not lie on it. `false` for any other curve or surface.
+// perf: as [`net_line_crossings`], per small-angle window or stretch of a line on a NURBS
+// face.
+fn net_inside_between_crossings(
+    other: Of<'_>,
+    e: &Curve,
+    interval: Extent1d,
+    t: Extent1d,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Curve::Line(l), Surface::Nurbs(_)) = (e, other.face.surface()) else {
+        return Ok(false);
+    };
+    let Some(dip) = net_line_crossings(
+        l,
+        interval,
+        other.face.surface(),
+        t.mid(),
+        reach,
+        budget,
+        stop,
+    )
+    .map_err(|x| {
+        BooleanError::of_surface(
+            x,
+            other.side.operand(),
+            other.face.id(),
+            crate::error::NurbsSite::EdgeSurface,
+        )
+    })?
+    else {
+        return Ok(false);
+    };
+    let [x, y] = dip.stretch();
+    let slack = reach / l.direction().length();
+    Ok(x - slack <= t.min() && t.max() <= y + slack)
+}
+
 /// How far `p` stands inside the cylinder of axis point `c`, axis direction `z` and radius
 /// `r` (negative outside), enclosed: `r` less its distance from the axis, taken square to the
 /// axis in intervals as [`line_cylinder_roots`] takes it.
@@ -7344,6 +7429,134 @@ pub(crate) fn proved_crossings(
     let inside = Extent1d::new(at, at).is_some_and(|x| inside_between_crossings(e, x, s, reach))
         && ts.iter().all(|&t| interval.min() < t && t < interval.max());
     inside.then_some(ts)
+}
+
+/// How a line edge dips into a NURBS surface past one tangent touch ([`net_line_crossings`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum LineDip {
+    /// Both crossings inside the edge's interval, in the order of the line.
+    Two([scx_surface::NetCrossing; 2]),
+    /// One crossing inside the interval; the line's other crossing lies past the interval's
+    /// end at `end` (the edge's end vertex stands in the dip).
+    Past {
+        crossing: scx_surface::NetCrossing,
+        end: f64,
+    },
+}
+
+impl LineDip {
+    /// The crossings inside the edge's interval.
+    pub(crate) fn crossings(self) -> Vec<scx_surface::NetCrossing> {
+        match self {
+            Self::Two(xs) => xs.to_vec(),
+            Self::Past { crossing, .. } => vec![crossing],
+        }
+    }
+
+    /// The stretch of the line in the dip, inside the interval: between the two crossings,
+    /// or between the crossing and the end the dip runs past.
+    fn stretch(self) -> [f64; 2] {
+        match self {
+            Self::Two([x, y]) => [x.t, y.t],
+            Self::Past { crossing, end } => [crossing.t.min(end), crossing.t.max(end)],
+        }
+    }
+}
+
+/// PF3434: the two crossings of the line `l` with the NURBS surface `s` either side of its
+/// nearest approach at `t0`, where the line dips into the net by less than `reach` and the
+/// intersector reads one tangent touch there: each crossing proved by Krawczyk's test
+/// ([`scx_surface::net_crossing`]), both inside `interval`, their places (less each one's
+/// bound) farther apart than `reach` (two places, not one point: the pin's PF2234 reading,
+/// as [`proved_crossings`] reads a sphere). A weld tack's ellipsoid tip 1e-9..1e-5 past a
+/// plate's end edge crosses that edge at two points 1.8e-4..5.6e-3 apart.
+///
+/// Where one root's start lies past `interval` (the solve there proves nothing inside it)
+/// and the other is proved inside, the dip runs past the edge's end: [`LineDip::Past`], the
+/// one crossing farther than `reach` from that end (a stem's corner edge ending 1e-9 inside
+/// a weld tack's tip, which it leaves 8.9e-5 up the edge).
+///
+/// The solve's starts come from the net's second-order shape at the foot of `l(t0)`: the
+/// line's height off the tangent plane against the normal curvature along it, the two
+/// roots of that quadratic, each start's `uv` the foot's moved by the line's tangential
+/// step. The starts only seed the solve; each answer is the proved root. `None` where `s`
+/// is no NURBS surface, the quadratic has no two real roots, either solve does not prove
+/// its root, or the two are one place.
+// perf: one certified foot, one jet and normal curvature, and two Newton + Krawczyk solves
+// per tangent hit of a line on a NURBS face.
+pub(crate) fn net_line_crossings(
+    l: &scx_curve::Line,
+    interval: Extent1d,
+    s: &Surface,
+    t0: f64,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<LineDip>, scx_surface::SurfaceError> {
+    let Surface::Nurbs(net) = s else {
+        return Ok(None);
+    };
+    let above = [Approach::Above; 2];
+    let p0 = l.point(t0);
+    let uv0 = s.invert(p0, None, None, budget, stop)?.into_foot().at;
+    let Some(n) = s
+        .normal(uv0, above)
+        .map(scx_num::vector3d::UnitVec3::as_vec)
+    else {
+        return Ok(None);
+    };
+    let jet = s.jet::<1>(uv0, above);
+    let (Some(su), Some(sv)) = (jet.get(1, 0), jet.get(0, 1)) else {
+        return Ok(None);
+    };
+    let d = l.direction();
+    let (d0, dn) = ((p0 - s.point(uv0)).dot(n), d.dot(n));
+    let flat = d - n * dn;
+    let Some(bend) = s.normal_curvature(uv0, above, flat) else {
+        return Ok(None);
+    };
+    // Height of the net off its tangent plane a tangential step `x` away, k |x|^2 / 2, met by
+    // the line's d0 + dn tau: a tau^2 - dn tau - d0 = 0.
+    let a = 0.5 * bend.along * flat.dot(flat);
+    let disc = dn * dn + 4.0 * a * d0;
+    // NaN or not positive: no two real roots
+    if a == 0.0 || disc.is_nan() || disc <= 0.0 {
+        return Ok(None);
+    }
+    let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+    let det = e * g - f * f;
+    let (fa, fb) = (su.dot(flat), sv.dot(flat));
+    let (w1, w2) = ((g * fa - f * fb) / det, (e * fb - f * fa) / det);
+    let root = disc.sqrt();
+    let curve = Curve::Line(*l);
+    let solve = |tau: f64| {
+        let uv = Point2::new(uv0.x + w1 * tau, uv0.y + w2 * tau);
+        scx_surface::net_crossing(&curve, interval, net, t0 + tau, uv)
+    };
+    let taus = [(dn - root) / (2.0 * a), (dn + root) / (2.0 * a)];
+    let past = |tau: f64| {
+        let t = t0 + tau;
+        if t < interval.min() {
+            Some(interval.min())
+        } else if t > interval.max() {
+            Some(interval.max())
+        } else {
+            None
+        }
+    };
+    let xs = taus.map(|tau| (solve(tau), past(tau)));
+    match xs {
+        [(Some(x), _), (Some(y), _)] => {
+            let (x, y) = if x.t <= y.t { (x, y) } else { (y, x) };
+            let apart = x.point.distance(y.point) - x.bound - y.bound;
+            Ok((x.t < y.t && apart > reach).then_some(LineDip::Two([x, y])))
+        }
+        [(Some(x), None), (None, Some(end))] | [(None, Some(end)), (Some(x), None)] => {
+            let apart = x.point.distance(l.point(end)) - x.bound;
+            Ok((apart > reach).then_some(LineDip::Past { crossing: x, end }))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The crossings of the line edge `e` over `interval` with the cylinder `k` where the edge's
@@ -7802,6 +8015,27 @@ fn through(mine: Of<'_>, on: &[On]) -> Vec<(EdgeId, f64)> {
         }
     }
     out
+}
+
+/// Whether `q` lies on an edge of one side that ends at a vertex `p` is of that side: the
+/// edge runs from `p` to `q` (PF3434: the stem's end-face edge from its corner, crossing the
+/// lens rim at the wafer corner).
+fn on_edge_from(ops: Operands<'_>, p: &Point, q: &Point) -> bool {
+    [Side::A, Side::B]
+        .into_iter()
+        .zip(p.on.iter().zip(&q.on))
+        .any(|(side, (ps, qs))| {
+            qs.iter().any(|b| {
+                let On::Edge { edge, .. } = *b else {
+                    return false;
+                };
+                ops.of(side).edge(edge).is_some_and(|e| {
+                    let ends = e.ends();
+                    ps.iter()
+                        .any(|a| matches!(*a, On::Vertex(v) if ends.contains(&v)))
+                })
+            })
+        })
 }
 
 /// Whether `p` and `q` are both on one edge of one side (PF3458).

@@ -26,7 +26,9 @@
 //!   plane or cylinder it is ([`crate::reading`]), a film no thicker than the net is proved
 //!   within of that is the net's own error, not a solid, and passes (`PF907b`). A convex
 //!   edge stage 4 reads as lying on a face it stands off by less than the resolution, with
-//!   such a wall between, is refused the same way (`PF2740`, [`pinched_corner`]).
+//!   such a wall between, is refused the same way (`PF2740`, [`pinched_corner`]), or pinched
+//!   with a warning where proved under the resolution all along it (PF3319; a straight edge
+//!   on a NURBS face by [`net_line_depth`], PF3434).
 //!   A wall the build drops between a coincident pair must not split the result, read on the
 //!   built body (`PF2784`, [`sheets`], [`sheets_held`]); a lump removed or a void closed is
 //!   gone (Brett 12-12, `PF3173`).
@@ -456,6 +458,8 @@ pub(crate) fn thin_at_contacts(
             // PF3319 (Brett 12-12, ruling (b)): the wall between the edge and the face, proved
             // under the resolution all along the lying piece, is built pinched to the edge of
             // four fins the build closes it into, named and recorded as at a tangent section.
+            // A stem's corner edge on a weld tack's tip 1e-9 past the stem's end face is one
+            // (PF3434): the sliver of the tip past that face is gone with its piece of the face.
             Some((faces, Reading::Pinched { depth })) if depth < zone => thin.pinch(faces),
             Some((faces, _)) => return Err(thinner(faces)),
         }
@@ -656,17 +660,99 @@ fn pinched_corner(
         .map_or(f0, |&(_, f)| f);
     // The wall's depth at the edge, all along the lying piece (PF3319): the edge's height
     // over the face at its middle with the feet's rounding, and what a line's height may
-    // grow by toward its ends ([`line_spread`]); unbounded for any other edge or face.
+    // grow by toward its ends ([`line_spread`]); a line on a NURBS face by its ends' feet
+    // and the net's bend between them ([`net_line_depth`], PF3434); unbounded for any other
+    // edge or face.
     // PF3546: a piece no lean bounds (an arc) by its certified distance from the face all
     // along it where it lies at the face's rim ([`lying_cap`]), read only where the lean
     // bounds nothing.
-    let spread = line_spread(curve, l.t, at, &[face.surface()]);
-    let depth = if spread.is_finite() {
-        s.abs() + feet_rounding([face, own.face(f0).ok_or_else(defect)?], at) + spread
+    let rounding = feet_rounding([face, own.face(f0).ok_or_else(defect)?], at);
+    // A line on a NURBS face: both bounds are certified, so the smaller holds; main's rim
+    // cap is kept where the net's bend proves less (a seam between the feet).
+    let depth = if let (Some(_), Surface::Nurbs(_)) = (curve.as_line(), face.surface()) {
+        (net_line_depth(face, l.side.other(), curve, l.t, budget, stop)? + rounding)
+            .min(lying_cap(ops, l, f0, zone, rule, labels, budget, stop))
     } else {
-        lying_cap(ops, l, f0, zone, rule, labels, budget, stop)
+        let spread = line_spread(curve, l.t, at, &[face.surface()]);
+        if spread.is_finite() {
+            s.abs() + rounding + spread
+        } else {
+            lying_cap(ops, l, f0, zone, rule, labels, budget, stop)
+        }
     };
     Ok(Some((pair(nearest), Reading::Pinched { depth })))
+}
+
+/// How far the straight piece `curve` over `t` stands off the NURBS face `face` (of `side`)
+/// at most, certified (PF3434: a stem's corner edge across a weld tack's tip 1e-9 past the
+/// stem's end face, which leaves the tip 8.9e-5 up the edge): no point of the piece is
+/// farther from the surface than from the point `S(g(s))` of the uv segment `g` between its
+/// two ends' feet. The piece is `p(s) = (1 - s) p0 + s p1`, so `p(s) - S(g(s))` is the
+/// chord of its ends' offsets but for `S`'s own bend along `g`, by at most `s (1 - s) / 2 <=
+/// 1 / 8` times `|d^2 S(g) / ds^2| = |du^2 S_uu + 2 du dv S_uv + dv^2 S_vv|` (each coordinate),
+/// the second partials enclosed over the uv box of the two feet, which holds the segment
+/// ([`Surface::jet_over`]). So the depth is at most the larger
+/// end's offset plus an eighth of that bend. Infinite where the box's partials are not
+/// enclosed (a seam between the feet gives a box over the whole span, its bend too large
+/// to prove anything). The feet's own rounding is the caller's.
+///
+/// Its work is two feet on the face and one jet enclosure over their box, per lying piece
+/// asked (a straight edge on a NURBS face where the selection could lose its wall).
+///
+/// # Errors
+///
+/// The feet's errors.
+// perf: two feet on the face and one second-order jet enclosure per straight piece lying on a NURBS
+// face where the selection could lose its wall (always refused before PF3434).
+fn net_line_depth(
+    face: scx_brep::Face<'_>,
+    side: Side,
+    curve: &scx_curve::Curve,
+    t: scx_num::extent1d::Extent1d,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, BooleanError> {
+    use scx_num::interval::Ivl;
+    let (p0, p1) = (curve.point(t.min()), curve.point(t.max()));
+    let (uv0, f0, _) = surface_foot(face, side, p0, budget, stop)?;
+    let (uv1, f1, _) = surface_foot(face, side, p1, budget, stop)?;
+    let ends = p0.distance(f0).max(p1.distance(f1));
+    let Some(uv) = scx_num::extent2d::Extent2d::from_bounds(
+        uv0.x.min(uv1.x),
+        uv0.y.min(uv1.y),
+        uv0.x.max(uv1.x),
+        uv0.y.max(uv1.y),
+    ) else {
+        return Ok(f64::INFINITY);
+    };
+    let Some(j) = face.surface().jet_over(uv) else {
+        return Ok(f64::INFINITY);
+    };
+    let (du, dv) = (
+        Ivl::from(uv1.x).sub_ulp(Ivl::from(uv0.x)),
+        Ivl::from(uv1.y).sub_ulp(Ivl::from(uv0.y)),
+    );
+    let (uu, uv2, vv) = (
+        du.mul_ulp(du),
+        du.mul_ulp(dv).mul_ulp(Ivl::from(2.0)),
+        dv.mul_ulp(dv),
+    );
+    let bend = |a: Ivl, b: Ivl, c: Ivl| {
+        uu.mul_ulp(a)
+            .add_ulp(uv2.mul_ulp(b))
+            .add_ulp(vv.mul_ulp(c))
+            .mag()
+    };
+    let parts = [
+        bend(j.suu.x, j.suv.x, j.svv.x),
+        bend(j.suu.y, j.suv.y, j.svv.y),
+        bend(j.suu.z, j.suv.z, j.svv.z),
+    ];
+    let bend = parts.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if !(ends.is_finite() && bend.is_finite()) {
+        return Ok(f64::INFINITY);
+    }
+    Ok(ends + bend / 8.0)
 }
 
 /// The most a solid between the coincident pair `faces` (`a`'s face, then `b`'s) can be
