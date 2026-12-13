@@ -104266,6 +104266,89 @@ Routing: `insert.rs` branches on `kind() == Unsupported` in `others_then_trimmed
 Tests: `tests/error_kinds.rs` checks every cause's kind, the plan/insert name and row pass-through, the rows, and that the plan's own names are unchanged. `law_turn` now expects `trace_size`. Gap: no geometric case hits `LeavesWedge { turns: true }` (test-gaps line).
 
 Census (re-blessed `fillets`, `fillets_bt`, `fillets_pin_tests`, `blend_replay`, `rig`): 64 rows changed. Each one changes only its name (`plan_trace trace_x` or `plan_read trace_x` to `trace_x`, and rig's `plan_trace` to the trace cause). No outcome, bucket or pin column moved: 0 built->refused, 0 refused->built. No corpus row reaches the three reclassified causes. Retries: none. Slow-downs: `wedge_turns` runs only on the `LeavesWedge` refusal path (two normal enclosures and one spine jet), and no corpus case reaches it. Sampled: none. Pin-shape: none.
+## PF3159 as built (12-06, mouth-cert-1, area-mouth-cert-1-1): opened mouths decided by Full under Prove
+
+**What was undecided.** Running `scx_check::check(Scope::Full)` under Prove over every result of
+`thin_at_the_zone` (the tests only held the contract) left `EdgeOffFace` `AtAllowance` at
+opened mouths in two shapes; the hole-at-a-wall's-end mouths were already clean on main:
+- *A ball within the zone of a block's face* (6 of 10 gaps): the mouth circle, placed the zone
+  off the plane and recorded `Certified CurveToIntersection` 9.9999999996e-6 at construction
+  (PF2995's outward-rounded `near`), against the check's surface search
+  [9.99999999074e-6, 1.0000000011e-5] at the zone. The record was proved; the check never read
+  it under Full.
+- *A rod lying in a block within the zone of its top* (all 15): the stretch of the rod's cap
+  rim between the mouth's lines (PF2887), a piece of an operand edge with no record, lies on the
+  block's top within the zone and exactly the zone off it at the mouth's corners (search
+  [9.99999997e-6, 1.000000003e-5]).
+
+**Fix (two parts, both the certify-the-record route of the line-join-4 ruling).**
+1. `scx-boolean` `build::record_mouth_corners`: each lying piece of an operand edge whose pair
+   stage 4 answered by its opened mouth (`FaceFace::opened`) records `Certified CurveOnSurfaces`,
+   the largest certified gap (`curve_surface_gap`, asked to `Aim::finest` at the piece's scale,
+   see the fix round below) from each of its faces' surfaces, as PF3009's `kept_record` does for
+   kept edges. A record owing a proof, one already wider, or a gap proved past the zone keeps
+   its record. No margin: the record states the proved distance, the zone to the search's own
+   resolution (past it by at most 6.4e-11 at these pieces' scale; 3e-14 with the seam on the
+   ruling or a quarter turn off it).
+2. `scx-check` `gaps::at_own_record` now also serves the edge-on-face question (`on_faces`
+   claims), as PF3098 made it for a use's lift: a straddle at most NEAR wide is decided by the
+   edge's own certified bound when that bound is within the allowance and at or past the
+   bracket's lower end. The record still never decides what the search can.
+
+**Which part decides which mouth.** A rod's corners with its seam on the ruling or a quarter
+turn off it are decided by part 1 alone: the record raises the edge's reach to itself, and the
+check's own search ends under that reach. With the seam 37 degrees off, the check's search
+(NEAR wide, [9.99999997e-6, 1.00046e-5] at d 9e-6) straddles the record's tighter reach, and
+part 2 decides it from the record. A ball's mouth circle is decided by part 2 from its
+construction record (9.9999999996e-6, under the zone). Probed by disabling part 2 locally: the
+rod at psi 0 and 90 stays clean at every d, psi 37 is left `AtAllowance`, the ball too.
+
+**Tests.** `thin_at_the_zone::done` (every opened-mouth case of the hole, ball, rod-lying and
+tilted-rod/hole tests) and the trench test now also assert Full clean under Prove.
+`an_opened_mouth_passes_the_sampled_full_check` now asserts the Sample check lists no edge
+owing `EdgeFaceGap` (nothing is left for PF3509's arm at these mouths); its Prove part moved
+into `done`. New unit test `gaps::tests::an_edge_record_decides_its_face_straddle`. No test
+removed. scx-check + scx-boolean: 1647 passed.
+
+**Left undecided, not opened mouths (rows suggested):** the tilted rod's four-fin pinches
+(PF3319/PF3385 loop of `a_rod_tilted_a_hair_under_...`): `FacesCross` `AtAllowance` at
+(-5e-6, 1.5e-5), `RadialOrder` `Tangent` at (0, 1e-4) and (0, 1e-3); the counterbore films
+(PF2684, `a_counterbore*`): `FacesCross` `Exhausted` (depth bound up to 6.1e-5 against 1e-5) in
+9 results. Those tests still hold only the contract.
+
+**Fix round (12-13, mouth-cert-2, after mouth-review-1).** The first cut asked the corner gaps
+as the check asks them, `Aim::near(zone)`, and recorded the bracket's upper end: where the search
+stopped, up to NEAR of the zone wide. With the seam 37 degrees off the ruling that recorded up to
+1.00098e-5, 9.8e-4 of the zone past it: the edge's reach raised with no warning. A width as a
+share of the zone (PF3009's zone / 64) has the same fault. The gaps are now asked to
+`scx_surface::Aim::finest(scale)`, a width four times the floor a point's own distance search
+keeps at that scale (`1e-12 (1 + scale)`, the gap module's existing floor; below four times it the
+inner searches stop narrowing with the ask), the scale being the piece's ends' largest coordinate.
+So the record is the gap to the search's own resolution: 6.4e-11 past it at most here (8.4e-11
+for anything in the 20 mm block), against 1e-8 before. `a_rod_lying_in_a_block_..._opens_its_mouth`
+now asserts, for every opened result at seams 0, 90 and 37 degrees, that there is a corner record
+and each is at most zone + `Aim::finest(20)`'s width. Full stays clean on all of them.
+
+**Cost** (one op run, instructions:u, best of 3, taskset to one core, release build of a local
+probe; op-only = run less operands-only; pin release probe on the main box, op-only):
+
+| case | main | first cut (near) | branch (finest) | pin |
+|---|---|---|---|---|
+| block less rod, d 0, seam on the ruling | 15.28M (12.54M) | 18.12M (14.83M) | 17.85M (15.43M) | 219.3M |
+| block less rod, d 0, seam 37 degrees | 43.35M (40.90M) | 46.26M (43.80M) | 47.24M (44.80M) | not run (seam only) |
+| block less ball, touching (g 0) | 41.46M (39.28M) | 42.13M (39.84M) | 41.43M (39.31M) | 1472.4M |
+
+Run totals first, op-only in brackets; the operands-only runs vary 2.42M-3.30M between builds of
+the same operand code, so the totals are the steadier comparison. The rod pays +2.6M (+17%) at
+seam 0 and +3.9M (+9.0%) at seam 37 over main for the corner records' certified gaps (two pieces,
+three faces each); the finer aim costs +1.0M over the first cut at seam 37 and nothing at seam 0
+(its search there ended equally fine). Declared at the site (`// perf:`). Only results with an
+opened mouth pay. The ball is flat. Full check cost is the caller's (ops don't self-check).
+
+retries: none. slow-downs: block less rod +2.6M at seam 0 (15.28M to 17.85M, +17%) and +3.9M at
+seam 37 (43.35M to 47.24M, +9.0%); 0.08x the pin at seam 0.
+sampled: none. pin-shape: none. solidcore bugs: none (the pin builds these as an edge of four
+fins / a closed cavity, BO31b; the opened mouth is the 12-10 sub-resolution ruling).
 
 ## PF3739 as built (12-13, error-kinds-2): PF3727's rule outside scx-blend
 
