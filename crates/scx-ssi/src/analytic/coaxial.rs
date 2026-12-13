@@ -656,6 +656,9 @@ pub(super) fn coaxial(
         // does not take (PF2749: a counterbore's bore 6e-6 off its hole's axis and 6e-6
         // wider, 1.2e-5 apart on the far side under a 1e-5 tolerance, was one surface all
         // round). Decided from the meridians before anything is built, not a retry.
+        // perf: a cone pair in this band goes to the general trace, which can run long before
+        // it answers (PF3843: an inner cone turned 2e-7, walls 1.05e-5 across, 4.7e12
+        // instructions to `Unsupported(SsiPair)`; at 1e-5 across the same on main).
         Meet::Coincident if on.delta > 0.0 && !one_within(&ma, &mb, tol - on.delta) => {
             return super::quadric::pair((a, ae), b, [&ra, &rb], &Clip::new(pa, pb, tol), tol);
         }

@@ -109833,3 +109833,59 @@ Retries: none. Slow-downs: +0.04% to +0.14% on the cases above. The work added i
 distance per weld corner, one per vertex join, and a pass over the polygons of each moved
 plane plus their crossing polygons, only where a move passes `told`. Sampled: none.
 Pin-shape: none. Solidcore bugs: none.
+
+## PF3843 as built (12-06, cone-wall-1): coaxial cones are one by their distance square to the walls
+
+Row PF3843 (thin-cone-1 after PF3318): `thin_wall`'s cone walls `w` 1.02e-5..1.15e-5 across refused `ThinWall` in
+classify; the pin builds them. Ruling: a wall thinner than the resolution square to its generators is gone with a
+warning and a record; above that it is built to its closed form; no refusal either side.
+
+- **Cause.** `scx-ssi` `analytic::coaxial::lines` read two coaxial cones' meridians as one by their gap across (a
+  rho difference at a height). The surfaces' distance is that gap times the cosine of the half angle. So a wall past
+  the resolution across but under it square to the generators (apex cone `cos a` 0.894, frustum 0.958) was no
+  coincident pair; stage 4 cut nothing, every inside point of the inner wall read `On` the outer cone, and
+  `classify::point_class` left the piece unplaced (`ThinWall`). Now `lines` reads the gap times the larger of the
+  two lines' `|u.y|` (a cylinder's is 1: unchanged), so the pair is coincident and the guard's film bound (PF3318)
+  removes the wall. Its empty result records the opened wall, and the empty result's witness (`witness::refute_empty`,
+  PT63) is not asked then (`boolean::opened_whole`): the film's base corner stands `w`, past the resolution, outside
+  the inner cone, which the witness read as material left.
+- **Just above.** Apex walls 1.12e-5..1.15e-5 across (1.002e-5..1.029e-5 square at the base, thinning to the apex
+  both cones share) also refused `ThinWall`: every inside point was within the coincidence of the outer cone.
+  `classify::exact_side` (PF3434, NURBS only) now takes an analytic face's closed-form foot too (no search gap; the
+  bound's rounding of copies holds the foot's rounding); the height places the wall, built to the closed form.
+- **Sweep** (`w` 1.0e-5..1.2e-5 by 1e-7, subtract): coaxial apex cone gone to 1.11e-5, built from 1.12e-5 (bar
+  1.118e-5); coaxial frustum gone to 1.04e-5, built from 1.05e-5 (bar 1.044e-5); volumes the closed forms. Main:
+  apex refused 1.01e-5..1.15e-5, frustum 1.01e-5..1.04e-5. Inner tilted 2e-7: frustum unchanged (built from
+  1.05e-5); apex refused on main `ThinWall` 1.01e-5..1.15e-5, on the branch `Unsupported(SsiPair)` where the
+  walls are within the coincidence square but not within it less the snap's slack (the PF2749 band, routed to
+  `quadric::pair`'s general trace): see slow-downs. Inner shifted 2e-6: refused on main and branch alike
+  (`ThinnerThanResolution` apex, `NonManifold` frustum) for every `w`; the pin errs (`Status(1001)`) on nearly all
+  shifted and tilted inputs too (side row in the hand-back).
+- **Pin** (ba1011fe0d release probe): builds every coaxial `w` 1.02e-5..1.2e-5 (apex 1e-5 `Status(1001)`, frustum
+  1e-5 empty). scx removes the sub-resolution ones on purpose (docs/12 `resolution-sized-features`).
+- **Tests.** `scx-boolean` `thin_wall::cone_walls_past_the_resolution_across_but_not_square_to_their_generators_are_gone`
+  (apex 1.01e-5, 1.05e-5, 1.11e-5, frustum 1.02e-5, 1.04e-5: empty, named, one record, bound over the closed form);
+  `thin_wall::apex_cone_walls_just_past_the_resolution_square_to_their_generators_are_built` (1.13e-5, 1.15e-5:
+  volume and area to 1e-9). `scx-ssi` `coaxial::tests::coaxial_cones_are_one_by_their_distance_square_to_the_walls`
+  (frusta 1.04e-5 one, 1.1e-5 two; apex 1.1e-5 one, 1.15e-5 two; either order). Each fails on main. No pin test.
+- **Census** (`SCX_BLESS_BOOLEANS=1` `booleans_corpus_progress`, `pin_tests_booleans_progress`; `SCX_BLESS_RIG=1
+  SCX_RIG_ONLY=booleans/` `rig_corpus_progress`): no count line moved.
+- **Cost** (instructions:u, one core, best of 3, op = run minus load-only; scx: test profile, debug assertions off;
+  pin: release probe, one call per process, main box):
+
+  | case | main | branch | pin |
+  |---|---|---|---|
+  | apex `w` 1.05e-5 | 17.41G (refused) | 17.45G (gone) | 4.08G (built) |
+  | frustum `w` 1.02e-5 | 209.9G (refused) | 28.69G (gone) | 3.10G (built) |
+  | apex `w` 1.13e-5 | 13.9M (refused) | 14.9M (built) | 4.33G (built) |
+  | apex `w` 1.05e-5, inner tilted 2e-7 | 17.32G (refused) | 4705G (refused) | not run |
+
+  The coaxial costs are stage 2's: `scx_curve::pair::stretch` over the two base circles `w` apart, on main as on
+  the branch (apex 4.3x the pin, frustum 9.3x; not added here). The tilted band's cost is the general trace's in
+  the PF2749 band, already on main for walls in it there: tilted apex `w` 1e-5 costs 4496G on main (refused
+  `Unsupported(SsiPair)`). The band moves with the cosine (main: `w` in (tol - slack, tol] across; branch: the same
+  square to the generators).
+- retries: none (exact_side's analytic arm is a reading chosen by the surface's kind, on the route PF3434 ruled).
+  slow-downs: the tilted apex band above, 17.3G -> 4705G to the same refusal (`// perf:` at the coaxial band);
+  a closed-form foot and a normal per piece reaching exact_side; the witness skipped (cheaper) on an opened empty
+  result. sampled: none. solidcore bugs: none new (`resolution-sized-features`). pin-shape: none.
