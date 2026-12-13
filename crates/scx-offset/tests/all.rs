@@ -67,6 +67,7 @@ mod offset_wall_past_notch;
 mod open_cube_column;
 mod open_lens;
 mod overhang;
+mod passes_with_ball;
 mod pf87_shells;
 mod pf88_named;
 mod pin_fix_pf44;
