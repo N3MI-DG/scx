@@ -320,10 +320,13 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
                 entity: Entity::Vertex(v0),
                 kind: WarningKind::AccuracyRaised,
             });
-            draft
-                .vertex_mut(v0)
-                .ok_or(StitchError::Defect(StitchDefect::Draft))?
-                .accuracy = Some(after);
+            scx_brep::op::rewrite(
+                &mut draft
+                    .vertex_mut(v0)
+                    .ok_or(StitchError::Defect(StitchDefect::Draft))?
+                    .accuracy,
+                Some(after),
+            );
         }
     }
     // 4. Each pair one edge of four fins, radially ordered, the sectors' shells linked.
@@ -382,7 +385,7 @@ pub fn join_touching(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Touching>, S
                 entity: Entity::Edge(s),
                 kind: WarningKind::AccuracyRaised,
             });
-            rec.accuracy = Some(after);
+            scx_brep::op::rewrite(&mut rec.accuracy, Some(after));
         }
         // The one radial rule (the Boolean's and the stitch's): faces leaving in one
         // direction are ordered by their bends; a tie leaves the body as it is.

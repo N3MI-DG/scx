@@ -1530,10 +1530,13 @@ fn record_film(
         if after <= before {
             continue;
         }
-        g.accuracy = Some(Arc::new(Recorded {
-            acc: after,
-            basis: Basis::Measured,
-        }));
+        scx_brep::op::rewrite(
+            &mut g.accuracy,
+            Some(Arc::new(Recorded {
+                acc: after,
+                basis: Basis::Measured,
+            })),
+        );
         raised.push(Raise {
             entity: Entity::Edge(e),
             before,
@@ -1618,12 +1621,15 @@ fn record_bridged(
         if after <= before {
             continue;
         }
-        g.accuracy = Some(Arc::new(Recorded {
-            acc: after,
-            basis: Basis::Sampled {
-                owed: Owed::BridgeGap,
-            },
-        }));
+        scx_brep::op::rewrite(
+            &mut g.accuracy,
+            Some(Arc::new(Recorded {
+                acc: after,
+                basis: Basis::Sampled {
+                    owed: Owed::BridgeGap,
+                },
+            })),
+        );
         raised.push(Raise {
             entity: Entity::Edge(e),
             before,

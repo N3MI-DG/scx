@@ -258,7 +258,7 @@ fn tightened(
             }
         }
         let write_edge = |d: &mut Draft, (e, need): (EdgeId, f64)| {
-            d.edge_mut(e)?.accuracy = over.recorded(need, zone);
+            scx_brep::op::rewrite(&mut d.edge_mut(e)?.accuracy, over.recorded(need, zone));
             Some(())
         };
         let (edges_done, kept) = keep(
@@ -292,7 +292,7 @@ fn tightened(
                 }
             }
             let write_vertex = |d: &mut Draft, (v, need): (VertexId, f64)| {
-                d.vertex_mut(v)?.accuracy = over.recorded(need, zone);
+                scx_brep::op::rewrite(&mut d.vertex_mut(v)?.accuracy, over.recorded(need, zone));
                 Some(())
             };
             last = Some(done);
@@ -309,7 +309,10 @@ fn tightened(
         let uses = use_needs(now, zone, floor.max(zone), budget, cx.stop)?;
         let write_use = |d: &mut Draft, (f, l, k, need): (FaceId, usize, usize, f64)| {
             d.edit_face(f, |r| {
-                r.loops.get_mut(l)?.uses.get_mut(k)?.bound = over.recorded(need, zone);
+                scx_brep::op::rewrite(
+                    &mut r.loops.get_mut(l)?.uses.get_mut(k)?.bound,
+                    over.recorded(need, zone),
+                );
                 Some(())
             })?
         };

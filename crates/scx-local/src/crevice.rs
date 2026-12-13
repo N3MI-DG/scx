@@ -423,7 +423,7 @@ impl Crevice {
             };
             g.ends = *ends;
             if let Some(r) = record {
-                g.accuracy = Some(r);
+                scx_brep::op::rewrite(&mut g.accuracy, Some(r));
             }
         }
         let ends = [self.ends[0].0, self.ends[1].0];

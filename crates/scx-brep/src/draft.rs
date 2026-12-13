@@ -605,7 +605,9 @@ impl Draft {
     }
 
     /// Merges the edge `absorbed` into `survivor`: removes it, both parts, and gives it
-    /// back. `None` when either is not live, or they are one edge.
+    /// back, a mark its record carries (Sampled, Deferred or Decided) joined into the
+    /// survivor's ([`scx_num::cert::Basis::join`], row PF3475). `None` when either is not
+    /// live, or they are one edge.
     pub fn merge_edge(
         &mut self,
         absorbed: EdgeId,
@@ -616,18 +618,39 @@ impl Draft {
             return None;
         }
         let edge = self.drop_edge(absorbed)?;
+        // the absorbed edge's mark goes on with it (row PF3475): a merge never erases one
+        if let Some(r) = edge
+            .0
+            .accuracy
+            .as_deref()
+            .filter(|r| r.basis.owes().is_some())
+            && let Some(s) = self.edge_mut(survivor)
+        {
+            s.accuracy = Some(crate::op::owing(r.basis, s.accuracy.as_deref()));
+        }
         self.log.absorbed(absorbed.into(), survivor.into());
         Some(edge)
     }
 
-    /// Merges the vertex `absorbed` into `survivor`: removes it and gives it back. `None`
-    /// when either is not live, or they are one vertex.
+    /// Merges the vertex `absorbed` into `survivor`: removes it and gives it back, a mark its
+    /// record carries (Sampled, Deferred or Decided) joined into the survivor's
+    /// ([`scx_num::cert::Basis::join`], row PF3475). `None` when either is not live, or they
+    /// are one vertex.
     pub fn merge_vertex(&mut self, absorbed: VertexId, survivor: VertexId) -> Option<VertexRecord> {
         self.t.vertices.get(survivor)?;
         if absorbed == survivor {
             return None;
         }
         let vertex = self.t.vertices.remove(absorbed)?;
+        // the absorbed vertex's mark goes on with it (row PF3475): a merge never erases one
+        if let Some(r) = vertex
+            .accuracy
+            .as_deref()
+            .filter(|r| r.basis.owes().is_some())
+            && let Some(s) = self.vertex_mut(survivor)
+        {
+            s.accuracy = Some(crate::op::owing(r.basis, s.accuracy.as_deref()));
+        }
         self.touched.vertex_removed(absorbed);
         self.log.absorbed(absorbed.into(), survivor.into());
         Some(vertex)
