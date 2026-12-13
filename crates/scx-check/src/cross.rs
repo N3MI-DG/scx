@@ -356,6 +356,21 @@
 //! spheres before anything is asked; a pair of one frame, or of two spheres apart by more than
 //! the reach, is asked as before.
 //!
+//! **One NURBS surface** (row `PF3097`). Two faces whose surfaces are equal, a pair the
+//! closed forms do not answer (two faces of one NURBS lid split by a spline edge), lie on one
+//! surface in one parameterization: every point of one face's uv box is the same point of
+//! the other surface at the same uv. The general intersector, asked such a pair, finds a
+//! contact of every order along it and refuses (`DegenerateForm`). So the pair is read by the
+//! coincident rule above with the faces' common uv box as the shared piece (on both faces,
+//! the same polygon; across a direction with a period, at every lift of one box by whole
+//! periods that meets the other, so faces over the seam meet where they overlap), and nothing
+//! is traced: each face's boundary that the pair does not
+//! share is scored against the other face's `sd`, so a face reaching into the other crosses
+//! it, and two faces that only share an edge are clean. Decided from the surfaces before
+//! anything is asked. Where the surface crosses itself between the two faces' regions, the
+//! pair is as clean as one face over both regions would be: a face's self-intersection is
+//! not asked here (crate doc).
+//!
 //! **Tied folds on one surface** (row `PF2464`). A shared edge whose fold ties says only
 //! that the classifier cannot tell which face lies where near it. Where the closed forms
 //! prove the two surfaces one surface with width at the pair's reach (two planes closer
@@ -483,7 +498,7 @@ use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, FaceSide, UseGeom, U
 use scx_curve::circle_gap::{arc_gap, circle_on_arc};
 use scx_curve::{Curve, Curve2, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
-use scx_num::domain::ParamDomain;
+use scx_num::domain::{ParamDomain, UvDomain};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
@@ -1114,6 +1129,58 @@ fn within_surface(face: Face<'_>, p: Point3, reach: f64, zone: f64) -> bool {
     }
 }
 
+/// The pieces two faces of one surface in one parameterization share (module doc, "One NURBS
+/// surface"): their uv boxes' common box, the same polygon on both up to the lift. In a
+/// direction with a period the boxes are met at every lift of `eb` by whole periods that
+/// reaches `ea` (a face over the seam has its box past the base window, where its loops start:
+/// a wall's face over 270..450 degrees against one over 0..180 meets it at the lift of one
+/// period), one piece a lift, `on_b` the piece moved back by that lift; none where no lift
+/// meets. The lifts tried are those the two boxes' widths reach, so the work follows the
+/// faces' extents, as scx-brep's lifts of a point over a face's hull do.
+// perf: one box intersection per lift tried (about two to four on a periodic axis), only on a
+// pair of faces of one surface.
+fn one_surface_overlap(domain: UvDomain, ea: Extent2d, eb: Extent2d) -> Vec<analytic::Overlap> {
+    // The whole-period moves of `b`'s extent along one direction that may meet `a`'s: `0`
+    // alone on an open direction (or where the reach is not finite).
+    let moves = |period: Option<f64>, a: Extent1d, b: Extent1d| -> Vec<f64> {
+        let Some(per) = period.filter(|p| p.is_finite() && *p > 0.0) else {
+            return vec![0.0];
+        };
+        let (k0, k1) = (
+            ((a.min() - b.max()) / per).floor(),
+            ((a.max() - b.min()) / per).ceil(),
+        );
+        if !(k0.is_finite() && k1.is_finite()) {
+            return vec![0.0];
+        }
+        (k0 as i64..=k1 as i64).map(|k| k as f64 * per).collect()
+    };
+    let du = moves(domain.u.period(), ea.x_interval(), eb.x_interval());
+    let dv = moves(domain.v.period(), ea.y_interval(), eb.y_interval());
+    let mut out = Vec::new();
+    for &mu in &du {
+        for &mv in &dv {
+            let (Some(bu), Some(bv)) = (
+                eb.x_interval().translated(mu),
+                eb.y_interval().translated(mv),
+            ) else {
+                continue;
+            };
+            let Some(e) = ea.intersect(Extent2d::from_intervals(bu, bv)) else {
+                continue;
+            };
+            let (lo, hi) = (e.min(), e.max());
+            let on_a = vec![lo, Point2::new(hi.x, lo.y), hi, Point2::new(lo.x, hi.y)];
+            let on_b = on_a
+                .iter()
+                .map(|q| Point2::new(q.x - mu, q.y - mv))
+                .collect();
+            out.push(analytic::Overlap { on_a, on_b });
+        }
+    }
+    out
+}
+
 /// The pair `(a, b)`, `a` the lower id; with `touch`, whether their shells touch too.
 /// `speeds` keeps each face's [`band::axis_speeds`] over its box as the pair asks it, by face
 /// and by whether it is read on a procedural face's definition (the bands, module doc,
@@ -1330,6 +1397,14 @@ fn pair<'b>(
             Closed::Solved(x) => Some(x),
             _ => None,
         }
+    } else if a.surface() == b.surface() {
+        // One surface in one parameterization (module doc, "One NURBS surface"): the faces
+        // share every point of both their uv boxes, and nothing else is asked.
+        Some(Intersection::Coincident(one_surface_overlap(
+            a.surface().domain(),
+            ea,
+            eb,
+        )))
     } else {
         None
     };

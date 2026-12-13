@@ -70,7 +70,6 @@ fn a_spline_face_whose_control_net_steps_back_within_the_tolerance_imports_check
 /// solid whose B-spline top is split by a rational cubic B-spline edge of 5,185 control points
 /// imports whole and closed: seven faces, volume 100,000 mm^3.
 #[test]
-#[ignore = "PF3096: scx-step cannot fit the pcurves of a 5,185-point rational edge (PcurveFit) and takes about a minute to say so"]
 fn a_spline_top_split_by_a_rational_edge_past_4096_points_imports_closed() {
     let mut w = Synthetic::default();
     let block = w.rational_split_top_block(1_728);
@@ -104,7 +103,6 @@ fn a_spline_top_split_by_an_edge_with_a_trim_past_4096_points_imports_closed() {
 
 /// The same block, held to a full check that decides every pair of faces (clean).
 #[test]
-#[ignore = "PF3097: scx-check Full leaves the two halves of the split top undecided (SsiRefused, DegenerateForm)"]
 fn a_spline_top_split_by_an_edge_with_a_trim_past_4096_points_full_check_decides() {
     for poles in [1_368, 5_000] {
         let mut w = Synthetic::default();

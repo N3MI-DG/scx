@@ -776,9 +776,13 @@ pub(super) fn use_image(
 ///   `(1, k)`): the angle coordinate keeps its angle, on the new surface's arcs, when its
 ///   scale is the ratio of the new period to the old to [`SIMILAR`] and it has no offset; the
 ///   other coordinate is mapped as a line's.
+/// - A NURBS pcurve under a map that keeps or negates each coordinate, with no offset (a
+///   NURBS face turned over, [`Draft::turn_over`](super::Draft::turn_over)): its control
+///   points negated, exactly.
 ///
 /// `None` for anything else (a parabola, whose parameter a scale stretches, so its edge is
-/// shifted; a NURBS pcurve; a map with a shear), which `pcurve_of` makes again.
+/// shifted; a NURBS pcurve under any other map; a map with a shear), which `pcurve_of`
+/// makes again.
 fn mapped(curve: &Curve2, uv: &UvMap, domain: &UvDomain) -> Option<Curve2> {
     let [[p, q], [r, s]] = uv.matrix();
     if q != 0.0 || r != 0.0 {
@@ -856,6 +860,12 @@ fn mapped(curve: &Curve2, uv: &UvMap, domain: &UvDomain) -> Option<Curve2> {
             )
             .ok()
             .map(Curve2::AngleWave)
+        }
+        // A coordinate kept or negated (a face turned over, `Draft::turn_over`): the control
+        // points and a rational curve's stored homogeneous points are negated as they are, so
+        // the image is exact, bit for bit (row `PF3566`; `NurbsCurve::reflected`).
+        Curve2::Nurbs(n) if [p, s].iter().all(|x| x.abs() == 1.0) && [cu, cv] == [0.0; 2] => {
+            Some(Curve2::Nurbs(Arc::new(n.reflected([p < 0.0, s < 0.0]))))
         }
         _ => None,
     }
