@@ -109672,3 +109672,77 @@ samples and needs no |Su x Sv| bound, so it does not see the crowding.
 
 Check lines: sampled: none (no code). retries: none. slow-downs: none (no code). pin-shape:
 none. solidcore bugs: none.
+
+## PF3879 as built (12-06, area-soup-join-2/3): the winding route names the points it joins
+
+PF3478 left one silent join in `scx-offset` `planar`: the corner weld (`Soup::weld`) and the
+segment arrangement on each plane (`arrange`, read by `Soup::faces_on`) join points within the
+zone, and a join that moved a point past `told` (the rounding of the raw offset's copies, as
+PF3513 reads it) was neither named nor recorded. Which points join is unchanged; no tolerance
+or decision changed. What is new is the reading of how far each join moved:
+- `Soup::weld` keeps each corner's distance to the corner it is taken as. The polygons holding
+  a corner moved past `told` are the join: their faces and step edges are named
+  `FeatureRemoved { Collapsed }`.
+- `arrange` returns `Arranged { pieces, moved }`. `moved` is the farthest it moved a point:
+  a short segment dropped (its length), an end taken as a vertex within `tol` (their distance),
+  a cut taken as the last within `tol`, a short piece dropped. A cut clamped onto a segment's
+  end lies on that end, and the other segment's end is read when it joins the vertex.
+- `Soup::faces_on` also reads how far it takes a corner of a crossing polygon onto the plane
+  (the `side` snap within `tol`). It returns `Moved { by, beside }`: the farthest move, and
+  the crossing polygons that gave the plane segments. A plane whose `by` passes `told` is a
+  join named on its own faces and step edges (`Soup::moved_on`).
+- All point joins of one offset are one `Removed { Collapsed }` record (`one_join`): their
+  areas and bounds summed, rounded up. The plane joins of PF3513/PF3478 (`Soup::joined`) are
+  untouched. Their cells read exactly as before, with no second record.
+
+The bound is proved (`Soup::swept`). A fan triangle whose corners each move by at most `r`
+moves every point by at most `r`. So it sweeps at most `r` times the most area it takes on the
+way, and with its sides `u` and `w` changing by at most `2r` that area is at most its own plus
+`r (|u| + |w|) + 2 r^2`. The winding changes only where polygons sweep. The weld's bound is
+that sum over the polygons holding a moved corner, with `r` = farthest move + `told`. A move
+along a plane sweeps none of the plane's own polygons. But the face beside it follows the outline
+when `assemble` puts the body together, so a plane's bound sums the same over its own polygons
+and the crossing ones (`beside`). It is loose: the stepped boss's bounds are 1e-7 to 9e-3,
+while its volume is exact to 1e-10 at steps over the zone. It is still a true bound. The
+first design's `area x (move + told)` was not one where a polygon grows on the way.
+
+Not here (PF3881): `assemble`'s vertex merge, vertex-splits-edge and collinear-vertex removal
+also join points within the zone. They need a return-type change.
+
+Census (side channel, not committed: every route entry's records, main c243988402 vs branch):
+- `scx-offset`: 929 tests, 286 route entries on main.
+- The three plane-join cells (`step_landing` `k = -1`, `ec3_matrix`
+  `past_an_edges_end_shell_offset_sweep`, PF3478's tilt test) have identical records and
+  warnings.
+- New records: the new test, and 18 shells of `pin_move_pm1_8c::a_stepped_boss_shells_to_its_step_at_every_wall`.
+  Each is an arrangement join of 1.4e-7 to 9.7e-6 (one of 8.3e-10) on a 0.8 mm^2 face, with
+  `told` 7.5e-14. These are the stepped boss's silent joins that the test's doc already
+  describes ("its joined top stands off some of its corners by the step"), now named.
+- Snaps and arrangement moves elsewhere are rounding: at most 6e-15, 10x under `told`.
+- `scx-difftest` `t_offset*`, `t_rig` and `pin_tests_*` (25 tests): 5 route entries, no join
+  on either side.
+- All pass: 0 built->refused, 0 clean->unclean. No body changes, only warnings and records.
+
+Pin: none. The winding route is scx's own (research 80, "OF3b as built"), so no pin function
+or test maps here.
+
+Cost (instructions:u, one pinned core, best of 3, the test less a load-only run; scx
+test profile, debug assertions on; main c243988402 vs branch):
+| case | main | branch | pin |
+|---|---|---|---|
+| `step_landing::a_step_left_under_the_zone_is_gone_with_a_warning` (plane join) | 76.513M | 76.602M (+0.12%) | refuses `k = -1` at 826.3M (PF3513 probe) |
+| `ec3_matrix::past_an_edges_end_shell_offset_sweep` | 226.046M | 226.139M (+0.04%) | not measured |
+| `pin_move_pm1_8c::a_stepped_boss_shells_to_its_step_at_every_wall` (18 shells now recorded) | 9371.4M | 9384.3M (+0.14%) | not measured (`bug:thin-step-shell-cavity-too-big`) |
+
+Tests:
+- `planar::tests::a_weld_moving_a_corner_past_told_is_named_and_recorded`: chamfer a third of
+  a zone wide after the offset. The chamfer is named and there is one record, with bound
+  >= a^2 x 10 and <= area x 4a. At a = 0 nothing is named.
+- `planar::tests::the_arrangement_reads_how_far_it_joined_points`.
+- `planar::tests::a_polygons_sweep_is_bounded_by_its_grown_area`.
+- Removed: none.
+
+Retries: none. Slow-downs: +0.04% to +0.14% on the cases above. The work added is one
+distance per weld corner, one per vertex join, and a pass over the polygons of each moved
+plane plus their crossing polygons, only where a move passes `told`. Sampled: none.
+Pin-shape: none. Solidcore bugs: none.
