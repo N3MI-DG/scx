@@ -864,11 +864,7 @@ impl March<'_, '_> {
                 let kv = n.knot_vector(pa);
                 let d = kv.domain();
                 let x = coord(&v.uv, k, axis);
-                let line = x > d.min()
-                    && x < d.max()
-                    && kv
-                        .breakpoints()
-                        .any(|(at, mult)| at == x && mult >= kv.degree());
+                let line = x > d.min() && x < d.max() && kv.multiplicity(x) >= kv.degree();
                 if !line || !self.jumps(k, axis, v.uv) {
                     continue;
                 }
@@ -1145,15 +1141,14 @@ impl March<'_, '_> {
             } else {
                 ParamAxis::V
             });
-            for (at, mult) in kv.breakpoints() {
-                if kv.degree().saturating_sub(mult) >= 3 {
-                    continue;
-                }
-                if at <= l {
-                    lo = lo.max(at);
-                } else if at >= h {
-                    hi = hi.min(at);
-                }
+            // The nearest lines each side, found by a search from `l` and `h` (row PF3762):
+            // the walk from the first knot cost most of a march over a dense net.
+            let cuts = |&(_, mult): &(f64, usize)| kv.degree().saturating_sub(mult) < 3;
+            if let Some((at, _)) = kv.breakpoints_down_from(l).find(cuts) {
+                lo = lo.max(at);
+            }
+            if let Some((at, _)) = kv.breakpoints_from(h).find(|b| b.0 > l && cuts(b)) {
+                hi = hi.min(at);
             }
         }
         (lo, hi)
@@ -1477,8 +1472,8 @@ impl March<'_, '_> {
                     continue;
                 }
                 let mid = 0.5 * (l + h);
-                for (at, mult) in kv.breakpoints() {
-                    if at <= l || at >= h || at <= lo || at >= hi {
+                for (at, mult) in kv.breakpoints_from(l).take_while(|&(at, _)| at < h) {
+                    if at <= l || at <= lo || at >= hi {
                         continue;
                     }
                     if kv.degree().saturating_sub(mult) >= 3 {
@@ -1519,11 +1514,8 @@ impl March<'_, '_> {
                         (d.y_min(), d.y_max())
                     };
                     let x = coord(&v.uv, k, axis);
-                    x > lo
-                        && x < hi
-                        && kv
-                            .breakpoints()
-                            .any(|(at, mult)| at == x && kv.degree().saturating_sub(mult) < 3)
+                    let mult = kv.multiplicity(x);
+                    x > lo && x < hi && mult > 0 && kv.degree().saturating_sub(mult) < 3
                 })
                 .map(move |(axis, _)| (k, axis))
         })
@@ -1979,9 +1971,7 @@ impl March<'_, '_> {
             let line = x > d.min()
                 && x < d.max()
                 && y != x
-                && kv
-                    .breakpoints()
-                    .any(|(at, mult)| at == x && mult >= kv.degree())
+                && kv.multiplicity(x) >= kv.degree()
                 && self.jumps(k, axis, v.uv);
             let side = if line {
                 on = true;

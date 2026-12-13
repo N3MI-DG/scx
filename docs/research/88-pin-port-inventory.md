@@ -105409,3 +105409,95 @@ and Defer run the unchanged Prove arm (survey above: no case moved).
 - tests: `pcurve::a_standing_off_use_under_sample_states_twice_what_it_saw` (Prove certified,
   Defer the same, Sample Deferred at twice the distance, and the zone/1024 floor). No pin test
   covers the pin's sampled trim distance on a boolean's imprint.
+
+## PF3762 as built (12-13, thread-march-1): the thread flank offset under every proofs mode
+
+**Case.** The M10 record of PF3146 (a rod with a modelled M10 thread, one flank moved by -0.05)
+and scx-offset `screw_flank` (a three-turn rectangle screw, top flank by -0.05).
+
+**Pin probe.** The pin is driven through its own engine at the pin commit: `document.certify_geometry`
+on or off, `solid.cylinder` (r 5, h 6), `solid.thread` M10 modelled on the side face, then
+`solid.offset_face` on the flank at -0.05. One call per process; op = run less a run that stops
+before the offset. The pin's body is 14 faces with volume 385.4314208232, as PF3146 recorded.
+
+**What cost what.**
+- Under Defer and Sample, `offset_faces` fitted the flank's net by the sampled rule
+  (`approximate_deferred`, PF2827): 4547 knots across against 1520 for the certified fit by
+  forms. Every later march (the replacement's and the gate's) walks the denser net, so the op
+  was 5.1x Prove's. The pin's local offset never samples a net: its sampled sheet
+  (`sheets::sampled_offset`) is reached only from `replace_implicit_offsets`, the shell's and
+  the thicken's sheets with "Certify geometry" off. Its offset_face costs the same with certify
+  on or off.
+- Under every mode, about 5-10% of the op was `knots::run_length`. The march's knot-line
+  questions (`cell`, `straddle`, `lines_on`, `end_piece`, the crease line, `knot_lines`) walked
+  every breakpoint from the first knot, at each span.
+- About 60% of the Prove op is the offset's gate (`scx_check` `cross::pair`) tracing the flank
+  against the root once more with the certified march. The replacement's own trace is about 10%.
+
+**Fix.**
+- `scx-offset` `join::replaced_on_nets` (ruling, coordinator, for review): faces offset with the
+  rest kept (`Offsetting::Faces`) fit their nets (and a revolution's meridian) certified under
+  every proofs mode, as the pin's offset_face does. A body offset whole (`Offsetting::Body`: shell,
+  thin wall, thicken's routes) keeps PF2827's sampled fit under Defer and Sample.
+- `scx-nurbs` `KnotVector::breakpoints_from` / `breakpoints_down_from`: the breakpoints from a
+  value up or down, found by binary search, the same values and multiplicities as
+  `breakpoints`. The march's knot-line questions use them, or `multiplicity` where they asked
+  for one value. Same answers, no walk.
+- `scx-local` `replace.rs` `trace_with`: the replacement's section trace goes through the
+  `MarchCert` fork (`intersect_crossing_under`, Owed 194, PF3302), as the Boolean's face-face
+  trace does. Under Sample its march takes the pin's sampled span test (the pin's
+  `SurfaceIntersector::trace_curve` with certify off). Each edge it builds carries
+  `Basis::Decided { owed: MarchCert }` on its accuracy record; a decided trace with no branch is
+  settled on the body. Prove and Defer run the certified march, bit for bit as before.
+
+**Cost** (instructions:u, cpu_core, release, one pinned P-core, one host; op = run less load,
+M10 load 0.222e9, screw load 0.231e9):
+
+| case | mode | before | after | pin (certify on / off) |
+|---|---|---|---|---|
+| M10 | Prove | 124.52e9 | 110.65e9 (0.89x) | 98.16e9 / 98.13e9 |
+| M10 | Defer | 641.18e9 | 106.66e9 (0.17x) | 98.13e9 (off) |
+| M10 | Sample | 641.10e9 | 100.04e9 (0.16x) | 98.13e9 (off) |
+| screw | Prove | 61.44e9 | 60.06e9 | - |
+| screw | Defer | 144.53e9 | 58.07e9 | - |
+| screw | Sample | 144.53e9 | 56.63e9 | - |
+
+The breakpoint search alone (Prove, the same tree less it): M10 124.47e9 -> 110.65e9 (-11%),
+screw -2%. scx is now 1.13x the pin under Prove and 1.02x under Sample.
+
+**Results.** M10 under all three modes: 6 faces, 12 edges, no warnings, volume
+385.4314802187 (Defer and Sample were 385.4314810794 on the sampled net; they are now Prove's).
+
+**Census.** scx-offset, scx-local and scx-threads tests, run with every default `Settings`
+under Defer and then under Sample, on the base and on this branch: the same pass/fail on every
+test but three. The new `a_local_offset_fits_its_net_certified_under_every_proofs_mode` and
+`the_flanks_sections_are_decided_under_sample_only` are new. Under Sample only,
+`offset_swept_bar::a_tapered_swept_bar_shells_on_its_walls_nets` no longer finds an edge owing
+`FitNetRead`. The shell still builds within the bound. The walls' edges now lie on sections the
+replacement's sampled march decided, and `Basis::join` ranks a decision above a debt, so the
+face's `FitNetRead` (settled on an edge later, `record_owed`) is outranked on every edge. The
+body is still listed by `op::decided`. Under Prove the test is unchanged and passes. Nothing
+built -> refused and nothing clean -> unclean (no check failure appears in either run). The
+offset_faces cases whose Defer/Sample result changes are those with a net face: their nets are
+now Prove's, so their bodies are Prove's (M10, screw, the bump wall above).
+
+**Tests.**
+- scx-nurbs `knots`: `breakpoints_from_a_value_are_the_walked_ones` (every value, on knots,
+  between them and off both ends, both directions, against the walk).
+- scx-offset `screw_flank`: `the_flanks_sections_are_decided_under_sample_only` (Prove, Defer,
+  Sample at -0.05: the volume within the existing bound, the counts unchanged; Sample's edges
+  carry `MarchCert` and the Full check is Solid and clean; Prove and Defer carry none).
+- scx-offset `pin_move_pm1_8c_d`: `a_local_offset_fits_its_net_certified_under_every_proofs_mode`
+  (new: the bump wall by `offset_faces` under Defer and Sample is Prove's body, nothing deferred).
+  `a_deferred_offset_net_is_listed_by_op_deferred` and
+  `a_deferred_offset_net_is_listed_unchecked_by_a_defer_check` (PF2852, PF3341) now shell the
+  bump plate (a body offset whole, where the sampled fit still applies) instead of calling
+  `offset_faces`: the same assertions on the route that still defers. No test removed.
+
+retries: none. slow-downs: none added; the Prove op stays 1.13x the pin (the gate's second
+certified trace of the flank against the root; not cut here, as no proof covers reusing the
+replacement's section in the gate). sampled: `scx-local` `replace::trace_with`, fork
+`MarchCert` (Owed 194): Prove arm the certified march, Sample arm the pin's sampled span test,
+pin method `SurfaceIntersector::trace_curve`. The face offset's sampled net fit
+(PF2827, `OffsetFit`) is no longer taken by `offset_faces`. pin-shape: none. solidcore bugs:
+none.
