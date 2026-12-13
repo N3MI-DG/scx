@@ -109513,6 +109513,20 @@ Check lines: sampled: none. retries: none. slow-downs: see the cost table in the
 (one outline read per across-face candidate on the narrower-hole path; the height filter's
 skip is gone, so lumps above the plane now get their surface compare). pin-shape: none (no
 pin hole). solidcore bugs: none.
+## PF3868 as built (12-06, blend-net-1): WR-547 refines its corner patch one knot at a time
+
+SolidCraft's PF3866 design (a disc r 29.786 h 10 less a 54.8 x 45.6 pocket 4 deep, the pocket floor's eight edges rounded 0.5 in one call) has eight 3x2 Mixed corners where a wall's concave round runs into the disc rim's convex one. Each corner face was a rational 10 x 5 NURBS with a 641 x 321 net (1.34 million points over the eight; the body's record 42.9 MB binary, 100.5 MB text). Cause: `mixed::tangent_sides::tangent_to_sides` (the pin's WR-547, `make_coons_patch_tangent_to_sides`, row PF1119) refined the exact patch to 64 spans by splitting its homogeneous Bezier pieces (`algebra::srf_refine`) and wrote the pieces out with every break at full multiplicity: 64 x 10 + 1 by 64 x 5 + 1. The pin refines with `refine_to_spans`, inserting each new knot once.
+
+Fix: `tangent_to_sides` now refines the bare patch as the pin does: `new_knots` is the pin's `refinement_new_knots` (each span longer than 1/spans cut into equal pieces, the pin's `1e-9`), `refined` inserts each once (`NurbsSurface::insert_knot`, exact to rounding). The bare patch (four pieces each way, 41 x 21) at 64 spans is 101 x 81. `algebra::srf_refine` had no other caller and is removed. Nothing else changes: the same refinement levels, projection and no-worse rule; the copy chosen is still Sampled `Owed::MixedCorner`.
+
+Results on the design (scx test profile with debug-assertions off; pin ba1011fe0d release probe on the same inputs): faces 27, Full clean on main and branch; volume main 18492.342424297, branch 18492.342423977, pin 18492.343250507. Nets: main 6 x 641 x 321 + 2 x 321 x 161 (the 64-span copy refused by the no-worse rule on two corners), branch 8 x 101 x 81 (65448 points), pin 8 bicubic 93 x 93 (69192 points). Record: main 42 894 631 bytes (`scx_record::encode`; text 100 523 622), branch 2 133 031 (text 4 920 677), pin native file 2 352 560 (JSON 4 174 043). Largest seam angle between a corner face and its neighbours (127 stations per edge, normals of the two uses' pcurves): main 0.19-1.21 deg (1.21 on the two corners that kept 32 spans), branch 0.56-1.03 deg, pin 1.14-2.15 deg; the WR-547 target 0.5 deg is met by none on every corner. With single knots the side row has fewer points along the side, so the corners that met 0.19-0.35 deg on main read 0.56-1.03; the worst corner improves (1.21 -> 1.03) and every corner is within the pin's.
+
+Costs (instructions:u, op = blend run less the pocket-only run, best of 3, one pinned core): main 3.541G, branch 1.592G, pin 35.036G. Display mesh at chord 0.085 (`display_plan`, best of 3, wall time): Defer main 320 ms (2 lenient faces) -> branch 38 ms (0), Sample 305 -> 30 ms (0), Prove 984 -> 480 ms (both leave the 8 corners unmeshed: PF3866, scx-tess, tess-corner-1); pin `plan` + `evaluate` 38 ms, 6370 triangles, none refused.
+
+Census (`fillets*_progress` and `t_blend_replay::blend_replay_progress` in Prove, bless and diff; Defer; Sample against main run the same way; t_rig `fillets/` cases, 376, lines against `rig_count.txt`): Prove diff only the two stale PF3863 lines (`pt-c74a6bf134757d2c#0`, `pt-df526fda97704212#0`, failed -> built MISSED owed=MitreNet, as main builds them run alone); Defer passes; Sample fails the same 77 lines on main and branch (mode-wide `BandCutSections`); rig 934 lines identical. Built->refused 0, clean->unclean 0.
+
+Tests: `tangent_sides::tests::new_knots_cut_each_long_span_into_equal_pieces`, `tangent_sides::tests::refined_inserts_each_knot_once_and_keeps_the_surface`, `pocket_floor_corner_nets::pocket_floor_corners_are_refined_one_knot_at_a_time` (the design's cause: eight corners, nets at most four pieces plus 63 knots each way, Full clean, the pin's volume within 1e-7). The pin has no tests of `refine_to_spans`. Removed tests: none. Re-pinned: the 3x2 corner tests read larger seam angles, inside the seam check 0.5 degrees (corner.rs 0.1118 -> 0.2948, volume constant 1.34805e-2 -> 1.34680e-2; pm1_8c stair 0.1/0.07/0.12 -> 0.245/0.163/0.295).
+Retries: none. Slow-downs: none (the op is 2.2x faster; the refinement no longer builds 641 x 321 nets). Sampled: no new site; `Owed::MixedCorner` at `tangent_to_sides` as before (pending). Pin-shape: none. Solidcore bugs: none.
 
 ## PF3765 as built (12-13, check-scope-1): a per-feature check owes the untouched face pairs under Defer/Sample
 
@@ -109952,3 +109966,57 @@ warning and a record; above that it is built to its closed form; no refusal eith
   pairs' pieces' edges and vertices (a few per pair; `// perf:` at each); `witness::on_film` only on an empty result
   recording an opened film (`// perf:`). sampled: none. solidcore bugs: none new (the pin errs `Status(1001)` on the
   tip union). pin-shape: none.
+## PF3374, PF3372 as built (12-06, sweep-warn-1): every removal a sweep makes is said once in its result
+
+bend-band-2 left open (its Open (4)) that the joins of a sweep's parts dropped or misplaced the per-vertex
+`FeatureRemoved` warnings while the body's `Removed` records carried through them. PF3539 and PF3659 since carried
+most of them; what was left, in `scx-make` `sweep/`:
+
+- **ends** (`ends::carried`, the union of a path's two halves when it comes back onto its plane): a vertex
+  warning kept its operand's id unmapped. The tail is the union's tool (operand 1), so its id named another
+  vertex of the union: two half turns (radius 3 about `(3,0,0)`, then `1 + e` about `(5 - e,0,0)`), the 6 x 6
+  square `e` past the second axis, warned the start cap's corner `(1,-3,0)` on main. Now through
+  `cornered::vertex_taken` (operand 0 and 1 alike), else the united body's vertex within the zone of it (at
+  `e` = -1e-7 the tail's turned vertex lands on the head's end vertex and the union does not record the merge),
+  faces through `kept`/`taken`; the union's own warnings
+  (`report.warnings`, what it left out itself, already on its body) are added, as `cornered::unite` does.
+- **cornered**: the mitre cuts' own warnings (the `boolean_all` subtract's, each chain trim's, carried through the
+  later trims) and the stitch's (`sewn`) were dropped while their records stayed on the body; now added.
+- **one warning per record, never lost** (`cornered::warned`, used by ends, the cuts, `sewn` and `unite`): a
+  warning goes on the first entity its own maps to (a split face gave one warning per piece before); one whose
+  entity a join buries (or a region's: Booleans track no regions) goes on the new body's first solid region
+  (`cornered::solid_of`), as `scx_frames::member` does (PF3831), instead of being dropped.
+- **bent**: a lone bend's fin record was warned on every cap face (two per record); now once, on the first cap.
+- **sweep_path_reaching / scx-paths**: the re-wrap in bend-band-2's note is `scx_paths::path_sweep`'s exact
+  route, which carries `made.faces.warnings` since PF3350; a chain (open profile) never turns a vertex in place
+  (a V's tip within the zone of a half turn's axis refuses `TightArc`), so it has nothing to drop. Its region
+  test now asserts one warning per record.
+
+Every path asserts it: `assert_warned_per_record` (scx-make `tests/sweep.rs`): the `FeatureRemoved` warnings
+and the body's records agree in number and kind, each on a live face, vertex or solid region. It is now part of
+`assert_recorded` (every fin, crevice, tip, capped-bend and between-stretches test) and
+`assert_removed_as_warned` (the horn snaps, the half turn then a sharp corner through `cornered`). New:
+`a_path_back_onto_its_plane_warns_what_its_halves_removed` (ends, `e` -1e-7 .. -9e-6 past: Full clean, two
+records, two warnings, each on a vertex on the second axis, volume within the records' bound; main fails it).
+
+**PF3372**: the half and three-quarter bends short of a lone bend's axis by the zone (bend-band-2's "exact,
+Full clean, 1 undecided" at `e` -1e-5 .. -1.4e-5) are Full clean with nothing undecided on main c84c64fc
+already (a later fix; this branch changes nothing there). Pinned by
+`a_square_short_of_a_lone_half_or_three_quarter_bends_axis_by_the_zone_is_decided` (`e` -1e-5 .. -2e-5, both
+turns: exact volume, no record, no warning, Full clean, nothing undecided). The pin refuses half at -1e-5 and
+three-quarter at -1e-5 and -1.4e-5 (SMLib "result is not a closed solid") and builds half at -1.2e-5, -1.4e-5
+(exact).
+
+**Found, not fixed (row asked of the coordinator):** the same two half turns with the square *short* of the
+second axis by `e` under the zone refuse `TightArc { reach: e / cos(pi/2) }` (8.2e10 at 5e-6: the walls' half-turn
+vertex reach `e / |cos(theta/2)|`), main and branch alike; the pin builds them (904.77925 at 5e-6, truth
+904.77925). A lone half turn short of its axis from the plain frame builds (collapsed); the tail half, placed in
+the joint's frame, does not.
+
+- Tests: added 2 (above), strengthened `assert_recorded`, `assert_removed_as_warned`,
+  `the_exact_sweep_s_removal_reaches_the_caller`. No pin test (the pin has no warnings). No test removed.
+- Cost (op alone: the sweep less a run loading only; best of 3, `instructions:u`, one core; scx test profile,
+  main c84c64fc vs branch; the pin release): ends at `e` -5e-6 37.64M vs 37.65M (pin 891.1M), -1e-6 37.90M vs
+  37.90M; half at -1.2e-5 2.03M vs 2.03M (pin 210.2M); three-quarter at -1.4e-5 2.07M vs 2.07M (pin refuses).
+- retries: none. slow-downs: none (a mapping per warning; see costs). sampled: none. pin-shape: none.
+  solidcore bugs: none.

@@ -1270,9 +1270,8 @@ pub(super) fn plain(
         .enumerate()
         .map(|(piece, w)| w.ok_or_else(|| lost(piece)))
         .collect::<Result<Vec<_>, MakeError>>()?;
-    // what a lone bend's fin left out (`Fin`): recorded on the body, warned on its caps
-    // (both caps' planes hold the axis the fin stood on); after what the sub-sweeps warned,
-    // carried through the unions (PF3539)
+    // what a lone bend's fin left out (`Fin`): recorded on the body, warned on a cap; after
+    // what the sub-sweeps warned, carried through the unions (PF3539)
     let mut warnings = whole.warnings;
     let body = if removed.is_empty() {
         whole.body
@@ -1284,9 +1283,18 @@ pub(super) fn plain(
         let (body, _) = draft
             .finish(cx.doc)
             .map_err(|e| MakeError::Defect(Defect::Finish(e.cause)))?;
-        warnings.extend(removed.iter().flat_map(|r| {
-            whole.start.iter().chain(&whole.end).map(|&f| Warning {
-                entity: scx_brep::Entity::Face(f),
+        // one warning per record (PF3374), on the first cap (both caps' planes hold the axis
+        // the fin stood on), else on the body's solid
+        let on = whole
+            .start
+            .iter()
+            .chain(&whole.end)
+            .next()
+            .map(|&f| scx_brep::Entity::Face(f))
+            .or_else(|| super::cornered::solid_of(&body));
+        warnings.extend(on.into_iter().flat_map(|entity| {
+            removed.iter().map(move |r| Warning {
+                entity,
                 kind: WarningKind::FeatureRemoved { how: r.how },
             })
         }));
