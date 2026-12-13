@@ -10,7 +10,9 @@
 //! bound covering the wall's closed-form volume, never built thin or returned empty unnamed.
 //! The cone's wall is gone the same way (PF3318: the guard bounds the film between two cones
 //! as between two cylinders), coaxial or not, to its apex or a frustum; a cone wall whose
-//! thickness square to its generators is just above the resolution is built.
+//! thickness square to its generators is just above the resolution is built. That thickness,
+//! not the wall across, is the surfaces' distance (PF3843): a wall past the resolution across
+//! but under it square to the generators is gone; one past it square to them is built.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::disallowed_methods)]
 
@@ -245,5 +247,52 @@ fn cone_walls_just_above_the_resolution_square_to_their_generators_are_built() {
             1e-9,
             &format!("w {w:e} top {top} volume"),
         );
+    }
+}
+
+#[test]
+fn cone_walls_past_the_resolution_across_but_not_square_to_their_generators_are_gone() {
+    let doc = doc();
+    // PF3843: the wall `w` across stands `w cos a` square to the generators, the surfaces'
+    // distance; under the resolution there it is gone (named, one record), though its base
+    // corner stands `w` outside the inner cone. To the apex (`cos a` 0.894, the bar 1.118e-5)
+    // and a frustum (`cos a` 0.958, 1.044e-5). Main refused each `ThinWall`.
+    for (w, top) in [
+        (1.01e-5, 0.0),
+        (1.05e-5, 0.0),
+        (1.11e-5, 0.0),
+        (1.02e-5, 2.0),
+        (1.04e-5, 2.0),
+    ] {
+        let what = format!("w {w:e} top {top}");
+        let inner_top = if top == 0.0 { 0.0 } else { top - w };
+        let outer = cone_on(&world(), [5.0, top], doc);
+        let inner = cone_on(&world(), [5.0 - w, inner_top], doc);
+        let got = run_done(&outer, &inner, BooleanOp::Subtract, doc)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        crate::x::gone(&got, frustum(5.0, top) - frustum(5.0 - w, inner_top), &what);
+        assert_eq!(got.body.removed().len(), 1, "{what}: one record");
+    }
+}
+
+#[test]
+fn apex_cone_walls_just_past_the_resolution_square_to_their_generators_are_built() {
+    let doc = doc();
+    // PF3843: 1.13e-5 and 1.15e-5 across stand 1.011e-5 and 1.029e-5 square to the
+    // generators at the base, thinning to the apex both cones share: every inside point of
+    // the inner wall is within the coincidence of the outer cone, and its exact height off
+    // it places the wall (main refused `ThinWall`). Built to the closed form.
+    for w in [1.13e-5, 1.15e-5] {
+        let got = run(
+            &cone_r(5.0, doc),
+            &cone_r(5.0 - w, doc),
+            BooleanOp::Subtract,
+            doc,
+        )
+        .unwrap_or_else(|e| panic!("w {w:e}: {e:?}"));
+        let (v, a) = measure(&got);
+        let (tv, ta) = hollowed(5.0 - w);
+        close(v, tv, 1e-9, &format!("w {w:e} volume"));
+        close(a, ta, 1e-9, &format!("w {w:e} area"));
     }
 }

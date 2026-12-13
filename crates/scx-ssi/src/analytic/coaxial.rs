@@ -235,7 +235,12 @@ fn lines(
     }
     // Each line's rho at a height (no line here is level: its u has a height).
     let rho = |p: Point2, u: Vec2, h: f64| p.x + u.x * (h - p.y) / u.y;
-    let gap = |h: f64| (rho(p1, u1, h) - rho(p2, u2, h)).abs();
+    // The lines' distance at a height, square to them: a point of one line is its rho gap
+    // times the other's `|u.y|` (the cosine of its half angle) from that line, so the larger
+    // cosine bounds both ways (PF3843: two cones' walls `w` apart at a height stand `w cos a`
+    // apart, which is what the surfaces' distance is; a cylinder's `u.y` is 1, unchanged).
+    let square = u1.y.abs().max(u2.y.abs());
+    let gap = |h: f64| (rho(p1, u1, h) - rho(p2, u2, h)).abs() * square;
     // One line over both extents' heights, end to end (the gap is linear in the height, so
     // its ends bound it): one cylinder or one cone, the same apex and half angle within the
     // tolerance over each extent, decided before any crossing is looked for. The crossing of
