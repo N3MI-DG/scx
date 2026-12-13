@@ -18,10 +18,11 @@
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{PlainCx, Scratch};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -86,6 +87,11 @@ fn edge_at(b: &Brep, p: Point3) -> EdgeId {
 /// The bridged block's top front edge blended: a round of radius `r`, or a chamfer set back
 /// `r` (`chord`).
 fn blended(r: f64, chord: bool) -> Result<(Brep, Brep), InsertError> {
+    blended_under(r, chord, Proofs::Prove)
+}
+
+/// [`blended`] under `proofs`.
+fn blended_under(r: f64, chord: bool, proofs: Proofs) -> Result<(Brep, Brep), InsertError> {
     let b = bridged_block();
     let e = edge_at(&b, Point3::new(2.0, 0.0, 10.0));
     let (size, section) = if chord {
@@ -99,7 +105,10 @@ fn blended(r: f64, chord: bool) -> Result<(Brep, Brep), InsertError> {
         section,
     };
     let doc = Document::default();
-    let out = blend(&b, &[ask], &mut PlainCx::new().cx(&doc))?.done.body;
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(&b, &[ask], &mut cx)?.done.body;
     Ok((b, out))
 }
 
@@ -171,4 +180,81 @@ fn a_small_chamfer_over_the_bridge_builds() {
     let (b, out) = blended(0.5, true).unwrap();
     let removed = vol(&b) - vol(&out);
     assert!((removed - 0.125 * 20.0).abs() <= 1e-7, "{removed}");
+}
+
+/// Row `PF3746`: the band check's sections are read at the decision site
+/// `BandSectionSolve`, under `Proofs::Sample` by the pin's section solve (the result marked
+/// decided there), under Prove and Defer by the trace's stations (unmarked). Every
+/// mode refuses the round through the bridge naming the same fit to the closed form's
+/// margin, and builds the small round over it.
+#[test]
+fn the_band_sections_are_sampled_decisions_under_sample_only() {
+    let closed = 5.0 + 2.0 * 2.0_f64.sqrt();
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        match blended_under(9.0, false, proofs) {
+            Err(InsertError::TooLarge { fits, .. }) => assert!(
+                fits < closed && fits > closed - 0.011,
+                "{proofs:?}: {fits} vs closed form {closed}"
+            ),
+            other => panic!("{proofs:?}: {:?}", other.map(|(_, b)| vol(&b))),
+        }
+        let (b, out) = blended_under(0.5, false, proofs).unwrap();
+        let removed = vol(&b) - vol(&out);
+        let want = (1.0 - 0.25 * core::f64::consts::PI) * 0.25 * 20.0;
+        assert!(
+            (removed - want).abs() <= 1e-7,
+            "{proofs:?}: {removed} vs {want}"
+        );
+        let marked = scx_brep::op::decided(&out)
+            .iter()
+            .any(|&(_, o)| o == Owed::BandSectionSolve);
+        assert_eq!(marked, proofs == Proofs::Sample, "{proofs:?}");
+    }
+}
+
+/// Row `PF3746` (slice 2): a cylinder of radius 5 whose top rim is rounded 5, the ball as wide
+/// as the top (the corpus's `5236-fillet-cylinder-end-with-its-own-radius`). The trace finds no
+/// ball of the band at the rim's middle, nor at any of its stations: the ball stands still on
+/// the top's centre. The Prove arm skips every station and owes nothing; the sampled arm,
+/// which builds the edge's blend from the middle or else the station nearest it that has a
+/// ball, must judge what the Prove arm judges and owe the same: in every mode the round
+/// builds the same body and no section is owed (`BandCutSections`); only Sample carries the
+/// `BandSectionSolve` mark. Before, Sample owed `BandCutSections` here.
+#[test]
+fn an_edge_with_no_ball_at_its_middle_is_judged_alike_in_every_mode() {
+    let doc = Document::default();
+    let b = made::cylinder(&upright([0.0; 3]), mm(5.0), mm(20.0), &doc)
+        .unwrap()
+        .body;
+    let e = edge_at(&b, Point3::new(5.0, 0.0, 20.0));
+    let mut volumes = Vec::new();
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let ask = BlendAsk {
+            edges: vec![e],
+            size: Size::Radius(mm(5.0)),
+            section: Section::Circle,
+        };
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let out = blend(&b, &[ask], &mut cx).unwrap().done.body;
+        let owes = scx_brep::op::sampled_warnings(&out).iter().any(|w| {
+            w.kind
+                == scx_brep::op::WarningKind::Sampled {
+                    owed: Owed::BandCutSections,
+                }
+        });
+        assert!(!owes, "{proofs:?}: a section owed");
+        let marked = scx_brep::op::decided(&out)
+            .iter()
+            .any(|&(_, o)| o == Owed::BandSectionSolve);
+        assert_eq!(marked, proofs == Proofs::Sample, "{proofs:?}");
+        volumes.push(vol(&out));
+    }
+    assert!(
+        volumes
+            .iter()
+            .all(|v| (v - volumes[0]).abs() <= 1e-9 * volumes[0]),
+        "{volumes:?}"
+    );
 }

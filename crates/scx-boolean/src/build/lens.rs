@@ -708,10 +708,13 @@ fn turned_gaps(
             continue;
         }
         let after = Accuracy::new(Length::from_mm(far))?;
-        draft.edge_mut(e)?.accuracy = Some(Arc::new(Recorded {
-            acc: after,
-            basis: Basis::Measured,
-        }));
+        scx_brep::op::rewrite(
+            &mut draft.edge_mut(e)?.accuracy,
+            Some(Arc::new(Recorded {
+                acc: after,
+                basis: Basis::Measured,
+            })),
+        );
         raised.push(Raise {
             entity: Entity::Edge(e),
             before: had.unwrap_or(Accuracy::ZERO),
@@ -923,10 +926,13 @@ fn collapse(
         .map_or(zone, |r| r.acc.length().mm().max(zone));
     if c.far > reach {
         let widened = Accuracy::new(Length::from_mm(c.far)).ok_or_else(defect)?;
-        m.draft.edge_mut(c.kept).ok_or_else(defect)?.accuracy = Some(Arc::new(Recorded {
-            acc: widened,
-            basis: Basis::Measured,
-        }));
+        scx_brep::op::rewrite(
+            &mut m.draft.edge_mut(c.kept).ok_or_else(defect)?.accuracy,
+            Some(Arc::new(Recorded {
+                acc: widened,
+                basis: Basis::Measured,
+            })),
+        );
     }
     let written = m
         .draft
@@ -997,10 +1003,13 @@ fn collapse(
     let before = before.as_ref().map(|r| r.acc);
     if far > before.map_or(zone, |a| a.length().mm().max(zone)) {
         let after = Accuracy::new(Length::from_mm(far)).ok_or_else(defect)?;
-        g.accuracy = Some(Arc::new(Recorded {
-            acc: after,
-            basis: Basis::Measured,
-        }));
+        scx_brep::op::rewrite(
+            &mut g.accuracy,
+            Some(Arc::new(Recorded {
+                acc: after,
+                basis: Basis::Measured,
+            })),
+        );
         raised.push(Raise {
             entity: Entity::Edge(c.kept),
             before: before.unwrap_or(Accuracy::ZERO),

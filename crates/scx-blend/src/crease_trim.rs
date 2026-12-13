@@ -270,7 +270,7 @@ pub(crate) fn crease_trim(
                 .accuracy
                 .as_deref()
                 .is_some_and(|r| r.acc.length().mm() > acc.length().mm());
-            g.accuracy = Some(if keep {
+            let new_record = Some(if keep {
                 let r = g.accuracy.as_deref().copied().unwrap_or(*record);
                 Arc::new(Recorded {
                     acc: r.acc,
@@ -279,6 +279,7 @@ pub(crate) fn crease_trim(
             } else {
                 Arc::clone(&record)
             });
+            scx_brep::op::rewrite(&mut g.accuracy, new_record);
         }
     }
     let Ok((out, _)) = draft.finish(cx.doc) else {

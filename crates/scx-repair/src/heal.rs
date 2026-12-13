@@ -1172,7 +1172,10 @@ impl<'a> State<'a> {
             d.vertex_mut(v).ok_or_else(defect)?.point = p;
         }
         for (&v, acc) in &self.widened {
-            d.vertex_mut(v).ok_or_else(defect)?.accuracy = Some(Arc::clone(acc));
+            scx_brep::op::rewrite(
+                &mut d.vertex_mut(v).ok_or_else(defect)?.accuracy,
+                Some(Arc::clone(acc)),
+            );
         }
         let removed: BTreeSet<FaceId> = self
             .collapsed

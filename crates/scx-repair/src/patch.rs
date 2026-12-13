@@ -1917,7 +1917,10 @@ fn place_matched(
             before,
             after: rec.acc,
         });
-        t.edge_mut(r.edge).ok_or_else(defect)?.accuracy = Some(rec);
+        scx_brep::op::rewrite(
+            &mut t.edge_mut(r.edge).ok_or_else(defect)?.accuracy,
+            Some(rec),
+        );
     }
     let seq = vec![runs.iter().map(|r| (r.edge, r.sense)).collect::<Vec<_>>()];
     let (loops, _) = t
@@ -2086,7 +2089,10 @@ fn place_on(
             before,
             after: rec.acc,
         });
-        t.edge_mut(p.edge).ok_or_else(defect)?.accuracy = Some(rec);
+        scx_brep::op::rewrite(
+            &mut t.edge_mut(p.edge).ok_or_else(defect)?.accuracy,
+            Some(rec),
+        );
     }
     Ok(Placed {
         fill: Fill::Support,

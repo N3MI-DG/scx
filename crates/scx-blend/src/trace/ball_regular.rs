@@ -224,7 +224,7 @@ fn judge(blend: &Blend, s: &FeetNear, rolls: bool, tol: f64) -> Judged {
 /// # Errors
 ///
 /// The budget's and the stop's.
-fn section_at(
+pub(crate) fn section_at(
     blend: &Blend,
     t: f64,
     near: [Point2; 2],

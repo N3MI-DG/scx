@@ -48,9 +48,11 @@ use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Aim, Closed, GapError, Short, Surface, curve_surface_gap};
@@ -478,6 +480,95 @@ fn crevice_roof(
     out
 }
 
+/// Where a recorded removal lies, for a shortened edge's piece to be held by it (PF3794): a
+/// ball (a point and a radius), or the pieces the record names, each by its box.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Place {
+    /// Every place within the radius of the point.
+    Ball(Point3, f64),
+    /// Every place in the boxes of these pieces (read in [`shortened_piece_boxes`]).
+    Pieces(Vec<FaceId>),
+}
+
+impl Place {
+    /// Whether the place stands within `reach` of `at`; a piece with no box read is never.
+    pub(crate) fn within(
+        &self,
+        at: Point3,
+        reach: f64,
+        boxes: &BTreeMap<FaceId, Extent3d>,
+    ) -> bool {
+        match self {
+            Self::Ball(p, r) => p.distance(at) <= r + reach,
+            Self::Pieces(pieces) => Extent3d::from_point(at).is_some_and(|at| {
+                pieces
+                    .iter()
+                    .filter_map(|p| boxes.get(p))
+                    .any(|b| b.min_distance(&at) <= reach)
+            }),
+        }
+    }
+}
+
+/// Whether a record above already holds the piece `short` removed (PF3679, PF3794): a
+/// touch's sliver along the same edge, or a removal recorded on a pair of one of the edge's
+/// `faces` and a face the crossings lie on, either standing within the piece's reach of
+/// [`crate::points::Shortened::at`]. A record on the same pair elsewhere is another removal,
+/// whose bound does not cover this piece: the piece is recorded too (a second record of one
+/// removal only widens the bound, the safe side).
+pub(crate) fn shortened_held(
+    short: &crate::points::Shortened,
+    faces: &[FaceId],
+    touched: &[((Side, EdgeId), Place)],
+    recorded: &[([FaceId; 2], Place)],
+    boxes: &BTreeMap<FaceId, Extent3d>,
+) -> bool {
+    let ours = usize::from(short.side == Side::B);
+    let near = |place: &Place| place.within(short.at, short.reach, boxes);
+    touched
+        .iter()
+        .any(|(key, place)| *key == (short.side, short.edge) && near(place))
+        || recorded.iter().any(|(pair, place)| {
+            pair.get(ours).is_some_and(|f| faces.contains(f))
+                && pair
+                    .get(1 - ours)
+                    .is_some_and(|f| short.crossed.contains(f))
+                && near(place)
+        })
+}
+
+/// The box of each piece of a face a shortened edge's record may be held on (PF3794): the
+/// edge's faces and the faces its crossings lie on, on their own sides, read before the
+/// selection removes any. Empty where nothing was shortened.
+// perf: one surface box over each such piece's uv box, only where stage 3 shortened an edge
+// (with the reach and kind reads of PF3793, +0.13e6 instructions, +3.4%, on PF3679's repro).
+fn shortened_piece_boxes(
+    ops: Operands<'_>,
+    ff: &FaceFace,
+    m: &Imprint,
+) -> BTreeMap<FaceId, Extent3d> {
+    let mut faces: BTreeSet<(Side, FaceId)> = BTreeSet::new();
+    for short in &ff.shortened {
+        if let Some(e) = ops.of(short.side).edge(short.edge) {
+            faces.extend(e.fins().map(|f| (short.side, f.face)));
+        }
+        faces.extend(short.crossed.iter().map(|&f| (short.side.other(), f)));
+    }
+    let mut out = BTreeMap::new();
+    for key in faces {
+        for &p in m.pieces.get(&key).into_iter().flatten() {
+            let b = m
+                .draft
+                .face(p)
+                .and_then(|f| f.surface().box_over(f.uv_box()?));
+            if let Some(b) = b {
+                out.insert(p, b);
+            }
+        }
+    }
+    out
+}
+
 /// [`build`], a defect as it is.
 #[allow(clippy::too_many_arguments)]
 fn selected(
@@ -603,16 +694,28 @@ fn selected(
         .filter(|t| t.removes)
         .map(|t| (t.side, t.edge, t.at, None));
     let shortened = ff.shortened.iter().map(|t| (t.side, t.edge, t.at, Some(t)));
-    // The edges a touch above records the sliver along, and the face pairs whose removal is
-    // recorded below (each side's operand face): what a shortened edge's piece may already
-    // be recorded by.
-    let touched: BTreeSet<(Side, EdgeId)> = ff
+    // The edges a touch above records the sliver along, each with the sliver's place (the
+    // edge from the crossing to the vertex), and the face pairs whose removal is recorded
+    // below (each side's operand face) with its place: what a shortened edge's piece may
+    // already be recorded by (PF3794: only where that place is within the piece's reach).
+    let touched: Vec<((Side, EdgeId), Place)> = ff
         .vertex_touches
         .iter()
         .filter(|t| t.removes)
-        .map(|t| (t.side, t.edge))
+        .map(|t| {
+            let v = ops
+                .of(t.side)
+                .vertex(t.vertex)
+                .map_or(t.at, scx_brep::Vertex::point);
+            let mid = t.at + (v - t.at) * 0.5;
+            ((t.side, t.edge), Place::Ball(mid, 0.5 * t.at.distance(v)))
+        })
         .collect();
-    let mut recorded: BTreeSet<[FaceId; 2]> = BTreeSet::new();
+    let mut recorded: Vec<([FaceId; 2], Place)> = Vec::new();
+    // Each piece's box, read before the selection removes any, where a shortened edge's
+    // record may be held by a record naming it (PF3794): the pieces of the edge's faces and
+    // of the faces its crossings lie on.
+    let piece_boxes = shortened_piece_boxes(ops, ff, &m);
     // Each face's bound, read once however many records lie on it.
     let mut face_area: BTreeMap<(Side, FaceId), f64> = BTreeMap::new();
     let mut area_of = |side: Side, of: FaceId, face: &scx_brep::Face| {
@@ -695,7 +798,7 @@ fn selected(
                 holding
             });
         }
-        recorded.insert(dip.faces);
+        recorded.push((dip.faces, Place::Ball(dip.at, dip.gap)));
         corner_slivers.push((std::f64::consts::PI * dip.gap * dip.gap, named));
     }
     let order = cls.owner.iter().filter(|(f, _)| !lone(f));
@@ -875,6 +978,7 @@ fn selected(
         if on.is_empty() || on.iter().any(|p| kept.contains_key(p)) {
             continue;
         }
+        recorded.push((film.faces, Place::Pieces(on.clone())));
         warnings.extend(on.into_iter().map(|p| Warning {
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved { how: film.how },
@@ -885,7 +989,6 @@ fn selected(
             bound: film.area * ops.a.resolution().zone().mm(),
         });
         filmed.insert(film.faces);
-        recorded.insert(film.faces);
     }
     // PF2786: each wall opened at a pinch ([`crate::mouth`]): the plane's pieces between its
     // mouth's edges the selection leaves out are named, and the result records their area
@@ -919,7 +1022,7 @@ fn selected(
             area,
             bound: area * ops.a.resolution().zone().mm(),
         });
-        recorded.insert(*pair);
+        recorded.push((*pair, Place::Pieces(pieces.iter().map(|x| x.2).collect())));
     }
     // PF3631: a union whose crossing line, read whole across a lying hole's crossings, had a
     // piece across them dropped ([`FaceFace::dropped_across`]) is right only where the pair's
@@ -1036,7 +1139,7 @@ fn selected(
             area: w.area(),
             bound: w.area() * ops.a.resolution().zone().mm(),
         });
-        recorded.insert(w.faces);
+        recorded.push((w.faces, Place::Ball(w.at, w.radius + w.rounding)));
     }
     let sheets = crate::guard::sheets(
         ops,
@@ -1049,6 +1152,7 @@ fn selected(
     let films = thin.films;
     // PF2819: the guard passed, so each lens found above is left out of the result.
     for (lens, named) in lenses {
+        recorded.push((lens.faces, Place::Pieces(named.clone())));
         warnings.extend(named.into_iter().map(|p| Warning {
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved { how: lens.how },
@@ -1058,7 +1162,6 @@ fn selected(
             area: lens.area,
             bound: lens.area * ops.a.resolution().zone().mm(),
         });
-        recorded.insert(lens.faces);
     }
     // PF3173 (Brett 12-12, sub-resolution geometry is gone): each pair at which the guard
     // read a solid lost, thinner than the resolution with no kept face of its kind, is left
@@ -1087,6 +1190,7 @@ fn selected(
         if !pieces.is_empty() && pieces.iter().all(named) {
             continue;
         }
+        recorded.push((*faces, Place::Pieces(pieces.clone())));
         let pieces: Vec<FaceId> = pieces.into_iter().filter(|p| !named(p)).collect();
         let area = [ops.a.face(faces[0]), ops.b.face(faces[1])]
             .into_iter()
@@ -1108,7 +1212,6 @@ fn selected(
             area,
             bound: area * zone,
         });
-        recorded.insert(*faces);
     }
 
     // PF3006: each sliver a traced section along a face's side stands in for (the side taken
@@ -1142,11 +1245,12 @@ fn selected(
             })
             .map(|&(p, _)| p)
             .collect();
-        let named = if holding.is_empty() {
+        let named: Vec<FaceId> = if holding.is_empty() {
             of_pair.iter().map(|&(p, _)| p).collect()
         } else {
             holding
         };
+        recorded.push((*faces, Place::Pieces(named.clone())));
         warnings.extend(named.into_iter().map(|p| Warning {
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved { how },
@@ -1156,7 +1260,6 @@ fn selected(
             area: strip.area,
             bound: strip.area * ops.a.resolution().zone().mm(),
         });
-        recorded.insert(*faces);
     }
     // PF3279 (route (A) of the coordinator's 12-12 ruling): the sliver between an edge and
     // the section, cut where the edge crosses the other side's face within that face's
@@ -1169,22 +1272,16 @@ fn selected(
     // PF3679: each edge piece stage 3 shortened away, recorded as a corner's sliver is,
     // unless a record above already holds it: a touch's sliver along the same edge, or a
     // removal recorded on a pair of one of the edge's faces and a face the crossings lie
-    // on (a film, mouth, weld, lens, lost pair, wedge or dip of that pair). The piece lies
-    // between those two faces, in what that record left out: the same removal, recorded
+    // on (a film, mouth, weld, lens, lost pair, wedge or dip of that pair) standing within
+    // the piece's reach of its place (PF3794: a record elsewhere on the pair is another
+    // removal). The piece lies between those two faces, in what that record left out: the
+    // same removal, recorded
     // once (`rod_into_thread`: a rod's seam line crossing the thread's wall and the rim
     // `1.7e-6` apart, the depth of the PF3006 wedge recorded closed or opened there).
     let mut shortened_slivers: Vec<(f64, Vec<FaceId>)> = Vec::new();
     for (short, faces, named) in shortened_at {
         let side = short.side;
-        let ours = usize::from(side == Side::B);
-        let held = touched.contains(&(side, short.edge))
-            || recorded.iter().any(|pair| {
-                pair.get(ours).is_some_and(|f| faces.contains(f))
-                    && pair
-                        .get(1 - ours)
-                        .is_some_and(|f| short.crossed.contains(f))
-            });
-        if held {
+        if shortened_held(short, &faces, &touched, &recorded, &piece_boxes) {
             continue;
         }
         let area: f64 = faces
@@ -1530,10 +1627,13 @@ fn record_film(
         if after <= before {
             continue;
         }
-        g.accuracy = Some(Arc::new(Recorded {
-            acc: after,
-            basis: Basis::Measured,
-        }));
+        scx_brep::op::rewrite(
+            &mut g.accuracy,
+            Some(Arc::new(Recorded {
+                acc: after,
+                basis: Basis::Measured,
+            })),
+        );
         raised.push(Raise {
             entity: Entity::Edge(e),
             before,
@@ -1618,12 +1718,15 @@ fn record_bridged(
         if after <= before {
             continue;
         }
-        g.accuracy = Some(Arc::new(Recorded {
-            acc: after,
-            basis: Basis::Sampled {
-                owed: Owed::BridgeGap,
-            },
-        }));
+        scx_brep::op::rewrite(
+            &mut g.accuracy,
+            Some(Arc::new(Recorded {
+                acc: after,
+                basis: Basis::Sampled {
+                    owed: Owed::BridgeGap,
+                },
+            })),
+        );
         raised.push(Raise {
             entity: Entity::Edge(e),
             before,
@@ -3324,16 +3427,15 @@ pub(crate) fn lines_run_on(
         l1.point(i1.min()),
         l1.point(i1.max()),
     ];
-    let off = |p: scx_num::vector3d::Point3| {
+    let off = |p: Point3| {
         (p - line.origin()).cross(line.direction()).length() / line.direction().length()
     };
     if ends.into_iter().any(|p| off(p) > reach) {
         return None;
     }
     // On the kept line: its parameter at the far end of the other.
-    let t = |p: scx_num::vector3d::Point3| {
-        (p - line.origin()).dot(line.direction()) / line.direction().length_squared()
-    };
+    let t =
+        |p: Point3| (p - line.origin()).dot(line.direction()) / line.direction().length_squared();
     let (s, e) = (t(l0.point(i0.min())), t(l1.point(i1.max())));
     Some((*line, Extent1d::new(s, e)?))
 }

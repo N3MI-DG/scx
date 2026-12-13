@@ -2260,12 +2260,12 @@ impl Layer {
         for (&v, &p) in &self.points {
             let rec = draft.vertex_mut(v).ok_or_else(defect)?;
             rec.point = p;
-            rec.accuracy = None;
+            scx_brep::op::rewrite(&mut rec.accuracy, None);
         }
         for (&e, shape) in &self.edges {
             let rec = draft.edge_mut(e).ok_or_else(defect)?;
             rec.shape = shape.clone();
-            rec.accuracy = self.records.get(&e).cloned();
+            scx_brep::op::rewrite(&mut rec.accuracy, self.records.get(&e).cloned());
         }
         for (&f, s) in &self.faces {
             draft.face_mut(f).ok_or_else(defect)?.surface = s.clone();

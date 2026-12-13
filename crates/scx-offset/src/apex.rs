@@ -270,11 +270,11 @@ fn put_on_ball(
             curve: Curve::Circle(arc),
             interval: Extent1d::new(0.0, turn).ok_or_else(defect)?,
         };
-        rec.accuracy = None;
+        scx_brep::op::rewrite(&mut rec.accuracy, None);
     }
     let v = draft.vertex_mut(apex).ok_or_else(defect)?;
     v.point = pole;
-    v.accuracy = None;
+    scx_brep::op::rewrite(&mut v.accuracy, None);
     draft.face_mut(piece).ok_or_else(defect)?.surface = Surface::Sphere(ball);
     draft
         .write_pcurves(piece, cx.doc)

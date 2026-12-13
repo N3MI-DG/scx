@@ -8111,7 +8111,7 @@ fn apply(
             interval: *interval,
         };
         geom.ends = geom.ends.map(|v| *plan.merges.get(&v).unwrap_or(&v));
-        geom.accuracy = None;
+        scx_brep::op::rewrite(&mut geom.accuracy, None);
     }
     for (absorbed, survivor) in &plan.merges {
         draft
@@ -8121,7 +8121,7 @@ fn apply(
     for (v, p) in &plan.points {
         let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
         rec.point = *p;
-        rec.accuracy = None;
+        scx_brep::op::rewrite(&mut rec.accuracy, None);
     }
     // The deleted faces, their edges and the vertices left on no edge.
     let mut edges = BTreeSet::new();

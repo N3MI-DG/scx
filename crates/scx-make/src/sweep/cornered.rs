@@ -1454,38 +1454,7 @@ fn descended(at: Vec<AtCorner>, map: &impl Fn(FaceId) -> Vec<FaceId>) -> Vec<AtC
 /// merged into, and each piece made of it (`Changes::faces::split_of` and the new faces whose
 /// origin it is).
 fn kept_all(changes: &Changes, f: FaceId) -> Vec<FaceId> {
-    let faces = &changes.faces;
-    let absorbed = faces.merged.iter().any(|m| m.absorbed.contains(&f));
-    let live = (!absorbed && !faces.removed.contains(&f)).then_some(f);
-    let made = live
-        .into_iter()
-        .chain(
-            faces
-                .merged
-                .iter()
-                .filter(|m| m.absorbed.contains(&f))
-                .map(|m| m.survivor),
-        )
-        .chain(
-            faces
-                .split_of(f)
-                .into_iter()
-                .flat_map(|s| s.pieces.iter().copied()),
-        )
-        .chain(
-            faces
-                .created
-                .iter()
-                .filter(|(_, os)| os.contains(Origin::Face(f)))
-                .map(|(id, _)| *id),
-        );
-    let mut out: Vec<FaceId> = Vec::new();
-    for g in made {
-        if !out.contains(&g) {
-            out.push(g);
-        }
-    }
-    out
+    changes.faces.kept(f)
 }
 
 /// Every face of a Boolean's right operand's (operand 1) face `g` in its result: each piece

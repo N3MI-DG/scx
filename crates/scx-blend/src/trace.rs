@@ -42,6 +42,7 @@ use crate::size::{Chamfer, Size, SizeError};
 use crate::unroll;
 
 mod ball_regular;
+pub(crate) use ball_regular::section_at;
 mod centre;
 mod joined_run;
 mod neighbour;
@@ -1234,7 +1235,6 @@ fn trace_links(
     let whole = ChainSamples {
         body,
         chain,
-        rims,
         tol: tolerance.mm(),
         scales: links
             .iter()
@@ -2043,7 +2043,7 @@ trait Reach {
     const UNPROVED: bool = false;
     /// The answer at the first station read without its proof ([`Self::UNPROVED`]), before
     /// its feet are told against the faces.
-    fn solved_near(_faces: [FaceId; 2], _near: FeetNear) -> Option<Self::Out> {
+    fn solved_near(_faces: [FaceId; 2], _near: FeetNear, _blend: &Blend) -> Option<Self::Out> {
         None
     }
 }
@@ -2127,9 +2127,44 @@ impl Reach for SectionAt {
     fn still() -> Option<Option<SectionNear>> {
         Some(None)
     }
-    fn solved_near(faces: [FaceId; 2], near: FeetNear) -> Option<Option<SectionNear>> {
+    fn solved_near(faces: [FaceId; 2], near: FeetNear, _: &Blend) -> Option<Option<SectionNear>> {
         Some(Some(SectionNear { faces, near }))
     }
+}
+
+/// [`SectionAt`] with the blend the section was solved on: the sampled arm of the band-cut
+/// check's sections (row `PF3746`), which solves every station of the edge on that one blend
+/// as the pin's solver does, and so finds it where [`SectionAt`] finds a section.
+struct BlendAt;
+
+impl Reach for BlendAt {
+    type Out = Option<BlendNear>;
+    const SOLVED: bool = true;
+    const UNPROVED: bool = true;
+    fn ran(_: Run) -> Option<BlendNear> {
+        None
+    }
+    fn first_on() -> Option<Option<BlendNear>> {
+        None
+    }
+    fn still() -> Option<Option<BlendNear>> {
+        Some(None)
+    }
+    fn solved_near(faces: [FaceId; 2], near: FeetNear, blend: &Blend) -> Option<Option<BlendNear>> {
+        Some(Some(BlendNear {
+            section: SectionNear { faces, near },
+            blend: blend.clone(),
+        }))
+    }
+}
+
+/// A section read without its proof ([`BlendAt`]) with the blend it was solved on.
+#[derive(Debug, Clone)]
+pub(crate) struct BlendNear {
+    /// The section.
+    pub(crate) section: SectionNear,
+    /// The blend it was solved on: its supports, spine and size.
+    pub(crate) blend: Blend,
 }
 
 /// The ball's section at one station read without its proof ([`SectionAt`]): its feet on
@@ -2200,7 +2235,7 @@ struct LinkAsk<'a, 'b> {
     crossed: [bool; 2],
     /// Row PF3742: whether the link's chain may be traced sampled, asked once for the whole
     /// chain ([`ChainSamples`]); `None` (a first station's read) keeps the certified march.
-    whole: Option<&'a ChainSamples<'a, 'b>>,
+    whole: Option<&'a ChainSamples<'a>>,
     stop: &'a Stop,
 }
 
@@ -2209,13 +2244,15 @@ struct LinkAsk<'a, 'b> {
 /// the rest, so that no chain joins a sampled run to a certified one. A chain whose links
 /// scx finishes by a certified step the sampled march does not feed is traced certified
 /// throughout: a link toward an end where its faces meet tangentially (its closing piece,
-/// research 80 `BL52d`), into a corner (another asked edge's blend at an end that is no
-/// join of its chain), or a chain run on past a net's open end (the lens of row PF997).
+/// research 80 `BL52d`), or a chain run on past a net's open end (the lens of row PF997).
+/// A link into a corner (another asked edge's blend at an end that is no join of its chain)
+/// is traced sampled as the pin traces it (row PF3825): the corner is solved on the runs as
+/// traced, as the pin solves it on its sampled ones, and a plane chamfer's rails are its
+/// planes' meeting whatever the trace's accuracy ([`crate::geom::analytic_rail`]).
 /// Read only where the mode takes the site, so Prove and Defer do none of its work.
-struct ChainSamples<'a, 'b> {
+struct ChainSamples<'a> {
     body: &'a Brep,
     chain: &'a Chain,
-    rims: &'a closed::Rims<'b>,
     /// The chain's tolerance, and per link its size's scale, in mm.
     tol: f64,
     scales: Vec<f64>,
@@ -2225,7 +2262,7 @@ struct ChainSamples<'a, 'b> {
     answer: std::cell::OnceCell<bool>,
 }
 
-impl ChainSamples<'_, '_> {
+impl ChainSamples<'_> {
     /// Whether every link of the chain may be traced sampled; a link whose ends cannot be
     /// read is traced certified, and so is its chain.
     fn allows(&self, budget: &mut Budget) -> bool {
@@ -2241,19 +2278,11 @@ impl ChainSamples<'_, '_> {
             let Ok((joins, _)) = link_context(self.body, self.chain, k, *link) else {
                 return false;
             };
-            let Some(edge) = self.body.edge(e) else {
-                return false;
-            };
-            let cornered = edge
-                .ends()
-                .iter()
-                .any(|&v| !joins.contains(&Some(v)) && self.rims.runs_on(v, e));
             let scale = self.scales.get(k).copied().unwrap_or(1.0);
-            !cornered
-                && curve_of(self.body, e).is_ok_and(|(_, ts)| {
-                    vanishing(self.body, e, ts, joins, self.tol / scale, budget, self.stop)
-                        .is_ok_and(|v| v == [None, None])
-                })
+            curve_of(self.body, e).is_ok_and(|(_, ts)| {
+                vanishing(self.body, e, ts, joins, self.tol / scale, budget, self.stop)
+                    .is_ok_and(|v| v == [None, None])
+            })
         })
     }
 }
@@ -2760,6 +2789,36 @@ pub(crate) fn sections_along(
         stop,
     };
     ask.read::<SectionAt, _>(at, budget, each)
+}
+
+/// [`sections_along`]'s sections with the blend each was solved on ([`BlendAt`]): for the
+/// band-cut check's sampled arm, which builds its edge's blend from one of them (row
+/// `PF3746`).
+#[allow(clippy::too_many_arguments)] // `contacts_along`'s
+pub(crate) fn blends_along(
+    body: &Brep,
+    edges: &[EdgeId],
+    e: EdgeId,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    at: &[Option<f64>],
+    budget: &mut Budget,
+    stop: &Stop,
+    rims: &closed::Rims<'_>,
+    each: impl FnMut(At<BlendNear>) -> bool,
+) -> Result<Option<Owed>, TraceError> {
+    let ask = Along {
+        body,
+        edges,
+        e,
+        size,
+        section,
+        tolerance,
+        rims,
+        stop,
+    };
+    ask.read::<BlendAt, _>(at, budget, each)
 }
 
 /// The reads of [`contacts_along`] and [`sections_along`]: edge `e` as a link of the chain
@@ -3549,7 +3608,7 @@ fn run<R: Reach>(
     sections: [Option<radial::EndPlane>; 2],
     route: Option<(bool, bool)>,
     crossed: [bool; 2],
-    whole: Option<&ChainSamples<'_, '_>>,
+    whole: Option<&ChainSamples<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
@@ -4203,13 +4262,12 @@ fn run<R: Reach>(
     // and so does every link of a chain scx finishes by a certified step the sampled march
     // does not feed ([`ChainSamples`], asked once per chain): toward an end where its faces
     // meet tangentially, closed on the vertex by its certified closing piece (research 80
-    // `BL52d`, [`Tracer::close`]), into a corner, where another asked edge's blend meets it
-    // at an end that is not a join of its chain (the corner's solve, mitre and loops read the
-    // runs' certified ends), or on past a net's open end ([`Tracer::past`]), whose net past
+    // `BL52d`, [`Tracer::close`]), or on past a net's open end ([`Tracer::past`]), whose net past
     // the chain's end is cut to decide that end (the lens of row PF997, proved, research 99
     // §3). A chain is decided whole: a sampled link's net joined to a certified one's fails
     // to close the chain's loop. The run's own ends are asked again (its piece of the edge,
-    // row PF1703, may end short of the edge's).
+    // row PF1703, may end short of the edge's). A link into a corner is traced sampled as
+    // the pin's is (row PF3825): its corner is solved on the runs as traced.
     let tracer = match rims.proofs().fork_decision_when(
         DecisionSite::SampledTrace,
         &mut (),
@@ -4441,7 +4499,7 @@ fn run<R: Reach>(
     let unproved = R::UNPROVED.then(|| {
         let near = first_near(&tracer, &reading, tm, seeds, own_nears, &size, budget, stop)?;
         first_reads(&tracer, &reading, tm, &near, budget, stop)?;
-        R::solved_near(reading.faces, near).ok_or(TraceError::Station {
+        R::solved_near(reading.faces, near, &tracer.blend).ok_or(TraceError::Station {
             edge: e,
             cause: StationError::Undecided {
                 t: tm,

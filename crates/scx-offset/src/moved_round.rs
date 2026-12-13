@@ -219,12 +219,15 @@ pub(crate) fn recorded(
                     .accuracy
                     .as_deref()
                     .map_or(floor, |r| if r.acc > floor { r.acc } else { floor });
-                g.accuracy = Some(Arc::new(Recorded {
-                    acc,
-                    basis: Basis::Sampled {
-                        owed: Owed::MovedRound,
-                    },
-                }));
+                scx_brep::op::rewrite(
+                    &mut g.accuracy,
+                    Some(Arc::new(Recorded {
+                        acc,
+                        basis: Basis::Sampled {
+                            owed: Owed::MovedRound,
+                        },
+                    })),
+                );
             }
         }
     }

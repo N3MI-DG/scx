@@ -2941,8 +2941,10 @@ fn a_call_lands_the_same_after_other_calls_as_alone() {
 
 /// Row PF3747 (the `TurnNet` site's twin): `pt-9c4050fffb0588f5`'s turn mitre solves on its
 /// rounds' nets. Under Prove and Defer the nets are proved and nothing is marked decided; under
-/// Sample they are the pin's sampled fit, the body says so (`Decided { TurnNet }` records), and
-/// it is the same body: built, its volume the proved one's within the sampled fit's tolerance.
+/// Sample they are the pin's sampled fit, the body says so, and it is the same body: built, its
+/// volume the proved one's within the sampled fit's tolerance. Since row PF3825 the rounds into
+/// the corner are traced by samples (the pin's trace), so their nets are the sampled trace's
+/// (`Decided { SampledTrace }`) where before a certified trace's net was fitted by `TurnNet`.
 #[test]
 fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
     use scx_brep::op::{Proofs, decided};
@@ -2956,7 +2958,7 @@ fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
         scx_built_under(c, proofs, |body, _, _, _, _, _| {
             let turned = decided(&body)
                 .iter()
-                .filter(|(_, o)| *o == Owed::TurnNet)
+                .filter(|(_, o)| matches!(o, Owed::TurnNet | Owed::SampledTrace))
                 .count();
             (scx_volume(&body), turned)
         })
@@ -2969,6 +2971,43 @@ fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
     assert!(turned > 0, "Sample marks the turned nets' edges decided");
     let (p, s) = (proved.expect("a volume"), sampled.expect("a volume"));
     assert!((p - s).abs() <= 1e-6 * p.abs(), "volumes {p} and {s}");
+}
+
+/// Row PF3825: the pin's `blends_turn_round_a_corner_a_ten_thousandth_of_a_degree_off_straight`
+/// chamfers (kinks 1e-5 to 3e-4 degrees), on the pin's own plates. Under Sample the two
+/// chamfers into the mitred corner are traced by samples (the pin's trace, `SampledTrace`), and
+/// the mitre still meets: a plane chamfer's rails are its planes' meeting line, not the sampled
+/// foot's rigid copy, whose stand-off the mitre reads `1 / sin(kink)` larger (before, the
+/// corner was refused apart). Each builds, under every mode, the Prove body's volume.
+#[test]
+fn near_straight_chamfers_traced_by_samples_mitre_under_every_mode() {
+    use scx_brep::op::Proofs;
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    for case in [
+        "pt-4f40478b61f3ce9a",
+        "pt-bd34913b6505b311",
+        "pt-c7f587c8da3a92a1",
+        "pt-d3245f0460c846b5",
+    ] {
+        let cs = calls_in(&dir, |n| n.contains(case));
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let run = |proofs| {
+            scx_built_under(c, proofs, |body, _, _, _, _, _| scx_volume(&body))
+                .unwrap_or_else(|l| panic!("{case} {proofs:?}: {} {}", l.category(), l.why()))
+                .expect("a volume")
+        };
+        let proved = run(Proofs::Prove);
+        for proofs in [Proofs::Defer, Proofs::Sample] {
+            let v = run(proofs);
+            assert!(
+                (v - proved).abs() <= 1e-9 * proved,
+                "{case} {proofs:?}: {v} against {proved}"
+            );
+        }
+    }
 }
 
 /// Row PF3747 (the `MitreTrace` site's twin): solidcraft#20980's four rim rounds across a
@@ -3362,4 +3401,41 @@ fn chamfer_group_with_a_member_read_against_its_edge_builds_one_face() {
     .unwrap();
     assert_eq!(faces, 21);
     assert!((4961.5659..=4961.5719).contains(&volume), "volume {volume}");
+}
+
+/// Rows PF3808, PF3809: the pin's test case `pt-c74a6bf134757d2c` (and its twin
+/// `pt-df526fda97704212`, the same input and call), whose rounds meet at a mitre the pin
+/// refuses (`corner_edges_not_computed`) and scx builds (Sampled, `MitreNet`). Eight smooth
+/// joints between the blend's procedural faces (edges 40 to 47 of the body, a ring of faces 10
+/// to 17) were left undecided by the Full check: no count proved their bands through the
+/// edges, and a procedural pair without a band is refused before anything is asked. The two
+/// faces' images along each edge, linked directly once no other search proves the band
+/// (`scx-check` `band` module doc, "Linked where nothing else proves"), prove all eight: the
+/// body is a solid with no finding and nothing undecided.
+#[test]
+fn a_mitre_net_s_smooth_joint_with_a_round_is_decided_through_the_images() {
+    let dir = pt_corpus();
+    if !dir.is_dir() {
+        return;
+    }
+    for name in ["pt-c74a6bf134757d2c", "pt-df526fda97704212"] {
+        let cs = calls_in(&dir, |n| n == name);
+        let c = cs.first().expect("the case is in the pin tests' corpus");
+        let read = scx_built(c, |body, _, _, cx, _| {
+            let found = scx_check::check(&body, cx, scx_check::Scope::Full)
+                .map_err(|e| format!("check {e:?}"))?;
+            if found.class != scx_check::Class::Solid || !found.list.is_empty() {
+                return Err(format!("{}: {:?}", found.class.name(), found.list));
+            }
+            if !found.undecided.is_empty() {
+                return Err(format!("undecided {:?}", found.undecided));
+            }
+            Ok(())
+        });
+        match read {
+            Ok(Ok(())) => {}
+            Ok(Err(why)) => panic!("{name}: {why}"),
+            Err(land) => panic!("{name}: {} {}", land.category(), land.why()),
+        }
+    }
 }

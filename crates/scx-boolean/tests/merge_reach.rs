@@ -43,9 +43,14 @@ fn prism(profile: &[[f64; 2]], span: [f64; 2]) -> Brep {
 
 /// The box `w` short of 20 in x and z, intersected with the prism, held to the contract.
 fn strip(w: f64) -> Done<NoItems> {
-    let s = 20.0 - w;
-    let a = prism(&[[0.0, -1.0], [s, -1.0], [s, 21.0], [0.0, 21.0]], [0.0, s]);
-    let b = prism(&[[-1.0, -1.0], [20.0, 20.0], [-1.0, 20.0]], [-1.0, 22.0]);
+    strip_of(20.0, w)
+}
+
+/// [`strip`] scaled to size `l` (20 is [`strip`]): the box `w` short of `l`.
+fn strip_of(l: f64, w: f64) -> Done<NoItems> {
+    let (s, o) = (l - w, l / 20.0);
+    let a = prism(&[[0.0, -o], [s, -o], [s, l + o], [0.0, l + o]], [0.0, s]);
+    let b = prism(&[[-o, -o], [l, l], [-o, l]], [-o, l + 2.0 * o]);
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -59,8 +64,13 @@ fn strip(w: f64) -> Done<NoItems> {
 /// The exact intersection's volume: the plan `(0, 0), (s, s), (s, 20), (0, 20)` over height
 /// `s`, `s = 20 - w`.
 fn exact(w: f64) -> f64 {
-    let s = 20.0 - w;
-    s * (20.0 * s - 0.5 * s * s)
+    exact_of(20.0, w)
+}
+
+/// [`exact`] at size `l`.
+fn exact_of(l: f64, w: f64) -> f64 {
+    let s = l - w;
+    s * (l * s - 0.5 * s * s)
 }
 
 fn volume(b: &Brep) -> f64 {
@@ -146,4 +156,52 @@ fn a_strip_of_no_width_is_an_exact_touch_with_no_warning() {
     assert!(done.body.removed().is_empty());
     let v = volume(&done.body);
     assert!((v - exact(0.0)).abs() <= 1e-9 * exact(0.0), "volume {v}");
+}
+
+/// Row `PF3793`: the crossings here are closed forms (lines across planes), so their
+/// numeric zero is the rounding of their coordinates and of the frames' origins, not
+/// `EPS_REL` of the edge's size, which is the zero of an iterative solve. A strip far
+/// thinner than `EPS_REL` of the edge's size (1e-11 at size 20, 1e-10 at 100, 1e-9 at 1000;
+/// main left these silent) is a real piece, gone with a warning and a record whose bound
+/// holds the exact volume.
+#[test]
+fn a_strip_under_the_numeric_zero_of_the_size_is_gone_with_a_warning() {
+    for (l, w) in [
+        (20.0, 1e-11),
+        (100.0, 1e-10),
+        (1000.0, 1e-9),
+        (1000.0, 1e-10),
+    ] {
+        let done = strip_of(l, w);
+        assert_eq!(done.body.faces().count(), 5, "l {l} w {w}");
+        let names = removed_warnings(&done);
+        assert!(
+            !names.is_empty() && names.iter().all(|&h| h == Removal::Collapsed),
+            "l {l} w {w}: {names:?}"
+        );
+        let records = done.body.removed();
+        assert!(
+            !records.is_empty() && records.iter().all(|r| r.how == Removal::Collapsed),
+            "l {l} w {w}: {records:?}"
+        );
+        let bound: f64 = records.iter().map(|r| r.bound).sum();
+        let v = volume(&done.body);
+        assert!(
+            (v - exact_of(l, w)).abs() <= bound + 1e-12 * exact_of(l, w),
+            "l {l} w {w}: volume {v} against {}, bound {bound}",
+            exact_of(l, w)
+        );
+    }
+}
+
+/// At every size a strip of no width is still one exact place: the closed forms' rounding
+/// holds the crossings together, with no warning and no record.
+#[test]
+fn a_strip_of_no_width_is_silent_at_every_size() {
+    for l in [20.0, 100.0, 1000.0] {
+        let done = strip_of(l, 0.0);
+        assert_eq!(done.body.faces().count(), 5, "l {l}");
+        assert!(removed_warnings(&done).is_empty(), "l {l}");
+        assert!(done.body.removed().is_empty(), "l {l}");
+    }
 }

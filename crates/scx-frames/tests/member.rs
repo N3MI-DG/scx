@@ -553,3 +553,58 @@ fn a_member_refuses_tight_bends_and_an_empty_budget() {
 fn v(p: Point3) -> Vec3 {
     p - Point3::ORIGIN
 }
+
+/// PF3831: a member's sweep leaves out a face thinner than the resolution (a 6 x 6 section
+/// reaching `1e-6` past a lone bend's axis collapses the strip past it, scx-make PF3345)
+/// and the caller hears of it: the sweep's `FeatureRemoved` warnings are the member's own,
+/// with no cut end (the sweep's entities are the result's) and with a cut end (carried
+/// through the cut's Boolean onto the result's entities, the result's solid region where a
+/// face is gone).
+#[test]
+fn a_swept_feature_s_removal_reaches_the_member_s_caller() {
+    use scx_brep::op::{Warning, WarningKind};
+    let r = 3.0 - 1e-6;
+    let arc = &bent(0.0, r, 0.0)[1..2];
+    let cut = Cut {
+        at: p3(r + 2.0, 0.0, r),
+        normal: unit(1.0, 0.0, 0.3),
+    };
+    let removed = |ws: &[Warning]| {
+        ws.iter()
+            .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+            .count()
+    };
+    for (what, ends) in [
+        ("square ends", SQUARE),
+        (
+            "a cut end",
+            Ends {
+                start: End::Square,
+                end: End::Plane(cut),
+            },
+        ),
+    ] {
+        let m = laid(arc, rect(6.0, 6.0), ends).unwrap();
+        let framed = with_cx(u64::MAX, |cx| member(&m, cx)).unwrap();
+        let got = &framed.done.report.warnings;
+        eprintln!("{what}: {got:?} / sweep {:?}", framed.faces.warnings);
+        assert_eq!(framed.faces.warnings.len(), removed(&framed.faces.warnings));
+        assert_eq!(
+            removed(got),
+            removed(&framed.faces.warnings),
+            "{what}: {got:?}"
+        );
+        assert!(removed(got) > 0, "{what}");
+        let seen = scx_brep::op::Outcome::warnings(&framed);
+        assert_eq!(&*seen, got.as_slice(), "{what}");
+        for w in got {
+            let live = match w.entity {
+                scx_brep::Entity::Face(f) => framed.done.body.face(f).is_some(),
+                scx_brep::Entity::Vertex(v) => framed.done.body.vertex(v).is_some(),
+                scx_brep::Entity::Region(_) => true,
+                other => panic!("{what}: {other:?}"),
+            };
+            assert!(live, "{what}: {w:?} names an entity the body lacks");
+        }
+    }
+}

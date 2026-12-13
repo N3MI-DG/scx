@@ -25,10 +25,14 @@
 //! not seen. The judgement decides only between this refusal and the build; a section the
 //! method cannot read counts as keeping material, so the doubt never refuses a blend.
 //! The run-on chain's tangents agree within the pin's [`RUNS_ON`].
+//!
+//! **The sections, read two ways** (row `PF3746`, the decision site
+//! [`DecisionSite::BandSectionSolve`]): under `Proofs::Prove` and `Proofs::Defer` each
+//! station's section is the trace's first station there, read anew at each station without
+//! its proof (row `PF3811`); under `Proofs::Sample` it is the pin's `f64` section solve on the
+//! one blend the trace builds for the edge ([`sampled`]).
 
 #![allow(clippy::neg_cmp_op_on_partial_ord)] // `!(a > b)` is NaN-safe
-
-mod sampled;
 
 use scx_bodyq::PointClass;
 use scx_brep::op::Cx;
@@ -44,12 +48,15 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_surface::{CurveSurfaceHit, Plane, Surface, SurfaceError, intersect_curve};
 
 use crate::plan::FIT_MARGIN;
 use crate::trace::SectionNear;
+
+mod sampled;
 use crate::{BlendAsk, Chamfer, InsertError, PlanError, Size, TraceError};
 
 /// The pin's `STEPS`: the sections lie at the middles of this many equal steps of the edge.
@@ -81,30 +88,62 @@ pub const BAND_CUT_BASIS: Basis = Basis::Sampled {
 /// # Errors
 ///
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+///
+/// The sections' middles are classified at the decision site [`DecisionSite::PointClass`]
+/// (row PF3769), and the stations' sections read at the decision site
+/// [`DecisionSite::BandSectionSolve`] (row PF3746, module docs) inside either of its arms
+/// ([`sections_read`]): two forks, one licence each, so each site keeps its own mark. The
+/// sampled arms run only where an ask is a constant ball, as only those are judged.
 pub(crate) fn cuts_the_part(
     body: &Brep,
     asks: &[BlendAsk],
     cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
-    let judged = |a: &BlendAsk| scaled(&a.size, 1.0).is_some() && !a.edges.is_empty();
     let d = cx.fork_decision_when(
         DecisionSite::PointClass,
         (),
         |_, ()| Ok(asks.iter().any(judged)),
-        |cx, ()| judge(body, asks, cx, None),
-        |cx, licence, ()| sampled::cuts_the_part(licence, body, asks, cx),
+        |cx, ()| sections_read(body, asks, cx, None),
+        |cx, licence, ()| sampled::classified(licence, body, asks, cx),
     )?;
     Ok(cx.settle(d, None))
 }
 
-/// [`cuts_the_part`], the sections' middles classified by the pin's ray fire where `licence`
-/// is given (the sampled arm of [`DecisionSite::PointClass`], row PF3769), else by the
-/// certified classification.
+/// Whether ask `a` is judged: a constant ball on some edge.
+fn judged(a: &BlendAsk) -> bool {
+    scaled(&a.size, 1.0).is_some() && !a.edges.is_empty()
+}
+
+/// [`cuts_the_part`] with the middles classified under `class` (the licence of the sampled
+/// arm of [`DecisionSite::PointClass`], else certified): the stations' sections read by the
+/// pin's section solve under the sampled arm of [`DecisionSite::BandSectionSolve`], else by
+/// the trace's first station at each (row `PF3811`).
+fn sections_read(
+    body: &Brep,
+    asks: &[BlendAsk],
+    cx: &mut Cx<'_>,
+    class: Option<&Licence<'_>>,
+) -> Result<Option<InsertError>, InsertError> {
+    let d = cx.fork_decision_when(
+        DecisionSite::BandSectionSolve,
+        (),
+        |_, ()| Ok(asks.iter().any(judged)),
+        |cx, ()| judge(body, asks, cx, (class, None)),
+        |cx, licence, ()| sampled::cuts_the_part(licence, class, body, asks, cx),
+    )?;
+    Ok(cx.settle(d, None))
+}
+
+/// [`cuts_the_part`] with the licences `(class, solve)`: the sections' middles classified by
+/// the pin's ray fire where `class` is given (the sampled arm of [`DecisionSite::PointClass`],
+/// row PF3769), else by the certified classification; the sections read by the pin's section
+/// solve where `solve` is given (the sampled arm of [`DecisionSite::BandSectionSolve`]), else
+/// by the trace's first station at each (row `PF3811`).
 fn judge(
     body: &Brep,
     asks: &[BlendAsk],
     cx: &mut Cx<'_>,
-    licence: Option<&Licence<'_>>,
+    (licence, solve): (Option<&Licence<'_>>, Option<&Licence<'_>>),
 ) -> Result<Option<InsertError>, InsertError> {
     // perf: 32 station solves and judgements per asked convex edge on every convex blend,
     // as the pin's check (instructions:u, check on vs off, same binary, 12-09): fillets corpus
@@ -125,6 +164,7 @@ fn judge(
         rims: crate::closed::Rims::new(body),
         unjudged: false,
         licence,
+        solve,
     };
     let mut all: Vec<Sections> = Vec::new();
     for (a, ask) in asks.iter().enumerate() {
@@ -264,8 +304,8 @@ fn kept_across(body: &Brep, s: &Sections, all: &[Sections]) -> [Option<f64>; 2] 
 /// far side, its centre `R + r` from the sphere's centre where the round's balls stand at
 /// `R - r`). Ends that do not collapse (a NURBS patch's edge) are not read: past them the
 /// surface's continuation is a fair extension of the face, as T-4812's reach test reads it.
-fn foot_past_a_pole(body: &Brep, c: &SectionNear) -> bool {
-    c.faces.iter().zip(c.near.uv).any(|(&f, uv)| {
+fn foot_past_a_pole(body: &Brep, c: &Ball) -> bool {
+    c.faces.iter().zip(c.uv).any(|(&f, uv)| {
         body.face(f).is_some_and(|face| {
             let surface = face.surface();
             let (lo, hi) = match surface.domain().v {
@@ -304,7 +344,7 @@ fn scaled(size: &Size, f: f64) -> Option<Size> {
 /// What a section is judged in: the body, the asks, the trace's tolerance and the stop, and
 /// the rims every station reads the body's faces through, which keep what one station reads
 /// for the next (row `PF2412`).
-struct Judge<'a, 'f> {
+struct Judge<'a, 'f, 's> {
     body: &'a Brep,
     asks: &'a [BlendAsk],
     tolerance: Length,
@@ -312,9 +352,35 @@ struct Judge<'a, 'f> {
     rims: crate::closed::Rims<'a>,
     /// A section was not judged: the pin finds none there.
     unjudged: bool,
-    /// The sampled arm's licence (row PF3769): the sections' middles are classified by the
-    /// pin's ray fire ([`scx_bodyq::classify_point_sampled`]).
+    /// The licence of the sampled arm of [`DecisionSite::PointClass`] (row PF3769): the
+    /// sections' middles are classified by the pin's ray fire
+    /// ([`scx_bodyq::classify_point_sampled`]).
     licence: Option<&'a Licence<'f>>,
+    /// The licence of the sampled arm of [`DecisionSite::BandSectionSolve`] (module docs): the
+    /// sections are the pin's section solve's.
+    solve: Option<&'a Licence<'s>>,
+}
+
+/// The ball's section at a station, as [`Judge::keeps`] judges it: the faces of its feet,
+/// the feet's parameters on their surfaces, the feet and the ball's centre.
+#[derive(Debug, Clone, Copy)]
+struct Ball {
+    faces: [scx_brep::FaceId; 2],
+    uv: [Point2; 2],
+    feet: [Point3; 2],
+    centre: Point3,
+}
+
+impl Ball {
+    /// The trace's first station's section read without its proof (row `PF3811`).
+    fn of(c: &SectionNear) -> Self {
+        Self {
+            faces: c.faces,
+            uv: c.near.uv,
+            feet: c.near.feet,
+            centre: c.near.centre,
+        }
+    }
 }
 
 /// One section along an edge, as [`Judge::sections`] read it.
@@ -330,6 +396,9 @@ struct Station {
     /// The distance from the edge's point to the ball's centre (0 where no section): which
     /// section is the band's own ([`leave_foreign_unjudged`]).
     reach: f64,
+    /// The section's feet's parameters, where read by the pin's section solve: the guess of
+    /// a trial size's section here (the pin's `nears`, [`sampled`]).
+    near: Option<[Point2; 2]>,
 }
 
 /// The sections of one asked edge (the pin's `BandSections`).
@@ -339,6 +408,9 @@ struct Sections {
     /// The tangent chain of the ask's edges the edge lies on ([`Judge::chain_of`]).
     chain: Vec<EdgeId>,
     stations: Vec<Station>,
+    /// The blend the sections were solved on, where read by the pin's section solve
+    /// ([`sampled`]): a trial size's is this one at that size.
+    blend: Option<sampled::Built>,
 }
 
 impl Sections {
@@ -363,7 +435,7 @@ impl Sections {
     }
 }
 
-impl Judge<'_, '_> {
+impl Judge<'_, '_, '_> {
     /// The sections of the blend of ask `a` on edge `e` (the pin's `band_sections`): `None`
     /// for an edge that is not convex or a size that is not a constant ball.
     fn sections(
@@ -408,6 +480,7 @@ impl Judge<'_, '_> {
                     crossings: None,
                     keeps: None,
                     reach: 0.0,
+                    near: None,
                 }
             })
             .collect();
@@ -416,10 +489,23 @@ impl Judge<'_, '_> {
             .map(|s| s.plane.is_some().then_some(s.t))
             .collect();
         let chain = self.chain_of(a, e);
+        let chord = ask.section == Section::Chord;
+        if let Some(licence) = self.solve {
+            let ask = (&ask.size, ask.section);
+            let blend = sampled::sections(licence, self, &chain, e, ask, &mut stations, budget)?;
+            return Ok(Some(Sections {
+                ask: a,
+                edge: e,
+                chain,
+                stations,
+                blend,
+            }));
+        }
         let contacts = self.contacts(&chain, e, &ask.size, ask.section, &at, budget)?;
         for (s, c) in stations.iter_mut().zip(contacts) {
             if let (Some(c), Some((at, _))) = (c, s.plane) {
-                s.reach = at.distance(c.near.centre);
+                let c = Ball::of(&c);
+                s.reach = at.distance(c.centre);
                 // row PF2688: a foot past a pole of its surface is another root of the
                 // ball's equations, not a ball of this band (`foot_past_a_pole`): the section
                 // is not judged, as T-4812's foreign sections are not
@@ -427,7 +513,7 @@ impl Judge<'_, '_> {
                     self.unjudged = true;
                     continue;
                 }
-                s.keeps = Some(self.keeps(s, &c, ask.section == Section::Chord, budget)?);
+                s.keeps = Some(self.keeps(s, &c, chord, budget)?);
             }
         }
         Ok(Some(Sections {
@@ -435,6 +521,7 @@ impl Judge<'_, '_> {
             edge: e,
             chain,
             stations,
+            blend: None,
         }))
     }
 
@@ -469,27 +556,38 @@ impl Judge<'_, '_> {
                 });
                 true
             },
-        )
-        .map_err(|cause| match cause {
-            TraceError::Exhausted(x) => InsertError::Exhausted(x),
-            TraceError::Stopped => InsertError::Stopped,
-            cause => InsertError::Plan(PlanError::Read { edge: e, cause }),
-        });
-        // a station the trace refuses is one the pin's `ball_section_at` finds none at:
-        // not judged, the sampled check's decided outcome (ruled 12-06, not a retry)
-        match read {
-            Ok(none) => self.unjudged |= none.is_some(),
-            Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => return Err(e),
-            Err(_) => {
-                self.unjudged = true;
-                return Ok(vec![None; at.len()]);
-            }
+        );
+        if !self.read(read)? {
+            return Ok(vec![None; at.len()]);
         }
         let mut got = got.into_iter();
         Ok(at
             .iter()
             .map(|t| t.and_then(|_| got.next().flatten()))
             .collect())
+    }
+
+    /// Whether the trace's `read` of an edge's stations answered: `false` where it refuses
+    /// them all, the judgement then unjudged; a retried read leaves it unjudged too.
+    ///
+    /// # Errors
+    ///
+    /// The read's [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+    fn read(&mut self, read: Result<Option<Owed>, TraceError>) -> Result<bool, InsertError> {
+        // a station the trace refuses is one the pin's `ball_section_at` finds none at:
+        // not judged, the sampled check's decided outcome (ruled 12-06, not a retry)
+        match read {
+            Ok(none) => {
+                self.unjudged |= none.is_some();
+                Ok(true)
+            }
+            Err(TraceError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+            Err(TraceError::Stopped) => Err(InsertError::Stopped),
+            Err(_) => {
+                self.unjudged = true;
+                Ok(false)
+            }
+        }
     }
 
     /// Whether the part keeps material behind section `c` at station `s` (the pin's
@@ -501,12 +599,12 @@ impl Judge<'_, '_> {
     fn keeps(
         &mut self,
         s: &mut Station,
-        c: &SectionNear,
+        c: &Ball,
         chord: bool,
         budget: &mut Budget,
     ) -> Result<bool, InsertError> {
-        let centre = c.near.centre;
-        let [rail1, rail2] = c.near.feet;
+        let centre = c.centre;
+        let [rail1, rail2] = c.feet;
         let (a, b) = (rail1 - centre, rail2 - centre);
         let (aa, ab, bb) = (a.dot(a), a.dot(b), b.dot(b));
         let det = aa * bb - ab * ab;
@@ -817,11 +915,17 @@ impl Judge<'_, '_> {
         let (Some(trial), Some(t)) = (scaled(size, f), s.stations.get(m).map(|x| x.t)) else {
             return Ok(false);
         };
+        if let Some(licence) = self.solve {
+            let (Some(built), Some(station)) = (s.blend.as_ref(), s.stations.get_mut(m)) else {
+                return Ok(false);
+            };
+            return sampled::keeps_at(licence, self, built, s.edge, f, station, budget);
+        }
         let c = self.contacts(&s.chain, s.edge, &trial, section, &[Some(t)], budget)?;
         let (Some(Some(c)), Some(station)) = (c.into_iter().next(), s.stations.get_mut(m)) else {
             return Ok(false);
         };
-        self.keeps(station, &c, chord, budget)
+        self.keeps(station, &Ball::of(&c), chord, budget)
     }
 
     /// Whether the band of edge `e` runs on past its end at `at` onto material it keeps

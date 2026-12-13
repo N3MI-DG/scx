@@ -192,18 +192,27 @@ fn a_thick_overlap_with_a_thin_lid_still_builds() {
 /// A pin (radius 0.07, height 0.14) hanging under a block's bottom face, its cap's centre at
 /// height `d` and its axis tilted `t` about x (near-touch-1's case A, coordinator 12-12).
 fn hanging_pin(d: f64, t: f64) -> (Brep, Brep) {
+    (
+        blk([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]),
+        pin_on(
+            Point3::new(0.0, 0.0, d) - Vec3::new(0.0, t.sin(), t.cos()) * 0.14,
+            t,
+        ),
+    )
+}
+
+/// [`hanging_pin`]'s pin standing on `base`, the centre of its far end.
+fn pin_on(base: Point3, t: f64) -> Brep {
     let doc = Document::default();
     let z = Vec3::new(0.0, t.sin(), t.cos());
-    let base = Point3::new(0.0, 0.0, d) - z * 0.14;
-    let pin = cylinder(
+    cylinder(
         &Frame::new(base, z, Vec3::X).unwrap(),
         Length::from_mm(0.07),
         Length::from_mm(0.14),
         &doc,
     )
     .unwrap()
-    .body;
-    (blk([-2.0, -2.0, 0.0], [4.0, 4.0, 1.0]), pin)
+    .body
 }
 
 /// The cap tilted under the zone at the block's bottom: the common part is a wedge of the cap
@@ -316,5 +325,25 @@ fn a_lump_the_build_keeps_under_the_resolution_is_removed() {
             (v - exact).abs() <= 1e-6 * exact,
             "{first}: {v} against {exact}"
         );
+    }
+}
+
+/// PF3392: the pin of [`hanging_pin`] (`-3e-6`, `1e-4`) standing on (1.5, 0.07), under a block
+/// cut back to `x = 1.5`, through the cap's middle: the common part is half the full
+/// block's, its rim's highest point `4e-6` into the block. The full block's contacts drop it
+/// whole; here the cut leaves a lump of two planar faces of its own (`2.99e-9`, kept with
+/// warnings before PF3270), which the result-wide check
+/// ([`a_lump_the_build_keeps_under_the_resolution_is_removed`]) proves within a slab
+/// `4e-6` thick and removes: empty, named and recorded, in both orders, as the full block
+/// (the pin answers empty block first, status 1001 pin first). With the cap's centre at
+/// `-3e-6` exactly (not the far end at `-3e-6 - 0.14`) the stages before it drop the lump.
+#[test]
+fn a_pin_cap_under_the_resolution_cut_through_its_middle_intersects_to_nothing() {
+    let pin = pin_on(Point3::new(1.5, 0.07, -3e-6 - 0.14), 1e-4);
+    let half = blk([-2.0, -2.0, 0.0], [3.5, 4.0, 1.0]);
+    let exact = 0.5 * cap_lump(-3e-6, 1e-4);
+    for (x, y, first) in [(&half, &pin, "block"), (&pin, &half, "pin")] {
+        let got = run(x, y, BooleanOp::Intersect).unwrap_or_else(|e| panic!("{first}: {e:?}"));
+        crate::x::gone(&got, exact, first);
     }
 }
