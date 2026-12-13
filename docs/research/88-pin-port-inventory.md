@@ -104946,6 +104946,28 @@ retries: none. slow-downs: none (a Behind candidate adds two edge readings, two 
 inversions and two side readings, once per joint at plan time). sampled: none. pin-shape:
 none. solidcore bugs: none (the pin's Join here is within its own looser tolerance).
 
+## PF3202, PF3203, PF3204 (step-import-2) as built (12-13): three SolidCraft B18 STEP imports
+
+- **PF3202.** A bore tangent to a slot floor, its tangent line written as a slit out and back inside the
+  bore face, imports as one closed solid (volume to 1e-4), whichever way the file writes the line (two
+  coincident edges, or one EDGE_CURVE out and back). The seam pass no longer counts a slit loop beside other
+  loops as the face's seam (`seam_face`), and `wedges` pairs a slit's fins with the other EDGE_CURVE's, not
+  with each other: the face lies on both sides of a slit and bounds no wedge. The pin drops such slits
+  (`drop_inner_slits`, not-needed); scx keeps them.
+- **PF3203.** A placement whose composed map is not finite, or has an axis of length zero (a nested mapped
+  item whose scales overflow), is `World::Unplaced(Unplaced::Degenerate)` with a warning, not a refused
+  file (`products::composed`). `scx-p21` reads any finite scale other than zero (it refused >= 1e9 as a
+  length; a scale is a ratio).
+- **PF3204.** Two VERTEX_POINTs at one point where one use of a loop ends and the next starts are joined when
+  that point is a side of the face's clamped B-spline surface whose control points are written as one point
+  (`Reading::pole_joints`, `Note::JoinedAtPole`). Exact equality from the record, no tolerance: R3 still
+  keeps two vertices at one point apart anywhere else.
+- **Widening.** All three were refusals and now build (PF3202 waited `step_waits_seamless`, PF3203 refused
+  the product structure, PF3204 refused the loop as not connected).
+- **Cost.** Added work only: PF3203 one finiteness test and three axis lengths per placement; PF3204 one
+  cached surface lookup per face, loops walked only on faces with a collapsed B-spline side; PF3202 one
+  `slit_path` per loop on faces with more than one loop. The pin was not run on these cases.
+- retries: none. sampled: none. solidcore bugs: none new. pin-shape: none. slow-downs: none measured.
 ## PF3756 as built (12-13, f24-ef-sample-1): stage 2's edge-face meetings by the pin's seeds and Newton under Sample
 
 Row PF3756 (tier S). Under `Proofs::Sample` stage 2's edge-face search (`contact::ef` ->
