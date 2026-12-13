@@ -811,7 +811,8 @@ fn a_turned_rod_moved_back_reads_the_seams_crossing_as_the_corner() {
 /// crossing, which stage 2 reads as the corner's touch, and runs along the shared rim past it
 /// and past the far rim touch: the section's end there is the corner's point, the piece from
 /// the crossing back to the corner is the sliver, and the far end is cut past the march's
-/// turn from the rim onto the section (main refuses all four, `Nurbs AfterFoot`).
+/// turn from the rim onto the section, its tail proved along the rim and recorded with a
+/// warning (main refuses all four, `Nurbs AfterFoot`).
 #[test]
 fn a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record() {
     let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
@@ -853,6 +854,30 @@ fn a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record() {
                 .any(|r| r.how == Removal::Collapsed),
             "{op:?} thread first {a_is_thread}: {:?}",
             done.body.removed()
+        );
+        // aj-review-1 F1 (the 12-13 PF3545 ruling): the far end's tail, proved along the rim,
+        // widens its point past the zone (`3.67e-5`), so it is recorded at the point (a disc
+        // of that radius, past the zone's) and warned, never silent.
+        let zone = 1e-5;
+        assert!(
+            done.body
+                .removed()
+                .iter()
+                .any(|r| r.how == Removal::Collapsed
+                    && r.area > PI * zone * zone
+                    && r.area < PI * 1e-8),
+            "{op:?} thread first {a_is_thread}: {:?}",
+            done.body.removed()
+        );
+        assert!(
+            done.report.warnings.iter().any(|w| matches!(
+                w.kind,
+                WarningKind::FeatureRemoved {
+                    how: Removal::Collapsed
+                }
+            )),
+            "{op:?} thread first {a_is_thread}: {:?}",
+            done.report.warnings
         );
         let v = volume(&done.body);
         assert!(
