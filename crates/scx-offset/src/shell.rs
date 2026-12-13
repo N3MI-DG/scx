@@ -1184,9 +1184,24 @@ pub(crate) fn decided(
 /// leaves the body through a closed face unless it crosses an open one, which it cannot where
 /// every open face is a plane square to the axis (the segment runs parallel to it). So such a
 /// `p` with `rho > r - |t|` is nearer than the wall to a closed face, and the rounded cavity
-/// too lies within `r - |t|` of the axis (row PF3334). An open face slanted to the axis is not
-/// read for that join (the erosion reaches further from the axis beside it); with no face open
-/// it holds as for the sharp cavity, which holds the erosion.
+/// too lies within `r - |t|` of the axis (row PF3334). With no face open it holds as for the
+/// sharp cavity, which holds the erosion.
+///
+/// **One slanted open face** (row PF3360). Beside a plane `P` slanted to the axis the rounded
+/// cavity reaches further from the axis (about `sqrt(2 r (r - |t|))`), but it stays thin: it
+/// lies within `r - |t|` of the plane through the axis square to `P`. Take `x` along `P`'s
+/// outward normal less its part along the axis (not zero: `P` is slanted) and `y` square to `x`
+/// and the axis, both measured from the axis in the section square to it through a point `p` of
+/// the rod. Every point `q` of the cylinder in that section with `x_q <= x_p` lies inside `P`'s
+/// half-space, as `p` does, and so does the segment `p q`, which also stays in the solid
+/// cylinder and inside every square open plane (it runs parallel to them): it leaves the rod,
+/// if at all before `q`, through a closed plane face, and otherwise ends on the wall. Either way
+/// a closed face lies within `|p q|` of `p`. Where `x_p <= 0` the radial point (`x_q = r x_p /
+/// rho <= x_p`) gives `r - rho`; where `x_p > 0` the point `(x_p, +-sqrt(r^2 - x_p^2))` on the
+/// side of `p` gives `sqrt(r^2 - x_p^2) - |y_p|`. So a point of the cavity, at least `|t|` from
+/// every closed face, has `|y_p| <= r - |t|` both ways: the whole cavity lies in a slab
+/// `2 (r - |t|)` thick, and a diameter under the zone is gone as above. Only the gone arm is
+/// read for it; a thicker cavity keeps main's route.
 ///
 /// **Square ends.** Where every plane face is square to the axis (decided exactly), the
 /// cavity of either join is the solid cylinder of radius `r - |t|` between the end planes,
@@ -1218,6 +1233,9 @@ pub(crate) fn decided(
 /// zone of radius on (shell-review-1: two faces, two shells, Full clean, the closed-form
 /// volume, at the origin and far off). Where the cavity vanishes (`r - |t|` negative) it is
 /// left to the offset as before.
+///
+/// **Post certificate** (row PF3353): a rod standing on a plate, which is not the intersection
+/// of its faces' sides, read by [`post`]; only its gone arm.
 pub(crate) fn cavity_gone(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
@@ -1237,7 +1255,9 @@ pub(crate) fn cavity_gone(
         // closed, so the solid region is named, as where a ball's walls meet at its centre
         return (left >= 0.0 && 2.0 * left < zone).then_some(RodCavity::Flat);
     }
-    let (walls, c) = rod(body, opened)?;
+    let Some((walls, c)) = rod(body, opened) else {
+        return post(body, opened, w);
+    };
     let face = *walls.first()?;
     let r = c.radius().mm();
     let left = r - w;
@@ -1249,13 +1269,17 @@ pub(crate) fn cavity_gone(
         }
         _ => false,
     };
-    if join == Join::Round
-        && !opened
-            .iter()
-            .all(|id| body.face(*id).is_some_and(square_to_axis))
-    {
-        // every open face a plane square to the axis: its normal along it, decided exactly
-        return None;
+    // the open faces not square to the axis (decided exactly); every open face of a rod is a
+    // plane
+    let slanted = opened
+        .iter()
+        .filter(|id| !body.face(**id).is_some_and(square_to_axis))
+        .count();
+    if join == Join::Round && slanted > 0 {
+        // One slanted open face: the rounded cavity lies within `r - |t|` of the plane through
+        // the axis square to that face (the slab bound of the doc), so a diameter under the
+        // zone is gone (row PF3360); anything thicker keeps main's route.
+        return (slanted == 1 && left >= 0.0 && 2.0 * left < zone).then_some(RodCavity::Gone(face));
     }
     let square = body
         .faces()
@@ -1339,6 +1363,194 @@ fn rod(body: &Brep, opened: &BTreeSet<FaceId>) -> Option<(Vec<FaceId>, scx_surfa
     body.edges()
         .all(|e| e.fins().any(|fin| walls.contains(&fin.face)))
         .then_some((walls, c))
+}
+
+/// Whether `a` and `b` are one cylinder: equal radii and one axis, decided exactly.
+fn one_cylinder(a: &scx_surface::Cylinder, b: &scx_surface::Cylinder) -> bool {
+    let (fa, fb) = (a.frame(), b.frame());
+    let za = fa.z().as_vec();
+    let zb = fb.z().as_vec();
+    a.radius() == b.radius()
+        && scx_num::predicates::cross_is_zero(Point3::ORIGIN, Point3::new(zb.x, zb.y, zb.z), za)
+        && scx_num::predicates::cross_is_zero(fa.origin(), fb.origin(), za)
+}
+
+/// The post certificate of [`cavity_gone`] (row PF3353): what the inward shell by a wall of
+/// `w` leaves of the cavity of a rod standing on a plate, `Gone` naming the rod's wall where
+/// the whole cavity is thinner than the zone, `None` otherwise (main's route).
+///
+/// **The body.** With `a` the axis of a cylinder `C` of radius `r` and `zeta` the height along
+/// it: the faces on `C` (the wall `W`, one or more faces, none open) hold the material inside;
+/// one plane face square to `a` (the cap), every edge of it on `W`, faces away along `+a`; of
+/// the rest, every face is either square to `a` (exactly two: the bottom `B`, facing `-a`, and
+/// the top `T`, facing `+a`) or runs along `a` (a plane whose normal is square to `a`, or a
+/// cylinder whose axis is along `a`: the plate's sides), all decided exactly. Every edge of
+/// `W` is on `W`, `T` or the cap, at least one on `T`; every edge of a side is on `B`, `T` or a
+/// side. Only the cap may be open. `B` lies below `T` and `T` below the cap (exact signs, as
+/// heights `0 < h < H`). Then the sides and `W` are ruled along `a`, so every section of the
+/// body square to `a` is bounded by them, and it changes only at the heights of `B`, `T` and the
+/// cap: the sides' edges keep them within `[0, h]`, `W`'s within `[h, H]` (a face's height
+/// is extreme on its edges). Between `h` and `H` the section is bounded by `W` alone, so it is
+/// the disc of radius `r` (its boundary closed, its material inside); between `0` and `h` it is
+/// one region `S`, with `B` its bottom and `T` the part of its top outside the disc. The disc
+/// lies in `S`: an overhang's underside would be a third face square to `a`. The body is the
+/// plate `S x [0, h]` and the post `disc x [h, H]`.
+///
+/// **The cavity.** Either join's wall holds every point of the body nearer than `w` to a
+/// closed face (that is a wall of thickness `w`): the cavity lies in the set `E` of points at
+/// least `w` from every closed face. A point `p` of the post (`zeta` in `(h, H)`, `rho` from
+/// the axis) has the point of `W` square to the axis at `r - rho`, so in `E` it has
+/// `rho <= r - w`. A point of the plate has `B` at `zeta` below it and, outside the disc, `T` at
+/// `h - zeta` above it; with `h < 2 w` one of the two is nearer than `w`, so in `E` it lies
+/// under the disc, `zeta >= w`, and the circle where `W` meets `T` is at most
+/// `sqrt((r - rho)^2 + delta^2)` away, `delta = max(h - w, 0)`: in `E`, `rho <= r -
+/// sqrt(w^2 - delta^2)`. That bound holds the post's too, so the whole cavity lies within it of
+/// the axis, and it is gone where its diameter is under the zone: `w^2 - delta^2 > (r -
+/// zone/2)^2`, decided on outward-rounded intervals (`h` is read from the planes' origins
+/// along `a`), with `r - w >= 0` (a wall past the post's radius keeps main's route). A plate at
+/// least `2 w` thick holds a cavity of its own: main's route.
+fn post(body: &Brep, opened: &BTreeSet<FaceId>, w: f64) -> Option<RodCavity> {
+    let mut tried: Vec<&scx_surface::Cylinder> = Vec::new();
+    for f in body.faces() {
+        let Surface::Cylinder(c) = f.surface() else {
+            continue;
+        };
+        if opened.contains(&f.id())
+            || !holds_inside(f, c)
+            || tried.iter().any(|t| one_cylinder(t, c))
+        {
+            continue;
+        }
+        tried.push(c);
+        if let Some(found) = post_on(body, opened, c, w) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// [`post`] with the post's wall on the cylinder `c`.
+fn post_on(
+    body: &Brep,
+    opened: &BTreeSet<FaceId>,
+    c: &scx_surface::Cylinder,
+    w: f64,
+) -> Option<RodCavity> {
+    use core::cmp::Ordering;
+    use scx_num::interval::Ivl;
+    use scx_num::predicates::{cross_is_zero, dot_sign};
+    let a = c.frame().z().as_vec();
+    let along = |v: scx_num::vector3d::Vec3| Point3::new(v.x, v.y, v.z);
+    let walls: Vec<FaceId> = body
+        .faces()
+        .filter(|g| matches!(g.surface(), Surface::Cylinder(d) if one_cylinder(c, d)))
+        .map(scx_brep::Face::id)
+        .collect();
+    if walls.iter().any(|g| {
+        opened.contains(g)
+            || !body.face(*g).is_some_and(|g| match g.surface() {
+                Surface::Cylinder(d) => holds_inside(g, d),
+                _ => false,
+            })
+    }) {
+        return None;
+    }
+    let on_walls = |e: scx_brep::Edge<'_>| e.fins().any(|fin| walls.contains(&fin.face));
+    let (mut bottom, mut top, mut cap) = (None, None, None);
+    let mut sides: Vec<FaceId> = Vec::new();
+    for g in body.faces().filter(|g| !walls.contains(&g.id())) {
+        match g.surface() {
+            Surface::Plane(pl) => {
+                let n = along(pl.frame().z().as_vec());
+                if cross_is_zero(Point3::ORIGIN, n, a) {
+                    let solid = |side| g.shell(side).region().is_solid();
+                    // the outward normal along `+a`: away from the material
+                    let ahead = dot_sign(Point3::ORIGIN, n, a) == Ordering::Greater;
+                    let up = match (solid(FaceSide::Front), solid(FaceSide::Back)) {
+                        (false, true) => ahead,
+                        (true, false) => !ahead,
+                        _ => return None,
+                    };
+                    let slot = match (g.uses().all(|u| on_walls(u.edge())), up) {
+                        (true, true) => &mut cap,
+                        (true, false) => return None,
+                        (false, true) => &mut top,
+                        (false, false) => &mut bottom,
+                    };
+                    if slot.replace((g.id(), pl.frame().origin())).is_some() {
+                        return None;
+                    }
+                } else if dot_sign(Point3::ORIGIN, n, a) == Ordering::Equal {
+                    sides.push(g.id());
+                } else {
+                    return None;
+                }
+            }
+            Surface::Cylinder(d) => {
+                if !cross_is_zero(Point3::ORIGIN, along(d.frame().z().as_vec()), a) {
+                    return None;
+                }
+                sides.push(g.id());
+            }
+            _ => return None,
+        }
+    }
+    let ((b, ob), (t, ot), (k, ok)) = (bottom?, top?, cap?);
+    if opened.iter().any(|g| *g != k) {
+        return None;
+    }
+    let edges_on = |f: FaceId, allowed: &dyn Fn(FaceId) -> bool| {
+        body.face(f).is_some_and(|g| {
+            g.uses()
+                .all(|u| u.edge().fins().all(|fin| allowed(fin.face)))
+        })
+    };
+    let wall_ok = |g: FaceId| walls.contains(&g) || g == t || g == k;
+    let side_ok = |g: FaceId| g == b || g == t || sides.contains(&g);
+    if !walls.iter().all(|&g| edges_on(g, &wall_ok))
+        || !sides.iter().all(|&g| edges_on(g, &side_ok))
+    {
+        return None;
+    }
+    let stands = walls.iter().any(|&g| {
+        body.face(g)
+            .is_some_and(|g| g.uses().any(|u| u.edge().fins().any(|fin| fin.face == t)))
+    });
+    if !stands
+        || dot_sign(ob, ot, a) != Ordering::Greater
+        || dot_sign(ot, ok, a) != Ordering::Greater
+    {
+        return None;
+    }
+    let r = c.radius().mm();
+    if r - w < 0.0 {
+        return None;
+    }
+    // h: the plate's thickness, `a . (ot - ob) / |a|` on outward-rounded intervals
+    let iv = Ivl::from;
+    let d = [
+        iv(ot.x) - iv(ob.x),
+        iv(ot.y) - iv(ob.y),
+        iv(ot.z) - iv(ob.z),
+    ];
+    let (ax, ay, az) = (iv(a.x), iv(a.y), iv(a.z));
+    let len = (ax * ax + ay * ay + az * az).sqrt();
+    let h = (d[0] * ax + d[1] * ay + d[2] * az) / len;
+    let wi = iv(w);
+    // the plate holds no cavity of its own: h < 2 w
+    if !(wi + wi - h).is_positive() {
+        return None;
+    }
+    // delta: an upper bound on max(h - w, 0)
+    let di = iv((h - wi).hi.max(0.0));
+    let zone = body.resolution().zone().mm();
+    // the bound's radius under half the zone: sqrt(w^2 - delta^2) > r - zone / 2
+    let m = iv(r) - iv(zone) * iv(0.5);
+    let gone = m.hi <= 0.0 || (wi * wi - di * di - m * m).is_positive();
+    if !gone {
+        return None;
+    }
+    walls.first().map(|&f| RodCavity::Gone(f))
 }
 
 /// The sphere's radius where every face of `body` is on one sphere (equal radii and one
