@@ -36884,6 +36884,14 @@ Area ops-misc1 took over the curve_class rows left open by area classify.
 - Tests: `torus_corner::a_torus_round_and_the_upright_round_turn_with_their_side_rails_apart` added (8 builds against the pin's volumes). The ignored `the_corner_and_the_turn_beside_the_torus_build` is renamed `one_round_at_a_tenth_builds` and now lists only the single round at 0.1: the turn is the new test, and the three-edge corner is `torus_ball_corner`'s (fcorner7). Removed: none.
 - Ledger: no state change. The pin keys (`calc_fillet_int_side_face_with_*`, `adjust_concave_corner_topology_with`) are not this area's and already read replaced / not-needed.
 - sampled: the cut, `turn.rs` `net_side_turn` (Owed::SideFaceTurn); the mitre where the intersector declines (Owed::RibTangentEnd / RibTrace, `net_mitre`'s march). The box ∩ torus turn's mitre is traced (certified).
+- **Cost** (instructions:u, release, one core, best of 3, op = run minus load-only run;
+  pin: its release probe, one call per process). F21: branch 511G (builds), main 15.5G
+  (refuses), pin 5.70G: 90x the pin. Most of it is the proved meeting of the net's rail on
+  F20's chamfer face a few mrad from tangent (`// perf:` at `stepped_mitre`), a slow-down
+  filed as its own row; it does not hold the row (F21 was refused). The 64-piece cap's
+  replacement adds no work there (one close of 58 pieces). Box corner fillet (30x20x10,
+  three edges at a corner, r 2): whole run 45.99M branch vs 45.90M main (+0.2%, within the
+  reps' spread 45.9-49.2M), pin op 7.06M (scx 6x the pin, unchanged from main).
 - retries: none new. `net_side_turn` calls `net_mitre`'s existing `traced_or_marched` (the intersector, then the march on `Trace` refusal), a fallback already on main; and `Accuracy::new(gap).unwrap_or(ZERO)` for the cut's record, as `side_turn` writes it.
 - solidcore bugs: none.
 ## sweep-surf1 port slice 3 as built (12-05)
@@ -107656,3 +107664,46 @@ PF2563 (narrow tubes) and PF2846 (plane) pattern, not a retry of an operation; n
 pin retry). slow-downs: F21 Full +240% (decided where refused), ordinary fillet check
 unchanged; `// perf:` at both sites. pin-shape: none (scx-check has no pin counterpart). solidcore
 bugs: none.
+
+## PF3781 as built (12-13, f21-mitre-1/f21-mitre-2): F21's corners as creases
+
+F21 rounds the inner rim of F20's chamfer (edges 128, 130, 132, r 6.1). At V88/V89 the
+rounds of 128 and of 130/132 share the elliptic support F47 and overlap past the convex rib
+(edge 134, F20's chamfer faces folding by 6.7e-3 rad), so the truth is their crease (the
+union of the two rounds' removals), not the pin's one-section Join and not a pivot canal
+(PF3731, superseded). Main refused: the run of 130/132 stalls one past each turn.
+
+- **plan.** A stall one past a turn of two asked rounds (a vertex of three edges, two of
+  them asked, `plan::turn_of_two`) is settled as run out there; the turn's solve cuts the
+  run back at the rails' crossing.
+- **turn.** `stepped_mitre` takes the plan: the kept net is not continued past a held end
+  (`beyond_held`, `held_ends`; its sections close on a limit point there). Where the kept
+  face is a round on the shared support (`touches_support`), `p` is the rails' crossing read
+  off the rails alone, as `marched_mitre` reads it, chosen up front from the kept face.
+- **rib_march.** The last close at a tangent end (after the step can go no shorter) is taken
+  however far the end is. Its chord is cut into the pieces its sag bound asks, as before;
+  the old cap of 16 pieces of their own (which refused F21's 58) is gone: each piece adds a
+  state to the rib as a step does, so the march's own step limit (`STEPS` less the rib's
+  states) bounds them, and the pieces are charged to the budget as steps. Every piece is
+  still proved on both surfaces (`close_in`). No new constant.
+- **Result.** 46 faces (the pin's count), removed 54.522350930 (pin 54.521967830). Full:
+  no findings, three pairs undecided (51,54), (54,55), (54,56): rows PF3808/PF3809.
+- **Independent truth.** Every mesh vertex (0.05 mm chord) of the three round faces (54,
+  55, 56; 338 mm^2) was measured against the true rolling ball between its edge's two F20
+  supports (F47 with 51, 52, 53), the ball centre solved independently (Newton on the two
+  support distances and the normal plane, generic surface inversion, no blend code):
+  worst |delta| 9.2e-7 mm, signed integral 8.7e-6 mm^3, |delta| integral bound 2.9e-5
+  mm^3; the mass bound at rel 1e-11 is 2.1e-6. True removed = 54.52236 +- 3.1e-5. scx is
+  within the bar; the pin's 54.521968 is 3.9e-4 low (12x the bar): its one section joins
+  the corner about 1e-4 mm off both balls.
+- **Census** (fillets, pin_tests, bt blessed, compared by row): built->refused 0,
+  clean->unclean 0; only the known stale rows pt-c74a6bf134757d2c / pt-df526fda97704212
+  (PF3812) move, as on main.
+- **Tests.** `hell_rim_chamfer::f21_rounds_the_chamfers_inner_rim_with_creases` (was the
+  ignored `..._as_the_pin`): faces, volume, both creases on both rounds, Full with exactly
+  the three undecided pairs. Removed on purpose:
+  `f21_is_refused_not_joined_across_the_opening_rib`, which proved main's refusal (Stalled
+  on edge 130) that this row lifts.
+- retries: none new (the last close is RD53's existing declared one, Owed::ScxRetry, now
+  reaching F21's far end). sampled: none. solidcore bugs: the pin's F21 corner (above).
+  pin-shape: none.
