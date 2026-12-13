@@ -62,8 +62,9 @@
 //!   turn): each loop is then skinned through the stations with joined ends
 //!   (`scx_make::loft::sweep_stations`, the pin's `sweep_stations` with `Ends::Joined`), the
 //!   holes' tubes taken from the outer one's. Otherwise the last section is then the first one, each loop's tube the
-//!   sheet lofted round through them (`scx_make::loft::loft_sheet`, which closes a sheet whose
-//!   last section is its first) and stitched into a solid as below, with no caps.
+//!   sheet lofted round through them (`scx_make::loft::loft_sheet_round`, which closes a sheet
+//!   whose last section is its first as smoothly across it as along it, as the pin's sweep
+//!   meets itself there, #18117, PF3568) and stitched into a solid as below, with no caps.
 //! - **A corner** is a joint the exact sweep's rule reads as one
 //!   (`scx_make::is_smooth_joint` for the profile's reach at its largest scale): the walls
 //!   meet on the corner's mitre, as along lines and arcs (`scx_make::placement_at_corner`,
@@ -163,7 +164,8 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, FaceId};
 use scx_curve::{Circle, Curve, CurveError, Line, PropertyError};
 use scx_make::loft::{
-    Leave, Loft, Section, StationEnds, loft, loft_sheet, loft_sheet_with_corners, sweep_stations,
+    Leave, Loft, Section, StationEnds, loft, loft_sheet, loft_sheet_round, loft_sheet_with_corners,
+    sweep_stations,
 };
 use scx_make::{
     G1_TANGENTS, MAX_SKIN_STATIONS, MIN_SKIN_STATIONS, Made, MakeError, MapFault, PatchSide,
@@ -801,7 +803,9 @@ fn swept(
     if lean > 1.0 {
         walk.clear_of_itself(&runs, plane, start, (reach, &curvature), zone)?;
     }
-    let shifted = if walk.closed && !walk.closes_on_corner() {
+    // round a closed path that closes smoothly the skin closes smoothly too (PF3568)
+    let smooth = walk.closed && !walk.closes_on_corner();
+    let shifted = if smooth {
         let shift = runs.len() == 1 && matches!(profile, Carried::Region(_));
         close(&mut runs, &loops, zone, shift)?
     } else {
@@ -815,7 +819,16 @@ fn swept(
             } else if let ([run], false) = (runs.as_slice(), walk.closed) {
                 lofted(region, run, &kept, &creases, cx, budget)?
             } else {
-                stitched(region, &runs, &loops, &kept, walk.closed, cx, budget)?
+                stitched(
+                    region,
+                    &runs,
+                    &loops,
+                    &kept,
+                    walk.closed,
+                    smooth,
+                    cx,
+                    budget,
+                )?
             }
         }
         Carried::Chain(chain) => sheets(
@@ -823,6 +836,7 @@ fn swept(
             &runs,
             kept_at(&kept, 0),
             &creases,
+            smooth,
             cx,
             budget,
         )?,
@@ -927,13 +941,17 @@ fn joined(
 
 /// A closed path, or one with corners (module docs): each loop's sheet lofted along each run,
 /// the runs meeting on their shared mitre sections, an open path's ends capped, all stitched
-/// into one solid (a hole's tube round a closed path is a cavity of it).
+/// into one solid (a hole's tube round a closed path is a cavity of it). Round a path that
+/// closes `smooth`ly, a run that comes back to its first section is skinned closed smoothly
+/// across it (`scx_make::loft::loft_sheet_round`, PF3568).
+#[allow(clippy::too_many_arguments)]
 fn stitched(
     region: &Region,
     runs: &[Vec<Placed>],
     loops: &[&[Segment]],
     kept: &[Option<Vec<bool>>],
     closed: bool,
+    smooth: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Brep, PathSweepCause> {
@@ -947,7 +965,11 @@ fn stitched(
                 .map(|p| sides(p, &flat))
                 .collect::<Result<Vec<_>, _>>()?;
             let sheet = cx.metered(budget, |cx| {
-                loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
+                if smooth {
+                    loft_sheet_round(&sections, ROUND_DEGREE, cx)
+                } else {
+                    loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
+                }
             })?;
             sheets.push(sheet.body);
         }
@@ -973,12 +995,14 @@ fn stitched(
 /// corners stitched on their shared mitre sections into one sheet; one run (a smooth path,
 /// open or closed) is its one sheet, cut at the sections `creases` ([`creases`]; an oblique
 /// chain's along a smooth open path, PF2862). A mitre edge the stitch leaves open is
-/// `Unsupported::CornerSeamOpen`, never a slit left in the sheet.
+/// `Unsupported::CornerSeamOpen`, never a slit left in the sheet. Round a path that closes
+/// `smooth`ly, the sheet closes smoothly across its first section (`loft_sheet_round`, PF3568).
 fn sheets(
     segments: &[Segment],
     runs: &[Vec<Placed>],
     kept: Option<&[bool]>,
     creases: &[usize],
+    smooth: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Brep, PathSweepCause> {
@@ -991,6 +1015,7 @@ fn sheets(
             .collect::<Result<Vec<_>, _>>()?;
         let sheet = cx.metered(budget, |cx| match (runs.len(), creases) {
             (1, [_, ..]) => loft_sheet_with_corners(&sections, creases, cx),
+            _ if smooth => loft_sheet_round(&sections, ROUND_DEGREE, cx),
             _ => loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx),
         })?;
         sheets.push(sheet.body);

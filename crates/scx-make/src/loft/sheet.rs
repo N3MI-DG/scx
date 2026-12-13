@@ -27,7 +27,9 @@
 //! - **Faces.** The skin is cut where its direction jumps, along the sections and across them:
 //!   columns that run on into each other are one face. A face is traced to the curves of every
 //!   section its column covers.
-//! - **Across.** A last section that is the first again closes the sheet across them.
+//! - **Across.** A last section that is the first again closes the sheet across them;
+//!   [`loft_sheet_round`] (stations round a closed smooth path) closes it as smooth across that
+//!   seam as across its other sections (PF3568).
 //! - **Ends.** A first or last section that is a point gives a sheet that closes on it, and so
 //!   does an open sheet's side whose curves start, or end, at one point.
 
@@ -157,6 +159,27 @@ pub fn loft_sheet(
     sheet(&rows, round, degree, leaves.map(Condition::Leaves), cx)
 }
 
+/// [`loft_sheet`] with no leaves through the stations of a sweep round a closed smooth path,
+/// its last section the first again: the skin closes across them as smooth as across its
+/// other sections (`C^(degree - 1)` by exact seam conditions, `Skin::Closed`), as the pin's
+/// sweep round a closed path meets itself there (`create_sweep_scale`, its ends' rates taken
+/// across the closure, #18117), where [`loft_sheet`]'s open skin meets itself at an angle
+/// (row `PF3568`). Sections whose last is not the first are skinned as [`loft_sheet`] skins
+/// them.
+///
+/// # Errors
+///
+/// As [`loft_sheet`] with no leaves.
+pub fn loft_sheet_round(
+    sections: &[Vec<PatchSide>],
+    degree: usize,
+    cx: &mut Cx<'_>,
+) -> Result<Made<LoftSheet>, MakeError> {
+    let (chains, _) = chains(sections, degree, [Leave::default(); 2], cx)?;
+    let (rows, round) = rows(chains, Starts::Nearest, cx.doc.resolution().zone().mm())?;
+    sheet(&rows, round, degree, Some(Condition::Round), cx)
+}
+
 /// [`loft_sheet`] through sections matched and started as given, leaving its first section and
 /// arriving at its last by `ends` as [`loft`](super::loft) takes them (the pin's
 /// `loft_sheet_with_ends`, #27665): the sheet of the solid loft's skin, uncapped, cubic across the
@@ -259,6 +282,9 @@ pub(super) enum Condition {
     Leaves([Leave; 2]),
     /// The solid loft's ends ([`skin_between`]), with the end rows' plane normals.
     Square([LoftEnd; 2], [Option<Vec3>; 2]),
+    /// A last row that is the first again closes the skin as smooth across them as across
+    /// its other rows ([`loft_sheet_round`]).
+    Round,
 }
 
 /// [`loft_sheet`]'s sections checked and read as chains, and its leaves.
@@ -1137,6 +1163,7 @@ fn written(
             joined,
             squared_of(how),
             corners,
+            matches!(how, Some(Condition::Round)),
             zone,
             cx.stop,
         )?;
@@ -1146,7 +1173,7 @@ fn written(
                 made = left(&wires, &v, &made.surface, leaves)?;
             }
             // (skinned with its ends by `free_sheet`)
-            Some(Condition::Square(..)) | None => {}
+            Some(Condition::Square(..) | Condition::Round) | None => {}
         }
         let points = points(&made.surface, [round, across], zone);
         let met = met_inside(&made.surface, rows, round, zone)?;
@@ -1542,7 +1569,7 @@ pub(super) fn free_sheet_of(
     // The sheet the leaves condition: starts kept, as `loft_sheet` under leaves.
     let (rows, round) = rows(chains, Starts::Kept, zone)?;
     Ok((
-        free_sheet(&rows, round, degree, None, None, &[], zone, cx.stop)?,
+        free_sheet(&rows, round, degree, None, None, &[], false, zone, cx.stop)?,
         feet,
     ))
 }
@@ -1551,7 +1578,7 @@ pub(super) fn free_sheet_of(
 fn squared_of(how: Option<Condition>) -> Option<([LoftEnd; 2], [Option<Vec3>; 2])> {
     match how {
         Some(Condition::Square(ends, normals)) => Some((ends, normals)),
-        Some(Condition::Leaves(_)) | None => None,
+        Some(Condition::Leaves(_) | Condition::Round) | None => None,
     }
 }
 
@@ -1568,6 +1595,7 @@ fn free_sheet(
     joined: Option<usize>,
     square: Option<([LoftEnd; 2], [Option<Vec3>; 2])>,
     corners: &[usize],
+    closing: bool,
     zone: f64,
     stop: &Stop,
 ) -> Result<FreeSheet, MakeError> {
@@ -1598,9 +1626,17 @@ fn free_sheet(
             }));
         }
     }
-    let open = Skin::Open {
-        start: Edge::Point,
-        end: Edge::Point,
+    // A sweep's sheet closing across its rows (its last row the first, bit for bit) is
+    // skinned round them, as smooth across that seam as across its other rows
+    // (`Skin::Closed`; [`loft_sheet_round`], PF3568): an open skin through a ring meets itself
+    // at an angle there, which a sweep round a smooth closed path does not.
+    let free = if closing && across && joined.is_none() {
+        Skin::Closed { coincidence: zone }
+    } else {
+        Skin::Open {
+            start: Edge::Point,
+            end: Edge::Point,
+        }
     };
     stop.check()?;
     let degree = degree.min(rows.len() - 1);
@@ -1630,7 +1666,7 @@ fn free_sheet(
             &[],
             zone,
         ),
-        None => Ok(skin(&wires, v, degree, &open)?),
+        None => Ok(skin(&wires, v, degree, &free)?),
     })?;
     Ok(FreeSheet {
         wires,
