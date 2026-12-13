@@ -300,7 +300,7 @@ fn within_by(
 }
 
 /// [`intersect_within`] under the caller's `proofs`: the decision site
-/// [`DecisionSite::MarchCert`] at a blend's rib cut (row PF3784; the Boolean's fork is
+/// [`DecisionSite::MarchCert`] at a blend's rib cut (row PF3784; the Boolean's is
 /// [`intersect_crossing_under`], PF3302). Under [`Proofs::Sample`] the march takes each span by
 /// the pin's span test instead of its proof (the march's `Rule`; the pin cuts a round by its end
 /// face with the same marcher, `SurfaceIntersector::trace_curve`, which proves no span), and the
@@ -327,13 +327,7 @@ pub fn intersect_within_under(
     let ask = |rule: Rule, budget: &mut Budget| {
         within_by([a, b], [ae, be], acc, (res, within), rule, budget, stop).map_err(Refusal::from)
     };
-    proofs.fork_decision(
-        DecisionSite::MarchCert,
-        budget,
-        (),
-        |budget, ()| ask(Rule::CERTIFIED, budget),
-        |budget, lic, ()| sampled::march_spans(lic, |rule| ask(rule, budget)),
-    )
+    march_cert(proofs, budget, ask)
 }
 
 /// Whether [`intersect`] answers the pair `a`, `b` in closed form wherever its general
@@ -497,8 +491,8 @@ pub fn intersect_crossing(
     )
 }
 
-/// [`intersect_crossing`] under the caller's `proofs`: the one fork of the decision site
-/// [`DecisionSite::MarchCert`] (row PF3302, research 105 §8.1). Under [`Proofs::Sample`] the
+/// [`intersect_crossing`] under the caller's `proofs`: the decision site
+/// [`DecisionSite::MarchCert`] in the Boolean (row PF3302, research 105 §8.1). Under [`Proofs::Sample`] the
 /// march takes each span by the pin's span test instead of its proof (the march's `Rule`; the
 /// pin's marcher proves no span, `SurfaceIntersector::trace_curve`), and the answer comes back
 /// marked: a caller records `Basis::Decided` owing [`Owed::MarchCert`] on what it builds from
@@ -540,6 +534,17 @@ pub fn intersect_crossing_under(
         )
         .map_err(Refusal::from)
     };
+    march_cert(proofs, budget, ask)
+}
+
+/// The one fork of the decision site [`DecisionSite::MarchCert`] (rows PF3302, PF3784): `ask`
+/// with the certified march under [`Proofs::Prove`] and [`Proofs::Defer`], with the pin's span
+/// test under [`Proofs::Sample`] ([`sampled::march_spans`]), the answer marked so.
+fn march_cert<T>(
+    proofs: Proofs,
+    budget: &mut Budget,
+    ask: impl Fn(Rule, &mut Budget) -> Result<T, Refusal>,
+) -> Result<Decision<T>, Refusal> {
     proofs.fork_decision(
         DecisionSite::MarchCert,
         budget,

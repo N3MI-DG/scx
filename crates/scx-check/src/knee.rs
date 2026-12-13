@@ -76,7 +76,11 @@ pub fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64> {
     let crossing = match &acc.basis {
         Basis::Certified(cert) => cert.claim == Claim::CurveToIntersection,
         Basis::Decided { .. } => true,
-        _ => false,
+        Basis::Measured
+        | Basis::Unproven(_)
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. } => false,
     };
     if !crossing {
         return None;
