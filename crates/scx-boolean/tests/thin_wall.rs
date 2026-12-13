@@ -8,16 +8,15 @@
 //! closed forms. A wall below it does not exist (Brett 12-12, PF3173: "sub-resolution
 //! geometry is gone"): the result is empty, named by a removal warning and recorded with a
 //! bound covering the wall's closed-form volume, never built thin or returned empty unnamed.
-//! The cone's wall is not yet proved under the resolution (the guard bounds a coincident
-//! pair's film for planes, cylinders and balls only), so it stays refused by name (the
-//! 12-10 ruling's (e): what is not shown under the resolution is not removed), an open site
-//! of PF3173.
+//! The cone's wall is gone the same way (PF3318: the guard bounds the film between two cones
+//! as between two cylinders), coaxial or not, to its apex or a frustum; a cone wall whose
+//! thickness square to its generators is just above the resolution is built.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![allow(clippy::disallowed_methods)]
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, NoItems, boolean};
+use scx_boolean::{BooleanError, BooleanOp, NoItems, boolean};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -47,14 +46,29 @@ fn cyl(r: f64, doc: Document) -> Brep {
 }
 
 fn cone_r(r: f64, doc: Document) -> Brep {
-    cone(
-        &world(),
-        [Length::from_mm(r), Length::from_mm(0.0)],
-        Length::from_mm(10.0),
-        &doc,
+    cone_on(&world(), [r, 0.0], doc)
+}
+
+/// The cone of base radius `r[0]` to top radius `r[1]`, height 10, on `frame`.
+fn cone_on(frame: &Frame, r: [f64; 2], doc: Document) -> Brep {
+    cone(frame, r.map(Length::from_mm), Length::from_mm(10.0), &doc)
+        .unwrap()
+        .body
+}
+
+/// The world frame moved `shift` along x and turned `tilt` radians about its x axis.
+fn moved(shift: f64, tilt: f64) -> Frame {
+    Frame::new(
+        Point3::new(shift, 0.0, 0.0),
+        Vec3::new(0.0, -tilt.sin(), tilt.cos()),
+        Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap()
-    .body
+}
+
+/// A frustum's volume, base radius `a`, top `b`, height `H`.
+fn frustum(a: f64, b: f64) -> f64 {
+    PI * H * (a * a + a * b + b * b) / 3.0
 }
 
 fn run(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Result<Brep, BooleanError> {
@@ -161,21 +175,75 @@ fn cones_hollowed_to_walls_above_the_resolution_hold_their_closed_forms() {
 }
 
 #[test]
-fn a_cylinder_wall_well_below_the_resolution_is_gone_and_a_cone_wall_refused() {
+fn cylinder_and_cone_walls_well_below_the_resolution_are_gone() {
     let doc = doc();
     let r = 5.0 - 1e-6;
     let got = run_done(&cyl(5.0, doc), &cyl(r, doc), BooleanOp::Subtract, doc)
         .unwrap_or_else(|e| panic!("cylinder: {e:?}"));
     crate::x::gone(&got, bored(r).0, "cylinder");
-    // The cones' film has no bound yet: refused, not removed.
-    let got = run(&cone_r(5.0, doc), &cone_r(r, doc), BooleanOp::Subtract, doc);
-    assert!(
-        matches!(
-            got,
-            Err(BooleanError::Refused(
-                BooleanRefusal::ThinnerThanResolution { .. }
-            ))
-        ),
-        "cone: {got:?}"
-    );
+    assert_eq!(got.body.removed().len(), 1, "cylinder: one record");
+    // The cones' film is bounded as the cylinders' (PF3318): gone, named, one record.
+    let got = run_done(&cone_r(5.0, doc), &cone_r(r, doc), BooleanOp::Subtract, doc)
+        .unwrap_or_else(|e| panic!("cone: {e:?}"));
+    crate::x::gone(&got, hollowed(r).0, "cone");
+    assert_eq!(got.body.removed().len(), 1, "cone: one record");
+}
+
+#[test]
+fn cone_walls_off_axis_or_of_frusta_below_the_resolution_are_gone() {
+    let doc = doc();
+    // (inner base radius less, shift along x, tilt about x, top radius of the outer cone):
+    // coaxial frusta, an inner cone moved off the axis, one turned, a frustum both.
+    for (w, shift, tilt, top) in [
+        (5e-6, 0.0, 0.0, 2.0),
+        (4e-6, 2e-6, 0.0, 0.0),
+        (3e-6, 0.0, 4e-7, 0.0),
+        (4e-6, 2e-6, 2e-7, 2.0),
+    ] {
+        let what = format!("w {w:e} shift {shift:e} tilt {tilt:e} top {top}");
+        let inner_top = if top == 0.0 { 0.0 } else { top - w };
+        let outer = cone_on(&world(), [5.0, top], doc);
+        let inner = cone_on(&moved(shift, tilt), [5.0 - w, inner_top], doc);
+        let got = run_done(&outer, &inner, BooleanOp::Subtract, doc)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        // The outer's volume less the inner's is no more than what is removed.
+        crate::x::gone(&got, frustum(5.0, top) - frustum(5.0 - w, inner_top), &what);
+        // One record per removed film (PF3679), as the cylinders under the same move: the
+        // wall, and where the inner is turned, the wedge between the bases and between the
+        // frusta's tops.
+        let films = if tilt == 0.0 {
+            1
+        } else if top == 0.0 {
+            2
+        } else {
+            3
+        };
+        assert_eq!(
+            got.body.removed().len(),
+            films,
+            "{what}: {:?}",
+            got.body.removed()
+        );
+    }
+}
+
+#[test]
+fn cone_walls_just_above_the_resolution_square_to_their_generators_are_built() {
+    let doc = doc();
+    // The wall square to the generators is `w cos a`: to the apex (`tan a = 1/2`) 1.2e-5
+    // stands 1.073e-5 thick; the frustum (`tan a = 3/10`) at 1.1e-5 stands 1.054e-5.
+    for (w, top) in [(1.2e-5, 0.0), (1.1e-5, 2.0)] {
+        let inner_top = if top == 0.0 { 0.0 } else { top - w };
+        let outer = cone_on(&world(), [5.0, top], doc);
+        let inner = cone_on(&world(), [5.0 - w, inner_top], doc);
+        let got = run(&outer, &inner, BooleanOp::Subtract, doc)
+            .unwrap_or_else(|e| panic!("w {w:e} top {top}: {e:?}"));
+        let (v, _) = measure(&got);
+        close(
+            v,
+            frustum(5.0, top) - frustum(5.0 - w, inner_top),
+            1e-9,
+            &format!("w {w:e} top {top} volume"),
+        );
+    }
 }

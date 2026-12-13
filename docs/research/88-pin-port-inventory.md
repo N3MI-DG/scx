@@ -107325,3 +107325,180 @@ Retries: none. Slow-downs: none measured as added: composing sorts and merges th
   only where a spread passes twice the coordinate rounding. Pin, same cases: 12.8e6 (2e-5), about 183.6e6.
 - retries: none. sampled: none. pin-shape: none. solidcore bugs: none. slow-downs: +0.01e6 over merge-reach-3
   where an edge is shortened; +0.2% at w = 0.
+## PF3746 as built (12-13, fillet-band-1 and fillet-band-2): the band check's sections sampled as the pin's
+
+The band check (`scx_blend::band_cut`, pin `band_cuts_the_part_cached`) now reads its sections
+at the decision site `DecisionSite::BandSectionSolve` (Owed 203, class decision; pin method
+`ball_regular::ball_section_at`). Prove and Defer are unchanged: each station's section is the
+trace's first station there, read without its proof since PF3811 (`trace::sections_along`).
+That reruns the trace's whole prelude for each station (read, sides, rests,
+`closed::still::stands` with its certified inversions), and again for each trial size.
+
+The fork sits inside both arms of the `DecisionSite::PointClass` fork (PF3769, which samples
+the classification of each section's middle): `band_cut::cuts_the_part` forks PointClass, and
+each of its arms calls `sections_read`, which forks BandSectionSolve. A licence names one site,
+so the judgement holds one per site (`Judge::licence` for PointClass, `Judge::solve` for
+BandSectionSolve), and under Sample both marks are written. Lints L1 (one fork per site) and
+L7 (each sampled arm one call into a `sampled` module: `sampled::classified`,
+`sampled::cuts_the_part`) hold.
+
+The Sample arm (`band_cut::sampled`, each function taking the licence) does what the pin does:
+
+- The blend is built once per edge: the trace's first station at the edge's middle gives the
+  blend, the faces of its feet and the feet's parameters there, read as the Prove arm reads
+  its stations (`trace::blends_along`: `sections_along` with the blend kept). Where the trace
+  finds none at the middle, the stations are read outward from it and the first found gives
+  the blend (slice 2). Where it finds none at any station, no station is judged and nothing
+  is owed, as the Prove arm skips a station with no section (a ball standing still on a face).
+- Each station's section is `trace::section_at` on that blend (the pin's `ball_section_at`,
+  ported as PF1292: the edge point dropped on each support, then Newton; where a drop finds
+  no foot, the last section's contacts are the guess). Stations run in order, each seeded
+  from the section before (the pin's `near`).
+- Where the section takes all of the part between its rails and there was a section before,
+  the section is solved again from that one alone (`Blend::feet_from`, the residual within
+  `SETTLED` of the tolerance: the pin's `ball_section_from`). Of the two, the one whose centre
+  lies nearer the edge's point is judged (the pin's `keeps_material_nearest`, T-4812). A foot
+  past a pole (PF2688) is still not judged.
+- A trial size (the halving and the bisection that name the fit) is the edge's blend remade
+  at that size (`Blend::new` on its supports and spine with the size scaled: the pin's
+  `set_ball_radius` on its solver). It is seeded from the station's last judged section (the
+  pin's `nears`). It no longer reruns the trace per trial.
+
+The judgement itself (`Judge::keeps`: the plane crossings, `classify_point` on the section's
+middle) is shared by both arms. Under Sample the result carries the `Decided` mark for
+BandSectionSolve. `BandCutSections` (146) stays owed in every mode where a section goes
+unjudged or a cut is found, as before. The classify half (certified ray casts, now about 42%
+of pt-6c56's Sample op) is PF3769's, a general Sample arm for point classification.
+
+Twin: `tests/band_cut.rs` `the_band_sections_are_sampled_decisions_under_sample_only`. On the
+bridged block, all three modes refuse the r9 round naming the same fit to the closed form's
+margin and build the r0.5 round to its closed-form volume; only Sample carries the mark.
+
+Cost (op-only instructions:u, release, one process per case; pin = solidcore
+certify off, op only, from the fillet-perf-1 table, same cases):
+
+| case | base Sample | after Sample | change | pin (certify off) |
+|---|---|---|---|---|
+| pt-6c56 | 10.72G | 6.82G | -36% | 2.99G |
+| pt-1a75 | 10.70G | 6.79G | -37% | 3.14G |
+| pt-bbc2 (refused, as the pin) | 23.09G | 14.37G | -38% | 5.65G |
+| pt-1fa0 (refused, as the pin) | 21.33G | 13.54G | -37% | 5.77G |
+
+(Measured on the tip rebased onto PF3811 and PF3769, so the base figures are lower than the first
+slice's 17.79G / 17.73G / 46.14G / 44.84G.)
+
+Corpus (the three fillet corpora, 2267 cases, release difftest, one process, one core; base =
+main at the slice's parent, tip = this branch before the rebase onto the PS9 merge, which the
+change does not touch; base and tip differ only in this slice):
+
+| mode | clean / warned / fail (3 sides) | outcome changes | built->refused | clean->unclean | op total base -> tip |
+|---|---|---|---|---|---|
+| Prove | 1872 / 111 / 0 | 0 | 0 | 0 | 7330.2G -> 7328.4G (-0.02%) |
+| Defer | 1858 / 125 / 0 | 0 | 0 | 0 | 4590.1G -> 4587.5G (-0.06%) |
+| Sample | 1850 / 131 / 2 (the same two, base and tip) | 65 | 0 | 0 | 2206.0G -> 2140.8G (-3.0%) |
+
+The 65 Sample changes are all built -> built gaining `owed=BandCutSections`: where the pin's
+section solve finds no section at a station (`section_at` misses), the station goes unjudged and
+the result says so. Ruled (a) 12-13 (coordinator): an honest Sample-only owe, as the pin's own solve
+misses there; no fallback from the previous section (a wrong root could hide a cut). Whether our
+`section_at` port misses where the pin does not is PF3837 (not checked here).
+
+Since PF3811 the Prove arm of `BandSectionSolve` is uncertified too: the trace's station is read
+without its proof there, so a Prove run of the band check carries no certificate for its sections
+(Prove and Defer behave alike; only Sample marks the site).
+
+SD266 (blend-track 3374 second bore, case #15), op-only instructions:u: Sample 19.90G -> 20.32G
+(+2.1%), Prove 25.52G -> 25.51G, Defer 21.92G -> 21.95G; the pin's whole op on the case is
+2.0-4.65e8. The band check's cost on this case is not reduced by this slice (the per-station solves
+are cheaper but the case's cost is dominated by the check's 32 stations judged per edge, mostly
+`classify_point`, PF3769); the slow-down stays, now against the pin's own method.
+
+Profile of pt-6c56 under Sample (cycles, the op only). Before: band check 49% (trace sections
+23%, `classify_point` 33%). After: band check 46%, made up of the section solves about 2.5%,
+the per-edge trace 1.2% and `classify_point` 42.5%. The rest of the gap to the pin is
+`classify_point` (PF3769) and `seed_at`'s certified inversions in the trace's irregular path
+(21%, `trace::run`, not the band check: fillet-foot-1's PF3745).
+
+retries: none. slow-downs: none added (Prove/Defer unchanged within 0.1%; SD266 stays, above). sampled: BandSectionSolve
+(203) at `band_cut::cuts_the_part`, Sample arm `band_cut::sampled::cuts_the_part` (pin
+`ball_section_at` + `keeps_material_nearest` + `set_ball_radius` trials), Prove arm the
+trace's certified stations (Defer the same). pin-shape: none (the blend is built once per
+edge and remade per trial size, as the pin's solver is; no setter on a shared solver).
+solidcore bugs: none.
+## PF3318 as built (12-06, thin-cone-1): the film between two cones is bounded as between two cylinders
+
+thin-res-2 (PF3173) left `thin_wall`'s cone wall under the resolution refused: `guard::film_bound` bounded a
+coincident pair's film for planes, cylinders and balls only, so a cone-cone film was not proved under the zone
+(12-10 (e)) where the same cylinder wall was gone. Brett 12-12: sub-resolution geometry is removed with a warning.
+
+- **Bound (exact geometry, no new constant).** `film_bound` reads a cylinder as a cone of slope 0
+  (`round_axis`: origin, the direction `v` runs, radius at `v = 0`, slope). A point `q` of `b`'s surface is
+  `rB + kB vB` from `b`'s axis, so `rho - rA - kA vA` (`rho` its distance from `a`'s axis) is at most the axes'
+  distance over the box's heights (the cylinder arm's term, unchanged) plus `|(rB + kB vB) - (rA + kA vA)|`, an
+  affine function read at the box's corners. Times `cos aA` it bounds `q`'s distance from `a`'s generator line in
+  its half-plane, which lies in `a`'s nappe on the apex's open side; past `a`'s apex plane by `d` the nappe is at
+  most `d` farther (the foot falls behind the apex by at most `d`). `d` is read at the box's corners, and, where
+  every generator of a cone `b` climbs along `a`'s opening (`cos(aB + t) >` the normal's rounding), at `b`'s apex
+  (the least over `b`'s whole nappe): the face's box is grown by its records (by the zone past a shared apex), which
+  alone would read a zone past the apex. Rounding: the coordinates' as before, grown by the cone terms' magnitude
+  and by `1/|kA|` for the apex quotient. Two cylinders read bit for bit as before (`k = 0`, `cos = 1`, no apex
+  term, the cylinder's rounding unchanged). Coaxial, shifted and tilted cones, frusta and a cone with a
+  cylinder take the one arm.
+- **Tests** (`scx-boolean` `thin_wall`): `cylinder_and_cone_walls_well_below_the_resolution_are_gone` (was
+  `..._gone_and_a_cone_wall_refused`): the cone wall 1e-6 is gone, named, one record, as the cylinder's;
+  `cone_walls_off_axis_or_of_frusta_below_the_resolution_are_gone`: a coaxial frustum (5e-6), an inner cone
+  shifted 2e-6, one tilted 4e-7, a frustum shifted and tilted, each empty, named, record bound over the outer's
+  volume less the inner's, one record per removed film (the wall, plus the base and top wedges where tilted: the
+  cylinders under the same move record the same films); `cone_walls_just_above_the_resolution_square_to_their_generators_are_built`:
+  apex cone `w` 1.2e-5 (1.073e-5 square to the generators) and frustum 1.1e-5 (1.054e-5) built to their closed
+  forms. Cylinder tests unchanged and passing. No pin test exists for this (the pin has no film guard; brep-bench
+  `tangent/cone-hollowed-to-a-thousandth-wall` is the existing above-resolution test).
+- **Pin** (release probe, one call per process): all five below-resolution cases empty (apex 1e-6, frustum 5e-6,
+  apex shifted, apex tilted, frustum shifted+tilted); it builds `w` 1.02e-5..1.15e-5 cone walls, which scx main and
+  branch refuse `ThinWall` before the guard (unchanged by this row; see the side row in the hand-back).
+- **Census** (`SCX_BLESS_BOOLEANS=1`, `booleans_corpus_progress` + `pin_tests_booleans_progress`): no
+  count line moved (built -> refused 0, no changed row).
+- **Cost** (test profile with debug assertions off, instructions:u on one core, cpu_core + cpu_atom,
+  best of 3, op = run minus load-only; pin release probe, the same):
+
+  | case | main (refused) | branch (gone) | pin (empty) |
+  |---|---|---|---|
+  | apex cone w 1e-6 | 5.68M | 6.18M | 24.0M |
+  | frustum w 5e-6 | 38.1M | 39.6M | 65.0M |
+  | apex w 4e-6 shifted 2e-6 | 64.8M | 61.1M | 6.50G |
+  | apex w 3e-6 tilted 4e-7 | 58.7M | 58.8M | 6.50G |
+  | frustum w 4e-6 shifted 2e-6 tilted 2e-7 | 228.1M | 232.1M | 96.4M |
+
+  The frustum shifted and tilted is 2.41x the pin on branch and 2.37x on main (the build before the guard; not
+  added here).
+- retries: none. slow-downs: refused -> gone costs up to +0.5M (apex 1e-6, +8.8%; the build past the guard);
+  the film bound adds a few flops per cone pair. sampled: none. solidcore bugs: none. pin-shape: none.
+## PF3475 as built (12-06, marks-decided-1): a sampled decision's mark is never erased by a carry
+
+Row PF3475 (sites-review-1 R6): `Basis::owes()` did not count `Decided`, so the carry sites that keep a record only while it owes something (`Draft::transform`'s `map`, `Brep::owe`'s placement, scx-deform's `scaled`) would drop a Decided mark. The structural fix was already on main from PF3301 slice 1: `owes()` is an exhaustive match over every `Basis` variant with no wildcard, Sampled, Deferred and Decided giving `Some`. So a new variant must be classed there, and every carry that asks `owes()` keeps all three marks. This slice adds the tests that were missing for those sites, and fixes the two carries that asked a narrower predicate.
+
+- `scx_blend::insert` `pass_on` (a vertex replaced by one the round makes, or merged into another, PF853): it passed on a Sampled record (`owed()`) and a Deferred one (`deferred()`), but not a Decided one, so the mark was lost with the old vertex. It now passes on anything `owes()` names, joined into the new vertex's record.
+- `scx_boolean::build::record_mouth_corners` (PF3159): it wrote the corner's `Certified(CurveOnSurfaces)` record over any piece whose record was not Sampled, which erased a Decided mark. It now skips a Decided piece as it skips a Sampled one. A Deferred estimate is still replaced, because the proof has run. Under Prove a Decided piece cannot occur (decisions are only taken under Sample), and under Sample the check decides the corner's allowance by the pin's sampled gap (PF3509).
+
+Tests (each fails on main where it guards a fix, and passes on the branch):
+- `scx-blend` `decided_marks::a_rounded_edges_marked_ends_pass_their_mark_on`: a block's edge with both ends Decided is rounded r1; the round replaces both ends, and the result still lists a Decided vertex. Fails on main.
+- `scx-boolean` `thin_at_the_zone::an_opened_mouth_keeps_a_decided_mark_on_the_rim`: the lying-rod case of PF2887/PF3159, psi 0 and 90, d = 1e-6, 0, -1e-6. On an unmarked rod, the cap rims' pieces take the corner certificate. On a rod with every edge Decided, every rim piece in the result is still Decided. Fails on main.
+- `scx-deform` `jacobian::a_bent_block_keeps_its_decided_marks`: an edge and a vertex marked Decided keep the mark through a bend, which stretches every kept record (`scaled`).
+- `scx-brep` `sampled::a_decided_mark_is_kept_by_later_notes`: a Decided edge stays Decided after a later retry note on it (`Brep::owe`), after a deferral noted on it or on its face, and after a uniform scaling (`Draft::transform`'s `map`). `sample_sites::a_transform_keeps_the_mark` already covered the transform under a rotation.
+
+The other carry sites were audited with a grep over every `.accuracy =` / `.bound =` assignment in library code (142 sites). 42 sites rewrite a kept entity's record (a re-measured raise, a re-proved bound, or `None` after re-curving) without asking for its basis. They drop Sampled and Deferred marks as well as Decided ones. These are in scx-stitch, scx-repair, scx-local, scx-offset, scx-boolean's imprint and lens, crease_trim, and morph. They are slice 2 (one shared helper, `op::rewrite`).
+
+Census (test profile, `SCX_DIFFTEST_PROOFS=sample`, count files re-blessed and diffed between base and head, plus a side-channel count of each built body's Sampled, Deferred and Decided marks; not committed): `pin_tests_booleans_progress`, `booleans_corpus_progress` and `pin_tests_fillets_progress` pass on both sides. `fillets_corpus_progress` stops on both sides at the same Sample-only check failure on main (1207-fillet-bar-top-edge-after-boss-arc-round#3, CurveShape:Radius + TrimShape:Sharp; not this slice's). Across 3560 bodies, 2392 of them Decided-marked, the four count files and the per-body mark counts are identical between base and head. No built/refused change and no mark change on these suites; the fixed carries are reached only by the new tests.
+Retries: none. Slow-downs: none (one predicate per carried record). Sampled: none (no new sampled site; the slice keeps existing marks). Pin-shape: none. Solidcore bugs: none.
+
+## PF3437 as built (12-06, pin-join-1)
+
+Row: crevice-review-2's pre-existing pins-in-block refusals: `blk, p2, (p1 u q)` in turn gave `Defect(Build)` unturned, and `p1 u q` gave `Defect(Build)` in the general frame (scene: block `[-2, 2]^2 x [0, 1]`, pins r 0.07 h 0.3 from z -0.14 at y = -+0.07, block `q` 0.1 x 0.1 x 0.3 its face 5e-6 off `p1`).
+
+Finding: both already build on main b9835cac6. A probe (every Boolean `Defect(Build)` site traced, four frames: axes, turned 30 degrees about z, general turn near and 1e5 off the origin; `p1 u q` both orders; the six orders that unite `p1 u q` last or with `p2` first, and `(p1 u q) u (blk u p2)`) hits no `Defect(Build)` anywhere. `p1 u q` is two solids sharing the line (D5) in every frame; every union is one solid, Full clean, two Closed records (bound 4.71e-9 to 4.83e-9), volume 16.005710267450 to 16.005710267463 (exact union 16.0057102651 plus 2.34e-9). Fixed by PF3538/PF3528 (crevice-join-3, 18a90d311: the closed crevice's mouth stand-off recorded, plane faces merged at a line), whose test covered `blk, p1, q, p2`, `blk, (p1 u q), p2`, `A u blk`, `blk u A` turned only.
+
+Built: a regression test only, no kernel change. `crates/scx-boolean/tests/crevice_frames.rs` `a_pin_and_its_beside_block_united_last_close_both_crevices_in_every_frame`: axis, near and far frames; both orders of `p1 u q` (two solids, one four-fin edge); six orders (`blk, p2, (p1 u q)`, `p2, blk, (p1 u q)`, `(p1 u q) u (blk u p2)`, `(p1 u q), p2, blk`, `p2, (p1 u q), blk`, `(p1 u q), blk, p2`) one solid, Full clean, two Closed records, volume in [exact, exact + bound], all orders within 1e-9 of each other. `Turned::axis()` added for the axis frame.
+
+Pin (ba1011fe0d, probe, the same scene moved by `Body::transform`): unturned every order 22 faces, 16.005710265120726, its level-2 check failing (Face Loops must be disjoint); turned about z `p1 u q` volume -0.0016181 (Bad Inner shells), every order using it refused or empty; general turn near the origin right, check clean; far off two orders 16.0081732736 and 16.0035551324. docs/12 `pins-beside-block-union-turned-frame-wrong`. The pin keeps both crevices open (the exact union's volume); scx closes them by the sub-resolution ruling (docs/12 `near-touch-union-two-lumps`).
+
+retries: none (no code). slow-downs: none (no code; test adds about 0.3 s to scx-boolean's test program). sampled: none. pin-shape: none.

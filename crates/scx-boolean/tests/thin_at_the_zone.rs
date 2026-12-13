@@ -1254,3 +1254,72 @@ fn two_closed_voids_meeting_along_a_full_width_line_open_the_wall_between_them()
         );
     }
 }
+
+/// Row PF3475: a sampled decision's mark (`Basis::Decided`) on the rod's edges is never
+/// replaced by an opened mouth's corner certificate (`record_mouth_corners`, PF3159): in
+/// [`a_rod_lying_in_a_block_within_the_zone_of_its_top_opens_its_mouth`] the cap rims' pieces
+/// lying in the top take that certificate on an unmarked rod; on a marked one every piece of a
+/// cap rim in the result is still Decided.
+#[test]
+fn an_opened_mouth_keeps_a_decided_mark_on_the_rim() {
+    use scx_brep::EdgeShape;
+    use scx_brep::op::owing;
+    use scx_num::cert::{Basis, Claim, Owed};
+    let mark = Basis::Decided {
+        owed: Owed::MarchCert,
+    };
+    let blk = boxed([0.0, 0.0, 0.0], [20.0, 20.0, 10.0]);
+    for psi in [0.0_f64, 90.0] {
+        let (s, c) = psi.to_radians().sin_cos();
+        for d in [1e-6, 0.0, -1e-6] {
+            let tag = format!("psi {psi} d {d}");
+            let rod = cylinder(
+                &Frame::new(
+                    Point3::new(5.0, 10.0, 8.0 + d),
+                    Vec3::new(1.0, 0.0, 0.0),
+                    Vec3::new(0.0, -s, c),
+                )
+                .unwrap(),
+                Length::from_mm(2.0),
+                Length::from_mm(10.0),
+                &Document::default(),
+            )
+            .unwrap()
+            .body;
+            // a point on a cap rim: on a cap's plane, 2 from the axis
+            let on_rim = |p: Point3| {
+                ((p.x - 5.0).abs() < 1e-9 || (p.x - 15.0).abs() < 1e-9)
+                    && (scx_num::fmath::hypot(p.y - 10.0, p.z - 8.0 - d) - 2.0).abs() < 1e-6
+            };
+            let rims = |b: &Brep| {
+                b.edges()
+                    .filter(|e| {
+                        let EdgeShape::Curve { curve, interval } = e.shape() else {
+                            return false;
+                        };
+                        on_rim(curve.point(0.5 * (interval.min() + interval.max())))
+                    })
+                    .map(|e| e.accuracy().map(|r| r.basis))
+                    .collect::<Vec<_>>()
+            };
+            let plain = rims(&run(&blk, &rod, BooleanOp::Subtract).unwrap());
+            assert!(
+                plain.iter().any(|b| matches!(
+                    b,
+                    Some(Basis::Certified(c)) if c.claim == Claim::CurveOnSurfaces
+                )),
+                "{tag}: no corner record {plain:?}"
+            );
+            let mut dr = rod.edit();
+            let ids: Vec<_> = rod.edges().map(scx_brep::Edge::id).collect();
+            for e in ids {
+                let g = dr.edge_mut(e).unwrap();
+                g.accuracy = Some(owing(mark, g.accuracy.as_deref()));
+            }
+            let marked = dr.finish(&Document::default()).unwrap().0;
+            let got = rims(&run(&blk, &marked, BooleanOp::Subtract).unwrap());
+            assert_eq!(got.len(), plain.len(), "{tag}");
+            assert!(got.iter().all(|b| *b == Some(mark)), "{tag}: {got:?}");
+        }
+    }
+}

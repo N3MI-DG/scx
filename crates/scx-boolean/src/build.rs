@@ -1750,7 +1750,7 @@ fn record_bridged(
 /// it, at most NEAR of it wide, and scx-check's `gaps::at_own_record` decides it from this
 /// record, as it decides a ball's mouth circle from its construction record. As the
 /// line-join-4 ruling records a mouth line's own distance, and PF3009 a kept edge's: a bound
-/// proved, no margin. A piece whose record owes a proof keeps it; one recorded wider keeps
+/// proved, no margin. A piece whose record is Sampled or Decided keeps it; one recorded wider keeps
 /// its record; a gap proved past the zone (no corner of a mouth) leaves the record as it was.
 // perf: one certified curve-surface gap per face of each lying piece of an opened pair, only
 // where stage 4 opened a mouth (88, PF3159).
@@ -1792,7 +1792,12 @@ fn record_mouth_corners(
             continue;
         };
         let had = g.accuracy().copied();
-        if had.as_ref().is_some_and(|r| r.basis.owed().is_some()) {
+        // a Sampled debt or a sampled decision's mark (row PF3475) is never replaced by the
+        // corner's certificate; a Deferred estimate is, the proof having run
+        if had
+            .as_ref()
+            .is_some_and(|r| r.basis.owed().is_some() || r.basis.decided().is_some())
+        {
             continue;
         }
         let mut surfaces: Vec<&Surface> = vec![other.surface()];
