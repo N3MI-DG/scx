@@ -100787,6 +100787,56 @@ Census: the sweep harness (sr3/sr4/sr6) on one binary before and after the fix r
 row the same; the stadium full disc r3 is exact from all ten starts. sampled: none.
 pin-shape: none. solidcore bugs: none.
 
+## PF3668 as built (12-06)
+
+- **The gap.** An edge a face uses twice is a seam only where its two pcurves lie a whole
+  period apart. PF3648's wrong body (main 8935fdc397: shaft r 10 h 40 less the box
+  `[-3,-11,10]..[13,11,30]`, its pocket floor at x = -3 deleted; a "Solid" of `2000 pi`)
+  held its side face as two bands joined along one line edge used twice with the same
+  pcurve (u = 38.0129 both ways), and Full called it clean: the radial pass reads a
+  same-surface, opposite-sense pair as a seam (`opposed`), and the Euler count is even.
+- **The check.** `scx_check::Finding::Slit { face, edge, offset }` (`crates/scx-check/src/slits.rs`),
+  under `Scope::Full` and `Scope::Feature` (not Import or Stitched). For each face, each edge it
+  uses twice: the two pcurves are enclosed at the edge's middle and their uv offset taken
+  along each direction. A direction's wrap is its period, the width of a domain with two ends
+  (a closed NURBS net not marked periodic), or unbounded. The pair is a slit where the offset
+  is certified under half the wrap along both directions. A seam's offset is a period along
+  one direction and is never a finding; an offset neither near zero nor near a period is a
+  use off its edge, which the gaps own (`PcurveOffEdge`). Exact up to the enclosure's rounding,
+  read from the edge's own record (no search, no allowance). Not in the pin.
+- **Truth.** A slit is a face lying on both sides of one of its edges: not the closure of its
+  interior, so no valid solid holds one. The recorded PF3648 body (truth: the round shaft or a
+  refusal; main now refuses) is the found case.
+- **Tests** (`crates/scx-check/tests/slits.rs`): `the_pocket_floor_bodys_slit_is_found` (the
+  PF3648 body recorded from 8935fdc397, `tests/data/pf3648_pocket_floor_slit.scxr`: its side
+  face uses three edges twice, the two bands' seams and the slit; exactly the slit is found,
+  offset zero, and nothing else under Full and Feature); `a_spur_into_a_plane_face_is_a_slit`
+  (a plane face with a spur from its corner: found; without it: clean; Import does not ask);
+  `seams_are_not_slits` (cylinder, tilted cylinder, cone, cone to an apex, sphere, torus and
+  their closed NURBS twins but the apex cone's: Full and Feature clean). None removed.
+- **Contacts are not slits.** Where a body touches itself along a line (an edge of four fins
+  or more: a cylinder lying on a cone's ruling, cylinders touching along a line), a face that
+  runs on across the line uses its edge twice with one pcurve, the other face's fins between
+  the two. That is a contact the radial pass orders, so only an edge every use of which is the
+  face's own is asked. The first CI run, without that, failed six scx-boolean line-contact
+  tests and 30 booleans pin cases on it; with it they pass.
+- **Census.** Full over the difftest suites (every result checked through `checks.rs`), the rig
+  and the scx-check tests, on the branch's CI run. One real slit found: the rig's
+  `surfaces/cov-ruled-cylinder-rim-tangent-to-the-top-is-a-flat-ring` #1 stitch, whose plane
+  ring keeps its stitched cut as an edge used twice with one pcurve (the pin builds the same;
+  truth has no edge there): solidcore bug `stitch-own-cut-left-as-slit`, row PF3689 (P), rig
+  row now `check-fails #1 stitch Slit PF3689` (was `built rig`).
+- **Costs** (instructions:u, Full on the PF3327 F24 result body, 46 faces, test profile
+  (optimized, debug assertions on), one pinned core, best of 3, the body's read included on
+  both sides, about 0.29G): main 268e33789a 143.267G -> branch
+  143.273G (+6M, +0.004%) with the first form; with the contact rule (final), a second round
+  of three each: main 143.306G -> branch 143.296G (-10M). Both inside the 40M spread of the
+  runs: no measurable change. The pass walks each face's uses
+  once and encloses two pcurve points per edge used twice. The pin has no counterpart (no
+  slit test), so no pin figure.
+- **retries:** none. A non-finite enclosure counts as no slit (the gaps list the edge as
+  `NotFinite`). **slow-downs:** the per-face walk above, within noise on F24. **sampled:** none.
+  **pin-shape:** none. **solidcore bugs:** `stitch-own-cut-left-as-slit` (above).
 ## PF3546 as built (12-06, area-lying-wall-2): a curved lying piece's wall at the face's rim bounded by its certified distance
 
 - Ruling: Brett's 12-12 sub-resolution rule (thinner than the resolution is removed with a warning, never refused). `guard::thin_at_contacts` bounds a lying piece's wall along it by its leans (`line_spread`), which bound straight pieces only. On an arc `more` was infinite, `Along::bound` was infinite, and `mid_wall` refused `ThinnerThanResolution`. `pinched_corner` had the same gap: its depth adds `line_spread`, infinite on an arc, so it refused at its `Some((faces, _))` arm.
