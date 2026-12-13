@@ -109395,3 +109395,43 @@ Retries: none. Slow-downs: none (under Defer/Sample a check with no edit pairs m
 box once more to list the owed faces). Sampled: CrossPairs (Owed::CrossPairs, proof owed: the
 listed faces' pairs by faces_cross, pin method: none, the pin asks no face pair). Pin-shape: none.
 Solidcore bugs: none.
+
+## PF3765 fix round as built (12-13, check-scope-fix-1): Inherited pairs owed, carried deferrals relisted
+
+From the 12-13 review (check-scope-review-1), both under Defer/Sample only; Prove unchanged.
+
+- F1: `boolean_proved` names two pieces of one operand's faces `CrossWhy::Inherited`, which stands
+  on that operand's own check having passed the pair. Under Defer/Sample that check
+  (`check_feature`) owed its untouched pairs, so a `Scope::Feature` check in a cx that does not
+  prove no longer takes an `Inherited` pair: it is owed (`Owed::CrossPairs`) like an untouched
+  pair. `Met` and tube pairs stay taken. `pairs_taken` (proofs only, no cx) still names it.
+  Test: scx-boolean `inherited_owed` (self-crossing poking cavity minus a slab across it: every
+  face of Full's crossings is found or owed under Defer and Sample; fails without the fix).
+- F2: `check_feature` under Defer/Sample relists every deferral the body carries
+  (`scx_brep::op::deferred`) that `check_since` left out (PF2822 lists only changed edges), so its
+  owed list is the one `Scope::Full` gives. Test: scx-check
+  `gaps_deferred::a_feature_check_relists_the_deferrals_on_untouched_edges` (fails without).
+
+Census, the same 443 cases and harness as the first round, instructions:u, check cost alone
+(op+check minus op), G:
+
+| round | Full (defer) | Feature (defer) | Full (sample) | Feature (sample) | owed cases defer/sample | verdicts unlike Full |
+|---|---|---|---|---|---|---|
+| first round, no cross proofs | 3456 | 3055 | 3430 | 3156 | 264 / 248 | 1 (4280) |
+| this round, no cross proofs | 3596 | 3198 | 3540 | 3274 | 264 / 248 | 1 (4280) |
+| this round, Booleans via boolean_proved | 3596 | 2023 | 3540 | 2663 | 352 / 326 | 5 |
+
+The first two rows differ by main's own drift (Full rose by the same 140G); the fix adds no
+measurable cost there (Feature-Full: -401G then -399G). The third row hands the Booleans' cross
+proofs to the check as SolidCraft would (the harness alone, local); there `Met` pairs are taken
+and `Inherited` ones owed: 5085 owed faces (defer) vs 2404 without proofs. Its five unlike verdicts
+are all Full `Warned` (undecided) read `Clean` or fewer undecided with the pairs owed
+(4431, 4879, 1219, 011, 4280); no Full `Fails` is missed in any row. The pin's certify-off op
+on these cases is 856.6G in all (the pin asks no face pair). F2 census (all 926 result bodies,
+both modes, with proofs): Full's non-CrossPairs owed list is a subset of check_feature's in every
+body; 34 list more (deferrals Full proved by asking).
+
+Corrected note on 4280 above (4 of Full's 6 undecided owed; (1,2) and (1,33) asked, clean).
+
+Retries: none. Slow-downs: none measured (F2 walks the edges once more under Defer/Sample).
+Sampled: CrossPairs only (as the first round). Pin-shape: none. Solidcore bugs: none.
