@@ -104852,3 +104852,40 @@ retries: none. slow-downs: NURBS/blend/cone/tilted-torus entry faces +6.0% op-on
   now also asks the side with the top (same bytes as the side alone, the top named), through `Depth::Read`.
 - retries: none. sampled: none. slow-downs: scx-offset cube sides +23.6K (+1.33%, the `draft_picks` pass), spline
   side +7.4M (+0.14%, one more fold check); `// perf:` at both sites. solidcore bugs: none new. pin-shape: none.
+
+## PF3165 F21 (hell-f21-1) as built (12-06): a Join read where the sections' feet are
+
+hell.sc F21 (Fillet5, a 6.1 mm round of the inner rim of F20's chamfer, edges 128, 130, 132)
+refused `JoinUncrossed { edge 130, vertex 89 }`. The chain is tangent at V89 and runs across
+F20's rib, edge 134 (F51|F52, a straight line 5.65 mm long). The rib's faces are tangent at
+V89 (6.6e-8 rad) but open along it, to 6.0-7.2e-3 rad over most of its length; the rounds'
+rails meet the rib 2.41 mm from V89, where the faces are 6.2e-3 rad apart. `joins_across`
+read #16627's first-order angle at V89 alone, so the plan joined the two rounds there. No
+plane holds one section for both: solved in the pin's plane (square to 128 at V89) the two
+balls stand 1.1e-4 mm apart, in the plane holding the rib 2.5e-3 mm, against the 2e-5
+intersection tolerance. The pin's three-face Join on its own F20 is that approximation (its
+rib stands in the vertex plane; same opening, not run).
+
+**Fix (derived, coordinator ruling 12-13).** `join_gap::feet_within`: after the angle at `v`,
+the side faces' angle is read again where each blend's foot meets the side edge (the edge's
+point nearest `v` stepped by the blend's setback on that wall, `Size::at_wedge` at the
+wedge at `v`). #16627's gap, `2 size tan(a / 2)`, is made between the feet, so `a` is the
+angle there; under the walls' model (walls ruled along the shared face's normal) it equals
+the angle at `v`, so every joint that model covers is unchanged. A foot that cannot be placed
+(no setback for the size at that edge, no wall on the side edge) is read at `v` alone, as
+before. F21 now refuses `Stalled { edge 130 }` (the turn's run-on past V89, PF3732).
+
+**Open.** The true corner is four faces: between the rounds of 128 and 130 the ball pivots
+over the convex rib (contact 1.07e-3 mm along it, 0.038 mm wide at F47): PF3731. The pin's
+FilletXSideFace turn and the run-on stall: PF3732.
+
+Tests: `join_gap::tests::a_side_edge_tangent_at_its_vertex_but_opening_along_it_does_not_join`
+(scx's F20 from the hell record: within the angle at V89, not joined),
+`join_gap::tests::walls_tangent_all_along_the_side_edge_still_join_behind` (two tangent arcs
+extruded, a two-distance chamfer: still Behind),
+`hell_rim_chamfer::f21_is_refused_not_joined_across_the_opening_rib` (typed refusal);
+`f21_rounds_the_chamfers_inner_rim_as_the_pin` stays ignored, now under PF3731. None removed.
+
+retries: none. slow-downs: none (a Behind candidate adds two edge readings, two side-edge
+inversions and two side readings, once per joint at plan time). sampled: none. pin-shape:
+none. solidcore bugs: none (the pin's Join here is within its own looser tolerance).
