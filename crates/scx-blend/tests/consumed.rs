@@ -694,7 +694,9 @@ fn edges_a_wider_round_takes_whole_are_carried_or_left_out_and_named() {
 /// rounded in the second pass. The y and z edges, which the pin drops, are carried (row
 /// `PF2798`). The volume is the carried corner's ([`carried`]) plus what the boss adds with
 /// its round, the same boss rounded on the plain cube less the cube's 8000 (the blends are
-/// apart).
+/// apart). The boss's root (a concave r0.3, which adds material far from what the uprights
+/// take away) in place of the rim: the uprights are carried by taking their regions from the
+/// passes' body (ib-review-1's F1 route; an intersection would cut the root's material away).
 #[test]
 fn what_the_lead_leaves_is_rounded_after_it() {
     let boss = combine(
@@ -717,70 +719,40 @@ fn what_the_lead_leaves_is_rounded_after_it() {
         },
         BooleanOp::Union,
     );
-    let rim = edges_where(&boss, |q| {
-        (fmath::hypot(q.x - 12.0, q.y - 12.0) - 4.0).abs() < 1e-9 && (q.z - 23.0).abs() < 1e-9
-    });
-    let alone = run(&boss, &[round(rim.clone(), 0.3)]);
-    let boss_adds = vol(&alone.done.body) - 8000.0;
+    let ring = |z: f64| {
+        edges_where(&boss, move |q| {
+            (fmath::hypot(q.x - 12.0, q.y - 12.0) - 4.0).abs() < 1e-9 && (q.z - z).abs() < 1e-9
+        })
+    };
     let x = edges_where(&boss, |q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
     let y = edges_where(&boss, |q| q.x.abs() < 1e-9 && q.z.abs() < 1e-9);
     let z = edges_where(&boss, |q| q.x.abs() < 1e-9 && q.y.abs() < 1e-9);
-    let asks = [
-        round(rim, 0.3),
-        round(x, 21.0),
-        round(y.clone(), 5.0),
-        round(z.clone(), 5.0),
-    ];
-    let got = run(&boss, &asks);
-    sound(&got.done.body);
-    full(&got.done.body);
-    close(vol(&got.done.body), carried(5.0, 2.0) + boss_adds);
-    for ask in 0..4 {
-        assert!(got.made.iter().any(|m| m.ask() == ask), "ask {ask}");
-    }
-}
-
-/// The plate [0, 10]^2 x [0, 3] with its top front edge (y = 0, z = 3) rounded `big` (over
-/// the plate's 3, so off its front face) and its bottom front edge (y = 0, z = 0) `r`: the
-/// volume of the intersection of the two single rounds, 10 times the section's area. At `y`
-/// the top round leaves `z < zt(y) = 3 - big + sqrt(big^2 - (big - y)^2)` (`y < big`), the
-/// bottom one `z > zb(y) = r - sqrt(r^2 - (r - y)^2)` (`y < r`); the section starts where
-/// they cross, `y*` in `(0, r)` (`zt` rises, `zb` falls), and is smooth between `y*`, `r`
-/// and `big`, each piece by Gauss-Legendre.
-fn plate_front(big: f64, r: f64) -> f64 {
-    assert!(big > 3.0 && r < big && big < 10.0);
-    let zt = |y: f64| 3.0 - big + (big * big - (big - y) * (big - y)).max(0.0).sqrt();
-    let zb = |y: f64| {
-        if y < r {
-            r - (r * r - (r - y) * (r - y)).max(0.0).sqrt()
-        } else {
-            0.0
+    for (name, ring) in [("rim", ring(23.0)), ("root", ring(20.0))] {
+        let alone = run(&boss, &[round(ring.clone(), 0.3)]);
+        let boss_adds = vol(&alone.done.body) - 8000.0;
+        let asks = [
+            round(ring, 0.3),
+            round(x.clone(), 21.0),
+            round(y.clone(), 5.0),
+            round(z.clone(), 5.0),
+        ];
+        let got = run(&boss, &asks);
+        sound(&got.done.body);
+        full(&got.done.body);
+        close(vol(&got.done.body), carried(5.0, 2.0) + boss_adds);
+        for ask in 0..4 {
+            assert!(got.made.iter().any(|m| m.ask() == ask), "{name} ask {ask}");
         }
-    };
-    let g = |y: f64| zt(y) - zb(y);
-    let (mut lo, mut hi) = (0.0, r);
-    for _ in 0..200 {
-        let m = 0.5 * (lo + hi);
-        if g(m) < 0.0 { lo = m } else { hi = m }
     }
-    let nodes = crate::knife_tip_loop::gauss_legendre(24);
-    let piece = |a: f64, b: f64| -> f64 {
-        let panels = 64;
-        let step = (b - a) / f64::from(panels);
-        (0..panels)
-            .map(|k| {
-                let mid = a + step * (f64::from(k) + 0.5);
-                nodes
-                    .iter()
-                    .map(|&(t, w)| 0.5 * step * w * g(mid + 0.5 * step * t))
-                    .sum::<f64>()
-            })
-            .sum()
-    };
-    10.0 * (piece(hi, r) + piece(r, big) + 3.0 * (10.0 - big))
 }
 
-/// The plate of [`plate_front`] with a boss r1.5, 1 tall, at (5, 7) on its top.
+/// The plate [0, 10]^2 x [0, 3] with its top front edge (y = 0, z = 3) rounded 3.5 (over the
+/// plate's 3, so off its front face) and then the edge that round leaves on the bottom,
+/// `3.5 - sqrt(12)` behind the front, rounded 1: the pin's build one round after the other
+/// (`blend` twice, its volume at 1e-11).
+const PLATE_ONE_AFTER_THE_OTHER: f64 = 267.868_319_281;
+
+/// The plate of [`PLATE_ONE_AFTER_THE_OTHER`] with a boss r1.5, 1 tall, at (5, 7) on its top.
 fn plate_boss() -> Brep {
     let frame = Frame::new(
         Point3::new(5.0, 7.0, 3.0),
@@ -803,16 +775,17 @@ fn plate_boss() -> Brep {
     )
 }
 
-/// Row `PF2798`, a concave round beside the carry (ib-review-1's F1): the plate's top front
-/// R3.5 goes first (it is wider than the plate is thick) and takes the bottom front r1 whole,
-/// which is carried; the boss's root is asked at r0.3, a concave round that adds material far
-/// from what the r1 takes away, so the r1 is carried by taking its region from the passes'
-/// body (an intersection would cut the root's material away). The volume is the two single
-/// front rounds' intersection ([`plate_front`], 272.263590873) plus the boss (`2.25 pi`) plus
-/// the root's section `0.09 (1 - pi/4)` swept about the axis at `1.5 + 0.3 d` (Pappus):
-/// 279.522338073. Main built 281.029729583 here, the r1 dropped; the first PF2798 build
-/// refused it (`Swallowed`, `Adds`) for any concave round in the plan. The boss's rim (a
-/// convex r0.3) in place of the root still builds through the intersection.
+/// Rows `PF2798` and `PF3186` (ruled 12-12, the selection-intent rule): the plate's top
+/// front R3.5 goes first (it is wider than the plate is thick) and takes the bottom front r1
+/// whole; the bottom keeps a line edge the R3.5 made along it, `3.5 - sqrt(12)` behind it,
+/// and the r1 ask goes to that edge: the body one round after the other
+/// ([`PLATE_ONE_AFTER_THE_OTHER`]), as the 50 x 50 x 20 block's floor front past its height
+/// with the top front (`short_edge_mitre.rs`). The boss's root is asked at r0.3 too (a
+/// concave round, ib-review-1's F1), or its rim (convex), each far from the front: the volume
+/// adds the boss (`2.25 pi`) and the root's or rim's section `0.09 (1 - pi/4)` swept about the
+/// axis at `1.5 -+ 0.3 d` (Pappus). Before PF3186 the r1 was carried as its round alone, the
+/// two front rounds' `A ∩ B` (272.263590873 for the plate, 4.395 above this body); main
+/// before PF2798 dropped it (281.029729583 with the root).
 #[test]
 fn a_concave_round_away_from_the_carried_one_keeps_it() {
     let b = plate_boss();
@@ -824,7 +797,7 @@ fn a_concave_round_away_from_the_carried_one_keeps_it() {
         })
     };
     let section = 0.09 * (1.0 - 0.25 * PI);
-    let base = plate_front(3.5, 1.0) + 2.25 * PI;
+    let base = PLATE_ONE_AFTER_THE_OTHER + 2.25 * PI;
     for (name, edges, v) in [
         (
             "root",
@@ -857,7 +830,7 @@ fn a_concave_round_away_from_the_carried_one_keeps_it() {
             "{name}"
         );
     }
-    // the plate alone, both orders: the closed form
+    // the plate alone, both orders: the pin's one after the other
     let plate = rect(0.0, 0.0, 10.0, 10.0, 0.0, 3.0);
     let top = edges_where(&plate, |q| q.y.abs() < 1e-9 && (q.z - 3.0).abs() < 1e-9);
     let bot = edges_where(&plate, |q| q.y.abs() < 1e-9 && q.z.abs() < 1e-9);
@@ -867,6 +840,6 @@ fn a_concave_round_away_from_the_carried_one_keeps_it() {
     ] {
         let out = run(&plate, &asks).done.body;
         full(&out);
-        close(vol(&out), plate_front(3.5, 1.0));
+        close(vol(&out), PLATE_ONE_AFTER_THE_OTHER);
     }
 }

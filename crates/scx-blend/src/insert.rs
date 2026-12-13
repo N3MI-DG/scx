@@ -6039,7 +6039,11 @@ fn overflow_first(
         let Some(a) = asks.get(i) else { continue };
         let mut edges = Vec::new();
         for &e in &a.edges {
-            let pieces = left(e);
+            let mut pieces = left(e);
+            if pieces.is_empty() {
+                // row PF3186: the edge the lead made along it, where its face keeps one
+                pieces = along_of(body, &first, e, a);
+            }
             if pieces.is_empty() {
                 swallowed.push((i, e));
             }
@@ -6490,6 +6494,233 @@ fn left_of(done: &Done<NoItems>, e: EdgeId) -> Vec<EdgeId> {
     pieces
 }
 
+/// Row `PF3186` (docs/07 §12, the selection-intent rule; ruled 12-12, rule B extended by
+/// rows `PF3324` and `PF3325`): the edges of `first`, an earlier pass of a blend of `body`,
+/// that run along the asked edge `e` of `body` which that pass took away whole, where `ask`,
+/// `e`'s ask, has a round one after the other there. The ask of `e` goes to them: the face
+/// `e` bounded still has its edge there, which the pass only moved off `e`'s place (the
+/// 50 x 50 x 20 block's floor front round past the height leaves the top an edge along the
+/// old top front edge, a little behind it), so the body is the one round after the other,
+/// continuous with the build where `e` still lives on a strip of its other face.
+///
+/// Such edges are rails of one face `m` the pass made (a rolled round on a spine of one
+/// curve) that replaced `e`: `m` rolled on a face of `e` the pass took away whole, so a
+/// round that only shares a kept face with `e` (the back top round past the height, beside
+/// the floor front round, shares the top with the top front edge) is not its successor, and
+/// its tangent rail on that face is no edge to round. The rails are edges where `m` cuts a
+/// face of `e` the pass kept (itself or a piece of it, not one of `m`'s supports), each
+/// running some way along `m`'s spine, that together cover `e`'s extent along the spine (each
+/// point read at its station, its foot on the spine). Their shape is free: a law round's
+/// edge on the top is no line and stands at no one offset, a round on a curved plan leaves
+/// an arc (row `PF3325`). An edge `e` with no extent along the spine runs across `m`, as an
+/// upright whose kept face the pass cut along an arc (the pass's section there), and is
+/// carried.
+///
+/// The round one after the other exists only where its ball fits in the room the pass
+/// leaves (row `PF3324`): it lies on the kept face (a plane, outward normal `k`) and inside
+/// `m`, and the larger its radius the nearer its foot on `m` runs to `m`'s rail on its far
+/// support (a plane `F`, outward normal `f`), where `m` leaves `F` tangent. There the ball
+/// touches `F` and the kept face both: its radius is `d / (1 - f.k)`, `d` the depth of
+/// `m`'s foot on `F` under the kept face (`H / 2` for the block's top and floor, which are
+/// parallel). Past it no ball touches the kept face and `m` (the floor round 20.1 with a top
+/// front round over 10), and `e` is carried (`A ∩ B`, as main) rather than asked of an edge
+/// whose round cannot be built. The radius is the limit itself where the kept face is
+/// parallel to `F` or rises away from `m`; where it falls away the ball at the rail is the
+/// far one of the two on `m` and the kept face, and the limit is where those two meet, the
+/// ball tangent inside `m`'s circle (`(R - s) / 2`, `s` the signed depth of `m`'s axis under
+/// the kept face): a little larger (9.0002 against 8.9726 on a block whose top falls from 20
+/// to 15). The radius read is then short of the limit, never past it (its ball lies on both
+/// the kept face's offset and the circle `R - r`, so it is no larger than their tangency), and
+/// a round in between is carried as on main. The depth is affine along a straight rail, so its least is
+/// at an end, and along any other rail it is taken only where it is the same at both ends
+/// and the middle within the body's resolution (parallel planes). Asks other than a round of
+/// one radius ([`ball_of`]: a law, a chamfer, a chord), supports other than planes, or a far
+/// rail not so read, are carried.
+///
+/// Empty where `e` is not found, where no face the pass made has such rails, or where the
+/// ball does not fit: `e` is then carried ([`carry_swallowed`], row `PF2798`).
+///
+/// Not a retry: decided from the first pass's body before the second pass is asked, in one
+/// reading; nothing is built and undone.
+fn along_of(body: &Brep, first: &Blended, e: EdgeId, ask: &BlendAsk) -> Vec<EdgeId> {
+    let Some(edge) = body.edge(e) else {
+        return Vec::new();
+    };
+    let Some(r) = ball_of(ask) else {
+        return Vec::new();
+    };
+    let tol = body.resolution().approx().mm();
+    let out = &first.done.body;
+    let created = &first.done.changes.faces.created;
+    let asked: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+    // whether `g`, a face of the pass's body, is `f` or a piece of it
+    let of = |g: FaceId, f: FaceId| {
+        g == f
+            || created
+                .iter()
+                .any(|(p, os)| *p == g && os.contains(Origin::Face(f)))
+    };
+    // the face of `e` the pass kept, of which `g` is the whole or a piece
+    let kept = |g: FaceId| asked.iter().copied().find(|&f| of(g, f));
+    // a face of `e` the pass took away whole
+    let gone = |f: FaceId| !out.faces().any(|g| of(g.id(), f));
+    // the faces the pass made: a rail of `m` against one is a seam between rounds (a mitre),
+    // no far support
+    let made: Vec<FaceId> = first
+        .made
+        .iter()
+        .map(|m| m.face)
+        .chain(first.fills.iter().flat_map(|f| f.faces.iter().copied()))
+        .collect();
+    let Some(ends) = ends_and_middle(edge) else {
+        return Vec::new();
+    };
+    for m in &first.made {
+        let Some(spine) = m.blend.rolled().and_then(|b| b.spine().single()) else {
+            continue;
+        };
+        // `m` replaced `e` only where it rolled on a face of `e` the pass took away whole
+        // (the floor round past the height on the front face); a round that only shares a
+        // kept face with `e` (the back top round on the top) left no successor of `e`
+        let supports: Vec<FaceId> = body
+            .edge(m.edge)
+            .map_or_else(Vec::new, |x| x.fins().map(|f| f.face).collect());
+        if !supports.iter().any(|&s| asked.contains(&s) && gone(s)) {
+            continue;
+        }
+        let Some(span) = span_on(spine, &ends, tol) else {
+            continue;
+        };
+        // `m`'s rails: where it cuts a face of `e` it kept, and on its far support
+        let (mut found, mut far) = (Vec::new(), Vec::new());
+        for g in out.edges() {
+            let fs: Vec<FaceId> = g.fins().map(|f| f.face).collect();
+            let other = match fs[..] {
+                [a, b] if a == m.face && b != m.face => b,
+                [a, b] if b == m.face && a != m.face => a,
+                _ => continue,
+            };
+            let Some(s) = ends_and_middle(g).and_then(|q| span_on(spine, &q, tol)) else {
+                continue;
+            };
+            if let Some(f) = kept(other) {
+                // `m`'s tangent rail on its own support is no edge to round
+                if !supports.contains(&f) {
+                    found.push((g.id(), other, s));
+                }
+            } else if !made.contains(&other) {
+                far.push((g.id(), other));
+            }
+        }
+        found.sort_by(|x, y| x.2.0.total_cmp(&y.2.0));
+        let gap = |a: f64, b: f64| b > a && (spine.point(b) - spine.point(a)).length() > tol;
+        let mut reach = span.0;
+        let mut covered = !found.is_empty();
+        for &(_, _, (t0, t1)) in &found {
+            covered &= !gap(reach, t0);
+            reach = reach.max(t1);
+        }
+        if !covered || gap(reach, span.1) {
+            continue;
+        }
+        if !room_holds(out, &found, &far, r, tol) {
+            return Vec::new();
+        }
+        return found.into_iter().map(|f| f.0).collect();
+    }
+    Vec::new()
+}
+
+/// The radius of `ask`'s ball, where it asks a round of one radius. `None` for any other
+/// ask: a law is placed on its own edge from its own vertex (`EdgeLaw::from`), which the
+/// edge the pass left does not have (asked there it refuses, `LawNotOnEdge`), so a law's
+/// edge is carried; a chamfer's or a chord's room is not read.
+fn ball_of(ask: &BlendAsk) -> Option<f64> {
+    match ask.size {
+        crate::Size::Radius(r) if ask.section == scx_surface::blend::Section::Circle => {
+            Some(r.mm())
+        }
+        _ => None,
+    }
+}
+
+/// An edge's two ends and its middle (a closed edge's ends are one point, and its middle
+/// the far side): the points [`span_on`] reads.
+fn ends_and_middle(edge: scx_brep::Edge<'_>) -> Option<[Point3; 3]> {
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    Some([
+        edge.start().point(),
+        curve.point(interval.mid()),
+        edge.end().point(),
+    ])
+}
+
+/// The span, low to high, of the feet of `points` on `spine` (each point's station: the
+/// plane square to the spine through it). `None` where a foot is not found or the span is
+/// within `tol` of one station (the points lie across the spine, in one section). An edge
+/// across the spine's own seam (a closed spine's parameter wraps) reads as spanning the rest
+/// of the turn, so coverage then fails and the edge is carried, never asked wrongly.
+fn span_on(spine: &Curve, points: &[Point3], tol: f64) -> Option<(f64, f64)> {
+    let mut span: Option<(f64, f64)> = None;
+    for &p in points {
+        let t = spine.invert(p, None).ok()?.foot().at;
+        span = Some(span.map_or((t, t), |(a, b)| (a.min(t), b.max(t))));
+    }
+    let (a, b) = span?;
+    ((spine.point(b) - spine.point(a)).length() > tol).then_some((a, b))
+}
+
+/// Whether a ball of radius `r` on each kept face of `found` (rails of one made face) and
+/// inside that face fits before it reaches the made face's rails `far` on its far supports
+/// ([`along_of`]): each kept and far face a plane, and `r` short of `d / (1 - f.k)` by more
+/// than `tol` at the least depth `d` of a far rail under the kept face.
+fn room_holds(
+    out: &Brep,
+    found: &[(EdgeId, FaceId, (f64, f64))],
+    far: &[(EdgeId, FaceId)],
+    r: f64,
+    tol: f64,
+) -> bool {
+    if far.is_empty() {
+        return false;
+    }
+    found.iter().all(|&(g, k, _)| {
+        let (Some(nk), Some(on)) = (
+            crate::runout::outward(out, k),
+            out.edge(g).map(|x| x.start().point()),
+        ) else {
+            return false;
+        };
+        far.iter().all(|&(h, f)| {
+            let (Some(nf), Some(rail)) = (crate::runout::outward(out, f), out.edge(h)) else {
+                return false;
+            };
+            let EdgeShape::Curve { curve, interval } = rail.shape() else {
+                return false;
+            };
+            let across = 1.0 - nf.dot(nk);
+            if across <= 0.0 {
+                return false;
+            }
+            let depth = |q: Point3| (on - q).dot(nk);
+            let d = [
+                rail.start().point(),
+                curve.point(interval.mid()),
+                rail.end().point(),
+            ]
+            .map(depth);
+            let (lo, hi) = (
+                d.iter().copied().fold(f64::INFINITY, f64::min),
+                d.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            );
+            let straight = crate::flat::line_of(curve, *interval, tol).is_some();
+            (straight || hi - lo <= tol) && r < lo / across - tol
+        })
+    })
+}
+
 /// Row `PF2160`, the pin's `mixed_saddle_passes` (solidcore-ops `blend.rs`, #26824): where
 /// `plan` has saddle corners ([`corner::saddle::saddle`]), the odd rounds go first, on
 /// `body`; then what that pass left of every other asked edge, with the tangent arc it left
@@ -6544,7 +6775,11 @@ fn saddle_first(
     for (a, &i) in rest.iter().zip(&rest_places) {
         let mut edges = Vec::new();
         for &e in &a.edges {
-            let pieces = left_of(&first.done, e);
+            let mut pieces = left_of(&first.done, e);
+            if pieces.is_empty() {
+                // row PF3186: the edge the odd rounds made along it, where its face keeps one
+                pieces = along_of(body, &first, e, a);
+            }
             if pieces.is_empty() {
                 swallowed.push((i, e));
             }
@@ -8027,6 +8262,7 @@ fn once_routed(
                 retried.extend(
                     corner::mitre(
                         body,
+                        plan,
                         &mut all,
                         *v,
                         reach,

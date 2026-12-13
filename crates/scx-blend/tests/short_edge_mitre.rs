@@ -12,7 +12,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, Size, blend};
+use scx_blend::{BlendAsk, EdgeLaw, Size, blend};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_mass::{RelAccuracy, volume};
@@ -22,7 +22,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_surface::blend::Section;
+use scx_surface::blend::{LawRound, Measure, Section};
 use scx_testkit::bodies::made;
 
 use crate::knife_tip_loop::gauss_legendre;
@@ -619,7 +619,7 @@ fn front_and_top_front(r: f64) -> Result<Brep, scx_blend::InsertError> {
 }
 
 /// [`front_and_top_front`]'s body one round after the other, in closed form, for `r` within a
-/// little of the height: the floor round first (section `r^2 (1 - pi/4)`), then the top round
+/// little of the height or past it: the floor round first (section `r^2 (1 - pi/4)`), then the top round
 /// on the edge it leaves between the top and the floor round's cylinder (or the strip of the
 /// front face above it). Its ball (radius 5, centre 5 under the top) lies `r - 5` from the
 /// cylinder's axis, so it touches the cylinder, not the strip; the section it takes is bounded
@@ -663,7 +663,12 @@ fn front_then_top_front(r: f64) -> f64 {
     };
     area += arc(axis, r, to_pi(at(axis, start)), to_pi(at(axis, t)));
     area += arc(ball, 5.0, to_pi(at(ball, t)), at(ball, q));
-    let front = r * r * (1.0 - core::f64::consts::FRAC_PI_4);
+    // past the height the floor round's corner square stands above the top by `d = r - 20`;
+    // what of it lies outside the circle there, `int (r - sqrt(r^2 - u^2)) du` over `u` in
+    // `[0, d]`, was never material
+    let d = (r - H20).max(0.0);
+    let above = r * d - 0.5 * (d * (r * r - d * d).sqrt() + r * r * fmath::asin(d / r));
+    let front = r * r * (1.0 - core::f64::consts::FRAC_PI_4) - above;
     L50 * L50 * H20 - L50 * front - L50 * area.abs()
 }
 
@@ -1110,5 +1115,267 @@ fn a_floor_round_within_the_reach_of_the_height_with_the_top_front_round_goes_fi
         let v = volume_of(&front_and_top_front(r).unwrap_or_else(|e| panic!("r {r}: {e:?}")));
         let truth = front_then_top_front(r);
         assert!((v - truth).abs() < 1e-8, "r {r}: {v} != {truth}");
+    }
+}
+
+/// The 50 x 50 x 20 block with its floor's front edge rounded at `r` and, at 5 each, its top
+/// front edge and (with `left`) its left face's top edge, in one call (row `PF3186`): the
+/// body checked Full-clean.
+fn front_top_front_left(r: f64, left: bool) -> Brep {
+    let body = block(L50, H20);
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let mut asks = vec![
+        ask(Point3::new(0.5 * L50, 0.0, 0.0), r),
+        ask(Point3::new(0.5 * L50, 0.0, H20), 5.0),
+    ];
+    if left {
+        asks.push(ask(Point3::new(0.0, 0.5 * L50, H20), 5.0));
+    }
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(&body, &asks, &mut cx)
+        .unwrap_or_else(|e| panic!("r {r}: {e:?}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "r {r}: {:?}", found.list);
+    out
+}
+
+/// [`front_top_front_left`]'s body one round after the other, for `r` past the height: the
+/// floor round alone, then (one call) the edge it leaves between the top and its cylinder,
+/// `r - sqrt(r^2 - (r - 20)^2)` behind the front, and the left top edge, at 5 each.
+fn front_then_top_front_left(r: f64) -> f64 {
+    let body = block(L50, H20);
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let first = blend(
+        &body,
+        &[BlendAsk {
+            edges: vec![edge_at(&body, Point3::new(0.5 * L50, 0.0, 0.0))],
+            size: Size::Radius(mm(r)),
+            section: Section::Circle,
+        }],
+        &mut cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let y0 = r - (r * r - (r - H20) * (r - H20)).sqrt();
+    let edges = vec![
+        edge_at(&first, Point3::new(0.5 * L50, y0, H20)),
+        edge_at(&first, Point3::new(0.0, 0.5 * (L50 + y0), H20)),
+    ];
+    let out = blend(
+        &first,
+        &[BlendAsk {
+            edges,
+            size: Size::Radius(mm(5.0)),
+            section: Section::Circle,
+        }],
+        &mut cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    volume_of(&out)
+}
+
+/// Row `PF3186` (ruled 12-12, the selection-intent rule): past the height the floor round
+/// takes the front face whole, and with it the top front edge; the top keeps a line edge
+/// the floor round made along it, a little behind it. The top front ask goes to that edge,
+/// so the top front is rounded: the body one round after the other, continuous with 20 + 1e-6
+/// (where the edge still lives on a strip of the front face). Main carried the top front's
+/// round alone instead (`A ∩ B`, row `PF2798`): 45421.382515 at 20.1, a jump of about 150 from
+/// 20 + 1e-6 (and 45165.146022 with the left top edge too). The pin refuses the joint ask
+/// (`NoRoom`; it drops the top front past 20) and builds 45223.787847 (44972.279908 with the
+/// left top) one after the other.
+#[test]
+fn a_floor_round_past_the_height_rounds_the_top_front_edge_it_leaves() {
+    for r in [H20 + 1e-6, H20 + 1e-4, 20.01, 20.1, 20.5, 21.0] {
+        let v = volume_of(&front_top_front_left(r, false));
+        let truth = front_then_top_front(r);
+        assert!((v - truth).abs() < 1e-6, "r {r}: {v} != {truth}");
+    }
+    let v = volume_of(&front_top_front_left(20.1, false));
+    assert!((v - 45_223.787_847).abs() < 1e-6, "R20.1: {v} != the pin's");
+    // with the left top edge: the floor round, then the other two in one call
+    for r in [H20 + 1e-6, 20.1, 21.0] {
+        let v = volume_of(&front_top_front_left(r, true));
+        let truth = front_then_top_front_left(r);
+        assert!((v - truth).abs() < 1e-6, "r {r} with LT: {v} != {truth}");
+    }
+    let v = volume_of(&front_top_front_left(20.1, true));
+    assert!(
+        (v - 44_972.279_908).abs() < 1e-6,
+        "R20.1 with LT: {v} != the pin's"
+    );
+}
+
+/// Row `PF3186` (band-review-1 F1): the back top round past the height also takes its face
+/// whole and shares the top with the top front edge, so its tangent rail on the top runs
+/// along the top front's span. Only the floor round, which took the front face, replaced the
+/// top front edge, so the top front ask goes to the floor round's edge on the top whatever
+/// the order of the asks: the body one round after the other, 40888.723861 (the closed form
+/// one after the other at 20.1 and 5, less the back top round's removal), Full-clean. Before,
+/// with the back top round first the ask went to its tangent rail and the call refused
+/// (`Plan(Read { Smooth })`); main carried the top front (`A ∩ B`, 41086.318529).
+#[test]
+fn a_round_sharing_only_a_kept_face_is_not_the_successor() {
+    let body = block(L50, H20);
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let ff = || ask(Point3::new(0.5 * L50, 0.0, 0.0), 20.1);
+    let tf = || ask(Point3::new(0.5 * L50, 0.0, H20), 5.0);
+    let bt = || ask(Point3::new(0.5 * L50, L50, H20), 20.1);
+    let both = BlendAsk {
+        edges: [bt().edges, ff().edges].concat(),
+        size: Size::Radius(mm(20.1)),
+        section: Section::Circle,
+    };
+    for (name, asks) in [
+        ("FF, TF, BT", vec![ff(), tf(), bt()]),
+        ("BT, FF, TF", vec![bt(), ff(), tf()]),
+        ("BT, TF, FF", vec![bt(), tf(), ff()]),
+        ("TF, BT, FF", vec![tf(), bt(), ff()]),
+        ("{BT, FF}, TF", vec![both.clone(), tf()]),
+    ] {
+        let v = volume_of(&built(&body, &asks));
+        assert!((v - 40_888.723_861).abs() < 1e-6, "{name}: {v}");
+    }
+}
+
+/// The 50 x 50 x 20 block with its floor's front edge rounded at `floor` and its top front
+/// edge at `t`, two asks in one call (rows `PF3324`, `PF3325`): the body checked Full-clean.
+fn floor_and_top_front(floor: impl Fn(&Brep, EdgeId) -> Size, t: f64) -> Brep {
+    let body = block(L50, H20);
+    let (ff, tf) = (
+        edge_at(&body, Point3::new(0.5 * L50, 0.0, 0.0)),
+        edge_at(&body, Point3::new(0.5 * L50, 0.0, H20)),
+    );
+    let asks = [
+        BlendAsk {
+            edges: vec![ff],
+            size: floor(&body, ff),
+            section: Section::Circle,
+        },
+        BlendAsk {
+            edges: vec![tf],
+            size: Size::Radius(mm(t)),
+            section: Section::Circle,
+        },
+    ];
+    built(&body, &asks)
+}
+
+/// `asks` on `body` in one call: the body checked Full-clean.
+fn built(body: &Brep, asks: &[BlendAsk]) -> Brep {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(body, asks, &mut cx)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .done
+        .body;
+    let found = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    out
+}
+
+/// A radius law from `a` at `edge`'s start to `b` at its end.
+fn law(body: &Brep, edge: EdgeId, a: f64, b: f64) -> Size {
+    let from = body.edge(edge).unwrap().start().id();
+    Size::law(
+        EdgeLaw::new(
+            Measure::Radius,
+            LawRound::CrossSection,
+            &[mm(a), mm(b)],
+            from,
+        )
+        .unwrap(),
+    )
+}
+
+/// Row `PF3324` (pf3186-review-1 F1): the top front round one after the other lies on the
+/// top and inside the floor round's cylinder, and the larger it is the lower it touches the
+/// cylinder; at half the height it reaches the floor. Past it there is no such round, and
+/// the ask had been sent to the edge behind the top front all the same (refused,
+/// `Plan(Trace Station Undecided)`, where main built `A ∩ B`). Now the room is read from the
+/// floor round's body before the ask is sent, and past it the top front's round alone is
+/// carried as main does. Truths: the 2-D sections, exact (pf3186-review-1's `sec.py`,
+/// integrated piece by piece): `A ∩ B` 44651.716125 at 10.5 and 44359.074527 at 12, the one
+/// after the other 39607.543399 at 9.9 (and 42671.458676 with the floor round at 25).
+#[test]
+fn a_top_front_round_past_the_room_the_floor_round_leaves_is_carried() {
+    for (t, truth) in [
+        (9.9, 39_607.543_399),
+        (10.5, 44_651.716_125),
+        (12.0, 44_359.074_527),
+    ] {
+        let v = volume_of(&floor_and_top_front(|_, _| Size::Radius(mm(20.1)), t));
+        assert!((v - truth).abs() < 1e-6, "t {t}: {v} != {truth}");
+    }
+    let v = volume_of(&floor_and_top_front(|_, _| Size::Radius(mm(25.0)), 10.5));
+    assert!((v - 42_584.020_734).abs() < 1e-6, "R25 t 10.5: {v}");
+}
+
+/// Row `PF3325` (pf3186-review-1 F2): a floor round by a law leaves the top an edge that is
+/// no line at one offset, and was read as no edge at all: the top front carried (`A ∩ B`,
+/// 45400.476576 for the law 20.1..20.2), about 177 off the constant 20.1's one after the
+/// other (45223.787847). Now the edge is found along the round's spine, whatever its shape:
+/// the law 20.1..20.1 is the constant's body, and 20.1..20.2 lies between the constant
+/// 20.1's and 20.2's one after the other (45175.861840), not near `A ∩ B`.
+#[test]
+fn a_floor_round_by_a_law_rounds_the_top_front_edge_it_leaves() {
+    let v = volume_of(&floor_and_top_front(|b, e| law(b, e, 20.1, 20.1), 5.0));
+    assert!((v - 45_223.787_847).abs() < 1e-6, "law 20.1..20.1: {v}");
+    let v = volume_of(&floor_and_top_front(|b, e| law(b, e, 20.1, 20.2), 5.0));
+    assert!(
+        v < 45_223.787_847 && v > 45_175.861_840,
+        "law 20.1..20.2: {v} not between the constants' one after the other"
+    );
+}
+
+/// The disc of radius 50 and height 20 with its floor rim rounded at `r` and its top rim at
+/// `t` (each rim found by its middle, opposite the seam), two asks in one call (row `PF3325`'s curved plan): the body checked Full-clean.
+fn disc_rims(r: f64, t: f64) -> Brep {
+    let body = made::cylinder(&Frame::WORLD, mm(50.0), mm(H20), &Document::default())
+        .unwrap()
+        .body;
+    let ask = |at: Point3, r: f64| BlendAsk {
+        edges: vec![edge_at(&body, at)],
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [
+        ask(Point3::new(-50.0, 0.0, 0.0), r),
+        ask(Point3::new(-50.0, 0.0, H20), t),
+    ];
+    built(&body, &asks)
+}
+
+/// Row `PF3325`: on a curved plan the floor rim's round past the height leaves the top an
+/// arc (a circle) along the old top rim, which the line test missed (the top rim carried).
+/// Now the top rim is rounded one after the other there, and past the room carried. Truths:
+/// the 2-D sections revolved (Pappus), exact: one after the other 129594.871766 at 20.1 and
+/// 115961.499451 at 25; `A ∩ B` 126263.642488 with the top rim at 10.5.
+#[test]
+fn a_disc_floor_rim_round_past_the_height_rounds_the_top_rim_it_leaves() {
+    for (r, t, truth) in [
+        (20.1, 5.0, 129_594.871_766),
+        (25.0, 5.0, 115_961.499_451),
+        (20.1, 10.5, 126_263.642_488),
+    ] {
+        let v = volume_of(&disc_rims(r, t));
+        assert!((v - truth).abs() < 1e-6, "r {r} t {t}: {v} != {truth}");
     }
 }
