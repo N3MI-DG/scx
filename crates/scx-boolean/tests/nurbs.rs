@@ -302,6 +302,78 @@ fn nurbs_faces_reach_their_stage() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Row PF3627: stage 2's two decision sites on NURBS faces, a vertex's foot
+/// ([`Owed::SurfaceFoot`]) and an edge's coincidence check ([`Owed::CoincidenceCheck`]),
+/// take the pin's seeds and Newton under `Proofs::Sample` only. Every case closes on the same
+/// volume under Prove, Defer and Sample; under Sample the result owes the decisions
+/// (`Decided`, recorded on the body and warned), under Prove and Defer neither.
+#[test]
+fn stage_two_feet_are_sampled_decisions_under_sample_only() {
+    use scx_num::cert::Proofs;
+    let doc = Document::default();
+    let stop = Stop::new();
+    let mut wrong = Vec::new();
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let mut owed = std::collections::BTreeSet::new();
+        for c in cases(doc) {
+            if c.now.is_some() {
+                continue;
+            }
+            let settings = Settings::new().with_proofs(proofs);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = match boolean(&c.a, &c.b, c.which, &mut cx) {
+                Ok(done) => done,
+                Err(e) => {
+                    wrong.push(format!("{proofs:?} {}: {e:?}", c.name));
+                    continue;
+                }
+            };
+            match volume(&done.body) {
+                Ok(v) if (v - c.want).abs() <= 1e-6 * c.want => {}
+                v => wrong.push(format!(
+                    "{proofs:?} {}: volume {v:?} want {}",
+                    c.name, c.want
+                )),
+            }
+            for w in &done.report.warnings {
+                if let WarningKind::Decided { owed: o } = w.kind {
+                    owed.insert(o);
+                }
+            }
+            let marked = scx_brep::op::decided(&done.body)
+                .iter()
+                .any(|&(_, o)| matches!(o, Owed::SurfaceFoot | Owed::CoincidenceCheck));
+            let warned = done.report.warnings.iter().any(|w| {
+                matches!(
+                    w.kind,
+                    WarningKind::Decided {
+                        owed: Owed::SurfaceFoot | Owed::CoincidenceCheck
+                    }
+                )
+            });
+            if marked != warned {
+                wrong.push(format!(
+                    "{proofs:?} {}: recorded {marked} warned {warned}",
+                    c.name
+                ));
+            }
+        }
+        let got: std::collections::BTreeSet<Owed> = owed
+            .into_iter()
+            .filter(|o| matches!(o, Owed::SurfaceFoot | Owed::CoincidenceCheck))
+            .collect();
+        // Both notes of a result are the whole body's and go on one edge, whose record keeps
+        // the lesser kind: the vertex foot, which the spheres' poles take.
+        if proofs == Proofs::Sample {
+            assert!(got.contains(&Owed::SurfaceFoot), "{got:?}");
+        } else {
+            assert!(got.is_empty(), "{proofs:?} {got:?}");
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A kept piece of a closed NURBS face crossed by its seam is two faces, one at each end of
 /// the `u` range (`build::merge` does not join them through the seam), and a hole inside the
 /// piece stays with the end that holds it (PR1j-e). The unit NURBS sphere's seam is

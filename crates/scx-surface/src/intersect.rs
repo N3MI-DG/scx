@@ -75,6 +75,7 @@ use core::f64::consts::{PI, TAU};
 use scx_algo::bernstein::{RootLimits, bernstein_roots};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Licence, Unproved};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -374,9 +375,41 @@ pub fn intersect_curve_ranged(
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
     if let Surface::Nurbs(n) = s {
-        return crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, budget, stop);
+        let mid = crate::nurbs_hits::MidFoot::Certified;
+        return crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, budget, stop);
     }
     intersect_curve(c, ce, s, se, res, budget, stop).map(|hits| (hits, false))
+}
+
+/// [`intersect_curve_ranged`] in the sampled arm of the decision site
+/// [`Owed::CoincidenceCheck`](scx_num::cert::Owed::CoincidenceCheck) (research 105; the
+/// licence is the arm's): on a NURBS surface the coincidence check drops the curve's middle
+/// to the surface as the pin's `Surface::simple_coincidence_checker` does, by its global point
+/// solve (seeds and Newton, [`Surface::invert_sampled`]), not by the certified search. Whether
+/// the curve is read as lying on the surface, and so whether it is answered by its stretches
+/// or searched, is then sampled. Everything else is [`intersect_curve_ranged`]'s.
+///
+/// # Errors
+///
+/// As [`intersect_curve_ranged`].
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_curve_ranged_sampled(
+    licence: &Licence<'_>,
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Unproved<(Vec<CurveSurfaceHit>, bool)>, SurfaceError> {
+    let found = if let Surface::Nurbs(n) = s {
+        let mid = crate::nurbs_hits::MidFoot::Sampled;
+        crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, budget, stop)?
+    } else {
+        intersect_curve(c, ce, s, se, res, budget, stop).map(|hits| (hits, false))?
+    };
+    Ok(licence.unproved(found))
 }
 
 /// Every run where `c` over `ce` comes within `reach` of the NURBS surface `s` in `se`, as

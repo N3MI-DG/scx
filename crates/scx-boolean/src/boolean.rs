@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! [`boolean`]: the operation's signature, and the stages built so far.
 
-use scx_brep::op::{Cx, Done, MergeFaces, Proofs, Report};
-use std::collections::BTreeSet;
+use scx_brep::op::{Cx, Done, MergeFaces, Proofs, Report, decided_warnings, record_owed};
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{
     Brep, CrossProof, Document, Edge, EdgeId, Entity, Face, FaceId, Operand, Region, Shell, Vertex,
@@ -339,11 +339,12 @@ pub(crate) fn staged(
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
-    let (met, found) = meet(
+    let (met, found) = meet_sampling(
         ops,
         facts,
         crate::mouth::Pinch::of(rule),
         *cx.doc,
+        cx.settings.proofs,
         cx.settings.proofs,
         &mut budget,
         cx.stop,
@@ -367,11 +368,14 @@ pub(crate) fn staged(
         &mut budget,
         cx.stop,
     )?;
+    let (mut body, mut warnings) = (built.body, built.warnings);
+    let taken: Vec<_> = found.sampled.iter().map(|t| (t, true)).collect();
+    record_sampled(&mut body, &mut warnings, &taken, &built.origins, cx);
     Ok((
         Done::new(
-            built.body,
+            body,
             built.changes,
-            Report::new(built.warnings, Vec::new(), built.raised, budget.used()),
+            Report::new(warnings, Vec::new(), built.raised, budget.used()),
         ),
         (found, ff),
     ))
@@ -403,9 +407,53 @@ pub(crate) struct Meet {
     /// The face pairs stage 4 answered ([`Interference::pairs`]), for the result's crossing
     /// proof (research 101).
     pub(crate) asked: Vec<(FaceId, FaceId)>,
+    /// The marks of stage 2's decision sites whose sampled arm ran ([`meet_sampling`]), for
+    /// the selection to record on what it builds ([`record_sampled`]).
+    pub(crate) sampled: Vec<crate::contact::Taken>,
 }
 
-/// Stages 1 to 6 over `ops`, with what stages 1 to 4 found.
+/// Records stage 2's sampled decisions `taken` (row PF3627) on a result: each decision
+/// `Decided` on every face of `body` cut from a face it names (`origins`, the build's: a
+/// face's note goes on its first edge), so a later check asks those faces again (scx-check's
+/// face crossings and gaps, Full scope); at body level where none of them is left, or where
+/// `origins` is `None` (a step before a merge's last, whose faces the result renumbers). The
+/// body's Decided warnings are joined to `warnings`. Nothing where no sampled arm ran.
+pub(crate) fn record_sampled(
+    body: &mut Brep,
+    warnings: &mut Vec<scx_brep::op::Warning>,
+    taken: &[(&crate::contact::Taken, bool)],
+    origins: &BTreeMap<FaceId, (Side, FaceId)>,
+    cx: &mut Cx<'_>,
+) {
+    if taken.is_empty() {
+        return;
+    }
+    let mark = cx.scratch.owed_mark();
+    for &(t, last) in taken {
+        let pieces: Vec<FaceId> = if last {
+            origins
+                .iter()
+                .filter(|(_, o)| t.faces.contains(o))
+                .map(|(&id, _)| id)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if pieces.is_empty() {
+            cx.settle_mark(t.mark, None);
+        }
+        for id in pieces {
+            cx.settle_mark(t.mark, Some(Entity::Face(id)));
+        }
+    }
+    warnings.extend(record_owed(body, cx.scratch, mark).unwrap_or_default());
+    warnings.extend(decided_warnings(body));
+    warnings.sort();
+    warnings.dedup();
+}
+
+/// Stages 1 to 6 over `ops`, with what stages 1 to 4 found. Stage 2's decision sites run
+/// their Prove arms: a caller that records their marks on its result asks [`meet_sampling`].
 pub(crate) fn meet(
     ops: Operands<'_>,
     facts: &Incidences,
@@ -415,8 +463,25 @@ pub(crate) fn meet(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Meet, Interference), BooleanError> {
+    meet_sampling(ops, facts, pinch, doc, proofs, Proofs::Prove, budget, stop)
+}
+
+/// [`meet`], with stage 2's decision sites run under `stage2` (row PF3627): the marks of
+/// those whose sampled arm ran are in the [`Interference`]'s `sampled`, for the caller to
+/// record on its result.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn meet_sampling(
+    ops: Operands<'_>,
+    facts: &Incidences,
+    pinch: Option<crate::mouth::Pinch>,
+    doc: Document,
+    proofs: Proofs,
+    stage2: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(Meet, Interference), BooleanError> {
     let given = Given::of(ops, facts)?;
-    let mut found = interfere_given(ops, &given, budget, stop)?;
+    let mut found = interfere_given(ops, &given, stage2, budget, stop)?;
     given.judge_edges(ops, &found, budget, stop)?;
     found.tangent = given.tangent_pairs();
     found.pinch = pinch;
@@ -448,6 +513,7 @@ pub(crate) fn meet(
         classes,
         ff,
         asked: found.pairs.clone(),
+        sampled: found.sampled.clone(),
     };
     Ok((met, found))
 }
@@ -510,6 +576,10 @@ pub(crate) struct Interference {
     /// The crossings stage 2 read as an end vertex's touch and left out of the contacts
     /// (PF3279, [`crate::points::face_touch_of_vertex`]).
     pub(crate) touches: Vec<crate::points::VertexTouch>,
+    /// The marks of stage 2's decision sites whose sampled arm ran (row PF3627,
+    /// [`crate::contact::Sampling`]), for the operation to record on its result. Empty
+    /// unless stage 2 ran under [`Proofs::Sample`].
+    pub(crate) sampled: Vec<crate::contact::Taken>,
 }
 
 impl Interference {
@@ -541,7 +611,7 @@ pub(crate) fn interfere(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
-    interfere_given(ops, &Given::NONE, budget, stop)
+    interfere_given(ops, &Given::NONE, Proofs::Prove, budget, stop)
 }
 
 /// Stages 1 to 3 over `ops`, no facts given, over only the pairs of `a`'s face `only` when
@@ -556,18 +626,20 @@ pub(crate) fn interfere_only(
     if let Some(face) = only {
         pairs.retain(|&(fa, _)| fa == face);
     }
-    interfere_pairs(ops, pairs, &Given::NONE, budget, stop)
+    interfere_pairs(ops, pairs, &Given::NONE, Proofs::Prove, budget, stop)
 }
 
-/// Stages 1 to 3 over `ops`, the edge-face tests `given` covers read through it.
+/// Stages 1 to 3 over `ops`, the edge-face tests `given` covers read through it, stage 2's
+/// decision sites under `proofs` ([`crate::contact::Sampling`]).
 pub(crate) fn interfere_given(
     ops: Operands<'_>,
     given: &Given,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
     let pairs = face_pairs(ops, stop)?;
-    interfere_pairs(ops, pairs, given, budget, stop)
+    interfere_pairs(ops, pairs, given, proofs, budget, stop)
 }
 
 /// Stages 2 and 3 over `pairs` of `ops`.
@@ -575,10 +647,11 @@ pub(crate) fn interfere_pairs(
     ops: Operands<'_>,
     pairs: Vec<(FaceId, FaceId)>,
     given: &Given,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Interference, BooleanError> {
-    let found = interferences(ops, &pairs, given, budget, stop)?;
+    let found = interferences(ops, &pairs, given, proofs, budget, stop)?;
     let feet = found.contacts.iter().flat_map(Contact::feet).collect();
     let ranged = found
         .spans
@@ -607,6 +680,7 @@ pub(crate) fn interfere_pairs(
         ranged,
         readings: found.readings,
         touches: found.touches,
+        sampled: found.sampled,
         tangent: Vec::new(),
         pinch: None,
         links: None,

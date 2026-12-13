@@ -101829,3 +101829,65 @@ solidcore bugs: none.
 - retries: none. slow-downs: +5% on segment 300 `R[-2.5, 2.5]` (a planar union of two outlines), others faster;
   fix round +0.002% on built rows (two reaches per short lead), refused rows cheaper.
   sampled: none. pin-shape: none. solidcore bugs: `arc-corner-box-cut-short` (existing; the far-end case added).
+
+
+## foot-sample port slice 1 as built (12-13, area-foot-sample-1-1, PF3627): stage 2's feet by seeds and Newton under Sample
+
+**What was ported.** The pin's global point solve (`Surface::global_point_solve`,
+`SurfPtGlobalSolver::solve_body`: a rough guess, a local solve from it, and up to
+`MAX_NET_STARTS` = 8 more starts from local minima of the net where the foot lies off the
+surface, #22991) as `scx_surface::nurbs_invert::sampled_invert` (public as
+`Surface::invert_sampled`): the patch tree's first-leaf seed and Newton from it (and from
+`near`), then the best corners of up to 8 more leaves whose box lies nearer than the foot less
+`tol`, Newton from each, the nearest kept. Every start is taken from one walk decided up front
+(a multi-start, no stop at the first success). The pin's `refine_guess_by_grid` retry is not
+ported. The pin's coincidence check (`Surface::simple_coincidence_checker_from`) drops the
+curve's middle by the same solve: `nurbs_hits::Search::coincident` takes a `MidFoot`, and
+`scx_surface::intersect_curve_ranged_sampled` asks it sampled.
+
+**Sample sites.** Two decision sites, Sample only (Prove and Defer run the certified search):
+- `SurfaceFoot` (197, pin `Surface::global_point_solve`): `contact::vf`, a vertex's foot on a
+  NURBS face of the other operand (contact or not).
+- `CoincidenceCheck` (198, pin `Surface::simple_coincidence_checker`): `contact::ef`, whether
+  a non-line edge lies on a NURBS face (stretches or the search).
+
+Stage 2 has no `Cx`, so `vf` and `ef` fork through `Proofs::fork_decision_when` (sampled arms in
+scx-boolean's `sampled` module, held to the site lints) and `contact::Sampling` keeps
+each decision taken (`Taken`: its mark and the faces of both operands it was read on: the face,
+and the faces about the vertex or along the edge). The Boolean's selection
+(`merge::Fold::built`, and `staged`) records each on every result face cut from those faces
+(`build`'s origins; a face's note goes on its first edge, `Basis::Decided`), at body level where
+none is left or for a merge step before the last; the Decided warnings join the report. A
+refusal of either arm is returned as it is (`contact::Refusal`, as `FitError`): the arms refuse
+only as their Prove arms do. New API: `Cx::settle_mark` (a Cx-less layer's mark placed),
+`Unproved::map`. Procedural faces take the Prove arm.
+
+**Proving later.** A face carrying one of these records is proved or refuted by scx-check under
+`Scope::Full`: a missed contact (the vertex or edge read apart but on the face) is a crossing
+or touch of the two faces (`cross`, CF3/CF4), and a wrong contact (imprinted but off the face)
+is a gap past the record (`gaps`, CF2a). F24 under Sample: 4 Decided entities, Full check 0
+findings, 0 undecided (9.8 s); the Defer result checks the same (11.2 s).
+
+**Cost** (F24: the SolidCraft PF3327 operands, a - b; instructions:u, op = run less load
+0.18e9, release, one pinned core, same host):
+
+| mode | before | after | change | result |
+|---|---|---|---|---|
+| Prove | 59.34e9 | 59.23e9 | -0.2% (noise) | identical (hash) |
+| Defer | 57.80e9 | 57.82e9 | 0% | identical (hash) |
+| Sample | 57.81e9 | 30.21e9 | -47.7% | 46 faces, 111 edges as before; 4 edges Decided |
+
+Pin on the same operands: certify off 10.68e9, certify on 23.60e9. The rest of scx's Sample
+cost is outside these two sites (the brief's split put them at 41.6% of Defer).
+
+**Tests.** scx-surface `a_sampled_foot_near_the_surface_is_the_certified_one`,
+`a_sampled_foot_takes_further_starts_only_off_the_surface`; scx-boolean
+`nurbs::stage_two_feet_are_sampled_decisions_under_sample_only` (every NURBS case closes on its
+volume under Prove, Defer and Sample; Decided recorded and warned under Sample only). No pin
+test is portable (the pin's point-solve tests are already truths in scx-surface). No test
+removed.
+
+retries: none (the multi-start takes every start; the pin's grid retry is not ported).
+slow-downs: none under Prove/Defer; Sample is faster. pin-shape: seeds-and-Newton is the pin's
+route, kept as the Sample arm only; the scx idiom is the certified search (the Prove arm).
+solidcore bugs: none.

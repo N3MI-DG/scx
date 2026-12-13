@@ -265,13 +265,14 @@ pub(crate) fn intersect_fine(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
-    intersect_core(c, ce, s, n, se, tol, fine, false, budget, stop).map(|(hits, _)| hits)
+    intersect_core(c, ce, s, n, se, tol, fine, None, budget, stop).map(|(hits, _)| hits)
 }
 
 /// [`intersect`] where a curve the pin's coincidence check reads as lying on the surface is
 /// answered by the stretches of it that do ([`Search::stretches`], Sampled), as the
 /// pin's `coincident_drop` does, instead of left undecided. The flag is true where the
 /// answer is such ranges (80 `BO23m`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn intersect_ranged(
     c: &Curve,
     ce: &Extent1d,
@@ -279,11 +280,25 @@ pub(crate) fn intersect_ranged(
     n: &NurbsSurface<3>,
     se: &Extent2d,
     res: Resolution,
+    mid: MidFoot,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
     let tol = res.zone().mm();
-    intersect_core(c, ce, s, n, se, tol, tol, true, budget, stop)
+    intersect_core(c, ce, s, n, se, tol, tol, Some(mid), budget, stop)
+}
+
+/// How [`Search::coincident`] drops the middle of the curve to the surface: by the certified
+/// global search, or (a decision site's sampled arm, [`Owed::CoincidenceCheck`]) by the pin's
+/// seeds and Newton.
+///
+/// [`Owed::CoincidenceCheck`]: scx_num::cert::Owed::CoincidenceCheck
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MidFoot {
+    /// [`nurbs_invert::invert`].
+    Certified,
+    /// [`nurbs_invert::sampled_invert`].
+    Sampled,
 }
 
 /// [`intersect_in`] over `se`, or, where `se` runs past the domain's end in a direction
@@ -313,7 +328,7 @@ fn intersect_core(
     se: &Extent2d,
     tol: f64,
     fine: f64,
-    ranged: bool,
+    ranged: Option<MidFoot>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -512,7 +527,7 @@ fn searched(
     clip: Extent2d,
     tol: f64,
     fine: f64,
-    ranged: bool,
+    ranged: Option<MidFoot>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
@@ -525,8 +540,9 @@ fn searched(
     search.floor = FLOOR_TOLS * fine.min(tol);
     // The pin answers a line by its line intersector before any coincidence check, so a line
     // lying on the surface keeps its overlap answer from the search.
-    if !is_line(c) && search.coincident(budget)? {
-        if !ranged {
+    let mid = ranged.unwrap_or(MidFoot::Certified);
+    if !is_line(c) && search.coincident(mid, budget)? {
+        if ranged.is_none() {
             return Err(SurfaceError::Undecided { t: ce.mid() });
         }
         let ranges = search.stretches(budget)?;
@@ -2618,7 +2634,7 @@ impl<'a> Search<'a> {
     /// coincident when its hits span more than one parameter and are not only the range's
     /// ends. Asked once per call, before the search, as the pin asks it; the feet are charged
     /// to `budget`.
-    fn coincident(&self, budget: &mut Budget) -> Result<bool, Halt> {
+    fn coincident(&self, mid_foot: MidFoot, budget: &mut Budget) -> Result<bool, Halt> {
         let ce = self.ce;
         let degree = match self.c {
             Curve::Line(_) => 1,
@@ -2635,14 +2651,22 @@ impl<'a> Search<'a> {
         let Some(domain) = Extent2d::from_bounds(cu.lo, cv.lo, cu.hi, cv.hi) else {
             return Ok(false);
         };
-        let first = match nurbs_invert::invert(
-            self.n,
-            self.c.point(mid),
-            None,
-            Some(&domain),
-            budget,
-            self.stop,
-        ) {
+        let p = self.c.point(mid);
+        let dropped = match mid_foot {
+            MidFoot::Certified => {
+                nurbs_invert::invert(self.n, p, None, Some(&domain), budget, self.stop)
+            }
+            MidFoot::Sampled => nurbs_invert::sampled_invert(
+                self.n,
+                p,
+                None,
+                Some(&domain),
+                self.tol,
+                budget,
+                self.stop,
+            ),
+        };
+        let first = match dropped {
             Ok(inv) => {
                 let f = inv.into_foot();
                 Some((f.at, f.distance))
