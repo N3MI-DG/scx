@@ -3666,11 +3666,7 @@ fn assemble(
     let ca = NurbsCurve::new(kv.clone(), pa, None).map_err(bad)?;
     let cb = NurbsCurve::new(kv, pb, None).map_err(bad)?;
     let certificate = if swap {
-        let [a, b] = certificate.on_surface;
-        Certificate {
-            on_surface: [b, a],
-            ..certificate
-        }
+        certificate.turned()
     } else {
         certificate
     };

@@ -107503,6 +107503,78 @@ Pin (ba1011fe0d, probe, the same scene moved by `Body::transform`): unturned eve
 
 retries: none (no code). slow-downs: none (no code; test adds about 0.3 s to scx-boolean's test program). sampled: none. pin-shape: none.
 
+## PF3824 as built (12-06, sample-knee-2, from sample-knee-1's WIP): honest sampled-span bounds, judged by the pin's reading
+
+The row: under Sample, 24512-round-end-misses-tangency-by-1e-4-rad#5's decided rib (MarchCert,
+PF3784) recorded a bound the sampled march's curve passed at the knee: the record was the pin
+span test's own reading (`test_span_accuracy`, five inner samples), which passes over a peak
+between its samples and over the span's ends.
+
+Built:
+- `scx-ssi` `general::sampled::span_reading` (the decision site MarchCert's sampled arm, Owed 194,
+  `prove+sample`) reads the span's two ends with the pin's five inner samples (`SPAN_POINTS`).
+  The pin's test (`on`, `dist`, inner samples only) still decides accept and aim. The record
+  (`bound`) is the largest reading over all seven points plus the sag read from their second
+  differences (`m + M h^2 / 8`). A reading, not a proof: the record stays `Decided`. An end with
+  no normal (a pole) reads the surface points alone.
+- `march::certify` records a taken span within `bound` (`Proved::on`, `dist`) and keeps the pin's
+  reading beside it (`Proved::read`). The branch's certificate carries the reading of its taken
+  spans as `Certificate::read` (`traced::Reading`; `None` where every span was proved or another
+  method built the branch). It moves with the certificate: `Certificate::turned` (both swap
+  sites), the local frame's move (`local.rs`) and compaction (`compact.rs`: grown by the same
+  move and window searches).
+- Ruling 12-13 (A): `Certificate::judged(zone)` gives the reading where the recorded bounds stay
+  within the zone, else the bounds. The rib cut's loose check (`scx-blend` `geom::Ctx::cut_pieces`),
+  the Boolean's loose check (`faceface` `traced`, the same MarchCert arm under Sample, PF3302) and
+  compaction's gates (`compact::compacted`, `compact`) judge by it, so the body is the one the pin
+  builds and the edge records the honest bound, even over `within`. A branch recorded past the
+  zone is loose whatever the pin read, and takes the certified route (the march). Prove and Defer
+  never set `read`: bit for bit as before.
+
+Tests: `sampled::tests::a_span_record_covers_a_peak_between_its_samples_and_its_ends` (a hump
+between two inner samples and a rise to the span's end are recorded within their peaks though the
+inner samples read under them); `traced::tests::a_taken_branch_is_judged_by_its_reading_within_the_zone`;
+`compact::tests::the_re_proof_searches_only_the_refitted_windows` (a source recorded past the bar but
+read within it is judged by the reading, each carried alike). `round_end_near_tangent` not extended:
+its Sample test already passes on main, and the crossing has no truth short of a probe's own solve;
+24512#5 itself is in the Sample census below.
+
+Census (test profile, Sample, all three fillet corpora, count files and a side-channel probe of every
+`Decided { MarchCert }` edge, not committed):
+- the WIP alone (honest bound judged by itself): 15 decided edges went loose and re-marched
+  certified (pt-10898 x9, 16654-drum-rim r0-5#12, report-fillet-concave-arc solver-residues,
+  bar-top-into-cylinder, edge-tangent-at-one-end, peg-front-round), one owed changed in the count
+  file (16654#12 RailEnd -> RibTrace);
+- this branch: the same 864 decided MarchCert edges as main (body route unchanged on all, the 15
+  included); 752 records raised (largest 1.23x, pt-34cddf E27), none lowered; count files vs a base census on e0634719f4 (its one diff, cov-junction-boss-tilt-20-root-round#3, refused both sides, is main's own since):
+  built->refused 0, clean->unclean 0, 16654#12 back to RailEnd. 24512#5: Full check clean, its knee
+  passed over (reading 9.87e-5 vs radius 9.83e-5).
+- understatements left (probe's Newton dev over the record): pt-3ccb98 E21 2.0x, pt-34cddf E27 1.23x,
+  pt-9f34 E22, 17991-neck r8#8 E7. All four are probe artefacts at near-tangent places: at the worst
+  parameter the curve lies on both surfaces through its pcurves within 2e-14 (pt-3ccb98, at the
+  edge's end), 1e-12 (pt-34cddf, its start, inside a 4.5e-6 span), 1.6e-14 and 7e-15 mm, so it is on
+  the intersection there; the probe's solve (pinned to the plane across `n_a x n_b`, which degenerates
+  where the surfaces nearly touch) lands on another point of it (6-7 mm off on 17991). No cause to fix.
+
+Costs (release, op only, Sample, instructions:u, best of 3, one pinned core; main c671b9c4dc vs this
+branch, same tree and host; pin certify off from the PF3784 table):
+
+| Case | main | branch | pin |
+|---|---|---|---|
+| pt-6a74 | 0.38679G | 0.38734G (+0.14%) | 0.313G |
+| pt-93fc | 15.4360G | 15.4360G (0) | 0.318G |
+| concave-arc + front top edge r7 #5 | 8.28495G | 8.28801G (+0.04%) | 8.14G |
+| concave-arc + front top edge r5 #5 | 9.02500G | 9.02058G (-0.05%) | 8.59G |
+| concave-arc + front top edge #5 | 5.66991G | 5.67144G (+0.03%) | 6.94G |
+| 24512-round-end-misses-tangency-by-1e-4-rad#5 | 0.51274G | 0.51262G (-0.02%) | pin refuses |
+
+The added work is two more readings per taken span (its ends) and three second differences.
+pt-93fc stays 49x the pin (PF3742's trace, not this row).
+
+sampled: `scx-ssi/src/general/sampled.rs` `span_reading` and `march/certify.rs` sampled span,
+decision site MarchCert (194), prove+sample, record now honest; no new site. retries: none.
+slow-downs: +0.14% pt-6a74, +0.04% r7, +0.03% concave #5 (two end readings per taken span).
+pin-shape: none. solidcore bugs: none.
 ## PF3808 + PF3809 as built (12-06)
 
 Both rows are scx-check's Full check on F21 (`hell_rim_chamfer`, the radius 6.1 round of three

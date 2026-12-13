@@ -300,15 +300,11 @@ impl Branch {
                 end: turn(start),
             },
         };
-        let [a, b] = self.certificate.on_surface;
         Some(Self {
             curve: Arc::new(mirrored(&self.curve)?),
             pcurves,
             ends,
-            certificate: Certificate {
-                on_surface: [b, a],
-                ..self.certificate
-            },
+            certificate: self.certificate.turned(),
         })
     }
 
@@ -425,6 +421,68 @@ pub struct Certificate {
     /// `None` where the branch has no such span; empty where a step that remade its curve
     /// dropped them (the branch still runs through the strip: [`Branch::contact`]).
     pub walls: Option<WallSpans>,
+    /// Where the march's sampled arm took the branch's spans by the pin's span test (the
+    /// decision site `MarchCert` under `Proofs::Sample`, rows PF3784, PF3824): what that test
+    /// read of them. `curve` and `on_surface` are then what the spans are recorded within
+    /// (their ends and inner samples with the sag between them, PF3824), which may pass what
+    /// the pin's test read; a caller judging the branch loose reads this instead
+    /// ([`Self::judged`], ruling 12-13 (A)), so the body is the one the pin builds. `None`
+    /// where every span was proved, or the branch was built by another method: the bounds are
+    /// what is judged.
+    pub read: Option<Reading>,
+}
+
+/// What the pin's span test read of a branch whose spans the march's sampled arm took
+/// ([`Certificate::read`], row PF3824): a reading, not a bound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reading {
+    /// The 3D curve's distance from the intersection, as read (with the rounding the
+    /// certificate's bound carries).
+    pub curve: Length,
+    /// Each pcurve's residual on its surface, as read: the first surface's, then the second's.
+    pub on_surface: [Length; 2],
+}
+
+impl Certificate {
+    /// What a caller judges the branch's looseness by (ruling 12-13 (A), row PF3824): where
+    /// the march's sampled arm took its spans ([`Self::read`]) and its recorded bounds stay
+    /// within `zone`, what the pin's span test read of them (the 3D curve's from both
+    /// surfaces, then each pcurve's), so the body is the one the pin builds; otherwise, the
+    /// bounds themselves. A branch recorded past the zone is truly loose, whatever the pin's
+    /// test read, and is judged by its bounds.
+    #[must_use]
+    pub fn judged(&self, zone: Length) -> (Length, [OnSurface; 2]) {
+        let bounds = (self.curve.to_surfaces(), self.on_surface);
+        let Some(r) = self.read else {
+            return bounds;
+        };
+        let within_zone = bounds.0 <= zone
+            && bounds.1.iter().all(|o| {
+                matches!(o, OnSurface::Exact) || matches!(o, OnSurface::Within(w) if *w <= zone)
+            });
+        if within_zone {
+            (r.curve, r.on_surface.map(OnSurface::Within))
+        } else {
+            bounds
+        }
+    }
+
+    /// The certificate for the operands the other way round: each side's claims swapped.
+    #[must_use]
+    pub fn turned(self) -> Self {
+        let [a, b] = self.on_surface;
+        Self {
+            on_surface: [b, a],
+            read: self.read.map(|r| {
+                let [ra, rb] = r.on_surface;
+                Reading {
+                    curve: r.curve,
+                    on_surface: [rb, ra],
+                }
+            }),
+            ..self
+        }
+    }
 }
 
 /// The spans of [`Certificate::walls`]: each span's two end points and its proved bound, in mm.
@@ -613,5 +671,55 @@ impl OnSurface {
                 reads,
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Row PF3824, ruling 12-13 (A): a branch whose spans the march's sampled arm took is
+    /// judged by what the pin's test read while its recorded bounds stay within the zone, and
+    /// by those bounds past it; a branch with no reading by its bounds; turning swaps the
+    /// reading's sides with the bounds'.
+    #[test]
+    fn a_taken_branch_is_judged_by_its_reading_within_the_zone() {
+        let mm = Length::from_mm;
+        let cert = |curve: f64, on: [f64; 2], read: Option<Reading>| Certificate {
+            curve: CurveBound::ToIntersection(mm(curve)),
+            on_surface: on.map(|o| OnSurface::Within(mm(o))),
+            away: None,
+            definitions: None,
+            walls: None,
+            read,
+        };
+        let read = Reading {
+            curve: mm(4e-7),
+            on_surface: [mm(1e-7), mm(2e-7)],
+        };
+        let zone = mm(1e-5);
+        let read_back = (mm(4e-7), [mm(1e-7), mm(2e-7)].map(OnSurface::Within));
+        assert_eq!(cert(6e-7, [3e-7, 2e-7], Some(read)).judged(zone), read_back);
+        let past = cert(2e-5, [3e-7, 2e-7], Some(read));
+        assert_eq!(
+            past.judged(zone),
+            (past.curve.to_surfaces(), past.on_surface)
+        );
+        let off = cert(6e-7, [3e-7, 2e-5], Some(read));
+        assert_eq!(off.judged(zone), (off.curve.to_surfaces(), off.on_surface));
+        let none = cert(6e-7, [3e-7, 2e-7], None);
+        assert_eq!(
+            none.judged(zone),
+            (none.curve.to_surfaces(), none.on_surface)
+        );
+        let turned = cert(6e-7, [3e-7, 2e-7], Some(read)).turned();
+        assert_eq!(
+            turned.on_surface,
+            [mm(2e-7), mm(3e-7)].map(OnSurface::Within)
+        );
+        assert_eq!(
+            turned.read.map(|r| r.on_surface),
+            Some([mm(2e-7), mm(1e-7)])
+        );
     }
 }

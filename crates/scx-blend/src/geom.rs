@@ -6240,8 +6240,12 @@ impl Ctx<'_> {
                 let retried = traced.owed;
                 for b in traced.branches {
                     let c = &b.certificate;
-                    let loose = !(c.curve.to_surfaces() <= within)
-                        || c.on_surface
+                    // judged by what the pin's span test read where the sampled arm took the
+                    // spans, unless the recorded bounds pass the zone (ruling 12-13 (A), row
+                    // PF3824): the body is the pin's, its edge records the bounds
+                    let (to, on) = c.judged(self.res.zone());
+                    let loose = !(to <= within)
+                        || on
                             .iter()
                             .any(|o| matches!(o, TracedOn::Within(w) if !(*w <= within)));
                     let stands = [surface, fs]
