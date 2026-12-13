@@ -65,6 +65,15 @@ fn sweep(segs: &[PathSeg], r: f64, proofs: Proofs) -> (Brep, PathSwept, Vec<Owed
         pieces: vec![PathPiece::Segs(segs.to_vec())],
     };
     let plane = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+    sweep_along(&path, &plane, r, proofs)
+}
+
+fn sweep_along(
+    path: &PointPath,
+    plane: &Frame,
+    r: f64,
+    proofs: Proofs,
+) -> (Brep, PathSwept, Vec<Owed>) {
     let disk = Region::new(
         vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)],
         Vec::new(),
@@ -79,8 +88,8 @@ fn sweep(segs: &[PathSeg], r: f64, proofs: Proofs) -> (Brep, PathSwept, Vec<Owed
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         sweep_point_path(
             &disk,
-            &plane,
-            &path,
+            plane,
+            path,
             &PathFrame::Shaped(Shape::PLAIN),
             &mut cx,
             &mut Budget::unlimited(),
@@ -140,4 +149,81 @@ fn past_the_pins_thousand_points_sample_coarsens_and_owes_the_retry() {
     let want = PI * r * r * length;
     let v = volume(&sb);
     assert!((v - want).abs() <= 1e-6 * want, "{v} against {want}");
+}
+
+/// PF3665: the pin skins each of its straight and curved runs on its own (`sweep_scale`), so
+/// its walls are cut where a line runs on into an arc; one skin through its stations there (a
+/// few long chords beside many short ones) strayed from the sweep by -1.2e-5 of the volume. A
+/// disc of radius 1.54 square to a line of 3 run on into a quarter arc of radius 5 (each a
+/// cubic span) under Sample has Pappus' volume to 1e-8, its wall one face per run as the pin's
+/// (two walls and two caps; the pin's volume 80.876895045672, -3e-8); Prove's one skin
+/// through its even stations keeps one wall, its volume within 1.2e-7 (unchanged here).
+#[test]
+fn sample_cuts_the_wall_where_the_pins_runs_meet() {
+    let (rho, h) = (5.0, 4.0 / 3.0 * (PI / 8.0).tan() * 5.0);
+    let p = |x: f64, y: f64| Point3::new(x, y, 0.0);
+    let segs = vec![
+        PathSeg::Bezier(
+            SpaceBezier::cubic([p(0.0, 0.0), p(1.0, 0.0), p(2.0, 0.0), p(3.0, 0.0)]).unwrap(),
+        ),
+        PathSeg::Bezier(
+            SpaceBezier::cubic([
+                p(3.0, 0.0),
+                p(3.0 + h, 0.0),
+                p(3.0 + rho, rho - h),
+                p(3.0 + rho, rho),
+            ])
+            .unwrap(),
+        ),
+    ];
+    let length: f64 = segs.iter().map(|s| s.length().unwrap()).sum();
+    let r = 1.54;
+    let want = PI * r * r * length;
+    let (sb, sample, _) = sweep(&segs, r, Proofs::Sample);
+    let (pb, prove, _) = sweep(&segs, r, Proofs::Prove);
+    assert_ne!(sample.stations, prove.stations);
+    assert_eq!((sb.faces().len(), pb.faces().len()), (4, 3));
+    for (b, what, within) in [(&sb, "sample", 1e-8), (&pb, "prove", 2e-7)] {
+        let v = volume(b);
+        assert!(
+            (v - want).abs() <= within * want,
+            "{what}: {v} against {want}"
+        );
+    }
+}
+
+/// PF3665: a closed path that closes on a corner (up a line of 10, then a cubic over and back
+/// to its start) is one run from the closing mitre round to it, whose skin cannot be cut where
+/// it comes back onto its first section; under Sample it is split at the pin's run joint
+/// into two runs stitched there, as at a corner. A disc of radius 0.5 keeps the volume
+/// `pi r^2 L` to 1e-6 (one skin through the pin's stations: +3.7e-6). The pin refuses this
+/// sweep (NotSolid).
+#[test]
+fn sample_splits_a_run_closing_on_its_corner_at_the_pins_run_joint() {
+    let back = SpaceBezier::cubic([
+        Point3::new(0.0, 0.0, 10.0),
+        Point3::new(0.0, 0.0, 20.0),
+        Point3::new(12.0, 0.0, 0.0),
+        Point3::ORIGIN,
+    ])
+    .unwrap();
+    let up = PathSeg::Line {
+        a: Point3::ORIGIN,
+        b: Point3::new(0.0, 0.0, 10.0),
+    };
+    let length = 10.0 + PathSeg::Bezier(back).length().unwrap();
+    let path = PointPath {
+        pieces: vec![PathPiece::Segs(vec![up, PathSeg::Bezier(back)])],
+    };
+    let plane = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let r = 0.5;
+    let want = PI * r * r * length;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let (b, _, _) = sweep_along(&path, &plane, r, proofs);
+        let v = volume(&b);
+        assert!(
+            (v - want).abs() <= 1e-6 * want,
+            "{proofs:?}: {v} against {want}"
+        );
+    }
 }

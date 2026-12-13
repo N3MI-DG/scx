@@ -858,11 +858,12 @@ fn swept(
             if let ([run], true) = (runs.as_slice(), shifted) {
                 joined(region, run, &kept, cx, budget)?
             } else if let ([run], false) = (runs.as_slice(), walk.closed) {
-                lofted(region, run, &kept, &creases, cx, budget)?
+                let cut = creases.first().map_or(&[][..], Vec::as_slice);
+                lofted(region, run, &kept, cut, cx, budget)?
             } else {
                 stitched(
                     region,
-                    &runs,
+                    (&runs, &creases),
                     &loops,
                     &kept,
                     walk.closed,
@@ -985,11 +986,12 @@ fn joined(
 /// the runs meeting on their shared mitre sections, an open path's ends capped, all stitched
 /// into one solid (a hole's tube round a closed path is a cavity of it). Round a path that
 /// closes `smooth`ly, a run that comes back to its first section is skinned closed smoothly
-/// across it (`scx_make::loft::loft_sheet_round`, PF3568).
+/// across it (`scx_make::loft::loft_sheet_round`, PF3568); otherwise each run's sheet is
+/// creased at its `creases` (the pin's run joints under Sample, PF3665).
 #[allow(clippy::too_many_arguments)]
 fn stitched(
     region: &Region,
-    runs: &[Vec<Placed>],
+    (runs, creases): (&[Vec<Placed>], &[Vec<usize>]),
     loops: &[&[Segment]],
     kept: &[Option<Vec<bool>>],
     closed: bool,
@@ -1001,16 +1003,19 @@ fn stitched(
     let mut sheets = Vec::with_capacity(loops.len() * runs.len() + 2);
     for (l, segments) in loops.iter().enumerate() {
         let flat = loop_sides(segments, kept_at(kept, l), zone)?;
-        for run in runs {
+        for (i, run) in runs.iter().enumerate() {
             let sections = run
                 .iter()
                 .map(|p| sides(p, &flat))
                 .collect::<Result<Vec<_>, _>>()?;
+            let cut = creases.get(i).map_or(&[][..], Vec::as_slice);
             let sheet = cx.metered(budget, |cx| {
                 if smooth {
                     loft_sheet_round(&sections, ROUND_DEGREE, cx)
-                } else {
+                } else if cut.is_empty() {
                     loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
+                } else {
+                    loft_sheet_with_corners(&sections, cut, cx)
                 }
             })?;
             sheets.push(sheet.body);
@@ -1043,22 +1048,27 @@ fn sheets(
     segments: &[Segment],
     runs: &[Vec<Placed>],
     kept: Option<&[bool]>,
-    creases: &[usize],
+    creases: &[Vec<usize>],
     smooth: bool,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Brep, PathSweepCause> {
     let flat = loop_sides(segments, kept, cx.doc.resolution().zone().mm())?;
     let mut sheets = Vec::with_capacity(runs.len());
-    for run in runs {
+    for (i, run) in runs.iter().enumerate() {
         let sections = run
             .iter()
             .map(|p| sides(p, &flat))
             .collect::<Result<Vec<_>, _>>()?;
-        let sheet = cx.metered(budget, |cx| match (runs.len(), creases) {
-            (1, [_, ..]) => loft_sheet_with_corners(&sections, creases, cx),
-            _ if smooth => loft_sheet_round(&sections, ROUND_DEGREE, cx),
-            _ => loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx),
+        let cut = creases.get(i).map_or(&[][..], Vec::as_slice);
+        let sheet = cx.metered(budget, |cx| {
+            if smooth {
+                loft_sheet_round(&sections, ROUND_DEGREE, cx)
+            } else if cut.is_empty() {
+                loft_sheet(&sections, ROUND_DEGREE, [Leave::default(); 2], cx)
+            } else {
+                loft_sheet_with_corners(&sections, cut, cx)
+            }
         })?;
         sheets.push(sheet.body);
     }
@@ -1712,6 +1722,7 @@ impl<'a> Walk<'a> {
         let pinned =
             matches!(laws, Laws::Shaped(shape) if shape.twist == 0.0 && shape.end_scale == 1.0);
         let mut retried = None;
+        let mut run_cuts = Vec::new();
         let mut at: Vec<f64> = if pin_rule && free_form && pinned {
             // Sample arm (PF3626): the pin's stations; Prove keeps the turn rule below
             let pin = crate::pin_stations::pin_stations(self.segs, &self.lengths, self.total, zone)
@@ -1721,6 +1732,7 @@ impl<'a> Walk<'a> {
             // The pin's own retry (RD90, `srf_adv::p6::sweep_scale`): a run's polyline past
             // MAXPTS made again at ten times the tolerance, recorded owing PinRetry.
             retried = pin.coarsened.then_some(Owed::PinRetry);
+            run_cuts = pin.cuts;
             // a vertex within `zone` of a joint or of the station before stands for it, as
             // the turn rule's do (the pin drops only those within a hundredth of its tolerance)
             let mut kept: Vec<f64> = Vec::with_capacity(pin.at.len());
@@ -2060,10 +2072,45 @@ impl<'a> Walk<'a> {
         for (run, ends) in runs.iter_mut().zip(slides) {
             self.ramp(run, ends)?;
         }
-        let creases = match runs.as_slice() {
-            [run] if !creased.is_empty() => creases(run, &creased),
-            _ => Vec::new(),
-        };
+        // each run's skin is cut at an oblique profile's creases (one run only) and, under the
+        // pin's stations, where one of the pin's runs meets the next: the pin skins its straight
+        // and curved runs each on its own (`sweep_scale`), and one skin through its stations
+        // across such a joint (a few long chords beside many short ones) strays from the
+        // profile's sweep there (PF3665: a line run on into a quarter arc, -1.2e-5 of the
+        // volume)
+        let one = runs.len() == 1;
+        let creases: Vec<Vec<usize>> = runs
+            .iter()
+            .map(|run| {
+                let mut cut: Vec<f64> = run_cuts.clone();
+                if one {
+                    cut.extend(creased.iter().copied());
+                }
+                cut.sort_by(f64::total_cmp);
+                cut.dedup();
+                if cut.is_empty() {
+                    Vec::new()
+                } else {
+                    creases(run, &cut)
+                }
+            })
+            .collect();
+        // a closed path's one run closing on its corner comes back onto its first section, where
+        // a skin is not cut: there the run is split at its cuts into runs that meet on them,
+        // stitched as at a corner
+        if self.closes_on_corner()
+            && let ([run], [cut]) = (runs.as_slice(), creases.as_slice())
+            && !cut.is_empty()
+        {
+            let mut parts = Vec::with_capacity(cut.len() + 1);
+            let mut from = 0;
+            for &k in cut.iter().chain(core::iter::once(&(run.len() - 1))) {
+                parts.push(run.get(from..=k).ok_or(PathSweepCause::Station)?.to_vec());
+                from = k;
+            }
+            let none = vec![Vec::new(); parts.len()];
+            return Ok((parts, placed, middle, none, retried));
+        }
         Ok((runs, placed, middle, creases, retried))
     }
 
@@ -2112,7 +2159,7 @@ type Stations = (
     Vec<Vec<Placed>>,
     [Placement; 3],
     f64,
-    Vec<usize>,
+    Vec<Vec<usize>>,
     Option<Owed>,
 );
 

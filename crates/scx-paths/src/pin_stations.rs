@@ -57,6 +57,10 @@ pub(crate) struct PinStations {
     /// ten times as large ([`Owed::PinRetry`](scx_num::cert::Owed::PinRetry): the pin's own
     /// loop in `sweep_scale`).
     pub coarsened: bool,
+    /// Where one of the pin's runs (`linear_segs`: straight and curved) ends and the next
+    /// begins, as fractions of the path's arc length: the pin skins each run on its own, so
+    /// its walls are cut there (PF3665).
+    pub cuts: Vec<f64>,
 }
 
 /// One Bezier span of the joined path: its control points (raised to the path's degree), the
@@ -331,7 +335,12 @@ pub(crate) fn pin_stations(
     };
     let mut at = vec![0.0];
     let mut coarsened = false;
+    let mut cuts = Vec::new();
     for &(start, end) in &runs {
+        if start > 0 {
+            // the run before ended on its last vertex: the cut, as that run placed it
+            cuts.push(*at.last()?);
+        }
         let run = pieces.get(start..end)?;
         let mut tol = 0.5 * zone;
         let mut verts = polyline(run, tol)?;
@@ -365,7 +374,11 @@ pub(crate) fn pin_stations(
     }
     at.sort_by(f64::total_cmp);
     at.dedup();
-    Some(PinStations { at, coarsened })
+    Some(PinStations {
+        at,
+        coarsened,
+        cuts,
+    })
 }
 
 #[cfg(test)]
