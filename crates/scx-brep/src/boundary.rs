@@ -31,12 +31,14 @@
 //! point is an interval, so a lift by a period is certified too.
 
 use core::cmp::Ordering;
+use std::collections::HashMap;
 
 use scx_curve::{Circle2, Curve2};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
+use scx_num::hash::FixedState;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_nurbs::Approach;
@@ -393,7 +395,7 @@ impl Boundary {
         let (mut near, mut unknown) = (false, false);
         for &u in &us {
             for &v in &vs {
-                match tree.side_at(rec, (u, v), &mut budget) {
+                match tree.side_at(rec, (u, v), &mut budget, None) {
                     Some(s) if s == hit => return Some(hit),
                     Some(UvSide::Near) => near = true,
                     Some(_) => {}
@@ -419,6 +421,17 @@ impl Boundary {
     /// [`UvSide::Near`] when a piece may meet it (or it may cross a domain end of a face of
     /// holes alone); `None` when the enclosures cannot tell.
     pub(crate) fn side_cell(&self, rec: &FaceRecord, cell: Extent2d) -> Option<UvSide> {
+        self.side_cell_kept(rec, cell, None)
+    }
+
+    /// [`Boundary::side_cell`], the pcurves' enclosures read from and kept in `kept`
+    /// ([`Enclosed`]): the same answer, bit for bit, as a query that keeps none.
+    pub(crate) fn side_cell_kept(
+        &self,
+        rec: &FaceRecord,
+        cell: Extent2d,
+        mut kept: Option<&mut Enclosed>,
+    ) -> Option<UvSide> {
         let tree = self.tree.as_ref().filter(|_| self.decided)?;
         let (lo, hi) = (cell.min(), cell.max());
         if !(lo.x.is_finite() && lo.y.is_finite() && hi.x.is_finite() && hi.y.is_finite()) {
@@ -447,7 +460,7 @@ impl Boundary {
         let (mut near, mut unknown) = (false, false);
         for &u in &us {
             for &v in &vs {
-                match tree.side_at(rec, (u, v), &mut budget) {
+                match tree.side_at(rec, (u, v), &mut budget, kept.as_deref_mut()) {
                     Some(s) if s == hit => return Some(hit),
                     Some(UvSide::Near) => near = true,
                     Some(_) => {}
@@ -744,12 +757,18 @@ impl Tree {
     }
 
     /// Where the lifted point `q` lies, trying the rays in turn ([`rot`]).
-    fn side_at(&self, rec: &FaceRecord, q: (Ivl, Ivl), budget: &mut u32) -> Option<UvSide> {
+    fn side_at(
+        &self,
+        rec: &FaceRecord,
+        q: (Ivl, Ivl),
+        budget: &mut u32,
+        mut kept: Option<&mut Enclosed>,
+    ) -> Option<UvSide> {
         'rays: for r in 0..RAYS {
             let q = rot(r, q);
             let mut w = 0;
             for run in &self.runs {
-                match self.walk(rec, run, run.root, r, q, budget) {
+                match self.walk(rec, run, run.root, r, q, budget, kept.as_deref_mut()) {
                     Step::Count(c) => w += c,
                     Step::Near => return Some(UvSide::Near),
                     Step::Undecided => continue 'rays,
@@ -765,6 +784,7 @@ impl Tree {
     }
 
     /// The crossings of ray `r` from `q` by the pieces under `node`.
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         &self,
         rec: &FaceRecord,
@@ -773,6 +793,7 @@ impl Tree {
         r: u8,
         q: (Ivl, Ivl),
         budget: &mut u32,
+        mut kept: Option<&mut Enclosed>,
     ) -> Step {
         let Some(n) = self.nodes.get(node as usize) else {
             return Step::Undecided;
@@ -790,17 +811,19 @@ impl Tree {
             Class::Meets if n.right == 0 => {
                 let mut sum = Step::Count(0);
                 for i in n.first..n.end {
-                    sum = sum.then(|| self.piece_step(rec, run, i, r, q, budget));
+                    sum = sum
+                        .then(|| self.piece_step(rec, run, i, r, q, budget, kept.as_deref_mut()));
                 }
                 sum
             }
             Class::Meets => self
-                .walk(rec, run, node + 1, r, q, budget)
-                .then(|| self.walk(rec, run, n.right, r, q, budget)),
+                .walk(rec, run, node + 1, r, q, budget, kept.as_deref_mut())
+                .then(|| self.walk(rec, run, n.right, r, q, budget, kept)),
         }
     }
 
     /// The crossings of ray `r` from `q` by piece `i`.
+    #[allow(clippy::too_many_arguments)]
     fn piece_step(
         &self,
         rec: &FaceRecord,
@@ -809,6 +832,7 @@ impl Tree {
         r: u8,
         q: (Ivl, Ivl),
         budget: &mut u32,
+        kept: Option<&mut Enclosed>,
     ) -> Step {
         let (Some(piece), Some(end)) = (self.pieces.get(i as usize), self.end_of(run, i)) else {
             return Step::Undecided;
@@ -820,7 +844,7 @@ impl Tree {
                 let seg = match piece.src {
                     Src::Gap => Seg::Gap(piece.start, end),
                     Src::Part { lp, us, rev, .. } => match pcurve(rec, lp, us) {
-                        Some(curve) => Seg::Part(curve, rev),
+                        Some(curve) => Seg::Part(curve, rev, (lp, us)),
                         None => return Step::Undecided,
                     },
                 };
@@ -828,44 +852,76 @@ impl Tree {
                     Src::Gap => (0.0, 1.0),
                     Src::Part { lo, hi, .. } => (lo, hi),
                 };
-                halve(&seg, a, b, r, q, DEPTH, budget)
+                let mut kept = kept;
+                halve(&seg, a, b, r, q, DEPTH, budget, &mut kept)
             }
         }
     }
 }
 
-/// A piece being halved: a pcurve (walked down when `true`) or a straight gap.
+/// A piece being halved: a pcurve (walked down when `true`; its loop and use) or a
+/// straight gap.
 enum Seg<'a> {
-    Part(&'a Curve2, bool),
+    Part(&'a Curve2, bool, (u32, u32)),
     Gap(P, P),
+}
+
+/// The enclosures of a face's pcurves that [`halve`] works out, kept across the queries of
+/// one caller ([`crate::CellSides`]): over a range `a..b` and at a point `t` of the pcurve
+/// of use `us` of loop `lp`. Each is a function of the pcurve and the parameters' bits
+/// alone, so a kept one is the same bits as one worked out afresh, and a query reading them
+/// answers as one that keeps none. A quadtree's cells near one vertex halve the same pieces
+/// down the same dyadic ranges again and again (row `PF3710`: two thirds of a thread's
+/// corner cells' halvings).
+#[derive(Debug, Default)]
+pub(crate) struct Enclosed {
+    ranges: HashMap<(u32, u32, u64, u64), P, FixedState>,
+    points: HashMap<(u32, u32, u64), P, FixedState>,
 }
 
 impl Seg<'_> {
     fn enclose(&self, t: Ivl) -> P {
         match self {
-            Self::Part(c, _) => c.point_over(t),
+            Self::Part(c, ..) => c.point_over(t),
             Self::Gap(a, b) => Point2::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)),
         }
     }
 
-    /// An enclosure over `a..b`, `a < b`.
-    fn enclose_range(&self, a: f64, b: f64) -> P {
-        match self {
-            Self::Part(c, _) => c.enclose_over(a, b),
-            Self::Gap(..) => self.enclose(Ivl::new(a, b)),
+    /// An enclosure of the point at `t`, read from `kept` where a query worked it out.
+    fn enclose_at(&self, t: f64, kept: &mut Option<&mut Enclosed>) -> P {
+        match (self, kept) {
+            (Self::Part(c, _, (lp, us)), Some(k)) => *k
+                .points
+                .entry((*lp, *us, t.to_bits()))
+                .or_insert_with(|| c.point_over(Ivl::from(t))),
+            _ => self.enclose(Ivl::from(t)),
+        }
+    }
+
+    /// An enclosure over `a..b`, `a < b`, read from `kept` where a query worked it out.
+    fn enclose_range(&self, a: f64, b: f64, kept: &mut Option<&mut Enclosed>) -> P {
+        match (self, kept) {
+            (Self::Part(c, _, (lp, us)), Some(k)) => *k
+                .ranges
+                .entry((*lp, *us, a.to_bits(), b.to_bits()))
+                .or_insert_with(|| c.enclose_over(a, b)),
+            (Self::Part(c, ..), None) => c.enclose_over(a, b),
+            (Self::Gap(..), _) => self.enclose(Ivl::new(a, b)),
         }
     }
 
     /// The start and end parameters of `a..b` in the walking direction.
     const fn ends(&self, a: f64, b: f64) -> (f64, f64) {
         match self {
-            Self::Part(_, true) => (b, a),
+            Self::Part(_, true, _) => (b, a),
             _ => (a, b),
         }
     }
 }
 
-/// The crossings of ray `r` from `q` by `seg` over `a..b`, halving where its box meets `q`.
+/// The crossings of ray `r` from `q` by `seg` over `a..b`, halving where its box meets `q`;
+/// the enclosures read from and kept in `kept` where the caller keeps them ([`Enclosed`]).
+#[allow(clippy::too_many_arguments)]
 fn halve(
     seg: &Seg<'_>,
     a: f64,
@@ -874,12 +930,13 @@ fn halve(
     q: (Ivl, Ivl),
     depth: u32,
     budget: &mut u32,
+    kept: &mut Option<&mut Enclosed>,
 ) -> Step {
     if *budget == 0 {
         return Step::Undecided;
     }
     *budget -= 1;
-    let Some(bx) = uv_box(seg.enclose_range(a, b)) else {
+    let Some(bx) = uv_box(seg.enclose_range(a, b, kept)) else {
         return Step::Undecided;
     };
     match classify(rot(r, box_ivl(bx)), q) {
@@ -887,18 +944,18 @@ fn halve(
         Class::Ahead => {
             let (s, e) = seg.ends(a, b);
             crossing(
-                rot_p(r, seg.enclose(Ivl::from(s))),
-                rot_p(r, seg.enclose(Ivl::from(e))),
+                rot_p(r, seg.enclose_at(s, kept)),
+                rot_p(r, seg.enclose_at(e, kept)),
                 q,
             )
         }
         Class::Meets => {
-            let (m, inside) = split(seg, a, b, r, q);
+            let (m, inside) = split(seg, a, b, r, q, kept);
             if inside || depth == 0 || !(a < m && m < b) {
                 return Step::Near;
             }
-            halve(seg, a, m, r, q, depth - 1, budget)
-                .then(|| halve(seg, m, b, r, q, depth - 1, budget))
+            halve(seg, a, m, r, q, depth - 1, budget, kept)
+                .then(|| halve(seg, m, b, r, q, depth - 1, budget, kept))
         }
     }
 }
@@ -915,13 +972,20 @@ fn halve(
 /// face's rim, each query 48 halvings deep). Only on the axis rays, whose turns are exact,
 /// so the turned box is the queried one; an oblique ray's turned box is an enclosure, larger
 /// than the true image, and a point in it need not be in `q`.
-fn split(seg: &Seg<'_>, a: f64, b: f64, r: u8, q: (Ivl, Ivl)) -> (f64, bool) {
+fn split(
+    seg: &Seg<'_>,
+    a: f64,
+    b: f64,
+    r: u8,
+    q: (Ivl, Ivl),
+    kept: &mut Option<&mut Enclosed>,
+) -> (f64, bool) {
     let within = |p: P| {
         r < 4 && q.0.lo <= p.x.lo && p.x.hi <= q.0.hi && q.1.lo <= p.y.lo && p.y.hi <= q.1.hi
     };
     for f in [0.5, 0.375, 0.625, 0.4375, 0.5625] {
         let m = a + f * (b - a);
-        let p = rot_p(r, seg.enclose(Ivl::from(m)));
+        let p = rot_p(r, seg.enclose_at(m, kept));
         if p.y.lo >= q.1.hi || p.y.hi < q.1.lo {
             return (m, false);
         }
@@ -2008,17 +2072,20 @@ mod tests {
         // level where the pieces are about the box's size.
         let c = Circle2::new(Frame2::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
         let curve = Curve2::Circle(c);
-        let seg = Seg::Part(&curve, false);
+        let seg = Seg::Part(&curve, false, (0, 0));
         let (x, y) = (fmath::cos(0.3), fmath::sin(0.3));
         let q = (Ivl::new(x - 1e-3, x + 1e-3), Ivl::new(y - 1e-3, y + 1e-3));
         // Twenty box evaluations, far fewer than DEPTH: the box is about 2^-12 of the turn.
         let mut budget = 20;
-        assert_eq!(halve(&seg, 0.0, TAU, 0, q, DEPTH, &mut budget), Step::Near);
+        assert_eq!(
+            halve(&seg, 0.0, TAU, 0, q, DEPTH, &mut budget, &mut None),
+            Step::Near
+        );
         // An oblique ray's turned box is only an enclosure, so it still halves to DEPTH.
         let mut budget = 20;
         let turned = rot(4, q);
         assert_eq!(
-            halve(&seg, 0.0, TAU, 4, turned, DEPTH, &mut budget),
+            halve(&seg, 0.0, TAU, 4, turned, DEPTH, &mut budget, &mut None),
             Step::Undecided
         );
         // Through a face: a cell across the unit circle is Near, one inside it Inside and
@@ -2034,5 +2101,44 @@ mod tests {
         );
         assert_eq!(cell(0.199, 0.099, 0.201, 0.101), Some(UvSide::Inside));
         assert_eq!(cell(1.5, 1.5, 2.0, 2.0), Some(UvSide::Outside));
+    }
+
+    #[test]
+    fn kept_enclosures_give_the_answers_of_none_kept() {
+        // PF3710: a quadtree's cells about a boundary point, asked with the pcurves'
+        // enclosures kept from query to query, answer as each asked afresh, and the kept
+        // ones are read (the cells halve the same pieces down the same ranges).
+        for f in [
+            face(plane(), vec![circle(1.0, Sense::Forward)]),
+            face(plane(), vec![zigzag(40)]),
+        ] {
+            let b = Boundary::build(&f);
+            let (x, y) = (fmath::cos(0.3), fmath::sin(0.3));
+            let mut kept = Enclosed::default();
+            let mut cells = vec![(
+                Extent2d::from_bounds(x - 0.5, y - 0.5, x + 0.5, y + 0.5).unwrap(),
+                0,
+            )];
+            let mut asked = 0;
+            while let Some((c, depth)) = cells.pop() {
+                let fresh = b.side_cell(&f, c);
+                assert_eq!(b.side_cell_kept(&f, c, Some(&mut kept)), fresh, "{c:?}");
+                asked += 1;
+                if fresh == Some(UvSide::Near) && depth < 6 {
+                    let (lo, hi) = (c.min(), c.max());
+                    let (mx, my) = (0.5 * (lo.x + hi.x), 0.5 * (lo.y + hi.y));
+                    for (x0, y0, x1, y1) in [
+                        (lo.x, lo.y, mx, my),
+                        (mx, lo.y, hi.x, my),
+                        (lo.x, my, mx, hi.y),
+                        (mx, my, hi.x, hi.y),
+                    ] {
+                        cells.push((Extent2d::from_bounds(x0, y0, x1, y1).unwrap(), depth + 1));
+                    }
+                }
+            }
+            assert!(asked > 20, "{asked}");
+            assert!(!kept.ranges.is_empty());
+        }
     }
 }

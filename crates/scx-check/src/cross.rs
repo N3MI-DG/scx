@@ -600,6 +600,9 @@ pub(crate) fn run_pairs(
     // Each face's cells over each box it is asked over, and their box tree, as the general
     // intersector reads them ([`general::KeptCells`], row PF3428), kept for its other pairs.
     let mut cells = general::KeptCells::new();
+    // Each face's other uses' pcurve boxes as the tubes read them ([`band::KeptBoxes`], row
+    // PF3710), kept for its other edges and pairs.
+    let mut boxes = band::KeptBoxes::default();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
         let (a, b) = (a.min(b), a.max(b));
@@ -618,6 +621,7 @@ pub(crate) fn run_pairs(
             &mut spans,
             &mut kept_speeds,
             &mut cells,
+            &mut boxes,
             &mut sub,
             stop,
             &mut out,
@@ -1188,7 +1192,8 @@ fn one_surface_overlap(domain: UvDomain, ea: Extent2d, eb: Extent2d) -> Vec<anal
 /// face's whole knot spans as the crease proof reads them ([`AlongKept`]) and `kept_speeds`
 /// each face's speeds over a box as the corner holes size it ([`band::KeptSpeeds`]), likewise
 /// (row PF3162); `cells` each face's cells over a box as the general intersector reads them
-/// ([`general::KeptCells`], row PF3428).
+/// ([`general::KeptCells`], row PF3428); `boxes` each face's other uses' pcurve boxes as
+/// its bands' tubes read them ([`band::KeptBoxes`], row PF3710).
 #[allow(clippy::too_many_arguments)]
 fn pair<'b>(
     body: &'b Brep,
@@ -1200,6 +1205,7 @@ fn pair<'b>(
     spans: &mut BTreeMap<FaceId, AlongKept<'b>>,
     kept_speeds: &mut band::KeptSpeeds,
     cells: &mut general::KeptCells<'b>,
+    boxes: &mut band::KeptBoxes,
     budget: &mut Budget,
     stop: &Stop,
     out: &mut Found,
@@ -1602,6 +1608,7 @@ fn pair<'b>(
                 own_speeds.iter().any(Option::is_some),
                 allowed,
                 refused.then_some(ia_box),
+                boxes,
                 budget,
             )
         };

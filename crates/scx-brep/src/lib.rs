@@ -76,6 +76,7 @@ pub use pcurve::{
     turns_past_check, undecided, within_reach,
 };
 pub use proof::{Contacts, ContractProof};
+pub use query::CellSides;
 pub use record::{
     EdgeAdj, EdgeGeom, EdgeShape, EdgeUse, FaceRecord, FaceSide, Fin, LoopRecord, RegionRecord,
     ShellRecord, UseGeom, VertexRecord,
