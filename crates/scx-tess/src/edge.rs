@@ -53,6 +53,7 @@ use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::math::HALF_PI;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, sqrt};
+use scx_nurbs::piece_bounds::BezierPiece;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{CurveKind, Surface, SurfaceKind};
 use scx_tess_model::EdgeIndex;
@@ -1255,8 +1256,20 @@ fn spans(
     for w in cuts.windows(2) {
         if let &[a, b] = w {
             let fan = fans.over(a, b);
-            let span = enclose(curve, still, fan, a, b, budget)?;
-            let merged = merge(grow(curve, still, fan, span, need, 0, budget)?, need);
+            // Below degree 3 `C''` is constant on a span: its centred enclosure is its value,
+            // and the hulls add nothing but their cost.
+            // perf: where the centred bounds already stop the halving, the hulls are cost
+            // alone: a blossom a span and a few interval sums a half. Display mesh, release,
+            // instructions:u: a fluted wall's 144 cubic edges (case 4542) 0.452G -> 0.556G
+            // under Defer (the pin 0.281G), with the same mesh; 71 bodies 23.1G -> 5.5G.
+            let piece = (curve.degree() > 2)
+                .then(|| curve.bezier_piece(a, b))
+                .flatten();
+            let span = hulled(enclose(curve, still, fan, a, b, budget)?, piece.as_ref());
+            let merged = merge(
+                grow(curve, still, fan, (span, piece), need, 0, budget)?,
+                need,
+            );
             // A run with no count keeps none through `across` (it joins only runs of one
             // segment), so the plan is refused below at the first run with no count or too
             // many: refuse it now, with the same answer, before the spans after it are
@@ -1656,7 +1669,8 @@ fn enclose(
     // close on the span's own values as the piece shrinks (the interval quotient rule's
     // enclosures of a short rational piece stay many times wide), where they bound the speed
     // away from 0. The centred enclosures below are read where they do not (a still end's fan
-    // needs the box of `C''`), and for a polynomial piece, whose centred enclosures are close.
+    // needs the box of `C''`), and for a polynomial piece, whose hulls [`grow`] meets them
+    // with ([`hulled`]).
     let ends_still = still.at(lo) || still.at(hi);
     let hull = if curve.is_rational() {
         curve.piece_bounds(lo, hi)
@@ -1732,13 +1746,42 @@ fn enclose(
     Ok(out)
 }
 
+/// `own`, a polynomial piece's bounds met with its Bernstein hulls': each the less of its
+/// centred one and the hulls' ([`BezierPiece::bounds`]); `own` as it is with no `piece` (a
+/// rational piece, whose enclosure already reads its hulls, [`enclose`]).
+///
+/// A polynomial's centred `|C''|` carries a width that shrinks only with the square of the
+/// piece: on a straight or nearly straight span the width alone asked for halving down to
+/// [`MAX_DEPTH`] (8191 enclosures a span, a G2 swept cut's straight rails), where the hull of
+/// `C''` is near its own value at once (PF3791). The hulls of a half are its parent's split
+/// by de Casteljau's algorithm ([`BezierPiece::split_at`]), so each costs a few interval
+/// sums, not a blossom.
+fn hulled(own: Bound, piece: Option<&BezierPiece>) -> Bound {
+    let Some(b) = piece.and_then(BezierPiece::bounds) else {
+        return own;
+    };
+    let mut out = own;
+    out.m1 = out.m1.min(b.speed.hi);
+    out.m2 = out.m2.min(b.bend);
+    out.least_speed = out.least_speed.max(b.speed.lo);
+    out.rate = if out.least_speed > 0.0 {
+        out.rate
+            .min(out.m2 / out.least_speed * (1.0 + 8.0 * f64::EPSILON))
+    } else {
+        f64::INFINITY
+    };
+    out
+}
+
 /// `own` as leaves: bisected while its halves need clearly fewer segments, down to
-/// [`MAX_DEPTH`], and not once it is [`LEAF`] segments or less wide.
+/// [`MAX_DEPTH`], and not once it is [`LEAF`] segments or less wide. A polynomial piece comes
+/// with its Bernstein coefficients, its bounds met with them ([`hulled`]), and so do its
+/// halves.
 fn grow(
     curve: &NurbsCurve<3>,
     still: Still,
     fan: f64,
-    own: Bound,
+    (own, piece): (Bound, Option<BezierPiece>),
     need: &Need,
     depth: u32,
     budget: &mut Budget,
@@ -1749,16 +1792,33 @@ fn grow(
     if depth == MAX_DEPTH || raw <= LEAF || !(own.lo < mid && mid < own.hi) || own.tilt_bars(need) {
         return Ok(vec![own]);
     }
-    let left = enclose(curve, still, fan, own.lo, mid, budget)?;
-    let right = enclose(curve, still, fan, mid, own.hi, budget)?;
+    let (lp, rp) = piece
+        .and_then(|p| p.split_at(mid))
+        .map_or((None, None), |(l, r)| (Some(l), Some(r)));
+    let left = hulled(
+        enclose(curve, still, fan, own.lo, mid, budget)?,
+        lp.as_ref(),
+    );
+    let right = hulled(
+        enclose(curve, still, fan, mid, own.hi, budget)?,
+        rp.as_ref(),
+    );
     // An infinite own count always splits; a finite one only for a clear gain (an infinite
     // half keeps the parent). `raw` is never NaN: its enclosures are finite or it is
     // infinite.
     if raw.is_finite() && left.raw(need) + right.raw(need) >= GAIN * raw {
         return Ok(vec![own]);
     }
-    let mut leaves = grow(curve, still, fan, left, need, depth + 1, budget)?;
-    leaves.extend(grow(curve, still, fan, right, need, depth + 1, budget)?);
+    let mut leaves = grow(curve, still, fan, (left, lp), need, depth + 1, budget)?;
+    leaves.extend(grow(
+        curve,
+        still,
+        fan,
+        (right, rp),
+        need,
+        depth + 1,
+        budget,
+    )?);
     Ok(leaves)
 }
 
@@ -2332,6 +2392,25 @@ mod tests {
             counts.windows(2).all(|w| w[0] == w[1]) && counts[0] <= 2,
             "{counts:?}"
         );
+    }
+
+    #[test]
+    fn a_straight_quintic_is_bounded_by_its_hull_not_halved_to_the_depth() {
+        // Evenly spaced control points: `C'' = 0`. The centred enclosures' width alone asked
+        // for halving to the depth limit (8191 enclosures); the hull of `C''` bounds it at
+        // once (PF3791), and the plan holds the chord.
+        let k: Vec<f64> = [0.0; 6].into_iter().chain([1.0; 6]).collect();
+        let p = (0..6)
+            .map(|i| [2.0 * f64::from(i), f64::from(i), 0.0])
+            .collect();
+        let n = NurbsCurve::new(KnotVector::new(5, k).unwrap(), p, None).unwrap();
+        let mut b = Budget::new(1 << 20);
+        let plan = spans(id(), &n, 0.0, 1.0, &need(1e-3, 1), &mut b).unwrap();
+        assert!(b.used() <= 3, "{} enclosures", b.used());
+        assert_eq!(plan.pieces.iter().map(|q| q.count).sum::<u64>(), 1);
+        let line = Curve::Nurbs(Arc::new(n));
+        let s = run(&line, 0.0, 1.0, &need(1e-3, 1)).unwrap();
+        assert!(sampled_gap(&line, 0.0, 1.0, &s, 64) <= 1e-12);
     }
 
     fn planar_cubic(p: [[f64; 2]; 4]) -> (Curve, Arc<NurbsCurve<3>>) {
