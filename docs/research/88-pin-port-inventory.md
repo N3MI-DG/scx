@@ -108019,3 +108019,59 @@ Unchanged: `Framed::faces` (the sweep's own ids), `changes` (none), `report.rais
   None removed.
 - retries: none (diff checked). slow-downs: none added (one pass over the sweep's warnings,
   none on a clean member). sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF3835 as built (12-06, area-lens-gate-1): the lump check's gates
+
+`lump::remove_thin` (PF3270) cost about 3k instructions per result face on every non-cellular
+Boolean, and tried every planar face's plane as the slab's plane, each try reading faces'
+boundary heights, so a lump of many coplanar faces read O(F^2) faces. `proved_thickness` now:
+
+- **(a) Vertex-span gate per candidate normal.** The lump's vertex points (each loop use's
+  start, so every vertex of a loop once) are read face by face as far as a candidate needs, and
+  kept. A candidate normal over which they span at least the zone, past the rounding of the
+  heights read at those coordinates and the plane's origin (`guard::coordinate_rounding`, the
+  rounding `Heights` already used), is rejected without reading a face's boundary: the full
+  reading's heights include those points' heights. Rounding only keeps a candidate for the
+  full reading. One difference of reading remains, in the keeping direction: the full
+  reading reads a planar face's boundary at its feet on its own plane (an edge standing off it
+  within its tolerance is read on the plane, cap-review-4); the gate reads the vertex points
+  themselves. A lump whose vertices span the zone or more but whose feet-read heights do not
+  is kept now, where it was removed; none such was met: no count moved (census, below).
+- **(b) Equal or opposite candidate normals are tried once.** A plane's offset moves every
+  height alike, so the span over a parallel plane is the same; the skip is on bit-equal
+  components only (or all negated), never on a tolerance, so a normal 1 ulp off is tried.
+  A plate of many coplanar faces tries one normal.
+- **(c) No-vertex lumps** (faces of whole circles) find no point to gate on and go straight to
+  the existing proof, unchanged.
+
+- **Not done (optional nits of the row).** Folding lump edges' recorded accuracy into the
+  rounding, the `ruled_to_rim` cone ruling from `q - pole` (a cone sample standing off its
+  surface; written, then left out: no test case reaches it), and the rim-vertex foot case:
+  each needs its own case first.
+- **Tests.** `lumps::a_comb_of_coplanar_tops_is_kept_beside_a_far_cube` (nine coplanar tops:
+  both lumps kept at their closed volumes) and `lump::tests::a_normal_is_the_same_line_as_itself_and_its_opposite_only`
+  (the dedupe test is exact). The thin-lump tests of PF3269/PF3270 (`thin_intersect`,
+  `near_touch_tilt`) cover removal and are unchanged. No test removed.
+- **Cost (instructions:u, test program, debug assertions off, one pinned core).** Per op, the
+  run of 40 operations less the run of one, over 39, best of 7 on both sides, main
+  (73dfad68b3) against the branch. The pin's numbers are from the PF3269/PF3270 table above
+  (a release probe, one call per process, same shapes).
+
+| case | main | branch | pin |
+|---|---|---|---|
+| block 1e-3 into a 10 mm cube, union | 2.103M | 2.076M (-27k, -1.3%) | 28.7M |
+| cylinder round 1e-3 into a cube, subtract | 3.117M | 3.110M (-7k, -0.2%) | 138.2M |
+| pin 1e-2 into the block, union | 1.042M | 1.032M (-11k, -1.0%) | 173.2M |
+| pin 1e-2 into the block, subtract | 262.8k | 256.0k (-6.8k, -2.6%) | 171.1M |
+| comb of 64 coplanar-topped teeth, union with a far cube | 31.11M | 26.22M (-4.9M, -15.7%) | not run |
+
+  Run-to-run the same binary moves by up to 1% (hash seeds), hence best of 7; the per-op
+  figures are of the steady state, so they are not the first-call figures of the PF3270 table.
+  The comb is the quadratic worst case (64 tops first in the face order); the pin has no such
+  check and was not run on it.
+- **Census.** `t_booleans::booleans_corpus_progress`, `t_booleans::pin_tests_booleans_progress` and
+  `t_rig::rig_corpus_progress` (whole, slow cases skipped) pass against the unchanged count
+  files, with no better-count note printed. The scx-boolean tests are left to CI.
+- sampled: none. retries: none. slow-downs: none added; the lump pass now costs less on every
+  measured case (`// perf:` in `lump.rs` stays: the pass itself is still on every non-cellular
+  build). pin-shape: none. solidcore bugs: none.
