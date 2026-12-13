@@ -112,7 +112,8 @@ fn the_ball_moves_on_after_the_tread_lands() {
     let [r] = made.body.removed() else {
         panic!("{:?}", made.body.removed());
     };
-    let ball_v = 4.0 / 3.0 * core::f64::consts::PI * (3.0 + d).powi(3);
+    let r_ball = 3.0 + d;
+    let ball_v = 4.0 / 3.0 * core::f64::consts::PI * r_ball * r_ball * r_ball;
     let raised = 10.0 * (20.0 * (10.0 + d) + 10.0 * (top - 10.0 - d));
     let moved = (vol(&made.body) - ball_v - raised).abs();
     assert!(
