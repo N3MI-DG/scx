@@ -106747,3 +106747,60 @@ Cost (release, debug-assertions off, instructions:u on one core, cpu_core + cpu_
 
 Census: scx-taper's tests (all programs) pass; difftest `t_taper` (3 tests) and `t_rig` (every test, including `rig_corpus_progress`, the gate against `rig_count.txt`) pass: built to refused 0, clean to unclean 0.
 Retries: none. Slow-downs: none (a clone of the ridge's vertex list per wall top at a ridge). Sampled: none. Pin-shape: none (the pin merges collinear lines always; scx keeps them apart unless joined, PF3213). Solidcore bugs: none.
+
+## PF3800 hole-seam-1 as built (12-13): a pilot's notch across a crease or a seam no longer changes the hole
+
+Site: `scx-prismatic` `hole.rs` (`enclosing`, new `on_rim`). The pin has no hole feature: no
+pin figures, no ledger keys. Follows PF3234 "Not done" and its fix round.
+
+**Cause.** `enclosing` found the face the datum sits on but for a narrower hole only where
+that face's outline holds the origin (the pilot's opening inside one face). Where the pilot's
+opening is a notch across the face's edge or seam, no outline holds it: a slope meeting a flat
+along a line through the origin (crease), or a Ø8 bore with its seam at +x under a pilot at
+(4, 0, 20). The start face was not found, so its rise about the axis was kept and the result
+depended on drill order (crease pilot first 312.143 vs hole first 320.018; bore seam +x
+162.951 vs 171.089).
+
+**The rule.** A face whose surface holds the origin also counts when it meets the pilot's rim:
+it shares an edge with a face whose surface is a cylinder or cone about an axis passing within
+the zone of the origin (`on_rim`; exact: adjacency and the stored axes, read before the
+outline). The rest of PF3234's rule is unchanged (axis entering the material, `rises_from`'s
+same surface and side, a lump reaching the datum plane).
+
+**Results** (removed volume, both orders; no-pilot = hole alone, then the pilot):
+
+| case | main pilot first | branch pilot first | hole first (main = branch) |
+|---|---|---|---|
+| crease | 312.143 | 320.018 | 320.018 |
+| bore seam +x | 162.951 | 171.089 | 171.089 |
+| bore seams +y, -y, -x | 171.089 | 171.089 | 171.089 |
+| reviewer's slot-full, slot-part, rib, plain slope | unchanged | unchanged | unchanged |
+| crease with a 0.6 slot at x 17.7-18.3 | 290.794 | 296.017 | 293.635 |
+
+The last row is PF3801's slot strip on a crease: before, neither order's strip reading held
+(the slope's rise was kept); now it reads as PF3801's plain-slope slot does (pilot first drills
+the strip beyond the slot, hole first keeps it). PF3801 decides that strip for both.
+
+**Tests** (`tests/sc_b25_hole.rs`): new
+`a_hole_centred_on_a_pilot_through_a_crease_drills_the_slopes_rise_in_either_order` (closed
+forms: the hole alone `pi 9 8 + 9`, after the pilot `pi (9 - 2.25) 8 + 9 - 1.5^3 / 3`; hole
+first equals pilot first; points on the rise, the hole, the slope and the flat beside it);
+`a_pilot_on_a_bore_wall_does_not_make_the_opposite_wall_its_rise` now also runs seams +x and
+-x, every seam and order held to one reference. No test removed. scx-prismatic: 114 passed.
+
+**Cost** (instructions:u, whole test process, best of 3, one pinned core, test profile; base
+= main before this commit, same host):
+
+| test | base | branch |
+|---|---|---|
+| slope on a drilled hole | 132.55M | 132.40M |
+| counterbore on a slope | 180.38M | 179.92M |
+| datum on a drilled hole's axis | 118.12M | 114.02M |
+| tube on the datum (3 holes) | 882.85M | 877.48M |
+| depth from the entry face (no enclosing path) | 48.62M | 43.06M |
+| crease, both orders (new) | - | 303.13M |
+
+No increase measured (differences are noise or the outline read skipped for rim faces).
+
+Check lines: sampled: none. retries: none. slow-downs: none measured (an adjacency read per
+body face on the enclosing path only). pin-shape: none (no pin hole). solidcore bugs: none.
