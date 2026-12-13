@@ -102818,9 +102818,13 @@ spread no record covers, the same corner the oblique drop (`on_edge_from`) had j
   | 1e-9 -1 plain | 1,246,763,432 / 2,143,276,800 | 1,740,957,993 / 2,579,303,348 (+40% / +20%) | op 1 14,680,339,194; all 4 18,864,479,053 |
   | 1e-5 -1 plain (refused -> built) | refuses at op 0: 4,977,327,506 | 1,564,891,906 / 2,572,632,910 | not run |
   | 1e-7 -1 moved | 1,390,435,151 / 2,422,847,737 | 2,293,664,706 / 3,247,348,674 (+65% / +34%) | not run |
-  | -1e-7 -1 plain (unchanged route) | 1,836,668,127 / 2,968,138,109 | 1,931,481,274 / 3,068,681,709 (+5.2% / +3.4%) | not run |
+  | -1e-7 -1 plain (unchanged route) | 1,836,668,127 / 2,968,138,109 | all 4: 2,969,734,153 (+0.05%; best of 6, runs spread 2.97e9..3.09e9; the branch without this commit 2,962,911,958) | not run |
   | `tacks_build_from_their_record` (48 Booleans) | 59,057,060,695 | 59,073,122,422 (+0.027%) | not run |
 
-  The rises are the slice's (the closed wafer and the sliver's removal); this commit's own work is a count of the
-  edge's uses in the face's loops where `any` stopped at the first (`// perf:` at `corner_of`).
+  The rises are the slice's (the closed wafer and the sliver's removal); the branch without this commit refused the
+  1e-9 and 1e-7 moved rows at op 1. This commit's own work is a count of the edge's uses in the face's loops where
+  `any` stopped at the first; at -1e-7 `corner_of` is not reached past its face check (instrumented), so the route
+  there is unchanged.
+- **CI**: PASS fbeb6c54ea (tree b7fc24b30a, base 635d298ee3), 18000 tests and every difftest, `rod_into_thread`
+  included (the three local failures above do not occur there).
 - retries: none. slow-downs: as the table (the slice's). sampled: none. solidcore bugs: none new. pin-shape: none.
