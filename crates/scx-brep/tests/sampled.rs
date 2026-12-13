@@ -350,3 +350,67 @@ fn a_face_deferral_goes_where_op_deferred_lists_it() {
         }]
     );
 }
+
+/// Row PF3740 (the owner, 12-12: a sampled result is indicated, never rejected): a finished
+/// operation's report names every Sampled record its body holds, built or carried, though the
+/// operation reported none; a Sampled warning on an edge the body does not record Sampled (a
+/// step's before the last, its ids renumbered) is dropped; other warnings are kept; and a retry
+/// settled on a finished result (`Done::settle`) is warned of on the edge that records it.
+#[test]
+fn a_finished_operation_warns_of_every_sampled_record_its_body_holds() {
+    use scx_brep::op::{Done, Report, Scratch, Warning};
+    let b = built();
+    let (s, rib) = produced(&b, RIB);
+    let other = s
+        .edges()
+        .map(scx_brep::Edge::id)
+        .find(|&e| e != rib)
+        .unwrap();
+    let face = s.faces().next().unwrap().id();
+    let stale = Warning {
+        entity: Entity::Edge(other),
+        kind: WarningKind::Sampled {
+            owed: Owed::RailsCross,
+        },
+    };
+    let kept = Warning {
+        entity: Entity::Face(face),
+        kind: WarningKind::CavityGone,
+    };
+    let report = Report::<()>::new(vec![stale, kept], Vec::new(), Vec::new(), 0);
+    let changes = b.edit().finish(&doc()).unwrap().1;
+    let done = Done::new(s.clone(), changes.clone(), report);
+    let mut want = sampled_warnings(&s);
+    want.push(kept);
+    want.sort();
+    assert_eq!(done.report.warnings, want);
+    assert!(
+        done.report
+            .warnings
+            .iter()
+            .any(|w| w.entity == Entity::Edge(rib)),
+        "{:?}",
+        done.report.warnings
+    );
+    assert!(!done.report.warnings.contains(&stale));
+    // a body with nothing Sampled: an empty report stays empty
+    let clean = Done::new(b.clone(), changes.clone(), Report::<()>::empty(0));
+    assert!(clean.report.is_clean());
+    // a retry recorded on the finished result is warned of where it is recorded
+    let mut done = clean;
+    let mut scratch = Scratch::new();
+    let mark = scratch.owed_mark();
+    scratch.owe(Owed::PinRetry, None);
+    done.settle(&mut scratch, mark);
+    assert_eq!(done.report.warnings, sampled_warnings(&done.body));
+    assert_eq!(
+        done.report
+            .warnings
+            .iter()
+            .map(|w| w.kind)
+            .collect::<Vec<_>>(),
+        vec![WarningKind::Sampled {
+            owed: Owed::PinRetry
+        }]
+    );
+}

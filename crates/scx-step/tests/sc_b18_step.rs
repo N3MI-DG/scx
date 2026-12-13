@@ -27,7 +27,7 @@ use scx_check::{Class, Scope};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_p21::units::Units;
-use scx_step::{Built, Import, ReadOptions, SolidOrSheet, import};
+use scx_step::{Built, Import, Note, ReadOptions, SolidOrSheet, Unplaced, World, import};
 
 // ---------------------------------------------------------------------------------------------
 // The scx side: read, build, measure, check.
@@ -705,14 +705,24 @@ fn a_patch_side_shrunk_within_its_vertexs_tolerance_is_a_pole_of_the_loop() {
 /// `a_ruled_spline_face_whose_side_shrinks_to_a_point_imports` (#14406): a ruled (2 × 1)
 /// B-spline face between two quadratics from the origin, three edges, its side of no length
 /// not written. One open sheet of one face, its area by Gauss-Legendre quadrature of |S_u × S_v|.
+/// The loop closes at the origin by the surface's record: its u = 0 side's control points are
+/// one point, so the two vertices written there (#4 ending the third use, #3 starting the
+/// first) are one (PF3204).
 #[test]
-#[ignore = "PF3204: a loop whose side of no length is not written is refused as not connected"]
 fn a_ruled_spline_face_whose_side_shrinks_to_a_point_imports() {
     let (a, c) = (
         [[0.0, 0.0, 0.0], [40.0, 35.0, 5.0], [100.0, 40.0, 10.0]],
         [[0.0, 0.0, 0.0], [50.0, -10.0, -20.0], [100.0, -20.0, -20.0]],
     );
     let b = one(&ruled_panel(a, c), "panel");
+    assert!(
+        b.notes.contains(&Note::JoinedAtPole {
+            face: 41,
+            vertices: [4, 3]
+        }),
+        "{:?}",
+        b.notes
+    );
     assert_eq!(b.kind, SolidOrSheet::Sheet);
     assert_eq!(faces(&b.body), 1);
     let bez = |p: &[[f64; 3]; 3], u: f64, k: usize| {
@@ -774,9 +784,9 @@ fn a_face_across_a_seam_moved_beside_a_knot_is_kept() {
 /// `a_bore_tangent_to_a_floor_imports_whichever_way_its_line_edges_are_paired` (#20534): a bore
 /// touching a flat face along a line, so four faces meet there; the line written as one edge
 /// out and back, or as two coincident edges, one per floor. Both are the same closed solid: the
-/// block less the bore and the slot's section inside it.
+/// block less the bore and the slot's section inside it. The bore keeps the line as a slit
+/// out and back inside it (PF3202).
 #[test]
-#[ignore = "PF3202: the bore face with a slit loop waits step_waits_seamless"]
 fn a_bore_tangent_to_a_floor_imports_whichever_way_its_line_edges_are_paired() {
     let (zc, big, small) = (0.5_f64, 8.0_f64, 5.0_f64);
     let expected = 30.0 * 30.0 * 12.0
@@ -790,6 +800,7 @@ fn a_bore_tangent_to_a_floor_imports_whichever_way_its_line_edges_are_paired() {
         let what = format!("per side {per_side}");
         let b = solid(&bore_tangent_to_floor(per_side), &what);
         near(vol(&b.body), expected, 1e-4, &what);
+        full_solid(&b.body, &what);
     }
 }
 
@@ -1014,12 +1025,21 @@ fn a_mapped_item_placed_by_an_operator_with_skew_axes_is_placed_on_their_orthono
 }
 
 /// `a_later_placement_can_reach_the_cube_when_the_first_overflows`: a nested mapped item whose
-/// first outer scale and nested scale multiply past the finite range places nothing; the second
-/// outer scale, the nested one's inverse, places the unit cube.
+/// first outer scale and nested scale multiply past the finite range places nothing: that
+/// placement is unplaced, naming the nested mapped item (#5103) as degenerate (PF3203); the
+/// second outer scale, the nested one's inverse, places the unit cube.
 #[test]
-#[ignore = "PF3203: one overflowing nested placement refuses the whole product structure"]
 fn a_later_placement_can_reach_the_cube_when_the_first_overflows() {
-    let boxes = placed_boxes(&nested_scaled_cube("#5003,#5013"));
+    let text = nested_scaled_cube("#5003,#5013");
+    let imp = imported(&text);
+    let worlds: Vec<_> = imp.read.products.placed.iter().map(|p| p.world).collect();
+    let unplaced: Vec<_> = worlds.iter().filter(|w| w.placed().is_none()).collect();
+    assert_eq!(
+        unplaced,
+        [&World::Unplaced(Unplaced::Degenerate { entity: 5103 })],
+        "{worlds:?}"
+    );
+    let boxes = placed_boxes(&text);
     assert_eq!(boxes.len(), 1, "{boxes:?}");
     let (lo, hi) = boxes[0];
     near3(

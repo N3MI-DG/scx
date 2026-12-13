@@ -12,11 +12,12 @@
 
 use core::f64::consts::PI;
 
-use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings, decided};
+use scx_brep::{Brep, Document, Entity, FaceId};
 use scx_make::{Screw, ScrewAxis, screw};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -167,5 +168,55 @@ fn a_screws_flank_moves_over_every_turn() {
         let text = scx_record::write_text(&moved).unwrap();
         let read = scx_record::read_text(&text, &doc, scx_record::Limits::DEFAULT).unwrap();
         assert!((vol(&read) - got).abs() <= 1e-12 * got, "d {d}");
+    }
+}
+
+/// The flank's section with each wall under each proofs mode (row PF3762, the decision site
+/// `DecisionSite::MarchCert`): under Prove and Defer every span of the moved flank's helices
+/// is proved and nothing is decided; under Sample the march takes its spans by the pin's span
+/// test (`SurfaceIntersector::test_span_accuracy`) and each edge built on a section records
+/// `Basis::Decided` owing `Owed::MarchCert`. Every mode builds the same faces and edges at the
+/// truth's volume; the Sample answer is Full-check clean (the check proves what was decided).
+#[test]
+fn the_flanks_sections_are_decided_under_sample_only() {
+    let (body, top) = screwed();
+    let d = -0.05;
+    let want = truth(d);
+    let off = flank_area() * Document::default().resolution().approx().mm() + 1e-9 * want;
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let moved = offset_faces(&body, &[(top, Length::from_mm(d))], Join::Extend, &mut cx)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"))
+            .body;
+        let got = vol(&moved);
+        assert!((got - want).abs() <= off, "{proofs:?}: {got} vs {want}");
+        assert_eq!(
+            (moved.faces().len(), moved.edges().len()),
+            (body.faces().len(), body.edges().len()),
+            "{proofs:?}"
+        );
+        let marches: Vec<_> = decided(&moved)
+            .into_iter()
+            .filter(|(_, o)| *o == Owed::MarchCert)
+            .collect();
+        if proofs != Proofs::Sample {
+            assert!(marches.is_empty(), "{proofs:?}: {marches:?}");
+            continue;
+        }
+        assert!(!marches.is_empty(), "no section decided under Sample");
+        for (entity, _) in &marches {
+            let Entity::Edge(e) = *entity else {
+                panic!("a vertex decided {entity:?}");
+            };
+            let r = moved.edge(e).unwrap().accuracy().unwrap();
+            assert_eq!(r.basis.decided(), Some(Owed::MarchCert), "{:?}", r.basis);
+        }
+        let checked = scx_check::check(&moved, &mut cx, scx_check::Scope::Full).unwrap();
+        assert_eq!(checked.class, scx_check::Class::Solid);
+        assert!(checked.list.is_empty(), "{:?}", checked.list);
+        assert!(checked.undecided.is_empty(), "{:?}", checked.undecided);
     }
 }

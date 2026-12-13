@@ -1304,6 +1304,9 @@ fn coarse(net: &NurbsSurface<3>, tolerance: f64) -> Option<Near> {
 pub(crate) struct Grids {
     faces: Vec<OnceCell<Option<Box<Grid>>>>,
     quality: Quality,
+    /// How the body's NURBS edges are held to the chord ([`crate::edge`]): sampled only under
+    /// [`scx_num::cert::Proofs::Sample`].
+    edges: Quality,
     /// When a proved grid's cells are bounded.
     cells: Cells,
     /// The longest side of a sampled grid's lattice in this body
@@ -1324,14 +1327,20 @@ impl Grids {
         Self {
             faces: vec![OnceCell::new(); body.face_slots()],
             quality: Quality::Proved,
+            edges: Quality::Proved,
             cells,
             most: f64::INFINITY,
         }
     }
 
     /// Grids for the faces of `body`: proved ([`Grid::of`]) or, for a display mesh only,
-    /// sampled ([`Grid::sampled`]).
-    pub(crate) fn of_quality(body: &Brep, spec: &TessSpec, quality: Quality) -> Self {
+    /// sampled ([`Grid::sampled`]); its NURBS edges held to the chord as `edges` says.
+    pub(crate) fn of_quality(
+        body: &Brep,
+        spec: &TessSpec,
+        quality: Quality,
+        edges: Quality,
+    ) -> Self {
         let most = match quality {
             Quality::Proved => f64::INFINITY,
             Quality::Sampled => crate::sampled::longest(crate::extent(body), spec.chord().mm()),
@@ -1339,9 +1348,15 @@ impl Grids {
         Self {
             faces: vec![OnceCell::new(); body.face_slots()],
             quality,
+            edges,
             cells: Cells::Eager,
             most,
         }
+    }
+
+    /// How the body's NURBS edges are held to the chord.
+    pub(crate) const fn edges(&self) -> Quality {
+        self.edges
     }
 
     /// The body's longest lattice side for a display mesh ([`crate::sampled::longest`]),

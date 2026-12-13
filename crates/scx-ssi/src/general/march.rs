@@ -3173,8 +3173,9 @@ impl March<'_, '_> {
         });
         let d = kv.domain();
         let (lo, hi) = (sd.lo(axis).max(d.min()), sd.hi(axis).min(d.max()));
-        kv.breakpoints()
-            .filter(|&(at, mult)| mult >= kv.degree() && at > lo && at < hi)
+        kv.breakpoints_from(lo)
+            .take_while(|&(at, _)| at < hi)
+            .filter(|&(at, mult)| mult >= kv.degree() && at > lo)
             .map(|(at, _)| at)
             .collect()
     }

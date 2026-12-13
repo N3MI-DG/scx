@@ -925,6 +925,82 @@ fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> 
     out
 }
 
+/// The points of the sides of a clamped B-spline surface whose control points are all one
+/// point, as the file writes them (so the side is that point, whatever its weights); none for
+/// any other surface.
+fn collapsed_sides(s: &scx_p21::part42::geom::Surface) -> Vec<Point3> {
+    let scx_p21::part42::geom::Surface::BSpline(b) = s else {
+        return Vec::new();
+    };
+    let clamped = |m: &[usize], degree: usize| {
+        m.first() == Some(&(degree + 1)) && m.last() == Some(&(degree + 1))
+    };
+    let mut sides: Vec<Vec<[f64; 3]>> = Vec::new();
+    if clamped(&b.u_multiplicities, b.u_degree) {
+        sides.extend(b.points.first().cloned());
+        sides.extend(b.points.last().cloned());
+    }
+    if clamped(&b.v_multiplicities, b.v_degree) {
+        sides.push(b.points.iter().filter_map(|r| r.first().copied()).collect());
+        sides.push(b.points.iter().filter_map(|r| r.last().copied()).collect());
+    }
+    sides
+        .into_iter()
+        .filter_map(|side| {
+            let first = *side.first()?;
+            side.iter()
+                .all(|q| *q == first)
+                .then(|| Point3::new(first[0], first[1], first[2]))
+        })
+        .collect()
+}
+
+/// Each `EDGE_LOOP` of face `face`, as the `VERTEX_POINT`s each use runs from and to (its
+/// `ORIENTED_EDGE`'s orientation and its `EDGE_CURVE`'s ends); a use that cannot be read
+/// here leaves its loop out.
+fn face_loops(ex: &Exchange, face: u64) -> Vec<Vec<[u64; 2]>> {
+    let list = |p: &[scx_p21::Param], i: usize| {
+        p.get(i)
+            .and_then(scx_p21::Param::as_list)
+            .into_iter()
+            .flatten()
+            .filter_map(scx_p21::Param::as_ref_id)
+            .collect::<Vec<_>>()
+    };
+    let Some(fp) = ex.get(face).and_then(|f| {
+        f.record("ADVANCED_FACE")
+            .or_else(|| f.record("FACE_SURFACE"))
+    }) else {
+        return Vec::new();
+    };
+    list(fp, 1)
+        .into_iter()
+        .filter_map(|bid| {
+            let be = ex.get(bid)?;
+            let bp = be
+                .record("FACE_OUTER_BOUND")
+                .or_else(|| be.record("FACE_BOUND"))?;
+            let lp = ex.get(bp.get(1)?.as_ref_id()?)?.record("EDGE_LOOP")?;
+            list(lp, 1)
+                .into_iter()
+                .map(|oid| {
+                    let op = ex.get(oid).and_then(|oe| {
+                        oe.record("ORIENTED_EDGE")
+                            .or_else(|| oe.record("SEAM_EDGE"))
+                    })?;
+                    let p = ex.get(op.get(3)?.as_ref_id()?)?.record("EDGE_CURVE")?;
+                    let ends = [p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?];
+                    Some(if op.get(4)?.as_bool()? {
+                        ends
+                    } else {
+                        [ends[1], ends[0]]
+                    })
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Vertices of the file made one, and edges dropped, before any edge is made
 /// ([`Reading::joins`]).
 #[derive(Default)]
@@ -997,6 +1073,10 @@ impl Reading<'_> {
     ///   stated uncertainty (a round thinner than it is still that round). A loop of nothing
     ///   else is refused ([`Reading::face`]).
     ///
+    /// - Two `VERTEX_POINT`s written at one point where one use of a loop ends and the next
+    ///   starts, at a side of the face's B-spline surface that is one point by its control
+    ///   points ([`Reading::pole_joints`], [`Note::JoinedAtPole`], PF3204).
+    ///
     /// Nothing else is joined: two vertices at one point that no edge closes on stay two (R3).
     /// An edge whose length the budget leaves unsettled, or whose curve or feet cannot be
     /// read here, is left to the build.
@@ -1026,12 +1106,53 @@ impl Reading<'_> {
                 });
             }
         }
+        self.pole_joints(body);
         self.slivers(body, zone, budget, stop);
         let allowance = self.asm.allowance();
         self.lenses(body, allowance, zone, budget, stop);
         self.hairpins(body, allowance, budget, stop);
         for n in self.joins.notes.clone() {
             self.asm.note(n);
+        }
+    }
+
+    /// Joins the two `VERTEX_POINT`s where a loop of a face of `body` passes a side of the
+    /// face's surface that has no length and is not written (PF3204, a ruled panel between two
+    /// curves from one point, its fourth side that point): the end of one use and the start of
+    /// the next are two vertices written at one point (coordinates equal), and that point is
+    /// a side of the face's clamped B-spline surface whose control points are all that point
+    /// ([`collapsed_sides`]). Decided by the file's numbers alone, no tolerance: the surface
+    /// says the side is one point, so the loop is closed there, and the pcurve writer gives
+    /// the joint the side's collapsed edge.
+    fn pole_joints(&mut self, body: &ImportedBody) {
+        for plan in body.shells.iter().flat_map(|s| &s.faces) {
+            let Ok(read) = self.reader.surface(plan.surface) else {
+                continue;
+            };
+            let poles = collapsed_sides(geom::untrimmed(&read).0);
+            if poles.is_empty() {
+                continue;
+            }
+            for lp in face_loops(self.ex, plan.entity) {
+                let n = lp.len();
+                for (k, &[_, end]) in lp.iter().enumerate() {
+                    let Some(&[start, _]) = lp.get((k + 1) % n) else {
+                        continue;
+                    };
+                    if self.joins.find(end) == self.joins.find(start) {
+                        continue;
+                    }
+                    let (Some(pa), Some(pz)) = (self.vertex_at(end), self.vertex_at(start)) else {
+                        continue;
+                    };
+                    if pa == pz && poles.contains(&pa) && self.joins.join(end, start) {
+                        self.joins.notes.push(Note::JoinedAtPole {
+                            face: plan.entity,
+                            vertices: [end, start],
+                        });
+                    }
+                }
+            }
         }
     }
 

@@ -280,30 +280,35 @@ fn bump(b: &Brep) -> Vec<FaceId> {
         .collect()
 }
 
-/// PF2852: the bump's wall offset under `Proofs::Defer` goes on the pin's sampled fit of its
-/// offset (row PF2827, `Owed::OffsetFit`), and the net is the face itself, so no record of
-/// its surface carries the fit's distance; the deferral is noted on the face and settled on
-/// one of its edges, where `op::deferred` lists it. Under Prove the same offset lists
-/// nothing, and the deferred body's volume is within the same slack of the parallel's.
+/// The bump plate shelled to a closed cavity 0.5 inside under `proofs`: a body offset whole,
+/// whose bump wall's offset is a net (row PF3762: the route a net is sampled on under
+/// `Proofs::Defer`, as the pin's shell samples its sheets with "Certify geometry" off).
+fn shelled_bump(b: &Brep, proofs: Proofs) -> (Brep, Settings) {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(proofs),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let body = shell(b, &[], mm(-0.5), Join::Extend, &mut cx).unwrap().body;
+    (body, settings)
+}
+
+/// PF2852: the bump's wall offset in a shell under `Proofs::Defer` goes on the pin's sampled
+/// fit of its offset (row PF2827, `Owed::OffsetFit`), and the net is the face itself, so no
+/// record of its surface carries the fit's distance; the deferral is noted on the face and
+/// settled on one of its edges, where `op::deferred` lists it. Under Prove the same shell
+/// lists nothing, and the deferred body's volume is within the same slack of the proved one's.
+/// (Moved from `offset_faces` to a shell by row PF3762: the local offset fits its nets
+/// certified under every proofs mode, as the pin's never samples one.)
 #[test]
 fn a_deferred_offset_net_is_listed_by_op_deferred() {
     let h = 5.0;
     let b = plate_with_a_bezier_bump();
-    let wall = bump(&b);
-    let run = |proofs: Proofs| {
-        let doc = Document::default();
-        let (settings, mut scratch, stop) = (
-            Settings::new().with_proofs(proofs),
-            Scratch::new(),
-            Stop::new(),
-        );
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let asks: Vec<(FaceId, Length)> = wall.iter().map(|&f| (f, mm(0.5))).collect();
-        offset_faces(&b, &asks, Join::Extend, &mut cx).unwrap().body
-    };
-    let proved = run(Proofs::Prove);
+    let (proved, _) = shelled_bump(&b, Proofs::Prove);
     assert!(scx_brep::op::deferred(&proved).is_empty());
-    let deferred = run(Proofs::Defer);
+    let (deferred, _) = shelled_bump(&b, Proofs::Defer);
     let owed: Vec<Owed> = scx_brep::op::deferred(&deferred)
         .into_iter()
         .map(|(_, o)| o)
@@ -319,12 +324,11 @@ fn a_deferred_offset_net_is_listed_by_op_deferred() {
     );
 }
 
-/// PF3341: a check of the deferred offset's own result under `Proofs::Defer` lists the
-/// deferral `op::deferred` finds (`Owed::OffsetFit`, on the first free edge of the bump's
-/// wall) in `Findings::unchecked`, so the body is not proved; no question of the check runs
-/// that proof (the net is the face). Under Prove the same offset lists nothing and Defer builds Prove's topology.
+/// Row PF3762: the bump's wall offset by `offset_faces` (the pin's local offset, which never
+/// samples a net) is fitted certified under `Proofs::Defer` and `Proofs::Sample` as under
+/// Prove: no `Owed::OffsetFit` deferred, the same volume.
 #[test]
-fn a_deferred_offset_net_is_listed_unchecked_by_a_defer_check() {
+fn a_local_offset_fits_its_net_certified_under_every_proofs_mode() {
     let b = plate_with_a_bezier_bump();
     let wall = bump(&b);
     let run = |proofs: Proofs| {
@@ -336,7 +340,38 @@ fn a_deferred_offset_net_is_listed_unchecked_by_a_defer_check() {
         );
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let asks: Vec<(FaceId, Length)> = wall.iter().map(|&f| (f, mm(0.5))).collect();
-        let done = offset_faces(&b, &asks, Join::Extend, &mut cx).unwrap().body;
+        offset_faces(&b, &asks, Join::Extend, &mut cx).unwrap().body
+    };
+    let proved = run(Proofs::Prove);
+    for proofs in [Proofs::Defer, Proofs::Sample] {
+        let body = run(proofs);
+        let listed = scx_brep::op::deferred(&body);
+        assert!(
+            !listed.iter().any(|&(_, o)| o == Owed::OffsetFit),
+            "{proofs:?}: {listed:?}"
+        );
+        assert_eq!(vol(&body), vol(&proved), "{proofs:?}: {listed:?}");
+        assert_eq!(
+            [body.faces().len(), body.edges().len()],
+            [proved.faces().len(), proved.edges().len()],
+            "{proofs:?}"
+        );
+    }
+}
+
+/// PF3341: a check of the deferred shell's own result under `Proofs::Defer` lists the
+/// deferral `op::deferred` finds (`Owed::OffsetFit`, on a free edge of the bump's wall) in
+/// `Findings::unchecked`, so the body is not proved; no question of the check runs that proof
+/// (the net is the face). Under Prove the same shell lists nothing and Defer builds Prove's
+/// topology. (Moved from `offset_faces` to a shell by row PF3762.)
+#[test]
+fn a_deferred_offset_net_is_listed_unchecked_by_a_defer_check() {
+    let b = plate_with_a_bezier_bump();
+    let run = |proofs: Proofs| {
+        let (done, settings) = shelled_bump(&b, proofs);
+        let doc = Document::default();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let full = scx_check::check(&done, &mut cx, Scope::Full).unwrap();
         let feature = scx_check::check_edit(&done, &b, &mut cx, Scope::Feature).unwrap();
         (done, full, feature)

@@ -86,6 +86,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::common::Axes;
 use crate::error::SurfaceError;
+use crate::nurbs_hits::{Hunt, MidFoot};
 use crate::surface::Surface;
 use scx_curve::arcs::Arcs;
 
@@ -375,8 +376,8 @@ pub fn intersect_curve_ranged(
     stop: &Stop,
 ) -> Result<(Vec<CurveSurfaceHit>, bool), SurfaceError> {
     if let Surface::Nurbs(n) = s {
-        let mid = crate::nurbs_hits::MidFoot::Certified;
-        return crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, budget, stop);
+        let (mid, hunt) = (MidFoot::Certified, Hunt::Certified);
+        return crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, hunt, budget, stop);
     }
     intersect_curve(c, ce, s, se, res, budget, stop).map(|hits| (hits, false))
 }
@@ -404,12 +405,46 @@ pub fn intersect_curve_ranged_sampled(
     stop: &Stop,
 ) -> Result<Unproved<(Vec<CurveSurfaceHit>, bool)>, SurfaceError> {
     let found = if let Surface::Nurbs(n) = s {
-        let mid = crate::nurbs_hits::MidFoot::Sampled(licence);
-        crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, budget, stop)?
+        let (mid, hunt) = (MidFoot::Sampled(licence), Hunt::Certified);
+        crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, hunt, budget, stop)?
     } else {
         intersect_curve(c, ce, s, se, res, budget, stop).map(|hits| (hits, false))?
     };
     Ok(licence.unproved(found))
+}
+
+/// [`intersect_curve_ranged_sampled`] whose search, too, is in the sampled arm of the decision
+/// site [`Owed::CurveSurfaceSeeds`](scx_num::cert::Owed::CurveSurfaceSeeds) (row PF3756;
+/// `seeds` is that arm's licence, `coincidence` the coincidence check's): on a NURBS surface a
+/// curve that is not a line and that the check does not read as lying on the surface is met
+/// as the pin's `Surface::global_curve_intersect` meets it, by seeds from the surface's
+/// patches and the curve's pieces whose boxes meet and Newton from each (`CsiGlobalSolver`,
+/// `SmCSIGlobalSolver::LocalSolve`), not by the certified search. A meeting no seed's Newton
+/// reaches is missed, and crossings and touches are told apart by the curve's side at sampled
+/// points. Everything else is [`intersect_curve_ranged_sampled`]'s.
+///
+/// # Errors
+///
+/// As [`intersect_curve_ranged`].
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_curve_ranged_seeded(
+    coincidence: &Licence<'_>,
+    seeds: &Licence<'_>,
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Unproved<(Vec<CurveSurfaceHit>, bool)>, SurfaceError> {
+    let found = if let Surface::Nurbs(n) = s {
+        let (mid, hunt) = (MidFoot::Sampled(coincidence), Hunt::Seeded(seeds));
+        crate::nurbs_hits::intersect_ranged(c, ce, s, n, se, res, mid, hunt, budget, stop)?
+    } else {
+        intersect_curve(c, ce, s, se, res, budget, stop).map(|hits| (hits, false))?
+    };
+    Ok(seeds.unproved(found))
 }
 
 /// Every run where `c` over `ce` comes within `reach` of the NURBS surface `s` in `se`, as

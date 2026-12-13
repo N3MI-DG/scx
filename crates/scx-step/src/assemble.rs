@@ -2402,6 +2402,14 @@ impl<'a> Assembler<'a> {
             if sorted.iter().any(|s| s.len() != 1) {
                 return Err(refuse);
             }
+            // An `EDGE_CURVE` whose two fins are one face's, out and back (a slit inside that
+            // face, PF3202), bounds no wedge of its own: the face is on both sides of it. Each
+            // of its fins then shares a wedge with a fin of the other `EDGE_CURVE`, the opening
+            // one with the closing one.
+            let face_of = |k: usize| sorted.get(k).and_then(|s| s.first()).map(|f| f.face);
+            if face_of(0) == face_of(1) || face_of(2) == face_of(3) {
+                sorted.swap(1, 3);
+            }
             let order: Vec<Fin> = sorted.into_iter().flatten().collect();
             if let Some(adj) = self.draft.adjacency_mut(eid) {
                 adj.fins = order;

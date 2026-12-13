@@ -81,7 +81,7 @@ use scx_brep::seam::seam_frame;
 use scx_brep::{Absent, Brep, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, VertexId};
 use scx_curve::{Circle, Curve, CurveError, Line, Part};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Mark, Method, Owed, Proofs, Reads, Recorded};
 use scx_num::consts::MAX_ACCURACY_RATIO;
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
@@ -1140,7 +1140,7 @@ fn replace_core(
         no_wide: false,
         owed: Vec::new(),
         feet: Feet::default(),
-        sampled: Some(Sampled::default()),
+        sampled: Some(Sampled::under(cx.settings.proofs)),
         fits: std::mem::take(&mut known.fits),
         noded: Vec::new(),
         node_runs: Vec::new(),
@@ -1173,7 +1173,7 @@ fn replace_core(
             work.wide.clear();
             work.owed.clear();
             work.no_wide = true;
-            work.sampled = Some(Sampled::default());
+            work.sampled = Some(Sampled::under(cx.settings.proofs));
             work.plan()
         }
         other => other,
@@ -1190,8 +1190,12 @@ fn replace_core(
         edges: sampled,
         caps,
         saddle,
+        unbuilt,
         ..
     } = work.sampled.take().unwrap_or_default();
+    for m in unbuilt {
+        cx.settle_mark(m, None);
+    }
     let mut dropped_from: Vec<FaceId> = Vec::new();
     for &e in &plan.dropped {
         dropped_from.extend(
@@ -1237,7 +1241,7 @@ fn replace_core(
         };
         // a traced branch taken by its sampled test, or a given curve with its caller's record
         geom.accuracy = match sampled.get(e) {
-            Some(&dev) => Some(Sampled::record(dev)),
+            Some(&taken) => Some(taken.record()),
             None => known.records.get(e).cloned(),
         };
     }
@@ -1924,15 +1928,22 @@ pub(crate) struct Work<'a, 'b> {
 }
 
 /// The traced branches a replacement took by the pin's sampled span test
-/// ([`general::refit`], `Owed::TracedSpan`), and the edges built on them: each such edge is
-/// recorded Sampled with the branch's sampled deviation.
+/// ([`general::refit`], `Owed::TracedSpan`), or traced under [`Proofs::Sample`] with the
+/// march's spans taken by that test (`DecisionSite::MarchCert`, row PF3762), and the edges
+/// built on them: each such edge is recorded with the branch's [`Taken`] record.
 #[derive(Default)]
 pub(crate) struct Sampled {
-    /// Each refit branch and its sampled deviation: an accuracy by construction (a branch
+    /// The caller's proofs: under [`Proofs::Sample`] the sections are traced through the
+    /// march's decision fork ([`general::intersect_crossing_under`]).
+    proofs: Proofs,
+    /// Each refit or decided branch and its record: an accuracy by construction (a branch
     /// whose deviation is NaN or infinite is refused, never recorded exact, PF1570).
-    curves: Vec<(Arc<NurbsCurve<3>>, Accuracy)>,
-    /// The edges whose new curve is one of `curves`, with its deviation.
-    edges: BTreeMap<EdgeId, Accuracy>,
+    curves: Vec<(Arc<NurbsCurve<3>>, Taken)>,
+    /// The edges whose new curve is one of `curves` (or joined from them), with its record.
+    edges: BTreeMap<EdgeId, Taken>,
+    /// The marks of decided sections with no branch: what they decided (that the surfaces
+    /// do not cross there) is on no edge, so the operation's result records it.
+    unbuilt: Vec<Mark>,
     /// The vertices capped ([`cap`], row `PT16c`).
     caps: Vec<cap::Cap>,
     /// Where each edge at a capped vertex now ends there.
@@ -1970,13 +1981,54 @@ impl NodeRun {
 }
 
 impl Sampled {
-    /// The record of an edge on a branch taken with deviation `dev`.
-    fn record(dev: Accuracy) -> Arc<Recorded> {
-        Arc::new(Recorded {
+    /// No branch taken yet, the sections traced under `proofs`.
+    pub(crate) fn under(proofs: Proofs) -> Self {
+        Self {
+            proofs,
+            ..Self::default()
+        }
+    }
+}
+
+/// How a branch in [`Sampled::curves`] was taken, and so the record of an edge built on it:
+/// refit by the pin's sampled span test (`Basis::Sampled` owing `Owed::TracedSpan`, with the
+/// refit's sampled deviation), or traced with its spans decided by that test
+/// (`Basis::Decided` owing `Owed::MarchCert`, with the bound its samples read).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Taken {
+    acc: Accuracy,
+    basis: Basis,
+}
+
+impl Taken {
+    /// A branch refit by the sampled span test with deviation `dev`.
+    const fn refit(dev: Accuracy) -> Self {
+        Self {
             acc: dev,
             basis: Basis::Sampled {
                 owed: Owed::TracedSpan,
             },
+        }
+    }
+
+    /// The record of a curve joined from branches taken as `self` and `other`: the larger
+    /// accuracy, the bases joined ([`Basis::join`]).
+    fn join(self, other: Self) -> Self {
+        Self {
+            acc: if self.acc >= other.acc {
+                self.acc
+            } else {
+                other.acc
+            },
+            basis: self.basis.join(other.basis),
+        }
+    }
+
+    /// The record of an edge on such a branch.
+    fn record(self) -> Arc<Recorded> {
+        Arc::new(Recorded {
+            acc: self.acc,
+            basis: self.basis,
         })
     }
 }
@@ -3099,17 +3151,37 @@ impl Work<'_, '_> {
         keep: Loose,
     ) -> Result<(Trace, Vec<Held>), SsiError> {
         let within = self.res.approx();
-        let t = general::intersect(
+        // The decision site MarchCert's fork (rows PF3302, PF3762): under `Proofs::Sample` the
+        // march takes its spans by the pin's span test (`SurfaceIntersector::trace_curve`
+        // proves no span), and every branch is recorded `Basis::Decided` owing
+        // `Owed::MarchCert` on the edges built on it; under Prove and Defer the same answer as
+        // `general::intersect`, bit for bit (no gaps, no rim crossings, not sampled). Only the
+        // replacement's own sections, which record what they take (`Work::sampled`).
+        let proofs = self.sampled.as_ref().map_or(Proofs::Prove, |s| s.proofs);
+        let mut mark = None;
+        let (t, _) = general::intersect_crossing_under(
             sa,
             ea,
             sb,
             eb,
             [Accuracy::ZERO; 2],
+            [Length::ZERO; 2],
+            &[],
             self.res,
             within * TRACE_ASK,
+            false,
+            proofs,
             self.budget,
             self.stop,
-        )?;
+        )
+        .map_err(|r| r.error)?
+        .settle_with(|m| mark = Some(m));
+        let decided = mark.map(|m| m.site().basis());
+        if let (Some(m), Some(sampled)) = (mark, self.sampled.as_mut())
+            && t.branches.is_empty()
+        {
+            sampled.unbuilt.push(m);
+        }
         if t.branches.is_empty() && !t.coincident.is_empty() {
             return Ok((Trace::Coincident, Vec::new()));
         }
@@ -3159,7 +3231,7 @@ impl Work<'_, '_> {
                     && let Some(dev) = Accuracy::new(Length::from_mm(dev))
                 {
                     let fit = Arc::new(fit);
-                    sampled.curves.push((Arc::clone(&fit), dev));
+                    sampled.curves.push((Arc::clone(&fit), Taken::refit(dev)));
                     let span = fit.domain();
                     let piece = IntersectionCurve::new(Curve::Nurbs(fit), span, contact);
                     pieces.push((piece, b.ends));
@@ -3177,6 +3249,22 @@ impl Work<'_, '_> {
                 let piece = IntersectionCurve::new(Curve::Nurbs(curve), span, contact);
                 pieces.push((piece, b.ends));
                 continue;
+            }
+            // A decided branch: the edge built on it records the bound its samples read, the
+            // larger of its distance from the intersection and from each surface.
+            if let (Some(basis), Some(sampled)) = (decided, self.sampled.as_mut()) {
+                let read = c
+                    .on_surface
+                    .iter()
+                    .fold(c.curve.to_surfaces(), |m, o| match o {
+                        OnSurface::Within(w) if *w > m => *w,
+                        _ => m,
+                    });
+                if let Some(acc) = Accuracy::new(read) {
+                    sampled
+                        .curves
+                        .push((Arc::clone(&b.curve), Taken { acc, basis }));
+                }
             }
             let piece = IntersectionCurve::new(Curve::Nurbs(b.curve), span, contact);
             pieces.push((piece, b.ends));
@@ -4125,7 +4213,7 @@ impl Work<'_, '_> {
         &mut self,
         pieces: &[IntersectionCurve],
         ends: [Point3; 2],
-    ) -> Option<(Curve, Option<Accuracy>)> {
+    ) -> Option<(Curve, Option<Taken>)> {
         let tol = self.tol;
         // A clamped NURBS piece whose span is its whole domain.
         let whole = |pc: &IntersectionCurve| -> Option<Arc<NurbsCurve<3>>> {
@@ -4211,7 +4299,7 @@ impl Work<'_, '_> {
                                 .find(|(c, _)| Arc::ptr_eq(c, n))
                                 .map(|&(_, d)| d)
                         })
-                        .reduce(|x, y| if x >= y { x } else { y })
+                        .reduce(Taken::join)
                 });
                 return Some((joint, dev));
             }
