@@ -89,7 +89,7 @@ use scx_num::certified::{Bounded, UNDERFLOW_ROOT, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::tol::zone_for_size;
+use scx_num::tol::{zone_for_size, zone_reach_3d};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -1141,8 +1141,10 @@ impl Plan {
         // so the touch is a vertex turning in place (the pin's horn bend).
         // a lone bend's band is the zone (PF3274, `band`); a bend capped at one end keeps the
         // pin's only while its turn's chord stays under the zone (PF3340, `capped`)
-        let lone = lone_axis(path, path.is_closed(doc.resolution()));
-        let capped = capped(path, path.is_closed(doc.resolution()), zone);
+        // the profile's farthest from the path, the lever of the runs' axes (`one_axis`)
+        let lever = farthest(loops.first().map_or(&[][..], |l| &l.segments[..]));
+        let lone = lone_axis(path, path.is_closed(doc.resolution()), zone, lever);
+        let capped = capped(path, path.is_closed(doc.resolution()), zone, lever);
         let capped_at = |i: usize| capped.get(i).copied().unwrap_or(Cap::None);
         let mut axes = Vec::new();
         for (i, (piece, ..)) in joints.iter().enumerate() {
@@ -2272,20 +2274,58 @@ fn within(phi: f64, a0: f64, sweep: f64) -> bool {
 }
 
 /// The axis (a point on it and its direction) of a lone bend: an open path whose pieces are
-/// all arcs about one axis (one centre, one axis line), each turn's caps then in planes
-/// through it. `None` for any other path, and for a closed one.
-pub(super) fn lone_axis(path: &Path, closed: bool) -> Option<(Point3, Vec3)> {
+/// all arcs about one axis line ([`one_axis`], the first piece's; `reach` the profile's
+/// farthest from the path, [`farthest`]), each turn's caps then in planes through it. `None`
+/// for any other path, and for a closed one.
+pub(super) fn lone_axis(
+    path: &Path,
+    closed: bool,
+    zone: f64,
+    reach: f64,
+) -> Option<(Point3, Vec3)> {
     let mut joints = path.joints();
-    let Some((&Piece::Arc { centre, axis, .. }, ..)) = joints.next() else {
+    let Some((first @ &Piece::Arc { centre, axis, .. }, ..)) = joints.next() else {
         return None;
     };
-    let a = axis.as_vec();
-    (!closed
-        && joints.all(|(p, ..)| {
-            matches!(*p, Piece::Arc { centre: c, axis: x, .. }
-                if c == centre && (x.as_vec() == a || x.as_vec() == a * -1.0))
-        }))
-    .then_some((centre, a))
+    (!closed && joints.all(|(p, ..)| one_axis(first, p, zone, reach)))
+        .then_some((centre, axis.as_vec()))
+}
+
+/// Whether arc pieces `a` and `b` turn about one axis line (either way round it): `b`'s
+/// centre off `a`'s axis line, and the two axes' directions apart over the lever the swept
+/// section reaches from `a`'s centre (`a`'s radius, the centres' distance and `reach`, the
+/// profile's farthest from the path), together within the coincidence reach of two places
+/// held to the zone (`scx_num::tol::zone_reach_3d`: the zone and the rounding of copies at
+/// the pieces' size). Every place the two turns sweep then lies within it of where one turn
+/// about `a`'s axis puts it. `false` where either is not an arc. PF3388: compared bit for
+/// bit, a second arc on the same axis whose centre was moved along it, or whose axis was
+/// tilted, by 1e-15 was not one run, and a lone bend fell back to the pin's band. A closed
+/// path's first and last pieces, made apart (a path starting mid-bend: about 6e-15 apart on
+/// a rounded square), are read the same way.
+pub(super) fn one_axis(a: &Piece, b: &Piece, zone: f64, reach: f64) -> bool {
+    let (
+        &Piece::Arc {
+            centre: c,
+            axis: x,
+            start,
+            ..
+        },
+        &Piece::Arc {
+            centre: d, axis: y, ..
+        },
+    ) = (a, b)
+    else {
+        return false;
+    };
+    let (x, y) = (x.as_vec(), y.as_vec());
+    let w = d - c;
+    let off = (w - x * w.dot(x)).length();
+    let lever = (start - c).length() + w.length() + reach;
+    let size = [c, d, start]
+        .iter()
+        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        .fold(0.0, f64::max);
+    off + x.cross(y).length() * lever <= zone_reach_3d(Length::from_mm(zone), size).mm()
 }
 
 /// How an arc piece's run of arcs about its one axis (one centre, one axis line, as
@@ -2325,18 +2365,12 @@ impl Cap {
 /// axis ends ([`Cap`]): at a cap where it reaches an end of the open path, else at walls
 /// ([`Cap::Walls`], every arc of a closed path; a run round the whole of a closed path turns
 /// all of it). [`Cap::None`] for a line.
-pub(super) fn capped(path: &Path, closed: bool, zone: f64) -> Vec<Cap> {
+pub(super) fn capped(path: &Path, closed: bool, zone: f64, reach: f64) -> Vec<Cap> {
     let pieces: Vec<Piece> = path.joints().map(|(p, ..)| *p).collect();
     let n = pieces.len();
+    // arcs about one axis line ([`one_axis`], read from the run's first piece)
     let same = |i: usize, k: usize| match (pieces.get(i), pieces.get(k)) {
-        (
-            Some(&Piece::Arc {
-                centre: c, axis: x, ..
-            }),
-            Some(&Piece::Arc {
-                centre: d, axis: y, ..
-            }),
-        ) => c == d && (x.as_vec() == y.as_vec() || x.as_vec() == y.as_vec() * -1.0),
+        (Some(b), Some(a)) => one_axis(a, b, zone, reach),
         _ => false,
     };
     let turn = |lo: usize, hi: usize| -> f64 {
@@ -2372,28 +2406,9 @@ pub(super) fn capped(path: &Path, closed: bool, zone: f64) -> Vec<Cap> {
         lo = hi;
     }
     // A closed path's run through its start: its first and last runs are one where their
-    // arcs share the axis. Their centres and axes come from pieces made apart (a path
-    // starting mid-bend: about 6e-15 apart on a rounded square), so they are compared
-    // within the zone, the circles' axes parallel to within it at the radius, not exactly.
+    // arcs share the axis ([`one_axis`]: their centres and axes come from pieces made apart).
     // (The band is read before the vertices that turn in place are known (`touch` reads
     // it), so the run cannot be taken from the flagged run `turns` walks.)
-    let one_axis = |i: usize, k: usize| match (pieces.get(i), pieces.get(k)) {
-        (
-            Some(&Piece::Arc {
-                centre: c, axis: x, ..
-            }),
-            Some(&Piece::Arc {
-                centre: d,
-                axis: y,
-                start,
-                ..
-            }),
-        ) => {
-            (c - d).length() <= zone
-                && (start - d).length() * x.as_vec().cross(y.as_vec()).length() <= zone
-        }
-        _ => false,
-    };
     if let (
         true,
         [
@@ -2402,7 +2417,7 @@ pub(super) fn capped(path: &Path, closed: bool, zone: f64) -> Vec<Cap> {
             (l1, _, Cap::Walls { turn: t1, .. }),
         ],
     ) = (closed, &runs[..])
-        && one_axis(0, n - 1)
+        && same(n - 1, 0)
     {
         let joined = Cap::Walls {
             turn: *t0 + *t1,
