@@ -1190,7 +1190,7 @@ pub(super) fn plain(
     // to face across every joint (PF3072), and a run swept by sides between cut corners
     // (module `cornered`) meets its own leads. Else, as on an open path, a wall lost is
     // [`Unsupported::CornerWallLost`] (sweep-review-4 (b))
-    let bury = |_: usize| buried;
+    let bury = |_: usize, _: usize, _: usize| buried;
     let mut groups = groups
         .into_iter()
         .map(|mut group| {
