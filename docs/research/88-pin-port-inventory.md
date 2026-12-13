@@ -107227,6 +107227,106 @@ Also composed the same way: scx-local's replacement after its crossing-loop reso
 Tests: `warnings_carried::the_move_under_a_carried_round_keeps_its_warning` (a round on the bar's far bottom edge, its end face moved with a tread landed under the resolution: the riser's `FeatureRemoved` reaches the result; fails on main, the warning dropped by the blends route's step); unit tests `blends::pf3482::the_turns_warning_survives_the_round_made_again` (`follow`), `standing::tests::the_moves_warning_survives_the_feature_put_back` (`without`), `holes::tests::the_moves_warning_survives_the_holes_drilled_again` (`drilled`), each a step that names a removal; `scx_brep::op::tests::composed_results_keep_every_steps_warnings`. The revolved-carry route was tried with a ball beside the step (ball and tread asked at 2.5 zones): the offset refuses `TopologyChanges` on main and on the branch while the tread alone builds (7 faces, warning) and the ball alone builds, so no test reaches that route yet (row suggested). Other routes: coord/test-gaps.md.
 Retries: none. Slow-downs: none measured as added: composing sorts and merges the warning lists (empty on almost every step); the terms route now counts its side solids' Booleans' work, which it left out. Sampled: none. Pin-shape: none. Solidcore bugs: none.
 
+## PF3746 as built (12-13, fillet-band-1 and fillet-band-2): the band check's sections sampled as the pin's
+
+The band check (`scx_blend::band_cut`, pin `band_cuts_the_part_cached`) now reads its sections
+at the decision site `DecisionSite::BandSectionSolve` (Owed 203, class decision; pin method
+`ball_regular::ball_section_at`). Prove and Defer are unchanged: each station's section is the
+trace's first station there, read without its proof since PF3811 (`trace::sections_along`).
+That reruns the trace's whole prelude for each station (read, sides, rests,
+`closed::still::stands` with its certified inversions), and again for each trial size.
+
+The fork sits inside both arms of the `DecisionSite::PointClass` fork (PF3769, which samples
+the classification of each section's middle): `band_cut::cuts_the_part` forks PointClass, and
+each of its arms calls `sections_read`, which forks BandSectionSolve. A licence names one site,
+so the judgement holds one per site (`Judge::licence` for PointClass, `Judge::solve` for
+BandSectionSolve), and under Sample both marks are written. Lints L1 (one fork per site) and
+L7 (each sampled arm one call into a `sampled` module: `sampled::classified`,
+`sampled::cuts_the_part`) hold.
+
+The Sample arm (`band_cut::sampled`, each function taking the licence) does what the pin does:
+
+- The blend is built once per edge: the trace's first station at the edge's middle gives the
+  blend, the faces of its feet and the feet's parameters there, read as the Prove arm reads
+  its stations (`trace::blends_along`: `sections_along` with the blend kept). Where the trace
+  finds none at the middle, the stations are read outward from it and the first found gives
+  the blend (slice 2). Where it finds none at any station, no station is judged and nothing
+  is owed, as the Prove arm skips a station with no section (a ball standing still on a face).
+- Each station's section is `trace::section_at` on that blend (the pin's `ball_section_at`,
+  ported as PF1292: the edge point dropped on each support, then Newton; where a drop finds
+  no foot, the last section's contacts are the guess). Stations run in order, each seeded
+  from the section before (the pin's `near`).
+- Where the section takes all of the part between its rails and there was a section before,
+  the section is solved again from that one alone (`Blend::feet_from`, the residual within
+  `SETTLED` of the tolerance: the pin's `ball_section_from`). Of the two, the one whose centre
+  lies nearer the edge's point is judged (the pin's `keeps_material_nearest`, T-4812). A foot
+  past a pole (PF2688) is still not judged.
+- A trial size (the halving and the bisection that name the fit) is the edge's blend remade
+  at that size (`Blend::new` on its supports and spine with the size scaled: the pin's
+  `set_ball_radius` on its solver). It is seeded from the station's last judged section (the
+  pin's `nears`). It no longer reruns the trace per trial.
+
+The judgement itself (`Judge::keeps`: the plane crossings, `classify_point` on the section's
+middle) is shared by both arms. Under Sample the result carries the `Decided` mark for
+BandSectionSolve. `BandCutSections` (146) stays owed in every mode where a section goes
+unjudged or a cut is found, as before. The classify half (certified ray casts, now about 42%
+of pt-6c56's Sample op) is PF3769's, a general Sample arm for point classification.
+
+Twin: `tests/band_cut.rs` `the_band_sections_are_sampled_decisions_under_sample_only`. On the
+bridged block, all three modes refuse the r9 round naming the same fit to the closed form's
+margin and build the r0.5 round to its closed-form volume; only Sample carries the mark.
+
+Cost (op-only instructions:u, release, one process per case; pin = solidcore
+certify off, op only, from the fillet-perf-1 table, same cases):
+
+| case | base Sample | after Sample | change | pin (certify off) |
+|---|---|---|---|---|
+| pt-6c56 | 10.72G | 6.82G | -36% | 2.99G |
+| pt-1a75 | 10.70G | 6.79G | -37% | 3.14G |
+| pt-bbc2 (refused, as the pin) | 23.09G | 14.37G | -38% | 5.65G |
+| pt-1fa0 (refused, as the pin) | 21.33G | 13.54G | -37% | 5.77G |
+
+(Measured on the tip rebased onto PF3811 and PF3769, so the base figures are lower than the first
+slice's 17.79G / 17.73G / 46.14G / 44.84G.)
+
+Corpus (the three fillet corpora, 2267 cases, release difftest, one process, one core; base =
+main at the slice's parent, tip = this branch before the rebase onto the PS9 merge, which the
+change does not touch; base and tip differ only in this slice):
+
+| mode | clean / warned / fail (3 sides) | outcome changes | built->refused | clean->unclean | op total base -> tip |
+|---|---|---|---|---|---|
+| Prove | 1872 / 111 / 0 | 0 | 0 | 0 | 7330.2G -> 7328.4G (-0.02%) |
+| Defer | 1858 / 125 / 0 | 0 | 0 | 0 | 4590.1G -> 4587.5G (-0.06%) |
+| Sample | 1850 / 131 / 2 (the same two, base and tip) | 65 | 0 | 0 | 2206.0G -> 2140.8G (-3.0%) |
+
+The 65 Sample changes are all built -> built gaining `owed=BandCutSections`: where the pin's
+section solve finds no section at a station (`section_at` misses), the station goes unjudged and
+the result says so. Ruled (a) 12-13 (coordinator): an honest Sample-only owe, as the pin's own solve
+misses there; no fallback from the previous section (a wrong root could hide a cut). Whether our
+`section_at` port misses where the pin does not is PF3837 (not checked here).
+
+Since PF3811 the Prove arm of `BandSectionSolve` is uncertified too: the trace's station is read
+without its proof there, so a Prove run of the band check carries no certificate for its sections
+(Prove and Defer behave alike; only Sample marks the site).
+
+SD266 (blend-track 3374 second bore, case #15), op-only instructions:u: Sample 19.90G -> 20.32G
+(+2.1%), Prove 25.52G -> 25.51G, Defer 21.92G -> 21.95G; the pin's whole op on the case is
+2.0-4.65e8. The band check's cost on this case is not reduced by this slice (the per-station solves
+are cheaper but the case's cost is dominated by the check's 32 stations judged per edge, mostly
+`classify_point`, PF3769); the slow-down stays, now against the pin's own method.
+
+Profile of pt-6c56 under Sample (cycles, the op only). Before: band check 49% (trace sections
+23%, `classify_point` 33%). After: band check 46%, made up of the section solves about 2.5%,
+the per-edge trace 1.2% and `classify_point` 42.5%. The rest of the gap to the pin is
+`classify_point` (PF3769) and `seed_at`'s certified inversions in the trace's irregular path
+(21%, `trace::run`, not the band check: fillet-foot-1's PF3745).
+
+retries: none. slow-downs: none added (Prove/Defer unchanged within 0.1%; SD266 stays, above). sampled: BandSectionSolve
+(203) at `band_cut::cuts_the_part`, Sample arm `band_cut::sampled::cuts_the_part` (pin
+`ball_section_at` + `keeps_material_nearest` + `set_ball_radius` trials), Prove arm the
+trace's certified stations (Defer the same). pin-shape: none (the blend is built once per
+edge and remade per trial size, as the pin's solver is; no setter on a shared solver).
+solidcore bugs: none.
 ## PF3318 as built (12-06, thin-cone-1): the film between two cones is bounded as between two cylinders
 
 thin-res-2 (PF3173) left `thin_wall`'s cone wall under the resolution refused: `guard::film_bound` bounded a
