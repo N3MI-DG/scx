@@ -141,7 +141,13 @@ pub enum TurnChoice {
     /// The swept turn ([`TurnKind::Swept`]); a turn it does not build is refused by why
     /// ([`SweptRefusal`]).
     Swept,
-    /// The swept turn where it is built, else as [`TurnChoice::Mitre`] (the default).
+    /// The swept turn where it is built, else as [`TurnChoice::Mitre`] (the default). A turn
+    /// with a setback asked at its vertex, along a round or its sharp edge, takes the setback
+    /// fill where that setback can be honoured (its hole is laid out: the setback within its
+    /// least and its room, the sharp edge long enough), as the mitre does with it; where it
+    /// cannot, the turn is as without the setback, swept where that is built, and the setback
+    /// is named ([`NotHonoured::SetbackAtSweptTurn`](scx_brep::op::NotHonoured)), not refused
+    /// (row `PF3149`).
     #[default]
     Auto,
     /// Every turn [`TurnChoice::Mitre`]; only where that blend is refused (a size too large
@@ -543,6 +549,16 @@ impl BlendOptions {
 
 /// The turn `corner` is asked (its edges' rules, row `PF1268`, else the blend's) and, unless
 /// that is the mitre, whether the swept turn builds it.
+///
+/// Under [`TurnChoice::Auto`] a turn with a setback asked at its vertex, along a round or its
+/// sharp edge, is not swept where the setback can be honoured: the turn goes where the
+/// mitre's does with that setback, the setback fill (row `PF3149`, 07 §12 rule 4). Whether it
+/// can is decided here, before anything is built, by the fill's own hole
+/// ([`crate::setback::setback_hole`]: the tests that refuse the mitre's setback as too short,
+/// too long or pinched). Where the hole is not laid out the turn is Auto's as without the
+/// setback (swept where that is built) and the setback is named, as at an asked swept turn
+/// (`NotHonoured::SetbackAtSweptTurn`, `crate::blend_with`); not a retry, nothing is built
+/// twice.
 fn asked_turn(
     body: &Brep,
     plan: &Plan,
@@ -552,11 +568,27 @@ fn asked_turn(
 ) -> (TurnChoice, Option<Result<(), SweptRefusal>>) {
     // MitreFirst is made Mitre or Auto before a pass (`crate::blend_with`); read alone it is
     // the mitre
+    let v = corner.vertex();
     let turn = opts
-        .turn_at(corner.blended(), corner.vertex())
+        .turn_at(corner.blended(), v)
         .mitre_first_as(TurnChoice::Mitre);
-    let swept = (turn != TurnChoice::Mitre)
-        .then(|| swept::classify(body, plan, asks, corner, turn == TurnChoice::Auto));
+    let set_back = || {
+        corner
+            .blended()
+            .iter()
+            .chain(corner.others())
+            .any(|&e| opts.asked(e, v).is_some())
+    };
+    // perf: where a setback is asked at an Auto turn, its hole is laid out here and again by
+    // the fill that takes it (row `PF3149`)
+    let honoured =
+        || set_back() && crate::setback::setback_hole(body, plan, asks, corner, opts).is_ok();
+    let swept = match turn {
+        TurnChoice::Mitre => false,
+        TurnChoice::Auto => !honoured(),
+        _ => true,
+    };
+    let swept = swept.then(|| swept::classify(body, plan, asks, corner, turn == TurnChoice::Auto));
     (turn, swept)
 }
 

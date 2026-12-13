@@ -1117,6 +1117,31 @@ pub enum NotHonoured {
     /// zero or less included: no round is left, the edge it rounded is left sharp (row
     /// `PF3512`, the owner's 12-12 sub-resolution ruling; the pin refuses it, `Collapses`).
     RoundCollapses,
+    /// A setback asked along the pick (a blended edge) at `vertex`, where its round runs on
+    /// into another round of the same size and section with no corner between them (a join
+    /// of one chain, smooth or ending on a cliff): there is no corner to set back (row
+    /// `PF3149`; the pin refuses the blend, `CornerRefused`).
+    SetbackAtJoin {
+        /// The vertex the setback is read at.
+        vertex: VertexId,
+    },
+    /// A setback asked along the pick (a blended edge) at `vertex`, where its round runs into
+    /// a corner cylinder tighter than its ball and one patch bridges the arc (row `PF102`):
+    /// the bridge is a closed form with no corner to set back (row `PF3149`; the pin refuses
+    /// the blend, `CornerRefused`).
+    SetbackAtBridge {
+        /// The vertex the setback is read at.
+        vertex: VertexId,
+    },
+    /// A setback asked along the pick (a blended edge, or the sharp edge of the turn) at
+    /// `vertex`, a turn of two rounds asked swept (`TurnChoice::Swept`, or an edge's rule):
+    /// the swept turn turns one ball about the sharp edge and has no corner to set back (row
+    /// `PF3149`; the pin refuses the blend, `CornerRefused`). Under the default choice a
+    /// setback at a turn is honoured: the turn goes to the setback fill.
+    SetbackAtSweptTurn {
+        /// The vertex the setback is read at.
+        vertex: VertexId,
+    },
 }
 
 /// How a feature thinner than the resolution left a result ([`Removed`]).

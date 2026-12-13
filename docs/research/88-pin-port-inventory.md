@@ -104266,6 +104266,168 @@ Routing: `insert.rs` branches on `kind() == Unsupported` in `others_then_trimmed
 Tests: `tests/error_kinds.rs` checks every cause's kind, the plan/insert name and row pass-through, the rows, and that the plan's own names are unchanged. `law_turn` now expects `trace_size`. Gap: no geometric case hits `LeavesWedge { turns: true }` (test-gaps line).
 
 Census (re-blessed `fillets`, `fillets_bt`, `fillets_pin_tests`, `blend_replay`, `rig`): 64 rows changed. Each one changes only its name (`plan_trace trace_x` or `plan_read trace_x` to `trace_x`, and rig's `plan_trace` to the trace cause). No outcome, bucket or pin column moved: 0 built->refused, 0 refused->built. No corpus row reaches the three reclassified causes. Retries: none. Slow-downs: `wedge_turns` runs only on the `LeavesWedge` refusal path (two normal enclosures and one spine jet), and no corpus case reaches it. Sampled: none. Pin-shape: none.
+
+## PF3727 as built (12-13, blend-kinds-1): scx-blend trace causes, kind by the input-or-route rule
+
+SolidCraft asked that refusals of the input read as `Refused` and only routes scx has not built
+read as `Unsupported`. Rule audited: **Refused** = the input cannot be built as asked (a correct,
+lasting answer; the user changes the input). **Unsupported** = scx lacks the route or the proof
+(the pin or another kernel would build it; a row should name it).
+
+Changes (scx-blend only; Display texts unchanged):
+
+| `TraceError` | old | new | why |
+|---|---|---|---|
+| `Osculating` | Unsupported | Refused | a cusp whose faces agree to second order has no sector to blend, like `Smooth` (already Refused); the pin's `sector_sides` refuses both (`EdgeFacesTangent`, InvalidInput) |
+| `KnifeEdge` | Unsupported | Refused | a wedge with no angle or non-finite or negative setbacks gives no first station; in a cusp only a radius round and an equal chamfer are defined (the pin's `other_sizes_stay_refused`) |
+| `LeavesWedge { turns: true }` (new field) | Unsupported | Refused | `(n1 x n2) . T` proved one sign at one end of the span and the other sign at the other end: the wedge turns over (convexity flips), so no held-setback chamfer follows it. Read only on the refusal path (`Tracer::wedge_turns`). The ends' normals are enclosed over the rail end padded by `RailSpan::deviation` |
+| `LeavesWedge { turns: false }` | Unsupported | Unsupported | the enclosure is too wide to settle the sign: a proof gap |
+
+Kept `Unsupported` after the audit, though the row named some as plainly geometric:
+- `RoundFades`: the pin's own `TraceFailure::RoundFades` is `Unsupported` ("not built yet"), and other kernels build a round that fades to a point.
+- `TangentEnd`: the pin runs the blend out where the faces turn tangent; that run-out is not built.
+- `AtSeam` (row BL45f), `RollOn` (BL47b), `CreaseOnClosed` (PF2115 past the zone): pieces not built.
+- `Folds`: a fold of the stations' planes is about parametrising by sections square to the spine (the centre-spine route takes over where it can); a ball's real fold is `BallFolds`, which is already Refused.
+- `Grazing`, `NoCrossing`, `Undecided`, `Procedural`, `JoinUncrossed`, `NoFoot`, `RegionUnproved`, `Station`, `Rail`, `Stalled`, `WedgeUnbounded`: these are certification or march gaps, not proofs that the input is wrong.
+- Everything else was already `Refused`.
+
+Names and rows: `PlanError::name()` gives the trace cause's own name for `Read` and `Trace` (`trace_*`; `plan_read` and `plan_trace` are gone), and `InsertError::Plan` passes it through. New `TraceError::row()` (AtSeam BL45f, RollOn BL47b, CreaseOnClosed past the zone PF2115, else None), `PlanError::row()` passes it through, and `InsertError::row()` takes it for `Plan`. The difftest labels in `t_fillets` and `t_blend_replay` no longer repeat the cause name. Count files were re-blessed for names only.
+
+Routing: `insert.rs` branches on `kind() == Unsupported` in `others_then_trimmed`, `flattened` and the end-face/setback wrapper. A reclassified cause in those passes now propagates instead of falling back. The re-blessed difftests are the check on this; see the census below.
+
+Tests: `tests/error_kinds.rs` checks every cause's kind, the plan/insert name and row pass-through, the rows, and that the plan's own names are unchanged. `law_turn` now expects `trace_size`. Gap: no geometric case hits `LeavesWedge { turns: true }` (test-gaps line).
+
+Census (re-blessed `fillets`, `fillets_bt`, `fillets_pin_tests`, `blend_replay`, `rig`): 64 rows changed. Each one changes only its name (`plan_trace trace_x` or `plan_read trace_x` to `trace_x`, and rig's `plan_trace` to the trace cause). No outcome, bucket or pin column moved: 0 built->refused, 0 refused->built. No corpus row reaches the three reclassified causes. Retries: none. Slow-downs: `wedge_turns` runs only on the `LeavesWedge` refusal path (two normal enclosures and one spine jet), and no corpus case reaches it. Sampled: none. Pin-shape: none.
+
+## PF3149 setback warnings slice 1 as built (12-13, area-setback-warn-1)
+
+Follow-up of pick-warn-2 under Brett's 12-12 pick-warnings ruling (07 §12 rule 4): the setback reads still
+dropped in silence. New `scx_brep::op::NotHonoured` causes: `SetbackAtJoin { vertex }`,
+`SetbackAtBridge { vertex }`, `SetbackAtSweptTurn { vertex }`. Decided up front in `blend_with`'s
+`unhonoured_setbacks` from the plan of the asks on the body (the one pick-warn-2 added), not a retry.
+
+- Join and bridge (scx-blend `insert.rs` `unhonoured_setbacks`): at a corner the plan makes a `Join` or a
+  `Bridge`, `corner::classify` with the setback asked gives a closed form (`Built`) that reads no setback
+  (`Join(Unequal)` goes to the setback fill and reads it, so it is not named). The setback is named and left out
+  as at a round's end (PF3126). The pin refuses each (`CornerRefused`: `blend.rs` `corners` sets a setback only
+  on an N x N convex corner or a Setback event): docs/12 `setback-at-closed-form-corner-refused`.
+- Swept turn: an asked swept turn (`TurnChoice::Swept`, or an edge's rule) keeps its torus and names a setback
+  along either round or along its sharp edge (`SetbackAtSweptTurn`). Under the default `Auto` a turn with a
+  setback asked at its vertex is no longer swept (`corner::asked_turn`) where the setback can be honoured: it
+  goes to the setback fill, the route the asked mitre takes with a setback (PF933). Where it cannot (fix round
+  below), the turn is swept as before and the setback named. Before, Auto swept it and dropped the setback in
+  silence. `MitreFirst`'s Auto run (RD77) reads the same, so its retry no longer drops a setback either.
+- No vertex (the brief's second case): a setback naming no vertex on an asked edge is now named at each end
+  whose corner does not read it (round end, join, bridge, swept turn) and left out only where neither end reads
+  it; before only round ends were named, so a setback between a join and a round end was dropped unnamed.
+- Not covered (no case found, left as they were): meetings of three or more rounds whose route is a closed
+  form that may not read a setback (`support_ball`, `ThreeTwo`, `RailsCross`, `Mixed`'s two passes). Not
+  converted without a case; follow-up row asked.
+
+Cases moved: four, all were built with the setback dropped and no warning. The three below are now named.
+The swept turn under Auto is now honoured.
+
+| case | main | branch | pin |
+|---|---|---|---|
+| boss base turn, setback 2, `Swept` | built, no warning | built, `SetbackAtSweptTurn` | `CornerRefused` |
+| same, `Auto` (default) | built swept, setback dropped | built by the setback fill (22 faces), honoured | `CornerRefused` |
+| 60 x 40 x 20 box's top back edge split at x = 20, both pieces rounded 5 as one chain, setback 8 at the join | built, no warning | built, `SetbackAtJoin` | `CornerRefused` |
+| kite bridge, setback 1 at the arc's end | built, no warning | built, `SetbackAtBridge` | `CornerRefused` |
+
+Costs are instructions:u, op minus load, best of 3, one core. scx uses the optimised test profile with debug
+assertions off. Noise is about 1M.
+
+| case | main | branch | pin (refuses) | pin, no setback |
+|---|---|---|---|---|
+| swept | 14.30M | 13.79M | 10.37M | 365.94M |
+| swept, no setback | 15.01M | 15.07M | - | 365.94M |
+| auto | 16.14M | 42.41M (setback fill built) | 19.29M | 372.27M |
+| auto, no setback | 15.57M | 15.23M | - | 372.27M |
+| join | 55.32M | 52.10M | 7.63M | 449.47M |
+| join, no setback | 51.46M | 48.71M | - | 449.47M |
+| bridge | 257.40M | 248.69M | 9.95M | 573.74M |
+| bridge, no setback | 152.49M | 147.83M | - | 573.74M |
+
+The one rise, auto at 2.6x, comes from building the asked setback, which main skipped. The added classify of
+each join, bridge or turn a setback is asked at stays within noise on these cases.
+
+Tests:
+- `sc::b5::setback::a_setback_at_a_join_of_its_chain_is_named`: the join is named, both with the vertex given
+  and with none given (end and join).
+- `swept_turn::a_setback_at_a_swept_turn_is_named_and_honoured_by_auto`: under `Swept`, named with the volume
+  unchanged; under `Auto`, honoured, and Auto minus Mitre gives the closed form.
+- `tight_on_wall_edge::a_setback_at_a_bridged_tight_corner_is_named`.
+
+No test was removed. The difftest fillets and blend-replay progress files are unchanged.
+
+retries: none. slow-downs: one `corner::classify` per join, bridge or turn a setback is asked at (`// perf:`
+in `unhonoured_setbacks`), within noise above. sampled: none. pin-shape: none. solidcore bugs:
+`setback-at-closed-form-corner-refused`.
+
+## PF3149 fix round as built (12-13, area-setback-warn-2)
+
+setback-review-1 found that slice 1's Auto took the setback fill at every turn with a setback asked, so 39 of its
+198 Auto probe rows (and the same 39 under `MitreFirst`) went built -> refused: TooShort 24, TooLong 6, Pinched 9,
+where main built them swept and dropped the setback silently. Ruled 12-13 (rulings.md "PF3149 Auto turn with an
+unhonourable setback"): take the fill only where the setback can be honoured, decided up front; otherwise sweep as
+main and name the setback.
+
+- `corner::asked_turn`: under `Auto`, with a setback asked at the turn's vertex along a round or its sharp edge,
+  the fill's own hole is laid out first (`setback::setback_hole`: `setbacks`' least and room tests, `turn_hole`'s
+  least and sharp-edge length). The fill is taken only where the hole is laid out. Where it is not, the turn is
+  Auto's as without the setback (`swept::classify`, swept where it builds, else the mitre route as on main), and
+  `unhonoured_setbacks` names the setback `SetbackAtSweptTurn` from the same classify. The test is the hole
+  itself, so it covers all three refusals and any other hole refusal; the fill's later certified-scale refusal
+  (`SetbackTooShort` from `grown_fill`) is not read up front (it needs fills built) and no probe row reaches it.
+  Nothing is built twice: not a retry.
+- `MitreFirst`: `unhonoured_setbacks` reads a turn asked `MitreFirst` as its Auto run reads it. The setback is
+  named but kept in the options, so the mitre run refuses as on main and the Auto run (the pin's retry, RD77,
+  `Owed::PinRetry` as before) sweeps the turn. Main's body, now named.
+- `TurnChoice::Auto`'s public doc says this.
+
+Census (setback-review-1's probe, 792 rows, rerun on this tip against main 58b3fbc04a, test profile, Full check on
+every build): 0 built -> refused, 0 clean -> unclean.
+
+| turn | rows | main -> this tip |
+|---|---|---|
+| Auto | 198 | 198 built -> 198 built. 141 set-back rows as slice 1 (fill, honoured; same volume and names). The 39 slice-1 refusals build at main's volume with `SetbackAtSweptTurn` named. 18 no-setback rows identical. |
+| MitreFirst | 198 | same as Auto, 39 named at main's volume |
+| Mitre | 198 | unchanged: 159 built, 39 refused (TooShort / TooLong / Pinched) |
+| Swept | 198 | as slice 1: every setback named, volumes unchanged |
+
+On the four single-turn bodies (L prism, reflex 200 and 185 degrees, two near-tangent bosses), Auto equals Mitre
+wherever Mitre builds: 78 rows, volume difference 0.0.
+
+Costs: instructions:u, op minus load, best of 3, one core, one host. scx: release profile (`cargo test
+--release`), the boss base rounded 1, setback along the base edge at (15, 10, 10). Pin: release probe on
+ba1011fe0d, `blend_with` with the same rounds and a `SetBack` of the same distance at the vertex.
+
+| case | main | this tip | pin |
+|---|---|---|---|
+| Auto, setback 0.6 (cannot be honoured) | 13.556M, built swept, not named | 13.614M (+0.43%), built swept, named | 19.253M, `CornerRefused` |
+| Auto, setback 2 (honoured) | 13.557M, built swept, setback dropped | 38.868M (2.87x main), setback fill built | 19.252M, `CornerRefused` |
+| MitreFirst, setback 0.6 | 15.611M, mitre refused then Auto swept | 15.672M (+0.39%), the same, named | 19.262M, `CornerRefused` |
+| Mitre, setback 0.6 | 2.774M, refused TooShort | 2.777M, refused TooShort | 9.181M, `CornerRefused` |
+| Swept, setback 0.6 | 13.557M | 13.590M, named | 10.293M, `CornerRefused` |
+| Auto, no setback | 13.060M | 13.060M | 793.106M, built |
+| MitreFirst, no setback | 8.482M | 8.484M | 291.048M, built |
+
+The +0.4% on the unhonourable rows is the up-front plan and hole lay-out (`// perf:` in `asked_turn` and
+`unhonoured_setbacks`). Auto with setback 2 builds the asked fill, which main skipped; it is 2.0x the pin's
+refusal and 0.05x the pin's own no-setback build. (Slice 1's pin no-setback figure, 372M, was from an earlier
+probe; this probe's pin build of the same blend is 793M.)
+
+Tests: `swept_turn::a_setback_a_turn_cannot_honour_is_named_by_auto_and_swept` (the boss, r 1, setback 0.6
+along the base edge or the upright: Mitre refuses TooShort naming least 1; Auto and MitreFirst build the four
+swept tori, Full clean, at the swept volume to 1e-12, with `SetbackAtSweptTurn` named). The honoured case stays
+`swept_turn::a_setback_at_a_swept_turn_is_named_and_honoured_by_auto` (setback 2); its helpers are now shared
+(`boss_set_back`, `not_honoured`, `base_upright_vertex`). No test removed.
+
+retries: none (the route is chosen once from the hole; MitreFirst's run is the pin's RD77 retry, unchanged).
+slow-downs: one `setback_hole` per Auto turn a setback is asked at, laid out again by the fill where it is taken
+(+0.43% / +0.39% above); the MitreFirst turn's classify as Auto in `unhonoured_setbacks` (in the same figures).
+sampled: none. pin-shape: none. solidcore bugs: `setback-at-closed-form-corner-refused` (updated: Auto's
+unhonourable case).
 ## PF3159 as built (12-06, mouth-cert-1, area-mouth-cert-1-1): opened mouths decided by Full under Prove
 
 **What was undecided.** Running `scx_check::check(Scope::Full)` under Prove over every result of
@@ -104461,3 +104623,144 @@ clean, and the record round trip keeps the volume. It refuses on main. No test r
 retries: none. slow-downs: the op is 1.28x the pin (the certified trace; a perf row is
 suggested). sampled: none new (the flank is read on its net, as before). pin-shape: none.
 solidcore bugs: none.
+
+## PF3728 as built (12-06): a sphere cap's form with a pole row keeps the form's seam
+
+- **Finding.** PF3709 frames a recognised sphere on the closed-form revolution axis that
+  `arcs_axis` reads from the net's arcs, with the seam on the net's first meridian. A full-turn
+  rational B-spline cap from a pole (the exporter's form of a ball about a pole) has one net line
+  collapsed to the pole. Its three controls give no arc, so `arcs_axis` gave no axis for the whole
+  net, and the sphere kept the world's `z` frame. Its seam then ran inside the face (a Slit), or
+  the read refused (`step_waits_seamless`). That was 48 of 48 pole-cap probe cases on main and
+  after PF3709 alike (the TvcMountC class).
+- **Fix** (scx-surface `recognize::arcs_axis`). A net line whose controls all lie within `acc` of
+  its first control (a pole row, an apex row) has no arc and no turn, and is skipped. The other
+  lines still give the axis. The seat starts at the first kept arc's line, at its first control,
+  on the net's first meridian. This is the pin's `sm_TestForIsoCircles`
+  (`surf_of_revolution::p1::test_for_iso_circles`), which skips degenerate iso curves
+  (`is_degenerate(k, tol_3d)`) and reads the axis from the rest (parity). No new constant: the
+  bound is the recognition's existing `acc`.
+- **Cones.** The same skip gives an apex-row cone a closed-form axis where it used to get the fit's
+  candidate. The census (below) shows that this changes no body's counts, checks or volume.
+- **Probes** (scx-step test-side, not committed).
+  - 240 sphere zones: poles and halves, both turn senses, `u`/`v` swapped. Of the 48 full-turn
+    pole cases, main refuses 25 (`step_waits_seamless`) and builds 23 that are not check-clean.
+    The branch builds all 240 with no findings.
+  - 64 caps with a pole or apex row (32 sphere, 32 cone). Main refuses all 32 sphere caps
+    (`step_waits_seamless`) and builds the 32 cones clean. The branch builds all 64 with no
+    findings, Feature and Full clean, at the closed-form volume.
+- **Census** (835 bodies from PF3603's files, import and Feature check): 779 built on both sides,
+  built -> refused 0, clean -> unclean 0. Three bodies change hash only: `nurbs-lens`,
+  `cone-pole-1/cone` (a sheet) and kernel case `3880-nurbs-hemisphere-dome`. Each keeps its face
+  and edge counts, is Feature and Full clean on both sides, and has a volume equal to 10 digits
+  (dome 16755.1608191456 = 2/3 pi 20^3). `v16_parts` TvcMountC (73) and TvcNozzleC (38) are
+  unchanged (same hash). Their Full checks are the same on both sides: TvcMountC is clean with
+  volume 41141.7178569218, and TvcNozzleC has no findings and 1 undecided, with volume
+  22457.4911072403.
+- **Tests.**
+  - New in scx-step `tp_step`: `a_nurbs_sphere_cap_on_a_pole_row_keeps_its_seam_where_the_file_puts_it`.
+    It covers caps of two sizes, three seam azimuths, both turn senses and the turn as `u` or `v`.
+    Each must build with no findings, Feature and Full clean, the counts must hold, and the volume
+    must be the closed form. It fails on main at the check.
+  - New in scx-surface `recognize`: `a_sphere_cap_found_from_a_form_with_a_pole_row_keeps_the_forms_seam`.
+    A tilted sphere's form over caps from either pole, whole and part turn, must keep the form's
+    axis and seam.
+  - The pin's `test_for_iso_circles` has no unit test of its own; already covered by the two above.
+- **Cost** (`instructions:u`, cpu_core, release, one pinned core, best of 3; import and Feature
+  check of every body in `v16_parts`, all 113 built on both sides, 110 Feature clean on both):
+  main 244.964G -> branch 245.846G (+0.882G, +0.36%; the three runs agree to 0.02G). The pin
+  refuses TvcMountC at read (26 faces without exact pcurves), so it has no like-for-like figure.
+- retries: none. slow-downs: +0.36% on `v16_parts` (above). Added work: one scan per net line for
+  a collapsed line (it stops at the first control off the first), and nets with a pole or apex
+  row now read the axis from their other lines instead of stopping. No SD row (under 1.2x).
+  sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3181/PF3182 hole-reentry-1 as built (12-06): a hole keeps what comes back after air, and enters only into material
+
+Site: `scx-prismatic` `hole.rs` run-on (after PF3220). No sampling; no pin figure (the pin has
+no hole feature).
+
+- PF3181 (re-entry). An entry lump that comes back after air inside the column is no longer
+  drilled whole. The faces of the entry lump are read for *underside* parts (normal out of the
+  material leaning along the axis toward the plane, so air lies just below). The lowest such
+  height past the zone, U, caps the run-on, so the part that comes back, and all of the lump
+  above U, is kept. Exact per face kind: a plane by its normal; a cylinder square to the axis
+  and a sphere by the axis's or centre's height (concave/convex cases); a cylinder along the
+  axis never leans; any other kind only when `face_normal_angle` proves it wholly under.
+  The face heights from the PF3220 span loop are reused (no second range read). In the bore
+  cases U equals SolidCraft's entry-face rise R.
+- PF3182 (entering). `enters()`: origin in solid enters; on a face, enters iff the face's
+  outward normal at the origin leans against the axis (`n·z < 0`, no normal = enters); on an
+  edge or vertex enters (main's reading). When it does not enter there is no entry lump and the
+  tool starts at the datum plane: a straight hole fails `CutCause::Misses`, a tilted one takes
+  only the wedge ahead of the plane.
+
+Tests (`tests/sc_b25_hole.rs`): `an_entry_that_comes_back_after_air_is_drilled_up_to_where_it_does`
+(slotted part, removed 482.158 exact; main 953.397), `a_bore_wall_across_the_bore_from_the_entry_is_left`
+(Ø10 from a Ø8 bore wall, removed 399.168; main 1331.516),
+`a_hole_pointing_out_of_the_material_takes_nothing_behind_its_datum` (straight: Misses, main
+drilled the block; tilted: removes 1.6).
+
+Costs (instructions:u, cpu_core, best of 5, main 474a3f4ef2 vs branch): simple hole 191.57M vs
+191.57M; slanted 129.08M vs 129.11M (+0.02%); datum inside 58.43M vs 58.44M (+0.03%); slope on
+a drilled hole 149.87M vs 149.87M; row of holes 350.61M vs 350.61M; re-entry test 99.18M vs
+73.81M (less is drilled). Pin: no hole feature.
+
+Not done: a column equal to the bore (tangent lumps touching at the parting height) is
+RunOnBlocked on main and here (PF3183); a face of another kind that leans both ways is not read
+(lump drilled whole, as before); origin on an edge or vertex keeps main's reading; a wall below
+the re-entry height in the wall-beside-hole class is drilled where SolidCraft keeps all above R
+(PF3234 class).
+
+retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none.
+
+### PF3181/PF3182 fix round (hole-review-1) as built (12-13)
+
+Site: `scx-prismatic` `hole.rs` run-on, on top of the PF3181/PF3182 section above. No
+sampling; no new tolerance (the zone, and the angular resolution derived from it at the
+first wall's radius). The pin has no hole feature: no pin figures.
+
+- Item 1 (cap below the entry's rise). A re-entry height U caps the run-on only where it is at
+  or above the entry's own rise R, within the zone (`own_rise`): on the lump boundary, the
+  greatest rise of the met body's faces at the origin; inside the material, where the axis
+  first leaves it behind the origin (one `pick` ray on the met body) or the rise of the faces it
+  leaves through, if more. A face's rise is its top, less a concave cylinder's or sphere's
+  part above its parting height. Below R the lump keeps main's reading (drilled whole). A lump
+  that only closes round the origin (`enclosing`) keeps main's reading too. hole-review-1 p02
+  (lip over a tilted hole) now removes main's 333.72 with the rise point air; p06 (datum at
+  z = -9 inside a ball) the closed form 1460.36 (branch was 22.65).
+- Item 2/3 (`enters` by face normals). On a face: enters iff `n.z < flat` (`flat` = zone /
+  first wall radius). On an edge or vertex (seams included): enters iff some face there has
+  `n.z < -flat`, or none has `n.z > flat`. A seam's one face gives the face's answer, so the
+  bore's seam position no longer matters (p08 Ø4 into the bore: the sliver, both seams); a
+  block's top edge or corner with the axis up is `Misses`, like the face beside it.
+- Item 4: the axis in the face within `flat` reads as entering (as main): +x, +1e-12, -1e-12
+  all remove `2 pi 15`.
+- Item 6: the slotted test's wall-strip gouge is documented as interim (PF3736, PF3183 class);
+  `overhangs` documents why a flat underside (s = 1) passes (Ivl outward rounding).
+- Item 5 (cost): a torus about an axis along the hole's is now read by form (parted at its
+  centre's height, as a sphere), not by `face_normal_angle`. Op-only, instructions:u, release,
+  best of 3, main ab10255b74 / first branch f849b8e1b4 / this round (probe: body build and
+  load subtracted): torus datum inside 1835.7M / 2591.5M / 1836.5M (+0.04% on main); torus up
+  5253.6M / 6019.0M / 5254.3M (+0.01%); ball z = -9 81.5M / 40.0M / 82.7M (+1.5%, the rise's
+  point class and ray; main's result restored); lip 37.28M / 36.13M / 37.28M; slotted 30.99M /
+  26.23M / 26.46M (-14.6%, less drilled; +0.9% on the first branch for the ray); an extruded
+  cubic (NURBS) rise over a datum inside 421.7M / 446.8M / 447.0M (+6.0%: `face_normal_angle`
+  on the NURBS face, `// perf:` at the site, SD row asked). Pin: no hole feature.
+- Refactor: `Lean` (plane / square / round / other) read once per face for both `underside`
+  and `own_rise`; `faces_at` shared by `lumps_at` and `enters`.
+
+Tests (`tests/sc_b25_hole.rs`): `a_bore_wall_across_the_bore_from_the_entry_is_left` now runs
+with the tube's seams on the datum and turned a quarter away;
+`a_hole_from_a_bore_wall_into_the_bore_takes_only_the_sliver_ahead_whatever_the_seam` (p08,
+closed form, both seams); `a_re_entry_below_the_entry_faces_rise_leaves_the_mouth_open` (p02);
+`a_datum_inside_a_ball_drills_the_column_through_it` (p06, closed form);
+`a_hole_pointing_out_from_an_edge_or_a_corner_takes_nothing` (item 3);
+`an_axis_in_the_entry_face_enters_whatever_its_tilt_within_the_resolution` (item 4). No test
+removed.
+
+Not done (open): a NURBS, blend, cone or tilted-torus face of an entry lump is still read by a
+proved normal-angle interval (+6% on the NURBS probe). At a concave edge, an axis lying in
+one face (pointing into it) while the other face leans away reads as not entering (the exact
+reading needs the edge's convexity); on the face beside it, it enters.
+
+retries: none. slow-downs: NURBS/blend/cone/tilted-torus entry faces +6.0% op-only (NURBS probe), ball +1.5%. sampled: none. pin-shape: none. solidcore bugs: none.
