@@ -1558,3 +1558,36 @@ fn a_thin_tube_on_a_large_core_takes_its_side_in_few_pieces() {
         assert!(side.owed.is_empty(), "{:?}", side.owed);
     }
 }
+
+/// PF3709: a sphere found from a form that turns about an axis (an exporter's rational
+/// B-spline, its `u` round the axis) is framed on the form's turn, as the pin's
+/// `IsNurbSurfaceSphere` frames its sphere on the form's circles: its axis the form's, its
+/// seam the form's first meridian. A face a file bounds by the form's seam (an edge it uses
+/// twice) then has that edge's two uses a period apart; framed about the world's `z`, they
+/// lay on one meridian inside the face, a slit. Over the whole turn and over a part of it.
+#[test]
+fn a_sphere_found_from_a_turning_form_keeps_the_forms_seam() {
+    let f = tilted();
+    let s = Surface::Sphere(Sphere::new(f, mm(4.0), Sense::Forward).unwrap());
+    for over in [ext((0.0, 1.0), (0.3, 0.7)), ext((0.2, 0.65), (0.55, 0.9))] {
+        let (n, over_n) = nurbs(s.to_nurbs(&over).unwrap());
+        let r = rec(&n, &over_n, 1e-6).unwrap();
+        let Surface::Sphere(k) = &r.surface else {
+            panic!("{:?}", r.surface)
+        };
+        let (z, x) = (k.frame().z().as_vec(), k.frame().x().as_vec());
+        assert!(
+            z.cross(f.z().as_vec()).length() < 1e-9,
+            "{over:?}: axis {z:?}"
+        );
+        let (u, v) = (over_n.x_interval(), over_n.y_interval());
+        let start = n.point(Point2::new(u.min(), v.min()));
+        let w = start - k.frame().origin();
+        let radial = w - z * w.dot(z);
+        let toward = radial * (1.0 / radial.length());
+        assert!(
+            (toward - x).length() < 1e-9,
+            "{over:?}: seam {x:?} vs {toward:?}"
+        );
+    }
+}

@@ -396,7 +396,7 @@ pub fn candidates(
     let mut out = Vec::new();
     // the axis of an exact surface of revolution, read from its arcs' control points (row
     // `PF1738`), chosen up front from the control net: the cylinder's and the cone's
-    // candidates take it, and only their sizes are fitted
+    // candidates take it, and only their sizes are fitted; a sphere takes its seat (`PF3709`)
     let axis = revolution_axis(n, norm, acc_n);
     for kind in KINDS {
         let Some(mut theta) = first_candidate(kind, axis, &samples) else {
@@ -407,7 +407,7 @@ pub fn candidates(
             refine(kind, &mut theta, &pts);
         }
         let sampled = max_residual(kind, &theta, pts.iter().copied()) * norm.size;
-        let Some(built) = build(kind, &theta, norm) else {
+        let Some(built) = build(kind, &theta, norm, axis.map(|a| a.seat)) else {
             continue;
         };
         let Some(analytic) = Analytic::of(&built.surface) else {
@@ -727,7 +727,8 @@ fn nurbs(
     let acc_n = acc / size;
     let loose = (LOOSE * acc_n).max(LOOSE_REL);
     let mut dense: Option<Vec<Vec3>> = None;
-    // the axis of an exact surface of revolution, closed form (row `PF1738`)
+    // the axis of an exact surface of revolution, closed form (row `PF1738`); a sphere takes
+    // its seat (`PF3709`)
     let axis = revolution_axis(n, norm, acc_n);
     for kind in KINDS.into_iter().filter(|&k| kinds.holds(k)) {
         let Some(mut theta) = first_candidate(kind, axis, &samples) else {
@@ -747,7 +748,7 @@ fn nurbs(
         let mut refined = false;
         loop {
             if max_residual(kind, &theta, pts.iter().copied()) <= acc_n
-                && let Some(built) = build(kind, &theta, norm)
+                && let Some(built) = build(kind, &theta, norm, axis.map(|a| a.seat))
                 && let Some(deviation) = certify(n, &built, acc, budget, stop)?
             {
                 // a candidate whose normals are not proved to take one side is refused
@@ -790,11 +791,25 @@ fn first_candidate(kind: Kind, axis: Option<RevolutionAxis>, samples: &[Sample])
     }
 }
 
-/// An axis read in closed form: a point on it and its unit direction, normalised.
+/// An axis read in closed form: a point on it and its unit direction, normalised, and where
+/// the net's own seam lies about it ([`Seat`]).
 #[derive(Debug, Clone, Copy)]
 struct RevolutionAxis {
     point: Vec3,
     along: Vec3,
+    seat: Seat,
+}
+
+/// The net's turn about its axis (row `PF3709`): the first arc's first control point (on the
+/// meridian the arcs start from, the net's own seam where it is closed) and the unit normal
+/// its arcs run counter-clockwise about, normalised. A sphere's frame is any frame about its
+/// centre; the one read from these (z the turn, x toward the start) puts its seam on the
+/// net's, as the pin's `IsNurbSurfaceSphere` frames its sphere on the net's circles, so an
+/// edge the file gives the face twice as its seam stays a seam.
+#[derive(Debug, Clone, Copy)]
+struct Seat {
+    start: Vec3,
+    turn: Vec3,
 }
 
 /// The axis `n` turns about where it is an exact surface of revolution (row `PF1738`, the
@@ -914,7 +929,11 @@ fn arcs_axis(n: &NurbsSurface<3>, norm: Norm, acc: f64, axis: ParamAxis) -> Opti
         d.cross(along).length() <= acc.min(ARC_ROUNDING / t)
             && off(c) <= acc.min(ARC_ROUNDING / (t * t))
     });
-    (agree && along.length().is_finite()).then_some(RevolutionAxis { point, along })
+    // the first arc runs from its first control point toward its second: counter-clockwise
+    // about the opposite of its plane's normal as read above
+    let (&(_, d0, _, _), (start, _)) = (arcs.first()?, at(0, 0)?);
+    let seat = Seat { start, turn: -d0 };
+    (agree && along.length().is_finite()).then_some(RevolutionAxis { point, along, seat })
 }
 
 /// The cylinder's or the cone's candidate about the closed-form `axis` (row `PF1738`): the
@@ -922,7 +941,9 @@ fn arcs_axis(n: &NurbsSurface<3>, norm: Norm, acc: f64, axis: ParamAxis) -> Opti
 /// least-squares line of the samples' distance from the axis against their height along it,
 /// placed at their mean height.
 fn about_axis(kind: Kind, axis: RevolutionAxis, samples: &[Sample]) -> Option<Theta> {
-    let RevolutionAxis { point, along: a } = axis;
+    let RevolutionAxis {
+        point, along: a, ..
+    } = axis;
     let zr: Vec<(f64, f64)> = samples
         .iter()
         .map(|s| {
@@ -1343,7 +1364,9 @@ fn hint(z: Vec3) -> Vec3 {
     }
 }
 
-fn build(kind: Kind, t: &[f64], norm: Norm) -> Option<Built> {
+/// Kind `kind`'s surface for the fitted `t`. A sphere is framed on `seat` where the net turns
+/// about an axis ([`Seat`]), else about the world's z.
+fn build(kind: Kind, t: &[f64], norm: Norm, seat: Option<Seat>) -> Option<Built> {
     let len = |x: f64| Length::from_mm(x * norm.size);
     let frame = |o: Vec3, z: Vec3| Frame::new(norm.from(o), z, hint(z));
     let (surface, local, frame) = match kind {
@@ -1352,7 +1375,11 @@ fn build(kind: Kind, t: &[f64], norm: Norm) -> Option<Built> {
             (Surface::Plane(Plane::new(f)), Local::Plane, f)
         }
         Kind::Sphere => {
-            let f = frame(v3(t, 0), Vec3::new(0.0, 0.0, 1.0))?;
+            let o = v3(t, 0);
+            let f = match seat {
+                Some(s) => Frame::toward_first(norm.from(o), s.turn, &[s.start - o, hint(s.turn)])?,
+                None => frame(o, Vec3::new(0.0, 0.0, 1.0))?,
+            };
             let s = Sphere::new(f, len(s1(t, 3)), Sense::Forward).ok()?;
             let r = s.radius().mm();
             (Surface::Sphere(s), Local::Sphere { r }, f)
