@@ -48,16 +48,15 @@ fn solidcraft() -> Brep {
 
 /// The diagonal of the box of the body's vertices (SolidCraft's `Body::size`).
 fn size(b: &Brep) -> f64 {
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for v in b.vertices() {
-        let p = v.point();
-        for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
-            lo[k] = lo[k].min(x);
-            hi[k] = hi[k].max(x);
-        }
-    }
-    (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt()
+    let mut ps = b.vertices().map(scx_brep::Vertex::point);
+    let first = ps.next().unwrap();
+    let (lo, hi) = ps.fold((first, first), |(lo, hi), p| {
+        (
+            Point3::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z)),
+            Point3::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z)),
+        )
+    });
+    (hi - lo).length()
 }
 
 /// SolidCraft's coarse chord: a hundredth of the body, between 1 µm and 1 mm.

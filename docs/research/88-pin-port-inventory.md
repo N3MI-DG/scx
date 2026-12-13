@@ -101188,3 +101188,58 @@ refused cases in the table. sampled: none. pin-shape: none. solidcore bugs: `cro
 - Test: `tilted_bore::a_tilted_bore_over_a_stepped_hole_whose_crescent_is_thinner_at_the_floor_is_refused` (4 plates x 2 tilts, `ThinnerThanResolution`; fails on the first fix-round-less branch with `NonManifold`). None removed.
 - Cost (instructions:u, op only, best of 3, one core, debug test profile; main guard vs branch, same build): stepped tilted refused, main -> branch: step1.4 8e-6 185.456M -> 185.477M (+21k), 1.5e-5 308.180M -> 308.201M (+21k); step1.49 260.638M -> 260.662M (+24k), 360.325M -> 360.343M (+18k); step +3e-6 193.037M -> 193.058M (+21k), 332.862M -> 332.884M (+22k); step -3e-6 350.911M -> 350.932M (+21k), 280.555M -> 280.576M (+21k): all under 0.013% (the reading of one rim edge before its gap is skipped; asking the gap first cost +0.06-0.12%). Rod plain SEAMS[0] dx -1e-9 vs the first PF3546 tip: rt 8.6520G -> 8.6534G (+1.4M, +0.017%), tr 9.6294G -> 9.6357G (+6.3M, +0.065%), from `wall_ends` per rim edge asked. Pin (release probe, earlier figures): rt 6.15G, tr 3.50G; scx's rod cost relative to the pin is main's and unchanged here.
 - retries: none (the `unwrap_or(false)` on `wall_ends` is "not proved, refused", no second attempt). slow-downs: the rod figures above; refused cases +18k to +24k. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3640 as built (12-13, crack-tess-1): a ball chord lying on a box corner edge is split, not a Crack
+
+SolidCraft's case (the drop's exact doubles): the ball of centre (14.938670915913058,
+13.171055926570212, 22.792862182703146), radius 9.104281534836868, less the box from
+(10.966927336824401, 5.007326404301019, 0) to (13.966927336824401, 8.007326404301019,
+23.864512514165163), 6 faces, Full clean. `display_plan` (every Proofs mode) and `plan` refused
+`Crack { edge: 16 }` at every chord from 0.1 up (SolidCraft's coarse chord is 0.2035 here); fine
+below 0.07. The same at gates 777 and 778: not a regression, SolidCraft's proptest drew the case
+first at 778.
+
+Cause. Edge 16 is the box's vertical corner edge, 9.075 from the ball's axis against radius
+9.104, so it lies inside the ball from z 22.11 to 23.48 and the ball's face runs over it as a strip
+0.026 deep. The edge's own polyline is one segment (it is straight). The ball's face, meshed in
+`uv`, takes the chord between the edge's two ends as a triangle side: it sags 0.026 from the ball,
+within every chord past that, and it is the same two mesh nodes, so the edge's segment is a side
+of four triangles (the two walls' and two of the ball's, one each way round). `cracks` refused
+that as a crack. Not two faces sampling the shared edge differently: the edge polylines are shared
+already (one per edge, `Mesh::edges`), as the brief suspected might not be.
+
+Fix (scx idiom, in the existing check-and-mend round). `cracks` names a segment whose edge's two
+faces hold it as their own and whose two other triangles are one third face's, one each way round
+(a chord inside that face), as `Along { edge, face, side }`, not a crack. `meet` splits it in that
+face at its `uv` middle with the existing doubled-chord mend (`Again`, `Points::apart`), the same
+route a chord two faces share takes; in a plane, or still there after the mend (`meets`), it stays
+`Crack`. A fifth triangle, two the same way round, or the extra two of two faces is still a crack.
+
+The pin (ba1011fe0d, `solidcore_tess::plan` + `evaluate`) builds the four-triangle side at every
+chord from 0.05 to 0.5 with no error: bug:ball-strip-meshed-onto-box-corner.
+
+Cost (instructions:u, op alone = run with the mesh minus the run that stops after the Boolean,
+best of 3, release with debug-assertions off, one P-core of the main box, cpu_core line; chord =
+the coarse 0.2035 unless named):
+
+| case | main | this branch | pin |
+| --- | --- | --- | --- |
+| display_plan, coarse chord | 3.58M (refused Crack) | 9.47M (built) | 21.98M (`plan`; 22.87M with `evaluate`) |
+| display_plan, chord 0.05 (path not reached) | 15.28M | 15.15M | |
+
+The branch's built op is 0.43x the pin's. The refused case now builds (no refused case is made
+dearer). The new scan (`along`) runs only on a segment that already failed the count.
+
+Census: scx-tess 289/289 pass; difftest t_mesh and t_tess_bodies pass; t_rig does not mesh (not
+run). Tests: `scx-tess face::tests::a_chord_of_another_face_on_an_edge_is_along_not_a_crack`
+(classifier: Along, and three-triangle / same-way variants still Crack);
+`scx-boolean sphere_box_meshes` (SolidCraft's exact case at its coarse chord; ten chords 0.01 to
+2, chord alone and with the display angle; 40 inputs moved by up to 5e-5 at chords 0.1, 0.18,
+0.25 and coarse; each under Prove, Defer and Sample `display_plan` and `plan`, every face with
+triangles). Removed: none.
+
+retries: none new by the note's shapes; declared: a face meshed again (the existing doubled-chord
+mend) where a chord of it lies on an edge, decided by the mesh's counts, previously a Crack refusal.
+slow-downs: none measured on the unchanged path; the mend re-meshes one face where it fires
+(`// perf:` at the site). sampled: none. pin-shape: none. solidcore bugs:
+ball-strip-meshed-onto-box-corner.
