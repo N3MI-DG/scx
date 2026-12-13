@@ -238,6 +238,39 @@ impl KnotVector {
         .filter(move |&(k, _)| low <= k && k <= high)
     }
 
+    /// [`KnotVector::breakpoints`] from the first at or above `x`: the same values and
+    /// multiplicities, in increasing order, found by a binary search instead of a walk from the
+    /// first knot (row PF3762: a march over a net of thousands of knots asks at every span).
+    pub fn breakpoints_from(&self, x: f64) -> impl Iterator<Item = (f64, usize)> + '_ {
+        let (low, high) = (self.domain.min(), self.domain.max());
+        let at = self.knots.partition_point(|&k| k < x);
+        let mut rest = self.knots.get(at..).unwrap_or_default();
+        core::iter::from_fn(move || {
+            let (&first, _) = rest.split_first()?;
+            let count = run_length(rest);
+            let (_, tail) = rest.split_at(count);
+            rest = tail;
+            Some((first, count))
+        })
+        .filter(move |&(k, _)| low <= k && k <= high)
+    }
+
+    /// [`KnotVector::breakpoints`] from the last at or below `x`, in decreasing order: the
+    /// same values and multiplicities, by a binary search per value.
+    pub fn breakpoints_down_from(&self, x: f64) -> impl Iterator<Item = (f64, usize)> + '_ {
+        let (low, high) = (self.domain.min(), self.domain.max());
+        let knots = self.knots.as_slice();
+        let mut end = knots.partition_point(|&k| k <= x);
+        core::iter::from_fn(move || {
+            let &last = knots.get(..end)?.last()?;
+            let start = knots.get(..end)?.partition_point(|&k| k < last);
+            let count = end - start;
+            end = start;
+            Some((last, count))
+        })
+        .filter(move |&(k, _)| low <= k && k <= high)
+    }
+
     /// Checks that no knot strictly inside the domain repeats more than `p` times, so a curve
     /// on these knots is continuous (C0) there: a knot of multiplicity `p + 1` breaks the
     /// curve in two, which is a split, not a curve (04, 11-27 scx-nurbs ruling 2). This knot
@@ -470,6 +503,30 @@ mod tests {
 
     fn kv(p: usize, k: &[f64]) -> KnotVector {
         KnotVector::new(p, k.to_vec()).unwrap()
+    }
+
+    /// Row PF3762: the searched breakpoints are the walked ones, from any value, knots and
+    /// values between them and off both ends included.
+    #[test]
+    fn breakpoints_from_a_value_are_the_walked_ones() {
+        let v = kv(
+            3,
+            &[
+                -1.0, -1.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.5, 1.5, 1.5, 2.0, 3.0, 3.0, 3.0, 3.0,
+                4.0,
+            ],
+        );
+        let all: Vec<(f64, usize)> = v.breakpoints().collect();
+        for x in [
+            -2.0, -1.0, -0.5, 0.0, 0.25, 0.5, 0.75, 1.0, 1.5, 1.75, 2.0, 3.0, 3.5, 5.0,
+        ] {
+            let up: Vec<_> = v.breakpoints_from(x).collect();
+            let want: Vec<_> = all.iter().copied().filter(|&(k, _)| k >= x).collect();
+            assert_eq!(up, want, "from {x}");
+            let down: Vec<_> = v.breakpoints_down_from(x).collect();
+            let want: Vec<_> = all.iter().rev().copied().filter(|&(k, _)| k <= x).collect();
+            assert_eq!(down, want, "down from {x}");
+        }
     }
 
     #[test]
