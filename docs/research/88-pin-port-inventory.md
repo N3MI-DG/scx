@@ -109347,6 +109347,63 @@ Check lines: sampled: none. retries: none. slow-downs: see the cost table in the
 (one outline read per across-face candidate on the narrower-hole path; the height filter's
 skip is gone, so lumps above the plane now get their surface compare). pin-shape: none (no
 pin hole). solidcore bugs: none.
+
+
+## PF3880 as built (12-13)
+
+SolidCraft's sampled display (`display_plan` under `Proofs::Defer`) never returned on a
+142-face imported body, and ignored its stop token. Cause: face 99, a quarter round of a 1 mm
+cylinder, has a low rim cut by a plane tilted about 2e-7 from square, so the rim lies a hair
+off its parameter line (its corners 1.5e-8 and 1.7e-7 above its lowest node in `v`). The
+display lattice (`curved::lattice`, the rows through the rulings' nodes, the pin's
+`mesher::grid::aligned_lines`) took those corners as ruling nodes, since they sit past its
+billionth-of-the-height margin: a row 1.5e-8 above the rim and 1.5e-7 below the next, its step
+in `u` 1.5 times the wider gap, laid 1,164,878 points along the rim. Constraining the rim then crossed 416,357 sides, and
+Sloan's flip queue makes about two flips a pass over them (quadratic), so the first
+triangulation ran for hours. It is not a cycle in the triangulation: memory was flat and the
+queue shrank by two a pass.
+
+Fix (`curved::lattice`, the rows' steps): the ruling nodes stay rows as before. Each row's step
+in `u` was capped at `WIDE` times the wider of its two gaps, so that a close pair of nodes, one
+from each side, does not crowd its rows; with three close together (the box's low edge and both
+corners) the middle row's two gaps were both tiny. Now node rows with no row between them share
+the widest gap of their run, the gaps on either side included, and other rows keep the wider of
+their two gaps. Exact, no tolerance or cap; the step is still never wider than the chord's own
+(`wide` takes the smaller). A first try dropped rulings' ends as rows instead; it lost the rails
+body's true corner rows (scx-tess `poles` count test: 1104 triangles against the pin's 774) and
+was not kept. Per Brett's ruling (12-13), no budget charge or stop poll is added inside the
+CDT's loops; `refine` keeps its stop check per round.
+
+Results on the body (dev profile, opt-level 2): Defer plan main hangs (killed at 25 s on every
+rung), branch 0.017 s / 6158 triangles at Normal. Prove is unchanged on every rung (same
+triangle counts and refusals as main). SolidCraft's whole display ladder (Normal, Fine, Ultra,
+each with 4 halvings of the chord, angle / sqrt 2 per step) now ends on all 15 rungs under both
+Prove and Defer. Face 99 refuses at Fine k4 (chord 1.18e-3) under both Prove and Defer, as on
+main under Prove: a separate refinement limit, not this hang (follow-up row).
+
+Cost (instructions:u, plan minus record read, best of 3, one core, dev profile):
+
+| body | mode | main | branch |
+|---|---|---|---|
+| Z Chain Lower Mount | Prove | 278.59M | 278.59M |
+| Z Chain Lower Mount | Defer | hangs | 174.98M (6158 triangles) |
+| lofted_tube_rounded_corners | Prove / Defer | 1493.00M / 495.40M | 1492.85M / 495.65M |
+| stepped_boss_hole_turned_30 | Prove / Defer | 12.94M / 10.89M | 12.95M / 10.89M |
+| rounds_close_to_a_corner | Prove / Defer | 59.06M / 69.81M | 59.06M / 69.85M |
+
+Triangle counts on the three test records are the same on both builds; the differences are
+under 0.05%, noise.
+
+The pin's display plan was not run: the body is an scx record of a third-party extract, which
+the pin does not read.
+
+Test: `curved::tests::a_display_lattice_crowds_no_row_between_close_nodes` (a synthetic quarter
+round with face 99's rim shape: both corners are ruling nodes, and at every rung of the ladder,
+proved and display lattices, a bounded lattice that triangulates). The record itself is
+not checked in. No test removed.
+
+Check lines: sampled: none. retries: none. slow-downs: none measured (table above).
+pin-shape: none. solidcore bugs: none.
 ## PF3875 as built (12-13, area-lens-dent-1): a cap's sub-resolution dent is named and recorded under Subtract
 
 The same scene as PF3832 (a pin of radius 0.07 under a 4 x 4 x 1 block's bottom face, its cap tilted
