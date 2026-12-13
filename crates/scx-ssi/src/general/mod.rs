@@ -78,8 +78,8 @@ pub use pieces::{Candidates, Piece, PiecePair};
 pub use rim_curves::crossing_reach;
 pub use sampled::{SPAN_SAMPLES, Taken, refit, refit_keeping, sampled_deviation};
 pub use traced::{
-    Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface, Rim,
-    SharedRegion, Strip, Touch, Traced, WallSpans,
+    Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface,
+    Reading, Rim, SharedRegion, Strip, Touch, Traced, WallSpans,
 };
 pub use zeros::{
     Interrupted, RimSide, Stall, StallWhy, ZeroChain, ZeroRim, ZeroTrace, trace_zeros,
