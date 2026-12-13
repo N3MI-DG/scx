@@ -61,7 +61,7 @@ use scx_surface::Surface;
 use self::tracer::{Contact, Tracer, near_poly, poly_distance, tangents, uv_velocity};
 use super::loops::Survey;
 use super::march::{Rule, Through, hermite_branch, span_length};
-use super::rim_curves::{on_branch, runs_through};
+use super::rim_curves::{CurveBoxes, on_branch, runs_near};
 use super::rims::Cut;
 use super::traced::{Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Traced};
 use super::{key, surveyed};
@@ -237,11 +237,19 @@ fn answer(
     if lines.len() != out.branches.len() {
         return Err(Cut::Undecided);
     }
+    // Each line's boxes kept across the pairs (row PF3829, as `rim_curves`' search keeps them,
+    // PF3239): every pair halved the same ranges of the same lines again, and those boxes were
+    // about half of a slanted rod's screw (`Curve::enclose_over`). A box is a function of the
+    // line and the range's bits alone, so each decision is the one made afresh.
+    let mut kept: Vec<(CurveBoxes<'_>, Extent1d)> = lines
+        .iter()
+        .map(|(c, over)| (CurveBoxes::new(c), *over))
+        .collect();
     let mut met =
         |pair: &super::pieces::PiecePair, _flat: bool, budget: &mut Budget, stop: &Stop| {
             let at = pair.region();
-            for (c, over) in &lines {
-                if runs_through(c, *over, &at, tol, budget, stop)? {
+            for (c, over) in &mut kept {
+                if runs_near(c, *over, &at, tol, budget, stop)?.is_some() {
                     return Ok(true);
                 }
             }

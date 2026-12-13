@@ -145,3 +145,49 @@ fn a_torus_absorbing_its_own_piece_keeps_no_slit() {
         assert!((v - torus).abs() <= 1e-9 * torus, "{what}: {v} vs {torus}");
     }
 }
+
+/// A ball whose centre is on `x = 10` (the algebra suite's `sphereOnFace`).
+fn ball_on_face() -> Brep {
+    made::sphere(
+        &at([10.0, 2.0, 6.0]),
+        Length::from_mm(4.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
+}
+
+/// The torus absorbing its piece with a box whose sides `x = 5` and `y = 5` run through the
+/// torus's axis (the algebra suite's `flush`) and with `sphereOnFace`, both operand orders
+/// of the outer union and intersection: the torus again, clean (row `PF3838`).
+///
+/// The piece's and the torus's faces lie on one surface, so the result is the torus's one
+/// face with two loops: the piece's and the rest's, each across the `v` seam, sharing the
+/// tube's circles at their ends. Joined at a corner of one and the diagonal corner of the
+/// other, the face ran from one piece to the other through that vertex alone
+/// (`VertexNotManifold`); joined along a shared circle, that circle goes and the face is
+/// whole. The pin builds both clean, `2 pi^2 R r^2`.
+#[test]
+fn a_torus_absorbing_a_piece_across_both_seams_keeps_no_pinched_vertex() {
+    let t = torus();
+    let torus = 2.0 * PI * PI * 5.0 * 1.5 * 1.5;
+    for (what, b) in [
+        ("flush", block([5.0, 5.0, 0.0], [10.0; 3])),
+        ("sphereOnFace", ball_on_face()),
+    ] {
+        let piece = run(&t, &b, BooleanOp::Intersect);
+        let both = run(&t, &b, BooleanOp::Union);
+        for (label, whole) in [
+            ("torus u (torus ^ X)", run(&t, &piece, BooleanOp::Union)),
+            ("(torus ^ X) u torus", run(&piece, &t, BooleanOp::Union)),
+            ("torus ^ (torus u X)", run(&t, &both, BooleanOp::Intersect)),
+            ("(torus u X) ^ torus", run(&both, &t, BooleanOp::Intersect)),
+        ] {
+            let label = label.replace('X', what);
+            clean(&whole, &label);
+            assert_eq!(whole.faces().count(), 1, "{label}");
+            let v = volume(&whole);
+            assert!((v - torus).abs() <= 1e-9 * torus, "{label}: {v} vs {torus}");
+        }
+    }
+}

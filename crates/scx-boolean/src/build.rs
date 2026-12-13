@@ -3040,6 +3040,7 @@ fn one_loop(
             let surface = view.surface().clone();
             let domain = surface.domain();
             let periods = [domain.u.period(), domain.v.period()];
+            let (p, q) = along_shared(&view, l, k, periods).unwrap_or((p, q));
             let operand = kept.get(&f).map(|k| k.side.operand());
             let split = m
                 .draft
@@ -3151,6 +3152,47 @@ fn one_loop(
         vertices(m);
     }
     Ok(())
+}
+
+/// Where [`one_loop`] joins loops `l` and `k` of face `view`: the positions `(p, q)` its
+/// rotations start at, so that `l`'s last use and `k`'s first are one edge both loops use,
+/// in opposite senses, their images whole `periods` apart. Moved by those periods the two
+/// uses lie at one place, side by side, and the edge is taken out; the loops are joined
+/// along it. `None` where no shared edge is so (the join stays at the shared vertex).
+///
+/// PF3838: two loops sharing two edges at their two ends (a torus's quarter and the rest,
+/// each spanning the `v` seam, sharing the tube's circles at `u = 0` and `u = pi/2`) share
+/// each end vertex at two places a `v` period apart. Joined at a corner of one and the
+/// diagonal corner of the other, the loop ran out to the other piece through that one
+/// point (`VertexNotManifold`), no edge brought to one place.
+fn along_shared(
+    view: &scx_brep::Face<'_, scx_brep::Drafting<'_>>,
+    l: usize,
+    k: usize,
+    periods: [Option<f64>; 2],
+) -> Option<(usize, usize)> {
+    let uses = |i: usize| -> Vec<&EdgeUse> {
+        view.loops()
+            .nth(i)
+            .into_iter()
+            .flat_map(|lp| lp.uses().map(scx_brep::Use::record))
+            .collect()
+    };
+    let (a, b) = (uses(l), uses(k));
+    let whole = |g: f64, p: Option<f64>| match p {
+        Some(p) => (g - (g / p).round() * p).abs() <= SAME_UV,
+        None => g.abs() <= SAME_UV,
+    };
+    a.iter().enumerate().find_map(|(i, x)| {
+        b.iter().enumerate().find_map(|(j, y)| {
+            if x.edge != y.edge || x.sense == y.sense {
+                return None;
+            }
+            let gap = use_end(x, true) - use_end(y, false);
+            let [pu, pv] = periods;
+            (whole(gap.x, pu) && whole(gap.y, pv)).then_some(((i + 1) % a.len(), j))
+        })
+    })
 }
 
 /// Two edges of one straight shape between the same two vertices, one face bounding each and

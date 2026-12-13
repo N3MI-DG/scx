@@ -1562,10 +1562,15 @@ pub(crate) struct Heights {
     reach: f64,
 }
 
+/// The rounding of heights read at coordinates of magnitude `reach` ([`Heights::rounding`]).
+pub(crate) fn coordinate_rounding(reach: f64) -> f64 {
+    COORD_ROUNDINGS * f64::EPSILON * reach
+}
+
 impl Heights {
     /// The heights' rounding: a few units in the last place at the coordinates' magnitude.
     pub(crate) fn rounding(&self) -> f64 {
-        COORD_ROUNDINGS * f64::EPSILON * self.reach
+        coordinate_rounding(self.reach)
     }
 }
 

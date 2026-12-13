@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::{Removal, Removed, Warning, WarningKind};
 use scx_brep::{Draft, EdgeId, Entity, FaceId, RegionId, ShellId, VertexId};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 /// Removes from `draft` every solid lump proved thinner than `zone` (the resolution), naming
@@ -36,9 +37,11 @@ use scx_surface::Surface;
 /// shell beside it (it touches no other face): removing it leaves the rest of the draft as it
 /// was. Any other region is not read.
 ///
-/// Its work: one pass over the draft's shells and faces; per lump, a few dot products per
-/// boundary edge per planar face tried as the slab's plane, each try ending at the first face
-/// past the zone (a block's side faces end it at once).
+/// Its work: one pass over the draft's shells and faces; per lump, the vertex points of the
+/// first faces or so (a dot product each) per distinct planar normal tried as the slab's
+/// plane, each try ending once the points span the zone (a block's side faces end it at
+/// once); only a lump the points do not reject reads its faces' boundaries
+/// ([`proved_thickness`], PF3835).
 pub(crate) fn remove_thin(draft: &mut Draft, zone: f64, warnings: &mut Vec<Warning>) {
     // perf: one pass over shells and faces on every non-cellular build (PF3270); the heights
     // only for a region every face of which has void beside it.
@@ -134,12 +137,30 @@ pub(crate) fn remove_thin(draft: &mut Draft, zone: f64, warnings: &mut Vec<Warni
 /// with rounding, where it is under `zone`: each face's heights over that plane read on its
 /// boundary ([`crate::guard::piece_heights_over`]). `None` where no planar face's slab is
 /// proved under it.
+///
+/// Two exact shortcuts keep the many candidates cheap (PF3835). The lump's vertex points are
+/// read face by face, as far as a candidate needs, and kept; a candidate normal over which
+/// they span `zone` or more, past their rounding, cannot hold the lump (the full reading
+/// includes those points), so it is rejected without reading any face's boundary. Rounding
+/// only ever keeps a candidate for the full reading. A candidate normal equal or opposite to
+/// one already tried reads the same span (a plane's offset moves every height alike), so it is
+/// skipped: a plate of many coplanar faces tries one normal, not one per face. A lump with no
+/// vertex (faces of whole circles) goes straight to the full reading.
 fn proved_thickness(draft: &Draft, faces: &[FaceId], zone: f64) -> Option<f64> {
+    let mut vertices = Vertices::new(draft, faces);
+    let mut tried: Vec<Vec3> = Vec::new();
     faces.iter().find_map(|&f| {
         let Surface::Plane(p) = draft.face(f)?.surface() else {
             return None;
         };
         let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+        if tried.iter().any(|&t| same_line(t, n)) {
+            return None;
+        }
+        tried.push(n);
+        if vertices.span_reaches(o, n, zone) {
+            return None;
+        }
         let (mut lo, mut hi, mut rounding) = (f64::INFINITY, f64::NEG_INFINITY, 0.0_f64);
         for &g in faces {
             let h = crate::guard::piece_heights_over(o, n, draft.face(g)?)?;
@@ -152,6 +173,80 @@ fn proved_thickness(draft: &Draft, faces: &[FaceId], zone: f64) -> Option<f64> {
         }
         Some(hi - lo + rounding)
     })
+}
+
+/// The points of a lump's vertices, read from its faces' loops one face at a time as they
+/// are asked for, and kept.
+struct Vertices<'d, 'f> {
+    draft: &'d Draft,
+    faces: &'f [FaceId],
+    /// How many of `faces` are read.
+    read: usize,
+    points: Vec<Point3>,
+    /// The largest coordinate magnitude among `points`.
+    reach: f64,
+}
+
+impl<'d, 'f> Vertices<'d, 'f> {
+    const fn new(draft: &'d Draft, faces: &'f [FaceId]) -> Self {
+        Self {
+            draft,
+            faces,
+            read: 0,
+            points: Vec::new(),
+            reach: 0.0,
+        }
+    }
+
+    /// Reads the next face's vertices; `false` where every face is read.
+    fn more(&mut self) -> bool {
+        let Some(&f) = self.faces.get(self.read) else {
+            return false;
+        };
+        self.read += 1;
+        if let Some(face) = self.draft.face(f) {
+            // Each use's start: every vertex of a loop once.
+            for v in face
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .filter_map(scx_brep::Use::start)
+            {
+                let p = v.point();
+                self.reach = self.reach.max(p.x.abs().max(p.y.abs()).max(p.z.abs()));
+                self.points.push(p);
+            }
+        }
+        true
+    }
+
+    /// Whether the points read so far stand `zone` or more apart over the plane through `o`
+    /// square to the unit `n`, past rounding: the lump is then not within a `zone` slab of
+    /// it. Reads further faces' points only while the span is short.
+    fn span_reaches(&mut self, o: Point3, n: Vec3, zone: f64) -> bool {
+        let reach = self.reach.max(o.x.abs().max(o.y.abs()).max(o.z.abs()));
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut seen = 0;
+        loop {
+            for &p in self.points.iter().skip(seen) {
+                let h = (p - o).dot(n);
+                lo = lo.min(h);
+                hi = hi.max(h);
+            }
+            seen = self.points.len();
+            let rounding = crate::guard::coordinate_rounding(self.reach.max(reach));
+            if hi - lo - rounding >= zone {
+                return true;
+            }
+            if !self.more() {
+                return false;
+            }
+        }
+    }
+}
+
+/// Whether the unit normals `a` and `b` are equal or opposite, bit for bit.
+fn same_line(a: Vec3, b: Vec3) -> bool {
+    (a.x == b.x && a.y == b.y && a.z == b.z) || (a.x == -b.x && a.y == -b.y && a.z == -b.z)
 }
 
 /// Removes the lump's faces `own`, the edges only they use, the vertices only those edges
@@ -206,4 +301,18 @@ fn remove(draft: &mut Draft, own: &BTreeSet<FaceId>, shells: &[ShellId], r: Regi
         draft.remove_shell(s);
     }
     draft.remove_region(r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_normal_is_the_same_line_as_itself_and_its_opposite_only() {
+        let n = Vec3::new(0.0, 0.6, 0.8);
+        assert!(same_line(n, n));
+        assert!(same_line(n, Vec3::new(-0.0, -0.6, -0.8)));
+        assert!(!same_line(n, Vec3::new(0.0, 0.6, 0.8 + f64::EPSILON)));
+        assert!(!same_line(n, Vec3::new(0.0, 0.8, 0.6)));
+    }
 }

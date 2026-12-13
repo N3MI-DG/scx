@@ -108106,3 +108106,453 @@ decides it exactly as on main (not a retry). Checks on the final code: the three
 pass under Prove; under Sample the two progress tests fail on main's binary as well (count files are
 blessed under Prove), and the head's failing lines are a subset of main's; op-only costs unchanged
 (3850 0.41G, 4280 0.46G, Sample, release, `instructions:u`).
+## PF3838 as built (12-06)
+
+- **The four.** After PF3805, four results of scx-boolean's algebra laws were unclean under
+  Feature and Full, `VertexNotManifold` alone (no slit), the same on main: the torus (major 5,
+  minor 1.5 about `(5, 5, 5)`) absorbing its piece with `flush` (the box `[5, 15] x [5, 15] x
+  [0, 10]`, whose sides `x = 5` and `y = 5` run through the torus's axis) and with
+  `sphereOnFace` (radius 4 about `(10, 2, 6)`): `torus u (torus ^ X)` and `torus ^ (torus u X)`.
+  The other operand order already built clean.
+- **Where it is made.** `one_loop` (`crates/scx-boolean/src/build.rs`). The piece's face and
+  the rest of the torus lie on one surface, so the merge leaves the torus's one face with two
+  loops: the piece (`u` 0..1/4 turn) and the rest (`u` 1/4..1), each running across the `v`
+  seam, sharing the tube's circles at `u = 0` (the `u` seam) and `u = pi/2`. Each end vertex
+  (on the outer equator, the `v` seam) is so at two places of each loop, a `v` period apart.
+  `one_loop` joined at the first pair of positions it found for the lowest shared vertex: a
+  corner of one loop and the diagonal corner of the other. Moved by a whole period in both `u`
+  and `v`, the two pieces met at that one point and shared no edge at one place: the face ran
+  from one to the other through the vertex alone (`VertexNotManifold`, 2 pieces), and nothing
+  was left for PF3805's take-out.
+- **The fix.** `along_shared` (same file): where the two loops use one edge in opposite
+  senses, its images whole periods apart, the join starts and ends at that edge (the first
+  loop's last use, the other's first). Moved by those periods the two uses lie at one place,
+  side by side, and PF3805's take-out removes the edge: the loops are joined along it. Where no
+  shared edge is so, the join stays at the shared vertex as before. The choice of the join
+  positions is the only change; no tolerance, no retry.
+- **Truth.** All four are the torus's one face again, Feature and Full clean, volume
+  `2 pi^2 R r^2` = 222.066099024511 to 1e-9. The pin: all four clean, 222.06609902451052
+  (flush) and 222.06609902451055 (sphereOnFace).
+- **Census** (scx-boolean algebra laws, all 62 tests incl. the ignored `known_*`, every
+  Boolean result checked under Feature and Full, fix on/off by a local toggle): 3839 results
+  both ways; unclean 4 -> 0; clean -> unclean 0; refused 12 -> 12, the same; only the four
+  results changed. `known_loops` and `known_uvundecided` fail the same both ways (their
+  known causes). difftest (blessed, fix on): `booleans_corpus_progress`,
+  `pin_tests_booleans_progress` and `rig_corpus_progress` leave their count files unchanged.
+- **Tests** (`crates/scx-boolean/tests/loop_join_slit.rs`):
+  `a_torus_absorbing_a_piece_across_both_seams_keeps_no_pinched_vertex`: flush and
+  sphereOnFace, the outer union and intersection in both operand orders, Feature and Full
+  clean, one face, volume `2 pi^2 R r^2`. Fails on main (`VertexNotManifold`). None removed.
+- **Costs** (instructions:u, op alone = run minus the run skipping the outer op, release,
+  best of 3, one pinned core; scx from the release test program with the fix switched by a
+  local toggle, not committed; the pin from its release probe, one call per process):
+  - `torus u (torus ^ flush)`: main 42,042,946, branch 30,489,726 (-27%); pin 495,871,481
+    (scx 0.06x).
+  - `torus ^ (torus u flush)`: main 41,937,813, branch 30,370,180 (-28%); pin 503,248,384
+    (0.06x).
+  - `torus u (torus ^ sphereOnFace)`: main 2,228,172,402, branch 803,473,656 (-64%); pin
+    3,849,025,753 (0.21x).
+  - `torus ^ (torus u sphereOnFace)`: main 2,182,198,399, branch 757,182,353 (-65%); pin
+    3,707,154,011 (0.20x).
+  - `torus u (torus ^ boxA)` (PF3805's case, not reached): main 12,335,859,138, branch
+    12,335,863,454 (+0.00%).
+- retries: none (the join is placed once; no route is tried again). slow-downs: none
+  (all four cheaper; added work: one pass over the two loops' use pairs per join). sampled:
+  none. solidcore bugs: none. pin-shape: none.
+## PF3186 as built (12-06, r20-band-2): a swallowed ask goes to the edge the lead left along it
+
+**Case.** The 50 x 50 x 20 block, floor front edge (FF) at R, top front edge (TF) at 5, and
+with the left top edge (LT) at 5, in one call. Past 20 the FF round takes the front face
+whole and with it TF; main and the PF3185 tip then carried TF's round alone (`A ∩ B`, row
+`PF2798`), a jump of about 150 from 20 + 1e-6, where TF still lives on a strip of the front
+face and is rounded where it is (the one-after-the-other body).
+
+**Change** (12-12 ruling, selection intent). `insert::along_of`: where an asked edge has
+nothing left after the lead pass (`left_of` empty), the ask goes to the edges of the lead's
+body that lie between a face of the asked edge the lead kept (or a piece of it) and a face
+the lead made, are straight, stand at one offset from the asked edge's line along their
+length (the ends' offsets within the body's resolution) and together cover its extent. Only
+where none do is the edge carried (`carry_swallowed`, unchanged). Used in `overflow_first`
+and `saddle_first` (both swallow edges the same way). Decided from the lead's body before the
+second pass is asked; nothing is built and undone.
+
+**Values** (scx test profile; pin = its release probe; "one after the other" = the pin's
+`blend` twice, TF/LT picked on the FF body):
+
+| R | main (PF3185 tip) | branch | pin joint | pin one after the other |
+|---|---|---|---|---|
+| FF+TF 19.9 | BandsCross | BandsCross | NoRoom | 45319.016469 |
+| FF+TF 19.99 | BandsCross | BandsCross | | 45276.267325 |
+| FF+TF 20 - 1e-6 | 45271.507375 | same | NoRoom | 45271.507375 |
+| FF+TF 20 | 45271.506899 | same | NoRoom | 45271.506899 |
+| FF+TF 20 + 1e-6 | 45271.506423 | same | NoRoom | 45271.506423 |
+| FF+TF 20.0001 / 20.01 | | 45271.459284 / 45266.744378 | | |
+| FF+TF 20.1 | 45421.382515 (`A ∩ B`) | 45223.787847 | 45664.936014 (TF dropped) | 45223.787847 |
+| FF+TF 20.5 | | 45030.866603 | | 45030.866603 |
+| FF+TF 21 | 45038.943947 | 44785.290450 | | (pin pick misses TF's successor) |
+| FF+TF+LT 20 + 1e-6 | 45019.840403 | same | | 45019.840403 |
+| FF+TF+LT 20.1 | 45165.146022 | 44972.279908 | 45397.000039 | 44972.279908 |
+| FF+TF+LT 21 | 44782.742014 | 44535.286190 | | |
+| plate 10x10x3, TF3.5 + BF1 | 272.263591 (`A ∩ B`) | 267.868319 | 273.770982 (BF dropped) | 267.868319 |
+
+Every branch body is Full-clean. FF+TF from 20 + 1e-6 to 21 equals the closed form one after
+the other (`front_then_top_front`, now with the part of the floor round's corner square above
+the top taken out past 20, which it had counted as material). 19.9 and 19.99 still refuse
+`BandsCross` on both (the TF round crosses the FF round's band on the 0.1-high front strip;
+the pin refuses the joint ask too): suggested row, not this one.
+
+**The plate** (`consumed.rs` `a_concave_round_away_from_the_carried_one_keeps_it`) is the
+same configuration: TF3.5 on a 3-thick plate takes the bottom front edge whole, and the
+bottom keeps a line edge the TF round made `3.5 - sqrt(12)` behind it. Its r1 now goes to that
+edge: re-expected from the `A ∩ B` (272.263591) to the pin's one after the other
+(267.868319), with the boss's root and rim alike. Its helper `plate_front` (the `A ∩ B`
+closed form) is removed as unused. The concave-carry route (two Booleans) that test covered
+is now covered by `what_the_lead_leaves_is_rounded_after_it`, which runs the boss's root
+(concave r0.3) as well as its rim beside the cube corner's R21 and carried uprights.
+
+**Uprights unchanged** (PF2798 `A ∩ B`): the kept face of an upright is cut by the lead along
+an arc, so no edge runs along it: `a_round_wider_than_its_faces_goes_first_and_the_edges_it_takes_are_carried`,
+`what_the_lead_leaves_is_rounded_after_it` (rim and root), the cube-corner `carried` volumes,
+and difftest `t_fillets` truth `pt-a02defbcc61e60d8#0` (6202.668566481) pass unchanged.
+
+**Tests.** `short_edge_mitre.rs`
+`a_floor_round_past_the_height_rounds_the_top_front_edge_it_leaves` (FF+TF at 20 + 1e-6,
+20 + 1e-4, 20.01, 20.1, 20.5, 21 against the closed form, 20.1 against the pin; FF+TF+LT at
+20 + 1e-6, 20.1, 21 against scx one after the other, 20.1 against the pin). No pin test (the
+pin refuses or drops the joint ask).
+
+**Measured** (instructions:u, one core, best of 3, the blend alone: run minus the run that
+builds only the body and picks; scx test profile with debug assertions on, one tree, main =
+`insert.rs` at the PF3185 tip; pin = release probe):
+
+| case | main | branch | pin joint | pin one after the other |
+|---|---|---|---|---|
+| FF20.1 + TF5 | 68.0M (`A ∩ B` carry) | 52.2M | 103.3M | 162.7M |
+| FF20.1 + TF5 + LT5 | 2246.2M (carry, two Booleans) | 74.6M | 1188.0M | 839.2M |
+| plate TF3.5 + BF1 | 68.4M | 53.0M | 101.7M | 157.9M |
+| FF20+1e-6 + TF5 (unchanged route) | 76.8M | 76.8M | | |
+
+- retries: none (one reading of the lead's body chooses the edges; no Err-driven route).
+- slow-downs: none measured; `along_of` scans the lead body's edges once per swallowed edge
+  (where an upright stays carried, that scan is added to the carry's blend and Boolean).
+- sampled: none. pin-shape: none. solidcore bugs: none new (the pin's joint drop is docs/12
+  `overflowed-round-drops-an-asked-edge`).
+
+## PF3324 + PF3325 as built (12-06, r20-band-3): the edge the lead leaves along a pick, by its spine, and only where the ball fits
+
+On r20-band-2's PF3186 (rule B extended, 12-12 coordinator ruling, pending Brett), from
+pf3186-review-1's findings F1 and F2. One function, `along_of` (scx-blend `insert.rs`), with
+two helpers (`span_on`, `room_holds`, plus `ball_of`, `ends_and_middle`).
+
+**F2 / PF3325 (successor of any shape).** r20-band-2's test wanted the successor straight and
+at one offset from the pick's line, so a law floor round (20.1..20.2) or a curved plan fell
+back to A-and-B. Now the successor is a rail of one face the lead made (a rolled round on a
+spine of one curve): an edge between that face and a kept face of the pick, each read by its
+feet on the spine (the station plane through each end and the middle), that together cover
+the pick's span along the spine. An upright, which runs across the lead (its span along the
+spine is one station), keeps the carry, as before. Law FF 20.1..20.2 + TF5: 45199.841954
+(main and r20-band-2 45400.476576 = A-and-B), between the constant 20.1 and 20.2 bodies one
+after the other (45223.787847, 45175.861840), within 0.009 of the 2-D section at the mean
+20.15 (45199.850557; a law round is no prism, so only the bracket is a truth). Disc of radius
+50 x 20, floor rim R + top rim 5: 129594.871766 at 20.1 and 115961.499451 at 25, equal to the
+revolved 2-D sections (Pappus) to 1e-6.
+
+**F1 / PF3324 (room up front).** The round one after the other exists only while its ball,
+on the kept face and inside the lead's face, has not reached the lead's rail on its far
+support: radius `d / (1 - f.k)`, `d` the depth of that rail under the kept face (H/2 for the
+block). Read from the lead's body before the second pass (planes only; the depth's least at a
+straight rail's ends, or a constant depth along any other); past it, or for asks that are not
+a round of one radius (a law is placed from its own vertex, which the successor lacks:
+`LawNotOnEdge` if sent), the pick is carried as on main. FF20.1 + TF10.5 / TF12: built again,
+44651.716125 / 44359.074527 = A-and-B (r20-band-2 refused `Plan(Trace Station Undecided)`).
+FF20.1 + TF9.9 stays one after the other (39607.543399, the pin's one after the other too; the
+pin's one after the other at 10.5 fails, `Fillet Surface Computation Failure`, as no such body
+exists). FF20.1 + TF law 5..6: carried, 45371.332522 (= main; r20-band-2 refused `LawNotOnEdge`).
+
+**Probe (scx, Full check, volume 1e-11 rel) against the exact 2-D sections** (pf3186-review-1's
+`sec.py` model, tanh-sinh per smooth piece; every built row Full clean): FF20.1 / 25 / 30 / 36 /
+39 / 40 + TF5 = seq 45223.787847 / 42671.458676 / 39748.078302 / 35956.081100 / 33972.976526 /
+33301.147947; FF20.1 + TF8 / 9.9 = seq 43819.677484 / 39607.543399; FF20.1 + TF10.5 / 12 and
+FF25 + TF10.5 = A-and-B 44651.716125 / 44359.074527 / 42584.020734; FF25 + TF9.9 = seq
+35144.415642; ask order swapped: same; FF20.1 + TF5 + UP5 45208.491370 and FF40 + TF5 + UP5
+33301.147947 as r20-band-2. All match to 1e-6. Unchanged refusals (PF3326, not built here):
+FF15.5 / 17 / 19.9 + TF5 and FF12 + TF9 `BandsCross`, FF11 + TF11 `TooLarge`, FF21 + TF21
+`Unrolled`.
+
+**Costs** (op only, instructions:u, best of 3, one pinned core; scx: the test profile, debug
+assertions on; the pin: its release probe; the pin's joint drops TF, its "seq" is the two
+rounds one after the other in one process):
+
+| case | main | branch | pin joint | pin seq |
+|---|---|---|---|---|
+| FF20.1 + TF5 | 68.13M | 52.35M (0.77x) | 101.28M | 160.71M |
+| FF20.1 + TF9.9 | 68.00M | 54.30M | 103.34M | 205.65M |
+| FF20.1 + TF10.5 | 68.04M | 68.04M (carried, = main) | 103.41M | fails |
+| FF20.1 + TF5 + UP5 | 125.38M | 254.28M (2.03x; SD395) | 133.65M (drops TF, UP) | no pick for UP |
+
+retries: none (decided from the lead's body before the second pass; no refusal is caught).
+slow-downs: FF20.1 + TF5 + UP5 2.03x main (1.90x the pin's joint, which drops two picks): the
+TF round one after the other plus the UP carry, r20-band-2's, row SD395; `along_of` adds one
+scan of the lead's edges per made face per swallowed pick (not measurable on these cases).
+sampled: none. solidcore bugs: none (the pin's joint drops TF past 20, already PF3045's).
+pin-shape: none.
+Tests: short_edge_mitre a_top_front_round_past_the_room_the_floor_round_leaves_is_carried,
+a_floor_round_by_a_law_rounds_the_top_front_edge_it_leaves,
+a_disc_floor_rim_round_past_the_height_rounds_the_top_rim_it_leaves. No pin tests (no pin
+PR: the pin's joint drops the pick).
+
+## PF3186 review fixes as built (12-06, r20-band-4): the successor is the round that took the pick's face
+
+**F1 (band-review-1).** `along_of` took the first made face whose rails on a kept face of the
+pick covered its span, without asking that the face replaced the pick. On the 50 x 50 x 20
+block with the floor front (FF) and back top (BT) edges at 20.1 and the top front (TF) at 5,
+BT also takes its face whole and shares the top with TF; its tangent rail on the top runs
+along TF's span. With BT's face first in the pass's list the TF ask went to that rail and the
+call refused `Plan(Read { Smooth })` (orders BT,FF,TF / BT,TF,FF / TF,BT,FF / {BT,FF}+TF).
+Now a made face is the successor's source only where it rolled on a face of the pick the pass
+took away whole (FF on the front), and only its rails where it cuts a kept face of the pick
+(the kept face not one of its supports). Every order now builds the body one after the other,
+40888.723861 (review closed form: one after the other at 20.1 and 5, less BT's removal),
+Full-clean; main carried TF (`A ∩ B`, 41086.318529).
+
+**F2 (band-review-1, doc).** The room radius `d / (1 - f.k)` is the limit itself only where
+the kept face is parallel to the far support or rises away from the lead. Where it falls away
+(wedge top (0,20)->(50,15)) the limit is the tangency `(R - s) / 2` (9.0002 against 8.9726),
+so rounds between the two are carried as on main (A and B) where one after the other exists.
+Never past the limit (the read ball lies on the offset and the `R - r` circle, so its radius is
+at most their tangency). The doc on `along_of` now says so instead of reading as exact.
+
+retries: none. slow-downs: one face-survival scan per made face asked (faces of the pass's body
+times its created list), only where a pick was swallowed. sampled: none. solidcore bugs: none.
+pin-shape: none.
+Tests: short_edge_mitre a_round_sharing_only_a_kept_face_is_not_the_successor (five orders).
+No pin tests (no pin PR).
+## PF3835 as built (12-06, area-lens-gate-1): the lump check's gates
+
+`lump::remove_thin` (PF3270) cost about 3k instructions per result face on every non-cellular
+Boolean, and tried every planar face's plane as the slab's plane, each try reading faces'
+boundary heights, so a lump of many coplanar faces read O(F^2) faces. `proved_thickness` now:
+
+- **(a) Vertex-span gate per candidate normal.** The lump's vertex points (each loop use's
+  start, so every vertex of a loop once) are read face by face as far as a candidate needs, and
+  kept. A candidate normal over which they span at least the zone, past the rounding of the
+  heights read at those coordinates and the plane's origin (`guard::coordinate_rounding`, the
+  rounding `Heights` already used), is rejected without reading a face's boundary: the full
+  reading's heights include those points' heights. Rounding only keeps a candidate for the
+  full reading. One difference of reading remains, in the keeping direction: the full
+  reading reads a planar face's boundary at its feet on its own plane (an edge standing off it
+  within its tolerance is read on the plane, cap-review-4); the gate reads the vertex points
+  themselves. A lump whose vertices span the zone or more but whose feet-read heights do not
+  is kept now, where it was removed; none such was met: no count moved (census, below).
+- **(b) Equal or opposite candidate normals are tried once.** A plane's offset moves every
+  height alike, so the span over a parallel plane is the same; the skip is on bit-equal
+  components only (or all negated), never on a tolerance, so a normal 1 ulp off is tried.
+  A plate of many coplanar faces tries one normal.
+- **(c) No-vertex lumps** (faces of whole circles) find no point to gate on and go straight to
+  the existing proof, unchanged.
+
+- **Not done (optional nits of the row).** Folding lump edges' recorded accuracy into the
+  rounding, the `ruled_to_rim` cone ruling from `q - pole` (a cone sample standing off its
+  surface; written, then left out: no test case reaches it), and the rim-vertex foot case:
+  each needs its own case first.
+- **Tests.** `lumps::a_comb_of_coplanar_tops_is_kept_beside_a_far_cube` (nine coplanar tops:
+  both lumps kept at their closed volumes) and `lump::tests::a_normal_is_the_same_line_as_itself_and_its_opposite_only`
+  (the dedupe test is exact). The thin-lump tests of PF3269/PF3270 (`thin_intersect`,
+  `near_touch_tilt`) cover removal and are unchanged. No test removed.
+- **Cost (instructions:u, test program, debug assertions off, one pinned core).** Per op, the
+  run of 40 operations less the run of one, over 39, best of 7 on both sides, main
+  (73dfad68b3) against the branch. The pin's numbers are from the PF3269/PF3270 table above
+  (a release probe, one call per process, same shapes).
+
+| case | main | branch | pin |
+|---|---|---|---|
+| block 1e-3 into a 10 mm cube, union | 2.103M | 2.076M (-27k, -1.3%) | 28.7M |
+| cylinder round 1e-3 into a cube, subtract | 3.117M | 3.110M (-7k, -0.2%) | 138.2M |
+| pin 1e-2 into the block, union | 1.042M | 1.032M (-11k, -1.0%) | 173.2M |
+| pin 1e-2 into the block, subtract | 262.8k | 256.0k (-6.8k, -2.6%) | 171.1M |
+| comb of 64 coplanar-topped teeth, union with a far cube | 31.11M | 26.22M (-4.9M, -15.7%) | not run |
+
+  Run-to-run the same binary moves by up to 1% (hash seeds), hence best of 7; the per-op
+  figures are of the steady state, so they are not the first-call figures of the PF3270 table.
+  The comb is the quadratic worst case (64 tops first in the face order); the pin has no such
+  check and was not run on it.
+- **Census.** `t_booleans::booleans_corpus_progress`, `t_booleans::pin_tests_booleans_progress` and
+  `t_rig::rig_corpus_progress` (whole, slow cases skipped) pass against the unchanged count
+  files, with no better-count note printed. The scx-boolean tests are left to CI.
+- sampled: none. retries: none. slow-downs: none added; the lump pass now costs less on every
+  measured case (`// perf:` in `lump.rs` stays: the pass itself is still on every non-cellular
+  build). pin-shape: none. solidcore bugs: none.
+## PF3371 as built (12-06, stretch-band-1): a bend between stretches turns in place only where the move is under the zone
+
+**Case.** A profile reaching `e` past (or short of) the axis of an arc piece with walls at both ends (a stretch either
+side, or a closed path's neighbouring runs: `Cap::None` before) kept the pin's corner band, `near =
+zone_for_size(radius) √2` (1.41 zones at radius 2, 14.1 at radius 1000). Every outer vertex within it turned in place
+to the walls' meeting and was recorded `Removed` + `FeatureRemoved` (bend-band-2), however far it moved: against
+12-10 ruling (e) from the zone on.
+
+**What turning in place removes.** The vertex moves from each of its places to the walls' meeting, `e tan(theta/2)`
+along the walls (`theta` the run's turn). Short of the axis it fills the crease between the inner wall's arc of radius
+`e` and the meeting, `e (sec(theta/2) - 1)` thick at most (<= the move); a profile segment oblique to the move moves by
+a sliver no thicker than the move; past the axis the stretches' strips already hold the corner (their overlap is the
+kite `e^2 tan(theta/2)` between the axis and the meeting), so nothing is lost there. So everything collapsed is thinner
+than the move.
+
+**Fix** (scx-make `sweep/walls.rs`, on bend-vertex-1's `capped`): `Cap::Walls { turn }` for a run with walls at both
+ends (every arc run of a closed path, the run through its start joined), `Cap::None` now only for lines. `band` for it
+is `max(zone, min(pin, zone / tan(min(theta, pi)/2)))`: the pin's band only while the move stays under the zone. A
+quarter turn gets the zone; 0.05 rad at radius 1000 keeps the pin's (move 2.5% of `e`). From the band on, the bend
+sweeps by sides past the axis (`bent`, unchanged) and on its true arc short of it. The band stays closed (`gap <=
+near`) as on main. No new constant (`zone`, the pin's band, the turn).
+
+**Probe** (6 x 6 square, stretch 10, bend, stretch 10; truth `3 theta (r1^2 - r0^2) + 720 - 6 max(e,0)^2 tan(theta/2)`):
+
+| radius, turn, e | main | branch | pin (`sweep`, release) |
+|---|---|---|---|
+| 2, quarter, 1.2e-5 .. 1.4e-5 | turned, 2 records | by sides, exact, no record | refused (not a closed solid) |
+| 2, quarter, -1.2e-5, -1.4e-5 | turned, crease filled, 2 records | true arc, exact | built, +2.5e-10 / +3.4e-10 over truth (crease filled) |
+| 1000, quarter, 1.2e-5 .. 1.3e-4 | turned, 2 records | by sides, exact | refused 1.2e-5 .. 2e-5; built exact 5e-5, 1.3e-4 |
+| 1000, quarter, -1.2e-5 .. -1.3e-4 | turned, 2 records | true arc, exact | built (crease filled at 1.2e-5, 1.4e-5) |
+| `|e|` < zone, any | turned, recorded | same | built |
+| 1000, 0.05 rad, `|e|` to 1.3e-4 | turned, recorded | same (pin's band kept) | refused at 5e-5 |
+
+**Census.** scx-make + scx-paths nextest 1961 passed (on main c671b9c4dc with PF3822). `t_rig` `sweeps/` (98 cases, 228 rows) re-blessed with no
+change to `rig_count.txt`: built->refused 0, clean->unclean 0.
+
+**Tests** (scx-make `tests/sweep.rs`): `a_square_about_a_bend_between_stretches_turns_in_place_only_under_the_zone`
+(radius 2 and 1000, 19 offsets: from the zone on no record, no warning, Full + testkit clean, volume = truth within
+measurement; under it recorded, warned, within the bound; fails on main at radius 2, e 1.4e-5) and
+`a_bend_between_stretches_turning_little_keeps_the_pins_band`. `a_bar_within_tolerance_of_the_corner_centres_keeps_its_offset`
+(#23517, delta 1.2e-5 now on the true arc) passes unchanged. No pin test (the pin's sweep tests have no bend between
+stretches in its band). No test removed.
+
+**Cost** (instructions:u, op only: op run less load-only run, best of 3, core 2 of one host, cpu_core + cpu_atom
+summed; scx test profile with debug assertions off; pin release `sweep` probe less a load-only run; base 10cc2cb7a6):
+
+| radius, turn, e | main | branch | pin |
+|---|---|---|---|
+| 2, quarter, 1.2e-5 | 1.60 M (collapsed) | 70.61 M by sides, exact | 535.1 M refused |
+| 2, quarter, -1.2e-5 | 1.60 M (collapsed) | 2.32 M true arc, exact | 1,087.0 M built |
+| 2, quarter, 5e-6 | 1.60 M | 1.60 M (+0.1%) | 419.9 M built |
+| 1000, quarter, 5e-5 | 1.59 M (collapsed) | 67.28 M by sides, exact | 2,931.4 M built |
+| 1000, quarter, -5e-5 | 1.59 M (collapsed) | 2.32 M true arc, exact | 210.0 M built |
+| 1000, quarter, 1.2e-5 | 1.59 M (collapsed) | 69.34 M by sides, exact | 539.3 M refused |
+| 1000, 0.05 rad, 5e-5 | 1.52 M | 1.52 M (+0.1%) | 111.0 M refused |
+| 2, quarter, 1e-3 (by sides on main too) | 70.92 M | 70.92 M | 1,176.0 M built |
+
+- retries: none. slow-downs: past the axis between the zone and the pin's band the bend now sweeps by sides,
+  1.6 M -> 67-71 M (42-44x main's collapse; 0.02-0.13x the pin's op); short of it 1.6 M -> 2.3 M (+45%, the true
+  arc's walls). Main's figure there was the wrong body. sampled: none. solidcore bugs: none new (the pin fills the
+  crease short of the axis within its band, the sub-resolution ruling's answer when thinner than the zone; past it
+  refuses). pin-shape: none.
+- **Open:** under the zone at turns past a quarter the move `e tan(theta/2)` passes `e` (up to about 3.9 `e`
+  where `turns`' TightArc spread test stops it), so a vertex under the zone may move more than the zone; not turning
+  it leaves an inner arc whose edge is under the resolution (ShortPiece). Same floor as `Cap::Lone`/`Cap::End`.
+
+### PF3371 after review + fix round (12-06, stretch-band-fix-1)
+
+**Review** (stretch-band-review-1): the short-of-axis half held. Past the axis it regressed: closed paths with `e` in
+(zone, pin band] past their bends' axes (rounded rectangle even and offset, started mid-bend, a whole-turn torus;
+radius 2 and 1000; `e` 1.2e-5, 5e-5, 1e-4) went from built clean (recorded) to `TightArc`, because the narrowed band
+also narrowed `past_band` and closed paths have no by-sides route; open paths just past the zone went into `bent`'s
+weak band near the zone (`CornerJoin` refusals, testkit `UvGap`/`VertexOffEdge`) where main built clean.
+
+**F1: the band by side.** `band` now returns `Band { short, past }` (`walls.rs`); `AxisReach.near` and `bent::Bend.near`
+carry it. Past the axis a `Cap::Walls` run keeps the pin's band: its stretches' walls meet at the section's true
+corner, so turning the vertex in place there builds the truth (main's bodies are volume-exact, about 1e-12; the
+records' bounds cover the stretches' kite). Short of it the band stays `max(zone, min(pin, zone / tan(min(theta,
+pi)/2)))`. A run round the whole of a closed path (`Cap::Walls { whole }`, the run covering every piece; `turns`'
+`whole`) keeps the pin's band both sides. Readers: `past_band` takes `past`; the in-band test and `touch`'s inside
+take `short`; `touch`'s tangent test the wider side; `split_touches` the side its circle reaches to; `bent`
+`reached`/`on_axis` and `cuts_a_curve` the matching sides.
+
+**F3: the run through a closed path's start.** `capped` joined the first and last runs by exact centre and axis
+equality; a rounded square started mid-bend has its two half-bends' centres about 6e-15 apart, so each half kept an
+eighth turn's band (2.4 zones). The join now compares the two arcs within the zone (centres within it, axes parallel
+to within it at the radius). The flagged run `turns` walks cannot be read instead: `touch` needs the band before the
+flags exist. Joined, each half reads the quarter turn, and a half's own inner edge (chord `2 e sin(pi/8)`) is under
+the zone for `|e|` under 1.31e-5: on its true arc that half would refuse (`ShortPiece`), which main built by turning
+in place. So `band` also floors the short side at the piece's own edge, `min(pin, zone / (2 sin(min(angle,
+pi)/2)))` (`rail_width`'s chord, so no new constant): a piece too short to sweep its inner edge turns in place as
+the pin does. For whole bends it never binds (a quarter: 0.71 zone; small turns: past the pin's band).
+
+**Probe grid** (the reviewer's rv_* grid, 427 cases: open stretch-bend-stretch radius 2/1000 at 7 turns x 10
+offsets, closed rect/mid/corners/U/bend+corner, whole torus, the "more" grid; base main with PF3822, head this round; not committed): 376 same, 50 better, 0 worse. Better: short of the axis past the zone, every
+quarter (and 0.5-2.7 rad) bend on open, U, bend+corner, closed rect and closed corners paths now sweeps its true arc,
+exact and unrecorded (main collapsed it, recorded); closed mid-start at 5e-5 and 1e-4 likewise; open 2.7 and 3.1 rad
+at radius 1000 (and 3.1 at radius 2) short of the axis build exact where main refused `TightArc`. Past the axis every
+case is as main. The whole torus is as main both sides.
+
+**Census.** t_rig `sweeps/` (98 cases, 228 rows): every row the same as main (10 built rig, 87 built truth, 1
+check-fails on both): built->refused 0, clean->unclean 0. scx-make + scx-paths: 1965 passed. PF3822's turn-in-place
+cases (3pi/4 and 2 rad at +-9e-6, 2.8 rad at +-9e-6 and +-7e-6) are unchanged: `Cap::End`'s floor and `turns`'
+spread test are untouched and those tests pass as written.
+
+**Tests** (scx-make `tests/sweep.rs`): changed `a_square_about_a_bend_between_stretches_turns_in_place_only_under_the_zone`
+(past the axis within the pin's band: recorded, as main; beyond it by sides; short side unchanged). New:
+`a_closed_path_past_its_bends_axes_keeps_the_pins_band` (rect and mid-start, even and offset, radius 2 at 1.2e-5,
+radius 1000 at 1.2e-5/5e-5/1e-4: recorded within the bound of `h (24 l + pi (6 - e)^2 - 4 e^2)`),
+`a_closed_path_starting_mid_bend_reads_the_bend_whole` (short of the axis by 1.4e-5: rect and mid-start both on the true
+arc, exact, no record (mid-start turned in place before F3); by 1.2e-5: mid-start turns in place as main (the floor),
+rect on its true arc), `a_whole_turn_keeps_the_pins_band_both_sides` (torus, even and offset, radius 2 at +-1.2e-5,
+radius 1000 at +-1.2e-5/5e-5/1e-4), `a_bend_between_stretches_keeps_the_pins_band_past_the_axis` (the reviewer's open
+past-axis cases, 0.3-2.7 rad: recorded within the bound, as main). The mid-start test asked at 1.2e-5 "on its true
+arc" cannot be: that half's edge is under the resolution (ShortPiece), so it is pinned at 1.4e-5 and 1.2e-5 tests
+the floor. No test removed.
+
+**Cost** (instructions:u, op only, best of 3, one core, debug assertions off; pin = SolidCraft's solidcore kernel):
+
+| case | main | this | pin |
+|---|---|---|---|
+| closed rect, radius 1000, short 5e-5 | 4.46 M (collapsed, recorded) | 7.33 M (true arcs) | 17.7 G |
+| closed rect, radius 2, short 1.2e-5 | 4.53 M (collapsed) | 7.42 M (true arcs) | 8.22 G |
+| closed mid-start, radius 1000, short 1.4e-5 | 5.00 M (collapsed) | 8.25 M (true arcs) | 13.3 G |
+| closed mid-start, radius 2, short 1.2e-5 | 5.21 M (collapsed) | 7.13 M (mid bend turns in place, others true) | refuses (not a closed solid) |
+| closed rect, radius 1000, past 5e-5 | 4.47 M | 4.48 M (in place, as main) | 8.79 G |
+| open quarter, radius 1000, past 5e-5 | 1.57 M | 1.57 M (first round: 67 M by sides) | 2.93 G |
+| open quarter, radius 2, short 1.2e-5 | 1.57 M (collapsed) | 2.30 M (true arc) | 1.09 G |
+
+- retries: none. slow-downs: none against main past the axis (main's route again; the first round's by-sides
+  67-71 M is gone); short of the axis on closed paths the true arc (as the first round's open paths, +37-65% over
+  main's collapse: a true arc's faces against a collapsed corner; still about 1/1000 of the pin). The band is a few more flops per arc piece. sampled: none. solidcore bugs: none new.
+  pin-shape: none.
+- **Open:** the whole torus short of the axis keeps the pin's band: within it the vertex closes the tube's hole of
+  radius `|e|` and nothing is recorded (as on main; 1.2e-5 at radius 2 is above the zone): PF3851's floor. Widening
+  by-sides past the axis is PF3850.
+## PF3829 as built (12-13, rod-perf-1): the tangent trace keeps its lines' boxes across the pairs
+
+Slanted-rod screw sweeps 0 and 4 (`sweep_screw::slanted_rods_screwed_have_the_pins_volumes`, the
+probe set of PF3246) cost about 1.5x the pin. Profile (LBR call stacks, cases 4, 3, 5, 0): 46% of
+case 4 and 36% of case 0 was `Curve::enclose_over` under `rim_curves::runs_near`, called from
+`tangent::trace`'s search of the rest (`runs_through` per survey pair per traced line). Each call
+made a fresh `CurveBoxes`, so every pair halved the same ranges of the same lines again. Case 3
+(no tangent trace) spent nothing there; cases 0, 4 and 5 grew with the number of pairs.
+
+Fix (`scx_ssi::general::tangent::trace`): each traced line's `CurveBoxes` is kept across the
+pairs, as `rim_curves`' own search of the rest keeps them (PF3239), and asked through `runs_near`.
+A box is a function of the line and the range's bits alone, so each decision, the stretch found
+and the budget charged are the ones made afresh: no result moves. Not a pin route question: the
+pin's search of the rest is its own; this only stops scx repeating work.
+
+Cost (scx-make test program, debug-assertions off, instructions:u, cpu_core + cpu_atom, one core,
+best of 3, op = run with the sweep minus load-only; pin: release probe, one call per process,
+same subtraction):
+
+| case (d, phi, turn, rise) | main | branch | pin |
+|---|---|---|---|
+| 0 (3, 15, 180, 4) | 42.62G | 24.67G | 28.76G |
+| 1 (3, 5, 90, 1) | 22.38G | 13.41G | 24.46G |
+| 2 (2, 15, 120, 2) | 24.04G | 17.22G | 25.76G |
+| 3 (3, 15, 90, -2) | 10.87G | 10.87G | 12.31G |
+| 4 (3, -15, 90, 2) | 41.80G | 20.53G | 27.92G |
+| 5 (3, 15, 90, 2) | 21.66G | 14.38G | 25.79G |
+
+Volumes identical to 12 digits on all six. Tests: `general::tests::rim_curves::kept_boxes_of_a_traced_line_answer_as_fresh_ones`
+(kept boxes of a cubic NURBS line, the traced lines' kind, answer every region, repeated and in any
+order, with the stretch and charge of fresh boxes; the PF3239 test covers a straight line).
+Census (prove, blessed): fillets corpus, bt, pin tests and blend replay unchanged by this slice;
+the bless rewrites two stale pin-test lines, `pt-c74a6bf134757d2c#0` and `pt-df526fda97704212#0`
+(`failed` in the file, `built MISSED owed=MitreNet` now), which main builds the same way (both
+cases run alone at main: one body each, warned), so they are not this slice's and are left as
+they are.
+Retries: none. Slow-downs: none (a kept map per traced line for the trace's lifetime). Sampled:
+none. Pin-shape: none. Solidcore bugs: none.

@@ -1092,3 +1092,54 @@ fn kept_curve_boxes_answer_as_fresh_ones() {
         assert_eq!(again.is_some(), x < 1.0, "{x}");
     }
 }
+
+/// Row PF3829: the tangent trace keeps each traced line's boxes across the survey's pairs, and
+/// its lines are NURBS curves: kept boxes of a cubic answer every region, in any order and
+/// again, with the stretch and the charge of boxes made afresh.
+#[test]
+fn kept_boxes_of_a_traced_line_answer_as_fresh_ones() {
+    use super::super::rim_curves::{CurveBoxes, runs_near};
+    let knots = KnotVector::new(3, [vec![0.0; 4], vec![1.0; 4]].concat()).unwrap();
+    let pts = vec![
+        [0.0, 0.0, 0.0],
+        [1.0, 2.0, 0.5],
+        [2.0, -1.0, 1.0],
+        [3.0, 1.0, 0.0],
+    ];
+    let line = scx_curve::Curve::Nurbs(Arc::new(
+        scx_nurbs::NurbsCurve::new(knots, pts, None).unwrap(),
+    ));
+    let over = Extent1d::new(0.0, 1.0).unwrap();
+    let region = |x: f64, y: f64| {
+        scx_num::extent3d::Extent3d::from_bounds(x, y, 0.0, x + 0.1, y + 0.1, 1.0).unwrap()
+    };
+    let mut kept = CurveBoxes::new(&line);
+    let mut met = 0;
+    for (x, y) in [
+        (0.0, 0.0),
+        (1.5, 0.5),
+        (1.5, 0.5),
+        (2.9, 0.9),
+        (0.5, -2.0),
+        (5.0, 5.0),
+        (0.0, 0.0),
+    ] {
+        let at = region(x, y);
+        let (mut b1, mut b2) = (Budget::unlimited(), Budget::unlimited());
+        let again = runs_near(&mut kept, over, &at, 1e-9, &mut b1, &Stop::new()).unwrap();
+        let fresh = runs_near(
+            &mut CurveBoxes::new(&line),
+            over,
+            &at,
+            1e-9,
+            &mut b2,
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(again, fresh, "{x} {y}");
+        assert_eq!(b1.used(), b2.used(), "{x} {y}");
+        met += usize::from(again.is_some());
+    }
+    // the curve's ends and a point near its middle are met, the far box is not
+    assert!((3..7).contains(&met), "{met}");
+}
