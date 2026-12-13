@@ -16,8 +16,10 @@
 //! moves no plane, so a later event's height from the unmoved plane is the pin's height on
 //! the moved body plus the distance already moved.
 //!
-//! The events are read wherever every asked face is a plane moved by one distance, on a body
-//! of planes too (the pin's #24440): the winding route ([`crate::planar`]) resolves the move
+//! The events are read wherever the asked faces that are levels (planes, and cylinders read
+//! by their radius) move by one distance (the pin's #24440); an asked face that is no level (a
+//! ball) moves on after, on the body the events leave, where no face the events delete is it
+//! or beside it (row PF3839): the winding route ([`crate::planar`]) resolves the move
 //! made in one step, where a chamfer beside a pocket's floor raised past it is extended
 //! with the floor instead of consumed, and a block's top lowered past its chamfers leaves
 //! them standing; so the closing faces are taken out first, and the winding route sees only
@@ -91,17 +93,20 @@ pub(crate) fn squeezed(
     asks: &[(FaceId, Length)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Squeezed>, OffsetError> {
-    let Some(&(_, d)) = asks.first() else {
+    // The asked faces that are levels are read; the others (a ball, a revolution) move on
+    // after, on the body the levels' events leave (row PF3839).
+    let (levels, others): (Vec<_>, Vec<_>) = asks
+        .iter()
+        .partition(|&&(f, _)| outward_level(body, f).is_some());
+    let Some(&(_, d)) = levels.first() else {
         return Ok(None);
     };
     let distance = d.mm();
-    if asks
-        .iter()
-        .any(|&(f, x)| x.mm() != distance || outward_level(body, f).is_none())
-    {
+    if levels.iter().any(|&(_, x)| x.mm() != distance) {
         return Ok(None);
     }
-    let moved: Vec<FaceId> = asks.iter().map(|&(f, _)| f).collect();
+    let moved: Vec<FaceId> = levels.iter().map(|&(f, _)| f).collect();
+    let others: Vec<FaceId> = others.iter().map(|&(f, _)| f).collect();
     let tol = body.resolution().zone().mm();
     let mut done: Option<Done<Offset>> = None;
     // Every pass deletes a face that is not moved, so there are fewer than the body's faces.
@@ -112,11 +117,17 @@ pub(crate) fn squeezed(
         if closing.is_empty() {
             break;
         }
+        if beside_others(cur, &closing, &others) {
+            return Ok(None);
+        }
         let cut = deleted(cur, &closing, &moved, cx)?;
         done = Some(then(done, cut));
     }
     let cur = done.as_ref().map_or(body, |x| &x.body);
     if let Some(Landing { all, gone, steps }) = landing(cur, &moved, distance, tol) {
+        if beside_others(cur, &gone, &others) {
+            return Ok(None);
+        }
         let cut = deleted(cur, &gone, &moved, cx)?;
         // A record must bound what it removes: where the area replaced has no bound, the
         // landing is not taken and the move goes on as if it did not land.
@@ -124,13 +135,30 @@ pub(crate) fn squeezed(
             return Ok(done.map(Squeezed::Closed));
         };
         let cut = then(done, stepped(cut, &records, cx)?);
-        return Ok(Some(if all {
+        return Ok(Some(if all && others.is_empty() {
             Squeezed::Landed(cut)
         } else {
             Squeezed::Closed(cut)
         }));
     }
     Ok(done.map(Squeezed::Closed))
+}
+
+/// Whether a face of `faces`, which the levels' events delete, shares an edge with an asked
+/// face that is no level (`others`). The events read the faces beside the moved levels as
+/// staying, and the deletion extends a deleted face's neighbours over its place: an asked
+/// face that is no level must be neither, so its move after is the one asked of it on the
+/// body the events leave. Where one is, the events are not read and the asks are joined
+/// as one move (the join's own route).
+fn beside_others(body: &Brep, faces: &[FaceId], others: &[FaceId]) -> bool {
+    !others.is_empty()
+        && faces.iter().any(|&f| {
+            others.contains(&f)
+                || body.face(f).is_some_and(|face| {
+                    face.uses()
+                        .any(|u| u.edge().fins().any(|x| others.contains(&x.face)))
+                })
+        })
 }
 
 /// Whether `c` is a face that the move of `asks` closes on the way, as [`squeezed`] reads
