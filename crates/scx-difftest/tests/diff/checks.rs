@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Mutex;
 
-use scx_brep::op::{self, Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::op::{self, Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Changes, Document};
 use scx_num::budget::Stop;
 use scx_rig::check::Verdict;
@@ -44,6 +44,9 @@ struct Known {
     kinds: &'static str,
     /// The row filed for it.
     row: &'static str,
+    /// The proofs it fails under ([`super::proofs::proofs`]), `None` for every mode: a listed
+    /// case is read only where the drivers run under them.
+    under: Option<Proofs>,
 }
 
 /// The bodies known to fail the check.
@@ -55,6 +58,7 @@ const KNOWN: &[Known] = &[
         case: "booleans_pin_tests:pin_tests/pt-83948e54b6854dd8#0",
         kinds: "ShellsTouch,VerticesWithinCoincidence",
         row: "PF2249",
+        under: None,
     },
     // Input defect (ruled 12-09): #15700's folded cavity; both operands already fail
     // FacesCross (and the cavity RadialOrder) at the fold the result's findings sit on. The
@@ -63,6 +67,15 @@ const KNOWN: &[Known] = &[
         case: "booleans_pin_tests:pin_tests/pt-f2061158ed5e4ea8#0",
         kinds: "FacesCross,LoopsCross,RadialOrder",
         row: "PF2248",
+        under: None,
+    },
+    // Under Sample only: the round's decided rib edge 24 ends sharp (its recorded accuracy
+    // 4.1e-7 against a true 1.24e-7, an end-shape problem); clean under Prove and Defer.
+    Known {
+        case: "fillets:1207-fillet-bar-top-edge-after-boss-arc-round#3",
+        kinds: "CurveShape:Radius,TrimShape:Sharp",
+        row: "PF3841",
+        under: Some(Proofs::Sample),
     },
 ];
 
@@ -314,12 +327,17 @@ pub fn settle(suite: &'static str) -> Vec<String> {
         seen.by_pcurve,
         seen.by_trim
     );
-    judged(suite, seen, KNOWN)
+    judged(suite, seen, KNOWN, super::proofs::proofs())
 }
 
-/// What `seen` fails against `known`: each failure not listed, and each listed case that ran
-/// (checked: not slow-listed, or `SCX_CHECKS_SLOW` set) and no longer fails so.
-fn judged(suite: &str, seen: &Seen, known: &[Known]) -> Vec<String> {
+/// What `seen` fails against `known` under `mode`: each failure not listed, and each listed
+/// case that ran (checked: not slow-listed, or `SCX_CHECKS_SLOW` set) and no longer fails so.
+/// A case listed under other proofs is not read.
+fn judged(suite: &str, seen: &Seen, known: &[Known], mode: Proofs) -> Vec<String> {
+    let known: Vec<&Known> = known
+        .iter()
+        .filter(|k| k.under.is_none_or(|p| p == mode))
+        .collect();
     let listed = |case: &str, kinds: &str| {
         known
             .iter()
@@ -332,7 +350,7 @@ fn judged(suite: &str, seen: &Seen, known: &[Known]) -> Vec<String> {
         .map(|(case, kinds)| {
             format!("{case}: a result fails SolidCraft's check ({kinds}): file a row and list it in checks::KNOWN")
         });
-    let gone = known.iter().filter_map(|k| {
+    let gone = known.iter().filter_map(|&k| {
         let (kinds, row) = (k.kinds, k.row);
         let (_, case) = k.case.split_once(':').filter(|(s, _)| *s == suite)?;
         let checked = !slow_listed(suite, case) || std::env::var_os(SLOW).is_some();
@@ -386,23 +404,48 @@ fn a_new_failure_or_a_mended_known_one_fails_the_suite() {
         case: "selftest:b",
         kinds: "CurveShape:Kink",
         row: "PF0",
+        under: None,
     }];
     let mut seen = Seen::default();
     seen.entered.insert("a".into());
     seen.entered.insert("b".into());
     seen.fails.insert(("a".into(), "CurveShape:Kink".into()), 1);
-    let found = judged("selftest", &seen, &known);
+    let found = judged("selftest", &seen, &known, Proofs::Prove);
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found[0].starts_with("a: a result fails"), "{found:?}");
     assert!(found[1].starts_with("b: no longer fails"), "{found:?}");
     seen.fails.insert(("b".into(), "CurveShape:Kink".into()), 1);
     seen.fails
         .remove(&("a".to_owned(), "CurveShape:Kink".to_owned()));
-    assert!(judged("selftest", &seen, &known).is_empty());
+    assert!(judged("selftest", &seen, &known, Proofs::Prove).is_empty());
     // the same case failing by other kinds is a new failure, and the listed one is gone
     seen.fails.clear();
     seen.fails.insert(("b".into(), "LoopsCross".into()), 1);
-    assert_eq!(judged("selftest", &seen, &known).len(), 2);
+    assert_eq!(judged("selftest", &seen, &known, Proofs::Prove).len(), 2);
+}
+
+/// A case listed under one proofs mode is read under that mode only: its failure passes there,
+/// fails as new under another mode, and a clean run under another mode is not a mend.
+#[test]
+fn a_case_listed_under_one_mode_is_read_under_it_only() {
+    let known = [Known {
+        case: "selftest:b",
+        kinds: "TrimShape:Sharp",
+        row: "PF0",
+        under: Some(Proofs::Sample),
+    }];
+    let mut seen = Seen::default();
+    seen.entered.insert("b".into());
+    seen.fails.insert(("b".into(), "TrimShape:Sharp".into()), 1);
+    assert!(judged("selftest", &seen, &known, Proofs::Sample).is_empty());
+    let found = judged("selftest", &seen, &known, Proofs::Prove);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].starts_with("b: a result fails"), "{found:?}");
+    seen.fails.clear();
+    assert!(judged("selftest", &seen, &known, Proofs::Prove).is_empty());
+    assert!(judged("selftest", &seen, &known, Proofs::Defer).is_empty());
+    let found = judged("selftest", &seen, &known, Proofs::Sample);
+    assert!(found[0].starts_with("b: no longer fails"), "{found:?}");
 }
 
 /// The main gate's marks: none on a Prove body; a Deferred or Decided record, or a Sampled one
