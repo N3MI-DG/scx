@@ -114,6 +114,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`flush-contact-without-overlap`](#flush-contact-without-overlap): two faces in one plane count as in contact even where they do not overlap.
 - [`ray-along-box-never-leaves`](#ray-along-box-never-leaves): a line running along a box but outside it is said never to leave it.
 - [`crossing-of-a-large-box-lost`](#crossing-of-a-large-box-lost): a line through a single point of a large box is said to miss it.
+- [`plane-saddle-node-extra-curves`](#plane-saddle-node-extra-curves): a plane through a NURBS saddle's node answers six curves, one of them 0.37 off both surfaces, with or without a knot line through the node.
 
 **Hidden lines**
 
@@ -1278,6 +1279,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: the closed extrusion route places the line at the simple zero of the gap's second derivative, `y = 0` to 1e-12, one `Tangent` line in either order (row PF2036). Before PF2036 it was a `Transversal` line 2.6e-5 off.
 - Evidence: `scx-ssi` `tests/tangent.rs::a_wall_extruded_along_a_cylinder_crossing_it_to_an_odd_order_is_one_tangent_line`; a pin probe of the same pair (`Surface::global_surface_intersect`, both orders).
 - Seen: pin 303f928276.
+
+### `plane-saddle-node-extra-curves`
+
+**A pin bug: a plane through a NURBS saddle's node answers six curves, one of them 0.37 off both surfaces, with or without a knot line through the node.**
+
+- Input: the bicubic net `z = 0.04 (x - 2.5)^2 - 0.02 (y - 5)^2` over `[0, 10]^2` (`x = 10 u`, `y = 10 v`), cut by the plane `z = dz` (scx-ssi `general::tests::knot_saddle`, row PF3656's probe). Knots at `u = 0.25` (the node's line) simple, triple, a float apart, or none; a `v` knot at 0.5 through the node as well (a corner of four pieces).
+- Truth: at `dz = 0` the two lines `y - 5 = ±sqrt(2) (x - 2.5)` crossing at the node `(2.5, 5, 0)`: four arms, length `5 sqrt(3) + 5 sqrt(3/2)` = 20.907703. At `dz = ±1e-6` two hyperbola branches of the same length to 1e-6.
+- solidcore (ba1011fe0d, release probe of the plane x NURBS intersection): 90 of the 96 cases with `dz` 0, ±1e-12 and ±1e-9 over twelve knot layouts, the knotless net included, answer 6 curves of length 34.707845 (one 7), the worst traced point 3.7e-1 off the surfaces; the truth's points are all covered (to 3e-8 at `dz = 0`), so the extra curves are added, none lost. Only the layout with knots 1e-9 either side of the node answers near the truth (4 or 5 curves, 20.9077). At `dz = ±1e-6`: 2 curves, 20.9077, right.
+- scx: four arms meeting at one node, length 20.907703, every point on both surfaces to 2e-9, at `dz = 0` for the knot layouts the row names and for none; at `dz = -1e-12` with the knot a float apart (the branches pass within the coincidence: one node). Layouts with three or more knots a few floats apart (`ulp1x2`, `mixed`, `spread64`, `many`, `air4`) refuse `Unresolved` at the node, as on main.
+- Evidence: research 88, "PF3656 (saddle-knot-1) as built".
+- Seen: pin ba1011fe0d.
 
 ## Hidden lines
 

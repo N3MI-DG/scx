@@ -102018,6 +102018,124 @@ solidcore bugs: none.
   fix round +0.002% on built rows (two reaches per short lead), refused rows cheaper.
   sampled: none. pin-shape: none. solidcore bugs: `arc-corner-box-cut-short` (existing; the far-end case added).
 
+## place-tilt port slice 3 as built (PF3565)
+
+- **Twist and end scale act about the start's tangent, `scx_make::sweep::law`.** SolidCraft's
+  `controlled_stations` (solidcraft#12337) turns a profile about the path's start tangent
+  `t0` and sizes only the part square to `t0`, whatever plane the profile was drawn in. scx
+  did both about the plane's normal, so a tilted profile under a twist or an end scale was
+  refused `Placement`. The law now takes `t0` as its axis when the profile is tilted past
+  `G1_TANGENTS` and a twist or a scale acts. A square profile, or one with neither law, reads
+  as before, bit for bit. A parallel profile keeps its normal, because its plane does not
+  turn with the path. Open question: the pin also twists a parallel profile about `t0`, and
+  scx keeps its normal there.
+- **Tilted laws take the skin, `scx_paths` `swept` and `Walk::stations`.** A tilted profile
+  (not facing back, its plane crossing the path past `gamma(8)`) under a twist or an end
+  scale takes the skin, decided up front. `lawful_tilt` now admits `Perpendicular` with a
+  twist or scale, and `Direction` with any twist. The exact walls (`along`) carry only a
+  plain profile tilted. A tilted profile twisted through corners stays refused `Placement`,
+  as on main (`Walk::twists_through_corners`, fix round 3): both laws together there fail
+  Full `FacesCross` for a square profile on main (PF3672), and a twist alone misses the
+  truth `A (n . t0) sum L` by 2.4e-5 to 2.3e-3 and fails Full at twist 3 (pt-review-3 B;
+  the mitred corner section stretched along the bisector misses the arriving run's walls).
+  Building it is PF3708. An end scale alone through corners is carried (8.6e-6, Full clean).
+- **A tilted profile whose laws fold it is refused up front, `Walk::law_lean` (fix round
+  3).** The pin's `controlled_stations` carries any tilted profile and the walls cross
+  themselves where the twist or the scale turns or shrinks it faster than it rises along
+  the path (pt-review-3 A: tilt 1.2 under a whole turn up 40 built with Full `FacesCross`
+  0.68 to 18.7 deep). With `p` the profile's point from the path's start (at most `r`, its
+  reach plus the plane's offset), `c = |n . t0|`, `sigma = |n x t0|`, `theta' = twist / L`,
+  `k' = (e - 1) / L`, the Jacobian of `C(s) + F(s) R(s) S(s) p` is `k^2 c` plus the laws'
+  term, at most `sigma r (k^2 |theta'| + k |k'|)`, plus the frame's turn, at most `kappa
+  max(k, 1) r k sqrt(k^2 c^2 + sigma^2)`. So the walls do not fold where `m = c - sigma r
+  (|theta'| + |k'| / k)` is positive at the least scale (refused `LawFault::Crossing` at the
+  first fraction where it is not), and the bend rule holds for the reach times the lean
+  `max(max(e, 1) sqrt(e^2 c^2 + sigma^2), sqrt(c^2 + sigma^2 / min(e, 1)^2)) / m`: the plain
+  oblique profile's `1 / c` (PF2693), now read for laws too through the same
+  `clear_of_bends` branch (`SweepFold::Refuse`). The bound is sufficient, not necessary: `r`
+  bounds both in-plane components at once, so it refuses a little before the corners' own
+  Jacobian turns (tilt 0.5: four turns refused, two built). A direction kept upright also
+  spins its frame about the tangent off a plane path, which the bound does not read (as
+  for PF3091's untwisted one). `clear_of_itself` (PF2805) still runs for plain oblique
+  profiles only.
+- **Still refused `Placement` as on main: a profile by laws square to the start but facing
+  back along it on the procedural walls.** Taken as facing on, it builds, but up a line into
+  an arc it fails Full CurveShape Kink at the joint, as main's facing-on build already does
+  (PF3673). So it is left refused. Up a line with a twist only it was already built by the
+  screw route, unchanged.
+
+Truth. A square of side 6 tilted by `a` about x, swept 40 up z with an end scale `e`, maps
+`(u, v, s)` to `(k x, k y, z + s)` with `k = 1 + (e - 1) s / 40`. Its Jacobian is
+`k^2 cos(a)` plus a term odd in `v`. A twist adds a term odd in the centroid's offset, which
+is zero here. So `V = 36 cos(a) 40 (e^2 + e + 1) / 3`. The probe meets it to 2.3e-10 with a
+twist (the skin) and 4e-16 without one (exact). The sections' top stays at
+`40 + 3 |sin a|`, since the scale leaves the part along the axis. The leaning circle of the
+coil-seam test, twisted, sweeps the plain sweep's volume.
+
+Tests: `sc_b16_sweep::a_tilted_profile_turns_and_grows_about_the_path_s_start` (new, Full
+and `Basis::Sampled { owed: PathSkin }` on every built case),
+`sc_b16_sweep::a_tilted_profile_whose_laws_fold_it_is_refused` (new: tilt 1.2 whole turn,
+1.4 half, 1.0 three turns, 0.5 four turns refused `Crossing` at 0; end scale 0.05 at the
+fraction the bound gives; tilt 1.2 quarter turn and 0.5 two turns Full clean at `36 cos(a)
+40` to 1e-8), `sc_b16_sweep::a_tilted_profile_twisted_through_corners_is_refused` (new: tilt
+0.6, twist 3 and 0.5, the review's 30-chord quarter of radius 20) and
+`path_sweep::an_oblique_profile_that_would_fold_is_refused`. Its last case, the twisted
+leaning circle, was asserted refused `Placement` (the gap this row closes). It now asserts a
+Full-clean solid at the carried volume `pi r^2 |n . t0| L` to 5e-8, changed on purpose.
+Removed: none.
+
+Census (scx-make and scx-paths tests plus the probe, 132 cases; main 58345a8171 against both
+slices on 69a3307b88): probe 93 same, 37 refused->built Full-clean, 2 built-unclean->refused
+(slice 1's `chain_yz_*_poly`, PF3579); 0 built->built changed, 0 clean->unclean, 0
+refused->built with Full findings in that census set. That claim held for the census set
+only: pt-review-3 found refused->built cases with Full findings outside it (A: tilted
+squares whose twist or scale folds the walls on a line; B: tilted squares twisted through
+polyline corners), both refused again by the fix round's rules above. The corner rule also
+returns the census's tilted twisted polylines, SolidCraft's flat-drawn square under a twist
+(`face_fwd_perp_tw_poly`) among them, to main's `Placement` (PF3708 builds them); scaled
+ones stay built. The refused->built ones are tilted laws on lines, arcs and polylines, facing back
+tilted on polylines, and SolidCraft's flat-drawn squares under a twist or scale
+(`face_fwd_perp_tw_poly`, `_sc_poly`). The probe's twist-and-scale polylines (`tilt*_twsc_qpoly`)
+and facing-back bends stay refused as on main. Test diffs outside these rows are main's
+(tests new since 58345a8171, and the closed-spline skins' signed zeros from PF3568).
+
+Cost (instructions:u as above; main 58345a8171 vs this slice):
+
+| case | main | slice |
+| --- | --- | --- |
+| square tilted 0.3, quarter twist, end scale 2, 40 up z | refused Placement, 0.22M | built (skin), 6 faces, 17.64M |
+| the same square drawn square to z | built (exact), 411.29M | built (exact), 411.29M |
+
+The pin has no op for shape laws: they are SolidCraft's app-side `controlled_stations`, not
+`solidcore_ops`, so there is no pin number. No case that built before takes a different path,
+and the added work is one tilt test per law placement.
+
+retries: none. slow-downs: none. sampled: the tilted-law skin is under the existing
+`Owed::PathSkin`. pin-shape: none. solidcore bugs: none.
+
+Fix round 3 (pt-review-3 FIX 1-4). The review's probe tables rerun on the tip: A (folds on a
+line, tilt 0.5 to 1.5 under twists to 4 turns, end scale 0.05) all six folding cases refused
+`Crossing` (at 0; the scale at 0.7798), the four non-folding ones built Full clean to 2.5e-10;
+B (tilted twist through the 30-chord quarter) all twelve refused `Placement` as on main, the
+square ones unchanged and Full clean, tilted scale-only through it built Full clean (8.65e-6,
+8.33e-6); tilted twists on the radius-20 arc built Full clean to 1e-10. 0 built with Full
+findings. Op cost, instructions:u, test profile (opt, debug assertions on), one
+pinned core, best of 3, the case minus a load-only run (main 6870308815, slice d2741190d4,
+tip):
+
+| case | main | slice | tip |
+| --- | --- | --- | --- |
+| tilt 0.3, quarter twist, end scale 2, up 40 | refused Placement, 0.247M | built, 19.940M | built, 19.940M (+884) |
+| tilt 1.2, quarter twist, up 40 | refused Placement, 0.248M | built, 19.794M | built, 19.795M (+1,895) |
+| tilt 1.2, whole turn, up 40 | refused Placement, 0.695M | built (Full FacesCross), 68.770M | refused Crossing, 0.086M |
+| tilt 1.2, end scale 0.05, up 40 | refused Placement, 0.120M | built (Full undecided), 7.869M | refused Crossing, 0.088M |
+| tilt 0.6, twist 3, 30-chord quarter | refused Placement, 0.262M | built (Full FacesCross), 1209.609M | refused Placement, 0.183M |
+| tilt 0.3, end scale 2, 30-chord quarter | refused Placement, 0.262M | built, 419.297M | built, 419.180M |
+
+The pin has no op for these laws (SolidCraft's app-side `controlled_stations`), so there is
+no pin number. The added work is the bound's few products per sweep, before any station.
+retries: none. slow-downs: none measured (above). sampled: none new (the skin's existing
+`Owed::PathSkin`). pin-shape: none. solidcore bugs: none (the pin's own fold is app-side).
 
 ## foot-sample port slice 1 as built (12-13, area-foot-sample-1-1, PF3627): stage 2's feet by seeds and Newton under Sample
 
@@ -102281,3 +102399,139 @@ retries: none (decided from geometry before the second pass). slow-downs: none (
 cells were refusals; unchanged cells within 0.003%). sampled: none. pin-shape: none.
 solidcore bugs: none new (the pin's lost upright round on the notched front noted above,
 not catalogued here). Ledger: no pin function.
+## PF3656 (saddle-knot-1) as built (12-13): a saddle's node on a knot line keeps its four arms
+
+A plane through a NURBS saddle whose node lies on a knot line traced one or two of the node's
+four arms (length 6.12 or 10.45 of 20.91) and answered them with a tight certificate. The net
+is `z = 0.04 (x - 2.5)^2 - 0.02 (y - 5)^2` over `[0, 10]^2`, the knot `u = 0.25` through the
+node `(2.5, 5)`, the plane `z = 0`.
+
+**Why the arms were lost.** The field path refuses at the node (`Unresolved`), so the march
+from the survey's seeds traces the pair. The survey's critical solve proves the node in both
+pieces beside the knot line, but each piece's edge along the knot line passes through the node:
+a double root of the edge's seed solve, which refused there (`Iso::floor_box` finds no single
+transversal root nor a touch of the line). `examined` then took both pairs whole for the node,
+their seeds with them, and the march had the seeds of one arm (two in the corner case). It
+reached the node from that arm, and `settled` asked only whether some node lies within the
+touch end's reach (`Marched::reaches`), so the partial answer passed.
+
+**Fix 1: the plan's own node stands for the edge's boxes beside it** (`loops::Survey::edges`).
+`plan` hands the edges the nodes its critical solve proved (`CriticalKind::Node`). On an edge
+whose line passes through a node's enclosure, a floor box the solve cannot decide whose line
+lies within `march::NEAR` coincidences of the node is answered by the node: its roots are the
+node's arms, which the march leaves the node along, and no seed is taken from it. A crossing
+there is within the reach where the march takes an end as at the node. Both pieces then keep
+their plans and seeds, `planned` meets the node once, and the march leaves it along its four
+slots across the knot line. Only an edge inside the surface's extent is read so: on a rim
+the edge's roots beside a node are where its arms leave the extent, the rim seeds the march
+ends them at (a joined sweep's wall against itself, its node on both pieces' rims at the bend's
+axis, `scx-make` `sweep_joined::a_joined_run_past_a_bend_s_axis_builds_exact`, stalled when
+they were dropped). At `dz = -1e-12` (the branches pass 7e-6 either side of the node
+on the knot line, gap 5e-13, a proved contact) the same holds: the two near roots are the
+node's.
+
+**Fix 2: a partial answer at a node never certifies** (`general::settled`,
+`Marched::arms_at`). A proved crossing touch end farther than its reach (`NEAR` times its
+error) from every rim of both nets, not a corner crossing of both nets (`touch_end::arms`
+empty), is two transversal branches crossing (the relative form certified indefinite), so four
+arm ends meet it. A march that reached it by any other count has lost some, and is refused
+`Unresolved` there as an unreached node is. A node within its reach of a rim is not counted:
+its arms may leave across the rim at once (the tangent node 1.7e-9 inside the wall's side in
+`node_join::crossings_at_a_tangent_node_are_bounded_tightly_away_from_it`, two arms, which a
+strictly-inside test refused). The reach is read at each side level with the node's uv, an
+uncertified distance: the guard only refuses, so a node it misses is answered as on main.
+Alone (fix 1 off), it turns all seven wrong answers of this probe into refusals; none of
+its other cases changes.
+
+Probe (scx-ssi, 588 plane x net cases over twelve knot layouts about the node's line: along,
+tangent, loop, saddle and corner shapes): main against this branch differs in exactly seven
+cases, all the row's: exact1, exact3 and ulp1 saddle at `dz = 0`, exact1, exact3 and ulp1x2
+corner-saddle at `dz = 0`, and ulp1 at `dz = -1e-12`. Each was 1 branch (6.123724) or 2
+(10.453851) with one node, now 4 branches at one node, 20.907703, on both surfaces to 2e-9,
+covering the truth's crossings to 2.2e-8 (4.1e-6 at `dz = -1e-12`). The saddle layouts with
+three or more knots a few floats apart (ulp1x2, mixed, spread64, many, air4, at `dz` 0, ±1e-12
+and ±1e-9, and several others at `dz = ±1e-9`) refuse `Unresolved`, as on main (row PF3688): no wrong answer remains in
+the probe's saddle cases.
+
+Pin (ba1011fe0d): wrong on every saddle case but those with knots 1e-9 either side, knot or
+not (docs/12 `plane-saddle-node-extra-curves`): 6 curves, 34.707845, one 0.37 off.
+
+Cost (instructions:u, the op alone with the probe's truth grid off, the scx test build
+(opt-level 2, debug assertions), one pinned core; pin release):
+
+| case | main | this branch | pin |
+| --- | --- | --- | --- |
+| exact1 saddle 0 | 368M (1 arm) | 405M | 37M (6 curves, wrong) |
+| exact3 saddle 0 | 368M (1 arm) | 406M | 37M (wrong) |
+| exact1 corner-saddle 0 | 338M (2 arms) | 289M | 37M (wrong) |
+| ulp1 saddle -1e-12 | 604M (1 arm) | 640M | 37M (wrong) |
+| knotless saddle 0 | 190M | 190M | 37M (wrong) |
+
+The added work is the march along the arms it had lost; the knotless case is unchanged. The
+probe's 588 cases sum the same wall time (21.6 s main, 20.7 s branch, noise).
+
+Tests: `scx-ssi general::tests::knot_saddle::a_saddle_whose_node_is_on_a_knot_line_has_four_arms`
+(simple, triple, float-apart knots; plane 1e-12 below; corner of `u` and `v` knot lines, simple
+and clustered: 4 branches all ending at the one node, length within 1e-5 of the closed form).
+Removed: none.
+
+### Fix round (knot-review-1, 12-13)
+
+**Outcomes beyond the 588.** knot-review-1's probe had 126 cases: polynomial nets over three
+knot layouts about the node (none, `u = 0.25`, corner), including three lines with the third
+offset by delta, a cusp, tangent parabolas, saddle x parabola and saddle x `X - delta`. Main
+against the branch differs in 16 of them:
+- 2 are the row's: the saddle with a knot or at a corner, 1-2 arms -> 4 arms, 20.907703.
+- 7 were wrong on main and now refuse: three lines a `1e-6` none and k1, b `1e-4` none,
+  c `1e-6` none, saddle x parabola `-1e-6` none, and saddle x `X - 1e-6` none and k1. Main
+  traced 2 of 6 arms (for example 13.06 of 31.84).
+- 4 were refused on main and now build correctly: three lines a and b `1e-2` k1 (9 branches,
+  3 nodes of 4 arms, the closed form to 3e-13), and saddle x `X - 1e-3` k1 and corner
+  (30.907703 = 20.907703 + 10).
+- 3 knotless cluster cases that main built now refuse: three lines a and c `1e-4` none, and
+  saddle x parabola `1e-4` none. These are three crossings about 1e-3 mm apart. Main gave
+  one 6-arm node and two orphan nodes, a spurious touch, and a length 7.4e-4 to 2.3e-3 mm
+  off. Main was wrong, so the refusal is right by truth over pin, but these are
+  built -> refused in a census. The pin was not run on them.
+
+Every other case is the same on both, and every Ok on the branch matches the truth. This
+round's change gives the same answer on all 126 cases.
+
+**Fix 1's region.** A node that takes a floor box now stands for the box about it whose images
+on both surfaces lie within the node's reach (`Iso::node_region`; `reach_box` at half the
+reach, hulled with the box, checked by the jets over it; else the box alone). Before, it stood
+for the box alone, so every floor box near the node was halved down to the floor and taken one
+at a time. Cost on scx tests (instructions:u, whole test, one pinned core, one host, test
+profile, best of 3; main / fix 1 as first built / now):
+
+| test | main | first built | now |
+| --- | --- | --- | --- |
+| scx-ssi tangent `crossing_nodes_are_traced_through` | 47.63G | 51.61G (+8.4%) | 47.13G (-1.1%) |
+| scx-ssi `field::the_field_path_answers_the_sm0_nodes` | 74.09G | 76.38G (+3.1%) | 73.88G (-0.3%) |
+| scx-ssi cyl_torus `a_square_pair_at_its_node_gap_...` | 7.77G | 9.70G (+24.9%) | 9.66G (+24.3%) |
+| scx-ssi `knot_saddle::...has_four_arms` | refuses | 2.546G | 2.547G |
+
+Rebased onto main 474a3f4ef2 (same host and profile), main / now: crossing_nodes 48.24G /
+47.71G (-1.1%), sm0 74.12G / 73.90G (-0.3%), square pair 7.89G / 9.77G (+23.9%), knot_saddle
+four arms refuses / 2.657G. On that base the probe's 126 answers are unchanged on both sides.
+
+The square pair's slow-down does not depend on the region's size (0.25, 0.5 or 1 times the
+reach all land within 0.4%). On main, that test's edge solves refuse after 24 floor boxes and
+the pair is taken whole. Now they finish, with 218 boxes taken by the node, and the march
+leaves the node along its arms. That is the same added work as in the row's own cases.
+Pin: the nearest case it runs is the square pair as exact rational NURBS through
+`GlobalSurfaceIntersect` (tolerance 1e-5, release): it builds 16 curves (11 crossing,
+5 touching), 7.38G for the op alone. This is not the same build or the same surface kinds
+as the scx test, so it is no ratio. The other two tests are scx-only.
+
+**Fix 2's test.** `knot_saddle::three_crossings_within_thousandths_refuse_rather_than_lose_arms`
+(three lines a, knotless, offset `1e-6` and `1e-4`). It refuses `Unresolved`. With fix 2's
+check disabled it builds the wrong answer, so the test reaches the refusal.
+`knot_saddle::a_saddle_beside_a_crossing_line_on_its_knot_line_has_three_four_arm_nodes`
+(saddle x `X - 1e-3`; none, simple and corner: 9 branches, 3 nodes of 4 arms, length within
+1e-5 of 30.907703).
+
+retries: none. slow-downs: cyl_torus square pair +24.3% over main (SD428, `// perf:` at
+`Survey::edges`' node check); the row's own cases add the lost arms' march (table above);
+crossing_nodes and sm0 now at or below main. sampled: none. pin-shape: none. solidcore bugs:
+`plane-saddle-node-extra-curves`.
