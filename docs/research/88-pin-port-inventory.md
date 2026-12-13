@@ -104946,6 +104946,58 @@ retries: none. slow-downs: none (a Behind candidate adds two edge readings, two 
 inversions and two side readings, once per joint at plan time). sampled: none. pin-shape:
 none. solidcore bugs: none (the pin's Join here is within its own looser tolerance).
 
+## PF3770 as built (12-13)
+
+- **The regression.** SolidCraft round 10 on gate 784: a cylinder (r 20, `z` -10..20) touching a
+  100 x 100 x 10 slab along one line, joined (`face_tests::a_face_attachment_follows_its_face_into_the_piece_a_join_splits_off`, d = 40),
+  is refused by the per-feature check with `Slit { face 7, edge 17, offset +-2.8e-14 }`. Rebuilt in scx
+  on main 7ac99d74 with the same ids. The union itself is clean: it is two solids sharing the line's
+  edge of four fins (PF3404), and the cylinder's side face uses the edge twice, as an inner loop
+  `[e17+, e17-]` parted by the slab's two faces. SolidCraft gives each lump its own body through
+  `Brep::part`. The part of the cylinder lump removed the slab's faces and kept the loop, which left a
+  real slit: the face lies on both sides of an edge that bounds nothing, where the cylinder alone has
+  no edge. SL1's check (PF3668) is right about that body. Before 784 nothing asked, so the defect
+  passed. It is not a slit-check regression, so the check is unchanged and its contact exception (an
+  edge another face also uses) stays as SL1 built it.
+- **The fix** (`crates/scx-brep/src/part.rs`, `close_parted_slits`). `part` now takes out an edge that
+  meets all of these:
+  - it had a fin on a removed face;
+  - every fin left is one kept face's, used twice in opposite senses;
+  - its two pcurves name one place of the surface at the edge's middle: under half the surface's wrap
+    along both directions, so not a seam a period apart (the same test as `scx_check::slits`).
+  Its uses come out where they run out and back: a loop made only of such uses, or two such uses side
+  by side at a spur's end. The edge and its unused ends then go with the other unused entities. An
+  edge comes out whole or not at all. A slit that runs across a loop from side to side is left as it
+  is (taking it out would join two loops), and the check names it. Pre-existing slits (no removed
+  fin) are not touched.
+- **Truth.** The cylinder's part is the cylinder: 3 faces, 3 edges, volume 12000 pi, clean under
+  Feature and Full. Before the fix it was 3 faces, 4 edges and refused by Slit.
+- **Tests** (`crates/scx-boolean/tests/part_slit.rs`):
+  - `a_cylinder_parted_from_a_slab_it_touched_along_a_line_keeps_no_slit`: seam at +x, both orders.
+    The cylinder's part has 3 faces and only its seam used twice. The slab's part has the slab's
+    volume. Both are Feature and Full clean. It fails on main with the Slit.
+  - `a_cylinder_whose_seam_was_the_touch_line_keeps_its_seam`: seam at -x, on the line. The edge is
+    the seam (a period apart), so it stays, in three edges, clean.
+  None removed.
+- **Census** (the parts the fix changes). A temporary print in the take-out was run over every test
+  program that calls `Brep::part`: scx-boolean split/lumps/part_slit (47 tests), scx-make
+  sc_b16_loft/sc_b25_lumps/sc_b9_make (25), scx-paths sc_b9_wavy (1), scx-step sc_b17_step (13),
+  and all of scx-prismatic (106, extrude_to_next). It fired only in part_slit's +x case (both
+  orders). Every other part goes through the unchanged path, so its faces and volumes are the same.
+  Full CI covers the rest.
+- **Costs** (instructions:u, test profile, one pinned core, best of 3; 1000 x both lumps' parts of
+  the union, toggled in one build):
+  - seam case (nothing taken out): 1.03432G -> 1.04578G, +1.1%, about +5.7k instructions per part
+    (the walk over the removed faces' uses and their edges' fins);
+  - slit case: 1.03011G -> 0.99856G, -3.1%, because the finish has fewer entities.
+  - Pin: not measured. The pin's union of this case is two solids that share nothing (PF3404), so
+    there is no comparable part.
+- **retries:** none (no fallback; an edge that cannot come out whole is left for the check). **slow-downs:**
+  +1.1% per part where nothing is closed (above). **sampled:** none. **pin-shape:** none. **solidcore bugs:** none.
+- **PF3771** (trough-floor box joins, 1 feature error) is not reproduced. A minimal rebuild is clean
+  on main: the cradle (block less the trough cylinder, two horns touching on the floor line, with or
+  without an end lip) joined, cut and intersected with the box in both orders, parts included. It is
+  waiting on the peer's records and error text (drop/PF3771).
 ## PF3679 as built (12-13, merge-reach-1): crossings of one edge within the reach merge, and the strip they bound is gone with a warning
 
 - **Repro.** A = box x [0, 20 - w], y [-1, 21], z [0, 20 - w]; B = triangular prism over (-1, -1), (20, 20),
