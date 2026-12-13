@@ -1378,11 +1378,18 @@ impl Assembler<'_> {
         let mut ends: Vec<VertexId> = Vec::new();
         let mut twice = false;
         let mut seen: Vec<EdgeId> = Vec::new();
-        for &(e, _) in f.loops.iter().flatten() {
-            twice |= seen.contains(&e);
-            seen.push(e);
-            if let Some(x) = self.edge_in(e) {
-                ends.extend(x.ends);
+        for lp in &f.loops {
+            // A slit among other loops (PF3202: a bore touching a floor along a line) runs
+            // out and back on its edges inside the face; it is no seam.
+            let slit = f.loops.len() > 1 && slit::slit_path(lp).is_some();
+            for &(e, _) in lp {
+                twice |= !slit && seen.contains(&e);
+                if !slit {
+                    seen.push(e);
+                }
+                if let Some(x) = self.edge_in(e) {
+                    ends.extend(x.ends);
+                }
             }
         }
         // A point already on the face's edges is in its loops.
