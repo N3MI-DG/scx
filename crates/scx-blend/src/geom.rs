@@ -7013,7 +7013,18 @@ impl Ctx<'_> {
 pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) -> Option<Curve> {
     let at = |t: f64| s.surface().point(s.rail().point(t));
     let t0 = over.mid();
-    let foot = at(t0);
+    // a plane chamfer's rail on a plane support lies where the two planes meet (row PF3825):
+    // the traced foot is taken onto that line, so the rail lies on both planes to rounding
+    // whatever the trace's own accuracy (a sampled trace's foot stands ~1e-10 off, which a
+    // mitre at a corner a ten-thousandth of a degree off straight reads 1 / sin of the turn
+    // times larger along the rails)
+    let foot = match (run.exact(), s.surface()) {
+        (Some(ExactRound::Plane(p)), Surface::Plane(q)) => groups::meet(&p, q).map_or_else(
+            || at(t0),
+            |line| line.point(line.direction().dot(at(t0) - line.origin())),
+        ),
+        _ => at(t0),
+    };
     let reach = run.bound() + tol;
     let holds = |curve: &Curve| {
         (0..CHECKS).all(|k| {
