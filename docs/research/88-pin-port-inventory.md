@@ -107279,14 +107279,41 @@ margin and build the r0.5 round to its closed-form volume; only Sample carries t
 Cost (op-only instructions:u, release, one process per case; pin = solidcore
 certify off, op only, from the fillet-perf-1 table, same cases):
 
-| case | base Sample | after Sample | change | Prove (base / after) | Defer (base / after) | pin (certify off) |
-|---|---|---|---|---|---|---|
-| pt-6c56 | 17.79G | 13.28G | -25.4% | 22.74G / 22.74G | 17.75G / 17.76G | 2.99G |
-| pt-1a75 | 17.73G | 13.26G | -25.2% | 22.73G / 22.75G | 17.72G / 17.76G | 3.14G |
-| pt-bbc2 (refused, as the pin) | 46.14G | 36.04G | -21.9% | | | 5.65G |
-| pt-1fa0 (refused, as the pin) | 44.84G | 35.94G | -19.9% | | | 5.77G |
+| case | base Sample | after Sample | change | pin (certify off) |
+|---|---|---|---|---|
+| pt-6c56 | 10.72G | 6.82G | -36% | 2.99G |
+| pt-1a75 | 10.70G | 6.79G | -37% | 3.14G |
+| pt-bbc2 (refused, as the pin) | 23.09G | 14.37G | -38% | 5.65G |
+| pt-1fa0 (refused, as the pin) | 21.33G | 13.54G | -37% | 5.77G |
 
-CORPUS_PLACEHOLDER
+(Measured on the tip rebased onto PF3811 and PF3769, so the base figures are lower than the first
+slice's 17.79G / 17.73G / 46.14G / 44.84G.)
+
+Corpus (the three fillet corpora, 2267 cases, release difftest, one process, one core; base =
+main at the slice's parent, tip = this branch before the rebase onto the PS9 merge, which the
+change does not touch; base and tip differ only in this slice):
+
+| mode | clean / warned / fail (3 sides) | outcome changes | built->refused | clean->unclean | op total base -> tip |
+|---|---|---|---|---|---|
+| Prove | 1872 / 111 / 0 | 0 | 0 | 0 | 7330.2G -> 7328.4G (-0.02%) |
+| Defer | 1858 / 125 / 0 | 0 | 0 | 0 | 4590.1G -> 4587.5G (-0.06%) |
+| Sample | 1850 / 131 / 2 (the same two, base and tip) | 65 | 0 | 0 | 2206.0G -> 2140.8G (-3.0%) |
+
+The 65 Sample changes are all built -> built gaining `owed=BandCutSections`: where the pin's
+section solve finds no section at a station (`section_at` misses), the station goes unjudged and
+the result says so. Ruled (a) 12-13 (coordinator): an honest Sample-only owe, as the pin's own solve
+misses there; no fallback from the previous section (a wrong root could hide a cut). Whether our
+`section_at` port misses where the pin does not is PF3837 (not checked here).
+
+Since PF3811 the Prove arm of `BandSectionSolve` is uncertified too: the trace's station is read
+without its proof there, so a Prove run of the band check carries no certificate for its sections
+(Prove and Defer behave alike; only Sample marks the site).
+
+SD266 (blend-track 3374 second bore, case #15), op-only instructions:u: Sample 19.90G -> 20.32G
+(+2.1%), Prove 25.52G -> 25.51G, Defer 21.92G -> 21.95G; the pin's whole op on the case is
+2.0-4.65e8. The band check's cost on this case is not reduced by this slice (the per-station solves
+are cheaper but the case's cost is dominated by the check's 32 stations judged per edge, mostly
+`classify_point`, PF3769); the slow-down stays, now against the pin's own method.
 
 Profile of pt-6c56 under Sample (cycles, the op only). Before: band check 49% (trace sections
 23%, `classify_point` 33%). After: band check 46%, made up of the section solves about 2.5%,
@@ -107294,7 +107321,7 @@ the per-edge trace 1.2% and `classify_point` 42.5%. The rest of the gap to the p
 `classify_point` (PF3769) and `seed_at`'s certified inversions in the trace's irregular path
 (21%, `trace::run`, not the band check: fillet-foot-1's PF3745).
 
-retries: none. slow-downs: none (Prove/Defer unchanged within 0.2%). sampled: BandSectionSolve
+retries: none. slow-downs: none added (Prove/Defer unchanged within 0.1%; SD266 stays, above). sampled: BandSectionSolve
 (203) at `band_cut::cuts_the_part`, Sample arm `band_cut::sampled::cuts_the_part` (pin
 `ball_section_at` + `keeps_material_nearest` + `set_ball_radius` trials), Prove arm the
 trace's certified stations (Defer the same). pin-shape: none (the blend is built once per
