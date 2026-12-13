@@ -274,15 +274,18 @@ pub enum OffsetError {
 }
 
 impl OffsetError {
-    /// The cause's kind (research 62 §10): every cause is the caller's.
+    /// The cause's kind (research 62 §10): the angle and the height are the caller's
+    /// ([`ErrorKind::Refused`]); an ellipse arc or a cubic is a segment this offset does not
+    /// move yet ([`ErrorKind::Unsupported`], as the planar Boolean's and the loop offset's own,
+    /// row `PF3739`).
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::AngleOutOfRange { .. }
             | Self::HeightOutOfRange { .. }
             | Self::PastEvent { .. }
-            | Self::PastReach { .. }
-            | Self::GeneralCurve { .. } => ErrorKind::Refused,
+            | Self::PastReach { .. } => ErrorKind::Refused,
+            Self::GeneralCurve { .. } => ErrorKind::Unsupported,
         }
     }
 

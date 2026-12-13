@@ -906,7 +906,8 @@ fn r12_has_no_ellipse_or_spline_and_says_so() {
         );
         assert_eq!(e.path, Some(0));
         assert_eq!(e.name(), "write_needs_version");
-        assert_eq!(e.kind(), scx_num::error::ErrorKind::Unsupported);
+        // the caller's ask: R12 has no such entity (row PF3739)
+        assert_eq!(e.kind(), scx_num::error::ErrorKind::Refused);
         // R2000 writes them as entities.
         assert!(write_dxf(&[PlanarPath::Open(&[piece])], &opts(Version::R2000)).is_ok());
     }

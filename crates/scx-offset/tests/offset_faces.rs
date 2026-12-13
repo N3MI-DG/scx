@@ -734,7 +734,8 @@ fn faces_not_in_the_body_asked_twice_or_not_finite_are_refused() {
             ..
         }
     ));
-    assert_eq!(e.name(), "offset_faces_face");
+    // the face names its surface's cause (row PF3739)
+    assert_eq!(e.name(), "offset_surface_not_finite");
     let stop = Stop::new();
     stop.set();
     assert_eq!(

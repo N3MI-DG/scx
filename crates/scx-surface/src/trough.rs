@@ -150,13 +150,13 @@ pub enum TroughError {
 }
 
 impl TroughError {
-    /// The cause's kind (research 62 §10): the travel and a non-finite number are
-    /// `Refused`, a pick between the halves is `Unsupported` (valid, and no one answer).
+    /// The cause's kind (research 62 §10): `Refused` for every cause. A pick between the
+    /// halves names neither, as a side point on a sheet's plane names no side: the caller
+    /// moves the pick (row `PF3739`).
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
-            Self::NotFinite | Self::AlongAxis => ErrorKind::Refused,
-            Self::OnEdge { .. } => ErrorKind::Unsupported,
+            Self::NotFinite | Self::AlongAxis | Self::OnEdge { .. } => ErrorKind::Refused,
         }
     }
 

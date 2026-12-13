@@ -160,7 +160,9 @@ impl SheetBlendError {
         }
     }
 
-    /// The stable name.
+    /// The stable name: a wrapped operation's own cause's for [`SheetBlendError::Blend`],
+    /// [`SheetBlendError::Net`], [`SheetBlendError::Make`], [`SheetBlendError::Boolean`] and
+    /// [`SheetBlendError::Surface`], so the refusal names what stopped it (row `PF3739`).
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
@@ -190,11 +192,11 @@ impl SheetBlendError {
                 SheetBlendUnsupported::CurvedImprint => "sheet_blend_curved_imprint",
                 SheetBlendUnsupported::ClosedSection { .. } => "sheet_blend_closed_section",
             },
-            Self::Blend(_) => "sheet_blend_blend",
-            Self::Net(_) => "sheet_blend_net",
-            Self::Make(_) => "sheet_blend_make",
-            Self::Boolean(_) => "sheet_blend_boolean",
-            Self::Surface(_) => "sheet_blend_surface",
+            Self::Blend(e) => e.name(),
+            Self::Net(e) => e.name(),
+            Self::Make(e) => e.name(),
+            Self::Boolean(e) => e.name(),
+            Self::Surface(e) => e.name(),
             Self::Motion { .. } => "sheet_blend_motion",
             Self::Defect { .. } => "sheet_blend_defect",
         }

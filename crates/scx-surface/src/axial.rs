@@ -20,7 +20,7 @@
 //! | solidcore at the pin | here |
 //! |---|---|
 //! | `Revolved::Plane` and `common_axis` (#23751, for #18500) | a [`Surface::Plane`] is revolved about any axis along its normal: [`axial_section`] gives its one line, and [`common_axis`] finds the axis a set of surfaces share |
-//! | `Revolved` (cylinder, cone, sphere, torus as bare numbers) | a [`Surface`] of those kinds; a NURBS surface or a procedural surface is [`AxialError::NotRevolved`] (a procedural revolution's meridian sections are not built yet) |
+//! | `Revolved` (cylinder, cone, sphere, torus as bare numbers) | a [`Surface`] of those kinds; a NURBS surface or a procedural surface other than a revolution is [`AxialError::NotRevolved`] (`Refused`: no axis); a procedural revolution is [`AxialError::ProceduralRevolution`] (`Unsupported`: its meridian sections are not built yet) |
 //! | `holds_axis -> bool` (false for a number not finite, a normal of no length, a missing section) | [`holds_axis`]: `Result<`[`Holds`]`, `[`AxialError`]`>`, [`Holds::Off`] carrying how far off the axis stands |
 //! | `axial_section -> Result<Option<Vec<_>>, E>`: `None` when the plane does not hold the axis or a number is unusable | `Result<Vec<`[`AxialPiece`]`>, `[`AxialError`]`<E>>`: [`AxialError::AxisOff`], [`AxialError::AxisAcross`], [`AxialError::NotRevolved`]; `Ok(vec![])` still means the plane misses the face |
 //! | a cut is put on its nearest meridian, whatever its distance | a cut farther than the section tolerance from its meridian is [`AxialError::CutOffSection`], the distance certified by [`vertex_curve_gap`] (74 §17); never assigned blindly |
@@ -43,6 +43,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 
 use crate::common::Axes;
 use crate::gap::{Bracket, vertex_curve_gap};
+use crate::procedural::Definition;
 use crate::{Plane, Surface};
 
 const TURN: f64 = core::f64::consts::TAU;
@@ -97,9 +98,12 @@ pub enum Holds {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum AxialError<E = Infallible> {
-    /// The surface is a plane or a NURBS surface, which have no axis, or a procedural
-    /// surface, whose sections are not built yet.
+    /// The surface is a NURBS surface or a procedural surface other than a revolution,
+    /// which have no axis.
     NotRevolved,
+    /// The surface is a procedural revolution, whose meridian sections are not built yet
+    /// (row `PF3739` split it from [`AxialError::NotRevolved`]: it has an axis).
+    ProceduralRevolution,
     /// The plane does not hold the axis ([`Holds::Off`]).
     AxisOff {
         /// How far the axis stands off the plane.
@@ -131,10 +135,12 @@ pub enum AxialError<E = Infallible> {
 
 impl<E> AxialError<E> {
     /// The cause's kind (research 62 §10). `on_face`'s own error is the caller's: it is
-    /// `Refused` here only because this crate cannot see inside it.
+    /// `Refused` here only because this crate cannot see inside it. A procedural revolution
+    /// is `Unsupported`: its sections are a route not built.
     #[must_use]
     pub const fn kind(&self) -> ErrorKind {
         match self {
+            Self::ProceduralRevolution => ErrorKind::Unsupported,
             Self::NotRevolved
             | Self::AxisOff { .. }
             | Self::AxisAcross
@@ -150,6 +156,7 @@ impl<E> AxialError<E> {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::NotRevolved => "axial_not_revolved",
+            Self::ProceduralRevolution => "axial_procedural_revolution",
             Self::AxisOff { .. } => "axial_axis_off_plane",
             Self::AxisAcross => "axial_axis_across_plane",
             Self::CutNotFinite { .. } => "axial_cut_not_finite",
@@ -165,6 +172,7 @@ impl<E> AxialError<E> {
     {
         match self {
             Self::NotRevolved => AxialError::NotRevolved,
+            Self::ProceduralRevolution => AxialError::ProceduralRevolution,
             Self::AxisOff { by } => AxialError::AxisOff { by },
             Self::AxisAcross => AxialError::AxisAcross,
             Self::CutNotFinite { index } => AxialError::CutNotFinite { index },
@@ -179,6 +187,9 @@ impl<E: fmt::Display> fmt::Display for AxialError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotRevolved => f.write_str("a plane or NURBS surface has no axis to section by"),
+            Self::ProceduralRevolution => {
+                f.write_str("a procedural revolution's axial sections are not built yet")
+            }
             Self::AxisOff { by } => {
                 write!(f, "the axis stands {} mm off the plane", by.mm())
             }
@@ -376,6 +387,9 @@ fn revolved(surface: &Surface) -> Result<Revolved, AxialError> {
             point: k.frame().origin(),
             normal: k.frame().z(),
         },
+        Surface::Procedural(p) if matches!(p.definition(), Definition::Revolution(_)) => {
+            return Err(AxialError::ProceduralRevolution);
+        }
         Surface::Nurbs(_) | Surface::Procedural(_) => {
             return Err(AxialError::NotRevolved);
         }
@@ -533,7 +547,8 @@ fn meridians(
 ///
 /// # Errors
 ///
-/// [`AxialError::NotRevolved`] for a plane or a NURBS surface.
+/// [`AxialError::NotRevolved`] for a NURBS or procedural surface
+/// ([`AxialError::ProceduralRevolution`] for a procedural revolution).
 pub fn holds_axis(
     surface: &Surface,
     plane: &Plane,
@@ -581,7 +596,8 @@ pub enum CommonAxis {
 ///
 /// # Errors
 ///
-/// [`AxialError::NotRevolved`] for a NURBS or procedural surface in the list.
+/// [`AxialError::NotRevolved`] for a NURBS or procedural surface in the list
+/// ([`AxialError::ProceduralRevolution`] for a procedural revolution).
 pub fn common_axis(
     surfaces: &[(&Surface, Extent3d)],
     tol: Resolution,

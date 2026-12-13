@@ -163,9 +163,9 @@ impl Caused for EmbossCause {
             Self::CrossesEdge { .. } => "crosses_edge",
             Self::Facing => "facing",
             Self::Meets { .. } => "meets",
-            Self::Deform(_) => "deform",
+            Self::Deform(e) => e.name(),
             Self::Make(e) => e.name(),
-            Self::Offset(_) => "offset",
+            Self::Offset(e) => e.name(),
             Self::Boolean(e) => e.name(),
             Self::Misses => "misses",
         }

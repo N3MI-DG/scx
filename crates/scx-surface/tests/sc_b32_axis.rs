@@ -15,13 +15,18 @@
 
 use std::sync::Arc;
 
+use scx_curve::{Curve, Line};
+use scx_num::error::ErrorKind;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
-use scx_surface::{AxialError, CommonAxis, Cone, Cylinder, Plane, Surface, common_axis};
+use scx_surface::{
+    AxialError, CommonAxis, Cone, Cylinder, Plane, Procedural, Revolution, Surface, common_axis,
+};
 
 fn mm(x: f64) -> Length {
     Length::from_mm(x)
@@ -132,4 +137,34 @@ fn surfaces_of_two_tubes_share_their_axis() {
         common_axis(&[(&left[0].0, left[0].1), (&free, b)], res()),
         Err(AxialError::NotRevolved)
     ));
+    // A NURBS surface has no axis: the caller's (row PF3739).
+    assert_eq!(
+        AxialError::<core::convert::Infallible>::NotRevolved.kind(),
+        ErrorKind::Refused
+    );
+}
+
+/// Row `PF3739`: a procedural revolution has an axis, and its sections are a route not built
+/// yet, so it is named apart from a surface with no axis and is `Unsupported`.
+#[test]
+fn a_procedural_revolution_is_unsupported_not_axisless() {
+    let line = Curve::Line(Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::Z).unwrap());
+    let rev = Revolution::new(
+        &line,
+        Extent1d::new(0.0, 1.0).unwrap(),
+        Point3::ORIGIN,
+        Vec3::Z,
+    )
+    .unwrap();
+    let turned = Surface::Procedural(Arc::new(Procedural::new(rev).unwrap()));
+    let left =
+        Surface::Cylinder(Cylinder::new(on_axis(0.0, 0.0, 1.0), mm(1.0), Sense::Forward).unwrap());
+    let b = around(-1.0, 1.0, 1.0, 0.0);
+    let got = common_axis(&[(&left, b), (&turned, b)], res());
+    assert_eq!(got, Err(AxialError::ProceduralRevolution));
+    let e = got.unwrap_err();
+    assert_eq!(
+        (e.kind(), e.name()),
+        (ErrorKind::Unsupported, "axial_procedural_revolution")
+    );
 }
