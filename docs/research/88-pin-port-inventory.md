@@ -106443,6 +106443,63 @@ span jets.
   up exactly where the whole hull fails it), `spread_reads_every_index_once_ends_first`.
 - sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF3340 as built (12-06, bend-end-1): a bend capped at one end turns in place only under the zone
+
+The case: a section reaching `e` past (or short of) the axis of a bend that has a cap at one
+end of the open path and a stretch's wall at the other, in both orders. At a quarter turn
+the cap's plane (through the axis) and the stretch's wall through the vertex's place stand
+`|e|` apart and parallel, so no point lies on both. The truth has a step between them: past
+the axis, the section's strip from the axis to the place (`e` wide); short of it, a sliver
+of the cylinder of radius `|e|`. Main used the pin's band (`near` = 1.41e-5 at radius 2)
+and met the two lines at the wall's meeting, which stands `|e|` off the cap. For `|e|` from
+about 5e-6 to 1.4e-5 its pcurves failed the writer (`Defect` OffSurface / NeedsFit).
+
+- **Band** (`walls::band`, `Cap`, `capped`): each arc piece's run about its axis is read as
+  `Cap::None` (walls both ends), `Cap::Lone` (a cap each end, band the zone, PF3274) or
+  `Cap::End { turn }` (a cap at one end). Turning a vertex in place collapses a step that
+  stands at most the chord of its turn off (`e sin theta <= 2 e sin(theta/2)`). So the
+  `End` band is the pin's only while that chord stays under the zone:
+  `max(zone, min(pin, zone / (2 sin(min(theta, pi)/2))))`. A quarter turn gets the zone; a
+  small turn (0.2) keeps the pin's band, so main's builds there are unchanged. From the
+  band on, the bend sweeps by sides (`bent`), as a lone bend does. A capped band is open
+  (`past_band`).
+- **Vertex** (`walls::turns`): for a one-cap run, the vertex is the point on the segment
+  from the foot on the axis (on the cap) to the walls' meeting (on the wall's line) whose
+  misses from the cap's plane and the wall's line are equal (`e/2` at a quarter turn,
+  under the writer's `approx`).
+- **At the zone** (`bent::Fin::of`): `e == zone` is refused `BendCut(Undecided)` in both
+  orders, as for a lone bend (before, the stretch-first order gave Defect EdgeTooShort).
+- **Truth** (quarter turn, both orders, 26 values of `e` from 0 through the zone to past
+  `near`): closed-form volume `3 theta (r1^2 - max(-e, 0)^2) + 360`, Full clean, no testkit
+  flags. For `0 < |e| < zone` there are two `Removal::Collapsed` records and two
+  FeatureRemoved warnings, with the volume within the removed bound. From the zone on there
+  are no records or warnings and the volume is within measurement error.
+- **Probe across turns** (branch vs main, 232 cases): 150 clean->clean, 52 refused->clean,
+  30 refused->refused (with different refusals), 0 clean->refused. Left open: PF3822
+  (non-quarter turn within the zone, e.g. 3pi/4 at +-9e-6 NeedsFit, where the minimax miss
+  is 0.707e; theta 1 at +-zone ShortPiece; idea: the exact vertex where the cap plane meets
+  the wall) and PF3823 (past the zone inside the pin band at non-quarter turns: CornerJoin
+  Defect Piece / UndecidedSpan / ChainCutTwice; main refuses these too).
+- **Pin**: refuses +-1.2e-5 (`NotSolidBecause(PointersInvalid)`) and +-1e-3
+  (`SectionPastCorner`); it builds +-5e-6 without removing anything.
+- **Cost** (instructions:u, op only, best of 3; scx test profile with debug-assertions off;
+  pin release). Bend first / stretch first:
+  - e = 1.2e-5: main refused (0.35M); branch 43.2M / 44.7M by sides; pin refused after
+    1,367M / 1,350M.
+  - e = -1.2e-5: main refused (0.35M); branch 2.09M; pin refused after 1,369M / 1,350M.
+  - e = 5e-6: main 1.55M; branch 1.77M (+0.22M, +14%: the `capped` read and the minimax
+    vertex); pin 232M / 173M.
+  - e = -5e-6: main refused (0.35M); branch 1.77M; pin 352M / 341M.
+  - e = 1e-3: main 41.83M / 46.98M; branch 41.85M / 47.03M (+0.05%); pin refused at 0.15M.
+- **Census**: scx-make + scx-paths nextest 1949 passed. The t_rig `sweeps/` rows match
+  `rig_count.txt` exactly (228 rows): built->refused 0, clean->unclean 0.
+- **Tests** (`scx-make` `tests/sweep.rs`):
+  `a_square_within_the_band_about_a_bend_capped_at_one_end_is_the_truth` and
+  `a_bend_capped_at_one_end_turns_in_place_only_under_the_zone` (theta 0.2 across the pin
+  band, 3pi/4 at +-5e-6, both orders: recorded collapse).
+- retries: none. slow-downs: +14% (0.22M instructions) on a one-cap bend that turns in
+  place. sampled: none. solidcore bugs: none (the pin refuses the case past the zone).
+  pin-shape: none.
 ## PF3710 as built (12-13, check-thread-1): the Full check on thread bodies, same proofs, less work
 
 **Case.** Each modelled-thread result's Full check, booleans `threads/1395-long-external-m6-thread-24-turns#6`
