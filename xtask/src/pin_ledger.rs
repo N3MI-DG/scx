@@ -47,12 +47,24 @@ const LEDGER: &str = "docs/research/88-data/pin_fn_ledger.tsv";
 /// when it moves between them; a key two of them share takes `#n` in this order. The neutral
 /// crates split out after 303f928276 (`cad-nurbs` #27589, `cad-geom` #27813, `cad-mesh` #27538,
 /// `cad-refusals`, `solidcore-failure` #26861) are keyed by their own names; a crate the pin
-/// checkout lacks is skipped.
+/// checkout lacks is skipped. After ba1011fe0d the kernel's deform, develop, faceted, hlr, local,
+/// meshfit and threads modules (#28542, #28569, #28571, #28610, #28558, #29163, #28575) and the
+/// forms crate (`solidcore-forms`) are crates of their own that the facade re-exports, so they
+/// keep `solidcore` keys; `cad-nurbs` is renamed `solidcore-nurbs` (#28594), and
+/// `solidcore-numerics` (#28483) and `solidcore-par` are neutral crates keyed by their names.
 const PIN_CRATES: &[(&str, &str)] = &[
     ("solidcore-kernel", "solidcore"),
     ("solidcore-blend", "solidcore"),
     ("solidcore-offset", "solidcore"),
     ("solidcore-sweep", "solidcore"),
+    ("solidcore-deform", "solidcore"),
+    ("solidcore-develop", "solidcore"),
+    ("solidcore-faceted", "solidcore"),
+    ("solidcore-forms", "solidcore"),
+    ("solidcore-hlr", "solidcore"),
+    ("solidcore-local", "solidcore"),
+    ("solidcore-meshfit", "solidcore"),
+    ("solidcore-threads", "solidcore"),
     ("solidcore", "solidcore"),
     ("solidcore-ops", "solidcore_ops"),
     ("solidcore-ssi", "solidcore_ssi"),
@@ -64,6 +76,9 @@ const PIN_CRATES: &[(&str, &str)] = &[
     ("solidcore-cadir", "solidcore_cadir"),
     ("cad-values", "cad_values"),
     ("cad-nurbs", "cad_nurbs"),
+    ("solidcore-nurbs", "solidcore_nurbs"),
+    ("solidcore-numerics", "solidcore_numerics"),
+    ("solidcore-par", "solidcore_par"),
     ("cad-geom", "cad_geom"),
     ("cad-mesh", "cad_mesh"),
     ("cad-refusals", "cad_refusals"),
