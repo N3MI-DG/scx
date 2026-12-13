@@ -28,7 +28,7 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::op::{Cx, Done, Report, record_owed};
+use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, FaceId};
 use scx_local::{Drafted, LocalError};
 use scx_num::cert::Owed;
@@ -74,9 +74,8 @@ pub fn draft_faces(
     let picks = scx_local::draft_picks(body, faces, neutral, pull, angle, cx)
         .map_err(OffsetError::Local)?;
     drafted(body, &picks.kept, neutral, pull, angle, cx).map(|mut done| {
-        let owed = record_owed(&mut done.body, cx.scratch, mark);
-        if owed.is_some() || !picks.warnings.is_empty() {
-            done.report.warnings.extend(owed.into_iter().flatten());
+        done.settle(cx.scratch, mark);
+        if !picks.warnings.is_empty() {
             done.report.warnings.extend(picks.warnings);
             done.report.warnings.sort();
             done.report.warnings.dedup();

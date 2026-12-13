@@ -54,7 +54,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, Size as AskSize};
-use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, record_owed};
+use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, VertexId};
 use scx_brep::{Changes, Entity};
 use scx_curve::Curve;
@@ -1229,9 +1229,7 @@ fn follow<K>(
         let changes = changes.then(done.changes, &done.body, |o| o);
         Done::new(done.body, changes, Report::empty(work))
     };
-    if let Some(warnings) = record_owed(&mut out.body, cx.scratch, mark) {
-        out.report.warnings.extend(warnings);
-    }
+    out.settle(cx.scratch, mark);
     // A picked round whose new radius is under the resolution, or under the least its new
     // edge builds at, is gone, its edge sharp ([`picked`]).
     for c in carried {

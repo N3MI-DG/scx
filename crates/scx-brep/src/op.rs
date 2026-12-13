@@ -1530,15 +1530,74 @@ pub struct Done<C> {
 }
 
 impl<C> Done<C> {
-    /// A finished operation.
+    /// A finished operation. Its report's Sampled and Decided warnings on edges and vertices
+    /// are made the ones `body`'s records give ([`marked`]): every Sampled or Decided record
+    /// the result holds, built or carried, is returned as a warning, never left to the record
+    /// alone (the owner, 12-12: a sampled result is indicated, never rejected; row PF3740).
     #[must_use]
-    pub const fn new(body: Brep, changes: Changes, report: Report<C>) -> Self {
+    pub fn new(body: Brep, changes: Changes, mut report: Report<C>) -> Self {
+        report.warnings = marked(core::mem::take(&mut report.warnings), &body);
         Self {
             body,
             changes,
             report,
         }
     }
+
+    /// Settles the notes made since `mark` ([`Scratch::owe`]) on the finished body, as
+    /// [`record_owed`] does, and marks the report again ([`marked`]), for an operation that
+    /// records a retry on a result already finished. Costs nothing where no note was made.
+    pub fn settle(&mut self, scratch: &mut Scratch, mark: OwedMark) {
+        if let Some(more) = record_owed(&mut self.body, scratch, mark) {
+            let mut warnings = core::mem::take(&mut self.report.warnings);
+            warnings.extend(more);
+            warnings = marked(warnings, &self.body);
+            warnings.dedup();
+            self.report.warnings = warnings;
+        }
+    }
+}
+
+/// `warnings` with its [`WarningKind::Sampled`] and [`WarningKind::Decided`] warnings on edges
+/// and vertices replaced by the ones `body`'s records give ([`sampled_warnings`],
+/// [`decided_warnings`]), in entity then kind order. A warning of those kinds that names an
+/// edge or vertex is only ever read off a body's records, so the result's own records decide:
+/// one a step before the last read off its own body (whose ids the result may renumber) is
+/// dropped, and a record no step reported (the Boolean's imprint, `NurbsEdgeFoot`) is added.
+/// Warnings of other kinds, and those on faces, regions or shells, are kept as given.
+///
+/// One pass over the body's edges and vertices and their records.
+#[must_use]
+pub fn marked(mut warnings: Vec<Warning>, body: &Brep) -> Vec<Warning> {
+    warnings.retain(|w| {
+        !(matches!(
+            w.kind,
+            WarningKind::Sampled { .. } | WarningKind::Decided { .. }
+        ) && matches!(w.entity, Entity::Edge(_) | Entity::Vertex(_)))
+    });
+    let read = body
+        .edges()
+        .map(|e| (Entity::Edge(e.id()), Marks::of_edge(e)))
+        .chain(
+            body.vertices()
+                .map(|v| (Entity::Vertex(v.id()), Marks::of_vertex(v))),
+        );
+    for (entity, m) in read {
+        if let Some(owed) = m.sampled {
+            warnings.push(Warning {
+                entity,
+                kind: WarningKind::Sampled { owed },
+            });
+        }
+        if let Some(owed) = m.decided {
+            warnings.push(Warning {
+                entity,
+                kind: WarningKind::Decided { owed },
+            });
+        }
+    }
+    warnings.sort();
+    warnings
 }
 
 impl<C> Outcome for Done<C> {

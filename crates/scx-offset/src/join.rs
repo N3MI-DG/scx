@@ -51,7 +51,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::{Cx, Done, Report, record_owed};
+use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId};
 use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
@@ -142,11 +142,7 @@ pub fn offset_faces(
         made => made,
     };
     made.map(|mut done| {
-        if let Some(warnings) = record_owed(&mut done.body, cx.scratch, mark) {
-            done.report.warnings.extend(warnings);
-            done.report.warnings.sort();
-            done.report.warnings.dedup();
-        }
+        done.settle(cx.scratch, mark);
         done
     })
 }

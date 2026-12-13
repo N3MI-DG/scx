@@ -27,7 +27,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, record_owed};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, Changes, Entity, FaceId};
 use scx_num::cert::Owed;
 use scx_num::units::Length;
@@ -195,10 +195,6 @@ pub(crate) fn back(
         before @ Passed::Before(_) => before,
     });
     let mut out = Done::new(body, changes, done.report);
-    if let Some(warnings) = record_owed(&mut out.body, cx.scratch, mark) {
-        out.report.warnings.extend(warnings);
-        out.report.warnings.sort();
-        out.report.warnings.dedup();
-    }
+    out.settle(cx.scratch, mark);
     Ok(Gated { done: out, passed })
 }

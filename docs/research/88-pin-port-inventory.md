@@ -105327,3 +105327,25 @@ certified heights). slow-downs: countersink +1.1% where nothing lies behind the 
 where the run-on meets material (the same Intersect plain holes pay); refused -> built cases
 pay one more Boolean (`// perf:` at `hole.rs::tool`). pin-shape: none (no pin hole). solidcore
 bugs: none.
+## PF3740 as built (12-13): every Sampled or Decided record a result holds is warned of
+
+lens-review-1 found #779 (TvcMountC) building all three Boolean ops with Sampled records (`Owed::NurbsEdgeFoot` on the imprint's short operand-edge pieces, which the Full check reads as Sampled TrimShape) while `report.warnings` was empty. The Boolean's report took only its own retry notes (`record_owed`) and stage 2's Decided marks (`record_sampled`); records built by its imprint and records carried in from an operand were never read into a warning. The same held for every operation that does not call `op::settle` itself.
+
+Fix, at the layer every operation goes through:
+- `Done::new` (scx-brep `op.rs`) makes the report's Sampled and Decided warnings on edges and vertices the ones the body's records give (`op::marked`: one pass over the edges and vertices, `Marks::of_edge`/`of_vertex`, the reading `sampled_warnings`, `decided_warnings` and STEP provenance already share). Such a warning on an edge or vertex is only ever read off a body, so one carried from a step before the last (whose ids the result may renumber) is dropped, and a record no step reported is added. Other warnings, and those on faces, regions and shells (`record_owed`'s body-with-no-edge warnings), are kept.
+- `Done::settle` settles retry notes on an already finished result and marks it again. It replaces the hand-written copies that called `record_owed` on a finished `Done` and joined only what it returned: `scx-blend` `insert.rs` (two: the PinRetry after the mitre-first retry and the blend's own retries), `scx-offset` `shell.rs` (two), `join.rs`, `draft.rs`, `read_nets.rs`, `blends.rs`. A retry noted there was recorded Sampled on the body's first edge but never warned of, since `record_owed` returns only what a body with no edge cannot hold. `scx-make` `sweep_selected` and `scx-surfacing` `ruled` did join `sampled_warnings` by hand; they take `settle` too.
+- `scx-import-sc` `open` marks its report the same way, so a record opened with Sampled edges warns of them.
+
+Other results with the same gap, left as they are (no `Report` to carry a warning; the records alone carry the debt, as STEP export's provenance reads them): `scx-make` `Made` (makers), `sweep_solid`'s `Swept`, `scx-step` import's `Built`, `scx-cadir` `Loaded`, `scx-mesh` `Parted`/`Reconstructed`/`Mixed`. Every other `Outcome` wraps a `Done`.
+
+Census (local-only hook logging every `Done::new`'s warnings, never committed; base main d57e20d8e6 vs this branch):
+- `booleans_corpus_progress`: 2230 results; warnings 45 -> 498, all 453 added Sampled or Decided; results with a warning 13 -> 54. The other warnings, compared entity by entity, are identical.
+- `pin_tests_booleans_progress`: 6580 results; warnings 462 -> 1782, all 1320 added Sampled or Decided; results with a warning 145 -> 303.
+- scx-boolean's tests: 15614 results (base) and 15617 (tip, the new test's three); Sampled or Decided warnings 385 -> 1906; the other warnings, 5005 on both, identical kind by kind and entity by entity. 1271 tests pass (base: 1270, the new test failing as expected).
+- scx-make, scx-local, scx-repair, scx-offset, scx-surfacing, scx-brep and scx-import-sc tests pass after two expectations were updated (a sweep's ScxRetry edge, an offset round's RailEnd edges, now warned of).
+- Both count files re-blessed on the tip are byte-identical to base: built->refused 0, clean->unclean 0, no volume change (the change touches reports only).
+- One base run of the corpus had one result with 20 other warnings where the second base run and the tip have 2; the second base run matches the tip exactly, so that is run-to-run variation on main, not this change.
+
+#779 (TvcMountC, the drop's operands, PF3671's fold applied locally only): see the hand-back.
+
+Retries: none added; the `settle` sites record the same notes as before. Slow-downs: `Done::new` now walks every edge and vertex of the result and their records once (see the cost line in the hand-back). Sampled: none added. Pin-shape: none. Solidcore bugs: none.

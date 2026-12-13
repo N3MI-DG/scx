@@ -889,6 +889,49 @@ fn curved_walls_that_coincide_over_part_of_each_under(proofs: scx_num::cert::Pro
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Row PF3740 (the owner, 12-12: a sampled result is indicated, never rejected): the union of
+/// [`walls_that_share_their_sides_are_united_and_owe_the_boundary_curve`]'s two halves holds
+/// Sampled records owing the boundary-curve step's proof, and its report warns of each of
+/// them, by edge or vertex with the proof owed; under both modes.
+#[test]
+fn a_union_owing_the_boundary_curve_warns_of_it() {
+    let doc = Document::default();
+    for proofs in [scx_num::cert::Proofs::Prove, scx_num::cert::Proofs::Sample] {
+        let (s, c) = fmath::sin_cos(0.6131);
+        let drum = cyl([0.0; 3], Z, [-s, c, 0.0], 5.0, 10.0, doc);
+        let half = |sign: f64| {
+            let x = [sign * c, sign * s, 0.0];
+            let o = [8.0 * sign * s, -8.0 * sign * c, -1.0];
+            let block = made::block(&frame(o, Z, x), [8.0, 16.0, 12.0].map(mm), &doc)
+                .unwrap()
+                .body;
+            curved(&run_with(&drum, &block, BooleanOp::Intersect, doc, proofs).unwrap())
+        };
+        let (p, q) = (half(1.0), half(-1.0));
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let settings = Settings::new().with_proofs(proofs);
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(&p, &q, BooleanOp::Union, &mut cx).unwrap();
+        let owed = scx_brep::op::sampled_warnings(&done.body);
+        let decided = scx_brep::op::decided_warnings(&done.body);
+        let boundary = WarningKind::Sampled {
+            owed: Owed::BoundaryCurve,
+        };
+        assert!(owed.iter().any(|w| w.kind == boundary), "{owed:?}");
+        let missing: Vec<_> = owed
+            .iter()
+            .chain(&decided)
+            .filter(|w| !done.report.warnings.contains(w))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{proofs:?}: not warned of {missing:?}; report {:?}",
+            done.report.warnings
+        );
+    }
+}
+
 /// `PF693`: a drum in two halves, each half's wall a net of its own, so the two walls meet
 /// along two whole sides and run on into each other there. No proof answers that pair, the
 /// pin's boundary-curve step does, and the union owes that step's proof where it can be seen,
