@@ -162,6 +162,8 @@
 //! | `sweep_whole_sides`, `sweep_sheet_point_path_whole_curves` (`smlib_sweeps::sweep`'s `curves`, `join_profile_pieces`: one B-spline per run) | [`sweep_point_path_joined`], [`sweep_point_path_open_joined`]: the joined runs above |
 //! | guide rails (`smlib_sweeps::sweep_controlled`, `sweep_path::controlled_stations`) | the rails route above, Sampled [`Owed::PathSkin`]; at a corner, the rails cut there (`run_rails`, `cornered_controlled`) |
 
+mod sampled;
+
 use core::f64::consts::TAU;
 use std::sync::Arc;
 
@@ -181,7 +183,7 @@ use scx_make::{
     placement_at_corner, profile_reach, sheet,
 };
 use scx_num::budget::Budget;
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, DecisionSite, Owed};
 use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
@@ -830,10 +832,17 @@ fn swept(
         _ => profile,
     };
     let loops = profile.loops();
-    // the pin's stations are its sampled decision of the tube's shape: Sample only (PF3626)
-    let pin_rule = cx.settings.proofs.samples();
-    let (mut runs, placed, middle, creases, retried) =
-        walk.stations(plane, &laws, (zone, pin_rule), reach, &loops)?;
+    // the pin's stations are its sampled decision of the tube's shape (PF3626): the site
+    // `PathStations`, whose Sample arm takes the pin's station rule and whose Prove arm the
+    // turn rule's; the mark is the whole body's, every face being lofted through them
+    let stations = |pin_rule| walk.stations(plane, &laws, (zone, pin_rule), reach, &loops);
+    let decided = cx.fork_decision(
+        DecisionSite::PathStations,
+        (),
+        |_, ()| stations(false),
+        |_, lic, ()| sampled::pin_stations(lic, stations),
+    )?;
+    let (mut runs, placed, middle, creases, retried) = cx.settle(decided, None);
     if retried.is_some() {
         // RD90: the pin's MAXPTS loop ran (its own retry), recorded on the result as the
         // operation settles its notes

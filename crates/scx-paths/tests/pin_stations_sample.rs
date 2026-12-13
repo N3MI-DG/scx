@@ -134,6 +134,27 @@ fn sample_takes_the_pins_stations_and_prove_keeps_the_turn_rule() {
     }
 }
 
+/// PF3626: the pin's stations are the Sample arm of the decision site `PathStations`. Under
+/// Prove and Defer the turn rule's stations run and nothing is owed for them; under Sample the
+/// pin's run, and the body owes the decision (`Owed::PathStations`, noted before the arm
+/// runs). Both tubes keep Pappus' volume to 1e-6.
+#[test]
+fn the_pins_stations_are_a_decision_marked_on_the_body() {
+    let (segs, length) = s_path(2);
+    let r = 0.2;
+    let want = PI * r * r * length;
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let (b, _, owed) = sweep(&segs, r, proofs);
+        let marked = owed.contains(&Owed::PathStations);
+        assert_eq!(marked, proofs == Proofs::Sample, "{proofs:?}: {owed:?}");
+        let v = volume(&b);
+        assert!(
+            (v - want).abs() <= 1e-6 * want,
+            "{proofs:?}: {v} against {want}"
+        );
+    }
+}
+
 #[test]
 fn past_the_pins_thousand_points_sample_coarsens_and_owes_the_retry() {
     // twelve 30 degree spans of radius 1: at 5e-6 each takes about 128 chords (past the
