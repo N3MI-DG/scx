@@ -100490,3 +100490,50 @@ retries: the pin's own, rays 2 and 3 of `find_infinite_region` (`Owed::PinRetry`
 PF3632); none taken in the census. slow-downs: none (Prove and Defer unchanged). sampled:
 `scx-stitch/src/orient.rs (plan)` `Owed::VolumeSign`, arms prove+sample. pin-shape: none.
 solidcore bugs: none.
+
+## PF3648 as built (12-06)
+
+- **The wrong result.** A shaft r 10 h 40 less the box `[-3,-11,10]..[13,11,30]`, its pocket
+  floor (x = -3) deleted, built a Full-clean "Solid" of `2000 pi` on main: the two end slabs,
+  the strip of shaft past the floor dropped. The gap is a four-run cycle whose side runs are
+  the shaft's own side (a self pair) and whose other runs are the pocket's end walls.
+  `fuse_pair` took the walls' rim edges as spokes; `onward` runs a periodic spoke on round
+  the part of its circle it leaves free, which for a pocket wall is the strip the side face
+  keeps past the floor, not the gap. The new edges were short of half a turn, so
+  `closes_round` (the pin's `wraps_loops`) was never asked; the side face was fused over
+  itself, the walls grew to whole discs over the strip, and the strip was lost.
+- **The fix.** A self pair's new edge must run over the gap, never over the face itself:
+  `fuse_pair` reads each new edge's middle against the pair's face
+  ([`scx_bodyq::face_contains`]) and does not take the pair as a fuse where either lies on
+  it; the cycle then falls to the gap's own refusal (`GapDoesNotClose`, `NoMeet`). A face
+  query that cannot answer counts as on the face (not proved off it: the fuse is not taken).
+  The long way round is `closes_round`'s, which already refuses a pocket (its end walls'
+  vertices stand past the rims), as the pin's `wraps_loops` does.
+- **Truth and the pin.** The truth is the round shaft (`4000 pi`, the end walls gone with
+  the floor) or a refusal; the pin refuses every case below ("healing this selection
+  requires planar neighbours"), so scx now matches it. Building the round shaft would delete
+  the walls as well as the floor (the long-way new edges coincide with the walls' rims): a
+  new route beyond the pin, left for a post-parity row.
+- **Why Full called it clean.** The fused side face held its z 10..30 part as a slit: one
+  line edge used twice in its one loop with identical pcurves (u = 38.0129 both ways), the
+  two end bands joined along it. The structure is a sphere (Euler genus 0), the radial pass
+  reads a same-surface, opposite-sense pair as a seam (`opposed`), and no check asks that an
+  edge used twice in one face has pcurves a period apart. Filed for the coordinator as a check
+  row, not fixed here.
+- **Cases** (pin / main / branch): pocket floor at x = -3, -1, -5 (z 10..30): pin refused /
+  built `2000 pi` wrong / refused. At x = 3 and x = 8 (short of the axis), pocket through the
+  top (z 10..41) and through the bottom (z -1..30): pin refused / refused / refused.
+- **Tests.** `sc_b21_delete::a_pocket_floor_on_a_shaft_is_refused_not_its_strip_dropped`
+  (the seven pockets above). None removed.
+- **Costs** (instructions:u, op alone, release, one pinned core, best of 3; main 8935fdc397 ->
+  branch; pin ba1011fe0d release probe): pocket floor x = -3 built wrong 1.42M -> refused
+  0.071M (pin refuses at 1856M); flat at x = 8 (self fuse, built) 809.7K -> 823.7K (+14.0K,
+  +1.7%; pin 27.2M); flat at x = -3 past the axis 845.3K -> 858.1K (+12.9K, +1.5%; pin 27.8M).
+  The slow-down is the face query on each self fuse's two new edges (`// perf:` at the site).
+- **retries:** none. The one fallback: a face query that cannot answer counts as on the face
+  (the fuse is not taken, so the gap refuses); not taken in any case run. **sampled:** none.
+  **pin-shape:** none. **solidcore bugs:** none.
+- **Suggested rows.** (1) Full check: an edge used twice in one face's loop must have pcurves
+  a whole period apart (a seam); identical pcurves are a slit, and a face held as two regions
+  joined along one is not a face. (2) Post-parity: delete of a pocket floor on a shaft that
+  removes the end walls too and builds the round shaft (the truth; the pin refuses).
