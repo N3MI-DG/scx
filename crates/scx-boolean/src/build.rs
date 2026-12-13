@@ -1358,8 +1358,9 @@ fn selected(
         .map(|e| (e.id(), e.ends()))
         .collect();
     let absorbed = merge(ops, &mut m, &mut kept, across, doc, budget, stop)?;
-    edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
+    let slit_ends = edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
     let mut joinable: BTreeSet<VertexId> = m.points.iter().copied().collect();
+    joinable.extend(slit_ends);
     for (e, ends) in between {
         if m.draft.edge(e).is_none() {
             joinable.extend(ends);
@@ -3075,16 +3076,24 @@ fn is_collapsed(m: &Imprint, e: EdgeId) -> bool {
 /// (a lamina's or a sheet's edge); puts the fins of an edge more than two bound in radial
 /// order ([`pinch::order_fins`]), `zone` the body's resolution. Twin straight edges are one
 /// edge first ([`glue_twins`]).
-fn edges(m: &mut Imprint, free: bool, zone: f64) -> Result<(), BooleanError> {
+///
+/// An edge one face alone bounds twice as a slit, its pcurves at one place (`PF3771`: an
+/// operand's floor a wall stood on along a line, the wall's faces there dropped inside the
+/// other operand), bounds nothing: the face runs on across it, and it is taken out
+/// ([`Draft::take_out_slits`](scx_brep::Draft::take_out_slits)). Returns the ends of the
+/// edges so taken out, which may now lie between two edges of one curve.
+fn edges(m: &mut Imprint, free: bool, zone: f64) -> Result<Vec<VertexId>, BooleanError> {
     glue_twins(&mut m.draft)?;
     let mut gone = Vec::new();
     let mut pinched = Vec::new();
+    let mut twice = Vec::new();
     for e in m.draft.edges() {
         let fins: Vec<_> = e.fins().collect();
         let collapsed = matches!(e.shape(), Some(EdgeShape::Collapsed));
         match fins.as_slice() {
             [] => gone.push(e.id()),
             [_] if collapsed => {}
+            [a, b] if a.face == b.face && !collapsed => twice.push((e.id(), e.ends())),
             [_, _] => {}
             [_] if free => {}
             [_] => return Err(defect()),
@@ -3097,7 +3106,16 @@ fn edges(m: &mut Imprint, free: bool, zone: f64) -> Result<(), BooleanError> {
     for e in pinched {
         pinch::order_fins(&mut m.draft, e, free, zone)?;
     }
-    Ok(())
+    let mut ends = Vec::new();
+    if !twice.is_empty() {
+        let out = m.draft.take_out_slits(twice.iter().map(|&(e, _)| e));
+        for (e, v) in twice {
+            if out.binary_search(&e).is_ok() {
+                ends.extend(v);
+            }
+        }
+    }
+    Ok(ends)
 }
 
 /// Removes the vertices no edge ends at, and no shell holds.

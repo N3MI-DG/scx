@@ -105905,6 +105905,96 @@ Cost: op alone (op run minus load-only run), `instructions:u`, best of 3, one pi
 Built cases are 0.002x the pin. The ordinary draft never reaches the roof route: unchanged.
 
 Check lines: sampled: none. retries: none added; the draft's existing replacement -> roof route on `GapDoesNotClose` (CO30, `scx-local` `draft.rs`) is unchanged and now also takes these two cases (it was there before this row; not tagged, listed here for the vet). slow-downs: none measured (the ordinary draft is unchanged; the two cases were refused, now built at the roof's cost; `within_zone` runs only for an event inside the zone above the top). pin-shape: none (the pin has no roof route; it builds the ridge by its offset engine's vanishing face and refuses the apex). solidcore bugs: none (the pin's apex refusal is a limit, not a wrong answer).
+
+## PF3771 as built (12-13)
+
+- **The take-out is shared** with PF3770 (above): `crate::slit` holds the seam/slit test and the
+  loop split, and a part now also takes out a slit whose uses have an out-and-back run between them
+  (a spur that leads on to a contact edge), as the union does.
+- **The regression.** SolidCraft on gate 784: the cradle's Extrude3 (join) is refused by the
+  per-feature check with `Slit { face 10, edge 22 }`. Rebuilt from the peer's operand records
+  (read as data, not checked in) on main 7ac99d74: `scx_boolean` gives 13 + 7 -> 14 faces with the
+  same Slit. The cradle's trough reaches its floor along one line (`x` 109, `y` 2 to 90): the floor
+  runs on across it and uses its edge twice, the trough's two faces parting the uses (an edge of
+  four fins, a spur from the floor's edge). The tool is a 2 mm rib laid in the trough over `y` 88 to
+  90, its lower faces on the trough's and its own edge on the line. Over the rib the trough's faces
+  go, so the line's piece there (e22) bounds nothing but the floor on both sides: a real slit, the
+  same defect as PF3770 reached through a union instead of a part. The line's piece past the rib
+  (e40) keeps its four fins. SL1's check is right; Slit is unchanged.
+- **The fix** (`crates/scx-brep/src/slit.rs`, `Draft::take_out_slits`; called from the Boolean's
+  `edges` in `crates/scx-boolean/src/build.rs`). An edge whose only two fins are one face's,
+  used once each way with pcurves at one place (under half the wrap, so not a seam), is taken out of
+  the face. Its two uses part the loop into two runs; where one run is out-and-back only (every
+  edge in it once each way: a spur, or nothing), the loop keeps the other run and the spur run
+  becomes a loop of its own (e40's `[e40+, e40-]`, as PF3404's contacts are held) or goes. A slit
+  whose runs both enclose something is left, and the check names it. A face's slits come out whole or
+  none does (`crate::slit::without`, below);
+  the ends of those taken out join the Boolean's joinable vertices.
+- **Truth.** The floor runs on under the rib; the union is clean under Feature and Full, one lump,
+  its volume the cradle's plus the rib's, and the line past the rib keeps one four-fin edge.
+- **Test** (`crates/scx-boolean/tests/join_slit.rs`,
+  `a_rib_filling_part_of_a_cradles_zero_thickness_line_leaves_no_slit`): a minimal cradle (two
+  triangular ridges meeting on the floor along a line from `y` 2 to the end, a 2 mm wall across their
+  start) and a rib whose V sits on the ridges' faces over `y` 80 to 100, both orders. It fails on
+  main with the Slit. (A cradle cut by a cylinder tangent to its floor does not show it in scx: the
+  sub-resolution sliver at the tangent is removed, leaving a slot.)
+- **Where it was measured.** The Slit was reproduced on the PF3770 tip b80d77a64a (on 6fa6c1b448),
+  not on a bare main: with the take-out switched off there (a local toggle, not committed) the
+  record union gives exactly the refused body (14 faces, 38 edges, `Slit { face 10, edge 22 }`);
+  with it on, 14 faces and 36 edges, Feature-clean (e22 out, e36 joined into e38 at the freed
+  vertex, `[e40+, e40-]` a loop of its own). Main since then changes nothing on the path (the
+  Boolean's `edges`, part's take-out, scx-check's slits); on the rebased tip join_slit fails with
+  the Slit when the take-out call is removed.
+- **Census.** In a whole-workspace run the take-out fired only in join_slit, part_slit, two
+  line_join tests, the record probe and six unnamed threads of scx-boolean's algebra laws. In the
+  algebra laws (`absorption`, `de_morgan_in_a_box::part_1`,
+  `distributivity_of_intersection_over_union::part_1`/`part_2`, `partition_as_a_union`; 1108
+  Boolean results checked under Feature with the take-out on and off) exactly those six results
+  change, each from a real `Slit` (five with a `VertexNotManifold` at the slit's end) to
+  Feature-clean, one edge fewer, the same volume to 12 digits. 24 other results there carry a
+  Slit both ways (a sphere's or a single-face operand's edge the take-out does not reach: neither
+  run between the uses is out-and-back); they are as on main, and a row for them is asked of the
+  coordinator. In the two line_join
+  tests (`a_pin_below_a_block_touching_two_pins_in_it_keeps_both_lines_in_every_order`,
+  `an_operand_taken_apart_carries_its_records_once`) every union's result, intermediates
+  included, is the same with the take-out on and off: Feature-clean, the same face, edge and
+  vertex counts and the same volume to 16 digits (the old route took those edges out later).
+  `booleans_corpus_progress` and `pin_tests_booleans_progress` pass against their count files:
+  built->refused 0, clean->unclean 0, no row moved.
+- **rig_corpus_progress.** Its SIGKILL at 1020 s in the whole-workspace run was the test lane's
+  30 GB memory cap (the lane log shows the run at the cap with one OOM kill; every other test ran in
+  the same scope). Run alone with the take-out it passes in 170 s, peak 13.8 GB for the three
+  progress tests together, no row moved, and the take-out never fires in the rig, booleans or
+  pin-test booleans corpora.
+- **Cost** (instructions:u, the op alone, best of 3, one pinned core, test profile, take-out on
+  against off in one build): the PF3771 record union 58.91e6 -> 58.96e6 (+0.10%); the join_slit
+  rib union 15.93e6 -> 16.07e6 (+0.88%); a block with a cylinder 4.3688e6 -> 4.3691e6 (+0.008%);
+  two crossing cylinders 595.4314e6 -> 595.4324e6 (+0.0002%). The off build still collects the
+  twice-used edges (one push each), so main is at most that much cheaper. On most curved results
+  the added work is the seam test (a seam edge is used twice by one face: two pcurve
+  evaluations). No pin figure: the inputs are scx-record bodies the pin cannot read, and the
+  pin's cradle (built in SolidCraft) has no slit to take out.
+- **PF3770 review follow-ups** (slitreview-1, carried into the shared code):
+  - *Whole or nothing.* `crate::slit::without` gives a face's loops with all its slits out, or
+    `None`, and both the part's and the union's take-out use it. Before, the part's guard skipped
+    a face only where a slit was left with one use; a slit left with both uses (no run between
+    them out-and-back) was still added to the closed set and its edge deleted while the face used
+    it. Not reached by any test today (it needs a slit joining a face's outer loop to a hole);
+    two unit tests in `slit.rs` hold it: `a_slit_leading_to_a_spur_leaves_the_spur_its_own_loop`,
+    `a_slit_joining_two_runs_that_enclose_stays_and_keeps_the_face_whole`.
+  - *Cost guard.* The part's walk keeps only edges of three fins or more (a removed fin and two
+    kept ones), filtered before they go into the set. The PF3770 case, 1000 x both lumps' parts,
+    instructions:u, test profile, one pinned core, best of 3, all four builds on this tip:
+
+    | case | no take-out | PF3770 as merged | `>= 3` after the set | `>= 3` before the set (built) |
+    |---|---|---|---|---|
+    | seam (nothing taken out) | 1.03579G | 1.04709G (+1.09%) | 1.04399G (+0.79%) | 1.03905G (+0.31%) |
+    | slit (taken out) | 1.03166G | 0.99930G (-3.1%) | 0.99633G | 0.99128G (-3.9%) |
+
+    The rest of the seam case's cost, about 1.6k instructions a part, is the walk over the removed
+    faces' uses itself.
+- **retries:** none. **slow-downs:** as above, under 1% where a slit is taken out, under 0.01%
+  elsewhere; a part where nothing is taken out +0.31% (was +1.09%). **sampled:** none. **pin-shape:** none. **solidcore bugs:** none.
 ## PF3742 as built (12-13, fillet-sample-1): the pin's sampled trace as SampledTrace's Sample arm
 
 Under `Proofs::Sample` a blend run is traced the way the pin traces it with certification off:
