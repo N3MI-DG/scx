@@ -886,8 +886,10 @@ fn a_cap_tilted_past_a_disc_rim_intersects_clean() {
 /// dropped, and the lump below the crossing was counted inverted: the intersection 5.151e-8
 /// (exact 5.45268e-8), the union and both differences 3.0e-9 off, all built clean (main
 /// refused `LoopSense`). The line is now cut where it meets each lying edge: the
-/// intersection and both differences build exact in both orders; the union refuses
-/// rather than build wrong, as on main (the pin refuses all six).
+/// intersection and both differences build exact in both orders. The union is not cut (cut, it
+/// keeps the hole's rim as an edge of four fins, PF3631); read whole, the line is dropped
+/// across the hole's crossings, so it refuses `NonManifold` rather than build wrong, as main
+/// refuses (the pin refuses all six).
 #[test]
 fn a_cap_over_a_plate_hole_inside_its_rim_cuts_the_line_at_the_hole() {
     let (d, t) = (3.2e-6, 1e-4);
@@ -913,13 +915,39 @@ fn a_cap_over_a_plate_hole_inside_its_rim_cuts_the_line_at_the_hole() {
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        if let Ok(done) = boolean(x, y, BooleanOp::Union, &mut cx) {
-            let v = volume(&done.body);
-            let want = vh + vp - exact;
-            assert!(
-                (v - want).abs() <= 1e-3 * exact,
-                "{order}: union {v:e} vs {want:e}"
-            );
+        let got = boolean(x, y, BooleanOp::Union, &mut cx).map(|d| volume(&d.body));
+        assert!(
+            matches!(
+                got,
+                Err(BooleanError::Unsupported(
+                    scx_boolean::BooleanUnsupported::NonManifold { .. }
+                ))
+            ),
+            "{order}: union {got:?}"
+        );
+    }
+}
+
+/// PF3631 (cap-review-7): a cap tilted 2e-4 or 3e-4 (`d` 0 to 3e-6) over a plate whose hole of
+/// radius 0.03 lies under the cap's middle, the crossing line through it. Cut where it meets
+/// the hole's lying rim (PF3261, PF3262), the union kept the rim on the side where the faces
+/// part as an edge of four fins (the cap's top either side of the rim, the hole's wall, the
+/// plate's floor): the body failed its Full check (`NonManifoldEdge { fins: 4 }`) or the build
+/// refused `Defect(Build)`. The union reads the line as before the cut: it refuses, or builds
+/// one clean solid.
+#[test]
+fn a_union_over_a_lying_hole_never_keeps_its_rim_as_four_fins() {
+    let holed = plate(1.5, 0.07, 0.03);
+    for (d, t) in [(0.0, 3e-4), (1e-6, 2e-4), (3e-6, 2e-4)] {
+        let pin = pin_at(d, t);
+        for (x, y, order) in [(&holed, &pin, "plate pin"), (&pin, &holed, "pin plate")] {
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            if let Ok(done) = boolean(x, y, BooleanOp::Union, &mut cx) {
+                contract(&done.body, Contacts::Refused)
+                    .unwrap_or_else(|e| panic!("d {d:e} t {t:e} {order}: {e}"));
+            }
         }
     }
 }
