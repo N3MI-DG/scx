@@ -1644,3 +1644,68 @@ fn a_sphere_cap_found_from_a_form_with_a_pole_row_keeps_the_forms_seam() {
         );
     }
 }
+
+/// PF3728: a cone net's apex row is skipped as a pole, but its point is still held to the
+/// axis: an apex a little off the axis (1e-3 mm at accuracy 1e-6, inside the certified
+/// deviation of the fit) must not leave the axis to the one kept circle alone, which would
+/// lose the cone that the unskipped net gave.
+#[test]
+fn an_apex_cone_with_its_apex_off_the_axis_is_still_a_certified_cone() {
+    let f = tilted();
+    let c = Surface::Cone(Cone::new(f, mm(5.0), 0.5, Sense::Forward).unwrap());
+    let apex = -5.0 / fmath::tan(0.5);
+    let perp = f.x().as_vec();
+    for over in [ext((0.0, 1.0), (apex, 0.0)), ext((0.05, 0.3), (apex, 0.0))] {
+        let form = c.to_nurbs(&over).unwrap();
+        let net = form.points();
+        let (r, cc) = (net.nrows(), net.ncols());
+        let (pole_col, l) = {
+            let mut found = None;
+            for j in 0..cc {
+                if (1..r).all(|i| {
+                    (0..3).all(|k| {
+                        (net.get(i, j).unwrap()[k] - net.get(0, j).unwrap()[k]).abs() < 1e-12
+                    })
+                }) {
+                    found = Some((true, j));
+                }
+            }
+            for i in 0..r {
+                if (1..cc).all(|j| {
+                    (0..3).all(|k| {
+                        (net.get(i, j).unwrap()[k] - net.get(i, 0).unwrap()[k]).abs() < 1e-12
+                    })
+                }) {
+                    found = Some((false, i));
+                }
+            }
+            found.expect("no apex row")
+        };
+        let m = 1e-3;
+        let mut pts = Vec::new();
+        for i in 0..r {
+            for j in 0..cc {
+                let p = *net.get(i, j).unwrap();
+                let on = if pole_col { j == l } else { i == l };
+                pts.push(if on {
+                    [p[0] + perp.x * m, p[1] + perp.y * m, p[2] + perp.z * m]
+                } else {
+                    p
+                });
+            }
+        }
+        let moved = form.with_points(Net::new(r, cc, pts).unwrap()).unwrap();
+        let (n, over_n) = nurbs(moved);
+        let got = rec(&n, &over_n, 1e-6).unwrap();
+        assert!(
+            matches!(got.surface, Surface::Cone(_)),
+            "{over:?}: {:?}",
+            got.surface
+        );
+        assert!(
+            got.deviation.mm() <= 1e-6,
+            "{over:?}: deviation {:?}",
+            got.deviation
+        );
+    }
+}

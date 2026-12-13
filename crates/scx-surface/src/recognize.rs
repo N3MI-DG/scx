@@ -861,12 +861,14 @@ fn arcs_axis(n: &NurbsSurface<3>, norm: Norm, acc: f64, axis: ParamAxis) -> Opti
     };
     // (centre, normal, theta, line)
     let mut arcs: Vec<(Vec3, Vec3, f64, usize)> = Vec::new();
+    let mut poles: Vec<Vec3> = Vec::new();
     for line in 0..lines {
         // a line collapsed to one point within `acc` (a sphere's pole row, a cone's apex row)
         // has no arc and no turn: skipped, as the pin's `sm_TestForIsoCircles` skips its
         // degenerate iso curves (row `PF3728`); the other lines still give the axis
         let (first, _) = at(line, 0)?;
         if (1..len).all(|k| at(line, k).is_some_and(|(p, _)| (p - first).length() <= acc)) {
+            poles.push(first);
             continue;
         }
         for k in (0..len.checked_sub(2)?).step_by(2) {
@@ -937,7 +939,7 @@ fn arcs_axis(n: &NurbsSurface<3>, norm: Norm, acc: f64, axis: ParamAxis) -> Opti
     let agree = arcs.iter().all(|&(c, d, t, _)| {
         d.cross(along).length() <= acc.min(ARC_ROUNDING / t)
             && off(c) <= acc.min(ARC_ROUNDING / (t * t))
-    });
+    }) && poles.iter().all(|&p| off(p) <= acc);
     // the first arc runs from its first control point toward its second: counter-clockwise
     // about the opposite of its plane's normal as read above; it starts its line, on the net's
     // first meridian (a skipped pole line before it has no seat)
