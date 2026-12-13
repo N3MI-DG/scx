@@ -71,8 +71,8 @@ use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_stitch::{StitchReport, Want, sew_within};
 use scx_surface::{
-    Aim, Bracket, Definition, GapError, PcurveError, Short, Surface, pcurve_edge_gap, pcurve_of,
-    pcurve_standing, vertex_curve_gap,
+    Aim, Bracket, Definition, GapError, PcurveError, Short, Surface, near_form, pcurve_edge_gap,
+    pcurve_of, pcurve_standing, vertex_curve_gap,
 };
 
 use crate::import::{BuildError, GeomCause, Note, Recognition, Waits};
@@ -341,6 +341,21 @@ pub struct Assembler<'a> {
     /// from it
     /// ([`Assembler::within_body`]).
     body: Option<Extent3d>,
+    /// The vertices [`seam`]'s split put on a pole an edge passes off it (PF3603).
+    pole_vertices: Vec<VertexId>,
+    /// The meridian each piece of such an edge runs on, on its sphere, with its certified
+    /// gap ([`Self::pole_meridians`]).
+    meridians: Vec<Meridian>,
+}
+
+/// A piece of an edge split at a pole it passes off it, on a sphere face: the sphere's
+/// meridian the writer is given for it, and that pcurve's certified gap from the edge.
+#[derive(Clone)]
+struct Meridian {
+    edge: EdgeId,
+    sphere: Surface,
+    pcurve: Curve2,
+    bound: Arc<Recorded>,
 }
 
 /// What the fitting writer spends: the build's budget and the caller's stop.
@@ -353,6 +368,8 @@ struct Fit<'a> {
     held: Option<BuildError>,
     /// The file's entity of each edge, to tell whether a face uses the held edge.
     entities: BTreeMap<EdgeId, u64>,
+    /// The pole pieces' meridians ([`Assembler::pole_meridians`]).
+    meridians: Vec<Meridian>,
 }
 
 /// The shells of each plan shell: the shell on the side its faces point out to, and the one
@@ -407,6 +424,8 @@ impl<'a> Assembler<'a> {
             near: BTreeMap::new(),
             proofs: Vec::new(),
             held: None,
+            pole_vertices: Vec::new(),
+            meridians: Vec::new(),
             kept_past: None,
             split: Vec::new(),
             body: None,
@@ -989,8 +1008,10 @@ impl<'a> Assembler<'a> {
         self.split_at_poles()?;
         self.seams(budget, cx.stop)?;
         self.gaps(budget, cx.stop)?;
+        self.pole_meridians(budget, cx.stop)?;
         self.pieces();
         let shells = self.shells()?;
+        let meridians = core::mem::take(&mut self.meridians);
         self.write_faces(
             &shells,
             Fit {
@@ -998,6 +1019,7 @@ impl<'a> Assembler<'a> {
                 stop: cx.stop,
                 held: self.held.clone(),
                 entities: self.edges.iter().map(|e| (e.id, e.entity)).collect(),
+                meridians,
             },
         )?;
         self.orient(&shells)?;
@@ -1353,6 +1375,125 @@ impl<'a> Assembler<'a> {
                 vx.accuracy = rec;
             }
         }
+        Ok(())
+    }
+
+    /// The meridian each piece of an edge split where it passes a sphere's pole off it runs
+    /// on (PF3603: [`seam`]'s split puts the new vertex on the pole, as the pin's
+    /// `split_at_poles` does). The curve's own projection onto the sphere passes the pole by
+    /// the pass's distance and turns a quarter period about it inside each piece, close to
+    /// the pole's line, where the face's area and volume cannot be integrated to a tight
+    /// accuracy; the meridian (`scx_surface::near_form`: the sphere's great circle through
+    /// the poles nearest the circle, at the circle's own parameter) ends on the pole's line,
+    /// where the loop's collapsed edge turns, as an exact meridian's pcurve does. A circle
+    /// piece only: another curve keeps its projection.
+    ///
+    /// Its gap from the curve is certified here and recorded on the use, a raise past the
+    /// allowance where it is past it (as the gaps step records one): the stand-off and the
+    /// pass together, about the distance the split vertex stands off the piece's end, which
+    /// the gaps step recorded on the vertex (the pin raises that vertex's tolerance to 1.5
+    /// times it). A search that cannot decide the gap refuses the body.
+    fn pole_meridians(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
+        if self.pole_vertices.is_empty() {
+            return Ok(());
+        }
+        let zone = self.doc.resolution().zone().mm();
+        let allowance = self.allowance();
+        let mut found: Vec<Meridian> = Vec::new();
+        for f in &self.faces {
+            let Surface::Sphere(sphere) = &f.surface else {
+                continue;
+            };
+            let poles = sphere.poles().map(|q| q.point);
+            for &(e, _) in f.loops.iter().flatten() {
+                if found.iter().any(|m| m.edge == e && m.sphere == f.surface) {
+                    continue;
+                }
+                let Some(edge) = self.edges.iter().find(|x| x.id == e) else {
+                    continue;
+                };
+                if !matches!(edge.curve, Curve::Circle(_))
+                    || !edge.ends.iter().any(|v| self.pole_vertices.contains(v))
+                {
+                    continue;
+                }
+                let within = Length::from_mm(allowance);
+                let Some(pcurve) = near_form(&edge.curve, &f.surface, edge.interval, within) else {
+                    continue;
+                };
+                // An end of the meridian on a pole at a vertex of the file's (or another
+                // split's) needs that vertex within the allowance of the pole, where the
+                // writer gives it the pole's collapsed edge ([`Self::pole_edge`]); else the
+                // piece keeps its projection, which ends at the vertex's own foot.
+                let kept = edge
+                    .ends
+                    .iter()
+                    .zip([edge.interval.min(), edge.interval.max()])
+                    .all(|(&v, t)| {
+                        let image = f.surface.point(pcurve.point(t));
+                        let Some(&q) = poles.iter().find(|&&q| (image - q).length() <= zone) else {
+                            return true;
+                        };
+                        self.pole_vertices.contains(&v)
+                            || self
+                                .draft
+                                .vertex(v)
+                                .is_some_and(|vx| (vx.point() - q).length() <= allowance)
+                    });
+                if !kept {
+                    continue;
+                }
+                let aim = Aim::Width(0.5 * zone);
+                let gap = match pcurve_edge_gap(
+                    &f.surface,
+                    &pcurve,
+                    &edge.curve,
+                    &edge.interval,
+                    aim,
+                    budget,
+                    stop,
+                ) {
+                    Ok(b) => b,
+                    Err(GapError::Undecided { reached, .. }) if reached.upper().is_finite() => {
+                        reached
+                    }
+                    Err(cause) => {
+                        return Err(BuildError::Gap {
+                            entity: edge.entity,
+                            cause,
+                        });
+                    }
+                };
+                let upper = gap.upper();
+                if upper > allowance {
+                    self.raised.push(Raise {
+                        entity: edge.entity,
+                        gap: GapKind::PcurveToEdge,
+                        before: allowance,
+                        after: upper,
+                    });
+                }
+                let bound = Length::from_mm(upper);
+                let Some(acc) = Accuracy::new(bound) else {
+                    continue;
+                };
+                found.push(Meridian {
+                    edge: e,
+                    sphere: f.surface.clone(),
+                    pcurve,
+                    bound: Arc::new(Recorded {
+                        acc,
+                        basis: Basis::Certified(Cert {
+                            claim: Claim::PcurveOnSurface,
+                            bound,
+                            method: Method::Interval,
+                            reads: Reads::NONE,
+                        }),
+                    }),
+                });
+            }
+        }
+        self.meridians = found;
         Ok(())
     }
 
@@ -1804,6 +1945,22 @@ impl<'a> Assembler<'a> {
                     pcurve: pcurve.clone(),
                     interval: *interval,
                     bound: None,
+                });
+                continue;
+            }
+            // A piece of an edge split at a pole it passes off: its meridian, certified
+            // ([`Assembler::pole_meridians`]).
+            if let Some(m) = fit
+                .meridians
+                .iter()
+                .find(|m| m.edge == e && m.sphere == *surface)
+            {
+                out.push(Given {
+                    edge: e,
+                    sense,
+                    pcurve: m.pcurve.clone(),
+                    interval: *interval,
+                    bound: Some(Arc::clone(&m.bound)),
                 });
                 continue;
             }

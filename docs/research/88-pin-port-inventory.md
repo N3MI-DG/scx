@@ -100787,6 +100787,108 @@ Census: the sweep harness (sr3/sr4/sr6) on one binary before and after the fix r
 row the same; the stadium full disc r3 is exact from all ten starts. sampled: none.
 pin-shape: none. solidcore bugs: none.
 
+## PF3603 as built (12-13, tvc-step-1): a pass by a pole within the allowance on the face splits the edge
+- **Cause.** SolidCraft's TvcMountC (v16_parts.step) has a sphere face whose rim is a full circle on a plane
+  through the sphere's poles, with its one vertex at the north pole. The file writes the sphere's centre
+  `3.45e-5` off that plane and its radius `3.3e-5` larger than the rim's. In space the rim passes the south
+  pole `4.75e-5` off, just past the file's allowance (`4.69e-5`). Its projection onto the face passes `3.45e-5`
+  off, inside it. The chart walk finds no crossing because the curve is off the sphere past the resolution,
+  so the rim got one fitted pcurve, which turned half a period at the pole within that hair. The feature
+  check then refused the solid: `TrimShape` Sharp, face 105 edge 0, `3.4e-5` against `1.6e-3`. The trim in
+  space is smooth, so our reading made the corner.
+- **The pin.** It refuses the whole body at read: 26 faces have no exact pcurve, including this one, because
+  the `meridian` closed form needs the centre within `1e-9`. Its `through_at` splits an edge that passes a
+  pole within its tolerance, but it measures in space.
+- **Fix** (`assemble/seam.rs`, `through_pole`). The chart walk runs first, as before. If it finds no crossing on
+  a sphere face, the edge's nearest point to each pole is found by `Curve::invert`. The edge is split there when that point
+  is within the allowance of the pole on the face and both of its ends are farther away. "On the face" means
+  the distance from the pole to the surface foot of the edge's point. The edge's stand-off from the surface
+  is left to the gaps step, so it is not counted twice. The horn-torus branch uses the same helper. Cones are
+  left out: a line run past a cone's apex leaves its nappe there, and row PF2928's rule refuses it once it is
+  off the pole by more than the allowance (`a_cone_apex_vertex_past_the_allowance_is_refused_as_off_the_pole`).
+- **Test.** scx-step `tp_step`:
+  `a_half_sphere_cap_whose_rim_passes_a_pole_within_the_allowance_is_split_there`. It is the capped rod with
+  the file's offsets: centre `3.45e-5` behind the rim's plane, radius `+3.3e-5`, uncertainty `4.69e-5`.
+  - On main it gives the same `TrimShape` Sharp at the pole.
+  - Here it builds clean (build and feature check), the rim is in two halves, and the volume is the rod
+    plus the cap.
+  - None removed.
+- **Census.** 784 distinct STEP files on hand (835 bodies), base vs branch:
+  - 0 built->refused and 0 clean->unclean.
+  - Two bodies changed:
+    - TvcMountC: its feature check goes from 1 finding to 0, with one more edge. Volume (41141.718) and
+      face 105's area are unchanged.
+    - `repro720 stealth-body-26852`: a line edge on a small sphere face passes the pole `0.0089` off in
+      space, inside that file's `0.01` allowance. Both the pin's `through_at` and scx now split it there
+      (+1 edge). It still has 0 findings; undecided goes from 51 to 53.
+- **Left.** PF3610 (#779 TvcMountTrim17) still refuses with this fix: `Unsupported(Nurbs)` at Imprint,
+  operand 0, now edge 168. The cause is in imprint, not import. Face 27 of operand A is a planar triangle with
+  NURBS edges 166, 167 and 168. The section with B enters it as two cuts (426 and 525) that run between the
+  two ends of edge 167, a lens along it. `walked_cycles` orders the halves one way at vertex 144 and the
+  other way at 143, so it reuses 167R and returns `Trace`. `on_rim` then names the NURBS edge.
+- **Cost** (instructions:u, release, one core, import plus feature check of every body in the file):
+  - v16_parts.step (73 bodies): 285.00G -> 285.34G (+0.12%). The pin's `read_solids` of the same file takes
+    76.84G; it reads only, refuses 17 bodies (TvcMountC among them) and runs no check.
+  - Three other files (pcurve-fit-slow 25461, yack ring-pushed-bad, stealth 26852): 119.30G -> 119.35G
+    (+0.05%).
+  - The added work is one closed-form inversion per pole per edge, on sphere faces where the chart walk
+    finds no crossing.
+- retries: none. slow-downs: none. sampled: none new. pin-shape: none. solidcore bugs:
+  none new (the pin's refusal is its 1e-9 meridian test, a parity gap, not a wrong result).
+
+## PF3603 fix round (12-13, tvc-step-2): the split vertex on the pole, meridian pcurves for its pieces
+
+- **Review.** The first round split the rim at its nearest point to the pole, a hair off it. Each piece's
+  pcurve was then the curve's own projection, which turns a quarter period about the pole inside the
+  piece. The face built, but its area and volume could not be integrated tightly. The tilted rims
+  (axis `(0,.6,.8)` and `(0,.8,.6)`, and `1e-5`/`1e-5` offsets) refused at `RelAccuracy 1e-10` with
+  `StepControl`.
+- **Vertex.** `seam::through_pole` (now sphere only) gives the pole with the parameter. `split` puts the
+  new vertex on the pole, as the pin's `split_at_poles` does. The vertex's gap from the pieces' ends is
+  measured and recorded by the gaps step, as a `VertexToEdge` raise past the allowance. The pin raises
+  that vertex's tolerance to 1.5 times the gap.
+- **Pcurves** (`Assembler::pole_meridians`, after the gaps step). Each circle piece with an end at a pole
+  vertex gets the sphere's nearest meridian as its given pcurve (`scx_surface::near_form`). The meridian
+  ends on the pole line, where the loop's collapsed edge turns, so no piece turns inside itself. Its gap
+  from the curve is certified by `pcurve_edge_gap` and recorded on the use (`PcurveToEdge` raise past the
+  allowance). A search that cannot decide refuses the body. A meridian end on a pole at a file vertex
+  that stands off the pole by more than the allowance is not used, so that piece keeps its projection.
+  Otherwise the writer's collapsed edge would refuse it (`PoleEdgeOffPole`). Curves other than circles
+  keep their projection.
+- **Torus.** The horn-torus branch is back on its old space measure (`foot.distance`), since no test
+  called for the change. Cones are left out: the pin's `axis()` gives a cone's apex as a pole too, so its
+  `through_at` also splits a pass within its tolerance of an apex. That parity is row PF3678. PF2928 is
+  the rule for an apex vertex past the allowance.
+- **Tests** (scx-step `tp_step`, helper `cap_off_its_rim`):
+  - The checks: the build is Solid, with no findings and a clean feature check. The volume at
+    `RelAccuracy 1e-10` is within `1e-5` relative of the closed form (rod plus cap). Every raise is
+    `VertexToEdge` or `PcurveToEdge`, and none is past 1.5 times the rim's distance from the pole.
+  - `a_half_sphere_cap_whose_rim_passes_a_pole_within_the_allowance_is_split_there`: the counts are
+    `[2,2,3,5,3]`.
+  - `a_tilted_half_sphere_cap_passing_a_pole_off_it_keeps_its_volume`: tilted, tilted2 and tilted-small.
+  - None removed. The 20 review probes, among them standoff-over, dy, two-poles, tiny, tiny-y, inside and
+    face-at-edge, all build clean at `1e-10`.
+- **Census.** 784 files (835 bodies), release, on main `6c0bb40139`, the first round `50b66b1361` and this
+  round.
+  - 0 built->refused and 0 clean->unclean.
+  - TvcMountC (v16_parts): first round 413 edges, 0 raises. This round 414 edges, one raise
+    (`VertexToEdge 4.69e-5 -> 4.75e-5`, the vertex on the pole). The added edge is the pole's collapsed
+    edge. The feature check is clean and the volume is still 41141.718.
+  - `stealth-body-26852`: 187 -> 188 edges and 0 findings, undecided 8 -> 8 on all three builds. The first
+    round's 51 -> 53 does not reproduce. The same census probe, built in release at that round's own base
+    `0cc7a56e4d` and tip `38d2a8e6c8`, gives 8 and 8 on both build hosts. The 8 items are the same at both
+    commits. The only one that differs is edge 127 against face 43, `AtAllowance`, which moves in the 11th
+    digit. The first round's two census files also have their labels swapped: the "base" file has the
+    branch's hashes.
+- **Cost** (instructions:u, release, one core, import plus feature check of every body in the file, main
+  vs this round):
+  - v16_parts: 284.79G -> 285.15G (+0.13%). The pin's `read_solids` of the same file takes 76.84G. It
+    reads only, refuses 17 bodies (TvcMountC among them) and runs no check.
+  - stealth 26852: 3.187G -> 3.242G (+1.7%, the split and its pole edge).
+  - Five other files: within +-0.06%.
+  - The added work is one closed-form inversion per pole per edge on sphere faces where the chart walk
+    finds no crossing. Per pole piece, it is one `near_form` and one certified gap.
+- retries: none. slow-downs: none. sampled: none new. pin-shape: none. solidcore bugs: none new.
 ## PF3120 as built (12-06, round-pair-1): two rounds whose rails cross go to the crease trim up front
 
 **Report.** Two rounds asked together, #18563's part (the block cut by the sphere) drilled r 0.1 at (x, 15.6), its
