@@ -100826,3 +100826,68 @@ pin-shape: none. solidcore bugs: none.
   turned over its diagonal with the knots in `v`); both refuse `Unresolved` on main. None removed.
 - retries: none. slow-downs: none added (the filter is a scan of the ports already found, only where several are
   left); the reduced case's cost against the pin above. sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3655 as built (12-13, air-arc-1): a curve within the coincidence of a knot line all along it
+
+- **Case.** The reviewer's probe of PF3607 (air-review-1): the plane `x = 2.5 + 1e-9 (y - 4)` across the bicubic hump
+  `z = 2 - 0.04 (x - 5)^2 - 0.02 (y - 5)^2` over `[0, 10]^2` with the knot `u = 0.25` (the line `x = 2.5`) inserted
+  once (exact1), as two knots one ulp apart (ulp1) or as knots 64 ulps apart (spread64). The curve leaves the knot
+  line by at most 6e-9 and crosses it at `y = 4`. With AS1 the branch was one chord from `y = 0` to `y = 4` and on
+  to `y = 10`, 0.18 off the hump at its middle (length 10.047859 against 10.066272), under a certificate whose
+  surface bound claimed 7e-14.
+- **Cause** (`zeros::Cell::square_arcs`, `arc`). Beside the knot line each piece's field has `g_t` of size 1e-8, so
+  the square is read as a graph over `s` with a slope of 1e8. Its crossings of the rim lie within the coincidence of
+  the knot line's end, so `crossings` takes them at that end; read over `s` the arc then has no length (both ends at
+  the same `s`), its sag bound is 0, and the arc is one chord between vertices whose column bounds (4.08, 6.12) say
+  they are far from the zero set. The chain's net bound took the arc's sag, 0, for the chord's sag from the surface:
+  the vertex bounds were honest, the net bound was not, and the march proof refused, so the dense cubic fallback
+  (`Owed::ScxRetry`, PF1216) wrote the chord.
+- **Fix.** (1) A square read over `s` whose `g_s` is strictly signed too is read over `t` when a crossing on its
+  bottom or top edge taken at a corner of the square (a root within the window of the edge's end), read over `s`,
+  lies along its column further from the zero set than half the bar, and read over `t` every end meets it
+  (`Square::at_corner`, `Cell::ends_bound`, from the crossings and the bounds the arc uses, before any arc is
+  traced). A first cut that tested every end, not only corner crossings, also moved a scx-blend and a scx-check
+  case; the corner rule still moves them (below). The
+  zero set is the same either way; read over `t` the crossings fix the ends and the arc traces the hump. The bend
+  bound moved out of `arc` into `Cell::graph_bend` and the column bound into `Cell::column_bound`, shared by both.
+  (2) An arc's net bound holds for chords between points of its uv path; an end vertex lies off that path by up to
+  its column bound, so its chord's net is now the larger of the sag and the smaller of the chord's own sag from the
+  surface (`chord_net`) and the sag plus that bound. No new constant, no new refusal kind.
+- **Loose certificates in a Boolean.** `faceface::Found::traced` already sends a branch whose certificate is not
+  within the bar to `scx_ssi::general::refit` (Hermite spans solved onto both surfaces, sampled check), and
+  refuses it `uncertified` where refit gives none: a loose branch never stands as traced. The new scx-boolean test
+  feeds AS1's chord itself through that path: its sampled deviation fails, and refit either gives a curve on both
+  surfaces or none.
+- **Pin.** `global_surface_intersect` traces exact1, ulp1 and spread64 at 1e-9 right: one curve, length 10.066272,
+  3.1e-7 from both surfaces. The branch traces the same: length 10.066272, 6e-9 from both, certified (curve bound
+  ~9e-9, owed none).
+- **Probe** (588 plane x hump cases: knot sets none/exact/ulp/spread/many x planes vertical/tilted/graze/saddle/loop;
+  C = on both within 1e-6 and covering the truth grid within 1e-5, W = wrong, R = refused). main -> AS1 -> branch:
+  C->C->C 297, R->R->R 172, R->C->C 74 (AS1's), W->W->C 9 (knot-line chords main had too), R->W->C 3 and C->W->C 2
+  (AS1's regressions), W->W->W 30. No case becomes W or R. The 30 left: saddles on a knot line (PF3656; not this
+  cause, unchanged by the fix), touches of a closed loop (branches 0, touches 1) and saddles at 1e-9..1e-12 off with
+  no knots (two branches 3.9e-4 short of the node).
+- **Known limit.** air4, mixed and many (knot sets with sliver cells beside the knot line) trace the graze right
+  (length 10.066272, 5e-8) but their curve bound is 3.4e-4 (sliver-cell vertex bounds `|g|/|g_t|`), so the branch
+  is owed `ScxRetry` (the existing PF1216 fallback). In a Boolean those go to refit (Sampled). Suggested as a row.
+- **Census** (scx-ssi, scx-boolean, scx-difftest, test profile, with the first cut's wider rule; the corner rule
+  reads over `t` in a subset of those squares): 2625 run, 2625 passed, 20 skipped. The end-chord net raise fires on
+  almost every arc, by its end vertices' rounding-sized column bounds. CI on the whole workspace moved two tests,
+  both to a better answer, updated here: scx-blend `creased_side_edges::a_side_edge_whose_fold_changes_sign_is_not_smooth`
+  (the chamfer at 60 degrees now builds Full-clean, Solid, nothing undecided; the round at 50 and 60 and the chamfer at
+  50 still refuse; a square there has `g_t` 2.5e-7 against `g_s` 10.7 and is read over `t`), and scx-check
+  `boss_pin_tangent::a_pin_tangent_to_a_turned_boss_settles_the_tangent_crossing` (faces 10 and 20, held open at the
+  allowance before, settle; nothing found).
+- **Costs** (instructions:u, one core, best of 3, release with debug assertions off; probe run minus its run with no
+  intersection). Graze 1e-9: exact1 base 13.4M (the wrong chord), branch 101.6M, pin 11.2M; ulp1 14.7M, 105.7M,
+  11.2M; spread64 22.0M, 107.8M, 11.2M. The branch is 9-10x the pin on these. Transversal plane `none/vert-45`:
+  base 136.9M, branch 138.5M (+1.2%: the end chords' net bound and the corner test in `square_arcs`, marked
+  `// perf:`).
+- **Tests.** scx-ssi `general::tests::knot_line_graze::a_curve_grazing_a_knot_line_one_ulp_wide_lies_on_both_surfaces`,
+  `a_curve_grazing_one_knot_line_lies_on_both_surfaces`, `a_curve_grazing_knots_sixty_ulps_apart_lies_on_both_surfaces`
+  (one branch, owed none, certified within 1e-7, 4001 samples on both surfaces within 1e-6, length 10.066272); scx-boolean
+  `tests::sampled_span::a_chord_off_a_grazed_knot_line_is_refitted_onto_both_surfaces_or_refused`. Changed: the
+  scx-blend and scx-check tests above (now expect the Full-clean chamfer and the settled pair). None removed.
+- retries: none new (air4/mixed/many still take the existing `ScxRetry` PF1216 fallback). slow-downs: +1.2% on a
+  transversal pair (`// perf:`); the graze cases cost 9-10x the pin to trace right. sampled: none.
+  pin-shape: none. solidcore bugs: none.

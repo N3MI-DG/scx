@@ -300,3 +300,87 @@ fn every_span_of_a_refit_turns_no_more_than_the_pins_bound() {
     }
     assert_eq!(spans, 32);
 }
+
+/// Row PF3655: the chord the field trace wrote before the fix, where the plane `x = 2.5 +
+/// 1e-9 (y - 4)` grazes the knot line `u = 0.25` of a bicubic hump all along it (three
+/// vertices on the knot line, 0.18 off the hump between them, with a certificate that said
+/// so). A loose branch never stands as traced: the refit's span ends are solved onto both
+/// surfaces, so what it keeps lies on the hump and the plane within the bar (Sampled), and
+/// anything else is refused (`Uncertified`); no body is built on the chord.
+#[test]
+fn a_chord_off_a_grazed_knot_line_is_refitted_onto_both_surfaces_or_refused() {
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    // The hump `z = 2 - 0.04 (x - 5)^2 - 0.02 (y - 5)^2`, `x = 10 u`, `y = 10 v`, in
+    // Bernstein form, with the knot 0.25 in `u`.
+    let sq = [0.25, 0.25 - 1.0 / 3.0, 0.25 - 2.0 / 3.0 + 1.0 / 3.0, 0.25];
+    let clamped = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut points = Vec::new();
+    for (i, a) in sq.iter().enumerate() {
+        for (j, b) in sq.iter().enumerate() {
+            let (x, y) = (10.0 * i as f64 / 3.0, 10.0 * j as f64 / 3.0);
+            points.push([x, y, 2.0 - 4.0 * a - 2.0 * b]);
+        }
+    }
+    let hump = NurbsSurface::new(clamped(), clamped(), Net::new(4, 4, points).unwrap(), None)
+        .unwrap()
+        .insert_knot(ParamAxis::U, 0.25, 1)
+        .unwrap();
+    let dome = |x: f64, y: f64| 2.0 - 0.04 * (x - 5.0) * (x - 5.0) - 0.02 * (y - 5.0) * (y - 5.0);
+    let frame = Frame::new(
+        Point3::new(2.5, 4.0, 0.0),
+        Vec3::new(1.0, -1e-9, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    )
+    .unwrap();
+    let on_plane = |p: [f64; 3]| {
+        let d = Point3::new(p[0], p[1], p[2]) - frame.origin();
+        [d.dot(*frame.x()), d.dot(*frame.y())]
+    };
+    let surfaces = [
+        Surface::from(Plane::new(frame)),
+        Surface::Nurbs(Arc::new(hump)),
+    ];
+    // The chord's vertices: the rims at y = 0 and 10 and the crossing of the knot line at
+    // y = 4, each on both surfaces to 6e-9.
+    let ys = [0.0, 4.0, 10.0];
+    let verts: Vec<[f64; 3]> = ys.iter().map(|&y| [2.5, y, dome(2.5, y)]).collect();
+    let chord = polyline(verts.clone());
+    let pcurves = [
+        Curve2::Nurbs(Arc::new(polyline(
+            verts.iter().map(|&p| on_plane(p)).collect(),
+        ))),
+        Curve2::Nurbs(Arc::new(polyline(
+            ys.iter().map(|&y| [0.25, y / 10.0]).collect(),
+        ))),
+    ];
+    let [a, b] = &surfaces;
+    assert_eq!(sampled_deviation(&chord, &pcurves, [a, b], TOL), None);
+    let got = refit(
+        &chord,
+        &pcurves,
+        Contact::Transversal,
+        [a, b],
+        TOL,
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    if let Some((curve, _, Taken { dev, .. })) = got {
+        assert!(dev <= TOL, "{dev}");
+        let d = curve.domain();
+        for i in 0..=1000 {
+            let at = d.min() + (d.max() - d.min()) * f64::from(i) / 1000.0;
+            let side = if i == 1000 {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            let [x, y, z] = curve.point(at, side).unwrap();
+            let off_plane = (x - 2.5) - 1e-9 * (y - 4.0);
+            assert!(
+                off_plane.abs() <= TOL && (z - dome(x, y)).abs() <= TOL,
+                "({x}, {y}, {z})"
+            );
+        }
+    }
+}
