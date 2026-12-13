@@ -351,6 +351,17 @@ pub enum BlendWhy {
     Size,
     /// The supports no longer meet in one edge after the offset.
     NoEdge,
+    /// The supports' new edge `edge` runs on into an edge the input had that did not border
+    /// the blend (a step's tread raised flush with the top beside it, its edge now one with
+    /// the top's, rows `PF3484`, `PF3859`), and the stretch the blend was asked on is not cut
+    /// from it exactly (an edge that is not a line, or no end of the sharp edge inside it):
+    /// the blend made again would round past that stretch, onto an edge that was never
+    /// picked. Where the cut is made, the blend goes back on its own stretch and ends against
+    /// the sharp edge with a flat end wall.
+    RunsOn {
+        /// The edge of the offset body the round would run on along.
+        edge: EdgeId,
+    },
     /// Something stands over the blend on its flat support (a boss past a rounded edge), and
     /// it does not come off the body, move with a moved support, or go back on the drafted
     /// or moved one, whole.
