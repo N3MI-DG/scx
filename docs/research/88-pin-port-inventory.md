@@ -104945,6 +104945,85 @@ extruded, a two-distance chamfer: still Behind),
 retries: none. slow-downs: none (a Behind candidate adds two edge readings, two side-edge
 inversions and two side readings, once per joint at plan time). sampled: none. pin-shape:
 none. solidcore bugs: none (the pin's Join here is within its own looser tolerance).
+## PF3664 + PF3665 + PF3666 as built (12-13, dense-stations-1): the pin's stations under Sample
+
+PF3626 (station-joint-1) gave the free-form path skin the pin's station rule as its Sample
+arm (`scx_paths::pin_stations`). Under that arm, run across the whole scx-paths suite, there
+were three failures that the turn rule's even stations never hit. Each fix below holds for Prove and Defer: those
+stations build as before (scx-paths 156/156 and scx-make's 567 sweep tests unchanged).
+
+- **PF3664, self-clearance pairs.** `Stretches::clear_of_itself` ran out of its pair
+  budget (`MOST_PAIRS`) on three oblique sweeps: 42,912 to 188,552 pairs tried through 261
+  to 513 stations. Pairs of long parts whose carried planes stay apart could only be settled
+  stretch by stretch. Each tree node now carries the cone of its stretches' normals (about
+  the first one's, out to the farthest one's plus its own turn, widened by the angles'
+  rounding), and the planes-apart rule reads two parts by their cones and boxes. The same
+  sweeps now take 469 to 9,702 pairs and build. Test: `scx-make`
+  `stretches_dense::a_near_fold_ring_is_clear_of_itself_however_finely_it_is_cut` (a quarter
+  ring at 60 degrees of lean cut into up to 2048 stretches; the old guard refuses it at 256).
+- **PF3665, drift at a run joint.** Walk::ramp was not the cause. The pin skins each
+  straight and curved run of the path on its own (`sweep_scale`). One scx loft through the
+  pin's stations across such a joint (a few long chords beside hundreds of short ones)
+  strayed: a line of 3 run into a quarter arc of radius 5, disc 1.54, lost 1.2e-5 of its
+  volume. `PinStations::cuts` now lists where one pin run ends and the next begins. The
+  Sample arm creases the skin there (`loft_sheet_with_corners`); a run that closes on its
+  own corner, whose skin cannot be creased where it comes back onto its first section, is
+  split at the cuts into runs stitched there. Each run's wall is one face, as in the pin.
+  Under Sample, the line-and-arc tube has 4 faces (pin 4). The four drift cases are within
+  1e-8 to 1e-6 of truth. Left: a closed smooth path ignores the cuts (the `joined` route, and the smooth closed skin of PF3568, `loft_sheet_round`, which cannot be creased).
+  Tests: `pin_stations_sample::sample_cuts_the_wall_where_the_pins_runs_meet`,
+  `sample_splits_a_run_closing_on_its_corner_at_the_pins_run_joint`. Under Sample, three
+  face-count asserts written for the turn rule change by one face per cut: `path_sweep`
+  "line, arc 0" 4 against 3, `joined_path` 8 against 6 and 3 against 2.
+- **PF3666 (a), StepControl on a shrunk fold.** fold_cut's r 2.2 rim cut failed in mass
+  on the tube's shrunk face. The pin's 517 stations make that face's surface a u span
+  3e-8 wide below the knot at 0.5: the fold's trim reaches 2.9e-8 below the knot, past
+  the snap to knots (`EPS_PARAM`). The face integral reads lines on that knot from below, in
+  the sliver, where the derivatives round at the polygon over a 3e-8 gap. The last attempt
+  (`InnerError::Noise`, 88 PF99) bounds that rounding from the polygon, but `read_span`
+  took the span above whatever the side. It now honours the side, and the face integrates
+  on that attempt (owing ScxRetry, as before). Test: `scx-mass`
+  `face::tests::a_line_read_from_below_on_a_knot_reads_the_span_that_ends_there`.
+- **PF3666 (b), the half-rim hang, in part.** `nurbs_hits::Search::parts` found a knot's
+  multiplicity by a pass over every knot at each span it walked. Against a skin of 907
+  stations that was 90% of the boolean. It now finds it by halving (same answers). One
+  half-rim boolean: over 1000 s before, 143 s after (test build). Not fixed: the Full check's
+  face-pair crossing (`cross::run_pairs`) on that body takes 799 s of the check's 802 s
+  (the stack is in `boundary::halve` over pcurve enclosures on the dense net). Filed for a
+  row in the hand-back.
+- **Costs** (instructions:u, op alone, load subtracted, best of 3, release, one pinned core;
+  before = ecff1b2ff6, after = this branch; pin ba1011fe0d release probe, same circle and
+  path):
+
+| case | Prove before / after | Sample before / after | pin |
+| --- | --- | --- | --- |
+| ring 60 deg lean, r 4.9 | 1351M / 1345M | 5777M refused / 5786M built | 1725M |
+| hairpin 70 deg, r 1 | 1983M / 1984M | 5658M / 5619M | 2405M |
+| hairpin 80 deg, r 0.6 | 1999M / 2000M | 5669M / 5629M | 2559M |
+| S curve 70 deg, r 1.54 | 2519M / 2509M | 6089M refused / 6088M built | 2837M |
+| line into arc 70 deg, r 1.54 | 1276M / 1273M | 3152M / 3095M | 1264M |
+| line into arc square, r 1.54 | 1019M / 1019M | 2501M (3 faces) / 2503M (4 faces) | 1115M |
+| F24 (`sweep_point_path_joined`) | 32795M / 32795M | 5519M / 5516M | 10394M |
+
+  No slow-down from these rows. The Sample arm's cost over Prove on the small cases is the
+  pin's station count (PF3626's), not these fixes.
+- **retries:** none new. The face in (a) integrates on the existing third attempt (ScxRetry,
+  PF1222). **slow-downs:** none. **sampled:** none new (the cuts are the Sample arm's).
+  **pin-shape:** none. **solidcore bugs:** none.
+
+### PF3626 fix round (12-13, dense-stations-2): the decision is marked only where the pin's rule places the stations
+
+Review (dense-review-1) found `swept()` ran the `PathStations` fork unconditionally, so every
+body reaching it under Sample carried a false `Owed::PathStations` mark and warning, though
+`Walk::stations` takes the pin's rule only for a path with a free-form span by shape laws with
+no twist and no end scale. That test is now one method, `Walk::pins_stations(laws)`, read by
+`stations` and by the fork's gate (`Cx::fork_decision_when`), so the decision is noted exactly
+where the pin's stations are used. Test:
+`pin_stations_sample::the_decision_is_not_marked_where_the_pins_rule_does_not_place_the_stations`
+(a twisted free-form sweep and a lines-and-arcs sweep by shape laws through a corner, Prove
+and Sample, no `PathStations`; the existing positive case still marked). `PathSwept::retried`
+doc: Sample only. No cost change (a boolean test per sweep). **retries:** none new.
+**slow-downs:** none. **sampled:** none new. **pin-shape:** none. **solidcore bugs:** none.
 
 ## PF3770 as built (12-13)
 

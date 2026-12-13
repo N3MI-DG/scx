@@ -18,6 +18,7 @@ mod fold;
 mod helix;
 mod path_shape;
 mod path_sweep;
+mod pin_stations;
 mod point_path;
 mod project;
 mod space_path;
