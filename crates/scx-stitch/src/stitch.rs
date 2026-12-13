@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, Raise, Report, Warning, WarningKind, decided_warnings, record_owed};
 use scx_brep::{
     Brep, Draft, EdgeId, EdgeShape, Entity, FaceId, Operand, Origin, RegionId, ShellId, UseGeom,
     VertexId,
@@ -53,8 +53,13 @@ const UNIT: u64 = 1;
 /// material on one side), its material put on the side MA4's certified volume sign says is
 /// inside, and a closed set inside another (by point classification) made a cavity of it:
 /// a void region whose outer side is a shell of the container's solid. No surface is
-/// flipped: a face's sides record says which side the material is on. With
-/// [`Want::Sheets`] the result keeps the sheets' sides.
+/// flipped: a face's sides record says which side the material is on. A result left as
+/// sheets ([`Want::Sheets`], or [`Want::Closed`] when the joins do not close it) keeps the
+/// sheets' sides, and each connected set of its faces is made to face one way, as the pin's
+/// stitch does (row `PF3566`): labelled by parity across its edges from its least face, the
+/// smaller set of faces facing differently is turned over (on a tie, those facing apart from
+/// the least face). A set no labelling makes face one way (one-sided, or with an edge of more
+/// than two fins) is left as it is.
 ///
 /// # Errors
 ///
@@ -73,8 +78,9 @@ const UNIT: u64 = 1;
 ///   [`StitchUnsupported::SolidOperand`] for a sheet that is already a solid,
 ///   [`StitchUnsupported::Undecided`] for an open edge the edge stage left undecided,
 ///   [`StitchUnsupported::Sign`] and [`StitchUnsupported::Nesting`] where the volume sign or
-///   the point classification cannot answer yet; [`StitchUnsupported::TooLarge`] past the
-///   ids.
+///   the point classification cannot answer yet; for a result left as sheets,
+///   [`StitchUnsupported::Turn`] for a face turned to face its set's way whose pcurve cannot
+///   follow; [`StitchUnsupported::TooLarge`] past the ids.
 /// - [`StitchError::Exhausted`] when `cx`'s budget runs out, [`StitchError::Cancelled`]
 ///   when `cx.stop` is set, and [`StitchError::Defect`] for the method's own failure.
 pub fn stitch(sheets: &[&Brep], want: Want, cx: &mut Cx<'_>) -> Result<Stitched, StitchError> {
@@ -116,6 +122,8 @@ pub(crate) fn stitched(
         }
     }
     let mut budget = cx.budget();
+    // The notes this stitch makes (the sampled side of a closed sheet, PF3500) go on its result.
+    let mark = cx.scratch.owed_mark();
     let zone = res.zone().mm();
     // Lamina slivers out of each sheet first (the pin's `remove_laminar_slivers`): sheet 0's
     // removal is composed into the result's changes, the others' faces are never copied.
@@ -273,9 +281,10 @@ pub(crate) fn stitched(
         Want::Closed => sheets_only && edges.left.is_empty() && b.closed(),
         _ => false,
     };
-    let (body, changes) = if orient {
-        b.solid(&edges.left, *cx.doc, &mut budget, cx.stop)?
+    let (mut body, changes) = if orient {
+        b.solid(&edges.left, cx, &mut budget)?
     } else {
+        b.face_one_way(*cx.doc)?;
         std::mem::replace(&mut b.draft, Draft::new())
             .finish(cx.doc)
             .map_err(|u| StitchError::Defect(StitchDefect::Finish(Box::new(u.cause))))?
@@ -284,6 +293,12 @@ pub(crate) fn stitched(
         Some(c) => c.then(changes, &body, |o| o),
         None => changes,
     };
+    if let Some(owed) = record_owed(&mut body, cx.scratch, mark) {
+        warnings.extend(owed);
+        warnings.extend(decided_warnings(&body));
+        warnings.sort();
+        warnings.dedup();
+    }
     Ok((
         Stitched {
             done: Done::new(

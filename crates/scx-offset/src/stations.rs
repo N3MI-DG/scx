@@ -336,7 +336,9 @@ fn station_meet_from(
 ///   (`margins`), and the replacement meets it with the faces round those vertices.
 ///
 /// Each crease's curve runs as the old edge does, with its record: its stations' deviation
-/// plus `bound`, the nets' gap, owing `Owed::CreaseStations`.
+/// plus `bound`, the nets' gap, owing `Owed::CreaseStations`; a carried edge's
+/// ([`smooth_image`]) holds its stations' distance off the faces' new surfaces, `nets`, in
+/// place of `bound`.
 ///
 /// # Errors
 ///
@@ -349,6 +351,7 @@ pub(crate) fn creases(
     alongs: &BTreeMap<FaceId, f64>,
     (exact, closed): (&BTreeMap<FaceId, Surface>, &BTreeMap<FaceId, &Surface>),
     (margins, images): (&BTreeMap<FaceId, f64>, &BTreeMap<VertexId, Point3>),
+    nets: &BTreeMap<FaceId, &Surface>,
     given: &BTreeMap<EdgeId, Curve>,
     bound: f64,
     budget: &mut Budget,
@@ -387,9 +390,14 @@ pub(crate) fn creases(
             Some(_) => None,
             None => body.face(f).map(scx_brep::Face::surface),
         };
-        let (Some(xa), Some(xb), Some(&da), Some(&db)) =
-            (offset(fa), offset(fb), alongs.get(&fa), alongs.get(&fb))
-        else {
+        let (Some(xa), Some(xb), Some(&da), Some(&db), Some(&na), Some(&nb)) = (
+            offset(fa),
+            offset(fb),
+            alongs.get(&fa),
+            alongs.get(&fb),
+            nets.get(&fa),
+            nets.get(&fb),
+        ) else {
             continue;
         };
         let (UseGeom::Pcurve { curve: pa, .. }, UseGeom::Pcurve { curve: pb, .. }) =
@@ -476,7 +484,7 @@ pub(crate) fn creases(
                 &|t: f64| moves(t, Approach::Above),
                 (back > 0.0 || ahead > 0.0).then_some(&run_on),
                 [xa, xb],
-                bound,
+                [na, nb],
                 res,
                 budget,
                 stop,
@@ -810,8 +818,9 @@ enum Smooth {
 /// retry: it stops, refused, where a doubling no longer lowers the deviation). Between
 /// stations the cubic is sampled: recorded `Owed::CreaseStations` (the same proof owed as a
 /// crease's stations: that the cubic lies within its record of both faces between them) with
-/// its largest deviation plus `bound`, the nets' gap. Each station is checked on both exact
-/// offsets to the approximation tolerance.
+/// its largest deviation plus the largest distance of a station off the faces' new surfaces
+/// `[na, nb]` (their nets, measured at the station, not the nets' fit aim: row PF3232). Each
+/// station is checked on both exact offsets `[sa, sb]` to the approximation tolerance.
 ///
 /// **Near-tangent** (row `PF2455`). The moves may part between the ends by more than the zone
 /// yet stay within the pin's tangent sector ([`crate::smooth::near_tangent`], half a degree):
@@ -819,8 +828,10 @@ enum Smooth {
 /// its walls only to its fit, its normal off theirs by about `1e-5` rad. The pin takes such an
 /// edge as a tangent sector too and carries it (`EdgeuseOffset`). The station is then the
 /// mean of the two moves, `h` (half their difference) from each exact offset: it is checked on
-/// both to the approximation tolerance plus `h`, and the record adds the largest `h`. Moves
-/// past the sector part, as before.
+/// both to the approximation tolerance plus `h`. Its distance off the nets is measured as
+/// any station's (row PF3232: where the offsets part across the edge and are grown to meet
+/// there, [`gaps`], the station lies on both, and `h`, half the gap, would let the trims' fit
+/// lie that far off them). Moves past the sector part, as before.
 ///
 /// # Errors
 ///
@@ -833,7 +844,7 @@ fn smooth_image(
     moves: &dyn Fn(f64) -> Option<(Vec3, Vec3)>,
     run_on: Option<&RunOn<'_>>,
     [sa, sb]: [&Surface; 2],
-    bound: f64,
+    [na, nb]: [&Surface; 2],
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -864,15 +875,25 @@ fn smooth_image(
             }
             _ => (curve.point(t), moves(t)?),
         };
-        let apart = (a - b).length();
-        let half = if apart <= tol { 0.0 } else { 0.5 * apart };
-        crate::smooth::near_tangent(a, b, tol).then(|| (at + (a + b) * 0.5, half))
+        carried_station(at, (a, b), tol)
     };
-    let on = |p: Point3, half: f64, budget: &mut Budget| {
-        [sa, sb].iter().all(|s| {
-            s.invert(p, None, None, budget, stop)
-                .is_ok_and(|i| i.foot().distance <= within + half)
-        })
+    // a station's distance off the two faces' new surfaces `[na, nb]`, the farther foot's
+    // (each foot a point of its surface, so a bound on the station's distance from it),
+    // where it lies on both exact offsets within the approximation tolerance plus its
+    // half-difference
+    // perf: two more inversions a station, onto the faces' nets (row PF3232)
+    let on = |p: Point3, half: f64, budget: &mut Budget| -> Option<f64> {
+        for s in [sa, sb] {
+            let d = s.invert(p, None, None, budget, stop).ok()?.foot().distance;
+            if d > within + half {
+                return None;
+            }
+        }
+        let mut off = 0.0_f64;
+        for s in [na, nb] {
+            off = off.max(s.invert(p, None, None, budget, stop).ok()?.foot().distance);
+        }
+        Some(off)
     };
     // the stations' parameters in pieces (row `PF2950`): the run-on before the source edge,
     // the edge cut at its `breaks`, the run-on after it. The moved run-on meets the moved
@@ -893,15 +914,15 @@ fn smooth_image(
         _ => None,
     });
     let mut curve: Option<scx_nurbs::NurbsCurve<3>> = None;
-    let (mut dev, mut apart, mut joint) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let (mut dev, mut off, mut joint) = (0.0_f64, 0.0_f64, 0.0_f64);
     for (a, b) in pieces {
-        let piece = match smooth_piece((a, b), &moved, &on, within, budget, stop)? {
+        let piece = match smooth_piece((a, b), &moved, Some(&on), within, budget, stop)? {
             Piece::Fitted(piece) => piece,
             Piece::Parts => return Ok(Smooth::Parts),
             Piece::Refused => return Ok(Smooth::Refused),
         };
         dev = dev.max(piece.dev);
-        apart = apart.max(piece.apart);
+        off = off.max(piece.off);
         curve = Some(match curve {
             None => piece.curve,
             // the pieces share their junction's station (both read `moved` at the same
@@ -925,7 +946,7 @@ fn smooth_image(
     let Some(c) = curve else {
         return Ok(Smooth::Refused);
     };
-    let record = sampled_record(dev + joint + bound + apart, Owed::CreaseStations)?;
+    let record = sampled_record(dev + joint + off, Owed::CreaseStations)?;
     Ok(Smooth::Image(Stations {
         curve: Curve::Nurbs(Arc::new(c)),
         record,
@@ -1012,6 +1033,157 @@ fn distinct_breaks(mut breaks: Vec<f64>, (lo, hi): (f64, f64)) -> Vec<f64> {
 /// span of the stations (the doubling stops long before a piece's spacing reaches it).
 const SAME_BREAK: f64 = 1e-9;
 
+/// The station of a smooth edge's point `at` moved by its two faces `(a, b)`: their mean,
+/// with half their difference (0 where they agree to the zone `tol`); `None` past the pin's
+/// tangent sector ([`crate::smooth::near_tangent`]), where the moves part.
+fn carried_station(at: Point3, (a, b): (Vec3, Vec3), tol: f64) -> Option<(Point3, f64)> {
+    let apart = (a - b).length();
+    let half = if apart <= tol { 0.0 } else { 0.5 * apart };
+    crate::smooth::near_tangent(a, b, tol).then(|| (at + (a + b) * 0.5, half))
+}
+
+/// The gaps the offsets of a body's faces leave across their smooth edges carried
+/// near-tangent (row PF3232): for each edge between two moved faces (`alongs`, each face's
+/// distance along its natural normal), one at least of `nets` (a NURBS face whose offset is a
+/// net), whose moves agree at both ends ([`creases`]' carried edges, [`smooth_image`]), the
+/// width the offsets part by across it ([`parting_gap`]), the widest at any of
+/// its stations; edges where they overlap, or part by no more than the zone, are not listed.
+///
+/// Read from the source faces' normals alone, before any face is offset, at the stations
+/// [`smooth_image`] fits on the edge (its run-ons past the ends aside: no gap is read there),
+/// so the sides beside a gap are grown once, up front (`crate::join`). Sampled as the margins
+/// are (`crate::margin`): it sizes the growth across the gap, nothing else.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a station.
+pub(crate) fn gaps(
+    body: &Brep,
+    alongs: &BTreeMap<FaceId, f64>,
+    nets: &std::collections::BTreeSet<FaceId>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<BTreeMap<EdgeId, f64>, OffsetError> {
+    let res = body.resolution();
+    let (tol, within) = (res.zone().mm(), res.approx().mm());
+    let mut out = BTreeMap::new();
+    for edge in body.edges() {
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        let uses: Vec<_> = edge.uses().collect();
+        let [ua, ub] = uses[..] else {
+            continue;
+        };
+        let (fa, fb) = (ua.face().id(), ub.face().id());
+        if fa == fb || !(nets.contains(&fa) || nets.contains(&fb)) {
+            continue;
+        }
+        let (Some(&da), Some(&db)) = (alongs.get(&fa), alongs.get(&fb)) else {
+            continue;
+        };
+        let (UseGeom::Pcurve { curve: pa, .. }, UseGeom::Pcurve { curve: pb, .. }) =
+            (ua.geom(), ub.geom())
+        else {
+            continue;
+        };
+        let (oa, ob) = (ua.face().surface(), ub.face().surface());
+        let moves = |t: f64, side: Approach| -> Option<(Vec3, Vec3)> {
+            let na = oa.normal(pa.point(t), [side; 2])?.as_vec() * da;
+            let nb = ob.normal(pb.point(t), [side; 2])?.as_vec() * db;
+            Some((na, nb))
+        };
+        let (lo, hi) = (interval.min(), interval.max());
+        let agree = |m: Option<(Vec3, Vec3)>| m.is_some_and(|(a, b)| (a - b).length() <= tol);
+        if !(agree(moves(lo, Approach::Above)) && agree(moves(hi, Approach::Below))) {
+            continue;
+        }
+        let breaks = moved_breaks(curve, [(oa, pa), (ob, pb)], *interval);
+        let moved = |t: f64, _: &mut Budget| {
+            carried_station(curve.point(t), moves(t, Approach::Above)?, tol)
+        };
+        let cuts: Vec<f64> = core::iter::once(lo)
+            .chain(breaks.iter().copied().filter(|&t| lo < t && t < hi))
+            .chain([hi])
+            .collect();
+        // the widest parting at any station of the pieces (the crossing component of the
+        // moves' difference may change sign along a near-tangent edge: a refitted round's
+        // normals wave about its walls', overlapping in one stretch and parting in the next)
+        let parting = |t: f64| {
+            parting_gap(
+                (curve, *interval),
+                (ua.sense(), oa, pa),
+                &|t: f64| moves(t, Approach::Above),
+                t,
+            )
+        };
+        let mut gap = 0.0_f64;
+        for w in cuts.windows(2) {
+            let [a, b] = *w else { continue };
+            if a >= b {
+                continue;
+            }
+            match smooth_piece((a, b), &moved, None, within, budget, stop)? {
+                Piece::Fitted(piece) => {
+                    gap = piece.at.iter().map(|&t| parting(t)).fold(gap, f64::max);
+                }
+                Piece::Parts | Piece::Refused => {
+                    gap = 0.0;
+                    break;
+                }
+            }
+        }
+        // a gap within the zone is a meet: the offsets reach each other to it
+        if gap > tol {
+            out.insert(edge.id(), gap);
+        }
+    }
+    Ok(out)
+}
+
+/// The width of the gap two faces' offsets leave across their smooth edge `(curve, interval)`
+/// at its parameter `t` (row PF3232); 0 where the offsets overlap there or `t` lies past the
+/// edge. `a` is the face of the use of sense `sense`, on the surface `surface` with pcurve
+/// `pcurve`; `moves(t)` is each face's move there, `(w_a, w_b)`.
+///
+/// Face `a` lies to the left of its use about its natural normal `n` (`crate::margin`), so
+/// `i = n x run` points into it, across the edge; face `b` lies on the other side. Offset `a`
+/// covers the edge moved by `w_a` and the side `+i` of it, offset `b` the edge moved by `w_b`
+/// and the side `-i`: along `i` they leave a gap of `(w_a - w_b) . i` where that is positive
+/// (an outward shell of a box's edge, `w_a = d z`, `w_b = -d y`, `i = y`: a gap `d`), and
+/// overlap where it is negative (the inward shell of it). The faces' normals agree to the
+/// pin's tangent sector, so the width read across `b`'s side is the same to second order.
+fn parting_gap(
+    (curve, interval): (&Curve, Extent1d),
+    (sense, surface, pcurve): (scx_num::frame::Sense, &Surface, &scx_curve::Curve2),
+    moves: &dyn Fn(f64) -> Option<(Vec3, Vec3)>,
+    t: f64,
+) -> f64 {
+    if !(interval.min() <= t && t <= interval.max()) {
+        return 0.0;
+    }
+    let (Some((wa, wb)), Some(natural), Some(&d)) = (
+        moves(t),
+        surface.normal(pcurve.point(t), [Approach::Above; 2]),
+        curve.jet::<1>(t, Approach::Above).d.first(),
+    ) else {
+        return 0.0;
+    };
+    let run = if sense == scx_num::frame::Sense::Forward {
+        d
+    } else {
+        -d
+    };
+    let Some(into) = natural.as_vec().cross(run).normalized() else {
+        return 0.0;
+    };
+    (wa - wb).dot(into.as_vec()).max(0.0)
+}
+
+/// A station's distance off the two nets, `None` where it is off its faces by more than
+/// the zone and its half difference ([`smooth_image`]).
+type OnNets<'a> = dyn Fn(Point3, f64, &mut Budget) -> Option<f64> + 'a;
+
 /// The edge moved at `t`, with half the moves' difference there ([`smooth_piece`]).
 type Moved<'a> = dyn Fn(f64, &mut Budget) -> Option<(Point3, f64)> + 'a;
 
@@ -1027,22 +1199,26 @@ enum Piece {
 }
 
 /// A piece's cubic ([`Piece::Fitted`]), its largest deviation from the stations between its
-/// own, and the largest half-difference of the moves at its stations.
+/// own, the largest distance of a station off the two faces' new surfaces, and its stations'
+/// parameters.
 struct Fitted {
     curve: scx_nurbs::NurbsCurve<3>,
     dev: f64,
-    apart: f64,
+    off: f64,
+    at: Vec<f64>,
 }
 
 /// The cubic through the moved stations over `(a, b)`, one piece of [`smooth_image`]: the
 /// stations double until the moved edge at each span's middle lies within `within` of the
 /// cubic (a refinement by that stated bound, not a retry: it stops, refused, where a doubling
 /// no longer lowers the deviation). `moved(t)` is the station at `t` with its half-difference,
-/// `on(p, half)` whether `p` lies on both exact offsets.
+/// `on(p, half)` the distance of `p` off the two faces' new surfaces, `None` where it is not
+/// on both exact offsets (no `on`: the stations alone, as [`gaps`] reads them before the
+/// offsets are made).
 fn smooth_piece(
     (a, b): (f64, f64),
     moved: &Moved<'_>,
-    on: &dyn Fn(Point3, f64, &mut Budget) -> bool,
+    on: Option<&OnNets<'_>>,
     within: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -1096,18 +1272,20 @@ fn smooth_piece(
             })
             .fold(0.0_f64, f64::max);
         if dev <= within {
-            if !points
-                .iter()
-                .zip(&halves)
-                .all(|(&(_, p), &half)| on(p, half, budget))
-            {
-                return Ok(Piece::Refused);
+            let mut off = 0.0_f64;
+            if let Some(on) = on {
+                for (&(_, p), &half) in points.iter().zip(&halves) {
+                    let Some(d) = on(p, half, budget) else {
+                        return Ok(Piece::Refused);
+                    };
+                    off = off.max(d);
+                }
             }
-            let apart = halves.iter().copied().fold(0.0_f64, f64::max);
             return Ok(Piece::Fitted(Fitted {
                 curve: c,
                 dev,
-                apart,
+                off,
+                at: points.iter().map(|&(t, _)| t).collect(),
             }));
         }
         if dev >= last {
@@ -1156,6 +1334,33 @@ mod tests {
             25.0,
         ];
         assert_eq!(distinct_breaks(breaks, (lo, hi)), vec![20.0, 25.0]);
+    }
+
+    /// The gap's sign from the loop convention alone (row PF3232), on a box's edge: the top
+    /// `z = 0` (outward `+z`) over `y >= 0`, the wall `y = 0` (outward `-y`) under it, the edge
+    /// the x axis, used forward by the top (left of `+x` about `+z` is `+y`). Shelled outward
+    /// by `d`, the top's offset starts at `y = 0` and the wall's ends at `y = -d`: a gap `d`
+    /// wide. Shelled inward they overlap: no gap. The top's use reversed (run `-x`, the face
+    /// to its left at `y <= 0`, the wall at `y = 0` outward `+y` then) reads the same.
+    #[test]
+    fn a_box_edge_shelled_outward_parts_by_the_distance_and_inward_overlaps() {
+        use scx_curve::{Curve2, Line2};
+        use scx_num::frame::Sense;
+        use scx_num::vector2d::{Point2, Vec2};
+        let top = Surface::Plane(Plane::new(Frame::WORLD));
+        let edge = Curve::Line(Line::new(Point3::ORIGIN, Vec3::new(1.0, 0.0, 0.0)).unwrap());
+        let on_top = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let span = Extent1d::new(0.0, 4.0).unwrap();
+        let d = 0.8;
+        for (sense, wall) in [(Sense::Forward, -1.0), (Sense::Reversed, 1.0)] {
+            let gap = |d: f64| {
+                let moves =
+                    move |_: f64| Some((Vec3::new(0.0, 0.0, d), Vec3::new(0.0, wall * d, 0.0)));
+                parting_gap((&edge, span), (sense, &top, &on_top), &moves, 2.0)
+            };
+            assert!((gap(d) - d).abs() <= 1e-15, "{sense:?}: {}", gap(d));
+            assert_eq!(gap(-d), 0.0, "{sense:?}");
+        }
     }
 
     /// Two planes crossing along the y axis, met from an exact start and run on past the
@@ -1340,7 +1545,8 @@ mod tests {
     /// A plane and a cylinder tangent along the y axis (a round's side), both moved up by 0.5:
     /// the moved edge is carried, not met. Their offsets touch along the line `z = 0.5`, and
     /// the image is the cubic through the moved stations, recorded Sampled owing
-    /// `Owed::CreaseStations`; where the moves part, the edge is no smooth one.
+    /// `Owed::CreaseStations` at its stations' distance off the offsets' nets; where the
+    /// moves part, the edge is no smooth one.
     #[test]
     fn a_smooth_edge_moved_alike_is_carried_onto_both_offsets() {
         let up = Vec3::new(0.0, 0.0, 0.5);
@@ -1378,7 +1584,7 @@ mod tests {
             &alike,
             None,
             [&plane, &round],
-            0.0,
+            [&plane, &round],
             res,
             &mut budget,
             &stop,
@@ -1401,6 +1607,34 @@ mod tests {
                 "{t}: {p:?}"
             );
         }
+        // the record is the stations' distance off the nets the faces' offsets are fitted
+        // as: on the offsets themselves next to nothing, off a net 3e-6 above the plane's
+        // offset that far
+        assert!(made.record.acc.length().mm() <= 1e-9, "{:?}", made.record);
+        let above = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, 0.5 + 3e-6),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        let Smooth::Image(off) = smooth_image(
+            (&source, span),
+            &[],
+            &alike,
+            None,
+            [&plane, &round],
+            [&above, &round],
+            res,
+            &mut budget,
+            &stop,
+        )
+        .unwrap() else {
+            panic!("not carried");
+        };
+        let acc = off.record.acc.length().mm();
+        assert!((acc - 3e-6).abs() <= 1e-9, "{acc}");
         // moves that part between the ends: no smooth edge
         let parting = |t: f64| Some((up, up * (1.0 + t * (4.0 - t))));
         let made = smooth_image(
@@ -1409,7 +1643,7 @@ mod tests {
             &parting,
             None,
             [&plane, &round],
-            0.0,
+            [&plane, &round],
             res,
             &mut budget,
             &stop,

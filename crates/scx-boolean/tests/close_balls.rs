@@ -244,8 +244,9 @@ fn balls_a_hair_apart_aslant_build_as_one_ball() {
 /// the other's: the fans did not close (`imprint_loops`, `build`), or the intersection was
 /// built as a whole ball and the union as one ball. The circle's point there holds both
 /// poles: one merged point (`pole_join`), the pin's proto vertex holding both. Each op in
-/// both orders is built Full-clean at the closed-form lens; the pin builds 2e-5 and the
-/// union at 1.2e-5, and builds the whole ball for the intersection at 1.2e-5
+/// both orders is built Full-clean at the closed-form lens; the pin builds 2e-5, and 1.2e-5
+/// with A first, but with B first at 1.2e-5 builds the whole ball for the intersection and
+/// refuses the difference, and at 1.1e-5 returns the whole ball for all three ops
 /// (`bug:hair-apart-balls-whole-ball`).
 #[test]
 fn balls_a_hair_past_the_resolution_join_their_poles_on_the_circle() {
@@ -299,6 +300,83 @@ fn balls_a_hair_past_the_resolution_join_their_poles_on_the_circle() {
                     assert!((v - w).abs() <= 1e-8, "{tag}: {v} against {w}");
                 }
             }
+        }
+    }
+}
+
+/// `ball` with each vertex (its poles) recorded `Measured` at `acc`, as from an import.
+fn ball_recorded(c: Point3, x: Vec3, acc: f64, doc: Document) -> Brep {
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    let f = Frame::new(c, Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+    let body = sphere(&f, Length::from_mm(R), &doc).unwrap().body;
+    let mut d = body.edit();
+    let vertices: Vec<_> = body.vertices().map(scx_brep::Vertex::id).collect();
+    for v in vertices {
+        d.vertex_mut(v).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(acc)).unwrap(),
+            basis: Basis::Measured,
+        }));
+    }
+    d.finish(&doc).unwrap().0
+}
+
+/// PF3617: the poles joined on the circle (above) carry recorded accuracies, 1e-6 on `a`'s
+/// and 2e-6 on `b`'s, centres 1.2e-5 apart. Each pole stood within its own accuracy of its
+/// place and moves `d / 2` to the joined vertex, so the vertex records at least
+/// `2e-6 + 6e-6`, not only the poles' spread `6e-6`. Each op, both orders, Full-clean at the
+/// closed form.
+#[test]
+fn poles_joined_on_the_circle_record_their_own_accuracies_and_moves() {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-5)).unwrap());
+    let c = Point3::new(0.0, 0.0, R);
+    let x = Vec3::new(0.0, 1.0, 0.0);
+    let d = 1.2e-5;
+    let (a, b) = (
+        ball_recorded(c, x, 1e-6, doc),
+        ball_recorded(c + Vec3::new(0.0, d, 0.0), x, 2e-6, doc),
+    );
+    for op in [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract] {
+        for (p, q, o) in [(&a, &b, "ab"), (&b, &a, "ba")] {
+            let tag = format!("d {d} {op:?} {o}");
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(p, q, op, &mut cx).unwrap_or_else(|e| panic!("{tag}: {}", e.name()));
+            let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
+            assert!(
+                found.is_clean(),
+                "{tag}: {:?} {:?}",
+                found.list,
+                found.undecided
+            );
+            let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+            let v = scx_mass::volume(
+                &done.body,
+                acc,
+                &mut Scratch::new(),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+            .value;
+            let w = want(op, d);
+            assert!((v - w).abs() <= 1e-8, "{tag}: {v} against {w}");
+            // Each joined vertex stands at a pole's place on the circle's plane: its record
+            // holds b's pole's accuracy plus its move.
+            let mut seen = 0;
+            for top in [R + R, 0.0] {
+                let at = Point3::new(0.0, d / 2.0, top);
+                let Some(vx) = done.body.vertices().find(|v| v.point().distance(at) < 1e-9) else {
+                    continue;
+                };
+                seen += 1;
+                let rec = vx.record().accuracy.as_ref().map(|r| r.acc.length().mm());
+                assert!(
+                    rec.is_some_and(|mm| mm >= 2e-6 + d / 2.0 - 1e-12),
+                    "{tag}: vertex at {at:?} records {rec:?}"
+                );
+            }
+            assert!(seen > 0, "{tag}: no joined vertex");
         }
     }
 }

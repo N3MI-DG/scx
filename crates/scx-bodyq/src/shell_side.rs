@@ -13,10 +13,11 @@
 //! certified, on analytic and NURBS faces alike, and a point no ray decides is `None`, never a
 //! guess.
 
-use scx_brep::{Brep, RegionId, ShellId};
+use scx_brep::{Brep, FaceId, RegionId, ShellId, UvSide};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Licence, Unproved};
 use scx_num::extent3d::Extent3d;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Axis, Point3, UnitVec3};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 use crate::rays::{Cast, RAYS, cast_in};
@@ -72,6 +73,120 @@ pub fn shell_side(
         }
     }
     Ok(None)
+}
+
+/// What the pin's ray fire read of a closed shell ([`outside_of_shell`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Outside {
+    /// The region on the outside of the shell: on the ray start's side of the nearest clean
+    /// hit. `None` when no ray of the pin's three decided.
+    pub region: Option<RegionId>,
+    /// Whether the pin's first ray decided nothing and a later one was cast: the pin's own
+    /// retry (`Owed::PinRetry`, RD91, removed by PF3632), which the caller records on its result.
+    pub retried: bool,
+}
+
+/// The Sample arm of [`Owed::VolumeSign`](scx_num::cert::Owed::VolumeSign) (row PF3500): the
+/// pin's ray fire for the outside of a closed shell, `find_infinite_region` (solidcore
+/// `topology::brep::p9`), as its stitch (`stitch_into_solid`) reads which side of a closed
+/// stitched sheet is material.
+///
+/// The pin's rays, in its order: from the shell's box's high corner moved out by half the box's
+/// diagonal, at the point of the shell nearest it, then at the next nearest; then from the low
+/// corner moved out the same way, at the point nearest that. The pin aims at points of the
+/// shell's edges; here a face's point at its uv box's middle (where that lies inside the face),
+/// since [`classify_point`](crate::classify_point)'s clean-hit rule reads an edge near the ray
+/// as unclean. The first ray whose nearest hit on the shell is clean decides: the region on the
+/// start's side of that hit is the outside. Rays after the first are the pin's own retry
+/// (`Owed::PinRetry`, [`Outside::retried`]). No thin test: the pin's has none.
+///
+/// # Errors
+///
+/// [`BodyqRefusal::NoShell`] for a shell the body does not have, [`BodyqDefect::NoFaceBox`]
+/// for a face that cannot be enclosed, and as [`classify_point`](crate::classify_point) for
+/// the budget, the stop flag and a face the intersection refuses.
+pub fn outside_of_shell(
+    licence: &Licence<'_>,
+    body: &Brep,
+    shell: ShellId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Unproved<Outside>, BodyqError> {
+    let none = |retried| {
+        licence.unproved(Outside {
+            region: None,
+            retried,
+        })
+    };
+    stop.check()?;
+    let Some(b) = shell_box(body, shell)? else {
+        return Ok(none(false));
+    };
+    let s = body
+        .shell(shell)
+        .ok_or(BodyqError::Refused(BodyqRefusal::NoShell { shell }))?;
+    // One point of each face, in face id order: its uv box's middle, where that is inside it.
+    let mut faces: Vec<(FaceId, Point3)> = Vec::new();
+    for (f, _) in s.faces() {
+        if faces.iter().any(|&(g, _)| g == f.id()) {
+            continue;
+        }
+        let Some(uv) = f.uv_box().map(|x| x.mid()) else {
+            continue;
+        };
+        if f.contains_uv(uv) == Some(UvSide::Inside) {
+            faces.push((f.id(), f.surface().point(uv)));
+        }
+    }
+    faces.sort_by_key(|&(f, _)| f);
+    let corner = |high: bool| {
+        let at = |a: Axis| {
+            let (lo, hi) = (b.min_at(a), b.max_at(a));
+            if high {
+                hi + (hi - lo) * 0.5
+            } else {
+                lo - (hi - lo) * 0.5
+            }
+        };
+        Point3::new(at(Axis::X), at(Axis::Y), at(Axis::Z))
+    };
+    // The targets nearest `start`, nearest first (ties by face id).
+    let nearest = |start: Point3| {
+        let mut by: Vec<(f64, FaceId, Point3)> = faces
+            .iter()
+            .map(|&(f, p)| ((p - start).length(), f, p))
+            .collect();
+        by.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        by
+    };
+    let (high, low) = (corner(true), corner(false));
+    let from_high = nearest(high);
+    let from_low = nearest(low);
+    let rays = [
+        (high, from_high.first()),
+        (high, from_high.get(1)),
+        (low, from_low.first()),
+    ];
+    let reach = b.size().length();
+    let mut cast = 0;
+    for (start, target) in rays {
+        let Some(&(dist, _, p)) = target else {
+            continue;
+        };
+        let Some(d) = (p - start).normalized().map(UnitVec3::as_vec) else {
+            continue;
+        };
+        cast += 1;
+        if let Cast::Clean(Some(r)) =
+            cast_in(body, Some(shell), start, d, dist + reach, budget, stop)?
+        {
+            return Ok(licence.unproved(Outside {
+                region: Some(r),
+                retried: cast > 1,
+            }));
+        }
+    }
+    Ok(none(cast > 1))
 }
 
 /// The box of `shell`'s faces (`None` for a shell of none).

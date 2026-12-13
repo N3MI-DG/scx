@@ -288,6 +288,11 @@ pub(crate) fn meet_revolved(
 /// normal; a NURBS face's base continued Ruled where `ruled` (some face offset here does not
 /// [`keeps_normal`]), else by [`natural`].
 ///
+/// `room` grows the base past the sides it holds by at least that much (model length): the
+/// gap a near-tangent carried edge's offsets leave across it where they part (row PF3232,
+/// [`crate::join`]), which the face's continuation fills as a join by extension does where
+/// offsets part (`crate::margin`, "Where offsets part").
+///
 /// # Errors
 ///
 /// The surface step's refusals ([`offset_with`]): a collapse, a fold, a missing box, the
@@ -297,7 +302,7 @@ pub(crate) fn meet_surface(
     along: Length,
     distances: &BTreeMap<FaceId, f64>,
     (aim, proofs): (f64, Proofs),
-    (zone, ruled): (f64, bool),
+    (zone, ruled, room): (f64, bool, SideMargins),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Meet, OffsetSurfaceError> {
@@ -311,15 +316,28 @@ pub(crate) fn meet_surface(
         Surface::Nurbs(_) if along.mm() != 0.0 => {
             let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
             let (base, to, owed) = if ruled {
-                // The pin's one margin for every side.
-                let margin = extension_margins(face, distances, zone).map_or(0.0, |m| m.all);
+                // The pin's one margin for every side, at least a carried edge's gap.
+                let margin = extension_margins(face, distances, zone)
+                    .map_or(0.0, |m| m.all)
+                    .max(room.u_min.max(room.u_max).max(room.v_min.max(room.v_max)));
                 scx_surface::extend_ruled_by_margin(s, fb, margin, budget, stop)
             } else {
                 // Ruled past the sides where a neighbour's offset parts from this one's (a
                 // join by extension, whose truth is the pin's tangent continuation, row
                 // PF2409), Natural past the rest (module docs, "Room to grow").
                 let m = extension_margins(face, distances, zone);
-                let margins = m.map_or_else(SideMargins::default, |m| m.sides);
+                let own = m.map_or_else(SideMargins::default, |m| m.sides);
+                let margins = SideMargins {
+                    u_min: own.u_min.max(room.u_min),
+                    u_max: own.u_max.max(room.u_max),
+                    v_min: own.v_min.max(room.v_min),
+                    v_max: own.v_max.max(room.v_max),
+                };
+                // The gap's room is grown Natural: a Ruled span that narrow (its joint only
+                // tangent-continuous) made the net's refit run past 20 minutes on the refit
+                // shell (PF3232). Over the gap's width (6.8e-4 there) the two continuations
+                // were measured to differ by up to 3.3e-7, under the zone; the carried edge's
+                // record is measured off the grown net either way (`crate::stations`).
                 let parted = m.map_or([false; 4], |m| m.parted);
                 let (grown, to, mut owed) =
                     scx_surface::extend_ruled_past(s, fb, margins, parted, budget, stop);
@@ -620,7 +638,7 @@ mod tests {
                 Length::from_mm(d),
                 &distances,
                 (aim, proofs),
-                (zone, false),
+                (zone, false, SideMargins::default()),
                 &mut Budget::unlimited(),
                 &Stop::new(),
             )
