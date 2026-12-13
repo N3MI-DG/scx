@@ -163,8 +163,16 @@ pub(crate) fn taken_whole(
             }
             let d_in = STEP_IN * length;
             let q = half + (x * ax + y * ay) * d_in;
-            let Some(through) =
-                ball_through(&ball, k, q, roll.radius, [1.0, 1.0], &mut budget, cx.stop)?
+            let Some(through) = ball_through(
+                crate::fit::Feet::Proved,
+                &ball,
+                k,
+                q,
+                roll.radius,
+                [1.0, 1.0],
+                &mut budget,
+                cx.stop,
+            )?
             else {
                 fits = false;
                 break;
