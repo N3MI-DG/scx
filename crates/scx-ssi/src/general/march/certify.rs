@@ -1172,9 +1172,30 @@ impl March<'_, '_> {
         Ok(best.filter(|m| (m.p - a.p).length() > self.res && (b.p - m.p).length() > self.res))
     }
 
+    /// Whether the march cuts spans (and limits velocities) at a knot line of multiplicity
+    /// `mult` of a side's net of degree `p`. Under [`super::Rule::CERTIFIED`] where the net
+    /// is less than three times differentiable: the residual's enclosure reads fourth
+    /// derivatives. Under the sampled rule only where its first partials may jump (the
+    /// multiplicity is the degree, row PF3760): the pin's span test reads samples, never
+    /// derivatives, and its trace (`SurfaceIntersector::trace_curve_with`) meets a knot line
+    /// only where the surface turns a corner (`turn_corner_at_stall`). An analytic side's
+    /// net is read too: its lines are the joins of the pieces its own uv is laid out in (a
+    /// cylinder's four quarter arcs, `scx_surface::Cylinder`), where its partials may jump
+    /// as a NURBS side's do. Without them the sampled branches of a twisted sweep against a
+    /// cylinder its edge lies on were cut at no join, and the boolean's along-edge proof of
+    /// that edge (`proved_apart`'s gap search) spent the op's budget (pin cases
+    /// pt-2140cdd3a4a96456 and pt-6c290c44f1f2ed28).
+    fn cuts_at(&self, p: usize, mult: usize) -> bool {
+        if self.rule.samples() {
+            mult >= p
+        } else {
+            p.saturating_sub(mult) < 3
+        }
+    }
+
     /// The range a span from `x0` to `x1` on surface `k`'s `axis` may cover: the extent, cut
-    /// at the nearest knot line on each side where the surface is less than three times
-    /// differentiable (one between the ends is cut at by [`Self::straddle`] instead).
+    /// at the nearest knot line on each side the march cuts at ([`Self::cuts_at`]; one
+    /// between the ends is cut at by [`Self::straddle`] instead).
     fn cell(&self, k: usize, axis: usize, x0: f64, x1: f64) -> (f64, f64) {
         let sd = self.side(k);
         let (mut lo, mut hi) = (sd.lo(axis), sd.hi(axis));
@@ -1187,7 +1208,7 @@ impl March<'_, '_> {
             });
             // The nearest lines each side, found by a search from `l` and `h` (row PF3762):
             // the walk from the first knot cost most of a march over a dense net.
-            let cuts = |&(_, mult): &(f64, usize)| kv.degree().saturating_sub(mult) < 3;
+            let cuts = |&(_, mult): &(f64, usize)| self.cuts_at(kv.degree(), mult);
             if let Some((at, _)) = kv.breakpoints_down_from(l).find(cuts) {
                 lo = lo.max(at);
             }
@@ -1520,8 +1541,8 @@ impl March<'_, '_> {
             .reduce(f64::min)
     }
 
-    /// A knot line of either surface strictly between the span's ends where the surface is
-    /// less than three times differentiable: the one nearest the middle.
+    /// A knot line of either surface strictly between the span's ends that the march cuts at
+    /// ([`Self::cuts_at`]): the one nearest the middle.
     fn straddle(&self, a: &Vert, b: &Vert) -> Option<(usize, usize, f64)> {
         let mut best: Option<(f64, (usize, usize, f64))> = None;
         for k in 0..2 {
@@ -1546,7 +1567,7 @@ impl March<'_, '_> {
                     if at <= l || at <= lo || at >= hi {
                         continue;
                     }
-                    if kv.degree().saturating_sub(mult) >= 3 {
+                    if !self.cuts_at(kv.degree(), mult) {
                         continue;
                     }
                     let off = (at - mid).abs() / (h - l);
@@ -1560,8 +1581,7 @@ impl March<'_, '_> {
     }
 
     /// Whether `v` lies exactly on a knot line of either surface that [`Self::straddle`]
-    /// cuts at (strictly inside the domain, the surface less than three times
-    /// differentiable across it).
+    /// cuts at (strictly inside the domain, [`Self::cuts_at`]).
     fn on_a_line(&self, v: &Vert) -> bool {
         self.lines_on(v).next().is_some()
     }
@@ -1585,7 +1605,7 @@ impl March<'_, '_> {
                     };
                     let x = coord(&v.uv, k, axis);
                     let mult = kv.multiplicity(x);
-                    x > lo && x < hi && mult > 0 && kv.degree().saturating_sub(mult) < 3
+                    x > lo && x < hi && mult > 0 && self.cuts_at(kv.degree(), mult)
                 })
                 .map(move |(axis, _)| (k, axis))
         })
@@ -3628,6 +3648,105 @@ mod tests {
                 let len = (pair[1].p - pair[0].p).length();
                 assert!(len > res, "d {d:e}: a span of {len:e}");
             }
+        }
+    }
+
+    /// Row PF3760: under the sampled rule the march cuts spans (and limits velocities) only
+    /// at a net's knot lines where its first partials may jump; the Prove arm cuts at every
+    /// line where the net is less than three times differentiable. The bicubic's `u = 0.5`
+    /// (twice differentiable) and its `v = 0.4` (degree 2, once) bound a span's cell under
+    /// Prove only; the roof's ridge (degree 1, only continuous) and a cylinder's quarter
+    /// joins (degree 2, double knots: the pieces its own uv is laid out in) under both.
+    #[test]
+    fn the_sampled_rule_cuts_only_where_a_net_may_crease() {
+        use scx_num::frame::{Frame, Sense};
+        use scx_surface::Cylinder;
+        let (smooth, ridge) = (surface(), roof());
+        let (se, re) = (smooth.domain(), ridge.domain());
+        let (smooth, ridge) = (
+            Surface::Nurbs(Arc::new(smooth)),
+            Surface::Nurbs(Arc::new(ridge)),
+        );
+        let r = 2.0;
+        let quarter = 0.5 * core::f64::consts::PI * r;
+        let cyl = Surface::Cylinder(
+            Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap(),
+        );
+        let ce = Extent2d::from_bounds(0.0, -1.0, 3.0 * quarter, 1.0).unwrap();
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let stop = scx_num::budget::Stop::new();
+        for sampled in [false, true] {
+            let mut m = March::new(
+                [&smooth, &ridge],
+                [&se, &re],
+                &[],
+                1e-7,
+                1e-9,
+                None,
+                &mut budget,
+                &stop,
+            );
+            m.rule = super::super::Rule { sampled };
+            let (u_hi, v_hi) = if sampled { (1.0, 1.0) } else { (0.5, 0.4) };
+            assert_eq!(m.cell(0, 0, 0.2, 0.3), (0.0, u_hi), "sampled {sampled}");
+            assert_eq!(m.cell(0, 1, 0.1, 0.2), (0.0, v_hi), "sampled {sampled}");
+            assert_eq!(m.cell(1, 0, 0.2, 0.3), (0.0, 0.5), "sampled {sampled}");
+            drop(m);
+            let mut m = March::new(
+                [&cyl, &ridge],
+                [&ce, &re],
+                &[],
+                1e-7,
+                1e-9,
+                None,
+                &mut budget,
+                &stop,
+            );
+            m.rule = super::super::Rule { sampled };
+            let (lo, hi) = m.cell(0, 0, 1.2 * quarter, 1.5 * quarter);
+            assert!(
+                (lo - quarter).abs() <= 1e-12 * quarter
+                    && (hi - 2.0 * quarter).abs() <= 1e-12 * quarter,
+                "sampled {sampled}: {lo} {hi}"
+            );
+        }
+    }
+
+    /// Row PF3760: a branch across the roof's ridge turns there at a triple knot under the
+    /// sampled rule as under Prove: the ridge is a line the sampled rule still cuts at.
+    #[test]
+    fn a_branch_across_a_crease_turns_there_under_the_sampled_rule() {
+        let (a, se, b, re) = ball_and_roof();
+        let tol = 1e-7;
+        let mut budget = scx_num::budget::Budget::unlimited();
+        let stop = scx_num::budget::Stop::new();
+        let pts = ridge_points(&a, &se, 0.0);
+        let mut m = March::new(
+            [&a, &b],
+            [&se, &re],
+            &[],
+            tol,
+            1e-9,
+            None,
+            &mut budget,
+            &stop,
+        );
+        m.rule = super::super::Rule { sampled: true };
+        let br = ridge_branch(&mut m, &pts);
+        let turns = turns(&br);
+        assert_eq!(turns.len(), 1, "{:?}", br.curve.knot_vector());
+        let q = turns[0];
+        assert!(q[0].abs() <= 1e-9 && (q[2] - 1.0).abs() <= 1e-9, "{q:?}");
+        // The samples the sampled rule reads: the curve stays on both surfaces within the
+        // span test's bars.
+        let d = br.curve.knot_vector().domain();
+        for i in 0..=200 {
+            let t = d.min() + (d.max() - d.min()) * f64::from(i) / 200.0;
+            let q = br.curve.point(t, Approach::Above).unwrap();
+            let p = Point3::new(q[0], q[1], q[2]);
+            let on_ball = ((p - Point3::new(0.0, 0.0, 0.0)).length() - 1.5).abs();
+            let on_roof = (p.z - (1.0 - 0.5 * p.x.abs())).abs();
+            assert!(on_ball <= 4.0 * tol && on_roof <= 4.0 * tol, "{p:?}");
         }
     }
 }
