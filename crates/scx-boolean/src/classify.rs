@@ -1594,7 +1594,7 @@ fn flat_gap(draft: &Draft, piece: FaceId, own: &Plane, to: &Plane) -> Option<(f6
 /// direction to its opposite (the plane's normal, or away from the other axis), so the
 /// farthest point of the strip's arc is an end of it or where it meets that line. An axis
 /// off `s` by an angle adds at most the angle's sine over the strip's length.
-fn strip_gap(c: &Cylinder, uv: &Extent2d, s: &Surface) -> Option<(f64, bool)> {
+pub(crate) fn strip_gap(c: &Cylinder, uv: &Extent2d, s: &Surface) -> Option<(f64, bool)> {
     let r = c.radius().mm();
     let mid = uv.mid();
     let [p, q, at] = [uv.x_min(), uv.x_max(), mid.x].map(|u| c.point(Point2::new(u, mid.y)));
