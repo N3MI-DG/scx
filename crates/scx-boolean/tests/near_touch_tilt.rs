@@ -838,6 +838,30 @@ fn disc_lump(at: [f64; 2], d: f64, t: f64, az: f64) -> f64 {
         .sum()
 }
 
+/// The intersection of [`pin_at`]'s cap (`d`, `t`) with [`plate`]'s plate holed by radius
+/// `r` about `hole` (the cap's centre over `(1.5, 0.07)`): as [`disc_lump`], each strip's
+/// chord of the cap less its chord of the hole.
+fn holed_lump(hole: [f64; 2], r: f64, d: f64, t: f64) -> f64 {
+    let (st, ct) = fmath::sin_cos(t);
+    let c = [1.5, 0.07 + st * H];
+    let (mid, slope) = (d - H * (1.0 - ct), st / ct);
+    let n = 40_000;
+    let ds = 2.0 * R / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let s = -R + (f64::from(i) + 0.5) * ds;
+            let g = mid - slope * s;
+            let w = [c[0], c[1] + s];
+            let Some(a) = chord(w, [1.0, 0.0], c, R) else {
+                return 0.0;
+            };
+            let gone = chord(w, [1.0, 0.0], hole, r)
+                .map_or(0.0, |h| (a.1.min(h.1) - a.0.max(h.0)).max(0.0));
+            g.max(0.0) * (a.1 - a.0 - gone) * ds
+        })
+        .sum()
+}
+
 /// PF3261/PF3262 (cap-review-6 FIX 1): a cap tilted 1e-4 (`d` 3.2e-6) past the circular rim
 /// of a disc base's bottom (the cap at 1.95 from the axis, its rim out to 2.02). The cap's
 /// rim crosses the bottom at a small angle twice, the crossings' vertices holding gaps of
@@ -938,6 +962,7 @@ fn a_cap_over_a_plate_hole_inside_its_rim_cuts_the_line_at_the_hole() {
 #[test]
 fn a_union_over_a_lying_hole_never_keeps_its_rim_as_four_fins() {
     let holed = plate(1.5, 0.07, 0.03);
+    let (vp, vh) = (PI * R * R * H, 16.0 - PI * 0.03 * 0.03);
     for (d, t) in [(0.0, 3e-4), (1e-6, 2e-4), (3e-6, 2e-4)] {
         let pin = pin_at(d, t);
         for (x, y, order) in [(&holed, &pin, "plate pin"), (&pin, &holed, "pin plate")] {
@@ -947,7 +972,36 @@ fn a_union_over_a_lying_hole_never_keeps_its_rim_as_four_fins() {
             if let Ok(done) = boolean(x, y, BooleanOp::Union, &mut cx) {
                 contract(&done.body, Contacts::Refused)
                     .unwrap_or_else(|e| panic!("d {d:e} t {t:e} {order}: {e}"));
+                // Built, it is the union, within what it records (cap-review-8 FIX 5): a
+                // union that dropped the line across the hole is off by the lump.
+                let want = vh + vp - holed_lump([1.5, 0.07], 0.03, d, t);
+                let bound: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+                let v = volume(&done.body);
+                assert!(
+                    (v - want).abs() <= bound + 1e-12,
+                    "d {d:e} t {t:e} {order}: {v:e} vs {want:e}, recorded {bound:e}"
+                );
             }
         }
+    }
+}
+
+/// cap-review-8 FIX 2: the cap of [`a_cap_over_a_plate_hole_inside_its_rim_cuts_the_line_at_the_hole`]
+/// turned to frame (pi/4, 1) (`t` 1e-4, `d` 2.95e-6 and 3e-6), its crossing line leaving the
+/// plate past the hole. Cut at the hole, the line's kept piece ended on the hole's lying rim and
+/// the subtraction refused `Defect(Seeds)` in both orders; read whole, as before the cut, both
+/// subtractions build clean and agree on the lump they remove.
+#[test]
+fn a_cap_line_leaving_the_plate_past_a_lying_hole_subtracts_clean() {
+    let holed = plate(1.5, 0.12, 0.02);
+    let (vp, vh) = (PI * R * R * H, 16.0 - PI * 0.02 * 0.02);
+    for d in [2.95e-6, 3e-6] {
+        let pin = pin_turned_at([1.5, 0.07], d, 1e-4, PI / 4.0, 1.0);
+        let off_plate = vh - built(&holed, &pin, BooleanOp::Subtract, "plate pin");
+        let off_pin = vp - built(&pin, &holed, BooleanOp::Subtract, "pin plate");
+        assert!(
+            (0.0..1e-7).contains(&off_plate) && (off_plate - off_pin).abs() <= 1e-9,
+            "d {d:e}: plate loses {off_plate:e}, pin {off_pin:e}"
+        );
     }
 }

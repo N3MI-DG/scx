@@ -384,6 +384,11 @@ pub(crate) struct FaceFace {
     /// tangent point stands for (PF3435, [`Dip::Under`]): the build names the pieces beside
     /// each and records it as removed.
     pub(crate) dips: Vec<DipLens>,
+    /// A union's face pairs whose crossing line, read whole across a lying hole's crossings
+    /// ([`lying_crossings`]), had a piece across them dropped (PF3631): the build refuses
+    /// the union unless the pair's film is recorded closed there, the dropped piece then the
+    /// gap the film closes.
+    pub(crate) dropped_across: BTreeSet<[FaceId; 2]>,
 }
 
 impl FaceFace {
@@ -5076,7 +5081,7 @@ fn pairs(
             .zip(&found_here.stated)
             .zip(&found_here.defs)
         {
-            sections(
+            let across = sections(
                 ops,
                 &ix,
                 [&found.points, added],
@@ -5097,6 +5102,9 @@ fn pairs(
                 &found.touches,
                 found.pinch.is_some_and(crate::mouth::Pinch::unites),
             )?;
+            if across {
+                out.dropped_across.insert([fa, fb]);
+            }
             // The open ends made points (`PF1124`): merged points from here on, for this
             // pair's later curves, and the next pass's seeds.
             for end in fresh.drain(..) {
@@ -5707,7 +5715,7 @@ fn sections(
     (fresh, rulings, opened, welded): (&mut Vec<EdgeEnd>, &[Point3], bool, bool),
     read_touches: &[VertexTouch],
     unites: bool,
-) -> Result<(), BooleanError> {
+) -> Result<bool, BooleanError> {
     let [oa, ob] = *of;
     // A band's ruling (PF670): a line the closed form placed off both walls, beside the
     // band's coincident piece of two cylinders.
@@ -5736,14 +5744,14 @@ fn sections(
     if matches!(c.curve, Curve::Line(_))
         && crate::strip_crossing::inside_coincident_pair(oa.face, ob.face, reach)
     {
-        return Ok(());
+        return Ok(false);
     }
     let mut cuts: Vec<(f64, usize)> = Vec::new();
     let on_curve = Cuts::new(&c.curve, &c.span);
     let at_points = near.iter().filter_map(|&i| merged(points, i));
     let tol = ops.a.resolution().approx().mm();
     let speck = match speck(&c.curve, &c.span, closed, tol, reach, at_points) {
-        Speck::AtPoint => return Ok(()),
+        Speck::AtPoint => return Ok(false),
         s => s == Speck::Loose,
     };
     // A speck at no merged point is no loop: it stays one open piece, refused if kept.
@@ -5917,8 +5925,26 @@ fn sections(
                 .any(|f| f.point.at.distance(p) <= reach + f.point.gap)
     };
     let mut holes: Vec<Point3> = Vec::new();
+    let mut across = false;
     if band.is_none() && matches!(c.curve, Curve::Line(_)) {
-        for p in lying_crossings(of, c, spans, ops.a.resolution(), reach, budget, stop)? {
+        let crossings = lying_crossings(of, c, spans, ops.a.resolution(), reach, budget, stop)?;
+        // Cut only where the line runs on both faces beyond the hole on either side, the hole
+        // in the middle of the section (read at the middle of each stretch from the span's end
+        // to its nearest crossing). A line that leaves a face past the hole ends in it: cut
+        // there, its kept piece ended on the hole's rim, lying within the coincidence of the
+        // other face, and the subtraction's seeds disagreed across it (`Defect(Seeds)`, G3 t
+        // 1e-4 d 3e-6 at frame (pi/4, 1)) or the intersection built a 2.7e-11 short body
+        // with nothing recorded (t 8e-5 d 2.4e-6, cap-review-8); read whole, as before the
+        // cut, the line is dropped there.
+        //
+        // perf: two face feet on each face, only for a plane pair's line with lying-hole
+        // crossings, outside unions.
+        let line = [c.span.min(), c.span.max()].map(|end| c.curve.point(end));
+        let through = unites
+            || crossings.is_empty()
+            || beyond_holes(of, line, &crossings, reach, budget, stop)?
+                .is_some_and(|on| on == [true, true]);
+        for p in crossings.into_iter().filter(|_| through) {
             if unites {
                 holes.push(p);
                 continue;
@@ -6077,21 +6103,23 @@ fn sections(
             continue;
         }
         match judge(ops, ix, of, &curve, t, at, None, rows, acc, budget, stop)? {
-            // A union's piece across a lying hole's crossing (`holes`, PF3631) read as dropped
-            // drops the line where it runs on the faces too: the lump below it was counted
-            // inverted (a cap tilted 1e-4 over a hole inside its rim, 3.0e-9 off, built clean).
-            // Cut, the union keeps the hole's rim as an edge of four fins: refused.
+            // A union's piece across a lying hole's crossings (`holes`, PF3631) read as dropped
+            // drops the line where it runs on both faces beyond the hole too, unless the pair's
+            // film is closed over it: the build refuses such a union where no film of the pair
+            // is recorded ([`FaceFace::dropped_across`]). Cut, the union keeps the hole's rim as
+            // an edge of four fins. Where the line beyond the crossings (read at the middle of
+            // each stretch from the piece's end to its nearest crossing) lies off either face,
+            // it is no edge there and the drop stands, as before the cut (a triangle cap whose
+            // line leaves the cap past the hole).
+            //
+            // perf: two face feet on each face, only for a union's dropped piece across a lying
+            // hole's crossings.
             Verdict::Drop => {
-                let [e0, e1] = [t.min(), t.max()].map(|end| curve.point(end));
-                if holes.iter().any(|&h| {
-                    h.distance(e0) > reach && h.distance(e1) > reach && {
-                        let along = (h - e0).dot(e1 - e0);
-                        along > 0.0 && along < (e1 - e0).dot(e1 - e0)
-                    }
-                }) {
-                    return Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
-                        at: scx_brep::Entity::Face(oa.face.id()),
-                    }));
+                let piece = [t.min(), t.max()].map(|end| curve.point(end));
+                if beyond_holes(of, piece, &holes, reach, budget, stop)?
+                    .is_some_and(|on| on.contains(&true))
+                {
+                    across = true;
                 }
             }
             Verdict::Along(side, e) => {
@@ -6370,7 +6398,7 @@ fn sections(
             }
         }
     }
-    Ok(())
+    Ok(across)
 }
 
 /// PF3545: the merged point of the vertex whose touch stage 2 read the crossing at `p` as
@@ -8198,6 +8226,48 @@ fn lying_crossings(
         );
     }
     Ok(out)
+}
+
+/// Whether the line from `ends[0]` to `ends[1]` runs inside both faces of `of` beyond the
+/// lying holes' crossings `holes` (as [`lying_crossings`] gives them): read at the middle of
+/// the stretch from each end to its nearest crossing strictly between the ends (farther than
+/// `reach` from both), `ends[0]`'s stretch first. `None` where no crossing lies between them.
+///
+/// perf: up to two face feet on each face.
+fn beyond_holes(
+    of: &[Of<'_>; 2],
+    ends: [Point3; 2],
+    holes: &[Point3],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[bool; 2]>, BooleanError> {
+    let [e0, e1] = ends;
+    let dir = e1 - e0;
+    let len2 = dir.dot(dir);
+    let (lo, hi) = holes
+        .iter()
+        .filter(|&&h| h.distance(e0) > reach && h.distance(e1) > reach)
+        .map(|&h| (h - e0).dot(dir) / len2)
+        .filter(|&u| u > 0.0 && u < 1.0)
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), u| {
+            (lo.min(u), hi.max(u))
+        });
+    if lo > hi {
+        return Ok(None);
+    }
+    let mut on = [false; 2];
+    for (slot, u) in on.iter_mut().zip([0.5 * lo, 0.5 * (hi + 1.0)]) {
+        let p = e0 + dir * u;
+        let mut inside = true;
+        for o in of {
+            if inside {
+                inside = face_foot(o.face, o.side, p, budget, stop)?.side == Some(UvSide::Inside);
+            }
+        }
+        *slot = inside;
+    }
+    Ok(Some(on))
 }
 
 /// Whether `c` is a band's ruling (PF670): a line the closed form placed off both walls,

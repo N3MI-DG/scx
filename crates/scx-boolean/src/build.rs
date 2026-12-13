@@ -880,6 +880,22 @@ fn selected(
             bound: area * ops.a.resolution().zone().mm(),
         });
     }
+    // PF3631: a union whose crossing line, read whole across a lying hole's crossings, had a
+    // piece across them dropped ([`FaceFace::dropped_across`]) is right only where the pair's
+    // film is closed over the dropped stretch and recorded (a cap tilted 1.42e-4 over a hole
+    // under its middle: the gap closed, 3.0e-8 within its bound 3.3e-7). With no film of the
+    // pair recorded, the stretch on both faces went with the hole's and the lump below the
+    // crossing was counted inverted (1e-12 to 3e-8 off, nothing recorded): refused.
+    if unites
+        && let Some(pair) = ff
+            .dropped_across
+            .iter()
+            .find(|p| !filmed.contains(*p) && !ff.opened.contains(*p))
+    {
+        return Err(BooleanError::Unsupported(BooleanUnsupported::NonManifold {
+            at: Entity::Face(pair[0]),
+        }));
+    }
     // A solid kept elsewhere is bounded by a kept face that lies within coincidence of no
     // face of the other side: a face of a coincident pair may itself bound only the sliver
     // (`PF1647`; blocks a hair apart, whose difference is slabs alone).
