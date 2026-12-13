@@ -1055,3 +1055,21 @@ fn a_far_turned_rod_moved_three_microns_back_keeps_no_piece_along_both_rims() {
         &[(BooleanOp::Union, true)],
     );
 }
+
+/// PF3593: the rod moved `1e-7` across along `x` ([`SEAMS`]' second), both bodies moved by
+/// `(1000, -700, 300)`. The thread's rim stretch ends where the walls touch, and there the
+/// sine of the normals' angle along it reads `+2.8e-14` (`-4.7e-15` at the origin): its
+/// rounding, which put no sign change in the touch scan. The walk ran on along the stretch
+/// to a node inside it, and the section through the bend at the stretch's end came out
+/// with a `TrimShape` `Sharp` finding on the thread's face. The end is the touch where the
+/// sine, carried on at its slope, reaches zero within the resolution past it. Each answer
+/// builds Full clean at the moved rod's volume, within the removed wedges' bounds.
+#[test]
+fn a_far_rod_moved_a_tenth_of_a_micron_across_ends_its_section_at_the_stretch_s_end() {
+    let all = [
+        (BooleanOp::Union, true),
+        (BooleanOp::Subtract, false),
+        (BooleanOp::Subtract, true),
+    ];
+    turned_builds_clean(1, [1e-7, 0.0], 0.0, [1000.0, -700.0, 300.0], &all);
+}

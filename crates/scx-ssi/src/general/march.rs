@@ -2179,7 +2179,9 @@ impl March<'_, '_> {
     /// to the resolution, the node stood up to half of it along the curve from the touch,
     /// which a vertex the two operands share there does not record (PF1685: `4.3e-6` from a
     /// rod's and a thread's common rim vertex, their uses that far apart in uv). `None`
-    /// where `g` changes sign nowhere in the window (the exit stands as solved).
+    /// where `g` changes sign nowhere in the window (the exit stands as solved). An end of
+    /// the curve within the window is the touch where `g`, carried on at its slope, reaches
+    /// zero within the resolution past it (PF3593).
     fn stretch_touch(
         &mut self,
         a: &Along<'_>,
@@ -2218,6 +2220,20 @@ impl March<'_, '_> {
                     } else {
                         [(sp, gp), (s, g)]
                     });
+                    break 'scan;
+                }
+                // At an end of the curve with no sign change, a root of `g` beyond it by no
+                // more than the resolution (at its slope from the last step) is a touch at
+                // the end: `g` read there is its rounding, whose sign no geometry decides
+                // (PF3593: a stretch ending where a rod and a thread touch, `g` -4.7e-15 at
+                // the end near the origin and +2.8e-14 a thousand units off, the touch
+                // missed there and the walk run on along the stretch).
+                let ends = (s == a.over.min() || s == a.over.max())
+                    && s != sp
+                    && g.abs() < gp.abs()
+                    && g.abs() * (s - sp).abs() * speed <= self.tol * (gp - g).abs();
+                if ends {
+                    bracket = Some([(s, g); 2]);
                     break 'scan;
                 }
                 if let Some(l) = last.get_mut(k) {
