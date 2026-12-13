@@ -26,10 +26,11 @@
 //! that face's boundary ([`Rolled`], the pin's solidcore-native branch of
 //! `largest_size_on_its_faces`).
 
+use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed};
+use scx_num::cert::{Basis, DecisionSite, Licence, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -126,11 +127,74 @@ pub(crate) fn foot(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Point2>, InsertError> {
+    foot_by(Feet::Proved, surface, p, near, budget, stop)
+}
+
+/// How a fit's ball finds the nearest point of a surface ([`foot_by`], row PF3745): the
+/// certified search ([`Surface::invert`]), or in the sampled arm of decision site
+/// `FitFoot` ([`DecisionSite::FitFoot`], [`fit_feet`]) the pin's global point solve
+/// (`Surface::global_point_solve`, its `drop_point`), within the body's zone as the pin's
+/// drop takes its face's tolerance ([`Surface::invert_in_arm`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Feet<'l, 'f> {
+    /// The certified search.
+    Proved,
+    /// The pin's seeds and Newton under the arm's licence, within the zone (mm).
+    Sampled(&'l Licence<'f>, f64),
+}
+
+/// [`foot`] found as `feet` says.
+fn foot_by(
+    feet: Feet<'_, '_>,
+    surface: &Surface,
+    p: Point3,
+    near: Option<Point2>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Point2>, InsertError> {
     budget.charge(1)?;
-    match surface.invert(p, near, None, budget, stop) {
+    let found = match feet {
+        Feet::Proved => surface.invert(p, near, None, budget, stop),
+        Feet::Sampled(licence, zone) => {
+            surface.invert_in_arm(licence, p, near, None, zone, budget, stop)
+        }
+    };
+    match found {
         Ok(found) => Ok(Some(found.foot().at)),
         Err(e) => surface_stop(e).map_or(Ok(None), Err),
     }
+}
+
+/// A fit over balls of `body`'s edges whose feet are found as [`Feet`] says, run through
+/// decision site `FitFoot` (row PF3745, research 105): under `Proofs::Sample` and where
+/// one of `surfaces` (the balls' surfaces, read before the fit) is NURBS, `fit` with the
+/// sampled feet, the fit's answer marked on `cx` at body level ([`Cx::settle`]); otherwise
+/// `fit` with the certified feet, nothing marked. Every other kind's foot is its closed form
+/// either way, so the gate, decided up front from the surfaces, is a route and not a retry.
+///
+/// Sampled ([`Owed::FitFoot`]): a foot of the pin's seeds and Newton may be a local
+/// nearest only. Proof owed: the certified search's gap ([`Surface::invert`]). Pin method:
+/// `solidcore::surface::surface::p4::Surface::global_point_solve` (through the fit's
+/// `drop_point`, `solidcore::blend::fillet_executive::session::fit_size::ball_touching`).
+///
+/// # Errors
+///
+/// `fit`'s.
+pub(crate) fn fit_feet<T>(
+    cx: &mut Cx<'_>,
+    surfaces: &[&Surface],
+    zone: f64,
+    fit: impl FnOnce(Feet<'_, '_>, &mut Cx<'_>) -> Result<T, InsertError>,
+) -> Result<T, InsertError> {
+    let nurbs = surfaces.iter().any(|s| matches!(s, Surface::Nurbs(_)));
+    let d = cx.fork_decision_when(
+        DecisionSite::FitFoot,
+        fit,
+        |_, _| Ok(nurbs),
+        |cx, fit| fit(Feet::Proved, cx),
+        |cx, licence, fit| sampled::fit(licence, zone, cx, fit),
+    )?;
+    Ok(cx.settle(d, None))
 }
 
 /// The pin's `Toward`: the point of `surface` at `uv` and the unit normal there toward the
@@ -145,11 +209,14 @@ fn toward(surface: &Surface, side: Side, uv: Point2) -> Option<(Point3, Vec3)> {
 /// offsets `rho` times `ratio` (both 1 for a ball), with the chord between its two feet;
 /// `None` where none does (`q` not on the ball's side of the other surface, a drop that
 /// finds no foot), or where its centre lies square to the blended edge past one of its ends.
+/// Its feet are found as `feet` says ([`Feet`]).
 ///
 /// # Errors
 ///
 /// A stop or a spent budget.
+#[allow(clippy::too_many_arguments)] // each read
 pub(crate) fn ball_through(
+    feet: Feet<'_, '_>,
     ball: &Ball<'_>,
     k: usize,
     q: Point3,
@@ -168,18 +235,35 @@ pub(crate) fn ball_through(
     let (Some(&ratio_k), Some(&ratio_j)) = (ratio.get(k), ratio.get(j)) else {
         return Ok(None);
     };
-    let Some(uv) = foot(sk, q, None, budget, stop)? else {
+    // the pin's far test (#27610, solidcore#3553): a ball of radius rho touching face k's
+    // surface at q and the other surface has its feet at most rho (ratio_k + ratio_j) apart,
+    // so q's foot on the other surface (the drop `h` makes at rho 0) lies no further than
+    // that for any rho up to `max`; past twice that (the pin's factor, clear of the other
+    // surface's extension past its face, which the search's feet can reach) and the zone, no
+    // ball up to `max` touches both: none, after this one drop instead of the search's (up to
+    // STEPS + 62); a geometric bound decided before the search, not a retry
+    let Some(at_q) = foot_by(feet, sj, q, None, budget, stop)? else {
+        return Ok(None);
+    };
+    let Some((f_q, n_q)) = toward(sj, side_j, at_q) else {
+        return Ok(None);
+    };
+    let reach = max * (ratio_k.abs() + ratio_j.abs());
+    if q.distance(f_q) > 2.0 * reach + ball.zone {
+        return Ok(None);
+    }
+    let Some(uv) = foot_by(feet, sk, q, None, budget, stop)? else {
         return Ok(None);
     };
     let Some((_, n)) = toward(sk, side_k, uv) else {
         return Ok(None);
     };
     // h(rho) = <c - f, n'> - rho: `None` where the centre drops on no point of the other
-    // surface; with the foot, the next drop's start
-    let mut guess: Option<Point2> = None;
+    // surface; with the foot, the next drop's start (at rho 0, q's own foot above)
+    let mut guess: Option<Point2> = Some(at_q);
     let mut h = |rho: f64, budget: &mut Budget| -> Result<Option<(f64, Point3)>, InsertError> {
         let c = q + n * (rho * ratio_k);
-        let Some(uv) = foot(sj, c, guess, budget, stop)? else {
+        let Some(uv) = foot_by(feet, sj, c, guess, budget, stop)? else {
             return Ok(None);
         };
         guess = Some(uv);
@@ -193,9 +277,9 @@ pub(crate) fn ball_through(
     // is touched only by the empty ball, rho 0, never a blend's; the pin reads `h0 > 0`
     // exactly, so its rounding decides there (PF1922, docs/12
     // `fit-empty-ball-where-faces-meet-again`); scx decides it within the body's zone
-    match h(0.0, budget)? {
-        Some((h0, _)) if h0 > ball.zone => {}
-        _ => return Ok(None),
+    let off = (q - f_q).dot(n_q) > ball.zone;
+    if !off {
+        return Ok(None);
     }
     let mut lo = 0.0;
     for i in 1..=STEPS {
@@ -354,6 +438,7 @@ pub(crate) struct Rolled {
 /// A stop or a spent budget.
 #[allow(clippy::too_many_arguments)] // the pin's inputs, each read
 pub(crate) fn largest_size_on_its_faces(
+    feet: Feet<'_, '_>,
     body: &Brep,
     edge: EdgeId,
     ball: &Ball<'_>,
@@ -432,7 +517,8 @@ pub(crate) fn largest_size_on_its_faces(
             };
             let mut size_at = |s: f64, budget: &mut Budget| -> Result<f64, InsertError> {
                 let q = at(s);
-                let Some(through) = ball_through(ball, rail, q, max, ratio, budget, stop)? else {
+                let Some(through) = ball_through(feet, ball, rail, q, max, ratio, budget, stop)?
+                else {
                     return Ok(f64::INFINITY);
                 };
                 if let (Some(r), Some(supports)) = (rolled, &supports) {
@@ -513,7 +599,9 @@ fn side_chains(
 /// # Errors
 ///
 /// A stop or a spent budget.
+#[allow(clippy::too_many_arguments)] // each read
 pub(crate) fn largest_reaching_face(
+    feet: Feet<'_, '_>,
     body: &Brep,
     edge: EdgeId,
     ball: &Ball<'_>,
@@ -550,7 +638,7 @@ pub(crate) fn largest_reaching_face(
         // the largest radius is the least of its negative; no ball is no bound
         let mut less_size = |s: f64, budget: &mut Budget| -> Result<f64, InsertError> {
             Ok(
-                ball_through(ball, rail, at(s), max, [1.0, 1.0], budget, stop)?
+                ball_through(feet, ball, rail, at(s), max, [1.0, 1.0], budget, stop)?
                     .map_or(f64::INFINITY, |through| -through.rho),
             )
         };
@@ -591,7 +679,9 @@ pub(crate) struct Round<'a> {
 /// # Errors
 ///
 /// A stop or a spent budget.
+#[allow(clippy::too_many_arguments)] // each read
 pub(crate) fn corner_leaves_face(
+    feet: Feet<'_, '_>,
     body: &Brep,
     a: &Round<'_>,
     b: &Round<'_>,
@@ -632,8 +722,8 @@ pub(crate) fn corner_leaves_face(
         // the two balls through the boundary point at s: their radii's difference and mean
         let gap = |s: f64, budget: &mut Budget| -> Result<Option<(f64, f64)>, InsertError> {
             let q = at(s);
-            let x = ball_through(&a.ball, ra, q, max, [1.0, 1.0], budget, stop)?;
-            let y = ball_through(&b.ball, rb, q, max, [1.0, 1.0], budget, stop)?;
+            let x = ball_through(feet, &a.ball, ra, q, max, [1.0, 1.0], budget, stop)?;
+            let y = ball_through(feet, &b.ball, rb, q, max, [1.0, 1.0], budget, stop)?;
             Ok(x.zip(y)
                 .map(|(x, y)| (x.rho - y.rho, 0.5 * (x.rho + y.rho))))
         };
@@ -1085,5 +1175,6 @@ pub(crate) fn bands_meet_at(
     Ok(Some(lo))
 }
 
+mod sampled;
 #[cfg(test)]
 mod tests;

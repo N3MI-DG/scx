@@ -105740,6 +105740,67 @@ pin method `SurfaceIntersector::trace_curve`. The face offset's sampled net fit
 (PF2827, `OffsetFit`) is no longer taken by `offset_faces`. pin-shape: none. solidcore bugs:
 none.
 
+## PF3745 as built (12-13, fillet-foot-1): the fits' feet through decision site FitFoot
+
+The fillet fits (`insert::corners_fit`, `faces_fit`, `reaching_fit`: the sizing behind a
+too-large refusal) drop points and ball centres on the balls' supports with
+`Surface::invert`. On NURBS supports that certified search was 72-83% of the op on the four
+pin-refused cases fillet-perf-1 named (R4). Two changes:
+
+1. **The pin's far test (#27610, solidcore#3553)**, missed at repin3 (its ledger row read the
+   change as speed or naming only): `fit::ball_through` first drops `q` on the other support,
+   and where it lies further than `2 max (|ratio_k| + |ratio_j|) + zone` no ball up to `max`
+   touches both faces, so there is none after that one drop (the search made up to
+   `STEPS + 62`). It is a geometric bound decided before the search, in every mode: under
+   Prove and Defer the foot is the certified nearest, so it removes only searches that find no
+   ball. A test covers it: `fit::tests::a_point_past_the_reach_of_every_ball_takes_one_drop`
+   (one drop's work far off, more than 30 near).
+2. **Decision site `FitFoot` (Owed 208, class decision)**: one fork per fit
+   (`fit::fit_feet`), gated up front on whether any of the balls' supports is NURBS. Under
+   Sample the fit's feet are the pin's global point solve (`Feet::Sampled`,
+   `Surface::invert_in_arm`: `nurbs_invert::sampled_invert`, as `Surface::invert_sampled`
+   gives the Boolean's `SurfaceFoot`). The fit's answer comes out `Unproved` through
+   `fit::sampled::fit` and is settled at body level (`Basis::Decided`, warned). Prove and Defer
+   keep the certified feet. Not routed: `room_on_asked_faces`' edge fit, `taken_whole`, and
+   `ball_gap` keep certified feet in every mode. Neither are band_cut's section feet: they lie
+   inside the tracer (`trace::contacts_along` -> `ball_regular::seed_at`, `face_normals_at`,
+   `closed::still`), PF3742's ground, and are left for a later row.
+
+Costs (op-only instructions:u, G; release, one core; whole fillet corpus, 2,267 calls,
+before = e1e6beb6e; the pin's are certify-off and certify-on from fillet-perf-1's run on
+another host):
+
+| case | Sample before -> after | Prove before -> after | Defer before -> after | pin off / on |
+|---|---|---|---|---|
+| pt-7250ec28 | 34.19 -> 3.61 | 34.19 -> 4.11 | 34.19 -> 4.11 | 3.77 / 4.61 |
+| pt-c74a6bf1 | 28.19 -> 5.70 | 34.47 -> 14.88 | 28.41 -> 8.81 | 1.35 / 14.52 |
+| pt-df526fda | 28.19 -> 5.70 | 34.25 -> 14.82 | 28.19 -> 8.77 | 1.36 / 14.51 |
+| pt-31897917 | 23.05 -> 3.46 | 23.05 -> 3.80 | 23.05 -> 3.80 | 2.51 / 3.27 |
+| corpus total | 4,719.4 -> 4,597.3 | 7,510.8 -> 7,422.5 | 4,726.2 -> 4,639.6 | |
+
+The largest increase is at noise level: pt-6a74df5e under Defer read +1.94 in the corpus run,
+and 75.637 both before and after when run alone, twice each. All four cases stay refused, as
+the pin refuses them. c74a and df52 under Sample remain 4.3 G above the pin's certify-off
+figure. Their remaining fit work is the band_cut sections inside the tracer (above).
+
+Census, every mode, before against after: built -> refused 0, refused -> built 0, outcome text
+changed 0 (warning counts aside), check classes identical (Sample/Defer 1,858 clean, 123
+warned, 0 failed; Prove 1,872 clean, 109 warned). Prove and Defer differ on the same one call
+before and after (pt-b407e343, a `RailEnd` verdict).
+
+Tests: `fit::tests::a_fit_takes_sampled_feet_only_under_sample_on_a_nurbs_surface` (the
+site's twin) and the far test's unit test above. From the pin's #3553 test,
+`tests/crease_strip_fit.rs` ports the part (plate, crease loop, fifteen holes). scx builds
+the 0.5 crease round that the pin refuses: it rolls past the strip onto the side, giving a
+valid solid. So the pin's poll count on that refusal has nothing to count here; the far
+test's unit test bounds the same work. scx refuses the crease round at exactly 0.4
+(`Unrolled`, `Crowded` at a vertex). That size is not part of this row.
+
+Check lines: sampled: FitFoot (Owed 208), Sample arm `fit::sampled::fit` (the pin's global
+point solve), Prove and Defer arm the certified `Surface::invert`. retries: none (the gate is
+read up front from the surface kinds; the far test is a bound before the search). slow-downs:
+none (the largest corpus increase, above, is noise). pin-shape: none (`Feet` is an enum of the
+two arms, not a flag). solidcore bugs: none.
 ## PF3214 (area-draft-1) as built (12-06): drafted sides that close exactly on the top
 
 SolidCraft B24 (`a_draft_whose_sides_meet_in_a_point_at_the_top_makes_a_pyramid`): a block's four sides drafted `atan 0.8` about the bottom, pull `+z`. On 60 x 40 x 25 they meet in a ridge 20 long and on 40 x 40 x 25 in an apex, both exactly at the top's height (`20 / 0.8 = 25`). Both refused `Local(Replace(GapDoesNotClose))`.
