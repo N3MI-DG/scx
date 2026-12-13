@@ -296,3 +296,158 @@ fn apex_cone_walls_just_past_the_resolution_square_to_their_generators_are_built
         close(a, ta, 1e-9, &format!("w {w:e} area"));
     }
 }
+
+/// The cone of base radius `r[0]` to top radius `r[1]`, height `h`, on the world frame.
+fn cone_tall(r: [f64; 2], h: f64, doc: Document) -> Brep {
+    cone(&world(), r.map(Length::from_mm), Length::from_mm(h), &doc)
+        .unwrap()
+        .body
+}
+
+/// `a op b`, unwrapped.
+fn made(a: &Brep, b: &Brep, op: BooleanOp, doc: Document) -> Brep {
+    run(a, b, op, doc).unwrap_or_else(|e| panic!("{op:?}: {e:?}"))
+}
+
+/// The shell `O - I`, `O` the cone to `top`, `I` coaxial `ww` inside it, and the cone `J` a
+/// further `dl` out from `I` (one surface with `I` to the resolution square to the
+/// generators, past it across), with the radius `r` cone's top radius.
+fn shell_and_band(top: f64, ww: f64, dl: f64, doc: Document) -> (Brep, Brep, f64, f64) {
+    let it = |r: f64| if top == 0.0 { 0.0 } else { top - (5.0 - r) };
+    let (ri, rj) = (5.0 - ww, 5.0 - ww + dl);
+    let shell = made(
+        &cone_on(&world(), [5.0, top], doc),
+        &cone_on(&world(), [ri, it(ri)], doc),
+        BooleanOp::Subtract,
+        doc,
+    );
+    let band = cone_on(&world(), [rj, it(rj)], doc);
+    (
+        shell,
+        band,
+        frustum(ri, it(ri)),
+        frustum(rj, it(rj)) - frustum(ri, it(ri)),
+    )
+}
+
+#[test]
+fn a_shell_against_a_cone_one_with_its_inner_wall_square_to_the_generators() {
+    let doc = doc();
+    // PF3843 review FIX1: shell `S = O - I` and `J` a cone `dl` (1.02e-5..1.11e-5 across, under
+    // the resolution square to the generators) out from `I`. `S`'s inner wall and `J` are one
+    // surface, but the base plane meets them in two circles `dl` apart, past the zone: the
+    // ring between is a coincident cap the selection placed apart from the walls (an open
+    // edge, `Defect(Build)`). `S ∩ J` is the film between: gone, named and recorded. `J - S`
+    // is `I`, to the closed form. `S - J` refuses by name (`ShorterThanResolution`: the
+    // walls' seams meet `dl` apart, PF3884), not a defect.
+    for (top, ww, dl) in [
+        (0.0, 5e-5, 1.02e-5),
+        (0.0, 5e-5, 1.05e-5),
+        (0.0, 5e-5, 1.11e-5),
+        (0.0, 1e-3, 1.05e-5),
+        (2.0, 5e-5, 1.02e-5),
+        (2.0, 1e-3, 1.04e-5),
+    ] {
+        let what = format!("top {top} ww {ww:e} dl {dl:e}");
+        let (shell, band, inner, film) = shell_and_band(top, ww, dl, doc);
+        let got = run_done(&shell, &band, BooleanOp::Intersect, doc)
+            .unwrap_or_else(|e| panic!("{what} S∩J: {e:?}"));
+        crate::x::gone(&got, film, &format!("{what} S∩J"));
+        match run(&shell, &band, BooleanOp::Subtract, doc) {
+            Err(BooleanError::Refused(r)) => assert!(
+                format!("{r:?}").contains("ShorterThanResolution"),
+                "{what} S-J: {r:?}"
+            ),
+            other => panic!("{what} S-J: {other:?}"),
+        }
+        if top == 0.0 {
+            let (v, _) = measure(&made(&band, &shell, BooleanOp::Subtract, doc));
+            close(v, inner, 1e-9, &format!("{what} J-S"));
+        }
+    }
+}
+
+#[test]
+fn a_cone_unioned_with_one_a_hair_taller_records_the_tip_it_drops() {
+    let doc = doc();
+    // PF3843 review FIX3: `O` and a cone on its base to an apex `dl` higher are one surface
+    // to the resolution (the walls part by `dl` sin a at the apex, square to them), so the
+    // union keeps `O`'s copy and drops the other's tip: past the zone, it is named and
+    // recorded. Taller first, its copy is kept: built to the closed form, nothing recorded.
+    // Under the zone (5e-6) the tip is within the resolution: nothing recorded.
+    let low = cone_tall([5.0, 0.0], H, doc);
+    for dl in [1.5e-5, 2.1e-5] {
+        let what = format!("dl {dl:e}");
+        let high = cone_tall([5.0, 0.0], H + dl, doc);
+        let tall = PI * (H + dl) * 25.0 / 3.0;
+        let got = run_done(&low, &high, BooleanOp::Union, doc)
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        crate::x::removal_recorded(&got, tall - frustum(5.0, 0.0), &what);
+        let got = made(&high, &low, BooleanOp::Union, doc);
+        assert!(
+            got.removed().is_empty(),
+            "{what} taller first: {:?}",
+            got.removed()
+        );
+        close(measure(&got).0, tall, 1e-9, &format!("{what} taller first"));
+    }
+    let high = cone_tall([5.0, 0.0], H + 5e-6, doc);
+    let got = run_done(&low, &high, BooleanOp::Union, doc).unwrap();
+    assert!(
+        got.body.removed().is_empty(),
+        "5e-6: {:?}",
+        got.body.removed()
+    );
+}
+
+#[test]
+fn an_opened_film_does_not_hide_another_lump_of_the_result() {
+    let doc = doc();
+    // PF3843 review FIX2: the empty result's witness passes over only the opened film's own
+    // vertices. A cone with a far block less the cone hollowing it to a 1.05e-5 wall (gone):
+    // the block remains. Two such cones less one film-thin and one 3e-5 inner: the 3e-5 shell
+    // remains. The block less a corner cube: the rest of the block.
+    let w = 1.05e-5;
+    let at = |x: f64, y: f64, z: f64| {
+        Frame::new(
+            Point3::new(x, y, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap()
+    };
+    let cube = |f: &Frame| {
+        scx_testkit::bodies::made::block(f, [Length::from_mm(2.0); 3], &doc)
+            .unwrap()
+            .body
+    };
+    let outer = cone_r(5.0, doc);
+    let inner = cone_r(5.0 - w, doc);
+    let a = made(&outer, &cube(&at(20.0, 0.0, 0.0)), BooleanOp::Union, doc);
+    let got = run_done(&a, &inner, BooleanOp::Subtract, doc).unwrap();
+    close(measure(&got.body).0, 8.0, 1e-9, "block");
+    crate::x::removal_recorded(&got, frustum(5.0, 0.0) - frustum(5.0 - w, 0.0), "block");
+    let cut = made(&inner, &cube(&at(21.0, 1.0, 1.0)), BooleanOp::Union, doc);
+    let got = run_done(&a, &cut, BooleanOp::Subtract, doc).unwrap();
+    close(measure(&got.body).0, 7.0, 1e-9, "corner cut");
+    let far = at(40.0, 0.0, 0.0);
+    let pair = made(
+        &outer,
+        &cone_on(&far, [5.0, 0.0], doc),
+        BooleanOp::Union,
+        doc,
+    );
+    let inners = made(
+        &inner,
+        &cone_on(&far, [5.0 - 3e-5, 0.0], doc),
+        BooleanOp::Union,
+        doc,
+    );
+    let got = run_done(&pair, &inners, BooleanOp::Subtract, doc).unwrap();
+    close(
+        measure(&got.body).0,
+        frustum(5.0, 0.0) - frustum(5.0 - 3e-5, 0.0),
+        1e-9,
+        "3e-5 shell",
+    );
+}

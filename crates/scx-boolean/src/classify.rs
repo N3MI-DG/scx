@@ -864,7 +864,7 @@ fn point_class(
 /// it). `None` where `g` is of another kind (a swept or offset surface) or the height is
 /// within the sum: the piece stays unplaced ([`BooleanRefusal::ThinWall`]).
 // perf: one certified foot and one normal per piece left unplaced by every other reading.
-fn exact_side(
+pub(crate) fn exact_side(
     ops: Operands<'_>,
     side: Side,
     q: Point3,
@@ -1781,7 +1781,12 @@ fn within_convex(poly: &[Point2], q: Point2, reach: f64) -> bool {
 }
 
 /// A point inside the draft face `f` of `side`, away from its boundary.
-fn inside(ops: Operands<'_>, m: &Imprint, side: Side, f: FaceId) -> Result<Point3, BooleanError> {
+pub(crate) fn inside(
+    ops: Operands<'_>,
+    m: &Imprint,
+    side: Side,
+    f: FaceId,
+) -> Result<Point3, BooleanError> {
     let _ = ops;
     let fail = BooleanError::Defect(BooleanDefect::Classify {
         operand: side.operand(),

@@ -26,8 +26,12 @@ use crate::geom::{Operands, recorded};
 /// `Ok` when `a op b` may be empty; [`BooleanDefect::EmptyRefuted`] at a vertex that shows
 /// material remains.
 ///
+/// `opened`: the empty result records a film it opened ([`scx_brep::op::Removal::Opened`]);
+/// the films' own vertices ([`on_film`]) are then passed over.
+///
 /// Its work is one point classification per vertex of an operand that bounds a face, in
-/// `a`'s then `b`'s order, stopping at the first witness; none for a union.
+/// `a`'s then `b`'s order, stopping at the first witness; none for a union. With `opened`,
+/// before that, a film depth per face at the vertex and face of the other operand.
 ///
 /// # Errors
 ///
@@ -38,6 +42,7 @@ pub(crate) fn refute_empty(
     a: &Brep,
     b: &Brep,
     op: BooleanOp,
+    opened: bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), BooleanError> {
@@ -66,6 +71,13 @@ pub(crate) fn refute_empty(
             }) {
                 continue;
             }
+            // PF3843: where the result records a film it opened, a vertex of that film (a
+            // face at it within the zone of a face of the other operand, on another surface)
+            // shows the film's removed material and decides nothing. Any other vertex is
+            // asked: a lump the selection lost elsewhere is still refuted.
+            if opened && on_film(ops, v) {
+                continue;
+            }
             match classify_point(against, v.point(), budget, stop) {
                 Ok(PointClass::In(r)) => {
                     let solid = against.region(r).is_some_and(scx_brep::Region::is_solid);
@@ -84,4 +96,28 @@ pub(crate) fn refute_empty(
         }
     }
     Ok(())
+}
+
+/// Whether vertex `v` of `ops.a` bounds a face lying within the zone of a face of `ops.b` on
+/// another surface ([`crate::guard::pair_depth`]): a vertex of a film the guard may have
+/// opened. Faces on the same surface (two bases on one plane) are a contact, not a film.
+///
+/// Its work: per face at `v`, one film depth per face of `ops.b` on another surface.
+fn on_film(ops: Operands<'_>, v: scx_brep::Vertex<'_>) -> bool {
+    // perf: on an empty result recording an opened film only, per vertex of an operand, the
+    // faces at it each against every face of the other (bounded by the operands' face
+    // counts); a nonempty result pays nothing.
+    let zone = ops.a.resolution().zone().mm();
+    let mut at: Vec<scx_brep::FaceId> = v.edges().flat_map(|e| e.fins().map(|f| f.face)).collect();
+    at.sort_unstable();
+    at.dedup();
+    at.into_iter().any(|fa| {
+        let Some(face_a) = ops.a.face(fa) else {
+            return false;
+        };
+        ops.b.faces().any(|face_b| {
+            face_b.surface() != face_a.surface()
+                && crate::guard::pair_depth(ops, [fa, face_b.id()], None) < zone
+        })
+    })
 }
