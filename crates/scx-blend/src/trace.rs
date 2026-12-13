@@ -1234,7 +1234,6 @@ fn trace_links(
     let whole = ChainSamples {
         body,
         chain,
-        rims,
         tol: tolerance.mm(),
         scales: links
             .iter()
@@ -2155,7 +2154,7 @@ struct LinkAsk<'a, 'b> {
     crossed: [bool; 2],
     /// Row PF3742: whether the link's chain may be traced sampled, asked once for the whole
     /// chain ([`ChainSamples`]); `None` (a first station's read) keeps the certified march.
-    whole: Option<&'a ChainSamples<'a, 'b>>,
+    whole: Option<&'a ChainSamples<'a>>,
     stop: &'a Stop,
 }
 
@@ -2164,13 +2163,15 @@ struct LinkAsk<'a, 'b> {
 /// the rest, so that no chain joins a sampled run to a certified one. A chain whose links
 /// scx finishes by a certified step the sampled march does not feed is traced certified
 /// throughout: a link toward an end where its faces meet tangentially (its closing piece,
-/// research 80 `BL52d`), into a corner (another asked edge's blend at an end that is no
-/// join of its chain), or a chain run on past a net's open end (the lens of row PF997).
+/// research 80 `BL52d`), or a chain run on past a net's open end (the lens of row PF997).
+/// A link into a corner (another asked edge's blend at an end that is no join of its chain)
+/// is traced sampled as the pin traces it (row PF3825): the corner is solved on the runs as
+/// traced, as the pin solves it on its sampled ones, and a plane chamfer's rails are its
+/// planes' meeting whatever the trace's accuracy ([`crate::geom::analytic_rail`]).
 /// Read only where the mode takes the site, so Prove and Defer do none of its work.
-struct ChainSamples<'a, 'b> {
+struct ChainSamples<'a> {
     body: &'a Brep,
     chain: &'a Chain,
-    rims: &'a closed::Rims<'b>,
     /// The chain's tolerance, and per link its size's scale, in mm.
     tol: f64,
     scales: Vec<f64>,
@@ -2180,7 +2181,7 @@ struct ChainSamples<'a, 'b> {
     answer: std::cell::OnceCell<bool>,
 }
 
-impl ChainSamples<'_, '_> {
+impl ChainSamples<'_> {
     /// Whether every link of the chain may be traced sampled; a link whose ends cannot be
     /// read is traced certified, and so is its chain.
     fn allows(&self, budget: &mut Budget) -> bool {
@@ -2196,19 +2197,11 @@ impl ChainSamples<'_, '_> {
             let Ok((joins, _)) = link_context(self.body, self.chain, k, *link) else {
                 return false;
             };
-            let Some(edge) = self.body.edge(e) else {
-                return false;
-            };
-            let cornered = edge
-                .ends()
-                .iter()
-                .any(|&v| !joins.contains(&Some(v)) && self.rims.runs_on(v, e));
             let scale = self.scales.get(k).copied().unwrap_or(1.0);
-            !cornered
-                && curve_of(self.body, e).is_ok_and(|(_, ts)| {
-                    vanishing(self.body, e, ts, joins, self.tol / scale, budget, self.stop)
-                        .is_ok_and(|v| v == [None, None])
-                })
+            curve_of(self.body, e).is_ok_and(|(_, ts)| {
+                vanishing(self.body, e, ts, joins, self.tol / scale, budget, self.stop)
+                    .is_ok_and(|v| v == [None, None])
+            })
         })
     }
 }
@@ -3419,7 +3412,7 @@ fn run<R: Reach>(
     sections: [Option<radial::EndPlane>; 2],
     route: Option<(bool, bool)>,
     crossed: [bool; 2],
-    whole: Option<&ChainSamples<'_, '_>>,
+    whole: Option<&ChainSamples<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<R::Out, TraceError> {
@@ -4073,13 +4066,12 @@ fn run<R: Reach>(
     // and so does every link of a chain scx finishes by a certified step the sampled march
     // does not feed ([`ChainSamples`], asked once per chain): toward an end where its faces
     // meet tangentially, closed on the vertex by its certified closing piece (research 80
-    // `BL52d`, [`Tracer::close`]), into a corner, where another asked edge's blend meets it
-    // at an end that is not a join of its chain (the corner's solve, mitre and loops read the
-    // runs' certified ends), or on past a net's open end ([`Tracer::past`]), whose net past
+    // `BL52d`, [`Tracer::close`]), or on past a net's open end ([`Tracer::past`]), whose net past
     // the chain's end is cut to decide that end (the lens of row PF997, proved, research 99
     // §3). A chain is decided whole: a sampled link's net joined to a certified one's fails
     // to close the chain's loop. The run's own ends are asked again (its piece of the edge,
-    // row PF1703, may end short of the edge's).
+    // row PF1703, may end short of the edge's). A link into a corner is traced sampled as
+    // the pin's is (row PF3825): its corner is solved on the runs as traced.
     let tracer = match rims.proofs().fork_decision_when(
         DecisionSite::SampledTrace,
         &mut (),

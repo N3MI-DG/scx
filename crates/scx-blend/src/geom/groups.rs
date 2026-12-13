@@ -364,7 +364,7 @@ fn plane_of(it: &Item<'_>) -> Option<Plane> {
 }
 
 /// The line two planes meet in, its direction a unit vector; `None` where they are parallel.
-fn meet(a: &Plane, b: &Plane) -> Option<Line> {
+pub(super) fn meet(a: &Plane, b: &Plane) -> Option<Line> {
     let (n1, n2) = (a.frame().z().as_vec(), b.frame().z().as_vec());
     let d = n1.cross(n2).normalized()?.as_vec();
     let c = n1.dot(n2);

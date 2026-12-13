@@ -106502,6 +106502,72 @@ prove+sample; cases pt-6a74, the three concave-arc solver-residues cases, pt-6d5
 and others in the census. retries: none. slow-downs: none measured (largest +0.6%).
 pin-shape: none. solidcore bugs: none.
 
+## PF3825 as built (12-06, fillet-trace-93fc): links into a corner traced sampled under Sample
+
+pt-93fc under Sample cost 15.49G (pin 0.318G certify off, 1.81G on), 61% of it in
+`Tracer::knot_at_once`, the certified trace. Its chain (one loop of five links, mitred at every
+vertex) never took decision site `SampledTrace` (PF3742, Owed 199): `ChainSamples` excluded a
+chain with any link into a corner (another asked edge's blend at an end that is no join of its
+chain). The pin samples here: its trace keeps a sampled span whatever the ends
+(solidcore-blend `fillet_intersector.rs`, `if held && k.uncertified() { continue; }`, no
+corner test), and its corner solve reads the sampled runs. The exclusion was scx's, not the
+pin's, so it is dropped; no new Owed.
+
+Built:
+- `trace::ChainSamples` excludes only a link toward a tangent end (BL52d) and a chain run on
+  past an open end (PF997). `Rims::runs_on` is private again.
+- `geom::analytic_rail`: a plane chamfer's rail on a plane support is taken through the foot's
+  projection onto the two planes' meeting line, not the traced foot itself. Dropping the
+  exclusion alone failed four pin tests (`blend_corner_solve`: pt-4f40, bd34, c7f5, d324, the
+  pin's `blends_turn_round_a_corner_a_ten_thousandth_of_a_degree_off_straight`, chamfer 1 at
+  1e-5 to 3e-4 degrees): `corner::chord_mitre` trims each chamfer's rails at the other's plane,
+  which reads the sampled foot's ~1e-10 stand-off 1 / sin(turn) larger (gaps 7e-5 to 4.8e-4
+  against a 2e-5 reach). On the meeting line the rails lie on both planes to rounding under
+  every mode; Prove and Defer count files are unchanged.
+
+Test: `t_fillets::near_straight_chamfers_traced_by_samples_mitre_under_every_mode`: the four
+pin cases on the pin's own plates build under Prove, Defer and Sample, each the Prove body's
+volume to 1e-9 (without the rail change Sample refuses all four). scx's own closed-form plate
+(`near_straight.rs`) passed under Sample either way, its trace landing nearer the meeting line,
+so the guard is on the pin's bodies. `a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only`
+(pt-9c40) now counts `SampledTrace` with `TurnNet`: its rounds into the turn are traced by
+samples, so the turn solves on the sampled trace's nets rather than on a `TurnNet` fit of a
+certified trace.
+
+Census, base (main c4982ef7f0) vs this branch, all three fillet corpora, release,
+harness checks on: Prove and Defer count files identical; Sample: 0 built->refused,
+0 clean->unclean, 15 lines better: 13 `built sampled owed=MitreNet` and 2 `built MISSED
+pin=refused owed=MitreNet` (pt-c74a, pt-df52) now `built -`, the corner meeting on the runs as
+traced without the sampled mitre net. Checks: same counts as base (1402/99/1, 153/6/0,
+295/26/1).
+
+| Case (Sample, op only, instructions:u) | Main | Branch | Pin, certify off | Pin, certify on |
+|---|---|---|---|---|
+| pt-93fc | 15.47G | 5.91G | 0.318G | 1.81G |
+| pt-6a74 | 0.397G | 0.397G | 0.313G | 0.562G |
+| concave-arc + front top edge r7 #5 | 8.25G | 8.25G | 8.14G | 12.9G |
+| concave-arc + front top edge r5 #5 | 9.00G | 9.00G | 8.59G | 12.1G |
+| concave-arc + front top edge #5 | 5.66G | 5.23G | 6.94G | 9.9G |
+| census (2264 calls) | 2249.6G | 2179.2G | 2443.7G | - |
+
+What is left of pt-93fc (5.9G, 18x pin off): 82% `trace::planes_may_fold` (the PF1724/PF2590
+route's Krawczyk piece proof) on edge 3, a quarter circle stored as a rational quadratic NURBS,
+so the "a circle never folds" shortcut (`Curve::Circle` only) misses it. Taking the centre
+route there (the pin's route, always) costs 2.03G and builds clean. Open, a row from the
+coordinator: recognise a NURBS-stored circle certified (a Prove win too), or a decision site
+whose Sample arm takes the pin's centre route (Owed::FoldUnproved 185 is pending, pin method
+none).
+
+Main under Sample, not this row: 1207-fillet-bar-top-edge-after-boss-arc-round#3 fails
+SolidCraft's check (CurveShape:Radius, TrimShape:Sharp) on base and branch alike, so
+`fillets_corpus_progress` fails under `SCX_DIFFTEST_PROOFS=sample`.
+
+sampled: `scx-blend/src/trace.rs` `Tracer` fork, decision site SampledTrace (199), prove+sample,
+now also for chains into corners; cases pt-93fc, the four near-straight chamfers and the 15
+former MitreNet calls in the census. retries: none. slow-downs: none (census -70.4G; the foot
+projection is one plane-plane meet per plane chamfer run). pin-shape: none.
+solidcore bugs: none.
+
 ## step-note-1 as built (12-06): PF3814, PF3815 (step-review-1 follow-ups to step-import-3 slice 1)
 
 - **PF3814** (`assemble/pieces.rs::pieces`, `import.rs`): an open shell split into sheet pieces
