@@ -142,6 +142,12 @@ pub(crate) struct Imprint {
     /// there. The result records the gap as a sampled accuracy owing `BridgeGap`, with a
     /// warning (12-10 sub-resolution ruling (d), [`crate::build`]).
     pub(crate) bridged: Vec<(Vec<EdgeId>, f64, Point3)>,
+    /// Each vertex [`Build::reach`] widened to a made edge's curve end standing off it, with
+    /// its widened record: the merged point stands for the region the curve ends in, a
+    /// sliver under the resolution, recorded removed at its disc with a warning by the build
+    /// (`PF3406`; the 12-13 `PF3545` ruling: a vertex held wider than the zone records at
+    /// least its disc).
+    pub(crate) reached: Vec<(VertexId, f64)>,
     /// The caller's proofs (`cx.settings.proofs`), for the pcurve writer (PF2481): under
     /// [`Proofs::Defer`] a fit or given trim seen well within its aim is not proved.
     pub(crate) proofs: Proofs,
@@ -390,6 +396,7 @@ pub(crate) fn imprint(
         .collect();
     Ok(Imprint {
         bridged,
+        reached: core::mem::take(&mut b.reached),
         sampled,
         runs,
         retried,
@@ -542,6 +549,8 @@ struct Build<'a> {
     folded: Vec<EdgeId>,
     /// The draft edges made or rewritten here, whose ends `reach` checks.
     made: Vec<EdgeId>,
+    /// The vertices [`Self::reach`] widened, with their records ([`Imprint::reached`]).
+    reached: Vec<(VertexId, f64)>,
     pieces: BTreeMap<(Side, FaceId), Vec<FaceId>>,
     /// The pcurves the general intersector traced for each operand face's sections, in
     /// both senses (`BO23c`): the pcurve writer takes them in place of a fit.
@@ -569,6 +578,7 @@ impl<'a> Build<'a> {
             lying: Vec::new(),
             folded: Vec::new(),
             made: Vec::new(),
+            reached: Vec::new(),
             pieces: BTreeMap::new(),
             given: BTreeMap::new(),
             proofs,
@@ -1774,8 +1784,19 @@ impl Build<'_> {
         x * x + past * past <= reach * reach
     }
 
-    /// Records as an edge's accuracy how far its curve ends from a vertex, where that is
-    /// beyond the two reaches.
+    /// Records at a vertex how far a made edge's curve ends from it, where that is beyond the
+    /// two reaches: the vertex is the merged point standing for the curve's end there (an
+    /// oblique cut, the pin's crossing region, held no farther than the capture distance),
+    /// and its ball covers every edge end the merge moves (09 §3, merged points), `Measured`.
+    /// The edge keeps its own record: raised to the gap, its tube would cover the end only by
+    /// a raise of a constructed edge (09 §6), and every gap the check reads against it would
+    /// be excused by that width (`PF3406`: a rod's wall section ending `1.25e-4` below a
+    /// thread's rim touch recorded `1.25e-4` on a `7e-6` section, and passed). Each vertex
+    /// takes the widest gap of the edges ending at it, read in edge order, so a later edge
+    /// reads the ball an earlier one widened. The build records each widened vertex's disc
+    /// removed, with a warning ([`Imprint::reached`]).
+    ///
+    /// Its work is two curve points per made edge, as before.
     fn reach(&mut self) -> Result<(), BooleanError> {
         let zone = self.doc.resolution().zone().mm();
         let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
@@ -1791,18 +1812,32 @@ impl Build<'_> {
                 continue;
             };
             let re = reach(g.accuracy.as_deref());
-            let mut need: f64 = 0.0;
+            let mut wide: Vec<(VertexId, f64)> = Vec::new();
             for (v, t) in g.ends.iter().zip([interval.min(), interval.max()]) {
                 let Some(vv) = self.draft.vertex(*v) else {
                     continue;
                 };
-                let gap = curve.point(t).distance(vv.point());
+                let p = vv.point();
+                let gap = curve.point(t).distance(p);
                 if gap > re + reach(vv.accuracy()) {
-                    need = need.max(gap);
+                    let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+                    wide.push((*v, gap + gamma(64) * size));
                 }
             }
-            if need > 0.0 {
-                self.record_gap(e, need)?;
+            for (v, gap) in wide {
+                let rec = self
+                    .draft
+                    .vertex_mut(v)
+                    .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
+                if rec
+                    .accuracy
+                    .as_ref()
+                    .is_none_or(|r| r.acc.length().mm() < gap)
+                {
+                    rec.accuracy = Some(measured(gap).ok_or_else(unbounded)?);
+                    self.reached.retain(|&(w, _)| w != v);
+                    self.reached.push((v, gap));
+                }
             }
         }
         self.made = made;

@@ -1229,3 +1229,84 @@ fn a_turned_rod_moved_back_reads_its_sampled_section_s_knee_unchecked() {
         assert!(!full.is_proved(), "{key}");
     }
 }
+
+/// PF3406: the rod moved back `1e-9` and `3e-9` across the rim, the thread seamed at the
+/// rim's top ([`SEAMS`]' third). The rod's wall section runs up into the near rim touch, and
+/// stage 4 ends it at the touch's point by an oblique cut: its curve stops `7.2e-5` and
+/// `1.25e-4` below the point, in the walls' common tangent plane. The edge recorded that
+/// distance as its own accuracy (a raise of a constructed `7e-6` section), and Full passed it
+/// by that width. The touch's vertex now holds the end, its disc recorded removed with a
+/// warning; every edge keeps its section's record, within the zone, and Full reads no loose
+/// edge. The pin builds each with its top edge at `9.0e-4` and `3.2e-3`.
+#[test]
+fn a_rod_moved_back_under_the_rim_top_seam_holds_its_section_within_the_zone() {
+    let zone = 1e-5;
+    for dx in [-1e-9, -3e-9] {
+        for (op, a_is_thread) in [
+            (BooleanOp::Union, true),
+            (BooleanOp::Union, false),
+            (BooleanOp::Subtract, false),
+            (BooleanOp::Subtract, true),
+        ] {
+            let doc = Document::default();
+            let (seam, rod_x) = SEAMS[2];
+            let (wound, rodb) = bodies(doc, seam, rod_x, [dx, 0.0]);
+            let (a, b) = if a_is_thread {
+                (&wound, &rodb)
+            } else {
+                (&rodb, &wound)
+            };
+            let mut scratch = Scratch::new();
+            let stop = Stop::new();
+            let settings = Settings::new();
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(a, b, op, &mut cx)
+                .unwrap_or_else(|e| panic!("{dx} {op:?} thread first {a_is_thread}: {e:?}"));
+            for e in done.body.edges() {
+                let acc = e.accuracy().map_or(0.0, |r| r.acc.length().mm());
+                assert!(
+                    acc <= zone,
+                    "{dx} {op:?} thread first {a_is_thread}: {:?} {acc}",
+                    e.id()
+                );
+            }
+            let mut pcx = PlainCx::new();
+            let full = scx_check::check(&done.body, &mut pcx.cx(&doc), scx_check::Scope::Full)
+                .unwrap_or_else(|e| panic!("{e:?}"));
+            assert!(
+                !full
+                    .list
+                    .iter()
+                    .any(|f| matches!(f, scx_check::Finding::LooseEdge { .. })),
+                "{dx} {op:?} thread first {a_is_thread}: {:?}",
+                full.list
+            );
+            // The widened vertex records its disc, named.
+            for v in done.body.vertices() {
+                let Some(held) = v.accuracy().map(|r| r.acc.length().mm()) else {
+                    continue;
+                };
+                if held > zone {
+                    assert!(
+                        done.body
+                            .removed()
+                            .iter()
+                            .any(|r| r.how == Removal::Collapsed && r.area >= PI * held * held),
+                        "{dx} {op:?} thread first {a_is_thread}: {held} {:?}",
+                        done.body.removed()
+                    );
+                    assert!(
+                        done.report.warnings.iter().any(|w| matches!(
+                            w.kind,
+                            WarningKind::FeatureRemoved {
+                                how: Removal::Collapsed
+                            }
+                        )),
+                        "{dx} {op:?} thread first {a_is_thread}: {:?}",
+                        done.report.warnings
+                    );
+                }
+            }
+        }
+    }
+}

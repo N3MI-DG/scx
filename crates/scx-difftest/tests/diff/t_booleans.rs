@@ -1705,16 +1705,19 @@ fn a_revolve_cut_with_its_profiles_arc_ends_rounded_is_valid() {
             .filter(|&d| d < 1e-4)
             .collect();
         assert_eq!(near, [0.0], "x {x}");
-        // the section's edge ends short of the tip, its end recorded, under the pin's edge
+        // the section's edge ends short of the tip: the tip's vertex holds the end, under the
+        // pin's edge, and the edge keeps its section's record, within the zone (PF3406)
         let v = cut
             .vertices()
             .find(|v| v.point().distance(top) == 0.0)
             .unwrap();
+        let held = v.accuracy().map_or(0.0, |r| r.acc.length().mm());
+        assert!(held > 3.5e-5 && held < 5.66e-5, "x {x}: {held}");
         let ends: Vec<f64> = v
             .edges()
             .filter_map(|e| e.accuracy().map(|r| r.acc.length().mm()))
             .collect();
         assert_eq!(ends.len(), 1, "x {x}");
-        assert!(ends[0] > 3.5e-5 && ends[0] < 5.66e-5, "x {x}: {ends:?}");
+        assert!(ends[0] <= 1e-5, "x {x}: {ends:?}");
     }
 }

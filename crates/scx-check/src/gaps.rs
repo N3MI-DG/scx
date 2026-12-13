@@ -336,7 +336,9 @@ fn each_edge(
 
 /// The ratio limit (09 §6), free: an edge's recorded accuracy at or past 1000 zones, a
 /// vertex's past twice that (the pin's Test #82 with `GROWTH_PAST_RATIO`; from once to twice
-/// it the vertex is held by its clearance, [`crate::tube`]).
+/// it the vertex is held by its clearance, [`crate::tube`]); and an edge's past the zone but
+/// short of the limit whose curve ends off its vertex past the zone, [`Finding::LooseEdge`]
+/// (`PF3406`, [`bridged`]: the pin has no such test, its tolerances being raised freely).
 fn wide(body: &Brep, res: Resolution, out: &mut Found) {
     let limit = crate::tube::limit(res);
     let over = |r: Option<&Recorded>| {
@@ -355,6 +357,7 @@ fn wide(body: &Brep, res: Resolution, out: &mut Found) {
             });
         }
     }
+    let zone = res.zone();
     for e in body.edges() {
         if let Some(accuracy) = over(e.accuracy()) {
             out.list.push(Finding::WideEdge {
@@ -362,8 +365,50 @@ fn wide(body: &Brep, res: Resolution, out: &mut Found) {
                 accuracy,
                 limit: Length::from_mm(limit),
             });
+        } else if let Some(accuracy) = e
+            .accuracy()
+            .map(|r| r.acc.length())
+            .filter(|acc| acc.mm() > zone.mm() && constructed(e) && bridged(e, zone.mm()))
+        {
+            out.list.push(Finding::LooseEdge {
+                edge: e.id(),
+                accuracy,
+                zone,
+            });
         }
     }
+}
+
+/// Whether `e`'s record is its construction's, not an importer's statement: a `Stated`
+/// record is the import's tube, raised only to an enclosed gap and recorded (09 §6), and
+/// stands as stated (an imported model's edges at its `4e-5`, their ends `2.5e-5` off
+/// their exact vertices, `pt-09b6b4217e1cedce`).
+fn constructed(e: Edge<'_>) -> bool {
+    e.accuracy()
+        .is_some_and(|r| !matches!(r.basis, Basis::Stated))
+}
+
+/// Whether an end of the curve edge `e` stands off its vertex past the zone and the
+/// vertex's own record (with the rounding of the two points): a gap only the edge's own
+/// record reaches across (`PF3406`). An edge whose recorded accuracy is past the zone is
+/// legitimate where the record is its construction's bound (a blend traced to its
+/// tolerance, a section through nets, 09 §3); where its curve does not run to its vertex,
+/// the record is a raise covering that gap, which a constructed edge may not make (09 §6).
+/// Two curve points per edge past the zone.
+fn bridged(e: Edge<'_>, zone: f64) -> bool {
+    let EdgeShape::Curve { curve, interval } = e.shape() else {
+        return false;
+    };
+    [(e.start(), interval.min()), (e.end(), interval.max())]
+        .into_iter()
+        .any(|(v, t)| {
+            let p = v.point();
+            let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
+            let reach = zone
+                + v.accuracy().map_or(0.0, |r| r.acc.length().mm())
+                + scx_num::certified::gamma(64) * size;
+            p.distance(curve.point(t)) > reach
+        })
 }
 
 /// How a bracket stands against its allowance.
@@ -1101,6 +1146,7 @@ pub(crate) fn finding_key(f: &Finding) -> (u8, Entity, Option<Entity>, u8, u64) 
         Finding::DegenerateEdge { edge, .. } => (5, Entity::Edge(*edge), None, 0, 0),
         Finding::WideVertex { vertex, .. } => (6, Entity::Vertex(*vertex), None, 0, 0),
         Finding::WideEdge { edge, .. } => (7, Entity::Edge(*edge), None, 0, 0),
+        Finding::LooseEdge { edge, .. } => (8, Entity::Edge(*edge), None, 0, 0),
         Finding::VerticesWithinCoincidence { a, b, .. } => {
             (10, Entity::Vertex(*a), Some(Entity::Vertex(*b)), 0, 0)
         }

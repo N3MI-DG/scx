@@ -177,7 +177,7 @@ pub struct Inherited {
     /// [`Finding::TrimShape`]s taken off on an untouched edge whose face's boundary changed
     /// elsewhere, the edge's uses on the face bit-identical to the operand's.
     pub by_pcurve: usize,
-    /// [`Finding::WideEdge`]s taken off on an edge the edit trimmed: the operand's curve
+    /// [`Finding::WideEdge`]s and [`Finding::LooseEdge`]s taken off on an edge the edit trimmed: the operand's curve
     /// value over a sub-range of its interval, no wider.
     pub by_trim: usize,
     /// The findings on an untouched entity that the operand has, the same kind on the same
@@ -190,9 +190,9 @@ pub struct Inherited {
 /// accuracy). Any other finding is never inherited.
 fn stored(f: &Finding) -> Option<(&[FaceId], &[EdgeId], &[VertexId])> {
     match f {
-        Finding::CurveShape { edge, .. } | Finding::WideEdge { edge, .. } => {
-            Some((&[], core::slice::from_ref(edge), &[]))
-        }
+        Finding::CurveShape { edge, .. }
+        | Finding::WideEdge { edge, .. }
+        | Finding::LooseEdge { edge, .. } => Some((&[], core::slice::from_ref(edge), &[])),
         Finding::TrimShape { face, edge, .. } => Some((
             core::slice::from_ref(face),
             core::slice::from_ref(edge),
@@ -300,6 +300,18 @@ fn no_worse(was: &Finding, now: &Finding) -> bool {
                 accuracy: y,
                 limit: m,
             },
+        )
+        | (
+            Finding::LooseEdge {
+                edge: a,
+                accuracy: x,
+                zone: l,
+            },
+            Finding::LooseEdge {
+                edge: b,
+                accuracy: y,
+                zone: m,
+            },
         ) => a == b && l == m && y.mm() <= x.mm(),
         (
             Finding::WideVertex {
@@ -335,14 +347,14 @@ enum Route {
 /// `operand`, the operation's input, by the pin's exemption (SolidCraft's
 /// `validation::inherited`, ruled 12-06 for PF2140/PF2144). A stored-geometry finding
 /// ([`Finding::CurveShape`], [`Finding::TrimShape`], [`Finding::SurfaceFlaw`],
-/// [`Finding::WideEdge`], [`Finding::WideVertex`]) is taken off when the operand has a
+/// [`Finding::WideEdge`], [`Finding::LooseEdge`], [`Finding::WideVertex`]) is taken off when the operand has a
 /// finding of the same kind on the same entities with a value no worse, each of the
 /// operand's findings waiving one, and either
 ///
 /// - every entity it names is untouched by `changes`;
 /// - it is a [`Finding::TrimShape`] on an untouched edge whose face kept its surface, the
 ///   edge's uses on the face bit-identical to the operand's ([`Inherited::by_pcurve`]); or
-/// - it is a [`Finding::WideEdge`] on an edge whose curve is one operand edge's curve value
+/// - it is a [`Finding::WideEdge`] or [`Finding::LooseEdge`] on an edge whose curve is one operand edge's curve value
 ///   over a sub-range of its interval, a trim and not a refit ([`Inherited::by_trim`]): the
 ///   edge kept whole, or a new edge made as a piece of that one operand edge (PF2140), matched
 ///   against the operand's finding on that edge.
@@ -375,7 +387,7 @@ pub fn inherited(
                 {
                     Some(Route::Pcurve)
                 }
-                Finding::WideEdge { edge, .. } => {
+                Finding::WideEdge { edge, .. } | Finding::LooseEdge { edge, .. } => {
                     trimmed_from(edge, body, operand, changes).map(Route::Trim)
                 }
                 _ => None,
@@ -393,6 +405,13 @@ pub fn inherited(
                 accuracy,
                 limit,
             },
+            (Some(Route::Trim(from)), Finding::LooseEdge { accuracy, zone, .. }) => {
+                Finding::LooseEdge {
+                    edge: from,
+                    accuracy,
+                    zone,
+                }
+            }
             _ => *f,
         };
         let matched = route.and_then(|r| {

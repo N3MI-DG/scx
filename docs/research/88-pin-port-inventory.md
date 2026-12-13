@@ -110915,3 +110915,63 @@ plane47 U non-manifold; the pin is invalid on plane39 and plane47 everywhere.
 
 Check lines: sampled: none. retries: none. slow-downs: none (see cost). pin-shape: none.
 solidcore bugs: none.
+
+
+## PF3406 as built (12-13, edge-acc-1): a made edge's end off its vertex is held by the vertex, and Full reads a record bridging it
+
+**The defect.** The rod running into the thread, seamed at the rim's top (`SEAMS[2]`), moved
+back `1e-10` to `3e-9` in x, built with the rod-wall section (edge 9) recording `3.4e-5` to
+`1.25e-4` on main, and Full passed it. At `-1e-9` and `-3e-9` the section is a `7e-6` NetGap
+curve that stops `7.2e-5` and `1.25e-4` below the near rim touch: the rod's wall and the
+thread's wall are tangent there (both normals `-x`), the moved rod splits the crossing of the
+section and the rim into two branches `~sqrt(dx)` apart, and stage 4 ends the section at the
+touch's merged point by an oblique cut (the pin's crossing region, held within the capture
+distance). Stage 5's `Build::reach` then raised the edge's record to the end's distance: a
+raise of a constructed edge (09 §6), and the check's gap allowances, which add the edge's
+reach, excused every gap read against it. `edge_need` on the stored geometry read `1.15e-4`,
+so the record was true but the edge was not within the zone.
+
+**As built.**
+
+- `scx-boolean` `Build::reach`: such an end widens the *vertex* (`Measured`, the gap plus
+  the points' rounding), the merged point standing for the region the curve ends in (09 §3:
+  the vertex ball covers every edge end the merge moves). The edge keeps its section's record.
+  Each widened vertex goes on `Imprint::reached`, and `build::record_reached` records its disc
+  removed (`Removal::Collapsed`, area `pi gap^2`, bound area times zone) with a
+  `FeatureRemoved` warning on the faces round it, as a tangent point's dip lens is (the 12-13
+  PF3545 ruling: a vertex held wider than the zone records at least its disc).
+- `scx-check` `Finding::LooseEdge` (Full and Feature; ratio limit unchanged): an edge whose
+  constructed record (any basis but `Stated`) is past the zone and one of whose curve ends
+  stands off its vertex past the zone plus the vertex's record and the rounding. Two curve
+  points per edge past the zone. A plain "record past the zone" test was tried first and
+  flagged every chamfer and blend edge (their `4e-5` is the construction's bound, 09 §3);
+  `Stated` import records are the importer's tube and are exempt (pin_tests imports whose
+  `4e-5` edges end `1.1e-5` to `2.6e-5` off their vertices). `scx-rig` treats it as a stored
+  finding an operand can pass on (kept or trimmed edge), as `WideEdge`.
+
+**Sweep** (frames plain, turned, far; seams 0 to 3; 26 moves; 4 operations): every Full
+count equal to main's; no refusal added. Records past the zone left: `+-1e-10` at seam 2,
+`TracedSpan` `3.4e-5` and `7.5e-5` (turned `3.3e-5`). These are the sampled span test's
+bounds; `edge_need` reads the stored geometry within the zone and the ends meet their
+vertices, so they are conservative records, not a gap a record covers (not this row).
+
+**Census** (difftest booleans, pin_tests booleans, fillets, pin_tests fillets, bt fillets,
+rig; this tip): `LooseEdge` hits 0 (main with the check: 3 booleans corpus results at
+`2.1e-5` and `5.8e-5` and 3 pin_tests results at up to `1.15e-3`, all gone with the `reach` change, now
+held by their vertices). Count files unchanged; `rig_count` unchanged (no `rig=pass` turned
+to fail). built->refused 0.
+
+**Pin.** The same cases build in the pin with the top edge's tolerance raised to `7.3e-5`
+(`-1e-10`), `9.0e-4` (`-1e-9`) and `3.2e-3` (`-3e-9`), and `CheckLevel::All` reports
+`CurveCusp` on 7 of the 12 runs; volumes agree with scx to `1e-9`.
+
+**Costs** (instructions:u, release, one process, seam 2 union rod first): `-3e-9` main
+3.92e9, this tip 3.93e9; `-1e-9` 3.72e9 and 3.72e9 (noise). The pin, its process on the same
+case: `28.7e9` and `24.7e9`.
+
+**Tests.** `scx-check` `an_edge_past_the_zone_is_loose_where_its_curve_ends_off_its_vertex`
+(a block edge slid along itself, record and pcurves at the ratio: loose only past the zone
+plus the vertex, never for `Stated`, wide at the limit); `scx-make`
+`a_rod_moved_back_under_the_rim_top_seam_holds_its_section_within_the_zone` (`-1e-9`,
+`-3e-9`, four operations: every edge within the zone, no `LooseEdge`, the widened vertex's
+disc recorded and warned).
