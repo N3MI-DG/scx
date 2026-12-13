@@ -232,7 +232,13 @@ fn a_picked_round_changes_its_radius_with_the_move_and_stays_tangent() {
         let (m, warnings) = moved(&b, &[f], d);
         close(vol(&m), four_rounds_volume(r), &format!("d {d}"));
         assert_eq!(counts(&m)[0], 10, "d {d}");
-        assert!(warnings.is_empty(), "d {d}: {warnings:?}");
+        // the result's Sampled records (RailEnd, the rounds') are warned of (row PF3740);
+        // nothing else is
+        let sampled: Vec<WarningKind> = scx_brep::op::sampled_warnings(&m)
+            .iter()
+            .map(|w| w.kind)
+            .collect();
+        assert_eq!(warnings, sampled, "d {d}");
         // the round made again at `r`, on the axis `r` from the top and the side
         round(&m, r, Point3::new(0.0, r, 40.0 - r), Vec3::X);
     }

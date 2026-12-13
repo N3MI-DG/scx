@@ -70,6 +70,7 @@ pub fn isoparms(
             corners: false,
         },
         Quality::Proved,
+        Quality::Proved,
         budget,
         stop,
     )?;

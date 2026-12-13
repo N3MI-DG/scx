@@ -361,9 +361,14 @@ const CELLS: usize = 16;
 /// (rod-review-5 (d): a round thread's wall, `43.5` mm^2, bounded `420.9` in the plain frame
 /// and `1213` turned; PF3409). Infinite where an element cannot be enclosed.
 ///
-/// perf: `CELLS^2` normal enclosures of the surface, besides the whole box's one.
+/// perf: `CELLS^2` normal enclosures of the surface, besides the whole box's one; a plane
+/// takes the whole box's one alone (its area element is the same everywhere, so the cells
+/// add nothing; PF3679, about 3.6M instructions a record on a box's faces).
 pub(crate) fn area_over_cells(surface: &Surface, b: Extent2d) -> f64 {
     let whole = area_over(surface, b);
+    if matches!(surface, Surface::Plane(_)) {
+        return whole;
+    }
     let (x, y) = (b.x_interval(), b.y_interval());
     // The cells share their computed sides, so they cover the box whatever the rounding.
     #[expect(clippy::cast_precision_loss, reason = "a small count")]

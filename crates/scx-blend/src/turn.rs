@@ -37,7 +37,7 @@ use std::sync::Arc;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed, Recorded};
+use scx_num::cert::{Basis, DecisionSite, Owed, Proofs, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -62,6 +62,8 @@ use crate::corner::{At, CornerError};
 use crate::retried::Retried;
 use crate::rib_march::Miss;
 use crate::{BlendFace, Corner, CornerKind, FaceEnd, FaceRail, Plan, Rib, Run};
+
+mod sampled;
 
 /// The traced run of edge `e`.
 fn run_of(plan: &Plan, e: EdgeId) -> Option<&Run> {
@@ -908,6 +910,7 @@ pub(crate) fn net_mitre(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
+    proofs: Proofs,
 ) -> Result<Option<Owed>, CornerError> {
     // the net first: the rib ends on its shared rail's row; an analytic chamfer beside it
     // is read on its own surface over its face's box (SolidCraft #19691)
@@ -949,6 +952,7 @@ pub(crate) fn net_mitre(
         rails: [[a0, a1], [b0, b1]],
         row_a,
         x,
+        proofs,
     };
     let Retried {
         value:
@@ -1097,6 +1101,7 @@ pub(crate) fn net_side_turn(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
+    proofs: Proofs,
 ) -> Result<Option<Owed>, CornerError> {
     // the net first, as [`net_mitre`] reads them
     let [a, b] = if face(all, a)?.exact.is_some() {
@@ -1144,6 +1149,7 @@ pub(crate) fn net_side_turn(
         rails: [[a0, a1], [b0, b1]],
         row_a,
         x,
+        proofs,
     };
     let Retried {
         value:
@@ -1344,6 +1350,19 @@ struct Nets<'a> {
     rails: [[&'a FaceRail; 2]; 2],
     row_a: f64,
     x: Point3,
+    /// The caller's proofs, for the [`DecisionSite::MitreTrace`] fork ([`traced_mitre`]).
+    proofs: Proofs,
+}
+
+/// A branch of the intersector's section of two nets, taken where its certificate is wider
+/// than `tol` ([`traced_mitre`]): its curve over `over` and its pcurves on surfaces `s`.
+#[derive(Debug, Clone, Copy)]
+struct MitreAsk<'a> {
+    s: [&'a Surface; 2],
+    on: &'a [Curve2; 2],
+    curve: &'a Curve,
+    over: Extent1d,
+    tol: f64,
 }
 
 /// A solved mitre: the rib, its pcurves on the two nets, each face's trims (shared rail,
@@ -1413,13 +1432,44 @@ fn traced_mitre(
             continue;
         };
         let cert = &branch.certificate;
+        let mut sampled = None;
         if !(cert.curve.to_surfaces() <= within)
             || cert
                 .on_surface
                 .iter()
                 .any(|o| matches!(o, OnSurface::Within(w) if !(*w <= within)))
         {
-            return Err(CornerError::Trace(SsiError::Uncertified { at: c }));
+            // a branch not certified to the tolerance (row PF3747): refused as before under
+            // Prove and Defer (the march then tried, RD48); under Sample taken on the pin's
+            // sampled check, its pcurves within the tolerance of the curve at every station,
+            // as the pin takes its intersector's spans with "Certify geometry" off
+            let ask = MitreAsk {
+                s: n.s,
+                on: &branch.pcurves,
+                curve: &curve,
+                over,
+                tol: within.mm(),
+            };
+            let mut decided = None;
+            let gap = n
+                .proofs
+                .fork_decision(
+                    DecisionSite::MitreTrace,
+                    &mut (),
+                    ask,
+                    |(), _| Ok::<_, core::convert::Infallible>(None),
+                    |(), lic, ask| sampled::mitre_trace(lic, &ask),
+                )
+                .unwrap_or_else(|never| match never {})
+                .settle_with(|mark| decided = Some(mark.site().basis()));
+            let (Some(gap), Some(basis)) = (gap, decided) else {
+                return Err(CornerError::Trace(SsiError::Uncertified { at: c }));
+            };
+            sampled = Some(Arc::new(Recorded {
+                acc: Accuracy::new(Length::from_mm(gap.max(f64::EPSILON)))
+                    .ok_or(CornerError::Shape)?,
+                basis,
+            }));
         }
         let (sa_t, _) = rail_foot(n.rails[0][1], side, budget, stop)?;
         let (sb_t, _) = rail_foot(n.rails[1][1], side, budget, stop)?;
@@ -1428,7 +1478,7 @@ fn traced_mitre(
             over,
             on: branch.pcurves,
             ts: [[ta, sa_t], [tb, sb_t]],
-            sampled: None,
+            sampled,
         });
         break;
     }

@@ -240,6 +240,8 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
+use super::interior;
+use super::march::Rule;
 use super::patch::{ByBox, Expansions, Jet, Jet1, Near, Patch, dot, lift, mid};
 use super::pieces::{Candidates, Keep, OFF_MIDDLE, PiecePair};
 use super::solve::{self, Enclosed, Solving, System, meets};
@@ -436,6 +438,36 @@ pub enum Side {
     VHigh,
 }
 
+/// How [`Survey::plans_with`] seeds a pair (row PF3757): the arms of the decision site
+/// `DecisionSite::MarchCert`, which the march's [`Rule`] carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Seeding {
+    /// Every edge of both pieces solved, each root proved (module docs, "Seeds"): the Prove arm.
+    Proved,
+    /// The sampled arm, as the pin finds its start points (`find_boundary_start_points_under`
+    /// on the faces' sides, then `find_interior_curves`' local solve from each leaf pair's
+    /// middles): the edges on the extents' rims are solved and proved as under
+    /// [`Seeding::Proved`], the inner edges (knot lines and halvings) are not, and each pair
+    /// is seeded by the pin's local solve from its pieces' middles
+    /// ([`interior::start`]) instead. A curve that crosses a rim keeps its proved seed, and a
+    /// loop around a critical point its ray's; a loop that crosses inner edges only is found
+    /// where some pair's local solve lands on it, which is not proved, so an answer seeded so
+    /// owes `Owed::InteriorStart`.
+    Sampled,
+}
+
+impl Seeding {
+    /// The seeding of the march's `rule`: [`Seeding::Sampled`] only under the sampled arm,
+    /// whose [`Rule`] is made with the fork's licence alone.
+    pub(super) const fn of(rule: Rule) -> Self {
+        if rule.samples() {
+            Self::Sampled
+        } else {
+            Self::Proved
+        }
+    }
+}
+
 impl<'s> Survey<'s> {
     /// The survey of `a` over `ae` and `b` over `be`: [`Candidates::new`] with the same
     /// arguments, and the two surfaces.
@@ -519,13 +551,14 @@ impl<'s> Survey<'s> {
     ///
     /// As [`Survey::examine`].
     pub fn plans(&self, budget: &mut Budget, stop: &Stop) -> Result<Vec<Plan>, SsiError> {
-        self.planned(None, None, budget, stop)
+        self.planned(None, None, Seeding::Proved, budget, stop)
     }
 
     /// [`Survey::plans`], with each pair whose critical solve refuses [`SsiError::Unresolved`]
     /// (and that halving does not prove apart) offered to `node` at the refusal's point and
     /// size: where `node` takes it (a proved crossing node, row PF1102), the pair is passed
-    /// over and the march meets the node from the pairs around it.
+    /// over and the march meets the node from the pairs around it. Each pair is seeded as
+    /// `seeding` says (row PF3757).
     ///
     /// # Errors
     ///
@@ -533,10 +566,11 @@ impl<'s> Survey<'s> {
     pub(super) fn plans_with(
         &self,
         node: Classify<'_>,
+        seeding: Seeding,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
-        self.planned(None, Some(node), budget, stop)
+        self.planned(None, Some(node), seeding, budget, stop)
     }
 
     /// [`Survey::plans`], with each pair whose examination refuses [`SsiError::Unresolved`]
@@ -552,7 +586,7 @@ impl<'s> Survey<'s> {
         stop: &Stop,
     ) -> Result<(Vec<Plan>, Vec<PiecePair>), SsiError> {
         let mut aside = Vec::new();
-        let plans = self.planned(Some(&mut aside), None, budget, stop)?;
+        let plans = self.planned(Some(&mut aside), None, Seeding::Proved, budget, stop)?;
         Ok((plans, aside))
     }
 
@@ -561,13 +595,14 @@ impl<'s> Survey<'s> {
         &self,
         mut aside: Option<&mut Vec<PiecePair>>,
         mut node: Option<Classify<'_>>,
+        seeding: Seeding,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
         let tol = self.found.tolerance();
         let mut out: Vec<Plan> = Vec::new();
         for &pair in self.found.pairs() {
-            let examined = self.examined(&pair, node.as_deref_mut(), budget, stop);
+            let examined = self.examined(&pair, node.as_deref_mut(), seeding, budget, stop);
             let plans = match (examined, aside.as_deref_mut()) {
                 (Err(SsiError::Unresolved { .. }), Some(a)) => {
                     a.push(pair);
@@ -652,7 +687,7 @@ impl<'s> Survey<'s> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
-        self.examined(&pair, None, budget, stop)
+        self.examined(&pair, None, Seeding::Proved, budget, stop)
     }
 
     /// [`Survey::examine`], with a refused pair offered to `node` ([`Survey::plans_with`]).
@@ -660,6 +695,7 @@ impl<'s> Survey<'s> {
         &self,
         pair: &PiecePair,
         mut node: Option<&mut Judge<'_>>,
+        seeding: Seeding,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Plan>, SsiError> {
@@ -673,7 +709,7 @@ impl<'s> Survey<'s> {
                 stack.extend(children.into_iter().rev());
                 continue;
             }
-            let split = match self.plan(&p, budget, stop) {
+            let split = match self.plan(&p, seeding, budget, stop) {
                 Ok(Ok(Some(plan))) => {
                     out.push(plan);
                     continue;
@@ -706,6 +742,7 @@ impl<'s> Survey<'s> {
     fn plan(
         &self,
         p: &PiecePair,
+        seeding: Seeding,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Result<Option<Plan>, usize>, SsiError> {
@@ -751,7 +788,21 @@ impl<'s> Survey<'s> {
                 .collect(),
             _ => Vec::new(),
         };
-        let seeds = self.edges(p, &pa, &pb, &nodes, budget, stop)?;
+        let mut seeds = self.edges(p, &pa, &pb, &nodes, seeding, budget, stop)?;
+        if seeding == Seeding::Sampled {
+            // The pin's start point of the leaf pair, from its pieces' middles; where the solve
+            // does not converge the pair has no such seed, as in the pin.
+            budget.charge(1)?;
+            if let (Some(ea), Some(eb)) = (self.found.extent(0), self.found.extent(1))
+                && let Some((point, uv)) =
+                    interior::start(self.surfaces, [ea, eb], p, self.found.tolerance())
+            {
+                let s = Seed::found(point, uv, Site::Interior);
+                if !seeds.iter().any(|o| o.same_as(&s, self.found.tolerance())) {
+                    seeds.push(s);
+                }
+            }
+        }
         Ok(Ok(Some(Plan {
             pair: *p,
             loops,
@@ -1520,7 +1571,7 @@ impl<'s> Survey<'s> {
         }
         // The edges first: a curve of contacts that leaves the pair meets them, and their
         // solves are one dimension fewer than the shell's.
-        match self.edges(p, pa, pb, &[], budget, stop) {
+        match self.edges(p, pa, pb, &[], Seeding::Proved, budget, stop) {
             Ok(seeds) if seeds.is_empty() => {}
             Ok(_) | Err(SsiError::Unresolved { .. }) => return Ok(None),
             Err(e) => return Err(e),
@@ -1555,13 +1606,16 @@ impl<'s> Survey<'s> {
         Ok(Some((u, depth)))
     }
 
-    /// The seeds on the pieces' edges, in order (module docs).
+    /// The seeds on the pieces' edges, in order (module docs); under [`Seeding::Sampled`] on
+    /// the edges along the extents' rims only.
+    #[allow(clippy::too_many_arguments)]
     fn edges(
         &self,
         p: &PiecePair,
         pa: &Patch<'_>,
         pb: &Patch<'_>,
         nodes: &[([Ivl; 4], Point3)],
+        seeding: Seeding,
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Seed>, SsiError> {
@@ -1593,6 +1647,12 @@ impl<'s> Survey<'s> {
                     };
                     lo < fixed && fixed < hi
                 });
+                // perf: PF3757, the sampled arm leaves the inner edges' certified solves (28.7%
+                // of F24's boolean under Sample with the rest of the survey) to the pin's local
+                // solve from the pair's middles.
+                if inner && seeding == Seeding::Sampled {
+                    continue;
+                }
                 let on_edge: Vec<([Ivl; 3], Point3)> = nodes
                     .iter()
                     .filter(|_| inner)
@@ -1965,8 +2025,13 @@ fn hull3(a: Vec3<Ivl>, b: Vec3<Ivl>) -> Vec3<Ivl> {
 
 /// Whether two points are within `tol` of each other (the distance rounded up).
 fn within_tol(a: Point3, b: Point3, tol: f64) -> bool {
-    let d = lift(a - b);
-    d.norm().hi <= tol
+    let d = a - b;
+    // A difference past `tol` along one axis is a norm past it: the same answer as the
+    // enclosure's, without its square root (row PF3757: the seeds are compared pairwise).
+    if d.x.abs() > tol || d.y.abs() > tol || d.z.abs() > tol {
+        return false;
+    }
+    lift(d).norm().hi <= tol
 }
 
 /// A flat valley's critical system and point, for the box around it ([`Survey::confined`]).

@@ -89,6 +89,12 @@ pub struct PlanStats {
     /// [`crate::Mesh::chord_bound`] entries are the sag measured. Empty under
     /// [`scx_num::cert::Proofs::Prove`].
     pub deferred_sag: Vec<FaceIndex>,
+    /// A display plan's edges sampled by the sag measured at sample points, not proved: its
+    /// NURBS edges under [`scx_num::cert::Proofs::Sample`] (scx-tess's `display_plan`,
+    /// [`scx_num::cert::Owed::SampledEdgeChord`]), in edge order. Their
+    /// [`crate::EdgePolyline::chord`] is the largest sag measured. Empty under
+    /// [`scx_num::cert::Proofs::Prove`] and [`scx_num::cert::Proofs::Defer`].
+    pub sampled_edges: Vec<EdgeIndex>,
 }
 
 /// An edge segment where a mesh's lobes touch ([`PlanStats::pinched`]).
@@ -105,6 +111,13 @@ impl PlanStats {
     #[must_use]
     pub const fn meshed(&self) -> usize {
         self.planar + self.curved + self.grid
+    }
+
+    /// What the plan's sampled edges owe ([`PlanStats::sampled_edges`]):
+    /// [`Owed::SampledEdgeChord`] where it names any, the typed warning a caller reports.
+    #[must_use]
+    pub fn edges_owe(&self) -> Option<Owed> {
+        (!self.sampled_edges.is_empty()).then_some(Owed::SampledEdgeChord)
     }
 }
 

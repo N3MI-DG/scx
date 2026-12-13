@@ -360,6 +360,7 @@ pub fn split_faces(
         pinch: None,
         links: None,
         touches: Vec::new(),
+        shortened: Vec::new(),
     };
     let ff = FaceFace {
         sections: cuts

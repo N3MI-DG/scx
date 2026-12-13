@@ -2189,12 +2189,7 @@ pub(crate) fn blend_past_touching(
                 Ok(mut done) => {
                     let mark = cx.scratch.owed_mark();
                     cx.scratch.owe(Owed::PinRetry, None);
-                    if let Some(more) = record_owed(&mut done.done.body, cx.scratch, mark) {
-                        let warnings = &mut done.done.report.warnings;
-                        warnings.extend(more);
-                        warnings.sort();
-                        warnings.dedup();
-                    }
+                    done.done.settle(cx.scratch, mark);
                     Ok(done)
                 }
                 Err(e @ (InsertError::Exhausted(_) | InsertError::Stopped)) => Err(e),
@@ -2269,12 +2264,7 @@ pub(crate) fn blend_as(
         // the retries the blend took on the way, as the pin takes them (`crate::retried`),
         // recorded on its result
         Ok(mut done) => {
-            if let Some(more) = record_owed(&mut done.done.body, cx.scratch, mark) {
-                let warnings = &mut done.done.report.warnings;
-                warnings.extend(more);
-                warnings.sort();
-                warnings.dedup();
-            }
+            done.done.settle(cx.scratch, mark);
             Ok(done)
         }
         refused => refused,
@@ -7971,8 +7961,17 @@ fn once_routed(
                 budget.charge(1)?;
                 // a nets' mitre the march found after the intersector declined (RD48)
                 retried.extend(
-                    corner::mitre(body, &mut all, *v, reach, res, budget, cx.stop)
-                        .map_err(solve)?,
+                    corner::mitre(
+                        body,
+                        &mut all,
+                        *v,
+                        reach,
+                        res,
+                        budget,
+                        cx.stop,
+                        cx.settings.proofs,
+                    )
+                    .map_err(solve)?,
                 );
             }
             CornerRoute::Built(CornerEvent::Turn(TurnKind::Swept)) => {

@@ -1069,6 +1069,62 @@ fn a_fit_under_defer_records_its_gap_deferred_and_proves_nothing() {
     }
 }
 
+/// PF3758: an edge whose exact pcurve its curve stands off by more than rounding records the
+/// gap (`standing_off` under Prove and Defer, its certified search). Under `Proofs::Sample`
+/// the fitting writer (the Boolean's imprint write) takes the sample site
+/// `BoundSite::PcurveEdgeGap`: a use seen within its reach at the pin's samples records twice
+/// the distance seen, `Deferred { PcurveEdgeGap }` (the pin's `sampled_trim_raise_distance`),
+/// at least the fine width of an exact use. A curve standing off its exact form is within
+/// half the zone (`Resolution::approx`), so its use is always seen within its reach.
+#[test]
+fn a_standing_off_use_under_sample_states_twice_what_it_saw() {
+    use scx_brep::op::Proofs;
+    let zone = doc().resolution().zone().mm();
+    let (mut d, _) = solid();
+    let flat = Surface::Plane(Plane::new(Frame::WORLD));
+    let written = |d: &mut Draft, off: f64, proofs: Proofs| {
+        let at = Frame::new(Point3::new(0.0, 0.0, off), Vec3::Z, Vec3::X).unwrap();
+        let ring = Curve::Circle(Circle::new(at, mm(1.0), FWD).unwrap());
+        let v = vertex(d, ring.point(0.0));
+        let e = edge(d, ring, span(0.0, TAU), [v, v]);
+        let (recs, fitted) = d
+            .fitted_loops(
+                &flat,
+                &[vec![(e, FWD)]],
+                &[],
+                &doc(),
+                proofs,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+        assert!(fitted.is_empty(), "{fitted:?}");
+        recs[0].uses[0].bound.clone().unwrap()
+    };
+    let off = 0.3 * zone;
+    let proved = written(&mut d, off, Proofs::Prove);
+    assert!(matches!(proved.basis, Basis::Certified(_)), "{proved:?}");
+    let got = proved.acc.length().mm();
+    assert!(got >= off * (1.0 - 1e-6) && got <= zone, "{got}");
+    assert_eq!(written(&mut d, off, Proofs::Defer), proved);
+    let seen = written(&mut d, off, Proofs::Sample);
+    assert_eq!(
+        seen.basis,
+        Basis::Deferred {
+            owed: Owed::PcurveEdgeGap
+        }
+    );
+    let got = seen.acc.length().mm();
+    assert!((got - 2.0 * off).abs() <= 1e-6 * off, "{got}");
+    // seen nearer than the fine width of an exact use: that width is recorded
+    let off = 2e-4 * zone;
+    let proved = written(&mut d, off, Proofs::Prove);
+    assert!(matches!(proved.basis, Basis::Certified(_)), "{proved:?}");
+    let seen = written(&mut d, off, Proofs::Sample);
+    assert!(seen.basis.deferred().is_some(), "{seen:?}");
+    assert_eq!(seen.acc.length().mm(), zone / 1024.0);
+}
+
 /// A given pcurve with no bound (01 §2.1): one on its edge to rounding keeps none, one off it
 /// inside its edge's tube (the edge's reach and the face's zone, the pin's Edge test 13)
 /// records its certified distance, and one past the tube is refused with the gap: no smaller

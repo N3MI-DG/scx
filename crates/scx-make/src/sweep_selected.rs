@@ -59,7 +59,7 @@
 
 use core::f64::consts::TAU;
 use scx_boolean::{Faces, Membership, NoItems, Rule, Tool, merge, order_fins, split_faces};
-use scx_brep::op::{Cx, Done, Report, record_owed, sampled_warnings};
+use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Draft, Edge, EdgeGeom, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide,
     Operand, RegionId, ShellId, ShellRecord, UvSide, VertexId, VertexRecord,
@@ -151,14 +151,7 @@ pub fn sweep_selected(
     let mark = cx.scratch.owed_mark();
     let mut done = selected(body, selection, motion, cx)?;
     // a retry taken on the way (an edge read span by span, RD3) is recorded on the result
-    if let Some(mut warnings) = record_owed(&mut done.body, cx.scratch, mark) {
-        warnings.extend(sampled_warnings(&done.body));
-        warnings.extend(core::mem::take(&mut done.report.warnings));
-        warnings.sort();
-        warnings.dedup();
-        let r = core::mem::replace(&mut done.report, Report::empty(0));
-        done.report = Report::new(warnings, r.skipped, r.raised, r.work);
-    }
+    done.settle(cx.scratch, mark);
     Ok(done)
 }
 

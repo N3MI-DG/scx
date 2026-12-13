@@ -226,20 +226,38 @@ impl Rules {
     /// size of an edge's two faces): [`crate::edge`].
     pub(crate) fn display_cap(&self, ys: [f64; 2]) -> Option<f64> {
         self.most.is_finite().then(|| {
-            let k = match self.kind {
-                Kind::Ruled { r0, slope, slant } => {
-                    let [a, b] = ys.map(|y| r0 + slope * y);
-                    let least = if a * b <= 0.0 {
-                        0.0
-                    } else {
-                        a.abs().min(b.abs())
-                    };
-                    1.0 / (least * slant)
-                }
-                Kind::Round { rho, .. } => 1.0 / rho,
-            };
-            crate::sampled::cap_at(k, self.chord, |r| self.angle_at(r), self.most)
+            crate::sampled::cap_at(self.bend(ys), self.chord, |r| self.angle_at(r), self.most)
         })
+    }
+
+    /// The side across the face's sharpest bend over `v` in `ys` ([`crate::sampled::bend_side`],
+    /// at least the chord): [`Rules::display_cap`]'s before its stretch along a straight
+    /// direction and its floor from the body's size. The longest a sampled NURBS edge's
+    /// segment on the face may be, as it may run across the bend
+    /// ([`crate::edge`], PF3519). `None` for a face that does not bend, or at an apex (no
+    /// one radius: the display cap's floor holds there).
+    pub(crate) fn bend_side(&self, ys: [f64; 2]) -> Option<f64> {
+        crate::sampled::bend_side(self.bend(ys), self.chord, |r| self.angle_at(r))
+            .filter(|side| *side > 0.0)
+            .map(|side| side.max(self.chord))
+    }
+
+    /// How fast the face's normal turns per mm at its sharpest over `v` in `ys`: a cylinder's,
+    /// sphere's or torus's tightest radius, a cone's smallest circle over `ys` (`1 / (rho
+    /// slant)`, infinite at an apex).
+    fn bend(&self, ys: [f64; 2]) -> f64 {
+        match self.kind {
+            Kind::Ruled { r0, slope, slant } => {
+                let [a, b] = ys.map(|y| r0 + slope * y);
+                let least = if a * b <= 0.0 {
+                    0.0
+                } else {
+                    a.abs().min(b.abs())
+                };
+                1.0 / (least * slant)
+            }
+            Kind::Round { rho, .. } => 1.0 / rho,
+        }
     }
 
     /// The angle step `dphi` of the row at `y` over `phi0..phi1` (called with a size field

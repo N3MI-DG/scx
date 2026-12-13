@@ -40,7 +40,12 @@ use crate::{Mesh, PlanStats, TessSpec};
 /// proof of their chord bound, which only sets how far a display mesh is refined, is
 /// skipped. Each such face is named in [`PlanStats::deferred_sag`]
 /// ([`Owed::SampledDisplayMesh`](scx_num::cert::Owed::SampledDisplayMesh)); its [`Mesh::chord_bound`](crate::Mesh) entry is the sag
-/// measured, not a bound. Edges and planes are meshed as under [`Proofs::Prove`], and the
+/// measured, not a bound. Under [`Proofs::Sample`] the NURBS edges are sampled too, the pin's
+/// way: bisected until the sag measured at each segment's quarter points holds the chord
+/// (`solidcore_tess::mesher::edges::bisect_at`), with no enclosure of the curve. Each such
+/// edge is named in [`PlanStats::sampled_edges`]
+/// ([`Owed::SampledEdgeChord`](scx_num::cert::Owed::SampledEdgeChord)), its polyline's chord
+/// the sag measured. Other edges and planes are meshed as under [`Proofs::Prove`], and the
 /// analytic curved faces keep their proved bounds (their lattice is spaced at the pin's
 /// display size, as [`crate::display_mesh`]'s); no proof that decides the mesh's shape (a
 /// mend, a crossing) is skipped. Such a plan is for drawing only: an export, a mass or a
@@ -61,10 +66,21 @@ pub fn display_plan(
     } else {
         Quality::Proved
     };
+    // The Sample arm of the edges' site (PF3519, `Owed::SampledEdgeChord`): a NURBS edge
+    // sampled the pin's way, by the sag measured at sample points; under Prove and Defer its
+    // enclosures prove the chord.
+    let edges = if proofs.samples() {
+        Quality::Sampled
+    } else {
+        Quality::Proved
+    };
     let (mesh, mut stats, captured) =
-        plan_run(body, spec, &[], &[], capture, quality, budget, stop)?;
+        plan_run(body, spec, &[], &[], capture, quality, edges, budget, stop)?;
     if quality == Quality::Sampled {
         stats.deferred_sag = sampled_faces(body, &mesh);
+    }
+    if edges == Quality::Sampled {
+        stats.sampled_edges = crate::edge::sampled_edges(body, &mesh);
     }
     let plan = emit(body, mesh, &captured.corners, spec, &mut stats)?;
     Ok((plan, stats))
