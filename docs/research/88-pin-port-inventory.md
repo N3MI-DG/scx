@@ -110368,3 +110368,77 @@ the joint's frame, does not.
   37.90M; half at -1.2e-5 2.03M vs 2.03M (pin 210.2M); three-quarter at -1.4e-5 2.07M vs 2.07M (pin refuses).
 - retries: none. slow-downs: none (a mapping per warning; see costs). sampled: none. pin-shape: none.
   solidcore bugs: none.
+
+## PF3401 as built (12-13, defer-display-1): a deferred plan's NURBS edges stepped at its lattice's spacing
+
+SolidCraft's on-screen display meshes under `Proofs::Defer`, and on its aircraft (PF3295) the
+deferred plan was finer than the proved one on 84 of 167 bodies. FinBand06 (3 faces, one a
+NURBS band, 256.5 mm across, display Normal) took 14 690 triangles under Defer on main against
+3 134 under Prove: both planar caps carried 3 672 triangles each, fanned from 3 675 points on the
+band's two closed edges, where Prove put 322 on each. FinBand04 the same way: 16 102 triangles
+against 17 110, at 1.7 times Prove's cost.
+
+The cause: a deferred plan's edges on a NURBS face take their steps from the face's grid
+(`grid::steps`, PF2649). A sampled grid (`Grid::sampled`) has one cell holding the face's
+sharpest bend over 9 by 9 samples, so every edge was stepped at that bend along its whole
+length, its flat stretches included. The face's own triangles come from the lattice
+(PF3816), whose lines are divided where the face needs them; the edges were far finer than the
+lattice they meet.
+
+- `grid::piece_step_read`: under a grid with lattice lines, a piece's step is the larger of the
+  bend step (as before) and `lined_step`: the step that keeps the pcurve's segments no wider in
+  `u` than the narrowest interval of the lattice's `u` lines over the piece's box (one more each
+  way), nor in `v` than its `v` lines'. The edge then meets the lattice at the lattice's own
+  spacing. The pcurve's jet enclosure is read once for both (`piece_step_by` takes the jet).
+- Proved grids have no lines: every proved step is as it was (Prove triangle counts identical on
+  every body measured).
+- No new constant, tolerance or retry. The sampled step routes through the existing
+  `Owed::SampledDisplayMesh`.
+
+Chord held: the deferred top's worst deviation, `surface.invert` at 12 barycentric points per
+triangle, is 0.154 against chord 0.256 (FinBand06) and 0.068 against 0.250 (FinBand04), none
+over; at seven finer ladder rungs, none over (worst 0.93 of chord).
+
+Gist bodies, op-only instructions:u (run minus a load run, best of 3, release, one core); the pin
+has no record of them:
+
+| body | Prove | Defer main | Defer branch | Sample main | Sample branch |
+|---|---|---|---|---|---|
+| FinBand06 | 482.5M, 3 134 tris | 3087.8M, 14 690 | 325.3M, 834 | 2739.6M | 34.5M, 758 |
+| FinBand04 | 1746.8M, 17 110 | 3033.1M, 16 102 | 339.0M, 1 102 | 2689.0M | 52.7M, 982 |
+| AilServoCover_L | 77.9M, 732 | 67.5M, 884 | 67.7M, 884 | 32.6M | 32.7M, 960 |
+
+AilServoCover_L's 240 ms under Defer (gate 764) was `curved::place` laying 6.8 million points on
+one cylinder row between close ruling nodes; PF3880 (cdt-hang-1) fixed it on main before this
+branch. Its 884 against 732 triangles is the quadric display cap (`Rules::with_most`, the pin's
+display sizing), which Prove does not apply: not this cause (question to the coordinator).
+
+Display ladder (Normal, Fine, Ultra, each with four halvings of the chord, angle / sqrt 2 per
+step; 15 rungs): on the branch Defer is coarser than Prove on all 30 FinBand rungs (FinBand06
+Ultra k4: 14 400 against 153 216 triangles, main 178 182; FinBand04 Ultra k4: 137 126 against
+573 798, main 298 720) and is faster on every rung. AilServoCover_L is unchanged on all 15
+(Defer coarser than Prove past Normal k0). No unmeshed face is new (Ultra k4 AilServoCover_L
+has 1 under both plans, on main as here).
+
+PF3402 (the fuselage, 963 faces, body record 813): Defer 195.5G to 190.4G op-only, 286 360 to
+280 577 triangles; Sample 47.3G to 45.9G; Prove 620.0G, 476 044 triangles. 9 unmeshed under Defer
+and 11 under Prove on main as here. Defer's remaining cost is NURBS surface evaluation
+(`derivs_into`, `basis_jet_at`, `tensor_jet`: 37% of samples).
+
+71-body display corpus (same measure, one host): triangles identical on every body under Sample,
+Defer and Prove (the lattice step never exceeds the bend step there); Sample 2.267G to 2.281G
+(+0.6%), Defer 5.061G to 5.073G (+0.2%), Prove 24.915G to 24.916G; the pin 4.104G. Worst: 019
+concave corner patch Sample 0.0239G to 0.0255G (the lattice read per edge piece). Oracle
+(`pinched_violations`) totals unchanged (Sample 524, Defer 476, Prove 2394); unmeshed
+unchanged (0, 0, 1).
+
+Test: `scx-tess` nurbs `a_deferred_plans_nurbs_edges_are_spaced_as_its_lattice_where_they_run`
+(a ridge near one side of the bumped block's top: main 552 deferred edge points against 407
+proved; now 186, and fewer triangles than Prove).
+
+- retries: none
+- slow-downs: corpus Sample +0.6%, Defer +0.2%, same meshes; 019 Sample +7% (0.0016G)
+- sampled: no new site; the lattice step is part of the sampled display under
+  `Owed::SampledDisplayMesh`
+- solidcore bugs: none
+- pin-shape: none
