@@ -96,6 +96,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`tilted-touch-cut-fails-check`](#tilted-touch-cut-fails-check): a hole tilted a ten-millionth of a radian into a block's side, where untilted it would touch the side along a line, cuts the block into a body that fails solidcore's own check.
 - [`strip-corner-intersect-wrong-volume`](#strip-corner-intersect-wrong-volume): a box intersected with a triangular prism, the box's side a strip 1.5e-5 to 1.8e-5 wide, gives a body 10% too big.
 - [`pins-beside-block-union-turned-frame-wrong`](#pins-beside-block-union-turned-frame-wrong): two touching pins, a block 5e-6 beside one of them and the block they stand in, united, give a negative volume, a refusal or a volume 2.5e-3 off when the scene is turned in space, and fail solidcore's own check unturned.
+- [`offset-ball-and-landing-tread-drops-bar`](#offset-ball-and-landing-tread-drops-bar): offsetting a ball and a step's tread raised to just under its top, in one body, gives the ball alone: the bar is gone.
 
 **Wrong intersections, projections and sections**
 
@@ -1117,6 +1118,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: every order, every frame: `p1 u q` two solids sharing the line (D5); the union one solid, Full clean, the two crevices recorded closed, the volume 16.005710267463 (2.34e-9 over the exact union, under the bound of about 4.8e-9) in every order and frame to 1.3e-11. Before PF3538 scx refused `blk, p2, (p1 u q)` unturned and `p1 u q` turned (`Defect(Build)`). Test: `crates/scx-boolean/tests/crevice_frames.rs`, `a_pin_and_its_beside_block_united_last_close_both_crevices_in_every_frame`.
 - Evidence: research 88, "PF3437 as built".
 - Seen: current pin.
+
+### `offset-ball-and-landing-tread-drops-bar`
+
+**A pin bug: a ball and a stepped bar in one body, the ball's face and the step's tread offset together by 2.5e-5 (the riser 3e-5 tall), give a body of one face, the ball; the bar is gone.**
+
+- Input: an L-section bar 10 deep (floor 20 wide at y = 10, the left half raised by a riser 3e-5 tall) and a ball r 3 at (40, 5, 5), united (two lumps); `offset_faces` of the tread and the ball's face by 2.5e-5 (scx-offset `warnings_carried::the_ball_moves_on_after_the_tread_lands`, row `PF3839`).
+- Truth: the bar with its tread raised to half the resolution under the top, which the resolution cannot hold apart from the top: the bar with its tread raised, 10 (20 (10 + d) + 10 (3e-5 - d)) = 2000.0055 (2000.006 with the half-resolution sliver removed, as scx builds it), and the ball of r 3.000025, 4/3 pi r^3 = 113.100163; together 2113.1057 (closed forms).
+- solidcore (ba1011fe0d, release probe of `solidcore_ops::offset_faces`, thread fixes on and off): Ok, one face, one edge, two vertices, volume 113.100163: the ball alone. The tread alone refuses `NoEffect`; the ball alone builds 2113.1032 (9 faces, the bar as given).
+- scx: 7 faces, Full clean, volume 2113.1062 (the bar to its top: the sliver, 5e-4, removed), the riser named by `FeatureRemoved` and one `Collapsed` record bounding it.
+- Evidence: research 88, "PF3839 as built".
+- Seen: pin ba1011fe0d.
 
 ## Wrong intersections, projections and sections
 

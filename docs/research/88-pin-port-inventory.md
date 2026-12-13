@@ -108679,3 +108679,20 @@ none. Pin-shape: none. Solidcore bugs: none.
 - **Census.** scx-boolean count files and the rod test: see the hand-back.
 - retries: none. slow-downs: none added; `proved_near_by` does the same work as `proved_near` (one flag set).
   sampled: none new. pin-shape: none. solidcore bugs: none.
+
+## PF3839 as built (12-06, offset-step-1): a ball asked with a landing tread moves on after the landing
+
+Case: the step bar of `warnings_carried` (riser 3 zones) with a ball r 3 beside it (a lump of its own), the ball's face and the tread both asked at 2.5 zones (`Join::Extend`). Each ask alone built (tread: the landing, 7 faces with the riser's `FeatureRemoved`; ball: 9 faces); both refused `TopologyChanges` on the riser and tread. Cause: the closed-form ball is no revolution to `revolved::carry` (`revolution_axis` reads only procedural and NURBS revolutions), so both asks went to the face-by-face join, and `passes::squeezed` read the move's events (faces closing on the way, the landing) only where every asked face was a level. With the ball asked, the landing was never read, and the tread's move to half a zone under the top refused in the replacement.
+
+Fix (`passes::squeezed`): the asked levels' events are read alone, at their one distance; an asked face that is no level moves on after, with the planes that did not land, on the body the events leave (`Squeezed::Closed`; never `Landed` while such a face is asked). Decided up front from the topology: where a face the events delete (a closing face, a landing plane, a face closing beside it) is such a face or shares an edge with one, the events are not read and the asks are joined as one move, as on main (`beside_others`). The deletion extends a deleted face's neighbours and the events read the faces beside the moved levels as staying, so a moving face may be neither. Result: 7 faces, Full clean, the riser named, one `Collapsed` record whose bound holds the volume moved (100 mm^2 x the half zone left); the ball is the ball of `3 + d`, exact.
+
+The revolved-carry route of PF3482 is reached by a revolution, not a closed-form ball: a spheroid (two procedural faces of revolution) beside the bar, asked whole with the tread, is carried (on its nets, `read_nets` then `revolved::carry`) and the tread lands on the carried body; the riser's warning reaches the result. That route already built on main (the rest is the tread alone); its end-to-end test is added here.
+
+Pin (ba1011fe0d, release probe, thread fixes on and off alike): the tread alone refuses `NoEffect`; the ball alone builds (9 faces, volume to 2e-16); both "builds" a body of one face, the ball alone, the bar gone (volume 113.100 of the truth 2113.106): `bug:offset-ball-and-landing-tread-drops-bar`.
+
+Census (side-channel hit file in `squeezed`, not committed: a hit wherever a non-level ask now takes the events' route): scx-offset's tests, scx-difftest t_rig (rig corpus with its gate), t_offset*, pin_cases, t_local, t_past_end: 953 passed, one hit, the new test. Built->refused 0, clean->unclean 0, no count file changed.
+
+Costs (instructions:u, op alone = the case run less the load-only run, best of 3, one pinned core; scx test profile, debug assertions on; pin release): ball and tread: main refused 1.167M, branch built 4.371M, pin 1666.3M (its wrong body). Tread alone: main 2.630M, branch 2.631M, pin refused 1218.6M. Ball alone: main 3.629M, branch 3.629M, pin 1093.9M.
+
+Tests: `warnings_carried::the_ball_moves_on_after_the_tread_lands` (fails on main: `TopologyChanges`), `warnings_carried::the_landing_after_a_carried_revolution_keeps_its_warning` (the revolved-carry route end to end; passes on main too). No pin test covers this (the pin has no test of a landing with another face asked). Gap: the `beside_others` decline (a non-level ask beside a closing face) has no constructed case (coord/test-gaps.md).
+Retries: none. Slow-downs: none (the partition of the asks is one pass; the decline check reads only the deleted faces' edges). Sampled: none. Pin-shape: none. Solidcore bugs: `offset-ball-and-landing-tread-drops-bar`.
