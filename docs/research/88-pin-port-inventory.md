@@ -101208,16 +101208,20 @@ edge). Two places then failed, both in `sections`:
   the touch's face the other face of the pair, ends at that vertex's merged point (`faceface::corner_of`),
   the distance recorded as the point's spread (as `spread_end`'s tangent ends record it). A piece from that
   vertex back to it is the sliver between the seam and the section, which the touch's `Collapsed` record
-  already bounds, and is dropped. Decided by stage 2's proof of the seam piece, no length.
-- The far rim touch. The march passes it `2.33e-5` off along the rim and turns onto the section `5.6e-6` past
-  the cut there: a turn sharper than test 14 (`CurveShape Radius` at `0.0022`). `faceface::turn_cut` (after
-  `hook_cut`, on every kept B-spline piece ending at a merged point): where the curve's end stands off the point
-  past the point's reach and within its hold (the capture distance, or the point's reach and gap where wider)
-  and a turn sharper than test 14 lies within the hold, the piece ends past it where the rest passes test 14 by
-  its own check (`scx_curve::turn_near_end_cut`, `sharp_end_cut`'s scan without the end-radius condition, read
-  only within the hold), and the tail's certified ball (far side from the point) is the point's spread. A tail
-  past the hold is kept, and the check reads it as before. A check that cannot read the rest past a turn it met
-  refuses `TouchSpread`, as `hook_cut` does (arc-join-1's WIP left the piece as it was there, a swallowed error).
+  already bounds, and is dropped where it lies wholly within the spread just recorded (fix round, below).
+- The far end, at the merged point by the far rim touch. That point is not tangent (`q.tangent` false,
+  aj-review-1); the march passes it `2.33e-5` off along the shared rim and turns onto the section `5.6e-6`
+  past the cut there: a turn sharper than test 14 (`CurveShape Radius` at `0.0022`). `faceface::turn_cut`
+  (after `hook_cut`, on every kept B-spline piece ending at a merged point) checks, per end: the end stands off
+  its point past the point's reach and within its hold (the capture distance, or the point's reach and gap
+  where wider); a turn sharper than test 14 lies within the hold, and the rest past it passes test 14 by its own
+  check (`scx_curve::turn_near_end_cut`, `sharp_end_cut`'s scan without the end-radius condition, read only
+  within the hold); the tail's certified ball has its far side `by` within the hold; and (fix round,
+  arc-join-3) an edge through the point runs out to `by` proved within the reach and the point's gap of the
+  other side's surface (`in_dip`, read for any merged point, tangent or not). Then the piece ends at the cut and
+  `by` is the point's spread, recorded and warned when past the zone (below). Otherwise the piece is kept and
+  the check reads it as before (main's refusal). A check that cannot read the rest past a turn it met refuses
+  `TouchSpread`, as `hook_cut` does (arc-join-1's WIP left the piece as it was there, a swallowed error).
 - The reach condition (arc-join-2). arc-join-1's WIP read every end within the hold, the ends at the point too,
   and broke `tangent_node::tangent_cylinders_unite_at_the_pins_named_seams` (seams 0 90) and
   `tangent_cylinders_unite_at_every_seam` (`Defect(Trace)`): the sections there end `4e-15` from the seam
@@ -101261,3 +101265,38 @@ radius scan within the hold, and the shape check of the rest only where a turn i
 and `corner_of`); measured +0.004% to +0.012% on the built rows above. sampled: none (the march's branches are
 certified; the plain frame's along reading keeps `BoundaryCurve` as before). pin-shape: none. solidcore bugs:
 none. The frame-dependence at the root (scx-ssi reads the rim stretch in the plain frame only) is PF3612.
+
+### PF3545 fix round (12-06, arc-join-3): aj-review-1 F1-F3
+
+- **F1, `turn_cut`.** A tail is dropped only where `in_dip` proves it lies inside a rim stretch: an edge through
+  the merged point (either side; the point need not be tangent) runs out to the tail's far side `by`, proved
+  within the reach and the point's gap of the other side's surface. The drop is bounded by that proof, no longer
+  by the hold (the hold only bounds where the turn is looked for). An unproved tail is kept, and the check
+  refuses as main does. Where `by` passes the zone, the spread carries the pair's faces, so stage 4 makes a
+  `DipLens` for the point. The build then names the pieces beside it, warns `FeatureRemoved` (`Collapsed`) and
+  records the removal (area `pi gap^2`, bound area x zone), as for any sub-resolution dip. This follows the 12-13
+  PF3545 ruling: no silent widening past the zone.
+  - Instrumented, turned SEAMS[0] dx `-1e-10`, all 4 ops: the point is not tangent; `by` is `3.670e-5` against a
+    reach of `1.0e-5`; `in_dip` proves it on every op. So the record and warning are made each time.
+- **F2, `corner_of`'s drop.** A piece whose two ends become one merged point is dropped only where it stays
+  wholly within the spread just recorded, or the point's gap where that is wider (`faceface::sliver_within`,
+  `Curve::stays_within`: an enclosure by halved hulls). Otherwise it is kept. The read ends' spreads are now
+  recorded before the drop, so the point holds what it stands for.
+  - The rod's sliver: spread `3.516e-5`, within on all 4 ops.
+- **F3.** `turn_cut`'s doc comment and the bullet above now say what the code checks. The point is a merged
+  point that is not tangent, not a "rim touch node".
+- **Rebase.** The branch is rebased onto main `bedbf5c1a3`, which carries PF3546 (`guard::wall_ends`). All 15
+  `rod_into_thread` tests pass on the combined tree. Also passing: scx-boolean `face_face::` and `tangent_node::`
+  (20 tests), and `t_rig` (`rig_corpus_progress`, 93 s).
+- **Tests.**
+  - `rod_into_thread::a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record` now also requires the
+    far tail's `Collapsed` record (an area between the zone's disc and `pi 1e-8`) and a `FeatureRemoved`
+    warning.
+  - New: `scx-boolean tests::face_face::a_corner_sliver_is_dropped_only_within_its_spread`. A `3e-5` sliver is
+    within a `3.5e-5` spread and not within `2.5e-5`. A loop out `1.5e-3` through a reflex corner and back to
+    the crossing is not within the spread, though both its ends are.
+  - Removed: none.
+- retries: none (`in_dip` is a proof read up front, not a fallback). slow-downs: one `in_dip` gap search per edge through the point, only where a turn is cut, and one hull enclosure per corner drop. Measured as instructions:u on one pinned core, best of 3, on one server, scx test profile, for the whole turned-tenth test (4 ops with their Full checks): before (arc-join-2 rebased) 59,873,421,833, after 59,901,413,617 (+0.047%). The pin has no turned-frame probe; the figures against it are in the section above. sampled: none.
+  pin-shape: none. solidcore bugs: none.
+- `hook_cut` (main's) widens its tangent point the same way without a record past the zone. That is outside
+  this row; it is noted for the coordinator.
