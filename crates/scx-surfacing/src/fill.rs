@@ -310,6 +310,13 @@ impl Outcome for Filled {
         }
     }
 
+    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+        match self {
+            Self::Solid(f) => Cow::Borrowed(&f.report.warnings),
+            Self::Sheet(d) => Cow::Borrowed(&d.report.warnings),
+        }
+    }
+
     fn into_body(self) -> Brep {
         match self {
             Self::Solid(f) => f.body.into_body(),

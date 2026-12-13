@@ -68,6 +68,10 @@ impl Outcome for Removal {
         Cow::Borrowed(&self.done.changes)
     }
 
+    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+        Cow::Borrowed(&self.done.report.warnings)
+    }
+
     fn into_body(self) -> Brep {
         self.done.body
     }

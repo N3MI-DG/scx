@@ -3845,3 +3845,90 @@ fn a_bend_capped_at_one_end_turns_in_place_only_under_the_zone() {
         }
     }
 }
+
+/// PF3350: what a sweep says of its result reaches a caller that holds it as a
+/// [`scx_brep::op::Outcome`]: every warning its record holds (each feature left out, each
+/// corner built as its runs' union), one `FeatureRemoved` per record on the body, and the
+/// body's own Sampled records.
+fn assert_reaches_the_caller(made: &scx_make::Made<SweepFaces>, what: &str) {
+    let out: &dyn scx_brep::op::Outcome = made;
+    let got = out.warnings();
+    let removed = |ws: &[scx_brep::op::Warning]| {
+        ws.iter()
+            .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+            .count()
+    };
+    assert!(removed(&got) > 0, "{what}: {got:?}");
+    assert_eq!(
+        removed(&got),
+        removed(&made.faces.warnings),
+        "{what}: {got:?}"
+    );
+    for w in &made.faces.warnings {
+        assert!(got.contains(w), "{what}: {w:?} not in {got:?}");
+    }
+    for w in scx_brep::op::sampled_warnings(&made.body) {
+        assert!(got.contains(&w), "{what}: {w:?} not in {got:?}");
+    }
+    assert!(got.is_sorted(), "{what}: {got:?}");
+}
+
+/// PF3350, the walls route (PF3345): a square whose corners turn in place on a lone bend's
+/// axis (`1e-6` past it, under the zone) collapses the strip past it; the two warnings reach
+/// the caller through `Outcome::warnings`.
+#[test]
+fn a_turned_vertex_s_removal_reaches_the_caller() {
+    let a = 2.0 + 1e-6;
+    let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+    let made = sweep(
+        &region(&[sq]),
+        &plain(),
+        &path(&bent(0.0, 2.0, 0.0)[1..]),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_eq!(made.body.removed().len(), 2);
+    assert_reaches_the_caller(&made, "square past the axis by 1e-6");
+}
+
+/// PF3350, the horn snap (PF3346): a half turn of a circle short of the axis by `5e-6`
+/// snaps to the horn torus; its `Collapsed` warning reaches the caller.
+#[test]
+fn a_horn_snap_s_removal_reaches_the_caller() {
+    let made = touching_made_in(&plain(), [2.0, 1.0], -5e-6, PI).unwrap();
+    assert_reaches_the_caller(&made, "half turn R2 r1 short by 5e-6");
+}
+
+/// PF3350, by sides (module `bent`): a fin past a lone bend's axis thinner than the
+/// resolution is opened; its warning reaches the caller.
+#[test]
+fn a_fin_s_removal_by_sides_reaches_the_caller() {
+    let a = 0.5 + 1.01e-5;
+    let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+    let made = sweep(
+        &region(&[sq]),
+        &plain(),
+        &path(&lone_arc(0.5, 1.0)),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_reaches_the_caller(&made, "fin past by 1.01e-5");
+}
+
+/// PF3350, the cornered route (PF3539): a half turn then a sharp corner; the removals the
+/// runs' sweeps warned, mapped through the cuts and unions, reach the caller.
+#[test]
+fn a_cornered_sweep_s_removal_reaches_the_caller() {
+    let far = Frame::new(
+        p3(137.0, 251.0, -93.0),
+        Vec3::new(-0.3, 0.7, 0.2),
+        Vec3::new(1.0, 1.0, 0.0),
+    )
+    .unwrap();
+    let l = 310.0;
+    let made =
+        touching_then_made_in(&far, [100.0, 5.0], 1e-7, PI, Some(Vec3::new(l, -l, 0.0))).unwrap();
+    assert_reaches_the_caller(&made, "half turn then a corner");
+}

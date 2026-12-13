@@ -1609,6 +1609,10 @@ impl<C> Outcome for Done<C> {
         Cow::Borrowed(&self.changes)
     }
 
+    fn warnings(&self) -> Cow<'_, [Warning]> {
+        Cow::Borrowed(&self.report.warnings)
+    }
+
     fn into_body(self) -> Brep {
         self.body
     }
@@ -1632,6 +1636,14 @@ pub trait Outcome {
     /// What the operation changed in the body it was given: borrowed where the result holds
     /// it, made ([`Changes::made`], every entity new) where the body was made from nothing.
     fn changes(&self) -> Cow<'_, Changes>;
+
+    /// What the operation says of its result, in entity then kind order: each feature it
+    /// left out as thinner than the resolution ([`WarningKind::FeatureRemoved`]), each pick
+    /// it could not honour, and every Sampled or Decided record the body holds ([`marked`]).
+    /// Borrowed where the result holds a report; read when asked where it does not (a maker's
+    /// record of roles and the body's records). Required, not defaulted, so no result answers
+    /// "nothing" by omission (row PF3350).
+    fn warnings(&self) -> Cow<'_, [Warning]>;
 
     /// The body, given up.
     fn into_body(self) -> Brep

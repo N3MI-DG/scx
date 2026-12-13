@@ -217,6 +217,10 @@ impl<C> Outcome for Featured<C> {
         Cow::Borrowed(&self.changes)
     }
 
+    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+        Cow::Borrowed(&self.report.warnings)
+    }
+
     fn into_body(self) -> Brep {
         self.body.into_body()
     }
