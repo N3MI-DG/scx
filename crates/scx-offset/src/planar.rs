@@ -31,7 +31,10 @@
 //! gap past the rounding of the raw offset's copies) moved the body: the join is named by a
 //! `FeatureRemoved` warning on the faces it joined and noted as a [`Removed`] record bounding
 //! the volume moved (row `PF3513`: a step left one zone tall, `k = -1` of the step tests, was
-//! joined silently, the volume off by its area times the zone).
+//! joined silently, the volume off by its area times the zone). The gap is read where the
+//! faces are, over the joined plane's polygons, not from the planes' constants alone: two
+//! planes joined may also differ in direction, and a tilt far under the zone still moves a
+//! far corner past the rounding (row `PF3478`).
 //!
 //! **Sources.** The fill rule for raw offsets: Chen and `McMains`, *Polygon Offsetting by
 //! Computing Winding Numbers* (ASME IDETC 2005); the same reading for solids: Zhou,
@@ -389,7 +392,8 @@ struct Soup {
     /// The key of each polygon's plane.
     on: Vec<Key>,
     /// The keys whose plane another plane a told-apart distance away was joined to
-    /// ([`Builder::plane`]), with the largest such distance.
+    /// ([`Builder::plane`]), with the largest such distance over the key's polygons
+    /// ([`Soup::gaps`]).
     joined: BTreeMap<Key, f64>,
 }
 
@@ -408,7 +412,6 @@ impl Soup {
             points: Vec::new(),
             corners: BTreeMap::new(),
             tol,
-            told,
             joined: BTreeMap::new(),
         };
         let face_in = |f: FaceId| ins.iter().find(|i| i.id == f).copied();
@@ -570,13 +573,48 @@ impl Soup {
             points: b.points,
             polys,
             on,
-            joined: b.joined,
+            joined: BTreeMap::new(),
         };
         soup.weld(tol);
         if !soup.closed() {
             return Err(topology(asks));
         }
+        soup.joined = soup.gaps(&b.joined, told);
         Ok(Some(soup))
+    }
+
+    /// The largest distance, over the key's polygons, between each key's plane and the
+    /// planes [`Builder::plane`] joined to it, kept where it is past `told` (PF3478). Two
+    /// planes joined may differ in direction as well as in constant (by up to [`SAME_DIR`]),
+    /// so their constants alone do not say how far apart they stand where the faces are.
+    fn gaps(&self, joined: &BTreeMap<Key, Vec<Pl>>, told: f64) -> BTreeMap<Key, f64> {
+        let mut gaps = BTreeMap::new();
+        for (poly, &key) in self.polys.iter().zip(&self.on) {
+            let Some(others) = joined.get(&key) else {
+                continue;
+            };
+            let base = get(&self.planes, key, Pl { n: ZERO, c: 0.0 });
+            for &other in others {
+                let gap = self.apart(poly, base, other);
+                if gap > told {
+                    let at = gaps.entry(key).or_insert(0.0);
+                    *at = f64::max(*at, gap);
+                }
+            }
+        }
+        gaps
+    }
+
+    /// How far the plane `other` stands from `base` over `poly`'s corners, the most. The
+    /// two differ by an affine function, so the most over the polygon is at a corner; the
+    /// corners lie on `base` (to rounding), and the difference is read as one, its own
+    /// rounding far under a polygon's (the two planes agree to [`SAME_DIR`] and the zone).
+    fn apart(&self, poly: &Poly, base: Pl, other: Pl) -> f64 {
+        let (dn, dc) = (other.n - base.n, other.c - base.c);
+        poly.pts
+            .iter()
+            .map(|&i| (dn.dot(self.point(i)) - dc).abs())
+            .fold(0.0, f64::max)
     }
 
     /// Joins corners within `tol` (the first stands for the rest) and drops repeated
@@ -659,7 +697,13 @@ impl Soup {
                 .find(|g| (g.m - m).max_dimension() <= SAME_DIR && (g.c - c).abs() <= tol)
             {
                 g.polys.push(p);
-                g.gap = g.gap.max((g.c - c).abs()).max(joined);
+                // how far the polygon's plane stands from the group's where it lies, its
+                // tilt included (PF3478)
+                let poly = self.polys.get(p);
+                let apart = poly.map_or(0.0, |poly| {
+                    self.apart(poly, Pl { n: g.m, c: g.c }, Pl { n: m, c })
+                });
+                g.gap = g.gap.max(apart).max(joined);
             } else {
                 groups.push(Group {
                     m,
@@ -1115,9 +1159,9 @@ struct Builder {
     points: Vec<Vec3>,
     corners: BTreeMap<[Key; 3], Option<usize>>,
     tol: f64,
-    told: f64,
-    /// Each key another plane past `told` of it was joined to, with the largest gap.
-    joined: BTreeMap<Key, f64>,
+    /// Each key's joined planes that differ from its own (direction or constant), for
+    /// [`Soup::gaps`] to read over the key's polygons.
+    joined: BTreeMap<Key, Vec<Pl>>,
 }
 
 impl Builder {
@@ -1128,10 +1172,12 @@ impl Builder {
             let (qm, qc) = canonical(*q);
             (qm - m).max_dimension() <= SAME_DIR && (qc - c).abs() <= self.tol
         }) {
-            let gap = (canonical(get(&self.planes, k, pl)).1 - c).abs();
-            if gap > self.told {
-                let at = self.joined.entry(k).or_insert(0.0);
-                *at = at.max(gap);
+            let (km, kc) = canonical(get(&self.planes, k, pl));
+            if km != m || kc != c {
+                let at = self.joined.entry(k).or_default();
+                if !at.iter().any(|q| q.n == m && q.c == c) {
+                    at.push(Pl { n: m, c });
+                }
             }
             return k;
         }
@@ -1865,6 +1911,105 @@ mod tests {
                 ]
             })
             .collect()
+    }
+
+    /// A block 20 x 10 x 10 whose top is two faces meeting at `x = 0`, the right one tilted
+    /// up by `t` over its 10 mm (its normal `t / 10` off the left one's, under [`SAME_DIR`]),
+    /// every face offset out by 1. The two tops' moved planes have the same constant (they
+    /// meet over the origin), so the constants alone read them as one; over the faces they
+    /// stand up to `1.1 t` apart, far past the rounding. Joined, they are named on both faces
+    /// and recorded, the record's bound holding the wedge the join took (half the far side's
+    /// 12 mm by 11 mm by `1.1 t`); `t = 0` joins nothing and says nothing (PF3478).
+    #[test]
+    fn a_tilt_under_same_dir_joined_is_named_where_the_faces_are() {
+        use scx_brep::Document;
+        use scx_brep::op::{NoTrace, Scratch, Settings};
+        use scx_make::{Span, extrude};
+        use scx_num::vector3d::Point3;
+        use scx_planar::{Region, Segment};
+
+        for t in [5e-12, 0.0] {
+            let doc = Document::default();
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let pts = [
+                [-10.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 10.0 + t],
+                [0.0, 10.0],
+                [-10.0, 10.0],
+            ];
+            let outer: Vec<Segment> = (0..pts.len())
+                .map(|i| {
+                    let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                    Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+                })
+                .collect();
+            let region = Region::new(outer, Vec::new(), doc.resolution()).unwrap();
+            let frame = Frame::new(
+                Point3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let body = extrude(
+                &region,
+                &frame,
+                Span::new(Length::from_mm(0.0), Length::from_mm(10.0)),
+                &mut cx,
+            )
+            .unwrap()
+            .body;
+            let asks: Vec<(FaceId, Length)> = body
+                .faces()
+                .map(|f| (f.id(), Length::from_mm(1.0)))
+                .collect();
+            let tops: Vec<Entity> = body
+                .faces()
+                .filter(|f| {
+                    let Surface::Plane(pl) = f.surface() else {
+                        return false;
+                    };
+                    pl.frame().z().as_vec().y.abs() > 0.5
+                        && f.uses().all(|u| u.edge().start().point().y > 5.0)
+                })
+                .map(|f| Entity::Face(f.id()))
+                .collect();
+            assert_eq!(tops.len(), 2, "t {t}");
+            let made = planar_offset(&body, &asks, &mut Budget::unlimited(), &mut cx)
+                .unwrap()
+                .unwrap();
+            let Planar::Solid(solid) = made else {
+                panic!("t {t}: empty");
+            };
+            let (brep, _, warnings) = *solid;
+            if t == 0.0 {
+                assert!(warnings.is_empty(), "{warnings:?}");
+                assert!(brep.removed().is_empty());
+                continue;
+            }
+            let mut named: Vec<Entity> = warnings
+                .iter()
+                .filter(|w| {
+                    w.kind
+                        == WarningKind::FeatureRemoved {
+                            how: Removal::Collapsed,
+                        }
+                })
+                .map(|w| w.entity)
+                .collect();
+            named.sort();
+            let mut want = tops.clone();
+            want.sort();
+            assert_eq!(named, want, "t {t}: {warnings:?}");
+            let [r] = brep.removed() else {
+                panic!("t {t}: {:?}", brep.removed());
+            };
+            assert_eq!(r.how, Removal::Collapsed);
+            assert!(r.area >= 22.0 * 12.0, "{r:?}");
+            assert!(r.bound >= 0.5 * 12.0 * 11.0 * 1.1 * t, "{r:?}");
+            assert!(r.bound <= r.area * 2.0 * t, "{r:?}");
+        }
     }
 
     /// The arrangement charges each segment the segments it is cut against, before the
