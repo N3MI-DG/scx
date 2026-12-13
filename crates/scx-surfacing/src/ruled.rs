@@ -47,7 +47,7 @@ use core::fmt;
 use std::sync::Arc;
 
 use scx_bodyq::{BodyqError, face_normal_at, face_surface};
-use scx_brep::op::{Cx, Done, Report, record_owed, sampled_warnings};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_make::{Join, MakeError, RuledError, RuledSide, Turn, revolve_open, ruled, sheet};
@@ -2309,13 +2309,6 @@ fn built(
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
     let mut done = stitch(&refs, Want::Sheets, cx)?.done;
-    if let Some(mut warnings) = record_owed(&mut done.body, cx.scratch, mark) {
-        warnings.extend(sampled_warnings(&done.body));
-        warnings.extend(core::mem::take(&mut done.report.warnings));
-        warnings.sort();
-        warnings.dedup();
-        let rep = core::mem::replace(&mut done.report, Report::empty(0));
-        done.report = Report::new(warnings, rep.skipped, rep.raised, rep.work);
-    }
+    done.settle(cx.scratch, mark);
     Ok(Ruled { done, pieces, free })
 }

@@ -3386,18 +3386,26 @@ fn a_half_turn_short_of_the_axis_under_the_zone_snaps_to_the_horn_torus() {
     assert!((v - want).abs() <= 1e-12 * want, "{what}: {v} vs {want}");
 }
 
-/// What a sweep says it removed: each warning a `FeatureRemoved` (collapsed) on a live face or
-/// vertex of the body, one per record, and at least one.
+/// What a sweep says it removed: each warning but the body's Sampled records' (a retry the
+/// sweep took, row PF3740) a `FeatureRemoved` (collapsed) on a live face or vertex of the
+/// body, one per record, and at least one.
 fn assert_removed_as_warned(made: &scx_make::Made<SweepFaces>, what: &str) {
     let b = &made.body;
     assert!(!b.removed().is_empty(), "{what}: no record");
+    let sampled = scx_brep::op::sampled_warnings(b);
+    let (owed, removed): (Vec<&scx_brep::op::Warning>, Vec<_>) = made
+        .faces
+        .warnings
+        .iter()
+        .partition(|w| matches!(w.kind, scx_brep::op::WarningKind::Sampled { .. }));
+    assert_eq!(owed, sampled.iter().collect::<Vec<_>>(), "{what}");
     assert_eq!(
-        made.faces.warnings.len(),
+        removed.len(),
         b.removed().len(),
         "{what}: {:?}",
         made.faces.warnings
     );
-    for w in &made.faces.warnings {
+    for w in removed {
         assert!(
             matches!(
                 w.kind,

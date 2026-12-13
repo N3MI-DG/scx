@@ -382,7 +382,8 @@ pub fn open(record: &Record, trust: Trust, cx: &mut Cx<'_>) -> Result<Opened, Op
             entity: Entity::Shell(shell),
             kind: WarningKind::ShellReversed,
         }));
-    report.warnings.sort();
+    // every Sampled or Decided record the opened body holds is warned of (row PF3740)
+    report.warnings = scx_brep::op::marked(core::mem::take(&mut report.warnings), &body);
     report.warnings.dedup();
     report.raised.sort_by_key(|r| r.entity);
     Ok(Opened {
