@@ -819,8 +819,10 @@ struct Seat {
 /// `C = P1 + (M - P1) / (1 - w^2)` with `M` the chord's middle and `w = w1 / sqrt(w0 w2)`
 /// the arc's half-angle cosine, the plane's normal `(P0 - P1) x (P2 - P1)`. The arcs' normals
 /// agree within `acc` (normalised; the recognition's accuracy, as an angle at the net's size)
-/// and their centres lie within `acc` of the line through their mean along it. `None`
-/// otherwise: the fit's candidate stands. Read in the normalised coordinates of `norm`.
+/// and their centres lie within `acc` of the line through their mean along it; a line of
+/// the net collapsed to one point (a pole or an apex row) has no arc and is skipped (row
+/// `PF3728`). `None` otherwise: the fit's candidate stands. Read in the normalised
+/// coordinates of `norm`.
 fn revolution_axis(n: &NurbsSurface<3>, norm: Norm, acc: f64) -> Option<RevolutionAxis> {
     [ParamAxis::U, ParamAxis::V]
         .into_iter()
@@ -860,6 +862,13 @@ fn arcs_axis(n: &NurbsSurface<3>, norm: Norm, acc: f64, axis: ParamAxis) -> Opti
     // (centre, normal, theta, line)
     let mut arcs: Vec<(Vec3, Vec3, f64, usize)> = Vec::new();
     for line in 0..lines {
+        // a line collapsed to one point within `acc` (a sphere's pole row, a cone's apex row)
+        // has no arc and no turn: skipped, as the pin's `sm_TestForIsoCircles` skips its
+        // degenerate iso curves (row `PF3728`); the other lines still give the axis
+        let (first, _) = at(line, 0)?;
+        if (1..len).all(|k| at(line, k).is_some_and(|(p, _)| (p - first).length() <= acc)) {
+            continue;
+        }
         for k in (0..len.checked_sub(2)?).step_by(2) {
             let ((p0, w0), (p1, w1), (p2, w2)) = (at(line, k)?, at(line, k + 1)?, at(line, k + 2)?);
             let normal = (p0 - p1).cross(p2 - p1);
@@ -930,8 +939,10 @@ fn arcs_axis(n: &NurbsSurface<3>, norm: Norm, acc: f64, axis: ParamAxis) -> Opti
             && off(c) <= acc.min(ARC_ROUNDING / (t * t))
     });
     // the first arc runs from its first control point toward its second: counter-clockwise
-    // about the opposite of its plane's normal as read above
-    let (&(_, d0, _, _), (start, _)) = (arcs.first()?, at(0, 0)?);
+    // about the opposite of its plane's normal as read above; it starts its line, on the net's
+    // first meridian (a skipped pole line before it has no seat)
+    let &(_, d0, _, l0) = arcs.first()?;
+    let (start, _) = at(l0, 0)?;
     let seat = Seat { start, turn: -d0 };
     (agree && along.length().is_finite()).then_some(RevolutionAxis { point, along, seat })
 }

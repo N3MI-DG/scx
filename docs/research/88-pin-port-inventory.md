@@ -104562,3 +104562,48 @@ Tests: scx-offset `tests/error_kinds.rs` (TubeFolds, TubeNotCertified, the PF294
 and Faces pass-through); kind asserts added in scx-surface `facing_trough` and `sc_b32_axis` (a
 procedural revolution), scx-repair `patch`, scx-frames `trim` and `cope`; scx-dxf `write` expects
 Refused. Retries: none. Slow-downs: none (a kind or name match only). Sampled: none. Pin-shape: none.
+
+
+## PF3728 as built (12-06): a sphere cap's form with a pole row keeps the form's seam
+
+- **Finding.** PF3709 frames a recognised sphere on the closed-form revolution axis that
+  `arcs_axis` reads from the net's arcs, with the seam on the net's first meridian. A full-turn
+  rational B-spline cap from a pole (the exporter's form of a ball about a pole) has one net line
+  collapsed to the pole. Its three controls give no arc, so `arcs_axis` gave no axis for the whole
+  net, and the sphere kept the world's `z` frame. Its seam then ran inside the face (a Slit), or
+  the read refused (`step_waits_seamless`). That was 48 of 48 pole-cap probe cases on main and
+  after PF3709 alike (the TvcMountC class).
+- **Fix** (scx-surface `recognize::arcs_axis`). A net line whose controls all lie within `acc` of
+  its first control (a pole row, an apex row) has no arc and no turn, and is skipped. The other
+  lines still give the axis. The seat starts at the first kept arc's line, at its first control,
+  on the net's first meridian. This is the pin's `sm_TestForIsoCircles`
+  (`surf_of_revolution::p1::test_for_iso_circles`), which skips degenerate iso curves
+  (`is_degenerate(k, tol_3d)`) and reads the axis from the rest (parity). No new constant: the
+  bound is the recognition's existing `acc`.
+- **Cones.** The same skip gives an apex-row cone a closed-form axis where it used to get the fit's
+  candidate. The census (below) shows that this changes no body's counts, checks or volume.
+- **Probes** (scx-step test-side, not committed).
+  - 240 sphere zones: poles and halves, both turn senses, `u`/`v` swapped. Of the 48 full-turn
+    pole cases, main refuses 25 (`step_waits_seamless`) and builds 23 that are not check-clean.
+    The branch builds all 240 with no findings.
+  - 64 caps with a pole or apex row (32 sphere, 32 cone). Main refuses all 32 sphere caps
+    (`step_waits_seamless`) and builds the 32 cones clean. The branch builds all 64 with no
+    findings, Feature and Full clean, at the closed-form volume.
+- **Census** (835 bodies from PF3603's files, import and Feature check): 779 built on both sides,
+  built -> refused 0, clean -> unclean 0. Three bodies change hash only: `nurbs-lens`,
+  `cone-pole-1/cone` (a sheet) and kernel case `3880-nurbs-hemisphere-dome`. Each keeps its face
+  and edge counts, is Feature and Full clean on both sides, and has a volume equal to 10 digits
+  (dome 16755.1608191456 = 2/3 pi 20^3). `v16_parts` TvcMountC (73) and TvcNozzleC (38) are
+  unchanged (same hash). Their Full checks are the same on both sides: TvcMountC is clean with
+  volume 41141.7178569218, and TvcNozzleC has no findings and 1 undecided, with volume
+  22457.4911072403.
+- **Tests.**
+  - New in scx-step `tp_step`: `a_nurbs_sphere_cap_on_a_pole_row_keeps_its_seam_where_the_file_puts_it`.
+    It covers caps of two sizes, three seam azimuths, both turn senses and the turn as `u` or `v`.
+    Each must build with no findings, Feature and Full clean, the counts must hold, and the volume
+    must be the closed form. It fails on main at the check.
+  - New in scx-surface `recognize`: `a_sphere_cap_found_from_a_form_with_a_pole_row_keeps_the_forms_seam`.
+    A tilted sphere's form over caps from either pole, whole and part turn, must keep the form's
+    axis and seam.
+  - The pin's `test_for_iso_circles` has no unit test of its own; already covered by the two above.
+- retries: none. sampled: none. pin-shape: none. solidcore bugs: none.

@@ -1591,3 +1591,56 @@ fn a_sphere_found_from_a_turning_form_keeps_the_forms_seam() {
         );
     }
 }
+
+/// PF3728: a sphere cap's form whose row at the pole is collapsed to one point (an
+/// exporter's rational B-spline of a cap from a pole) is still framed on the form's turn and
+/// seam: the pole row has no arc, so the closed-form axis skips it, as the pin's
+/// `sm_TestForIsoCircles` skips a degenerate iso curve, and reads the axis and the seam from
+/// the other rows. Refusing the axis on the pole row left the world's `z` frame. Caps from
+/// either pole, over the whole turn and over a part of it.
+#[test]
+fn a_sphere_cap_found_from_a_form_with_a_pole_row_keeps_the_forms_seam() {
+    let f = tilted();
+    let s = Surface::Sphere(Sphere::new(f, mm(4.0), Sense::Forward).unwrap());
+    for over in [
+        ext((0.0, 1.0), (0.0, 0.4)),
+        ext((0.0, 1.0), (0.65, 1.0)),
+        ext((0.2, 0.65), (0.0, 0.3)),
+    ] {
+        let form = s.to_nurbs(&over).unwrap();
+        // the form has a row collapsed to the pole
+        let net = form.points();
+        let pole_row = (0..net.ncols()).any(|j| {
+            (1..net.nrows()).all(|i| {
+                let (p, q) = (net.get(i, j).unwrap(), net.get(0, j).unwrap());
+                (0..3).all(|k| (p[k] - q[k]).abs() < 1e-12)
+            })
+        }) || (0..net.nrows()).any(|i| {
+            (1..net.ncols()).all(|j| {
+                let (p, q) = (net.get(i, j).unwrap(), net.get(i, 0).unwrap());
+                (0..3).all(|k| (p[k] - q[k]).abs() < 1e-12)
+            })
+        });
+        assert!(pole_row, "{over:?}: no pole row");
+        let (n, over_n) = nurbs(form);
+        let r = rec(&n, &over_n, 1e-6).unwrap();
+        let Surface::Sphere(k) = &r.surface else {
+            panic!("{:?}", r.surface)
+        };
+        let (z, x) = (k.frame().z().as_vec(), k.frame().x().as_vec());
+        assert!(
+            z.cross(f.z().as_vec()).length() < 1e-9,
+            "{over:?}: axis {z:?}"
+        );
+        // the seam: the form's first meridian, read off the pole
+        let (u, v) = (over_n.x_interval(), over_n.y_interval());
+        let start = n.point(Point2::new(u.min(), 0.5 * (v.min() + v.max())));
+        let w = start - k.frame().origin();
+        let radial = w - z * w.dot(z);
+        let toward = radial * (1.0 / radial.length());
+        assert!(
+            (toward - x).length() < 1e-9,
+            "{over:?}: seam {x:?} vs {toward:?}"
+        );
+    }
+}
