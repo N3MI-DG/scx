@@ -106203,6 +106203,38 @@ and left unblessed (the count files are Prove's): `cov-junction-boss-tilt-20-roo
 Tests: `slant_rim::a_round_is_traced_by_samples_under_sample_only` (the site's twin): under
 Prove and Defer nothing is decided, under Sample the round's edges owe `SampledTrace`; each
 body has the Prove body's faces and counts, passes the import check, areas within tolerance.
+## PF3327 as built (12-06, sweep-join-perf-1): the F24 Boolean against the pin, and one cut copy
+
+hell.sc F24 (Sweep1) Boolean, Body1 minus the swept tube (the peer's operands, 45 faces and an
+888-span tube), op only, one core, release. Pin: certify off, the same operands read from STEP.
+
+| build | Proofs | instructions:u | cycles:u |
+|---|---|---|---|
+| main before PF3758 | Sample | 14.14G | - |
+| main with PF3758 | Sample | 9.55G | 2.80G |
+| this branch | Sample | 9.52G | 2.62-2.73G (interleaved under load: median 4.71G against main's 4.95G, -4.8%) |
+| main | Defer | 54.3G | - |
+| main | Prove | 56.4G | - |
+| pin, scx operands | certify off | 10.67G | 3.37G |
+| scx Sample, the pin's tube (523 spans, a proxy for PF3626) | Sample | 5.1G | - |
+
+So under Sample the Boolean is already below the pin on the same operands (0.89x
+instructions); what was 79% of the peer's gap at gate 789 was PcurveEdgeGap's certified search
+at the imprint write, which PF3758 moved to its Sample arm. The rest of F24's gap is the tube's
+density (PF3626, 888 spans against the pin's 523) and the sweep.
+
+What is left, by share of the branch's Sample op: SSI `traced_here` 72% (field trace 34%, loop
+survey 22%, `March::certify` 5%), the imprint write 13% (`spline_pcurve`'s fit 10.5%), stage 2
+edge-face 7%. `Net::of` (a piece cut from its surface for the field proofs) is 7.6%, asked
+once a piece (a cache by piece measured no change and was not kept).
+
+The change: `scx_surface::to_nurbs::restrict` cut the spans along u, copying every line of the
+other direction, then along v; on the tube that copy was 4.3% of the op's cycles.
+`NurbsSurface::spans_both` cuts both ways in one copy, bit for bit as `spans` along u then v
+(test `spans_both_as_one_way_then_the_other`); the result body is byte-identical to main's.
+
+retries: none. slow-downs: none (instructions -0.24%, cycles about -5% on F24). sampled: none.
+pin-shape: none. solidcore bugs: none.
 ## PF3791 as built (12-13, mesh-perf-2): polynomial edge enclosures read their Bernstein hulls
 
 Profile of the display mesh over the 71 bodies (method of "PF3519 as built"): Defer spent
