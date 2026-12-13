@@ -1633,7 +1633,7 @@ fn selected(
         record_film(&mut m, &kept, film, &mut warnings, &mut raised)?;
     }
     record_bridged(&mut m, doc, &mut warnings, &mut raised, budget, stop)?;
-    record_reached(&mut m, doc, &mut warnings);
+    m.record_reached(doc, &mut warnings);
     record_mouth_corners(ops, ff, &mut m, doc, budget, stop)?;
     m.record_sampled();
     // PF3270: a lump the build kept as faces of its own, proved thinner than the resolution,
@@ -1741,47 +1741,6 @@ fn record_film(
         });
     }
     Ok(())
-}
-
-/// `PF3406`: each vertex stage 5 widened to a made edge's curve end standing off it
-/// ([`Imprint::reached`]) stands for the region the curve ends in, under the resolution
-/// (an oblique cut held within the capture distance, the pin's crossing region): the sliver
-/// it removes is recorded at the vertex's disc, as a tangent point's dip lens is, and named
-/// on the faces round the vertex with a [`WarningKind::FeatureRemoved`] warning, never
-/// silent. A vertex the build no longer holds removes nothing.
-///
-/// Its work is a scan of the draft's faces' uses per widened vertex (none on most runs).
-fn record_reached(m: &mut Imprint, doc: Document, warnings: &mut Vec<Warning>) {
-    let zone = doc.resolution().zone().mm();
-    for &(v, gap) in &m.reached {
-        if m.draft.vertex(v).is_none() {
-            continue;
-        }
-        let named: Vec<FaceId> = m
-            .draft
-            .faces()
-            .filter(|f| {
-                f.uses().any(|u| {
-                    m.draft
-                        .edge(u.record().edge)
-                        .is_some_and(|e| e.geometry().ends.contains(&v))
-                })
-            })
-            .map(scx_brep::Face::id)
-            .collect();
-        warnings.extend(named.into_iter().map(|p| Warning {
-            entity: Entity::Face(p),
-            kind: WarningKind::FeatureRemoved {
-                how: Removal::Collapsed,
-            },
-        }));
-        let area = std::f64::consts::PI * gap * gap;
-        m.draft.note_removed(Removed {
-            how: Removal::Collapsed,
-            area,
-            bound: area * zone,
-        });
-    }
 }
 
 /// What bridging a stage-2 span over a gap moved the result by (PF3002, 12-10 sub-resolution

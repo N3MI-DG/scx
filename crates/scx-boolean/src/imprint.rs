@@ -43,7 +43,7 @@ use core::f64::consts::TAU;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::owing;
+use scx_brep::op::{Removal, Removed, Warning, WarningKind, owing};
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
     FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
@@ -208,6 +208,51 @@ impl Imprint {
             }
         }
     }
+
+    /// `PF3406`: each vertex stage 5 widened to a made edge's curve end standing off it
+    /// ([`Imprint::reached`]) stands for the region the curve ends in, under the resolution
+    /// (an oblique cut held within the capture distance, the pin's crossing region): the sliver
+    /// it removes is recorded at the vertex's disc, as a tangent point's dip lens is, and named
+    /// on the faces round the vertex with a [`WarningKind::FeatureRemoved`] warning, never
+    /// silent. A vertex the draft no longer holds removes nothing. Every caller of
+    /// [`imprint`] runs it on the draft it keeps, just before the draft is finished: the
+    /// Boolean on its selected faces, and [`crate::imprint_op::finish_target`] (the imprint,
+    /// split and curve-imprint operations) on the target's, so every path through
+    /// [`Build::reach`] warns and records (12-13 `PF3406` review).
+    ///
+    /// Its work is a scan of the draft's faces' uses per widened vertex (none on most runs).
+    pub(crate) fn record_reached(&mut self, doc: Document, warnings: &mut Vec<Warning>) {
+        let zone = doc.resolution().zone().mm();
+        for &(v, gap) in &self.reached {
+            if self.draft.vertex(v).is_none() {
+                continue;
+            }
+            let named: Vec<FaceId> = self
+                .draft
+                .faces()
+                .filter(|f| {
+                    f.uses().any(|u| {
+                        self.draft
+                            .edge(u.record().edge)
+                            .is_some_and(|e| e.geometry().ends.contains(&v))
+                    })
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            warnings.extend(named.into_iter().map(|p| Warning {
+                entity: Entity::Face(p),
+                kind: WarningKind::FeatureRemoved {
+                    how: Removal::Collapsed,
+                },
+            }));
+            let area = core::f64::consts::PI * gap * gap;
+            self.draft.note_removed(Removed {
+                how: Removal::Collapsed,
+                area,
+                bound: area * zone,
+            });
+        }
+    }
 }
 
 /// Records a sampled face pair's `owed` on the first of `edges` the draft still holds, or
@@ -318,8 +363,10 @@ pub(crate) fn imprint(
     b.split(found)?;
     b.sections(ff)?;
     b.lying(ff)?;
-    // Each new edge's record holds how far its curve ends from its vertices before a section
-    // is matched against a lying piece by the two edges' coincidence (PF3671).
+    // Each new edge's curve end standing off its vertex past the two reaches is held by the
+    // vertex, widened (PF3406; the edge keeps its record), before a section is matched
+    // against a lying piece by the two edges' coincidence and the shared vertices' records
+    // (PF3671, `doubled`'s end balls).
     b.reach()?;
     b.doubled(ff, budget, stop)?;
     b.alike()?;

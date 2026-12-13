@@ -39,7 +39,10 @@
 //! that edge's reach (with the tightened ones), and at least the zone. Kept when under the limit and under the vertex's reach, and the body with it
 //! finishes (which proves every use's end against it). A vertex at a collapsed edge, or
 //! with a use that collapses to a point, is left as it is: those uses are held by the
-//! vertex's reach too.
+//! vertex's reach too. A vertex at an end of a tightened edge whose record is still past the
+//! zone, where the curve ends off it past the zone and the vertex's accuracy, is raised to
+//! hold that end by itself, asked or not (`PF3406`: an edge's own record never reaches
+//! across its end's gap); this is the one accuracy that may go up.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -49,8 +52,9 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, Changes, Draft, EdgeId, EdgeShape, Entity, FaceId, UseGeom, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Recorded};
+use scx_num::certified::gamma;
 use scx_num::consts::MAX_ACCURACY_RATIO;
-use scx_surface::{Aim, pcurve_edge_gap};
+use scx_surface::{Aim, pcurve_edge_gap, vertex_curve_gap};
 
 use crate::error::{HealCause, RepairCause, RepairError};
 use crate::heal::reach;
@@ -281,13 +285,20 @@ fn tightened(
                     continue;
                 };
                 let rv = reach(vx.accuracy(), res);
-                if !over.asks(vx.accuracy(), rv, zone, limit) {
-                    continue;
-                }
-                if let Some(need) = vertex_need(&done.0, v)
-                    .map(|n| n.max(over.floor(zone)))
-                    .filter(|&n| over.keeps(n, rv, limit))
-                {
+                let narrowed = if over.asks(vx.accuracy(), rv, zone, limit) {
+                    vertex_need(&done.0, v)
+                        .map(|n| n.max(over.floor(zone)))
+                        .filter(|&n| over.keeps(n, rv, limit))
+                } else {
+                    None
+                };
+                let now =
+                    narrowed.unwrap_or_else(|| vx.accuracy().map_or(0.0, |r| r.acc.length().mm()));
+                let need = match held_ends(&done.0, v, zone, now) {
+                    Some(held) => Some(held.max(narrowed.unwrap_or(0.0))),
+                    None => narrowed,
+                };
+                if let Some(need) = need {
                     vertices.push((v, need));
                 }
             }
@@ -323,6 +334,48 @@ fn tightened(
         }
     }
     Ok(last.map(|(body, changes)| Tightened { body, changes }))
+}
+
+/// What vertex `v` of `body` needs to hold the ends of its edges by itself, where its
+/// accuracy `now` would leave an end to an edge's own record (`PF3406`, the 12-13 review):
+/// an edge whose record is its construction's ([`Basis::Stated`] is an importer's tube) and
+/// past the zone, whose curve ends off `v` past the zone and `now` (with the rounding of the
+/// two points), is held by the vertex, never by its own record (scx-check's
+/// `Finding::LooseEdge` reads exactly that). The tightened edge's record is such a
+/// construction ([`Basis::Measured`]): narrowed to the floor, it may read wider than the
+/// zone while its end stands off the vertex by more than the vertex's stated accuracy, so
+/// the vertex is raised to the end's certified gap, even where that is under the floor.
+/// `None` where no end needs it.
+fn held_ends(body: &Brep, v: VertexId, zone: f64, now: f64) -> Option<f64> {
+    let vx = body.vertex(v)?;
+    let p = vx.point();
+    let rounding = gamma(64) * p.x.abs().max(p.y.abs()).max(p.z.abs());
+    let mut need: Option<f64> = None;
+    for e in vx.edges() {
+        let made = e
+            .accuracy()
+            .is_some_and(|r| !matches!(r.basis, Basis::Stated) && r.acc.length().mm() > zone);
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        if !made {
+            continue;
+        }
+        let [s, t] = e.ends();
+        for (end, at) in [(s, interval.min()), (t, interval.max())] {
+            if end != v {
+                continue;
+            }
+            let Ok(gap) = vertex_curve_gap(p, curve, at) else {
+                continue;
+            };
+            let gap = gap.upper() + rounding;
+            if gap > zone + now + rounding {
+                need = Some(need.map_or(gap, |n: f64| n.max(gap)));
+            }
+        }
+    }
+    need
 }
 
 /// Each use of `body` whose bound was taken from a file ([`Basis::Stated`]) past `floor`,
@@ -433,7 +486,9 @@ fn feature_need(other: &Brep, zone: f64) -> f64 {
 /// pcurve from its edge) and writes the larger of gap and need directly, all edits or none
 /// (the body with them must finish). An entity whose gap does not settle keeps its stated
 /// accuracy. Every curve, pcurve, surface and point stays as it is; only accuracies go
-/// down, recorded [`Basis::Measured`] as the heal's are, or dropped where within the zone.
+/// down, recorded [`Basis::Measured`] as the heal's are, or dropped where within the zone,
+/// except a vertex holding a narrowed edge's end that the edge's narrowed record past the
+/// zone would otherwise bridge, which is raised to that end's gap (`PF3406`).
 /// An operand with nothing stated past the need (one no finer than `other`, or already
 /// narrowed) is returned as it is, for one pass over its entities. The caller runs it on
 /// each operand against the other before the Boolean, as it runs

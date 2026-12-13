@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::{FRAC_1_SQRT_2, PI};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Imprint, boolean, imprint};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Removal, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_make::{Screw, ScrewAxis, cylinder, screw};
@@ -1306,6 +1306,60 @@ fn a_rod_moved_back_under_the_rim_top_seam_holds_its_section_within_the_zone() {
                         done.report.warnings
                     );
                 }
+            }
+        }
+    }
+}
+
+/// PF3406 review FIX1: the imprint takes stage 5's reach pass as the Boolean does, so the
+/// rod moved back `1e-9` and `3e-9` under the rim-top seam widens the touch's vertex there too
+/// (`7.2e-5`, `1.25e-4`). Every such vertex records its disc removed and warns, whichever body
+/// is the target and whatever is imprinted; before the fix the imprint widened it silently,
+/// with nothing removed.
+#[test]
+fn an_imprint_of_a_rod_moved_back_under_the_rim_top_seam_records_its_widened_vertex() {
+    let zone = 1e-5;
+    for dx in [-1e-9, -3e-9] {
+        for what in [Imprint::Edges, Imprint::EdgesAndFaces] {
+            for thread_target in [true, false] {
+                let doc = Document::default();
+                let (seam, rod_x) = SEAMS[2];
+                let (wound, rodb) = bodies(doc, seam, rod_x, [dx, 0.0]);
+                let (target, tool) = if thread_target {
+                    (&wound, &rodb)
+                } else {
+                    (&rodb, &wound)
+                };
+                let mut pcx = PlainCx::new();
+                let done = imprint(target, tool, what, &mut pcx.cx(&doc))
+                    .unwrap_or_else(|e| panic!("{dx} {what:?} thread {thread_target}: {e:?}"));
+                let held: Vec<f64> = done
+                    .body
+                    .vertices()
+                    .filter_map(|v| v.accuracy().map(|r| r.acc.length().mm()))
+                    .filter(|&h| h > zone)
+                    .collect();
+                assert!(!held.is_empty(), "{dx} {what:?} thread {thread_target}");
+                for h in held {
+                    assert!(
+                        done.body
+                            .removed()
+                            .iter()
+                            .any(|r| r.how == Removal::Collapsed && r.area >= PI * h * h),
+                        "{dx} {what:?} thread {thread_target}: {h} {:?}",
+                        done.body.removed()
+                    );
+                }
+                assert!(
+                    done.report.warnings.iter().any(|w| matches!(
+                        w.kind,
+                        WarningKind::FeatureRemoved {
+                            how: Removal::Collapsed
+                        }
+                    )),
+                    "{dx} {what:?} thread {thread_target}: {:?}",
+                    done.report.warnings
+                );
             }
         }
     }

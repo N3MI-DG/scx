@@ -154,22 +154,16 @@ impl Build<'_> {
                 let reach = self.ops.coincidence(ka, sa);
                 // The stretch ending at a vertex the section shares with the piece (coordinator
                 // ruling for PF3671, the triangle bound): the section's end lies within its
-                // own gap of the vertex and the piece's end within the piece's, so the
-                // section's end lies within the sum of the piece's end, a point of the piece.
-                // A ball of that sum about the piece's end holds that stretch, its points
-                // within the sum of the piece. A lens whose largest distance is at such an
-                // end (the section's gap is that distance) proves no less than its own gap
-                // otherwise. The rest of the section still proves within `reach`.
-                let sum = match (ka, sa) {
-                    (Some(x), Some(y)) => Accuracy::new(x.sum(y)),
-                    (x, y) => x.or(y),
-                };
-                let ends_bound = self.ops.coincidence(sum, None);
-                let balls: Vec<(Point3, f64)> = [(kg.ends[0], kt.min()), (kg.ends[1], kt.max())]
-                    .into_iter()
-                    .filter(|(v, _)| sg.ends.contains(v))
-                    .map(|(_, t)| (kc.point(t), ends_bound))
-                    .collect();
+                // own gap and the vertex's record of the vertex (stage 5's reach pass widens
+                // the vertex, not the section, to hold an end standing off it: PF3406, so the
+                // section's record alone no longer holds the end), and the piece's end within
+                // the piece's, so the section's end lies within the sum of the piece's end, a
+                // point of the piece. A ball of that sum about the piece's end holds that
+                // stretch, its points within the sum of the piece. A lens whose largest
+                // distance is at such an end (the section's gap is that distance) proves no
+                // less than its own gap otherwise. The rest of the section still proves within
+                // `reach`.
+                let (balls, ends_bound) = self.end_balls(&kc, kt, kg.ends, sg.ends, add(ka, sa));
                 let d = near(&kc, kt, sc, *st, reach, &balls, ends_bound, budget, stop).map_err(
                     |e| match e {
                         CurveError::Exhausted(x) => BooleanError::of_budget(x),
@@ -193,6 +187,34 @@ impl Build<'_> {
             record_gap(&mut self.draft, p.edge, d)?;
         }
         Ok(())
+    }
+
+    /// The balls about the piece's ends (curve `kc` over `kt`, ending at the draft vertices
+    /// `kends`) that the section ending at `sends` shares with it, each of the triangle bound
+    /// `sum` (the piece's and the section's records) and the shared vertex's own record, which
+    /// holds the section's end where stage 5's reach pass widened it (`PF3406`); and the
+    /// largest of those bounds, at least `sum`'s (`near`'s `ends_bound`).
+    pub(super) fn end_balls(
+        &self,
+        kc: &Curve,
+        kt: Extent1d,
+        kends: [VertexId; 2],
+        sends: [VertexId; 2],
+        sum: Option<Accuracy>,
+    ) -> (Vec<(Point3, f64)>, f64) {
+        let balls: Vec<(Point3, f64)> = [(kends[0], kt.min()), (kends[1], kt.max())]
+            .into_iter()
+            .filter(|(v, _)| sends.contains(v))
+            .map(|(v, t)| {
+                let held = self.draft.vertex(v).and_then(|x| recorded(x.accuracy()));
+                (kc.point(t), self.ops.coincidence(add(sum, held), None))
+            })
+            .collect();
+        let bound = balls
+            .iter()
+            .map(|b| b.1)
+            .fold(self.ops.coincidence(sum, None), f64::max);
+        (balls, bound)
     }
 
     /// The sections among `found` that run from `ends[0]` to `ends[1]`: the one that joins
@@ -261,6 +283,14 @@ impl Build<'_> {
             g.retain(|x| x.edge != s);
         }
         Ok(())
+    }
+}
+
+/// Two records added, either alone where the other is missing.
+fn add(x: Option<Accuracy>, y: Option<Accuracy>) -> Option<Accuracy> {
+    match (x, y) {
+        (Some(x), Some(y)) => Accuracy::new(x.sum(y)),
+        (x, y) => x.or(y),
     }
 }
 
@@ -383,7 +413,7 @@ mod tests {
     use scx_num::vector3d::Point3;
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{apart, near};
+    use super::{add, apart, near};
 
     /// A cubic Bezier in the xy plane over `[0, 1]`.
     fn bezier(net: [[f64; 2]; 4]) -> Curve {
@@ -540,6 +570,65 @@ mod tests {
         )
         .unwrap();
         assert_eq!(d, None);
+    }
+
+    /// PF3406 review FIX3: a chain section whose end stands off the vertex it shares with the
+    /// lying piece past its own record (stage 5's reach pass widened the vertex to hold it,
+    /// the section keeping its record) still folds: the end balls add the shared vertex's
+    /// record to the triangle bound. The `lens` section ends `A` off the edge's ends; its own
+    /// record is `A / 2`, the vertices' `A / 2`. Without the vertices' records the balls
+    /// (`KA + A / 2`) do not reach its ends and it does not fold.
+    #[test]
+    fn a_section_ending_off_its_shared_vertex_past_its_record_still_folds() {
+        use scx_brep::{Document, VertexRecord};
+        use scx_num::cert::Proofs;
+        use scx_num::frame::Frame;
+        use scx_num::units::{Accuracy, Length};
+        use scx_num::vector3d::Vec3;
+        use scx_testkit::bodies::made::block;
+
+        use crate::geom::Operands;
+        use crate::imprint::{Build, measured};
+
+        let doc = Document::default();
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let unit = || block(&frame, [Length::from_mm(1.0); 3], &doc).unwrap().body;
+        let (a, other) = (unit(), unit());
+        let (keep, section, t) = lens(0.0, 0.0);
+        let sa = Accuracy::new(Length::from_mm(A / 2.0));
+        let ka = Accuracy::new(Length::from_mm(KA));
+        for (held, folds) in [(None, false), (Some(A / 2.0), true)] {
+            let mut b = Build::new(Operands { a: &a, b: &other }, doc, Proofs::Prove);
+            let mut v = |p: Point3| {
+                let mut r = VertexRecord::new(p);
+                r.accuracy = held.and_then(measured);
+                b.draft.add_vertex(r).unwrap()
+            };
+            let ends = [v(keep.point(0.0)), v(keep.point(1.0))];
+            let (balls, bound) = b.end_balls(&keep, t, ends, ends, add(ka, sa));
+            assert_eq!(balls.len(), 2);
+            let d = near(
+                &keep,
+                t,
+                &section,
+                t,
+                A,
+                &balls,
+                bound,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(d.is_some(), folds, "{held:?}: {balls:?}");
+            if let Some(d) = d {
+                assert!(d >= A + KA && d <= bound, "{d} {bound}");
+            }
+        }
     }
 
     fn line(a: Point3, b: Point3) -> Curve {
