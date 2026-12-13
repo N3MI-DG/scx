@@ -106769,8 +106769,13 @@ measured cause for the concave arcs.
 **Change.** `Ready` and `Ctx` in `scx-blend` `geom` carry `fills`, set when the plan's bend of
 the edge is concave. Group members keep their own value, and a shared group context takes it
 only where every member fills. `square_ended` (cone-wall rounds) sets it false. `marched_rib`
-applies the BL7s uv-box rule only where `!fills`, so convex rounds keep it as on main. There
-is no new tolerance, constant or retry. The route is unchanged: certified cut, then the march
+keeps the BL7s uv-box rule for every net end, but where `fills` the box is first taken to the
+two rail ends' own feet (`to_feet`: the face's uv box grown to hold both feet, a periodic
+parameter taken to the box's turn). A concave section runs from rail end to rail end and
+bulges toward the face's corner, which is in the box, so the grown box holds the true rib
+and no constant is needed; a rib that runs on past the rail feet is still refused (review fix
+12-13: the first version dropped the test for every concave end). Convex rounds keep the
+box as on main. There is no new tolerance, constant or retry. The route is unchanged: certified cut, then the march
 where the cut refuses. The fallback is main's existing one.
 
 **Truth.** At every radius: Full check clean as a solid. The volume rises with R. The volume
@@ -106780,7 +106785,9 @@ read off the round's normal at three stations across the web, is R from both dra
 within 1e-9 R (measured 1e-13).
 
 **Test.** `scx-offset` `sc_b24_draft::fillet_drafted_plane_meets_drafted_cylinder` is no longer
-ignored, and gains the pin-volume and ball checks. Pin test: the SolidCraft test itself, ported.
+ignored, and gains the pin-volume and ball checks. `geom::tests::a_ribs_box_taken_to_the_rail_feet_holds_the_rib_between_them`
+covers `to_feet`: a rib between the feet is refused by the face box and held by the grown one,
+a rib past the feet is refused by it, periodic u is taken to the box's turn. Pin test: the SolidCraft test itself, ported.
 Its `Rigor::Fast` comparison is not ported, because scx has one rigor (the file's header says
 so). No test removed.
 
