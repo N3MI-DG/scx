@@ -106730,3 +106730,20 @@ Tests: `a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps` now asserts one
 `periodic_knot_tubes_read_and_mesh` asserts `SheetSplit { pieces: 2, within_uncertainty: false }`
 for the one-shell tubes 700 mm apart and no note for the two-shell file. retries: none.
 slow-downs: none added (the extra sweep runs only for a sheet already split). sampled: none.
+
+## PF3810 as built (12-13, taper-ridge-1): a ridge's top edges are cut where the walls' joints meet it
+
+A 20 x 1 slot whose long side is two collinear lines that are not joined, tapered 5 degrees in (SolidCraft sign -5) over a span that ends at or past the ridge (`0.5 / tan 5` = 5.715), failed `Defect(Build(Finish(Structure(SidesDisagree{edge 6, both fins on face 0 Reversed}))))`. Cause: at a `Closing::Ridge`, `top_vertices` already puts a vertex at every joint strictly inside the ridge (here the pieces' meeting at x = 10), so the split side's two walls have top edges from the ridge's end to that vertex and from it to the other end; the other long side is one wall whose top was one edge from end to end. The writer's edge for the whole run and the two half edges then disagreed on the ridge: the whole-run edge got both its fins from the one face, the half edges had one fin each. A ridge with every wall whole had no inner vertex, and joined runs are one wall, so only walls kept apart over a collinear (or any ridge-meeting) joint hit it.
+
+Fix (`scx_taper::extrude`, `Build::rims_cut` and the ridge arm of `top_vertices`): the inner vertices of the ridge are kept on the build (`Build::ridge`, cleared per stage), and each wall's top rim at a ridge is cut at every one that lies on it, as the stage-event rims already are (`rims` and `rims_cut` share the cutting). So all the walls on the ridge's two sides share the same edges. No retry, no tolerance: the cut uses the existing `along` test at the build's resolution that the event rims use. The two walls stay two faces unless the caller joins them (PF3213), as the straight extrude does.
+
+Truth: the body is a valid solid, the 20 x 1 hole closing to its ridge, `V = (a^2 b / 2 - a^3 / 6) / (2 t)` with a = 1, b = 20 (56.1978), Full clean; faces: start cap, the two end walls, the whole side, and the pieces (one more face than the whole slot per extra piece).
+Tests: `sc_b24_taper::a_slot_with_a_long_side_in_two_pieces_closes_to_a_ridge`: the whole slot, then a split in the bottom side, in the top side, and in both at different places (10 and 12), each at the ridge's height and 1 past it: Full clean, volume to 1e-9, one more face per extra piece. It fails on main with the SidesDisagree above.
+
+Pin (SolidCraft kernel-solidcore at the pin, release probe, one call per process): the split slot builds, 5 faces (merged), volume 56.19775715524326, as the whole slot.
+Cost (release, debug-assertions off, instructions:u on one core, cpu_core + cpu_atom, best of 3, op = 500 calls minus none, per call; scx probe):
+- split slot (PF3810): main fails Defect; branch builds at 0.514M (6 faces); the pin 89.3M (505k load-only subtracted).
+- whole slot: 0.394M main, 0.394M branch (no change: the ridge list is empty without inner joints); the pin 89.3M.
+
+Census: scx-taper's tests (all programs) pass; difftest `t_taper` (3 tests) and `t_rig` (every test, including `rig_corpus_progress`, the gate against `rig_count.txt`) pass: built to refused 0, clean to unclean 0.
+Retries: none. Slow-downs: none (a clone of the ridge's vertex list per wall top at a ridge). Sampled: none. Pin-shape: none (the pin merges collinear lines always; scx keeps them apart unless joined, PF3213). Solidcore bugs: none.

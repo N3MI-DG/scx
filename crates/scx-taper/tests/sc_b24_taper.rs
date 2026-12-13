@@ -1025,3 +1025,68 @@ fn tapered_extrudes() {
     );
     assert!(m.faces.ends.is_empty());
 }
+
+/// A 20 x 1 slot drawn with a long side in two collinear pieces (`[x, y]` corners as given)
+/// tapering 5 degrees in closes to a ridge at `0.5 / t`; its volume is
+/// `(a^2 b / 2 - a^3 / 6) / (2 t)` for a hole `a x b` closing (row PF3810). The pieces are
+/// not joined, so each keeps its wall and the body has one face more than the whole slot's
+/// (start cap, four walls); the other long side's top edge is cut where the pieces meet, so
+/// every edge of the ridge has one fin on each side.
+#[test]
+fn a_slot_with_a_long_side_in_two_pieces_closes_to_a_ridge() {
+    let t = fmath::tan(5.0 * DEG);
+    let want = (1.0 * 1.0 * 20.0 / 2.0 - 1.0 / 6.0) / (2.0 * t);
+    let whole = region(
+        polygon(&[[0.0, 0.0], [20.0, 0.0], [20.0, 1.0], [0.0, 1.0]]),
+        vec![],
+    );
+    let w = built("whole", &whole, &at([0.0; 3]), [0.0, 0.5 / t + 1.0], -5.0);
+    near("whole", vol(&w.body), want, 1e-9);
+    let cases: [(&str, &[[f64; 2]]); 3] = [
+        (
+            "bottom split at 10",
+            &[
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [20.0, 0.0],
+                [20.0, 1.0],
+                [0.0, 1.0],
+            ],
+        ),
+        (
+            "top split at 10",
+            &[
+                [0.0, 0.0],
+                [20.0, 0.0],
+                [20.0, 1.0],
+                [10.0, 1.0],
+                [0.0, 1.0],
+            ],
+        ),
+        (
+            "both split, 10 and 12",
+            &[
+                [0.0, 0.0],
+                [10.0, 0.0],
+                [20.0, 0.0],
+                [20.0, 1.0],
+                [12.0, 1.0],
+                [0.0, 1.0],
+            ],
+        ),
+    ];
+    for (name, pts) in cases {
+        let r = region(polygon(pts), vec![]);
+        // at the ridge's height, and past it
+        for top in [0.5 / t, 0.5 / t + 1.0] {
+            let m = built(name, &r, &at([0.0; 3]), [0.0, top], -5.0);
+            near(name, vol(&m.body), want, 1e-9);
+            let extra = pts.len() - 4;
+            assert_eq!(
+                m.body.faces().len(),
+                w.body.faces().len() + extra,
+                "{name}: each piece keeps its wall"
+            );
+        }
+    }
+}
