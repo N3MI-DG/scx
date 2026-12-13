@@ -30,9 +30,11 @@ fn run<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// A line swept round a closed 3D spline (eight fit points round a circle of radius 25, up
 /// and down by 4 in turn) is one face closed round the path on its seam; offset by 1 (the
 /// pin's `offset_surface`) it stays one face closed on its seam, its edges those of the wall,
-/// not a loop with a gap where the path's ends meet (#18117).
+/// not a loop with a gap where the path's ends meet (#18117), and Full clean (PF3087: the
+/// wall closes smoothly round its seam, PF3568, and the offset's seam is tested as the pin's,
+/// PF3567).
 #[test]
-#[ignore = "PF3087: offset_sheets refuses the swept wall (its fit's Greville points)"]
+#[ignore = "PF3637: the offset's rail fit (the pin's knot-at-a-time search at the 5e-6 aim along the wall's ~450 spans) runs past 45 min; the seam itself now closes (PF3567, PF3568)"]
 fn a_wall_swept_round_a_closed_spline_keeps_its_seam() {
     let fit: Vec<Point3> = (0..=8)
         .map(|i| {
@@ -84,4 +86,6 @@ fn a_wall_swept_round_a_closed_spline_keeps_its_seam() {
         wall.edges().len(),
         "the offset closes on its seam"
     );
+    let found = run(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
+    assert!(found.is_clean(), "{found:?}");
 }

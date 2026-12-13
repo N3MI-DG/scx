@@ -99969,3 +99969,24 @@ removed.
 
 retries: none. slow-downs: none (measured cases cheaper, or newly built). sampled: none. pin-shape: none.
 solidcore bugs: none (the pin refuses past the axis from 1e-7; scx builds, the removal warned and recorded).
+
+## PF3567, PF3568 as built (12-06, seam-close-1 slice 1): the pin's seam test, and a sweep's skin closed smoothly
+
+PF3087 (`scx_offset::offset_sheets` of the wall swept round a closed 3D spline) refused with a Greville defect. Two causes stacked. First, scx closed an offset's seam wherever `with_smooth_periods` read the base as periodic (within `SMOOTH_CUT`). The pin closes a seam only where `|d| |n_lo - n_hi| <= tol/2` is proved (`sheets.rs` `seam_meets` -> `seam_normals_within`). Second, the swept skin was clamped and creased at its seam: `loft_sheet` skins a ring with `Skin::Open`. The pin's sweep (`create_sweep_scale_traced`) instead takes its ends' rates across the closure (#18117) and meets itself smoothly. At scx's aim (5e-6) the offset's ends there were up to 3.7e-5 apart, so the fit halved its end spans to rounding.
+
+- **PF3567.** `NurbsSurface::seam_normals_within(axis, d, tol)` (scx-nurbs-surface `seam_normals`) is the pin's `seam_normals_within`, ported whole.
+  - It pairs the seam's end patches by their extent along the seam (`joint_pairs`).
+  - For each pair, it takes the seam-edge normals from the Bernstein patches (`patches_meet`). Beside a pole it uses the factored normal: `detect_pole`, `shift_and_zero_pole`, the side mapped onto `v = 1`, `div_v1`.
+  - It proves the difference within `s = tol / (2 sqrt 2 |d|)` by halving, up to `MAX_JOINT_PIECES` (256), with `gamma(64)` rounding bounds (`normals_align`).
+  - It refuses only past `MAX_DEGREE`.
+  - `smooth_seams` in scx-surface `procedural/offset.rs` now closes a seam only where `with_smooth_periods` reads it periodic and this test holds at the offset distance and aim.
+- **PF3568.** `scx_make::loft::loft_sheet_round` is `loft_sheet` with no leaves. Its ring (last section the first) is skinned with `Skin::Closed` (C^(q-1) by exact seam conditions), matching the pin's sweep.
+  - scx_paths' closed smooth routes (`sheets`, and `stitched` when the path does not close on a corner) call it.
+  - Plain `loft_sheet` is unchanged: the pin's loft (`create_skin_srf`, `cld` false) is clamped too.
+- **Census** (paths, offset, make, surface, gears, plastic, surfacing; 4422 tests, instrumented):
+  - One test now opens seams it used to close: `offset_thin::a_neck_whose_net_bulges_certifies_only_on_a_finer_cut` (axis U, d -0.45/-0.5/-0.6). It still passes.
+  - 11 closed-path sweep tests now take the smooth closed skin, all passing.
+  - No other seam changed (37 still close).
+- **PF3087** itself now closes its seam: the probe reads the wall V-periodic and within at 5e-6. Its offset then spends its time in the rail fit (`sheets::rail::image`, the pin's knot-at-a-time `fit_within` at 5e-6 along a base of about 450 spans). That cost is quadratic: a 45 min run did not finish (at least 45 min; the rail fit past 700 spans at 5 min, about 0.8 s a round and rising). The test stays ignored on row PF3637 (SD419).
+- retries: none. slow-downs: the rail fit above (PF3637 / SD419, not new: the case refused before it got there). sampled: none; the seam test is proved. solidcore bugs: none.
+- pin-shape: the pole factor is read patch by patch, as the pin does, beside `PoleFactor`'s net-level reading. The scx-idiom alternative is to read seam pole normals from `PoleFactor`'s enclosures.

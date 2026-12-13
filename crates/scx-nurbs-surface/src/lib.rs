@@ -103,6 +103,7 @@ pub mod pole_factor;
 mod radial;
 mod removal;
 pub mod rim_coincidence;
+pub mod seam_normals;
 mod seconds;
 pub mod skin;
 #[cfg(test)]

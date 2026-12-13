@@ -453,7 +453,7 @@ impl Offset {
             }
         }
         let base = opened(base, &over);
-        let seams = smooth_seams(&base, &over);
+        let seams = smooth_seams(&base, &over, d, aim)?;
         let poles = poles_of(&base);
         let fold = fold(&base, &poles, d, (regular, region), cap, budget, stop)?;
         // perf: one normal-cone pass over the fit box past the face (PF3139), at most +0.03%
@@ -1108,17 +1108,36 @@ fn closed(base: Surface, over: &Extent2d) -> Surface {
 }
 
 /// The directions in which `base`, opened over `over` ([`opened`]), closes on itself smoothly
-/// across the whole of `over` ([`closed`], [`NurbsSurface::with_smooth_periods`]): the offset
+/// across the whole of `over` ([`closed`], [`NurbsSurface::with_smooth_periods`]) with its
+/// normals either side of the seam close enough that its offset by `d` meets itself there
+/// within half the aim ([`NurbsSurface::seam_normals_within`], row `PF3567`): the offset
 /// closes so there too, and its net is fitted closed across that seam
-/// ([`SurfaceFn::seams`]; the pin's `seam_meets`, `offset::construction::sheets`).
-fn smooth_seams(base: &Surface, over: &Extent2d) -> [bool; 2] {
-    match base {
-        Surface::Nurbs(n) if n.domain() == *over => {
-            let n = Arc::clone(n).with_smooth_periods();
-            [ParamAxis::U, ParamAxis::V].map(|axis| n.period(axis).is_some())
-        }
-        _ => [false; 2],
+/// ([`SurfaceFn::seams`]; the pin's `seam_meets`, `offset::construction::sheets`). A seam
+/// whose offset opens by more is fitted open, each side to its own definition.
+///
+/// # Errors
+///
+/// [`ProceduralError::Net`] for a base whose Bezier patches cannot be read.
+fn smooth_seams(
+    base: &Surface,
+    over: &Extent2d,
+    d: f64,
+    aim: f64,
+) -> Result<[bool; 2], ProceduralError> {
+    let Surface::Nurbs(n) = base else {
+        return Ok([false; 2]);
+    };
+    if n.domain() != *over {
+        return Ok([false; 2]);
     }
+    let periodic = Arc::clone(n).with_smooth_periods();
+    let mut seams = [false; 2];
+    for (seam, axis) in seams.iter_mut().zip([ParamAxis::U, ParamAxis::V]) {
+        *seam = periodic.period(axis).is_some()
+            && n.seam_normals_within(axis, d, aim)
+                .map_err(ProceduralError::Net)?;
+    }
+    Ok(seams)
 }
 
 /// The most spans along the section a closed chamfer's support is halved to
