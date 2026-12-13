@@ -190,6 +190,7 @@ use super::coincide;
 use super::flat::FlatEdges;
 use super::implicit::Implicit;
 use super::lens::{Around, Lenses, open_lens, seam_loops, seams, shallow};
+use super::march::Rule;
 use super::net::{Net, up};
 use super::pieces::{Candidates, boxes_apart};
 use super::touch_end::{Contact as NodeContact, TouchEnd, touch_end};
@@ -1897,6 +1898,9 @@ struct Out<'a> {
     bar: f64,
     /// The resolution: points nearer are one point.
     floor: f64,
+    /// How the march proves a run's spans ([`proved`]): the decision site
+    /// `DecisionSite::MarchCert`'s rule (row PF3302).
+    rule: Rule,
 }
 
 impl Out<'_> {
@@ -3576,7 +3580,7 @@ fn proved(
     // (`Ends::Closed`); at a seam node it is an arc from the node back to it.
     let looped = closed && matches!(ends, [End::Rim(_), End::Rim(_)]);
     let Some(mut b) = super::march::through(
-        surfaces, extents, &pts, looped, tol, out.floor, budget, stop,
+        surfaces, extents, &pts, looped, tol, out.floor, out.rule, budget, stop,
     )?
     else {
         return Ok(Proof::Refused);
@@ -4449,6 +4453,7 @@ fn join_rim_runs(chains: &mut Vec<Chain>, runs: Vec<Chain>) {
 /// whose uv the field side's is not affine in, is decided up front ([`coincide::routed`]):
 /// where it is proved to lie on the field side's surface over its whole extent and shares a
 /// region with width, that region ([`coincide::region`], row PF686); else the trace.
+#[cfg(test)]
 pub(crate) fn trace(
     found: &Candidates<'_>,
     surfaces: [&Surface; 2],
@@ -4456,6 +4461,31 @@ pub(crate) fn trace(
     floor: f64,
     bar: f64,
     crossings: &[super::RimCrossing],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
+    trace_by(
+        found,
+        surfaces,
+        extents,
+        (floor, bar),
+        crossings,
+        Rule::CERTIFIED,
+        budget,
+        stop,
+    )
+}
+
+/// [`trace`] with the march's `rule` for the branches it proves through a run's vertices
+/// ([`proved`]; the decision site `DecisionSite::MarchCert`, row PF3302).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_by(
+    found: &Candidates<'_>,
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    (floor, bar): (f64, f64),
+    crossings: &[super::RimCrossing],
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
@@ -4487,6 +4517,7 @@ pub(crate) fn trace(
         bar,
         (f, form),
         crossings,
+        rule,
         budget,
         stop,
     )
@@ -4820,6 +4851,7 @@ pub(super) fn traced(
     bar: f64,
     (f, form): (usize, Implicit),
     crossings: &[super::RimCrossing],
+    rule: Rule,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -5186,6 +5218,7 @@ pub(super) fn traced(
         nside,
         bar,
         floor,
+        rule,
     };
     let found = match touches(&out, &near, &arcs, tol, budget, stop) {
         Ok(t) => t,

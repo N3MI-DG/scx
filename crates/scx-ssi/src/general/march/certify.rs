@@ -7,6 +7,7 @@
 use scx_num::jet::SurfaceJet;
 use scx_nurbs_surface::ParamAxis;
 
+use super::super::sampled;
 use super::super::traced::{Away, CurveBound, Definitions};
 use super::{
     Approach, Arc, Certificate, Corr, CutAt, Fix, Hermite, Ivl, Length, March, OnSurface, Point2,
@@ -410,6 +411,36 @@ impl Span {
             ..self
         }
     }
+}
+
+/// Whether the span from `a` to `b` is a gap span: a gap within the coincidence holds the
+/// curve up to the node's error from it, on a hyperbola, so a span from the node no longer than
+/// twice that has no point of the curve on the plane across its middle, and no split can
+/// shorten it.
+fn gap_span(a: &Vert, b: &Vert) -> bool {
+    [a, b]
+        .iter()
+        .any(|v| v.node.is_some_and(|e| (b.p - a.p).length() <= 2.0 * e))
+}
+
+/// The span `c`'s bound by the nearest of `nodes` (each a node's point and error): the node's
+/// error plus the span's hull's farthest point from it, and whether the span lies no nearer
+/// it than its own length (so no split shrinks that bound by half).
+fn by_node(c: &Hermite, nodes: &[(Point3, f64)]) -> (f64, bool) {
+    nodes
+        .iter()
+        .fold((f64::INFINITY, false), |(d, st), &(p, e)| {
+            let (near, far) = c.b.iter().fold((f64::INFINITY, 0.0_f64), |(n, f), q| {
+                let r = (*q - p).length();
+                (n.min(r), f.max(r))
+            });
+            let b = up(e + far);
+            if b < d {
+                (b, far <= 2.0 * near)
+            } else {
+                (d, st)
+            }
+        })
 }
 
 impl March<'_, '_> {
@@ -1151,6 +1182,9 @@ impl March<'_, '_> {
             };
             bez2(ua, va, ub, vb, delta)
         });
+        if self.rule.samples() {
+            return self.sampled_span(a, b, s, &c, &pc, nodes);
+        }
         let [pa, pb] = &pc;
         // The second surface's residual only where the first's
         // passed (either failing splits the span alike).
@@ -1162,26 +1196,8 @@ impl March<'_, '_> {
         };
         // The bound by the nearest node, and whether the span lies no nearer it than its
         // own length (so no split shrinks that bound by half).
-        let (direct, stuck) = nodes
-            .iter()
-            .fold((f64::INFINITY, false), |(d, st), &(p, e)| {
-                let (near, far) = c.b.iter().fold((f64::INFINITY, 0.0_f64), |(n, f), q| {
-                    let r = (*q - p).length();
-                    (n.min(r), f.max(r))
-                });
-                let b = up(e + far);
-                if b < d {
-                    (b, far <= 2.0 * near)
-                } else {
-                    (d, st)
-                }
-            });
-        // A gap within the coincidence holds the curve up to the node's error from it, on a
-        // hyperbola: a span from the node no longer than twice that has no point of the curve
-        // on the plane across its middle, so no split can shorten it.
-        let gap = [a, b]
-            .iter()
-            .any(|v| v.node.is_some_and(|e| (b.p - a.p).length() <= 2.0 * e));
+        let (direct, stuck) = by_node(&c, nodes);
+        let gap = gap_span(a, b);
         let on = match (first, second) {
             (Some(x), Some(y)) if x <= bar && y <= bar => [x, y],
             // A gap span off the surfaces past the bar keeps the node's bound should its
@@ -1334,6 +1350,95 @@ impl March<'_, '_> {
         Verdict::Split {
             conceded,
             stuck: retry,
+        }
+    }
+
+    /// The sampled arm of `DecisionSite::MarchCert` for the span from `a` to `b` (its cubic
+    /// `c` and pcurves' Bézier points `pc`), past the knot-line and turn cuts, which it keeps
+    /// (the march's `Rule`): the pin's span test (`SurfaceIntersector::test_span_accuracy`) in
+    /// place of the residual enclosure and the Krawczyk test. The span is taken where its
+    /// samples read each surface within the residual's bar and the intersection within the
+    /// distance's ([`sampled::span_reading`]) and, on a span longer than the coincidence, its
+    /// ends' tangents turn by at most the pin's 20 degrees ([`sampled::PIN_SPAN_TURN`]); else
+    /// it is split at its middle, as the pin halves a step it rejects. The caller's aim splits
+    /// it as under Prove. A span the split cannot shorten (the resolution, or no middle vertex)
+    /// keeps what its samples read where they read both surfaces within the residual's bar,
+    /// or a gap span's bound by its node, where the Prove arm keeps its own (the same route,
+    /// so a sampled result is marked, not refused, where Prove builds); one with neither
+    /// refuses its run as under Prove. From [`NODE_DEPTH`] splits a span within a node's near
+    /// reach keeps that, as under Prove.
+    fn sampled_span(
+        &self,
+        a: &Vert,
+        b: &Vert,
+        s: &Span,
+        c: &Hermite,
+        pc: &[[Point2; 4]; 2],
+        nodes: &[(Point3, f64)],
+    ) -> Verdict {
+        let [ba, bb] = pc;
+        let samples = (1..=sampled::SPAN_SAMPLES).map(|i| {
+            let t = f64::from(i) / f64::from(sampled::SPAN_SAMPLES + 1);
+            (c.point(t), [eval2(ba, t), eval2(bb, t)])
+        });
+        let read = sampled::span_reading(samples, [self.side(0).s, self.side(1).s]);
+        let (direct, _) = by_node(c, nodes);
+        let bar = RESIDUAL * self.tol;
+        let turned = (b.p - a.p).length() > self.tol
+            && a.t.dot(b.t) < scx_num::fmath::cos(sampled::PIN_SPAN_TURN);
+        if let Some(r) = read
+            && !turned
+            && r.on.iter().all(|&o| o <= bar)
+            && r.dist <= DISTANCE * self.tol
+        {
+            let proved = Proved {
+                on: r.on,
+                dist: r.dist,
+                def: None,
+            };
+            let [oa, ob] = r.on;
+            let wide = self.aim.is_some_and(|aim| r.dist.max(oa).max(ob) > aim);
+            if wide && s.depth < NODE_DEPTH {
+                return Verdict::Split {
+                    conceded: Some(proved),
+                    stuck: false,
+                };
+            }
+            return Verdict::Proved(proved);
+        }
+        // What a span that fails keeps should its split find no middle, conceded where the
+        // Prove arm concedes (`span`): a span whose samples read both surfaces within the
+        // residual's bar keeps that reading (or its bound by a node, if tighter), as a span
+        // whose residuals pass keeps its looser test bound; one off a surface past the bar
+        // keeps only a gap span's bound by its node (row PF2548), else nothing, so a split
+        // with no middle refuses the run as under Prove (a run through vertices of two
+        // different branches has no middle on the chord between them, and its samples read
+        // the surfaces a whole radius off).
+        let gap = gap_span(a, b);
+        let conceded = match read {
+            Some(r) if r.on.iter().all(|&o| o <= bar) => Some(Proved {
+                on: r.on,
+                dist: r.dist.min(direct),
+                def: None,
+            }),
+            _ if gap && direct.is_finite() => Some(Proved {
+                on: [direct; 2],
+                dist: direct,
+                def: None,
+            }),
+            _ => None,
+        };
+        let reach = c.b.iter().fold(0.0_f64, |r, q| r.max(q.max_dimension()));
+        let (near, _) = node_reach(self.tol, reach);
+        if s.depth >= NODE_DEPTH
+            && direct <= near
+            && let Some(p) = conceded
+        {
+            return Verdict::Proved(p);
+        }
+        Verdict::Split {
+            conceded,
+            stuck: false,
         }
     }
 

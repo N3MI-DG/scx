@@ -20,6 +20,7 @@
 use core::fmt;
 
 use scx_num::budget::{Exhausted, Stopped};
+use scx_num::cert::{MarkSampled, Site};
 use scx_num::error::ErrorKind;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
@@ -159,6 +160,49 @@ impl SsiError {
             | Self::Uncertified { at }
             | Self::Untraced { at } => Some(at),
             Self::Procedural { .. } | Self::Budget(_) | Self::Stopped => None,
+        }
+    }
+}
+
+/// A refusal of a call that forks a sample site
+/// ([`general::intersect_crossing_under`](crate::general::intersect_crossing_under)): the
+/// error, and the site whose sampled arm gave it, if one did (research 105 §3.2.2, R3), so no
+/// caller takes a sampled arm's refusal for a proved one unknowingly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Refusal {
+    /// What refused.
+    pub error: SsiError,
+    /// The site whose sampled arm refused; `None` for the Prove arm's refusal.
+    pub sampled: Option<Site>,
+}
+
+impl From<SsiError> for Refusal {
+    fn from(error: SsiError) -> Self {
+        Self {
+            error,
+            sampled: None,
+        }
+    }
+}
+
+impl MarkSampled for Refusal {
+    fn sampled(site: Site, inner: Self) -> Self {
+        Self {
+            error: inner.error,
+            sampled: Some(site),
+        }
+    }
+
+    fn unmark(self) -> Result<(Site, Self), Self> {
+        match self.sampled {
+            Some(site) => Ok((
+                site,
+                Self {
+                    error: self.error,
+                    sampled: None,
+                },
+            )),
+            None => Err(self),
         }
     }
 }

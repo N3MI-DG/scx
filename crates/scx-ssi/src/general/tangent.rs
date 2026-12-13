@@ -60,7 +60,7 @@ use scx_surface::Surface;
 
 use self::tracer::{Contact, Tracer, near_poly, poly_distance, tangents, uv_velocity};
 use super::loops::Survey;
-use super::march::{Through, hermite_branch, span_length};
+use super::march::{Rule, Through, hermite_branch, span_length};
 use super::rim_curves::{on_branch, runs_through};
 use super::rims::Cut;
 use super::traced::{Certificate, CurveBound, End, Ends, Node, NodeKind, OnSurface, Rim, Traced};
@@ -251,7 +251,21 @@ fn answer(
         .candidates_mut()
         .leave_found(&mut met, budget, stop)
         .map_err(cut)?;
-    let rest = surveyed(a, ae, b, be, &survey, swap, &[], None, None, budget, stop).map_err(cut)?;
+    let rest = surveyed(
+        a,
+        ae,
+        b,
+        be,
+        &survey,
+        swap,
+        &[],
+        None,
+        None,
+        Rule::CERTIFIED,
+        budget,
+        stop,
+    )
+    .map_err(cut)?;
     for r in &rest.branches {
         let (lo, hi) = r.curve.knot_vector().ends();
         let mid = Curve::Nurbs(Arc::clone(&r.curve)).point(0.5 * (lo + hi));

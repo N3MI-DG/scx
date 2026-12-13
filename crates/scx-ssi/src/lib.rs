@@ -31,7 +31,7 @@ mod error;
 pub mod general;
 pub mod views;
 
-pub use error::{SingularKind, SsiError};
+pub use error::{Refusal, SingularKind, SsiError};
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
