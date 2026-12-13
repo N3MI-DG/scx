@@ -366,6 +366,22 @@
 //! pcurve lies too far off its box's sides for a side band ([`crease::across_the_box`]),
 //! else at the first ask they leave. Where every cell is decided the pair holds no crossing
 //! and nothing is asked; otherwise it is asked as before, with its whole share of the budget.
+//!
+//! **Linked where nothing else proves** (rows `PF3808`, `PF3809`). A smooth joint's tubes are
+//! not linked through the images where the edge's own proof can serve ("Images measured against
+//! each other": a round's tubes linked at a smooth joint leave a dropped run the asks do not
+//! decide, where the pair asked whole did). Where a face is procedural and the joint is slow,
+//! the pair with no band is refused before anything is asked (the `cross` module doc, "Blend
+//! faces"), so nothing decides it but a band. There the images are linked: up front where the
+//! least bound through the edge reaches the allowance, so no count can prove a band through
+//! it (F21's two creases of round 128 against the mitre nets of rounds 130 and 132, parting
+//! 3.4e-3 rad short of a straight angle, both edges a marched seam recorded at 3.47e-6: the
+//! least bound 1.05e-5 at an allowance of 1e-5, the images 5.5e-6 apart); and after every
+//! other search where it does not (F21's rail of round 128 on the rib round, its pcurve there
+//! bounded at 9.83e-6 and the mitre net's exact: the least bound 9.83e-6, no room at any
+//! count; the images 6.7e-6 apart, and through them the band proves). The link is the one
+//! [`Images::of`] certifies; no tolerance moves, and where it does not prove the pair is
+//! refused as before.
 
 use core::cell::OnceCell;
 use std::borrow::Cow;
@@ -1368,7 +1384,12 @@ fn band_of(
     let tube_link =
         tubed && theta.abs() < core::f64::consts::PI - crate::SMOOTH && hair_under(least, allowed);
     let via = if least >= allowed {
-        if tubed && !floored && !tube_link {
+        // A smooth joint's tubes are linked so too where a face is procedural (row PF3808,
+        // module doc, "Linked where nothing else proves"): without a band the pair is refused
+        // before anything is asked, and no count proves one through the edge.
+        // perf: row PF3808: an image link and a band search where the pair was refused at
+        // once (F21's two round-against-mitre creases, decided).
+        if tubed && !floored && !tube_link && !refused_unbanded {
             return None;
         }
         Some(Images::of(&a, &b, (t0, t1), closed, allowed, budget)?)
@@ -1427,6 +1448,7 @@ fn band_of(
     let mut search =
         |sides: &[Side<'_>; 2],
          plane: Option<&PlaneOf>,
+         via: Option<&Images<'_>>,
          budget: &mut Budget|
          -> Option<[Strip; 2]> {
             let mut first = None;
@@ -1459,7 +1481,7 @@ fn band_of(
             while n <= MAX_PIECES || (first.is_some() && n <= MAX_FINER) {
                 let v = proved(
                     curve,
-                    via.as_ref(),
+                    via,
                     (t0, t1),
                     closed,
                     sides,
@@ -1589,7 +1611,7 @@ fn band_of(
             };
             let graded_band = proved(
                 curve,
-                via.as_ref(),
+                via,
                 (t0, t1),
                 closed,
                 sides,
@@ -1631,11 +1653,11 @@ fn band_of(
             .as_ref()
     };
     let mut sides = sides;
-    if let Some(found) = search(&sides, None, budget) {
+    if let Some(found) = search(&sides, None, via.as_ref(), budget) {
         return Some(found);
     }
     if let Some(pl) = plane()
-        && let Some(found) = search(&sides, Some(pl), budget)
+        && let Some(found) = search(&sides, Some(pl), via.as_ref(), budget)
     {
         return Some(found);
     }
@@ -1654,10 +1676,27 @@ fn band_of(
             narrowed = true;
         }
     }
-    if !narrowed || !refused_unbanded {
+    if !refused_unbanded {
         return None;
     }
-    search(&sides, None, budget).or_else(|| search(&sides, Some(plane()?), budget))
+    if narrowed
+        && let Some(found) = search(&sides, None, via.as_ref(), budget)
+            .or_else(|| search(&sides, Some(plane()?), via.as_ref(), budget))
+    {
+        return Some(found);
+    }
+    // Still none, on a pair refused unbanded: the images are linked where they were not, and
+    // the counts searched once more with the sides as the last search left them (module doc,
+    // "Linked where nothing else proves", row PF3809). Every band proved before is proved as
+    // it was; the pair was refused before anything was asked.
+    // perf: row PF3809: one image link and one more search over every count, only on a
+    // procedural pair whose band no other search proves (F21's rib round against the mitre
+    // net, decided).
+    if via.is_some() {
+        return None;
+    }
+    let linked = Images::of(&sides[0], &sides[1], (t0, t1), closed, allowed, budget)?;
+    search(&sides, None, Some(&linked), budget)
 }
 
 /// How much finer (`2^m`) a graded block ([`Cut`]) of `k` of `n` equal pieces is cut at its
