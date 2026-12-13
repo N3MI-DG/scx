@@ -100558,6 +100558,83 @@ solidcore bugs: none.
   joined along one is not a face. (2) Post-parity: delete of a pocket floor on a shaft that
   removes the end walls too and builds the round shaft (the truth; the pin refuses).
 
+## PF3602 as built (12-06)
+
+**What was wrong.** Fin_R (#720) and FinRootSlot_R (#749), each a loft through two sketches, failed Full
+CurveShape Radius (test 14) on both section edges, at 5.09e-5 and 5.13e-5. Each section is a periodic C2 airfoil
+spline through 58 points. Its blunt trailing edge turns just after the first point at a true radius of 0.0101 mm,
+a thousand times the zone. The loft joins the 58 pieces into one closed run and writes the row edge on the skin's
+parameter, `[0, 1]`. Test 14 reads the radius against a ten-thousandth of the control box over the parameter
+length (the pin's `bounded_scale`). On `[0, 1]` that is 116.9 / 1e4 = 0.0117 mm, so the edge failed only because
+234 mm of curve was written on one unit of parameter. Test 13 failed on the cap trims for the same reason. The
+shape is fine.
+
+**Pin.** The pin's loft (`sweep::loft` on the same two section curves) refuses the same way: tests 14 and 13 twice,
+offset 0.010072 against tolerance 0.011689, volume 10895.9068. The pin's own remedy for this class is its heal edit
+14.1b (`try_reparameterize_edge_cusp`): the edge and its pcurves are put on `[0, max(length, 1)]` where the
+interval is shorter than half that length. The pin's #22184 `split_sharp_ends` does not help here, because the
+turn straddles the run's start.
+
+**As built** (coordinator rulings 12-06: option 1, then narrowed after CI).
+- `loft/grid.rs` writes a row edge that is the skin's iso-line by the heal's rule, decided up front from the
+  geometry, where its wall is joined from several given segments (`Plan.sources[k][wall]` longer than 1) on
+  `loft()`'s solid path. The rule is in one shared place, `scx_curve::length_shift`, with the pin's five-step
+  polygon length. The edge's curve is its iso-line with its knots moved (`scx_curve::shifted_nurbs`). The wall's
+  pcurve line is reparametrized to match, and the cap pcurves follow the edge.
+- The geometry is identical. There is no check change, no tolerance and no new constant: the 5 steps and the 1/2
+  are the pin's.
+- `scx-repair` cusps edit 2 now calls the same helper. Its length is now the pin's five-step estimate where it was
+  the length bracket's midpoint. Both are a choice of scale, not a certificate.
+- **Why narrowed.** Every row edge over its length (the first tip) failed four tests in CI, clean -> refused or
+  undecided.
+  - scx-local `extend::the_whole_top_of_a_legs_arch_rises_from_the_top_or_a_leg` and
+    `extend::the_pieces_of_one_surface_grow_as_that_surface_from_either_face`: a `loft_sheet`'s moved row is no
+    longer an exact iso of the extended surface, and the pcurve writer refuses with NeedsFit.
+  - scx-paths `path_sweep::near_fold_oblique_skins_are_decided` and
+    `an_oblique_profile_near_the_fold_limit_on_a_planar_path_is_built`: Full is undecided, with SsiRefused
+    Unresolved.
+
+  Those readers take a row edge as the skin's iso by its parameter. Until they read it on an affine parameter,
+  sheets and sweeps keep `[u_j, u_j+1]`.
+
+**Results.**
+- Fin_R and FinRootSlot_R are Full clean. Volumes are 10895.906819954 and 11480.296132260, equal to main's to
+  rounding, and Fin_R equals the pin's 10895.906819954.
+- `cargo nextest -p scx-make -p scx-repair -p scx-curve`: all pass.
+- Records that change bytes: in scx-make's suite, 21 tests write 211 row edges on the moved parameter. They are all
+  lofts or sweeps through drawn runs (loft_runs 11, loft_connectors 2, loft_walls_fold 2, loft_back, loft_sources,
+  loft_matched_sections, loft_periodic_cap_mesh, sweep_joined, twisted_cut). Their shapes and volumes are
+  unchanged, and every one passes.
+- FinNotch_R (#739, Subtract) with the fresh Fin_R: Full clean, where the record's operand carried the two
+  findings.
+
+**PF3608** (#737/#756 joins).
+- With the fresh fin as `a` (3 faces, not squeezed) the union builds, both on main and on this branch: 6 faces,
+  volumes 25803.384 and 27055.781.
+- On this branch it has 4 findings, the next band `b`'s own inherited CurveShape on its old-parameter rows. On
+  main it has 6.
+- The recorded `a`, after SolidCraft's `squeezed_operands` (4 faces), still refuses with SsiPair Unresolved
+  (7.8e-6). So the join's refusal follows the squeezed operand, not this loft; that is a second cause, left to
+  PF3608.
+- The pin's measure is the release build. Main and branch are measured on the same host and profile, so the
+  scx-to-pin ratio here overstates scx.
+
+**Costs** (op only, instructions:u on one E-core, test profile: opt 2 with debug assertions, harness subtracted).
+
+| case | main | branch | pin (release) |
+|---|---|---|---|
+| Fin_R #720 | 513.67M (Full fails) | 513.76M (Full clean) | 352.1M (refused by its check) |
+| FinRootSlot_R #749 | 513.22M (Full fails) | 513.33M (Full clean) | 327.6M (refused by its check) |
+
+**Test.** scx-make `tests/loft_runs.rs`: `a_slender_section_with_tight_tips_is_lofted_clean`. It is a 200 x 2 closed
+curve of four joined cubics with tips at radius about 0.0102 mm. It fails Full on main and is clean, with the
+prism's volume, here. No test was removed.
+
+- retries: none.
+- slow-downs: none (+0.02%).
+- sampled: none. The length is a scale choice, and the pieces' check certifies.
+- pin-shape: none.
+- solidcore bugs: none. The pin's refusal is its check reading a parameter scale; its heal mends it.
 ## PF3147 as built (12-06): tangent arcs, one tighter than the disc (area-tangent-arcs-1, slice 1, tests only)
 
 - **The case.** SolidCraft's motion sweep (records-753 item 16): the unit disc along ten planar arcs that meet
