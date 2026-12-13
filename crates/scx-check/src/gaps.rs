@@ -29,7 +29,9 @@
 //! reads a use's certified record only where its own search leaves the lift at that
 //! record's bound, to within the search's width (row `PF3098`, [`at_own_record`]). Where
 //! that bound is within `re`, the record then also answers the edge-on-face question for
-//! that edge under Full, as under the other scopes.
+//! that edge under Full, as under the other scopes. An edge's own certified record decides its
+//! face question the same way, only where the surface search leaves it at that bound (row
+//! `PF3159`: an opened mouth's curve the zone off the plane).
 //!
 //! **A builder's proof** (`PF107`): under the same scopes, a use with no recorded bound is
 //! taken as decided by a [`UseProof`] its builder handed in ([`crate::check_proved`]) whose
@@ -480,7 +482,18 @@ fn certified(
 /// Where `bound` is within `re`, a use decided here also answers the edge-on-face question
 /// for its edge under [`Scope::Full`]: the face's search is skipped, as for any use whose
 /// upper end is within `re`.
-fn at_own_record(v: Verdict, recorded: Option<&Recorded>, allowed: f64) -> Verdict {
+///
+/// The same for an edge's curve against one of its faces (row `PF3159`): `answers` is
+/// [`on_faces`] there, and the record the edge's own [`Claim::CurveToIntersection`] or
+/// [`Claim::CurveOnSurfaces`] certificate (an opened mouth's curve, placed the zone off the
+/// plane and bounded in outward-rounded intervals at construction, whose own record is below
+/// the zone while the surface search straddles it by its rounding).
+fn at_own_record(
+    v: Verdict,
+    recorded: Option<&Recorded>,
+    allowed: f64,
+    answers: fn(Claim) -> bool,
+) -> Verdict {
     let Verdict::Open(b, Why::AtAllowance) = v else {
         return v;
     };
@@ -488,7 +501,7 @@ fn at_own_record(v: Verdict, recorded: Option<&Recorded>, allowed: f64) -> Verdi
         return v;
     };
     let bound = cert.bound.mm();
-    if !(on_edge(cert.claim) && bound <= allowed && b.width() <= NEAR * allowed) {
+    if !(answers(cert.claim) && bound <= allowed && b.width() <= NEAR * allowed) {
         return v;
     }
     Bracket::new(b.lower(), bound).map_or(v, Verdict::Clean)
@@ -610,6 +623,7 @@ fn edge_gaps(
                     use_gap(surface, u, curve, interval, rb, re, budget, stop)?,
                     u.bound(),
                     rb,
+                    on_edge,
                 ),
             }
         };
@@ -641,7 +655,8 @@ fn edge_gaps(
         };
         let r = scx_surface::curve_surface_gap(curve, interval, surface, decide(re), budget, stop);
         let allowed = Length::from_mm(re);
-        let v = match (verdict(r, re)?, open) {
+        let v = at_own_record(verdict(r, re)?, edge.accuracy(), re, on_faces);
+        let v = match (v, open) {
             (v @ Verdict::Open(..), OpenGaps::PinSample) => {
                 pin_sampled(id, curve, interval, surface, re, budget, stop, out)?.unwrap_or(v)
             }
@@ -1376,7 +1391,7 @@ mod tests {
         };
         // A tenth of NEAR wide: decided as [lower, bound].
         let (b, v) = straddle(0.05 * NEAR);
-        let Verdict::Clean(c) = at_own_record(v, Some(&record), allowed) else {
+        let Verdict::Clean(c) = at_own_record(v, Some(&record), allowed, on_edge) else {
             panic!("a narrow straddle stays open");
         };
         assert_eq!((c.lower(), c.upper()), (b.lower(), allowed));
@@ -1385,10 +1400,58 @@ mod tests {
             let (b, v) = straddle(half);
             assert!(
                 matches!(
-                    at_own_record(v, Some(&record), allowed),
+                    at_own_record(v, Some(&record), allowed, on_edge),
                     Verdict::Open(w, Why::AtAllowance) if w == b
                 ),
                 "{half}"
+            );
+        }
+    }
+
+    /// Row `PF3159`: an edge's face question left straddling its allowance is decided by the
+    /// edge's own certified record of that question ([`Claim::CurveToIntersection`] or
+    /// [`Claim::CurveOnSurfaces`], [`on_faces`]), as a use's is by its own; a use's claim
+    /// ([`Claim::PcurveOnSurface`]) does not answer it, nor a record past the allowance or
+    /// below the bracket's lower end.
+    #[test]
+    fn an_edge_record_decides_its_face_straddle() {
+        use scx_num::cert::{Cert, Method, Reads};
+        use scx_num::units::Accuracy;
+
+        let allowed = 1e-5;
+        let record = |claim: Claim, bound: f64| Recorded {
+            acc: Accuracy::new(Length::from_mm(bound)).unwrap(),
+            basis: Basis::Certified(Cert {
+                claim,
+                bound: Length::from_mm(bound),
+                method: Method::Interval,
+                reads: Reads::NONE,
+            }),
+        };
+        // An opened mouth's circle (thin_at_the_zone's ball): recorded 9.9999999996e-6, the
+        // surface search's bracket [9.99999999074e-6, 1.0000000011e-5].
+        let b = Bracket::new(9.999_999_990_74e-6, 1.000_000_001_1e-5).unwrap();
+        let v = Verdict::Open(b, Why::AtAllowance);
+        for claim in [Claim::CurveToIntersection, Claim::CurveOnSurfaces] {
+            let r = record(claim, 9.999_999_999_6e-6);
+            let Verdict::Clean(c) = at_own_record(v, Some(&r), allowed, on_faces) else {
+                panic!("{claim:?}: the straddle stays open");
+            };
+            assert_eq!((c.lower(), c.upper()), (b.lower(), 9.999_999_999_6e-6));
+            // The use's question is not the face's.
+            assert!(matches!(
+                at_own_record(v, Some(&r), allowed, on_edge),
+                Verdict::Open(..)
+            ));
+        }
+        for r in [
+            record(Claim::PcurveOnSurface, 9.999_999_999_6e-6),
+            record(Claim::CurveToIntersection, 1.000_000_000_1e-5),
+            record(Claim::CurveToIntersection, 9.999_999_99e-6),
+        ] {
+            assert!(
+                matches!(at_own_record(v, Some(&r), allowed, on_faces), Verdict::Open(w, _) if w == b),
+                "{r:?}"
             );
         }
     }

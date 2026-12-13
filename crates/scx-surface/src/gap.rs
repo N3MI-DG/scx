@@ -192,6 +192,18 @@ impl Aim {
         }
     }
 
+    /// [`Aim::Width`] at four times the floor of a point's own distance search at `scale`
+    /// (the largest coordinate the search reads), `1e-12 (1 + scale)`: the finest width whose
+    /// inner searches still aim at a quarter of it, so a narrower width is met, where it is,
+    /// only by the pieces between points held at their floor. A caller recording a gap as a bound asks this, so the bound
+    /// is the gap to the search's own resolution at that scale, past it by at most this width
+    /// (row PF3159: a mouth's corner records, a gap the zone to rounding, where a width as a
+    /// share of the zone would state the zone raised by that share).
+    #[must_use]
+    pub fn finest(scale: f64) -> Self {
+        Self::Width(4.0 * point_floor(scale))
+    }
+
     fn check(self) -> Result<Self, GapError> {
         match self {
             Self::Width(w) if w.is_finite() && w > 0.0 => Ok(self),
@@ -284,13 +296,19 @@ impl Aim {
 
     /// The width an inner search (a point's distance to a curve) aims for.
     fn inner(self, scale: f64) -> f64 {
-        let floor = 1e-12 * (1.0 + scale);
+        let floor = point_floor(scale);
         match self {
             Self::Width(w) => (w / 4.0).max(floor),
             Self::Against(a) => (a * 1e-3).max(floor),
             Self::Decide { allowance, width } => (allowance * 1e-3).min(width / 4.0).max(floor),
         }
     }
+}
+
+/// The width under which an inner search (a point's distance to a curve or surface) at
+/// `scale`, the largest coordinate it reads, is never asked to narrow: rounding at that scale.
+fn point_floor(scale: f64) -> f64 {
+    1e-12 * (1.0 + scale)
 }
 
 /// Why a gap search ended before its [`Aim`].

@@ -9,7 +9,9 @@
 //!   zone, named and recorded (Brett's sub-resolution ruling (a), (b), (d)). Before PF2786 a
 //!   rim short of the end was refused `ThinnerThanResolution` (PF506) and one on it or past
 //!   it touched the end in an edge of four fins (`BO31b`). Past the zone either way, the
-//!   exact manifold body.
+//!   exact manifold body. Every opened mouth is held to the Full check under Prove, clean
+//!   (PF3159: the corners where the mouth's lines meet a boundary edge are decided from the
+//!   records that edge and the lines carry, bounds proved at construction).
 //! - **A ball at a block's face** (PF2787): the same for a ball within the zone of a block's
 //!   face, short of it or through it: an open pocket, where a closed cavity was built.
 //! - **A counterbore over a pilot hole** (PF2684): a 2.5 thick plate with a radius 1.5 hole,
@@ -43,7 +45,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
-use scx_surface::{Plane, Surface};
+use scx_surface::{Aim, Plane, Surface};
 use scx_testkit::bodies::made::{self, Span, block, cylinder, sphere};
 
 const ZONE: f64 = 1e-5;
@@ -141,7 +143,7 @@ fn disc_short_of(r: f64, h: f64) -> f64 {
     PI * r * r - (r * r * (h / r).acos() - h * (r * r - h * h).sqrt())
 }
 
-/// `a op b`, held to the contract as a manifold.
+/// `a op b`, held to the contract as a manifold and Full-check clean under Prove (PF3159).
 fn done(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
@@ -149,7 +151,21 @@ fn done(a: &Brep, b: &Brep, op: BooleanOp) -> Done<NoItems> {
     let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
     scx_check::contract(&done.body, &mut cx, Contacts::Refused)
         .unwrap_or_else(|e| panic!("{op:?}: contract {e:?}"));
+    full_clean(&done.body, &mut cx, &format!("{op:?}"));
     done
+}
+
+/// `body` Full-check clean under `cx`'s proofs (Prove for [`Settings::new`]): nothing found
+/// and nothing left undecided (PF3159: an opened mouth's corners left `EdgeOffFace`
+/// `AtAllowance` undecided until their records were proved).
+fn full_clean(body: &Brep, cx: &mut Cx<'_>, tag: &str) {
+    let found = scx_check::check(body, cx, scx_check::Scope::Full).unwrap();
+    assert!(
+        found.is_clean(),
+        "{tag}: Full {:?} {:?}",
+        found.list,
+        found.undecided
+    );
 }
 
 /// `a op b` with its report, an empty result unchecked by the contract.
@@ -259,10 +275,9 @@ fn a_hole_at_a_walls_end_within_the_zone_opens_its_mouth() {
 }
 
 /// The opened mouths of [`a_hole_at_a_walls_end_within_the_zone_opens_its_mouth`] held to the
-/// Full check under `Proofs::Sample` (rows `PF3159`, `PF3509`): clean, the pin's sampled
-/// edge/face gap deciding what the certified search leaves at its allowance at the mouth
-/// corners (each such edge listed owing `EdgeFaceGap`). Under Prove those stay undecided
-/// (PF3159's own fix, certified corner records, is the Prove route).
+/// Full check under `Proofs::Sample` (row `PF3509`) and under Prove (row `PF3159`): clean in
+/// both. Nothing is left at its allowance for the pin's sampled edge/face gap to decide, so
+/// the sampled check lists no edge owing `EdgeFaceGap`.
 #[test]
 fn an_opened_mouth_passes_the_sampled_full_check() {
     use scx_num::cert::{Owed, Proofs};
@@ -284,20 +299,11 @@ fn an_opened_mouth_passes_the_sampled_full_check() {
                 found.list,
                 found.undecided
             );
-            // Prove leaves only those gaps undecided at their allowance, each one sampled.
-            let settings = Settings::new();
-            let mut scratch = Scratch::new();
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let proved = scx_check::check(&got.body, &mut cx, scx_check::Scope::Full).unwrap();
-            assert!(proved.list.is_empty(), "{tag}: {:?}", proved.list);
-            for u in &proved.undecided {
-                let scx_check::Undecided::PcurveOffEdge { edge, why, .. } = u else {
-                    panic!("{tag}: {u:?}");
-                };
-                assert_eq!(*why, scx_check::Why::AtAllowance, "{tag}");
-                let owed = (scx_brep::Entity::Edge(*edge), Owed::EdgeFaceGap);
-                assert!(found.unchecked.contains(&owed), "{tag}: {edge:?}");
-            }
+            assert!(
+                !found.unchecked.iter().any(|(_, o)| *o == Owed::EdgeFaceGap),
+                "{tag}: {:?}",
+                found.unchecked
+            );
         }
     }
 }
@@ -832,6 +838,7 @@ fn a_hole_tangent_to_a_trench_wall_above_its_floor_opens_its_mouth() {
     .unwrap_or_else(|e| panic!("{e:?}"));
     scx_check::contract(&got.body, &mut cx, Contacts::Radial)
         .unwrap_or_else(|e| panic!("contract {e:?}"));
+    full_clean(&got.body, &mut cx, "trench");
     let fours: Vec<_> = got.body.edges().filter(|e| e.fins().len() == 4).collect();
     assert_eq!(fours.len(), 1, "the slot corner's touch alone");
     for e in fours {
@@ -890,7 +897,37 @@ fn a_rod_lying_in_a_block_within_the_zone_of_its_top_opens_its_mouth() {
             let want = 10.0 * disc_short_of(2.0, 2.0 - d);
             let opened = opened_within(&got, lost, want, &tag);
             assert_eq!(opened, -ZONE < d && d < ZONE, "{tag}");
+            if opened {
+                corner_records_are_the_zone(&got.body, &tag);
+            }
         }
+    }
+}
+
+/// Each `CurveOnSurfaces` record of `body` (a mouth's corner record, PF3159) is the zone to
+/// the gap search's own resolution: past it by at most [`Aim::finest`]'s width at the
+/// body's largest coordinate (20, so 8.4e-11), never by a share of the zone. With the
+/// search asked as the check asks it (`Aim::near`), seams 37 degrees off the ruling
+/// recorded up to 9.8e-4 of the zone past it. There is at least one, at the rim's corners.
+fn corner_records_are_the_zone(body: &Brep, tag: &str) {
+    use scx_num::cert::{Basis, Claim};
+    let Aim::Width(w) = Aim::finest(20.0) else {
+        panic!("finest is a width");
+    };
+    let records: Vec<f64> = body
+        .edges()
+        .filter_map(|e| match e.accuracy()?.basis {
+            Basis::Certified(c) if c.claim == Claim::CurveOnSurfaces => Some(c.bound.mm()),
+            _ => None,
+        })
+        .collect();
+    assert!(!records.is_empty(), "{tag}: no corner record");
+    for r in records {
+        assert!(
+            r <= ZONE + w,
+            "{tag}: record {r} past the zone by {}",
+            r - ZONE
+        );
     }
 }
 
