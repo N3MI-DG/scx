@@ -107503,6 +107503,19 @@ Pin (ba1011fe0d, probe, the same scene moved by `Body::transform`): unturned eve
 
 retries: none (no code). slow-downs: none (no code; test adds about 0.3 s to scx-boolean's test program). sampled: none. pin-shape: none.
 
+## PF3392 as built (12-06)
+
+Cap band on a narrowed block (x1 = 1.5, pin foot at (1.5, 0.07), d -3e-6, t 1e-4, intersect): main on 12-12 kept a
+2-face lump of 2.99e-9 with warnings. Already fixed on main by PF3270 (`lump::remove_thin`, 3f5aa27f78): the two
+planar faces are proved within a slab 4.0e-6 thick and removed whole (FeatureRemoved Opened + record), as the full
+block's answer. With `remove_thin` switched off the case keeps the lump again, so that check is what removes it. No
+kernel change; the slice adds the regression test
+`thin_intersect::a_pin_cap_under_the_resolution_cut_through_its_middle_intersects_to_nothing` (fails with the check
+off, both orders). Sweep x1 1.3..2.0, d -6e-6..0, t 5e-5, 1e-4, 1.2e-4, spin 0.7 and 1.3: 386 intersections, all
+empty, 0 refusals. Pin: empty block first, status 1001 pin first (x1 1.5, 1.52, 2.0; d -5e-6..0).
+Op cost (instructions:u, one call, op minus load): scx 9.77e6 block first, 8.80e6 pin first (test profile, debug
+assertions on); pin 10.82e6, 13.61e6 (release). retries: none. slow-downs: none (test-only). sampled: none.
+pin-shape: none. solidcore bugs: none new (pin first refuses status 1001, as for the full-block hanging pin).
 ## PF3824 as built (12-06, sample-knee-2, from sample-knee-1's WIP): honest sampled-span bounds, judged by the pin's reading
 
 The row: under Sample, 24512-round-end-misses-tangency-by-1e-4-rad#5's decided rib (MarchCert,
