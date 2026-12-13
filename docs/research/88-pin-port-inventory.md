@@ -109090,3 +109090,128 @@ Costs (instructions:u, op alone = case less load-only, best of 3, one pinned cor
 
 Tests: `passes_with_ball::a_ball_beyond_a_sloped_run_on_never_builds_unclean` (g 121.5, 122.5, 125, 130: refuse or Full clean; built unclean at 122.5 on the fix-1 tip). No pin tests. Removed tests: none.
 Retries: none (the decline is decided from the deleted body before the move, not after a failure). Slow-downs: declined landings now pay for the deletion: +76-81% of main's op on the refused tread-and-ball cases (above, `// perf:` at the site); otherwise one box per neighbour of the deleted faces. Sampled: none. Pin-shape: none. Solidcore bugs: `offset-ball-and-landing-tread-drops-bar` (the run-on case too).
+## PF3801 hole-clear-1 as built (12-13): a hole clears its start face's footprint, even past a slot
+
+Site: `scx-prismatic` `hole.rs` (`run_on`; `enclosing` split into `sits_on` and
+`start_rises`). The pin has no hole feature: no pin figures, no ledger keys. Ruled by Brett
+12-13 (rulings "12-13 BRETT RULINGS" item 3).
+
+**The rule.** Where the datum's origin is on the body and the axis goes into the material there
+(PF3182), the faces the datum sits on are the body's faces at the origin whose normal out of
+the material leans against the axis or lies across it (`sits_on`, the same face rule as the
+narrower-hole path of PF3234/PF3800). A lump of the body met with the run-on's column that
+reaches the datum plane (its heights start within two zones of it) and holds a piece of such a
+face (`rises_from`: same surface, material on the same side) is the start face's material
+inside the hole's footprint: the entry too, drilled whole, even where air (a slot, a groove)
+parts it from the material at the origin. The narrower-hole path (origin in a pilot's air) now
+reads the same two helpers, so both orders apply one rule. Exact: point class, normal sign,
+surface identity, the heights already read; no sampling.
+
+**Where PF3220 still applies.** Material across air is kept unless it is a piece of a face the
+datum sits on and reaches the datum plane: a plate across a gap behind the datum, a body
+floating over the entry face, a wall, boss or tube standing on the start face (their faces are
+not the start face's surface; the column's cap has its material on the other side), a bore's
+far wall (same surface, but wholly short of the plane), and anything past air where the datum
+is inside the material (it sits on no face). Entry lumps found this way read no re-entry
+(PF3181): only lumps holding the origin do.
+
+**Results** (removed volume, from the body; main 8472ce51ed -> branch; pilot first unchanged):
+
+| case | hole alone | hole first | pilot first |
+|---|---|---|---|
+| slope, 0.6 slot x 17.7-18.3 (PF3801) | 199.812 -> 202.194 | 284.635 -> 287.017 | 287.017 |
+| crease, same slot (PF3800's case) | 208.812 -> 211.194 | 293.635 -> 296.017 | 296.017 |
+| slope, same slot, counterbore Ø6/Ø10x3 | - | 397.333 -> 426.501 | 426.501 |
+| reviewer's slot-full (x 18-19), slot-part | - | 262.253 -> 265.980 | 265.980 |
+| rib, crease, plain slope, bore seams, cylinder start, horizontal slot under the slope | - | unchanged | unchanged |
+
+Every case now gives one answer in either order. Closed forms (slope, crease): the slot takes
+`16 (F(-1.7) - F(-2.3)) - (G(-1.7) - G(-2.3))` = 24.001045 of the disc's material above z = 12
+(`F`, `G` the integrals of `sqrt(9 - u^2)`, `u sqrt(9 - u^2)`); hole alone `72 pi` less it
+(plus 9 on the crease), the pilot adds `27 pi`.
+
+**Census.** `scx_prismatic::hole` is reached only by scx-prismatic's tests (no other crate
+depends on scx-prismatic; difftest pin_tests and rig counts cannot move). scx-prismatic: 116
+passed, none changed value. The probe table above (hole-review-1's probes plus the slot cases)
+lists every move.
+
+**Tests** (`tests/sc_b25_hole.rs`): new `a_hole_drills_its_start_faces_strip_past_a_slot_in_either_order`
+(slope and crease, hole alone, pilot first and hole first, each at its closed form, Full clean;
+points: the strip past the slot drilled, the rise drilled, the slope beside the hole and the
+strip under the floor standing; fails on main hole first). No test removed.
+
+**Cost** (instructions:u, whole test process, best of 3, one pinned core, test profile, same
+host; main 8472ce51ed vs branch; no pin figure, the pin has no hole):
+
+| test | main | branch |
+|---|---|---|
+| slot probes (6 cases, both orders) | 1363.29M | 1285.74M |
+| slope on a drilled hole | 123.24M | 123.03M |
+| counterbore on a slope | 169.04M | 168.89M |
+| crease, both orders | 303.63M | 303.43M |
+| groove across the axis | 3579.87M | 3579.25M |
+| tube on the datum (3 holes) | 879.31M | 878.77M |
+| depth from the entry face | 43.14M | 43.14M |
+| pilot on a bore wall (both seams, both orders) | 44894.99M | 44912.92M (+0.04%) |
+
+The new reads run only where the origin is on the body and the column meets a lump besides
+the one at the origin (`// perf:` at `run_on`): one point class on the body, a normal per face
+at the origin, a surface compare per face of each lump reaching the plane. The enclosing path
+now reads its plane test from the heights already read (one range read per face fewer).
+
+Check lines: sampled: none. retries: none. slow-downs: none measured (+0.04% on the bore
+test, noise). pin-shape: none (no pin hole). solidcore bugs: none.
+Open: a sliver of the start face's surface parted from the datum plane by air below it (a
+horizontal slot just under the slope, ending inside the column, joins the rise and is drilled;
+one wholly inside the column would be kept, as a bore's far wall is). No case found.
+
+### PF3801 fix round (hole-clear-fix-1, 12-13): start faces by their side of the axis
+
+Ruled 12-13 ("12-13 PF3801 review"). Two changes to the reviewed branch, in `hole.rs`:
+
+- **Start faces lean against the axis (P4).** `sits_on` now marks each face the datum sits
+  on as a start face (its normal out of the material leans against the axis past `zone /
+  radius`) or a face lying across the axis (a wall standing at the datum). Only start faces
+  seed `start_rises` where the origin is on the body. In the narrower-hole path (origin in a
+  pilot's air) a face across the axis still counts, but only for pieces inside that very
+  face (`point_within_face_outline` on the body face), not merely on its plane: the wall's
+  own pieces about the pilot's rim are the hole's, a coplanar fin past a gap is not.
+- **The exact side rule replaces the two-zone height filter (P1, P5).** A piece of a start
+  face's surface with material on the same side is that face's rise when its normal leans
+  against the axis (`n.d < -zone / radius`); a piece leaning with it (a bore's far wall) is
+  kept. The `span.lo > 2 zone` filter is gone, so a lip over a T-slot's head, wholly above the
+  datum plane, is drilled.
+
+**Results** (removed volume; reviewed tip 6c73ac8d57 -> this; each now one answer in both
+orders, Full clean, equal to its closed form in the tests):
+
+| case | alone | hole first | pilot first |
+|---|---|---|---|
+| P4 fin A only | 165.089 | 271.118 | 271.118 |
+| P4 fin B on fin A's plane (gap 0.4; fin B was drilled, 274.835 both orders) | fin B kept: 165.089 | 271.118 | 271.118 |
+| P4 fin B 0.3 over | 165.089 | 271.118 | 271.118 |
+| P4 fin B only | 141.372 | 247.400 | 247.400 |
+| P1 T-slot head above datum (the lip was kept) | 224.462 | 309.285 | 309.285 |
+| P1b head below datum | 223.350 | 308.173 | 308.173 |
+| P5 counterbore on the T-slot (the lip was kept) | 370.808 | 455.631 | 455.631 |
+| P2 slot through (two lumps) | 202.194 | 287.017 | 287.017 |
+| P6 strip lowered 0.05 (not the start face, kept) | 199.812 | 284.635 | 284.635 |
+| P6b strip lowered 1e-7 (within resolution) | 202.194 | 287.017 | 287.017 |
+| P3a bore, no groove | 121.742 | 171.089 | 171.089 |
+| P3b bore with a groove (strip below it drilled, far wall kept) | 118.946 | 168.294 | 168.294 |
+
+PF3800 crease, the groove across the axis, the bore-seam tests and every other scx-prismatic
+test are unchanged (120 passed).
+
+**Tests** (`tests/sc_b25_hole.rs`, the reviewer's probes adopted at closed forms):
+`a_wall_across_the_axis_at_the_datum_keeps_a_fin_past_a_gap_in_either_order` (P4 a-d),
+`a_hole_drills_the_slopes_lip_over_a_t_slots_head_in_either_order` (P1, P1b, P5),
+`a_lump_past_a_slot_is_drilled_only_where_it_is_the_start_faces_own` (P2, P6, P6b),
+`a_bore_walls_strip_past_a_groove_is_drilled_and_its_far_wall_kept_in_either_order` (P3a, P3b),
+with a shared `in_both_orders` helper (alone, hole first, pilot first, each Full clean). No test
+removed.
+
+Check lines: sampled: none. retries: none. slow-downs: see the cost table in the hand-back
+(one outline read per across-face candidate on the narrower-hole path; the height filter's
+skip is gone, so lumps above the plane now get their surface compare). pin-shape: none (no
+pin hole). solidcore bugs: none.
