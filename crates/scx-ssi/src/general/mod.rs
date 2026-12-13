@@ -1055,7 +1055,7 @@ fn settled(
                     }
                 }
             };
-            survey.plans_with(&mut node, budget, stop)
+            survey.plans_with(&mut node, loops::Seeding::of(rule), budget, stop)
         };
         if let Some(e) = ended {
             return Err(e);
@@ -1112,6 +1112,7 @@ fn settled(
         return Ok((
             Traced {
                 touches,
+                owed: sampled_seeds(None, rule, search, found),
                 ..Traced::default()
             },
             searched,
@@ -1236,11 +1237,28 @@ fn settled(
             nodes: m.nodes,
             touches,
             coincident: Vec::new(),
-            owed: m.owed,
+            owed: sampled_seeds(m.owed, rule, search, found),
             strips: Vec::new(),
         },
         searched,
     ))
+}
+
+/// What an answer [`settled`] marches owes: the march's own debt, and `Owed::InteriorStart`
+/// where its pairs were seeded by the sampled arm ([`loops::Seeding::Sampled`], row PF3757),
+/// the lesser kind where both are owed (one record per answer, for determinism).
+fn sampled_seeds(
+    marched: Option<Owed>,
+    rule: Rule,
+    search: bool,
+    found: &Candidates<'_>,
+) -> Option<Owed> {
+    let seeded =
+        (!search && rule.samples() && !found.pairs().is_empty()).then_some(Owed::InteriorStart);
+    match (marched, seeded) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Whether closed branch `b`'s pcurve on the first surface (a polyline: the march's are of

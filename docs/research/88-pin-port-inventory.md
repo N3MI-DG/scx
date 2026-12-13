@@ -104946,6 +104946,47 @@ retries: none. slow-downs: none (a Behind candidate adds two edge readings, two 
 inversions and two side readings, once per joint at plan time). sampled: none. pin-shape:
 none. solidcore bugs: none (the pin's Join here is within its own looser tolerance).
 
+## PF3757 (f24-survey-sample-1) as built (12-13): the survey's Sample arm seeds pairs as the pin does
+
+F24 (the hell.sc Sweep1 boolean, PF3327 drop: body a minus the 888-span scx tube) under `Proofs::Sample` spent
+28.7% of its 25.6G in the SSI loop survey, mostly the certified Krawczyk roots of every piece edge's system
+(`Survey::edges` -> `solve::roots_deciding<Iso>`, 18.2%), where the pin finds its start points by
+`find_boundary_start_points_under` on the faces' sides and `find_interior_curves`' local solve from each leaf
+pair's middles (row PF3757).
+
+What is built (scx-ssi `general::loops`, `general::mod`):
+- `loops::Seeding { Proved, Sampled }`, picked from the march's `Rule` (`Seeding::of`): `Sampled` only under
+  the decision site `MarchCert`'s sampled arm, whose `Rule` is made with the fork's licence alone. Prove and
+  Defer take `Proved`, bit for bit as before.
+- Under `Sampled`, `Survey::plan` solves only the edges on the extents' rims (proved, as under Prove: a curve
+  that crosses a rim keeps its proved seed) and seeds each pair with the pin's local solve from its pieces'
+  middles (`interior::start`, `Site::Interior`), instead of the inner edges (knot lines and halvings). The
+  critical solve, its nodes, touches, valleys and rays, the splits and the apartness proofs are unchanged.
+  A loop that crosses only inner edges is found where some pair's local solve lands on it: not proved, so the
+  answer owes `Owed::InteriorStart` (`Traced::owed`, `settled::sampled_seeds`; the lesser kind where the march
+  owes one too). On a face pair the MarchCert decision already marks the result `Decided`, which dominates.
+- `within_tol` (the seeds' and critical points' dedup) answers false on one axis' difference past the
+  tolerance before the interval norm: the same answer, without the square root. The dedup is pairwise over the
+  survey's seeds, and the interior seeds made it 12.9% of F24 under Sample; it also speeds Prove and Defer.
+
+Measured (one P-core pinned, release + line tables / pin release; instructions:u cpu_core, op =
+run minus load-only run; pin one boolean call per process, operands written to STEP by scx's writer and read
+with SmlibImportTrims):
+
+| Mode | scx before | scx after | change | pin |
+|---|---|---|---|---|
+| Sample (pin certify off) | 25.59G | 19.95G | -5.64G (-22%) | 10.64G |
+| Prove (pin certify on) | 56.13G | 54.85G | -1.28G | 23.72G |
+| Defer | 54.59G | 53.32G | -1.27G | - |
+
+Same answer in every mode: 46 faces (pin [46, 109, 63]).
+
+Tests: scx-ssi `tests/survey.rs` `sampled_seeding_finds_every_curve_and_owes_the_interior_start` (the general
+cases as NURBS under Prove, Defer and Sample: Sample has the proved branches, each on the truth, is marked and
+owes InteriorStart; Prove and Defer owe nothing). No pin tests: the pin's `find_interior_curves` has none of
+its own that apply. Retries: none. Slow-downs: none (faster in every mode). Sampled: loops.rs `Survey::plan`
+(`Seeding::Sampled`), Owed::InteriorStart (118), arms prove+sample (the Prove arm is the proved inner edges,
+kept at the same fork). Pin-shape: none. Solidcore bugs: none.
 ## PF3202, PF3203, PF3204 (step-import-2) as built (12-13): three SolidCraft B18 STEP imports
 
 - **PF3202.** A bore tangent to a slot floor, its tangent line written as a slit out and back inside the
