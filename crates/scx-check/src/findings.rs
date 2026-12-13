@@ -1491,6 +1491,12 @@ pub fn check_proved(
 /// surfaces, are taken as decided without being asked ([`pairs_taken`], research 101). Under
 /// every other scope it is [`check`]. Reads only.
 ///
+/// In a cx that does not prove, a pair taken as [`CrossWhy::Inherited`] is not taken: it
+/// stands on the operand's own check having passed it, and under Defer and Sample that check
+/// ([`check_feature`]) owed its untouched pairs rather than asking them. Such a pair is owed
+/// ([`Owed::CrossPairs`]) like the pairs of two untouched faces; [`CrossWhy::Met`] and tube
+/// pairs stay taken (row PF3765). [`pairs_taken`] reads the proofs alone and still names it.
+///
 /// The gaps (an edge against its ends, its uses and its faces) are scoped the same way under
 /// [`Scope::Feature`] (row `PF2822`): asked of the edges [`Brep::edges_since`] lists, those
 /// whose curve, accuracy, ends, fins, end points or accuracies, or faces' surfaces or own
@@ -1561,7 +1567,11 @@ pub fn check_edit(
 /// [`Proofs::Sample`](scx_num::cert::Proofs::Sample) [`check_since`] at [`Scope::Feature`],
 /// which asks every pair with a face the feature made or changed and lists the faces of each
 /// pair of two untouched faces as owed ([`Owed::CrossPairs`] in [`Findings::unchecked`]), so
-/// [`Findings::is_proved`] is false while any is owed. [`FeatureScope::of`] names which was
+/// [`Findings::is_proved`] is false while any is owed. A pair a proof in `cross` names as
+/// [`CrossWhy::Inherited`] is owed too: it stands on the operand's own check, which under
+/// Defer and Sample owed its pairs (review F1). Every deferral the body carries
+/// ([`scx_brep::op::deferred`]) is listed, on untouched edges too, so the owed list is the
+/// one [`Scope::Full`] would give (review F2). [`FeatureScope::of`] names which was
 /// asked. Reads only. The operation does not check its own result: the caller asks this,
 /// once per feature (SolidCraft's per-feature check).
 ///
@@ -1594,7 +1604,20 @@ pub fn check_feature(
     );
     match scope {
         FeatureScope::Full => check(body, cx, Scope::Full),
-        FeatureScope::FullExceptOwedPairs => check_since(body, base, cross, cx, Scope::Feature),
+        FeatureScope::FullExceptOwedPairs => {
+            let mut found = check_since(body, base, cross, cx, Scope::Feature)?;
+            // The body's whole owed list, as `Scope::Full` lists it (PF3765 review F2):
+            // `check_since` lists deferrals only on the edges the feature changed (PF2822),
+            // so the ones carried on untouched edges and their ends are relisted here.
+            let listed: BTreeSet<Entity> = found.unchecked.iter().map(|&(e, _)| e).collect();
+            found.unchecked.extend(
+                scx_brep::op::deferred(body)
+                    .into_iter()
+                    .filter(|(e, _)| !listed.contains(e)),
+            );
+            found.unchecked.sort();
+            Ok(found)
+        }
     }
 }
 
@@ -1792,7 +1815,8 @@ fn checked(
         if scope.own_result() {
             // Under `Scope::Feature` in a cx that does not prove, the pairs left unasked are
             // owed, never taken as checked (row PF3765, ruled 12-13): `check_since` leaves the
-            // pairs of two faces the edit left as they were, `check` and `check_edit` every pair.
+            // pairs of two faces the edit left as they were and those an `Inherited` proof
+            // names, `check` and `check_edit` every pair.
             let owes = scope == Scope::Feature && !cx.proves();
             let (pairs, unasked) = match edit {
                 _ if scope.face_pairs() => (Some(cross::pairs(body)), Vec::new()),
@@ -1800,8 +1824,21 @@ fn checked(
                     base,
                     pairs: Some(cross),
                 }) => {
-                    let (since, rest) = split_since(body, base);
-                    (Some(sort_taken(body, cross, since).0), rest)
+                    let (since, mut rest) = split_since(body, base);
+                    let (asked, taken) = sort_taken(body, cross, since);
+                    // An `Inherited` pair stands on the operand's own check having passed it,
+                    // which under Defer/Sample (`check_feature`) owed its pairs rather than
+                    // proving them: owed here too, never taken (PF3765 review F1). `Met`
+                    // (the op asked it) and `Tube` (re-proved here) stay taken.
+                    if owes {
+                        rest.extend(
+                            taken
+                                .into_iter()
+                                .filter(|&(_, w)| w == Taken::Proof(CrossWhy::Inherited))
+                                .map(|(p, _)| p),
+                        );
+                    }
+                    (Some(asked), rest)
                 }
                 // perf: the boxes of every face are met once more, only where the pairs are owed
                 _ if owes => (None, cross::pairs(body)),

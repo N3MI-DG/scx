@@ -238,3 +238,32 @@ fn a_deferred_edge_record_never_settles_a_face() {
         assert_eq!(defer.spent.work, prove.spent.work);
     }
 }
+
+/// SolidCraft's per-feature check (`check_feature`, row PF3765, review F2) of a body the
+/// feature left as it was: no edge changed, so `check_since` asks no gap, but the deferral the
+/// body carries on its untouched edge is still listed, as `Scope::Full` lists it. The owed list
+/// of a per-feature verdict is the body's whole owed list.
+#[test]
+fn a_feature_check_relists_the_deferrals_on_untouched_edges() {
+    let z = zone(&nurbs_cavity());
+    let (b, e) = with_deferred_use(z / 4.0, 0.0);
+    let want = vec![(Entity::Edge(e), Owed::PcurveEdgeGap)];
+    for proofs in [Proofs::Defer, Proofs::Sample] {
+        let full = checked(&b, proofs, Scope::Full);
+        assert_eq!(gaps_owed(&full), want, "{proofs:?}");
+        let doc = Document::with_resolution(b.resolution());
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::default(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let feature = scx_check::check_feature(&b, &b, &[], &mut cx).unwrap();
+        assert_eq!(gaps_owed(&feature), want, "{proofs:?}");
+        assert!(!feature.is_proved());
+    }
+    // Prove: `Scope::Full`, every record proved, nothing listed.
+    let doc = Document::with_resolution(b.resolution());
+    let settings = Settings::new();
+    let (mut scratch, stop) = (Scratch::default(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let prove = scx_check::check_feature(&b, &b, &[], &mut cx).unwrap();
+    assert!(prove.is_proved() && prove.unchecked.is_empty(), "{prove:?}");
+}

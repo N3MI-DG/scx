@@ -109386,8 +109386,10 @@ the check's cost on these cases; the rest (gaps, loops, trims) is asked whole ei
 per-feature check stays well above the pin's certify-off op. Main's Full is this Full (the Full
 and Prove paths are unchanged). Verdicts: 442 of 443 alike in both modes; one case
 (4280-circular-pattern-of-sweep-cut-groove-on-hub) is Warned { undecided: 6 } under Full and
-Clean (Defer) / Warned { undecided: 1 } (Sample) under Feature, its undecided pairs untouched by
-the op and now owed. No Full refusal is missed. Owed faces: 264 of 443 cases (Defer), 248 (Sample).
+Clean (Defer) / Warned { undecided: 1 } (Sample) under Feature. Corrected (12-13 review): 4 of
+Full's 6 undecided pairs are untouched by the op and owed; the other two, (1,2) and (1,33), were
+asked by the Feature check and decided clean there.
+No Full refusal is missed. Owed faces: 264 of 443 cases (Defer), 248 (Sample).
 
 Retries: none. Slow-downs: none (under Defer/Sample a check with no edit pairs meets every face's
 box once more to list the owed faces). Sampled: CrossPairs (Owed::CrossPairs, proof owed: the

@@ -5,8 +5,10 @@ SolidCraft calls after each feature) asks whether two faces cross or two shells 
 for the pairs with a face the feature made or changed (`scx_check::pairs_since`), or for
 none (`check`, `check_edit`). Every other pair whose boxes meet is left unasked: it is not
 taken as checked, and each face of such a pair is listed in `Findings::unchecked` with this
-kind, so `Findings::is_proved` is false. A pair the operation's own cross proof names, or the
-tube lemma decides, is decided and not listed. The pin asks no face-pair question at any
+kind, so `Findings::is_proved` is false. A pair the operation's own cross proof names as
+`Met` (the op asked it), or the tube lemma decides, is decided and not listed. A pair it names
+as `Inherited` stands on the operand's own check having passed it, which under Defer and
+Sample owed its pairs rather than asking them, so it is owed and listed too. The pin asks no face-pair question at any
 check level (its `CheckLevel::All` has none), so there is no pin method and no parity debt:
 under `Proofs::Prove`, `check_feature` asks every pair (`Scope::Full`).
 Owed: the face-pair part of `Scope::Full` (`scx_check::faces_cross`) on the pairs of the
