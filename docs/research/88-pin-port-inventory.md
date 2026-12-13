@@ -105988,6 +105988,26 @@ Built cases are 0.002x the pin. The ordinary draft never reaches the roof route:
 
 Check lines: sampled: none. retries: none added; the draft's existing replacement -> roof route on `GapDoesNotClose` (CO30, `scx-local` `draft.rs`) is unchanged and now also takes these two cases (it was there before this row; not tagged, listed here for the vet). slow-downs: none measured (the ordinary draft is unchanged; the two cases were refused, now built at the roof's cost; `within_zone` runs only for an event inside the zone above the top). pin-shape: none (the pin has no roof route; it builds the ridge by its offset engine's vanishing face and refuses the apex). solidcore bugs: none (the pin's apex refusal is a limit, not a wrong answer).
 
+## PF3217, PF3218, PF3219 as built (12-13): SolidCraft B22/B23 surfacing ports
+
+**PF3217.** A sheet of NURBS faces that are not the pieces of one surface now grows face by face (`Grow::face_by_face`). It no longer refuses `ExtendUnsupported::NotPieces`, which is gone. This ports SolidCraft's kernel `surface_extend::continued` over `grown` (#3830):
+- `grown` collects the faces to grow and the edge each grows past. These are the picked edges plus, across each side a grown edge lengthens, the continuing edge of the face across when the two meet tangent. Tangency is proved all along the side with `tangent_all_along` at `TANGENT_ANGLE`. A refuted, undecided or out-of-budget answer counts as a crease, as SolidCraft's `smooth_joins` treats an undecided edge.
+- Across a crease, the face across must grow its continuing edge too, else `ExtendRefusal::PickAcross(edge)` (SolidCraft's "pick that face's edge too").
+- Each face grows alone through `grown_pieces`, as a one-face sheet with no cuts.
+- The plans are joined. A corner two faces move must land within tolerance, and a seam's run-on must lie on the other face's grown surface (`pcurve_of`, as the writer will ask). Otherwise the result is `ExtendRefusal::Parts(edge)`, which stands for SolidCraft's sew refusal.
+- Every edge at a moved corner must be run on, else `ExtendUnsupported::Vertex`.
+- A face asked to grow past two edges is `NotSide`, as a one-face sheet with two picks is.
+
+The pin has no such route: its ops `pieces_extended` falls through to `side_extended`, which refuses non-plane faces. So the pin refuses where this branch builds. Tests:
+- `sc_b23_extend::a_sheet_of_tangent_faces_grows_face_by_face` is un-ignored. Its truths are exact: area 25/20, the same counts, 25 tall, and it is Full clean.
+- New: `a_crease_between_spline_faces_grows_only_when_both_edges_are_picked`. One pick gives PickAcross, naming the other top edge; both picks build.
+- `extend.rs` `nurbs_faces_that_are_not_one_surfaces_pieces_are_refused` was rewritten on purpose as `..._grow_face_by_face`. It asserted the NotPieces refusal; the bump face now grows alone, with the counts kept, more area, x in [-5, 0) and Full clean.
+
+**PF3218.** This was a test flaw, not a fill fault. Through a point, the hexagonal rim fills as `Fill::Iso` with six faces about the centre. The test measured the point's foot on the last face, which is 3.03e-5 off, past its side. The nearest face is 2.5e-7 off. The test now takes the nearest face and holds it to 1e-5, the floor of the fill's face tolerance, and checks the reported point deviation against the same bound. No tolerance was loosened.
+
+**PF3219.** The saddle rim (one closed edge) already fills on main, through PF3248's height-field route, as `Fill::Matched` with one face. The test is un-ignored and asserts that.
+
+Check lines: sampled: none. retries: none. slow-downs: none on built cases (face by face runs only where main refused NotPieces). pin-shape: none (SolidCraft's walk ported as one free function over scx records). solidcore bugs: none.
 ## delete-heal-1 slice 1 as built (12-13): PF3201 a face picked twice is one pick; PF3200 a split shaft's flat
 
 - **PF3201.** `delete_faces` (through `delete_facing`), `remove_round_junction` and `remove_crossing_pair` take a
@@ -106230,3 +106250,100 @@ cubic and quintic spans to `MAX_DEPTH` (8191 enclosures for one quintic span) fo
 
 retries: none. slow-downs: 4542 and 021 as above (`// perf:` at `spans`). sampled: none (no
 sampled site added or changed). pin-shape: none. solidcore bugs: none.
+
+## step-import-3 slice 1 as built (12-13): PF3207, PF3208, PF3209, PF3210, PF3779 (SolidCraft B20 STEP import)
+
+- **PF3209** (`products.rs`): a product whose shapes are only reached through `MAPPED_ITEM`s
+  of another root is a template, not a root (SolidCraft `kernel-solidcore` step_in
+  `mapped_template_products` + `mapped_shapes`, its closure budget `MAX_CLOSURE_WORK = 1 << 16`
+  ported as `TEMPLATE_WORK`). `Walk::templates` runs only with two or more roots and no
+  `NEXT_ASSEMBLY_USAGE_OCCURRENCE`; a singular placement (`Affine::inverse` none, the pin's
+  "regular") places no shape. Past the budget nothing is a template (the pin's answer too).
+- **PF3207** (`assemble/pieces.rs`): a sheet's plan shell whose faces fall into pieces with no
+  shared vertex is one shell per piece (solids keep the touching test). The perf comment
+  now names sheets: every solid and sheet shell built pays the union-find pass.
+  `a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps` changed its as-written half on
+  purpose: the six faces sharing no edge were refused (`Unfinished`); they are now six
+  one-face sheets. What it proved (close gaps sews them into one sheet) is unchanged.
+- **PF3779** (`assemble/seam/slit.rs::seam_slits`, called from `seam_face`): on a closed
+  surface, a slit loop whose two turn vertices are vertices of two other loops (the seam
+  written as its own out-and-back loop between a cylinder's rims) is spliced into them as
+  one seamed loop. A slit touching no other loop stays as PF3202 has it. The pin's narrower
+  rule drops such a slit and on a sphere with a cap hole builds the cap side: docs/12
+  `sphere-seam-loop-read-as-slit` (pin 52 pi/3 = 54.4543, truth 448 pi/3 = 469.1445).
+- **PF3208** (`assemble.rs::Assembler::on_rims`, from `add_face`): the pin's
+  `Assembly::add_face` rule, a sphere face of two bounds whose edges are all circles about the
+  first rim's axis (`form::on_frame`'s test: centre within the allowance of the axis, normal
+  within 1e-9) is placed on that rim's axes, so no pole sits on a rim. Two deviations: both
+  bounds must be edge loops (a `VERTEX_LOOP` stands on a pole of the file's placement, and
+  moving the poles strands it: `sc_b17` ball with holes), and a sphere already on the axis is
+  left as it is (the pin re-places it on the rim's x, same poles).
+- **PF3210** (`scx-surface procedural.rs::joined_poles`, from `build`): the cause was the
+  writer's side, not the reader's. A revolution's net turned the generator's end control
+  point to every row in f64; an end on the axis only to within rounding gave copies spread by
+  2e-11 at 2e5 mm, so the written B_SPLINE_SURFACE had a side that is nearly but not one point,
+  and the read-back carried `NearlySingular`. Each pole column now takes its first row's
+  point where every copy is within the pole's own test (`Revolution::poles`,
+  `1e-9 (1 + |d|)`); the net's certified bound against the exact net holds the move.
+
+Tests: un-ignored `periodic_knot_tube_faces_import_and_mesh` and
+`periodic_knot_tubes_in_one_open_shell_read_and_mesh` (PF3207),
+`mapped_template_product_adds_no_standalone_cube` (PF3209),
+`spherical_band_with_a_placement_pole_on_its_inner_rim_stays_closed` (PF3208, 38 pi/3, area
+35 pi), `tiny_ellipsoid_far_from_origin_reads_back_without_findings` (PF3210). Added
+`cylinder_seam_written_as_its_own_loop_is_the_seam` (250 pi, pin 785.398) and
+`sphere_with_a_cap_hole_and_a_pole_to_pole_seam_loop_keeps_the_ball_side` (448 pi/3).
+Census: scx-step, scx-p21, scx-iges, scx-cadir and scx-surface all pass; difftest step_replay,
+p21, seam, sheet and cadir pass with the count files unchanged (built->refused 0,
+clean->unclean 0).
+
+Ledger: `solidcore_step::assembly::Assembly::add_face` note (PF3208 -> `Assembler::on_rims`).
+The PF3209 functions are SolidCraft's (`kernel-solidcore`), not in the ledger.
+
+Cost (instructions:u, one build host, one pinned core, best of 3, test profile, the whole test
+process; main 5b1e6facfd with this branch's test file vs branch; pin = SolidCraft
+`step_import` + `measure`, release, less a 0.7M load-only run):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| mapped template product | 11.33M (extra root) | 9.26M | not run (text built in the test) |
+| solid mapped 3 times in a part | 9.36M | 10.10M (+7.9%, the template walk) | not run |
+| knot tube faces (one shell per face) | 35.39M | 38.21M (+8.0%, sheet pieces pass) | not run |
+| knot tubes in one open shell | 9.81M refused | 34.84M built | not run |
+| spherical band, pole on rim | 436.5M refused | 110.9M built | 281.6M |
+| cylinder seam as its own loop | 6.50M refused | 77.07M built | 213.6M |
+| sphere cap hole + seam loop | 1018.2M | 1022.7M (+0.4%) | 546.7M (cap side, wrong) |
+| tiny spheroid round trip | 4190.7M | 4207.8M (+0.4%) | not run |
+| spheroid read back, no findings | 1620.5M (finding) | 1638.4M (+1.1%, pole join) | not run |
+## PF3774 as built (12-13, check-dense-1): the crease proof's jets on a dense net
+
+The half-rim Boolean under Sample (PF3626's pin stations: 907 stations, a tube net of 888
+knot spans) spent 753 s in the Full check. 731 s of that was one pair: the tube wall
+against the block's top plane, in `band::crease::plane_crease_clean` (PF2576). A frame
+profile put 98% of it in `held` -> `Surface::jet1_over` -> `Patch::jet1_tight`
+(`power_to_bernstein`, `Bernstein2::mul_within`). Each "Beside the edge" box (a cell joined
+with the pcurve's enclosure over its range) covers thousands of the net's spans. All of
+them were expanded to Bernstein form, and the bound then failed: 1,927 calls, 27.9 million
+span jets.
+
+- **Fix.** `Surface::jet1_over_unless(uv, fails)` reads `jet1_over`'s parts (the same
+  period and knot cuts, the same `Patch::at` and `jet1_tight`) in a spread order: ends
+  first, then each run's middle. It returns `None` at the first partial hull that `fails`.
+  `held`'s bound `e |J d| / g + acc` is outward interval arithmetic and inclusion isotone,
+  so a failing partial hull means the whole hull fails too. Every answer is unchanged; a
+  passing hull is `jet1_over`'s, bit for bit (the hull is a min and max).
+- **Tried first.** A whole-span cache in `AlongKept`, like the `along` one, saved nothing:
+  the boxes' spans were almost all cut by a side or asked once. The pair took 967 s
+  instrumented either way.
+- **Cost (instructions:u, test profile, check only).** Half-rim Full check: 7,385G before,
+  142.6G after (the pair: 731 s to 3 s, the check 753 s to about 28 s). The pin's
+  `check(All)` on the same Boolean: 0.23G (67 ms). What is left is mostly pair (4,11),
+  about 13 s, a different proof path; it is unchanged. scx-check suite: 1,083.3G to 1,082.2G.
+- **Census.** A local build compared the old and new `held` on every call (assert equal)
+  across scx-check (unit 204, all 196) and difftest `t_booleans` + `t_fillets` (58,
+  including the corpus progress tests). No difference; the count files are unchanged.
+- **Tests.** `scx-surface` `enclose::tests::jet1_over_unless_is_jet1_over_or_gives_up_where_it_fails`
+  (dense, rational and periodic analytic surfaces; boxes over many spans, on a knot line,
+  past a period; a never-failing test gives `jet1_over`'s bits, and a width threshold gives
+  up exactly where the whole hull fails it), `spread_reads_every_index_once_ends_first`.
+- sampled: none. solidcore bugs: none. pin-shape: none.

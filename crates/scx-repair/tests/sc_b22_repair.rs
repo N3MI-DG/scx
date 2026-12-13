@@ -122,7 +122,6 @@ fn without(body: &Brep, leave: impl Fn(&scx_brep::Face<'_>) -> bool, d: &Documen
 /// the patched solid's volume is at least the cut post's and at most pi r^2 times the rim's
 /// highest point (a Coons patch is no membrane: 1e-5 slack below, as `tp_kernel_fill.rs`).
 #[test]
-#[ignore = "PF3219: the saddle rim is one closed edge and the n-sided fill refuses one side"]
 fn a_round_post_s_saddle_rim_of_two_intersection_curves_fills() {
     let d = doc();
     let post = made::cylinder(&Frame::WORLD, mm(10.0), mm(20.0), &d)
@@ -150,6 +149,10 @@ fn a_round_post_s_saddle_rim_of_two_intersection_curves_fills() {
         .unwrap_or_else(|e| panic!("{e:?}"));
     assert_eq!(patched.holes.len(), 1);
     let s = &patched.done.body;
+    // The rim is one closed edge here (two in SolidCraft's record); the plain fill is its
+    // height field over the loop's plane, one face (PF3219: the n-sided patch refused one side).
+    assert_eq!(patched.holes[0].fill, Fill::Matched);
+    assert_eq!(patched.holes[0].faces.len(), 1);
     assert!(open_edges(s).is_empty());
     let findings = with_cx(&d, |cx| scx_check::check(s, cx, Scope::Full)).unwrap();
     assert!(

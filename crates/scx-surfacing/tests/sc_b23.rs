@@ -356,16 +356,24 @@ fn hex_cup() -> (Brep, Vec<Point3>) {
     (open, rim)
 }
 
-/// The patch's face nearest `q` and the foot on it.
-fn foot(b: &Brep, face: FaceId, q: Point3) -> (Point3, f64) {
-    let inverted = b
-        .face(face)
+/// The foot of `q` on the nearest of the patch's `faces` (SolidCraft's `Faces::nearest`): a
+/// fill of several patches meets a point where they meet, and a face it does not lie over
+/// has its foot past its side.
+fn foot(b: &Brep, faces: &[FaceId], q: Point3) -> (Point3, f64) {
+    faces
+        .iter()
+        .map(|&face| {
+            let inverted = b
+                .face(face)
+                .unwrap()
+                .surface()
+                .invert(q, None, None, &mut Budget::unlimited(), &Stop::new())
+                .unwrap();
+            let f = inverted.foot();
+            (f.point, f.distance)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
         .unwrap()
-        .surface()
-        .invert(q, None, None, &mut Budget::unlimited(), &Stop::new())
-        .unwrap();
-    let f = inverted.foot();
-    (f.point, f.distance)
 }
 
 /// SolidCraft's
@@ -375,33 +383,39 @@ fn foot(b: &Brep, face: FaceId, q: Point3) -> (Point3, f64) {
 /// point (within its tolerance) and seals the cup into a solid holding more than the plain
 /// fill's. G1 to the walls either holds, sealing more than the plain fill, or is refused as
 /// not supported (SolidCraft's two outcomes: no surface is tangent to both walls at a corner).
+///
+/// Through the point the fill is the pin's general fill (six patches about the middle, which
+/// the point is): the point is checked against the nearest of them (SolidCraft's
+/// `Faces::of(..).nearest`), within 1e-5 mm, the floor of the fill's own tolerance (the pin's
+/// `face_tolerance`, 1e-6 of the body's size and at least 1e-5 mm), and the fill reports
+/// meeting it as closely (PF3218: the last face alone, beside the middle, is 3e-5 from it).
 #[test]
-#[ignore = "PF3218: the G0 fill through a point misses it by 2.42e-5, over its own tolerance 2e-5"]
 fn a_hexagonal_rim_fills_through_a_point_and_g1_to_walls_meeting_at_angles_holds_away_from_the_corners()
  {
     let (open, rim) = hex_cup();
     let plain = with_cx(|cx| patch_edges(&open, &rim, &PatchSpec::default(), cx)).unwrap();
     let pb = plain.body.solid().unwrap().body.body().clone();
-    let pf = pb.faces().last().unwrap().id();
     let sealed_plain = vol(&pb);
     assert!(sealed_plain > 0.0);
-    let point = foot(&pb, pf, p(0.0, 0.0, 12.0)).0 + Vec3::new(0.0, 0.0, 3.0);
+    let point = foot(&pb, &plain.hole.faces, p(0.0, 0.0, 12.0)).0 + Vec3::new(0.0, 0.0, 3.0);
     let spec = PatchSpec {
         points: vec![point],
         ..PatchSpec::default()
     };
     let lifted = with_cx(|cx| patch_edges(&open, &rim, &spec, cx)).unwrap();
     let lb = lifted.body.solid().unwrap().body.body().clone();
-    let lf = lb.faces().last().unwrap().id();
-    let tol = lifted
-        .hole
-        .matched
-        .map_or_else(|| doc().resolution().xsect().mm(), |m| m.tol);
-    let off = foot(&lb, lf, point).1;
+    let tol = 1e-5;
+    let off = foot(&lb, &lifted.hole.faces, point).1;
     assert!(
         off <= tol,
         "the point is {off} off the patch (tolerance {tol})"
     );
+    let reported = match (&lifted.hole.matched, &lifted.hole.iso) {
+        (Some(m), _) => m.points,
+        (None, Some(i)) => i.point_deviation,
+        (None, None) => panic!("{:?}: no fill through points", lifted.hole.fill),
+    };
+    assert!(reported <= tol, "the fill reports the point {reported} off");
     assert!(vol(&lb) > sealed_plain, "{} vs {sealed_plain}", vol(&lb));
     let g1 = PatchSpec {
         continuity: Continuity::G1,
