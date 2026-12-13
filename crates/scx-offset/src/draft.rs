@@ -28,7 +28,7 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::op::{Cx, Done, Report};
+use scx_brep::op::{Cx, Done};
 use scx_brep::{Brep, FaceId};
 use scx_local::{Drafted, LocalError};
 use scx_num::cert::Owed;
@@ -207,9 +207,7 @@ fn past(
                 return Ok(None);
             }
             let made = drafted(&removed.body, faces, neutral, pull, angle, cx)?;
-            let changes = removed.changes.then(made.changes, &made.body, |o| o);
-            let work = removed.report.work.saturating_add(made.report.work);
-            Ok(Some(Done::new(made.body, changes, Report::empty(work))))
+            Ok(Some(removed.kind().then(made)))
         });
     match tried {
         Ok(Some(done)) => Ok(Some(done)),

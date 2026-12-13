@@ -45,7 +45,7 @@
 //! area) and on the volume the join moved (that area times the gap, read to what the inputs
 //! tell apart).
 
-use scx_brep::op::{Cx, Done, Removal, Removed, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeShape, Entity, FaceId};
 use scx_curve::{Curve, PointQuery, Zero};
 use scx_local::{LocalError, delete_faces};
@@ -172,7 +172,7 @@ pub(crate) fn deleted(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
     delete_faces(body, faces, cx)
-        .map(|cut| Done::new(cut.body, cut.changes, Report::empty(cut.report.work)))
+        .map(Done::kind)
         .map_err(|e| match e {
             LocalError::Refused(_) | LocalError::Unsupported(_) => {
                 let mut named = faces.to_vec();
@@ -217,20 +217,11 @@ fn stepped(
     Ok(cut)
 }
 
-/// `cut` made after `prev`, their changes and work summed.
+/// `cut` made after `prev`, their changes and reports composed.
 fn then(prev: Option<Done<Offset>>, cut: Done<Offset>) -> Done<Offset> {
     match prev {
         None => cut,
-        Some(prev) => {
-            let work = prev.report.work.saturating_add(cut.report.work);
-            let changes = prev.changes.then(cut.changes, &cut.body, |o| o);
-            let mut report = Report::empty(work);
-            report.warnings = prev.report.warnings;
-            report.warnings.extend(cut.report.warnings);
-            report.warnings.sort();
-            report.warnings.dedup();
-            Done::new(cut.body, changes, report)
-        }
+        Some(prev) => prev.then(cut),
     }
 }
 

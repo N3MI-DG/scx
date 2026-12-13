@@ -333,7 +333,6 @@ fn offset_source(
     distance: Length,
     cx: &mut Cx<'_>,
 ) -> Result<(scx_brep::Changes, Done<Offset>), OffsetError> {
-    let deleted = source.report.work;
     let asks: Vec<(FaceId, Length)> = source
         .body
         .faces()
@@ -345,11 +344,9 @@ fn offset_source(
     // The source's cone apexes take the ball about them, as on the shell's direct route (the
     // pin's extended offset caps every apex, whichever faces collapse: `crate::apex`).
     let other = crate::apex::capped(&source.body, &asks, Join::Extend, other, cx)?;
-    let work = other.report.work.saturating_add(deleted);
-    Ok((
-        source.changes,
-        Done::new(other.body, other.changes, Report::empty(work)),
-    ))
+    // The deletion's report stands with the offset's (row `PF3482`).
+    let report = source.report.kind().then(other.report);
+    Ok((source.changes, Done::new(other.body, other.changes, report)))
 }
 
 /// The inward shell of `body` by `thickness` with `dropped` deleted from the cavity's source
@@ -382,8 +379,7 @@ pub(crate) fn hollow_dropped(
     }
     let (_, other) =
         offset_source(source, opened, thickness, cx).map_err(|e| wall(e, thickness, body))?;
-    let work = other.report.work;
-    by_boolean(body, &other, opened, thickness.mm(), work, cx)
+    by_boolean(body, &other, opened, thickness.mm(), Report::empty(0), cx)
 }
 
 #[cfg(test)]

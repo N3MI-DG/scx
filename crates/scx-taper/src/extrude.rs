@@ -97,6 +97,9 @@ pub struct TaperFaces {
     pub corners: Vec<(SegmentRef, FaceId)>,
 }
 
+/// Roles only: nothing to say ([`scx_make::Record`]).
+impl scx_make::Record for TaperFaces {}
+
 /// How near to one the cosine between a drafted extrusion's direction and its profile's
 /// normal must be ([`span_along`]): the pin's capi constant (`smlib_extrude`'s draft branch,
 /// `along.abs() < 1.0 - 1e-9` refused).

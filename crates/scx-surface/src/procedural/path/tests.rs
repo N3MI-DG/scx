@@ -152,7 +152,7 @@ fn a_circle_along_a_line_is_the_exact_cylinder() {
     }
     assert!(matches!(s.proof(), NetProof::Certified { .. }));
     let seen = net_within(&s, 40, 40);
-    assert!(s.bound() <= res().approx().mm());
+    assert!(s.bound() <= res().net_goal().mm());
     assert!(seen <= s.bound());
 }
 

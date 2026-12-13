@@ -42,7 +42,7 @@ mod extrude;
 mod face;
 mod face_nurbs;
 // MK7a's frames live in scx-surface (research 77 PK3b) and are re-exported here.
-use scx_brep::op::Outcome;
+use scx_brep::op::{Outcome, Warning, marked};
 use scx_brep::{Brep, Changes};
 use scx_surface::frames;
 use std::borrow::Cow;
@@ -174,7 +174,79 @@ pub struct Made<R> {
     pub faces: R,
 }
 
-impl<R> Outcome for Made<R> {
+/// A maker's record of roles ([`Made::faces`]), and what it says of the body beside them
+/// (row PF3350): [`Made`]'s [`Outcome::warnings`] reads it.
+///
+/// A record that only names roles says nothing (`impl Record for BlockFaces {}`). One whose
+/// maker can leave out geometry thinner than the resolution, or build a corner other than
+/// asked, holds its warnings and gives them here ([`SweepFaces`]).
+pub trait Record {
+    /// The maker's warnings, by the made body's ids. Empty unless the record holds some.
+    fn warnings(&self) -> &[Warning] {
+        &[]
+    }
+}
+
+/// Records of roles only: their makers leave nothing out and say nothing ([`Record`]).
+macro_rules! says_nothing {
+    ($($t:ty),* $(,)?) => {
+        $(impl Record for $t {})*
+    };
+}
+
+says_nothing!(
+    BlendedRevolveFaces,
+    BlockFaces,
+    CavityFaces,
+    Chart,
+    ConeFaces,
+    CoonsFaces,
+    CurvedFaces,
+    CylinderFaces,
+    DrawnFaces,
+    Editable,
+    ExtrudeFaces,
+    GordonFaces,
+    HeldGordonFaces,
+    HeldLoftFaces,
+    IsoFaces,
+    LoftCurvesFaces,
+    NSidedFaces,
+    NurbsSolidFaces,
+    PolyhedronFaces,
+    PrismFaces,
+    RadialFaces,
+    RevolveFaces,
+    RevolveSheetFaces,
+    ScrewFaces,
+    SewnFaces,
+    SheetFaces,
+    SheetWalls,
+    SphereFaces,
+    SplineBodyFaces,
+    TangentFaces,
+    TorusFaces,
+    WedgeFaces,
+    loft::ApexFaces,
+    loft::HullFaces,
+    loft::LoftCapped,
+    loft::LoftFaces,
+    loft::LoftSheet,
+    loft::RailSheet,
+    loft::SpaceLoft,
+    loft::StationFaces,
+    scx_brep::FaceId,
+    Vec<scx_brep::FaceId>,
+    Vec<loft::SheetFace>,
+);
+
+impl Record for SweepFaces {
+    fn warnings(&self) -> &[Warning] {
+        &self.warnings
+    }
+}
+
+impl<R: Record> Outcome for Made<R> {
     fn body(&self) -> &Brep {
         &self.body
     }
@@ -182,6 +254,13 @@ impl<R> Outcome for Made<R> {
     /// Made from nothing: every entity new ([`Changes::made`]).
     fn changes(&self) -> Cow<'_, Changes> {
         Cow::Owned(Changes::made(&self.body))
+    }
+
+    /// The record's warnings ([`Record::warnings`]) with the body's Sampled and Decided
+    /// records read off it ([`marked`]), as [`Done::new`](scx_brep::op::Done::new) gives an
+    /// operation's: built when asked, one pass over the body's edges and vertices.
+    fn warnings(&self) -> Cow<'_, [Warning]> {
+        Cow::Owned(marked(self.faces.warnings().to_vec(), &self.body))
     }
 
     fn into_body(self) -> Brep {

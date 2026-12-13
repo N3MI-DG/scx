@@ -50,6 +50,12 @@ use crate::error::{LocalDefect, LocalError, LocalRefusal};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoItems {}
 
+impl scx_brep::op::NoSkips for NoItems {
+    fn never<T>(self) -> T {
+        match self {}
+    }
+}
+
 /// The body with faces taken away, and the edges left open.
 #[derive(Debug, Clone)]
 pub struct Removal {
@@ -66,6 +72,10 @@ impl Outcome for Removal {
 
     fn changes(&self) -> Cow<'_, Changes> {
         Cow::Borrowed(&self.done.changes)
+    }
+
+    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+        Cow::Borrowed(&self.done.report.warnings)
     }
 
     fn into_body(self) -> Brep {

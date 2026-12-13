@@ -50,7 +50,7 @@
 //! Inward only. A body the route cannot prove gives `None`, and the caller keeps the
 //! offset's own refusal.
 
-use scx_boolean::{BooleanOp, section};
+use scx_boolean::{BooleanOp, NoItems, section};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
     Brep, Changes, EdgeId, Entity, Face, FaceId, FaceSide, FinishCause, Origin, RegionId, ShellId,
@@ -242,7 +242,7 @@ pub(crate) fn by_regions(
     } else {
         fr.origin()
     };
-    let Some((p, mut work)) = section_regions(body, &fr, at, reading.bounds, &mut budget, cx)?
+    let Some((p, mut report)) = section_regions(body, &fr, at, reading.bounds, &mut budget, cx)?
     else {
         return Ok(None);
     };
@@ -266,7 +266,7 @@ pub(crate) fn by_regions(
             Err(e) => return planar(e).map_or(Ok(None), Err),
         }
     };
-    work = work.saturating_add(budget.used());
+    report = report.plus_work(budget.used());
     let (lo, hi) = match reading.caps {
         Some([(lo, open_lo), (hi, open_hi)]) => {
             let m = reading.bounds[2] - reading.bounds[0] + (hi - lo);
@@ -295,7 +295,7 @@ pub(crate) fn by_regions(
         return Ok(Some(Done::new(
             body.clone(),
             Changes::default(),
-            Report::empty(work),
+            report.kind(),
         )));
     }
     // The sides route proves one piece; the erosion's pieces (a neck closed by the wall)
@@ -329,7 +329,7 @@ pub(crate) fn by_regions(
             Some(prev) => {
                 let u =
                     boolean(&prev, &solid, BooleanOp::Union, cx).map_err(OffsetError::Boolean)?;
-                work = work.saturating_add(u.report.work);
+                report.extend(u.report);
                 u.body
             }
         });
@@ -341,7 +341,7 @@ pub(crate) fn by_regions(
     Ok(Some(Done::new(
         done.body,
         done.changes,
-        Report::empty(work.saturating_add(done.report.work)),
+        report.then(done.report).kind(),
     )))
 }
 
@@ -403,7 +403,7 @@ pub(crate) fn by_section(
     let half = reading.bounds;
     let [_, y0, x1, y1] = half;
     let whole = [-x1, y0, x1, y1];
-    let Some((p, mut work)) = section_regions(body, &fr, fr.origin(), whole, &mut budget, cx)?
+    let Some((p, mut report)) = section_regions(body, &fr, fr.origin(), whole, &mut budget, cx)?
     else {
         return Ok(None);
     };
@@ -462,7 +462,7 @@ pub(crate) fn by_section(
             }
         }
     };
-    work = work.saturating_add(budget.used());
+    report = report.plus_work(budget.used());
     // One solid; an offset that leaves none, or several, keeps the refusal.
     let pieces: Vec<&Region> = made.iter().filter(|r| r.area().abs() > tol * tol).collect();
     let [piece] = pieces.as_slice() else {
@@ -496,7 +496,7 @@ pub(crate) fn by_section(
     }
     let (brep, changes) =
         transplant(body, &turned.body, &origins, cx).map_err(OffsetError::Defect)?;
-    Ok(Some(Done::new(brep, changes, Report::empty(work))))
+    Ok(Some(Done::new(brep, changes, report.kind())))
 }
 
 /// Every face of a prism offset inward by `d < 0` with [`Join::Extend`], read in its
@@ -528,7 +528,7 @@ fn by_prism_section(
     let mut budget = cx.budget();
     let fr = reading.frame;
     let at = fr.origin() + fr.z().as_vec() * (0.5 * (lo + hi));
-    let Some((p, mut work)) = section_regions(body, &fr, at, reading.bounds, &mut budget, cx)?
+    let Some((p, mut report)) = section_regions(body, &fr, at, reading.bounds, &mut budget, cx)?
     else {
         return Ok(None);
     };
@@ -539,7 +539,7 @@ fn by_prism_section(
         Ok(c) => c,
         Err(e) => return planar_err(e).map_or(Ok(None), Err),
     };
-    work = work.saturating_add(budget.used());
+    report = report.plus_work(budget.used());
     let pieces: Vec<&Region> = made.iter().filter(|r| r.area().abs() > tol * tol).collect();
     let [piece] = pieces.as_slice() else {
         return Ok(None);
@@ -575,7 +575,7 @@ fn by_prism_section(
     origins.push((prism_made.faces.end, cap_of(hi)));
     let (brep, changes) =
         transplant(body, &prism_made.body, &origins, cx).map_err(OffsetError::Defect)?;
-    Ok(Some(Done::new(brep, changes, Report::empty(work))))
+    Ok(Some(Done::new(brep, changes, report.kind())))
 }
 
 /// `r` mirrored across the plane's `y` axis; `None` for a segment other than a line, arc or
@@ -821,8 +821,12 @@ pub(crate) fn transplant(
         .map_err(|un| OffsetDefect::Finish(un.cause))
 }
 
+/// A section's regions and its report ([`section_regions`]).
+type Sectioned = (Vec<Region>, Report<NoItems>);
+
 /// The body's section by the plane of `fr`'s `x, y` through `at`, in that plane's
-/// coordinates, clipped to `bounds`, with the section's work; `None` when the section or
+/// coordinates, clipped to `bounds`, with the section's report (its geometry is the result's
+/// profile, so what it says stands in the result's, row `PF3482`); `None` when the section or
 /// its loops do not read.
 fn section_regions(
     body: &Brep,
@@ -831,7 +835,7 @@ fn section_regions(
     bounds: [f64; 4],
     budget: &mut scx_num::budget::Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<(Vec<Region>, u64)>, OffsetError> {
+) -> Result<Option<Sectioned>, OffsetError> {
     let res = body.resolution();
     let (x, y, z) = (fr.x().as_vec(), fr.y().as_vec(), fr.z().as_vec());
     let Some(cut_frame) = Frame::new(at, z, x) else {
@@ -840,7 +844,7 @@ fn section_regions(
     let Ok(cut) = section(body, &Surface::Plane(Plane::new(cut_frame)), cx) else {
         return Ok(None);
     };
-    let work = cut.report.work;
+    let report = cut.report;
     let mut regions = Vec::new();
     for face in cut.body.faces() {
         let Some(mut loops) = plane_loops(face, at, x, y) else {
@@ -867,7 +871,7 @@ fn section_regions(
         budget,
         cx.stop,
     ) {
-        Ok(p) => Ok(Some((p.into_iter().map(|p| p.region).collect(), work))),
+        Ok(p) => Ok(Some((p.into_iter().map(|p| p.region).collect(), report))),
         Err(e) => planar_err(e).map_or(Ok(None), Err),
     }
 }

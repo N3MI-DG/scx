@@ -159,7 +159,10 @@ pub struct SweepFaces {
     /// (its strip past it, or its crease short of it; [`Removal::Collapsed`] on the vertex,
     /// PF3345); a wall turning in place at a half turn, short of the axis by less than the
     /// zone, snapped to the horn torus (its sliver over the bend, [`Removal::Collapsed`]
-    /// on the face beside it, PF3346). Empty where nothing is left out.
+    /// on the face beside it, PF3346). Empty where nothing is left out. A caller holding the
+    /// result as an [`Outcome`](scx_brep::op::Outcome) reads them, with the body's Sampled
+    /// records, from [`Outcome::warnings`](scx_brep::op::Outcome::warnings) ([`crate::Record`],
+    /// PF3350).
     pub warnings: Vec<Warning>,
 }
 

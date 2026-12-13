@@ -348,7 +348,7 @@ pub(crate) fn shell_by_features(
     if opened.iter().any(|&o| a.face(o).is_none()) {
         return Ok(None);
     }
-    let mut work = filled.report.work;
+    let mut report: Report<Shelled> = filled.report.kind();
     // perf: per pocket a deletion, a Boolean, an offset and a Boolean, and one offset of `A`
     // and a Boolean for the shell, against the one offset and one Boolean of the shell's own
     // route; taken only where that route refused (`TopologyChanges`).
@@ -366,18 +366,18 @@ pub(crate) fn shell_by_features(
         Ok(o) => o,
         Err(e) => return kept(e),
     };
-    work = work.saturating_add(inner.report.work);
+    report = report.then(inner.report.kind());
     let mut cavity = inner.body;
     let out = Length::from_mm(-thickness.mm());
     // Each pocket grown alone: grown pockets may run into each other, which their union
     // (taken here as one subtraction after another) settles.
     for (_, one) in alone {
-        work = work.saturating_add(one.report.work);
+        report = report.then(one.report.kind());
         let b = match solid_boolean(&one.body, body, BooleanOp::Subtract, cx) {
             Ok(d) => d,
             Err(e) => return kept(OffsetError::Boolean(e)),
         };
-        work = work.saturating_add(b.report.work);
+        report = report.then(b.report.kind());
         let b_asks: Vec<(FaceId, Length)> = b.body.faces().map(|f| (f.id(), out)).collect();
         let grown = match offset_body_by(&b.body, &b_asks, join, cx) {
             Ok(o) => o,
@@ -387,10 +387,10 @@ pub(crate) fn shell_by_features(
             Ok(o) => o,
             Err(e) => return kept(e),
         };
-        work = work.saturating_add(grown.report.work);
+        report = report.then(grown.report.kind());
         cavity = match solid_boolean(&cavity, &grown.body, BooleanOp::Subtract, cx) {
             Ok(d) => {
-                work = work.saturating_add(d.report.work);
+                report = report.then(d.report.kind());
                 d.body
             }
             Err(e) => return kept(OffsetError::Boolean(e)),
@@ -400,9 +400,7 @@ pub(crate) fn shell_by_features(
         Ok(d) => d,
         Err(e) => return kept(OffsetError::Boolean(e)),
     };
-    Ok(Some(Done::new(
-        done.body,
-        done.changes,
-        Report::empty(work.saturating_add(done.report.work)),
-    )))
+    // Every step's report stands in the shell's (row `PF3482`).
+    let report = report.then(done.report.kind());
+    Ok(Some(Done::new(done.body, done.changes, report)))
 }

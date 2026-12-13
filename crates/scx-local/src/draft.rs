@@ -139,6 +139,12 @@ pub const HINGE_CONDITION: f64 = 1.0 / 1_048_576.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drafted {}
 
+impl scx_brep::op::NoSkips for Drafted {
+    fn never<T>(self) -> T {
+        match self {}
+    }
+}
+
 /// Why a draft was refused. Each names the face.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]

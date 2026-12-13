@@ -84,6 +84,12 @@ impl Outcome for Mixed {
         Cow::Owned(Changes::made(&self.body))
     }
 
+    /// Made from nothing, so nothing to say but the body's own Sampled and Decided records
+    /// ([`marked`](scx_brep::op::marked)), read when asked.
+    fn warnings(&self) -> Cow<'_, [scx_brep::op::Warning]> {
+        Cow::Owned(scx_brep::op::marked(Vec::new(), &self.body))
+    }
+
     fn into_body(self) -> Brep {
         self.body
     }

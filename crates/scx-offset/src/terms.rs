@@ -37,7 +37,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
-use scx_boolean::{BooleanError, BooleanOp};
+use scx_boolean::{BooleanError, BooleanOp, NoItems};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeShape, Entity, Face, FaceId, Fin, Origin};
 use scx_make::{MakeError, block, cone, cylinder, sphere, torus};
@@ -413,7 +413,13 @@ enum Piece {
 
 /// A solid holding exactly the side `s`'s part of the box `bx` (of half-diagonal `big`);
 /// a solid that does not build is [`unmade`], a Boolean's refusal [`boolean_err`].
-fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Result<Piece, OffsetError> {
+fn side_solid(
+    s: Side,
+    bx: &Extent3d,
+    big: f64,
+    report: &mut Report<NoItems>,
+    cx: &mut Cx<'_>,
+) -> Result<Piece, OffsetError> {
     match s {
         Side::Plane { p, n } => {
             let fr = frame_along(p, -n).ok_or_else(unmade)?;
@@ -480,7 +486,7 @@ fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Result<Piece
                 };
                 Some(made)
             };
-            held(inner, inside, bx, cx)
+            held(inner, inside, bx, report, cx)
         }
         Side::Ball { o, r, inside, own } => {
             let inner = if r <= cx.doc.resolution().zone().mm() {
@@ -496,7 +502,7 @@ fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Result<Piece
                         .body,
                 )
             };
-            held(inner, inside, bx, cx)
+            held(inner, inside, bx, report, cx)
         }
         Side::Ring {
             o,
@@ -519,7 +525,7 @@ fn side_solid(s: Side, bx: &Extent3d, big: f64, cx: &mut Cx<'_>) -> Result<Piece
                         .body,
                 )
             };
-            held(inner, inside, bx, cx)
+            held(inner, inside, bx, report, cx)
         }
     }
 }
@@ -529,6 +535,7 @@ fn held(
     inner: Option<Brep>,
     inside: bool,
     bx: &Extent3d,
+    report: &mut Report<NoItems>,
     cx: &mut Cx<'_>,
 ) -> Result<Piece, OffsetError> {
     match (inside, inner) {
@@ -538,6 +545,7 @@ fn held(
         (false, Some(s)) => {
             let all = box_solid(bx, cx)?;
             let d = boolean(&all, &s, BooleanOp::Subtract, cx).map_err(boolean_err)?;
+            report.extend(d.report);
             Ok(Piece::Solid(d.body))
         }
     }
@@ -601,17 +609,17 @@ fn term(
     sides: &[Side],
     bx: &Extent3d,
     big: f64,
-    work: &mut u64,
+    report: &mut Report<NoItems>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, OffsetError> {
     let mut acc = box_solid(bx, cx)?;
     for &s in sides {
-        let solid = match side_solid(s, bx, big, cx)? {
+        let solid = match side_solid(s, bx, big, report, cx)? {
             Piece::Empty => return Ok(None),
             Piece::Solid(b) => b,
         };
         let d = boolean(&acc, &solid, BooleanOp::Intersect, cx).map_err(boolean_err)?;
-        *work = work.saturating_add(d.report.work);
+        report.extend(d.report);
         if empty(&d.body) {
             return Ok(None);
         }
@@ -633,11 +641,11 @@ fn op(
     a: &Brep,
     b: &Brep,
     o: BooleanOp,
-    work: &mut u64,
+    report: &mut Report<NoItems>,
     cx: &mut Cx<'_>,
 ) -> Result<Brep, OffsetError> {
     let d = boolean(a, b, o, cx).map_err(boolean_err)?;
-    *work = work.saturating_add(d.report.work);
+    report.extend(d.report);
     Ok(d.body)
 }
 
@@ -650,17 +658,17 @@ fn union_of(
     terms: &[Vec<Side>],
     bx: &Extent3d,
     big: f64,
-    work: &mut u64,
+    report: &mut Report<NoItems>,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, OffsetError> {
     let mut acc: Option<Brep> = None;
     for t in terms {
-        let Some(solid) = term(t, bx, big, work, cx)? else {
+        let Some(solid) = term(t, bx, big, report, cx)? else {
             continue;
         };
         acc = Some(match acc {
             None => solid,
-            Some(prev) => op(&prev, &solid, BooleanOp::Union, work, cx)?,
+            Some(prev) => op(&prev, &solid, BooleanOp::Union, report, cx)?,
         });
     }
     Ok(acc)
@@ -697,7 +705,9 @@ struct Reading {
     bx: Extent3d,
     /// Twice the box's diagonal: a plane side's block.
     big: f64,
-    /// The convexity reads' and the certificate's work.
+    /// The convexity reads' and the certificate's work. Only the work: the certificate's
+    /// Booleans are read for emptiness and their bodies dropped, so what they report is not
+    /// of the result (a step's report follows its body, row `PF3482`).
     work: u64,
 }
 
@@ -715,12 +725,13 @@ fn sampled(
         kept,
         bx,
         big,
-        mut work,
+        work,
         ..
     }) = read(body, opened, t, samples, cx)?
     else {
         return Ok(None);
     };
+    let mut report = Report::<NoItems>::empty(work);
     // The cavity: the kept terms with the closed sides moved by the wall, the open dropped.
     // With a sphere the cavity then runs on over the ball's far side past the opening; it is
     // the same in the body (every term, so the body, is inside the open plane). The open
@@ -736,19 +747,15 @@ fn sampled(
         .collect();
     // No cavity: the wall fills the body; left to the caller's refusal, as is a cavity or
     // difference whose Boolean refuses (the stop and the budget are passed on).
-    let Some(Some(cavity)) = unproved(union_of(&moved, &bx, big, &mut work, cx))? else {
+    let Some(Some(cavity)) = unproved(union_of(&moved, &bx, big, &mut report, cx))? else {
         return Ok(None);
     };
     let difference = boolean(body, &cavity, BooleanOp::Subtract, cx).map_err(boolean_err);
     let Some(made) = unproved(difference)? else {
         return Ok(None);
     };
-    work = work.saturating_add(made.report.work);
-    Ok(Some(Done::new(
-        made.body,
-        made.changes,
-        Report::empty(work),
-    )))
+    report.extend(made.report);
+    Ok(Some(Done::new(made.body, made.changes, report.kind())))
 }
 
 /// Every face of `body` offset inward by `d < 0` with [`crate::Join::Extend`], where `body`
@@ -792,17 +799,18 @@ pub(crate) fn inset(
         joins,
         bx,
         big,
-        mut work,
+        work,
         ..
     }) = read(body, &BTreeSet::new(), d, Samples::of, cx)?
     else {
         return Ok(None);
     };
+    let mut report = Report::<NoItems>::empty(work);
     if joins != 0 || sides.len() < 2 {
         return Ok(None);
     }
     let moved: Vec<Side> = sides.iter().map(|s| s.moved(-d)).collect();
-    let Some(made) = term(&moved, &bx, big, &mut work, cx)? else {
+    let Some(made) = term(&moved, &bx, big, &mut report, cx)? else {
         return Err(OffsetError::NoSolid);
     };
     let tol = body.resolution().zone().mm();
@@ -821,7 +829,7 @@ pub(crate) fn inset(
         origins.push((face.id(), from));
     }
     let (brep, changes) = transplant(body, &made, &origins, cx).map_err(OffsetError::Defect)?;
-    Ok(Some(Done::new(brep, changes, Report::empty(work))))
+    Ok(Some(Done::new(brep, changes, report.kind())))
 }
 
 /// `body` read as a union of terms of its faces' sides and certified (module docs), for
@@ -883,7 +891,8 @@ fn read(
             Ok(_) | Err(_) => return Ok(None),
         }
     }
-    let mut work = budget.used();
+    let mut report = Report::<NoItems>::empty(budget.used());
+    // (the certificate's reports, of which only the work is kept: [`Reading::work`])
     // With no concave join the body is one term, the overlap of its sides. The sphere gets
     // that reading (a hole right through a cut ball); every other such body is the offset's.
     let balls = sides.iter().any(|s| matches!(s, Side::Ball { .. }));
@@ -958,13 +967,13 @@ fn read(
     let mut kept: Vec<Vec<usize>> = Vec::new();
     let mut cover: Option<Brep> = None;
     for (ids, list) in terms {
-        let Some(solid) = unproved(term(&list, &bx, big, &mut work, cx))? else {
+        let Some(solid) = unproved(term(&list, &bx, big, &mut report, cx))? else {
             return Ok(None);
         };
         let Some(solid) = solid else {
             continue;
         };
-        let Some(out) = unproved(op(&solid, body, BooleanOp::Subtract, &mut work, cx))? else {
+        let Some(out) = unproved(op(&solid, body, BooleanOp::Subtract, &mut report, cx))? else {
             return Ok(None);
         };
         if !empty(&out) {
@@ -974,7 +983,8 @@ fn read(
         cover = Some(match cover {
             None => solid,
             Some(prev) => {
-                let Some(u) = unproved(op(&prev, &solid, BooleanOp::Union, &mut work, cx))? else {
+                let Some(u) = unproved(op(&prev, &solid, BooleanOp::Union, &mut report, cx))?
+                else {
                     return Ok(None);
                 };
                 u
@@ -984,7 +994,7 @@ fn read(
     let Some(cover) = cover else {
         return Ok(None);
     };
-    match unproved(op(body, &cover, BooleanOp::Subtract, &mut work, cx))? {
+    match unproved(op(body, &cover, BooleanOp::Subtract, &mut report, cx))? {
         Some(rest) if empty(&rest) => {}
         _ => return Ok(None),
     }
@@ -996,7 +1006,7 @@ fn read(
         kept,
         bx,
         big,
-        work,
+        work: report.work,
     }))
 }
 

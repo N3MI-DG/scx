@@ -837,6 +837,96 @@ fn place_owing(
     }
 }
 
+/// PF3269: the boundary edges of the ruled face `of` (a cylinder's or a cone's) that a
+/// section's sample `p`, placed inside it by the uv test, lies on all the same, each with the
+/// height that places it there: the edge's foot on the ruling through `p` (the stretch
+/// between them a straight line on the face's surface), where that stretch lies within the
+/// edge's coincidence of the pair's other face, a plane. A height over a plane is affine
+/// along a line, so the stretch's largest is at an end: the foot's, `p`'s (on the plane, at
+/// rounding), with rounding. The face and the plane are then one place from `p` to the edge,
+/// and the crossing at `p` is the edge's place, as the edge's own stage-2 span reads it on
+/// the plane (where it lies): the lens between them is classed by its depth past the plane,
+/// not by its lean (the coordinator's 12-12 dip rulings, [`dip_depth`]). A pin cap tilted
+/// `1e-4`, its centre `3e-6` into a block's bottom: the cap's rim stands `9.99999998833e-6`
+/// over the block's face at its highest, within the coincidence, but the face's section of
+/// the wall `1.0000000038e-5` from it along the leaning wall, past it, so the section was
+/// kept as a closed curve `7e-10` beside the rim's lying piece on the block's face, two loops
+/// no loop test tells apart (`LoopSense`, `Trace`); read on the rim, the common part is the
+/// lens the guard removes, as at `2.9e-6`. `None` for any other pair, a sample past every
+/// edge's reach along its ruling, or a NURBS edge's foot (a sampled one).
+///
+/// Its work is nothing unless the pair is a ruled face and a plane and some boundary edge's
+/// box lies within the reach of `p`; then one foot per such edge.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn ruled_to_rim(
+    ops: Operands<'_>,
+    ix: &Index,
+    of: Of<'_>,
+    faces: &[Of<'_>],
+    p: Point3,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec<(EdgeId, f64)>>, BooleanError> {
+    let Some(Surface::Plane(plane)) = faces
+        .iter()
+        .find(|o| o.side != of.side)
+        .map(|o| o.face.surface())
+    else {
+        return Ok(None);
+    };
+    let ruling = match of.face.surface() {
+        Surface::Cylinder(c) => c.frame().z().as_vec(),
+        Surface::Cone(c) => p - c.pole().point,
+        _ => return Ok(None),
+    };
+    let Some(ruling) = ruling.normalized() else {
+        return Ok(None);
+    };
+    let k = usize::from(of.side == Side::B);
+    let Some(rim) = ix.rims.get(k).and_then(|m| m.get(&of.face.id())) else {
+        return Ok(None);
+    };
+    let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
+    let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
+    let height = |x: Point3| (x - o).dot(n).abs();
+    let body = ops.of(of.side);
+    // The rims lying whole within the coincidence of the plane (a rim lying on it), read
+    // exactly and before any foot: where a rim crosses the plane, the wall's section parts
+    // from it at the crossings and is read as it runs (a frustum's rim dipping `1e-6` under a
+    // top, PF3458).
+    let lying: Vec<_> = rim
+        .near(ops, p, acc)
+        .into_iter()
+        .filter_map(|(e, reach)| {
+            let ed = body.edge(e)?;
+            crate::guard::plane_heights(o, n, None, std::iter::once(Some(ed.shape())))
+                .is_some_and(|h| h.lo.abs().max(h.hi.abs()) + h.rounding() <= reach)
+                .then_some((e, ed, reach))
+        })
+        .collect();
+    if lying.is_empty() {
+        return Ok(None);
+    }
+    // The sample's foot on the face's surface: a section's curve may stand off it by its
+    // `near` (a circle standing for a leaning wall's ellipse).
+    let (_, q, off) = surface_foot(of.face, of.side, p, budget, stop)?;
+    let mut on = Vec::new();
+    for (e, ed, reach) in lying {
+        let Some(foot) = edge_foot(ed, of.side, q, reach, budget, stop)? else {
+            continue;
+        };
+        if foot.owed.is_some() || (foot.point - q).cross(ruling.as_vec()).length() > rounding {
+            continue;
+        }
+        let within = height(q).max(height(foot.point)) + rounding;
+        if within <= reach {
+            on.push((e, within + off));
+        }
+    }
+    Ok((!on.is_empty()).then_some(on))
+}
+
 /// What a sub-span is, from its samples.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verdict {
@@ -922,7 +1012,17 @@ fn judge(
                 _ => Want::First,
             };
             let at = on_face(*of, p, read, budget, stop)?;
-            match place(ops, ix, *of, at, acc, want, budget, stop)? {
+            // PF3269: a section's sample the uv test places inside a ruled face, past the
+            // reach of its rim, is on the rim where the face's stretch between them lies within
+            // the coincidence of the pair's plane ([`ruled_to_rim`]).
+            let placed = match place(ops, ix, *of, at, acc, want, budget, stop)? {
+                Place::Inside if read.is_none() => {
+                    ruled_to_rim(ops, ix, *of, faces, at, acc, budget, stop)?
+                        .map_or(Place::Inside, Place::Boundary)
+                }
+                placed => placed,
+            };
+            match placed {
                 Place::Inside => {}
                 Place::Outside => return Ok(Verdict::Drop),
                 Place::Boundary(edges) => {
@@ -5948,7 +6048,7 @@ fn sections(
                 &[i],
                 of,
                 &on_curve,
-                reach,
+                (reach, None),
                 acc,
                 budget,
                 stop,
@@ -5969,6 +6069,59 @@ fn sections(
         kept_oblique.push((t, i));
     }
     cuts.extend(kept_oblique);
+    // PF3083: an open section beside a tangent point that cuts it nowhere (no cut on the curve
+    // at it, oblique or not) is cut where an edge ending at the point crosses the other face's
+    // surface on the section, as a closed one is below ([`dip_crossings`], PF2250). Stage 2
+    // reads an edge that leaves a surface within the reach at its end and crosses it further
+    // on as one touch at that end, where its run holds a turn of the distance; the crossing
+    // is then no contact, and the section through it kept whole ran on past the edge's face
+    // (rod_into_thread `a_far_turned_rod_moved_three_microns_back...`: the thread's start rim
+    // 3.0e-6 off the rod wall at its vertex crosses it 6e-3 on, where the flank's section of
+    // the wall meets the rim). The crossing is found at the rounding's resolution, certified
+    // on the section and on the edge, and joined to the point by a stretch of the edge
+    // proved within the reach of the other surface ([`edge_end`]): a geometric cut at the
+    // meeting of section and edge, not a reach rule. An edge tangent to the other surface at
+    // its end (an arc ending on a cylinder 6.65e-11 off it, pt-ecf33cd2271a5893) runs within
+    // the rounding's resolution of it to its crossing and reads no crossing there.
+    // perf: one curve-surface intersection per edge ending at such a tangent point (not lying
+    // on the other face), per open section of the pair beside it; nothing where no tangent
+    // point stands uncut.
+    if !closed && !speck {
+        let uncut: Vec<usize> = near
+            .iter()
+            .copied()
+            .filter(|&i| {
+                merged(points, i).is_some_and(|q| q.tangent) && !cuts.iter().any(|&(_, j)| j == i)
+            })
+            .collect();
+        if !uncut.is_empty() {
+            let found = dip_crossings(
+                ops,
+                ix,
+                points,
+                &uncut,
+                of,
+                &on_curve,
+                (reach, Some(spans)),
+                acc,
+                budget,
+                stop,
+            )?;
+            for (t, end) in found {
+                let p = end.point.at;
+                let held = cuts.iter().any(|&(u, j)| {
+                    merged(points, j).is_some_and(|m| c.curve.point(u).distance(p) <= reach + m.gap)
+                }) || crossed
+                    .iter()
+                    .map(|(_, e)| e)
+                    .chain(fresh.iter())
+                    .any(|e| e.point.at.distance(p) <= reach + e.point.gap);
+                if !held {
+                    crossed.push((t, end));
+                }
+            }
+        }
+    }
     for (t, end) in crossed {
         let [found, added] = points;
         cuts.push((t, found.len() + added.len() + fresh.len()));
@@ -6057,7 +6210,16 @@ fn sections(
     // the dip's crossings (PF2250, [`dip_crossings`]).
     if closed && cuts.is_empty() {
         let crossed = dip_crossings(
-            ops, ix, points, near, of, &on_curve, reach, acc, budget, stop,
+            ops,
+            ix,
+            points,
+            near,
+            of,
+            &on_curve,
+            (reach, None),
+            acc,
+            budget,
+            stop,
         )?;
         for (t, end) in crossed {
             let [found, added] = points;
@@ -8140,7 +8302,7 @@ fn dip_crossings(
     near: &[usize],
     of: &[Of<'_>; 2],
     on_curve: &Cuts<'_>,
-    reach: f64,
+    (reach, lying): (f64, Option<&[Span]>),
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
@@ -8163,6 +8325,22 @@ fn dip_crossings(
                 let Some(ed) = ops.of(side).edge(edge) else {
                     continue;
                 };
+                // With `lying` (an open section, PF3083), only an edge that ends at the point,
+                // where stage 2 read its touch at that end, and that stage 2 read lying on the
+                // other face nowhere (no span of it there): a touch inside an edge is a dip,
+                // the section's own crossings there are its points, and a lying edge stays on
+                // the face, no crossing to place.
+                if let Some(spans) = lying {
+                    let ends_here = on
+                        .iter()
+                        .any(|o| matches!(*o, On::Vertex(v) if ed.ends().contains(&v)));
+                    let lies = spans
+                        .iter()
+                        .any(|s| s.side == side && s.edge == edge && s.face == other.face.id());
+                    if !ends_here || lies {
+                        continue;
+                    }
+                }
                 let EdgeShape::Curve { curve: e, interval } = ed.shape() else {
                     continue;
                 };
