@@ -104313,10 +104313,10 @@ dropped in silence. New `scx_brep::op::NotHonoured` causes: `SetbackAtJoin { ver
   on an N x N convex corner or a Setback event): docs/12 `setback-at-closed-form-corner-refused`.
 - Swept turn: an asked swept turn (`TurnChoice::Swept`, or an edge's rule) keeps its torus and names a setback
   along either round or along its sharp edge (`SetbackAtSweptTurn`). Under the default `Auto` a turn with a
-  setback asked at its vertex is no longer swept (`corner::asked_turn`): it goes to the setback fill, the route
-  the asked mitre takes with a setback (PF933), so the setback is honoured. Before, Auto swept it and dropped
-  the setback in silence. `MitreFirst`'s Auto run (RD77) reads the same, so its retry no longer drops a setback
-  either.
+  setback asked at its vertex is no longer swept (`corner::asked_turn`) where the setback can be honoured: it
+  goes to the setback fill, the route the asked mitre takes with a setback (PF933). Where it cannot (fix round
+  below), the turn is swept as before and the setback named. Before, Auto swept it and dropped the setback in
+  silence. `MitreFirst`'s Auto run (RD77) reads the same, so its retry no longer drops a setback either.
 - No vertex (the brief's second case): a setback naming no vertex on an asked edge is now named at each end
   whose corner does not read it (round end, join, bridge, swept turn) and left out only where neither end reads
   it; before only round ends were named, so a setback between a join and a round end was dropped unnamed.
@@ -104331,7 +104331,7 @@ The swept turn under Auto is now honoured.
 |---|---|---|---|
 | boss base turn, setback 2, `Swept` | built, no warning | built, `SetbackAtSweptTurn` | `CornerRefused` |
 | same, `Auto` (default) | built swept, setback dropped | built by the setback fill (22 faces), honoured | `CornerRefused` |
-| chain past an upright's round, setback 3 at the join | built, no warning | built, `SetbackAtJoin` | `CornerRefused` |
+| 60 x 40 x 20 box's top back edge split at x = 20, both pieces rounded 5 as one chain, setback 8 at the join | built, no warning | built, `SetbackAtJoin` | `CornerRefused` |
 | kite bridge, setback 1 at the arc's end | built, no warning | built, `SetbackAtBridge` | `CornerRefused` |
 
 Costs are instructions:u, op minus load, best of 3, one core. scx uses the optimised test profile with debug
@@ -104363,3 +104363,68 @@ No test was removed. The difftest fillets and blend-replay progress files are un
 retries: none. slow-downs: one `corner::classify` per join, bridge or turn a setback is asked at (`// perf:`
 in `unhonoured_setbacks`), within noise above. sampled: none. pin-shape: none. solidcore bugs:
 `setback-at-closed-form-corner-refused`.
+
+## PF3149 fix round as built (12-13, area-setback-warn-2)
+
+setback-review-1 found that slice 1's Auto took the setback fill at every turn with a setback asked, so 39 of its
+198 Auto probe rows (and the same 39 under `MitreFirst`) went built -> refused: TooShort 24, TooLong 6, Pinched 9,
+where main built them swept and dropped the setback silently. Ruled 12-13 (rulings.md "PF3149 Auto turn with an
+unhonourable setback"): take the fill only where the setback can be honoured, decided up front; otherwise sweep as
+main and name the setback.
+
+- `corner::asked_turn`: under `Auto`, with a setback asked at the turn's vertex along a round or its sharp edge,
+  the fill's own hole is laid out first (`setback::setback_hole`: `setbacks`' least and room tests, `turn_hole`'s
+  least and sharp-edge length). The fill is taken only where the hole is laid out. Where it is not, the turn is
+  Auto's as without the setback (`swept::classify`, swept where it builds, else the mitre route as on main), and
+  `unhonoured_setbacks` names the setback `SetbackAtSweptTurn` from the same classify. The test is the hole
+  itself, so it covers all three refusals and any other hole refusal; the fill's later certified-scale refusal
+  (`SetbackTooShort` from `grown_fill`) is not read up front (it needs fills built) and no probe row reaches it.
+  Nothing is built twice: not a retry.
+- `MitreFirst`: `unhonoured_setbacks` reads a turn asked `MitreFirst` as its Auto run reads it. The setback is
+  named but kept in the options, so the mitre run refuses as on main and the Auto run (the pin's retry, RD77,
+  `Owed::PinRetry` as before) sweeps the turn. Main's body, now named.
+- `TurnChoice::Auto`'s public doc says this.
+
+Census (setback-review-1's probe, 792 rows, rerun on this tip against main 58b3fbc04a, test profile, Full check on
+every build): 0 built -> refused, 0 clean -> unclean.
+
+| turn | rows | main -> this tip |
+|---|---|---|
+| Auto | 198 | 198 built -> 198 built. 141 set-back rows as slice 1 (fill, honoured; same volume and names). The 39 slice-1 refusals build at main's volume with `SetbackAtSweptTurn` named. 18 no-setback rows identical. |
+| MitreFirst | 198 | same as Auto, 39 named at main's volume |
+| Mitre | 198 | unchanged: 159 built, 39 refused (TooShort / TooLong / Pinched) |
+| Swept | 198 | as slice 1: every setback named, volumes unchanged |
+
+On the four single-turn bodies (L prism, reflex 200 and 185 degrees, two near-tangent bosses), Auto equals Mitre
+wherever Mitre builds: 78 rows, volume difference 0.0.
+
+Costs: instructions:u, op minus load, best of 3, one core, one host. scx: release profile (`cargo test
+--release`), the boss base rounded 1, setback along the base edge at (15, 10, 10). Pin: release probe on
+ba1011fe0d, `blend_with` with the same rounds and a `SetBack` of the same distance at the vertex.
+
+| case | main | this tip | pin |
+|---|---|---|---|
+| Auto, setback 0.6 (cannot be honoured) | 13.556M, built swept, not named | 13.614M (+0.43%), built swept, named | 19.253M, `CornerRefused` |
+| Auto, setback 2 (honoured) | 13.557M, built swept, setback dropped | 38.868M (2.87x main), setback fill built | 19.252M, `CornerRefused` |
+| MitreFirst, setback 0.6 | 15.611M, mitre refused then Auto swept | 15.672M (+0.39%), the same, named | 19.262M, `CornerRefused` |
+| Mitre, setback 0.6 | 2.774M, refused TooShort | 2.777M, refused TooShort | 9.181M, `CornerRefused` |
+| Swept, setback 0.6 | 13.557M | 13.590M, named | 10.293M, `CornerRefused` |
+| Auto, no setback | 13.060M | 13.060M | 793.106M, built |
+| MitreFirst, no setback | 8.482M | 8.484M | 291.048M, built |
+
+The +0.4% on the unhonourable rows is the up-front plan and hole lay-out (`// perf:` in `asked_turn` and
+`unhonoured_setbacks`). Auto with setback 2 builds the asked fill, which main skipped; it is 2.0x the pin's
+refusal and 0.05x the pin's own no-setback build. (Slice 1's pin no-setback figure, 372M, was from an earlier
+probe; this probe's pin build of the same blend is 793M.)
+
+Tests: `swept_turn::a_setback_a_turn_cannot_honour_is_named_by_auto_and_swept` (the boss, r 1, setback 0.6
+along the base edge or the upright: Mitre refuses TooShort naming least 1; Auto and MitreFirst build the four
+swept tori, Full clean, at the swept volume to 1e-12, with `SetbackAtSweptTurn` named). The honoured case stays
+`swept_turn::a_setback_at_a_swept_turn_is_named_and_honoured_by_auto` (setback 2); its helpers are now shared
+(`boss_set_back`, `not_honoured`, `base_upright_vertex`). No test removed.
+
+retries: none (the route is chosen once from the hole; MitreFirst's run is the pin's RD77 retry, unchanged).
+slow-downs: one `setback_hole` per Auto turn a setback is asked at, laid out again by the fill where it is taken
+(+0.43% / +0.39% above); the MitreFirst turn's classify as Auto in `unhonoured_setbacks` (in the same figures).
+sampled: none. pin-shape: none. solidcore bugs: `setback-at-closed-form-corner-refused` (updated: Auto's
+unhonourable case).
