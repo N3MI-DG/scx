@@ -27,9 +27,9 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::blend::{
-    Blend, BlendError, EndTurn, ExactRound, JointEnd, Law, Measure, NetJoint, RailError, RailJoint,
-    RailKnot, RailSpan, Section, Side, Size as DefSize, Spine, Station, StationError, Support,
-    TangentClose, rail_curve_closed,
+    Blend, BlendError, EndTurn, ExactRound, FeetNear, JointEnd, Law, Measure, NetJoint, RailError,
+    RailJoint, RailKnot, RailSpan, Section, Side, Size as DefSize, Spine, Station, StationError,
+    Support, TangentClose, rail_curve_closed,
 };
 use scx_surface::{Cone, Surface};
 
@@ -2037,6 +2037,15 @@ trait Reach {
     fn still() -> Option<Self::Out> {
         None
     }
+    /// Whether the first station is read without its proof ([`SectionAt`]): Newton's root,
+    /// settled to the share [`sections::SETTLED`] of the tolerance, for a judgement that is
+    /// sampled whatever the station's proof. Only with [`Self::SOLVED`].
+    const UNPROVED: bool = false;
+    /// The answer at the first station read without its proof ([`Self::UNPROVED`]), before
+    /// its feet are told against the faces.
+    fn solved_near(_faces: [FaceId; 2], _near: FeetNear) -> Option<Self::Out> {
+        None
+    }
 }
 
 /// The whole run.
@@ -2095,6 +2104,42 @@ impl Reach for AtFirst {
             blend: blend.clone(),
         }))
     }
+}
+
+/// [`AtFirst`] read without the station's proof (row `PF3811`): the band-cut check's
+/// sections ([`crate::band_cut`]), a judgement sampled at 32 stations whatever their proofs,
+/// as the pin's `ball_section_at` solves each by Newton alone. Every decision [`AtFirst`]
+/// takes before and after its station is taken the same; only the station is Newton's root
+/// ([`Blend::feet_from`], the root [`Blend::station_from`] proves), kept where it settles to
+/// the share [`sections::SETTLED`] of the tolerance.
+struct SectionAt;
+
+impl Reach for SectionAt {
+    type Out = Option<SectionNear>;
+    const SOLVED: bool = true;
+    const UNPROVED: bool = true;
+    fn ran(_: Run) -> Option<SectionNear> {
+        None
+    }
+    fn first_on() -> Option<Option<SectionNear>> {
+        None
+    }
+    fn still() -> Option<Option<SectionNear>> {
+        Some(None)
+    }
+    fn solved_near(faces: [FaceId; 2], near: FeetNear) -> Option<Option<SectionNear>> {
+        Some(Some(SectionNear { faces, near }))
+    }
+}
+
+/// The ball's section at one station read without its proof ([`SectionAt`]): its feet on
+/// the surfaces of an edge's two faces, in the order of the faces.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SectionNear {
+    /// The faces, in the order of the feet.
+    pub(crate) faces: [FaceId; 2],
+    /// Newton's root: the feet, their parameters and the centre.
+    pub(crate) near: FeetNear,
 }
 
 /// One link's run as [`trace_links`] asks it, all but where it starts and how far its rails
@@ -2599,9 +2644,9 @@ pub(crate) fn contact(
 
 /// What [`contacts_at`] finds at one station.
 #[derive(Debug, Clone)]
-pub(crate) enum At {
+pub(crate) enum At<C = Box<Contact>> {
     /// The ball's station there.
-    Contact(Box<Contact>),
+    Contact(C),
     /// Decided: no station there (the closed form took the run, a foot outside its face, or
     /// a ball whose offset folds over one of the faces, [`TraceError::TooTight`]: no ball of
     /// the size touches that face from its side; row `PF1495`, a round over a corner round
@@ -2669,58 +2714,143 @@ pub(crate) fn contacts_along(
     rims: &closed::Rims<'_>,
     mut each: impl FnMut(At) -> bool,
 ) -> Result<Option<Owed>, TraceError> {
-    let along = Chain::new(body, edges).ok().and_then(|c| {
-        let k = c.links().iter().position(|l| l.edge() == e)?;
-        Some((c, k))
-    });
-    let Some((chain, link)) = along.or_else(|| Chain::new(body, &[e]).ok().map(|c| (c, 0))) else {
-        for _ in at {
-            if !each(At::None) {
-                break;
-            }
-        }
-        return Ok(None);
-    };
-    let first = FirstAsk {
+    let ask = Along {
         body,
-        chain: &chain,
+        edges,
+        e,
         size,
         section,
         tolerance,
-        neighbours: false,
         rims,
         stop,
-        link,
     };
-    // `None` where the ask is decided empty, `Err` where it refused (every station unsolved)
-    let mut owed = None;
-    let ask = match first.ask(budget) {
-        Ok(Some(ask)) => {
-            owed = ask.retried;
-            Ok(Some(ask.value))
-        }
-        Ok(None) | Err(TraceError::StartsOutside { .. } | TraceError::TooTight { .. }) => Ok(None),
-        Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-        Err(_) => Err(()),
+    ask.read::<AtFirst, _>(at, budget, |found| {
+        each(match found {
+            At::Contact(c) => At::Contact(Box::new(c)),
+            At::None => At::None,
+            At::Unsolved => At::Unsolved,
+        })
+    })
+}
+
+/// [`contacts_along`]'s sections read without their proofs ([`SectionAt`]): for a judgement
+/// sampled at its stations whatever their proofs (the band-cut check, row `PF3811`).
+#[allow(clippy::too_many_arguments)] // `contacts_along`'s
+pub(crate) fn sections_along(
+    body: &Brep,
+    edges: &[EdgeId],
+    e: EdgeId,
+    size: &Size,
+    section: Section,
+    tolerance: Length,
+    at: &[Option<f64>],
+    budget: &mut Budget,
+    stop: &Stop,
+    rims: &closed::Rims<'_>,
+    each: impl FnMut(At<SectionNear>) -> bool,
+) -> Result<Option<Owed>, TraceError> {
+    let ask = Along {
+        body,
+        edges,
+        e,
+        size,
+        section,
+        tolerance,
+        rims,
+        stop,
     };
-    for &t in at {
-        let found = match &ask {
-            Err(()) => At::Unsolved,
-            Ok(None) => At::None,
-            Ok(Some(ask)) => match ask.run::<AtFirst>(t, [None; 2], budget) {
-                Ok(Some(c)) => At::Contact(Box::new(c)),
-                Ok(None) | Err(TraceError::StartsOutside { .. } | TraceError::TooTight { .. }) => {
-                    At::None
+    ask.read::<SectionAt, _>(at, budget, each)
+}
+
+/// The reads of [`contacts_along`] and [`sections_along`]: edge `e` as a link of the chain
+/// of `edges`.
+struct Along<'a, 'b> {
+    body: &'a Brep,
+    edges: &'a [EdgeId],
+    e: EdgeId,
+    size: &'a Size,
+    section: Section,
+    tolerance: Length,
+    rims: &'a closed::Rims<'b>,
+    stop: &'a Stop,
+}
+
+impl Along<'_, '_> {
+    /// The first station by `R` at each station of `at` in turn, each handed to `each` until
+    /// it answers `false`; what the ask itself owes.
+    fn read<R: Reach<Out = Option<C>>, C>(
+        &self,
+        at: &[Option<f64>],
+        budget: &mut Budget,
+        mut each: impl FnMut(At<C>) -> bool,
+    ) -> Result<Option<Owed>, TraceError> {
+        let Self {
+            body,
+            edges,
+            e,
+            size,
+            section,
+            tolerance,
+            rims,
+            stop,
+        } = *self;
+        let along = Chain::new(body, edges).ok().and_then(|c| {
+            let k = c.links().iter().position(|l| l.edge() == e)?;
+            Some((c, k))
+        });
+        let Some((chain, link)) = along.or_else(|| Chain::new(body, &[e]).ok().map(|c| (c, 0)))
+        else {
+            for _ in at {
+                if !each(At::None) {
+                    break;
                 }
-                Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
-                Err(_) => At::Unsolved,
-            },
+            }
+            return Ok(None);
         };
-        if !each(found) {
-            break;
+        let first = FirstAsk {
+            body,
+            chain: &chain,
+            size,
+            section,
+            tolerance,
+            neighbours: false,
+            rims,
+            stop,
+            link,
+        };
+        // `None` where the ask is decided empty, `Err` where it refused (every station unsolved)
+        let mut owed = None;
+        let ask = match first.ask(budget) {
+            Ok(Some(ask)) => {
+                owed = ask.retried;
+                Ok(Some(ask.value))
+            }
+            Ok(None) | Err(TraceError::StartsOutside { .. } | TraceError::TooTight { .. }) => {
+                Ok(None)
+            }
+            Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+            Err(_) => Err(()),
+        };
+        for &t in at {
+            let found = match &ask {
+                Err(()) => At::Unsolved,
+                Ok(None) => At::None,
+                Ok(Some(ask)) => match ask.run::<R>(t, [None; 2], budget) {
+                    Ok(Some(c)) => At::Contact(c),
+                    Ok(None)
+                    | Err(TraceError::StartsOutside { .. } | TraceError::TooTight { .. }) => {
+                        At::None
+                    }
+                    Err(e @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(e),
+                    Err(_) => At::Unsolved,
+                },
+            };
+            if !each(found) {
+                break;
+            }
         }
+        Ok(owed)
     }
-    Ok(owed)
 }
 
 /// The ball's first station on the surfaces of an edge's two faces ([`contact`]).
@@ -4306,128 +4436,144 @@ fn run<R: Reach>(
     let mut fold_unproved = false;
     // the fold decision taken below, kept on the run ([`Run::folds`], row PF3165)
     let mut decided = None;
-    let traced = match first_at(&tracer, budget) {
-        // row PF2362: an end on a radial section (decided for its joint's pair before
-        // tracing, [`radial::joint_sections`]) is a centre spine's end, so the run is the
-        // centre curve's, decided up front; where that spine is not built the link refuses,
-        // with no edge-plane march after it (its pair's other link ends on the same plane)
-        _ if centre_start && radial_end => {
-            on_centre(None, None, budget).unwrap_or(Err(TraceError::Folds { edge: e, t: ta }))
-        }
-        // the middle's foot is off its face while an end's section has both feet on
-        // theirs: the ball rolls across within the link, and the pin traces the centre
-        // curve from that end (`c3_trace_start`) and swaps the support where a rail
-        // crosses a smooth seam (the roll-on pieces); where no centre spine is built the
-        // link is off its face from the start, as before
-        Ok(at_first)
-            if centre_start
-                && rolls_across(&tracer, &reading, &at_first, reach, budget, stop)?
-                && let Some(from) =
-                    end_on_faces(&tracer, &reading, [ta, tb], joins, reach, budget, stop)? =>
-        {
-            // row PF1171: between two planes along a straight edge the centre curve is the
-            // edge's line moved, so the edge's own spine has the same normal planes and
-            // stations; on it the run is the exact cylinder, its face no net
-            if centre_is_edge_line(curve, tracer.blend.supports()) {
-                let (t, uv) = from;
-                budget.charge(1)?;
-                let first = tracer
-                    .blend
-                    .station_from(t, uv)
-                    .map_err(|cause| TraceError::Station { edge: e, cause })?;
-                marched_from(&tracer, t, first, lims, budget)
-            } else {
-                match on_centre(None, Some(from), budget) {
+    // the section read without its proof ([`SectionAt`]): [`AtFirst`]'s route, whose first
+    // station goes on to `march_run`'s reads before it is told against the faces
+    let unproved = R::UNPROVED.then(|| {
+        let near = first_near(&tracer, &reading, tm, seeds, own_nears, &size, budget, stop)?;
+        first_reads(&tracer, &reading, tm, &near, budget, stop)?;
+        R::solved_near(reading.faces, near).ok_or(TraceError::Station {
+            edge: e,
+            cause: StationError::Undecided {
+                t: tm,
+                residual: None,
+            },
+        })
+    });
+    let traced = match unproved {
+        Some(read) => read,
+        None => match first_at(&tracer, budget) {
+            // row PF2362: an end on a radial section (decided for its joint's pair before
+            // tracing, [`radial::joint_sections`]) is a centre spine's end, so the run is the
+            // centre curve's, decided up front; where that spine is not built the link refuses,
+            // with no edge-plane march after it (its pair's other link ends on the same plane)
+            _ if centre_start && radial_end => {
+                on_centre(None, None, budget).unwrap_or(Err(TraceError::Folds { edge: e, t: ta }))
+            }
+            // the middle's foot is off its face while an end's section has both feet on
+            // theirs: the ball rolls across within the link, and the pin traces the centre
+            // curve from that end (`c3_trace_start`) and swaps the support where a rail
+            // crosses a smooth seam (the roll-on pieces); where no centre spine is built the
+            // link is off its face from the start, as before
+            Ok(at_first)
+                if centre_start
+                    && rolls_across(&tracer, &reading, &at_first, reach, budget, stop)?
+                    && let Some(from) =
+                        end_on_faces(&tracer, &reading, [ta, tb], joins, reach, budget, stop)? =>
+            {
+                // row PF1171: between two planes along a straight edge the centre curve is the
+                // edge's line moved, so the edge's own spine has the same normal planes and
+                // stations; on it the run is the exact cylinder, its face no net
+                if centre_is_edge_line(curve, tracer.blend.supports()) {
+                    let (t, uv) = from;
+                    budget.charge(1)?;
+                    let first = tracer
+                        .blend
+                        .station_from(t, uv)
+                        .map_err(|cause| TraceError::Station { edge: e, cause })?;
+                    marched_from(&tracer, t, first, lims, budget)
+                } else {
+                    match on_centre(None, Some(from), budget) {
+                        Some(r) => r,
+                        None => marched(&tracer, at_first, lims, budget),
+                    }
+                }
+            }
+            // row `PF1144` (coordinator ruling (a)): past an open end of a link whose curve is a
+            // fitted spline (one with a recorded accuracy: an exact spline, as an extruded
+            // profile's, runs on as the faces do), the spine is the centre curve marched on by the reach, decided up
+            // front: the fit's own continuation past its end is geometry nobody asked for and
+            // drifts off the faces (the box cut by a torus: the y|torus edge's last span bends
+            // off its plane within the reach and the rail past it has no series), while the
+            // centre curve on the faces themselves is their true meeting continued, as the pin
+            // runs its extension on the centre curve itself. Where no such spine is built, or
+            // its run fails, the edge's own march as below.
+            Ok(at_first) if centre_start && fit_open_end => match on_centre(None, None, budget) {
+                Some(Ok(r)) => Ok(r),
+                Some(Err(TraceError::Exhausted(x))) => Err(TraceError::Exhausted(x)),
+                Some(Err(TraceError::Stopped)) => Err(TraceError::Stopped),
+                // no centre spine built: the edge's own march, decided by what was built
+                None => marched(&tracer, at_first, lims, budget),
+                // Retry, declared (row PF1616; scx's own, [`Owed::ScxRetry`]): the centre
+                // route's run refused, and the edge's own march runs instead; a run it builds
+                // owes the retry
+                Some(Err(_)) => {
+                    marched(&tracer, at_first, lims, budget).map(|r| R::owing(r, Owed::ScxRetry))
+                }
+            },
+            // row PF1724: where the edge's own planes may fold over the link (their family turns
+            // back on the centre's path where the edge's curvature times the centre's height
+            // toward it passes 1, [`planes_may_fold`]), the run is the centre curve's from the
+            // start, decided
+            // up front: the pin traces a constant-radius round on the supports' offsets, whose
+            // meeting is the centre curve (fillet_solver `surfaces.rs`, the rails' offset
+            // surfaces), so its route is this one; the spine is the one a run started on the
+            // centre curve takes (`lims` none, row `PF1087`), marched on past each open end by the
+            // reach. Where no centre spine is built, the edge's own march as below.
+            Ok(at_first)
+                if centre_start && {
+                    // a link traced again to moved ends keeps its first trace's route (row
+                    // PF3165): its moved ends are parameters of that run's spine. Retraced with
+                    // an end moved in, the decision over the new run can differ (hell.sc F20's
+                    // link 124: proved to hold over its first run, unsolved at the far end on
+                    // the retrace), and a parameter of the edge's spine read on the centre's
+                    // is another section
+                    let (folds, owed) = match route {
+                        Some(r) => r,
+                        None => planes_may_fold(
+                            curve,
+                            moving(&tracer.blend, lims, tol),
+                            centre_distances(
+                                &tracer,
+                                &reading,
+                                curve,
+                                &at_first,
+                                [ta.max(lims[0]), tb.min(lims[1])],
+                                budget,
+                                stop,
+                            )?,
+                            ([ta, tb], at_first.t()),
+                            |t, budget| centre_at(&tracer, &reading, [ta, tb], t, budget, stop),
+                            centre_over_piece(&tracer.blend, &at_first),
+                            tol,
+                            budget,
+                            stop,
+                        )?,
+                    };
+                    fold_unproved = owed;
+                    decided = Some((folds, owed));
+                    folds
+                } =>
+            {
+                // past an open end the centre curve itself runs on, by the reach; a link joined
+                // at both ends runs over its own limits on it, as far as the edge's march would
+                // (the knife-tip loop of `knife_tip_loop.rs`: run on its spine's own limits, a
+                // face of the loop's round comes out with an internal pole)
+                let open = joins.iter().any(Option::is_none);
+                match on_centre((!open).then_some(lims), None, budget) {
                     Some(r) => r,
                     None => marched(&tracer, at_first, lims, budget),
                 }
             }
-        }
-        // row `PF1144` (coordinator ruling (a)): past an open end of a link whose curve is a
-        // fitted spline (one with a recorded accuracy: an exact spline, as an extruded
-        // profile's, runs on as the faces do), the spine is the centre curve marched on by the reach, decided up
-        // front: the fit's own continuation past its end is geometry nobody asked for and
-        // drifts off the faces (the box cut by a torus: the y|torus edge's last span bends
-        // off its plane within the reach and the rail past it has no series), while the
-        // centre curve on the faces themselves is their true meeting continued, as the pin
-        // runs its extension on the centre curve itself. Where no such spine is built, or
-        // its run fails, the edge's own march as below.
-        Ok(at_first) if centre_start && fit_open_end => match on_centre(None, None, budget) {
-            Some(Ok(r)) => Ok(r),
-            Some(Err(TraceError::Exhausted(x))) => Err(TraceError::Exhausted(x)),
-            Some(Err(TraceError::Stopped)) => Err(TraceError::Stopped),
-            // no centre spine built: the edge's own march, decided by what was built
-            None => marched(&tracer, at_first, lims, budget),
-            // Retry, declared (row PF1616; scx's own, [`Owed::ScxRetry`]): the centre
-            // route's run refused, and the edge's own march runs instead; a run it builds
-            // owes the retry
-            Some(Err(_)) => {
-                marched(&tracer, at_first, lims, budget).map(|r| R::owing(r, Owed::ScxRetry))
+            // row PF2590 (c): an edge march the fold decision chose without its proof owes it
+            Ok(at_first) if fold_unproved => {
+                marched(&tracer, at_first, lims, budget).map(|r| R::owing(r, Owed::FoldUnproved))
             }
+            Ok(at_first) => marched(&tracer, at_first, lims, budget),
+            Err(none @ TraceError::Station { .. }) if centre_start => {
+                on_centre(None, None, budget).unwrap_or(Err(none))
+            }
+            Err(err) => Err(err),
         },
-        // row PF1724: where the edge's own planes may fold over the link (their family turns
-        // back on the centre's path where the edge's curvature times the centre's height
-        // toward it passes 1, [`planes_may_fold`]), the run is the centre curve's from the
-        // start, decided
-        // up front: the pin traces a constant-radius round on the supports' offsets, whose
-        // meeting is the centre curve (fillet_solver `surfaces.rs`, the rails' offset
-        // surfaces), so its route is this one; the spine is the one a run started on the
-        // centre curve takes (`lims` none, row `PF1087`), marched on past each open end by the
-        // reach. Where no centre spine is built, the edge's own march as below.
-        Ok(at_first)
-            if centre_start && {
-                // a link traced again to moved ends keeps its first trace's route (row
-                // PF3165): its moved ends are parameters of that run's spine. Retraced with
-                // an end moved in, the decision over the new run can differ (hell.sc F20's
-                // link 124: proved to hold over its first run, unsolved at the far end on
-                // the retrace), and a parameter of the edge's spine read on the centre's
-                // is another section
-                let (folds, owed) = match route {
-                    Some(r) => r,
-                    None => planes_may_fold(
-                        curve,
-                        moving(&tracer.blend, lims, tol),
-                        centre_distances(
-                            &tracer,
-                            &reading,
-                            curve,
-                            &at_first,
-                            [ta.max(lims[0]), tb.min(lims[1])],
-                            budget,
-                            stop,
-                        )?,
-                        ([ta, tb], at_first.t()),
-                        |t, budget| centre_at(&tracer, &reading, [ta, tb], t, budget, stop),
-                        centre_over_piece(&tracer.blend, &at_first),
-                        tol,
-                        budget,
-                        stop,
-                    )?,
-                };
-                fold_unproved = owed;
-                decided = Some((folds, owed));
-                folds
-            } =>
-        {
-            // past an open end the centre curve itself runs on, by the reach; a link joined
-            // at both ends runs over its own limits on it, as far as the edge's march would
-            // (the knife-tip loop of `knife_tip_loop.rs`: run on its spine's own limits, a
-            // face of the loop's round comes out with an internal pole)
-            let open = joins.iter().any(Option::is_none);
-            match on_centre((!open).then_some(lims), None, budget) {
-                Some(r) => r,
-                None => marched(&tracer, at_first, lims, budget),
-            }
-        }
-        // row PF2590 (c): an edge march the fold decision chose without its proof owes it
-        Ok(at_first) if fold_unproved => {
-            marched(&tracer, at_first, lims, budget).map(|r| R::owing(r, Owed::FoldUnproved))
-        }
-        Ok(at_first) => marched(&tracer, at_first, lims, budget),
-        Err(none @ TraceError::Station { .. }) if centre_start => {
-            on_centre(None, None, budget).unwrap_or(Err(none))
-        }
-        Err(err) => Err(err),
     };
     let traced = match decided {
         Some(d) => traced.map(|out| R::routed(out, d)),
@@ -4905,9 +5051,74 @@ fn first_station(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Station, TraceError> {
+    first_solved(
+        tracer,
+        reading,
+        tm,
+        seeds,
+        again,
+        size,
+        budget,
+        stop,
+        Blend::station_from,
+    )
+}
+
+/// [`first_station`] read without its proof ([`SectionAt`]): Newton's root where it settles
+/// to the share [`sections::SETTLED`] of the tolerance, else not found
+/// ([`StationError::Undecided`] with its residual), on the same seeds and reseeded alike.
+#[allow(clippy::too_many_arguments)]
+fn first_near(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    tm: f64,
+    seeds: [Point2; 2],
+    again: Option<[Point3; 2]>,
+    size: &DefSize,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<FeetNear, TraceError> {
+    let settled = SETTLED * tracer.tol;
+    first_solved(
+        tracer,
+        reading,
+        tm,
+        seeds,
+        again,
+        size,
+        budget,
+        stop,
+        |b, t, s| {
+            let near = b.feet_from(t, s)?;
+            if near.residual <= settled {
+                Ok(near)
+            } else {
+                Err(StationError::Undecided {
+                    t,
+                    residual: Some(near.residual),
+                })
+            }
+        },
+    )
+}
+
+/// [`first_station`]'s order of work with the station solved by `solve` (the blend, the
+/// spine parameter and the seeds).
+#[allow(clippy::too_many_arguments)]
+fn first_solved<S>(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    tm: f64,
+    seeds: [Point2; 2],
+    again: Option<[Point3; 2]>,
+    size: &DefSize,
+    budget: &mut Budget,
+    stop: &Stop,
+    solve: impl Fn(&Blend, f64, [Point2; 2]) -> Result<S, StationError>,
+) -> Result<S, TraceError> {
     let e = tracer.edge;
     budget.charge(1)?;
-    match tracer.blend.station_from(tm, seeds) {
+    match solve(&tracer.blend, tm, seeds) {
         Ok(first) => Ok(first),
         Err(cause) => {
             // no section found at all: a ball wider than a face by its definition is named
@@ -4933,7 +5144,7 @@ fn first_station(
                     Err(_) => return Err(refused),
                 }
             }
-            tracer.blend.station_from(tm, seeds).map_err(|_| refused)
+            solve(&tracer.blend, tm, seeds).map_err(|_| refused)
         }
     }
 }
@@ -5124,6 +5335,53 @@ fn end_on_faces(
     Ok(None)
 }
 
+/// What the first station `first` at `tm` refuses before it is told against the faces: a
+/// face curving tighter toward the ball than its offset off it ([`TraceError::TooTight`]),
+/// and past the ball's regularity a rail on the far side of its arc's axis, no blend of the
+/// edge (the pin's `RailPastAxis`, #2546).
+fn first_reads(
+    tracer: &Tracer<'_>,
+    reading: &crate::chain::Reading,
+    tm: f64,
+    first: &FeetNear,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), TraceError> {
+    let e = tracer.edge;
+    for (k, face) in reading.faces.iter().enumerate() {
+        let surface = tracer.face(k)?.surface();
+        let uv = first.uv.get(k).copied().unwrap_or(Point2::ORIGIN);
+        let foot = first.feet.get(k).copied().unwrap_or(reading.p);
+        let offset = first.offsets.get(k).copied().unwrap_or(0.0);
+        let kk = curvature_toward(surface, uv, first.centre - foot);
+        if 1.0 - offset * kk < -FOCAL {
+            return Err(TraceError::TooTight {
+                edge: e,
+                face: *face,
+                offset,
+                fits: 1.0 / kk,
+                sampled: Some(Owed::BallNotEnclosed),
+            });
+        }
+    }
+    if let Some(rail) = crate::meridian::rail_below_resolution(
+        tracer.body,
+        e,
+        &tracer.blend,
+        tm,
+        tracer.tol,
+        budget,
+        stop,
+    )? && rail.past_axis
+    {
+        return Err(TraceError::RailPastAxis {
+            edge: e,
+            fits: rail.fits,
+        });
+    }
+    Ok(())
+}
+
 /// The march of `tracer`'s blend both ways from its first station at `tm` to `lims` (or the
 /// joins), its first feet within `reach` of the edge, and the run it traces from the first
 /// station `first` ([`first_station`]); `seeds` stand for a rail with no traced curve.
@@ -5144,39 +5402,7 @@ fn march_run<R: Reach>(
     let e = tracer.edge;
     let [start_join, end_join] = joins;
     let [s0, s1] = tracer.blend.supports();
-    for (k, face) in reading.faces.iter().enumerate() {
-        let surface = tracer.face(k)?.surface();
-        let uv = first.uv().get(k).copied().unwrap_or(Point2::ORIGIN);
-        let foot = first.feet().get(k).copied().unwrap_or(reading.p);
-        let offset = first.offsets().get(k).copied().unwrap_or(0.0);
-        let kk = curvature_toward(surface, uv, first.centre() - foot);
-        if 1.0 - offset * kk < -FOCAL {
-            return Err(TraceError::TooTight {
-                edge: e,
-                face: *face,
-                offset,
-                fits: 1.0 / kk,
-                sampled: Some(Owed::BallNotEnclosed),
-            });
-        }
-    }
-    // past the ball's regularity, a rail on the far side of its arc's axis is no blend of
-    // the edge (the pin's `RailPastAxis`, #2546)
-    if let Some(rail) = crate::meridian::rail_below_resolution(
-        tracer.body,
-        e,
-        &tracer.blend,
-        tm,
-        tracer.tol,
-        budget,
-        stop,
-    )? && rail.past_axis
-    {
-        return Err(TraceError::RailPastAxis {
-            edge: e,
-            fits: rail.fits,
-        });
-    }
+    first_reads(tracer, reading, tm, &first.near(), budget, stop)?;
     // the contact read before it is told against the faces (row `PF996`)
     if let Some(out) = R::solved(reading.faces, first, &tracer.blend) {
         return Ok(out);
