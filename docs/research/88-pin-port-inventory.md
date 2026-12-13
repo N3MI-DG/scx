@@ -109774,6 +109774,208 @@ samples and needs no |Su x Sv| bound, so it does not see the crowding.
 Check lines: sampled: none (no code). retries: none. slow-downs: none (no code). pin-shape:
 none. solidcore bugs: none.
 
+## PF3410 as built (12-13, cone-ruling-1): a rod turned further about a cone ruling touches across the crescent
+
+Row PF3410 (tier S), PF3390's slice 2: PF3390's case (cone r 4 to 1 over 6 about z, a radius-1
+rod along its ruling through (0, 4, 0), turned about the ruling by w), at w 1e-5 to 1e-4 and
+past. Coordinator ruling: the band reading (PF670's `band.rs` precedent): the pair is one touch
+where a proved bound on the sliver's thickness is within twice the tolerance; no stage-4
+coincidence special case.
+
+**The bound.** In the plane square to the shared generator through a point of the rest, the
+moved cylinder is a circle of radius `r` and the cone's section a conic through the generator's
+foot with curvature at most `cos alpha / rho` (`rho` the cone's radius there). The rest stands a
+chord `c` off the generator (PF3390's `2 r |mu_0 cos phi + mu_1 sin phi|`, at most at a span's
+end or at `psi`); between the generator and the rest the walls part by at most the two
+sagittas over that chord, `c^2 kappa / (4 (1 + sqrt(1 - (kappa c / 2)^2)))` for `kappa = 1/r`
+and `kappa = cos alpha / rho_min`, `rho_min` the cone's least radius over its extent less the
+chord and the tolerance, rounded up by `gamma(16)` (`generator::crescent`). No constant: where a
+sagitta has no bound (chord past the bending's diameter, no radius left) the crescent is not
+thin. Where the bound is within twice the slack (the tolerance less the class's moves and
+rounding) for every span of the rest inside both extents, `Generator::reach` says `Near` and
+`shared` answers the generator alone, `Tangent`, as within the slack (PF3390). At w 1e-4 the
+chord is about 1.5e-4 and the bound about 1e-8; at 1e-3 about 1e-6 (tolerance 1e-5).
+
+**The line records the crescent's width.** The answer's line carries `near` = the widest chord
+past the slack (`IntersectionCurve::near`, which an edge made of it records): the true section
+stands that far off it. Without it, the union's four-fin edge was ordered by direction, the
+faces leaving it at about w apart (past `radial_order`'s 2 kmax rho spread at rho = the
+resolution), so the sectors disagreed and `pinch::link` refused `Defect(Build)` at |w| >= 2e-5.
+With rho = the chord the spread covers the crossing angle (about the chord times the curvature
+difference), the faces are ordered by bend as at w = 0.
+
+**Edge level (`contact::on_crescent_generator`).** A rim circle of the rod (or cone) touching
+the other face across the crescent: the intersector reads its two crossings (on the generator
+and on the rest) as one touch midway between them, more than the reach from where the
+generator's line ends, and the union's draft failed the face check (`FaceWraps`). Where
+`scx_ssi::analytic::crescent_generator` (the same proved reading, over the edge's own face and
+the other) names the generator, the tangent hit is placed where the circle meets it: the
+generator's crossing with the circle's plane, on the circle within the reach. No new tolerance.
+
+**Sweep** (scx-boolean probe, Full check; positions and lengths (1.5, 3), (-2, 10), (-1, 9), (0.2,
+2); w 3e-6, ±1e-5, 2e-5, ±3e-5, 5e-5, ±1e-4, 3e-4, 1e-3, 3e-3; U, A-B, I, B-A; main
+1b4f31a956):
+
+| w | main | branch | pin (ba1011fe0d, release probe, `check(All)`) |
+|---|---|---|---|
+| 3e-6 | as PF3390 | unchanged | all right, valid |
+| ±1e-5 | U, B-A: `EdgesWithinCoincidence`/`Slit`/`LoopsCross` findings or undecided | all right, clean | all right, valid |
+| 2e-5..1e-4, either way | U undecided (`RadialOrder`, `EdgesWithinCoincidence`, `SsiRefused`), some `FacesCross` findings; B-A `Slit` findings | all right, clean, nothing undecided | right at (0.2, 2) mostly; union loses the rod (42 pi or 2-3 pi left), refusals (`Status(1001)`, `EmptyRefuted`, `LoopLeftOpen`) or invalid elsewhere |
+| 3e-4 | U refused `NonManifold` (len 3, 2), else undecided | all right; U undecided `RadialOrder(Tangent)` only (PF3355), others clean | union wrong/invalid or refused; others right |
+| 1e-3, 3e-3 | all four refused (`SsiPair` uncertified, `ThinWall`) | all four right; U `RadialOrder(Tangent)` undecided only, others clean | union `NotSolid`/refused, I refused, A-B/B-A right (some invalid) |
+
+built->refused 0, clean->unclean 0 over the sweep. The union's remaining undecided at 3e-4..3e-3
+is the four-fin edge's radial order with `why: Tangent`, PF3355's (as at w = 0 and 3e-6), not the
+check-cross families of PF3446/PF3438.
+
+**Tried and not kept.** Reading the crescent at edge level through `in_band` (as PF670's bands):
+no effect, the rim hits are `Tangent`, and `in_band_of` drops only crossings.
+
+Census: `booleans_corpus_progress` and `pin_tests_booleans_progress` blessed with no
+change to the count files; t_rig `SCX_RIG_ONLY=booleans/` passes; scx-boolean lib 333 pass.
+
+Cost (instructions:u, op only, best of 3, one pinned core; scx test profile with debug
+assertions off, main 1b4f31a956; pin ba1011fe0d release probe):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| U w 3e-6, (1.5, 3) | 5 M | 4 M | 390 M |
+| U w 1e-5, (1.5, 3) | 923 M | 5 M | 243 M |
+| U w 1e-4, (1.5, 3) | 365 M | 5 M | 402 M (rod lost) |
+| U w 1e-4, (-2, 10) | 3160 M | 5 M | 544 M (invalid) |
+| B-A w 1e-4, (1.5, 3) | 364 M | 4 M | 373 M |
+| A-B w 1e-3, (1.5, 3) | 248 M (refused) | 3 M | 576 M |
+
+The closed form replaces the trace; the added work is one crescent bound per rest span and, per
+tangent hit of a circle edge on a cone or cylinder, the pair's class and rest spans
+(`// perf:` at the site).
+
+Tests: `tests::tangent::a_rod_turned_further_about_a_cone_ruling_touches_across_the_crescent`
+(four positions, w ±1e-5, 3e-5, ±1e-4, 1e-3, all four volumes, union and both differences
+Full-clean, nothing undecided to 1e-4, only PF3355's radial order past it);
+`generator::tests::a_rod_turned_a_hair_about_the_generator_touches_along_it` now over w 2e-10,
+±1e-7, ±1e-5 (one `Tangent` line, both orders; fixture extents widened to u in [-1, 1] so the
+rest reaches both); `generator::tests::the_crescent_is_the_two_sagittas`. Pin tests: none for
+this case (PF3335's case is ours); nothing to port. Removed tests: none.
+
+Check lines: sampled: none (the bound is proved, rounded up). retries: none. slow-downs: see
+cost. solidcore bugs: `cone-ruling-turned-rod-loses-rod` (docs/12) widened: the pin also refuses
+or loses the rod at 3e-4..3e-3 and at (-1, 9) 1e-4. pin-shape: none.
+
+## PF3410 fix round (12-13, cone-ruling-fix-1): the review's FIX1-3 and the lens record
+
+Review cone-ruling-review-1 (rulings 12-13 "PF3410 review" and "PF3410 FIX3").
+
+**FIX1: the band reading is within the tolerance, not twice it (route (b)).** Read within twice
+the slack, the band took pairs whose rim circles still cross the other face twice (on the
+generator and on the rest): at (1.5, 3) w 5.5e-3 and (-2, 10) w 5e-3/5.5e-3 the seeds came out
+wrong (`Defect(Seeds)`) where main traces (all four right at (1.5, 3) 5.5e-3, the
+intersection a lens of 5.89e-8 pi; `SsiPair` at (-2, 10)). Route (a), folding a circle edge's
+two crossings into the one generator touch, was tried and is not exact: the rod cap's (or the
+cone rim's) plane section, a conic arc about 1.5e-5 into the crescent, is left loose
+(`Defect(LooseSection)` at both points); it would need a second stage-4 reading of the plane
+pair. So `Generator::reach` reads the crescent as one touch only where its proved thickness is
+within the slack (`thick <= slack`). The band then ends at about w 4e-3 at (1.5, 3) and 3.5e-3
+at (0.2, 2); past it the pair is main's trace, case by case (sweep below).
+
+**FIX2: the least radius.** A point of the plane up to `chord + tol` off the foot lies up to
+that times `sin alpha` past the extent's heights, where the radius falls by `tan alpha` per unit,
+and up to that much nearer the axis across it: `rho = least - (chord + tol) max(tan alpha, 1)`,
+`tan` from the stored `cos`, rounded down (`generator::crescent`).
+
+**FIX3: the edge keeps the generator's accuracy; one radial rule orders a sub-resolution lens
+by bend.** The line no longer records the crescent's chord as its `near`, so the union's
+four-fin edge carries the generator's own accuracy (within the slack). Its walls leave up to
+about `w` apart against their bends (the rod's past the generator lies in the crescent).
+Ordered by direction, the sectors disagree (`pinch::link`); ordered by bend at build only, the
+finish's radial check and scx-check prove the order wrong. Coordinator's ruling (ii): one rule,
+`scx_brep::radial_tie::lens_tied`, which all readers call: `Draft::radial_order`, the finish's
+check (`check/radial.rs`), and scx-check's radial pass and `Contacts::Radial` contract.
+
+*The rule and its proof.* Two consecutive fins `x`, `y` among three or more, whose directions
+are `gap` apart (spreads added) and whose bends order them the other way, are ordered by bend
+when the faces part by no more than the reach `rho` between their two crossings. In the plane
+square to the edge both sections are the faces' normal sections. With `x`'s direction as the
+abscissa, each is a graph near the edge; `g = h_y - h_x` has `g(0) = 0`, `g'(0) = tan gap` and
+`g'' <= -b`, `b` a lower bound over the lens on how much faster `x`'s section bends toward `y`
+than `y`'s bends away (curvature times `(1 + h'^2)^(3/2)` for a graph). So
+`g(s) <= s tan gap - b s^2 / 2 <= tan^2 gap / (2 b)`, and `g` is back to zero by
+`s = 2 tan gap / b`. A point of `y`'s section stands from `x`'s by no more than its ordinate
+gap. The bound on `b`: the bends' difference read at the sample, less (1) how far a bend moves
+within `r` of the sample, `4 (kx^2 + ky^2) r` plus the curvatures' rounding (the bound every
+radial reader already puts on a bend), at `r = rho + 4 tan gap / diff` (the reach plus the
+lens's length at `b = diff / 2`), and (2) the graphs' slope factor, at most `3 sigma^2` of each
+curvature for slopes up to `sigma = tan gap + kmax 4 tan gap / diff <= 1`. The rule asks
+`b >= diff / 2` (which makes the length and slopes used safe) and `tan^2 gap <= 2 b rho`. No
+new constant. At the rod's edge (bends 1 and -0.34, reach 2e-5) it covers `gap` up to about
+7e-3. Where the lens pair is read by bend, the finish check widens the neighbouring gap's
+bounds by the lens's angle (that face's direction moved by up to it); scx-check reads the pair's
+angle as the bends' sign times its size and certifies only the other pairs along the edge.
+
+**Ruling: the lens the touch reading leaves out is recorded.** `removed::lenses` gains a
+crescent arm: a `Tangent` line section that is a cone and cylinder's shared generator read
+across a crescent wider than the slack (`crescent_chord`, from scx-ssi's `crescent_generator`,
+which now also returns the widest chord) is a lens. Its side is `-sign k`, `k` the relative
+normal curvature across the line (the crescent lies between the crossing at the generator and
+the rest at `-2 theta / k`, whatever `theta`), its area at most the chord times the section's
+length plus a chord each end, rounded up. The intersection's empty result now carries
+`FeatureRemoved { how: Opened }` and a `Removed` record (bound area times zone; the crescent is
+thinner than the slack).
+
+**Sweep** (same probe, Full check; w -1e-5, 3e-6, 1e-5, 3e-5, 1e-4, 3e-4, 1e-3, 2e-3, 3e-3,
+3.5e-3, 4e-3, 4.5e-3, 5e-3, 5.5e-3, 6e-3, 6.5e-3, 7e-3; four positions; U, A-B, I, B-A; main
+17a67db688): 272 answers each side, built->refused 0, clean->unclean 0.
+
+| w | main | branch |
+|---|---|---|
+| 3e-6 | all right, clean | same |
+| ±1e-5 | U, B-A findings/undecided (as before) | all right, clean, nothing undecided; I recorded `Opened` |
+| 3e-5..3e-4 | U undecided, B-A `Slit` (1.5, 0.2), U `NonManifold` at 3e-4 (1.5, 0.2) | all right, clean; I recorded |
+| 1e-3..3.5e-3 | all four refused (`SsiPair`, `ThinWall`) | all right, clean; I recorded (U's radial order decided by the lens rule: no PF3355 undecided now) |
+| 4e-3 | refused | (1.5, 3) right, clean; else refused as main (`SsiPair`, `ThinWall`) |
+| 4.5e-3..6e-3 | refused, or built at (1.5, 3) 5.5e-3+ and (0.2, 2) 5e-3+ | identical to main, answer for answer |
+| 6.5e-3, 7e-3 | all built (traced) | identical |
+
+**Cut beside the edge** (the review's FIX3 regression): the union at w 1e-3..4e-3, then a box
+1e-3..4e-3 off the four-fin edge (x = d and x = -d): no `LooseSpan`; the cut refuses
+`LoopSense` on the two-solid body, exactly as main and the branch do beside the rod lying on
+the ruling (w = 0). Main cannot make the union at 1e-3..4e-3. At w 1e-5 and 1e-4 main's union
+(findings or undecided) does take the cut (volumes right, findings/undecided on the result)
+where the branch, its union now the w = 0 shape, refuses `LoopSense` as at w = 0: the cut's
+refusal on a body with a four-fin edge is the w = 0 limit, not this row's.
+
+**Costs** (op-only `instructions:u`, best of three, test profile without debug assertions; the
+pin's on its own build of the same case):
+
+| case | branch | main | pin |
+|---|---|---|---|
+| U w 1e-4 (1.5, 3) | 5M | 365M (undecided) | 402M |
+| U w 1e-3 (1.5, 3) | 5M | 248M (refused) | 638M (`NotSolid`) |
+| (1.5, 3) w 5.5e-3 U / A-B / I / B-A | 945M / 873M / 912M / 1009M | same | 1359M / 1399M / 1400M / 1276M |
+| (-2, 10) w 5e-3 U, 5.5e-3 U | 9927M, 8948M | same | 1201M, 1980M |
+| eight four-fin edges (eight rods on the ruling, w 0, unioned then into the box) | 28.4M | 28.4M | - |
+
+The lens rule is a closed form per untied pair at three or more fins; on the four-fin-heavy
+case it costs nothing measurable. Past the band the pair is main's trace, at main's cost; the
+(-2, 10) trace is several times the pin's there (the pin fails or builds invalid: solidcore
+bug `cone-ruling-turned-rod-loses-rod`), which is main's, not this row's.
+
+**Census** (Prove, the default; every radial reader instrumented to report a pair it reads by
+the lens rule against the direction order): booleans corpus, booleans and fillets pin tests,
+fillets corpus, bt fillets, blend replay and the rig corpus all pass, and no case reads a lens
+pair anywhere: no changed order, so no built->refused or clean->unclean from the rule. Its only
+readers in the kernel's cases are this row's turned rods.
+
+Tests: added `a_rod_turned_past_the_band_about_a_cone_ruling_is_traced_as_main_traces_it`,
+`a_cut_beside_a_turned_rods_four_fin_edge_answers_as_beside_a_lying_one`, and `radial_tie`'s
+`a_shallow_crossing_is_a_lens_within_the_reach` and `bends_within_their_move_tie_no_lens`;
+`a_rod_turned_further_about_a_cone_ruling_touches_across_the_crescent` now asks the
+intersection's `Removed` record and `FeatureRemoved` warning; the crescent generator test asks
+the steep case and the chord. None removed.
+
+Check lines: sampled: none. retries: none. slow-downs: none (the lens rule is a closed form per
+untied pair at three or more fins; the four-fin-heavy case costs the same as main). pin-shape:
+none. solidcore bugs: `cone-ruling-turned-rod-loses-rod` (the pin also fails at w 5e-3/5.5e-3).
 ## PF3879 as built (12-06, area-soup-join-2/3): the winding route names the points it joins
 
 PF3478 left one silent join in `scx-offset` `planar`: the corner weld (`Soup::weld`) and the

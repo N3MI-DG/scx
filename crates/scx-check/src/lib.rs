@@ -716,7 +716,7 @@ fn along(edge: Edge<'_>, zone: f64, budget: &mut Budget) -> Result<(), ContractE
         .pairs()
         .iter()
         .enumerate()
-        .filter(|(_, p)| !p.tied())
+        .filter(|(_, p)| !p.tied() && w.lens_theta(p).is_none())
         .map(|(k, _)| k)
         .collect();
     match w.certify(&ask, budget) {
@@ -749,6 +749,10 @@ struct Leaving {
     spread: f64,
     /// Whether the sector after the fin is solid.
     solid: bool,
+    /// The face's largest principal curvature there (not finite along a stalled side).
+    kmax: f64,
+    /// The edge's reach.
+    rho: f64,
 }
 
 /// Whether the fins of `edge` (an even number, over two) leave it in strict radial order
@@ -878,6 +882,8 @@ fn leavings_where(
                 slack: f64::INFINITY,
                 spread,
                 solid,
+                kmax: f64::NAN,
+                rho,
             });
             continue;
         };
@@ -894,6 +900,8 @@ fn leavings_where(
             slack: 4.0 * k * k * rho + CURVATURE_SLACK * k.max(bend.along.abs()),
             spread: 2.0 * k * rho + 0.5 * TIED,
             solid,
+            kmax: k,
+            rho,
         });
     }
     Some((tan, fins))
@@ -912,7 +920,22 @@ fn is_radial(tan: Vec3, fins: &[Leaving]) -> bool {
             return false;
         };
         let theta = fmath::atan2(a.d.cross(b.d).dot(tan), a.d.dot(b.d));
-        if theta.abs() > a.spread + b.spread {
+        let spread = a.spread + b.spread;
+        // Further apart than the spread, but with the bends ordering them against their
+        // directions and the faces parting by no more than the reach between their two
+        // crossings: a lens under the reach, ordered by bend as a tie is
+        // ([`scx_brep::radial_tie`], PF3410; the build's and the finish's rule).
+        let lens = n > 2
+            && (b.bend - a.bend).signum() != theta.signum()
+            && scx_brep::radial_tie::lens_tied(
+                theta.abs() + spread,
+                [a, b].map(|v| scx_brep::radial_tie::Leave {
+                    bend: v.bend,
+                    kmax: v.kmax,
+                }),
+                a.rho.max(b.rho),
+            );
+        if theta.abs() > spread && !lens {
             turn += if theta > 0.0 { theta } else { theta + TAU };
         } else if b.bend - a.bend <= a.slack + b.slack {
             return false;
@@ -946,6 +969,8 @@ mod tests {
                 slack: 0.0,
                 spread: 0.5 * TIED,
                 solid: i % 2 == 0,
+                kmax: 0.0,
+                rho: 0.0,
             })
             .collect()
     }

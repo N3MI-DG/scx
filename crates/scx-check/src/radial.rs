@@ -140,6 +140,10 @@ struct Leg<'a> {
     sense: Ivl,
     /// The fin's spread (see the module doc).
     spread: f64,
+    /// Its face's bend toward the counter-clockwise side past its leaving direction at the
+    /// middle, and its largest principal curvature there, as the lens rule reads them
+    /// ([`scx_brep::radial_tie`]); not finite along a stalled side.
+    leave: scx_brep::radial_tie::Leave,
     /// Whether the use runs along a stalled side of its surface, whose normal is read as
     /// the limit across it ([`leg_normal`]).
     stalled: bool,
@@ -233,13 +237,19 @@ impl<'a> Edgewise<'a> {
                 None => (surface.stalled_normal(uv)?, true),
             };
             let d = (n.as_vec().cross(tan) * sense).normalized()?.as_vec();
-            let spread = if stalled {
-                surface.stalled_turn(uv, rho)? + 0.5 * TIED
+            let (spread, leave) = if stalled {
+                let leave = scx_brep::radial_tie::Leave {
+                    bend: f64::NAN,
+                    kmax: f64::NAN,
+                };
+                (surface.stalled_turn(uv, rho)? + 0.5 * TIED, leave)
             } else {
-                let k = surface
-                    .normal_curvature(uv, [Approach::Above; 2], d)?
-                    .largest;
-                2.0 * k * rho + 0.5 * TIED
+                let k = surface.normal_curvature(uv, [Approach::Above; 2], d)?;
+                let leave = scx_brep::radial_tie::Leave {
+                    bend: k.along * sense,
+                    kmax: k.largest,
+                };
+                (2.0 * k.largest * rho + 0.5 * TIED, leave)
             };
             dirs.push(d);
             legs.push(Leg {
@@ -248,6 +258,7 @@ impl<'a> Edgewise<'a> {
                 pc,
                 sense: Ivl::from(sense),
                 spread,
+                leave,
                 stalled,
                 middle: OnceCell::new(),
             });
@@ -279,6 +290,31 @@ impl<'a> Edgewise<'a> {
             speed,
             reach: rho,
         })
+    }
+
+    /// A pair's angle read by bend where its faces leave further apart than its spread but,
+    /// their bends ordering them against their directions, part by no more than the reach
+    /// between their two crossings (a lens under the reach, [`scx_brep::radial_tie`],
+    /// PF3410): the build's and the finish's rule. Its sign is the bends' order (the one
+    /// bending further counter-clockwise lies past), its size the directions'. `None` for
+    /// any other pair. Such a pair's order is the bends', not certified along the edge.
+    // perf: one closed form per untied pair with more than two fins.
+    pub(crate) fn lens_theta(&self, p: &Pair) -> Option<f64> {
+        if p.tied() || self.pairs.len() < 2 {
+            return None;
+        }
+        let (la, lb) = (self.legs.get(p.a)?, self.legs.get(p.b)?);
+        let by_bend = (lb.leave.bend - la.leave.bend).signum();
+        if by_bend == p.theta.signum()
+            || !scx_brep::radial_tie::lens_tied(
+                p.theta.abs() + p.spread,
+                [la.leave, lb.leave],
+                self.reach,
+            )
+        {
+            return None;
+        }
+        Some(by_bend * p.theta.abs())
     }
 
     /// The consecutive pairs with their middle angles.
@@ -1210,7 +1246,10 @@ fn one(edge: Edge<'_>, zone: f64, contact: Length, budget: &mut Budget, out: &mu
         };
         read
     } else {
-        w.pairs().iter().map(|p| p.theta).collect()
+        w.pairs()
+            .iter()
+            .map(|p| w.lens_theta(p).unwrap_or(p.theta))
+            .collect()
     };
     if !turns_once(&thetas) {
         let s = 0.5 * (w.lo + w.hi);
@@ -1224,7 +1263,11 @@ fn one(edge: Edge<'_>, zone: f64, contact: Length, budget: &mut Budget, out: &mu
     // A tied pair's order, read past the band, holds along the whole line edge: its faces'
     // sections are the same at every point of it. The others are certified.
     let ask: Vec<usize> = (0..w.pairs().len())
-        .filter(|&k| w.pairs().get(k).is_some_and(|p| !p.tied()))
+        .filter(|&k| {
+            w.pairs()
+                .get(k)
+                .is_some_and(|p| !p.tied() && w.lens_theta(p).is_none())
+        })
         .collect();
     match w.certify(&ask, budget) {
         Verdict::Kept => {}
