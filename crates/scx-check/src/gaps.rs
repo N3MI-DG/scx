@@ -27,7 +27,9 @@
 //! [`Claim::CurveToIntersection`] or [`Claim::CurveOnSurfaces`] answers its faces. Any other basis, another claim or a
 //! bound past the allowance is proved as before. [`Scope::Full`] proves everything, and
 //! reads a use's certified record only where its own search leaves the lift at that
-//! record's bound, to within the search's width (row `PF3098`, [`at_own_record`]).
+//! record's bound, to within the search's width (row `PF3098`, [`at_own_record`]). Where
+//! that bound is within `re`, the record then also answers the edge-on-face question for
+//! that edge under Full, as under the other scopes.
 //!
 //! **A builder's proof** (`PF107`): under the same scopes, a use with no recorded bound is
 //! taken as decided by a [`UseProof`] its builder handed in ([`crate::check_proved`]) whose
@@ -460,7 +462,10 @@ fn certified(
 }
 
 /// A use's lift its search leaves at its allowance ([`Why::AtAllowance`]: the bracket straddles
-/// `allowed` and is at most [`NEAR`] of it wide), decided by the use's own certified record of
+/// `allowed` and is at most [`NEAR`] of it wide, checked here: a procedural net's search
+/// widens its stop by its pad ([`Aim`]'s `widened`, row `PF1648`), and a wider straddling
+/// bracket stays open, so a record can hide at most `NEAR * allowed` of an overrun), decided
+/// by the use's own certified record of
 /// that question (row `PF3098`): a [`Claim::PcurveOnSurface`] certificate whose bound is within
 /// `allowed` and at or past the bracket's lower end. The search proved the lift at least
 /// `lower`, the certificate proves it at most `bound`, so it lies in `[lower, bound]`, within
@@ -472,6 +477,9 @@ fn certified(
 /// ([`certified`]); under [`Scope::Full`] and [`Scope::Feature`] only here, after the search,
 /// so the record never decides what the search can: a bracket wholly past the bound, or
 /// over the allowance, keeps its verdict, and any other basis, claim or reason stays open.
+/// Where `bound` is within `re`, a use decided here also answers the edge-on-face question
+/// for its edge under [`Scope::Full`]: the face's search is skipped, as for any use whose
+/// upper end is within `re`.
 fn at_own_record(v: Verdict, recorded: Option<&Recorded>, allowed: f64) -> Verdict {
     let Verdict::Open(b, Why::AtAllowance) = v else {
         return v;
@@ -480,7 +488,7 @@ fn at_own_record(v: Verdict, recorded: Option<&Recorded>, allowed: f64) -> Verdi
         return v;
     };
     let bound = cert.bound.mm();
-    if !(on_edge(cert.claim) && bound <= allowed) {
+    if !(on_edge(cert.claim) && bound <= allowed && b.width() <= NEAR * allowed) {
         return v;
     }
     Bracket::new(b.lower(), bound).map_or(v, Verdict::Clean)
@@ -1337,6 +1345,48 @@ mod tests {
             .unwrap();
             assert_eq!(b.exceeds(1e-5), Some(false), "{b:?}");
             assert!(budget.used() < 100, "{}", budget.used());
+        }
+    }
+
+    /// Row `PF3098` (gap-review-1 F1): a straddling bracket is decided by the use's own
+    /// certified record only when it is at most [`NEAR`] of its allowance wide. A wider one, as
+    /// a procedural net's padded search can leave, stays open though the record is within the
+    /// allowance and past the bracket's lower end.
+    #[test]
+    fn a_record_decides_only_a_straddle_at_most_near_wide() {
+        use scx_num::cert::{Cert, Method, Reads};
+        use scx_num::units::Accuracy;
+
+        let allowed = 5e-5;
+        let record = Recorded {
+            acc: Accuracy::new(Length::from_mm(allowed)).unwrap(),
+            basis: Basis::Certified(Cert {
+                claim: Claim::PcurveOnSurface,
+                bound: Length::from_mm(allowed),
+                method: Method::Interval,
+                reads: Reads::NONE,
+            }),
+        };
+        let straddle = |half: f64| {
+            let b = Bracket::new(allowed * (1.0 - half), allowed * (1.0 + half)).unwrap();
+            (b, Verdict::Open(b, Why::AtAllowance))
+        };
+        // A tenth of NEAR wide: decided as [lower, bound].
+        let (b, v) = straddle(0.05 * NEAR);
+        let Verdict::Clean(c) = at_own_record(v, Some(&record), allowed) else {
+            panic!("a narrow straddle stays open");
+        };
+        assert_eq!((c.lower(), c.upper()), (b.lower(), allowed));
+        // Twice NEAR wide, and a padded search's wide bracket: both stay open, as they were.
+        for half in [NEAR, 0.5] {
+            let (b, v) = straddle(half);
+            assert!(
+                matches!(
+                    at_own_record(v, Some(&record), allowed),
+                    Verdict::Open(w, Why::AtAllowance) if w == b
+                ),
+                "{half}"
+            );
         }
     }
 }

@@ -100149,6 +100149,18 @@ bracket over the allowance or wholly past the bound keeps its verdict; any other
 or `Why` stays open). Import and Stitched already take such a record before any search
 (`certified`). No tolerance, constant or retry; the import records exactly what it did.
 
+Review fix (gap-review-1 F1, gap-tie-2): the record decides only a straddling bracket at most
+`NEAR * allowed` wide (`b.width() <= NEAR * allowed`, the existing `NEAR`). A procedural net's
+search widens its stop by `2 * pad.bound` (`Aim::widened`, PF1648), so its `AtAllowance` bracket
+can be far wider; such a bracket stays open, and a stale or wrong record can hide at most
+`NEAR * allowed` of an overrun. Both tubes' brackets are about 1e-9 of the allowance wide, so
+nothing in the census changes. Under Full the record now also settles the edge-on-face question
+for that edge where its bound is within `re`: a use whose upper end is within `re` skips the
+face's search, as under Import and Stitched. Test: `gaps::tests::a_record_decides_only_a_straddle_at_most_near_wide`
+(hand-built brackets: a tenth of `NEAR` wide decided as `[lower, bound]`; twice `NEAR` and a
+wide padded-search bracket stay open). The face-question tie of `CurveToIntersection` records
+(scx-boolean `point_contacts_held_by_a_vertex_are_not_shells_touching`) is PF3642, not this row.
+
 Census (side-channel count of the new decision; removed before commit): scx-check and scx-step
 (1042 tests), scx-boolean thin-at-the-zone and sampled tests (30), difftest `t_step_replay` +
 `t_p21` (9). It fires on the two tubes only (first 0 of PF3098; PF3205's tube). The change can
