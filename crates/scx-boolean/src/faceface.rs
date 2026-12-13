@@ -5754,15 +5754,22 @@ fn sections(
     };
     let all: Vec<(f64, usize)> = cuts.iter().chain(&widened).copied().collect();
     oblique.retain(|&cut| !stands_beside(cut, &all));
-    // A point cut only obliquely where another point lies on the curve within the reach, at
-    // the cut or nearer it than the point itself, is not that crossing: the curve's place
+    // A point cut only obliquely where another point lies on the curve within the reach,
+    // and within the reach and its own gap of the cut, is not that crossing: the curve's place
     // there is the other point's, and the cut would join the curve to a point it does not
     // pass through (PF2234: the graze's edge touch, 2.1e-5 below the cap's top on the sphere's
-    // seam, read the top as its oblique cut beside the seam's own point there). Tangent or not
+    // seam, read the top as its oblique cut beside the seam's own point there). Tangent or
+    // not. Farther from the cut, but nearer it than the point itself, the other point is that
+    // crossing only where it lies on an edge of the point ([`on_edge_from`], [`on_edge_of`],
+    // [`shares_edge`]):
+    // the edge runs from the point to the curve and meets it there, so the curve's place by
+    // the point is where that edge crosses it. An unrelated crossing (another edge's) says
+    // nothing about where the point's own edges meet the curve, and the cut stands as on main
     // (PF3434: the rim of a lens 8.9e-5 across, where a dome grazes a stem's end face, cut at
     // the stem's corner, the rim's centre, 8.9e-5 off it and held only by the capture
-    // distance, 9e-6 to 1.01e-5 from the wafer corner that lies on the rim; the faces meet at
-    // 1.3e-3 degrees there, so the oblique bound reaches past the whole rim).
+    // distance, 9e-6 to 1.01e-5 from the wafer corner where the stem's end-face edge from that
+    // corner crosses the rim; the faces meet at 1.3e-3 degrees there, so the oblique bound
+    // reaches past the whole rim).
     oblique.retain(|&(t, i)| {
         let at = c.curve.point(t);
         let Some(p) = merged(points, i) else {
@@ -5777,7 +5784,12 @@ fn sections(
                 && merged(points, j).is_some_and(|q| {
                     let on = c.curve.point(u);
                     let near = on.distance(at);
-                    q.at.distance(on) <= reach && (near <= reach + q.gap || near < off)
+                    q.at.distance(on) <= reach
+                        && (near <= reach + q.gap
+                            || near < off
+                                && (on_edge_from(ops, p, q)
+                                    || shares_edge(p, q)
+                                    || on_edge_of(ops, p, q, line)))
                 })
         })
     });
@@ -7748,6 +7760,27 @@ fn through(mine: Of<'_>, on: &[On]) -> Vec<(EdgeId, f64)> {
         }
     }
     out
+}
+
+/// Whether `q` lies on an edge of one side that ends at a vertex `p` is of that side: the
+/// edge runs from `p` to `q` (PF3434: the stem's end-face edge from its corner, crossing the
+/// lens rim at the wafer corner).
+fn on_edge_from(ops: Operands<'_>, p: &Point, q: &Point) -> bool {
+    [Side::A, Side::B]
+        .into_iter()
+        .zip(p.on.iter().zip(&q.on))
+        .any(|(side, (ps, qs))| {
+            qs.iter().any(|b| {
+                let On::Edge { edge, .. } = *b else {
+                    return false;
+                };
+                ops.of(side).edge(edge).is_some_and(|e| {
+                    let ends = e.ends();
+                    ps.iter()
+                        .any(|a| matches!(*a, On::Vertex(v) if ends.contains(&v)))
+                })
+            })
+        })
 }
 
 /// Whether `p` and `q` are both on one edge of one side (PF3458).

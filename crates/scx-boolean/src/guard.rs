@@ -657,19 +657,17 @@ fn pinched_corner(
     // along it where it lies at the face's rim ([`lying_cap`]), read only where the lean
     // bounds nothing.
     let rounding = feet_rounding([face, own.face(f0).ok_or_else(defect)?], at);
-    let depth = match (curve.as_line(), face.surface()) {
-        // Both bounds are certified, so the smaller holds; main's rim cap is kept where the
-        // net's bend proves less (a seam between the feet).
-        (Some(_), Surface::Nurbs(_)) => (net_line_depth(face, l.side.other(), curve, l.t, budget, stop)?
-            + rounding)
-            .min(lying_cap(ops, l, f0, zone, rule, labels, budget, stop)),
-        _ => {
-            let spread = line_spread(curve, l.t, at, &[face.surface()]);
-            if spread.is_finite() {
-                s.abs() + rounding + spread
-            } else {
-                lying_cap(ops, l, f0, zone, rule, labels, budget, stop)
-            }
+    // A line on a NURBS face: both bounds are certified, so the smaller holds; main's rim
+    // cap is kept where the net's bend proves less (a seam between the feet).
+    let depth = if let (Some(_), Surface::Nurbs(_)) = (curve.as_line(), face.surface()) {
+        (net_line_depth(face, l.side.other(), curve, l.t, budget, stop)? + rounding)
+            .min(lying_cap(ops, l, f0, zone, rule, labels, budget, stop))
+    } else {
+        let spread = line_spread(curve, l.t, at, &[face.surface()]);
+        if spread.is_finite() {
+            s.abs() + rounding + spread
+        } else {
+            lying_cap(ops, l, f0, zone, rule, labels, budget, stop)
         }
     };
     Ok(Some((pair(nearest), Reading::Pinched { depth })))

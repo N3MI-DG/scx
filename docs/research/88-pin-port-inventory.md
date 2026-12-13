@@ -102714,3 +102714,65 @@ capture distance with 6e-10 to spare, the faces meeting at 1.3e-3 degrees). The 
 - retries: none. slow-downs: the table's (the branch's 1e-9 op 1 +36..38% vs main, whole op); `// perf:` at `copies`
   and `plane_far`. sampled: none (`plane_far` is an interval enclosure; the retain is exact distances). solidcore bugs:
   none new (the pin refuses the moved 1e-9 op 1, a pin gap, ruled must-build). pin-shape: none.
+
+## PF3434 step 2 slice 1, op 1 fix round as built (12-06, tack-pole-11): the oblique drop needs an edge link
+
+tack-review-1 (FIX): "nearer the cut than the oblique point" tied nothing to the point, so an unrelated crossing up to the
+capture distance away could take its place. Now (`faceface::sections`): any point on the curve within the reach and its
+own gap of the cut still takes it (PF2234's rule, for any point: this covers the s = 0 coincident duplicates); past
+that, a point nearer the cut than the oblique point takes it only where it lies on an edge of the oblique point:
+`on_edge_from` (new: the point lies on an edge of one side that ends at a vertex the oblique point is of that side),
+`shares_edge`, `on_edge_of`. Otherwise the cut stands, as on main.
+
+- **The tack.** The oblique point is the stem's corner (B vertex 3, on A's lens-rim edge); the wafer corner lies on the
+  stem's end-face bottom edge (B edge 2, at t = 0.99999 of 1, 8.9e-5 from its end at the corner) where it crosses the rim.
+  The reviewer's predicted link (the stem's corner edge) is not the one the points carry, and none of the three
+  existing helpers sees this one (`on_edge_of`'s second clause needs the wafer corner on a face of A; it is A's vertex),
+  hence `on_edge_from`. Plain frame: taken within the reach (8.957e-6); moved frame: 1.0103e-5, past the reach, taken by
+  `on_edge_from`. `a_sliver_past_the_stem_end_is_gone_with_a_record` passes in both frames.
+- **rod_into_thread.** Every drop there has an edge link: `a_turned_rod_moved_back_a_tenth_further_never_builds_a_wide_record`
+  (near 1.843e-5, off 2.836e-5) by `on_edge_from` and `on_edge_of`; `a_rod_moved_back_a_nanometre_leaves_its_lying_walls_out`
+  (near 1.55e-5, off 2.366e-5) by `shares_edge`. Per-op outcomes, main bedbf5c1a3 vs the branch, 24 answers (dx -1e-11,
+  -1e-10, -1e-9; plain and turned; union and subtraction both ways): identical categories. The 20 built answers are Full
+  clean on both sides, each within 1.16e-10 of the quadrature truth `overlap_at` (1e-14 apart between the sides); the 4
+  turned dx -1e-10 answers refuse on both (`Unsupported(Nurbs AfterFoot)`; two name the other operand's edge).
+- **Census** (local drop log; scx-boolean + scx-make 3002/3002, difftest pin_tests_booleans_progress +
+  booleans_corpus_progress blessed: no count-file change): 73 drop decisions, none an unlinked point nearer than the
+  oblique point (the narrowing changes no outcome in the suites). Within-reach drops: 39 in the difftest corpora, 2 rod,
+  4 tack, 4 screw_boolean, 5 seam_strip_19680, 1 sweep_solid; linked drops: the tack (4) and the two rod tests (14).
+- **Tack matrix** (`zz_probe_poke`, 32 rows x ops 1/2/4) vs main bedbf5c1a3: built 17 -> 23 at each stop, 0 built ->
+  refused, 0 clean -> unclean; identical to tack-pole-10's branch but for one refusal's face name. Built 4-op bodies at
+  103.42691863670049..125 (closed form 103.4269186367).
+- **Both-frames probe and test.** `sc_weld_tack::an_oblique_vertex_beside_an_unrelated_crossing_keeps_its_cut`: a roof
+  vertex yv (2e-5..8e-5) off the section of a plane tilted tan 0.1 / 0.05, B's side edge crossing it at xb (5e-6..1e-4),
+  plain and moved (37 degrees about (1, 2, 3), + (10, -20, 5)), intersect and subtract, against the closed form. Main
+  and the branch give identical outcomes on all 144 probe rows (xb up to 1e-3): built Full clean at the closed form
+  (|dv| <= 1.8e-13) or refused (`imprint's walk lost its way`) alike. The test asserts every answer is refused or Full
+  clean at the closed form, and that the 56 answers main builds build. The previous tip (unnarrowed) built 32 of the
+  refused rows (xb 2e-5 / 4e-5, yv 5e-5 / 8e-5, both frames) Full clean within 1.4e-14 of the closed form: an
+  unrelated crossing standing in happened to give an acceptable body there, but nothing proves it, and the ruling keeps
+  main's refusal. The refusal is a gap to fix by finding the true crossing (sent to the coordinator).
+  At xb = 1e-3 (outside the test) main and the branch both build intersections with a Full `FacesCross` finding (yv
+  5e-5 / 8e-5 at tan 0.1, every yv at tan 0.05): an existing main defect, sent to the coordinator for a row.
+- **Rebase.** Onto bedbf5c1a3. guard.rs met PF3546's `lying_cap`: a line on a NURBS face takes the smaller of
+  `net_line_depth` (+ the feet's rounding) and `lying_cap`, both certified, so main's rim cap holds where the net's bend
+  proves less; other pieces as PF3546 has them.
+- **Cost** (instructions:u, one pinned core, best of 3, scx test profile (debug assertions on), one server, the
+  whole branch vs main bedbf5c1a3; op 1 = run to op 1 minus run to op 0; pin release numbers from tack-pole-9's
+  section, the same cases and pin):
+
+  | case (e, sign, frame) | main | branch | pin |
+  |---|---|---|---|
+  | 1e-9 -1 moved, op 1 | 1,441,026,129 | 1,961,481,801 (+36%) | refuses (Status 1001); 3,632,197,500 to its refusal |
+  | 1e-9 -1 moved, all 4 ops | 2,121,404,427 | 2,932,594,625 (+38%) | refuses at op 1 |
+  | 1e-9 -1 plain, op 1 | 1,297,680,187 | 1,801,511,318 (+39%) | 14,680,339,194 |
+  | 1e-9 -1 plain, all 4 ops | 2,166,754,368 | 2,625,383,574 (+21%) | 18,864,479,053 |
+  | 1e-5 -1 plain, all 4 ops (refused -> built) | 5,443,158,104 (refused) | 2,606,068,752 | not run |
+  | 1e-7 -1 moved, all 4 ops | 2,439,850,159 | 3,316,027,252 (+36%) | not run |
+  | -1e-7 -1 plain, all 4 ops (unchanged route) | 2,977,646,820 | 2,977,918,452 (+0.01%) | not run |
+  | `tacks_build_from_their_record` (48 Booleans) | 59,221,317,646 | 59,241,502,504 (+0.03%) | not run |
+
+  The rises are the slice's (the closed wafer and the sliver's removal, as in tack-pole-10's table); this round's
+  own work is one `on_edge_from` read per candidate point past the reach and nearer than the oblique point (none in
+  the suites but the tack and rod cases). retries: none. slow-downs: as the table (SD per the slice). sampled: none.
+  solidcore bugs: none new. pin-shape: none.
