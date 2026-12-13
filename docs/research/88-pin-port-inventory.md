@@ -106443,6 +106443,61 @@ span jets.
   up exactly where the whole hull fails it), `spread_reads_every_index_once_ends_first`.
 - sampled: none. solidcore bugs: none. pin-shape: none.
 
+## PF3353, PF3359 and PF3360 as built (12-06, area-shell-cavity-1): sub-resolution shell cavities
+
+The owner's 12-12 ruling (thinner than the resolution is gone with a warning, never refused) for
+the three shell cases still refused after PF3415-PF3418. `scx_offset::shell::cavity_gone`
+decides them up front from closed forms, exactly (no sampling, no tolerance raised).
+
+- **PF3359, closed ball** (cavity diameter under the zone): already built on main by PF3417
+  (`ball` certificate, `shell_cavity_certs::a_ball_s_cavity_under_the_zone_is_gone`). Probed on
+  main: ball r 10 closed, cavity radius 0 to 0.5 zone, both joins: the ball whole, one
+  `CavityGone` on its region, Full clean; 0.75 and 0.99 zone build the cavity sphere, clean.
+  No change.
+- **PF3360, `Join::Round` rod with one slanted open end.** The rounded cavity reaches about
+  `sqrt(2 r (r - |t|))` from the axis beside the slanted face, but lies within `r - |t|` of the
+  plane through the axis square to that face (proof in the `cavity_gone` doc: from any point
+  the cylinder points on the far side of it from the slanted face's normal are reached by a
+  segment that crosses no open face, so a closed face is that near). So a diameter `2 (r - |t|)`
+  under the zone is gone: the rod whole, the open face named `ShellCavityGone`. Only the gone
+  arm is read; thicker cavities keep main's route (0.5-0.99 zone of radius still
+  `TopologyChanges`, the band; 1.01 and 1.5 build clean as on main). Before: `WallTooThin` at a
+  wall of r, `ClosesBand` at 0.25 and 0.49 zone.
+- **PF3353, post on a plate** (new `shell::post`). A rod (cylinder wall, material inside, a cap
+  square to the axis, open or closed) standing on a plate whose faces are two planes square to
+  the axis (bottom, top) and sides ruled along the axis (planes, or cylinders whose axis is
+  along it), all decided exactly (`cross_is_zero`, `dot_sign`), with the edge pattern checked
+  (wall edges only on wall/top/cap, side edges only on bottom/top/sides) and the heights ordered
+  by exact signs. The body is then plate x [0, h] and disc x [h, H]. Any wall's cavity lies in
+  the set of points at least `w` from every closed face; with `h < 2 w` the plate holds none of
+  it outside the post's disc, and under the disc a point is within `sqrt((r - rho)^2 + delta^2)`
+  of the wall's bottom circle (`delta = max(h - w, 0)`), so the whole cavity lies within
+  `r - sqrt(w^2 - delta^2)` of the axis; gone where that radius is under half the zone, decided
+  on outward-rounded intervals (`scx_num::interval::Ivl`, `h` from the planes' origins). Only
+  the gone arm; a plate at least `2 w` thick, a wall past the post's radius, or a cavity at or
+  above the zone keep main's route. Post r 1 x 10 on a 10 x 10 x 1 plate, cavity 0 to 0.49 zone
+  of radius, open or closed, Extend or Round: the body whole with the warning, Full clean, where
+  main refused `WallTooThin` (wall of r), `ClosesBand` (0.25, 0.49). 0.5-0.95 zone still
+  `TopologyChanges` (the band, not removed: 12-10 (e)); 1.01, 1.5 build as main (Extend).
+- The pin (release probe) refuses every case here `WallLeavesNoRoom` (needs wall + 5 tol):
+  scx differs on purpose (owner's ruling), not a pin bug.
+- Tests (`scx-offset` `shell_cavity_certs`): new
+  `a_rounded_rod_open_at_a_slanted_end_loses_a_cavity_under_the_zone` (two rods, one far off and
+  slanted the other way; 0, 0.25, 0.49 zone gone, Full clean; 0.51 and 1.5 not removed) and
+  `a_post_on_a_plate_loses_a_cavity_under_the_zone` (square plate, 96-sided plate far off, round
+  plate; open/closed, both joins, 0-0.49 zone gone, Full clean; 0.51 and 1.5 not removed; a plate
+  3 thick not read). No test removed or re-expected. No pin tests (the pin has no such answer).
+- Costs (instructions:u, best of 3, one pinned core, op = run less load-only; scx: test profile,
+  debug assertions on; pin: release probe, one call per process, check skipped, another
+  box): post open Extend 0.25 zone main 2.00M (`ClosesBand`) / branch 0.05M (gone) / pin 5403M
+  (refused); post closed Round 0.25 zone main 0.94M / branch 0.05M / pin (no Round; closed
+  Extend) 5614M; slanted rod open Round 0.25 zone main 0.18M / branch 0.01M / pin (Extend)
+  1128M. Ordinary shells: post wall 1 - 1.5 zone open (built) main 121.85M / branch 121.89M
+  (+0.03%); post wall 0.4 open (built) main 11.09M / branch 11.12M (+0.3%, within noise; pin
+  5921M); cube 20 open wall 2 main 5.22M / branch 5.22M.
+- retries: none (one up-front decision). slow-downs: the post certificate reads the faces and
+  edges once on bodies that fail the rod certificate (measured: +0.03M on the post at 1.5 zone,
+  +0.03M at wall 0.4, noise level). sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF3340 as built (12-06, bend-end-1): a bend capped at one end turns in place only under the zone
 
 The case: a section reaching `e` past (or short of) the axis of a bend that has a cap at one
