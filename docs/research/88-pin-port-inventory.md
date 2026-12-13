@@ -103862,6 +103862,41 @@ pin-shape: none. solidcore bugs: none new.
   union piece dropped across one; one set lookup per noted pair at the build. solidcore bugs:
   none new. pin-shape: none.
 
+## PF3608 as built (12-06, area-squeeze-ssi-1): two bands stacked on one oblique section plane
+
+SolidCraft's fin joins #737 (JoinFinBands) and #756 (JoinFinSlotBands) refused `SsiPair` `Unresolved`. Both join
+a lofted fin with a thin band under it to a lofted band above.
+
+- **Cause.** The squeezed face's geometry is fine. Operand a's thin band (0.6 along the normal, degree 1 across,
+  its top section started at another point of the outline than its bottom) and operand b's wall share their
+  section: the same closed curve to 1e-13, on one plane oblique to the axes, with the seams 0.003 apart in
+  parameter. The walls leave that rim nearly in line, so the two solids meet only along it. Stage 2's edge-face
+  tests answer the rim, and `tangent_along::stands_clear` (PF2714) is meant to skip the face pair. It bounded how
+  far the other wall reaches past the rim plane by the corners of its pieces' boxes. An oblique wall's
+  axis-aligned box reaches past the plane by the wall's slant, so nothing was proved. The general intersector
+  then traced the two near-tangent walls along the rim and refused at seam and knot points (residual about 8e-6).
+- **Fix.** For a NURBS face, `stands_clear` also bounds that reach by its Bezier patches' control points along the
+  plane's normal (`NurbsSurface::hulls_over`, kept on the surface; a patch with positive weights lies in its
+  control hull), in interval arithmetic, and takes the tighter of the box and hull bounds. Nothing else changes:
+  the same proof, with a sharper input.
+- **Results.** #737: 5 faces, volume 26146.745095132, which is the operands' sum (truth: they touch only on
+  the plane). #756: volume 27414.78113, also the sum. Both orders build. The pin builds both with 5 faces and a
+  volume 1.5e-8 relative above the sum. The Full check finds only what the operands carry (CurveShape,
+  TrimShape: PF3602's class). It also leaves one undecided pair (`SsiRefused` `Unresolved`, 8.7e-6 / 9.6e-6) at
+  b's seam vertex on the joined walls: the check's own crossing search on a near-tangent shared rim, filed
+  as PF3699.
+- **Cost** (instructions:u, one P-core, the union alone: the run less the record read; scx is the test
+  profile with debug assertions off, the pin is release). #737: main 22.33e9 (refused) against 16.07e9 built
+  (-28%). #756: 35.71e9 against 17.50e9 (-51%). The refusals spent their time tracing the rim. **Pin:** 3.77e9
+  and 3.89e9 on the same records read from STEP. The hulls are built once per surface, and only when the box
+  bound is reached.
+- **Tests.** `tangent_along` `a_wall_leaving_an_oblique_rim_plane_is_bounded_by_its_hulls`: degree-2 walls on an
+  oblique plane. The box bound reads more than 0.1 past the plane, the hull bound 0, and a wall that does
+  poke past gives no proof. `scx-make` `loft_stacked_bands`: three thin-ellipse band pairs on the fin's plane
+  with different seam starts. All three refuse on main (`SsiPair` `Unresolved`), and now build Full clean with the
+  volume of the sum. No SolidCraft data is checked in. None removed.
+- retries: none. slow-downs: none (both records are faster). sampled: none. pin-shape: none. solidcore bugs:
+  none.
 ## PF3727 as built (12-13, blend-kinds-1): scx-blend trace causes, kind by the input-or-route rule
 
 SolidCraft asked that refusals of the input read as `Refused` and only routes scx has not built
