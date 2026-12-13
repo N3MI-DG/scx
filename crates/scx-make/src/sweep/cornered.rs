@@ -584,6 +584,197 @@ impl Section<'_> {
             height: du,
         })
     }
+
+    /// The lead cutter `c` (at the mitre `m`, this section placed at the joint) cut back to
+    /// the side of `arc`'s far end where the joint lies, `arc` being the piece the lead goes on
+    /// from, turning more than half way (PF3571): such an arc's sweep comes back round its
+    /// axis into the lead's strip, beyond the plane through the axis and its far end, and a
+    /// cutter reaching there takes points of the sweep (the circular segment of 300 degrees,
+    /// a section reaching to within a radius of the axis: built short, or refused
+    /// `CornerWallLost`). Short of that plane the arc sweeps nothing (its points keep their
+    /// angle about the axis between its ends), so the cut lead's part there is all the cutter
+    /// owes. Beyond it the cutter is kept off only where the arc sweeps every point the lead
+    /// holds there: a section of lines, standing clear of the axis, whose every slice along
+    /// the axis is one interval (its outer loop monotone along the axis), each slice's far
+    /// end at least the farthest such point's distance from the axis (a lead point is no
+    /// nearer the axis than its own slice's, so it lies in the annulus the arc sweeps at its
+    /// height). [`FarEnd::Whole`] (the cutter unchanged) where any of that is not so, or for a
+    /// path not in the corner's plane.
+    ///
+    /// Where all of that holds but the lead itself reaches past the plane (its section's
+    /// reach back across it more than the joint's distance from it, along `lead`: an arc
+    /// coming back near its own joint, the circular segment of 330 degrees with a section
+    /// reaching to half a unit of the axis), the run's sweep holds those points twice, its
+    /// lead's and its arc's, one body overlapping itself, which no cut by a tool can be made
+    /// on: [`FarEnd::Crosses`], the arc's radius at the joint and the section's reach towards
+    /// its axis, for the caller's `TightArc` (decided here, before any sweep).
+    fn short_of_far_end(
+        &self,
+        c: &mut LeadCut,
+        m: &Mitre,
+        (exit, dir, lead): (bool, Vec3, f64),
+        arc: &Piece,
+    ) -> FarEnd {
+        let Piece::Arc {
+            centre,
+            axis,
+            angle,
+            ..
+        } = *arc
+        else {
+            return FarEnd::Whole;
+        };
+        if angle.abs() <= core::f64::consts::PI {
+            return FarEnd::Whole;
+        }
+        let Ok((normal, u, _, _)) = m.frame() else {
+            return FarEnd::Whole;
+        };
+        let (begin, end) = ends(arc);
+        let far = if exit { begin } else { end };
+        let n = if exit { normal } else { -normal };
+        let v = n.cross(u);
+        let off = m.at - centre;
+        // the arc in the corner's plane: its axis along the corner's, within the zone over
+        // the section's farthest point from the axis
+        let span = off.length()
+            + self
+                .reach(m.at, off)
+                .abs()
+                .max(self.reach(m.at, -off).abs());
+        if axis.as_vec().cross(u).length() * span > self.zone {
+            return FarEnd::Whole;
+        }
+        let Some(side) = u.cross(far - centre).normalized() else {
+            return FarEnd::Whole;
+        };
+        let side = side.as_vec();
+        let side = if off.dot(side) < 0.0 { -side } else { side };
+        let lift = off.dot(side);
+        if lift <= self.zone {
+            return FarEnd::Whole;
+        }
+        let (a, b) = (v.dot(side), n.dot(side));
+        // the cutter's part beyond the plane, within the lead's length (`dir` from the joint)
+        let beyond = clipped(
+            &clipped(&c.cut, -a, -b, -lift),
+            -dir.dot(v),
+            -dir.dot(n),
+            lead,
+        );
+        let radius = |q: &Point2| {
+            let d = m.at + v * q.x + n * q.y - centre;
+            (d - u * d.dot(u)).length()
+        };
+        let Some(e) = off.normalized() else {
+            return FarEnd::Whole;
+        };
+        let e = e.as_vec();
+        // the section's vertices: distance out from the axis and height along it
+        let mut corners = Vec::with_capacity(self.outer.len());
+        for g in self.outer {
+            let Segment::Line { .. } = g else {
+                return FarEnd::Whole;
+            };
+            let q = g.start();
+            let p = self.origin + self.x * q.x + self.y * q.y - centre;
+            corners.push((p.dot(e), p.dot(u)));
+        }
+        if corners.iter().any(|&(s, _)| s < -self.zone) {
+            return FarEnd::Whole;
+        }
+        // monotone along the axis: its height turns at most twice round the loop
+        let k = corners.len();
+        let rises: Vec<f64> = (0..k)
+            .filter_map(|i| {
+                let (p, q) = (corners.get(i)?, corners.get((i + 1) % k)?);
+                let dh = q.1 - p.1;
+                (dh.abs() > self.zone).then_some(dh)
+            })
+            .collect();
+        let turns = (0..rises.len())
+            .filter(|&i| {
+                let (p, q) = (rises.get(i), rises.get((i + 1) % rises.len()));
+                matches!((p, q), (Some(p), Some(q)) if p.signum() != q.signum())
+            })
+            .count();
+        if turns > 2 {
+            return FarEnd::Whole;
+        }
+        // each slice's far end (one interval, the loop monotone), linear between the vertices'
+        // heights: its least and greatest there
+        let reach_at = |h: f64| {
+            (0..k)
+                .filter_map(|i| {
+                    let (p, q) = (corners.get(i)?, corners.get((i + 1) % k)?);
+                    let (lo, hi) = (p.1.min(q.1), p.1.max(q.1));
+                    if h < lo || h > hi {
+                        return None;
+                    }
+                    let dh = q.1 - p.1;
+                    Some(if dh.abs() <= self.zone {
+                        p.0.max(q.0)
+                    } else {
+                        p.0 + (q.0 - p.0) * (h - p.1) / dh
+                    })
+                })
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        let ends_at: Vec<f64> = corners.iter().map(|&(_, h)| reach_at(h)).collect();
+        let least = ends_at.iter().copied().fold(f64::INFINITY, f64::min);
+        let most = ends_at.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        // a lead point at a height whose slice ends at `end` stands no farther out along the
+        // joint's radius than `end`; the beyond part's points that near the axis are no
+        // farther from it than `end`, for every end the slices take: the excess (distance
+        // less `end`) is convex in `end` along each edge's crossing and falls where a corner
+        // enters, so it is greatest at the ends of the range or at a corner's distance out
+        let out = |q: &Point2| (m.at + v * q.x + n * q.y - centre).dot(e);
+        let excess = |end: f64| {
+            let near = clipped(&beyond, -e.dot(v), -e.dot(n), end - off.dot(e));
+            near.iter().map(radius).fold(f64::NEG_INFINITY, f64::max) - end
+        };
+        let at_corners = beyond.iter().map(out).filter(|&s| s > least && s < most);
+        if core::iter::once(least)
+            .chain(core::iter::once(most))
+            .chain(at_corners)
+            .any(|end| excess(end) > 0.0)
+        {
+            return FarEnd::Whole;
+        }
+        // the lead's own points beyond the plane: the section's reach back across it at the
+        // joint, and at the lead's end where the lead runs towards it (the section moved by
+        // `dir * lead` reaches from the joint as the joint section does from `at - dir * lead`)
+        let back = self
+            .reach(m.at, -side)
+            .max(self.reach(m.at - dir * lead, -side));
+        if back - lift > self.zone {
+            let across = off - axis.as_vec() * off.dot(axis.as_vec());
+            let radius = across.length();
+            return FarEnd::Crosses {
+                radius,
+                reach: self.reach(m.at, -across / radius),
+            };
+        }
+        let short = clipped(&c.cut, a, b, lift);
+        if short.len() < 3 {
+            return FarEnd::Whole;
+        }
+        c.cut = short;
+        FarEnd::Short
+    }
+}
+
+/// What [`Section::short_of_far_end`] makes of a lead's cutter next to an arc of more than a
+/// half turn.
+#[derive(Clone, Copy, PartialEq)]
+enum FarEnd {
+    /// The cutter is kept whole.
+    Whole,
+    /// The cutter is kept short of the arc's far end.
+    Short,
+    /// The lead itself reaches past the arc's far end into the arc's own sweep: the arc's
+    /// `radius` at the joint and the section's `reach` towards its axis (`TightArc`).
+    Crosses { radius: f64, reach: f64 },
 }
 
 /// A run's route, frame, way and cutters, decided before any run is swept.
@@ -594,6 +785,9 @@ struct Routed {
     by_sides: bool,
     boxes: Vec<(Frame, [Length; 3])>,
     leads_past: Vec<LeadCut>,
+    /// Whether a lead's cutter is kept short of its arc's far end
+    /// ([`Section::short_of_far_end`]).
+    short: bool,
 }
 
 /// A lead's cutter ([`Section::lead_cutter`]): in `frame` (`z` the corner's axis), the outline
@@ -763,6 +957,51 @@ struct Run {
     pieces: Vec<usize>,
     entry: Option<Mitre>,
     exit: Option<Mitre>,
+}
+
+/// Whether the two lead cutters share volume (their prisms not apart by the zone).
+fn overlapping(p: &LeadCut, q: &LeadCut, zone: f64) -> bool {
+    !prisms_apart(
+        prism(&p.frame, &p.cut, p.height),
+        prism(&q.frame, &q.cut, q.height),
+        -zone,
+    )
+}
+
+/// Two lead cutters of one run standing on one span (their frames' `z` along one axis, either
+/// way, and their prisms' ends at one height each within `zone`): `p`'s frame and `q`'s
+/// outline in it. `None` where they do not.
+fn common(p: &LeadCut, q: &LeadCut, zone: f64) -> Option<(Frame, Vec<Point2>)> {
+    let (o, x, y, z) = (
+        p.frame.origin(),
+        p.frame.x().as_vec(),
+        p.frame.y().as_vec(),
+        p.frame.z().as_vec(),
+    );
+    let (qo, qx, qy, qz) = (
+        q.frame.origin(),
+        q.frame.x().as_vec(),
+        q.frame.y().as_vec(),
+        q.frame.z().as_vec(),
+    );
+    let along = qz.dot(z);
+    if (qz - z * along).length() > G1_TANGENTS {
+        return None;
+    }
+    let base = (qo - o).dot(z);
+    let (a, b) = (base, base + q.height * along);
+    if (a.min(b)).abs() > zone || (a.max(b) - p.height).abs() > zone {
+        return None;
+    }
+    let cut = q
+        .cut
+        .iter()
+        .map(|c| {
+            let w = qo + qx * c.x + qy * c.y - o;
+            Point2::new(w.dot(x), w.dot(y))
+        })
+        .collect();
+    Some((p.frame, cut))
 }
 
 fn runs(c: &Cuts) -> Vec<Run> {
@@ -1443,13 +1682,30 @@ fn swept(
                 // a solid's run is cut by its leads' parts past the mitres alone: every point
                 // of the run itself is a point of the sweep, and next to an arc piece the box
                 // takes some of it on the corner's inner side (PF3572)
-                if matches!(profile, Profile::Region(_)) {
-                    leads_past.push(section(at).lead_cutter(&m, exit, dir, lead, &boxed)?);
-                    lead_of.push(if exit {
+                if let Profile::Region(r) = profile {
+                    let mut c = section(at).lead_cutter(&m, exit, dir, lead, &boxed)?;
+                    // past a half turn the arc comes back round into its lead's strip: the
+                    // cutter kept short of the arc's far end where that is the swept set
+                    // (PF3571)
+                    let k_own = if exit {
                         p.given.len().saturating_sub(1)
                     } else {
                         0
-                    });
+                    };
+                    let far = if !by_sides && r.holes().is_empty() {
+                        section(at).short_of_far_end(&mut c, &m, (exit, dir, lead), piece)
+                    } else {
+                        FarEnd::Whole
+                    };
+                    if let FarEnd::Crosses { radius, reach } = far {
+                        return Err(MakeError::Refused(Refusal::TightArc {
+                            piece: p.run.pieces.get(k_own).copied().unwrap_or(s),
+                            radius,
+                            reach,
+                        }));
+                    }
+                    leads_past.push(c);
+                    lead_of.push((k_own, far == FarEnd::Short));
                 }
                 boxes.push(boxed);
             }
@@ -1474,12 +1730,19 @@ fn swept(
             };
             takes_kept = shares(a, b) || shares(b, a);
         }
+        // a cutter that takes the sweep of its own arc of more than a half turn, not kept
+        // short of the arc's far end, takes it on either route (the box holds the cutter):
+        // refused `TightArc` only where that own-arc hit is the first the loop below meets;
+        // a hit on another piece first sends the run to the boxes, main's answer, short there
+        let mut tight = None;
         if !takes_kept {
-            'leads: for (c, k_own) in leads_past.iter().zip(&lead_of) {
+            'leads: for (c, &(k_own, short)) in leads_past.iter().zip(&lead_of) {
                 let cut = prism(&c.frame, &c.cut, c.height);
                 for (k, piece) in p.given.iter().enumerate() {
-                    let own = k == *k_own;
-                    if own && matches!(piece, Piece::Line { .. }) {
+                    let own = k == k_own;
+                    // a cutter kept short of its own arc's far end takes none of its sweep
+                    // ([`Section::short_of_far_end`])
+                    if own && (short || matches!(piece, Piece::Line { .. })) {
                         continue;
                     }
                     let i = p.run.pieces.get(k).copied().unwrap_or(s);
@@ -1506,6 +1769,27 @@ fn swept(
                         .into_iter()
                         .any(|h| !prisms_apart(cut.clone(), h, -zone))
                     {
+                        if let (
+                            true,
+                            &Piece::Arc {
+                                centre,
+                                axis,
+                                start,
+                                angle,
+                            },
+                        ) = (own, piece)
+                            && angle > core::f64::consts::PI
+                        {
+                            let off = start - centre;
+                            let out = off - axis.as_vec() * off.dot(axis.as_vec());
+                            let radius = out.length();
+                            let reach = sec.reach(start, -out / radius);
+                            tight = Some(Refusal::TightArc {
+                                piece: i,
+                                radius,
+                                reach,
+                            });
+                        }
                         takes_kept = true;
                         break 'leads;
                     }
@@ -1529,6 +1813,9 @@ fn swept(
                     cx,
                 )?;
         }
+        if let (Some(r), false) = (tight, by_sides) {
+            return Err(MakeError::Refused(r));
+        }
         if takes_kept {
             match profile {
                 Profile::Region(r) if by_sides => {
@@ -1537,12 +1824,14 @@ fn swept(
                 _ => leads_past.clear(),
             }
         }
+        let short = !leads_past.is_empty() && lead_of.iter().any(|&(_, s)| s);
         Ok(Routed {
             route,
             frame,
             by_sides,
             boxes,
             leads_past,
+            short,
         })
     };
     // every run routed up front: a run whose leads' cutters would take a part of the sweep
@@ -1589,6 +1878,7 @@ fn swept(
             by_sides,
             boxes,
             leads_past,
+            short,
         } = routed;
         let lead_in = usize::from(entry.is_some());
         let index = |k: usize| {
@@ -1643,16 +1933,51 @@ fn swept(
                 // leads' cutters would take a part of the sweep keeps its boxes (as on main)
                 // perf: the union then meets more of each lead (PF3072's rectangle +5.5-12%)
                 let mut blocks = Vec::with_capacity(boxes.len());
-                for c in &leads_past {
-                    let (frame, outline, height) = (&c.frame, &c.cut, &c.height);
+                let outline_of = |outline: &[Point2]| {
                     let segs: Vec<Segment> = outline
                         .iter()
                         .zip(outline.iter().cycle().skip(1))
                         .map(|(&a, &b)| Segment::line(a, b))
                         .collect();
-                    let face = Region::new(segs, Vec::new(), res)?;
-                    let span = crate::extrude::Span::new(Length::ZERO, Length::from_mm(*height));
-                    blocks.push(crate::extrude::extrude(&face, frame, span, cx)?.body);
+                    Region::new(segs, Vec::new(), res)
+                };
+                // two cutters kept short of their arc's far ends overlap round its axis, each
+                // one's face on the plane of the other's joint: taken as one prism of their
+                // outlines' union, so the Boolean meets no face of one tool lying on another's
+                let one = match (short, &leads_past[..]) {
+                    (true, [p, q]) if overlapping(p, q, zone) => {
+                        common(p, q, zone).map(|(frame, q_cut)| (p, frame, q_cut))
+                    }
+                    _ => None,
+                };
+                match one {
+                    Some((p, frame, q_cut)) => {
+                        let mut budget = cx.budget();
+                        let one = scx_planar::boolean(
+                            &[&outline_of(&p.cut)?],
+                            &[&outline_of(&q_cut)?],
+                            RegionOp::Union,
+                            res,
+                            &mut budget,
+                            cx.stop,
+                        )
+                        .map_err(|e| MakeError::Unsupported(Unsupported::RegionUnion(e)))?;
+                        let span =
+                            crate::extrude::Span::new(Length::ZERO, Length::from_mm(p.height));
+                        for piece in one {
+                            blocks.push(
+                                crate::extrude::extrude(&piece.region, &frame, span, cx)?.body,
+                            );
+                        }
+                    }
+                    None => {
+                        for c in &leads_past {
+                            let face = outline_of(&c.cut)?;
+                            let span =
+                                crate::extrude::Span::new(Length::ZERO, Length::from_mm(c.height));
+                            blocks.push(crate::extrude::extrude(&face, &c.frame, span, cx)?.body);
+                        }
+                    }
                 }
                 if leads_past.is_empty() {
                     for (frame, size) in &boxes {
@@ -2185,6 +2510,9 @@ pub(super) fn unite(
     warnings.extend(warned(b.warnings, &|g| taken_all(changes, g), &|v| {
         vertex_taken(body, changes, 1, v)
     }));
+    // the union's own warnings (geometry it left out as thinner than the resolution), already
+    // on its body's entities (PF3659)
+    warnings.extend(done.report.warnings.iter().copied());
     Ok(Part {
         walls,
         loose,
@@ -2284,6 +2612,47 @@ mod tests {
         assert!(
             !keeps(-0.4, 1.0, 2.0 * quarter * 2.0 / 3.0),
             "out 0.4 < in 1 x 0.5"
+        );
+    }
+
+    /// PF3659: a corner union's own warnings reach the part it makes. A rod of radius 2,
+    /// leaning up at slope 2e-6 from its end rim's lowest point, that point 1.6e-11 under a
+    /// 20 x 20 x 10 block's top (scx-boolean's `point_touch` case, past the operands'
+    /// accuracies): the lens between rim and top is thinner than the resolution, and the
+    /// union of the two, as two runs are united, names it gone (`FeatureRemoved`).
+    #[test]
+    fn a_corner_union_passes_its_own_warnings_on() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let top = boxed([0.0; 3], [20.0, 20.0, 10.0], cx);
+        let (lean, r, lift) = (2e-6, 2.0, 4e-12 - 2e-11);
+        let n = scx_num::fmath::hypot(lean, 1.0);
+        let axis = Frame::new(
+            Point3::new(5.0, 10.0, 10.0 + r / n + lift),
+            Vec3::new(1.0, 0.0, lean),
+            Vec3::new(0.0, 1.0, 0.0),
+        )
+        .unwrap();
+        let rod =
+            crate::cylinder(&axis, Length::from_mm(r), Length::from_mm(10.0 * n), cx).unwrap();
+        let part = |body: Brep| Part {
+            body,
+            walls: Vec::new(),
+            start: Vec::new(),
+            end: Vec::new(),
+            loose: Vec::new(),
+            at_corners: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let united = unite(part(top.body), part(rod.body), &|_| false, cx).unwrap();
+        assert!(
+            united
+                .warnings
+                .iter()
+                .any(|w| matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. })),
+            "{:?}",
+            united.warnings
         );
     }
 

@@ -199,7 +199,8 @@ fn inset(f: f64, d: f64) -> Vec<Segment> {
 /// `-f` at its top, `f` just under the acute wedge's bound. Its faces cross each other on the
 /// edge, a crease no round's sections continue over: it is not read smooth, and the round and
 /// chamfer of the two bottom edges are refused, in either order, as before PF2725 (read
-/// smooth, they built with a Full fault between the two walls above the blend).
+/// smooth, they built with a Full fault between the two walls above the blend). The chamfer
+/// at 60 degrees builds Full-clean since PF3655.
 #[test]
 fn a_side_edge_whose_fold_changes_sign_is_not_smooth() {
     let r = 0.3;
@@ -241,7 +242,15 @@ fn a_side_edge_whose_fold_changes_sign_is_not_smooth() {
                     section: BlendSection::Chord,
                 }];
                 let got = with_cx(|cx| blend(&m.body, &asks, cx));
-                assert!(got.is_err(), "lean {lean}: {size:?} built");
+                // The chamfer at 60 degrees builds Full-clean since PF3655: a crossing on the
+                // twisted wall runs within 1e-7 of its cell's side along it, a graph so steep
+                // over one parameter that it is now traced over the other.
+                if lean > 55_f64.to_radians() && matches!(size, Size::Chamfer(_)) {
+                    let out = got.unwrap().done.body;
+                    assert_clean(&out, &format!("lean {lean}: {size:?}"));
+                } else {
+                    assert!(got.is_err(), "lean {lean}: {size:?} built");
+                }
             }
         }
     }

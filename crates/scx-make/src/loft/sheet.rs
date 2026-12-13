@@ -1225,6 +1225,7 @@ fn written(
             shift,
             points,
             flat: Flat::Sheet(zone),
+            own_length: &[],
         }
         .write(&mut asm)?;
         let bands = vs.len() - 1;

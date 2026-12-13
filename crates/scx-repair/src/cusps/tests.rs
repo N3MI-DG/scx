@@ -18,6 +18,7 @@ use scx_num::fmath::{exp, sin};
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
 use scx_nurbs::fit::{End, least_squares};
 use scx_surface::{Plane, Surface, pcurve_of};
 

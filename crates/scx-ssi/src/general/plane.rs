@@ -684,6 +684,7 @@ fn branch(
             on_surface: if swap { [on1, on0] } else { [on0, on1] },
             away: None,
             definitions: None,
+            walls: None,
         },
     })
 }

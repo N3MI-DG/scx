@@ -414,8 +414,8 @@ impl Pair<'_> {
         for p in &found.points {
             match classify(self.s, self.e, p, tol, budget, stop)? {
                 Class::Touch => touches.push(self.touch(p)),
-                Class::Start => starts.push(*p),
-                Class::Beside => {}
+                Class::Start if !self.in_strip(p, &found.stretches) => starts.push(*p),
+                Class::Start | Class::Beside => {}
             }
         }
         edge_crossings_last(&mut starts);
@@ -617,6 +617,11 @@ impl Pair<'_> {
                 curve: &s.curve,
                 over: s.over,
                 pcurves: &s.pcurves,
+                strip: (s.kind == Kind::Crossing).then_some(s.on),
+                // Inside a crossing strip the march aims at the bar its caller's refit keeps
+                // strip spans within (`Resolution::approx`, ruling 12-12 "PF3006 slice 2 strip
+                // spans above the refit bar", option (i)); outside it, its own bar (no aim).
+                aim: (s.kind == Kind::Crossing).then(|| self.res.approx().mm()),
             })
             .collect();
         let m = march(
@@ -764,6 +769,7 @@ impl Pair<'_> {
                 on_surface: self.turned(reach.map(OnSurface::Within)),
                 away: None,
                 definitions: None,
+                walls: None,
             },
         })
     }
@@ -876,6 +882,29 @@ impl Pair<'_> {
         })
     }
 
+    /// Whether start `p` lies in the coincidence strip of a crossing stretch (row PF3006,
+    /// slice 2): its foot on the stretch's side (the side's parameter held at `p`'s on the
+    /// stretch's own patch) is inside the stretch, and `p` stands across the side from it by at
+    /// most `tol / rate`, `rate` the rate the walls close at there going across the side (as
+    /// [`Pair::strip`] reads it): the walls stand within the coincidence all the way from the
+    /// side to `p`. The stretch, which the answer takes as the section there, stands in for
+    /// the crossing that starts at `p` (the wedge between them is thinner than the resolution,
+    /// recorded by [`Pair::strip`]), so `p` is no start of its own.
+    ///
+    /// Read at `p`'s foot only, to first order: sampled, as the strip
+    /// (`Owed::RimStripWidth`). Not the crossing's own width `d / rate`: `p` is on the
+    /// crossing, so that test would be a knife edge at `p`.
+    fn in_strip(&self, p: &RimPoint, stretches: &[Stretch]) -> bool {
+        stretches.iter().any(|s| {
+            let (own, side) = s.on;
+            s.kind == Kind::Crossing
+                && p.uv.get(own).is_some_and(|&at| {
+                    strip_foot(self.s, self.tol, own, side, &s.over, &s.pcurves, at)
+                        .is_some_and(|(_, off)| stands_for(self.s, self.tol, p.uv, off))
+                })
+        })
+    }
+
     /// Whose extent a stretch's end leaves, in the caller's order: that of the patch whose
     /// side it is, and the other's where the end is on its boundary too.
     fn rim(&self, s: &Stretch, end: &StretchEnd) -> Rim {
@@ -955,6 +984,125 @@ fn bent(
     (w.is_finite() && w > 0.0 && w * (1.0 + r.abs()) <= reach).then_some(w)
 }
 
+/// How far across itself the crossing of two walls at `uv` (caller's order), running along
+/// `along`, can lie from a crossing of the walls each moved by a share of `gap` (in all, mm):
+/// the half-width, about the crossing, of the strip where the walls stand within `gap` of each
+/// other, to second order (row PF3006, coordinator 12-12 "`imprint::net_shift` at a section end
+/// inside the touch"). Over the plane normal to the second wall's normal `n` the walls'
+/// separation along the way across, `e1`, is `s(x) = r x + kappa x^2 / 2`, `r` the first
+/// wall's slope there and `kappa` their relative bend ([`relative_bend`], enclosed with one
+/// sign over balls about the feet holding the answer); the moved crossing stays in the part of
+/// `|s| <= g` through the crossing (`g` the gap as a height, `gap sqrt(1 + r^2)`). On the side
+/// where the walls part by both terms that part ends by `2 g / (r + sqrt(r^2 + 2 kappa g))`;
+/// on the other, where the slope and the bend work against each other, by the first `x` past
+/// `-g` (`2 g / (r + sqrt(r^2 - 2 kappa_max g))`, where `r^2 >= 2 kappa_max g`), else by
+/// where the bend has turned them past `+g` again, `(r + sqrt(r^2 + 2 kappa_min g)) /
+/// kappa_min`: the larger, the slow side's. Where the walls touch (`r` about zero) it is
+/// `sqrt(2 g / kappa)`, where the first order's `g / r` is unbounded.
+///
+/// `r` is read at the feet (not enclosed): sampled, as the angle form it bounds
+/// (`Owed::NetGap`). `None` where the bend is not enclosed with one sign, or the answer lies
+/// past the balls the enclosure holds over. The ball's reach is twice the width read over
+/// balls of `g`, then checked, as [`bent`] reads it. One reading, no second try.
+#[must_use]
+pub fn crossing_reach(
+    [sa, sb]: [&Surface; 2],
+    [ua, ub]: [Point2; 2],
+    along: Vec3,
+    gap: f64,
+) -> Option<f64> {
+    let n = normal(sb, ub)?;
+    let na = normal(sa, ua)?;
+    let frame = across_frame(n.cross(along), n)?;
+    let up = na.dot(n);
+    if up.is_nan() || up == 0.0 {
+        return None;
+    }
+    let r = (na.dot(frame[0]) / up).abs();
+    let g = gap * (1.0 + r * r).sqrt();
+    let at = |reach: f64| -> Option<f64> {
+        let rel = relative_bend([sa, sb], [ua, ub], frame, [reach, reach])?;
+        // The separation's sign does not change the strip: read `-s` where the bend is
+        // negative.
+        let (lo, hi) = if rel.lo > 0.0 {
+            (rel.lo, rel.hi)
+        } else if rel.hi < 0.0 {
+            (-rel.hi, -rel.lo)
+        } else {
+            return None;
+        };
+        let disc = r * r - 2.0 * hi * g;
+        Some(if disc >= 0.0 {
+            2.0 * g / (r + disc.sqrt())
+        } else {
+            (r + (r * r + 2.0 * lo * g).sqrt()) / lo
+        })
+    };
+    let guess = at(g)?;
+    let reach = 2.0 * guess;
+    let w = at(reach)?;
+    (w.is_finite() && w > 0.0 && w * (1.0 + r) <= reach).then_some(w)
+}
+
+/// How far across itself the crossing of two walls nearest a point of their strip can lie on
+/// the point's own side of them: `uv` the point's feet on the walls (caller's order), `along`
+/// the way the crossing runs there and `gap` the point's distances from the walls in all
+/// (mm), the point a crossing of the walls each moved by a share of it (row PF3006, ruling
+/// 12-12 "PF3006 strip samples", (a)). In the frame of [`crossing_reach`] the walls'
+/// separation is `s(x) = s0 + r x + kappa x^2 / 2`, `s0` the first wall's tangent plane's
+/// height over the second's foot, `|s0| <= g` (the gap as a height, `gap sqrt(1 + r^2)`): the
+/// branch through the point is the crossing on the side where `s` falls towards zero, the
+/// first root `2 g / (r + sqrt(r^2 - 2 kappa_s g))` with `kappa_s` the most the bend works
+/// against the slope on that side (the bend's upper end where `s0 > 0`, less its lower end
+/// where `s0 < 0`, the larger of the two where `s0` is within the rounding of the feet's
+/// size and has no sign). Where the slope dominates that is about `g / r`, where
+/// [`crossing_reach`]'s slow side, the other side's crossing, is about `2 r / kappa`.
+///
+/// `r` and `s0` are read at the feet (not enclosed): sampled, as [`crossing_reach`]
+/// (`Owed::NetGap`). `None` where the bend is not enclosed with one sign, where it turns the
+/// walls apart before they cross (`r^2 < 2 kappa_s g`: no crossing proved on that side), or
+/// where the answer lies past the balls the enclosure holds over, read as
+/// [`crossing_reach`] reads them. One reading, no second try.
+#[must_use]
+pub(super) fn branch_reach(
+    [sa, sb]: [&Surface; 2],
+    [ua, ub]: [Point2; 2],
+    along: Vec3,
+    gap: f64,
+) -> Option<f64> {
+    let n = normal(sb, ub)?;
+    let na = normal(sa, ua)?;
+    let frame = across_frame(n.cross(along), n)?;
+    let up = na.dot(n);
+    if up.is_nan() || up == 0.0 {
+        return None;
+    }
+    let r = (na.dot(frame[0]) / up).abs();
+    let g = gap * (1.0 + r * r).sqrt();
+    let (pa, pb) = (sa.point(ua), sb.point(ub));
+    let s0 = (pa - pb).dot(na) / up;
+    let round = 16.0 * f64::EPSILON * pa.max_dimension().max(pb.max_dimension());
+    let at = |reach: f64| -> Option<f64> {
+        let rel = relative_bend([sa, sb], [ua, ub], frame, [reach, reach])?;
+        if !(rel.lo > 0.0 || rel.hi < 0.0) {
+            return None;
+        }
+        let k = if s0 > round {
+            rel.hi
+        } else if s0 < -round {
+            -rel.lo
+        } else {
+            rel.hi.max(-rel.lo)
+        };
+        let disc = r * r - 2.0 * k * g;
+        (disc >= 0.0).then(|| 2.0 * g / (r + disc.sqrt()))
+    };
+    let guess = at(g)?;
+    let reach = 2.0 * guess;
+    let w = at(reach)?;
+    (w.is_finite() && w > 0.0 && w * (1.0 + r) <= reach).then_some(w)
+}
+
 /// The frame `[e1, e2, n]` of the plane normal to `n`, `e1` the way `into` goes in it; `None`
 /// where `into` runs along `n`.
 fn across_frame(into: Vec3, n: Vec3) -> Option<[Vec3; 3]> {
@@ -974,6 +1122,87 @@ fn relative_bend(
     let ho = height_hessian(so, uo, ro, frame)?;
     let hx = height_hessian(sx, ux, rx, frame)?;
     Some(ho[0] - hx[0])
+}
+
+/// The parameter of the foot of `at` (a point of surface `own`'s patch) on the crossing
+/// stretch along `own`'s `side` over `over`, with pcurves `pcurves` (caller's order), where
+/// `at` lies in the stretch's coincidence strip (row PF3006): the foot (the side's parameter
+/// held at `at`) is inside the stretch, and `at` stands across the side from it by `off` with
+/// `d + rate off + bend off^2 / 2 <= tol`, `d` the walls' gap at the foot, `rate` the rate
+/// they close at going across the side and `bend` the most their slopes part per unit across
+/// ([`across_bend`], enclosed over balls about the feet): the walls stand within the
+/// coincidence all the way from the side to `at`. `None` otherwise.
+///
+/// Read at the foot only (`d` and `rate` not enclosed): sampled, as the strip's width
+/// (`Owed::RimStripWidth`). With the foot's parameter, `off`.
+pub(super) fn strip_foot(
+    [sa, sb]: [&Surface; 2],
+    tol: f64,
+    own: usize,
+    side: Side,
+    over: &Extent1d,
+    [pa, pb]: &[Curve2; 2],
+    at: Point2,
+) -> Option<(f64, f64)> {
+    let (so, sx, po, px) = if own == 0 {
+        (sa, sb, pa, pb)
+    } else {
+        (sb, sa, pb, pa)
+    };
+    let (t, across) = match side {
+        Side::ULow | Side::UHigh => (at.y, (1, 0)),
+        Side::VLow | Side::VHigh => (at.x, (0, 1)),
+    };
+    if !over.contains_value(t, 0.0) {
+        return None;
+    }
+    let (foot, ux) = (po.point(t), px.point(t));
+    let n = normal(sx, ux)?;
+    let dir = so
+        .jet::<1>(foot, [Approach::Above; 2])
+        .get(across.0, across.1)?;
+    let q = so.point(foot);
+    let d = (q - sx.point(ux)).dot(n).abs();
+    let off = (so.point(at) - q).length();
+    let rate = dir.dot(n).abs() / dir.length();
+    let bend = across_bend([so, sx], [foot, ux], dir, n, off.max(d))?;
+    (d + rate * off + bend * off * off / 2.0 <= tol).then_some((t, off))
+}
+
+/// Whether a point of the walls' crossing at `uv` (caller's order), in a crossing stretch's
+/// strip `off` from its foot on the side ([`strip_foot`]), is one the stretch stands for
+/// (row PF3006, slice 2): the foot lies within the crossing's own band there, `off` times
+/// the sine of the walls' angle at the point within the coincidence, so the crossing cannot
+/// be told from the stretch's point. [`strip_foot`] reads the walls across the side at the
+/// foot only; a crossing that leaves the side steeply along it (the walls' zero-rate line
+/// through a touch on the side, which [`strip_foot`] reads within the coincidence all the
+/// way across) is a crossing of its own, standing off the stretch by more than its band.
+/// Read at the point (the normals not enclosed): sampled, as the strip (`Owed::RimStripWidth`).
+pub(super) fn stands_for(
+    [sa, sb]: [&Surface; 2],
+    tol: f64,
+    [ua, ub]: [Point2; 2],
+    off: f64,
+) -> bool {
+    let (Some(na), Some(nb)) = (normal(sa, ua), normal(sb, ub)) else {
+        return false;
+    };
+    let sine = na.cross(nb).length() / (na.length() * nb.length());
+    off * sine <= tol
+}
+
+/// How fast the walls' slopes part going `into` the own patch across a side, `|h_o - h_x|`
+/// along it at its widest ([`relative_bend`]), read at the feet `uo`, `ux` (balls of `reach`).
+fn across_bend(
+    s: [&Surface; 2],
+    feet: [Point2; 2],
+    into: Vec3,
+    n: Vec3,
+    reach: f64,
+) -> Option<f64> {
+    let rel = relative_bend(s, feet, across_frame(into, n)?, [reach; 2])?;
+    let m = rel.lo.abs().max(rel.hi.abs());
+    m.is_finite().then_some(m)
 }
 
 /// Stretch `s` cut at `cuts` (node, parameter; in order): each piece with the nodes it ends

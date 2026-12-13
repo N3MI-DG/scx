@@ -92,8 +92,9 @@ fn a_pin_tangent_to_a_turned_boss_settles_the_tangent_crossing() {
     // 11-17 s on the build machines.
     let found = bounded(&b, Duration::from_secs(240));
     let f = found.unwrap();
-    // Faces 10 and 20 stay held open at the allowance, as on main.
-    settled(&f, &[(10, 20)]);
+    // Faces 10 and 20 were held open at the allowance before PF3655; their crossing's arcs
+    // along a steep graph are now traced over the other parameter, and the pair settles.
+    settled(&f, &[]);
 }
 
 /// Case B: the boss's seam along `+x`, the pin 5e-5 mm into the flap, its seam 1e-4 rad past

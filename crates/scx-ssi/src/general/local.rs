@@ -140,6 +140,15 @@ impl Local {
                     ..a.map(grow)
                 }
             });
+            // The spans proved against the walls move with the curve: their end points by
+            // `+c`, as its control points are (so they still name its knots), their bounds
+            // grown by the curve's own move (row PF3006: a pair moved far off kept none, and
+            // its loose branch was refitted through the strip as if unproved there).
+            b.certificate.walls = b.certificate.walls.as_ref().map(|w| {
+                w.iter()
+                    .map(|&([p, q], d)| ([self.point(p), self.point(q)], up(d + moved)))
+                    .collect()
+            });
             for o in &mut b.certificate.on_surface {
                 if let OnSurface::Within(w) = o {
                     *w = grow(*w);
@@ -236,4 +245,60 @@ fn two_sum_error(x: f64, d: f64, y: f64) -> f64 {
     let dd = y - x;
     let xx = y - dd;
     (x - xx) + (d - dd)
+}
+
+#[cfg(test)]
+mod tests {
+    use scx_curve::Curve2;
+    use scx_nurbs::KnotVector;
+
+    use super::super::traced::{Branch, Certificate, CurveBound, Ends};
+    use super::*;
+
+    /// Row PF3006 (wedge-open-18): a branch's spans proved against the walls name the
+    /// curve's knots by their end points, so they move out of the local frame with the
+    /// curve: a pair moved far off kept none of them, and its loose branch was refitted
+    /// through the crossing strip as if unproved there (built in place, refused moved).
+    #[test]
+    fn the_walls_spans_move_out_of_the_frame_with_the_curve() {
+        let local = Local {
+            c: Vec3::new(1024.0, -512.0, 2048.0),
+        };
+        let pts = vec![
+            [0.1, 0.2, 0.3],
+            [0.4, 0.25, 0.3],
+            [0.7, 0.3, 0.31],
+            [1.0, 0.35, 0.3],
+        ];
+        let knots = |d: usize| KnotVector::new(d, [vec![0.0; d + 1], vec![1.0; d + 1]].concat());
+        let curve = NurbsCurve::new(knots(3).unwrap(), pts.clone(), None).unwrap();
+        let uv = NurbsCurve::new(knots(1).unwrap(), vec![[0.0, 0.0], [1.0, 0.0]], None).unwrap();
+        let uv = Curve2::Nurbs(Arc::new(uv));
+        let ends = [Point3::from(pts[0]), Point3::from(pts[3])];
+        let branch = Branch {
+            curve: Arc::new(curve),
+            pcurves: [uv.clone(), uv],
+            ends: Ends::Closed,
+            certificate: Certificate {
+                curve: CurveBound::ToIntersection(Length::from_mm(1e-7)),
+                on_surface: [OnSurface::Exact; 2],
+                away: None,
+                definitions: None,
+                walls: Some(vec![(ends, 1e-9)].into()),
+            },
+        };
+        let moved = local
+            .traced(Traced {
+                branches: vec![branch],
+                ..Traced::default()
+            })
+            .unwrap();
+        let b = &moved.branches[0];
+        let walls = b.certificate.walls.as_deref().unwrap();
+        let ps = b.curve.points();
+        // The same bits as the moved curve's points at its knots, the bound not shrunk.
+        assert_eq!(walls[0].0, [Point3::from(ps[0]), Point3::from(ps[3])]);
+        assert!(walls[0].1 >= 1e-9);
+        assert!(walls[0].0[0].distance(ends[0] + local.c) <= 1e-12);
+    }
 }

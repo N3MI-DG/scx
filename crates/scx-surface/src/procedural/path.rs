@@ -102,7 +102,8 @@ pub struct PathMotion {
     upright0: [Vec3; 3],
     twist: f64,
     end_scale: f64,
-    aim: f64,
+    /// The resolution the net is fitted for: within its net goal (row PF3083).
+    res: Resolution,
     legs: Vec<Leg>,
     start: Point3,
     tangent: UnitVec3,
@@ -156,7 +157,7 @@ enum Form {
 impl PathMotion {
     /// `path` as a motion, the profile turned by `twist` radians about the start tangent and
     /// scaled to `end_scale` by the end, both in proportion to the arc length; its net fitted
-    /// within `res.approx()`.
+    /// within `res.net_goal()`, so a wall read on its net stays under the zone (row PF3083).
     ///
     /// # Errors
     ///
@@ -262,7 +263,10 @@ impl PathMotion {
             upright0,
             twist,
             end_scale,
-            aim: res.approx().mm(),
+            // perf: fitted within the net goal (a third of the zone, row PF3083), not the
+            // approximation tolerance: the fit takes more spans (research 88, "PF3083
+            // proc-ssi-3 as built").
+            res,
             legs,
             start,
             tangent,
@@ -308,10 +312,16 @@ impl PathMotion {
         self.end_scale
     }
 
-    /// The aim the net is fitted within (the resolution's approximation tolerance, mm).
+    /// The aim the net is fitted within (the resolution's net goal, mm).
     #[must_use]
-    pub const fn aim(&self) -> f64 {
-        self.aim
+    pub fn aim(&self) -> f64 {
+        self.res.net_goal().mm()
+    }
+
+    /// The resolution the net is fitted for ([`Self::aim`] is its net goal).
+    #[must_use]
+    pub const fn resolution(&self) -> Resolution {
+        self.res
     }
 
     /// Whether `u` runs against the path: `u = -a` once the surface is reversed in `u`.
@@ -837,7 +847,7 @@ pub(super) fn fit(
     let (u, v) = (m.turn(), profile.range);
     let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
         .ok_or(ProceduralError::NotFinite)?;
-    fit_over(profile, motion, over, m.aim, NET_ALONG)
+    fit_over(profile, motion, over, m.aim(), NET_ALONG)
 }
 
 /// The degree along the motion of a sweep's whole net ([`fit`]): cubic, as the pin's.

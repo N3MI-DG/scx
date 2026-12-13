@@ -132,6 +132,7 @@ pub fn loft_sheet_planar_g1(
         shift: 0,
         points: points(&skin, [true, false], res),
         flat: Flat::Sheet(res),
+        own_length: &[],
     }
     .write(&mut asm)?;
     let body = finish_solid(asm)?;

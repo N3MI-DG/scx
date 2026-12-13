@@ -323,23 +323,79 @@ impl Curve2 {
             }
             Self::BoostLine(l) if k == 1.0 => Some(Self::BoostLine(l.shifted(by))),
             Self::OnChart(o) => o.reparametrized(shift).ok().map(Self::from),
-            Self::Nurbs(n) => {
-                let knots: Vec<f64> = n.knots().iter().map(|&t| (t + by) / k).collect();
-                let kept =
-                    n.knots().windows(2).zip(knots.windows(2)).all(
-                        |(a, b)| matches!((a, b), ([a0, a1], [b0, b1]) if (a0 < a1) == (b0 < b1)),
-                    );
-                if !kept {
-                    return None;
-                }
-                let kv = KnotVector::new(n.knot_vector().degree(), knots).ok()?;
-                NurbsCurve::new(kv, n.points().to_vec(), n.weights().map(<[f64]>::to_vec))
-                    .ok()
-                    .map(|c| Self::Nurbs(Arc::new(c)))
-            }
+            Self::Nurbs(n) => shifted_nurbs(n, shift).map(|c| Self::Nurbs(Arc::new(c))),
             _ => None,
         }
     }
+}
+
+/// `c` on the parameter `shift` maps to: its knots moved, `None` where two distinct knots
+/// would meet or the curve is not made again.
+#[must_use]
+pub fn shifted_nurbs<const D: usize>(
+    c: &NurbsCurve<D>,
+    shift: ParamShift,
+) -> Option<NurbsCurve<D>> {
+    let knots: Vec<f64> = c.knots().iter().map(|&t| shift.apply(t)).collect();
+    let kept = c
+        .knots()
+        .windows(2)
+        .zip(knots.windows(2))
+        .all(|(a, b)| matches!((a, b), ([a0, a1], [b0, b1]) if (a0 < a1) == (b0 < b1)));
+    if !kept {
+        return None;
+    }
+    let kv = KnotVector::new(c.knot_vector().degree(), knots).ok()?;
+    NurbsCurve::new(kv, c.points().to_vec(), c.weights().map(<[f64]>::to_vec)).ok()
+}
+
+/// The pin's sample count for an edge's length in its heal (`approximate_length(.., 5, ..)`).
+const LENGTH_STEPS: u32 = 5;
+
+/// The change of parameter that puts `c` over `interval` onto `[0, max(length, 1)]`, where
+/// `interval` is shorter than half that (the pin's heal edit 14.1b,
+/// `try_reparameterize_edge_cusp`): test 14 of the curve check reads the radius against the
+/// control box over the parameter length (the pin's `bounded_scale`), so a long curve on a
+/// short parameter fails it for a shape that is fine. The same rule for a maker writing an
+/// edge (a loft's rows, PF3602) and for the heal mending one (`scx-repair`'s cusps).
+///
+/// The length is the pin's: the polygon through [`LENGTH_STEPS`] equal steps of the
+/// parameter, a choice of scale, not a certificate. `None` where the interval is long enough
+/// already, or the length is not read.
+#[must_use]
+pub fn length_shift<const D: usize>(c: &NurbsCurve<D>, interval: Extent1d) -> Option<ParamShift> {
+    let (a, b) = (interval.min(), interval.max());
+    let mut at = Vec::new();
+    for i in 0..=LENGTH_STEPS {
+        let t = a + (b - a) * f64::from(i) / f64::from(LENGTH_STEPS);
+        let side = if i == LENGTH_STEPS {
+            scx_nurbs::Approach::Below
+        } else {
+            scx_nurbs::Approach::Above
+        };
+        at.push(c.point(t, side).ok()?);
+    }
+    let len: f64 = at
+        .windows(2)
+        .map(|w| match w {
+            [p, q] => p
+                .iter()
+                .zip(q)
+                .map(|(x, y)| (y - x) * (y - x))
+                .sum::<f64>()
+                .sqrt(),
+            _ => 0.0,
+        })
+        .sum();
+    if !(len.is_finite() && len > 0.0) {
+        return None;
+    }
+    let target = len.max(1.0);
+    if interval.length() >= 0.5 * target {
+        return None;
+    }
+    // t' = (t - lo) / ((hi - lo) / target)
+    ParamShift::try_affine(-a, interval.length() / target)
 }
 
 /// An angle kind over `e`: itself (its form holds for every `t`), unless `e` reaches past

@@ -259,6 +259,7 @@ fn compact(
         // of the compacted curve, `d` its certified distance from the old one, each piece's
         // box grown by `e` to hold the compacted curve's points beside it (row PF2656).
         definitions: cert.definitions.as_ref().map(|d| d.moved(e)),
+        walls: None,
     };
     let Curve::Nurbs(curve) = curve else {
         return None;
@@ -411,6 +412,7 @@ mod tests {
                 on_surface: [within, within],
                 away: None,
                 definitions: None,
+                walls: None,
             },
         }
     }
@@ -532,6 +534,7 @@ mod tests {
                 on_surface: [OnSurface::Within(claim); 2],
                 away: None,
                 definitions: None,
+                walls: None,
             },
         }
     }

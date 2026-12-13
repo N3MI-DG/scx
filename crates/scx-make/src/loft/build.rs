@@ -781,6 +781,17 @@ impl Plan {
             (Flat::Solid(zone), None) => met_columns(skin, &cuts.us, true, zone)?,
             _ => Vec::new(),
         };
+        // The faces of walls joined from several given segments, whose rows are written over
+        // their own length (PF3602, `grid`'s module doc).
+        let own_length: Vec<bool> = cuts
+            .of
+            .iter()
+            .map(|&j| {
+                self.sources
+                    .iter()
+                    .any(|s| s.get(j).is_some_and(|w| w.len() > 1))
+            })
+            .collect();
         let Cells {
             faces: walls,
             rows,
@@ -798,6 +809,7 @@ impl Plan {
                 inner,
             },
             flat,
+            own_length: &own_length,
         }
         .write(&mut asm)?;
         // A collapsed wall has no face, and is left out of the sources too; its pick carries to
@@ -862,6 +874,7 @@ impl Plan {
                 inner: Vec::new(),
             },
             flat: Flat::Skin,
+            own_length: &[],
         }
         .write(&mut asm)?;
         Ok((asm.finish()?, walls, cuts))
