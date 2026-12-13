@@ -662,7 +662,7 @@ impl Build<'_> {
         }
         let after = measured(far).ok_or(StitchError::Defect(StitchDefect::Draft))?;
         let acc = after.acc;
-        rec.accuracy = Some(after);
+        scx_brep::op::rewrite(&mut rec.accuracy, Some(after));
         let entity = Entity::Vertex(v);
         if let Some(r) = raised.iter_mut().find(|r| r.entity == entity) {
             r.after = acc;
@@ -702,7 +702,7 @@ impl Build<'_> {
         }
         let after = measured(far).ok_or(StitchError::Defect(StitchDefect::Draft))?;
         let acc = after.acc;
-        rec.accuracy = Some(after);
+        scx_brep::op::rewrite(&mut rec.accuracy, Some(after));
         let entity = Entity::Edge(e);
         if let Some(r) = raised.iter_mut().find(|r| r.entity == entity) {
             r.after = acc;

@@ -23,7 +23,7 @@ use scx_brep::{
     RegionId, ShellId, ShellRecord, UseGeom, VertexId, VertexRecord, Why,
 };
 use scx_curve::{Circle, Curve, Line};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Proofs, Recorded};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -849,6 +849,33 @@ fn joining_a_chain_at_once_equals_the_single_joins() {
             let _ = b.join_edges_at(v, &none());
         }
         assert_eq!(dump(&a), dump(&b), "cylinder {k}");
+    }
+}
+
+#[test]
+fn joins_through_one_kept_equal_the_joins_written_anew() {
+    // `join_curves_at_kept` with one `kept` over a run of joins (row PF3842: a merged face's
+    // uses resolved once, not again at each join) leaves the same body as each join written
+    // anew by `join_curves_at`: the same joins, records and ids.
+    let lattices = [([30.0, 5.0, 4.0], [30, 1, 2]), ([6.0, 5.0, 4.0], [3, 4, 2])]
+        .map(|(len, n)| lattice(len, n).draft);
+    let cylinders = [1, 3, 5].map(|k| generate(Kind::Cylinder, 3, k).unwrap().draft);
+    for (i, start) in lattices.into_iter().chain(cylinders).enumerate() {
+        let mut a = start;
+        a.merge_faces(&none(), &doc()).unwrap();
+        let mut b = a.clone();
+        let mut kept = BTreeMap::new();
+        let mut joins = 0;
+        for v in vertex_ids(&a) {
+            let one = a.join_curves_at(v, &doc());
+            let two = b.join_curves_at_kept(v, &doc(), Proofs::Prove, &mut kept);
+            assert_eq!(one, two, "draft {i}");
+            joins += usize::from(one.is_ok());
+        }
+        // the lattices' long faces join many times; a cylinder of few pieces may join none
+        assert!(i >= 2 || joins > 1, "draft {i}: {joins} joins");
+        assert_eq!(dump(&a), dump(&b), "draft {i}");
+        checked(&b);
     }
 }
 

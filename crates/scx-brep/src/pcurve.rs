@@ -399,7 +399,9 @@ impl Draft {
         let out = loops
             .iter()
             .enumerate()
-            .map(|(lp, uses)| self.loop_uses(surface, lp, uses, res, &mut Mode::Exact(&[])))
+            .map(|(lp, uses)| {
+                self.loop_uses(surface, lp, uses, res, &mut Mode::Exact(&[], Proofs::Prove))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         placed(surface, out)
     }
@@ -501,7 +503,13 @@ impl Draft {
                 if let Some(i) = kept.items.get(&key) {
                     items.push(i.clone());
                 } else {
-                    let i = self.item(surface, edge, sense, res, &mut Mode::Exact(&[]))?;
+                    let i = self.item(
+                        surface,
+                        edge,
+                        sense,
+                        res,
+                        &mut Mode::Exact(&[], kept.proofs),
+                    )?;
                     kept.items.insert(key, i.clone());
                     items.push(i);
                 }
@@ -552,7 +560,13 @@ impl Draft {
         uses: &[(EdgeId, Sense)],
         doc: &Document,
     ) -> Result<ExactLoop, PcurveWriteError> {
-        self.loop_uses(surface, 0, uses, doc.resolution(), &mut Mode::Exact(&[]))
+        self.loop_uses(
+            surface,
+            0,
+            uses,
+            doc.resolution(),
+            &mut Mode::Exact(&[], Proofs::Prove),
+        )
     }
 
     /// The uses of `face` resolved for [`Draft::exact_loops_kept`] on its own surface: each
@@ -586,7 +600,13 @@ impl Draft {
         let mut kept = KeptUses::new();
         let mut held = false;
         for (u, _, _, _) in &uses {
-            let Ok(item) = self.item(surface, u.edge, u.sense, res, &mut Mode::Exact(&[])) else {
+            let Ok(item) = self.item(
+                surface,
+                u.edge,
+                u.sense,
+                res,
+                &mut Mode::Exact(&[], Proofs::Prove),
+            ) else {
                 held = true;
                 break;
             };
@@ -618,17 +638,46 @@ impl Draft {
     /// [`PcurveWriteError::Absent`] for a face the draft does not hold; otherwise as
     /// [`Draft::exact_loops`]. The face is unchanged on error.
     pub fn write_pcurves(&mut self, face: FaceId, doc: &Document) -> Result<(), PcurveWriteError> {
+        let (surface, loops) = self.face_uses(face)?;
+        let written = self.exact_loops(&surface, &loops, doc)?;
+        self.set_uses(face, written)
+    }
+
+    /// [`Draft::write_pcurves`] through `kept` ([`Draft::exact_loops_kept`]): the same
+    /// records, resolving only the uses `kept` does not hold for `face` already, and keeping
+    /// those it resolves.
+    ///
+    /// # Errors
+    ///
+    /// As [`Draft::write_pcurves`]. The face is unchanged on error.
+    pub fn write_pcurves_kept(
+        &mut self,
+        face: FaceId,
+        doc: &Document,
+        kept: &mut KeptUses,
+    ) -> Result<(), PcurveWriteError> {
+        let (surface, loops) = self.face_uses(face)?;
+        let written = self.exact_loops_kept(&surface, &loops, doc, kept)?;
+        self.set_uses(face, written)
+    }
+
+    /// `face`'s surface and its loops' edges and senses, for a writer.
+    fn face_uses(&self, face: FaceId) -> Result<FaceUses, PcurveWriteError> {
         let view = self.face(face).ok_or_else(|| Absent {
             entity: face.into(),
         })?;
-        let surface = view.surface().clone();
-        let loops: Vec<Vec<(EdgeId, Sense)>> = view
+        let loops = view
             .record()
             .loops
             .iter()
             .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
             .collect();
-        let written = self.exact_loops(&surface, &loops, doc)?;
+        Ok((view.surface().clone(), loops))
+    }
+
+    /// Each use of `face` given its geometry and bound from `written`, its loops' records
+    /// for the same edges and senses.
+    fn set_uses(&mut self, face: FaceId, written: Vec<LoopRecord>) -> Result<(), PcurveWriteError> {
         // Through `edit_face`, so a loop written as it was keeps its boxes; the fins have
         // nothing to follow, the edges and senses being the same.
         self.edit_face(face, |rec| {
@@ -855,7 +904,8 @@ impl Draft {
         .map(|v| (v.point(), reach(v.accuracy(), zone)));
         let proofs = match &*mode {
             Mode::Fit(f) => f.proofs,
-            _ => Proofs::Prove,
+            Mode::Exact(_, proofs) => *proofs,
+            Mode::Project(_) => Proofs::Prove,
         };
         let given = match &*mode {
             Mode::Fit(f) => f
@@ -1690,17 +1740,35 @@ fn widened(bound: Option<&Recorded>, by: f64) -> Option<Arc<Recorded>> {
     }))
 }
 
-/// The uses [`Draft::exact_loops_kept`] resolved on one face, by edge and whether forward.
+/// A face's surface and its loops' edges and senses.
+type FaceUses = (Surface, Vec<Vec<(EdgeId, Sense)>>);
+
+/// The uses [`Draft::exact_loops_kept`] resolved on one face, by edge and whether forward,
+/// and the proofs it resolves them under.
 #[derive(Debug, Default)]
 pub struct KeptUses {
     items: BTreeMap<(EdgeId, bool), Item>,
+    proofs: Proofs,
 }
 
 impl KeptUses {
-    /// None kept.
+    /// None kept, resolved under [`Proofs::Prove`].
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// None kept, resolved under `proofs`: a near form's gap ([`Standing::Near`], whose
+    /// distance the writer measures) takes the pin's sampled
+    /// measure where `proofs` samples and it is well within the reach (bound site
+    /// `PcurveEdgeGap`, as [`Draft::fitted_loops`] measures under its proofs); every other
+    /// use is resolved as [`KeptUses::new`]'s.
+    #[must_use]
+    pub fn under(proofs: Proofs) -> Self {
+        Self {
+            items: BTreeMap::new(),
+            proofs,
+        }
     }
 
     /// Takes out what is kept of `edge`'s uses: its curve, interval or ends changed.
@@ -1711,6 +1779,15 @@ impl KeptUses {
                 .into_iter()
                 .filter_map(|forward| self.items.remove_entry(&(edge, forward)))
                 .collect(),
+            proofs: self.proofs,
+        }
+    }
+
+    /// Drops what is kept of `edge`'s uses: its curve, interval or ends changed, or it is
+    /// gone.
+    pub fn forget(&mut self, edge: EdgeId) {
+        for forward in [true, false] {
+            self.items.remove(&(edge, forward));
         }
     }
 
@@ -3314,8 +3391,9 @@ fn moved(geom: &UseGeom, m: [f64; 2], periods: [Option<f64>; 2]) -> Option<UseGe
 /// How [`Draft::loop_uses`] treats a use with no exact pcurve.
 enum Mode<'a> {
     /// It refuses ([`PcurveWriteError::NeedsFit`]). An exact form of a curve that one of
-    /// these proves near the surface gets a [`UseProof`].
-    Exact(&'a [OnSurface]),
+    /// these proves near the surface gets a [`UseProof`]. A near form's gap is measured
+    /// under these proofs ([`standing_off_under`]).
+    Exact(&'a [OnSurface], Proofs),
     /// It projects a curve within this distance (mm), [`Draft::write_pcurves_projecting`].
     Project(f64),
     /// It fits, [`Draft::fitted_loops`].
@@ -3326,7 +3404,7 @@ impl Mode<'_> {
     /// The curves proved near the surface, for the exact forms.
     fn near(&self) -> &[OnSurface] {
         match self {
-            Self::Exact(near) => near,
+            Self::Exact(near, _) => near,
             Self::Fit(f) => f.near,
             Self::Project(_) => &[],
         }
@@ -3945,7 +4023,15 @@ impl Draft {
         let alone = loops
             .iter()
             .enumerate()
-            .map(|(lp, uses)| self.loop_uses(surface, lp, uses, res, &mut Mode::Exact(near)))
+            .map(|(lp, uses)| {
+                self.loop_uses(
+                    surface,
+                    lp,
+                    uses,
+                    res,
+                    &mut Mode::Exact(near, Proofs::Prove),
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         self.placed_proved(surface, alone, Vec::new())
     }

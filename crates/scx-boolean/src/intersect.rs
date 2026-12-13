@@ -399,7 +399,10 @@ impl Wire<'_> {
         if need.is_nan() || need > self.zone {
             let had = rec.accuracy.as_ref().map_or(0.0, |r| r.acc.length().mm());
             if need.is_nan() || need > had {
-                rec.accuracy = Some(measured(need).ok_or_else(unbounded)?);
+                scx_brep::op::rewrite(
+                    &mut rec.accuracy,
+                    Some(measured(need).ok_or_else(unbounded)?),
+                );
             }
         }
         let point = rec.point;

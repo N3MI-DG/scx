@@ -313,7 +313,10 @@ fn squeeze(
                     kind: scx_brep::op::WarningKind::AccuracyRaised,
                 });
             }
-            b.draft.vertex_mut(v).ok_or_else(defect)?.accuracy = after;
+            scx_brep::op::rewrite(
+                &mut b.draft.vertex_mut(v).ok_or_else(defect)?.accuracy,
+                after,
+            );
         }
     }
     Ok(())

@@ -2674,7 +2674,7 @@ fn build(
     for (v, p) in &plan.vertices {
         let rec = draft.vertex_mut(*v).ok_or_else(|| absent((*v).into()))?;
         rec.point = *p;
-        rec.accuracy = None;
+        scx_brep::op::rewrite(&mut rec.accuracy, None);
     }
     for (e, (curve, interval)) in &plan.edges {
         let geom: &mut EdgeGeom = draft.edge_mut(*e).ok_or_else(|| absent((*e).into()))?;
@@ -2682,7 +2682,7 @@ fn build(
             curve: curve.clone(),
             interval: *interval,
         };
-        geom.accuracy = None;
+        scx_brep::op::rewrite(&mut geom.accuracy, None);
     }
     // Added edges, last slot first within a loop so earlier positions hold.
     let mut order: Vec<&Added> = plan.added.iter().collect();

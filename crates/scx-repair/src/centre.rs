@@ -239,10 +239,13 @@ pub fn centre_wide_vertices(
                 let mut trial = d.clone();
                 if let Some(r) = trial.vertex_mut(v) {
                     r.point = mv.centre;
-                    r.accuracy = Some(Arc::new(Recorded {
-                        acc: mv.acc,
-                        basis: Basis::Measured,
-                    }));
+                    scx_brep::op::rewrite(
+                        &mut r.accuracy,
+                        Some(Arc::new(Recorded {
+                            acc: mv.acc,
+                            basis: Basis::Measured,
+                        })),
+                    );
                 }
                 match trial.clone().finish(cx.doc) {
                     Ok(_) => {

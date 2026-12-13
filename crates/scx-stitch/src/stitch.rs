@@ -727,10 +727,14 @@ impl Build<'_> {
                     entity,
                     kind: WarningKind::AccuracyRaised,
                 });
-                self.draft
-                    .vertex_mut(v)
-                    .ok_or(StitchError::Defect(StitchDefect::Draft))?
-                    .accuracy = after;
+                scx_brep::op::rewrite(
+                    &mut self
+                        .draft
+                        .vertex_mut(v)
+                        .ok_or(StitchError::Defect(StitchDefect::Draft))?
+                        .accuracy,
+                    after,
+                );
             }
             warnings.push(Warning {
                 entity,

@@ -248,7 +248,7 @@ fn apply(draft: &mut Draft, body: &Brep, e: EdgeId, plan: &Plan) -> Option<Vec<R
             before,
             after: rec.acc,
         });
-        draft.edge_mut(e)?.accuracy = Some(rec);
+        scx_brep::op::rewrite(&mut draft.edge_mut(e)?.accuracy, Some(rec));
     }
     for &(fin, need) in &plan.uses {
         let face = body.face(fin.face)?;
@@ -273,7 +273,7 @@ fn apply(draft: &mut Draft, body: &Brep, e: EdgeId, plan: &Plan) -> Option<Vec<R
             .iter_mut()
             .flat_map(|l| l.uses.iter_mut())
             .find(|u| u.edge == e && u.sense == fin.sense)?;
-        u.bound = Some(rec);
+        scx_brep::op::rewrite(&mut u.bound, Some(rec));
     }
     Some(raised)
 }

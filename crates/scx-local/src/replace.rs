@@ -1225,7 +1225,7 @@ fn replace_core(
         rec.point = *p;
         // A touch kept whole stands within its accuracy of every wall, as it stood.
         if !plan.kept.contains(v) {
-            rec.accuracy = None;
+            scx_brep::op::rewrite(&mut rec.accuracy, None);
         }
     }
     for &f in &dropped_from {
@@ -1244,10 +1244,13 @@ fn replace_core(
             interval: *interval,
         };
         // a traced branch taken by its sampled test, or a given curve with its caller's record
-        geom.accuracy = match sampled.get(e) {
-            Some(&taken) => Some(taken.record()),
-            None => known.records.get(e).cloned(),
-        };
+        scx_brep::op::rewrite(
+            &mut geom.accuracy,
+            match sampled.get(e) {
+                Some(&taken) => Some(taken.record()),
+                None => known.records.get(e).cloned(),
+            },
+        );
     }
     // An edge ended on a vertex at a saddle junction: the miss is the vertex's, owed its
     // reach's proof, never the edge's (research 98: an end miss is no distance from the
@@ -1308,10 +1311,13 @@ fn replace_core(
             &mut budget,
             cx.stop,
         )? {
-            draft
-                .edge_mut(*e)
-                .ok_or_else(|| absent((*e).into()))?
-                .accuracy = Some(r);
+            scx_brep::op::rewrite(
+                &mut draft
+                    .edge_mut(*e)
+                    .ok_or_else(|| absent((*e).into()))?
+                    .accuracy,
+                Some(r),
+            );
         }
     }
     let mut faces = plan.faces;

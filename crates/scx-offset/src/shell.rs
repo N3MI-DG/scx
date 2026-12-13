@@ -1939,7 +1939,7 @@ fn write_band(
     let geom = draft.edge_mut(own.seam).ok_or_else(bad)?;
     geom.shape = shape;
     geom.ends = ends;
-    geom.accuracy = accuracy;
+    scx_brep::op::rewrite(&mut geom.accuracy, accuracy);
     add_fins(draft, o, &r);
     draft.face_mut(o).ok_or_else(bad)?.loops = vec![r];
     Ok(())

@@ -57,7 +57,7 @@ use scx_num::domain::Clamp;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::fmath::atan2;
+use scx_num::fmath::{atan2, cos};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
@@ -628,7 +628,10 @@ impl Build<'_> {
                         // A NaN gap is recorded (refused), never left exact (PF1570).
                         if p.gap.is_nan() || bound > gamma(64) * size {
                             let bound = if p.gap.is_nan() { p.gap } else { bound };
-                            rec.accuracy = Some(measured(bound).ok_or_else(unbounded)?);
+                            scx_brep::op::rewrite(
+                                &mut rec.accuracy,
+                                Some(measured(bound).ok_or_else(unbounded)?),
+                            );
                         }
                     }
                     for on in on_b {
@@ -676,7 +679,10 @@ impl Build<'_> {
                     .ops
                     .coincidence(crate::geom::recorded(rec.accuracy.as_deref()), None);
                 if p.gap.is_nan() || p.gap > held {
-                    rec.accuracy = Some(measured(p.gap).ok_or_else(unbounded)?);
+                    scx_brep::op::rewrite(
+                        &mut rec.accuracy,
+                        Some(measured(p.gap).ok_or_else(unbounded)?),
+                    );
                 }
             }
             if !matches!(p.anchor, Some((Side::A, _))) {
@@ -2938,11 +2944,21 @@ fn turn_tie(a: f64, b: f64) -> bool {
 /// curvatures agree with the directions the order is the same either way. A plane's trace
 /// on a rim leaves a vertex a hair off the tangent of the rim's arc there (the pocket
 /// grazing a slanted face).
+///
+/// Only two curves leaving within a right angle of each other (`cos(angle) > 0`) share a
+/// direction the curvatures can order them about: the reading is the second-order term of
+/// the angle about that common direction. Two leaving apart past it are ordered by their
+/// directions, however sharply they turn (PF3316: a tilted hole's section of a block's side
+/// is an ellipse whose tip, radius of curvature 3e-6, sits on the bottom edge; its two
+/// branches leave the tip along the edge both ways, `angle` pi, and turn up into the face
+/// within the zone; read as one touch, the curvatures ordered the branch leaving the other
+/// way round as the next one, and the walk of the side's pieces crossed the slot,
+/// `Defect(Trace)`).
 fn lens_touch(angle: f64, a: Option<f64>, b: Option<f64>, zone: f64) -> bool {
     let (Some(a), Some(b)) = (a, b) else {
         return false;
     };
-    !turn_tie(a, b) && angle * angle <= 2.0 * zone * (a - b).abs()
+    cos(angle) > 0.0 && !turn_tie(a, b) && angle * angle <= 2.0 * zone * (a - b).abs()
 }
 
 /// The cycles of a boundary with no cut, `halves` in its loops' order, split at each of
