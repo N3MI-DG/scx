@@ -235,24 +235,34 @@ fn record_pair(draft: &mut Draft, owed: Owed, edges: &[EdgeId]) {
 }
 
 /// Records a decision's `basis` (the march's sampled arm, `Basis::Decided` owing
-/// `Owed::MarchCert`, PF3302) for a face pair on the first of `edges` the draft still holds, or
-/// of the whole draft where it holds none, unless one of `edges` records it already (a section
-/// traced from the pair). A decided mark joins over any other basis ([`Basis::join`]).
+/// `Owed::MarchCert`, PF3302) for a face pair among `edges` (the pair's, nearest first), unless
+/// one of them records that decision already (a section traced from the pair). As
+/// [`record_pair`] and `Brep::owe` place a note: on the first of `edges` that owes nothing, else
+/// the draft's first edge that owes nothing, so a debt already recorded keeps its name and the
+/// decision sits beside it (PF3627 D); only where every edge owes one does the decision join
+/// over the first of `edges` (or of the draft), as a decision is never dropped.
 fn record_decided(draft: &mut Draft, basis: Basis, edges: &[EdgeId]) {
-    let marked = |id: &EdgeId| {
-        draft
-            .edge(*id)
-            .and_then(scx_brep::Edge::accuracy)
-            .is_some_and(|r| r.basis.decided().is_some() && r.basis.decided() == basis.decided())
+    let of = |id: EdgeId| {
+        let e = draft.edge(id)?;
+        let r = e.accuracy().map(|r| r.basis);
+        Some((id, r.and_then(|b| b.owes()), r.and_then(|b| b.decided())))
     };
-    if edges.iter().any(marked) {
+    let near: Vec<_> = edges.iter().copied().filter_map(of).collect();
+    if near
+        .iter()
+        .any(|&(_, _, d)| d.is_some() && d == basis.decided())
+    {
         return;
     }
-    let Some(id) = edges
+    let all = || draft.edges().filter_map(|e| of(e.id()));
+    let free = |o: &(EdgeId, Option<Owed>, Option<Owed>)| o.1.is_none();
+    let Some((id, _, _)) = near
         .iter()
         .copied()
-        .find(|&id| draft.edge(id).is_some())
-        .or_else(|| draft.edges().next().map(scx_brep::Edge::id))
+        .find(free)
+        .or_else(|| all().find(free))
+        .or_else(|| near.first().copied())
+        .or_else(|| all().next())
     else {
         return;
     };

@@ -159,16 +159,6 @@ impl Measured {
         })
     }
 
-    /// The same deviation for a branch the march's sampled arm took (PF3302): the site's
-    /// `basis` ([`Basis::Decided`] owing [`Owed::MarchCert`]), which dominates the sampled debt
-    /// in [`Basis::join`].
-    fn decided(self, basis: Basis) -> Self {
-        Self {
-            basis: basis.join(self.basis),
-            ..self
-        }
-    }
-
     /// The deviation, in mm.
     fn mm(self) -> f64 {
         self.acc.length().mm()
@@ -3272,10 +3262,11 @@ impl Found {
                 .map(|t| Measured::of(t).ok_or_else(|| uncertified(&b.curve)))
                 .transpose()?;
             // A branch the march's sampled arm took (PF3302) records what its certificate
-            // states, read by samples, `Basis::Decided` owing `Owed::MarchCert`, joined with any
-            // proof its route owes besides.
+            // states, read by samples, `Basis::Decided` owing `Owed::MarchCert`. Where its route
+            // owes a proof besides, the section keeps that debt's name and the decision is
+            // recorded beside it, never in its place (PF3627 D: `Imprint::decided`).
             let sampled = match (decided, sampled) {
-                (Some(basis), Some(m)) => Some(m.decided(basis)),
+                (Some(_), Some(m)) => Some(m),
                 (Some(basis), None) => {
                     let acc = Accuracy::new(Length::from_mm(stated_dev(c)))
                         .ok_or_else(|| uncertified(&b.curve))?;
@@ -9666,10 +9657,13 @@ mod unbounded_tests {
                 owed: Owed::TracedSpan.min(Owed::TangentContact)
             }
         );
-        // A branch the march's sampled arm took records its decision over the sampled debt
-        // (PF3302), and a join keeps it.
+        // A branch the march's sampled arm took records its decision (PF3302), and a join
+        // keeps it.
         let site = scx_num::cert::Site::Decision(scx_num::cert::DecisionSite::MarchCert);
-        let d = a.map(|m| m.decided(site.basis()));
+        let d = a.map(|m| Measured {
+            basis: site.basis(),
+            ..m
+        });
         assert_eq!(
             d.map(|m| m.basis),
             Some(scx_num::cert::Basis::Decided {

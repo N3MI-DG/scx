@@ -413,6 +413,16 @@ impl Span {
     }
 }
 
+/// Whether the span from `a` to `b` is a gap span: a gap within the coincidence holds the
+/// curve up to the node's error from it, on a hyperbola, so a span from the node no longer than
+/// twice that has no point of the curve on the plane across its middle, and no split can
+/// shorten it.
+fn gap_span(a: &Vert, b: &Vert) -> bool {
+    [a, b]
+        .iter()
+        .any(|v| v.node.is_some_and(|e| (b.p - a.p).length() <= 2.0 * e))
+}
+
 /// The span `c`'s bound by the nearest of `nodes` (each a node's point and error): the node's
 /// error plus the span's hull's farthest point from it, and whether the span lies no nearer
 /// it than its own length (so no split shrinks that bound by half).
@@ -1187,12 +1197,7 @@ impl March<'_, '_> {
         // The bound by the nearest node, and whether the span lies no nearer it than its
         // own length (so no split shrinks that bound by half).
         let (direct, stuck) = by_node(&c, nodes);
-        // A gap within the coincidence holds the curve up to the node's error from it, on a
-        // hyperbola: a span from the node no longer than twice that has no point of the curve
-        // on the plane across its middle, so no split can shorten it.
-        let gap = [a, b]
-            .iter()
-            .any(|v| v.node.is_some_and(|e| (b.p - a.p).length() <= 2.0 * e));
+        let gap = gap_span(a, b);
         let on = match (first, second) {
             (Some(x), Some(y)) if x <= bar && y <= bar => [x, y],
             // A gap span off the surfaces past the bar keeps the node's bound should its
@@ -1357,9 +1362,11 @@ impl March<'_, '_> {
     /// ends' tangents turn by at most the pin's 20 degrees ([`sampled::PIN_SPAN_TURN`]); else
     /// it is split at its middle, as the pin halves a step it rejects. The caller's aim splits
     /// it as under Prove. A span the split cannot shorten (the resolution, or no middle vertex)
-    /// keeps what its samples read, or its bound by a node where they read nothing: a sampled
-    /// result is marked, never refused (the owner, 12-12). From [`NODE_DEPTH`] splits a span
-    /// within a node's near reach keeps that, as under Prove.
+    /// keeps what its samples read where they read both surfaces within the residual's bar,
+    /// or a gap span's bound by its node, where the Prove arm keeps its own (the same route,
+    /// so a sampled result is marked, not refused, where Prove builds); one with neither
+    /// refuses its run as under Prove. From [`NODE_DEPTH`] splits a span within a node's near
+    /// reach keeps that, as under Prove.
     fn sampled_span(
         &self,
         a: &Vert,
@@ -1399,17 +1406,27 @@ impl March<'_, '_> {
             }
             return Verdict::Proved(proved);
         }
+        // What a span that fails keeps should its split find no middle, conceded where the
+        // Prove arm concedes (`span`): a span whose samples read both surfaces within the
+        // residual's bar keeps that reading (or its bound by a node, if tighter), as a span
+        // whose residuals pass keeps its looser test bound; one off a surface past the bar
+        // keeps only a gap span's bound by its node (row PF2548), else nothing, so a split
+        // with no middle refuses the run as under Prove (a run through vertices of two
+        // different branches has no middle on the chord between them, and its samples read
+        // the surfaces a whole radius off).
+        let gap = gap_span(a, b);
         let conceded = match read {
-            Some(r) => Some(Proved {
+            Some(r) if r.on.iter().all(|&o| o <= bar) => Some(Proved {
                 on: r.on,
                 dist: r.dist.min(direct),
                 def: None,
             }),
-            None => direct.is_finite().then_some(Proved {
+            _ if gap && direct.is_finite() => Some(Proved {
                 on: [direct; 2],
                 dist: direct,
                 def: None,
             }),
+            _ => None,
         };
         let reach = c.b.iter().fold(0.0_f64, |r, q| r.max(q.max_dimension()));
         let (near, _) = node_reach(self.tol, reach);

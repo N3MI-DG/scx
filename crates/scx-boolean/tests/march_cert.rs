@@ -28,7 +28,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_testkit::bodies::made;
-use scx_testkit::ssi_truth::sphere_lens_volume;
+use scx_testkit::ssi_truth::{bicylinder_volume, sphere_lens_volume};
 
 fn ball(c: [f64; 3], r: f64) -> Brep {
     let f = Frame::new(
@@ -50,8 +50,19 @@ fn snap(x: f64, to: f64) -> f64 {
 /// `body` with every face rewritten as the NURBS image of its surface over the face's uv box
 /// (as `tests/nurbs.rs`'s twin).
 fn nurbs(body: &Brep) -> Brep {
+    twin(body, |_| true)
+}
+
+/// [`nurbs`] of the faces that are not planes alone (as `tests/nurbs.rs`'s `curved`).
+fn curved(body: &Brep) -> Brep {
+    twin(body, |s| !matches!(s, Surface::Plane(_)))
+}
+
+/// `body` with every face whose surface `pick` takes rewritten as its NURBS image.
+fn twin(body: &Brep, pick: impl Fn(&Surface) -> bool) -> Brep {
     let swaps: Vec<(FaceId, Surface)> = body
         .faces()
+        .filter(|f| pick(f.surface()))
         .map(|f| {
             let b = f.uv_box().unwrap();
             let over = Extent2d::from_bounds(
@@ -77,11 +88,29 @@ fn nurbs(body: &Brep) -> Brep {
 }
 
 fn run(a: &Brep, b: &Brep, proofs: Proofs) -> Brep {
+    run_op(a, b, BooleanOp::Subtract, proofs)
+}
+
+fn run_op(a: &Brep, b: &Brep, op: BooleanOp, proofs: Proofs) -> Brep {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    boolean(a, b, BooleanOp::Subtract, &mut cx).unwrap().body
+    boolean(a, b, op, &mut cx).unwrap().body
+}
+
+/// A cylinder of radius `r` and length `h` from `o` along `z`, its seam along `x`.
+fn cyl(o: [f64; 3], z: [f64; 3], x: [f64; 3], r: f64, h: f64) -> Brep {
+    let p = |v: [f64; 3]| Vec3::new(v[0], v[1], v[2]);
+    let f = Frame::new(Point3::new(o[0], o[1], o[2]), p(z), p(x)).unwrap();
+    made::cylinder(
+        &f,
+        Length::from_mm(r),
+        Length::from_mm(h),
+        &Document::default(),
+    )
+    .unwrap()
+    .body
 }
 
 fn full(body: &Brep, label: &str) {
@@ -153,5 +182,48 @@ fn the_march_decides_its_spans_under_sample_only() {
                 r.basis
             );
         }
+    }
+}
+
+/// The sampled arm concedes a failed span only where the Prove arm concedes its own: two NURBS
+/// cylinders (radii 2 and 1.5, perpendicular) whose seams both pass through the sections'
+/// highest points. Under Sample the field route once offered the march a run through vertices
+/// of the two different loops; its span read the surfaces a whole radius off, its split found
+/// no middle, and keeping that reading as a concession built a 2 mm "section" the imprint
+/// then refused (`SsiPair` `Uncertified` at (2, 0, 1.5)). Refused as under Prove, the run gives
+/// way to the route Prove takes, and every mode builds the bicylinder; the Sample answer is
+/// marked and Full-check clean.
+#[test]
+fn a_span_with_no_middle_is_conceded_only_as_under_prove() {
+    let pipe = curved(&cyl(
+        [0.0, 0.0, -6.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        2.0,
+        12.0,
+    ));
+    let branch = curved(&cyl(
+        [-6.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        1.5,
+        12.0,
+    ));
+    let want = bicylinder_volume(1.5, 2.0).unwrap();
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let label = format!("{proofs:?}");
+        let out = run_op(&pipe, &branch, BooleanOp::Intersect, proofs);
+        // perf: the Full check of this body takes about 30 s in a test build, so only the
+        // Sample answer, the one this test is about, is checked.
+        if proofs == Proofs::Sample {
+            full(&out, &label);
+        }
+        let v = volume(&out);
+        assert!(
+            (v - want).abs() <= 1e-6 * want,
+            "{label}: {v} against {want}"
+        );
+        let marched = decided(&out).iter().any(|(_, o)| *o == Owed::MarchCert);
+        assert_eq!(marched, proofs == Proofs::Sample, "{label}");
     }
 }

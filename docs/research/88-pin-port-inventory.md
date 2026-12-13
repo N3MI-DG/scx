@@ -103880,7 +103880,16 @@ be left to check except the whole trace, and that is the decision's own re-run.
   - At the five inner samples, the curve point must lie within `RESIDUAL` x tol of both surfaces and
     within `DISTANCE` x tol of the intersection.
   - The tangent must turn by at most 20 degrees (`PIN_SPAN_TURN`) on a span longer than tol.
-  - A span that fails is halved, as the pin halves a step. A conceded reading is kept, never refused.
+  - A span that fails is halved, as the pin halves a step.
+  - A span whose split finds no middle keeps a concession only where the Prove arm keeps its own
+    (march-cert-2): its reading where the samples read both surfaces within the residual's bar,
+    or a gap span's bound by its node (`gap_span`, shared with `span`). Otherwise the run is
+    refused as under Prove and takes Prove's existing fallback (the `ScxRetry` dense cubic,
+    PF1216). march-cert-1 kept every
+    reading: on two NURBS cylinders whose seams meet the sections (`nurbs.rs` "bicylinder nurbs
+    both"), the field route offered the march a run through vertices of the two different loops,
+    whose samples read the surfaces 2 mm off. Keeping that built a 2 mm "section", and the
+    imprint refused it (`SsiPair` `Uncertified` at (2, 0, 1.5)), where Prove builds.
   - `sample_deviation` now reads through the shared `parts` helper, bit for bit as before.
 - **The fork** (`general::intersect_crossing_under`) is called by the Boolean's face-face stage
   (`faceface.rs` `pairs`).
@@ -103889,8 +103898,15 @@ be left to check except the whole trace, and that is the decision's own re-run.
   - Every other caller of the march passes `Rule::CERTIFIED`: the blend, offset and sweep crossings,
     the rim and tangent routes, and the algebraic route.
 - **The record.** A decided branch is `Measured { acc: stated, basis: Decided(MarchCert) }`.
-  - The imprint records its edges (`record_decided`) and its pcurves with the section's stated
-    readings and the same basis. `proof.rs` lists the pair as unmet.
+  - The imprint records its edges and its pcurves with the section's stated readings and the same
+    basis. `proof.rs` lists the pair as unmet.
+  - Where the branch's route owes a proof besides (a sampled answer: `CoincidentPatches`,
+    `BoundaryCurve`, ...), the section keeps that debt's name. The decision is recorded beside it,
+    never in its place (PF3627 D, march-cert-2): `record_decided` places it as `record_pair` and
+    `Brep::owe` place a note, on the pair's first edge that owes nothing, else the draft's first
+    such edge, and only where every edge owes a proof does it join over one. march-cert-1 joined
+    the decision over the debt (`Basis::join` puts Decided first), which lost `CoincidentPatches`
+    and `BoundaryCurve` from `sampled_warnings` (`nurbs.rs` `..._under_sample` tests).
   - The edge curve is fitted to the accepted march points, and it carries its two faces and their
     pcurves. Each has an accuracy reading, which is what a later check needs.
   - Taking the stated readings for the pcurves of decided sections keeps the bound search and the
@@ -103913,9 +103929,35 @@ be left to check except the whole trace, and that is the decision's own re-run.
 
   The result is 46 faces, 111 edges and 63 vertices in every mode. Prove and Defer run the same code
   as before: Prove moves by +0.7M instructions (0.001%) and Defer by -54M (0.09%), the same faces, edges and vertices, which is codegen and not method.
+
+  Re-measured on the fix round (march-cert-2, 12-13), rebased on main 58b3fbc04a, which carries
+  PF3627's sampled stage-2 feet. Same operands and probe, release build, `instructions:u` on the
+  P-cores only (`cpu_core`, pinned to one core; the `cpu_atom` line reads 0% running there), op
+  minus load-only, all on one host:
+
+| mode | main 58b3fbc04a | march-cert-1 rebased | march-cert-2 | pin certify off | pin certify on |
+|---|---|---|---|---|---|
+| Prove | 56.084G | 56.083G | 56.081G | - | 23.60G |
+| Defer | 54.560G | 54.558G | 54.561G | 10.68G | - |
+| Sample | 29.875G (7 decided) | 25.559G (11 decided) | 25.555G (11 decided, -14.5%) | 10.68G | - |
+
+  The pin's figures are perf-sample-1's (pin ba1011fe0d, gated to the call, on another host). In
+  every mode the result is 46 faces, 111 edges and 63 vertices. The Sample result is Full-check
+  clean (0 findings, 0 undecided). The fix round costs nothing measurable here: F24 has no span
+  whose split finds no middle, and no section of a pair owing another proof. Sample is still
+  2.39x the pin's certify-off figure. The rest is the certified work Sample still does outside
+  this site (perf-sample-review §1).
 - **Census.** Prove and Defer take `Rule::CERTIFIED` at every call, so nothing changes between built
   and refused, or between clean and unclean (CI). In Sample, F24's five face-face branches and the
   twin test are decided. No other Sample result was re-run.
+- Test (march-cert-2): `march_cert::a_span_with_no_middle_is_conceded_only_as_under_prove` intersects
+  two NURBS cylinders whose seams meet the sections. It fails without the concession rule, with
+  `SsiPair` `Uncertified` at (2, 0, 1.5). It builds the closed-form bicylinder in every mode, marks
+  MarchCert under Sample only, and the Sample answer is Full-check clean. The Full check takes
+  about 30 s in a test build, so only the Sample answer is checked. The `nurbs.rs` tests
+  `stage_two_feet_are_sampled_decisions_under_sample_only`,
+  `curved_walls_that_coincide_over_part_of_each_under_sample` and
+  `walls_that_share_their_sides_are_united_and_owe_the_boundary_curve_under_sample` pass again.
 - Test: `scx-boolean` `tests/march_cert.rs` `the_march_decides_its_spans_under_sample_only` (the twin)
   checks a NURBS ball less an analytic ball under Prove, Defer and Sample. Each result must be
   Full-check clean and have the same topology. Its volume must be within 1e-6 of the closed form.
@@ -103923,3 +103965,8 @@ be left to check except the whole trace, and that is the decision's own re-run.
 - Ledger: `p1::SurfaceIntersector::test_span_accuracy` and `p4::trace_curve_with` notes name the Sample arm
   (`march::certify` `sampled_span`, `sampled::span_reading`, `intersect_crossing_under`).
 - sampled: MarchCert (Owed 194) at `intersect_crossing_under`, Sample only. solidcore bugs: none.
+- Fix round (march-cert-2): retries: no new site. A run whose span is now refused under Sample
+  reaches the existing `Owed::ScxRetry` fallback (PF1216, `march::through_in`: the field path's
+  dense cubic), exactly where Prove reaches it. The bicylinder in the new test is one such run. slow-downs: none measured on F24 (above). The
+  added work is a per-pair scan of the draft's edges for a free one, only where a decision is
+  recorded and no edge of the pair is free. pin-shape: none.
