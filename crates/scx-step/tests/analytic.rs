@@ -3086,6 +3086,24 @@ fn a_sheet_with_small_edge_gaps_is_sewn_by_close_gaps() {
     let shells: usize = off.built.iter().map(|s| counts(s)[1]).sum();
     let faces: usize = off.built.iter().map(|s| counts(s)[2]).sum();
     assert_eq!((shells, faces), (6, 6));
+    // The split is said, with the hint: the gaps (1e-3) are within the stated uncertainty (0.01).
+    let splits: Vec<_> = off
+        .built
+        .iter()
+        .flat_map(|s| s.notes.iter())
+        .filter(|n| matches!(n, Note::SheetSplit { .. }))
+        .collect();
+    assert!(
+        matches!(
+            splits[..],
+            [Note::SheetSplit {
+                pieces: 6,
+                within_uncertainty: true,
+                ..
+            }]
+        ),
+        "{splits:?}"
+    );
     let on = imported(&ex, &ReadOptions::default().closing_gaps());
     assert!(on.unbuilt.is_empty(), "{:?}", on.unbuilt);
     let s = &on.built[0];
