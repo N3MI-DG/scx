@@ -12,11 +12,13 @@
 //!   film over the tool is opened (`Opened`), the pocket open at the top.
 //! - A plate less a block whose top is tilted a hair under the plate's top, within the zone
 //!   everywhere (`PF2740`'s film): opened too.
+//! - `boolean_all` over blocks a hair apart warns every gap its steps close, as the chain of
+//!   single unions does (`PF3563`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
 
-use scx_boolean::{BooleanOp, NoItems, boolean};
+use scx_boolean::{BooleanOp, NoItems, boolean, boolean_all};
 use scx_brep::op::{Cx, Done, NoTrace, Removal, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -299,4 +301,71 @@ fn the_mass_report_carries_the_removed_volume_bound() {
     let done = run(&a, &b, BooleanOp::Union);
     assert_eq!(report(&done.body).removed, 0.0);
     assert_eq!(report(&a).removed, 0.0);
+}
+
+/// `boolean_all(first; rest)` as a union, held to the contract.
+fn run_all(first: &Brep, rest: &[&Brep]) -> Done<NoItems> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let done = boolean_all(first, rest, BooleanOp::Union, &mut cx).unwrap();
+    scx_check::contract(&done.body, &mut cx, Contacts::Refused).unwrap();
+    done
+}
+
+/// The areas and bounds of a body's records, in order.
+fn records(b: &Brep) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = b.removed().iter().map(|r| (r.area, r.bound)).collect();
+    out.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
+    out
+}
+
+/// `boolean_all` closes the gaps its steps close and warns each, as the chain of single
+/// unions does (`PF3563`; main returned no warning, the steps' reports dropped).
+///
+/// - Fold: `a`, `b` a hair past `a` in `x`, `c` overlapping `b` (the tools' boxes meet, so the
+///   operands fold as `(a u b) u c`): the warnings are the chain's, step for step (the gap
+///   `a u b` closes).
+/// - Composed: `b` a hair past `a` in `x`, `c` a hair before it (the tools' boxes apart, so
+///   they are composed and joined to `a` in one step): both gaps warn, as `(a u b) u c` does.
+#[test]
+fn boolean_all_warns_every_gap_its_steps_close() {
+    for g in [1e-6, 5e-6] {
+        let a = boxed([0.0; 3], [5.0; 3]);
+        let b = boxed([5.0 + g, 0.0, 0.0], [5.0; 3]);
+        let c = boxed([5.0 + g, 2.0, 0.0], [5.0; 3]);
+        let ab = run(&a, &b, BooleanOp::Union);
+        let chain = run(&ab.body, &c, BooleanOp::Union);
+        let all = run_all(&a, &[&b, &c]);
+        let mut want = ab.report.warnings.clone();
+        want.extend(chain.report.warnings.iter().copied());
+        want.sort();
+        want.dedup();
+        let names = named(&all);
+        assert!(
+            !names.is_empty() && names.iter().all(|&h| h == Removal::Closed),
+            "fold {g}: {names:?}"
+        );
+        assert_eq!(all.report.warnings, want, "fold {g}");
+        assert_eq!(records(&all.body), records(&chain.body), "fold {g}");
+        assert_eq!(volume(&all.body), volume(&chain.body), "fold {g}");
+
+        let c = boxed([-5.0 - g, 0.0, 0.0], [5.0; 3]);
+        let ab = run(&a, &b, BooleanOp::Union);
+        let chain = run(&ab.body, &c, BooleanOp::Union);
+        let all = run_all(&a, &[&b, &c]);
+        let mut want = named(&ab);
+        want.extend(named(&chain));
+        assert!(
+            !named(&ab).is_empty() && !named(&chain).is_empty(),
+            "composed {g}: {want:?}"
+        );
+        assert_eq!(named(&all), want, "composed {g}");
+        assert_eq!(records(&all.body), records(&chain.body), "composed {g}");
+        let (v, exact) = (volume(&all.body), volume(&chain.body));
+        assert!(
+            (v - exact).abs() <= 1e-9 * exact,
+            "composed {g}: {v} against {exact}"
+        );
+    }
 }

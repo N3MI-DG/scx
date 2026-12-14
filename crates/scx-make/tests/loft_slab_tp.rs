@@ -605,13 +605,15 @@ fn the_corner_before_the_first_one_counts_twice() {
     }
 }
 
-/// Each list of squares would cross its own ends at the chord lengths (the pin's loft does,
+/// Each list of squares would cross its own ends at the chord lengths (the pin's loft did,
 /// `bug:loft-crosses-its-own-end`), and at the planes' heights its walls swing past the sections'
 /// box (the first list's to x 21.5, where the squares end at 18), as the pin's #24030 says no loft
-/// may. So each is refused. The second list is the first upside down, so it is the last section
-/// that is crossed.
+/// may. The first two, the second the first upside down, take the pin's #29644 chord ends at the
+/// end crossed and are the pin's (750.2288720960278 and ...277), Full-clean. The four come back
+/// down through their last section even with chord ends (the pin builds them, with gaps of
+/// 0.018 between its edges and faces), so they are refused.
 #[test]
-fn lofts_that_would_cross_their_own_ends_are_refused() {
+fn lofts_that_would_cross_their_own_ends_leave_toward_their_neighbours() {
     let three = [
         [0.0, 0.0, 10.0, 0.0],
         [8.0, 1.0, 8.0, 2.0],
@@ -622,39 +624,37 @@ fn lofts_that_would_cross_their_own_ends_are_refused() {
         [8.0, 1.0, 8.0, 8.0],
         [0.0, 0.0, 10.0, 10.0],
     ];
-    let four = [three[0], three[1], three[2], [20.0, 0.0, 10.0, 11.0]];
-    for squares in [&three[..], &over, &four] {
-        let (mut plain, doc) = (PlainCx::new(), Document::default());
-        let sections = squares.iter().map(flat).collect::<Vec<_>>();
-        let e = loft(&sections, &Loft::new(), &mut plain.cx(&doc)).unwrap_err();
-        assert_eq!(
-            e,
-            MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd))
-        );
+    for squares in [&three[..], &over] {
+        let body = lofted(&squares.iter().map(flat).collect::<Vec<_>>());
+        near(vol(&body), 750.2288720960278, 1e-12);
+        let doc = Document::default();
+        let found = check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(found.is_clean() && found.is_proved(), "{:?}", found.list);
     }
+    let four = [three[0], three[1], three[2], [20.0, 0.0, 10.0, 11.0]];
+    let (mut plain, doc) = (PlainCx::new(), Document::default());
+    let sections = four.iter().map(flat).collect::<Vec<_>>();
+    let e = loft(&sections, &Loft::new(), &mut plain.cx(&doc)).unwrap_err();
+    assert_eq!(
+        e,
+        MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd))
+    );
 }
 
 /// A wide flare just above the first section: the chord-length skin dips below that section's
-/// plane, but outside the section, so it crosses nothing and is kept, as in the pin. The heights
-/// would reach far out sideways.
+/// plane, beside the section, so its first end leaves toward the flare instead (the pin's
+/// #29644 chord end, an interior control row behind the first plane), and the loft is the
+/// pin's, to the bit. The heights would reach far out sideways.
 #[test]
-fn a_loft_that_dips_beside_its_first_section_keeps_its_chord_length_shape() {
+fn a_loft_that_dips_beside_its_first_section_leaves_toward_the_flare() {
     let squares = [
         [-5.0, -5.0, 10.0, 0.0],
         [-20.0, -20.0, 40.0, 0.5],
         [-5.0, -5.0, 10.0, 10.0],
     ];
     let body = lofted(&squares.iter().map(flat).collect::<Vec<_>>());
-    near(vol(&body), 9828.266538495933, 1e-9);
-    near(within(&body), 9828.266538495933, 1e-9);
-    let low = body.faces().filter_map(|f| match f.surface() {
-        Surface::Nurbs(n) => Some(
-            n.point([n.domain().min().x, 0.1], [Approach::Above; 2])
-                .unwrap()[2],
-        ),
-        _ => None,
-    });
-    assert!(low.into_iter().all(|z| z < -0.1));
+    near(vol(&body), 10313.57831395218, 1e-12);
+    near(within(&body), 10313.57831395218, 1e-9);
 }
 
 /// A square, a circle in four arcs and a square. The sections' weights differ, and the pin's
@@ -723,66 +723,122 @@ fn oval(x: f64, a: f64, b: f64, c: f64) -> Section {
     Section::new(frame, pieces)
 }
 
-/// After the pin's `a_small_end_section_moved_off_centre_never_builds_a_body_past_its_sections`
-/// (#24030, #15863): six ovals on parallel planes, the first a small one only 0.5 before the
-/// next. Moved off the others' centre line, the loft never builds a body past its sections. At
-/// 3 and 4 off, the chord-length skin dips behind the first plane and comes back through the first
-/// section, and the skin at the planes' heights swings out past every section (to y 37.9 at 3
-/// off, as the pin's did before #24030): the loft is refused (the pin refuses the 3 off at its
-/// check). At 5 off it is built, its walls within 0.05 of the sections' box at 41 by 41 points
-/// of each, its volume within a hundredth of the centred loft's.
-#[test]
-fn a_small_end_section_moved_off_centre_never_builds_a_body_past_its_sections() {
-    let sections = |first: f64| -> Vec<Section> {
-        [
-            (-30.0, 2.5, 1.25, first),
-            (-29.5, 7.0, 3.5, 20.0),
-            (-27.8, 12.0, 6.0, 20.0),
-            (-24.5, 16.0, 8.0, 20.0),
-            (-15.0, 19.0, 10.0, 20.0),
-            (0.0, 20.0, 12.0, 20.0),
-        ]
-        .iter()
-        .map(|&(x, a, b, c)| oval(x, a, b, c))
-        .collect()
-    };
-    let (mut plain, doc) = (PlainCx::new(), Document::default());
-    let want = vol(&loft(&sections(20.0), &Loft::new(), &mut plain.cx(&doc))
-        .unwrap()
-        .body);
-    for first in [17.0, 16.0] {
-        let e = loft(&sections(first), &Loft::new(), &mut plain.cx(&doc)).unwrap_err();
-        assert_eq!(
-            e,
-            MakeError::Loft(LoftError::Refused(LoftRefusal::BackThroughEnd)),
-            "centre {first}"
-        );
+/// The six ovals of the pin's `a_small_end_section_moved_off_centre_never_builds_a_body_past_its_sections`
+/// (#24030, #15863), the first a small one only 0.5 before the next, centred on z `first`, the
+/// others on z 20; listed from the last to the first where `reversed`.
+fn off_centre(first: f64, reversed: bool) -> Vec<Section> {
+    let mut sections: Vec<Section> = [
+        (-30.0, 2.5, 1.25, first),
+        (-29.5, 7.0, 3.5, 20.0),
+        (-27.8, 12.0, 6.0, 20.0),
+        (-24.5, 16.0, 8.0, 20.0),
+        (-15.0, 19.0, 10.0, 20.0),
+        (0.0, 20.0, 12.0, 20.0),
+    ]
+    .iter()
+    .map(|&(x, a, b, c)| oval(x, a, b, c))
+    .collect();
+    if reversed {
+        sections.reverse();
     }
-    {
-        let first = 15.0;
-        let m = loft(&sections(first), &Loft::new(), &mut plain.cx(&doc)).unwrap();
-        for f in m.body.faces() {
-            let Surface::Nurbs(n) = f.surface() else {
-                continue;
-            };
-            let d = n.domain();
-            for i in 0..=40 {
-                for j in 0..=40 {
-                    let u = d.min().x + (d.max().x - d.min().x) * f64::from(i) / 40.0;
-                    let v = d.min().y + (d.max().y - d.min().y) * f64::from(j) / 40.0;
-                    let q = n.point([u, v], [Approach::Above; 2]).unwrap();
-                    let (y, z) = (q[1], q[2]);
-                    assert!(
-                        y > -20.05 && y < 20.05 && z > 8.0 - 0.05 && z < 32.0 + 0.05,
-                        "centre {first}: a wall point at y {y}, z {z}"
-                    );
-                }
+    sections
+}
+
+/// The loft of `sections`, which must stay between its end planes x = `ends`: built, Full-check
+/// clean, its walls at 41 by 41 points of each within 1e-9 of those planes along x and within
+/// 0.05 of the sections' box across (y 20, z 8 to 32). Its volume.
+fn between_ends(what: &str, sections: &[Section], ends: [f64; 2]) -> f64 {
+    let (mut plain, doc) = (PlainCx::new(), Document::default());
+    let m = loft(sections, &Loft::new(), &mut plain.cx(&doc))
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(found.is_clean(), "{what}: {found:?}");
+    for f in m.body.faces() {
+        let Surface::Nurbs(n) = f.surface() else {
+            continue;
+        };
+        let d = n.domain();
+        for i in 0..=40 {
+            for j in 0..=40 {
+                let u = d.min().x + (d.max().x - d.min().x) * f64::from(i) / 40.0;
+                let v = d.min().y + (d.max().y - d.min().y) * f64::from(j) / 40.0;
+                let q = n.point([u, v], [Approach::Above; 2]).unwrap();
+                let (x, y, z) = (q[0], q[1], q[2]);
+                assert!(
+                    x > ends[0] - 1e-9 && x < ends[1] + 1e-9,
+                    "{what}: a wall point at x {x}"
+                );
+                assert!(
+                    y > -20.05 && y < 20.05 && z > 8.0 - 0.05 && z < 32.0 + 0.05,
+                    "{what}: a wall point at y {y}, z {z}"
+                );
             }
         }
-        let got = vol(&m.body);
+    }
+    vol(&m.body)
+}
+
+/// After the pin's `a_small_end_section_moved_off_centre_never_builds_a_body_past_its_sections`
+/// and `a_small_end_section_off_centre_keeps_the_skin_between_its_end_planes` (#24030, #29644,
+/// SolidCraft #15863). Moved 3 to 5 off the others' centre line, the small first section's
+/// chord-length skin dips behind its plane, and the skin at the planes' heights swings out
+/// past every section; so the first end leaves toward the second section (the pin's chord end),
+/// and the loft stays between its end planes and inside the sections' box, its volume within a
+/// hundredth of the centred loft's. Listed the other way round, the last end leaves, and the
+/// loft is the same to rounding.
+#[test]
+fn a_small_end_section_moved_off_centre_stays_between_its_end_planes() {
+    let want = between_ends("centred", &off_centre(20.0, false), [-30.0, 0.0]);
+    for first in [17.0, 16.0, 15.0] {
+        let what = format!("centre {first}");
+        let got = between_ends(&what, &off_centre(first, false), [-30.0, 0.0]);
+        assert!((got - want).abs() < 1e-2 * want, "{what}: {got} vs {want}");
+        let back = between_ends(&what, &off_centre(first, true), [-30.0, 0.0]);
         assert!(
-            (got - want).abs() < 1e-2 * want,
-            "centre {first}: {got} vs {want}"
+            (back - got).abs() <= 1e-9 * got,
+            "{what} reversed: {back} vs {got}"
         );
+    }
+}
+
+/// After the pin's `small_sections_off_centre_at_both_ends_keep_the_skin_between_its_end_planes`
+/// (#29644): the sections with the first centred on z 16 and their mirror image through x = 0,
+/// the large one shared. Both ends' chord-length skins dip behind their planes, so both leave
+/// toward their neighbours; read backwards it is the loft's mirror image, of the same volume.
+#[test]
+fn small_sections_off_centre_at_both_ends_stay_between_their_end_planes() {
+    let half = [
+        (-30.0, 2.5, 1.25, 16.0),
+        (-29.5, 7.0, 3.5, 20.0),
+        (-27.8, 12.0, 6.0, 20.0),
+        (-24.5, 16.0, 8.0, 20.0),
+        (-15.0, 19.0, 10.0, 20.0),
+        (0.0, 20.0, 12.0, 20.0),
+    ];
+    let mut loops = half.to_vec();
+    loops.extend(half.iter().rev().skip(1).map(|&(x, a, b, c)| (-x, a, b, c)));
+    let sections = |l: &[(f64, f64, f64, f64)]| -> Vec<Section> {
+        l.iter().map(|&(x, a, b, c)| oval(x, a, b, c)).collect()
+    };
+    let v = between_ends("both ends", &sections(&loops), [-30.0, 30.0]);
+    loops.reverse();
+    let back = between_ends("both ends, backwards", &sections(&loops), [-30.0, 30.0]);
+    assert!((back - v).abs() <= 1e-9 * v, "{back} backwards vs {v}");
+}
+
+/// After the pin's `a_small_end_section_off_centre_on_nearly_equal_knots_is_one_wall` (#29644):
+/// the second section's height changed by a millionth and by a billionth. Here the sections are
+/// made compatible exactly, two knots a hair apart staying two knots
+/// ([`scx_nurbs::CompatibleCurves::from_curves`]), and each loft stays between its end planes,
+/// its volume within a millionth of the unchanged one's.
+#[test]
+fn a_small_end_section_off_centre_with_a_section_changed_by_a_hair_stays_between_its_end_planes() {
+    let want = between_ends("unchanged", &off_centre(16.0, false), [-30.0, 0.0]);
+    for by in [1e-6, 1e-9] {
+        let mut sections = off_centre(16.0, false);
+        sections[1] = oval(-29.5, 7.0, 3.5 * (1.0 + by), 20.0);
+        let what = format!("height by {by}");
+        let got = between_ends(&what, &sections, [-30.0, 0.0]);
+        assert!((got - want).abs() <= 1e-6 * want, "{what}: {got} vs {want}");
     }
 }

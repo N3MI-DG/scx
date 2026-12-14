@@ -351,6 +351,7 @@ fn end_cut(
             standoff: None,
             sampled: None,
             stands: None,
+            corner: None,
         });
     }
     let m = crate::corner::side_march(&f.surface, end, [from, to], reach, res, budget, stop)?
@@ -372,6 +373,7 @@ fn end_cut(
             },
         })),
         stands: None,
+        corner: None,
     })
 }
 
@@ -553,6 +555,7 @@ pub(crate) fn mitre(
             standoff: None,
             sampled: sampled.as_ref().map(Arc::clone),
             stands: None,
+            corner: None,
         };
         if let Some(e) = f.ends.get_mut(x.2) {
             *e = FaceEnd::SideCut {

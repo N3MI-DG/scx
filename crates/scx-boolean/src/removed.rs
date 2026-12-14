@@ -645,6 +645,14 @@ pub(crate) struct Lens {
     pub(crate) area: f64,
 }
 
+/// Whether `a` and `b` are a plane and a torus, either way round.
+fn plane_torus(a: &Surface, b: &Surface) -> bool {
+    matches!(
+        (a, b),
+        (Surface::Plane(_), Surface::Torus(_)) | (Surface::Torus(_), Surface::Plane(_))
+    )
+}
+
 /// Whether `a` and `b` are cylinders whose axes are not parallel.
 pub(crate) fn leaning(a: &Surface, b: &Surface) -> bool {
     match (a, b) {
@@ -748,7 +756,12 @@ pub(crate) fn lenses(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Lens>, BooleanError> {
-    let touches = ff.touches.iter().map(|t| (t.faces, t.at, None));
+    let touches = ff
+        .touches
+        .iter()
+        .map(|t| (t.faces, t.at))
+        .chain(ff.clipped.iter().copied())
+        .map(|(faces, at)| (faces, at, None));
     let tangent: Vec<&Section> = ff
         .sections
         .iter()
@@ -796,7 +809,13 @@ pub(crate) fn lenses(
         // cylinders read as one touch line leave their lens a dent where the selection keeps
         // one side of it and not the other (a subtraction): the void it would make is filled,
         // named and recorded as a film's dent is (PF3875).
-        let dents = along.is_some() && leaning(face_a.surface(), face_b.surface());
+        // PF3553: so do a plane and a torus's outer half read as one touch by the depth rule
+        // (`scx_ssi`'s torus section), at the touch or clipped off the plane face.
+        let dents = if along.is_some() {
+            leaning(face_a.surface(), face_b.surface())
+        } else {
+            plane_torus(face_a.surface(), face_b.surface())
+        };
         let how = |s: f64, toward: bool| {
             let [below, between, above] = slab(labels, cells, b_back, s, toward);
             let solid = |m| (rule.solid)(m);

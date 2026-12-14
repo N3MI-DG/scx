@@ -683,6 +683,7 @@ pub(crate) fn solve(
                             grown: None,
                             stands: None,
                             standoff: None,
+                            corner: None,
                         },
                     };
                 }

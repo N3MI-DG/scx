@@ -1505,3 +1505,74 @@ fn a_turned_leg_on_a_bend_reads_only_the_tangent_meridian() {
     }
     assert!(worst <= 64.0 * f64::EPSILON * 12.0, "{worst}");
 }
+
+/// PF3553: a plane cutting a ring torus's tube on its outside by less than the resolution
+/// (`3e-6` and `1e-7` of a `1e-5` resolution) is one touch at the torus's deepest point past
+/// it, exactly, at the outer equator and at 60 degrees round the tube, in place and turned
+/// and moved far off; a cut at the resolution is not a point (a spiric oval, `General` as
+/// before). The general path read the shallow cut as a touch some `2e-4` off the deepest
+/// point (at its loop's centroid).
+#[test]
+fn a_plane_cutting_a_torus_tube_under_the_resolution_touches_it_at_the_deepest_point() {
+    use scx_surface::Torus;
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    let (big, small) = (4.0, 1.5);
+    let axis = Vec3::new(1.0, 2.0, 3.0).normalized().unwrap().as_vec();
+    let turn = |q: Vec3, angle: f64| -> Vec3 {
+        let (s, c) = fmath::sin_cos(angle);
+        q * c + axis.cross(q) * s + axis * (axis.dot(q) * (1.0 - c))
+    };
+    for (o, angle) in [
+        (Point3::new(0.0, 0.0, 0.0), 0.0),
+        (Point3::new(0.0, 0.0, 0.0), 0.7),
+        (Point3::new(1234.5, -876.25, 432.125), 0.7),
+    ] {
+        let put = |q: Point3| o + turn(q - Point3::new(0.0, 0.0, 0.0), angle);
+        let z = turn(Vec3::new(0.0, 0.0, 1.0), angle);
+        let x = turn(Vec3::new(1.0, 0.0, 0.0), angle);
+        let torus = Torus::new(
+            Frame::new(o, z, x).unwrap(),
+            Length::from_mm(big),
+            Length::from_mm(small),
+            Sense::Forward,
+        )
+        .unwrap();
+        let te = Extent2d::from_bounds(0.0, 0.0, TAU, TAU).unwrap();
+        for phi in [0.0, PI / 3.0] {
+            let (ps, pc) = fmath::sin_cos(phi);
+            let n0 = Vec3::new(pc, 0.0, ps);
+            let deepest = put(Point3::new(big, 0.0, 0.0) + n0 * small);
+            let n = turn(n0, angle);
+            let side = turn(Vec3::new(0.0, 1.0, 0.0), angle);
+            for (depth, touch) in [(3e-6, true), (1e-7, true), (1.2e-5, false)] {
+                let plane = Plane::new(Frame::new(deepest - n * depth, n, side).unwrap());
+                let got = intersect(
+                    &Surface::Torus(torus),
+                    &te,
+                    &Surface::Plane(plane),
+                    &square(1.0),
+                    acc(),
+                    res,
+                );
+                let one = match &got {
+                    Closed::Solved(Intersection::Pieces { curves, points })
+                        if curves.is_empty() && points.len() == 1 =>
+                    {
+                        points.first().map(|p| p.point)
+                    }
+                    _ => None,
+                };
+                let name = format!("o {o:?} turn {angle} phi {phi} depth {depth}");
+                if touch {
+                    let p = one.unwrap_or_else(|| panic!("{name}: {got:?}"));
+                    assert!(
+                        p.distance(deepest) <= 1e-12 * (1.0 + o.x.abs()),
+                        "{name}: {p:?}"
+                    );
+                } else {
+                    assert!(one.is_none(), "{name}: {got:?}");
+                }
+            }
+        }
+    }
+}

@@ -206,6 +206,22 @@ impl NurbsCurve<3> {
         })
     }
 
+    /// The Bernstein points of a polynomial curve over `[lo, hi]`, a piece of one knot span,
+    /// each coordinate enclosed: the blossoms `B(lo^(p-k), hi^k)` of the curve's own points
+    /// and knots, as [`NurbsCurve::bezier_piece`] reads them, with the span's first point added
+    /// back. `None` for a rational curve and where `[lo, hi]` is not such a piece.
+    #[must_use]
+    pub fn bezier_points(&self, lo: f64, hi: f64) -> Option<Vec<[Ivl; 3]>> {
+        if self.is_rational() {
+            return None;
+        }
+        let ([x, y, z, _], o) = self.piece_coefficients(lo, hi)?;
+        let at = |c: &Poly, k: usize, o: f64| c.get(k).map(|&v| v + Ivl::from(o));
+        (0..x.len())
+            .map(|k| Some([at(&x, k, o[0])?, at(&y, k, o[1])?, at(&z, k, o[2])?]))
+            .collect()
+    }
+
     /// [`BezierPiece`] of a polynomial curve over `[lo, hi]`, a piece of one knot span.
     /// `None` for a rational curve and where `[lo, hi]` is not such a piece.
     #[must_use]

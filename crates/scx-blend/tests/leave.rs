@@ -23,6 +23,7 @@ use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
@@ -616,4 +617,64 @@ fn procedural_end_faces_are_left_where_their_planes_are() {
     });
     onto_all(&body, &got, |s| matches!(s, Surface::Procedural(_)));
     assert!(got.iter().all(|l| l.vertex().is_none()), "{got:?}");
+}
+
+/// The decision site `LeaveCross` (row PF3955): a run's leaves read under `Proofs::Sample`
+/// (the rail's feet in `f64` and Newton, as the pin's rail classification finds them) are
+/// the certified leaves' crossings, each within the certified one's bound and marked owing
+/// the site; under Prove and Defer they are the certified leaves themselves. A closed-form
+/// run's leaves are made with its rails, the same in every mode. Planes, a cylinder and
+/// NURBS faces across.
+#[test]
+fn sampled_leaves_meet_the_certified_ones() {
+    let segs = vec![
+        Segment::line(Point2::new(0.0, 0.0), Point2::new(10.0, 0.0)),
+        Segment::arc(
+            Point2::new(8.0, 2.0),
+            Point2::new(10.0, 0.0),
+            Point2::new(10.0, 4.0),
+            Sense::Forward,
+        ),
+        Segment::line(Point2::new(10.0, 4.0), Point2::new(0.0, 4.0)),
+        Segment::line(Point2::new(0.0, 4.0), Point2::new(0.0, 0.0)),
+    ];
+    let bodies = [
+        (block(), 10.0),
+        (
+            prism(&[[0.0, 0.0], [10.0, 0.0], [8.0, 4.0], [2.0, 4.0]], 4.0),
+            4.0,
+        ),
+        (extrude(segs, 4.0), 4.0),
+        (nurbs_block(|_| true).0, 10.0),
+    ];
+    let mut marked = 0;
+    for (body, z) in &bodies {
+        let run = run_of(body, edge_at(body, Point3::new(5.0, 0.0, *z)), 1.0);
+        let proved = leaves_of(body, &run).unwrap();
+        for p in [Proofs::Prove, Proofs::Defer] {
+            let again = leaves_of(body, &run.clone().under(p)).unwrap();
+            assert_eq!(format!("{again:?}"), format!("{proved:?}"));
+        }
+        let sampled = leaves_of(body, &run.clone().under(Proofs::Sample)).unwrap();
+        assert_eq!(sampled.len(), proved.len());
+        for (s, c) in sampled.iter().zip(&proved) {
+            assert_eq!((s.rail(), s.end(), s.onto()), (c.rail(), c.end(), c.onto()));
+            assert_eq!(c.owed(), None);
+            if s.owed().is_none() {
+                assert_eq!(format!("{s:?}"), format!("{c:?}"));
+                continue;
+            }
+            assert_eq!(s.owed(), Some(Owed::LeaveCross));
+            marked += 1;
+            let d = (s.point() - c.point()).length();
+            assert!(
+                d <= c.bound() + 1e-9,
+                "{d} from the certified, bound {}",
+                c.bound()
+            );
+            assert!(s.bound() <= TOL, "bound {}", s.bound());
+        }
+    }
+    // the cylinder's and the NURBS faces' crossings are solved, not closed forms
+    assert!(marked >= 4, "{marked}");
 }

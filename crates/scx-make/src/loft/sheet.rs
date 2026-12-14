@@ -44,7 +44,9 @@ use scx_nurbs_surface::skin::{Skin, Skinned, skin};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::build::LoftEnd;
-use super::build::{LoftCertificate, MAX_DEGREE, corners_checked, skin_between, squares_checked};
+use super::build::{
+    LoftCertificate, MAX_DEGREE, corners_checked, skin_between, skin_chord_ends, squares_checked,
+};
 use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, spots};
 use super::draft::DraftEnd;
 use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
@@ -54,7 +56,7 @@ use super::nurbs::{self, Ends};
 use super::pair::Mark;
 use super::runs::{RunSection, end, moved, strip_runs, whole};
 use super::section::{Piece, Placed, Section, faces_back, nearest, pieces_in, stations};
-use super::slab::{SectionPlane, skinned};
+use super::slab::{ChordEnds, SectionPlane, skinned};
 use super::two_rails::unit;
 use super::warp::points_of;
 use crate::assembly::Assembly;
@@ -1164,6 +1166,9 @@ fn written(
             squared_of(how),
             corners,
             matches!(how, Some(Condition::Round)),
+            // A solid's free ends leave toward their neighbours where its chord-length net
+            // goes behind an end plane (the pin's #29644, its solid lofts only).
+            how.is_none() && caps.is_some(),
             zone,
             cx.stop,
         )?;
@@ -1570,7 +1575,18 @@ pub(super) fn free_sheet_of(
     // The sheet the leaves condition: starts kept, as `loft_sheet` under leaves.
     let (rows, round) = rows(chains, Starts::Kept, zone)?;
     Ok((
-        free_sheet(&rows, round, degree, None, None, &[], false, zone, cx.stop)?,
+        free_sheet(
+            &rows,
+            round,
+            degree,
+            None,
+            None,
+            &[],
+            false,
+            false,
+            zone,
+            cx.stop,
+        )?,
         feet,
     ))
 }
@@ -1597,6 +1613,7 @@ fn free_sheet(
     square: Option<([LoftEnd; 2], [Option<Vec3>; 2])>,
     corners: &[usize],
     closing: bool,
+    chord_ends: bool,
     zone: f64,
     stop: &Stop,
 ) -> Result<FreeSheet, MakeError> {
@@ -1648,27 +1665,36 @@ fn free_sheet(
         }
         _ => [None, None],
     };
-    let (v, made) = skinned(&wires, planes.as_deref(), round, zone, |v| match square {
-        None if !corners.is_empty() => skin_between(
-            [None, None],
-            [LoftEnd::Free; 2],
-            [None, None],
-            &wires,
-            v,
-            corners,
-            zone,
-        ),
-        Some((ends, normals)) => skin_between(
-            normals,
-            ends,
-            drafts.each_ref().map(Option::as_ref),
-            &wires,
-            v,
-            &[],
-            zone,
-        ),
-        None => Ok(skin(&wires, v, degree, &free)?),
-    })?;
+    let mut leave = |v: &[f64], ends: [bool; 2]| skin_chord_ends(&wires, v, ends, degree);
+    let (v, made) = skinned(
+        &wires,
+        planes.as_deref(),
+        round,
+        zone,
+        |v| match square {
+            None if !corners.is_empty() => skin_between(
+                [None, None],
+                [LoftEnd::Free; 2],
+                [None, None],
+                &wires,
+                v,
+                corners,
+                zone,
+            ),
+            Some((ends, normals)) => skin_between(
+                normals,
+                ends,
+                drafts.each_ref().map(Option::as_ref),
+                &wires,
+                v,
+                &[],
+                zone,
+            ),
+            None => Ok(skin(&wires, v, degree, &free)?),
+        },
+        (chord_ends && !across && square.is_none() && corners.is_empty())
+            .then_some(&mut leave as &mut ChordEnds<'_>),
+    )?;
     Ok(FreeSheet {
         wires,
         v,

@@ -331,9 +331,10 @@ pub(crate) fn ball_through(
 /// `k`'s surface at `q` (its parameters there `at`, where known), along that surface's normal at its foot: `(c - f) . n' - rho` for
 /// the centre `c` and its foot `f` on the other surface, as [`ball_through`]'s `h` reads it;
 /// at most 0 where a ball through `q` no larger than `rho` touches both, which is where
-/// [`ball_through`]'s radius is at most `rho`. `None` where it names none: `q` not on the
-/// ball's side of the other surface, a drop that finds no foot, or the centre square to the
-/// blended edge past one of its ends.
+/// [`ball_through`]'s radius is at most `rho`; below 0 too where `q` lies past the other
+/// surface, off the ball's side (row `PF4208`: the band through `q` reaches across the
+/// other's edge). `None` where it names none: a drop that finds no foot, or the centre
+/// square to the blended edge past one of its ends.
 ///
 /// # Errors
 ///
@@ -364,13 +365,20 @@ pub(crate) fn ball_gap(
     let Some((_, n)) = toward(sk, side_k, uv) else {
         return Ok(None);
     };
-    // q on the ball's side of the other surface, as the search starts
+    // q on the ball's side of the other surface, as the search starts; past it (row
+    // PF4208), the band through q reaches across the other ball's own edge, where that
+    // surface leaves the face both share: the bands meet there at any radius, and the gap
+    // is read as q's depth past the surface less the radius (below 0). The pin's
+    // `ball_through` finds no ball there and its `bands_meet_at` reads the station clear, so
+    // a band wider than the face both share names no fit (the 2 mm slot's floor rounds at
+    // 2, docs/12 `bands-past-the-other-edge-read-clear`)
     let Some(at_q) = foot(sj, q, None, budget, stop)? else {
         return Ok(None);
     };
     match toward(sj, side_j, at_q) {
         Some((f, nj)) if (q - f).dot(nj) > 0.0 => {}
-        _ => return Ok(None),
+        Some((f, nj)) => return Ok(Some((q - f).dot(nj) - rho)),
+        None => return Ok(None),
     }
     let c = q + n * rho;
     let Some(uv) = foot(sj, c, Some(at_q), budget, stop)? else {

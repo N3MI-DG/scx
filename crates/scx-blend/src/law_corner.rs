@@ -255,6 +255,7 @@ pub(crate) fn solve(
                             sampled: Some(Arc::clone(&sampled)),
                             stands: None,
                             standoff: None,
+                            corner: None,
                         },
                     };
                 }

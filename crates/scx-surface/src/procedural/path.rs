@@ -67,7 +67,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::base::placed;
 use super::{Motion, ProceduralError, Profile, Shape};
-use crate::approximate::{BoxJet, Ended, SurfaceAim, SurfaceFn, approximate};
+use crate::approximate::{
+    self, BoxJet, Ended, NetBound, SurfaceAim, SurfaceFn, approximate, approximate_by_pieces,
+};
 use crate::frames::{Path, Piece, Rotation};
 
 /// How a [`PathMotion`] turns the profile as it follows the path (module docs).
@@ -850,6 +852,52 @@ pub(super) fn fit(
     fit_over(profile, motion, over, m.aim(), NET_ALONG)
 }
 
+/// The certified distance of a given `net` from `profile` carried by `motion` (the path motion
+/// `m`), on the net's own cells cut at the definition's breaks: the certificate [`fit`] accepts
+/// its own net by (the control rows' where they apply, [`rows`]), without the search (row PF4175: a record's net proved on read), deciding
+/// each cell against `within`. A net whose domain is not the sweep's box to the bit is
+/// [`ProceduralError::NotAsStated`] with an infinite bound.
+///
+/// # Errors
+///
+/// That, and [`ProceduralError::Fit`] over the certificate's refusals.
+pub(super) fn net_bound(
+    profile: &Profile,
+    motion: &Motion,
+    m: &PathMotion,
+    net: &NurbsSurface<3>,
+    within: f64,
+) -> Result<NetBound, ProceduralError> {
+    let (u, v) = (m.turn(), profile.range);
+    let over = Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max())
+        .ok_or(ProceduralError::NotFinite)?;
+    let have = net.domain();
+    let same = [
+        (have.min().x, over.min().x),
+        (have.min().y, over.min().y),
+        (have.max().x, over.max().x),
+        (have.max().y, over.max().y),
+    ]
+    .iter()
+    .all(|(a, b)| a.to_bits() == b.to_bits());
+    if !same {
+        return Err(ProceduralError::NotAsStated {
+            stated: within,
+            bound: f64::INFINITY,
+        });
+    }
+    let source = Source::new(profile, motion, over);
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    // the certificate a fit of this definition takes (row PF4175), decided from the
+    // definition and the net's degree
+    if rows::applies(profile, motion, net.degree(ParamAxis::U)) {
+        approximate::net_bound_by_pieces(&source, net, within, budget, stop)
+    } else {
+        approximate::net_bound(&source, net, within, budget, stop)
+    }
+    .map_err(ProceduralError::Fit)
+}
+
 /// The degree along the motion of a sweep's whole net ([`fit`]): cubic, as the pin's.
 const NET_ALONG: usize = 3;
 
@@ -890,18 +938,24 @@ pub(super) fn fit_over(
         Shape::Closed(super::Closed::Line { .. }) => 1,
         _ => 3,
     };
-    let fit = approximate(
-        &Source::new(profile, motion, over),
-        &SurfaceAim {
-            within,
-            degrees: (along, across),
-        },
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
+    let source = Source::new(profile, motion, over);
+    let aim = SurfaceAim {
+        within,
+        degrees: (along, across),
+    };
+    let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+    // The certificate is decided from the definition before any fit: a polynomial profile on
+    // a path is bounded by its control rows ([`rows`], row PF4175), anything else by the
+    // interval branch and bound.
+    let fit = if rows::applies(profile, motion, along) {
+        approximate_by_pieces(&source, &aim, budget, stop)
+    } else {
+        approximate(&source, &aim, budget, stop)
+    }
     .map_err(ProceduralError::Fit)?;
     Ok((fit.surface, fit.bound.value(), fit.ended))
 }
 
+mod rows;
 #[cfg(test)]
 mod tests;

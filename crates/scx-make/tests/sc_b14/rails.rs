@@ -17,7 +17,7 @@ use scx_make::{MakeError, RailFault, RailFit};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector3d::{Point3, UnitVec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_planar::Segment;
 use scx_surface::Surface;
@@ -1019,5 +1019,329 @@ fn unified_curves_are_the_curves_they_were() {
                 assert_eq!(d.knots(), unified[0].knots(), "one knot vector per column");
             }
         }
+    }
+}
+
+/// PF3557 (loft-review-1 R2): the bow of [`a_line_section_drawn_in_a_rails_plane_still_takes_the_rail`]
+/// drawn as a quadratic whose middle control point stands `f` of the tolerance off its chord in
+/// x, so it is straight only within the tolerance. It takes the plane through its chord (x = 0,
+/// holding its ends and the rails' first points exactly), not through its middle: for a bow out
+/// past the rails' ends (-x) that plane stood a third of the bow past them, the keel stopped
+/// short of it, and the loft was refused `RailCrossing Short` (the pin builds it). Both ways and
+/// both orders, in the plain frame, far from the origin and turned off every axis, the sheet
+/// builds Full clean with the rails and the bow on it; it reaches no further forward than the
+/// bow itself (half its middle control point's offset; the box is padded by 1e-5), and its area
+/// moves from the straight bow's (`f` 0) by the same amount either way, in proportion to the
+/// offset: the sheet is continuous through the straight bow, as the pin's is (+-0.0588 at f 0.5
+/// on its own pairing; scx +-0.0541). Main keeps the drawn plane for the -x bow (the slab rule)
+/// and builds a sheet 5.85 smaller at any -x offset, 3610.585 at f 0.1 against 3616.435 at 0.
+#[test]
+fn a_nearly_straight_bow_bulging_past_the_rails_ends_takes_the_plane_through_its_chord() {
+    use scx_num::frame::Frame;
+    let frames = [
+        Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        Frame::new(p3(137.0, 251.0, -93.0), Vec3::Z, Vec3::X).unwrap(),
+        Frame::new(
+            p3(137.0, 251.0, -93.0),
+            Vec3::new(-0.3, 0.7, 0.2),
+            Vec3::new(1.0, 1.0, 0.0),
+        )
+        .unwrap(),
+    ];
+    let keel: Vec<Point3> = (0..=50).map(|i| p3(f64::from(i) * 2.0, 0.0, 0.0)).collect();
+    let sheer: Vec<Point3> = (0..=50)
+        .map(|i| {
+            let x = f64::from(i) * 2.0;
+            p3(x, fmath::sin(f64::from(i) * PI / 100.0) * 40.0, 20.0)
+        })
+        .collect();
+    let stern = [
+        p3(100.0, 0.0, 0.0),
+        p3(100.0, 30.0, 5.0),
+        p3(100.0, 40.0, 20.0),
+    ];
+    let mut plain = Vec::new();
+    for (k, fr) in frames.iter().enumerate() {
+        let w = |p: &Point3| fr.to_world(*p);
+        let unit = |v: Vec3| fr.dir_to_world(v).normalized().unwrap();
+        let rails: Vec<Vec<Point3>> = [&keel, &sheer]
+            .into_iter()
+            .map(|r| r.iter().map(w).collect())
+            .collect();
+        let stern = CurveSection {
+            curve: polyline(&stern.iter().map(w).collect::<Vec<_>>()),
+            plane: Some((w(&stern[0]), unit(Vec3::X))),
+        };
+        // The tolerance `sheet` sets here (the bow's bulge only widens it).
+        let t = tol(rails.iter().flatten()).length().mm();
+        let mut moved = Vec::new();
+        for f in [0.0, 0.5, 0.99] {
+            let mut areas = Vec::new();
+            for sign in [1.0, -1.0] {
+                let off = sign * f * t;
+                let ctrl = [p3(0.0, 0.0, 0.0), p3(off, 0.0, 10.0), p3(0.0, 0.0, 20.0)];
+                let bow = CurveSection {
+                    curve: NurbsCurve::new(
+                        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                        ctrl.iter()
+                            .map(|p| {
+                                let q = w(p);
+                                [q.x, q.y, q.z]
+                            })
+                            .collect(),
+                        None,
+                    )
+                    .unwrap(),
+                    plane: Some((w(&Point3::ORIGIN), unit(Vec3::Y))),
+                };
+                let on_bow: Vec<Point3> = (0..=16)
+                    .map(|i| point_at(&bow.curve, f64::from(i) / 16.0))
+                    .collect();
+                for s in [[stern.clone(), bow.clone()], [bow.clone(), stern.clone()]] {
+                    let b = sheet(&s, &rails, RailFit::Scale).unwrap();
+                    clean(&b);
+                    let d = worst(&b, rails.iter().flatten());
+                    assert!(d < 1e-2, "{k} f {f} {sign}: a rail is {d} mm off the sheet");
+                    let d = worst(&b, &on_bow);
+                    assert!(
+                        d < 1e-6,
+                        "{k} f {f} {sign}: the bow is {d} mm off the sheet"
+                    );
+                    if k < 2 {
+                        let o = fr.to_world(Point3::ORIGIN);
+                        let (lo, hi) = bbox(&b);
+                        let (lo, hi) = (lo.x - o.x, hi.x - o.x);
+                        let reach = (off / 2.0).min(0.0);
+                        assert!(
+                            lo <= reach && lo > reach - 1.1e-5 && (hi - 100.0).abs() < 1.1e-5,
+                            "{k} f {f} {sign}: x from {lo} to {hi}"
+                        );
+                    }
+                    areas.push(measure(&b).area);
+                }
+            }
+            // Each order gives the same sheet.
+            let (up, down) = (areas[0], areas[2]);
+            assert!(
+                close(up, areas[1], 1e-9) && close(down, areas[3], 1e-9),
+                "{k} {areas:?}"
+            );
+            moved.push((up, down));
+        }
+        // The two ways move the area about the straight bow's by the same amount, in
+        // proportion to the offset (f 0.5 and 0.99).
+        let (mid, _) = moved[0];
+        let (half, most) = (moved[1], moved[2]);
+        for (f, (up, down)) in [(0.5, half), (0.99, most)] {
+            let (dup, ddown) = (up - mid, down - mid);
+            assert!(
+                dup < 0.0 && ddown > 0.0 && (dup + ddown).abs() < 1e-3 * ddown,
+                "{k} f {f}: {dup} and {ddown} about {mid}"
+            );
+        }
+        let ratio = (most.1 - mid) / (half.1 - mid);
+        assert!((ratio - 1.98).abs() < 2e-2, "{k}: {ratio}");
+        // The same sheet in every frame: the straight bow's area, and the move per mm of
+        // offset. The loft's tolerance (and with it the offset) follows the box round the
+        // points, which turning changes, and the sheet fits to it: 2.2e-6 off at f 0 turned.
+        let slope = (half.1 - half.0) / t;
+        if let Some(&(m, sl)) = plain.first() {
+            assert!(close(mid, m, 5e-6), "{k}: {mid} vs plain {m}");
+            assert!(close(slope, sl, 1e-2), "{k}: {slope} vs plain {sl}");
+        } else {
+            plain.push((mid, slope));
+        }
+    }
+}
+
+/// PF3557 (loft-chord-review-1 F1, PF4217): the hull's bow drawn as a quadratic bulging `f`
+/// of the tolerance toward the stern (+x), so it is straight only within the tolerance, with a
+/// third rail drawn from the bow's point at `u` of its parameter (x = 2 u (1 - u) of the
+/// offset) to the stern's corner, bending out 8 mm in y on the way. The chord's plane (x = 0)
+/// stands behind that rail's start, which never crosses it (refused `StationFolds`), so the
+/// plane moves along its normal to the rail's foot on the bow (its start), the deepest such
+/// foot on the loft's side; the keel and the sheer, met at the bow's ends, lie behind it and
+/// cross it.
+/// Both orders build the same sheet with the rails and the bow on it, reaching no further
+/// forward than the bow's ends, its area within 0.03% of the straight bow's (4939.440,
+/// 4194.567, 3777.989 at `u` 0.15, 0.3, 0.5). Main (the plane through the bow's centroid)
+/// builds 4939.025 and 4938.643 at `u` 0.15 (f 0.5, 0.99), refuses `u` 0.3 and `u` 0.5 at f
+/// 0.99, and at `u` 0.5, f 0.5 builds a sheet reaching 0.31 mm forward of the bow, 3795.382
+/// (PF4217); the pin builds 4724.054 and 4723.750 at `u` 0.15 on its own pairing and refuses
+/// the rest ("a guide rail that does not reach a station's plane").
+#[test]
+fn a_rail_meeting_a_nearly_straight_bow_inside_its_bulge_moves_the_plane_to_it() {
+    let keel: Vec<Point3> = (0..=50).map(|i| p3(f64::from(i) * 2.0, 0.0, 0.0)).collect();
+    let sheer: Vec<Point3> = (0..=50)
+        .map(|i| {
+            let x = f64::from(i) * 2.0;
+            p3(x, fmath::sin(f64::from(i) * PI / 100.0) * 40.0, 20.0)
+        })
+        .collect();
+    let stern = CurveSection {
+        curve: polyline(&[
+            p3(100.0, 0.0, 0.0),
+            p3(100.0, 30.0, 5.0),
+            p3(100.0, 40.0, 20.0),
+        ]),
+        plane: Some((p3(100.0, 0.0, 0.0), UnitVec3::X)),
+    };
+    let t = tol(keel.iter().chain(&sheer)).length().mm();
+    let cases = [
+        (0.5, 0.15, 4_939.065_718),
+        (0.5, 0.3, 4_194.355_592),
+        (0.5, 0.5, 3_777.887_487),
+        (0.99, 0.15, 4_938.705_755),
+        (0.99, 0.3, 4_194.179_144),
+        (0.99, 0.5, 3_777.805_640),
+    ];
+    for (f, u, want) in cases {
+        let off = f * t;
+        let bow = CurveSection {
+            curve: NurbsCurve::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                vec![[0.0, 0.0, 0.0], [off, 0.0, 10.0], [0.0, 0.0, 20.0]],
+                None,
+            )
+            .unwrap(),
+            plane: Some((Point3::ORIGIN, UnitVec3::Y)),
+        };
+        let start = point_at(&bow.curve, u);
+        let corner = p3(100.0, 30.0, 5.0);
+        let third: Vec<Point3> = (0..=50)
+            .map(|i| {
+                let s = f64::from(i) / 50.0;
+                start + (corner - start) * s + Vec3::new(0.0, 8.0 * fmath::sin(s * PI), 0.0)
+            })
+            .collect();
+        let rails = vec![keel.clone(), third, sheer.clone()];
+        let on_bow: Vec<Point3> = (0..=16)
+            .map(|i| point_at(&bow.curve, f64::from(i) / 16.0))
+            .collect();
+        let mut areas = Vec::new();
+        for s in [[stern.clone(), bow.clone()], [bow.clone(), stern.clone()]] {
+            let b = sheet(&s, &rails, RailFit::Scale).unwrap();
+            clean(&b);
+            let d = worst(&b, rails.iter().flatten());
+            assert!(d < 1e-2, "f {f} u {u}: a rail is {d} mm off the sheet");
+            let d = worst(&b, &on_bow);
+            assert!(d < 1e-6, "f {f} u {u}: the bow is {d} mm off the sheet");
+            let (lo, hi) = bbox(&b);
+            assert!(
+                lo.x > -1.1e-5 && (hi.x - 100.0).abs() < 1.1e-5,
+                "f {f} u {u}: x from {} to {}",
+                lo.x,
+                hi.x
+            );
+            areas.push(measure(&b).area);
+        }
+        assert!(close(areas[0], areas[1], 1e-9), "f {f} u {u}: {areas:?}");
+        assert!(
+            close(areas[0], want, 1e-6),
+            "f {f} u {u}: {areas:?} against {want}"
+        );
+    }
+}
+
+/// PF3557 (loft-chord-review-2 F1): a rail ending off a straight bow toward the loft, still
+/// within the reach, does not move the bow's plane off the bow. The hull with a keel leaving
+/// the bow's foot at a shallow angle (`x = 100 s^k`, `y = 20 sin(pi s)`: 58, 9 and 2 degrees
+/// off the plane at `k` 1, 1.6 and 2; `k` 0 the flat keel) and the sheer starting `g` of the
+/// tolerance aft of the bow's top, the bow a true line (`f` 0) or a quadratic bulging `f` 0.5
+/// of the tolerance aft. The sheer's foot on the bow is its top, on the chord, so the plane
+/// stays where main has it. Moved to the sheer's start (the round-1 fix), the
+/// keel crossed it about `g` tol over the sine of its angle off the bow, past the reach:
+/// refused `OffSection` at `g` 0.3 from `k` 1.6 and at `g` 0.9 at every `k`, and the flat keel
+/// with the sheer 0.99 tol aft `RailCrossing`. Every case builds main's sheet, both orders
+/// the same, with the rails within the reach of it and the bow on it.
+#[test]
+fn a_rail_ending_off_a_straight_bow_toward_the_loft_keeps_the_plane_on_the_bow() {
+    let stern = CurveSection {
+        curve: polyline(&[
+            p3(100.0, 0.0, 0.0),
+            p3(100.0, 30.0, 5.0),
+            p3(100.0, 40.0, 20.0),
+        ]),
+        plane: Some((p3(100.0, 0.0, 0.0), UnitVec3::X)),
+    };
+    // The hull's tolerance (1e-4 of its box's diagonal, as `sheet` sets it to within 1e-7).
+    let t = fmath::hypot(fmath::hypot(100.0, 40.0), 20.0) * 1e-4;
+    let bow = |f: f64| CurveSection {
+        curve: NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[0.0, 0.0, 0.0], [f * t, 0.0, 10.0], [0.0, 0.0, 20.0]],
+            None,
+        )
+        .unwrap(),
+        plane: Some((Point3::ORIGIN, UnitVec3::Y)),
+    };
+    let keel = |k: f64| -> Vec<Point3> {
+        (0..=50)
+            .map(|i| {
+                let s = f64::from(i) / 50.0;
+                p3(100.0 * fmath::powf(s, k), 20.0 * fmath::sin(PI * s), 0.0)
+            })
+            .collect()
+    };
+    let flat: Vec<Point3> = (0..=50).map(|i| p3(f64::from(i) * 2.0, 0.0, 0.0)).collect();
+    let sheer = |g: f64| -> Vec<Point3> {
+        let a = g * t;
+        (0..=50)
+            .map(|i| {
+                let s = f64::from(i) / 50.0;
+                p3(
+                    a + (100.0 * s - a) * s,
+                    40.0 * fmath::sin(s * PI / 2.0),
+                    20.0,
+                )
+            })
+            .collect()
+    };
+    // (f, g, keel k (0 flat), main's area)
+    let cases = [
+        (0.0, 0.3, 1.0, 3_249.501_766),
+        (0.0, 0.3, 1.6, 3_358.526_222),
+        (0.0, 0.3, 2.0, 3_449.056_433),
+        (0.0, 0.9, 1.0, 3_249.487_639),
+        (0.0, 0.9, 1.6, 3_358.526_768),
+        (0.0, 0.9, 2.0, 3_449.056_592),
+        (0.5, 0.3, 1.0, 3_249.453_524),
+        (0.5, 0.3, 1.6, 3_358.482_157),
+        (0.5, 0.3, 2.0, 3_449.016_348),
+        (0.5, 0.9, 1.0, 3_249.439_498),
+        (0.5, 0.9, 1.6, 3_358.482_787),
+        (0.5, 0.9, 2.0, 3_449.016_591),
+        (0.0, 0.99, 0.0, 4_166.416_579),
+        (0.5, 0.99, 0.0, 4_166.373_167),
+    ];
+    for (f, g, k, want) in cases {
+        let bow = bow(f);
+        let keel = if k == 0.0 { flat.clone() } else { keel(k) };
+        let rails = vec![keel, sheer(g)];
+        let on_bow: Vec<Point3> = (0..=16)
+            .map(|i| point_at(&bow.curve, f64::from(i) / 16.0))
+            .collect();
+        let mut areas = Vec::new();
+        for s in [[stern.clone(), bow.clone()], [bow.clone(), stern.clone()]] {
+            let b = sheet(&s, &rails, RailFit::Scale)
+                .unwrap_or_else(|e| panic!("f {f} g {g} k {k}: {e:?}"));
+            clean(&b);
+            let d = worst(&b, rails.iter().flatten());
+            assert!(d <= t, "f {f} g {g} k {k}: a rail is {d} mm off the sheet");
+            let d = worst(&b, &on_bow);
+            assert!(
+                d < 1e-6,
+                "f {f} g {g} k {k}: the bow is {d} mm off the sheet"
+            );
+            areas.push(measure(&b).area);
+        }
+        assert!(
+            close(areas[0], areas[1], 1e-9),
+            "f {f} g {g} k {k}: {areas:?}"
+        );
+        assert!(
+            close(areas[0], want, 1e-6),
+            "f {f} g {g} k {k}: {areas:?} against {want}"
+        );
     }
 }

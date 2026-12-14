@@ -352,6 +352,7 @@ pub(crate) fn corner(
                     grown: None,
                     stands: None,
                     standoff: None,
+                    corner: None,
                 },
             };
         }

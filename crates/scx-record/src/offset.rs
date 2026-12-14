@@ -53,7 +53,7 @@ tags! {
     }
 }
 
-const fn ended_tag(e: Ended, deferred: bool) -> EndedTag {
+pub(crate) const fn ended_tag(e: Ended, deferred: bool) -> EndedTag {
     match (e, deferred) {
         (Ended::Within, false) => EndedTag::Within,
         (Ended::Cap, false) => EndedTag::Cap,
@@ -67,7 +67,7 @@ const fn ended_tag(e: Ended, deferred: bool) -> EndedTag {
 }
 
 /// Why the fit stopped, and whether it was deferred.
-const fn ended_of(t: EndedTag) -> (Ended, bool) {
+pub(crate) const fn ended_of(t: EndedTag) -> (Ended, bool) {
     match t {
         EndedTag::Within => (Ended::Within, false),
         EndedTag::Cap => (Ended::Cap, false),

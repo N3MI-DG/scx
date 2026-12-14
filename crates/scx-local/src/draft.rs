@@ -120,6 +120,7 @@ use crate::roof::roof_draft;
 
 mod contract;
 mod covered;
+mod rim;
 mod wall;
 
 #[cfg(test)]
@@ -319,6 +320,14 @@ pub enum DraftUnsupported {
         /// The other face.
         other: FaceId,
     },
+    /// A flat drafted past a round bar's far rim (`rim` module docs) rebuilt a body that does
+    /// not hold the route's checks: not one solid of one shell, a face that is no image of
+    /// the body's, no one face on the new plane facing out, or no one edge of it on the
+    /// neutral cap between the old chord's ends (the pin's `ReachUncertified`).
+    RimRebuilt {
+        /// The drafted face.
+        face: FaceId,
+    },
     /// The drafted sides of a right prism meet over its floor and consume `top`, but the
     /// roof they make failed its check: a side whose face is not one ring, a corner off its
     /// plane, or faces that do not cover the floor once (`roof` module docs).
@@ -473,6 +482,11 @@ fn draft_made(
             .finish(cx.doc)
             .map_err(|u| LocalDefect::Finish(u.cause))?;
         return Ok(Done::new(same, changes, Report::empty(0)));
+    }
+    // A flat on a round bar drafted past the bar's far rim: the bar made whole and cut by the
+    // drafted plane (`rim`).
+    if let Some(r) = rim::choose(body, &with)? {
+        return rim::build(body, &r, cx);
     }
     // A whole round wall contracting: the body less its radial sweep (`contract`).
     if let Some(c) = contract::choose(body, &with)? {

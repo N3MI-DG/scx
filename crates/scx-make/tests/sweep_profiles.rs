@@ -23,7 +23,7 @@ use core::f64::consts::PI;
 use scx_brep::op::PlainCx;
 
 use scx_brep::op::Scratch;
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, EdgeShape, UseGeom};
 use scx_make::{MakeError, Piece, Refusal, Span, extrude, sweep};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
@@ -34,7 +34,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{PlanarError, Region, Segment};
 use scx_record::{Limits, decode, encode};
 use scx_surface::Surface;
-use scx_testkit::bodies::check::{Tolerance, violations};
+use scx_testkit::bodies::check::{Invariant, Tolerance, violations};
 
 fn doc() -> Document {
     Document::default()
@@ -370,9 +370,40 @@ fn a_swept_circle_far_from_the_origin_round_trips_through_its_record() {
     }
 }
 
+/// Whether each pcurve use on a procedural face of `b` lifts onto its edge's curve within the
+/// face's recorded bound, and within the ceiling `3e-6`, at 101 parameters over the edge.
+fn rows_lift_within(b: &Brep, what: &str) {
+    for f in b.faces() {
+        let Surface::Procedural(s) = f.surface() else {
+            continue;
+        };
+        for lp in f.loops() {
+            for u in lp.uses() {
+                let UseGeom::Pcurve { curve, interval } = u.geom() else {
+                    continue;
+                };
+                let EdgeShape::Curve { curve: edge, .. } = u.edge().shape() else {
+                    continue;
+                };
+                for k in 0..=100 {
+                    let t =
+                        interval.min() + (interval.max() - interval.min()) * f64::from(k) / 100.0;
+                    let gap = (f.surface().point(curve.point(t)) - edge.point(t)).length();
+                    assert!(
+                        gap <= s.bound() && gap <= 3e-6,
+                        "{what}: lift {gap:e} at {t} past {:e}",
+                        s.bound()
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A twisted, scaled square swept round a bend, then moved and patterned (PF1484): its
 /// path-sweep faces are placed, the body still saves, and the record reads back to the same
-/// bytes and the same volume, the placed faces kept, and passes the check.
+/// bytes and the same volume, the placed faces kept, and passes the check, its rail rows' lifts
+/// held to their faces' bounds.
 #[test]
 fn a_moved_and_patterned_path_sweep_body_round_trips_through_its_record() {
     use scx_make::{Orientation, PathFrame, Shape};
@@ -435,6 +466,13 @@ fn a_moved_and_patterned_path_sweep_body_round_trips_through_its_record() {
             .count()
     };
     assert_eq!(placed(&made.body), 0);
+    // The fitted walls' bounds, below a ceiling so that a loose bound cannot pass the
+    // moved rows' lifts.
+    for f in made.body.faces() {
+        if let Surface::Procedural(s) = f.surface() {
+            assert!(s.bound() <= 3e-6, "{:e}", s.bound());
+        }
+    }
     let shift = Affine::translation(Vec3::new(10.0, -3.0, 7.5));
     let turn = Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 1.0, 0.2), 0.7).unwrap();
     for (what, maps) in [
@@ -453,7 +491,16 @@ fn a_moved_and_patterned_path_sweep_body_round_trips_through_its_record() {
             decode(&bytes, &doc(), Limits::default()).unwrap_or_else(|e| panic!("{what}: {e:?}"));
         assert_eq!(encode(&back).unwrap(), bytes, "{what}");
         assert_eq!(placed(&back), n, "{what}");
-        assert_valid(&back);
+        // `draft.transform` keeps a certified use on a procedural face as unproven (PF4212),
+        // so the check reads these rows' pcurves at the resolution; but a rail row is a
+        // fitted net's row, off the definition by up to the face's bound. The lift is held to
+        // that bound instead, densely ([`rows_lift_within`]); the rest of the check stands.
+        let bad: Vec<_> = violations(&back.edit(), Tolerance::default())
+            .into_iter()
+            .filter(|&v| v != Invariant::PcurveOffEdge)
+            .collect();
+        assert!(bad.is_empty(), "{what}: {bad:?}");
+        rows_lift_within(&back, what);
         scx_check::contract(
             &back,
             &mut PlainCx::new().cx(&doc()),

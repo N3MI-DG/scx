@@ -29,7 +29,8 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 use scx_tess::{
-    DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, Mesh, MeshTolerance, display_plan, extent, face_id,
+    DISPLAY_ANGLE, DISPLAY_ANGLE_FLOOR, MESH_MIN_ANGLE, Mesh, MeshTolerance, display_plan, extent,
+    face_id,
 };
 use scx_testkit::bodies::made;
 use scx_testkit::mesh as oracle;
@@ -198,4 +199,37 @@ fn the_display_ladders_fine_steps_mesh_every_face() {
             meshes_whole_at(&body, chord, angle, proofs);
         }
     }
+}
+
+/// PF4207: SolidCraft's mesh export of this body at its finest quality (a chord of 1e-5 of its
+/// size, at least 1 µm: 0.001; no turning bound, shaped to [`MESH_MIN_ANGLE`]), through the
+/// sampled display plan: every face meshed, closed, no fold, in fewer triangles than main's
+/// 2209508 (221830). The disc's wall in an isometric chart with rows its size apart was left
+/// out with `Defect(Refinement)`; squeezed along its rulings (PF4069) the shaping split rows
+/// many steps long.
+#[test]
+fn the_finest_export_meshes_every_face() {
+    let body = rounded();
+    let size = extent(&body);
+    let spec = MeshTolerance {
+        chord: (size * 1e-5).max(1e-3),
+        angle: None,
+    }
+    .spec(size, body.resolution())
+    .unwrap()
+    .with_min_angle(MESH_MIN_ANGLE)
+    .unwrap();
+    let (plan, stats) = display_plan(
+        &body,
+        &spec,
+        Proofs::Sample,
+        &mut Budget::new(1 << 32),
+        &Stop::new(),
+    )
+    .unwrap();
+    assert!(stats.unmeshed.is_empty(), "{:?}", stats.unmeshed);
+    let v = oracle::violations(&adapt(&plan.mesh), oracle::Limits::default());
+    assert!(v.is_empty(), "{v:?}");
+    let n = plan.mesh.triangles.len();
+    assert!(n < 500_000, "{n} triangles");
 }
