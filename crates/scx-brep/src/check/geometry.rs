@@ -1079,6 +1079,31 @@ fn use_check(
     })
 }
 
+/// Whether the check would read `curve` over `interval` on `surface` as a dog-leg at a pole
+/// it ends at ([`pole_check`]'s `DogLeg`), with `tol` the use's bound plus its edge's reach:
+/// the same samples and the same rule, for a writer to take another pcurve where the one in
+/// hand would be refused (PF3997: a weld's circle cut beside a pole, whose chart form turns
+/// its `u` there). A pass through a pole is not asked about: only a pole an end of the use
+/// lifts within `tol` of is checked.
+// perf: two lifts per pole; at a pole an end is at, the check's samples and probes.
+pub(crate) fn dog_legs(surface: &Surface, curve: &Curve2, interval: Extent1d, tol: f64) -> bool {
+    let ts = params(interval);
+    let uvs = ts.map(|s| curve.point(s));
+    let ends = [uvs[0], uvs[SEGMENTS]];
+    poles(surface).into_iter().flatten().any(|p| {
+        // Only a pole the use ends at (as the check reads it): a pass is not this
+        // question, and `pole_pass`'s search is not run.
+        let at = |uv: Point2| dist(surface.point(uv), p.point) <= tol;
+        if !ends.into_iter().any(at) {
+            return false;
+        }
+        let r = pole_check(surface, p, tol, 0.0, curve, &ts, &uvs, |at| {
+            (FaceId::from_raw(0), EdgeId::from_raw(0), Sense::Forward, at)
+        });
+        matches!(r, Err(GeometryCause::DogLeg { .. }))
+    })
+}
+
 /// The pole rules for one pcurve of an edge with a curve. A sample is at the pole when it
 /// lifts within `tol` of it. A use may arrive at or leave the pole at an end; then every
 /// sample at the pole near that end (the regular samples nearer it than the other end, and

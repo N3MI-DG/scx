@@ -769,21 +769,24 @@ fn a_weld_grazing_a_seam_is_built_or_held_at_the_touch() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// PF3970: the weld's circle passing a ball's pole by `p` of its radius, the second ball off
-/// the first's pole by the angle that takes, toward azimuth `psi` from the seam. Near 1 the
-/// circle runs within the pole zone (the resolution's zone and the reach) of the pole, which a
-/// use can neither pass nor end at straight: the circle was cut beside the pole or at the
-/// seam's end, leaving a stub under the resolution, and the build failed (no edge at the pole
-/// between the cuts, a defect of the loops), or the band flooded past the pole and was refused
-/// as thinner than the resolution. The touch is now held (two solids meeting at the point, the
-/// neck removed, named and recorded), as a seam the circle grazes. At 0.99 the circle passes
-/// the pole by 7e-5, past the zone, and is welded. At 1.001 a quarter turn from the seam
-/// (pi/2, 3pi/2) the pole lies outside the circle and no seam crosses it: where the circle
-/// stays past the coincidence of the pole (R 5 at overlap 5e-6, 1.0007e-5 off; R 20, 1.6e-5
-/// and up) it is a loop of its own beside the pole and welded to one clean solid, as on main
-/// (PF3970 step 1: no clean weld is held); nearer (R 0.5; R 5 at 1e-6, 8.9e-6 off, which main
-/// built with the cut's vertex within the coincidence of the pole) it is held. Radii 0.5, 5
-/// and 20, both orders.
+/// PF3970, PF3997: the weld's circle passing a ball's pole by `p` of its radius, the second
+/// ball off the first's pole by the angle that takes, toward azimuth `psi` from the seam. Near
+/// 1 the circle runs within the pole zone (the resolution's zone and the reach) of the pole.
+/// The circle is cut at the pole's foot and each arc reaching the pole is written with its `u`
+/// held over the stretch at the pole (PF3997), so at 1 (through the pole) and at 1.001 beside
+/// it the weld builds one clean solid of exact volume, as the pin does. The touch is still held
+/// (two solids meeting at the point, the neck removed, named and recorded) where the band
+/// cannot pass: at 0.999 the pole lies inside the circle, within the zone of its rim; at 1.001
+/// where the circle crosses the seam within the zone of the pole and its cut stands past the
+/// pole's coincidence (R 20 at azimuth 0 and pi; R 5 at overlap 5e-6, azimuth 0, pi/4 and
+/// pi); where the cut stands past the fit's tolerance from the pole's axis (R 5 at overlap
+/// 1e-6; R 20 at azimuth pi/4), held as before PF3997; and a quarter turn from the seam
+/// (pi/2, 3pi/2) where the circle runs along the seam's meridian within the reach of its
+/// plane (at 1, and at 1.001 for R 0.5), the side it passes the seam on decided by rounding
+/// (PF3997 review 2: refused in one operand order). Where the cut at the seam is merged with
+/// the pole's vertex (R 0.5 at overlap 1e-6, azimuth 0 and pi) the circle's piece between
+/// them is gone into the point, named and recorded. At 0.99 the circle passes the pole by
+/// 7e-5, past the zone, and is welded. Radii 0.5, 5 and 20, both orders.
 #[test]
 fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
     let doc = doc(1e-5);
@@ -800,10 +803,18 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
                     if p == 0.99 && psi != 0.0 {
                         continue;
                     }
-                    // Beside the pole, past its coincidence, no seam crossed: welded.
-                    let beside = p == 1.001
-                        && (psi == 0.5 * PI || psi == 1.5 * PI)
-                        && (rr == 20.0 || (rr == R && o == 5e-6));
+                    // Beside the pole, a seam crossed within the zone, the cut past the
+                    // pole's coincidence: held.
+                    let crossed = p == 1.001
+                        && ((rr == 20.0 && (psi == 0.0 || psi == PI))
+                            || (rr == R && o == 5e-6 && [0.0, 0.25 * PI, PI].contains(&psi)));
+                    // Beside the pole, the cut past the fit's tolerance (5e-6) from the pole's
+                    // axis (R 5, overlap 1e-6; R 20, azimuth pi/4): held as before PF3997.
+                    let past =
+                        p == 1.001 && ((rr == R && o == 1e-6) || (rr == 20.0 && psi == 0.25 * PI));
+                    // Along the seam's meridian, within the reach of its plane: held.
+                    let along = (psi == 0.5 * PI || psi == 1.5 * PI)
+                        && (p == 1.0 || (p == 1.001 && rr == 0.5));
                     let th = p * r / rr;
                     let dir = Vec3::new(th.sin() * psi.cos(), th.sin() * psi.sin(), th.cos());
                     let a = framed_ball(Point3::new(0.0, 0.0, 0.0), rr, z, x, doc);
@@ -811,17 +822,144 @@ fn a_weld_passing_a_pole_within_the_zone_is_held_at_the_touch() {
                     for (order, (u, v)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
                         let at = format!("R {rr} o {o} p {p} psi {psi:.3} order {order}");
                         let got = weld_or_held(u, v, want, doc, &mut wrong, &at);
-                        let held = p != 0.99 && !beside;
+                        let held = p == 0.999 || crossed || past || along;
+                        // Across the seam, the cut's vertex merged with the pole's: the
+                        // circle's piece between them is gone into the point (PF3421).
+                        let collapsed = p == 1.001 && (psi == 0.0 || psi == PI) && o == 1e-6;
                         if got
                             != (if held {
                                 Union::Held
                             } else {
-                                Union::Welded { collapsed: false }
+                                Union::Welded { collapsed }
                             })
                         {
                             wrong.push(format!("{at}: {got:?}"));
                         }
                     }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// PF3997 (review weld-pole-review-1): the pole family in two frames, the upright one at the
+/// origin and one tilted and moved far out (about (731, -413, 256)), the second ball's axis
+/// across the first's there so only the first's pole is near the circle. The circle passes
+/// the first ball's pole at `p` of the weld radius toward azimuth `psi` (`pi + 0.05` beside
+/// the seam). Each union is welded or held, never refused, a defect, undecided by the check
+/// or of NaN volume ([`weld_or_held`]): where the narrowed hold builds a weld whose build
+/// fails, or the cut stands past the resolution's zone from the pole, the touch is held as
+/// before PF3997. Radii 0.5, 5 and 20, both orders; far out the circles passing past the
+/// coincidence (1.001 at R 20, and at overlap 5e-6) are left out: their check is undecided
+/// as it was before PF3997.
+#[test]
+fn a_weld_beside_a_pole_in_a_far_tilted_frame_is_welded_or_held() {
+    let doc = doc(1e-5);
+    let mut wrong = Vec::new();
+    let mut welded = 0;
+    for far in [false, true] {
+        let (za, xa, base) = if far {
+            let z = Vec3::new(0.3, -0.5, 0.81);
+            let z = z * (1.0 / z.length());
+            let x = Vec3::new(0.0, 0.0, 1.0).cross(z);
+            (z, x * (1.0 / x.length()), Point3::new(731.3, -412.7, 255.9))
+        } else {
+            (
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 0.0, 0.0),
+            )
+        };
+        let ya = za.cross(xa);
+        let (zb, xb) = if far {
+            (xa, za)
+        } else {
+            (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0))
+        };
+        for rr in [0.5, R, 20.0] {
+            for o in [1e-7, 5e-6] {
+                let r = (rr * (1e-5 + o)).sqrt();
+                let d = 2.0 * rr - o;
+                let want = 2.0 * 4.0 / 3.0 * PI * rr * rr * rr - common(d, rr, rr);
+                for p in [1.0, 1.000_001, 1.0003, 1.001] {
+                    // Far out at 1.001 the circle passes 1e-5 or more off the pole, past the
+                    // coincidence: not held before PF3997 either, and its radial order is
+                    // undecided by the check there as before (an open row, not this one's).
+                    if far && p == 1.001 && (rr == 20.0 || o == 5e-6) {
+                        continue;
+                    }
+                    for psi in [0.25 * PI, 0.5 * PI, PI + 0.05, 1.5 * PI] {
+                        let th = p * r / rr;
+                        let dir = xa * (th.sin() * psi.cos())
+                            + ya * (th.sin() * psi.sin())
+                            + za * th.cos();
+                        let a = framed_ball(base, rr, za, xa, doc);
+                        let b = framed_ball(base + dir * d, rr, zb, xb, doc);
+                        for (order, (u, v)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+                            let at =
+                                format!("far {far} R {rr} o {o} p {p} psi {psi:.3} order {order}");
+                            match weld_or_held(u, v, want, doc, &mut wrong, &at) {
+                                Union::Refused => wrong.push(format!("{at}: refused")),
+                                Union::Welded { .. } => welded += 1,
+                                Union::Held => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The narrowed hold's gain: most of these build one solid.
+    assert!(welded > 150, "{welded} welded");
+}
+
+/// PF3997 (review weld-pole-review-1): a block's vertical edge `e` off a ball's pole axis
+/// (R 20): the block's face `x = e` cuts the ball in a circle passing the pole `e` off, the
+/// arcs ending at the block's `y = 0` face at their nearest point. An arc ending 1.3 times the
+/// fit's aim off the pole keeps the chart's own `u` and fits (it was refused as an
+/// unsupported pcurve when held there; 1.6 times too). Subtract, intersect and union, both
+/// orders: each builds and the full check decides it clean. (At 0.8 and 1.1 times the
+/// aim, axis upright, the check finds a sharp trim on the arc at the pole, as before PF3997:
+/// an open row, not this one's.)
+#[test]
+fn a_block_edge_beside_a_balls_pole_builds_clean() {
+    let doc = doc(1e-5);
+    let rr = 20.0;
+    let ball = framed_ball(
+        Point3::new(0.0, 0.0, 0.0),
+        rr,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        doc,
+    );
+    let mut wrong = Vec::new();
+    for e in [1.3e-5, 1.6e-5] {
+        let bk = block(
+            &at([e, 0.0, -2.0 * rr]),
+            [4.0 * rr; 3].map(Length::from_mm),
+            &doc,
+        )
+        .unwrap()
+        .body;
+        for op in [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Union] {
+            for (order, (x, y)) in [(&ball, &bk), (&bk, &ball)].into_iter().enumerate() {
+                let what = format!("e {e:e} {op:?} order {order}");
+                match run(x, y, op, doc) {
+                    Ok(u) => {
+                        let (settings, mut scratch, stop) =
+                            (Settings::new(), Scratch::new(), Stop::new());
+                        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                        let found = scx_check::check(&u, &mut cx, scx_check::Scope::Full).unwrap();
+                        if !found.is_clean() {
+                            wrong.push(format!(
+                                "{what}: full check {:?} {:?}",
+                                found.list, found.undecided
+                            ));
+                        }
+                    }
+                    Err(err) => wrong.push(format!("{what}: {err:?}")),
                 }
             }
         }
@@ -1184,6 +1322,98 @@ fn a_weld_clipped_by_its_face_is_refused_by_name_not_built_unclean() {
                         "o {o} e {e} order {order}: {:?}",
                         other.map(|u| solids(&u))
                     )),
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// PF3997 review 2: the circle cut beside the first ball's pole with its point nearest the
+/// pole 4.8e-6 to 4.95e-6 off the ball's axis (R 0.5, overlap 5e-6, azimuth 0.7, the second
+/// ball's axis along the first's), in frames moved 900 and 15000 out. Within the fit's
+/// tolerance (5e-6) of the axis, the use's end is taken to the pole by the fit (the pole
+/// stretch's fade) and the weld builds one clean solid of exact volume in both orders; the
+/// end kept off the axis and moved onto the pole's vertex by the writer widened the use past
+/// the stretch the check holds, a dog-leg (a defect of the build where main held the touch).
+#[test]
+fn a_weld_cut_within_the_tolerance_of_a_poles_axis_far_out_is_welded() {
+    let doc = doc(1e-5);
+    let (rr, o, gap) = (0.5, 5e-6, 5e-6);
+    let unit = |v: Vec3| v * (1.0 / v.length());
+    let mut wrong = Vec::new();
+    for (base, z) in [
+        (
+            Point3::new(731.3, -412.7, 255.9),
+            Vec3::new(0.3, -0.5, 0.81),
+        ),
+        (
+            Point3::new(12034.5, -7712.25, 3301.0),
+            Vec3::new(0.05, 0.03, 1.0),
+        ),
+    ] {
+        let za = unit(z);
+        let xa = unit(Vec3::new(0.0, 0.0, 1.0).cross(za));
+        let ya = za.cross(xa);
+        let d = 2.0 * rr - o;
+        let want = 2.0 * 4.0 / 3.0 * PI * rr * rr * rr - common(d, rr, rr);
+        let rw = ((rr + gap) * (rr + gap) - 0.25 * d * d).sqrt();
+        for s in [4.8e-6, 4.9e-6, 4.95e-6] {
+            let th = ((rw + s) / rr).asin();
+            let psi: f64 = 0.7;
+            let dir = xa * (th.sin() * psi.cos()) + ya * (th.sin() * psi.sin()) + za * th.cos();
+            let a = framed_ball(base, rr, za, xa, doc);
+            let b = framed_ball(base + dir * d, rr, za, xa, doc);
+            for (order, (u, v)) in [(&a, &b), (&b, &a)].into_iter().enumerate() {
+                let at = format!("base {base:?} s {s} order {order}");
+                let got = weld_or_held(u, v, want, doc, &mut wrong, &at);
+                if got != (Union::Welded { collapsed: false }) {
+                    wrong.push(format!("{at}: {got:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// PF3997 review 2: the circle through the first ball's pole (`p` 1) a quarter turn from its
+/// seam and nearly so (azimuth `pi/2` and `3pi/2`, give or take up to 1e-3), so it runs along
+/// the seam's meridian within the reach of its plane. Which side of the seam it lies on is
+/// rounding's: the band was refused in one operand order and built in the other (and a
+/// retry hid it). Held from the geometry (`weld`'s `passes_pole`, its seam touch), the same in both
+/// orders. Radii 0.5, 5 and 20, overlaps 1e-7 and 5e-6.
+#[test]
+fn a_weld_along_a_seams_meridian_through_a_pole_is_held_in_both_orders() {
+    let doc = doc(1e-5);
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let mut wrong = Vec::new();
+    for rr in [0.5, R, 20.0] {
+        for o in [1e-7, 5e-6] {
+            let r = (rr * (1e-5 + o)).sqrt();
+            let d = 2.0 * rr - o;
+            let want = 2.0 * 4.0 / 3.0 * PI * rr * rr * rr - common(d, rr, rr);
+            for psi in [
+                0.5 * PI,
+                0.5 * PI - 1e-4,
+                0.5 * PI - 1e-3,
+                1.5 * PI,
+                1.5 * PI + 1e-4,
+            ] {
+                let th = r / rr;
+                let dir = Vec3::new(th.sin() * psi.cos(), th.sin() * psi.sin(), th.cos());
+                let a = framed_ball(Point3::new(0.0, 0.0, 0.0), rr, z, x, doc);
+                let b = framed_ball(Point3::new(0.0, 0.0, 0.0) + dir * d, rr, x, z, doc);
+                let got: Vec<Union> = [(&a, &b), (&b, &a)]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(order, (u, v))| {
+                        let at = format!("R {rr} o {o} psi {psi:.5} order {order}");
+                        weld_or_held(u, v, want, doc, &mut wrong, &at)
+                    })
+                    .collect();
+                if got != [Union::Held, Union::Held] {
+                    wrong.push(format!("R {rr} o {o} psi {psi:.5}: {got:?}"));
                 }
             }
         }

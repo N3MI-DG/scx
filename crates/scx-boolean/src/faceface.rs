@@ -5771,15 +5771,22 @@ fn pairs(
             budget,
             stop,
         )?;
-        pole_points(
-            &of,
-            &found_here.curves,
-            res.zone().mm() + reach,
-            (&found.points, added),
-            &mut near,
-            budget,
-            stop,
-        )?;
+        // A weld's circle is cut at a pole of its faces only within the resolution's zone over
+        // `sqrt 2` ([`weld_seams`], as `weld`'s `passes_pole` builds it); a circle passing
+        // farther off has its pole points read as before PF3997.
+        let mark_within = core::f64::consts::FRAC_1_SQRT_2 * res.zone().mm();
+        let marks_pole = welded && weld_passes_pole(ops, &of, &found_here.curves, mark_within);
+        if !marks_pole {
+            pole_points(
+                &of,
+                &found_here.curves,
+                res.zone().mm() + reach,
+                (&found.points, added),
+                &mut near,
+                budget,
+                stop,
+            )?;
+        }
         // An opened mouth's edge from the pole runs inside the mouth to the mouth's edge
         // (PF2787, [`mouth_ends`]): opened with the plane's piece there, no contact.
         if !out.opened.contains(&[fa, fb]) {
@@ -5794,7 +5801,14 @@ fn pairs(
             )?;
         }
         if welded {
-            for (p, short) in weld_seams(ops, &of, &found_here.curves, reach, budget, stop)? {
+            for (p, short) in weld_seams(
+                ops,
+                &of,
+                &found_here.curves,
+                (reach, res.zone().mm() + reach, mark_within),
+                budget,
+                stop,
+            )? {
                 let i = found.points.len() + added.len();
                 // PF3421: the circle's piece between two seams' crossings, shorter than the
                 // reach, is gone into the one point: named and recorded as a dip's lens.
@@ -6084,6 +6098,42 @@ fn pole_points(
     Ok(())
 }
 
+/// What a weld's circle is cut at on one face ([`weld_seams`]).
+#[derive(Clone, Copy)]
+enum Mark<'a> {
+    /// Where it crosses this seam.
+    Seam(Edge<'a>),
+    /// Beside this pole: its vertex and the pole.
+    Pole(VertexId, Point3),
+}
+
+/// Whether a weld's circle among `curves` passes a pole of one of the faces (the vertex of a
+/// collapsed edge a ball's face uses) within `within`: [`weld_seams`] cuts it there.
+fn weld_passes_pole(
+    ops: Operands<'_>,
+    of: &[Of<'_>; 2],
+    curves: &[(IntersectionCurve, bool)],
+    within: f64,
+) -> bool {
+    curves.iter().any(|(c, _)| {
+        let Curve::Circle(_) = &c.curve else {
+            return false;
+        };
+        let cuts = Cuts::new(&c.curve, &c.span);
+        of.iter().any(|o| {
+            let body = ops.of(o.side);
+            matches!(o.face.surface(), Surface::Sphere(_))
+                && o.face
+                    .loops()
+                    .flat_map(|l| l.uses().map(|u| u.record().edge))
+                    .filter_map(|e| body.edge(e))
+                    .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
+                    .filter_map(|e| body.vertex(e.ends()[0]))
+                    .any(|v| cuts.at(v.point(), within).is_some())
+        })
+    })
+}
+
 /// The points where a weld's curve ([`crate::weld`]) passes a seam of either face, each a new
 /// merged point on the seam's edge and inside the other face. The curve stands off both
 /// surfaces by half the reach, so no stage-3 point marks where it crosses a seam, as one
@@ -6109,6 +6159,11 @@ fn pole_points(
 ///   seam for less than the resolution, an edge as short. [`crate::weld::weld`] holds the
 ///   touch for such a circle before it is made (its `grazes_seam`), so none reaches here.
 ///
+/// A pole of a face the circle passes within `mark_within` (the resolution's zone over
+/// `sqrt 2`, the most `weld`'s `passes_pole` builds a cut at) is a mark too: the circle is
+/// cut at its point nearest the pole, on the pole's vertex (PF3997); a seam crossing within
+/// `pole_zone` of it is that pole's.
+///
 /// Each point is returned with that distance where its crossings were two places, else
 /// `None`.
 ///
@@ -6122,7 +6177,7 @@ fn weld_seams(
     ops: Operands<'_>,
     of: &[Of<'_>; 2],
     curves: &[(IntersectionCurve, bool)],
-    reach: f64,
+    (reach, pole_zone, mark_within): (f64, f64, f64),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(Point, Option<f64>)>, BooleanError> {
@@ -6138,12 +6193,15 @@ fn weld_seams(
         let Curve::Circle(circle) = &c.curve else {
             continue;
         };
-        // Every crossing: the face's index, its seam, the circle's parameter and the point.
-        let mut crossings: Vec<(usize, Edge<'_>, f64, Point3)> = Vec::new();
+        // Every mark: the face's index, what it marks (a seam's crossing, or a pole of the
+        // face's ball the circle passes within `mark_within` of), the circle's parameter and
+        // the circle's point there.
+        let mut marks: Vec<(usize, Mark<'_>, f64, Point3)> = Vec::new();
         for (k, o) in of.iter().enumerate() {
             let Surface::Sphere(sphere) = o.face.surface() else {
                 continue;
             };
+            let body = ops.of(o.side);
             let mut uses: Vec<EdgeId> = o
                 .face
                 .loops()
@@ -6155,8 +6213,30 @@ fn weld_seams(
                 .filter(|[a, b]| a == b)
                 .map(|[a, _]| *a)
                 .collect();
+            // The face's poles: the vertex of each collapsed edge it uses, at the pole (the
+            // body's check holds a pole's pcurves to it, `PoleNotVertex`). The circle's point
+            // nearest one is closed form ([`Cuts::at`], as [`pole_points`] reads it).
+            let cuts = Cuts::new(&c.curve, &c.span);
+            for e in uses.iter().filter_map(|&e| body.edge(e)) {
+                if !matches!(e.shape(), EdgeShape::Collapsed) {
+                    continue;
+                }
+                let [v, _] = e.ends();
+                let Some(pole) = body.vertex(v).map(scx_brep::Vertex::point) else {
+                    continue;
+                };
+                if marks
+                    .iter()
+                    .any(|m| m.0 == k && matches!(m.1, Mark::Pole(w, _) if w == v))
+                {
+                    continue;
+                }
+                if let Some(t) = cuts.at(pole, mark_within) {
+                    marks.push((k, Mark::Pole(v, pole), t, c.curve.point(t)));
+                }
+            }
             for &e in &seams {
-                let Some(edge) = ops.of(o.side).edge(e) else {
+                let Some(edge) = body.edge(e) else {
                     continue;
                 };
                 let EdgeShape::Curve { curve, interval } = edge.shape() else {
@@ -6168,12 +6248,23 @@ fn weld_seams(
                 };
                 for t in ts {
                     let p = c.curve.point(t);
+                    // A crossing beside a pole the seam ends at is that pole's: the seam's
+                    // stretch between them is shorter than the pole zone, and the circle is
+                    // cut at the pole's vertex instead (PF3970).
+                    let at_pole = marks.iter().any(|m| {
+                        m.0 == k
+                            && matches!(m.1, Mark::Pole(v, _) if edge.ends().contains(&v))
+                            && m.3.distance(p) <= pole_zone
+                    });
+                    if at_pole {
+                        continue;
+                    }
                     let Some(foot) = edge_foot(edge, o.side, p, reach, budget, stop)? else {
                         continue;
                     };
                     if foot.distance <= reach {
                         foot.certified(e, o.side)?;
-                        crossings.push((k, edge, t, p));
+                        marks.push((k, Mark::Seam(edge), t, p));
                     }
                 }
             }
@@ -6183,18 +6274,19 @@ fn weld_seams(
             let d = (t - s).rem_euclid(TAU);
             d.min(TAU - d)
         };
-        let mut done = vec![false; crossings.len()];
-        for (i, &(k, edge, t, p)) in crossings.iter().enumerate() {
+        let mut done = vec![false; marks.len()];
+        for (i, &(k, mark, t, p)) in marks.iter().enumerate() {
             if done.get(i).copied().unwrap_or(true) {
                 continue;
             }
             let with =
-                crossings.iter().enumerate().skip(i + 1).find(|(j, q)| {
+                marks.iter().enumerate().skip(i + 1).find(|(j, q)| {
                     !done.get(*j).copied().unwrap_or(true) && q.3.distance(p) <= reach
                 });
             let mut on: [Vec<On>; 2] = Default::default();
             let mut short_by = None;
-            let (at, gap) = if let Some((j, &(l, other_edge, s, q))) = with {
+            let mut anchor = None;
+            let (at, gap) = if let Some((j, &(l, other_mark, s, q))) = with {
                 if l == k {
                     return Err(short());
                 }
@@ -6204,50 +6296,90 @@ fn weld_seams(
                 if let Some(slot) = done.get_mut(j) {
                     *slot = true;
                 }
-                // One point for both seams, at the circle's middle between the crossings,
-                // each seam's foot taken there (not the crossing's own) and proved within
-                // reach.
-                let half = 0.5 * apart(t, s);
-                let m = if (s - t).rem_euclid(TAU) <= PI {
-                    t + half
+                // One point for both marks: at a pole's vertex where one is a pole (the
+                // vertex stays at its pole), else at the circle's middle between the
+                // crossings; each seam's foot taken there (not the crossing's own) and
+                // proved within reach, or within the pole zone at a pole.
+                let pole =
+                    [(k, mark), (l, other_mark)]
+                        .into_iter()
+                        .find_map(|(side_k, m)| match m {
+                            Mark::Pole(v, x) => Some((side_k, v, x)),
+                            Mark::Seam(_) => None,
+                        });
+                let (at, within) = if let Some((_, _, x)) = pole {
+                    (x, pole_zone)
                 } else {
-                    t - half
+                    let half = 0.5 * apart(t, s);
+                    let m = if (s - t).rem_euclid(TAU) <= PI {
+                        t + half
+                    } else {
+                        t - half
+                    };
+                    (c.curve.point(m), reach)
                 };
-                let at = c.curve.point(m);
-                let mut gap = 0.0_f64;
-                for (side_k, e) in [(k, edge), (l, other_edge)] {
-                    let Some(o) = of.get(side_k) else {
+                let mut gap = [p, q]
+                    .into_iter()
+                    .filter(|_| pole.is_some())
+                    .map(|x| x.distance(at))
+                    .fold(0.0_f64, f64::max);
+                for (side_k, m) in [(k, mark), (l, other_mark)] {
+                    let (Some(o), Some(slot)) = (of.get(side_k), on.get_mut(side_k)) else {
                         continue;
                     };
-                    let foot = edge_foot(e, o.side, at, reach, budget, stop)?
-                        .filter(|f| f.distance <= reach)
-                        .ok_or_else(thin)?
-                        .certified(e.id(), o.side)?;
-                    if let Some(slot) = on.get_mut(side_k) {
-                        slot.push(On::Edge {
-                            edge: e.id(),
-                            t: foot.t,
-                        });
+                    match m {
+                        Mark::Seam(e) => {
+                            let foot = edge_foot(e, o.side, at, within, budget, stop)?
+                                .filter(|f| f.distance <= within)
+                                .ok_or_else(thin)?
+                                .certified(e.id(), o.side)?;
+                            slot.push(On::Edge {
+                                edge: e.id(),
+                                t: foot.t,
+                            });
+                            gap = gap.max(foot.distance);
+                        }
+                        Mark::Pole(v, _) => {
+                            slot.push(On::Vertex(v));
+                            if anchor.is_none() {
+                                anchor = Some((o.side, v));
+                            }
+                        }
                     }
-                    gap = gap.max(foot.distance);
                 }
                 (at, gap)
             } else {
                 let (Some(o), Some(other)) = (of.get(k), of.get(1 - k)) else {
                     continue;
                 };
-                let foot = edge_foot(edge, o.side, p, reach, budget, stop)?
-                    .ok_or_else(thin)?
-                    .certified(edge.id(), o.side)?;
-                let theirs = face_foot(other.face, other.side, p, budget, stop)?;
-                if theirs.side != Some(UvSide::Inside) || theirs.distance > reach {
+                let (at, member, within) = match mark {
+                    Mark::Seam(edge) => {
+                        let foot = edge_foot(edge, o.side, p, reach, budget, stop)?
+                            .ok_or_else(thin)?
+                            .certified(edge.id(), o.side)?;
+                        (
+                            p,
+                            (
+                                On::Edge {
+                                    edge: edge.id(),
+                                    t: foot.t,
+                                },
+                                foot.distance,
+                            ),
+                            reach,
+                        )
+                    }
+                    Mark::Pole(v, x) => {
+                        anchor = Some((o.side, v));
+                        (x, (On::Vertex(v), x.distance(p)), pole_zone)
+                    }
+                };
+                let theirs = face_foot(other.face, other.side, at, budget, stop)?;
+                if theirs.side != Some(UvSide::Inside) || theirs.distance > within {
                     return Err(thin());
                 }
                 if let Some(slot) = on.get_mut(k) {
-                    slot.push(On::Edge {
-                        edge: edge.id(),
-                        t: foot.t,
-                    });
+                    slot.push(member.0);
                 }
                 if let Some(slot) = on.get_mut(1 - k) {
                     slot.push(On::Face {
@@ -6255,16 +6387,18 @@ fn weld_seams(
                         uv: theirs.uv,
                     });
                 }
-                (p, foot.distance.max(theirs.distance))
+                (at, member.1.max(theirs.distance))
             };
             out.push((
                 Point {
                     at,
-                    anchor: None,
+                    anchor,
                     gap,
                     on,
                     tangent: false,
-                    banded: false,
+                    // A pole's vertex held on the other face and the circle past its own
+                    // coincidence records how far, as a band's corner does.
+                    banded: anchor.is_some(),
                 },
                 short_by,
             ));

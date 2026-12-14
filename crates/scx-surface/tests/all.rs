@@ -48,6 +48,7 @@ mod pcurve_tp;
 mod phased_row;
 mod pin_move_2b;
 mod plane_patch_tp;
+mod pole_stretch;
 mod project;
 mod recognize;
 mod ruled_strip;
