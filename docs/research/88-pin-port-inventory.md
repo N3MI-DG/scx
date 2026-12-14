@@ -117801,6 +117801,144 @@ The load-only run also fell 0.3% (175.99G to 175.46G), from the surface memo's h
 
 - sampled: none (no new site). solidcore bugs: none. pin-shape: none. retries: none (a memo hit is the value already asked; a held lock asks afresh, the same value). slow-downs: none measured; each miss adds a hash and an insert (on the union 0.46M misses against 1.68M hits).
 
+## PF3558 as built (12-06, crevice-far-1): a curve the tolerance off its face takes the projection
+
+Carries PF3530. Cause. In the B1 scene (cylinders `p1` r 1.5 and `p2` r 1 touching along a
+line, block `B` whose bottom face stands `g` = +-5e-6 off `p2`'s side and cuts into `p1`),
+eight far-frame unions (turned by 0.7 about (1, 2, 3), 1e5 off the origin) refused
+`Unsupported(Pcurve)`: `(p1 u p2) u B`, `B u (p1 u p2)`, `(p1 u B) u p2`, `(p2 u B) u p1`,
+`boolean_all(B; p1, p2)` at g 5e-6, and `B u (p1 u p2)`, `(p2 u B) u p1`, `boolean_all` at -5e-6.
+`p2`'s line on `B`'s bottom face stands exactly half the zone (the approximation
+tolerance) off the plane. The exact writer reads it in one of two ways by rounding alone: in
+the axis, z30 and near frames a sample reads 5.0000000014e-6 off (`NotOnSurface`), and the
+fitting writer takes PF46's route, the projection's exact form certified within D10's sum
+(gap 5.0000000007e-6); in the far frame every sample reads within 5e-6 but the lifted
+projection misses by 5.00000045e-6 (`Inexact`), and the writer sent that cause straight to the
+spline fit, aimed at 5e-6, which cannot come within a curve 5e-6 off: every span's bound
+infinite, `Missed { NoRoom }`. Not a fit tolerance or scale problem: a route chosen from a
+cause that rounding picked.
+
+Fix (scx-brep pcurve.rs, the fitting writer's route): `Inexact` takes the projection route as
+`NotOnSurface` does. The projection's exact form is accepted only on its certified gap within
+D10's sum, else the fit runs as before. Every far-frame row now builds what F0 builds: two
+solids, the two lines' four-fin edges, nothing removed, Contacts::Radial clean, Full fails only
+NonManifoldEdge (the D5 sole-link form, PF3404), volume the exact union's to 5e-12 relative
+(42.871633569136 for 42.871633568913 at g 5e-6).
+
+Census (crevice probes c2, c3, c4, cj4 seam, p6, r4 stand-off and splits, rv: 1028 rows, four
+frames, test profile, server lane), main 4a813e5b vs tip: refused -> built 8 (the rows above),
+every other row and its warning and record lines identical; 0 worse.
+
+Pin (22ba5d37ce, same scene, release): builds every order in F0 and the far frame as one shell
+(counts [15, 31, 18] F0; 12-15 faces far off, varying by order), its check clean, volume the
+exact union's. The pin closes `p2`'s crevice where scx keeps the sole-link lines (scx's
+accepted D5 rule, crevice-review-3); volumes agree.
+
+Cost (op only, instructions:u, server lane, core 7, best of 3, one union minus the operands'
+build; scx test profile with debug assertions off, pin release), far frame:
+
+| row | pin | main (refused) | tip (built) |
+| --- | --- | --- | --- |
+| g 5e-6 (p1 u p2) u B | 170.1M | 1742.3M | 31.4M |
+| g 5e-6 B u (p1 u p2) | 227.2M | 1740.4M | 30.8M |
+| g 5e-6 (p1 u B) u p2 | 496.5M | 1728.9M | 18.5M |
+| g 5e-6 (p2 u B) u p1 | 224.8M | (refused in p2 u B) | 37.1M |
+| g 5e-6 B, p1, p2 / boolean_all | 499.1M | 1727.3M | 18.4M |
+| g -5e-6 B u (p1 u p2) | 427.9M | 418.4M | 31.2M |
+| g -5e-6 (p2 u B) u p1 | 354.8M | (refused in p2 u B) | 39.1M |
+| g -5e-6 B, p1, p2 / boolean_all | 264.3M | 402.2M | 18.7M |
+
+Every built row is 0.04-0.18x the pin. Main's refusals spent 0.4-1.7G in the spline fit that
+could not come within the aim; the projection is one certified gap search.
+
+Tests: new `crevice_frames::two_touching_cylinders_under_a_block_keep_their_lines_far_off`
+(axis and both turned frames, g +-5e-6, the five orders: two solids, two four-fin edges, nothing
+removed, Radial clean, NonManifoldEdge only, exact volume); fails on main far off. No pin test to
+port (scx's own writer route). None removed.
+
+Check lines: retries: none (the route is picked from the exact writer's cause up front, as
+PF46's; `projected` then the fit is the existing order for `NotOnSurface`, now also for
+`Inexact`). slow-downs: a curve the exact writer reads `Inexact` now first builds its
+projection and searches its gap (one certified gap search) before any fit; measured only on the
+rows above (each cheaper); corpus not measured here (case-cost by the coordinator per gate).
+sampled: none. pin-shape: none. solidcore bugs: none.
+
+## PF3558 fix round (12-06, crevice-far-fix-1): the chart's form only through a flat chart
+
+Review crevice-far-review-2 kept the route's correctness (313 `Inexact` sites, records never
+looser, the eight B1 far-frame builds) and asked for one cost fix. F1: a ball R 20 (axis z,
+res 1e-5) and a block 80^3 with its corner at (e, 0, -40), e 1.3e-5 and 1.6e-5, subtract,
+intersect and union both orders (`thin_lens::a_block_edge_beside_a_balls_pole_builds_clean`).
+The block's face `x = e` cuts the ball in a circle the meridian misses by `e`; the exact
+writer reads it `Inexact`, and the first tip took `pcurve_of_projection`, whose form there is
+the sphere chart's `OnChart`. Profile (perf, F1 union order 0 with the Full check): the tip's
+top frames are `scx_mass::tseries::Ser<55>::product` (16%), interval products,
+`Arcs::direction_series` and `OnChart::chart_jet`, the volume's series through the sphere's
+chart; with the fix they are the fit's NURBS evaluation, as on main. A line beside a cone's
+ruling (`tests::tangent`) took the cone chart's form too: its certified gap search alone was
+about 7x the fit there.
+
+Fix (scx-surface `flat_projection`, scx-brep `Fitter::projected` takes the projection asked):
+an `Inexact` curve takes the projection's closed forms, and the chart's form only where the
+chart is an isometry, a plane's (affine uv) or a cylinder's (unrolled at its radius). On a
+sphere, cone or torus it fits, as main does. `NotOnSurface` (PF46) keeps
+`pcurve_of_projection` unchanged. The cases that gained on the first tip are all through plane
+or cylinder forms (a rod's circle under a block's top, a tilted bore's line, two cylinders'
+shared line), so the gains stay; the losses were all through a sphere's or cone's chart.
+
+Census (crevice-far-1's 1028-row crevice probes, test profile): fix identical to the first tip
+on every row, record and warning; against main (49f4278c) refused -> built 8 (the B1 far-frame
+rows), nothing else differs.
+
+Cost (instructions:u, one core, scx with debug assertions off, pin 22ba5d37ce release probe one
+call per process). F1 op = union run minus operands only, scx best of 9 (counts are bimodal run
+to run by about 3%), pin best of 3:
+
+| F1 row | pin | main | first tip | fix |
+| --- | --- | --- | --- | --- |
+| e 1.3e-5 subtract ball-block | 2611.4M | 1235.1M | 3293.4M | 1228.3M |
+| e 1.3e-5 subtract block-ball | 970.0M | 1172.0M | 2157.2M | 1172.1M |
+| e 1.3e-5 intersect ball-block | 2072.1M | 1329.9M | 5750.0M | 1329.9M |
+| e 1.3e-5 intersect block-ball | 1015.8M | 1417.1M | 3600.6M | 1417.2M |
+| e 1.3e-5 union ball-block | 2499.6M | 1162.3M | 2786.8M | 1162.3M |
+| e 1.3e-5 union block-ball | 1646.0M | 1178.0M | 2166.0M | 1178.0M |
+| e 1.6e-5 subtract ball-block | 2556.7M | 1201.1M | 3307.8M | 1201.1M |
+| e 1.6e-5 subtract block-ball | 969.9M | 1151.2M | 2150.2M | 1151.2M |
+| e 1.6e-5 intersect ball-block | 2082.3M | 1327.6M | 6082.0M | 1327.6M |
+| e 1.6e-5 intersect block-ball | 1025.6M | 1397.9M | 3574.5M | 1397.9M |
+| e 1.6e-5 union ball-block | 2499.8M | 1131.7M | 2785.5M | 1131.7M |
+| e 1.6e-5 union block-ball | 1645.8M | 1157.2M | 2165.9M | 1157.2M |
+
+Fix minus main on each row: +13k to +15k (the closed form's sample checks), one row lower by
+the bimodal noise. Fix over the pin: 0.45-1.39x (worst intersect block-ball, 1.39x at 1.3e-5).
+The Full check after each op is main's to within +2.3k on eleven rows; on the first the two
+differ by the bimodal noise (main's op read 6.8M high there, its check 5.8M low).
+
+Whole tests (best of 3, same build), main / first tip / fix:
+`thin_lens::a_block_edge_beside_a_balls_pole_builds_clean` 25004.4M / 47151.2M / 25004.6M;
+`line_join::two_free_cylinders_side_by_side_within_the_resolution_share_their_line` 10127.1M /
+5836.0M / 5836.0M; `rod_under_top` rising 655.6M / 620.5M / 620.5M and bump 374.8M / 325.5M /
+325.5M; `tilted_bore` stepped 2148.2M / 1956.5M / 1956.5M, past 255.2M / 231.4M / 231.4M,
+thinner 376.7M / 305.7M / 305.7M; `crevice_frames::two_touching_cylinders_under_a_block_keep_their_lines_far_off`
+5023.7M / 4975.8M / 4975.8M; `interference` tilted screw 1350.3M / 1271.8M / 1271.8M;
+`zone_apart` two pins 53355.3M / 53249.5M / 53249.7M; `point_dip` pin beside the lens
+23525.1M / 23504.2M / 23504.3M; `sliver` pie slices 380.8M / 380.2M / 380.2M;
+`tests::tangent` cone fold 7210.3M / 7419.8M / 7210.8M (+0.008% on main), turned rod's union
+36492.7M / 37029.4M / 36494.2M (+0.004%), sampled fold 846.6M / 855.3M / 846.6M.
+
+B1 far-frame rows (op only, best of 3; pin and main as in the section above), fix: 31.5M,
+30.9M, 18.5M, 37.1M, 18.4M at g 5e-6 and 31.3M, 39.1M, 18.7M at -5e-6, as the first tip's.
+
+Tests: scx-surface `pcurve::tests::a_flat_projection_takes_the_chart_form_only_on_a_flat_chart`
+(a cylinder's chart form kept as `pcurve_of_projection` gives it; the F1 circle on a sphere
+refused `Inexact` where `pcurve_of_projection` gives `OnChart`). No pin test (scx's own writer
+route). None removed.
+
+Check lines: retries: none (the forms are picked from the surface kind up front; `projected`
+then the fit is the existing order). slow-downs: an `Inexact` curve on a sphere, cone or torus
+now first asks the projection's closed form (sample checks, +13-15k on each F1 op, +0.004% and
++0.008% on two cone tests) before the fit; corpus not measured here (case-cost by the
+coordinator per gate). sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF4203 as built (12-06, area-crit-hang-2): the valley search reaches a contact on the pieces' sides
 
 A swept rectangle's corner join (fuzz family 1, seed 5, case 79: `L8.783 A7.560/0.379/0.116 L0.441 A4.603/0.498/2.114

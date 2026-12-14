@@ -72,7 +72,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
     Aim, Bracket, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
     PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
-    pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under,
+    flat_projection, pcurve_edge_gap, pcurve_edge_gap_then, pcurve_gap_route, pcurve_gap_under,
     pcurve_of_projection, pcurve_seen_gap, pcurve_standing, ruling_past_apex, spline_off_plane,
     spline_pcurve, standing_of,
 };
@@ -1048,16 +1048,38 @@ impl Draft {
                                 let target = Target { zone, re, rec };
                                 // The exact form to certify, picked from the cause up
                                 // front. A curve off the surface: its projection's exact
-                                // form (PF46). A circle within the tolerance at every
-                                // sample with no form on the surface: the surface's near
-                                // circle (a sphere's meridian off it by more than `NEAR`
-                                // and less than the tolerance; PF2899: a ball's seam on a
-                                // ball 5.6e-6 beside it, whose fit runs into the pole).
+                                // form (PF46). So too a curve the exact writer read on the
+                                // surface at every sample but whose closed form then
+                                // missed it by more than the tolerance (`Inexact`): a
+                                // curve standing the tolerance itself off, where rounding
+                                // decides which of the two it reads (PF3558: a cylinder's
+                                // line 5e-6 under a block's face, half the zone, in a frame
+                                // 1e5 off the origin: within 5e-6 at every sample, its
+                                // lifted projection 5.00000045e-6 off). There the chart's
+                                // form is taken only through a chart that is an isometry (a
+                                // plane's, a cylinder's: `flat_projection`): the fit comes
+                                // within such a curve everywhere else, and through a
+                                // sphere's or cone's chart the form costs more than the fit
+                                // (a ball's circle cut beside its pole: the op 1.9-4.6x). A
+                                // circle within the
+                                // tolerance at every sample with no form on the surface: the
+                                // surface's near circle (a sphere's meridian off it by more
+                                // than `NEAR` and less than the tolerance; PF2899: a ball's
+                                // seam on a ball 5.6e-6 beside it, whose fit runs into the
+                                // pole).
                                 // Any other curve has no form the exact writer did not
                                 // try. Either form is taken only on its certified gap.
                                 let exact = match cause {
-                                    PcurveError::NotOnSurface { .. } => fitter
-                                        .projected(edge, curve, surface, interval, res, target),
+                                    PcurveError::NotOnSurface { .. } => fitter.projected(
+                                        (edge, curve, surface, interval, res),
+                                        target,
+                                        pcurve_of_projection,
+                                    ),
+                                    PcurveError::Inexact { .. } => fitter.projected(
+                                        (edge, curve, surface, interval, res),
+                                        target,
+                                        flat_projection,
+                                    ),
                                     PcurveError::NoClosedForm { .. }
                                         if matches!(curve, Curve::Circle(_)) =>
                                     {
@@ -3592,6 +3614,9 @@ struct Fit {
     proof: Option<Length>,
 }
 
+/// A projection's pcurve writer ([`pcurve_of_projection`], [`flat_projection`]).
+type Project = fn(&Curve, &Surface, Extent1d, Resolution, Length) -> Result<Curve2, PcurveError>;
+
 /// D10's parts for one edge (mm): the zone, the edge's reach (its recorded accuracy or
 /// the zone) and its recorded accuracy if it has one.
 #[derive(Clone, Copy)]
@@ -3608,15 +3633,14 @@ impl Fitter<'_> {
     /// accuracy is raised: for a curve off the surface by up to the tolerance, where a
     /// spline aimed at half the zone cannot come within it (PF46, the pin's #23685). `None`
     /// where there is no such form or its gap is not certified within the sum; the caller
-    /// fits.
+    /// fits. `project` is the projection asked: [`pcurve_of_projection`], or
+    /// [`flat_projection`] where a chart's form off a flat chart would cost more than the fit
+    /// (PF3558).
     fn projected(
         &mut self,
-        edge: EdgeId,
-        curve: &Curve,
-        surface: &Surface,
-        interval: Extent1d,
-        res: Resolution,
+        (edge, curve, surface, interval, res): (EdgeId, &Curve, &Surface, Extent1d, Resolution),
         t: Target,
+        project: Project,
     ) -> Option<Fit> {
         if let Some((_, done)) = self.done.iter().find(|d| d.0 == edge) {
             return Some(done.clone());
@@ -3636,9 +3660,7 @@ impl Fitter<'_> {
         // projection stands still past the apex, row PF2928). Chosen from the geometry; its gap is certified below as any other's.
         let pc = match ruling_past_apex(curve, surface, interval) {
             Some(pc) => pc,
-            None => {
-                pcurve_of_projection(curve, surface, interval, res, Length::from_mm(sum)).ok()?
-            }
+            None => project(curve, surface, interval, res, Length::from_mm(sum)).ok()?,
         };
         self.certified(edge, curve, surface, interval, pc, t)
     }
