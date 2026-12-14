@@ -4294,15 +4294,17 @@ fn stage(
         budget,
         stop,
     )?;
-    out.edge_touches = edge_touches(ops, &found.points, &out.touches);
+    out.edge_touches = edge_touches(ops, &found.points, &out);
     // One record per point: a lens held at a point a spread already removed is that lens.
-    for dip in lone_lens(ops, &mut found.points, &out) {
+    for dip in lone_lens(ops, &mut found.points, &mut out) {
         match out.dips.iter_mut().find(|d| d.point == dip.point) {
             Some(d) => d.gap = d.gap.max(dip.gap),
             None => out.dips.push(dip),
         }
     }
     let more = edge_dips(ops, &found.points, &out, budget, stop)?;
+    out.dips.extend(more);
+    let more = vertex_dips(ops, &found.points, &out);
     out.dips.extend(more);
     out.feet.extend(found.feet.iter().copied());
     out.ranged.extend(found.ranged.iter().copied());
@@ -4325,9 +4327,10 @@ fn stage(
 /// PF3435: a lens so held whose dip passes what the operands cannot tell apart
 /// ([`crate::points::own_accuracies`]) is under the resolution and gone, so it is returned, for
 /// the build to name and record ([`FaceFace::dips`]); within that it is an exact touch.
-fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) -> Vec<DipLens> {
+fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &mut FaceFace) -> Vec<DipLens> {
     let mut dips = Vec::new();
-    for t in &out.edge_touches {
+    let touches = out.edge_touches.clone();
+    for t in &touches {
         let Some(i) = t.point else {
             continue;
         };
@@ -4336,6 +4339,7 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) -> Vec<Dip
         };
         let mut lens: Option<f64> = None;
         let mut gone: Option<[FaceId; 2]> = None;
+        let mut plane: Option<(Side, FaceId)> = None;
         for side in Side::BOTH {
             let (mine, theirs) = match side {
                 Side::A => (&q.on[0], &q.on[1]),
@@ -4350,11 +4354,26 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) -> Vec<Dip
             let Surface::Plane(p) = fc.surface() else {
                 continue;
             };
-            for o in theirs {
-                let On::Edge { edge, .. } = *o else {
-                    continue;
-                };
-                let Some(ed) = ops.of(side.other()).edge(edge) else {
+            // PF3383: a circle whose seam vertex is the touch is held there as the vertex,
+            // not the edge; the circles through the vertex are read the same way.
+            let body = ops.of(side.other());
+            let mut edges: Vec<EdgeId> = theirs
+                .iter()
+                .flat_map(|o| match *o {
+                    On::Edge { edge, .. } => vec![edge],
+                    On::Vertex(v) => body
+                        .vertex(v)
+                        .into_iter()
+                        .flat_map(scx_brep::Vertex::edges)
+                        .map(Edge::id)
+                        .collect(),
+                    On::Face { .. } => Vec::new(),
+                })
+                .collect();
+            edges.sort_unstable();
+            edges.dedup();
+            for edge in edges {
+                let Some(ed) = body.edge(edge) else {
                     continue;
                 };
                 let EdgeShape::Curve {
@@ -4367,6 +4386,7 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) -> Vec<Dip
                 let reach = ops.coincidence(recorded(ed.accuracy()), fc.accuracy());
                 if let Some((by, d)) = touch_lens(ops, side.other(), ed, c, p, reach) {
                     lens = Some(lens.map_or(by, |l| l.max(by)));
+                    plane = Some((side, *face));
                     let own =
                         crate::points::own_accuracies(ops, side.other(), ed, None, fc, q.at, by);
                     let wall = ed.fins().next().map(|f| f.face);
@@ -4386,12 +4406,54 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) -> Vec<Dip
         let Some(by) = lens.filter(|&by| by > q.gap && by <= ops.capture()) else {
             continue;
         };
+        let Some((side, face)) = plane else {
+            continue;
+        };
         let at = q.at;
+        // The pieces of this stage on the plane inside the lens: a section or lying piece
+        // whose ends and middle lie within it. PF3383: the rim's seam vertex at the touch,
+        // the seam line dipping with the wall, crosses the plane inside the lens (`T` along
+        // the wall) and the rim crosses it at the chord's ends; the wall's sections between
+        // those crossings, and the seam's and the rim's stretches lying on the plane, are
+        // all the lens the point stands for, as the lens off the seam is (no piece there).
+        let within = |x: Point3| x.distance(at) <= by;
+        let ends_within = |e: [usize; 2]| {
+            e.iter()
+                .all(|&j| points.get(j).is_some_and(|x| within(x.at)))
+        };
+        let section_in = |x: &Section| {
+            x.faces.get(usize::from(side == Side::B)) == Some(&face)
+                && x.ends.is_some_and(ends_within)
+                && within(x.curve.point(x.t.mid()))
+        };
+        let lying_in = |x: &Lying| {
+            x.side == side.other()
+                && x.face == face
+                && ends_within(x.ends)
+                && ops
+                    .of(x.side)
+                    .edge(x.edge)
+                    .and_then(|ed| match ed.shape() {
+                        EdgeShape::Curve { curve, .. } => Some(within(curve.point(x.t.mid()))),
+                        EdgeShape::Collapsed => None,
+                    })
+                    .unwrap_or(false)
+        };
+        let sections_in: Vec<bool> = out.sections.iter().map(section_in).collect();
+        let lying_in: Vec<bool> = out.lying.iter().map(lying_in).collect();
         let ends = out
             .sections
             .iter()
-            .filter_map(|x| x.ends)
-            .chain(out.lying.iter().map(|x| x.ends))
+            .zip(&sections_in)
+            .filter(|&(_, &inside)| !inside)
+            .filter_map(|(x, _)| x.ends)
+            .chain(
+                out.lying
+                    .iter()
+                    .zip(&lying_in)
+                    .filter(|&(_, &inside)| !inside)
+                    .map(|(x, _)| x.ends),
+            )
             .flatten();
         let clear = ends
             .filter(|&j| j != i)
@@ -4399,6 +4461,12 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) -> Vec<Dip
             .all(|x| x.at.distance(at) > by);
         if clear && let Some(q) = points.get_mut(i) {
             q.gap = by;
+            // An operand vertex at the point records the lens it stands for (PF3383).
+            q.banded = true;
+            let mut inside = sections_in.iter();
+            out.sections.retain(|_| inside.next() != Some(&true));
+            let mut inside = lying_in.iter();
+            out.lying.retain(|_| inside.next() != Some(&true));
             if let Some(faces) = gone {
                 dips.push(DipLens {
                     point: i,
@@ -4407,6 +4475,137 @@ fn lone_lens(ops: Operands<'_>, points: &mut [Point], out: &FaceFace) -> Vec<Dip
                     gap: by,
                 });
             }
+        }
+    }
+    dips
+}
+
+/// PF3384 (the 12-12 point-touch and sub-resolution rulings): an operand vertex merged into a
+/// point alone on its side, whose straight edges all leave a plane face of the other side's
+/// member there (the face itself, an edge's faces, or a vertex's) on one side, while the
+/// vertex stands past that plane: a cube's corner `1e-9` into a block's top, on its edge or
+/// at its corner. Stage 3 made the edges' crossings with the plane one point with the vertex,
+/// so the vertex made there stands for the tip of the corner past the plane, which the result
+/// leaves out. A tip deeper than what the operands cannot tell apart
+/// ([`crate::points::own_accuracies`]) and under the resolution is returned for the build to
+/// name and record ([`FaceFace::dips`]); one within it is an exact touch, and one at the
+/// resolution or past it a crossing, neither recorded here. The tip lies within the farthest
+/// crossing of its edges with the plane, `depth / sin(beta)` along each (`beta` the edge's
+/// angle to the plane), the radius returned. A point a vertex touch or another dip already
+/// records (PF3279, PF3435) is left to that record. Other surfaces and curved edges are not
+/// read: no record.
+// perf: one pass over the merged points; per vertex point, a plane distance and a dot per
+// edge and plane face of the other member; no geometry solve.
+fn vertex_dips(ops: Operands<'_>, points: &[Point], out: &FaceFace) -> Vec<DipLens> {
+    let zone = ops.a.resolution().zone().mm();
+    let mut dips = Vec::new();
+    for (i, q) in points.iter().enumerate() {
+        if out.dips.iter().any(|d| d.point == i) {
+            continue;
+        }
+        for side in Side::BOTH {
+            let (mine, theirs) = match side {
+                Side::A => (&q.on[0], &q.on[1]),
+                Side::B => (&q.on[1], &q.on[0]),
+            };
+            let ([On::Vertex(v)], [other]) = (mine.as_slice(), theirs.as_slice()) else {
+                continue;
+            };
+            if out
+                .vertex_touches
+                .iter()
+                .any(|t| t.side == side && t.vertex == *v && t.removes)
+            {
+                continue;
+            }
+            let body = ops.of(side.other());
+            let Some(vx) = ops.of(side).vertex(*v) else {
+                continue;
+            };
+            let at = vx.point();
+            // the directions the vertex's edges leave it along: lines only
+            let Some(leave) = vx
+                .edges()
+                .map(|ed| match ed.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Line(l),
+                        ..
+                    } if ed.start().id() != ed.end().id() => {
+                        let d = l.direction();
+                        Some((ed, if ed.start().id() == *v { d } else { -d }))
+                    }
+                    _ => None,
+                })
+                .collect::<Option<Vec<(Edge<'_>, Vec3)>>>()
+            else {
+                continue;
+            };
+            let mut faces: Vec<FaceId> = match *other {
+                On::Face { face, .. } => vec![face],
+                On::Edge { edge, .. } => body
+                    .edge(edge)
+                    .map_or_else(Vec::new, |e| e.fins().map(|f| f.face).collect()),
+                On::Vertex(u) => body.vertex(u).map_or_else(Vec::new, |w| {
+                    w.edges()
+                        .flat_map(|e| e.fins().map(|f| f.face).collect::<Vec<_>>())
+                        .collect()
+                }),
+            };
+            faces.sort_unstable();
+            faces.dedup();
+            let mut found: Option<(FaceId, f64, f64)> = None;
+            for f in faces {
+                let Some(fc) = body.face(f) else {
+                    continue;
+                };
+                let Surface::Plane(p) = fc.surface() else {
+                    continue;
+                };
+                let n = p.frame().z().as_vec();
+                // the side of the plane the edges leave toward, all of them
+                let ups: Vec<f64> = leave.iter().map(|(_, d)| d.dot(n) / d.length()).collect();
+                let m = if ups.iter().all(|&u| u > 0.0) {
+                    1.0
+                } else if ups.iter().all(|&u| u < 0.0) {
+                    -1.0
+                } else {
+                    continue;
+                };
+                let depth = -(at - p.frame().origin()).dot(n) * m;
+                if !(depth > 0.0 && depth < zone) {
+                    continue;
+                }
+                let reach = ups.iter().map(|u| depth / u.abs()).fold(depth, f64::max);
+                let own = leave
+                    .iter()
+                    .map(|(ed, _)| {
+                        crate::points::own_accuracies(ops, side, *ed, Some(*v), fc, q.at, reach)
+                    })
+                    .fold(0.0, f64::max);
+                if depth > own && found.is_none_or(|(_, d, _)| depth > d) {
+                    found = Some((f, depth, reach));
+                }
+            }
+            let Some((f, _, reach)) = found else {
+                continue;
+            };
+            let Some(mine_face) = leave
+                .first()
+                .and_then(|(ed, _)| ed.fins().next())
+                .map(|fin| fin.face)
+            else {
+                continue;
+            };
+            dips.push(DipLens {
+                point: i,
+                faces: match side {
+                    Side::A => [mine_face, f],
+                    Side::B => [f, mine_face],
+                },
+                at: q.at,
+                gap: reach.max(q.gap),
+            });
+            break;
         }
     }
     dips
@@ -4752,13 +4951,30 @@ fn touch_lens(
 /// the face side holds it as the pin's isolated vertex (a lone vertex, D5, BO25), the other
 /// side's boundary passes through it already.
 // perf: one pass over the merged points, a face list per edge or vertex point; no geometry.
-fn edge_touches(ops: Operands<'_>, points: &[Point], touches: &[Touch]) -> Vec<Touch> {
+fn edge_touches(ops: Operands<'_>, points: &[Point], found: &FaceFace) -> Vec<Touch> {
     let mut out = Vec::new();
     for (i, p) in points.iter().enumerate() {
+        if found.touches.iter().any(|t| t.point == Some(i)) {
+            continue;
+        }
         // Only where an edge touches a surface without crossing it (stage 3's tangent
         // point): an edge crossing a face makes a section through the point, which cuts
-        // the face's piece there.
-        if !p.tangent || touches.iter().any(|t| t.point == Some(i)) {
+        // the face's piece there. PF3384: so does a vertex held on a face's inside alone,
+        // none of its edges at the point, where no section or lying piece of this stage
+        // ends: a cube's corner standing on a block's top a hair over it, which no pair's
+        // section reaches (the corner's faces meet the top's plane in lines that leave
+        // them at the corner).
+        let resting = || {
+            p.on.iter()
+                .any(|on| matches!(on.as_slice(), [On::Vertex(_)]))
+                && !found
+                    .sections
+                    .iter()
+                    .filter_map(|x| x.ends)
+                    .chain(found.lying.iter().map(|x| x.ends))
+                    .any(|e| e.contains(&i))
+        };
+        if !p.tangent && !resting() {
             continue;
         }
         for side in Side::BOTH {

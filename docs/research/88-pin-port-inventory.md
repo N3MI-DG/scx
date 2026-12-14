@@ -113955,3 +113955,86 @@ is its whole call (op, contract check, judging), an upper bound on the op):
 The added work is the carry's one inversion per station, the Newton steps the residual rule
 adds, and the second solve where the first finds none. It is under 1% on each case. The gaps
 to the pin on pt-a284 and the 18823 case were there on base and are not changed here.
+
+## PF3383/PF3384 as built (2026-12-14, point-dip-1): point dips under the resolution
+
+Brett's 12-12 rulings, applied to point touches: a dip thinner than the resolution is removed
+with a warning and a record, never refused; a dip inside the operands' own accuracies is an exact
+touch with no warning; a dip at the resolution or past it is a crossing.
+
+PF3383 (a rim dipping under a block's top with its seam vertex at the touch). Stage 2 held the
+touch at the seam vertex, so `lone_lens` read no circle there (it read only `On::Edge` members)
+and the lens was never classed. It now reads the circles through an `On::Vertex` member too.
+That alone was not enough: the seam line dips with the wall, so it crosses the top inside the
+lens (`T` along the wall), and the rim crosses it at the chord's ends; those sections and lying
+stretches end inside the lens, so the lens was not "clear" and stayed built (LoopSense on every
+operation at lean 2e-6, 1e-9 under; ShellsTouch, Nesting or a one-solid union at lean 0.1).
+`lone_lens` now takes the pieces on the plane that lie wholly within the lens (ends and middle
+within `by` of the point) as the lens itself: it removes them and checks only the others' ends.
+`edge_touches` takes the whole stage output so a vertex resting on the plane is read as the
+touch, and the operand vertex made at the point records the lens (the point's `banded` flag,
+which a vertex held in a plane band sets too); without that record Full finds the top and the
+wall crossing at the point.
+
+PF3384 (point touches of straight edges: a cube corner 1e-9 into a block's top, on its edge
+or at its corner; an edge crossing an edge at one point). Stage 3 already merged the corner's
+edge crossings into one point with the vertex, so the result was right but unrecorded (and
+ShellsTouch on a union whose corner stood just off the top). `vertex_dips` (stage 4) finds an
+operand vertex merged into a point alone on its side whose straight edges all leave a plane face
+of the other side's member on one side while the vertex stands past it, and returns the tip
+(depth over the edges' least sine to the plane, the radius) for the build to record, when the
+depth passes `own_accuracies` and is under the resolution. Other surfaces and curved edges are
+not read (left as main builds them).
+
+Census (probe: block with a leaning cylinder, seam at the touch, a cavity, a cube corner on the
+top's face, edge and corner, an edge on the top's edge, an edge across it; lifts 0, ±1e-12,
+±1e-9, ±1e-6, -5e-6, -2e-5; U/S/I both orders; 648 rows on main):
+
+| | main | branch |
+|---|---|---|
+| refused | 10 (6 LoopSense seam 2e-6 -1e-9, 4 Nesting seam 0.1 I) | 0 |
+| unclean other than the accepted shared vertex | 13 (seam 0.1 -1e-9 U, corner-face U at gaps and -5e-6: ShellsTouch/FaceId) | 3 (edge-edge -2e-5 U/S: FacesCross undecided, past the resolution, as main) |
+| warned | 173 | 301 (point dips now recorded) |
+
+The added xedge set (54 rows) is all clean or the accepted shared-vertex union, exact volumes,
+both orders. Behaviour change: the lean-1e-3 rim 1e-6 and 5e-6 under now removes its lens (two
+solids touching, a record) where main united it through the dip's crossings as one solid with
+no record (PF3458's `a_cone_rim_leaning_a_little_dipping_under_the_top_unites_through_the_crossings`,
+removed: PF3511's lens test now runs at 1e-6 too, the ignored target keeps 9.9e-6 only).
+
+Which results hold the touch today (for PF4010): only unions. The corner on the face, edge and
+corner, the edge across the edge, and a leaning rim at a gap all give the union with a lone
+vertex or a shared vertex (VertexNotManifold, two pieces). Subtractions and intersections never
+hold it.
+
+Cost, the boolean alone (instructions:u, best of 3, one pinned core; scx from the test profile
+with debug assertions off, the op run minus the operands-only run; the pin from a release probe,
+one call per process, the op run minus the load-only run; union / subtraction / intersection,
+the block first):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| seam rim, lean 2e-6, 1e-9 under | 239.8M / 239.8M / 239.8M, all LoopSense | 4.17M / 2.99M / 2.97M | 21.9M / 9.01M / 7.48M |
+| seam rim, lean 0.1, 1e-6 under | 11.3M / 11.6M / 11.0M (I Nesting) | 5.58M / 4.29M / 4.26M | 16.1M / 8.13M / 6.57M |
+| cube corner on the top's face, 1e-9 under | 2.54M / 1.56M / 1.54M | 2.58M / 1.59M / 1.56M (+1.8% / +2.1% / +1.2%) | 12.0M / 6.52M / 5.22M |
+| rim leaning 0.1, 1e-9 under (no seam) | 2.67M / 1.55M / 1.54M | 2.67M / 1.56M / 1.54M (+0.07% / +0.10% / +0.08%) | 19.0M / 7.72M / 5.99M |
+| edge across the top's edge, touching | 3.41M / 2.41M / 2.17M | 3.41M / 2.41M / 2.17M (0.0%) | 13.6M / 7.86M / 6.26M |
+
+The pin builds every one with the right volume and keeps no record of a dip (its seam-rim
+union at lean 0.1 is 9 / 15 / 10, the branch's two solids 9 / 16 / 10). The corner's added
+cost is `vertex_dips` reading the corner's edges and the record it adds.
+
+Tests (`scx-boolean` `point_dip`, all operations in both orders, exact volumes, Full clean):
+`a_rim_dipping_under_the_top_with_its_seam_at_the_touch_removes_the_lens` (leans 2e-6, 1e-3,
+0.1; 1e-9 to 5e-6 under), `a_cube_corner_on_a_blocks_top_builds_the_touch_and_records_a_dip`
+(gaps and dips 1e-12 to 5e-6; a dip's record covers the tip),
+`a_cube_corner_dipping_at_a_blocks_corner_records_the_tip` (the shared-vertex union) and
+`an_edge_crossing_a_blocks_edge_at_one_point_unites_at_one_vertex`. Removed on purpose:
+`point_touch::a_cone_rim_leaning_a_little_dipping_under_the_top_unites_through_the_crossings`
+(PF3458), which held main's one-solid union through the dip's crossings at 1e-6 under; the lens
+is now removed there, and `a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`
+asks that at 1e-6 (the ignored PF3511 target keeps 9.9e-6).
+
+Check lines: sampled: none. retries: none. slow-downs: a corner dipping into a face pays
++1.2-2.1% (`vertex_dips` and its record); a rim off the seam +0.1%; an edge on an edge 0.0%.
+pin-shape: none. solidcore bugs: none.

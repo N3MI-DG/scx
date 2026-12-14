@@ -483,67 +483,6 @@ fn a_cone_rim_resting_exactly_on_the_top_unites_clean() {
     }
 }
 
-/// PF3458: a frustum's rim leaning `1e-3`, `1e-7` under the top (main's test; run here at
-/// `1e-6`, where it is still built so, until PF3511). Stage 2 reads the rim's dip as
-/// one tangent point (the dip is under the reach), and the top's section of the wall, which
-/// runs `1e-4` from that point, was cut obliquely there: both halves of the section ended at
-/// the point, a spread no vertex proves (`TouchSpread`), though the section crosses the rim
-/// at the dip's two crossings `6.4e-4` either side. It is cut at those crossings now
-/// (`dip_crossings`, as a closed section is), and the union is built through them as at
-/// `1e-6` under: one solid, the pin's 9 / 19 / 13, the frustum's volume, Full clean. The
-/// subtraction and intersection build too (as at `1e-6`). At `1e-7` PF3435 now removes the
-/// lens (the coordinator's 12-12 PF3511 one-path ruling re-expects it, in the test below);
-/// at `1e-6` scx still builds the union this way, which runs here until PF3511 lands: its
-/// target, the ignored `pf3511_` test below, removes that lens too.
-#[test]
-fn a_cone_rim_leaning_a_little_dipping_under_the_top_unites_through_the_crossings() {
-    for (half, widens) in [(5.0, true), (15.0, false), (45.0, true), (60.0, false)] {
-        for cone_first in [false, true] {
-            united_through_crossings(half, widens, cone_first);
-        }
-    }
-}
-
-/// One case of the test above: the frustum of half-angle `half` (`widens` or narrowing), the
-/// cone first or the block.
-fn united_through_crossings(half: f64, widens: bool, cone_first: bool) {
-    let bx = top_block();
-    let (c, h, far) = frustum(half, widens, 1e-3, -1e-6);
-    let want = 2000.0 * 2.0 + PI * h / 3.0 * (R * R + R * far + far * far);
-    let (x, y, order) = if cone_first {
-        (&c, &bx, "cone first")
-    } else {
-        (&bx, &c, "block first")
-    };
-    let tag = format!("half {half} widens {widens} {order}");
-    let done = boolean(
-        x,
-        y,
-        BooleanOp::Union,
-        &mut PlainCx::new().cx(&Document::default()),
-    )
-    .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
-    let b = &done.body;
-    assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 1, "{tag}");
-    assert!(done.report.warnings.is_empty(), "{tag}");
-    assert_eq!(
-        [b.faces().len(), b.edges().len(), b.vertices().count()],
-        [9, 19, 13],
-        "{tag}"
-    );
-    let v = volume(b);
-    assert!(
-        (v - want).abs() <= 1e-12 * want,
-        "{tag}: {v} against {want}"
-    );
-    full_clean(b, &tag);
-    for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
-        let done = boolean(x, y, op, &mut PlainCx::new().cx(&Document::default()))
-            .unwrap_or_else(|e| panic!("{tag} {op:?}: {e:?}"));
-        full_clean(&done.body, &tag);
-    }
-}
-
 /// PF3511, PF3458, PF3381 (Brett's 12-12 sub-resolution ruling, the coordinator's PF3511 "one
 /// path" ruling): a frustum's rim leaning `1e-3`, `1e-6` or `1e-7` under the top (and the wide
 /// 60 degree one `9.9e-6` under at leans `3e-4` to `1e-2`, cone-review-1 N2). The cone and the
@@ -621,13 +560,13 @@ fn recorded_within<I>(d: &Done<I>, coarse: f64, tag: &str) {
     );
 }
 
-/// Whether PF3511 is still owed for the case: deeper than `1e-7` under. At `1e-6` the dip is
-/// still cut through its crossings (built as main builds it,
-/// [`a_cone_rim_leaning_a_little_dipping_under_the_top_unites_through_the_crossings`]); at
-/// `9.9e-6` the subtraction still leaves a dent and the intersection a lens. At `1e-7` the
-/// lens is removed now in every operation and order.
+/// Whether PF3511 is still owed for the case: deeper than `1e-6` under. At `9.9e-6` the
+/// subtraction still leaves a dent and the intersection a lens. At `1e-7` the lens is removed
+/// in every operation and order, and at `1e-6` too since PF3383 (the lens's pieces on the top,
+/// the wall's section between the dip's crossings, are held by the point, `lone_lens`):
+/// PF3458's union through the crossings (one solid, 9 / 19 / 13) is gone with them.
 fn pf3511_lens((_, _, _, lift): ConeCase) -> bool {
-    lift < -1e-7
+    lift < -1e-6
 }
 
 /// One case of [`a_cone_rim_leaning_a_little_dipping_under_the_top_leaves_out_the_lens`], one
