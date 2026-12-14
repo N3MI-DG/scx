@@ -119991,3 +119991,45 @@ Phase 2 sample port, tessellation family (coord's ph2-tess list). The pin draws 
 **Tests.** scx-tess `nurbs.rs` `curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so` (lofted fuselage at two specs and the bumped block: NURBS edges owe SampledEdgeChord, points on the curve in order, closed edges at least four segments, the curve read 32 times per segment stays within the chord; other kinds and Defer equal Prove bit for bit). The pin's `curve_points` tests: `a_curves_points_stay_within_the_tolerance_and_end_on_its_ends` and the closed-curve four-segment start are covered by this test and PF2886's; `a_straight_spline_is_one_chord_and_a_bad_interval_is_refused` and the closed periodic B-spline test stay not portable until a free-curve entry exists (PF3497; test-gaps line from PF2886). Removed: none.
 
 - retries: none. slow-downs: none (Prove/Defer paths unchanged; Sample is new and faster). sampled: `scx-tess/src/edge.rs` `sample_edge_curve` -> `bisected`, Owed::SampledEdgeChord (202), pending (the Prove arm is the existing proved count; a fork is PF3773). pin-shape: none. solidcore bugs: none.
+## PF3736 hole-reentry-3 as built (12-06): a hole whose entry comes back after air keeps what stands above the entry's rise
+
+Site: `scx-prismatic` `hole.rs` run-on, on top of the PF3181/PF3182 sections above. No
+sampling; no new tolerance (the zone only).
+
+- PF3736. An entry lump that comes back after air at or above the entry's own rise R
+  (PF3181 review item 1) is now drilled only up to R: the run-on ends at R, not at the
+  re-entry height U >= R. Everything of the lump above R stays, the wall that joins the
+  entry to what comes back included. Pin route (SolidCraft's `hole_run_on_clearing` in
+  `doc/src/eval.rs`, read at 22ba5d37ce): for an entry lump with `entry_lump_reentry` Some,
+  it intersects the lump with the column above `rise + slack` and cuts that piece out of
+  its tools, so it keeps the same material. scx gets it with no Boolean: where no entry
+  lump stands above R, ending the run-on at R leaves exactly the column above R. Ported in
+  that form, not as the pin's intersect + subtract: that route measured 1.86G -> 6.65G on
+  the bore case for the same volume.
+- Unchanged: a re-entry below R keeps main's reading (drilled whole; the pin keeps the part
+  above R there too, PF3181 review item 1 ruling); another entry lump standing above R
+  still refuses `RunOnBlocked` as on main (the pin cuts the part above R out of its tools:
+  follow-up row asked). The pin's sampled `entry_lump_reentry` (65 rays) stays replaced by
+  the exact underside read (PF3181).
+
+Pin: SolidCraft's hole was read, not run (the pin's hole lives in SolidCraft's doc/engine
+crates, not solidcore, so the solidcore pin probe cannot call it; a SolidCraft build was not
+made). By its code the slotted case keeps the lump above `rise + slack` = everything above
+the lower plate's top: `pi 25 5`, as scx now.
+
+Tests (`tests/sc_b25_hole.rs`): `an_entry_that_comes_back_after_air_is_drilled_up_to_where_it_does`
+re-truthed on purpose and renamed `an_entry_that_comes_back_after_air_keeps_what_stands_above_its_rise`:
+the slotted part, Ø10 from a datum inside the lower plate at (8, 20, 3), 2 deep removes
+`pi 25 5` (was `pi 25 5 + 8 (25 acos 0.6 - 12)`, the wall strip x 3..5, z 6..14 gouged) and
+Through removes `pi 25 6`; the wall strip and the upper plate are solid. The bore test
+(`a_bore_wall_across_the_bore_from_the_entry_is_left`) is unchanged: there U = R (the bore's
+axis height), so the result is the same. No test removed.
+
+Costs (instructions:u, release, one host, one pinned core, best of 3, op only = hole run minus
+body-build run; main 2e1e1060f5 vs branch): slotted 2 deep 26.83M ->
+22.76M (-15.2%, less drilled); slotted through 27.32M -> 23.66M (-13.4%); bore (U = R)
+1861.43M -> 1862.94M (+0.08%); plain hole 10.956M -> 10.956M (0.0%). Pin: not run (above).
+The pin's own route (intersect + subtract), tried first on this branch: slotted 50.24M,
+bore 6654.06M (3.6x main), dropped for the cap.
+
+retries: none. slow-downs: bore +0.08% op-only (1861.43M -> 1862.94M), no added work. sampled: none. pin-shape: none. solidcore bugs: none.

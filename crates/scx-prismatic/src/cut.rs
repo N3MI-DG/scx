@@ -92,10 +92,10 @@ pub enum CutCause {
     /// The tool does not meet the body: the cut would remove nothing. [`ErrorKind::Refused`]
     /// (a feature that silently changes nothing hides a misplaced frame).
     Misses,
-    /// A hole's run-on: an entry lump comes back after air below another entry lump's top,
-    /// so no plane across the axis parts them, or material the hole keeps fills a cavity of
-    /// the entry ([`hole`](crate::hole)'s module, PF3220; kept material beside the entry is
-    /// cut out of the tool, PF3183). [`ErrorKind::Refused`].
+    /// A hole's run-on: another entry lump stands above the rise of one that comes back
+    /// after air, so no plane across the axis parts them, or material the hole keeps fills a
+    /// cavity of the entry ([`hole`](crate::hole)'s module, PF3220; kept material beside the
+    /// entry is cut out of the tool, PF3183). [`ErrorKind::Refused`].
     RunOnBlocked,
     /// A query reading a hole's run-on failed, with its own cause.
     Query(BodyqError),
