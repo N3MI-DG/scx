@@ -67,6 +67,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
+use crate::motion::TANGENT_ANGLE;
 use crate::{LocalError, delete_faces};
 
 /// A moved plane: its point and outward unit normal.
@@ -340,8 +341,14 @@ pub fn closes(body: &Brep, asks: &[(FaceId, Length)], c: FaceId, stop: &Stop) ->
     };
     levels.iter().any(|&(f, l)| {
         face.uses().any(|u| u.edge().fins().any(|x| x.face == f))
-            && closes_at_any(body, c, l, &moved, tol, stop)
-                .is_some_and(|k| !k.meets_staying() && k.height * distance > 0.0)
+            && closes_at_any(body, c, l, &moved, tol, stop).is_some_and(|k| {
+                !k.meets_staying()
+                    && k.height * distance > 0.0
+                    // An arc between two moved planes closes only where the move reaches
+                    // its closing, as `squeezed` takes it (`told` 0, [`Across::Between`]).
+                    && (!matches!(k.across, Across::Between)
+                        || k.height.abs() - distance.abs() <= k.told)
+            })
     })
 }
 
@@ -876,6 +883,9 @@ enum Across {
     /// plane to its far ruling without turning back: the circle's radius and the far ruling's
     /// height above the axis, along the move.
     Arc { radius: f64, far: f64 },
+    /// A cylinder face between two moved planes ([`arc_between`]): it closes where the two
+    /// planes meet on the circle, and one left short of that is not read here.
+    Between,
 }
 
 impl Closing {
@@ -904,6 +914,9 @@ impl Closing {
             Across::Arc { radius, far } => {
                 arc_chord(radius, far, gap, self.told).is_none_or(|(w, e)| w - e < self.tolerance)
             }
+            // A short arc left between the two planes is the replacement's to read (row
+            // PF4078): it builds it, or refuses where its ends pass.
+            Across::Between => false,
         }
     }
 
@@ -938,7 +951,12 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
     let face = body.face(c)?;
     let arc = match face.surface() {
         Surface::Plane(_) => false,
-        Surface::Cylinder(_) => true,
+        Surface::Cylinder(cy) => {
+            if let Some(k) = arc_between(body, face, cy, p, moved, tol) {
+                return Some(k);
+            }
+            true
+        }
         _ => return None,
     };
     let recorded = |v: scx_brep::Vertex<'_>| v.accuracy().map_or(0.0, |r| r.acc.length().mm());
@@ -1084,6 +1102,148 @@ fn arc_across(
     let far = sign * (top - centre);
     let radius = cy.radius().mm();
     (far.abs() + centre_slack < radius).then_some(Across::Arc { radius, far })
+}
+
+/// A cylinder face `face` between two moved planes, one of them `p` ([`closes_at`]), read as
+/// the arc the two planes close together (row PF4078): its axis along both planes, each of
+/// its lines an edge of one of the two moved faces (one each), each of its circles beside
+/// faces that stay, and the corner where the two planes meet outside the circle on the arc's
+/// side, both planes' solid sides holding the arc's middles. Both planes move by the one
+/// distance, so the corner where they meet runs along a line square to the axis; the arc
+/// closes where that corner reaches the circle, the nearer of the two places it crosses it
+/// (both lie the same way along the move, the corner starting outside). Deleted there, the
+/// two planes extended meet at the corner, which the whole move carries inside the circle:
+/// the arc closed on the way. The height is the distance the corner reaches the circle at,
+/// along each plane's normal alike. `None` for any other face, and for an arc tangent to
+/// either plane along its line ([`tangent_along`]: a fillet between two flats, or a rounded
+/// profile's corner): the planes moved in cut that round rather than close an arc, and the
+/// move refuses it as a blend's (`TouchesBlend`, ruling F) where the offset reblends it, as
+/// before this reading (row PF4078 review). A move short of the closing
+/// leaves the arc for the replacement ([`Across::Between`]); the closing is taken only at or
+/// short of the distance (`told` 0), so the decision is the solve's own reading at its
+/// rounding, either side of which the corner lies within it of the circle.
+fn arc_between(
+    body: &Brep,
+    face: scx_brep::Face<'_>,
+    cy: &scx_surface::Cylinder,
+    p: Plane,
+    moved: &[FaceId],
+    tol: f64,
+) -> Option<Closing> {
+    let recorded = |v: scx_brep::Vertex<'_>| v.accuracy().map_or(0.0, |r| r.acc.length().mm());
+    let (axis, o, radius) = (
+        cy.frame().z().as_vec(),
+        cy.frame().origin(),
+        cy.radius().mm(),
+    );
+    let mut planes: Vec<(FaceId, Plane)> = Vec::with_capacity(2);
+    let mut mids = Vec::new();
+    let mut tolerance = 0.0_f64;
+    for u in face.uses() {
+        let e = u.edge();
+        for v in [e.start(), e.end()] {
+            tolerance = tolerance.max(tol.max(recorded(v)));
+        }
+        let beside: Vec<FaceId> = e
+            .fins()
+            .map(|x| x.face)
+            .filter(|&g| g != face.id() && moved.contains(&g))
+            .collect();
+        match e.shape() {
+            EdgeShape::Curve {
+                curve: line @ Curve::Line(_),
+                interval,
+            } => {
+                let [g] = beside[..] else { return None };
+                if planes.iter().any(|&(h, _)| h == g) {
+                    return None;
+                }
+                let plane = outward_plane(body, g)?;
+                // A plane tangent to the cylinder along the line (a blend's rail, or a
+                // rounded profile's tangent edge) does not cut it: moved in, it cuts the
+                // round, which is the round's, not a closing arc's (the move's blend check,
+                // the offset's reblend).
+                if tangent_along(o, axis, line.point(interval.min()), plane.normal) {
+                    return None;
+                }
+                planes.push((g, plane));
+            }
+            EdgeShape::Curve {
+                curve: curve @ Curve::Circle(_),
+                interval,
+            } if beside.is_empty() => mids.push(curve.point(interval.mid())),
+            _ => return None,
+        }
+    }
+    let [(_, p1), (_, p2)] = planes[..] else {
+        return None;
+    };
+    let same = |q: Plane| (q.normal - p.normal).length() <= gamma(4);
+    if mids.is_empty() || !(same(p1) || same(p2)) {
+        return None;
+    }
+    let (n1, n2) = (p1.normal, p2.normal);
+    if n1.dot(axis).abs() > gamma(4) || n2.dot(axis).abs() > gamma(4) {
+        return None;
+    }
+    // In the plane square to the axis, from the axis: `s` along `n1`, `t` along `e2`.
+    let e2 = axis.cross(n1);
+    let (c, sn) = (n2.dot(n1), n2.dot(e2));
+    if sn.abs() <= gamma(8) {
+        return None;
+    }
+    let (h1, h2) = (n1.dot(p1.origin - o), n2.dot(p2.origin - o));
+    // the corner at move `d`: s = h1 + d, t = t0 + d (1 - c) / sn
+    let t0 = (h2 - c * h1) / sn;
+    let w = (1.0 - c) / sn;
+    // |corner|^2 - r^2 = a d^2 + b d + k
+    let a = 1.0 + w * w;
+    let b = 2.0 * (h1 + t0 * w);
+    let k = h1 * h1 + t0 * t0 - radius * radius;
+    if k <= 0.0 {
+        return None;
+    }
+    // the arc's middles on the corner's side of the axis, inside both planes
+    for m in &mids {
+        let q = *m - o;
+        if n1.dot(q) * h1 + e2.dot(q) * t0 <= 0.0
+            || n1.dot(*m - p1.origin) >= 0.0
+            || n2.dot(*m - p2.origin) >= 0.0
+        {
+            return None;
+        }
+    }
+    let disc = b * b - 4.0 * a * k;
+    if disc < 0.0 {
+        return None;
+    }
+    // the two roots without cancelling; both lie the same way (their product k / a > 0)
+    let q = -0.5 * (b + b.signum() * disc.sqrt());
+    let (r1, r2) = (q / a, k / q);
+    let height = if r1.abs() <= r2.abs() { r1 } else { r2 };
+    height.is_finite().then_some(Closing {
+        height,
+        tolerance,
+        told: 0.0,
+        staying: Vec::new(),
+        merges: true,
+        across: Across::Between,
+    })
+}
+
+/// Whether a plane of unit normal `n` along the axis `axis` through `o` is tangent to the
+/// cylinder about it at its ruling through `x`: the normal along the radius there, within
+/// [`TANGENT_ANGLE`] (the angle the move reads a blend's tangent edge at,
+/// [`crate::move_faces`]) and the rounding of the radius's direction. The plane and the
+/// cylinder are along one ruling, so the angle is the same all along it.
+fn tangent_along(o: Point3, axis: Vec3, x: Point3, n: Vec3) -> bool {
+    let d = x - o;
+    let radial = d - axis * axis.dot(d);
+    let (rho, err) = axis_distance(o, axis, x);
+    if rho <= err {
+        return false;
+    }
+    radial.cross(n).length() <= rho * (TANGENT_ANGLE + gamma(8)) + err
 }
 
 /// The chord of a circle of `radius` from the point at `far` above its centre (along the

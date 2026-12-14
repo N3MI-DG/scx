@@ -114857,3 +114857,195 @@ The pin's counts include its `volume_at(1e-10)`. scx's exclude the volume measur
 - **Tests:** `f21_under_sample_meets_the_rail_as_the_pin_seeds_it` now also asserts a Full check finds nothing and leaves nothing undecided. `domain::tests::holds_reads_each_kind_of_direction` (scx-num) covers bounded, half-bounded, periodic and unbounded directions and NaN. No test removed.
 - retries: none (step halving, the same proof test at each length, within the existing halvings). slow-downs: none (Sample F21 -76%, Prove unchanged). sampled: no new site; the SampledTrace (199) sample arm is narrowed, so knots past a support's domain are now proved. solidcore bugs: none new. pin-shape: none.
 - Left as found: private "in domain" helpers that duplicate `ParamDomain::holds` (scx-bodyq `trimmed_face::in_domain`, scx-weld `foot::in_domain` and others) could move to it later.
+## offset-frame port slice 2 as built (12-14, offset-frame-1): PF4078
+
+**Repro.** The row's unclean build (turned frame, k = 1, offset and move-offset) did not
+reproduce; the reviewer's probe was not kept. Grid on main 704ea7612: the cylinder of radius
+`r` cut by the flats `x <= 0.8 r` and `y <= 0.8 r` (the flats the short arc's own neighbours,
+both convex corners), both flats offset and moved in alike so the arc is `k` zones long;
+`r` 10, 3, 1, 0.3; nine frames (world; turned 0.7 about (1, 2, 3) and moved by (3, -2, 5), as
+the step tests turn it; the same at the origin, moved by (10, 20, 30) and by (-7, 4, 1); about
+the z axis through (1, 2, 3); about (1, 1, 1); far turned; far unturned); k 3, 1.5, 1.02,
+1 + 1e-9, 1, 1 - 1e-9, 0.98, 0.5, 0.02, 0, -0.02, -0.5, -1, -1.5, -3, -10, -1000. 1224 runs:
+every build Full clean (`Solid`), volume to 2.3e-12 (far) or 1e-15; every k <= 1 a typed
+refusal (offset `TopologyChanges`, move `GapDoesNotClose`, from about a zone past `EndsPassed`;
+r 3 at k 1 + 1e-9 turned `TopologyChanges` / `LoopCrossesItself`). No unclean body.
+
+**Cause of the refusals.** `scx_local::passes::closes_at` reads a face beside a moved plane
+whose far edges stay where they are. A short arc between two flats both moved has its second
+line on the other moved plane, so it was not read: the move was made in one step, the arc's
+ends carried past each other, and the replacement refused.
+
+**Built.** `arc_between` (scx-local passes, called from `closes_at` for a cylinder face): a
+cylinder face each of whose lines is an edge of one of two moved planes (one each), each
+circle beside faces that stay, both planes along the axis, their corner outside the circle on
+the arc's side and both planes' solid sides holding the arc's circle middles. Both planes move
+by the one distance, so their corner runs along a line square to the axis; the arc closes
+where that corner reaches the circle, the nearer root of `a d^2 + b d + k` (the corner's
+squared distance from the axis less r^2; both roots lie the same way, the corner starting
+outside), taken without cancelling. Closed at or short of the distance (told 0: the decision
+is the solve's own reading, either side of which the corner lies within its rounding of the
+circle), the arc is deleted with the other closing faces and the two planes meet at their
+corner, which the whole move carries inside the circle. Left short of the closing it stays
+(`Across::Between`, never `under`): the replacement builds it past the zone, and the zone
+long or shorter is still a typed refusal (see Left).
+
+**Probe** (the grid above, main -> tip, slice 1 included in the tip run): 562 ERR -> OK (every
+k < 0 in all frames and radii, and k = 0 in 58 of 72), 376 ERR -> ERR, 286 OK -> OK, 0 OK ->
+ERR; every build Full clean, five faces, no warning, volume to 2.3e-12. k = 0 (closing exactly
+at the distance) still refuses in the far frames, the closing read just past the distance.
+
+**Pin** (1dd23931a8, release probe, both flats one distance): refuses every case here,
+`OffsetRefused(Unsound(Check))`, k 1.5 included (it builds the arc 1 mm long and longer).
+
+**Costs** (instructions:u, op = case less load-only, best of 3, one pinned core; scx test
+profile, debug assertions on; pin release):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| world k -0.5 | 2.467M refused | 7.241M built 5 | 13.44G refused |
+| world k -3 | 2.557M refused (`EndsPassed`) | 7.267M built 5 | 15.69G refused |
+| turned k -0.5 | 3.287M refused | 8.306M built 5 | 22.14G refused |
+| far k -3 | 3.538M refused | 8.417M built 5 | 68.03G refused |
+| world k 1.5 | 8.791M built 6 | 8.808M (+0.2%) | 14.56G refused |
+| turned k 0.5 | 3.210M refused | 3.228M refused (+0.6%) | |
+| far k 0.5 | 3.329M refused | 3.345M refused (+0.5%) | |
+| world one flat moved, k -1 | 9.174M built 6 | 9.184M (+0.1%) | |
+
+The added work on cases that do not change is the arc's edges and the two planes read once per
+cylinder face beside a moved plane (+10 to 18K).
+
+**Left.** The arc left the zone long or shorter (0 < k <= 1) is refused (typed), where the
+12-12 sub-resolution rule wants it gone with a warning and a record; the record needs the
+volume both planes gain, not one (the single-plane steps record one plane's area), so it is
+asked as a row. k = 0 far frame: the closing within rounding of the distance read past it.
+
+**Tests.** `arc_between::an_arc_between_two_moved_flats_closes_on_the_way_in_any_frame` (new;
+world, turned, far; offset and move alike: k <= -0.02 five faces, no warning, no record, Full
+clean, volume to 1e-11; k 3, 1.5, 1.02 six faces; k 1, 0.5, 0.02 refused). Fails on main for
+k < 0. No pin test covers the case. Removed tests: none.
+
+retries: none. slow-downs: +0.1% to +0.6% where nothing changes (one read per cylinder face
+beside a moved plane); the newly built cases cost 2.9x main's refusal, under 0.001x the pin's.
+sampled: none. solidcore bugs: none (the pin refuses). pin-shape: none (beyond the pin).
+
+## offset-frame port slice 2 fix round (12-14, offset-frame-fix-1): PF4078 review
+
+**Review finding.** `arc_between` took any cylinder between the two moved planes, so a
+fillet between two flats moved in past where its corner would close (r (1/sqrt 2 - 1)) was
+read as a closing arc and deleted: `move_faces` built a sharp six-face box, Full clean, no
+warning, where main refuses `TouchesBlend` (ruling F); in the reviewer's F family 78 move
+runs went ERR -> OK that way (one fillet r 3 and 0.5, four fillets r 3; five frames). The
+passes run before the move's blend check, so the check never saw the fillet. Move and
+offset no longer agreed (PF3485): the offset keeps the round.
+
+**Fix.** `arc_between` returns `None` for a cylinder whose line edge is tangent to its
+plane (`tangent_along`: the plane's normal along the radius at the ruling within
+`TANGENT_ANGLE`, the angle the move reads a blend's tangent edge at, and the rounding of
+the radius's direction; plane and cylinder are along one ruling, so one reading holds all
+along it). Such a face is left to what main does with it: the move refuses it as a blend's,
+the offset keeps it as a round. Chosen over running the blend check before the passes:
+that would only cover the move, would read every pass's planes against blends first (the
+passes come first on purpose, so a move and an offset make the same body, PF3485), and
+would still leave the offset's own passes reading a round's corner as a closing; the
+tangent reading is the cause, and the PF4078 arcs (flats that cut the cylinder) are not
+tangent, so they are read as before.
+
+`passes::closes` (the lens skip) now reports such an arc as closing only where the move
+reaches its closing (`told` 0, as `squeezed` takes it), not at any height on the move's
+side. No probe run changed with it.
+
+**Probe** (the reviewer's, sc_b11 families, rerun on the fix; main = 729b130ae^, tip =
+da1c12794): F (390 runs) identical to main's outcomes (the 78 ERR -> OK back to
+`TouchesBlend`); W (7880 runs) identical to the tip, so its ERR -> OK are all kept; C, P,
+A, H identical to the tip; 0 OK -> ERR against the tip outside the 78 F moves; no new BAD.
+
+**Offset of flats beside a fillet** (unchanged by this round, main's answer): the round
+between the two offset flats is offset with them (radius rf + d), others stay. The pin
+(release probe, four fillets r 3, two flats by -0.5: volume 3725.243) keeps every round at
+r 3 (reblend), where scx gives 3731.14. A parity difference on main, asked as a row.
+
+**Costs** (instructions:u, op = case less load-only, best of 3, one pinned core, one host; scx test
+profile, debug assertions on; main = 729b130ae^, tip = da1c12794, fix = 89f9557b8):
+
+| case | main | tip | fix |
+|---|---|---|---|
+| four fillets r 3, two flats moved -1.5 (past the closing) | 641,841 refused `TouchesBlend` | 1,690,778 refused (other faces) | 653,086 refused `TouchesBlend` (+1.75% main) |
+| four fillets r 3, two flats moved -0.5 (short) | 642,854 refused | 655,544 refused | 653,415 refused (+1.6% main) |
+| four fillets r 3, two flats offset -0.5 | 20,388,760 built 10 | 20,389,300 | 20,393,984 (+0.03%) |
+| four fillets r 3, four flats offset -0.5 | 24,083,994 built 10 | 24,067,863 | 24,094,358 (+0.04%) |
+| wedge world k -0.5 (offset) | 2,464,273 refused | 7,236,757 built 5 | 7,239,927 built 5 |
+| wedge far k 0.5 (offset) | 3,328,096 refused | 3,345,581 refused | 3,355,081 refused (+0.8% main) |
+| wedge world k 1.5 (offset) | 8,783,901 built 6 | 8,802,179 | 8,811,716 (+0.3%) |
+| plain box, two flats moved -1 | 1,811,492 built 6 | 1,811,847 | 1,811,725 |
+
+The pin (reviewer's release probe, another host): four fillets two flats offset -0.5,
+840.7M built; four flats, 1005.8M built; the wedges it refuses (13.4G and up). The fix
+round costs about what the tip did; the refused fillet moves stay 1.6-1.75% (11K) over
+main, the arc's edges and planes read once before the tangent reading stops it (the slice's
+own reading, +10 to 18K, declared in its section).
+
+**Tests.** `arc_between::flats_moved_past_a_fillet_keep_it_a_round` (new: one fillet r 3
+and 0.5, four fillets r 3, a rounded profile corner r 3; world and turned; d 1.5x the
+closing, 3 zones past it, half of it): move refuses `TouchesBlend`; offset (fillets) seven
+or ten faces, Full clean, volume to 1e-9 of the closed form. Fails on da1c12794 for the
+fillet moves past the closing. Removed tests: none.
+
+retries: none. slow-downs: refused fillet moves +1.6-1.75% (11K instructions) over main, from PF4078's arc read before the tangent check; refused wedge far k 0.5 +0.8% over main (+0.3% over the tip); everything else within 0.3%. sampled: none. solidcore bugs: none. pin-shape: none.
+
+## PF4133 as built (12-14, display-ladder-2): the display ladder's sampled corner patches
+
+The fine display steps spent most of their time in the eight corner patches (faces 35-42) of
+the PF3866 body. Those patches are rational NURBS of degree 10 x 5, meshed by the sampled grid
+(`Grid::sampled`, `Grid::bound_in`). Under `Defer` at call 24, `NurbsSurface::jet::<1>` took
+75% of the instructions:
+- `sampled::sag` read 10 jets a triangle: its middle and three points on each side.
+- `bound_in` read the middle's normal again.
+- On a face with creases (`sided`), the emission read each corner's normal once a triangle,
+  not once a point.
+
+Changes, each the pin's technique or the same reading made once:
+- **A side read once** (`sampled::sag_read`, `Sides` on `OnFace`). This is the pin's
+  `mesher::sag::refine` `sag_of`, which keeps each side's sag. An inner side is keyed by its
+  ends' `uv` and mesh points, lesser end first. It is read from that end, so both triangles on
+  it see the same bits, and it is kept for the face's run. The pin reads only the side's
+  middle. scx still reads `SIDE_AT` (0.25, 0.5, 0.75), so no reading is dropped.
+- **The middle's jet read once** (`bound_in`). A sampled NURBS face's normal at the middle
+  comes from the jet that sag reads there, made as `Surface::normal` makes it (bit for bit).
+- **Emission normals by side** (`curved::refine`). Each point keeps one normal per pair of
+  approach sides (four slots), not only both-above. The same arguments give the same bits.
+- **Degree 8-15 basis scratch** (`scx_nurbs::basis::MEDIUM`). `derivs_into` used the 32 x 32
+  table for any degree from 8 up. A 16 x 16 table now serves degrees 8-15 and gives the same
+  bits.
+
+Mesh: the triangle counts are unchanged at every call under both modes. The side readings of
+about half the sides now come from their other end, which can differ by rounding; no hold
+decision on this body changed.
+
+Cost, PF3866 body, server-class P-core, instructions:u less a load-only run (triangles):
+
+| call | chord | angle | Defer main | Defer now | Sample main | Sample now | pin |
+|---|---|---|---|---|---|---|---|
+| 14 | 0.0074 | 0.087 | 5.96G (62582), 324 ms | 4.31G (62582), 179 ms | 6.23G (63152), 263 ms | 4.12G (63152), 206 ms | 1.68G (54328), 154 ms |
+| 19 | 0.0022 | 0.052 | 14.23G (156162), 808 ms | 9.32G (156162), 411 ms | 14.51G (156702), 766 ms | 9.12G (156702), 501 ms | 3.23G (111012) |
+| 23 | 0.0015 | 0.043 | 27.49G (265690), 1557 ms | 17.21G (265690), 798 ms | 27.84G (267060), 1580 ms | 17.07G (267060), 976 ms | 5.38G (207700) |
+| 24 | 0.00074 | 0.031 | 91.27G (460188), 5.1 s | 58.29G (460188), 3.6 s | 91.33G (461360), 5.4 s | 57.88G (461360), 3.7 s | 7.95G (321208), 0.70 s |
+
+Call 24 is now within SolidCraft's 5 s budget, but it still costs 7.3x the pin. What remains:
+- **A second whole pass** (about 40%). Three corner patches (35, 36, 39) ask for edge splits
+  in one cut round, and `rounds` re-meshes every face. The pin replans only the split edges'
+  faces, and its Display purpose has no split rounds. Left to a follow-up row.
+- **The jets themselves**. A degree 10 x 5 rational jet is about 25% basis and 20% tensor
+  arithmetic. It is read about 6 times a triangle, against the pin's 4 (centroid and side
+  middles).
+- **CDT** (about 15%).
+
+`Prove` is not changed (PF4134).
+
+**Tests.**
+- New: `sampled::tests::a_side_is_read_once_for_both_its_triangles`. Two triangles share a
+  diagonal: it is kept once, and read from either end it gives the same bits. Bends match the
+  unkept reading to 1e-15. The given middle jet reads bit for bit as the jet read there.
+- Extended: `basis::tests::small_scratch_is_full_scratch_bit_for_bit` now covers degrees 8-15
+  against the full table.
+- No test removed.
