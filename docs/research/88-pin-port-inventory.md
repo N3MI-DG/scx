@@ -117302,3 +117302,95 @@ retries: none (the read is decided up front; the concave flip and the line check
 forms). slow-downs: the sliver scan, +0.01% to +0.58% against main on the cases above (holed
 world +0.58%); no case-cost run (12-06 COMPUTE: per gate batch, by the coordinator). sampled:
 none. pin-shape: none. solidcore bugs: none new.
+
+### PF4057, PF4058 fix round 4 (12-06, area-corner-round-3-1, corner-round-fix-4)
+
+The review (corner-round-review-4) asked for two fixes, and the sweep against main showed a third.
+All three are in `flat_corner`.
+
+1. **Concave ends, square or not.** Round 3 declined a concave end that was not square to the
+   edges, so a column on a base sloping by 1e-5 rad went down the normal path. Main built some
+   of those exactly; others became silent wrong bodies (th 45 R1/1.5). That decline is removed.
+   A concave end now only flips its plane, square or not. The deletion closes the corner on the
+   base, or refuses by name where its patches run into it (`FlatCorner { Refused(Delete(
+   PatchIntersectsFace)) }`, from about 0.1 rad, the same refusal main gives there). The silent
+   normal path is never taken.
+2. **Troughs.** A curved end face the flat stands in, bending up toward it (a column in a
+   cylindrical trough), made the deletion refuse with `PatchIntersectsFace` at R 8 to 25 under
+   a 0.6 flat (`curved_base` trough perp R20 C1 th 120; main gave `TooLarge`).
+   `trough` now reads the end face's normal curvature across the end edge's middle:
+   - a cylinder, cone, sphere or torus that bends toward its outward normal, which points over
+     the flat, declines the read, and the picks answer as on main;
+   - any other curved kind also declines;
+   - a hump (bending away) is taken, and builds the pointed twin's body.
+3. **The touch reach** (rows the round-3 rule lost against main). `Sliver::met` took any face
+   reaching into the sliver deeper than one zone as meeting it. Main's deletion closes the
+   corner over a face up to its own section tolerance (`xsect`, twice the zone), and over a
+   curved face whose zone-grown box overlaps by under four zones (its box gate). It refuses by
+   name deeper. So main built exact corners that the tip sent to `TooLarge`:
+   - rod at gap 0 and -1e-5: 16 rows;
+   - rod at gap -2e-5: 12 rows (volume = truth, rel ≤ 5.1e-14);
+   - zone_touch th 90 at -1.5e-5 and -2e-5: 6 rows.
+
+   These came from 0318207d6 (round 3, the PF4058 rule); round 3's zone touch covered one zone
+   only. `met` now reads with the deletion's own reach:
+   - a plane face of line edges is clipped to the sliver shrunk by `xsect`;
+   - a box-read face is apart when its zone-grown box overlaps the sliver's box by under four
+     zones along an axis, or when a side shrunk by `xsect` and the zone keeps it out.
+
+**Sweep** (the reviewer's probe `zzcrr4.rs`, main against the fix, rows that change; built in
+one tree on one host). No row is worse than main. No row went from a refusal to a wrong body.
+
+| group | rows | main -> fix |
+| --- | --- | --- |
+| `near_sq` | 360 | 51 `TooLarge`, 36 `Unrolled`, 39 silent wrong -> exact corners (all 360 corners) |
+| `near_sq_big` | 72 | 18 `TooLarge`, 12 `Unrolled`, 12 silent wrong -> exact corners; 17 `FlatCorner` stay |
+| `based` | 108 | 8 silent wrong, 6 `TooLarge`, 4 `Unrolled` -> exact corners; 24 silent wrong, 18 `TooLarge`, 12 `Unrolled` -> `FlatCorner` refused by name (steep bases) |
+| `ceil` | 36 | 6 `TooLarge`, 6 `Unrolled`, 6 silent wrong -> exact corners |
+| `curved_base` | 162 | humps: 9 `TooLarge`, 6 `Unrolled`, 9 silent wrong -> exact corners; troughs as main |
+| `sw_world` / `sw_far` | 858 each | 450 each -> exact corners (silent wrong, `TooLarge`, `Unrolled`, `Plan`, `Geom`, `BandsCross`) |
+| `rod` | 156 | 57 `FlatCorner` -> `TooLarge` (both refusals); every main corner kept |
+| `zone_touch` | 81 | 18 `FlatCorner` -> `TooLarge`, 3 -> `Unrolled`; every main corner kept |
+| `spike_touch` | 18 | 2 `FlatCorner` -> `TooLarge`; every main corner kept |
+| `holed`, `dome` | 30 | the same |
+
+**Cost** (instructions:u, op alone = the blend run less the body-only run, best of 3, one pinned
+core, the probe's test profile; main and the fix on one host; the pin release `crf4-pinprobe`
+on the same host):
+
+| case | main | fix | pin |
+| --- | --- | --- | --- |
+| square c 0.3 R1 (corner) | 4.860M | 4.877M (+0.36%) | 519.9M TooLarge |
+| square c 1.0 R1 (two rounds) | 7.163M | 7.160M | 53.9M built |
+| spike 45 w 0.7 gap 1.0 (corner) | 7.295M | 7.354M (+0.80%) | 570.6M TooLarge |
+| spike 45 w 0.7 gap 0.3 (K in the arm) | 1.402M FlatCorner refused | 93.9M TooLarge (the normal path, as rounds 3 and 4) | 570.8M TooLarge |
+| box R1 (no flat) | 98.46M | 98.45M | - |
+| box C0.5 (no flat) | 43.16M | 43.15M | - |
+| holed th 90 R1.5, world (corner) | 32.41M | 32.61M (+0.63%) | 706.2M BlendFailed |
+| holed, far frame (corner) | 69.46M | 69.64M (+0.26%) | - |
+| level base c 0.3 R1 (corner) | 4.498M | 4.517M (+0.41%) | 545.6M TooLarge |
+| base tilted 1e-5 rad (corner) | 4.642M | 4.659M (+0.37%) | 532.6M TooLarge |
+| base tilted 0.02 rad (corner) | 4.679M | 4.694M (+0.33%) | 544.7M TooLarge |
+| th 45 R1/1.5 on a base tilted 1e-5 / 0.02 (corner) | 5.365M / 5.374M | 5.380M / 5.390M (+0.3%) | not run |
+| th 45 R1/1.5 on a hump R20 (corner) | 1463.7M, a silent wrong body | 1350.6M (-7.7%), exact | 208.4M BlendFailed 1001 |
+| th 45 R1/1.5 in a trough R20 (declined) | 10.367M Unrolled | 10.376M Unrolled (+0.1%) | not run |
+
+The added cost against main is the sliver scan: +0.0% to +0.8%. The hump corner's 1.35G is
+the blend on the curved base after the read. Main spends 1.46G there on a wrong body, and the pin
+spends 0.21G to fail.
+
+**Tests** (`scx-blend` `tests/corner_flat.rs`):
+- `a_corner_standing_on_a_base_is_rounded_as_its_pointed_twin` is rewritten.
+  - Bases: level (square and falling top), and tilted by 1e-5 and 0.02 rad four ways. Each
+    gives R1/1 and R1/1.5 bodies that equal the twin's, are Full clean, and report the flat
+    removed.
+  - The steep bases (0.15, 0.1) either way give a `FlatCorner` refusal or the exact twin.
+- `a_corner_on_a_hump_is_rounded_and_one_in_a_trough_answers_as_before` (new):
+  - R20 hump, R1/1: equals the twin and is Full clean.
+  - R10 trough: no `FlatCorner`, and no flat removed.
+- `a_corner_pointing_into_another_arm_answers_as_before` gains the corner two zones inside the
+  arm, th 45 and 90, which builds the closed form.
+- No test removed or re-truthed.
+
+retries: none (each read is a closed form, decided up front). slow-downs: the sliver scan, +0.0% to +0.8% against main on the shared cases (spike 45 gap 1.0 +0.80%); the hump corner 1.35G against main's 1.46G for a wrong body (pin 0.21G, refused); no case-cost run (per gate batch, by the coordinator). sampled:
+none. pin-shape: none. solidcore bugs: none new.
