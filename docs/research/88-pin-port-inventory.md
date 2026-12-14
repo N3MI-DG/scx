@@ -112665,6 +112665,341 @@ All three count files were identical in every version. Not landed. The code is k
   - Cost estimate: sample's 0.87G plus about 6.8M a certified span. With 5% of pt-93fc's 5.5k spans near, that is about 2 to 3G, about 1.5 times the pin. The 5% is a guess; measure the crossing's run first.
 
 Check lines: sampled: none. retries: none landed. slow-downs: none landed. pin-shape: none. solidcore bugs: none.
+## PF3281 as built (12-06, r20-band-3): the larger of two crossing parallel bands goes first
+
+**Case.** The 50 x 50 x 20 block, its floor front edge rounded at R and its top front edge at
+5, two asks in one call. For 15 < R < 20 the two rounds take parallel strips of the front face
+(R and 5 high) that overlap all along: no joint body has both rounds on the face. Main
+refused them `BandsCross` (the crossing found by `crossing_meetings`, the crease trim's
+attempt failing); the pin refuses the joint ask (`NoRoom`) and builds the body one round after
+the other, larger first (smaller first it refuses, `TooLarge`, `RailLeavesFace`).
+
+**Change** (rule B, 12-12 coordinator ruling for review, rows `PF3326`). `overflow_first` also
+leads with the larger of two convex rounds whose bands cross on a plane face they share, the
+bands parallel (`larger_of_crossing_bands`): each a round of one radius along one straight edge
+between two planes (its run the cylinder `Run::exact` reads), with no overflow of its chain in
+the plan (its rails wholly on its faces); the axes parallel within the tolerance over the
+edges' length, the edges side by side along the axis, and the strips (edge to the axis's foot
+on the plane) overlapping across the face by more than the tolerance. The larger round goes
+first and the smaller rounds what it leaves (`left_of`), its ball on the top and the floor
+round's cylinder where the strip left is narrower than its ball: the pin's one-after-the-other
+body, continuous with `PF3185`'s build at 20. Equal radii lead neither (refused as before, as
+the pin); a chain that leads one pair and follows another leaves the plan as it was. Bands
+that only touch (R 15) build together as before. A band that leaves its face is excluded: the
+notched block's floor round at the height leaves its L-shaped front, where the joint ask keeps
+`A ∩ B` (row `PF3185`'s review; the pin refuses it both ways). Decided from the plan before
+anything is built; no retry.
+
+| case | main | branch | closed form | pin joint | pin larger first |
+|---|---|---|---|---|---|
+| FF15.5 + TF5 | BandsCross | 47150.917213 | 47150.917213 | NoRoom | 47150.917213 |
+| FF17 + TF5 | BandsCross | 46592.025756 | 46592.025756 | NoRoom | 46592.025756 |
+| FF19.5 + TF5 | BandsCross | 45506.907493 | 45506.907493 | | 45506.907493 |
+| FF19.9 + TF5 | BandsCross | 45319.016469 | 45319.016469 | NoRoom | 45319.016469 |
+| FF19.99 + TF5 | BandsCross | 45276.267325 | 45276.267325 | | 45276.267325 |
+| FF19.999 + TF5 | BandsCross | 45271.983036 | 45271.983036 | | |
+| FF12 + TF9 | BandsCross | 47502.567734 | | NoRoom | 47502.567734 |
+| FF9 + TF12 | BandsCross | 47502.567734 | | NoRoom | 47502.567734 (TF first) |
+| FF11 + TF11 | refused | refused (same) | | TooLarge | TooLarge |
+
+All built bodies Full-clean. PF3326's other cases: FF21 + TF21 (equal) unchanged.
+
+**Tests** (`short_edge_mitre.rs`): `a_floor_round_whose_band_crosses_the_top_front_band_goes_first`
+(15.5 .. 20 - 1e-4 against the closed form `front_then_top_front` and the pin's larger-first
+values; 15, touching, as before), `the_larger_of_two_crossing_front_bands_goes_first` (12 / 9
+both ways against the pin; 11 / 11 refused). No pin test (the pin refuses the joint asks).
+
+**Census** (scx-difftest `fillets_corpus_progress`, `pin_tests_fillets_progress`,
+`bt_fillets_progress`, `blend_replay_progress`, `rig_corpus_progress`, blessed on the branch):
+built -> refused 0, clean -> unclean 0, no row moved by this change. Two pin-test rows
+(`pt-c74a6bf134757d2c`, `pt-df526fda97704212`, a rim round across a loft's creases, eight
+edges at one size 2) bless `failed` -> `built MISSED owed=MitreNet`; with every size equal the
+new lead is empty and the plan is untouched, so that move is not this change's (the count left
+as on main).
+
+**Measured** (instructions:u, one pinned core, best of 3, the blend alone: run minus the run
+building only the body and picks; scx test profile with debug assertions off, one tree, main =
+the branch with `insert.rs` reverted, AMD 9900X; pin = its release probe, one blend call per
+process, the two-feature build as two calls, i9-13900 P-core):
+
+| case | main | branch | pin joint | pin larger first |
+|---|---|---|---|---|
+| FF19.9 + TF5 | 21.25M (BandsCross) | 55.01M (built) | 39.82M (NoRoom) | 167.50M |
+| FF19.99 + TF5 | 21.25M (BandsCross) | 55.02M (built) | 34.07M (NoRoom) | 133.37M |
+| FF12 + TF9 | 21.30M (BandsCross) | 66.87M (built) | | 115.11M |
+| FF10 + TF5 (ordinary) | 23.932M | 23.933M (+0.005%) | 7.80M (built) | |
+| FF11 + TF11 (refused) | 197.029M | 197.032M (+0.002%) | 1753.77M (TooLarge) | |
+
+Built cases are 0.33x / 0.41x / 0.58x the pin's larger-first build. The ordinary FF10 + TF5
+is 3.07x the pin's joint build on main and on the branch alike (not this row's; the band test
+adds a few dot products). Retries: none (the order is read from the plan before anything is
+built). Slow-downs: none beyond the cases now built. Sampled: none. Pin-shape: none.
+
+## PF3326 as built (12-06, rule-b-land-2): two equal crossing bands build A ∩ B, the carry per edge
+
+**Case.** The 50 x 50 x 20 block, its floor front (FF) and top front (TF) edges at one radius
+`r`, `2r > 20`. The two bands cross on the front face all along. No body exists with one round
+built after the other: the second ball is as large as the first's cylinder, so it fits neither on
+the strip left nor inside the cylinder. Main refused them: `TooLarge` (fits 10) at 10.5 to 15,
+`Unrolled` at 21 and 25. The pin refuses them too: `TooLarge` `BandsOverlap` at 10.5, 11 and 15,
+and `BlendFailed` 1001 at 21 and 25. Its one-after-the-other build refuses `RailLeavesFace` at
+10.5 to 15 and has no top front edge left at 21.
+
+**Change** (rule B, approved by the owner 12-13; coordinator ruling "12-13 PF3326").
+`crossing_bands` (was `larger_of_crossing_bands`, row `PF3281`) also pairs two equal rounds
+(radii within the tolerance) whose parallel bands cross on a plane face they share, side by
+side over both edges' whole length. The first in plan order goes first. The other chain's edges
+are carried, each rounded alone and intersected with what the passes built: `A ∩ B` (row
+`PF2798`'s carry, `carry_swallowed`). The carry is per edge, not per ask. The carried edges are
+taken out of whichever ask holds them, so one ask may hold FF and TF at one radius. An ask counts
+as a lead only through a lead chain that is not carried. The call proceeds with no rest ask
+where edges are carried. The lead's asks lose their carried edges, and `lead_places` maps the
+made faces back. A band off its face (`Overflow::Off`, both rounds wider than the face) counts
+where both its faces are planes: its cylinder is read from the two planes, the axis `r` inside
+each. Where they are not both planes the chain is no band: main's route and main's own typed
+refusal or build (code comment). Equal bands crossing over only part of their length are left
+to the joint build, their crease ended inside the face, as on main. On the #871 part
+(`pt-9ef9bb24a6efd491`, the window edge beside the top's side, 4.1 of 7.1 and 10), carrying
+built 3840.267747. That body leaves a spike at the carried edge's reflex corners, where main's
+joint, 3839.912804, rounds them. Decided from the plan before anything is built, so no retry.
+
+| case | main | branch | truth (A ∩ B) | pin joint | pin one after the other |
+|---|---|---|---|---|---|
+| FF+TF 10.5 / 11 / 15 (two asks) | TooLarge | A ∩ B | scx Boolean, to 1e-6 | TooLarge | RailLeavesFace |
+| FF+TF 11 | TooLarge | 47404.834812 | 47404.834812 | TooLarge | RailLeavesFace |
+| FF+TF 21 / 25 | Unrolled | A ∩ B (21: 41640.820735) | scx Boolean, to 1e-6 | BlendFailed | (TF gone) |
+| one ask {FF, TF} 11 / 21 | TooLarge / Unrolled | 47404.834812 / 41640.820735 | scx Boolean, to 1e-6 | (as joint) | |
+| one ask {FF, TF} 5 | built | same, = A ∩ B | | | |
+| step prism: {FF} + {TF, root} 11 | TooLarge | 58962.540739 | FF+root less (prism − TF alone), to 1e-6 | not run | |
+| 4782 two end verticals 7.51 | refused | 23515.857399 | 23515.857399105 | TooLarge | |
+| wall 30 x 2 x 10, both top edges 1.5 / 1.8 | refused | 571.876557 / 561.216718 | 571.876557235 / 561.216717781 | TooLarge | |
+| #871 part, 24 end-face edges r1 (pt-9ef9) | 3839.912804 | 3839.912804 (unchanged) | | TooLarge | |
+
+Every branch body is Full-clean.
+
+**Differences by choice** (docs/12 `equal-crossing-rounds-built-a-and-b`, changed expectations, on
+purpose under rule B):
+- corpus `4782-fillet-two-end-verticals-past-a-full-round#3` expected a refusal naming 7.5. It
+  proved that past the full round the call refuses cleanly with the size that fits. Now it is
+  held to `A ∩ B`, 23515.857399105, in t_fillets `TRUTHS` (a listed volume now comes before
+  the case's expected refusal) and t_rig `RETRUTHED`. The case file is pin data and stays as
+  synced.
+- pin tests `pt-bd0da9f55677d1b6` (r1.5) and `pt-390d2b9d8eb655cf` (r1.8), the pin's
+  `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits`, and its blend replay
+  (r1.5). They proved the refusal names a size that fits. Now they are held to the closed-form
+  `A ∩ B` (`TRUTHS`; replay `Want::Volume(571.876557235)`). The chamfer half of that pin test
+  (`a_chamfer_too_large_is_refused_with_the_distance_that_builds`) is unchanged.
+
+Closed forms: the body less the union of the two corner sections, `l (w h − 2 r² (1 − π/4) + o)`.
+`o` is the sliver both take, above both arcs between the strips' far ends, by Simpson's rule split
+at the face's middle (2e5 steps; 1e5 agrees to 1e-12).
+
+**Tests** (`short_edge_mitre.rs`): `two_equal_crossing_front_bands_build_a_and_b` (10.5, 11, 15,
+21, 25), `one_ask_holding_both_crossing_front_edges_builds_a_and_b` (11, 21, 5),
+`a_carried_edge_takes_only_itself_out_of_its_ask` (the step prism: the concave root shares the
+carried edge's ask and is rounded in the pass; carried, it would be refused `Swallowed` `Adds`).
+`the_larger_of_two_crossing_front_bands_goes_first` drops its `11 / 11 refused` assert. That
+assert proved equal rounds lead neither; they are now `A ∩ B`, and this change is on purpose. The
+probe `zz_probe_one_ask` became the one-ask test. No pin test was ported: the pin refuses.
+
+**Census** (fillets corpus, fillets pin tests, bt fillets and blend replay, Prove blessed, Defer
+and Sample run against the count files; rig `fillets/` lines by `SCX_RIG_ONLY`): built → refused
+0, clean → unclean 0. Moves: the four re-truthed rows above, refused → built truth. Defer and
+Sample fail only on those rows before the re-truth (Sample's other failures are main's own).
+The stale `pt-c74a6bf134757d2c`, `pt-df526fda97704212` lines (PF3863) are left as on main.
+
+**Measured** (instructions:u, one P-core, best of 3, the blend alone: the run minus the run that
+builds only the body and picks; scx test profile with debug assertions off, one tree, main =
+`insert.rs` of main; the pin is its release probe, one call per process):
+
+| case | main | branch | pin joint |
+|---|---|---|---|
+| FF11 + TF11 | 138.71M (TooLarge) | 47.21M (built) | 1751.25M (TooLarge) |
+| FF21 + TF21 | 6.71M (Unrolled) | 48.11M (built) | 142.82M (BlendFailed) |
+| one ask {FF, TF} 11 | 138.58M (TooLarge) | 47.32M (built) | (as joint) |
+| one ask {FF, TF} 21 | 6.70M (Unrolled) | 52.36M (built) | (as joint) |
+| step prism 11 | 144.12M (TooLarge) | 92.77M (built) | not run (no probe) |
+| FF5 + TF5 (ordinary) | 8.17M | 7.69M | |
+
+- retries: none (the order and the carried edges are read from the plan before anything is
+  built; no refusal is caught).
+- slow-downs: none on refused or ordinary cases. The built cases add one blend and one Boolean
+  per carried edge (two Booleans with a concave round in the plan; `// perf:` in
+  `carry_swallowed`, as before).
+- sampled: none. pin-shape: none. solidcore bugs: none (difference by choice
+  `equal-crossing-rounds-built-a-and-b`).
+
+## PF3326 / PF3953 rule B land as built (12-14, rule-b-land-3): equal chamfers too, ties only between parallel faces
+
+**Rulings** (owner, 12-14): equal crossing chord chamfers build `A ∩ B` too (row `PF3953`, a
+sharp ridge). Every test that expected a refusal for an equal pair past half a face's width is
+re-truthed on purpose to the closed-form `A ∩ B`, Full-clean, and renamed where its name
+claimed a refusal. Question 1, answer (a): a tie only where the two bands' other faces face
+apart. The narrow flat (a 1e-4 flat at 45 degrees across a block's corner, both edges at 1)
+keeps main's `Interacts` refusal; the corner round the user means there is row `PF3962`.
+Question 2: #199's bar past 3 builds `A ∩ B` (a pointed arch).
+
+**Change.** `crossing_bands` reads chord chamfers with equal setbacks on straight plane-plane
+edges: each face's rail is `d` back from the edge, square to it. They tie only, with no
+larger-first, and never pair with a round. `bands_before` (the pin's
+`refuse_overlapping_bands`) used to refuse before the plan was read. Now it reads the overlap
+again without the chamfer edges `crossing_bands` would carry, and refuses only what still
+overlaps. The plan is read there only where two or more edges sit in equal chord chamfer asks,
+so other refusals cost what they did on main. The tie gate `other_faces_parallel`: the two
+bands' faces other than the shared one must be planes with opposite outward normals within the
+tolerance over the edges' length. This holds for the bar, wall, rib and plate sides and for the
+block's floor and top (the 21/25 re-truths stand). It fails for the flat, whose other faces
+meet at 90 degrees.
+
+**Closed forms** (scx-blend `tests/x`): rounds `l (w h − U)`, with `U = 2 r² (1 − π/4) − o`;
+`o` is the overlap of the two corner sections, `2 (r − h)(r − u0) − 2 (F(r) − F(u0))`, where
+`h = w/2`, `u0 = √(r² − (r − h)²)` and `F(u) = (u √(r² − u²) + r² asin(u/r)) / 2`. Chamfers
+take `d² − (2d − w)² / 4` from the section. On the skewed top (#21417), with a skew under the
+zone, they take `540 + 142.5 skew`.
+
+| test | old answer | new answer (volume, faces) |
+|---|---|---|
+| bands_cross `wr_542_…` → `…rounds_wider_than_half_the_end_build_a_and_b` | TooLarge | 8000 − 20 U(6, 10) = 7692.089143, Full-clean |
+| bands_cross `issue_1073_…` → `…rounds_past_half_the_posts_end_build_a_and_b` (3.03, 3.0625, 3.5, 4, law 3.5) | TooLarge | 840 − 20 U(r, 6): 761.190539 / 759.491311 / 735.083930 / 704.337476 |
+| too_large wall rounds → `a_round_past_half_a_wall_builds_a_and_b` | TooLarge (fits 1) | 571.876557, Full-clean |
+| too_large wall chamfers → `a_chamfer_past_half_a_wall_builds_a_ridge` | TooLarge (fits 1) | 540, Full-clean |
+| too_large `a_fit_names_the_face_and_point…` | equal pairs | sites from unequal chamfers 1.5 + 1.2 and round + chamfer 1.5 (still refused) |
+| sc/b5 pocket → `chamfers_crossing_each_other_build_a_ridge` (rib 40 x 4 x 20, 3) | TooLarge | chamfer 2880, round 3050.008305, Full-clean |
+| sc_blend_fit → `blends_crossing_each_other_build_a_and_b` | TooLarge | chamfer 2880, round 3050.008305 |
+| sc_blend_fit → `a_round_past_a_full_round_builds_a_and_b` (bar, 3.001 / 3.5) | TooLarge fits 3 | 762.691826 / 735.083930 |
+| sc_blend_fit → `oversized_rounds_past_half_an_end_build_a_and_b_and_the_old_fits_build` | TooLarge fits 3 / 7.5 | bar 3.5: 735.083930; 80 x 15 x 20 at 10: 23152.109225 |
+| full_round → `a_round_past_half_the_bar_s_width_builds_a_and_b` (3.001, 3.5) | TooLarge | 762.691826 / 735.083930, 8 faces, Full-clean |
+| sc_kernel_rounds `fillet_consuming_a_side_face_makes_a_full_round` (3.001, 3.5) | TooLarge | 762.691826 / 735.083930, 8 faces |
+| chamfer_band_scale → `an_equal_chamfer_past_where_the_bands_meet_builds_a_ridge` (wall, 1.5) | TooLarge fits 1 | 540, 7 faces |
+| chamfer_band_scale → `chamfering_two_edges_of_a_plate_past_its_width_builds_a_ridge` (100 x 4, 3) | TooLarge fits 2 | 3200, 7 faces |
+| chamfer_band_scale `opposing_chamfers_on_a_skewed…` (skew 1e-14, 1e-6) | TooLarge | 540 + 142.5 skew, 7 faces (1e-3, 0.5 still refused) |
+| overflow `two_rounds_swallowing_a_narrow_flat_are_refused_as_interacting` | Interacts | unchanged (gate) |
+| t_fillets `pt-f38950df50bcefe4` (pin's `a_chamfer_too_large…`, wall 1.5) | refused | 540 (`TRUTHS`) |
+| t_blend_replay `a_chamfer_too_large…#asked` | refused | `Want::Volume(540)` |
+
+The pin refuses every one of these (`TooLarge`, naming the half width).
+
+**Census** (fillets corpus, fillets pin tests, bt fillets and blend replay under Prove,
+blessed; Defer and Sample against the count files; rig `fillet` and `chamfer` cases by
+`SCX_RIG_ONLY`): built → refused 0, clean → unclean 0. Moves, all refused → built:
+- `pt-f38950df50bcefe4` and the blend replay's `a_chamfer_too_large…#asked` (the wall at 1.5,
+  540, held as truth);
+- bt `20515-chamfer-plate-end-top-and-bottom-d6-meeting-in-a-ridge#3`: SolidCraft's own
+  analytic truth, 6600 (the 40 x 20 x 10 plate's end chamfered 6 top and bottom, "the two
+  chamfers meet in a ridge"), now met (`built truth`). Its `#9` (5.001, past the old fit 5)
+  builds, with no truth listed.
+
+Sample fails only on main's own `BandCutSections` rows.
+
+**Measured** (instructions:u, one P-core, best of 3, the blend alone: the run minus the run that
+only builds the body and picks; scx test profile with debug assertions off, one tree, main =
+`insert.rs` of main; pin = release probe, one call per process):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| wall 30 x 2 x 10, chamfers 1.5 | 7.54M (TooLarge) | 35.05M (built) | 115.38M (TooLarge) |
+| wall, rounds 1.5 | 136.37M (TooLarge) | 46.54M (built) | 456.58M (TooLarge) |
+| wall, chamfers 1.5 + 1.2 | 0.71M (TooLarge) | 0.71M (TooLarge) | 44.85M (TooLarge) |
+| bar 14 x 6 x 10, rounds 3.5 | 278.49M (TooLarge) | 100.68M (built) | 1073.17M (TooLarge) |
+| block 50 x 50 x 20, two top edges chamfered 5 | 6.51M | 6.51M | 84.71M |
+| block, two top edges rounded 5 | 7.43M | 7.42M | 48.43M |
+
+- retries: none (ties are read from the plan before anything is built).
+- slow-downs: corrected by the fix round below. As landed here, a refusal of two overlapping
+  equal chamfers paid one plan read before refusing: the skewed top (#21417, skew 1e-3) went
+  from 11.35M to 12.34M (+8.7%). Equal chamfers that now build pay one blend and one Boolean per
+  carried edge, plus that plan read (`// perf:` in `without_tied_chamfers`, now `tied_chamfers`).
+- sampled: none. pin-shape: none. solidcore bugs: none (difference by choice
+  `equal-crossing-rounds-built-a-and-b`, extended).
+
+## Rule B fix round as built (12-06, rule-b-fix-1): unequal rounds gated, chamfer ties on one plan
+
+The review of rule-b-land-3 found four things, fixed here (PF3281, PF3326, PF3953).
+
+**FIX1, unequal rounds (PF3281's gate).** Two unequal crossing rounds went larger first even
+where the smaller ball has no room beside the larger round's cylinder. The 30 x 2 x 10 wall's top
+edges at 1.5 and 1.2, and at 1.5 and 1.5001, then refused `Unrolled` with no site; main refused
+both `BandsCross`. `follows` now decides from the plan, before any pass. The smaller ball rests on
+its own other face, so its centre lies `r` inside it, and it must reach the larger round's
+cylinder from inside. That holds when the axis's distance from the centre's line is under `R − r`
+by more than the tolerance. Between parallel faces `H` apart this is `2r < H`. Where it holds, the
+larger goes first, as before (the block's 19.9 + 5, 12 + 9). Where it does not, rule B applies
+(the owner's ruling, restated 12-14, coordinator 12-14): no one-after-the-other body exists, so
+the larger leads and the smaller is carried, `A ∩ B`, under the same tie conditions as equal pairs
+(whole length, other faces parallel). Otherwise main's route stands. The wall at 1.5 + 1.2 builds
+576.565479046, and at 1.5 + 1.5001 builds 571.874853866. Both are Full-clean and match
+`x::crossing_corners_unequal`, the union of the two corner sections: depth functions crossing at a
+bisected point, integrated exactly.
+
+The gate is strict at `2r = H`. There the ball's foot on the cylinder is the larger round's far
+rail, the second round would span the face whole, and the larger-first pass refused. With a
+non-strict gate, r = 1 and 1 + 1e-6 refused `BandsCross`; they now build `A ∩ B`. Where a
+larger-first pass refuses anyway, the refusal is main's `BandsCross` of the pair at the larger's
+rail on the shared face (`Crossing::sites`). This only chooses which refusal to report; nothing
+is run again. No known case reaches it (test-gaps line).
+
+Volumes, the wall's R = 1.5 with r on the other top edge (scx; one after the other checked
+against a closed-form polygon of the second round's section, to 1e-7):
+
+| r | 0.5 | 0.9 | 0.99 | 0.999 | 0.9999 | 0.99999 | 0.999999 | 1 | 1.001 | 1.1 | 1.2 | 1.4 | 1.49 | 1.5 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| route | after | after | after | after | after | after | A ∩ B | A ∩ B | A ∩ B | A ∩ B | A ∩ B | A ∩ B | A ∩ B | tie |
+| volume | 583.904862 | 575.728920 | 564.699128 | 559.713863 | 557.963022 | 557.391276 | 579.203402 | 579.203390 | 579.191216 | 577.934999 | 576.565479 | 573.533842 | 572.046432 | 571.876557 |
+
+The one-after-the-other body takes more and more as r nears H/2: the second round wraps down the
+first's cylinder toward its far rail. Past `2r = H` it gives way to `A ∩ B`, which takes 22 mm³
+(3.7% of the wall) less. This is the known jump of rule B (owner, 12-13).
+
+**FIX2, the pair named.** `bands_before` named the fit of every ask after the tie. It now names
+the fit of the asks without the carried edges. A 30-long T (20 x 12 base, 2 x 8 wall): the wall's
+top chamfers 1.5 tie, and the floor chamfers 10.5 and 10 still overlap on the 20-wide floor. The
+refusal names a floor edge on the floor (fit > 1.5), not the tied pair's fit 1 on the wall's top.
+
+**FIX3, one plan.** The chamfer tie was decided in `bands_before` on the raw body's plan, and
+carried in `overflow_first` on the plan after `across_seams` / `swept_short`, possibly on another
+body (own splits, kept features, seam turns). Where the two disagreed, overlapping chamfers could
+have reached a joint build unrefused. The chamfer tie now lives in one place. `bands_before`
+returns `Before::Tied` with the plan that decided it. `blend_tied` blends the rest through
+`blend_asked` (its overlap already read clear) and carries each tied edge on that same plan
+(`settle_swallowed`, PF2798's carry, `A ∩ B`). `crossing_bands` takes rounds in `overflow_first`
+and chamfers in `bands_before`, so a chamfer is never tied twice. Rounds are never refused before
+the build, so their tie has no second reader.
+
+**FIX4, refusal cost.** The plan read in `tied_chamfers` came after any overlap of two equal
+chamfers: the skewed top (#21417, skew 1e-3, refused) paid it, +8.7%. `could_tie` now reads the
+body first: two equal chord chamfers on edges sharing a plane, parallel within the tolerance over
+their length, their other faces facing apart. Only then is the plan read. The skewed top's edges
+are not parallel, so it refuses at main's cost (table). The skewed-top test's comment and gate now
+name the tolerance it uses (`approx`, half the zone), not the zone.
+
+**Measured** (instructions:u, one P-core, best of 3, five blends per process less the run that
+only builds the body and picks, per blend; scx test profile with debug assertions on, one tree,
+main = 2c85634592; pin = release probe, one call per process, run less load-only):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| skewed top (#21417, skew 1e-3), chamfers 1.5 | 8.348M (TooLarge) | 8.354M (TooLarge, +0.07%) | not run |
+| wall, chamfers 1.5 + 1.2 | 0.788M (TooLarge) | 0.790M (TooLarge, +0.27%) | 44.86M (TooLarge) |
+| block 30 x 50 x 10, two long top edges chamfered 5 | 6.422M | 6.425M (+0.04%) | not run |
+| block, two top edges rounded 5 | 7.320M | 7.323M (+0.03%) | not run |
+| wall, chamfers 1.5 (tie) | 6.99M (TooLarge) | 31.35M (built) | 115.39M (TooLarge) |
+| wall, rounds 1.5 (tie) | 136.58M (TooLarge) | 49.79M (built) | 456.59M (TooLarge) |
+| wall, rounds 1.5 + 1.2 | 4.76M (BandsCross) | 49.87M (built, A ∩ B) | 41.58M (NoRoom) |
+| wall, rounds 1.5 + 0.9 | 4.77M (BandsCross) | 54.81M (built, one after the other) | 41.57M (NoRoom) |
+
+The refusals cost what they did on main, within noise. The built pairs cost about 1.2x and 1.3x
+the pin's refusal (the pin builds neither).
+
+**Census** (fillets corpus, fillets pin tests, bt fillets, blend replay and rig `fillets`, under
+Defer and Prove, against the branch's count files): every progress test holds, no row moves.
+Defer's bt `3366-shell-of-a-tapered-vase…#3` check failure is main's own (base logs too).
+
+- retries: none. A larger-first pass that refuses has its refusal replaced by main's
+  `BandsCross`. That is a choice of which refusal to report; nothing runs again.
+- slow-downs: none on refusals (table). Tied chamfers that build now blend the rest through
+  `blend_asked`, which reads the band check again (`// perf:` on `blend_tied`).
+- sampled: none. pin-shape: none. solidcore bugs: none new (`equal-crossing-rounds-built-a-and-b`
+  extended to unequal rounds without room).
 
 
 ## PF3982 as built (12-06, area-sweep-meet-1): the sector past 295 degrees, and PF3073's square

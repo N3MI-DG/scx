@@ -343,7 +343,7 @@ pt-385e99545d2d1227#0 built - pin=built -
 pt-38ac98e366272d35#0 built - pin=built -
 pt-38af5f8c6332d1c5#0 built - pin=built -
 pt-38afc04e4d0cd199#0 built - pin=built -
-pt-390d2b9d8eb655cf#0 refused - pin=refused blend_too_large
+pt-390d2b9d8eb655cf#0 built truth pin=refused -
 pt-39e5ba4f06c6b316#0 unsupported - pin=refused BL16: blend_unrolled Crowded
 pt-39e6406c8cf16ce4#0 built - pin=built -
 pt-39f6195cfb975686#0 built - pin=built -
@@ -1274,7 +1274,7 @@ pt-bbc25eaba702c7e2#0 refused - pin=refused blend_too_large
 pt-bccbeea2e74863aa#0 built - pin=built -
 pt-bcd193ad744c9381#0 built sampled pin=built owed=RailBand
 pt-bd000aa1c767db13#0 built sampled pin=built owed=PinRetry
-pt-bd0da9f55677d1b6#0 refused - pin=refused blend_too_large
+pt-bd0da9f55677d1b6#0 built truth pin=refused -
 pt-bd13874c68a9a696#0 built sampled pin=built owed=TraceContraction
 pt-bd29962e70db1ba1#0 built - pin=built -
 pt-bd2cb48e9e635f95#0 refused - pin=refused geom_passes_over_end_face fits 0.4900000
@@ -1635,7 +1635,7 @@ pt-f325261f33add3b2#0 built - pin=built -
 pt-f34f65c0d0a881c3#0 built - pin=built -
 pt-f374fecb03ec0307#0 built sampled pin=built owed=RailBand
 pt-f37ea087971f6d9a#0 refused - pin=refused blend_too_large
-pt-f38950df50bcefe4#0 refused - pin=refused blend_too_large
+pt-f38950df50bcefe4#0 built truth pin=refused -
 pt-f3add123c88749ed#0 built - pin=built -
 pt-f3d913601ada4a64#0 built - pin=refused -
 pt-f3e98520707d64ab#0 built sampled pin=built owed=VanishingNet
