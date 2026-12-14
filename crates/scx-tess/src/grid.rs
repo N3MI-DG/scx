@@ -166,6 +166,10 @@ pub(crate) struct Grid {
     /// pin's `size::Turn::floor`), mm; 0 for none, and on a sampled grid, whose lattice lines
     /// read the floor themselves ([`crate::sampled::Lines`]).
     floor: f64,
+    /// The bend under which a folded triangle is held ([`TessSpec::angle_floor`], mm; 0 for
+    /// none): [`Grid::floor`] on a proved grid, the angle floor itself on a sampled one
+    /// (PF4069).
+    fold_floor: f64,
     /// The face's poles, read under an angle bound on a face that is its net ([`is_own_net`]).
     poles: Vec<Pole>,
     /// The net's C0 knot lines inside the box, which the triangulation keeps as edges.
@@ -1506,6 +1510,7 @@ impl Grid {
             ask: spec.ask(),
             angle: spec.angle(),
             floor: 0.0,
+            fold_floor: spec.angle_floor().map_or(0.0, scx_num::units::Length::mm),
             poles: Vec::new(),
             creases,
             scale,
@@ -1642,6 +1647,7 @@ impl Grid {
             ask: spec.ask(),
             angle: spec.angle(),
             floor: spec.angle_floor().map_or(0.0, scx_num::units::Length::mm),
+            fold_floor: spec.angle_floor().map_or(0.0, scx_num::units::Length::mm),
             poles: if own { poles } else { Vec::new() },
             creases,
             scale,
@@ -2399,8 +2405,10 @@ impl Grid {
         // surface: thinner than the floor there, and so held. Not one with a corner on a
         // pole: that corner is the pole line's one point, so a fold there is two of the
         // face's triangles on one place (a side used twice), not a strip standing across.
+        // A sampled grid holds the same folds by the bend it measures (PF4069): refused there,
+        // the strips at a corner patch's point took a centroid each round and never passed.
         let folded = up <= 0.0;
-        if folded && (self.sampled || self.floor <= 0.0 || t.pole.iter().any(|&p| p)) {
+        if folded && (self.fold_floor <= 0.0 || t.pole.iter().any(|&p| p)) {
             return Err("fold");
         }
         let held = |sag| Held {
@@ -2425,6 +2433,17 @@ impl Grid {
             // (PF4015).
             let sag = crate::sampled::sag(surface, t).ok_or("sag")?;
             let seen = |x: f64| x / crate::sampled::SEEN;
+            // A fold held under the floor stands as it is, not leaning: it has nothing to
+            // mend, and mended ([`crate::curved::refine`]'s unfold) the strips at a corner
+            // patch's point only repeat (`Defect(Folded)`).
+            if folded {
+                return (seen(sag.bend) <= self.fold_floor)
+                    .then(|| Held {
+                        sag: seen(sag.shown).max(sag.edge),
+                        leans: false,
+                    })
+                    .ok_or("fold");
+            }
             return (seen(sag.bend) <= self.chord * (1.0 + SLACK))
                 .then(|| held(seen(sag.shown).max(sag.edge)))
                 .ok_or("sag");
@@ -4383,6 +4402,7 @@ mod tests {
             ask: spec.ask(),
             angle: None,
             floor: 0.0,
+            fold_floor: 0.0,
             poles: Vec::new(),
             creases: vec![Crease {
                 axis: ParamAxis::U,

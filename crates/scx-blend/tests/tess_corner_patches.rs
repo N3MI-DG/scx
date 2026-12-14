@@ -83,9 +83,14 @@ fn adapt(mesh: &Mesh) -> oracle::Mesh {
 /// The body's display mesh at `chord` under `proofs`, as SolidCraft asks for it: every face
 /// meshed, none lenient, closed, no sliver, and no fold (proved, but PF3932's).
 fn meshes_whole(body: &Brep, chord: f64, proofs: Proofs) {
+    meshes_whole_at(body, chord, DISPLAY_ANGLE, proofs);
+}
+
+/// [`meshes_whole`] at the angle `angle`.
+fn meshes_whole_at(body: &Brep, chord: f64, angle: f64, proofs: Proofs) {
     let tolerance = MeshTolerance {
         chord,
-        angle: Some(DISPLAY_ANGLE),
+        angle: Some(angle),
     };
     let spec = tolerance.spec(extent(body), body.resolution()).unwrap();
     let (plan, stats) = display_plan(body, &spec, proofs, &mut Budget::new(1 << 32), &Stop::new())
@@ -175,4 +180,22 @@ fn the_rounds_corner_patches_mesh_on_the_display_ladder() {
 #[test]
 fn the_rounds_corner_patches_mesh_proved() {
     meshes_whole(&rounded(), STARTS[0], Proofs::Prove);
+}
+
+/// PF4069: SolidCraft's display ladder on this body, at its own chords and angles (its quality
+/// steps, each finer than the last: the body's size over 16000 at 5 degrees, over 26667 at
+/// 4.24 degrees). The disc's wall (r 29.786) was left out with `Defect(Refinement)`: its display
+/// rows, the face's size apart along the rulings, stood in an isometric chart as bands many
+/// chord steps tall, and the centroids ran fronts along them for 32 rounds.
+#[test]
+fn the_display_ladders_fine_steps_mesh_every_face() {
+    let body = rounded();
+    for (chord, angle) in [
+        (0.007_362_819_021_448_782, 0.087_266_462_599_716_46),
+        (0.004_417_691_412_869_269, 0.074_048_048_969_306_09),
+    ] {
+        for proofs in [Proofs::Defer, Proofs::Sample] {
+            meshes_whole_at(&body, chord, angle, proofs);
+        }
+    }
 }
