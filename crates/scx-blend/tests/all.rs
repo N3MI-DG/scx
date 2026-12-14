@@ -194,6 +194,7 @@ mod quadric_stand_in;
 mod query;
 mod rail_lineage;
 mod rail_reach;
+mod rail_touches_rim;
 mod rails_along;
 mod rails_cross;
 mod rails_cross_curved_top;
