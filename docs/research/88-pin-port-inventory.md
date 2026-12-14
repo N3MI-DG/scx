@@ -120150,3 +120150,78 @@ The pin cannot read scx records, so its op cost on these operands is not measure
 - retries: none. slow-downs: boolean +0.016% on the repro (measured); the added pass runs only for points PF4150 records on. sampled: none. pin-shape: none. solidcore bugs: none.
 - Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
+
+## PF4279 as built (12-06, area-offset-thread-2): a thread's end round kept on the cap that stays
+
+Row PF4279, PF3907 slice 3: the two `31237-offset-tilted-rounded-thread-fixed-cap-*` cases (pin
+#31238). The flanks, lands and the end round (face 4, a circular round between the crest land
+and the plane cap at z = 170) are offset; the cap (face 3) is not.
+
+**Before.** The round's offset (its tube at the new radius about the same circle of centres)
+stands `r' - r` off the cap: inward (d = -0.2) it leaves a gap and the offset was refused
+`offset_unsupported_topology_change`; outward (d = 0.05) it passes through the cap and the
+result failed the Full check (CurveShape Radius on the round's seam, edge 13).
+
+**Pin.** `try_prepared_screw_offset` -> `prepare_offset` -> `round_end::offset_on_cap`: the
+round's torus (read off its stored blend, `circle_round_torus` / `stored_supports`) is offset
+and moved along its axis until its contact circle lies on the cap again (`cap_fit`,
+`terminal_round` for the one cap across the round's pieces). `RoundedSeam::crossed` then
+turns or joins the round's charts where a rail crosses the old seam, and
+`thread_extension_reach` (`ThreadExtent`, `RoundMotion`) proves the flanks reach the moved round.
+
+**Built** (`scx-offset` `round_end.rs`, `join::replaced_on_nets`).
+
+- `fixed_caps`, decided on the source body before any face is offset: an asked face whose
+  surface reads as a torus (a torus, or a NURBS net of revolution whose meridian is proved a
+  circle within the zone: scx-import-sc keeps a stored blend on its net), its pieces on the
+  same torus walked to exactly one plane that holds the contact circle (the pin's
+  `terminal_round` and `cap_fit`), the cap not asked, every piece and every land (a coaxial
+  cylinder at `R +- r`, the pin's `inner_rail`) asked at one distance, and an asked screw flank
+  whose axis is not square to the round's (the pin's `picked_round && picked_screw` gate).
+- `on_cap`: the new tube is the source's at `r + s d` about the same centres (`s` from the
+  source normal against the tube radius at the face's middle); the shift along the axis puts
+  its contact circle on the cap, checked by `cap_fit`. The round's offset net and the exact
+  offset it stands in for (used for the crease stations) move by that one translation. The
+  cap edge keeps its circle; the land edge is the moved tube's contact circle with the moved
+  land; both are given to the replacement (tangent pairs have no transverse section).
+- A round read as kept that cannot be kept is refused `NetWhy::OffCap` (new), not sent down
+  another route.
+- Not ported: `RoundedSeam` (scx moves the net rigidly and keeps its own seam; outward's edge
+  13 is now clean) and `thread_extent` / `RoundMotion` (scx's join margins extend the flanks
+  and the join meets them). Ledger rows say so.
+
+**Result.** Both build, Full clean on reopen:
+
+| case | main | tip | pin volume | rel |
+|---|---|---|---|---|
+| fixed-cap-inward | unsupported topology change | built truth, 109774.56287831454 | 109774.56299450595 | -1.06e-9 |
+| fixed-cap-outward | check-fails CurveShape Radius | built truth, 110115.22172292326 | 110115.23439832646 | -1.15e-7 |
+
+**Costs** (instructions:u, best of 3, one pinned core; scx is the whole t_rig test, open,
+offset, save, Full check and volume, dev profile; the pin is its op alone, release):
+
+| case | main | tip | pin op |
+|---|---|---|---|
+| fixed-cap-inward | 136.30G (refused) | 386.07G (built) | 28.74G |
+| fixed-cap-outward | 303.43G (check-fails) | 296.54G (built, -2.3%) | 25.47G |
+| rounded-thread-moved-cap (control, cap asked) | 385.12G | 385.13G (+0.002%) | 28.34G |
+
+The added read (`fixed_caps`: one revolution reading of each asked net, the walk, one screw
+reading) is lost in the noise on the control. The built cases cost what their built siblings
+do (the moved-cap control); the gap to the pin is the screwed flank's meet, PF3907's SD row
+(88 PF3907 as built: release 354.4G for the control).
+
+**Tests.**
+- `scx-difftest` `t_rig`: the pin's two #31238 fixed-cap tests,
+  `tilted_thread_offset_keeps_the_rounded_cap_stationary_when_unselected` and
+  `tilted_thread_offset_expands_both_lands_with_a_fixed_cap` (lands, shoulder and cap planes,
+  Full clean reopen, pin volume within 1e-6).
+- `scx-offset` `round_end::tests`: the pin's `rounded_thread_uses_the_cylinder_on_the_occupied_side`
+  (inner_rail) and `a_cap_holds_the_contact_circle_only_square_and_at_the_tube` (cap_fit).
+- The pin's `clears_ray` tests are not ported: `rounded_seam` is not. Removed: none.
+- `rig_count.txt`: the two cases now `built truth`.
+
+- retries: none. slow-downs: none new (the built cases cost what the
+  built moved-cap case does; the thread gap to the pin is PF3907's SD row); sampled: none (the round is read off its net
+  within the zone, proved, and the moved surfaces are rigid images). pin-shape: none.
+  solidcore bugs: none.
