@@ -13,10 +13,10 @@
 )]
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::PlainCx;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
 use scx_check::{Finding, Scope};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, volume};
@@ -1088,5 +1088,107 @@ fn the_pins_ball_rounds_beside_its_seam_check_clean_at_the_twins_volume() {
             twin,
             &format!("seam {seam}"),
         );
+    }
+}
+
+/// The pin's `socket_under_channel` (solidcraft#21939): a 10 x 5 x 10 block at (-5, 0, 0), a
+/// channel r 0.9 cut 6 up from (0, -`d`, 5), its seam at `seam` degrees from +X, and a ball
+/// r 1 about (0, 0, 5) cut. The channel leaves the face y = 0 at x = +-sqrt(0.81 - d^2) and
+/// runs over the socket's top.
+fn socket_under_channel(d: f64, seam: f64) -> Brep {
+    let doc = Document::default();
+    let corner = Frame::new(Point3::new(-5.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let block = block(
+        &corner,
+        [mm(10.0), mm(5.0), mm(10.0)],
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let (s, c) = fmath::sin_cos(seam.to_radians());
+    let axis = Frame::new(Point3::new(0.0, -d, 5.0), Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+    let channel = cylinder(&axis, mm(0.9), mm(6.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let centre = Frame::new(Point3::new(0.0, 0.0, 5.0), Vec3::Z, Vec3::X).unwrap();
+    let socket = scx_make::sphere(&centre, mm(1.0), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    with_cx(|cx| {
+        let cut = boolean(&block, &channel, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        boolean(&cut, &socket, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// [`socket_under_channel`]'s channel split along its seam ruling at `seam` degrees, as the
+/// pin's Boolean leaves it (scx's carries the channel across its seam as one face): a plane
+/// through the channel's axis cuts the channel's face there into its face and the sliver
+/// beside the rim's +X end. The plane's other ruling (`seam` + 180) lies outside the block.
+fn sliver_split(b: &Brep, d: f64, seam: f64) -> Brep {
+    let channel: Vec<FaceId> = b
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(channel.len(), 1, "d {d}: the channel is one face");
+    let (s, c) = fmath::sin_cos(seam.to_radians());
+    let plane = Frame::new(Point3::new(0.0, -d, 5.0), Vec3::new(-s, c, 0.0), Vec3::Z).unwrap();
+    let tool = scx_surface::Surface::Plane(scx_surface::Plane::new(plane));
+    let out = with_cx(|cx| split_faces(b, &channel, &[Tool::Surface(&tool)], cx))
+        .unwrap()
+        .body;
+    let pieces = out
+        .faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Cylinder(_)))
+        .count();
+    assert_eq!(pieces, 2, "d {d}: the channel and its sliver");
+    out
+}
+
+/// The pin's `a_round_ending_beside_a_seam_sliver_equals_its_twin` (solidcraft#21939, the
+/// pin's `seam_pieces::splits_beside` at an end of the chain): a round of 0.2 on the socket's
+/// rim (its edges on the face y = 0) with the channel's seam at 35.128 degrees. For `d` below
+/// 0.9 sin 35.128 = 0.5179 the seam's ruling lies inside the block, just past where the
+/// channel leaves the face, and splits the channel into its face and a sliver beside the
+/// rim's +X end: at d = 0.5 the sliver's edge on the socket is 0.025 long, and the round's end
+/// runs on along the channel past it. A seam is the surface's parameterisation, so the round
+/// is the one the same part gives with the channel's seam at 180 degrees, outside the block:
+/// the twin's volume (to 1e-9) and counts.
+#[test]
+fn a_round_ending_beside_a_seam_sliver_equals_its_twin() {
+    let rim = |degrees: f64| {
+        let (s, c) = fmath::sin_cos(degrees.to_radians());
+        Point3::new(c, 0.0, 5.0 + s)
+    };
+    let pieces = |b: &Brep| {
+        let mut edges = Vec::new();
+        for p in [rim(-90.0), rim(-155.0), rim(20.0), rim(200.0)] {
+            let e = nearest_edge(b, p);
+            if !edges.contains(&e) {
+                edges.push(e);
+            }
+        }
+        edges
+    };
+    let round = |b: &Brep| (pieces(b), Size::Radius(mm(0.2)), Section::Circle);
+    for d in [0.497, 0.5, 0.51] {
+        let twin = socket_under_channel(d, 180.0);
+        let reference = blended_counts(&twin, &[round(&twin)], false)
+            .unwrap_or_else(|e| panic!("d {d}: the twin (seam at 180) builds: {e}"));
+        let b = sliver_split(&socket_under_channel(d, 35.128), d, 35.128);
+        let got =
+            blended_counts(&b, &[round(&b)], d == 0.5).unwrap_or_else(|e| panic!("d {d}: {e}"));
+        let rel = (got.0 - reference.0).abs() / reference.0;
+        assert!(
+            rel < 1e-9,
+            "d {d}: volume {} against the twin's {}",
+            got.0,
+            reference.0
+        );
+        assert_eq!(got.1, reference.1, "d {d}: counts");
     }
 }
