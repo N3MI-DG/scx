@@ -3046,6 +3046,14 @@ fn ef(
                     boundary_near(ops, touched, fside, f, point, acc, end, budget, stop)?;
                 // PF1745: a straight rim edge that crosses one of the point's own planar
                 // walls inside it farther than the reach from the point is apart from it there.
+                // PF2234: a rim edge inside the ball of a sphere the hit's edge lies on, between
+                // its two crossings, is not met there: the crossings' contacts answer for it.
+                // The hit, on that rim by the boundary-first reading, is then no contact with
+                // the face either, however the rounding of the uv test reads it (PF4075 fix: a
+                // ball's seam over a block's edge turned off the axes read `Inside` 4.8e-13
+                // from the rim, a face contact the lying run's pieces never hold; `Near` on
+                // the axes, dropped).
+                let mut own_ball = false;
                 if let Near::Edges(list) = &mut near {
                     list.retain(|x| !pierces_apart(ops, side, &walls, point, x.0, reach));
                     // PF3553: but for a tangent hit on a rim edge dipping surely under the
@@ -3059,10 +3067,15 @@ fn ef(
                     // (`imprint_piece`). A rim at the resolution's depth or deeper is dropped as
                     // before (12-10 (e)).
                     let tangent = contact == HitContact::Tangent;
+                    let rim = list.len();
                     list.retain(|x| {
                         !inside_own_ball(ops, side, ed, x.0, x.1, reach)
                             || (tangent && shallow_in_own_ball(ops, side, ed, x.0, x.1))
                     });
+                    own_ball = rim > 0 && list.is_empty();
+                }
+                if own_ball {
+                    continue;
                 }
                 if matches!(&near, Near::Edges(list) if list.is_empty()) {
                     near = Near::Clear;
