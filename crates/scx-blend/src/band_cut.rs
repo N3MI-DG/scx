@@ -652,6 +652,25 @@ impl Judge<'_, '_, '_> {
         let class = match self.licence {
             // the arm's own reading: its answer is the arm's, marked by its fork
             Some(licence) => {
+                // the pin's `keeps_material_behind` reads the middle by its ray alone first
+                // and takes a solid region as the answer (row PF3955): the full reading
+                // gives the same region off the boundary, and keeps material on it too. Every
+                // other answer, a ray that reads nothing or errs among them, is the full
+                // reading's below, as before; only its boundary test is saved
+                match scx_bodyq::ray_region_sampled(licence, self.body, middle, budget, self.stop) {
+                    Ok(Some(r)) if self.body.region(r).is_some_and(scx_brep::Region::is_solid) => {
+                        return Ok(true);
+                    }
+                    Err(err) if matches!(err.kind(), ErrorKind::Cancelled) => {
+                        return Err(InsertError::Stopped);
+                    }
+                    Err(err) if matches!(err.kind(), ErrorKind::Exhausted) => {
+                        return Err(InsertError::Exhausted(Exhausted {
+                            limit: budget.limit(),
+                        }));
+                    }
+                    Ok(_) | Err(_) => {}
+                }
                 scx_bodyq::classify_point_sampled(licence, self.body, middle, budget, self.stop)
             }
             None => scx_bodyq::classify_point(self.body, middle, budget, self.stop),

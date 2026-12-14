@@ -145,3 +145,48 @@ fn a_sampled_classification_is_the_certified_one_and_is_marked() {
     }
     assert!(checked > 50, "{checked}");
 }
+
+/// Row PF3955: the first ray's region where clean (`ray_region_sampled`, the pin's boundary-off
+/// fire) is the region the full sampled classification gives every point it finds in a
+/// region, so a solid region read is a point that classification keeps.
+#[test]
+fn the_first_ray_region_is_the_sampled_classification_region() {
+    use scx_bodyq::{classify_point_sampled, ray_region_sampled};
+    use scx_num::cert::{DecisionSite, Proofs};
+    let mut checked = 0;
+    for (name, body, csg) in common::primitives() {
+        if !(name.starts_with("block") || name.starts_with("cylinder")) {
+            continue;
+        }
+        let twin = common::nurbs_twin(&body);
+        let (lo, hi) = csg.bounds().unwrap();
+        for p in box_points(lo, hi, 0.2, 12, 11) {
+            let q = Point3::new(p[0], p[1], p[2]);
+            let mut budget = Budget::unlimited();
+            let (region, class) = Proofs::Sample
+                .fork_decision(
+                    DecisionSite::PointClass,
+                    &mut budget,
+                    q,
+                    |_, _| -> Result<_, core::convert::Infallible> {
+                        unreachable!("Sample samples")
+                    },
+                    |budget, licence, q| {
+                        let r = ray_region_sampled(licence, &twin, q, budget, &Stop::new())
+                            .unwrap_or_else(|e| panic!("{name} {p:?}: {e:?}"));
+                        let c = classify_point_sampled(licence, &twin, q, budget, &Stop::new())
+                            .unwrap_or_else(|e| panic!("{name} {p:?}: {e:?}"));
+                        Ok(licence.unproved((r, c)))
+                    },
+                )
+                .unwrap_or_else(|e| match e {})
+                .settle_with(|_| {});
+            // A point on the boundary may read either region beside it: both keep.
+            if let PointClass::In(c) = class {
+                assert_eq!(region, Some(c), "{name} {p:?}");
+            }
+            checked += 1;
+        }
+    }
+    assert!(checked > 50, "{checked}");
+}
