@@ -108,7 +108,8 @@ fn station(
 /// meet solved at each span's middle lies within the approximation tolerance of the cubic (a
 /// refinement by that stated bound, not a retry; it stops, refused, where a doubling no
 /// longer lowers the deviation). The cubic is sampled between stations: recorded
-/// `Owed::CreaseStations` with its largest deviation plus `bound`.
+/// `Owed::CreaseStations` with the larger of its deviation at the stations and its distance
+/// from the offsets read densely between them ([`off_offsets`]), plus `bound`.
 ///
 /// `bound` is the gap of the certified nets that carry the faces: the exact offsets cross at
 /// a vanishing angle towards a tangent end, so a meet of the nets moves by their gap over that
@@ -139,15 +140,53 @@ pub(crate) fn station_meet(
         (curve, interval),
         (from, start, back),
         to,
+        &[],
+        (None, None),
         res,
         budget,
         stop,
     )
 }
 
+/// Where a crease's faces are tangent at its parameter `t` ([`station_meet_from`], row
+/// `PF3961`): the crease moved there, the mean of the faces' moves; `None` where they part by
+/// more than the zone. Only moves that agree to the zone are carried, so a carried station
+/// has no half-difference to record ([`carried_station`] gives 0 within the zone).
+type Carry<'a> = dyn Fn(f64) -> Option<Point3> + 'a;
+
+/// A station of a meet ([`station_meet_from`]): its parameter on the source crease, its
+/// point, and its parameters on both offsets, `[u_a, v_a, u_b, v_b]` (none for an exact far
+/// end).
+type Laid = (f64, Point3, Option<[f64; 4]>);
+
+/// The crease's own parameters on both offsets at its parameter `t`, `[u_a, v_a, u_b, v_b]`
+/// ([`station_meet_from`], row `PF3961`).
+type Own<'a> = dyn Fn(f64) -> Option<[f64; 4]> + 'a;
+
 /// [`station_meet`] from `from`, the meet at the parameter `start` of the source crease (its
 /// start or a point inside it, row `PF2468`): the stations run from there both ways, back
 /// past the crease's start by `back` and on to `to`.
+///
+/// `own` (row `PF3961`): the crease's own parameters on both offsets at its parameter `t`,
+/// read off its pcurves where both offsets stand on the faces' own surfaces (a continued
+/// surface keeps its parameters on its own domain); past the crease's ends, where both
+/// pcurves are lines, the lines run on (the seed of the station's solve there, as the feet
+/// are). Without it they are the crease's feet on the offsets, the global nearest points,
+/// which near a corner may lie on a far part of a continued surface that bends back.
+///
+/// `joints` (row `PF3961`): parameters where the meet is fitted as separate cubics joined C0
+/// (as [`smooth_image`]'s pieces, row `PF2950`): where the faces' surfaces change polynomial
+/// the meet's curvature jumps, and where it runs on past the crease's ends along their
+/// tangents its slope does; one cubic through uniform stations across such a junction
+/// converges slowly or not at all. A station lies on each joint. None: one cubic, as before.
+///
+/// `carry` (row `PF3961`): where the faces are tangent along a stretch of the crease, their
+/// offsets touch along it and the solve across the crease is singular there (the two offsets'
+/// tangents span one plane). A station inside the crease where `carry` gives a point takes
+/// it, the crease moved, as [`smooth_image`] carries a smooth edge (the pin's tangent sector,
+/// `EdgeuseOffset`). The moves agree to the zone there, so the station adds nothing to the
+/// record: it lies on both offsets as a solved one does, and the fit is measured against them
+/// ([`off_offsets`]). Elsewhere the station is solved as before.
 #[allow(clippy::too_many_arguments)]
 fn station_meet_from(
     [sa, sb]: [&Surface; 2],
@@ -155,6 +194,8 @@ fn station_meet_from(
     (curve, interval): (&Curve, Extent1d),
     (from, start_t, back): (Point3, f64, f64),
     to: Far,
+    joints: &[f64],
+    (own, carry): (Option<&Own<'_>>, Option<&Carry<'_>>),
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -210,27 +251,63 @@ fn station_meet_from(
         let gb = warm(sb, [near[2], near[3]], budget)?;
         Some([ga.x, ga.y, gb.x, gb.y])
     };
-    let Some(crease0) = feet(curve.point(start_t), start, budget) else {
+    let inside = |t: f64| interval.min() <= t && t <= interval.max();
+    let own_at = |t: f64| own.and_then(|o| o(t));
+    let Some(crease0) = own_at(start_t).or_else(|| feet(curve.point(start_t), start, budget))
+    else {
+        return Ok(None);
+    };
+    // The pieces the stations are laid in, `2 n` spans each: from the start both ways, cut at
+    // the `joints` (each a junction of the fitted meet) between the meet's ends. A joint a
+    // rounding away from another cut is that cut ([`distinct_breaks`]).
+    let joints: Vec<f64> = distinct_breaks(
+        joints
+            .iter()
+            .copied()
+            .filter(|&t| first_t < t && t < last_t && t != start_t)
+            .collect(),
+        (first_t, last_t),
+    )
+    .into_iter()
+    .filter(|&t| (t - start_t).abs() > SAME_BREAK * (last_t - first_t))
+    .collect();
+    let mut cuts: Vec<f64> = joints.clone();
+    cuts.extend([first_t, start_t, last_t]);
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    let Some(start_at) = cuts.iter().position(|&t| t == start_t) else {
         return Ok(None);
     };
     let mut n: usize = 2;
     let mut last = f64::INFINITY;
     loop {
         stop.check().map_err(|_| OffsetError::Stopped)?;
-        // the stations at `2 n` steps each way from the start: even ones are the fit's, odd
-        // ones check its spans
+        // the stations at `2 n` steps a piece each way from the start: even ones are the
+        // fit's, odd ones check its spans
         let steps = 2 * n;
-        let ahead: Vec<f64> = (1..=steps)
-            .map(|k| start_t + (last_t - start_t) * (k as f64) / (steps as f64))
-            .collect();
-        let behind: Vec<f64> = if first_t < start_t {
-            (1..=steps)
-                .map(|k| start_t + (first_t - start_t) * (k as f64) / (steps as f64))
+        let laid = |pieces: &[f64]| -> Vec<f64> {
+            pieces
+                .windows(2)
+                .filter_map(|w| match *w {
+                    [a, b] => Some((a, b)),
+                    _ => None,
+                })
+                .flat_map(|(a, b)| {
+                    (1..=steps).map(move |k| {
+                        if k == steps {
+                            b
+                        } else {
+                            a + (b - a) * (k as f64) / (steps as f64)
+                        }
+                    })
+                })
                 .collect()
-        } else {
-            Vec::new()
         };
-        let mut sides: [Vec<(f64, Point3)>; 2] = [Vec::new(), Vec::new()];
+        let (before, after) = cuts.split_at(start_at);
+        let ahead = laid(after);
+        let behind_cuts: Vec<f64> = before.iter().copied().chain([start_t]).rev().collect();
+        let behind = laid(&behind_cuts);
+        let mut sides: [Vec<Laid>; 2] = [Vec::new(), Vec::new()];
         for (slot, (ts, end)) in sides.iter_mut().zip([(&behind, None), (&ahead, to_point)]) {
             let mut side = Vec::with_capacity(ts.len());
             let mut near = start;
@@ -242,7 +319,7 @@ fn station_meet_from(
                 if k + 1 == ts.len()
                     && let Some(p) = end
                 {
-                    side.push((t, p));
+                    side.push((t, p, None));
                     continue;
                 }
                 let Some((at, along)) = path(t) else {
@@ -258,9 +335,17 @@ fn station_meet_from(
                 // either: where the faces' normals turn along the crease a stale lift lands
                 // between two nearby meets (a lens of the offsets), where the solve is
                 // singular again (row `PF1951`, the hood corner).
-                let Some(here) = feet(at, crease, budget) else {
+                let Some(here) = own_at(t).or_else(|| feet(at, crease, budget)) else {
                     return Ok(None);
                 };
+                // a tangent station is carried: the offsets' parameters there are the
+                // crease's own (each stands over its base along the normal)
+                if let Some(p) = carry.filter(|_| inside(t)).and_then(|c| c(t)) {
+                    near = here;
+                    crease = here;
+                    side.push((t, p, Some(here)));
+                    continue;
+                }
                 let mut guessed = here;
                 for ((g, n), c) in guessed.iter_mut().zip(near).zip(crease) {
                     *g += n - c;
@@ -270,42 +355,69 @@ fn station_meet_from(
                 };
                 near = x;
                 crease = here;
-                side.push((t, p));
+                side.push((t, p, Some(x)));
             }
             *slot = side;
         }
         let [behind, ahead] = sides;
-        let points: Vec<(f64, Point3)> = behind
+        let stations: Vec<Laid> = behind
             .into_iter()
             .rev()
-            .chain(std::iter::once((start_t, from)))
+            .chain(std::iter::once((start_t, from, Some(start))))
             .chain(ahead)
             .collect();
-        let fit: Vec<[f64; 3]> = points
-            .iter()
-            .step_by(2)
-            .map(|(_, p)| [p.x, p.y, p.z])
-            .collect();
-        let ts: Vec<f64> = points.iter().step_by(2).map(|(t, _)| *t).collect();
-        let fixed = scx_nurbs::fit::End::Point;
-        let Ok(spline) =
-            scx_nurbs::fit::interpolate(&fit, &ts, 3.min(fit.len() - 1), &fixed, &fixed)
-        else {
+        let points: Vec<(f64, Point3)> = stations.iter().map(|&(t, p, _)| (t, p)).collect();
+        // one cubic between joints, joined C0 at each (row `PF3961`: the meet's curvature
+        // jumps where the faces' surfaces change polynomial and where it runs on past the
+        // crease's ends); every cut lies on a station, `2 n` stations apart
+        let mut c: Option<scx_nurbs::NurbsCurve<3>> = None;
+        let (mut dev, mut joint) = (0.0_f64, 0.0_f64);
+        let mut from_at = 0;
+        for (j, cut) in cuts.iter().enumerate().skip(1) {
+            if j + 1 < cuts.len() && !joints.contains(cut) {
+                continue;
+            }
+            let Some(segment) = points.get(from_at..=j * steps) else {
+                return Ok(None);
+            };
+            from_at = j * steps;
+            let Some((piece, d)) = cubic_through(segment) else {
+                return Ok(None);
+            };
+            dev = dev.max(d);
+            c = Some(match c {
+                None => piece,
+                // the pieces share their joint's station: their ends meet it to the fit's
+                // rounding, and half their distance (measured) joins the record
+                Some(c) => {
+                    let gap = match (c.points().last(), piece.points().first()) {
+                        (Some(p), Some(q)) => {
+                            Point3::new(p[0], p[1], p[2]).distance(Point3::new(q[0], q[1], q[2]))
+                        }
+                        _ => f64::INFINITY,
+                    };
+                    joint = joint.max(0.5 * gap);
+                    // allowed the approximation tolerance: the join's own reading of the
+                    // ends' distance may round past `gap`
+                    match c.joined(&piece, within) {
+                        Ok(c) => c,
+                        Err(_) => return Ok(None),
+                    }
+                }
+            });
+        }
+        let Some(c) = c else {
             return Ok(None);
         };
-        let Ok(c) = spline.into_curve() else {
-            return Ok(None);
-        };
-        let c = Curve::Nurbs(Arc::new(c));
-        let dev = points
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .map(|(t, p)| (c.point(*t) - *p).length())
-            .fold(0.0_f64, f64::max);
         if dev <= within {
-            let record = sampled_record(dev + bound, Owed::CreaseStations)?;
-            return Ok(Some(Stations { curve: c, record }));
+            // the fit read densely against the offsets: its odd stations miss the bends next
+            // to a cut (row PF3961, fix round)
+            let off = off_offsets([sa, sb], &c, &stations, &cuts, budget, stop)?;
+            let record = sampled_record((dev + joint).max(off) + bound, Owed::CreaseStations)?;
+            return Ok(Some(Stations {
+                curve: Curve::Nurbs(Arc::new(c)),
+                record,
+            }));
         }
         // a cubic's error falls with the spans; where doubling them no longer brings it down
         // the stations are at their rounding, and the meet is refused
@@ -315,6 +427,126 @@ fn station_meet_from(
         last = dev;
         n *= 2;
     }
+}
+
+/// The fitted meet `c`'s largest distance from the exact offsets `[sa, sb]` it lies on, read
+/// between its `stations` (row `PF3961`, fix round): the fit's own deviation is read only at
+/// its odd stations, the middles of its spans, and misses where the meet bends sharply
+/// between stations, which is next to a cut (a joint, the start, an end of the run-on: on
+/// the ridge shelled outward, 1.06e-5 off at t = -0.001 beside the joint at the crease's
+/// start, where the odd stations read 4.4e-6). So each gap between two stations that ends
+/// at a cut is read at [`NEAR_CUT_SAMPLES`] parts across it (the doubling narrows these gaps
+/// with the stations); elsewhere the odd stations read the spans as before. Each sample's foot is found from the nearer station's
+/// parameters on that offset (the continued surfaces may bend back, [`station_meet_from`]'s
+/// `own`). A gap with a station past either offset's domain is not read: the station solve
+/// runs on there over the surface's polynomial continued, but the offset ends at its domain,
+/// so that stretch of the meet (a run-on past the faces' margins, which the replacement trims
+/// at the faces round the vertex) cannot lie on the face; a foot there lands on the domain's
+/// edge, far off (0.13 on a turning crease's run-on), and says nothing of the edge kept.
+/// Sampled, as the stations are (`Owed::CreaseStations`); a sample whose foot is not found
+/// is no finite distance off.
+///
+/// # Errors
+///
+/// [`OffsetError::Stopped`] and [`OffsetError::Exhausted`]: one unit a gap read.
+// perf: 2 x 7 inversions for each gap beside a cut, once per meet (PF3961 fix round): +1% to
+// +13% of the shell op on the ridge lofts (research 88, "PF3961 fix round").
+fn off_offsets(
+    [sa, sb]: [&Surface; 2],
+    c: &scx_nurbs::NurbsCurve<3>,
+    stations: &[Laid],
+    cuts: &[f64],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, OffsetError> {
+    use scx_num::vector2d::Point2;
+    let mut worst = 0.0_f64;
+    for w in stations.windows(2) {
+        let [(t0, _, u0), (t1, _, u1)] = w else {
+            continue;
+        };
+        let on = |uv: &Option<[f64; 4]>| {
+            uv.is_none_or(|x| on_domain(sa, x[0], x[1]) && on_domain(sb, x[2], x[3]))
+        };
+        if !(on(u0) && on(u1)) {
+            continue;
+        }
+        // only the gaps beside a cut: elsewhere the odd stations read the spans' middles
+        if !cuts.iter().any(|c| c == t0 || c == t1) {
+            continue;
+        }
+        let m = NEAR_CUT_SAMPLES;
+        stop.check().map_err(|_| OffsetError::Stopped)?;
+        budget.charge(1).map_err(|_| OffsetError::Exhausted)?;
+        for k in 1..m {
+            let t = t0 + (t1 - t0) * (k as f64) / (m as f64);
+            let uv = if 2 * k < m { u0.or(*u1) } else { u1.or(*u0) };
+            let Ok(q) = c.point(t, Approach::Above) else {
+                return Ok(f64::INFINITY);
+            };
+            let p = Point3::new(q[0], q[1], q[2]);
+            let nears = [
+                uv.map(|x| Point2::new(x[0], x[1])),
+                uv.map(|x| Point2::new(x[2], x[3])),
+            ];
+            for (s, near) in [sa, sb].into_iter().zip(nears) {
+                let d = s
+                    .invert(p, near, None, budget, stop)
+                    .map_or(f64::INFINITY, |i| i.foot().distance);
+                worst = worst.max(d);
+            }
+        }
+    }
+    Ok(worst)
+}
+
+/// How many parts [`off_offsets`] reads a gap beside a cut in: a sampling density, not a
+/// tolerance (the read is sampled either way, `Owed::CreaseStations`). Eight read the
+/// ridge's outward bend at 1.037e-5 of the 1.057e-5 read at 512 a gap (the record adds the
+/// nets' gap, 5e-6, on top), at +1% to +13% of the shell op where `steps` a gap cost up to
+/// 2.1 times.
+const NEAR_CUT_SAMPLES: usize = 8;
+
+/// Whether `(u, v)` lies in the domain of `s` (a periodic or open direction holds every
+/// parameter) ([`off_offsets`]).
+fn on_domain(s: &Surface, u: f64, v: f64) -> bool {
+    use scx_num::domain::ParamDomain;
+    let holds = |d: ParamDomain, x: f64| match d {
+        ParamDomain::Bounded(e) => e.min() <= x && x <= e.max(),
+        ParamDomain::AtLeast { from, .. } => from <= x,
+        ParamDomain::AtMost { to, .. } => x <= to,
+        _ => true,
+    };
+    let d = s.domain();
+    holds(d.u, u) && holds(d.v, v)
+}
+
+/// The cubic interpolated through the even stations of `points` (its ends included), and its
+/// largest deviation from the odd ones between them ([`station_meet_from`],
+/// [`smooth_piece`]); a station it cannot be read at is no finite distance from it. `None`
+/// where the fit is refused.
+fn cubic_through(points: &[(f64, Point3)]) -> Option<(scx_nurbs::NurbsCurve<3>, f64)> {
+    let fit: Vec<[f64; 3]> = points
+        .iter()
+        .step_by(2)
+        .map(|(_, p)| [p.x, p.y, p.z])
+        .collect();
+    let ts: Vec<f64> = points.iter().step_by(2).map(|(t, _)| *t).collect();
+    let fixed = scx_nurbs::fit::End::Point;
+    let degree = 3.min(fit.len().checked_sub(1)?);
+    let spline = scx_nurbs::fit::interpolate(&fit, &ts, degree, &fixed, &fixed).ok()?;
+    let c = spline.into_curve().ok()?;
+    let dev = points
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .map(|(t, p)| {
+            c.point(*t, Approach::Above).map_or(f64::INFINITY, |q| {
+                (Point3::new(q[0], q[1], q[2]) - *p).length()
+            })
+        })
+        .fold(0.0_f64, f64::max);
+    Some((c, dev))
 }
 
 /// The creases of `body` the extended join meets by stations (row `PF1511`, [`station_meet`]),
@@ -514,21 +746,62 @@ pub(crate) fn creases(
         };
         // the moves agree at neither end: where the crease turns from concave to convex at one
         // point inside it, proved the only one, the faces are tangent there and their offsets
-        // touch; the meet is solved from that point both ways, on past both ends (row PF2468)
+        // touch; the meet is solved from that point both ways, on past both ends (row PF2468).
+        // Where the turn keeps its sign but the faces are tangent along a stretch inside the
+        // crease (row PF3961: two patches of a form, creased at both ends and G1 between),
+        // the meet starts inside that stretch and runs both ways to the creased ends; its
+        // tangent stations are carried (the solve across the crease is singular there).
         if agree_lo.is_none() && agree_hi.is_none() {
-            let Some(t0) = interior_touch((curve, *interval), [(oa, pa), (ob, pb)], budget)? else {
-                continue;
+            let faces = [(oa, pa), (ob, pb)];
+            let touch = interior_touch((curve, *interval), faces, budget)?;
+            let carry = |t: f64| {
+                let (a, b) = agreed(moves(t, Approach::Above))?;
+                // moves that agree to the zone: the carried station's half-difference is 0
+                carried_station(curve.point(t), (a, b), tol).map(|(p, _)| p)
             };
-            let Some((a, _)) = agreed(moves(t0, Approach::Above)) else {
-                continue;
+            // the meet's start: the touch moved by the first face, or the stretch's carried
+            // station (on both offsets, as the moves agree to the zone there)
+            // where both offsets are exact offsets of the faces' own (continued) surfaces, the
+            // crease's parameters on them are its pcurves'
+            let lines = pa.as_line().zip(pb.as_line());
+            let own = |t: f64| {
+                let (a, b) = if interval.min() <= t && t <= interval.max() {
+                    (pa.point(t), pb.point(t))
+                } else {
+                    let (la, lb) = lines?;
+                    (la.point(t), lb.point(t))
+                };
+                Some([a.x, a.y, b.x, b.y])
+            };
+            let own: Option<&Own<'_>> =
+                (exact.contains_key(&fa) && exact.contains_key(&fb)).then_some(&own);
+            // the meet's joints, for a stretch's: the knots and the crease's ends (its run-ons)
+            let mut joints: Vec<f64> = Vec::new();
+            let (t0, from, carry): (f64, Point3, Option<&Carry<'_>>) = if let Some(t0) = touch {
+                let Some((a, _)) = agreed(moves(t0, Approach::Above)) else {
+                    continue;
+                };
+                (t0, curve.point(t0) + a, None)
+            } else {
+                let breaks = moved_breaks(curve, faces, *interval);
+                joints.extend(breaks.iter().copied().chain([lo, hi]));
+                let Some(t0) = tangent_start(*interval, &breaks, &|t| carry(t).is_some()) else {
+                    continue;
+                };
+                let Some(start) = carry(t0) else {
+                    continue;
+                };
+                (t0, start, Some(&carry))
             };
             let past = past();
             let made = station_meet_from(
                 [xa, xb],
                 bound,
                 (curve, *interval),
-                (curve.point(t0) + a, t0, past),
+                (from, t0, past),
                 Far::Past(past),
+                &joints,
+                (carry.and(own), carry),
                 res,
                 budget,
                 stop,
@@ -776,6 +1049,28 @@ fn interior_touch(
     let holds =
         monotone.first().is_some_and(|f| f.0 <= t0) && monotone.last().is_some_and(|l| t0 <= l.1);
     Ok((one_run && holds).then_some(t0))
+}
+
+/// A parameter inside the crease `interval` where its faces are tangent (row `PF3961`), found
+/// up front from the geometry: the first of the crease's `breaks` ([`moved_breaks`]: where
+/// the faces' surfaces or the pcurves change polynomial) and the middles of the pieces between
+/// them, in order along the crease, where `tangent(t)` holds. Two spline patches that a form
+/// joins G1 only at its knots (SolidCraft's forms prototype: creased at the ends, the faces'
+/// cross derivatives matched at each inner knot) are tangent at those breaks; a stretch where
+/// they agree polynomial by polynomial holds a piece's middle. `None` where none is tangent.
+fn tangent_start(interval: Extent1d, breaks: &[f64], tangent: &dyn Fn(f64) -> bool) -> Option<f64> {
+    let (lo, hi) = (interval.min(), interval.max());
+    let cuts: Vec<f64> = core::iter::once(lo)
+        .chain(breaks.iter().copied().filter(|&t| lo < t && t < hi))
+        .chain([hi])
+        .collect();
+    cuts.windows(2)
+        .flat_map(|w| match *w {
+            [a, b] if a < b => [Some(a).filter(|&a| a > lo), Some(0.5 * (a + b))],
+            _ => [None, None],
+        })
+        .flatten()
+        .find(|&t| tangent(t))
 }
 
 /// How far a smooth edge's image runs on past each end of its source edge ([`smooth_image`],
@@ -1245,32 +1540,9 @@ fn smooth_piece(
             points.push((t, p));
             halves.push(half);
         }
-        let fit: Vec<[f64; 3]> = points
-            .iter()
-            .step_by(2)
-            .map(|(_, p)| [p.x, p.y, p.z])
-            .collect();
-        let ts: Vec<f64> = points.iter().step_by(2).map(|(t, _)| *t).collect();
-        let fixed = scx_nurbs::fit::End::Point;
-        let Ok(spline) =
-            scx_nurbs::fit::interpolate(&fit, &ts, 3.min(fit.len() - 1), &fixed, &fixed)
-        else {
+        let Some((c, dev)) = cubic_through(&points) else {
             return Ok(Piece::Refused);
         };
-        let Ok(c) = spline.into_curve() else {
-            return Ok(Piece::Refused);
-        };
-        // a station the cubic cannot be read at is no finite distance from it
-        let dev = points
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .map(|(t, p)| {
-                c.point(*t, Approach::Above).map_or(f64::INFINITY, |q| {
-                    (Point3::new(q[0], q[1], q[2]) - *p).length()
-                })
-            })
-            .fold(0.0_f64, f64::max);
         if dev <= within {
             let mut off = 0.0_f64;
             if let Some(on) = on {

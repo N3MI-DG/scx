@@ -97,6 +97,17 @@ impl Pinch {
             .all(|m| self.solid(m))
     }
 
+    /// Whether the selection keeps the walls of `side`'s operand where they stand inside
+    /// the other operand (`inside`) or outside it: the cells either side of them differ.
+    pub(crate) fn keeps_walls(self, side: Side, inside: bool) -> bool {
+        let (mine, theirs) = match side {
+            Side::A => (Membership::A, Membership::B),
+            Side::B => (Membership::B, Membership::A),
+        };
+        let base = if inside { theirs } else { Membership::NONE };
+        self.solid(base) != self.solid(base.union(mine))
+    }
+
     fn solid(self, m: Membership) -> bool {
         usize::try_from(m.bits())
             .ok()
@@ -997,4 +1008,33 @@ pub(crate) fn opened_piece(
         crate::removed::area_over(face.surface(), b)
     });
     Some((pair, area))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pinch;
+    use crate::geom::Side;
+
+    /// The solid cells, by membership bits (none, `a`, `b`, both).
+    const fn pinch(solid: [bool; 4]) -> Pinch {
+        Pinch { solid }
+    }
+
+    #[test]
+    fn a_selection_keeps_an_operands_walls_where_their_two_cells_differ() {
+        // PF3976: `a - b` keeps `a`'s walls outside `b` and none inside it, `b`'s walls
+        // only inside `a`; the union keeps each operand's walls outside the other, the
+        // intersection inside it.
+        let cut = pinch([false, true, false, false]);
+        assert!(cut.keeps_walls(Side::A, false));
+        assert!(!cut.keeps_walls(Side::A, true));
+        assert!(!cut.keeps_walls(Side::B, false));
+        assert!(cut.keeps_walls(Side::B, true));
+        let union = pinch([false, true, true, true]);
+        let common = pinch([false, false, false, true]);
+        for side in [Side::A, Side::B] {
+            assert!(union.keeps_walls(side, false) && !union.keeps_walls(side, true));
+            assert!(!common.keeps_walls(side, false) && common.keeps_walls(side, true));
+        }
+    }
 }

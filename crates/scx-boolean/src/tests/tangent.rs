@@ -524,44 +524,350 @@ fn a_rod_turned_past_the_band_about_a_cone_ruling_is_traced_as_main_traces_it() 
     }
 }
 
+/// The rod positions (`from`, `len`) the four-fin edge's cuts are asked at: wholly beside
+/// the cone (1.5, 3), through both its ends (-2, 10), through its base (-1, 9) and from
+/// near its base (0.2, 2).
+const ROD_PLACES: [(f64, f64); 4] = [(1.5, 3.0), (-2.0, 10.0), (-1.0, 9.0), (0.2, 2.0)];
+
+/// The volume of the cone (radius 4 to 1 over 0 to 6) and the rod lying on its ruling
+/// (`rod_turned_on_a_cone_ruling` at w = 0) on the side `x < d` of the plane `x = d`: half
+/// of each, and the slab between `x = 0` and `x = d`. A disc of radius `r` has
+/// `r^2 asin(d / r) + d sqrt(r^2 - d^2)` there; the cone's is integrated over its height
+/// (Simpson's rule, its error far under the 1e-12 asked), the rod's is its section times
+/// `len` (the rod's ends are square to its axis, and the two only touch along the ruling).
+fn beside_the_ruling(len: f64, d: f64) -> f64 {
+    let slab = |r: f64| r * r * scx_num::fmath::asin(d / r) + d * (r * r - d * d).sqrt();
+    let n = 2000;
+    let h = 6.0 / f64::from(n);
+    let cone_slab: f64 = (0..=n)
+        .map(|i| {
+            let k = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            k * slab(4.0 - 0.5 * h * f64::from(i))
+        })
+        .sum::<f64>()
+        * h
+        / 3.0;
+    21.0 * PI + cone_slab + len * (0.5 * PI + slab(1.0))
+}
+
 #[test]
-fn a_cut_beside_a_turned_rods_four_fin_edge_answers_as_beside_a_lying_one() {
-    // PF3410 review FIX3: the union's four-fin edge keeps the generator's own accuracy (the
-    // crescent's chord, up to about 6e-3 at w 4e-3, is never its reach), so a box cut 1e-3
-    // to 4e-3 off the edge does not meet it within a loose span (`LooseSpan`). The cut
-    // answers as it does beside the rod lying on the ruling (w = 0): the same outcome,
-    // whatever it is (today `LoopSense` on the two solids' body at either w, main's answer
-    // at w = 0 too).
+fn a_cut_beside_a_rod_lying_on_a_cone_ruling_builds_its_closed_form() {
+    // PF3945: the union of the cone and a rod lying on its ruling keeps their touch as a
+    // slit in the cone's face, a loop of its own (`build::slit`, BO31b). A later operation's
+    // face trace asked that loop's area for its sense, found none, and refused `LoopSense`,
+    // at any cut touching the cone's face, beside the edge or 3 mm off it. A slit bounds no
+    // area: it is no piece and goes into the piece it lies in, as a hole does. Every cut 1e-3
+    // to 0.1 off the edge, either side, now builds its closed-form volume. The pin refuses
+    // all within 2e-3 (`LoopLeftOpen`, `Status(1001)`), and at (0.2, 2) 4e-3 too; where it
+    // builds, its volumes are these.
+    //
+    // Full clean but for two readings filed as rows: at 4e-3 (and 1e-2 through the cone's
+    // ends) the caps the cut leaves on its plane, one the cone's and one the rod's, part by
+    // just over the tolerance and the check leaves the pair `Undecided` (`Exhausted`,
+    // PF3965); through both the cone's ends (-2, 10) and through its base (-1, 9) at 1e-3,
+    // the cone's strip between the edge and the cut lies wholly within the tolerance of the
+    // rod (they part as `1.9 x^2 / 2`, under 1e-6 at 1e-3), the closed SSI proves the strip
+    // one surface with the rod, and the check reads the strip's rim at the cone's top as
+    // running inside the rod's face, a `FacesCross` (PF3968). At 2e-3 the same strip, as
+    // close, is traced as their touch and reads clean.
     let doc = Document::default();
     let cone = cylinder_on_a_cone_ruling(doc).0;
-    let joined = |w: f64| {
-        let rod = rod_turned_on_a_cone_ruling(1.5, 3.0, w, doc);
-        super::whole::op(&cone, &rod, UNION, doc).unwrap().body
-    };
-    let flat = joined(0.0);
-    for w in [1e-3, 2e-3, 3e-3, 4e-3] {
-        let turned = joined(w);
-        for d in [1e-3, 2e-3, 4e-3] {
+    for (from, len) in ROD_PLACES {
+        let rod = rod_turned_on_a_cone_ruling(from, len, 0.0, doc);
+        let joined = super::whole::op(&cone, &rod, UNION, doc).unwrap().body;
+        for d in [1e-3, 2e-3, 4e-3, 1e-2, 0.1] {
+            // The box past `x = d`, and its mirror past `x = -d`.
             for x0 in [d, -d - 20.0] {
                 let bx = cuboid([x0, -10.0, -10.0], [x0 + 20.0, 20.0, 20.0], doc);
-                let got = super::whole::op(&turned, &bx, SUBTRACT, doc);
-                let at_zero = super::whole::op(&flat, &bx, SUBTRACT, doc);
+                let cut = super::whole::op(&joined, &bx, SUBTRACT, doc)
+                    .unwrap_or_else(|e| panic!("{from} {d:e} {x0:e}: {e:?}"))
+                    .body;
+                let (got, want) = (volume(&cut), beside_the_ruling(len, d));
                 assert!(
-                    !matches!(
-                        got,
-                        Err(crate::BooleanError::Defect(
-                            crate::error::BooleanDefect::LooseSpan { .. }
-                        ))
-                    ),
-                    "{w:e} {x0:e}: {:?}",
-                    got.err()
+                    (got - want).abs() <= 1e-9 * want,
+                    "{from} {d:e} {x0:e}: {got} against {want}"
                 );
-                assert_eq!(
-                    got.as_ref().err().map(core::mem::discriminant),
-                    at_zero.as_ref().err().map(core::mem::discriminant),
-                    "{w:e} {x0:e}"
+                if d > 2e-3 {
+                    // Past the coincidence the sections are not folded and the cut is the
+                    // one main built; at 4e-3 and 1e-2 the check spends its whole budget on
+                    // PF3965's undecided caps (88 "PF3945 + PF3976 as built").
+                    continue;
+                }
+                let found = full_check(&cut, doc);
+                if d == 1e-3 && from < 0.0 {
+                    // PF3968: the strip read as one surface with the rod.
+                    assert!(
+                        matches!(found.list[..], [scx_check::Finding::FacesCross { .. }]),
+                        "{from} {d:e} {x0:e}: {found:?}"
+                    );
+                } else {
+                    assert!(found.list.is_empty(), "{from} {d:e} {x0:e}: {found:?}");
+                }
+                // PF3965: the two caps on the cut's plane, apart by just past the tolerance.
+                assert!(
+                    found.undecided.iter().all(|u| matches!(
+                        u,
+                        scx_check::Undecided::FacesCross {
+                            why: scx_check::Why::Exhausted,
+                            ..
+                        }
+                    )),
+                    "{from} {d:e} {x0:e}: {found:?}"
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn a_cut_square_to_the_cone_through_a_rods_touch_keeps_the_cone() {
+    // PF3945: the union's touch, a slit in the cone's face, refused `LoopSense` in any later
+    // cut of that face. Cut at z 3, the rod lying on the ruling from 1.5 for 3: the cone's
+    // frustum under the cut, `(2/3) pi (64 - 2.5^3)`, and the rod's piece, its axis rising
+    // `2 / sqrt 5` per unit from `4 / sqrt 5`, `pi (3 sqrt 5 / 2 - 2)` (its ends clear of the
+    // cut). The pin keeps the rod's piece alone (docs/12 `cone-rod-touch-cut-drops-the-cone`).
+    let doc = Document::default();
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    let rod = rod_turned_on_a_cone_ruling(1.5, 3.0, 0.0, doc);
+    let joined = super::whole::op(&cone, &rod, UNION, doc).unwrap().body;
+    let bx = cuboid([-10.0, -10.0, 3.0], [10.0, 20.0, 20.0], doc);
+    let cut = super::whole::op(&joined, &bx, SUBTRACT, doc).unwrap().body;
+    let want = PI * (2.0 / 3.0 * (64.0 - 15.625) + 1.5 * 5f64.sqrt() - 2.0);
+    let got = volume(&cut);
+    assert!((got - want).abs() <= 1e-9 * want, "{got} against {want}");
+    let found = full_check(&cut, doc);
+    assert!(
+        found.list.is_empty() && found.undecided.is_empty(),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_cut_away_from_a_rods_touch_with_a_cone_folds_its_two_sections_into_one_edge() {
+    // PF3976: the box's face `d` off the ruling, keeping the side away from the touch, meets
+    // the cone's wall in a hyperbola and the rod's in a line beside it, apart by about
+    // `1.9 d^2 / 2` (under 1e-6 at 1e-3, 3.8e-6 at 2e-3), inside the coincidence. Kept apart
+    // they left the cone's part and the rod's part two shells within the tolerance of each
+    // other (`ShellsTouch`); folded, they are one edge of four fins (the two walls and the
+    // box face's two caps), the parts' sole link, with the gap recorded and no warning
+    // (coordinator 12-14). The walls' order about the folded edge is read at three points
+    // (the decision site `WallsOrder`), so the fold is made under `Proofs::Sample` only,
+    // the edge marked decided and warned; Prove and Defer leave the sections apart
+    // ([`a_fold_of_two_sections_is_a_sampled_decision_under_sample_only`]). The pin refuses
+    // all of these (`LoopLeftOpen`, `Status(1001)`); ba1011fe0d answered no body through
+    // both the cone's ends turned by -1e-5 (docs/12, fixed in solidcore).
+    let doc = Document::default();
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    for (from, len) in ROD_PLACES {
+        for w in [0.0, -1e-5, 1e-3, 3e-3] {
+            let rod = rod_turned_on_a_cone_ruling(from, len, w, doc);
+            let joined = super::whole::op(&cone, &rod, UNION, doc).unwrap().body;
+            let whole = volume(&joined);
+            for d in [1e-3, 2e-3] {
+                // The box past `x = -d` (keeping `x < -d`), and past `x = d` the other way.
+                for x0 in [-d, d - 20.0] {
+                    if from < 0.0 && w == 3e-3 && d == 2e-3 && x0 < -d {
+                        // The walls turning through each other along the folded edge:
+                        // the turned test's exception.
+                        continue;
+                    }
+                    let bx = cuboid([x0, -10.0, -10.0], [x0 + 20.0, 20.0, 20.0], doc);
+                    let cut = super::whole::op_under(&joined, &bx, SUBTRACT, doc, SAMPLE)
+                        .unwrap_or_else(|e| panic!("{from} {w:e} {d:e} {x0:e}: {e:?}"));
+                    let at = format!("{from} {w:e} {d:e} {x0:e}");
+                    assert!(walls_order_only(&cut), "{at}: {:?}", cut.report);
+                    let body = &cut.body;
+                    let fours: Vec<_> = body.edges().filter(|e| e.fins().len() == 4).collect();
+                    let [edge] = fours[..] else {
+                        panic!("{at}: {} edges of four fins", fours.len());
+                    };
+                    let acc = edge
+                        .geometry()
+                        .accuracy
+                        .as_ref()
+                        .map(|r| r.acc.length().mm());
+                    assert!(acc.is_some_and(|a| a > 0.0 && a <= 1.1e-5), "{at}: {acc:?}");
+                    if w == 0.0 {
+                        let (got, want) = (volume(body), whole - beside_the_ruling(len, d));
+                        assert!(
+                            (got - want).abs() <= 1e-9 * want,
+                            "{at}: {got} against {want}"
+                        );
+                    }
+                    let found = full_check(body, doc);
+                    assert!(
+                        found.list.is_empty() && found.undecided.is_empty(),
+                        "{at}: {found:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cut_beside_a_turned_rods_four_fin_edge_splits_the_union() {
+    // PF3945 (PF3410 review FIX3 before it): turned about the ruling by `w`, the rod meets
+    // the cone in a crescent about `1.5 w` across, which the union keeps as their touch along
+    // the ruling, the four-fin edge, slit in the cone's face. Every box cut 1e-3 to 1e-2 off
+    // the edge, either side, now builds (main refused all, `LoopSense`), and the two sides of
+    // one plane make up the union: the volumes on each side of it add to the union's.
+    //
+    // Within 2e-3 the box face's two sections, the cone's and the rod's, lie within the
+    // coincidence and are folded into one edge (PF3976), on either side of the touch: Full
+    // clean. That holds through the crescent too (`d` under its chord, on the side the rod
+    // is turned to), which refused `Defect(Seeds)` before the fold (PF3964), except where
+    // the walls' directions off the folded edge turn through each other along it, through
+    // the cone's ends at w 3e-3 and d 2e-3: there the sections are left apart, as before,
+    // the crescent's side refused `Seeds` and the other two shells (`ShellsTouch`). Where
+    // the walls would leave the folded edge against their sections' order on the kept side
+    // (w 3e-3, d 2e-3 on the side turned away), the sections are left apart too, and that
+    // side builds clean as it did. The pin builds none of these: at w 1e-4 every cut
+    // refuses (`Status(1001)`) and from 1e-3 the union itself is not a solid.
+    //
+    // The folds are the sampled decision `WallsOrder`: the cuts run under `Proofs::Sample`
+    // (under Prove the sections stay apart, the crescent's side refused `Seeds` as before).
+    // Past 2e-3 only the volumes: the check spends its budget on PF3965's caps there.
+    let doc = Document::default();
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    for (from, len) in ROD_PLACES {
+        for w in [1e-5, -1e-5, 1e-4, 1e-3, 3e-3] {
+            let rod = rod_turned_on_a_cone_ruling(from, len, w, doc);
+            let joined = super::whole::op(&cone, &rod, UNION, doc).unwrap().body;
+            let whole = volume(&joined);
+            for d in [1e-3, 2e-3, 4e-3, 1e-2] {
+                for x in [d, -d] {
+                    let keep = |below: bool| {
+                        let x0 = if below { x } else { x - 20.0 };
+                        let bx = cuboid([x0, -10.0, -10.0], [x0 + 20.0, 20.0, 20.0], doc);
+                        super::whole::op_under(&joined, &bx, SUBTRACT, doc, SAMPLE)
+                    };
+                    // The walls turning through each other along the folded edge.
+                    let turning = from < 0.0 && w == 3e-3 && x == 2e-3;
+                    let (below, above) = (keep(true), keep(false));
+                    if turning {
+                        assert!(
+                            matches!(
+                                below,
+                                Err(crate::BooleanError::Defect(
+                                    crate::error::BooleanDefect::Seeds { .. }
+                                ))
+                            ),
+                            "{from}: {:?}",
+                            below.as_ref().err()
+                        );
+                        let found = full_check(&above.unwrap().body, doc);
+                        assert!(
+                            !found.list.is_empty()
+                                && found
+                                    .list
+                                    .iter()
+                                    .all(|f| matches!(f, scx_check::Finding::ShellsTouch { .. })),
+                            "{from}: {found:?}"
+                        );
+                        continue;
+                    }
+                    let (below, above) = (
+                        below.unwrap_or_else(|e| panic!("{from} {w:e} {x:e} below: {e:?}")),
+                        above.unwrap_or_else(|e| panic!("{from} {w:e} {x:e} above: {e:?}")),
+                    );
+                    let got = volume(&below.body) + volume(&above.body);
+                    assert!(
+                        (got - whole).abs() <= 1e-9 * whole,
+                        "{from} {w:e} {x:e}: {got} against {whole}"
+                    );
+                    if d > 2e-3 {
+                        continue;
+                    }
+                    for side in [&below, &above] {
+                        let found = full_check(&side.body, doc);
+                        assert!(
+                            found.list.is_empty() && found.undecided.is_empty(),
+                            "{from} {w:e} {x:e}: {found:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The mode the folds of `WallsOrder` are made under.
+const SAMPLE: scx_num::cert::Proofs = scx_num::cert::Proofs::Sample;
+
+/// Whether `done` warns of the decision `WallsOrder` and of nothing else, and records it on
+/// the body.
+fn walls_order_only(done: &scx_brep::op::Done<crate::NoItems>) -> bool {
+    use scx_num::cert::Owed;
+    let warned = &done.report.warnings;
+    !warned.is_empty()
+        && warned.iter().all(|w| {
+            matches!(
+                w.kind,
+                scx_brep::op::WarningKind::Decided {
+                    owed: Owed::WallsOrder
+                }
+            )
+        })
+        && scx_brep::op::decided(&done.body)
+            .iter()
+            .any(|&(_, o)| o == Owed::WallsOrder)
+}
+
+#[test]
+fn a_fold_of_two_sections_is_a_sampled_decision_under_sample_only() {
+    // PF3976, the decision site `WallsOrder` (Owed 212): the rod on the ruling from 1.5,
+    // cut 2e-3 off it keeping the side away from the touch. Under `Proofs::Sample` the two
+    // sections are folded into one edge of four fins, the walls' order read at three points
+    // of it: Full clean, the edge marked decided and warned. Under Prove and Defer the order
+    // is not proved over the edge, so no fold is made: the cone's part and the rod's are two
+    // shells within the tolerance of each other (`ShellsTouch`), as before the fold, unmarked.
+    // Every mode builds the closed-form volume.
+    use scx_num::cert::Proofs;
+    let doc = Document::default();
+    let cone = cylinder_on_a_cone_ruling(doc).0;
+    let rod = rod_turned_on_a_cone_ruling(1.5, 3.0, 0.0, doc);
+    let joined = super::whole::op(&cone, &rod, UNION, doc).unwrap().body;
+    let want = volume(&joined) - beside_the_ruling(3.0, 2e-3);
+    let bx = cuboid([-2e-3, -10.0, -10.0], [20.0 - 2e-3, 20.0, 20.0], doc);
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let cut = super::whole::op_under(&joined, &bx, SUBTRACT, doc, proofs).unwrap();
+        let got = volume(&cut.body);
+        assert!(
+            (got - want).abs() <= 1e-9 * want,
+            "{proofs:?}: {got} against {want}"
+        );
+        let fours = cut.body.edges().filter(|e| e.fins().len() == 4).count();
+        let found = full_check(&cut.body, doc);
+        if proofs == Proofs::Sample {
+            assert!(walls_order_only(&cut), "{:?}", cut.report);
+            assert_eq!(fours, 1);
+            assert!(
+                found.list.is_empty() && found.undecided.is_empty(),
+                "{found:?}"
+            );
+        } else {
+            assert!(
+                cut.report.warnings.is_empty(),
+                "{proofs:?}: {:?}",
+                cut.report
+            );
+            assert!(scx_brep::op::decided(&cut.body).is_empty(), "{proofs:?}");
+            assert_eq!(fours, 0, "{proofs:?}");
+            assert!(
+                !found.list.is_empty()
+                    && found
+                        .list
+                        .iter()
+                        .all(|f| matches!(f, scx_check::Finding::ShellsTouch { .. })),
+                "{proofs:?}: {found:?}"
+            );
         }
     }
 }
