@@ -3,7 +3,9 @@
 //! cylinder-against-cylinder half of PF3445).
 //!
 //! `A`: radius `r1` 12.5 on the z axis over z 0..10, its seam turned to `sa` (0: on the ruling
-//! the two touch at; a quarter turn: away from it). `B`: radius `r2` (12.5 or 5) over z 2..8,
+//! the two touch at; a quarter turn: away from it; half the lens's half angle `alpha` on `A`,
+//! or `+-alpha`, a chord end: beside the ruling, where with `B`'s seam at `f = -1/2`, `-1`,
+//! `+1` the two seams stand at the same depth, neither on the ruling, and neither is the line). `B`: radius `r2` (12.5 or 5) over z 2..8,
 //! its axis at `(d, 0)` with `d = r1 + r2 - depth`, so the two overlap in a lens `depth` deep
 //! whose chord `B` sees at the half angle `beta` from its axis; `B`'s seam turned to
 //! `pi + f beta`: `f = 0` on the ruling, `+-1/2` inside the lens, `+-1` on a chord end, 1.5 and 2
@@ -119,8 +121,26 @@ fn parallel_cylinders_touching_beside_a_seam_read_alike_wherever_the_seams_stand
     for r2 in [12.5, 5.0] {
         for depth in [2e-6, 6e-6, 9e-6, 2e-5] {
             let thin = depth < COINCIDENCE;
-            for sa in [0.0, FRAC_PI_2] {
-                for f in [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, 2.0, 3.0] {
+            // A's seam on the ruling or a quarter turn off it, with B's anywhere; or beside the
+            // ruling inside the lens (half its half angle `alpha` off, or on a chord end), with
+            // B's at the mirror point (both seams off the ruling at the same depth, neither the
+            // line), on a chord end, or past the lens
+            let d = R1 + r2 - depth;
+            let alpha = fmath::acos(((d * d + R1 * R1 - r2 * r2) / (2.0 * d * R1)).min(1.0));
+            let everywhere = [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, 2.0, 3.0].as_slice();
+            let beside = [-0.5, -1.0, 1.0, 3.0].as_slice();
+            let seams = [
+                (0.0, 0.0, everywhere),
+                (FRAC_PI_2, 0.0, everywhere),
+                (0.5 * alpha, -0.5, beside),
+                (alpha, -1.0, beside),
+                (-alpha, 1.0, beside),
+            ];
+            for (sa, mirror, fs) in seams {
+                for &f in fs {
+                    // A's seam inside the lens with B's elsewhere inside it: the union is PF3978's
+                    // (main's answers kept, not this row's); every other op is held here
+                    let open = sa != 0.0 && sa != FRAC_PI_2 && f != mirror && f != 3.0;
                     let (a, b, cap) = operands(r2, depth, sa, f);
                     let (va, vb) = (vol(&a), vol(&b));
                     // a lens thinner than the coincidence is a touch: the union holds the line
@@ -158,6 +178,9 @@ fn parallel_cylinders_touching_beside_a_seam_read_alike_wherever_the_seams_stand
                                 println!(
                                     "{tag}: built {got} (want {want}), {solids} solids, {fours} four-fin"
                                 );
+                                if open && op == BooleanOp::Union {
+                                    continue;
+                                }
                                 if thin && op == BooleanOp::Union && (solids, fours) != (2, 1) {
                                     bad.push(format!(
                                         "{tag}: {solids} solids, {fours} four-fin edges"
@@ -170,6 +193,7 @@ fn parallel_cylinders_touching_beside_a_seam_read_alike_wherever_the_seams_stand
                                     bad.push(format!("{tag}: {got}, want {want}"));
                                 }
                             }
+                            Err(_) if open && op == BooleanOp::Union => {}
                             Err(e) => bad.push(format!("{tag}: refused {e:?}")),
                         }
                     }

@@ -325,7 +325,8 @@ enum Line {
 /// The pieces of `lying` inside a held touch beside its line (`PF3445`, `PF3885`): the seam
 /// piece `seam` of a cylinder face `own`, lying on the other side's face `other` beside the
 /// touch's `line`, where the strip of `own` between the two lies within coincidence of
-/// `other`, and the lying stretches (a rim of either side on the other's face) from each of
+/// `other` (with any lying piece between the seam piece's two points: the other side's seam
+/// standing with it, the two seams' ends merged), and the lying stretches (a rim of either side on the other's face) from each of
 /// the line's ends to the seam end it pairs with. `None` where it is not proved.
 ///
 /// A touch's line stands for the whole place the two surfaces lie within coincidence of each
@@ -428,7 +429,14 @@ fn touch_strip(
     if one.is_empty() != two.is_empty() {
         return None;
     }
-    let mut out = vec![seam];
+    // The seam piece, and every lying piece between the same two points: the other side's
+    // seam where the two seams stand together (merged ends), as main's match by ends dropped it.
+    let mut out: Vec<usize> = lying
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| same(s.ends, l.ends))
+        .map(|(i, _)| i)
+        .collect();
     out.extend(stretches.into_iter().flatten());
     Some(out)
 }
@@ -439,13 +447,16 @@ fn touch_strip(
 /// line (the seam's lying piece is it), so [`seam_strips`]'s sections never reach it.
 ///
 /// Both seams lie on the other's wall within coincidence, so either could be read as the
-/// line: the line is the one on the ruling the two touch at, where the walls come nearest
-/// (the deeper into each other, [`standoff`]): about that ruling the gap between two
-/// parallel cylinders tangent along it grows both ways. Two seams at the same standoff (both
-/// on the ruling) are one line, and nothing is dropped.
+/// line: the line is the one on the ruling the two touch at, the ruling where the walls come
+/// nearest ([`on_ruling`]: its standoff into the other's wall is the pair's own depth, within
+/// rounding); about that ruling the gap between the two grows both ways. Two seams both on
+/// the ruling are one line; where neither is on it (both beside the ruling, inside the lens
+/// at near-equal depths), neither is the line and nothing is dropped: the touch's pieces stay
+/// as they were read (PF3885 review: dropping the shallower of two seams off the ruling built
+/// the union as one solid).
 ///
 /// perf: a pass over the lying pieces only where a pair is held; for each lying edge of a
-/// held pair, its face's loops (the seams) and two standoffs, and a [`touch_strip`] for a
+/// held pair, its face's loops (the seams) and two ruling reads, and a [`touch_strip`] for a
 /// seam of the other side lying beside it.
 fn seam_lines(ops: Operands<'_>, points: &[Point], ff: &FaceFace, inside: &mut BTreeSet<usize>) {
     if ff.touching.is_empty() {
@@ -486,10 +497,10 @@ fn seam_lines(ops: Operands<'_>, points: &[Point], ff: &FaceFace, inside: &mut B
                 {
                     continue;
                 }
-                let (Some(at_line), Some(at_seam)) = (standoff(ops, line), standoff(ops, l)) else {
-                    continue;
-                };
-                if at_line >= at_seam {
+                // the line on the ruling, the seam beside it off it
+                if on_ruling(ops, line, f) != Some(true)
+                    || on_ruling(ops, l, line.face) != Some(false)
+                {
                     continue;
                 }
                 if let Some(found) =
@@ -502,21 +513,48 @@ fn seam_lines(ops: Operands<'_>, points: &[Point], ff: &FaceFace, inside: &mut B
     }
 }
 
-/// How far the middle of the lying piece `l` stands off the cylinder wall of the face it lies
-/// on, along that face's normal (negative inside it): [`seam_lines`]' reading of which of two
-/// seams lies on the ruling two cylinders touch at. `None` for a face not a cylinder or an
-/// edge with no curve.
-fn standoff(ops: Operands<'_>, l: &Lying) -> Option<f64> {
+/// Whether the middle of the lying piece `l`, an edge of the cylinder face `own`, lies on
+/// the ruling where `own` comes nearest the cylinder wall of the face it lies on (two
+/// parallel cylinders, [`seam_lines`]): its standoff into that wall (along the wall's normal,
+/// negative inside it) is the pair's own depth there, the least standoff of `own`'s circle
+/// through it (`r1 + r2 - |axes|` for two convex walls), within the rounding of the closed
+/// forms ([`crate::guard::coords_rounding`]). Off the ruling by the angle `t` the standoff
+/// grows as `t^2` (by the depth at the lens's chord ends, where it is 0), far past rounding
+/// at every depth the strip proof takes. `None` for a face not a cylinder or an edge with no
+/// curve.
+fn on_ruling(ops: Operands<'_>, l: &Lying, own: FaceId) -> Option<bool> {
     let EdgeShape::Curve { curve, .. } = ops.of(l.side).edge(l.edge)?.shape() else {
+        return None;
+    };
+    let Surface::Cylinder(a) = ops.of(l.side).face(own)?.surface() else {
         return None;
     };
     let Surface::Cylinder(k) = ops.of(l.side.other()).face(l.face)?.surface() else {
         return None;
     };
     let p = curve.point(l.t.mid());
-    let z = k.frame().z().as_vec();
-    let d = p - k.frame().origin();
-    Some(((d - z * d.dot(z)).length() - k.radius().mm()) * k.sense().sign())
+    let (ra, rk) = (a.radius().mm(), k.radius().mm());
+    let (oa, ok) = (a.frame().origin(), k.frame().origin());
+    let (za, zk) = (a.frame().z().as_vec(), k.frame().z().as_vec());
+    let off = |q: Point3| {
+        let d = q - ok;
+        (d - zk * d.dot(zk)).length()
+    };
+    let standoff = (off(p) - rk) * k.sense().sign();
+    // `own`'s axis point level with `p`, and its distance from the wall's axis
+    let centre = oa + za * (p - oa).dot(za);
+    let apart = off(centre);
+    let depth = if k.sense().sign() > 0.0 {
+        (apart - ra).abs() - rk
+    } else {
+        rk - apart - ra
+    };
+    let origin = |q: Point3| (q - Point3::ORIGIN).length();
+    let rounding = crate::guard::coords_rounding(
+        origin(p) + ra + rk,
+        origin(oa).max(origin(ok)) + origin(centre),
+    );
+    Some(standoff - depth <= rounding)
 }
 
 /// Whether every entity `from` passes through is one `into` passes through, or bounded by
