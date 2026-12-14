@@ -115387,3 +115387,61 @@ Tests: new `quadrics::equal_cylinders_leaning_a_hair_meet_on_both_walls`,
 `classify::tests::a_strip_against_a_wall_leaning_a_hair_is_read_at_its_ends`,
 `parallel_cylinders_seam::cylinders_leaning_a_hair_touch_along_a_line_in_either_order`; none
 removed. Ledger: no pin function (scx-only reads).
+
+## PF4035 fix round (lean-lens-fix-1, 12-06): review FIX 1-3
+
+**FIX 1, `classify::strip_gap`.** The extreme direction of a strip's arc against a cylinder
+was read from the cylinder's frame origin. With the axes skew and that origin far along its
+own axis (8000), the direction was off the nearest approach by about `s sin t / d` and the
+gap under-read by about `r delta^2`; the new end-read (`(ends + bow).min(old)`) no longer had
+the old `lean * long` slack to hide it. It is now read from the point of the other axis
+nearest the arc's foot. The reviewer's sampler (4 radius pairs, leans 1e-6..1e-2 in plane and
+across, origins at 0, 100, +-8000, 3 depths, 6 strip widths, 4 heights): main 10 under-reads,
+the first tip 749 (22 reading a real 1.2e-5 gap under the zone), this tip 0.
+
+**FIX 2, `quadric::leaning_touch`.** The ellipse term `e` came from the second operand's
+radius, so radii 50 and 3 crossed at 1e-3 read `e` 1.5e-6 one way and 2.5e-5 the other: a
+tangent line in one order, the general method in the other. Real: on the first tip the
+probe's 50/3 and 3/50 crossed-1e-3 and skew-3e-4 cases answered differently by order (one
+union built through the general route, the other refused; one intersection empty and named,
+the other `ThinnerThanResolution`). The pair is now read in the larger cylinder's sections
+(both orders take the smaller radius's `e`, the tighter enclosure); the line still runs along
+the first operand's axis.
+
+**FIX 3, the reviewer's boolean band-edge probe** (1008 cases x 6 ops: radii 12.5/12.5,
+12.5/5, 50/3, 3/50; in-plane leans 1e-6 (height 6, both signs), 1e-7 (height 60), 1e-5
+(height 0.5); crossed 1e-3, 1e-4 (height 60); skew 3e-4 (height 0.02); overlap 0.95/1.05/1.5
+zone, gap 0.95/1.05 zone, 3e-6 at mid; three seam placements; near and ~8e3 frames), run to
+completion on main ea2503263e, the first tip f0da5380d7 and this tip, each against the
+integrated closed form. Classes: ok (built within the record, or empty with the lens named
+over its volume), lens dropped (volume short by at most the lens, named or not), empty
+unnamed/short, unclean (Full check fails), refused. No build is off by more than the lens.
+
+| class (all ops) | main | first tip | this tip |
+|---|---|---|---|
+| ok | 3327 | 3807 | 3828 |
+| refused | 2081 | 1218 | 1186 |
+| lens dropped, unnamed | 334 | 608 | 608 |
+| lens dropped, named | 142 | 154 | 154 |
+| empty unnamed | 38 | 125 | 136 |
+| empty short | 24 | 24 | 24 |
+| unclean | 102 | 112 | 112 |
+| order disagreements (I/Ir, U/Ur) | 250 | 125 | 84 |
+
+Main -> this tip: 1149 outcomes better, 284 worse. The worse: built -> refused 142
+(unions of crossed 1e-3/1e-4 and skew 3e-4 leans with the lens removed refuse `NonManifold`,
+`Defect(Loops)` or `Defect(Build)`; S and I of crossed-1e-4 gap 0.95 / max 0.95 refuse
+`LoopSense`/`Loops`), union built one solid -> two solids missing the lens unrecorded (94,
+in-plane 12.5/5, 50/3, 3/50; PF4087's shape question), subtract lens kept whole but no longer
+named (16 + 18). First tip -> this tip (FIX 1-2 alone): 44 better, 12 worse; the 12 are
+order symmetry: unions at 50/3 crossed-1e-3 and skew-3e-4 that built in one order through the
+general route now refuse in both, as the other order did. Per-case lists are kept with the builder's notes.
+
+Not done: the optional cap of `on_ruling`'s lean allowance (`on_ruling` already gives none
+past 60 degrees, the same range `leaning_touch` accepts).
+
+Check lines: retries: none. slow-downs: not measured; FIX 1 adds one projection per arc read
+(three per strip), FIX 2 a comparison and a swap. sampled: none. pin-shape: none. solidcore
+bugs: none new. Tests: new
+`classify::tests::a_strip_against_a_skew_wall_far_along_its_axis_is_not_under_read`,
+`quadrics::unequal_cylinders_leaning_across_read_alike_in_either_order`; none removed.
