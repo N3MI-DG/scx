@@ -122261,3 +122261,50 @@ Check lines:
 - sampled: none. The hole classification is proved.
 - solidcore bugs: `weld-dimple-rim-not-a-hole`. It is fixed in scx, not carried.
 - pin-shape: none.
+
+
+
+## PF4244 as built (12-06, area-loose-span-1): a loose corner's record counts only where it is, in stage 4's lying spans
+
+The case: the loose-corner block of `tests/reach_cap.rs` (corner moved `2e-5` along the diagonal, record `1e-4`) with a
+0.2 block whose corner is set on the loose vertex, turned to `(-1,-1,-1)`, `(-1,3,2)` or `(1,-3,-2)`.
+
+- **Why main refused.**
+  - `(-1,-1,-1)`, `LooseSpan` on the loose block's z edge: the edge runs `6e-5` within the small block's base face, from
+    the merged corner to where it crosses that block's edge, `4.9e-5` from the corner. That crossing is inside the
+    corner's record, so stage 3 merged it into the corner (`points::end_near`), and the span's far end was left with no
+    cut.
+  - `(-1,3,2)`, `(1,-3,-2)`, `Piece`: the small block's x edge crosses the face `y = 0` to `(1.2e-4, 0, 1e-4)`, `1e-4`
+    off that face's z edge. Stage 4 read the piece at the face's accuracy for the whole edge (`face_accuracy_for_edge`),
+    which the corner's `1e-4` widens because the corner ends the edge. The piece was therefore judged to lie along the z
+    edge, but the merge does not cut the z edge there.
+- **Fix** (`faceface::lying`, `contact::face_accuracy_for_piece`). A vertex's record counts for a lying piece only where
+  the whole piece stays within that vertex's coincidence (`Curve::stays_within`, proved on the hull), or where the vertex's
+  foot falls inside the piece. A piece that starts at a merged point holding its edge's own end vertex and runs to an
+  open end adds nothing (`read_by_end_vertex`) in either of two cases:
+  - it stays within that vertex's coincidence;
+  - its open end stands off the face past the face's own accuracy for the piece but within the widened accuracy.
+
+  `scx-check` nest (test 6): `samples` leaves out the vertices and edges of `x` that `y` also uses, because they lie on
+  `y`. A side read there would be the record's slack, which is how the `(-1,-1,-1)` union failed `NotNested`.
+
+  No constant, tolerance or Defect was added, and no Defect is mapped to a refusal.
+- **Grid** (`{-3..3}^3` turns × 2 second axes × 6 ops, 4032 calls, plain and far frames alike):
+  - clean results: 1965 on main, 2364 on the tip. Moved to clean: 148 built-broken, 147 `Piece`, 104 `LooseSpan`.
+  - `LooseSpan`: 52 calls now give an empty result, and 864 now refuse `Seeds` (B lying `2e-5` inside A's faces, a
+    stage-6 gap).
+  - 51 `Piece` now refuse `ThinnerThanResolution` or `NonManifold`.
+  - Nothing is worse, and no volume changed among calls clean on both.
+- **Named cases:**
+  - `(-1,-1,-1)`: all six ops build (the intersection is empty).
+  - `(-1,3,2)`: five ops build; `a - b` is refused as `ThinnerThanResolution`.
+  - `(1,-3,-2)`: both differences build; the union is refused as `NonManifold` and the intersection as `Thinner`.
+  - The pin (CheckLevel::All) refuses with `Status(1001)` or builds results that fail its check on every one of these.
+    Across the grid it builds 903 clean results against the tip's 2364.
+- **Tests** (`reach_cap.rs`): `a_corner_edge_crossing_merged_into_its_corner_ends_the_span`,
+  `a_piece_leaving_a_loose_corner_is_read_past_its_record`,
+  `a_piece_leaving_a_loose_corner_cuts_no_edge_it_does_not_meet`. All three fail on main.
+
+retries: none. sampled: none. pin-shape: none. slow-downs: a second accuracy pass per lying piece, only on faces with a
+wider entity; one foot per open piece from a vertex; one pass over `y`'s faces per shell pair in nest. Refused calls that
+now run further: `(1,-3,-2)` union is 2.89M → 3.17M instructions, and `(0,0,1)` union is 4.55M → 5.18M.

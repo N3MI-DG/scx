@@ -167,3 +167,93 @@ fn a_merged_corner_widens_no_edge_past_its_merge() {
     }
     assert!((vols[0] - vols[1]).abs() < 1e-8, "{vols:?}");
 }
+
+/// A 0.2 block with its corner on the loose corner (`2e-5` along the diagonal, recording
+/// `1e-4`), turned to stand along `dir` (its second axis along `(1, -1, 0)`).
+fn turned(dir: [f64; 3]) -> Brep {
+    let off = 2e-5;
+    let f = Frame::new(
+        Point3::new(off, off, off),
+        Vec3::new(dir[0], dir[1], dir[2]),
+        Vec3::new(1.0, -1.0, 0.0),
+    )
+    .unwrap();
+    block(&f, [0.2; 3].map(Length::from_mm), &Document::default())
+        .unwrap()
+        .body
+}
+
+/// `op` on `x` and `y`, Full clean: its volume, or `None` for an empty result.
+fn clean_volume(x: &Brep, y: &Brep, op: BooleanOp, what: &str) -> Option<f64> {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let u = boolean(x, y, op, &mut cx)
+        .unwrap_or_else(|e| panic!("{what} {op:?}: {e:?}"))
+        .body;
+    u.faces().next()?;
+    scx_check::contract(&u, &mut cx, Contacts::Refused)
+        .unwrap_or_else(|e| panic!("{what} {op:?}: {e:?}"));
+    Some(volume(&u))
+}
+
+/// The loose corner with the 0.2 block turned to `(-1, -1, -1)`, out of the big block: the
+/// corner's z edge runs `6e-5` within the small block's base face, from the merged corner to
+/// where it crosses that block's edge, `4.9e-5` from the corner and inside its record, so
+/// stage 3 merged the crossing into the corner and the span's other end had no cut. Main
+/// refused it as a loose span (`LooseSpan`); the piece stands within the corner's
+/// coincidence, so the merged corner is the whole piece (PF4244). The blocks touch at the
+/// corner alone: the union is both, each difference its first operand, the intersection
+/// empty, Full clean in both orders.
+#[test]
+fn a_corner_edge_crossing_merged_into_its_corner_ends_the_span() {
+    let (a, b) = (loose_corner(2e-5, 1e-4), turned([-1.0, -1.0, -1.0]));
+    for (what, x, y) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+        let u = clean_volume(x, y, BooleanOp::Union, what).unwrap();
+        assert!((u - 1000.008).abs() < 1e-8, "{what}: union {u}");
+        let i = clean_volume(x, y, BooleanOp::Intersect, what);
+        assert_eq!(i, None, "{what}: intersection");
+    }
+    let d = clean_volume(&a, &b, BooleanOp::Subtract, "a, b").unwrap();
+    assert!((d - 1000.0).abs() < 1e-8, "a - b {d}");
+    let d = clean_volume(&b, &a, BooleanOp::Subtract, "b, a").unwrap();
+    assert!((d - 0.008).abs() < 1e-8, "b - a {d}");
+}
+
+/// The loose corner with the 0.2 block turned to `(-1, 3, 2)`: the small block's x edge runs
+/// from the merged corner across the big block's face `y = 0` to `(1.2e-4, 0, 1e-4)`, `1e-4`
+/// off that face's z edge. Main read the piece at the face's accuracy for the whole edge,
+/// widened to the corner's `1e-4` because the corner ends the edge, so the piece lay along
+/// the z edge, which the merge does not cut there: `Piece`. The corner's record counts only
+/// where the piece stays within it (PF4244). Union, intersection and the small block less the
+/// big are Full clean in both orders, and the union is the sum less the intersection. The
+/// big block less the small one leaves a sliver under the resolution and is refused.
+#[test]
+fn a_piece_leaving_a_loose_corner_is_read_past_its_record() {
+    let (a, b) = (loose_corner(2e-5, 1e-4), turned([-1.0, 3.0, 2.0]));
+    let mut vols = Vec::new();
+    for (what, x, y) in [("a, b", &a, &b), ("b, a", &b, &a)] {
+        let u = clean_volume(x, y, BooleanOp::Union, what).unwrap();
+        let i = clean_volume(x, y, BooleanOp::Intersect, what).unwrap();
+        assert!(
+            (u + i - 1000.008).abs() < 1e-8,
+            "{what}: union {u}, intersection {i}"
+        );
+        assert!(i > 0.006 && i < 0.0065, "{what}: intersection {i}");
+        vols.push((u, i));
+    }
+    assert!((vols[0].0 - vols[1].0).abs() < 1e-9, "{vols:?}");
+    let d = clean_volume(&b, &a, BooleanOp::Subtract, "b, a").unwrap();
+    assert!((d + vols[0].1 - 0.008).abs() < 1e-8, "b - a {d}");
+}
+
+/// The same with the block turned to `(1, -3, -2)`, out of the big block: both differences
+/// are Full clean, each its first operand.
+#[test]
+fn a_piece_leaving_a_loose_corner_cuts_no_edge_it_does_not_meet() {
+    let (a, b) = (loose_corner(2e-5, 1e-4), turned([1.0, -3.0, -2.0]));
+    let d = clean_volume(&a, &b, BooleanOp::Subtract, "a, b").unwrap();
+    assert!((d - 1000.0).abs() < 1e-8, "a - b {d}");
+    let d = clean_volume(&b, &a, BooleanOp::Subtract, "b, a").unwrap();
+    assert!((d - 0.008).abs() < 1e-8, "b - a {d}");
+}

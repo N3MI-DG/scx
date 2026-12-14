@@ -647,6 +647,30 @@ pub(crate) fn face_accuracy_for_edge(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Accuracy>, BooleanError> {
+    face_accuracy_for_piece(ops, parts, fside, e, None, budget, stop)
+}
+
+/// [`face_accuracy_for_edge`] for the piece of `e`'s curve over `piece` where one is given:
+/// a wider vertex of the face at an end of `e` counts only where the whole piece stays within
+/// its coincidence ([`Curve::stays_within`], proved on the hull). A record counts where it is
+/// (research 98): a piece that leaves the vertex's ball is read at the face's own accuracy
+/// past it, so its far end is not read on the vertex's edges by the vertex's slack (PF4244: a
+/// small block's edge from a block's loose corner, recording `1e-4`, to where it crosses the
+/// block's face `1.2e-4` on and `1e-4` off the corner's exact edge, was read along that edge,
+/// which the merge does not cut there). A vertex inside `e` counts as for the edge.
+///
+/// # Errors
+///
+/// [`vertex_on_edge`]'s.
+pub(crate) fn face_accuracy_for_piece(
+    ops: Operands<'_>,
+    parts: &Parts,
+    fside: Side,
+    e: EdgeId,
+    piece: Option<(&Curve, Extent1d)>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Accuracy>, BooleanError> {
     if !parts.has_wide() {
         return Ok(parts.off_vertices);
     }
@@ -672,11 +696,23 @@ pub(crate) fn face_accuracy_for_edge(
         let Some(w) = ops.of(fside).vertex(v) else {
             return Ok(false);
         };
-        let at_end = tips
-            .iter()
-            .flatten()
-            .any(|&(p, pa)| p.distance(w.point()) <= ops.coincidence(pa, Some(a)));
-        Ok(at_end || vertex_on_edge(ops, fside, v, e, budget, stop)?.is_some())
+        let at_end = |within: &dyn Fn(f64) -> bool| {
+            tips.iter().flatten().any(|&(p, pa)| {
+                let reach = ops.coincidence(pa, Some(a));
+                p.distance(w.point()) <= reach && within(reach)
+            })
+        };
+        let Some((c, t)) = piece else {
+            return Ok(
+                at_end(&|_| true) || vertex_on_edge(ops, fside, v, e, budget, stop)?.is_some()
+            );
+        };
+        // The piece within the vertex's reach, or passing it inside the piece.
+        let inside = |reach: f64| c.stays_within(t.min(), t.max(), w.point(), reach);
+        Ok(at_end(&inside)
+            || vertex_on_edge(ops, fside, v, e, budget, stop)?.is_some_and(|(foot, reach)| {
+                (t.min() < foot.t && foot.t < t.max()) || inside(reach)
+            }))
     })
 }
 

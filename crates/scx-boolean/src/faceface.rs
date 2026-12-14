@@ -10717,6 +10717,91 @@ fn conic_off_line(
     Some((inplane * inplane + h * h + over * over).sqrt())
 }
 
+/// Whether the piece of `ed`'s curve over `t`, from a merged point that holds an end vertex
+/// `v` of `ed` to an open end, lies on the face (`face`, of `fside`) only by `v`'s record:
+/// stage 2 reads an edge against a face at the face's accuracy for that edge, widened to a
+/// wider vertex of the face at the edge's end ([`face_accuracy_for_edge`]), all along the
+/// edge, while a record counts only where it is (research 98). Such a piece adds nothing
+/// where
+///
+/// - it stays whole within `v`'s coincidence (`v`'s record and the edge's), the reach step 1
+///   of stage 3 reads an edge's crossing as its end vertex by (`points::end_near`): a crossing
+///   of the edge that near is merged into the vertex, so the edge is not cut where the span
+///   leaves the face, and the merged point already is the whole piece; or
+/// - it leaves that ball, and its open end stands off the face past the face's accuracy for
+///   the piece itself ([`face_accuracy_for_piece`]: the vertex's record left out) while
+///   within the widened one: the edge is on the face only by the vertex's slack there, and
+///   past the ball it is not on the face at all, so no point the merge holds ends it.
+///
+/// PF4244: a block's corner moved `2e-5` along its diagonal and recording `1e-4`, a 0.2 block's
+/// corner set on it. Turned along `(-1, -1, -1)`, the corner's edge runs `6e-5` within the
+/// small block's face to where it crosses that block's edge `4.9e-5` from the corner (first
+/// rule); turned square to the block, the small block's edges stand `2e-5` inside the
+/// block's faces their whole length, read on them by the corner's `1e-4` (second rule).
+/// The ball is proved on the curve's hull ([`Curve::stays_within`]); the foot is a closed
+/// form on an analytic face. Nothing is sampled.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn read_by_end_vertex(
+    ops: Operands<'_>,
+    parts: &crate::contact::Parts,
+    [side, fside]: [Side; 2],
+    (ed, face): (Edge<'_>, Face<'_>),
+    (curve, t): (&Curve, Extent1d),
+    ends: [Option<usize>; 2],
+    points: [&[Point]; 2],
+    (acc, face_acc): (Option<Accuracy>, Option<Accuracy>),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (held, from, to) = match ends {
+        [Some(i), None] => (i, t.min(), t.max()),
+        [None, Some(i)] => (i, t.max(), t.min()),
+        _ => return Ok(false),
+    };
+    let Some(p) = merged(points, held) else {
+        return Ok(false);
+    };
+    let on = match side {
+        Side::A => &p.on[0],
+        Side::B => &p.on[1],
+    };
+    let mut at_vertex = false;
+    for v in ed
+        .ends()
+        .into_iter()
+        .filter(|v| on.contains(&On::Vertex(*v)))
+    {
+        let Some(v) = ops.of(side).vertex(v) else {
+            continue;
+        };
+        at_vertex = true;
+        let reach = ops.coincidence(recorded(v.accuracy()), recorded(ed.accuracy()));
+        if curve.stays_within(from, to, v.point(), reach) {
+            return Ok(true);
+        }
+    }
+    if !at_vertex || !parts.has_wide() {
+        return Ok(false);
+    }
+    let own = crate::contact::face_accuracy_for_piece(
+        ops,
+        parts,
+        fside,
+        ed.id(),
+        Some((curve, t)),
+        budget,
+        stop,
+    )?;
+    let (base, widened) = (ops.coincidence(acc, own), ops.coincidence(acc, face_acc));
+    if base >= widened {
+        return Ok(false);
+    }
+    // perf: one foot on the face, only for an open piece from a vertex on a face with a
+    // wider rim entity.
+    let off = surface_foot(face, fside, curve.point(to), budget, stop)?.2;
+    Ok(off > base && off <= widened)
+}
+
 /// The kept pieces of one stage-2 span, into `out`.
 fn lying(
     ops: Operands<'_>,
@@ -10802,6 +10887,24 @@ fn lying(
     for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, span.read) {
         let t = home(t);
         let at = ends.map(|i| i.and_then(|i| merged(points, i)));
+        // The face's accuracy for this piece: a wider vertex at the edge's end only where the
+        // piece stays within its reach (PF4244).
+        // perf: one more pass over the face's wider entities per piece, only on a face that
+        // has one.
+        let worst = if parts.has_wide() {
+            let face_acc = crate::contact::face_accuracy_for_piece(
+                ops,
+                parts,
+                fside,
+                span.edge,
+                Some((curve, t)),
+                budget,
+                stop,
+            )?;
+            if acc >= face_acc { acc } else { face_acc }
+        } else {
+            worst
+        };
         let verdict = judge(
             ops,
             ix,
@@ -10886,6 +10989,22 @@ fn lying(
                     along,
                     ends,
                 });
+                continue;
+            }
+            // A piece from the edge's own end vertex that only that vertex's record put on
+            // the face: it adds nothing (PF4244, [`read_by_end_vertex`]).
+            if read_by_end_vertex(
+                ops,
+                parts,
+                [side, fside],
+                (ed, face),
+                (curve, t),
+                ends,
+                points,
+                (acc, face_acc),
+                budget,
+                stop,
+            )? {
                 continue;
             }
             return Err(BooleanError::Defect(BooleanDefect::LooseSpan {
