@@ -53,9 +53,12 @@
 // `!(x < bound)` is the test that refutes a NaN too.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use core::convert::Infallible;
+
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_curve::Inversion;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{DecisionSite, Licence};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -74,6 +77,7 @@ use crate::{Run, TraceEnd, TraceError};
 mod fence;
 mod iso;
 mod patch;
+mod sampled;
 mod seam;
 
 /// The most times the window is widened back towards the face.
@@ -111,6 +115,15 @@ pub struct Leave {
 }
 
 impl Leave {
+    /// The proof the crossing owes where it was found at samples, not certified: the side
+    /// edge's meeting ([`scx_num::cert::Owed::RailEnd`]), or the decision site `LeaveCross`'s
+    /// Sample arm ([`scx_num::cert::Owed::LeaveCross`], row PF3955); `None` for a certified
+    /// crossing.
+    #[must_use]
+    pub const fn owed(&self) -> Option<scx_num::cert::Owed> {
+        self.owed
+    }
+
     /// Whether the rail crosses a smooth (G1) seam here, certified across the edge's fence
     /// (row `BL47`): the face across runs on tangent to the rail's face, so the ball rolls
     /// on onto it unless the blend ends at the crossing itself.
@@ -364,7 +377,7 @@ struct Best {
 }
 
 #[derive(Clone, Copy)]
-struct Leaver<'a> {
+struct Leaver<'a, 'l> {
     body: &'a Brep,
     /// The run's end vertex at the end read, as [`through_vertex`] reads it.
     end_vertex: Option<VertexId>,
@@ -376,6 +389,9 @@ struct Leaver<'a> {
     face: FaceId,
     /// The rail's support's surface (of the piece read).
     surface: &'a Surface,
+    /// The licence of the decision site `LeaveCross`'s Sample arm, where the crossings are
+    /// narrowed as it narrows them ([`sampled`]): at the rail's feet in `f64`, no proof.
+    licence: Option<&'a Licence<'l>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -471,6 +487,16 @@ fn turns_in(
 
 /// [`leave`], with `plane` set reading a plane support's fences where nothing crossed
 /// ([`leave_partway`]).
+///
+/// The decision site `LeaveCross` (row PF3955, Owed 214): under the run's `Proofs::Sample`
+/// each crossing is narrowed as the pin's rail classification narrows it
+/// (`curve_on_classify_cached`, through `classify_rail`), at the rail's feet in `f64`
+/// ([`sampled`]): regula falsi inside the proved bracket for an analytic face, a fence or an
+/// iso line, and Newton from those feet for a NURBS face; the leave is recorded owing the
+/// site ([`Leave::owed`]). Which boundaries the rail crosses is decided as the certified arm
+/// decides it (the bracket's proved signs, Krawczyk's test about Newton's root). Under Prove
+/// and Defer every crossing is certified as before. The candidates, fences, seams and the
+/// first along the march are the same code in both arms.
 #[allow(clippy::too_many_arguments)]
 fn leave_fenced(
     body: &Brep,
@@ -478,7 +504,37 @@ fn leave_fenced(
     j: usize,
     end: usize,
     bracket: [f64; 2],
+    flags: (bool, bool),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Leave, TraceError> {
+    run.proofs()
+        .fork_decision(
+            DecisionSite::LeaveCross,
+            &mut *budget,
+            (),
+            |budget, ()| {
+                Ok(leave_read(
+                    body, run, j, end, bracket, flags, None, budget, stop,
+                ))
+            },
+            |budget, lic, ()| sampled::leave(lic, body, run, j, end, bracket, flags, budget, stop),
+        )
+        .unwrap_or_else(|never: Infallible| match never {})
+        .settle_with(|_| ())
+}
+
+/// [`leave_fenced`]'s read, its crossings narrowed by the Sample arm where its `licence` is
+/// given.
+#[allow(clippy::too_many_arguments)]
+fn leave_read(
+    body: &Brep,
+    run: &Run,
+    j: usize,
+    end: usize,
+    bracket: [f64; 2],
     (seams, plane): (bool, bool),
+    licence: Option<&Licence<'_>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Leave, TraceError> {
@@ -513,6 +569,7 @@ fn leave_fenced(
         j,
         face: face_id,
         surface: support.surface(),
+        licence,
     };
     let mut best: Option<Best> = None;
     // the candidates read across their fences
@@ -996,14 +1053,14 @@ pub(crate) fn near_vertex(c: &Candidate<'_>, point: Point3, reach: f64) -> Optio
         .map(|(v, _)| *v)
 }
 
-impl Leaver<'_> {
+impl<'l> Leaver<'_, 'l> {
     fn blend(&self) -> &Blend {
         self.blend
     }
 
     /// This leaver on the piece `piece` of the run's blend (a
     /// [`scx_surface::blend::RailJoint`]'s near or far).
-    fn on_piece<'b>(&'b self, piece: &'b Blend) -> Option<Leaver<'b>> {
+    fn on_piece<'b>(&'b self, piece: &'b Blend) -> Option<Leaver<'b, 'l>> {
         let surface = piece.supports().get(self.j)?.surface();
         Some(Leaver {
             blend: piece,
@@ -1067,7 +1124,12 @@ impl Leaver<'_> {
                 continue;
             };
             let Some(c) = candidates.get(k) else { continue };
-            let root = self.root(c, form, sa, sb, budget)?;
+            // the Sample arm narrows the proved bracket at the rail's `f64` feet ([`sampled`])
+            let root = if let Some(lic) = self.licence {
+                self.root_sampled(lic, c, form, [sa.t(), sb.t()], budget)?
+            } else {
+                self.root(c, form, sa, sb, budget)?
+            };
             if self.offer(best, k, c, root, end, budget, stop)? {
                 on += 1;
             }
@@ -1517,7 +1579,7 @@ impl Leaver<'_> {
         if !(up_both || (dn.hi < 0.0 && df.hi < 0.0)) {
             return Ok(None);
         }
-        let read = |lv: &Leaver<'_>, t: Ivl, d: Ivl, r: &RailSweep, budget: &mut Budget| {
+        let read = |lv: &Leaver<'_, '_>, t: Ivl, d: Ivl, r: &RailSweep, budget: &mut Budget| {
             let t = lv.newton(form, t, d, budget)?;
             let station = lv.station(t.mid(), budget)?;
             let (point, bound) = lv.reach(t, &station, r)?;
