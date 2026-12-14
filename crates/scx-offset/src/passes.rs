@@ -24,8 +24,13 @@
 //! with the floor instead of consumed, and a block's top lowered past its chamfers leaves
 //! them standing; so the closing faces are taken out first, and the winding route sees only
 //! the body the last pass moves. A closing at the distance itself (within the tolerances)
-//! counts, where the pin's one pass squeezes the face out of the same body. Every face that
-//! closes at the first height goes in one deletion, as the pin's pass squeezes them together.
+//! counts, where the pin's one pass squeezes the face out of the same body; past the distance,
+//! only one that would be left thinner than the resolution across (a sloped face's width is
+//! its height over the sine of its angle to the plane; one left the zone wide stays),
+//! and where the inputs tell its height left apart from none, it is named by a
+//! [`WarningKind::FeatureRemoved`] warning and recorded as a landing's step is (below; row
+//! PF3486). Every face that closes at the first height goes in one deletion, as the pin's
+//! pass squeezes them together.
 //!
 //! A move that ends with a moved plane meeting a face that stays (a floor raised to the top
 //! of its step, the wall between closing to nothing) is the pin's last pass followed by its
@@ -110,7 +115,8 @@ pub(crate) fn squeezed(
     for _ in 0..body.faces().len() {
         cx.stop.check().map_err(|_| OffsetError::Stopped)?;
         let cur = done.as_ref().map_or(body, |x| &x.body);
-        let closing = first_closing(cur, &moved, distance, tol, cx.stop);
+        let Closings { faces: closing, steps } =
+            first_closing(cur, &moved, distance, tol, cx.stop);
         if closing.is_empty() {
             break;
         }
@@ -118,6 +124,12 @@ pub(crate) fn squeezed(
             return Ok(None);
         }
         let cut = deleted(cur, &closing, &moved, cx)?;
+        // A face that closes past the distance, under the tolerance, is gone with a warning
+        // and a record (row PF3486): the moved plane, at its own height here, gains its place.
+        let Some(records) = step_records(cur, &cut.body, &steps, tol) else {
+            break;
+        };
+        let cut = stepped(cut, &records, cx)?;
         done = Some(then(done, cut));
     }
     let cur = done.as_ref().map_or(body, |x| &x.body);
@@ -448,9 +460,10 @@ fn landing(body: &Brep, moved: &[FaceId], distance: f64, tol: f64) -> Option<Lan
                     continue;
                 };
                 let gap = (closing.height.abs() - distance.abs()).abs();
-                // Strictly under the tolerance, to what the inputs tell apart: a step of the
-                // zone itself stands (12-12 sub-resolution rule, at the zone it stays).
-                let at = closing.height * distance > 0.0 && gap + closing.told < closing.tolerance;
+                // Strictly under the tolerance across the face, to what the inputs tell apart:
+                // a step of the zone itself stands (12-12 sub-resolution rule, at the zone it
+                // stays; [`Closing::under`]).
+                let at = closing.height * distance > 0.0 && closing.under(gap);
                 if at {
                     // A face that stays facing the moved plane (a block's top lowered onto
                     // its bottom) is no landing: the solid between closes, the winding
@@ -523,7 +536,9 @@ struct Landing {
 
 /// A moved plane `plane` landing on the faces that stay at `height` above it, where some
 /// face it deletes (`warned`) is left a height the inputs tell apart from none: `left`
-/// bounds every such height, read to what the inputs tell apart.
+/// bounds every such height, read to what the inputs tell apart. A face closing past the
+/// distance ([`first_closing`]) is a step at the moved plane's own height (`height` 0): the
+/// plane gains its place.
 struct Step {
     plane: Plane,
     height: f64,
@@ -667,26 +682,41 @@ fn plane_face_area(g: scx_brep::Face<'_>) -> Option<(f64, f64)> {
 /// closes on the way, when a moved face is neither a plane nor a cylinder, or when a moved plane meets a face
 /// that stays before it, within the same tolerances: moved there, the moved face would merge
 /// with the face that stays and the pin's next pass would carry both on.
+///
+/// A face that closes past the distance is one of them only where it would be left thinner
+/// than the resolution, to what the inputs tell apart ([`Closing::under`], its width across;
+/// one left the zone wide stays, as a landing's riser does, row PF3486). Where it is left
+/// a height the inputs tell apart from none, it is gone with a warning and a record: each
+/// such face is in `steps`, by the moved plane beside it, at that plane's own height (the
+/// plane gains its place in the deletion, [`step_records`]). A cylinder's closing tells
+/// nothing finer than its tolerance (`closes_at_level`): within it, it closes at the
+/// distance.
 fn first_closing(
     body: &Brep,
     moved: &[FaceId],
     distance: f64,
     tol: f64,
     stop: &Stop,
-) -> Vec<FaceId> {
+) -> Closings {
+    let none = || Closings {
+        faces: Vec::new(),
+        steps: Vec::new(),
+    };
     let mut planes = Vec::with_capacity(moved.len());
     for &f in moved {
         let Some(l) = outward_level(body, f) else {
-            return Vec::new();
+            return none();
         };
         planes.push((f, l));
     }
-    // Each closing face beside the moved planes: its height and slack.
-    let mut closing: Vec<(f64, f64, FaceId)> = Vec::new();
+    // Each closing face beside the moved planes: its height and slack, and where it closes
+    // past the distance by more than the inputs tell apart, the moved plane and the height
+    // it is left.
+    let mut closing: Vec<(f64, f64, FaceId, Option<(FaceId, Plane, f64)>)> = Vec::new();
     let mut stays: Option<f64> = None;
     for &(f, p) in &planes {
         let Some(face) = body.face(f) else {
-            return Vec::new();
+            return none();
         };
         for u in face.uses() {
             for c in u.edge().fins().map(|x| x.face) {
@@ -700,28 +730,71 @@ fn first_closing(
                 if height * distance <= 0.0 {
                     continue;
                 }
-                let near = height.abs() - tolerance;
                 if k.meets_staying() {
+                    let near = height.abs() - tolerance;
                     if stays.is_none_or(|x| near < x) {
                         stays = Some(near);
                     }
-                } else if near <= distance.abs() && closing.iter().all(|x| x.2 != c) {
-                    closing.push((height.abs(), tolerance, c));
+                    continue;
+                }
+                if closing.iter().any(|x| x.2 == c) {
+                    continue;
+                }
+                // the height left past the distance, good to `told`
+                let gap = height.abs() - distance.abs();
+                if gap <= k.told {
+                    closing.push((height.abs(), tolerance, c, None));
+                } else if k.under(gap) {
+                    let warn = match p {
+                        Level::Plane(p) => Some((f, p, gap + k.told)),
+                        Level::Cylinder { .. } => None,
+                    };
+                    closing.push((height.abs(), tolerance, c, warn));
                 }
             }
         }
     }
-    let Some(&(first, slack, _)) = closing.iter().min_by(|a, b| a.0.total_cmp(&b.0)) else {
-        return Vec::new();
+    let Some(&(first, slack, _, _)) = closing.iter().min_by(|a, b| a.0.total_cmp(&b.0)) else {
+        return none();
     };
     if stays.is_some_and(|s| first >= s) {
-        return Vec::new();
+        return none();
     }
-    closing
-        .iter()
-        .filter(|&&(h, t, _)| h - first <= slack + t)
-        .map(|&(_, _, c)| c)
-        .collect()
+    let mut out = none();
+    // the steps, by the moved face beside them
+    let mut by: Vec<FaceId> = Vec::new();
+    for &(h, t, c, warn) in &closing {
+        if h - first > slack + t {
+            continue;
+        }
+        out.faces.push(c);
+        let Some((f, plane, left)) = warn else {
+            continue;
+        };
+        if let Some(i) = by.iter().position(|&g| g == f)
+            && let Some(s) = out.steps.get_mut(i)
+        {
+            s.left = s.left.max(left);
+            s.warned.push(c);
+        } else {
+            by.push(f);
+            out.steps.push(Step {
+                plane,
+                height: 0.0,
+                left,
+                warned: vec![c],
+            });
+        }
+    }
+    out
+}
+
+/// What [`first_closing`] found: the faces to delete, and the steps among them left past the
+/// distance under the tolerance, each by the moved plane it is beside, at that plane's own
+/// height.
+struct Closings {
+    faces: Vec<FaceId>,
+    steps: Vec<Step>,
 }
 
 /// Face `f`'s plane with its normal turned out of the solid, `None` for a face that is not a
@@ -743,16 +816,29 @@ fn outward_plane(body: &Brep, f: FaceId) -> Option<Plane> {
 /// recorded accuracy and its height's rounding, with no floor at the zone), the faces that
 /// stay that the moved plane meets there (`staying`, none where it meets none), and whether
 /// every such face faces the way the moved plane does (the two merge; one facing it closes
-/// the solid between).
+/// the solid between), and the sine of the face's angle to the moved plane (1 for a riser
+/// square to it), which turns a height left into the face's width across.
 struct Closing {
     height: f64,
     tolerance: f64,
     told: f64,
     staying: Vec<FaceId>,
     merges: bool,
+    sine: f64,
 }
 
 impl Closing {
+    /// Whether the face, closing `gap` past (or short of) the distance, read to `told`, would
+    /// be left thinner than the resolution: its width across, the gap over the sine of its
+    /// angle to the moved plane, strictly under the tolerance (12-12 sub-resolution rule: only
+    /// a face that would leave an edge or face under the zone goes; one the zone wide stays).
+    /// A riser square to the plane is as wide as it is tall; a 45 degree chamfer 1.41 times.
+    /// The sine's own rounding (a cross product of unit normals) is taken off the far side, so
+    /// a face at the zone stays.
+    fn under(&self, gap: f64) -> bool {
+        gap + self.told < self.tolerance * self.sine * (1.0 - gamma(8))
+    }
+
     /// Whether the moved plane meets a face that stays where this face closes.
     fn meets_staying(&self) -> bool {
         !self.staying.is_empty()
@@ -782,9 +868,10 @@ fn height(p: Plane, x: Point3, acc: f64) -> (f64, f64) {
 /// the closing is marked `meets_staying`, no event, and a bound for the events beyond it.
 fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Option<Closing> {
     let face = body.face(c)?;
-    if !matches!(face.surface(), Surface::Plane(_)) {
+    let Surface::Plane(cp) = face.surface() else {
         return None;
-    }
+    };
+    let sine = cp.frame().z().as_vec().cross(p.normal).length().min(1.0);
     let recorded = |v: scx_brep::Vertex<'_>| v.accuracy().map_or(0.0, |r| r.acc.length().mm());
     let acc = |v: scx_brep::Vertex<'_>| tol.max(recorded(v));
     let mut far: Vec<(f64, f64)> = Vec::new();
@@ -863,6 +950,7 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
         told,
         staying,
         merges,
+        sine,
     })
 }
 
@@ -1195,6 +1283,7 @@ fn closes_at_level(
         told: tolerance,
         staying,
         merges,
+        sine: 1.0,
     })
 }
 

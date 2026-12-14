@@ -1,11 +1,12 @@
 // Written for solidcorex. Apache-2.0.
-//! Two ends that meet or pass a hair apart (rows PF3447, PF3448).
+//! Two ends that meet or pass a hair apart (rows PF3447, PF3448, PF3486).
 //!
 //! - A step's tread offset up to within the zone of its top (`offset_faces`): the move lands
 //!   on the top and the two are one face. Where the riser left is thinner than the resolution
 //!   but more than the inputs can tell apart from none, the step is gone with a
 //!   `FeatureRemoved` warning on the riser and a record bounding the volume it moved; an exact
-//!   landing says nothing (PF3448).
+//!   landing says nothing (PF3448). A chamfer beside the tread that closes past the distance
+//!   by under the zone is gone the same way, with its warning and record (PF3486).
 //! - A short arc between two flats of a cylinder, one flat moved past where they meet so the
 //!   arc's ends cross by one to a few zones: the replacement runs the arc on the long way
 //!   round (its interval cannot tell crossed ends on a periodic curve), and the passed-ends
@@ -283,6 +284,117 @@ fn a_landing_bounds_the_region_it_replaces() {
             };
         let gone = [[10.0, 11.5, 5.0], [19.0, 11.5, 5.0]];
         lands(&profile, [14.0, 10.0, 5.0], &gone, d, truth, 100.0);
+    }
+}
+
+/// A chamfer 2 x 2 in the corner between a tread (`y = 10`) and a riser (`x = 10`), 10 deep:
+/// the tread raised by `2 - k` zones closes the chamfer `k` zones past the distance (row
+/// PF3486), leaving it `k` zones tall and `k sqrt 2` zones wide. Left narrower than the zone
+/// (`0 < k < 1 / sqrt 2`) it is gone: 8 faces, a `FeatureRemoved` warning on the chamfer and
+/// one `Collapsed` record whose bound holds the volume moved (the chamfer's triangle left) and
+/// is within `area x zone`. Left wider than the zone it stays, exact (9 faces), also where it
+/// is under the zone tall (heights 0.98, 1 and 1.02 zone; width 1.02 zone); the zone wide to
+/// the last bits it is built either way, a removal named and recorded; closed on the way
+/// (`k <= 0`) it is squeezed out as the pin's pass squeezes it, exact and silent.
+#[test]
+fn a_chamfer_left_under_the_zone_past_the_distance_is_gone_with_a_warning() {
+    let b = extrude_xy(
+        polygon(&[
+            [0.0, 0.0],
+            [20.0, 0.0],
+            [20.0, 10.0],
+            [12.0, 10.0],
+            [10.0, 12.0],
+            [10.0, 20.0],
+            [0.0, 20.0],
+        ]),
+        0.0,
+        10.0,
+    );
+    let zone = b.resolution().zone().mm();
+    let tread = face_at(&b, [15.0, 10.0, 5.0]);
+    let chamfer = face_at(&b, [11.0, 11.0, 5.0]);
+    let w = core::f64::consts::FRAC_1_SQRT_2;
+    for k in [
+        3.0,
+        1.02,
+        1.0,
+        0.98,
+        1.02 * w,
+        w,
+        0.98 * w,
+        0.5,
+        0.2,
+        0.0,
+        -0.5,
+        -1.0,
+        -3.0,
+    ] {
+        let d = 2.0 - k * zone;
+        let gone = k > 0.0 && k < 0.99 * w;
+        let leg = (2.0 - d).max(0.0);
+        let truth = 10.0 * (300.0 + 10.0 * d + 0.5 * leg * leg);
+        let made = with_cx(|cx| offset_faces(&b, &[(tread, mm(d))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("k {k}: {e:?}"));
+        sound(&format!("k {k}"), &made.body);
+        let v = vol(&made.body);
+        if k == w && !made.report.warnings.is_empty() {
+            // The zone wide to the last bits: the replacement's exact span of the edge it
+            // makes (row PF3449) finds it within the zone where the heights read cannot tell
+            // it from the zone, and the winding route joins across it, named and recorded
+            // (PF3513): built, with a record that holds the volume moved.
+            let [r] = made.body.removed() else {
+                panic!("k {k}: {:?}", made.body.removed());
+            };
+            assert!(r.bound >= (v - truth).abs(), "k {k}: {r:?} {v} {truth}");
+            continue;
+        }
+        if !gone {
+            let faces = if k > 0.0 { 9 } else { 8 };
+            assert_eq!(made.body.faces().len(), faces, "k {k}");
+            assert!(
+                made.report.warnings.is_empty(),
+                "k {k}: {:?}",
+                made.report.warnings
+            );
+            assert!(made.body.removed().is_empty(), "k {k}");
+            assert!((v - truth).abs() <= 1e-12 * truth, "k {k}: {v} {truth}");
+            continue;
+        }
+        assert_eq!(made.body.faces().len(), 8, "k {k}");
+        let named: Vec<_> = made
+            .report
+            .warnings
+            .iter()
+            .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
+            .map(|w| (w.entity, w.kind.clone()))
+            .collect();
+        assert_eq!(
+            named,
+            vec![(
+                Entity::Face(chamfer),
+                WarningKind::FeatureRemoved {
+                    how: Removal::Collapsed
+                }
+            )],
+            "k {k}: {:?}",
+            made.report.warnings
+        );
+        let [r] = made.body.removed() else {
+            panic!("k {k}: {:?}", made.body.removed());
+        };
+        assert_eq!(r.how, Removal::Collapsed, "k {k}");
+        // the area the tread gained in the deletion: the chamfer's 2 x 10 footprint
+        assert!(
+            r.area >= 20.0 && r.area <= 20.0 * (1.0 + 1e-12),
+            "k {k}: {r:?}"
+        );
+        let moved = (v - truth).abs();
+        assert!(
+            r.bound >= moved - 1e-12 * truth,
+            "k {k}: {r:?} moved {moved}"
+        );
+        assert!(r.bound <= r.area * zone, "k {k}: {r:?}");
     }
 }
 
