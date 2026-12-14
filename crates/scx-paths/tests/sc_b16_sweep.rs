@@ -603,9 +603,10 @@ fn placement_refused(e: &PathSweepCause) -> bool {
 /// `k^2 cos(tilt)` plus a term odd in `v` (the twist adds one odd in the centroid's offset,
 /// here zero), so the volume is `36 cos(tilt) 40 (e^2 + e + 1) / 3` with `e = 2`. These
 /// refused `Placement` before and take the skin, Sampled (`Owed::PathSkin`), held to the
-/// application's bound and Full clean. Still refused, as before: the square drawn facing back
-/// down the axis (flat on the plane `-z`) under both laws, or twisted up a line into a bend
-/// (PF3673), and a tilted one twisted through a polyline's corners (PF3672, PF3708).
+/// application's bound and Full clean. The square drawn facing back down the axis (flat on the
+/// plane `-z`) under both laws, or twisted up a line into a bend, is built on the procedural
+/// walls (PF3673); a tilted one twisted through a polyline's corners is still refused (PF3672,
+/// PF3708).
 #[test]
 fn a_tilted_profile_turns_and_grows_about_the_path_s_start() {
     let laws = shaped(Orientation::Perpendicular, FRAC_PI_2, 2.0);
@@ -627,12 +628,14 @@ fn a_tilted_profile_turns_and_grows_about_the_path_s_start() {
         // the top section grows square to the axis only: its rise along it is kept
         near(hi.z, 40.0 + 3.0 * tilt.sin().abs(), 2e-3, "top");
     }
-    // the square facing back, twisted and scaled on the procedural walls: still refused, as
-    // the walls' line-arc joint fails Full when they take it (PF3673)
+    // the square facing back, twisted and scaled: built on the procedural walls, the plain
+    // volume (PF3673; refused `Placement` before)
     let back = Frame::new(Point3::ORIGIN, -Vec3::Z, Vec3::X).unwrap();
-    let e = solid_by(&square(3.0), &back, &up(40.0), &laws).unwrap_err();
-    assert!(placement_refused(&e), "{e:?}");
-    // facing back up a line into a bend, twisted: still refused (PF3673)
+    let b = solid_by(&square(3.0), &back, &up(40.0), &laws).unwrap();
+    full(&b, "facing back");
+    near(measure(&b).volume, 36.0 * grown, 1e-7, "facing back volume");
+    // facing back up a line into a bend, twisted: built, each vertex path cut at the joint
+    // (PF3673), the square's centroid on the path so Pappus's volume
     let bend = segs(vec![
         PathSeg::Line {
             a: Point3::ORIGIN,
@@ -646,8 +649,14 @@ fn a_tilted_profile_turns_and_grows_about_the_path_s_start() {
         },
     ]);
     let twisted = shaped(Orientation::Perpendicular, FRAC_PI_2, 1.0);
-    let e = solid_by(&square(3.0), &back, &bend, &twisted).unwrap_err();
-    assert!(placement_refused(&e), "{e:?}");
+    let b = solid_by(&square(3.0), &back, &bend, &twisted).unwrap();
+    full(&b, "facing back bend");
+    near(
+        measure(&b).volume,
+        36.0 * (10.0 + 5.0 * PI),
+        1e-7,
+        "facing back bend volume",
+    );
     // a twist and an end scale together through a polyline's corners, tilted: refused, as
     // the skin there fails Full for the square profile too (PF3672)
     let e = solid_by(
