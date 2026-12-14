@@ -77,7 +77,7 @@ use crate::error::{
 use crate::join::{Join, gate, gate_except};
 use crate::sheets::certified_image;
 use crate::spline_rim::{self, Image, Place, WallEdges, is_spline};
-use crate::stations::{Far, sampled_record, station_meet};
+use crate::stations::{Far, near_tangent_meet, parting, sampled_record, station_meet};
 use crate::surface::{clamped, fold_on, offset_over};
 use crate::sweep;
 
@@ -239,7 +239,7 @@ pub fn thicken(
     let mut budget = cx.budget();
     let stop = cx.stop;
     let mark = cx.scratch.owed_mark();
-    let read = Read::of(sheet_body, &mut budget, stop)?;
+    let read = Read::of(sheet_body, how, &mut budget, stop)?;
     let how = read.side(sheet_body, how, &mut budget, stop)?;
     let [lo, hi] = how.span();
     // A ruled rim wall's two sides are the rim and its image, the thickness apart all along:
@@ -271,11 +271,15 @@ pub fn thicken(
             .filter(|(_, pair)| pair.iter().any(|f| group.contains(f)))
             .map(|(&e, _)| e)
             .collect();
+        let grown = creases
+            .iter()
+            .map(|&e| read.extension(e, reach))
+            .fold(0.0_f64, f64::max);
         swept_owed.extend(Read::sweep(
             sheet_body,
             group,
             [lo, hi],
-            (!creases.is_empty()).then_some((reach, creases.as_slice())),
+            (!creases.is_empty()).then_some((grown, creases.as_slice())),
             &mut budget,
             stop,
         )?);
@@ -465,6 +469,13 @@ struct Read {
     /// Every face is on one spline surface: its sweep, proved one to one, leaves no pair of
     /// faces to check for crossing.
     one_surface: bool,
+    /// The creases of near-G1 joins ([`near_g1`], row `PF4144`): tangent at their ends and
+    /// middles, parting between them within the pin's tangent sector; met with their tangent
+    /// stations carried ([`near_tangent_meet`]), each with the widest its faces' offsets part
+    /// across it.
+    near: BTreeMap<EdgeId, f64>,
+    /// The farther layer's height the partings in `near` are read at.
+    reach: f64,
 }
 
 /// One layer of the solid: the sheet's records moved to a height along the up side.
@@ -530,6 +541,34 @@ fn smooth_seam(e: scx_brep::Edge<'_>, interval: Extent1d) -> bool {
     })
 }
 
+/// How far the offsets part across the edge `e` between two faces, smooth at its ends and
+/// middle, once its faces are moved `reach`, where that is more than the zone `zone` (row
+/// `PF4144`, [`parting`]: read at its breaks and their spans' middles on both pcurves), and
+/// whether every read is within the pin's tangent sector. Two patches joined near G1 only
+/// (SolidCraft's Forms box, normals up to 1.9e-3 rad apart beside the ends) leave their
+/// offsets that far apart across the edge: its image on one face's offset lies off the
+/// other's, so the edge is a crease. Within the sector it is met as a near-G1 join
+/// ([`near_tangent_meet`]); past it, as a crease bent between tangent ends (row `PF1465`).
+/// An edge without two pcurves is read as before (smooth).
+fn near_g1(
+    e: scx_brep::Edge<'_>,
+    (curve, interval): (&Curve, Extent1d),
+    reach: f64,
+    zone: f64,
+) -> Option<(f64, bool)> {
+    let uses: Vec<_> = e.uses().collect();
+    let [ua, ub] = uses[..] else {
+        return None;
+    };
+    let (UseGeom::Pcurve { curve: pa, .. }, UseGeom::Pcurve { curve: pb, .. }) =
+        (ua.geom(), ub.geom())
+    else {
+        return None;
+    };
+    let faces = [(ua.face().surface(), pa), (ub.face().surface(), pb)];
+    parting((curve, interval), faces, reach, zone).filter(|&(w, _)| w > zone)
+}
+
 /// The sheet's spline faces, one group per surface in face order: the faces of a group share
 /// its uv, so its sweep is proved over one box (`Read::sweep`).
 fn spline_groups(body: &Brep) -> Vec<Vec<FaceId>> {
@@ -544,7 +583,16 @@ fn spline_groups(body: &Brep) -> Vec<Vec<FaceId>> {
 }
 
 impl Read {
-    fn of(body: &Brep, budget: &mut Budget, stop: &Stop) -> Result<Self, OffsetError> {
+    fn of(
+        body: &Brep,
+        how: Thicken,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Self, OffsetError> {
+        let [low, high] = how.span();
+        let reach = low.abs().max(high.abs());
+        let zone = body.resolution().zone().mm();
+        let mut near = BTreeMap::new();
         let faces: Vec<FaceId> = body.faces().map(scx_brep::Face::id).collect();
         one_way(body, &faces)?;
         let single_plane = faces.len() == 1
@@ -611,7 +659,19 @@ impl Read {
                             *at = same_dir(na, nb);
                         }
                         match agree {
-                            [true, true, true] => Kind::Smooth(a.face),
+                            // tangent at the ends and the middle but parting between them
+                            // by more than the zone once moved (row `PF4144`): a near-G1
+                            // join, met as a crease tangent at its ends
+                            [true, true, true] => match near_g1(e, (curve, *interval), reach, zone)
+                            {
+                                None => Kind::Smooth(a.face),
+                                Some((wide, sector)) => {
+                                    if sector {
+                                        near.insert(id, wide);
+                                    }
+                                    Kind::Crease([a.face, b.face])
+                                }
+                            },
                             // a crease tangent at its ends and bent between them (row
                             // `PF1465`, a loft's span seam): met by `station_meet`
                             [false, false, false] | [true, false, true] => {
@@ -665,6 +725,8 @@ impl Read {
             single_plane,
             splines,
             one_surface,
+            near,
+            reach,
         };
         read.chains(body, budget, stop)?;
         Ok(read)
@@ -865,6 +927,20 @@ impl Read {
             }
         }
         Ok(out)
+    }
+
+    /// How far the faces of the tangent-ended crease `e` are extended for a layer at height
+    /// `h` ([`extended_base`]): `|h|` (row `PF1465`: the meet of a crease bent between tangent
+    /// ends lies past the seam on both offsets, up to the height away); for a near-G1 join
+    /// (row `PF4144`) the widest its offsets part across it at that height, their read
+    /// parting scaled to `h`: there the meet lies between the two faces' moves of the edge,
+    /// within half their distance of each (the offsets' sections across the edge turn by the
+    /// small angle between the normals), so this is twice what it needs.
+    fn extension(&self, e: EdgeId, h: f64) -> f64 {
+        match self.near.get(&e) {
+            Some(&wide) if self.reach > 0.0 => wide * h.abs() / self.reach,
+            _ => h.abs(),
+        }
     }
 
     /// The one up direction at `v`, where every face round it agrees.
@@ -1216,9 +1292,17 @@ impl Read {
         for &f in &self.faces {
             let face = body.face(f).ok_or_else(defect)?;
             let along = h;
-            if ended.iter().any(|(_, pair)| pair.contains(&f)) {
-                let (surface, offset) = extended_offset(face.surface(), along, aim, budget, stop)
-                    .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
+            let creases = || ended.iter().filter(|(_, pair)| pair.contains(&f));
+            let grown = creases()
+                .map(|(&e, _)| self.extension(e, h))
+                .reduce(f64::max);
+            // a face whose tangent-ended creases are near-G1 joins only (row `PF4144`): its
+            // net, as any face's, extended past its sides by their partings below
+            let near_only = creases().all(|(e, _)| self.near.contains_key(e));
+            if let Some(grown) = grown.filter(|_| !near_only) {
+                let (surface, offset) =
+                    extended_offset(face.surface(), (along, grown), aim, budget, stop)
+                        .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
                 faces.insert(f, surface);
                 exact.insert(f, offset);
                 continue;
@@ -1244,7 +1328,24 @@ impl Read {
                 spline_rim::net_of(&made.surface, aim, budget, stop)
                     .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?
             } else {
-                made.surface
+                made.surface.clone()
+            };
+            // A near-G1 join's meet lies past one face's offset or both, by up to half the
+            // offsets' parting there (row `PF4144`): the net is continued ruled past its sides
+            // by the parting ([`Read::extension`]). The meet is solved on the exact offset of
+            // the face's own surface, read past its sides on its end pieces run on
+            // ([`near_tangent_meet`]), not on the offset of the surface continued ruled, as a
+            // crease bent between tangent ends is ([`extended_offset`]): offsetting the
+            // continued surface costs 10 to 25 times the face's own offset here (its fold
+            // check and fit run over a continuation a parting wide).
+            let surface = match grown {
+                Some(grown) => {
+                    let (wide, _) = extended_base(&surface, grown)
+                        .ok_or_else(|| sheet(SheetWhy::Net { face: f }))?;
+                    exact.insert(f, made.surface.clone());
+                    wide
+                }
+                None => surface,
             };
             faces.insert(f, surface);
         }
@@ -1309,17 +1410,46 @@ impl Read {
                         let (Some(xf), Some(xg)) = (exact.get(&f), exact.get(&g)) else {
                             return Err(defect());
                         };
-                        station_meet(
-                            [xf, xg],
-                            aim,
-                            (curve, *interval),
-                            (hint, 0.0),
-                            Far::At(hint_b),
-                            body.resolution(),
-                            budget,
-                            stop,
-                        )?
-                        .map(|s| Met {
+                        let r = if self.near.contains_key(&id) {
+                            let uses: Vec<_> = e.uses().collect();
+                            let pcurve = |k: FaceId| {
+                                uses.iter().find(|u| u.face().id() == k).and_then(|u| {
+                                    match u.geom() {
+                                        UseGeom::Pcurve { curve, .. } => {
+                                            Some((u.face().surface(), curve))
+                                        }
+                                        UseGeom::Point(_) => None,
+                                    }
+                                })
+                            };
+                            let (Some(pf), Some(pg)) = (pcurve(f), pcurve(g)) else {
+                                return Err(defect());
+                            };
+                            near_tangent_meet(
+                                [xf, xg],
+                                [sf, sg],
+                                aim,
+                                (curve, *interval),
+                                [pf, pg],
+                                h,
+                                (hint, hint_b),
+                                body.resolution(),
+                                budget,
+                                stop,
+                            )?
+                        } else {
+                            station_meet(
+                                [xf, xg],
+                                aim,
+                                (curve, *interval),
+                                (hint, 0.0),
+                                Far::At(hint_b),
+                                body.resolution(),
+                                budget,
+                                stop,
+                            )?
+                        };
+                        r.map(|s| Met {
                             curve: s.curve,
                             interval: *interval,
                             record: Some(s.record),
@@ -1775,9 +1905,9 @@ fn crease_meet(
 /// The offset by `along` of the spline `surface` extended on every side, ruled, keeping its
 /// parameters (the pin's `get_create_extended_surface` of an offset face: the offset of its
 /// base extended, `reach::extended_by_margin`), as its certified net. Each side goes on by
-/// `|along|` in length (its parameter step read from the chord of the side across it), at
-/// least as far as two offsets meet past a crease between tangent ends: by
-/// `|along| tan(theta / 2)` for a bend `theta` under a right angle.
+/// `grown` in length ([`extended_base`], [`Read::extension`]): `|along|` at least as far as two offsets meet past a crease between
+/// tangent ends (by `|along| tan(theta / 2)` for a bend `theta` under a right angle), or a
+/// near-G1 join's parting (row `PF4144`).
 ///
 /// With it, the exact offset it stands in for, on which the crease's stations are solved
 /// ([`station_meet`]).
@@ -1786,12 +1916,12 @@ fn crease_meet(
 /// or the net cannot be certified within `aim`.
 fn extended_offset(
     surface: &Surface,
-    along: f64,
+    (along, grown): (f64, f64),
     aim: f64,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<(Surface, Surface)> {
-    let (wide, _) = extended_base(surface, along.abs())?;
+    let (wide, _) = extended_base(surface, grown)?;
     let Surface::Nurbs(n) = &wide else {
         return None;
     };
@@ -1904,8 +2034,14 @@ fn crease_extent(
 }
 
 /// A NURBS `surface` extended ruled past each side by `reach` in length, keeping its
-/// parameters (its parameter step each way read from the chord of the side across it), with
-/// that step: the base [`extended_offset`] offsets and [`Read::sweep`] sweeps.
+/// parameters, with its parameter step each way: the base [`extended_offset`] offsets and
+/// [`Read::sweep`] sweeps. The step across a side is `reach` over the least speed across it
+/// along the side ([`least_speeds`]), so the ruled run on is at least `reach` long all along;
+/// where that speed is not proved above zero, `reach` over the side's chord across.
+///
+/// Row `PF4144`: the chord alone made the run on short where the surface is slower at a side
+/// than on average (the Forms box's corners, knots bunched): a near-G1 meet past the side by
+/// half its parting then lay up to 1.9e-4 mm past the net's end, off its face.
 fn extended_base(surface: &Surface, reach: f64) -> Option<(Surface, Vec2)> {
     let Surface::Nurbs(n) = surface else {
         return None;
@@ -1922,12 +2058,63 @@ fn extended_base(surface: &Surface, reach: f64) -> Option<(Surface, Vec2)> {
     if across_u <= 0.0 || across_v <= 0.0 {
         return None;
     }
-    let step = Vec2::new(reach / across_u * u.length(), reach / across_v * v.length());
+    let [least_u, least_v] = least_speeds(n);
+    let step = |least: Option<f64>, chord: f64| {
+        reach / least.filter(|&s| s > 0.0).map_or(chord, |s| s.min(chord))
+    };
+    let step = Vec2::new(
+        step(least_u, across_u / u.length()),
+        step(least_v, across_v / v.length()),
+    );
     let ext = d.expanded_vec(step)?;
     let wide = n
         .extended_over(ext, scx_nurbs_surface::SideContinuity::Ruled)
         .ok()?;
     Some((Surface::Nurbs(Arc::new(wide)), step))
+}
+
+/// The least speed of `n` across each pair of its sides, along them (`[u, v]`: `|S_u|` along
+/// the two sides `u` constant, `|S_v|` along the two `v` constant), each a proved lower bound:
+/// the smallest, over the side's knot spans, of the length's lower end of the Bernstein
+/// enclosure of the partial over the span
+/// ([`scx_nurbs_surface::NurbsSurface::partials_over_piece_tight`]), to the rounding of the
+/// length's sum. `None` for an axis whose enclosure is not available.
+// perf: one first-order Bernstein enclosure per knot span of each of the four sides
+fn least_speeds(n: &scx_nurbs_surface::NurbsSurface<3>) -> [Option<f64>; 2] {
+    use scx_num::interval::Ivl;
+    let spans = |axis: ParamAxis| -> Vec<(usize, f64, f64)> {
+        let k = n.knots(axis);
+        k.windows(2)
+            .enumerate()
+            .filter_map(|(i, w)| match *w {
+                [a, b] if a < b => Some((i, a, b)),
+                _ => None,
+            })
+            .collect()
+    };
+    let (su, sv) = (spans(ParamAxis::U), spans(ParamAxis::V));
+    let length = |c: [Ivl; 3]| c.iter().map(|x| x.mig() * x.mig()).sum::<f64>().sqrt();
+    // across u: the sides u = first and last, read along each v span
+    let across = |axis: ParamAxis| -> Option<f64> {
+        let (ends, along) = match axis {
+            ParamAxis::U => (&su, &sv),
+            ParamAxis::V => (&sv, &su),
+        };
+        let (first, last) = (ends.first()?, ends.last()?);
+        let mut least = f64::INFINITY;
+        for (end, at) in [(first.0, first.1), (last.0, last.2)] {
+            for &(j, a, b) in along {
+                let (span, uv, (i, jj)) = match axis {
+                    ParamAxis::U => ([end, j], [Ivl::new(at, at), Ivl::new(a, b)], (1, 0)),
+                    ParamAxis::V => ([j, end], [Ivl::new(a, b), Ivl::new(at, at)], (0, 1)),
+                };
+                let jet = n.partials_over_piece_tight::<1>(span, uv).ok()?;
+                least = least.min(length(jet.get(i, jj)?));
+            }
+        }
+        least.is_finite().then_some(least)
+    };
+    [across(ParamAxis::U), across(ParamAxis::V)]
 }
 
 /// The meet `met` turned to run as the source edge does at its start, with its span between

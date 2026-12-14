@@ -148,6 +148,112 @@ fn a_strip_bounds_its_gap_from_a_crossing_wall_or_plane() {
     assert!(strip_gap(&c, &uv, &cases[0].0).is_none());
 }
 
+/// PF4035: the lens strip of a wall of radius 12.5 against an equal wall leaning `1e-6` and
+/// overlapping it 5e-6 deep, 6 long: the bound covers every point sampled and stays within
+/// rounding of the farthest, under the zone (the sine over the length, `1.55e-5`, was not).
+#[test]
+fn a_strip_against_a_wall_leaning_a_hair_is_read_at_its_ends() {
+    let r = 12.5;
+    let t: f64 = 1e-6;
+    let frame = |o: Point3, z: Vec3| Frame::new(o, z, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let c = Cylinder::new(
+        frame(Point3::ORIGIN, up),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let z = Vec3::new(fmath::sin(t), 0.0, fmath::cos(t));
+    let k = Cylinder::new(
+        frame(Point3::new(2.0 * r - 5e-6, 0.0, 5.0), z),
+        Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let s = Surface::Cylinder(k);
+    for [lo, hi] in [[-0.004, 0.004], [-0.001, 0.003], [0.0, 0.002]] {
+        // `u` is a length along the circle from `x`: here the y axis, a quarter turn from the
+        // ruling the two come nearest at, `x` of the world at `u = -pi r / 2`.
+        let at = -core::f64::consts::FRAC_PI_2 * r;
+        let uv = Extent2d::from_bounds(at + lo, 2.0, at + hi, 8.0).unwrap();
+        let (gap, _) = strip_gap(&c, &uv, &s).unwrap();
+        let mut most: f64 = 0.0;
+        for (u, v) in (0..=200).flat_map(|u| (0..=60).map(move |v| (u, v))) {
+            let x = c.point(Point2::new(
+                at + lo + (hi - lo) * f64::from(u) / 200.0,
+                2.0 + 0.1 * f64::from(v),
+            ));
+            let d = x - k.frame().origin();
+            most = most.max(((d - z * d.dot(z)).length() - r).abs());
+        }
+        assert!(gap >= most - 1e-14, "{lo} {hi}: {gap} under {most}");
+        assert!(gap <= most + 1e-9, "{lo} {hi}: {gap} over {most}");
+        assert!(gap < 1e-5, "{lo} {hi}: {gap}");
+    }
+}
+
+/// PF4035 review: a wall leaning off the strip's axis across it (the axes skew) with its
+/// frame's origin far along its own axis (8000 either way). The extreme direction is read from
+/// the point of that axis nearest the strip, not from the origin, which stands off it by
+/// `s sin t`: the bound covers every point sampled, and a real gap of 1.2e-5 (radii 50 and 3,
+/// leaning 1e-6) reads past the zone, not under it.
+#[test]
+fn a_strip_against_a_skew_wall_far_along_its_axis_is_not_under_read() {
+    let frame = |o: Point3, z: Vec3| Frame::new(o, z, Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    for (r, rk) in [(50.0, 3.0), (12.5, 12.5), (3.0, 50.0), (12.5, 5.0)] {
+        let c = Cylinder::new(
+            frame(Point3::ORIGIN, up),
+            Length::from_mm(r),
+            Sense::Forward,
+        )
+        .unwrap();
+        for t in [1e-6_f64, 1e-5, 1e-4] {
+            for s in [8000.0, -8000.0, 100.0] {
+                for depth in [1.2e-5, -1.2e-5, 5e-6, 1e-3] {
+                    let z = Vec3::new(0.0, fmath::sin(t), fmath::cos(t));
+                    let mid = Point3::new(r + rk - depth, 0.0, 5.0);
+                    let k =
+                        Cylinder::new(frame(mid + z * s, z), Length::from_mm(rk), Sense::Forward)
+                            .unwrap();
+                    let sf = Surface::Cylinder(k);
+                    let at = -core::f64::consts::FRAC_PI_2 * r;
+                    for [lo, hi] in [[-0.004, 0.004], [-0.001, 0.003], [-0.05, 0.05]] {
+                        for [v0, v1] in [[2.0, 8.0], [4.9, 5.1]] {
+                            let uv = Extent2d::from_bounds(at + lo, v0, at + hi, v1).unwrap();
+                            let Some((gap, _)) = strip_gap(&c, &uv, &sf) else {
+                                continue;
+                            };
+                            let mut most: f64 = 0.0;
+                            for (u, v) in (0..=80).flat_map(|u| (0..=20).map(move |v| (u, v))) {
+                                let x = c.point(Point2::new(
+                                    at + lo + (hi - lo) * f64::from(u) / 80.0,
+                                    v0 + (v1 - v0) * f64::from(v) / 20.0,
+                                ));
+                                let d = x - k.frame().origin();
+                                most = most.max(((d - z * d.dot(z)).length() - rk).abs());
+                            }
+                            let name = format!(
+                                "r {r}/{rk} t {t:e} s {s} depth {depth:e} u [{lo}, {hi}] v [{v0}, {v1}]"
+                            );
+                            assert!(
+                                gap >= most - 1e-12 * (1.0 + most),
+                                "{name}: {gap:e} under {most:e}"
+                            );
+                            if most > 1e-5 {
+                                assert!(
+                                    gap > 1e-5,
+                                    "{name}: {gap:e} reads {most:e} under the zone"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A cylinder or cone about `axis` through `o` with `x` its angle zero, the point at angle
 /// `t` and height `h`.
 fn turned_at(c: &Turned, t: f64, h: f64) -> Point3 {

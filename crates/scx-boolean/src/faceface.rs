@@ -5527,12 +5527,21 @@ fn pairs(
                 ))?;
                 apart(sa, xa, sb, xb, reach, budget)
             };
-        let mut closed = ops.closed_form(
+        // A union keeps a lens under the tolerance between leaning cylinders as their
+        // crossing, as main builds it; the other selections read it as one touch and leave
+        // it out, named (PF4035; the 12-14 ruling on sub-resolution lenses by operation).
+        let lens = if found.pinch.is_some_and(crate::mouth::Pinch::unites) {
+            analytic::ThinLens::Cross
+        } else {
+            analytic::ThinLens::Touch
+        };
+        let mut closed = ops.closed_form_lens(
             [sa, sb],
             [&ua, &ub],
             pa_acc,
             pb_acc,
             touched.rims(ops, Side::A, face_a, face_b),
+            lens,
         )?;
         // A wall the selection pinches at the pair's tangent contact: its mouth instead
         // (PF2786, [`crate::mouth`]).
