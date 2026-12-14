@@ -15,9 +15,11 @@
 
 #![allow(missing_docs, clippy::unwrap_used, clippy::panic)]
 
-use scx_brep::op::{Removal, WarningKind};
+use core::f64::consts::FRAC_1_SQRT_2;
+use scx_brep::op::{Removal, Warning, WarningKind};
 use scx_brep::{Brep, Entity};
 use scx_local::{LocalError, LocalRefusal, Motion, ReplaceRefusal, move_faces};
+
 use scx_num::fmath::{acos, asin, cos};
 use scx_offset::{Join, OffsetError, offset_faces, shell};
 
@@ -289,13 +291,14 @@ fn a_landing_bounds_the_region_it_replaces() {
 
 /// A chamfer 2 x 2 in the corner between a tread (`y = 10`) and a riser (`x = 10`), 10 deep:
 /// the tread raised by `2 - k` zones closes the chamfer `k` zones past the distance (row
-/// PF3486), leaving it `k` zones tall and `k sqrt 2` zones wide. Left narrower than the zone
-/// (`0 < k < 1 / sqrt 2`) it is gone: 8 faces, a `FeatureRemoved` warning on the chamfer and
-/// one `Collapsed` record whose bound holds the volume moved (the chamfer's triangle left) and
-/// is within `area x zone`. Left wider than the zone it stays, exact (9 faces), also where it
-/// is under the zone tall (heights 0.98, 1 and 1.02 zone; width 1.02 zone); the zone wide to
-/// the last bits it is built either way, a removal named and recorded; closed on the way
-/// (`k <= 0`) it is squeezed out as the pin's pass squeezes it, exact and silent.
+/// PF3486), leaving it `k` zones tall and `k sqrt 2` zones wide. The tread moved
+/// (`move_faces`) and offset (`offset_faces`) alike (PF3485). Left narrower than the zone, or
+/// the zone wide to the last bits (`0 < k <= 1 / sqrt 2`), it is gone: 8 faces, a
+/// `FeatureRemoved` warning on the chamfer and one `Collapsed` record whose bound holds the
+/// volume moved (the chamfer's triangle left) and is within `area x zone`. Left wider than
+/// the zone it stays, exact (9 faces), also where it is under the zone tall (heights 0.98, 1
+/// and 1.02 zone; width 1.02 zone); closed on the way (`k <= 0`) it is squeezed out as the
+/// pin's pass squeezes it, exact and silent.
 #[test]
 fn a_chamfer_left_under_the_zone_past_the_distance_is_gone_with_a_warning() {
     let b = extrude_xy(
@@ -314,7 +317,7 @@ fn a_chamfer_left_under_the_zone_past_the_distance_is_gone_with_a_warning() {
     let zone = b.resolution().zone().mm();
     let tread = face_at(&b, [15.0, 10.0, 5.0]);
     let chamfer = face_at(&b, [11.0, 11.0, 5.0]);
-    let w = core::f64::consts::FRAC_1_SQRT_2;
+    let w = FRAC_1_SQRT_2;
     for k in [
         3.0,
         1.02,
@@ -331,70 +334,61 @@ fn a_chamfer_left_under_the_zone_past_the_distance_is_gone_with_a_warning() {
         -3.0,
     ] {
         let d = 2.0 - k * zone;
-        let gone = k > 0.0 && k < 0.99 * w;
+        // gone where the chamfer's width across is not proved past the zone (the zone wide
+        // to the last bits included)
+        let gone = k > 0.0 && k <= w;
         let leg = (2.0 - d).max(0.0);
         let truth = 10.0 * (300.0 + 10.0 * d + 0.5 * leg * leg);
-        let made = with_cx(|cx| offset_faces(&b, &[(tread, mm(d))], Join::Extend, cx))
-            .unwrap_or_else(|e| panic!("k {k}: {e:?}"));
-        sound(&format!("k {k}"), &made.body);
-        let v = vol(&made.body);
-        if k == w && !made.report.warnings.is_empty() {
-            // The zone wide to the last bits: the replacement's exact span of the edge it
-            // makes (row PF3449) finds it within the zone where the heights read cannot tell
-            // it from the zone, and the winding route joins across it, named and recorded
-            // (PF3513): built, with a record that holds the volume moved.
-            let [r] = made.body.removed() else {
-                panic!("k {k}: {:?}", made.body.removed());
-            };
-            assert!(r.bound >= (v - truth).abs(), "k {k}: {r:?} {v} {truth}");
-            continue;
-        }
-        if !gone {
-            let faces = if k > 0.0 { 9 } else { 8 };
-            assert_eq!(made.body.faces().len(), faces, "k {k}");
-            assert!(
-                made.report.warnings.is_empty(),
-                "k {k}: {:?}",
-                made.report.warnings
+        let of = with_cx(|cx| offset_faces(&b, &[(tread, mm(d))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("offset k {k}: {e:?}"));
+        let mv = with_cx(|cx| move_faces(&b, &[tread], Motion::Offset(mm(d)), cx))
+            .unwrap_or_else(|e| panic!("move k {k}: {e:?}"));
+        assert_eq!(mv.report.warnings, of.report.warnings, "k {k}");
+        assert_eq!(mv.body.removed(), of.body.removed(), "k {k}");
+        for (op, body, warnings) in [
+            ("move", &mv.body, &mv.report.warnings),
+            ("offset", &of.body, &of.report.warnings),
+        ] {
+            sound(&format!("{op} k {k}"), body);
+            let v = vol(body);
+            if !gone {
+                let faces = if k > 0.0 { 9 } else { 8 };
+                assert_eq!(body.faces().len(), faces, "{op} k {k}");
+                assert!(warnings.is_empty(), "{op} k {k}: {warnings:?}");
+                assert!(body.removed().is_empty(), "{op} k {k}");
+                assert!(
+                    (v - truth).abs() <= 1e-12 * truth,
+                    "{op} k {k}: {v} {truth}"
+                );
+                continue;
+            }
+            assert_eq!(body.faces().len(), 8, "{op} k {k}");
+            assert_eq!(
+                *warnings,
+                vec![Warning {
+                    entity: Entity::Face(chamfer),
+                    kind: WarningKind::FeatureRemoved {
+                        how: Removal::Collapsed
+                    }
+                }],
+                "{op} k {k}"
             );
-            assert!(made.body.removed().is_empty(), "k {k}");
-            assert!((v - truth).abs() <= 1e-12 * truth, "k {k}: {v} {truth}");
-            continue;
+            let [r] = body.removed() else {
+                panic!("{op} k {k}: {:?}", body.removed());
+            };
+            assert_eq!(r.how, Removal::Collapsed, "{op} k {k}");
+            // the area the tread gained in the deletion: the chamfer's 2 x 10 footprint
+            assert!(
+                r.area >= 20.0 && r.area <= 20.0 * (1.0 + 1e-12),
+                "{op} k {k}: {r:?}"
+            );
+            let moved = (v - truth).abs();
+            assert!(
+                r.bound >= moved - 1e-12 * truth,
+                "{op} k {k}: {r:?} moved {moved}"
+            );
+            assert!(r.bound <= r.area * zone, "{op} k {k}: {r:?}");
         }
-        assert_eq!(made.body.faces().len(), 8, "k {k}");
-        let named: Vec<_> = made
-            .report
-            .warnings
-            .iter()
-            .filter(|w| matches!(w.kind, WarningKind::FeatureRemoved { .. }))
-            .map(|w| (w.entity, w.kind))
-            .collect();
-        assert_eq!(
-            named,
-            vec![(
-                Entity::Face(chamfer),
-                WarningKind::FeatureRemoved {
-                    how: Removal::Collapsed
-                }
-            )],
-            "k {k}: {:?}",
-            made.report.warnings
-        );
-        let [r] = made.body.removed() else {
-            panic!("k {k}: {:?}", made.body.removed());
-        };
-        assert_eq!(r.how, Removal::Collapsed, "k {k}");
-        // the area the tread gained in the deletion: the chamfer's 2 x 10 footprint
-        assert!(
-            r.area >= 20.0 && r.area <= 20.0 * (1.0 + 1e-12),
-            "k {k}: {r:?}"
-        );
-        let moved = (v - truth).abs();
-        assert!(
-            r.bound >= moved - 1e-12 * truth,
-            "k {k}: {r:?} moved {moved}"
-        );
-        assert!(r.bound <= r.area * zone, "k {k}: {r:?}");
     }
 }
 
@@ -422,11 +416,14 @@ fn passed(e: &LocalError) -> bool {
 
 /// The cylinder of radius 10 and height 10 cut by the flats `x <= 8` and `y <= 8`, a short
 /// arc (36.9 to 53.1 degrees) between them. The flat `x = 8` moved (`move_faces`) and offset
-/// (`offset_faces`) so that arc is `k` zones long: from the zone up it is built exact (6
-/// faces); crossed by one zone or more (`k <= -1.02`, the band where the replacement's ends
-/// are one to two zones apart, and past it) both refuse `EndsPassed`. Shelled 3.17 so the
-/// inner arc is `k` zones long: closed, the crossed cavity builds its corner exact (11
-/// faces); open at the top, the crossed arc refuses `EndsPassed` as the move does.
+/// (`offset_faces`) so that arc is `k` zones long, the two alike (PF3485): past the zone it
+/// is built exact (6 faces); its chord under the zone or not told apart from it (`k` 1 to
+/// 0.02, the arc the zone long to the last bits included) it is gone with a `FeatureRemoved`
+/// warning and a record holding the volume moved (5 faces); closed at the distance or
+/// crossed, the flat meets the other flat inside the circle and the arc closes on the way,
+/// built exact (5 faces, no warning), never the long way round. Shelled 3.17 so the inner
+/// arc is `k` zones long: closed, the crossed cavity builds its corner exact (11 faces); open
+/// at the top, the crossed arc refuses `EndsPassed`.
 #[test]
 fn a_short_arc_whose_ends_cross_is_never_built_the_long_way_round() {
     let a0 = 8.0;
@@ -438,27 +435,54 @@ fn a_short_arc_whose_ends_cross_is_never_built_the_long_way_round() {
     let flat = face_at(&body, [a0, 0.0, 5.0]);
     let top = face_at(&body, [0.0, 0.0, H]);
     let phib = asin(B / R);
-    for k in [3.0, 1.5, 1.02, -1.02, -1.5, -1.98, -3.0, -10.0] {
+    let arc = face_at(&body, [R * FRAC_1_SQRT_2, R * FRAC_1_SQRT_2, 5.0]);
+    for k in [
+        3.0, 1.5, 1.02, 1.0, 0.98, 0.5, 0.02, 0.0, -0.5, -0.98, -1.0, -1.02, -1.5, -1.98, -3.0,
+        -10.0,
+    ] {
         let a = R * cos(phib - k * zone / R);
         let truth = area(R, a, B) * H;
-        let mv = with_cx(|cx| move_faces(&body, &[flat], Motion::Offset(mm(a - a0)), cx));
-        let of = with_cx(|cx| offset_faces(&body, &[(flat, mm(a - a0))], Join::Extend, cx));
-        if k > 0.0 {
-            for (op, b) in [("move", mv.unwrap().body), ("offset", of.unwrap().body)] {
-                assert_eq!(b.faces().len(), 6, "{op} k {k}");
-                sound(&format!("{op} k {k}"), &b);
-                let v = vol(&b);
+        let mv = with_cx(|cx| move_faces(&body, &[flat], Motion::Offset(mm(a - a0)), cx))
+            .unwrap_or_else(|e| panic!("move k {k}: {e:?}"));
+        let of = with_cx(|cx| offset_faces(&body, &[(flat, mm(a - a0))], Join::Extend, cx))
+            .unwrap_or_else(|e| panic!("offset k {k}: {e:?}"));
+        assert_eq!(mv.report.warnings, of.report.warnings, "k {k}");
+        assert_eq!(mv.body.removed(), of.body.removed(), "k {k}");
+        for (op, b, warnings) in [
+            ("move", &mv.body, &mv.report.warnings),
+            ("offset", &of.body, &of.report.warnings),
+        ] {
+            sound(&format!("{op} k {k}"), b);
+            let v = vol(b);
+            if k > 1.0 || k <= 0.0 {
+                assert_eq!(b.faces().len(), if k > 0.0 { 6 } else { 5 }, "{op} k {k}");
+                assert!(warnings.is_empty(), "{op} k {k}");
+                assert!(b.removed().is_empty(), "{op} k {k}");
                 assert!(
                     (v - truth).abs() <= 1e-12 * truth,
                     "{op} k {k}: {v} {truth}"
                 );
+                continue;
             }
-        } else {
-            assert!(mv.as_ref().is_err_and(passed), "move k {k}: {mv:?}");
-            assert!(
-                matches!(&of, Err(OffsetError::Local(e)) if passed(e)),
-                "offset k {k}: {of:?}"
+            assert_eq!(b.faces().len(), 5, "{op} k {k}");
+            assert_eq!(
+                *warnings,
+                vec![Warning {
+                    entity: Entity::Face(arc),
+                    kind: WarningKind::FeatureRemoved {
+                        how: Removal::Collapsed
+                    }
+                }],
+                "{op} k {k}"
             );
+            let [r] = b.removed() else {
+                panic!("{op} k {k}: {:?}", b.removed());
+            };
+            assert!(
+                r.bound >= (v - truth).abs(),
+                "{op} k {k}: {r:?} {v} {truth}"
+            );
+            assert!(r.bound <= r.area * zone, "{op} k {k}: {r:?}");
         }
     }
     let t0 = (8.0 * 2f64.sqrt() - 10.0) / (2f64.sqrt() - 1.0);

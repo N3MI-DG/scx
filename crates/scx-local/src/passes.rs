@@ -28,7 +28,8 @@
 //! the body the last pass moves. A closing at the distance itself (within the tolerances)
 //! counts, where the pin's one pass squeezes the face out of the same body; past the distance,
 //! only one that would be left thinner than the resolution across (a sloped face's width is
-//! its height over the sine of its angle to the plane; one left the zone wide stays),
+//! its height over the sine of its angle to the plane, an arc's the chord left, row PF3485;
+//! a riser left the zone tall stays, and a sloped face or arc not proved past the zone goes),
 //! and where the inputs tell its height left apart from none, it is named by a
 //! [`WarningKind::FeatureRemoved`] warning and recorded as a landing's step is (below; row
 //! PF3486). Every face that closes at the first height goes in one deletion, as the pin's
@@ -862,7 +863,19 @@ struct Closing {
     told: f64,
     staying: Vec<FaceId>,
     merges: bool,
-    sine: f64,
+    across: Across,
+}
+
+/// How a closing face's height left past the distance turns into its width across
+/// ([`Closing::under`]).
+#[derive(Clone, Copy)]
+enum Across {
+    /// A plane face at the sine of its angle to the moved plane (1 for a riser square to it).
+    Slope(f64),
+    /// A cylinder face whose axis lies along the moved plane, its arc running from the moved
+    /// plane to its far ruling without turning back: the circle's radius and the far ruling's
+    /// height above the axis, along the move.
+    Arc { radius: f64, far: f64 },
 }
 
 impl Closing {
@@ -873,8 +886,25 @@ impl Closing {
     /// A riser square to the plane is as wide as it is tall; a 45 degree chamfer 1.41 times.
     /// The sine's own rounding (a cross product of unit normals) is taken off the far side, so
     /// a face at the zone stays.
+    ///
+    /// An arc's width is the chord from where the moved plane cuts it to its far ruling.
+    /// Nothing after the passes reads an arc's span exactly (the replacement reads a line's,
+    /// PF3449), so an arc is left only where its chord is proved past the tolerance: one not
+    /// told apart from it is gone with the warning, never left for the check to refuse.
     fn under(&self, gap: f64) -> bool {
-        gap + self.told < self.tolerance * self.sine * (1.0 - gamma(8))
+        match self.across {
+            // A riser's height left is read exactly after the passes (its edges' spans,
+            // PF3449): one the zone tall to the last bit stays. A sloped face's edge across is
+            // where two rounded planes meet, which nothing reads exactly, so one not proved
+            // past the zone goes, as an arc does.
+            Across::Slope(sine) if sine < 1.0 => {
+                gap - self.told < self.tolerance * sine * (1.0 + gamma(8))
+            }
+            Across::Slope(sine) => gap + self.told < self.tolerance * sine * (1.0 - gamma(8)),
+            Across::Arc { radius, far } => {
+                arc_chord(radius, far, gap, self.told).is_none_or(|(w, e)| w - e < self.tolerance)
+            }
+        }
     }
 
     /// Whether the moved plane meets a face that stays where this face closes.
@@ -906,10 +936,11 @@ fn height(p: Plane, x: Point3, acc: f64) -> (f64, f64) {
 /// the closing is marked `meets_staying`, no event, and a bound for the events beyond it.
 fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Option<Closing> {
     let face = body.face(c)?;
-    let Surface::Plane(cp) = face.surface() else {
-        return None;
+    let arc = match face.surface() {
+        Surface::Plane(_) => false,
+        Surface::Cylinder(_) => true,
+        _ => return None,
     };
-    let sine = cp.frame().z().as_vec().cross(p.normal).length().min(1.0);
     let recorded = |v: scx_brep::Vertex<'_>| v.accuracy().map_or(0.0, |r| r.acc.length().mm());
     let acc = |v: scx_brep::Vertex<'_>| tol.max(recorded(v));
     let mut far: Vec<(f64, f64)> = Vec::new();
@@ -919,14 +950,16 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
     let mut on_p = false;
     for u in face.uses() {
         let e = u.edge();
-        if !matches!(
-            e.shape(),
+        match e.shape() {
             EdgeShape::Curve {
                 curve: Curve::Line(_),
                 ..
-            }
-        ) {
-            return None;
+            } => {}
+            EdgeShape::Curve {
+                curve: Curve::Circle(_),
+                ..
+            } if arc => {}
+            _ => return None,
         }
         let mut ends_far = 0;
         for v in [e.start(), e.end()] {
@@ -982,14 +1015,97 @@ fn closes_at(body: &Brep, c: FaceId, p: Plane, moved: &[FaceId], tol: f64) -> Op
             }
         }
     }
+    let across = match face.surface() {
+        Surface::Plane(cp) => {
+            Across::Slope(cp.frame().z().as_vec().cross(p.normal).length().min(1.0))
+        }
+        Surface::Cylinder(cy) => arc_across(face, cy, p, top, tol)?,
+        _ => return None,
+    };
     Some(Closing {
         height: top,
         tolerance,
         told,
         staying,
         merges,
-        sine,
+        across,
     })
+}
+
+/// A cylinder face `face` closing at `top` above the moved plane `p` ([`closes_at`]), read
+/// as an arc ([`Across::Arc`]): its axis along the plane (square to its normal, to the
+/// rounding of two unit vectors), and the arc running from the plane to its far ruling on one
+/// side of the axis, its height rising all the way (the face's vertices and the midpoint of
+/// each of its circles strictly on one side of the axis, across the move, and each midpoint
+/// between the plane and `top`: three points of a circle on one half of it, the middle one
+/// between the others in height, have the arc through them on that half). `None` for any
+/// other cylinder face.
+fn arc_across(
+    face: scx_brep::Face<'_>,
+    cy: &scx_surface::Cylinder,
+    p: Plane,
+    top: f64,
+    tol: f64,
+) -> Option<Across> {
+    let axis = cy.frame().z().as_vec();
+    if axis.dot(p.normal).abs() > gamma(4) {
+        return None;
+    }
+    let origin = cy.frame().origin();
+    let side = axis.cross(p.normal);
+    // along the move: heights above `p` times the move's sign
+    let sign = top.signum();
+    let (centre, centre_slack) = height(p, origin, 0.0);
+    let lateral = |x: Point3| side.dot(x - origin);
+    let mut sides = 0.0_f64;
+    for u in face.uses() {
+        let e = u.edge();
+        let mut points = vec![e.start().point(), e.end().point()];
+        if let EdgeShape::Curve {
+            curve: curve @ Curve::Circle(_),
+            interval,
+        } = e.shape()
+        {
+            let mid = curve.point(interval.mid());
+            let (h, slack) = height(p, mid, tol);
+            if !(sign * h > slack && sign * (top - h) > slack) {
+                return None;
+            }
+            points.push(mid);
+        }
+        for x in points {
+            let t = lateral(x);
+            if t.abs() <= tol + gamma(8) * (x - origin).length() || t * sides < 0.0 {
+                return None;
+            }
+            sides = t;
+        }
+    }
+    let far = sign * (top - centre);
+    let radius = cy.radius().mm();
+    (far.abs() + centre_slack < radius).then_some(Across::Arc { radius, far })
+}
+
+/// The chord of a circle of `radius` from the point at `far` above its centre (along the
+/// move) to the point on the same side `gap` lower, and a bound on its error where the
+/// heights are read to `told`; `None` where the lower point is off the circle.
+fn arc_chord(radius: f64, far: f64, gap: f64, told: f64) -> Option<(f64, f64)> {
+    let cut = far - gap;
+    let r2 = radius * radius;
+    let (lf, lc) = (r2 - far * far, r2 - cut * cut);
+    if lf <= 0.0 || lc <= 0.0 {
+        return None;
+    }
+    let (lf, lc) = (lf.sqrt(), lc.sqrt());
+    // the lateral step, the difference of the two square roots taken without cancelling
+    let step = gap * (far + cut) / (lf + lc);
+    let chord = fmath::hypot(gap, step);
+    // the heights' error carried through the slope of the circle there, the squares'
+    // rounding through the roots, and the chord's own few roundings
+    let low = lf.min(lc);
+    let err =
+        told * (1.0 + far.abs().max(cut.abs()) / low) + gamma(4) * r2 / low + gamma(12) * chord;
+    Some((chord, err))
 }
 
 /// A moved face's surface as a family of levels, each the surface moved by a distance along
@@ -1321,7 +1437,7 @@ fn closes_at_level(
         told: tolerance,
         staying,
         merges,
-        sine: 1.0,
+        across: Across::Slope(1.0),
     })
 }
 
