@@ -117106,6 +117106,46 @@ Cost (A1 F0 `all(blk; p1, p2)`, op only, instructions:u, best of 3 on one core, 
 
 Tests: `removed_features::boolean_all_warns_every_gap_its_steps_close` (fold route: the warnings equal the chain's exactly; composed route: both gaps warn; records and volumes as the chain's; fails on main with no warning). No pin test (the pin has no warnings). No test removed.
 Retries: none. Slow-downs: +0.013% on the measured case (report composition). Sampled: none. Pin-shape: none. Solidcore bugs: none.
+
+## PF4182 as built (12-14, area-vase-perf-1): a rim's arcs stored as rational splines chamfer as exact cones
+
+**The case.** bt 3366 (tapered-vase shell, chamfer 3 on the rim), call 3. The record stores the rim's four corner arcs as rational quadratic NURBS curves, so the spine is `Curve::Nurbs`, not `Curve::Circle`. The pin classes the chord `Circle` from its supports, whatever the spine is stored as (#17875), and builds the four corner faces as exact cones in both certify modes (faces 1, 3, 5, 7, 10, 12, 14, 16 of its record are cones; the rest are planes). scx missed that route on three counts:
+
+- **Rails.** `geom::analytic_rail` copied a NURBS spine coaxially only for a torus round (PF1631). For a cone or cylinder round, the rails came from the general trace march. Under Prove the face was then a Hermite net certified to depth 11, with about 3000 certify tries and about 1500 spans per corner face. The coaxial copy now serves any torus, cone or cylinder round.
+- **Chord class.** `closed::chord` read only line and circle spines. A NURBS spine now takes the round's axis from its exact cone or cylinder. The rails are the spine's coaxial copies through the feet (`closed::coaxial`), checked on the circle over the run's middle and held to the feet at both ends and the middle, as for the other spines. This skips the march for the corner rails entirely.
+- **Plan stage.** `wedge::Sides::cos_over` enclosed the wedge's cosine from the faces' normals over each piece's box. That enclosure narrows only in proportion to the piece. A plane with a coaxial drafted cone has a constant wedge, so each rim edge was halved to `MAX_PIECES` (about 5G in both modes). A pair of planes, or a plane with a cylinder or cone whose axis stands square to it, now has a `spread`: how far the cosine can move over both whole surfaces, which is `2 s` rounded up, where `s` is the part of the plane's unit normal square to the axis. Each piece's enclosure is the common part of the box enclosure and the cosine at the piece's start widened by the spread. It is never looser than before. The spread is read only where the cosine is constant to rounding (at most `CONSTANT_SPREAD`, 1e-12). Every other pair, such as a plane tilted to the axis, reads its boxes alone as on main. A first cut used any spread, and CI caught it: on a plane tilted 20 degrees (spread 0.68) it moved where the widest-wedge search read, so `insert::a_held_setback_chamfer_on_a_closed_rim_is_the_same_wherever_the_seam_lies` differed by 1.1e-6 between seams, against a 1e-7 limit.
+
+**Census (Prove and Defer, base 6e40c40a8 against the branch).** I fingerprinted every body, face and edge across fillets_corpus, bt_fillets, pin_tests_fillets, blend_replay and rig_corpus (94763 lines per mode). The only change in either mode is 3366 #3:
+
+- Its body changed from a fitted net (a different body under Prove and Defer) to the exact cones, the same body in both modes. It still has 18 faces and 40 edges, and it is still `built` against pin=built.
+- Every other fingerprint is unchanged.
+- All suites pass, except rig_corpus under Defer: it fails on main and on the branch alike, with the same six shell 26766 "lands worse" lines.
+
+**Costs.** instructions:u for the op alone (the run less the load-only run), `cpu_core` + `cpu_atom` summed, pinned to one core on one host.
+
+| build | Prove | Defer |
+|---|---|---|
+| scx main, test profile, debug assertions off | 54.58G | 9.07G |
+| scx branch, test profile, debug assertions off | 0.120G | 0.120G |
+| scx main, test profile, debug assertions on | 63.90G | 10.47G |
+| scx branch, test profile, debug assertions on | 0.120G | 0.120G |
+| pin 22ba5d37ce release probe (certify on / off) | 1.158G | 0.784G |
+
+How the branch figure came down (debug assertions on):
+
+| step | Prove | Defer |
+|---|---|---|
+| coaxial rails alone | 9.44G | 9.46G |
+| + spread | 3.99G | 3.89G |
+| + chord route | 0.13G | 0.12G |
+
+- retries: none. slow-downs: none. The spread costs one more enclosure per piece where a pair has one, and far fewer pieces.
+- sampled: none. solidcore bugs: none. pin-shape: none.
+- Tests:
+  - scx-blend `tests/nurbs_rim_chamfer.rs` `a_rim_with_its_arcs_stored_as_nurbs_is_chamfered_by_exact_cones`: a rounded square, its arcs written as rational NURBS, rim chamfered 3. It checks four 45-degree cones with apexes on the arc axes, no NURBS faces, the Pappus closed-form volume to 1e-9, Full solid, and the same face count as the circle-edge body. It fails on main, where there are no cones.
+  - `wedge::tests::a_plane_square_to_an_axis_spreads_its_cosine_only_by_rounding`.
+  - `wedge::tests::a_cylinder_rim_s_constant_wedge_is_read_in_few_pieces`: the cosine is enclosed at 0 to 1e-12 over the whole rim, the narrowest and widest wedges are 90 degrees, and it uses fewer than 64 enclosures.
+  - No test removed.
 ## PF4057, PF4058 as built (12-06, area-corner-round-3-1): the narrow-flat corner with sloping ends, and a corner pointing into another arm
 
 **Ask** (follow-ups to the CR2 review, PF4027-4029):
