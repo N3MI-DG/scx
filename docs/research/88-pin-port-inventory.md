@@ -117094,6 +117094,46 @@ hand-back for the op's count). sampled: none. pin-shape: none. solidcore bugs: n
   `acb342fe4c`, 1.3-1.8x per export op on the cylinder (more rows, above); against main, 1.3x to 294x faster.
   pin-shape: none. solidcore bugs: none.
 
+## PF4208/PF4209 as built (12-06, area-round-fit-1): rounds past the face they share name the fit that builds
+
+SolidCraft (round 15) met three fillet refusals. Two asked edges whose bands meet on a face they share, below the asked size, overflowed in the build and were refused unported (`Unrolled`, BL16) or named a fit of 0: a 2 mm slot's two floor rounds at 2 and past, a 5 x 5 or 3 x 3 post's four uprights at 6, and the pin test `rounds_as_high_as_a_boss_wall_on_both_its_edges_are_refused` at 1 (#20532). The pin refuses overlapping bands before it builds (`refuse_overlapping_bands`). And a 20 x 18 rail rounded on its four long edges at 10.5 named 9, though 9.5 and 9.99 build by rule B (rows PF3326, PF3953).
+
+- `scx_blend::insert::blend_turned`: an `Unrolled` refusal where two asked edges share a face and no vertex (`bands_share_a_face`, topology only) runs the bands' search (`bands_meetings`). Meetings whose edges lie between walls facing opposite ways (`between_walls`) are named `TooLarge`. Elsewhere the overflow answers as before. Where the walls meet at an angle, the asker may mean one corner round (row PF3962, `corner_flat`), and the bands' fit does not size it.
+- `fit::ball_gap`: a station whose point lies past the other surface, off the ball's side, is read as met (q's depth past the surface less the radius). The pin reads it clear, so a band wider than the face both share names no fit (docs/12 `bands-past-the-other-edge-read-clear`).
+- `bands_fit` under `TakenWhole::Carry`: `past_ties` passes over the meetings of equal crossing convex bands that rule B ties (`ties`: both lines between planes, on one plane, parallel, the same extent, the other faces parallel, both convex), while every tie so far orders one way. It names the next meeting, or the least where none is left. The rail at 10.01 and 10.5 names 10, which builds.
+
+**Answers** (fit named; main = 7da26a7bed; pin 22ba5d37ce through SolidCraft's kernel adapter):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| slot 2 deep, floor r 2 | BL16 | 1 | refused, no fit |
+| slot 2 deep, r 2.5 | 0 | 1 | 2 (refused at 2 itself) |
+| slot 4 deep, r 3 | BL16 | 1 | 2 |
+| post 5 x 5, uprights r 6 | BL16 | 2.5 | SMLib status 1001 |
+| post 3 x 3, uprights r 6 | BL16 | 1.5 | builds 23.4528 (no ball of 6 rolls on a 3 face) |
+| rail 20 x 18, four edges r 10.5 | 9 | 10 | 9 |
+| boss wall, both edges r 1 (pin test) | BL16 | 0.5 | 0.5 |
+
+**Costs** (op only, instructions:u, one call per process less a load-only run; scx debug assertions off, one host; pin release probe on another host, atom + core summed):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| slot 2, r 2 (refused) | 784526 | 74193644 | 129416017 |
+| slot 2, r 2.5 (refused) | 84886000 | 75085638 | n/m |
+| slot 2, r 1 (builds) | 3703512 | 3704468 | 495330388 |
+| slot 4, r 3 (refused) | 1854759 | 75261519 | 674928297 |
+| post 5, r 6 (refused) | 17452547 | 287860698 | 291825457 |
+| post 3, r 6 (refused) | 17300036 | 293326096 | n/m |
+| post 5, r 2.5 (builds) | 13405259 | 13411897 | 904839090 |
+| rail, r 10.5 (refused) | 282445199 | 372314593 | 3029901273 |
+| rail, r 10 (builds) | 103650932 | 103663444 | n/m (refused) |
+| rail, r 9 (builds) | 13293901 | 13300606 | 876904981 |
+
+**Tests.** New `crates/scx-blend/tests/sc_round_fit.rs`: `a_slot_floor_rounded_past_its_width_is_refused_naming_its_full_round` (depths 2 and 4, r 1.5 to 3: names 1, which builds at 1200 - 20 d + 20 (1 - pi/4) r^2, Full clean; fit + 0.01 names it too), `a_post_rounded_past_its_width_is_refused_naming_its_full_round` (5 x 5 and 3 x 3, alone and on a base block, r 6: names w/2, which builds), `a_rail_rounded_on_four_edges_names_the_fit_past_rule_b` (9.5 and 9.99 build at the closed form; 10.01 and 10.5 name 10). Re-expected on purpose: `bands_cross::rounds_as_high_as_a_boss_wall_on_both_its_edges_are_refused` at 1 and 1.00001 now refuses naming 0.5 (was any of TooLarge, BandsCross or Unrolled), as the pin's test. Two `fillets_pin_tests` lines (pt-423311845bdd2e1f, pt-7dcd5abbfbe1c382, that pin test) move BL16 -> `blend_too_large`, the pin's answer; the count file's rank puts `refused` below `unsupported`, so they are blessed by hand. `corner_flat` passes unchanged. fillets corpus, bt fillets, blend_replay and t_rig fillets/ do not move. No test removed.
+
+retries: none (the bands' search reads the body before any build; the build is not retried). slow-downs: the refusals above. The bands' search runs once on an `Unrolled` refusal where two asked edges share a face and no vertex. That costs 74M on the slot (main refused in 0.8M), 288M on a post (main 17M; the pin about the same), and 90M more on the rail's 10.5 for the tie checks. Builds do not move. sampled: none new (the bands' search is the existing one). solidcore bugs: `bands-past-the-other-edge-read-clear` (new). pin-shape: none.
+
+Noted, not changed: a post rounded at exactly its width (5 at 5) builds `A ∩ B ∩ C ∩ D` (78.7867 = 10 x 25 (1 + pi/3 - sqrt 3), the closed form), while sizes between w/2 and w are refused naming w/2.
 ## PF3563 as built (12-14, area-all-warn-1): `boolean_all` keeps every step's warnings
 
 `boolean_all` (the n-ary Boolean) rebuilt its result's report from the steps' work alone (`Report::empty(work)`), in both of its routes: the balanced fold (`folded`, every step's report dropped, the last one's too) and the composed route (`composed`, the groups' unions and the final step's report dropped). So where a step closed a crevice or a gap under the resolution, the body carried the `Removed` record but the caller got no `FeatureRemoved` warning (crevice-review-4: the D1, D2, D3, A2 `all(..)` rows, warn 0 while their single unions warn). Same shape as PF3482 in the offset.
@@ -117248,3 +117288,483 @@ slow-downs: up to +0.78% per test above (the bound's carry and one certified gap
 face, `// perf:` at both sites); gap units 2.76x on write_loops' calls; case-cost not run
 (per gate batch, by the coordinator).
 sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3540 as built (12-06, area-bend-short-1): a lone bend's circles seamed farthest from its axis
+
+- **The case** (bend-rim-1): a unit circle short of a lone bend's axis (radius 2), turned `TAU - 0.01`. Main built
+  the exact body (Pappus volume) but Full found `VerticesWithinCoincidence`: the circle is seamed where it is given
+  (`Segment::circle`: nearest the axis), and the turn puts a point `rho` from the axis on its two caps
+  `2 rho |sin(theta / 2)|` apart, so the two caps' seam vertices stood 1.4e-7 apart at `e` 1.4e-5 (one point the
+  body held twice). On current main the row's `e = -1e-5` Defect(Pcurve(NeedsFit)) no longer appears: it is the same
+  finding in the plain and turned frames, and collapses within the zone (recorded, warned) in the far frame.
+- **Fix** (`sweep::walls::seam_away`, called in `Plan::new` after `split_touches`): on a lone bend (`lone_axis`),
+  every whole circle of every loop (one an axis touch left unsplit) is reseamed at its point farthest from the axis,
+  where its caps' places stand farthest apart. The point set, walls and caps are unchanged; only where the circle's
+  one edge starts moves (the revolve already seams a horn torus's circle at its touch). A turn whose opening is
+  within the zone even there is refused by its room (`Refusal::ArcTurn`) as before.
+- **The pin** (`sweep`, release 22ba5d37ce): builds every one of these (3 faces, its record and SMLib checks valid),
+  except `e = -1e-5` exactly, which SMLib reports invalid (`Face missing SeamEdge`).
+- **Census** (probe, circle r 1 at R 2 and r 5 at R 100; shortfall 0, 1e-8 .. 1e-3 (14 values); turns pi, 1.5 pi,
+  TAU - 0.1, TAU - 0.01, TAU - 1e-3, TAU - 1e-4; plain, moved, far frames; 504 cases): 182 Full
+  `VerticesWithinCoincidence` -> Full clean (testkit clean, Pappus volume, no record); 42 R100 far-frame builds lose
+  a testkit finding; every other case unchanged (300 Full clean stay clean; the 21 half-turn rows within the zone in the
+  moved/far frames keep PF3541's undecided; one `ShortPiece` refusal unchanged). Nothing worse.
+- **Not fixed (row asked):** a polygon reaching near a lone bend's axis by a corner (2 x 2 square, `e` 1e-5 .. 1e-3
+  at `TAU - 0.01`) has the same pair of near-coincident vertices at its corners (Full 3 x
+  `VerticesWithinCoincidence`), with no seam to move: they are the profile's own vertices, its two caps within the
+  zone of each other near the axis. That needs a ruling (the caps touch at the resolution).
+- **Tests.** New `sweep::a_circle_short_of_a_lone_bends_axis_near_a_whole_turn_is_full_clean` (four frames; turns
+  pi, TAU - 0.01, TAU - 1e-4; `e` 1.01e-5, 1.4e-5, 1e-3; and a ring with a hole of radius 0.99: Full + testkit clean,
+  no record or warning, Pappus volume). No pin test (the pin's sweep tests have no such bend). No test removed.
+  scx-make `sweep::` passes (132).
+- **Cost** (instructions:u, op only: op run less a run skipping it, best of 3, one P-core; scx test profile with
+  debug assertions off, main `c33e92a3e5`; pin release `22ba5d37ce`, its `sweep` less a load-only run; same host):
+
+  | circle r 1, R 2, plain frame | main | branch | pin |
+  |---|---|---|---|
+  | TAU - 0.01, e 1.4e-5 | 3.622 M built, Full finding | 3.619 M built, Full clean | 270.2 M built |
+  | TAU - 0.01, e 1e-3 | 3.623 M built, Full finding | 3.624 M built, Full clean | 270.3 M built |
+  | pi, e 1.4e-5 | 2.875 M built, Full clean | 2.874 M built, Full clean | 164.4 M built |
+
+  Within noise of main (the reseam is one `circle_seamed_at` per circle); well under the pin.
+- sampled: none. retries: none. slow-downs: none (one reseam per circle on lone bends). solidcore bugs: none
+  (the pin's body is the same point set; its `e = -1e-5` SMLib-invalid build is its own check's finding). pin-shape:
+  none. Ledger: no pin function ported (scx's own seam placement).
+## PF4075 as built (12-14, weld-clip-1): a weld clipped at a block's square edge closes across it
+
+The row: a ball's touch on a block's top a few thousandths from its edge, sunk under the resolution, was refused
+`ThinnerThanResolution`. The weld's circle is clipped by the top's extent. With the ball's seam turned away and the
+touch on the edge itself (`ballrot`), main refused `NonManifold`. Continues seam-fins-1's WIP.
+
+What changed:
+
+- **The weld crosses the edge.** Where the clip is one straight square edge (a right dihedral) to another plane's face, the
+  neighbour is moved out by the same gap too. The moved ball crosses the two moved planes in two arcs that meet at
+  the moved edge: one loop. The neighbour's pair and its arc are the weld's other half (`weld::Beside`). From a
+  second stage pass, run only for such welds, they are that pair's section, so both orders agree. A convex edge
+  at any other angle (45 to 170 degrees probed) is refused by name, as main (PF4147 builds it). Any other clip
+  (a curved or concave neighbour, two edges, a band past the edge's ends) is still refused by name (PF3939).
+- **The side arc runs along the edge.** It stands within the zone of the edge, so its feet on the side face are
+  within the edge's coincidence. That is proved in closed form (`foot_along::plane_foot_along`: across and along
+  distances are affine in the point, so a sinusoid over an arc). The piece is read along the edge and becomes the
+  band's boundary on the ball. A seam crossing there is put on the edge (`plane_point_along`).
+- **The record.** The band's reach takes the side arc's own reach (`arc_reach`), not its circle's. A curve stands up
+  to `gap sqrt 2` off its face there.
+
+Census (offsets -2e-5 to 2e-5, U/S/I both orders, edge distances 3e-3 and 8e-3, plus the seam-fins cases):
+
+- Every top case in (-zone, 0) and every `ballrot` case from -8e-6 to -1e-9 now builds one Full-clean solid,
+  7/18/12 or 7/20/14, with `Closed` warnings and one record. The volume is within its bound: off by 1.0e-9 to 1.4e-9
+  for a bound of 3.5e-9 to 4.7e-9.
+- The `ball` case (seam toward the block, pole at the touch) now builds too, from -8e-6 to -1e-9, one solid
+  (7/19/12 ab, 7/21/14 ba). It was refused `ThinnerThanResolution`.
+- No other line changed. `ballrot` at -1e-5 is still `NonManifold`, and e >= 0 is unchanged.
+- Found, not fixed: with the seam at the touch, the same block built in another frame (its frame's z along z, not
+  along x) is refused `ThinnerThanResolution` at every overlap in both orders. It is refused by name, not built
+  unclean. The control test uses the census's frame; the other frame needs its own row.
+
+Pin (1dd23931a8, release):
+
+- The top cases at 8e-3/1e-6 and the centred weld build one valid solid of 7/13/10. That is the touch union with
+  no band, at the pre-weld volume.
+- At 3e-3/5e-6 the pin errs `Status(1001)`.
+
+Cost (instructions:u, op only, release, best of 3):
+
+| Case | scx before | scx after | Pin (ab / ba) |
+| --- | --- | --- | --- |
+| top 8e-3/1e-6 | refused at 2.3M | 18.7M / 18.3M | 61.5M / 7.7M |
+| top 3e-3/5e-6 | refused at 1.9M | 65.8M / 64.8M | errs at 608M / 78M |
+| centred weld (no clip), ab | 8.441M | 8.459M (+0.2%) | 62.6M |
+| centred weld (no clip), ba | 8.797M | 8.814M (+0.2%) | 7.6M |
+
+The added work runs only for welded pairs: a closed form per straight edge per kept weld piece and per seam
+crossing. A second pass runs only for a clipped weld.
+
+Tests:
+
+- `thin_lens::a_weld_clipped_by_its_face_closes_across_the_edge` replaces
+  `a_weld_clipped_by_its_face_is_refused_by_name_not_built_unclean` on purpose. It uses the same cases, which are
+  now built: one solid, Full-clean, `Closed`, one record, volume within its bound.
+- New `a_weld_on_a_block_edge_closes_across_it`: seam away and at the touch, overlaps 1e-9 to 8e-6, both orders.
+- New `foot_along` unit tests for the two closed forms.
+
+- retries: none. slow-downs: none on existing builds (+0.2% on an unclipped weld); the clipped case costs 18-66M,
+  previously refused. sampled: none (closed forms with rounding bounds). pin-shape: none. solidcore bugs: none new
+  (the pin builds the touch without the band; 1001 at 3e-3/5e-6).
+
+## PF4075 fix round as built (12-14, weld-clip-fix-1)
+
+The review found that the control case could fail with a `Defect` in frames turned off the axes, and that
+the docs overstated which clips are built. Both are fixed.
+
+1. **A seam at the touch, turned off the axes (`Piece`).** With the ball's seam toward the block, the seam
+   meets the block's face beside the edge at its tangent point. The face's uv test read that hit `Inside`,
+   4.8e-13 from the edge. The edge itself had been ruled out by the ball's own crossings (PF2234), so the hit
+   became a face contact. It split the ball's seam but nothing on the block, and no lying piece matched it
+   (`BooleanDefect::Piece`). On the axes the same hit reads `Near` and is dropped. Now
+   `contact::ef` also drops it when PF2234 is the only reason no edge remains. Frames (2e3,-3e3,5e3),
+   (1e3,1e3,1e3) and (8e3,-8e3,8e3) at overlaps 1e-9 to 1e-7 now build one Full-clean solid, as on the axes.
+2. **A seam away, at an overlap of half the coincidence (`Trace`).** Found by this round's probe. The original
+   tip had it; main refused there by name. At o = 5e-6 the side arc's feet across the edge reach the coincidence
+   exactly. In some frames the arc is kept as a cut beside the edge, and its lens with the rim is as wide as
+   the zone. At (1e3,1e3,1e3), `lens_apart` could not prove the two apart. The curvatures alone then put the arc
+   past the rim, against its direction, and the walk reused a half. In `next`, a cut tied with a rim by
+   curvature alone is now ordered by its direction when that direction puts it on the rim's face side (the
+   side PF3844 gives it). Overlaps 4.99e-6 to 5.01e-6 build in all six probed frames.
+3. **Docs.** The weld.rs header, docs/12 and the section above now say "one straight square edge (a right
+   dihedral)". A convex edge at any other angle is refused by name, as main; PF4147 builds it.
+
+Not changed: with the seam at the touch, the block in the frame with its z along z (PF4139) is still refused
+`ThinnerThanResolution`, by name and as main. The cause is not shared with item 1: that refusal comes from
+outside the weld clip's own refusals, and neither fix changes it.
+
+Test: new `thin_lens::a_weld_on_a_block_edge_closes_across_it_turned_and_far` builds the control turned about
+(1, 2, 3) at the origin and the three far origins: both seams, overlaps 1e-9 to 8e-6 including 5e-6, both
+orders.
+
+- retries: none. slow-downs: none (a count and a comparison on paths already run). sampled: none. pin-shape:
+  none. solidcore bugs: none new.
+
+## PF4075 rebased onto PF3997 fix round 2 (12-14, weld-clip-land-1)
+
+PF4075 and its fix round were rebased onto main after WPF2 (PF3997 fix round 2). Both sides' intent is kept:
+- weld.rs: the pole and seam hold (`grazes_seam`, `passes_pole` with PF3997's reach, `approx` and radius
+  rounding) is still skipped for a weld across an edge (`beside`). Its `coincident` reads the circle's own
+  standoff (`stand`: `gap`, or `gap` sqrt 2 across an edge), which is what `c.near` records.
+- faceface.rs: `weld_seams` takes PF3997's `(reach, pole_zone, mark_within)` and PF4075's accuracy. With one
+  mark, a pole's or a seam's, the other face's foot is put on a beside edge where `weld_point_along` finds one
+  (PF4075), else it must lie inside the face within the mark's reach (PF3997). The skip of a crossing that a
+  merged point already holds (PF4075) applies to every point `weld_seams` returns.
+- classify.rs: the band's flood stops at PF4075's edge stretch (`bounds`) and at a pole's collapsed edge
+  (PF3997).
+- thin_lens: both sides' new tests are kept.
+- Rebased again onto PF3553 (torus touches held, TCT1): `weld`'s held torus touch carries no `Beside`; in
+  `contact::ef` a rim edge is kept by PF3553's shallow tangent rule, and the hit is dropped (PF4075 fix round)
+  only where every rim edge near it was ruled out by its own ball.
+## PF4182 as built (12-14, area-vase-perf-1): a rim's arcs stored as rational splines chamfer as exact cones
+
+**The case.** bt 3366 (tapered-vase shell, chamfer 3 on the rim), call 3. The record stores the rim's four corner arcs as rational quadratic NURBS curves, so the spine is `Curve::Nurbs`, not `Curve::Circle`. The pin classes the chord `Circle` from its supports, whatever the spine is stored as (#17875), and builds the four corner faces as exact cones in both certify modes (faces 1, 3, 5, 7, 10, 12, 14, 16 of its record are cones; the rest are planes). scx missed that route on three counts:
+
+- **Rails.** `geom::analytic_rail` copied a NURBS spine coaxially only for a torus round (PF1631). For a cone or cylinder round, the rails came from the general trace march. Under Prove the face was then a Hermite net certified to depth 11, with about 3000 certify tries and about 1500 spans per corner face. The coaxial copy now serves any torus, cone or cylinder round.
+- **Chord class.** `closed::chord` read only line and circle spines. A NURBS spine now takes the round's axis from its exact cone or cylinder. The rails are the spine's coaxial copies through the feet (`closed::coaxial`), checked on the circle over the run's middle and held to the feet at both ends and the middle, as for the other spines. This skips the march for the corner rails entirely.
+- **Plan stage.** `wedge::Sides::cos_over` enclosed the wedge's cosine from the faces' normals over each piece's box. That enclosure narrows only in proportion to the piece. A plane with a coaxial drafted cone has a constant wedge, so each rim edge was halved to `MAX_PIECES` (about 5G in both modes). A pair of planes, or a plane with a cylinder or cone whose axis stands square to it, now has a `spread`: how far the cosine can move over both whole surfaces, which is `2 s` rounded up, where `s` is the part of the plane's unit normal square to the axis. Each piece's enclosure is the common part of the box enclosure and the cosine at the piece's start widened by the spread. It is never looser than before. The spread is read only where the cosine is constant to rounding (at most `CONSTANT_SPREAD`, 1e-12). Every other pair, such as a plane tilted to the axis, reads its boxes alone as on main. A first cut used any spread, and CI caught it: on a plane tilted 20 degrees (spread 0.68) it moved where the widest-wedge search read, so `insert::a_held_setback_chamfer_on_a_closed_rim_is_the_same_wherever_the_seam_lies` differed by 1.1e-6 between seams, against a 1e-7 limit.
+
+**Census (Prove and Defer, base 6e40c40a8 against the branch).** I fingerprinted every body, face and edge across fillets_corpus, bt_fillets, pin_tests_fillets, blend_replay and rig_corpus (94763 lines per mode). The only change in either mode is 3366 #3:
+
+- Its body changed from a fitted net (a different body under Prove and Defer) to the exact cones, the same body in both modes. It still has 18 faces and 40 edges, and it is still `built` against pin=built.
+- Every other fingerprint is unchanged.
+- All suites pass, except rig_corpus under Defer: it fails on main and on the branch alike, with the same six shell 26766 "lands worse" lines.
+
+**Costs.** instructions:u for the op alone (the run less the load-only run), `cpu_core` + `cpu_atom` summed, pinned to one core on one host.
+
+| build | Prove | Defer |
+|---|---|---|
+| scx main, test profile, debug assertions off | 54.58G | 9.07G |
+| scx branch, test profile, debug assertions off | 0.120G | 0.120G |
+| scx main, test profile, debug assertions on | 63.90G | 10.47G |
+| scx branch, test profile, debug assertions on | 0.120G | 0.120G |
+| pin 22ba5d37ce release probe (certify on / off) | 1.158G | 0.784G |
+
+How the branch figure came down (debug assertions on):
+
+| step | Prove | Defer |
+|---|---|---|
+| coaxial rails alone | 9.44G | 9.46G |
+| + spread | 3.99G | 3.89G |
+| + chord route | 0.13G | 0.12G |
+
+- retries: none. slow-downs: none. The spread costs one more enclosure per piece where a pair has one, and far fewer pieces.
+- sampled: none. solidcore bugs: none. pin-shape: none.
+- Tests:
+  - scx-blend `tests/nurbs_rim_chamfer.rs` `a_rim_with_its_arcs_stored_as_nurbs_is_chamfered_by_exact_cones`: a rounded square, its arcs written as rational NURBS, rim chamfered 3. It checks four 45-degree cones with apexes on the arc axes, no NURBS faces, the Pappus closed-form volume to 1e-9, Full solid, and the same face count as the circle-edge body. It fails on main, where there are no cones.
+  - `wedge::tests::a_plane_square_to_an_axis_spreads_its_cosine_only_by_rounding`.
+  - `wedge::tests::a_cylinder_rim_s_constant_wedge_is_read_in_few_pieces`: the cosine is enclosed at 0 to 1e-12 over the whole rim, the narrowest and widest wedges are 90 degrees, and it uses fewer than 64 enclosures.
+  - No test removed.
+## PF4057, PF4058 as built (12-06, area-corner-round-3-1): the narrow-flat corner with sloping ends, and a corner pointing into another arm
+
+**Ask** (follow-ups to the CR2 review, PF4027-4029):
+- `PF4057`: a narrow-flat corner whose end faces are not square to its edges (a top falling
+  away from the flat, a bottom cut alike) was not taken: the feet gate saw the side face's top
+  edge cut through the strip between the picked edge and the round's foot. The ruled corner
+  must not depend on the ends being square, and must be the pointed twin's.
+- `PF4058`: where the corner `K` lies inside another arm of the body, deleting the flat was
+  refused (`FlatCorner { Refused(Delete(PatchIntersectsFace)) }`). Build the corner, or answer
+  as the normal path does, with its `TooLarge { fits }` hint.
+
+Nothing to port: the pin refuses all of these (`TooLarge { BandsOverlap }` or `BlendFailed`
+1001, table below).
+
+**Route** (`scx-blend` `flat_corner`):
+- **End faces.** The read finds the faces across the flat's two other edges (its end faces,
+  `caps`); a cap that is the flat or one of its sides is not taken. The feet gate skips edges
+  that lie on a cap. Those are where the round runs out through the end faces, as the pointed
+  twin's does. The gate still refuses any other edge in the strip.
+- **The sliver test (PF4058).** Before the flat is deleted, the read checks the sliver
+  that the deletion fills. That is the prism over the triangle (`e1` line, `e2` line, `K` line),
+  between the end planes: a planar cap's own plane (its other side where the end is concave,
+  fix round below), or, for a curved cap, the plane square to the edges through the flat's
+  farthest vertex. Each other face is tested against it (as amended by the fix round):
+  - a planar face with straight edges whose world box is clear of the sliver's box is skipped;
+    otherwise it is clipped (Sutherland-Hodgman) against the sliver's five half-spaces, shrunk
+    by the zone, and meets the sliver if its clipped signed area (holes subtract) passes the
+    zone squared;
+  - any other face is boxed in the sliver's own frame and meets the sliver unless that box is
+    clear of the sliver's or one half-space holds all of its corners.
+
+  If some face meets the sliver, the read declines. The asks then go down the normal path,
+  which answers `TooLarge { fits }` as it would have without the corner read. The route is
+  chosen before any build: no fallback after a refusal.
+- **Record.** `Removal::Rounded` keeps its form. Its area is the flat's own, a trapezoid
+  `w (len1 + len2) / 2`, where the end faces make the two edges different lengths (the end
+  edges must be lines, fix round).
+- **Not taken:** an end face rising away from the flat (probe "up", cap normal (-0.15, -0.1, 1)
+  in the probe's wedge frame). It is still `FlatCorner { Unsupported(Delete(Ambiguous)) }`, the
+  same as main. The cause is `scx-local` delete's four-neighbour collapse: both the A/B and the
+  end-face pairs give meet-edge candidates (`found.len() > 1`). That is `scx-local` code,
+  reported for a row. The six 120 degree, rho 0.4 "up" cases build (corner = twin), as on main.
+
+**Truth tables** (probe, tip against main; the twin is the sharp body cut the same way, with
+its corner rounded at the larger radius or chamfered `s + d`. All built rows are Full clean.)
+
+Tilted ends (wedges 45/60/90 rho 1, 90 rho 2.5, 120 rho 0.4; rounds 1/1 f 0.3 and 0.9, 1/1.5,
+1.5/1, 1/1 f 1.2; chamfer d 1; tops square, down, steep, across, up, and top and bottom both;
+210 rows):
+
+| group | main | tip |
+| --- | --- | --- |
+| square ends, corner (30 rows: rounds 20, chamfers 10) | corner = twin | corner = twin (unchanged) |
+| down / steep / across / both, chamfer (40) | TooLarge | corner = twin |
+| down / steep / across / both, round, overlap (80) | 20 TooLarge, 12 Unrolled, 48 silent non-twin builds | corner = twin |
+| f 1.2 (bands fit: two rounds, the read declines; 30) | two rounds | two rounds (unchanged) |
+| up (30) | 24 Ambiguous, 6 corner = twin | the same |
+
+Every tip corner equals its twin to a relative 2.5e-15 (156 rows). The CR2 review's tilt cases
+(the twin table, `tilt=true`: th 90 rho 2.5 r 1/1.5, 709.220139881, etc.) match as well.
+
+Spike into an arm (th 20/45/60/90, widths, gaps; 33 rows): the 18 rows with `K` inside the arm go
+from `FlatCorner { Refused(Delete(PatchIntersectsFace)) }` to `TooLarge { fits }`, the
+pin's hint (45 deg w 0.7: fits 0.5238 on both). The 15 clear rows still build the corner, unchanged.
+The sweeps of CR2 (14 sweeps, 3780 rows) are unchanged, max rel 1.7e-15.
+
+| case | main | tip | pin |
+| --- | --- | --- | --- |
+| block, top falling 0.15/0.1, c 0.3 R1 | TooLarge 0.5121 | corner 274.153576 = twin | TooLarge BandsOverlap 0.5121 |
+| the same, R1/1.5 | built 274.575989, no warning (not the twin) | corner R1.5 = twin, R1 named | BlendFailed 1001 |
+| the same, c 0.1 R1 | Unrolled | corner 274.153576 = twin | BlendFailed 1001 |
+| spike 45 w 0.7 gap 0.3 (K in the arm) | FlatCorner Refused(PatchIntersectsFace) | TooLarge 0.5238 | TooLarge 0.5238 |
+| spike 45 w 0.7 gap 1.0 (clear) | corner 3715.856565 | corner 3715.856565 | TooLarge 0.5238 |
+
+**Cost** (instructions:u, op alone = the blend run less the body-only run, best of 3, one
+pinned core; scx release (debug assertions off), main and tip from the same tree on one host;
+the pin release on the same host):
+
+| case | main | tip | pin |
+| --- | --- | --- | --- |
+| tilt c 0.3 R1 | 111.06M TooLarge | 4.518M corner | 510.4M TooLarge |
+| tilt c 0.3 R1/1.5 | 45.78M built (not the twin) | 4.500M corner | 117.6M BlendFailed |
+| tilt c 0.1 R1 | 6.503M Unrolled | 4.517M corner | 164.0M BlendFailed |
+| spike 45 w 0.7 gap 0.3 | 1.041M Refused | 120.4M TooLarge (the normal path) | 561.0M TooLarge |
+| spike 45 w 0.7 gap 1.0 | 6.620M corner | 6.663M corner (+0.66%, the sliver scan) | 560.0M TooLarge |
+| square block c 0.3 R1 (CR2 corner) | 4.280M | 4.286M (+0.14%) | - |
+| square block c 1.0 R1 (two rounds, the read declines) | 6.539M | 6.545M (+0.1%) | - |
+
+The into-arm spike now costs what the normal path costs for its `TooLarge` (0.21x the pin's).
+That is the honest answer for that case, not an added retry: the sliver test declines before
+any build.
+
+**Census** (local lane): `fillets_corpus_progress`, `pin_tests_fillets_progress`,
+`bt_fillets_progress`, `blend_replay_progress`, `rig_corpus_progress` pass on the tip with no
+count-file line moved (no corpus case has a narrow flat with both edges asked).
+
+**Tests** (`scx-blend` `tests/corner_flat.rs`):
+- `a_corner_whose_ends_slope_is_rounded_as_its_pointed_twin` (new, PF4057): the block cut
+  back 0.1 or 0.3, its top falling away from the flat (once its bottom too), rounds 1/1 and
+  1/1.5. Each must match the twin's volume, be Full clean, report the flat removed, and record the trapezoid area.
+- `a_corner_pointing_into_another_arm_answers_as_before` (new, PF4058): a 45 degree spike
+  of width 0.7 under an arm. With the arm at y 24 the corner builds, against its closed form. With
+  the arm at y 24.7 (`K` inside the arm) the answer is `TooLarge`.
+- No test removed or re-truthed.
+
+retries: none (the sliver test and the caps are read up front; no fallback after a refusal).
+slow-downs: the sliver scan, +0.1% to +0.7% on built and declined corner cases (measured above).
+sampled: none. pin-shape: none (nothing ported). solidcore bugs: none new (the pin refuses
+these corners; its refusals are not wrong bodies).
+
+### PF4057, PF4058 fix round (12-06, area-corner-round-3-1, corner-round-fix-3)
+
+The review (corner-round-review-3) asked for four fixes. Each is in `flat_corner`:
+
+1. **Concave end faces.** Where the flat's end face is the top of a base the column stands on,
+   the cap's outward normal points into the sliver. `Sliver::new` used to return `None` there,
+   so the read declined every such corner: 36 rows that main built exactly (level base, th 45,
+   90 and 120, R1/1, R1/1.5 and C1, both frames) went to `TooLarge` or `Unrolled`, and 12 of
+   them became silent wrong bodies (th 45 R1/1.5: truth 13598.18245, tip 13623.65873). Now a
+   concave end keeps the other side of its plane, `(n, h) -> (-n, -h)`, and all 36 build exactly.
+   A concave end that is not square to the edges (the three corners at that end differ along the
+   edges by more than `tol`) declines the read. That is a sloping base: the deletion's patches
+   run into it (`Refused(Delete(PatchIntersectsFace))`, the same as main with a square top), so the
+   picks go down the normal path.
+2. **Frame.** Faces read by their box were boxed in the world frame. A vertical hole inside the
+   round's region, clear of the sliver, built exactly in the world frame. Far out and turned, the
+   read declined (`Unrolled { Interacts }`). Now every face that is not a straight-edged plane is
+   boxed in the sliver's own frame: `K` at the origin, `z` along the edges, `x` the flat's
+   outward normal. Its surface is carried there by `Surface::transformed`, which gives the exact
+   image, and enclosed by `box_over` over the face's uv enclosure, grown by its rim records and
+   the zone. The box tests and the side tests run in that frame, with no world-box skip. So the
+   outcome does not depend on where the part stands. Straight-edged planes keep their exact clip,
+   which the world-box skip cannot change.
+3. **Vertices.** `Sliver::new` read the flat's vertices as `u.edge().start()`. It now reads
+   `u.start()`, as `met` does. The old read could repeat a vertex and move the flat's middle.
+4. **Record area.** `w (len1 + len2) / 2` holds only where the end edges are straight. The read
+   now requires both end edges to be lines and declines otherwise. A curved end edge could also
+   bulge past the flat's vertices, past the sliver's end plane for a curved cap. No probe row
+   has one.
+
+The review's sweep also showed one corner lost against main: a spike under an arm with `K` one
+zone inside the arm (`spike_touch` th 90, e = -1e-5). Main built it exactly. The tip declined
+because the clip shrank the sliver by `tol` (half the zone). The clip now shrinks the sliver by
+the zone and compares the area with the zone squared. A face reaching no deeper into the sliver
+than the resolution is a touch, not a meeting (12-12 ruling: thinner than the resolution is
+gone). At e = -1e-3 the corner still declines (`TooLarge`, main `FlatCorner` refused).
+
+**Sweep** (the reviewer's probe, `zzcrr3.rs`, unchanged but for two cost cases; main ea2503263e
+against the fix tip, both built in one tree on one host):
+
+| group | rows | main | fix |
+| --- | --- | --- | --- |
+| `sw_world` + `sw_far` | 1716 | 500 corners (376 with main's record area `w max(len)`, off the trapezoid) | 1400 corners, each = truth (the 2 `truth-invalid` rows = the Boolean truth), Full clean, record = the trapezoid; 0 lost against main |
+| the same, "up" end | 160 | `FlatCorner { Unsupported(Delete(Ambiguous)) }` | the same |
+| `based` (column on a base) | 108 | 18 corners, 18 `FlatCorner` refusals | 36 corners, all exact (every level-base row: th 45/90/120, R1/1, R1/1.5, C1, square or falling top, both frames), 0 `FlatCorner`; sloping bases answer down the normal path (`TooLarge` / `Unrolled`, or the 32 silent non-corner bodies that main gives too, PF4148) |
+| `holed` (world, far) | 6 | 6 corners | 6 corners, world = far = truth |
+| `spike_touch` | 18 | 16 corners, 2 `FlatCorner` refused (e = -1e-3) | 16 corners, the same rows, exact; the 2 at e = -1e-3 answer `TooLarge` |
+| `dome` | 24 | 8 built (no corner), 16 `Geom` | the same |
+
+**Cost** (instructions:u, op alone = the blend run less the body-only run, best of 3, one pinned
+core; the probe's test profile (debug assertions on), main ea2503263e, the round-3 tip 8f7709f8e4
+and the fix from one tree on one host; the pin release, `crf3-pinprobe`, on the main box):
+
+| case | main | round-3 tip | fix | pin |
+| --- | --- | --- | --- | --- |
+| square c 0.3 R1 (corner) | 5.194M | 5.196M | 5.202M (+0.16%) | 519.9M TooLarge |
+| square c 1.0 R1 (two rounds, the read declines) | 7.755M | 7.753M | 7.756M (+0.01%) | 53.9M built |
+| spike 45 w 0.7 gap 1.0 (corner) | 8.104M | 8.121M | 8.137M (+0.40%) | 570.6M TooLarge |
+| spike 45 w 0.7 gap 0.3 (K in the arm) | 1.413M FlatCorner refused | 194.4M TooLarge | 194.1M TooLarge (the normal path, as round 3) | 570.8M TooLarge |
+| box R1 (no flat) | 103.84M | 103.81M | 103.79M | - |
+| box C0.5 (no flat) | 49.16M | 49.14M | 49.11M | - |
+| holed th 90 R1.5, world (corner) | 33.73M | 33.73M | 33.92M (+0.58%) | 706.1M BlendFailed 1001 |
+| holed, far frame (corner) | 73.06M | 15.54M Unrolled | 73.27M (+0.28%) | not run (world only) |
+| level base c 0.3 R1 (corner) | 4.884M | 166.7M TooLarge | 4.903M (+0.40%) | 545.6M TooLarge |
+
+The added cost against main is the sliver scan: +0.01% to +0.58%. The largest is on the holed
+body, where the scan boxes each curved face in the sliver's frame (the hole's cylinder and its two
+end faces with arcs).
+
+**Tests** (`scx-blend` `tests/corner_flat.rs`, new):
+- `a_corner_standing_on_a_base_is_rounded_as_its_pointed_twin`: the corner block cut back 0.3,
+  standing on a level slab (concave bottom end), square top and falling top, R1/1 and R1/1.5.
+  Each equals the sharp twin rounded at the larger radius, is Full clean and reports the flat
+  removed. On a base sloping either way, the answer is not a `FlatCorner` refusal and no flat
+  is reported removed.
+- `a_hole_inside_the_round_reads_alike_in_any_frame`: the th 90 corner (R1.5) with a vertical
+  hole r 0.1 inside the round's region, in the world frame and far out turned. Both build the
+  corner, Full clean, with the unholed body's volume.
+- `a_corner_pointing_into_another_arm_answers_as_before` gains the touch: `K` one zone inside the
+  arm, th 45 and 90, builds the corner against the closed form.
+- No test removed or re-truthed.
+
+retries: none (the read is decided up front; the concave flip and the line check are closed
+forms). slow-downs: the sliver scan, +0.01% to +0.58% against main on the cases above (holed
+world +0.58%); no case-cost run (12-06 COMPUTE: per gate batch, by the coordinator). sampled:
+none. pin-shape: none. solidcore bugs: none new.
+
+### PF4057, PF4058 fix round 4 (12-06, area-corner-round-3-1, corner-round-fix-4)
+
+The review (corner-round-review-4) asked for two fixes, and the sweep against main showed a third.
+All three are in `flat_corner`.
+
+1. **Concave ends, square or not.** Round 3 declined a concave end that was not square to the
+   edges, so a column on a base sloping by 1e-5 rad went down the normal path. Main built some
+   of those exactly; others became silent wrong bodies (th 45 R1/1.5). That decline is removed.
+   A concave end now only flips its plane, square or not. The deletion closes the corner on the
+   base, or refuses by name where its patches run into it (`FlatCorner { Refused(Delete(
+   PatchIntersectsFace)) }`, from about 0.1 rad, the same refusal main gives there). The silent
+   normal path is never taken.
+2. **Troughs.** A curved end face the flat stands in, bending up toward it (a column in a
+   cylindrical trough), made the deletion refuse with `PatchIntersectsFace` at R 8 to 25 under
+   a 0.6 flat (`curved_base` trough perp R20 C1 th 120; main gave `TooLarge`).
+   `trough` now reads the end face's normal curvature across the end edge's middle:
+   - a cylinder, cone, sphere or torus that bends toward its outward normal, which points over
+     the flat, declines the read, and the picks answer as on main;
+   - any other curved kind also declines;
+   - a hump (bending away) is taken, and builds the pointed twin's body.
+3. **The touch reach** (rows the round-3 rule lost against main). `Sliver::met` took any face
+   reaching into the sliver deeper than one zone as meeting it. Main's deletion closes the
+   corner over a face up to its own section tolerance (`xsect`, twice the zone), and over a
+   curved face whose zone-grown box overlaps by under four zones (its box gate). It refuses by
+   name deeper. So main built exact corners that the tip sent to `TooLarge`:
+   - rod at gap 0 and -1e-5: 16 rows;
+   - rod at gap -2e-5: 12 rows (volume = truth, rel ≤ 5.1e-14);
+   - zone_touch th 90 at -1.5e-5 and -2e-5: 6 rows.
+
+   These came from 0318207d6 (round 3, the PF4058 rule); round 3's zone touch covered one zone
+   only. `met` now reads with the deletion's own reach:
+   - a plane face of line edges is clipped to the sliver shrunk by `xsect`;
+   - a box-read face is apart when its zone-grown box overlaps the sliver's box by under four
+     zones along an axis, or when a side shrunk by `xsect` and the zone keeps it out.
+
+**Sweep** (the reviewer's probe `zzcrr4.rs`, main against the fix, rows that change; built in
+one tree on one host). No row is worse than main. No row went from a refusal to a wrong body.
+
+| group | rows | main -> fix |
+| --- | --- | --- |
+| `near_sq` | 360 | 51 `TooLarge`, 36 `Unrolled`, 39 silent wrong -> exact corners (all 360 corners) |
+| `near_sq_big` | 72 | 18 `TooLarge`, 12 `Unrolled`, 12 silent wrong -> exact corners; 17 `FlatCorner` stay |
+| `based` | 108 | 8 silent wrong, 6 `TooLarge`, 4 `Unrolled` -> exact corners; 24 silent wrong, 18 `TooLarge`, 12 `Unrolled` -> `FlatCorner` refused by name (steep bases) |
+| `ceil` | 36 | 6 `TooLarge`, 6 `Unrolled`, 6 silent wrong -> exact corners |
+| `curved_base` | 162 | humps: 9 `TooLarge`, 6 `Unrolled`, 9 silent wrong -> exact corners; troughs as main |
+| `sw_world` / `sw_far` | 858 each | 450 each -> exact corners (silent wrong, `TooLarge`, `Unrolled`, `Plan`, `Geom`, `BandsCross`) |
+| `rod` | 156 | 57 `FlatCorner` -> `TooLarge` (both refusals); every main corner kept |
+| `zone_touch` | 81 | 18 `FlatCorner` -> `TooLarge`, 3 -> `Unrolled`; every main corner kept |
+| `spike_touch` | 18 | 2 `FlatCorner` -> `TooLarge`; every main corner kept |
+| `holed`, `dome` | 30 | the same |
+
+**Cost** (instructions:u, op alone = the blend run less the body-only run, best of 3, one pinned
+core, the probe's test profile; main and the fix on one host; the pin release `crf4-pinprobe`
+on the same host):
+
+| case | main | fix | pin |
+| --- | --- | --- | --- |
+| square c 0.3 R1 (corner) | 4.860M | 4.877M (+0.36%) | 519.9M TooLarge |
+| square c 1.0 R1 (two rounds) | 7.163M | 7.160M | 53.9M built |
+| spike 45 w 0.7 gap 1.0 (corner) | 7.295M | 7.354M (+0.80%) | 570.6M TooLarge |
+| spike 45 w 0.7 gap 0.3 (K in the arm) | 1.402M FlatCorner refused | 93.9M TooLarge (the normal path, as rounds 3 and 4) | 570.8M TooLarge |
+| box R1 (no flat) | 98.46M | 98.45M | - |
+| box C0.5 (no flat) | 43.16M | 43.15M | - |
+| holed th 90 R1.5, world (corner) | 32.41M | 32.61M (+0.63%) | 706.2M BlendFailed |
+| holed, far frame (corner) | 69.46M | 69.64M (+0.26%) | - |
+| level base c 0.3 R1 (corner) | 4.498M | 4.517M (+0.41%) | 545.6M TooLarge |
+| base tilted 1e-5 rad (corner) | 4.642M | 4.659M (+0.37%) | 532.6M TooLarge |
+| base tilted 0.02 rad (corner) | 4.679M | 4.694M (+0.33%) | 544.7M TooLarge |
+| th 45 R1/1.5 on a base tilted 1e-5 / 0.02 (corner) | 5.365M / 5.374M | 5.380M / 5.390M (+0.3%) | not run |
+| th 45 R1/1.5 on a hump R20 (corner) | 1463.7M, a silent wrong body | 1350.6M (-7.7%), exact | 208.4M BlendFailed 1001 |
+| th 45 R1/1.5 in a trough R20 (declined) | 10.367M Unrolled | 10.376M Unrolled (+0.1%) | not run |
+
+The added cost against main is the sliver scan: +0.0% to +0.8%. The hump corner's 1.35G is
+the blend on the curved base after the read. Main spends 1.46G there on a wrong body, and the pin
+spends 0.21G to fail.
+
+**Tests** (`scx-blend` `tests/corner_flat.rs`):
+- `a_corner_standing_on_a_base_is_rounded_as_its_pointed_twin` is rewritten.
+  - Bases: level (square and falling top), and tilted by 1e-5 and 0.02 rad four ways. Each
+    gives R1/1 and R1/1.5 bodies that equal the twin's, are Full clean, and report the flat
+    removed.
+  - The steep bases (0.15, 0.1) either way give a `FlatCorner` refusal or the exact twin.
+- `a_corner_on_a_hump_is_rounded_and_one_in_a_trough_answers_as_before` (new):
+  - R20 hump, R1/1: equals the twin and is Full clean.
+  - R10 trough: no `FlatCorner`, and no flat removed.
+- `a_corner_pointing_into_another_arm_answers_as_before` gains the corner two zones inside the
+  arm, th 45 and 90, which builds the closed form.
+- No test removed or re-truthed.
+
+retries: none (each read is a closed form, decided up front). slow-downs: the sliver scan, +0.0% to +0.8% against main on the shared cases (spike 45 gap 1.0 +0.80%); the hump corner 1.35G against main's 1.46G for a wrong body (pin 0.21G, refused); no case-cost run (per gate batch, by the coordinator). sampled:
+none. pin-shape: none. solidcore bugs: none new.

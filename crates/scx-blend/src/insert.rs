@@ -2525,9 +2525,7 @@ fn blend_asked(
     crate::law_split::ends_apart(body, asks)?;
     // two picked edges of a narrow flat that are one corner, rounded as one across it (row
     // `PF3962`), decided from closed forms before anything is read
-    if let Some(found) =
-        crate::flat_corner::find(body, asks, opts, cx.doc.resolution().approx().mm())
-    {
+    if let Some(found) = crate::flat_corner::find(body, asks, opts, cx.doc.resolution()) {
         return flat_corner(body, asks, opts, pass, &found, cx);
     }
     // the pin's refusal of a round too small to change the part or to build, before the
@@ -3901,7 +3899,33 @@ fn blend_turned(
     if let Some(refused) = rolled_ends_unbuilt(body, asks, cx)? {
         return Err(refused);
     }
-    match blend_once(body, asks, opts, cx) {
+    // rule B's ties build past their bands' meeting (rows PF3326, PF3953, PF4209)
+    let carry = opts.taken_whole == TakenWhole::Carry;
+    let built = match blend_once(body, asks, opts, cx) {
+        // row PF4208: an overflow (row BL16) where two asked edges' bands meet on a face they
+        // share below the asked size is too large for that face, not unported: the pin
+        // refuses overlapping bands before it builds (`refuse_overlapping_bands`), so its
+        // answer there is `TooLarge` naming their fit, whatever the overflow. The 2 mm slot's
+        // floor rounds at 2 and past (each rail wholly off the floor, the other round
+        // changing it; at 2.5 in a slot 2 deep, the ball off the wall it keeps) are refused
+        // naming 1, as from 1 to 2; the 5 x 5 post's uprights at 6 naming 2.5. Only bands
+        // between walls facing opposite ways ([`between_walls`]): where the walls meet at an
+        // angle the asker may mean one corner round (row PF3962), which the bands' fit does
+        // not size, and the overflow goes on as before, as does one whose bands do not meet.
+        // perf: the bands' search runs once on such a refusal, only where two asked edges
+        // share a face and no vertex (measured in the PF4208 slice's 88 section)
+        Err(e @ InsertError::Unrolled { .. }) if bands_share_a_face(body, asks) => {
+            let mut budget = cx.budget();
+            let mut found = bands_meetings(body, asks, &mut budget, cx)?;
+            found.retain(|m| between_walls(body, m, cx.doc.resolution().approx().mm()));
+            match named_meeting(body, asks, &found, carry, &mut budget, cx)? {
+                Some(refused) => return Err(refused),
+                None => Err(e),
+            }
+        }
+        built => built,
+    };
+    match built {
         Err(e @ (InsertError::Trim { .. } | InsertError::Rib { .. } | InsertError::Finish(_))) => {
             // a blend whose rails run on across a support's own seam (research 80, `SE1h`)
             // and fail to stitch fails at that crossing, not at its size: the crossing is
@@ -3917,7 +3941,7 @@ fn blend_turned(
                 // face (`largest_size_on_its_faces`); the trial builds only where neither
                 // names one
                 None => Err(
-                    match bands_fit(body, asks, cx).and_then(|b| match b {
+                    match bands_fit(body, asks, carry, cx).and_then(|b| match b {
                         Some(b) => Ok(Some(b)),
                         None => faces_fit(body, asks, cx, FitScope::All),
                     }) {
@@ -4106,7 +4130,7 @@ fn blend_turned(
         }
         // the pin's fit of blends whose bands cross (`creation_bands_meet`): named where it
         // finds one, else the crossing is refused as it is (the pin names no other fit)
-        Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, cx) {
+        Err(e @ InsertError::BandsCross { .. }) => Err(match bands_fit(body, asks, carry, cx) {
             Ok(Some(refused)) => refused,
             Ok(None) => e,
             Err(stopped) => stopped,
@@ -5051,6 +5075,52 @@ pub(crate) fn edge_ball<'b>(
     Ok(Some((ball, m)))
 }
 
+/// Whether meeting `m`'s two edges are rounded between walls facing opposite ways: each
+/// edge's other face (not the face the bands meet on) a plane, their outward normals opposite
+/// ([`other_faces_parallel`]), as the floor of a slot between its walls or the side of a post
+/// between its neighbours. There the bands' meeting is the fit of the face both share (row
+/// `PF4208`); where the walls meet at an angle it may not be (row `PF3962`'s corner round).
+fn between_walls(body: &Brep, m: &Meeting, tol: f64) -> bool {
+    let [a, b] = m.edges;
+    let long = |e: EdgeId| {
+        body.edge(e)
+            .map_or(0.0, |x| (x.end().point() - x.start().point()).length())
+    };
+    match (
+        crate::tight::faces_of(body, a),
+        crate::tight::faces_of(body, b),
+    ) {
+        (Some(fa), Some(fb)) => {
+            other_faces_parallel(body, fa, fb, m.site.face, long(a).max(long(b)), tol)
+        }
+        _ => false,
+    }
+}
+
+/// Whether two asked edges (laws aside) share a face and no vertex: where [`bands_fit`] may
+/// name a fit at all (its pairs, and [`chamfer_bands_fit`]'s, are such edges). Topology
+/// only, read before any ball.
+fn bands_share_a_face(body: &Brep, asks: &[BlendAsk]) -> bool {
+    let edges: Vec<([VertexId; 2], [FaceId; 2])> = asks
+        .iter()
+        .filter(|a| !matches!(a.size, crate::Size::Law(_)))
+        .flat_map(|a| a.edges.iter().copied())
+        .filter_map(|e| {
+            let edge = body.edge(e)?;
+            Some((
+                [edge.start().id(), edge.end().id()],
+                crate::tight::faces_of(body, e)?,
+            ))
+        })
+        .collect();
+    edges.iter().enumerate().any(|(i, (ends_a, faces_a))| {
+        edges.iter().skip(i + 1).any(|(ends_b, faces_b)| {
+            !ends_a.iter().any(|v| ends_b.contains(v))
+                && faces_a.iter().any(|f| faces_b.contains(f))
+        })
+    })
+}
+
 /// The pin's fit of blends whose bands cross on a face they share
 /// (`creation_bands_meet`, `refuse_overlapping_bands`): for each pair of asked edges that
 /// share a face and no vertex, both rounds of one radius, the radius below which their bands
@@ -5063,15 +5133,50 @@ pub(crate) fn edge_ball<'b>(
 /// of chamfer bands on a plane they share: those are fitted in closed form
 /// ([`chamfer_bands_fit`]), never by the search. The least of either is named. `None` where
 /// no pair names one: laws, chamfers of unequal offsets off a plane, and blends of different
-/// radii.
+/// radii. Under `carry` (rule B's ties carried, [`TakenWhole::Carry`]) the meetings of tied
+/// bands, which build past it, are passed over while the ties order one way
+/// ([`past_ties`], row `PF4209`).
 fn bands_fit(
     body: &Brep,
     asks: &[BlendAsk],
+    carry: bool,
     cx: &Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
-    use scx_num::math::EFF_ZERO;
     let mut budget = cx.budget();
-    let (chamfers, every) = chamfered_edges(body, asks, &mut budget, cx.stop)?;
+    let found = bands_meetings(body, asks, &mut budget, cx)?;
+    named_meeting(body, asks, &found, carry, &mut budget, cx)
+}
+
+/// The meeting [`bands_fit`] names of `found`, as the refusal: past rule B's ties under
+/// `carry` ([`past_ties`]), else the least.
+fn named_meeting(
+    body: &Brep,
+    asks: &[BlendAsk],
+    found: &[Meeting],
+    carry: bool,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<InsertError>, InsertError> {
+    let named = if carry {
+        past_ties(body, asks, found, budget, cx)?
+    } else {
+        None
+    };
+    Ok(named
+        .or_else(|| least_meeting(found))
+        .map(|m| InsertError::too_large_at(m.edges[0], m.fits, Some(m.site))))
+}
+
+/// [`bands_fit`]'s every meeting of two asked edges' bands: the rounds' (and chamfers'
+/// whose offsets are one) by the search, then the chamfers' closed forms.
+fn bands_meetings(
+    body: &Brep,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<Meeting>, InsertError> {
+    use scx_num::math::EFF_ZERO;
+    let (chamfers, every) = chamfered_edges(body, asks, budget, cx.stop)?;
     let mut rolls = Vec::new();
     for ask in asks {
         // a round's radius, or a chamfer whose offsets are one: its ball's, the fit named in
@@ -5089,7 +5194,7 @@ fn bands_fit(
             let Some((own, factor)) = radius(e) else {
                 continue;
             };
-            let Some((ball, _)) = edge_ball(body, e, own, &mut budget, cx.stop)? else {
+            let Some((ball, _)) = edge_ball(body, e, own, budget, cx.stop)? else {
                 continue;
             };
             let (Some(f0), Some(f1)) = (body.face(ball.faces[0]), body.face(ball.faces[1])) else {
@@ -5117,7 +5222,7 @@ fn bands_fit(
             ));
         }
     }
-    let mut least: Option<(f64, EdgeId, FitSite)> = None;
+    let mut found: Vec<Meeting> = Vec::new();
     let chamfer_of = |e: EdgeId| chamfers.iter().find(|(c, _)| c.edge == e).map(|(c, _)| c);
     for (ea, ends_a, own, this, factor) in &rolls {
         for (eb, ends_b, other_own, other, _) in &rolls {
@@ -5145,33 +5250,170 @@ fn bands_fit(
                         mine,
                         theirs,
                         *own,
-                        &mut budget,
+                        budget,
                         cx.stop,
                     )?
                     else {
                         continue;
                     };
-                    let size = size * factor;
-                    if least.is_none_or(|(l, ..)| size < l) {
-                        least = Some((
-                            size,
-                            *ea,
-                            FitSite {
-                                face: *fa,
-                                at: None,
-                            },
-                        ));
-                    }
+                    found.push(Meeting {
+                        fits: size * factor,
+                        edges: [*ea, *eb],
+                        site: FitSite {
+                            face: *fa,
+                            at: None,
+                        },
+                    });
                 }
             }
         }
     }
-    if let Some(found) = chamfer_bands_fit(body, asks, &chamfers, every, &mut budget, cx.stop)?
-        && least.is_none_or(|(l, ..)| found.0 < l)
-    {
-        least = Some(found);
+    // the rounds' meetings first, then the chamfers' closed forms: the least of either, the
+    // rounds' on a tie, as before
+    found.extend(chamfer_bands_meet(
+        body, asks, &chamfers, every, budget, cx.stop,
+    )?);
+    Ok(found)
+}
+
+/// Row `PF4209`: the least meeting of `found` past the bands rule B builds. Equal bands that
+/// cross as [`crossing_bands`] ties them ([`ties`]) build `A ∩ B` past their meeting (rows
+/// `PF3326`, `PF3953`), so their meeting is no fit while every tie so far orders one way: one
+/// edge of each goes first, the other is carried, and no edge does both (a tie that would
+/// make it do both is the meeting named, as [`crossing_bands`] then ties none). Read in
+/// ascending size, the first meeting that is not such a tie is named. The 20 x 18 rail rounded
+/// on its four long edges: the pairs on its 18 mm faces meet at 9 and tie (rule B builds 9.5
+/// and 9.99), those on its 20 mm faces at 10, where each edge would be first in one pair and
+/// carried in the other: 10 is named, not 9. `None` where every meeting ties (the caller then
+/// names the least, as before); a meeting named is still built once before it is
+/// ([`fit_named_if_built`]).
+///
+/// Closed form per pair ([`ties`]: the edges' lines and the planes' normals) and a sort; only
+/// on a refusal where bands meet.
+fn past_ties(
+    body: &Brep,
+    asks: &[BlendAsk],
+    found: &[Meeting],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Meeting>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let mut sorted: Vec<&Meeting> = found.iter().collect();
+    sorted.sort_by(|a, b| a.fits.total_cmp(&b.fits));
+    // the order of the asked edges, which decides which of a tie goes first (as the plan's
+    // chains are ordered)
+    let place = |e: EdgeId| asks.iter().flat_map(|a| &a.edges).position(|&x| x == e);
+    let (mut first, mut carried): (Vec<EdgeId>, Vec<EdgeId>) = (Vec::new(), Vec::new());
+    for m in sorted {
+        let [a, b] = m.edges;
+        if !ties(body, asks, a, b, m.site.face, tol, budget, cx.stop)? {
+            return Ok(Some(*m));
+        }
+        let (lead, follow) = match (place(a), place(b)) {
+            (Some(i), Some(j)) if j < i => (b, a),
+            _ => (a, b),
+        };
+        if carried.contains(&lead) || first.contains(&follow) {
+            return Ok(Some(*m));
+        }
+        first.push(lead);
+        carried.push(follow);
     }
-    Ok(least.map(|(fits, edge, site)| InsertError::too_large_at(edge, fits, Some(site))))
+    Ok(None)
+}
+
+/// Whether asked edges `a` and `b`, whose bands meet on face `f`, are a pair rule B ties
+/// ([`crossing_bands`]'s equal pair, rows `PF3326`, `PF3953`), read from the body: both rounds
+/// of one radius or both equal chord chamfers of one setback, each a convex straight edge
+/// between two planes, `f` a plane, the edges parallel and side by side over their whole
+/// length, and their other faces planes facing apart ([`other_faces_parallel`]).
+#[allow(clippy::too_many_arguments)]
+fn ties(
+    body: &Brep,
+    asks: &[BlendAsk],
+    a: EdgeId,
+    b: EdgeId,
+    f: FaceId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    use scx_surface::blend::Section;
+    let kind = |e: EdgeId| {
+        let ask = asks.iter().find(|x| x.edges.contains(&e))?;
+        match (&ask.size, ask.section) {
+            (crate::Size::Radius(r), Section::Circle) => Some((true, r.mm())),
+            (crate::Size::Chamfer(crate::Chamfer::Equal(d)), Section::Chord) => {
+                Some((false, d.mm()))
+            }
+            _ => None,
+        }
+    };
+    let (Some((round_a, size_a)), Some((round_b, size_b))) = (kind(a), kind(b)) else {
+        return Ok(false);
+    };
+    if round_a != round_b || (size_a - size_b).abs() > tol {
+        return Ok(false);
+    }
+    if !matches!(
+        body.face(f).map(scx_brep::Face::surface),
+        Some(Surface::Plane(_))
+    ) {
+        return Ok(false);
+    }
+    // each a straight edge between two planes: its ends, its faces
+    let line = |e: EdgeId| -> Option<([Point3; 2], [FaceId; 2])> {
+        let edge = body.edge(e)?;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        crate::flat::line_of(curve, *interval, tol)?;
+        let faces = crate::tight::faces_of(body, e)?;
+        faces
+            .iter()
+            .all(|&g| crate::runout::outward(body, g).is_some())
+            .then(|| ([edge.start().point(), edge.end().point()], faces))
+    };
+    let (Some((ends_a, faces_a)), Some((ends_b, faces_b))) = (line(a), line(b)) else {
+        return Ok(false);
+    };
+    if !(faces_a.contains(&f) && faces_b.contains(&f)) {
+        return Ok(false);
+    }
+    // parallel and side by side over the whole length, either way round
+    let (Some(da), Some(db)) = (
+        (ends_a[1] - ends_a[0]).normalized(),
+        (ends_b[1] - ends_b[0]).normalized(),
+    ) else {
+        return Ok(false);
+    };
+    let (da, db) = (Vec3::from(da), Vec3::from(db));
+    let long = (ends_a[1] - ends_a[0])
+        .length()
+        .max((ends_b[1] - ends_b[0]).length());
+    if da.cross(db).length() * long > tol {
+        return Ok(false);
+    }
+    let along = |p: Point3| (p - ends_a[0]).dot(da);
+    let span = |e: [Point3; 2]| {
+        let (x, y) = (along(e[0]), along(e[1]));
+        (x.min(y), x.max(y))
+    };
+    let (sa, sb) = (span(ends_a), span(ends_b));
+    if (sa.0 - sb.0).abs() > tol || (sa.1 - sb.1).abs() > tol {
+        return Ok(false);
+    }
+    if !other_faces_parallel(body, faces_a, faces_b, f, long, tol) {
+        return Ok(false);
+    }
+    let convex = |e: EdgeId, size: f64, budget: &mut Budget| {
+        crate::plan::convex(body, e, size, budget, stop).map_err(|cause| match cause {
+            PlanError::Exhausted(x) => InsertError::Exhausted(x),
+            PlanError::Stopped => InsertError::Stopped,
+            cause => InsertError::Plan(cause),
+        })
+    };
+    Ok(convex(a, size_a, budget)? && convex(b, size_b, budget)?)
 }
 
 /// What [`bands_before`] found of the asked chamfers' bands.
@@ -5244,8 +5486,9 @@ fn bands_before(
         return Ok(Before::Clear);
     }
     let refused = |e: Option<InsertError>| e.map_or(Before::Clear, Before::Refused);
+    let carry = opts.taken_whole == TakenWhole::Carry;
     let Some(tie) = tied_chamfers(body, asks, opts, &mut budget, cx) else {
-        return Ok(refused(bands_fit(body, asks, cx)?));
+        return Ok(refused(bands_fit(body, asks, carry, cx)?));
     };
     let (chamfers, every) = chamfered_edges(body, &tie.rest, &mut budget, cx.stop)?;
     if chamfer_bands_fit(body, &tie.rest, &chamfers, every, &mut budget, cx.stop)?.is_none() {
@@ -5253,9 +5496,9 @@ fn bands_before(
     }
     // the bands that still overlap, named by their own fit (where it names none, the fit of
     // every ask, as before the tie)
-    Ok(refused(match bands_fit(body, &tie.rest, cx)? {
+    Ok(refused(match bands_fit(body, &tie.rest, carry, cx)? {
         Some(e) => Some(e),
-        None => bands_fit(body, asks, cx)?,
+        None => bands_fit(body, asks, carry, cx)?,
     }))
 }
 
@@ -5461,10 +5704,44 @@ fn chamfer_bands_fit(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(f64, EdgeId, FitSite)>, InsertError> {
+    Ok(least_meeting(&chamfer_bands_meet(
+        body, asks, chamfers, every, budget, stop,
+    )?)
+    .map(|m| (m.fits, m.edges[0], m.site)))
+}
+
+/// Two asked edges' bands meeting on a face they share ([`bands_fit`]): the size they meet
+/// at, named in the first edge's ask, the two edges, and where.
+#[derive(Debug, Clone, Copy)]
+struct Meeting {
+    fits: f64,
+    edges: [EdgeId; 2],
+    site: FitSite,
+}
+
+/// The least of `found` (the first of equals), or `None` where it is empty.
+fn least_meeting(found: &[Meeting]) -> Option<Meeting> {
+    found
+        .iter()
+        .fold(None, |least: Option<Meeting>, m| match least {
+            Some(l) if l.fits <= m.fits => Some(l),
+            _ => Some(*m),
+        })
+}
+
+/// [`chamfer_bands_fit`]'s every pair that meets, not only the least (row `PF4209`).
+fn chamfer_bands_meet(
+    body: &Brep,
+    asks: &[BlendAsk],
+    chamfers: &[(crate::planar_bands::Chamfered<'_>, f64)],
+    every: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Meeting>, InsertError> {
     use crate::planar_bands::{contact, corner_band, overlap_candidate, straight, supports};
     use scx_num::math::EFF_ZERO;
     if chamfers.len() < 2 {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let first = chamfers
         .first()
@@ -5486,7 +5763,7 @@ fn chamfer_bands_fit(
             straight(body, c, 1, &blended, budget, stop)?,
         ]);
     }
-    let mut least: Option<(f64, EdgeId, FitSite)> = None;
+    let mut found = Vec::new();
     for ((a, own), sa) in chamfers.iter().zip(&straights) {
         for ((b, _), sb) in chamfers.iter().zip(&straights) {
             let (Some(ends_a), Some(ends_b)) = (ends_of(a.edge), ends_of(b.edge)) else {
@@ -5516,7 +5793,7 @@ fn chamfer_bands_fit(
                             Some(corner_band(body, e, ends_of(e)?, c, shared))
                         })
                         .collect();
-                    let Some(found) = contact(
+                    let Some(touch) = contact(
                         body,
                         a,
                         b,
@@ -5530,22 +5807,26 @@ fn chamfer_bands_fit(
                     else {
                         continue;
                     };
-                    if !found.overlapping {
+                    if !touch.overlapping {
                         continue;
                     }
-                    let fits = found.scale * own;
-                    if fits.is_finite() && fits > 0.0 && least.is_none_or(|(l, ..)| fits < l) {
+                    let fits = touch.scale * own;
+                    if fits.is_finite() && fits > 0.0 {
                         let site = FitSite {
                             face: shared,
-                            at: Some(found.at),
+                            at: Some(touch.at),
                         };
-                        least = Some((fits, a.edge, site));
+                        found.push(Meeting {
+                            fits,
+                            edges: [a.edge, b.edge],
+                            site,
+                        });
                     }
                 }
             }
         }
     }
-    Ok(least)
+    Ok(found)
 }
 
 /// Row `PF1204`: whether [`once`] on `plan` would refuse a leave past its planar end face

@@ -2738,6 +2738,12 @@ impl Build<'_> {
         // The cycles.
         let zone = self.doc.resolution().zone().mm();
         let plane = matches!(surface, Surface::Plane(_));
+        // A plane's normal, the same everywhere: a line on the face then bounds the plane
+        // through it square to the face ([`Build::lens_apart`]).
+        let flat = match surface {
+            Surface::Plane(p) => Some(p.frame().z().as_vec()),
+            _ => None,
+        };
         let apart = self.lenses_apart(halves, &normals, zone, stop)?;
         let mut used = vec![false; halves.len()];
         let mut cycles: Vec<Vec<usize>> = Vec::new();
@@ -2772,7 +2778,7 @@ impl Build<'_> {
                             apart.contains(&if p < q { [p, q] } else { [q, p] })
                                 || self.crevice_walls(p, q)
                         },
-                        &|x, r| self.lens_apart(x, r, zone),
+                        &|x, r| self.lens_apart(x, r, flat, zone),
                         &|x, r, n| {
                             if plane {
                                 self.lines_lens(x, r, n)
@@ -2982,28 +2988,36 @@ impl Build<'_> {
     /// side. The plane is a circle's or an ellipse's own (exact); the height a line's or an
     /// arc's ([`crate::guard::plane_heights`], exact, with its rounding). `None` otherwise.
     // perf: two closed-form height reads per lens tie at a vertex.
-    fn lens_apart(&self, x: &Half, r: &Half, zone: f64) -> Middles {
+    fn lens_apart(&self, x: &Half, r: &Half, flat: Option<Vec3>, zone: f64) -> Middles {
         let ends = |h: &Half| (h.from.min(h.to), h.from.max(h.to));
         if x.from == x.to || ends(x) != ends(r) || x.edge == r.edge {
             return None;
         }
         let (gx, gr) = (self.geometry(x.edge)?, self.geometry(r.edge)?);
+        // A plane holding the curve: a conic's own; on a plane face, a line's square to the
+        // face (PF4075: a weld's arc beside a block's edge, in a plane `gap` off the face,
+        // proved wholly to one side of the edge's within the face).
         let plane = |g: &EdgeGeom| match &g.shape {
             EdgeShape::Curve {
                 curve: Curve::Circle(c),
                 ..
-            } => Some(*c.frame()),
+            } => Some((c.frame().origin(), c.frame().z().as_vec())),
             EdgeShape::Curve {
                 curve: Curve::Ellipse(e),
                 ..
-            } => Some(*e.frame()),
-            _ => None,
+            } => Some((e.frame().origin(), e.frame().z().as_vec())),
+            EdgeShape::Curve { curve, .. } => {
+                let line = curve.as_line()?;
+                let across = flat?.cross(line.direction()).normalized()?;
+                Some((line.origin(), across.as_vec()))
+            }
+            EdgeShape::Collapsed => None,
         };
         let past = |on: &EdgeGeom, g: &EdgeGeom| {
-            plane(on).and_then(|f| {
+            plane(on).and_then(|(origin, normal)| {
                 let h = crate::guard::plane_heights(
-                    f.origin(),
-                    f.z().as_vec(),
+                    origin,
+                    normal,
                     None,
                     core::iter::once(Some(&g.shape)),
                 )?;
@@ -3734,12 +3748,18 @@ fn next(
                 .flatten()
                 .map(|(xs, rs)| clockwise(n, rs, xs).unwrap_or(TAU))
         };
+        // A cut tied with a rim on the way back by their curvatures alone, the cut leaving on
+        // the face's side of the way back by its direction (PF3844's side): the cut lies in
+        // the face, so the curvatures, a reading within the zone, do not put it past the rim
+        // (PF4075 fix, with the tie between candidates below).
+        let inward = !along && cut_and_rim(x, at) && tan < core::f64::consts::PI;
         let tan = if let Some((xs, rs)) = apart {
             clockwise(n, rs, xs).unwrap_or(TAU)
         } else if tied {
             match (parted_first(), back_turn.zip(out_turn)) {
                 (Some(t), _) => t,
                 (None, Some((b, o))) if !turn_tie(b, o) && b > o => 0.0,
+                (None, Some((b, o))) if !turn_tie(b, o) && inward => tan,
                 (None, Some((b, o))) if !turn_tie(b, o) => TAU,
                 _ => match parted((x, true), (at, false)) {
                     Some((xs, rs)) => clockwise(n, rs, xs).unwrap_or(TAU),
@@ -3790,6 +3810,20 @@ fn next(
                     clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
                 } else {
                     match (out_turn, bo) {
+                        // A cut and a rim read as a touch by their curvatures alone, the cut
+                        // first clockwise by its direction (on the rim's face side, as PF3844
+                        // takes it): the cut lies in the face, and the curvatures, a reading
+                        // within the zone, do not put it past the rim (PF4075 fix: a weld's
+                        // arc beside a block's edge, its lens with the edge as wide as the
+                        // zone, was read off the face in one frame and the walk failed).
+                        (Some(o), Some(bo))
+                            if !turn_tie(o, bo)
+                                && !along
+                                && cut_and_rim(x, b)
+                                && (tan < bt) == (x.role == Role::Cut) =>
+                        {
+                            tan < bt
+                        }
                         (Some(o), Some(bo)) if !turn_tie(o, bo) => o > bo,
                         _ => {
                             if let Some((xs, bs)) = parted((x, true), (b, true)) {

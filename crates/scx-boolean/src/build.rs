@@ -1261,8 +1261,9 @@ fn selected(
             let pieces = kept
                 .iter()
                 .filter(|(_, k)| {
-                    (k.side, k.of) == (Side::A, w.faces[0])
-                        || (k.side, k.of) == (Side::B, w.faces[1])
+                    w.pairs().any(|p| {
+                        (k.side, k.of) == (Side::A, p[0]) || (k.side, k.of) == (Side::B, p[1])
+                    })
                 })
                 .map(|(&p, _)| p)
                 .collect();
