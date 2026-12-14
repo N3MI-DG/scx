@@ -3557,4 +3557,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (1dd23931a8, release): builds without a refusal, but 75.8 at 290, 78.2 at 295 and 81.0 at 300 (about 76 to 81 over 290 to 300).
 - scx: builds at the truth, Full clean, the corners named by `CornerNotMitred`.
 - Evidence: research 88, "PF3954 as built (area-sweep-295-1)".
+
+### `step-bspline-pcurve-on-spline-refused`
+
+**The pin's STEP reader refuses a valid body whose trims are B-spline curves on B-spline surfaces: it finds no exact pcurve for them.**
+
+- Input: SolidCraft's forms-prototype form with a hole (7 faces, 15 edges, 10 vertices: six bicubic patches of a bulged box and the hole's wall), written to STEP by scx (row PF3961).
+- Truth: the body is a valid closed solid (scx's Full check: nothing wrong), volume 20020.2888; a reader must open what a writer wrote from a valid body.
+- solidcore (1dd23931a8, `step` import): no solid, "pcurves failed on 3 of 7 faces ... not supported yet: no exact pcurve of a B-spline on a spline surface". So the pin cannot be run on the shell of this form.
+- scx: reads its own record; shell -0.1 builds 14/30/20 (research 88, "PF3961 as built").
+- Evidence: research 88, "PF3961 as built".
 - Seen: pin 1dd23931a8.
