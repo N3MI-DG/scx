@@ -1634,6 +1634,7 @@ fn selected(
         .map(|e| (e.id(), e.ends()))
         .collect();
     let absorbed = merge(ops, &mut m, &mut kept, across, doc, budget, stop)?;
+    drop_lenses(&mut m, &mut kept, doc, &mut warnings, budget, stop)?;
     let slit_ends = edges(&mut m, cellular, ops.a.resolution().zone().mm())?;
     let mut joinable: BTreeSet<VertexId> = m.points.iter().copied().collect();
     joinable.extend(slit_ends);
@@ -3422,6 +3423,130 @@ pub(crate) fn glue_twins(draft: &mut Draft) -> Result<(), BooleanError> {
                 }
             })
             .ok_or_else(defect)?;
+    }
+    Ok(())
+}
+
+/// Takes out each kept face that is a lens of two straight edges between one pair of
+/// vertices standing within the resolution of each other (`PF4177`): a corner sliver one of
+/// the operands' own edges bounds. A triangle 800 wide and 1.5 high, its base corner 0.0037
+/// rad sharp, on another prism's base, where a vertex of that prism stands on the base
+/// 1.3e-3 from the corner and 4.7e-6 under the triangle's side: the vertex holds the side
+/// there, so the triangle's floor and roof each keep the corner between its side and its
+/// base as a face of their own. Two straight edges meet only at their ends, the vertices
+/// standing within the resolution of each line, so the lens is no wider than the most both
+/// lines stand off its vertices: under the resolution it is gone (Brett 12-12), the face
+/// taken out and recorded removed with a warning, and its two edges are one edge of the
+/// faces beside it, as they would be with no sliver.
+// perf: one look at each kept face's loops; line readings only for a two-use face.
+fn drop_lenses(
+    m: &mut Imprint,
+    kept: &mut BTreeMap<FaceId, Kept>,
+    doc: Document,
+    warnings: &mut Vec<Warning>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    let zone = doc.resolution().zone().mm();
+    let line = |m: &Imprint, e: EdgeId| match m.draft.edge(e).map(|v| (v.ends(), v.shape())) {
+        Some((
+            ends,
+            Some(EdgeShape::Curve {
+                curve: Curve::Line(l),
+                ..
+            }),
+        )) => Some((ends, *l)),
+        _ => None,
+    };
+    let lens = |m: &Imprint, f: FaceId| -> Option<([EdgeId; 2], f64, f64)> {
+        let face = m.draft.face(f)?;
+        let [l] = face.record().loops.as_slice() else {
+            return None;
+        };
+        let [a, b] = l.uses.as_slice() else {
+            return None;
+        };
+        if a.edge == b.edge || a.sense != b.sense.reversed() {
+            return None;
+        }
+        let ((ea, la), (eb, lb)) = (line(m, a.edge)?, line(m, b.edge)?);
+        if ea != eb {
+            return None;
+        }
+        let at = ea.map(|v| m.draft.vertex(v).map(scx_brep::Vertex::point));
+        let [Some(p), Some(q)] = at else {
+            return None;
+        };
+        let off = |x: Point3, l: &scx_curve::Line| {
+            let d = l.direction().normalized()?.as_vec();
+            let v = x - l.origin();
+            Some((v - d * v.dot(d)).length())
+        };
+        let width = [p, q]
+            .into_iter()
+            .map(|x| Some(off(x, &la)? + off(x, &lb)?))
+            .try_fold(0.0_f64, |w, x| Some(w.max(x?)))?;
+        (width < zone).then(|| ([a.edge, b.edge], p.distance(q) * width, width))
+    };
+    let found: Vec<(FaceId, [EdgeId; 2], f64, f64)> = kept
+        .keys()
+        .filter_map(|&f| lens(m, f).map(|(e, area, width)| (f, e, area, width)))
+        .collect();
+    for (f, pair, area, width) in found {
+        if m.draft.remove_face(f).is_none() {
+            continue;
+        }
+        kept.remove(&f);
+        // The lens's two edges, one curve within the resolution, are one edge of the faces
+        // beside it: the one more faces bound stays.
+        let fins = |m: &Imprint, e: EdgeId| m.draft.edge(e).map_or(0, |v| v.fins().count());
+        let [keep, gone] = if fins(m, pair[0]) >= fins(m, pair[1]) {
+            pair
+        } else {
+            [pair[1], pair[0]]
+        };
+        let beside: Vec<FaceId> = m
+            .draft
+            .edge(gone)
+            .map_or_else(Vec::new, |v| v.fins().map(|x| x.face).collect());
+        m.draft.merge_edge(gone, keep).ok_or_else(defect)?;
+        for g in beside {
+            m.draft
+                .edit_face(g, |r| {
+                    for u in r.loops.iter_mut().flat_map(|lp| lp.uses.iter_mut()) {
+                        if u.edge == gone {
+                            u.edge = keep;
+                        }
+                    }
+                })
+                .ok_or_else(defect)?;
+            // the kept edge's curve stands within the lens's width of the face
+            let projected = m
+                .draft
+                .write_pcurves_projecting(g, &doc, Length::from_mm(zone), budget, stop)
+                .map_err(|_| defect())?;
+            // a gap not at or below the zone (NaN included) is off
+            let off = |g: f64| {
+                !matches!(
+                    g.partial_cmp(&zone),
+                    Some(core::cmp::Ordering::Less | core::cmp::Ordering::Equal)
+                )
+            };
+            if projected.iter().any(|p| off(p.gap.upper())) {
+                return Err(defect());
+            }
+        }
+        warnings.push(Warning {
+            entity: Entity::Face(f),
+            kind: WarningKind::FeatureRemoved {
+                how: Removal::Collapsed,
+            },
+        });
+        m.draft.note_removed(Removed {
+            how: Removal::Collapsed,
+            area,
+            bound: area * width,
+        });
     }
     Ok(())
 }
