@@ -45,7 +45,8 @@ pub struct Traced {
     /// [`Owed::BoundaryPlaneMeetings`] or [`Owed::MeetingOverlapSampled`] where the boundary
     /// plane test kept the rims' meetings as the pin's search finds them, unproved (`plane`);
     /// [`Owed::BandNode`] where a node square was read on a field made again about it that
-    /// lies within its exact band (row PF2450).
+    /// lies within its exact band, unless a proved crossing tangency covers it and no tangent
+    /// floor joins the answer (row PF2450).
     /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
     pub owed: Option<Owed>,
     /// The strips thinner than the resolution that a branch along a patch's side stands in
