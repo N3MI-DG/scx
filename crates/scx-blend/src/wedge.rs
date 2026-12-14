@@ -450,6 +450,51 @@ struct Sides<'a> {
     /// `1` where the uses run the same way, `-1` where they run against each other.
     sign: f64,
     t: [f64; 2],
+    /// How far the cosine can move anywhere over the two surfaces ([`spread`]), only where it
+    /// is constant but for rounding (at most [`CONSTANT_SPREAD`]): a piece's enclosure is then
+    /// also the cosine at its start widened by it, not only the one from its faces' normals
+    /// over the piece's box. Every other pair reads its boxes alone, as before row PF4182.
+    spread: Option<f64>,
+}
+
+/// The most [`spread`] a pair of faces may have for [`Sides::cos_over`] to read it: a cosine
+/// constant but for the rounding of the surfaces' axes and normals. A wider spread (a plane
+/// tilted to the axis, whose wedge truly varies) would move where the search for the widest
+/// or narrowest wedge reads it, by the piece's start, so those pairs keep the boxes alone.
+const CONSTANT_SPREAD: f64 = 1e-12;
+
+/// How far the cosine between the normals of `a` and `b` can move over the whole of both
+/// surfaces, where one is a plane and the other a plane, or a cylinder or cone whose axis
+/// stands square to it (a rim on its top): `0` between planes; else `2 s` rounded up, `s` the
+/// length of the part of the plane's unit normal `n` square to the axis `z`. The axial
+/// surface's unit normal is `a z + b r` with `a`, `b` fixed by its slope, `|b| <= 1` and `r` a
+/// unit direction square to `z`, so its cosine with `n` is `a (n . z) + b (n . r)`, and
+/// `|n . r| <= s` for every such `r`. With `z` along `n` that is a constant only the rounding
+/// widens, where the normals' enclosure over a box narrows only in proportion to the box, so
+/// a constant wedge would be halved to [`MAX_PIECES`] (row PF4182). `None` for any other
+/// pair.
+fn spread(a: &Surface, b: &Surface) -> Option<f64> {
+    let unit = |v: Vec3| {
+        let v = Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+        let l = length(v);
+        Vec3::new(v.x / l, v.y / l, v.z / l)
+    };
+    let tilt = |n, z| {
+        let (n, z): (Vec3<Ivl>, Vec3<Ivl>) = (unit(n), unit(z));
+        let d = n.x * z.x + n.y * z.y + n.z * z.z;
+        let s = length(Vec3::new(n.x - z.x * d, n.y - z.y * d, n.z - z.z * d)).hi;
+        s.is_finite().then(|| round_up(2.0 * s))
+    };
+    let axis = |s: &Surface| match s {
+        Surface::Cylinder(c) => Some(c.frame().z().as_vec()),
+        Surface::Cone(c) => Some(c.frame().z().as_vec()),
+        _ => None,
+    };
+    match (a, b) {
+        (Surface::Plane(_), Surface::Plane(_)) => Some(0.0),
+        (Surface::Plane(p), s) | (s, Surface::Plane(p)) => tilt(p.frame().z().as_vec(), axis(s)?),
+        _ => None,
+    }
 }
 
 impl<'a> Sides<'a> {
@@ -477,13 +522,35 @@ impl<'a> Sides<'a> {
             faces: [(*s0, *p0), (*s1, *p1)],
             sign: if e0 == e1 { 1.0 } else { -1.0 },
             t: [t0.min(t1), t0.max(t1)],
+            spread: spread(s0, s1).filter(|w| *w <= CONSTANT_SPREAD),
         })
     }
 
     /// The wedge's cosine enclosed over the edge's parameters `[a, z]` (at `a` alone where
     /// `z <= a`), from the faces' normals over the box their pcurves reach there; `[-1, 1]`
-    /// where a normal is not enclosed clear of zero length. One budget unit.
+    /// where a normal is not enclosed clear of zero length. One budget unit, two where the
+    /// pair has a spread.
     fn cos_over(&self, a: f64, z: f64, budget: &mut Budget) -> Result<Ivl, TraceError> {
+        let c = self.cos_over_box(a, z, budget)?;
+        // perf: a plane and a plane, or an axial surface square to it: the cosine at the
+        // piece's start widened by the pair's spread ([`spread`]) holds it too, so the two
+        // enclosures' common part does, and a rim's constant wedge is not halved to
+        // [`MAX_PIECES`] on its faces' enclosures, which narrow only with the piece (row
+        // PF4182); a pair whose cosine varies has no spread here and reads its boxes alone
+        let Some(w) = self.spread.filter(|_| a < z) else {
+            return Ok(c);
+        };
+        let at = self.cos_over_box(a, a, budget)?;
+        if at == Ivl::new(-1.0, 1.0) {
+            return Ok(c);
+        }
+        let read = at + Ivl::new(-w, w);
+        let (lo, hi) = (c.lo.max(read.lo), c.hi.min(read.hi));
+        Ok(if lo <= hi { Ivl::new(lo, hi) } else { c })
+    }
+
+    /// [`Sides::cos_over`] from the faces' normals over the box their pcurves reach alone.
+    fn cos_over_box(&self, a: f64, z: f64, budget: &mut Budget) -> Result<Ivl, TraceError> {
         budget.charge(1)?;
         let normal = |s: &Surface, p: &Curve2| {
             let uv = if a < z {
@@ -823,5 +890,72 @@ mod tests {
         // the least such wedge: the smaller setback's numerator meets the margin at the widest
         let met = setback(0.6, 1.0, at, hi) * sin(at) * sin(hi);
         assert!((met - margin * sin(hi)).abs() < 1e-9, "{met}");
+    }
+
+    /// Row PF4182: a plane and a cylinder whose axis stands square to it hold a constant
+    /// cosine, which the spread holds to rounding (`spread`); a plane along the axis spreads
+    /// the cosine to its whole width, and two cylinders have no spread.
+    #[test]
+    fn a_plane_square_to_an_axis_spreads_its_cosine_only_by_rounding() {
+        use scx_num::frame::Frame;
+        use scx_num::frame::Sense;
+        use scx_num::units::Length;
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::{Cylinder, Plane, Surface};
+
+        let frame = |z: Vec3, x: Vec3| Frame::new(Point3::new(1.0, 2.0, 3.0), z, x).unwrap();
+        let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
+        let cylinder = Surface::Cylinder(
+            Cylinder::new(frame(z, x), Length::from_mm(8.0), Sense::Forward).unwrap(),
+        );
+        let square = Surface::Plane(Plane::new(frame(z, x)));
+        let along = Surface::Plane(Plane::new(frame(x, y)));
+        let w = super::spread(&square, &cylinder).unwrap();
+        assert!((0.0..1e-13).contains(&w), "{w}");
+        assert_eq!(super::spread(&cylinder, &square), Some(w));
+        assert_eq!(super::spread(&square, &along), Some(0.0));
+        assert!(super::spread(&along, &cylinder).unwrap() >= 2.0);
+        assert_eq!(super::spread(&cylinder, &cylinder), None);
+    }
+
+    /// Row PF4182: a cylinder's top rim meets its faces square all round. Over the whole rim
+    /// the cosine is enclosed at zero to rounding, where the faces' normals over the box the
+    /// rim reaches hold every direction square to the axis; and the narrowest and widest
+    /// wedges are found right in a few enclosures, not by halving the rim to `MAX_PIECES`.
+    #[test]
+    fn a_cylinder_rim_s_constant_wedge_is_read_in_few_pieces() {
+        use scx_brep::Document;
+        use scx_brep::op::PlainCx;
+        use scx_make::cylinder;
+        use scx_num::budget::Budget;
+        use scx_num::frame::Frame;
+        use scx_num::units::Length;
+        use scx_num::vector3d::{Point3, Vec3};
+
+        let doc = Document::default();
+        let along_z = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let body = cylinder(&along_z, mm(10.0), mm(10.0), &mut PlainCx::new().cx(&doc))
+            .unwrap()
+            .body;
+        let e = body
+            .edges()
+            .find(|e| (e.start().point().z - 10.0).abs() < 1e-9)
+            .unwrap()
+            .id();
+        let mut budget = Budget::unlimited();
+        let sides = super::Sides::of(&body, e).unwrap();
+        let whole = sides.cos_over(sides.t[0], sides.t[1], &mut budget).unwrap();
+        assert!(whole.lo <= 0.0 && 0.0 <= whole.hi, "{whole:?}");
+        assert!(whole.hi - whole.lo < 1e-12, "{whole:?}");
+        let mut budget = Budget::unlimited();
+        let right = 0.5 * core::f64::consts::PI;
+        let lo = super::narrowest_wedge(&body, e, 1e-9, &mut budget).unwrap();
+        let hi = super::widest_wedge(&body, e, 1e-9, &|_| false, &mut budget).unwrap();
+        assert!(
+            (lo - right).abs() < 1e-9 && (hi - right).abs() < 1e-9,
+            "{lo} {hi}"
+        );
+        assert!(budget.used() < 64, "{} enclosures", budget.used());
     }
 }

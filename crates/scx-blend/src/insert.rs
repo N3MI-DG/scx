@@ -2525,9 +2525,7 @@ fn blend_asked(
     crate::law_split::ends_apart(body, asks)?;
     // two picked edges of a narrow flat that are one corner, rounded as one across it (row
     // `PF3962`), decided from closed forms before anything is read
-    if let Some(found) =
-        crate::flat_corner::find(body, asks, opts, cx.doc.resolution().approx().mm())
-    {
+    if let Some(found) = crate::flat_corner::find(body, asks, opts, cx.doc.resolution()) {
         return flat_corner(body, asks, opts, pass, &found, cx);
     }
     // the pin's refusal of a round too small to change the part or to build, before the
