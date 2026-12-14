@@ -117268,6 +117268,32 @@ Cost (A1 F0 `all(blk; p1, p2)`, op only, instructions:u, best of 3 on one core, 
 
 Tests: `removed_features::boolean_all_warns_every_gap_its_steps_close` (fold route: the warnings equal the chain's exactly; composed route: both gaps warn; records and volumes as the chain's; fails on main with no warning). No pin test (the pin has no warnings). No test removed.
 Retries: none. Slow-downs: +0.013% on the measured case (report composition). Sampled: none. Pin-shape: none. Solidcore bugs: none.
+## PF4213 as built (12-14, area-scale-trace-1): a similarity carries a traced pcurve
+
+**The fault.** A cylinder of radius 2 bitten by one of radius 1.5 that runs out of its side (axis along x at y = 1, z = 3), united with a ball, has traced NURBS edges whose pcurves on the cylinders are `OnChart` (the curve seen through the cylinder's closed-form chart). `Draft::transform` kept such a pcurve only under a near-identity `UvMap`; under a scale (`UvMap (k, k)` on a cylinder) it made the pcurve again with `pcurve_of`, which has no closed form for a curve spanning half a turn or more about its chord, as the bite's loop does: `Pcurve NoClosedForm (curve Nurbs, surface Cylinder)` at every scale and with a turn. The pin builds all of them, valid, volume `s^3` times the original (pin probe, scales 3, 0.5, 1e3, 1e-3).
+
+**The fix.**
+- `scx-curve` `OnChart::carried`: the pcurve over the moved 3-D curve (same parameter) through the moved surface's chart, its lift's reference mapped by the `UvMap`, its shift kept. The chart's inverse follows the surface's map (`chart'⁻¹(A p) = uv(chart⁻¹(p))`), so this is the pcurve `pcurve_of` would make, with the old lift carried rather than found again.
+- `scx-brep` `draft/transform.rs` `on_chart_image`: used for an unshifted `OnChart` use under a transform whose `UvMap` is diagonal with no offset and whose image surface has a chart; carried as `Carried::Remade` (it reads the curve through the chart as a made pcurve does), so a certified use bound stays `Unproven`, scaled, as PF4190 rules for a remade pcurve. The choice is made up front from the kinds; it is not a fallback after `pcurve_of` fails. A conic edge whose parameter the map shifts still goes to `pcurve_of`. `Draft::reverse_sheet` passes no map and is unchanged.
+- `scx-nurbs` `NurbsCurve::scaled` (any per-axis scale, homogeneous points multiplied as stored, `None` for a zero or overflowing scale; `reflected` now uses it): a NURBS pcurve under any diagonal `UvMap` with no offset is scaled rather than made again (`Carried::Exact` for powers of two, `Rounded` otherwise, as PF4190).
+
+**Tests.** `scx-boolean` `scaled_trace::a_traced_body_scales_with_its_pcurves` (scales 3, 0.5, 1e3, 1e-3 about (1.5, -0.25, 2), and 3 turned and shifted: faces kept, traced pcurves on the cylinders kept as `OnChart`, volume `s^3` times the original to 1e-8, Full clean; at 1e3 only `WideEdge` findings are allowed, PF4221). On main it panics at the transform (`NoClosedForm`). `scx-nurbs` `reverse::tests::scaled_maps_every_point`. The existing transform tests (`scx-brep` transform, reverse, turn-over, nurbs reflect) pass unchanged. No test removed.
+
+**Found on the way: PF4221.** Any body scaled by 1e3 or more fails the Full check with `WideEdge` on every edge: `Bounds::map_use` widens a `None` record (within the resolution) to `zone * k`, which meets `tube::limit` (1000 zones) at `k = 1e3`. On main and tip alike, for every body; the pin's check is valid at 1e3.
+
+**Cost** (`instructions:u`, one core, best of 3, release probes; op = run with the map minus the run that only builds the body; the load runs vary by about 0.7M):
+
+| Map | pin | main | tip |
+|---|---|---|---|
+| scale 3 | 1.09M | refused, 15.8M | 17.2M |
+| scale 0.5 | 1.09M | refused, 16.2M | 17.7M |
+| scale 1e3 | 1.08M | refused, 15.8M | 17.5M |
+| scale 1e-3 | 1.07M | refused, 15.8M | 17.3M |
+| scale 3, turned and shifted | not run (the pin probe takes no turn; scale 3 alone 1.09M) | refused, 15.8M | 35.5M |
+
+The scx figure covers `transform` and `finish`; the built case is about 16x the pin's op (32x turned). The carried pcurve does no search (`pcurve_of` was the costly path on main), so no built case gets slower; the gap to the pin is the transform's and finish's whole cost, not this change.
+
+retries: none. slow-downs: none added; the newly built case is 16x / 32x the pin's op (above, recorded, not chased: below 0.4% of building the body). sampled: none. solidcore bugs: none. pin-shape: none.
 
 ## PF3550 as built (12-06, area-seam-measure-1): a seam piece's gap recorded to the search's resolution
 
