@@ -112004,3 +112004,22 @@ Check lines:
 - pin-shape: none.
 - solidcore bugs: the pin is short on the big side at 290-294 (247.4 at 290 against 274.6); it
   errors from 295 to 305; on the small side it builds about 76-81 against 137-143.
+
+## PF3898 as built (12-14)
+
+**What.** The pin's #30079 (solidcraft#29160, point 1 of #24512; with #30567), `wall_carried_down`: a round on an arm's top edges that run tangentially into the foot of a taller cylinder standing on the arm's top, its contact line still under the cylinder where the touching edge ends. The pin builds `F = B - (R \ P)`: the round `R` taken on the body cut down to the face, less the wall's foot `P` carried down, with wedges built on local models at the touch points. scx refused it (`BL16: blend_unrolled NotPlane`): a turned round's end on a curved end face was not taken.
+
+**In scx.** In the crease trim (`crease.rs`), a turned round whose end face is a cylinder along the turn's axis now ends there (`turned_end_wall`, `crease_end::EndWall::turned`). The turn stops on the plane through the axis at the vertex, and the region is taken less the cylinder's solid. The end section must lie in the solid, except for the edge's point, which may touch the surface (the tangent end). A circle about the turn's axis meets that disc in one arc, so on every circle the region keeps exactly its part before the wall, the wall carried down through it. Where the wall still covers the section at the arc's other end (radius 1), the straight round that the chain runs on into there is taken less the same solid (`carry_wall_on`). This holds only where every line of that region runs away from the wall's axis (`EndWall::moves_off`), so the solid takes only the part next to the vertex. The pin's wedges, local models, lowered body and foot prism are all this one region Boolean in scx. Ledger: the 44 `wall_carried_down` rows (both crates) are now replaced or partial.
+
+**Not taken** (each still refused, as before): the straight edge picked alone, which the pin carries on along the arc (`CapShort`); a wall outline that turns at the touch point, the pin's `arm_under_a_wall_turning_at_the_touch_point`, where the touch point is a vertex of four edges (`Unrolled ... Chain`).
+
+**Tests.** `wall_carried_down.rs` ports five of the pin's six tests:
+- `..._stays_under_the_taller_wall_past_the_last_edge_ends_on_it` at r 1: the closed form 9.515955459281 to 1e-6, and the Full check.
+- `..._comes_out_within_the_touching_edge_...` at r 0.5 and 0.3: closed form to 1e-9.
+- `..._builds_wherever_the_part_is_placed`: 12 placements, the cylinder body only.
+- `..._misses_the_touch_vertex_by_microns_builds`: +-3e-6, to 1e-4.
+- `..._runs_out_of_fuel_says_so`: every budget gives the round or `Exhausted`.
+
+Not ported: `..._keeps_its_touch_point_inside_the_wedge`, which reads the pin's own wedge plan. Measured: r 1 removes 9.51595545928 and r 0.5 removes 2.40479173362, each within 2e-12 of the closed form.
+
+Check lines: sampled: none (exact planes, cylinder, torus; the Boolean certifies the sections). retries: none. slow-downs: one more Boolean per region at such an end (two at radius 1), and only where the end was refused before. pin-shape: none. solidcore bugs: none.

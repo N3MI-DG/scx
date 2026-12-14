@@ -465,6 +465,77 @@ impl EndWall {
         ))
     }
 
+    /// A turned round's end on a cylinder `s` whose axis runs along the turn's `axis` (row
+    /// PF3898, the pin's `wall_carried_down`, #30079: a round under a taller wall standing on
+    /// the face it rolls on, the wall's foot carried down through the round). `near` is the
+    /// region's section at the end vertex: the edge's point there, the unit direction from it
+    /// square to the axis away from the axis, and the section's extent along that direction
+    /// from the edge's point (the section lies in the plane of the axis and that direction).
+    ///
+    /// The solid is the same in every plane square to the axis (a disc), and the circle about
+    /// the turn's axis through each point of the region lies in one such plane: a circle meets
+    /// a disc in one arc. Where the end section lies in the solid (but for the edge's point, on
+    /// its surface at most: a tangent end such as #24512's, where the edge touches the wall's
+    /// circle), each such arc holds the end, so the region less the solid keeps on every
+    /// circle exactly its part before the cylinder, whatever the plane through the axis at the
+    /// vertex the turn stops on: the round ended on the wall carried on down through it.
+    /// `None` for any other surface, an axis not along the turn's, or an end section not so.
+    pub(crate) fn turned(
+        s: &Surface,
+        axis: Vec3,
+        near: (Point3, Vec3, [f64; 2]),
+        tol: f64,
+    ) -> Option<Self> {
+        let solid = EndSolid::of(s)?;
+        let EndSolid::Cylinder { axis: a, .. } = solid else {
+            return None;
+        };
+        if a.cross(axis).length() > 1e-12 {
+            return None;
+        }
+        let (at, out, [lo, hi]) = near;
+        let [clo, chi] = solid.chord(at, out)?;
+        // the edge's point on the surface, the section in the solid from there
+        if !(clo.abs() <= tol && clo <= lo + tol && hi < chi - tol && lo < hi) {
+            return None;
+        }
+        Some(Self {
+            solid,
+            inside: false,
+            at,
+            d: out,
+            hull: [Vec3::new(0.0, 0.0, 0.0); 4],
+            plane: 0.0,
+        })
+    }
+
+    /// Whether a section lying in a plane that holds the solid's axis (`o` a point of it, the
+    /// unit `out` square to the axis in it, `[lo, hi]` the section's extent along `out` from
+    /// `o`) is clear of the solid, a cylinder's: the solid meets that plane in a strip along
+    /// the axis, the chord of the line through `o` along `out`. Any other solid is not clear.
+    pub(crate) fn clear(&self, (o, out, [lo, hi]): (Point3, Vec3, [f64; 2]), tol: f64) -> bool {
+        if !matches!(self.solid, EndSolid::Cylinder { .. }) {
+            return false;
+        }
+        self.solid
+            .chord(o, out)
+            .is_none_or(|[c0, c1]| c1 < lo - tol || c0 > hi + tol)
+    }
+
+    /// Whether every line from the points `pts` along the unit `d` runs on away from the
+    /// cylinder's axis, or level with it (its distance from the axis is convex along the line,
+    /// so then it never falls again): what of such a line lies in the solid is the part next to
+    /// its start. Over the convex hull of `pts` the rate is linear in the start, so the points
+    /// decide. Not for any other solid.
+    pub(crate) fn moves_off(&self, pts: &[Point3], d: Vec3) -> bool {
+        let EndSolid::Cylinder { foot, axis, .. } = self.solid else {
+            return false;
+        };
+        let perp = |w: Vec3| w - axis * w.dot(axis);
+        let dp = perp(d);
+        pts.iter().all(|p| perp(*p - foot).dot(dp) >= 0.0)
+    }
+
     /// Whether the region, from the end plane to its other end on the plane through `at` of
     /// normal `n`, is cut by the solid as the module says. For a region kept inside the
     /// solid, its other end must lie inside it on every line through the hull's corners:
