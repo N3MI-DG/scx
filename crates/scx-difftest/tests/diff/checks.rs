@@ -77,14 +77,6 @@ const KNOWN: &[Known] = &[
         row: "PF2248",
         under: None,
     },
-    // Under Sample only: the round's decided rib edge 24 ends sharp (its recorded accuracy
-    // 4.1e-7 against a true 1.24e-7, an end-shape problem); clean under Prove and Defer.
-    Known {
-        case: "fillets:1207-fillet-bar-top-edge-after-boss-arc-round#3",
-        kinds: "CurveShape:Radius,TrimShape:Sharp",
-        row: "PF3841",
-        under: Some(Proofs::Sample),
-    },
 ];
 
 /// The check's slow list: `<suite>:<case> <row>: <why>` per line.

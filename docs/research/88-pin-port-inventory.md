@@ -118618,6 +118618,46 @@ edge, and the plane skip replaces a surface carry with a dot product.
 retries: none. slow-downs: none (shared cases within ±0.05% of main). sampled: none.
 pin-shape: none. solidcore bugs: none new (the pin refuses every case here).
 
+## PF4225 as built (12-06): pole stretches past their box, not reachable
+
+`scx-surface` `nurbs_hits::Search::at_pole` clamps a pole meeting's stretch to `ts`, the box's `t` grown by its width
+each way, not to the box's own `t`, so a loose `reach` can carry it up to a box width past the box. Two such stretches
+about distinct points could join into one run read as an overlap (found reading code under PF3544). Closed as not
+reachable; a code note at the site says what to do if a case ever shows it.
+
+Why not reachable in practice: the polar proof runs only where the curve passes within `tol` of the pole `P`, so every
+pole root lies within `tol` of `P`; a run of pole stretches alone has one meeting (read as a crossing, not an
+overlap). A false overlap needs a pole stretch, carried past its box, to join the stretch of a distinct crossing with
+the curve farther than `tol` from the sheet between them, within one box width.
+
+Search (exact rational sphere of radius 1 and the exact cone to NURBS, zone 1e-6; about 620 calls), each against its
+closed form; the first and third families (330 calls) also with every pole stretch clamped to its box's own `t` (and
+to its root):
+- circles through both poles (centre 1e-4 to 10 off the axis), both arcs, the arc ends at the poles, a rounding
+  inside and 1e-3 past them;
+- ellipses across the north pole meeting the sphere twice near it (1e-5 to 1e-2 off the axis);
+- circles through the north pole (radius 1e-4 to 0.3, seven directions, seven ranges each, about 15,800 polar
+  proofs);
+- small circles about the pole (radius 3e-6 and 1e-5, three heights, three tilts; larger radii not run, these were slow);
+- circles dipping 1.2 to 6 tolerances past the pole (radius 1.5 to 1000, 0 to 2e-6 beside the axis, four ranges);
+- lines along the axis through both poles of small spheres (radius 1 to 1e-5), and lines out of a cone's apex square to
+  its axis (lengths 1e-6 to 1).
+
+No overlap was false: the only overlaps were the 1e-4-off circle, within `tol` of the sphere over 0.01 rad from each
+pole (true at the tolerance), and a 1e-6 line out of an apex (within `tol` all along). The clamped stretches changed
+no hit in any case, and the nurbs, across-axis and pole tests (174) pass with them.
+
+Seen on the way (not the polar proof, which these never reach): circles dipping 1.2 to 3 tolerances past the pole over
+a short range are `Undecided` at the dip; circles of radius 3e-6 and 1e-5 about the pole are `Undecided` or exhaust 5M
+units. Both are refusals at a few tolerances, not wrong answers.
+
+Tests (scx-surface `tests/pole_reach.rs`, 1.5 s): `a_circle_through_both_poles_crosses_at_each_pole_only` (centre 1e-3
+to 2 off the axis, three ranges: two crossings at the poles, never an overlap);
+`a_circle_through_a_pole_crosses_there_and_at_its_other_meeting` (radius 1e-3 to 0.3, four directions, three ranges:
+the pole and the closed-form second meeting `tan(t/2) = -(o . y) / (o_z - 1 + rho)` when in range). Both pass on main;
+they keep the class. No pin test (the pin answers these on its NURB, `Surface::global_curve_intersect`). No test removed.
+
+retries: none. slow-downs: none (comment and tests only). sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF4140 as built (12-06, area-corner-up-1): a narrow-flat corner whose top rises away from the flat
 
 A narrow flat across a corner whose end face rises away from the flat (the corner-round-3 probe's
@@ -118745,3 +118785,27 @@ work. Every case is within 0.003% of main.
 
 retries: none. slow-downs: none (shared cases within 0.003% of main; no added pass).
 sampled: none. pin-shape: none. solidcore bugs: none (the pin refuses every case here).
+## PF3841 as built (12-14)
+
+`1207-fillet-bar-top-edge-after-boss-arc-round#3` under Sample failed the Full check on 12-13
+(CurveShape:Radius, TrimShape:Sharp at the end of decided rib edge 24, recorded accuracy 4.1e-7
+against a true 1.24e-7: an end-shape problem), so it was listed in `checks::KNOWN` for Sample
+only. It passes on main now, so `fillets_corpus_progress` under Sample panicked "no longer
+fails the check".
+
+- **Which change:** bisected over main since the listing (12-13 23:48): 4e6538bc1b, scx-surface
+  "a sampled knot's differences continue its own station" (PF4142). The sampled knot at a run's
+  end read its two stations past the rails' domain; the end knot's derivative was off and the rib
+  ended sharp. PF4142 reads them as Newton's continuation from the knot's own feet.
+- **Body checked:** Sample, the case alone (`SCX_FILLETS_ONLY`): Full check clean (not warned),
+  the volume agrees with the pin's inside 1e-7 relative with no `DIFFERS` entry, count line
+  unchanged (`built - pin=built`). The check is as before (the entry is only removed); the
+  warned body in that run is the `-r0-5#3` sibling (one undecided item), not this case.
+- **Change:** the entry is off `checks::KNOWN`. No Sample count file exists (the count files are
+  shared by all modes), so nothing to re-bless.
+
+**Tests:** none added or removed (the KNOWN rule itself fails the suite on a stale entry;
+`the_lists_name_settled_suites_and_their_rows` and
+`a_new_failure_or_a_mended_known_one_fails_the_suite` still cover the list).
+
+retries: none. slow-downs: none. sampled: none. pin-shape: none. solidcore bugs: none.
