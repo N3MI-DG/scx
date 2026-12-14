@@ -112821,9 +112821,10 @@ only builds the body and picks; scx test profile with debug assertions off, one 
 | block, two top edges rounded 5 | 7.43M | 7.42M | 48.43M |
 
 - retries: none (ties are read from the plan before anything is built).
-- slow-downs: none on refusals or ordinary cases. Equal chamfers that now build pay one blend
-  and one Boolean per carried edge, plus one plan read in `bands_before` (`// perf:` in
-  `without_tied_chamfers`).
+- slow-downs: corrected by the fix round below. As landed here, a refusal of two overlapping
+  equal chamfers paid one plan read before refusing: the skewed top (#21417, skew 1e-3) went
+  from 11.35M to 12.34M (+8.7%). Equal chamfers that now build pay one blend and one Boolean per
+  carried edge, plus that plan read (`// perf:` in `without_tied_chamfers`, now `tied_chamfers`).
 - sampled: none. pin-shape: none. solidcore bugs: none (difference by choice
   `equal-crossing-rounds-built-a-and-b`, extended).
 
@@ -112887,3 +112888,31 @@ their length, their other faces facing apart. Only then is the plan read. The sk
 are not parallel, so it refuses at main's cost (table). The skewed-top test's comment and gate now
 name the tolerance it uses (`approx`, half the zone), not the zone.
 
+**Measured** (instructions:u, one P-core, best of 3, five blends per process less the run that
+only builds the body and picks, per blend; scx test profile with debug assertions on, one tree,
+main = 2c85634592; pin = release probe, one call per process, run less load-only):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| skewed top (#21417, skew 1e-3), chamfers 1.5 | 8.348M (TooLarge) | 8.354M (TooLarge, +0.07%) | not run |
+| wall, chamfers 1.5 + 1.2 | 0.788M (TooLarge) | 0.790M (TooLarge, +0.27%) | 44.86M (TooLarge) |
+| block 30 x 50 x 10, two long top edges chamfered 5 | 6.422M | 6.425M (+0.04%) | not run |
+| block, two top edges rounded 5 | 7.320M | 7.323M (+0.03%) | not run |
+| wall, chamfers 1.5 (tie) | 6.99M (TooLarge) | 31.35M (built) | 115.39M (TooLarge) |
+| wall, rounds 1.5 (tie) | 136.58M (TooLarge) | 49.79M (built) | 456.59M (TooLarge) |
+| wall, rounds 1.5 + 1.2 | 4.76M (BandsCross) | 49.87M (built, A ∩ B) | 41.58M (NoRoom) |
+| wall, rounds 1.5 + 0.9 | 4.77M (BandsCross) | 54.81M (built, one after the other) | 41.57M (NoRoom) |
+
+The refusals cost what they did on main, within noise. The built pairs cost about 1.2x and 1.3x
+the pin's refusal (the pin builds neither).
+
+**Census** (fillets corpus, fillets pin tests, bt fillets, blend replay and rig `fillets`, under
+Defer and Prove, against the branch's count files): every progress test holds, no row moves.
+Defer's bt `3366-shell-of-a-tapered-vase…#3` check failure is main's own (base logs too).
+
+- retries: none. A larger-first pass that refuses has its refusal replaced by main's
+  `BandsCross`. That is a choice of which refusal to report; nothing runs again.
+- slow-downs: none on refusals (table). Tied chamfers that build now blend the rest through
+  `blend_asked`, which reads the band check again (`// perf:` on `blend_tied`).
+- sampled: none. pin-shape: none. solidcore bugs: none new (`equal-crossing-rounds-built-a-and-b`
+  extended to unequal rounds without room).
