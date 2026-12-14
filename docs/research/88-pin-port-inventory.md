@@ -120050,6 +120050,23 @@ Phase 2 sample port, tessellation family (coord's ph2-tess list). The pin draws 
 
 - retries: none. slow-downs: none (Prove/Defer paths unchanged; Sample is new and faster). sampled: `scx-tess/src/edge.rs` `sample_edge_curve` -> `bisected`, Owed::SampledEdgeChord (202), pending (the Prove arm is the existing proved count; a fork is PF3773). pin-shape: none. solidcore bugs: none.
 
+## PF3677 as built (12-14, area-ph2-foot-seed slice 1): the sampled surface foot starts where the pin's global point solve starts
+
+**What.** The Sample arm of the surface foot (`scx_surface::nurbs_invert::sampled_invert`, Owed `SurfaceFoot`, decided at `DecisionSite::SurfaceFoot`) now follows the pin's `SurfPtGlobalSolver::solve` start order, ported in scx shape in `nurbs_invert_seed.rs`: the control net's nearest triangle placed by the Greville abscissae (`find_polygon_guess`); where the net is suspicious (rational, or not well behaved, `well_behaved_control_net`, kept with the patch tree as `scx_nurbs_surface::NetShape`) the better of that, the nearest control point refined along its legs, and the 7/5/3 grid with its stride steps (`check_bad_guess_stride`); three tangent-plane steps capped at a tenth of the domain (`refine_guess`); Newton; a 6x6 (then smaller) grid retry about the guess's control point where Newton stops off a stationary point or on a local maximum (`refine_guess_by_grid`); and up to 8 more starts in the net's local-minimum cells, nearest first (`nearer_net_minimum`, pruned for nets of 256+ points). The nearest cell is found by walking the patch tree, which gives the scan's answer (fallback to the scan where the spans do not cover the net). The pin's constants are ported by name (EFF_ZERO, EFF_ZERO_SQRT, BIG_DOUBLE, the 256-point prune, the cell pad 128 eps x scale, the cosine limits -0.61 / -0.80, the noise limit 1000 EFF_ZERO). The Prove arm and the default mode are unchanged.
+
+**Result.** On 4200 points on 105 random surfaces (tolerance 1e-5) the sampled foot is off the surface for 279 points (main's leaf-corner order: 2532; the pin on the same points, one call per process: 290, 264 of them shared with this tip). Test `a_sampled_foot_of_a_point_on_a_random_surface_misses_no_more_than_the_pins` holds this.
+
+**Costs** (instructions:u, one pinned core, release, debug assertions off, 3 processes within 0.1%, run less load):
+
+| case | main 10805eda12 | tip | pin |
+|---|---|---|---|
+| F24 (PF3327 operands, Subtract, Sample) | 8.658e9 | 8.664e9 (+0.06%) | 10.68e9 certify off, 23.60e9 on (foot-review-1's figures) |
+| one sampled foot, random surface (budget units, 4200 points) | 413k | 1.34M (3.2x) | 1.5-5.9M instructions per call (9 points) |
+
+F24's result is the same body in all three modes (Prove, Defer and Sample hashes unchanged from main). The foot itself does about 3.2x main's work, which is the pin's search; F24 does not notice it.
+
+- retries: the grid retry and the minimum starts are the pin's own (counted above), none new. slow-downs: sampled foot 3.2x main in budget units (pin-level); F24 +0.06%. sampled: no new site (Owed `SurfaceFoot` as before). pin-shape: the pin's seam checks (`CheckGuessForSeams` / `CheckSeams`) are not ported (partial). solidcore bugs: none new.
+- Not in this slice: PF2834 curve seeds (`global_curve_solve_in`, `sc_local_solve`), the pole normal (`evaluate_normal_at_singularity`), the `base_coincidence_check` grid, PF1146, SD147.
 ## PF3649 as built (12-06, area-cone-flat-1): a flat past the axis of a whole cone deleted gives the cone
 
 A whole cone (radius 10 at z = 0, apex at z = 40) flatted at x = -3 cuts its apex away; the

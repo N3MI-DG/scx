@@ -18,8 +18,12 @@
 //! A query near one part of a surface of many patches walks the tree by box and reaches only
 //! the patches near it, where a scan pays for every patch. [`NurbsSurface::patch_tree`]
 //! builds the tree once per surface, on first use, and every clone of the surface shares it.
+//!
+//! The tree also keeps the control net's [`NetShape`] (row PF3677), made on its first ask: the
+//! pin keeps it in its control-net cell index (`CellIndex`'s `shape`, `surface_point_solve`),
+//! the index a sampled foot's first guess reads, as this tree is scx's.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use scx_nurbs::span_tree::SpanBox;
 
@@ -73,6 +77,121 @@ pub struct PatchTree<const D: usize> {
     /// Each patch's [`patch_box`], by position in `patches`.
     boxes: Vec<PatchBox<D>>,
     nodes: Vec<PatchNode<D>>,
+    /// The control net's shape, made on its first ask ([`NurbsSurface::net_shape`]).
+    shape: OnceLock<NetShape>,
+}
+
+/// Whether a control net may lie far from its surface, and the mean distance between
+/// neighbouring control points: the pin's `NetShape` (`surface_point_solve::cell_index`,
+/// `Net::shape`), which a sampled foot's first guess reads ([`NurbsSurface::net_shape`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NetShape {
+    /// The net may be far from the surface (the pin's `rbSuspicious`): rational, or not
+    /// [`well_behaved`] about some control point.
+    pub suspicious: bool,
+    /// The mean distance between control points neighbouring along `u` or `v` (the pin's
+    /// `rdAveCPtDist`); NaN for a net of one point.
+    pub average_spacing: f64,
+}
+
+/// The pin's `EFF_ZERO`, below which two control points are one (`WellBehavedControlNet`).
+const EFF_ZERO: f64 = 1e-12;
+
+/// `x - y` for two points of `D` coordinates.
+fn diff<const D: usize>(x: &[f64; D], y: &[f64; D]) -> [f64; D] {
+    core::array::from_fn(|k| x.get(k).copied().unwrap_or(0.0) - y.get(k).copied().unwrap_or(0.0))
+}
+
+fn dot<const D: usize>(x: &[f64; D], y: &[f64; D]) -> f64 {
+    x.iter().zip(y).map(|(a, b)| a * b).sum()
+}
+
+fn length<const D: usize>(x: &[f64; D]) -> f64 {
+    scx_num::vector3d::sqrt(dot(x, x))
+}
+
+/// Whether the control net of `surface` is well behaved about control point `(i, j)`, so that
+/// a guess from its triangles cannot be fooled: the pin's `well_behaved_control_net`
+/// (`surface_point_solve::p1`, `WellBehavedControlNet`), its constants its own. No sharp turn
+/// along `u` or `v` (the cosine of the turn below `-0.61`, about 127.6 degrees), no point
+/// coincident with a neighbour inside the net (coincident points are allowed along the net's
+/// first and last rows and columns, a pole), and the `u` and `v` legs neither too acute nor
+/// too oblique (their cosine within `+-0.8`).
+#[must_use]
+pub fn well_behaved<const D: usize>(surface: &NurbsSurface<D>, i: usize, j: usize) -> bool {
+    const COSINE_LIMIT0: f64 = -0.61;
+    const COSINE_LIMIT1: f64 = -0.80;
+    let points = surface.points();
+    let (rows, cols) = (points.nrows(), points.ncols());
+    let at = |i: usize, j: usize| points.get(i, j).copied().unwrap_or([f64::NAN; D]);
+    let mid = at(i, j);
+    // A turn of more than the limit between the legs into and out of the middle point.
+    let turn = |before: [f64; D], after: [f64; D], ends: bool| -> Option<bool> {
+        let (a, b) = (diff(&mid, &before), diff(&after, &mid));
+        let (la, lb) = (length(&a), length(&b));
+        if la < EFF_ZERO || lb < EFF_ZERO {
+            return Some(ends);
+        }
+        (dot(&a, &b) / (la * lb) < COSINE_LIMIT0).then_some(false)
+    };
+    if i > 0
+        && i + 1 < rows
+        && let Some(answer) = turn(at(i - 1, j), at(i + 1, j), j == 0 || j + 1 >= cols)
+    {
+        return answer;
+    }
+    if j > 0
+        && j + 1 < cols
+        && let Some(answer) = turn(at(i, j - 1), at(i, j + 1), i == 0 || i + 1 >= rows)
+    {
+        return answer;
+    }
+    if i + 1 < rows && j + 1 < cols {
+        let (a, b) = (diff(&at(i + 1, j), &mid), diff(&at(i, j + 1), &mid));
+        let (la, lb) = (length(&a), length(&b));
+        if la < EFF_ZERO {
+            return j == 0 || j + 1 >= cols;
+        }
+        if lb < EFF_ZERO {
+            return i == 0 || i + 1 >= rows;
+        }
+        let cosine = dot(&a, &b) / (la * lb);
+        if cosine < COSINE_LIMIT1 || cosine > -COSINE_LIMIT1 {
+            return false;
+        }
+    }
+    true
+}
+
+impl NetShape {
+    /// The shape of `surface`'s control net (the pin's `Net::shape`): suspicious when the
+    /// surface is rational or the net is not [`well_behaved`] about some point, scanned in
+    /// order as the pin scans it (the first ill-behaved point settles it).
+    fn of<const D: usize>(surface: &NurbsSurface<D>) -> Self {
+        let points = surface.points();
+        let mut suspicious = surface.is_rational();
+        let (mut total, mut count) = (0.0, 0_u64);
+        for i in 0..points.nrows() {
+            for j in 0..points.ncols() {
+                if !suspicious && !well_behaved(surface, i, j) {
+                    suspicious = true;
+                }
+                let Some(p) = points.get(i, j) else { continue };
+                if let Some(q) = i.checked_sub(1).and_then(|k| points.get(k, j)) {
+                    total += length(&diff(p, q));
+                    count += 1;
+                }
+                if let Some(q) = j.checked_sub(1).and_then(|k| points.get(i, k)) {
+                    total += length(&diff(p, q));
+                    count += 1;
+                }
+            }
+        }
+        Self {
+            suspicious,
+            average_spacing: total / count as f64,
+        }
+    }
 }
 
 /// The spans of positive length of `knots` for `count` control points of degree `p`, each
@@ -108,6 +227,7 @@ impl<const D: usize> PatchTree<D> {
             patches,
             boxes,
             nodes: Vec::new(),
+            shape: OnceLock::new(),
         };
         if !tree.patches.is_empty() {
             tree.node(0..tree.patches.len());
@@ -194,6 +314,13 @@ impl<const D: usize> NurbsSurface<D> {
     pub fn patch_tree(&self) -> &Arc<PatchTree<D>> {
         self.patch_tree_cell()
             .get_or_init(|| Arc::new(PatchTree::build(self)))
+    }
+
+    /// The shape of the surface's control net ([`NetShape`]), made on the first ask and kept
+    /// with its [`PatchTree`], so every clone shares it.
+    #[must_use]
+    pub fn net_shape(&self) -> NetShape {
+        *self.patch_tree().shape.get_or_init(|| NetShape::of(self))
     }
 }
 
@@ -287,5 +414,80 @@ mod tests {
         assert!(Arc::ptr_eq(&t, d.patch_tree()));
         assert_eq!(fresh, s);
         assert_eq!(format!("{fresh:?}"), format!("{s:?}"));
+    }
+
+    /// A bilinear-spaced bicubic net over the unit square, lifted by `z(i, j)`.
+    fn grid(k: usize, z: impl Fn(usize, usize) -> f64, w: Option<f64>) -> NurbsSurface<3> {
+        let mut knots = vec![0.0; 4];
+        knots.extend((1..k - 3).map(|i| i as f64));
+        knots.extend([(k - 3) as f64; 4]);
+        let mut points = Vec::new();
+        for i in 0..k {
+            for j in 0..k {
+                points.push([i as f64, j as f64, z(i, j)]);
+            }
+        }
+        NurbsSurface::new(
+            KnotVector::new(3, knots.clone()).unwrap(),
+            KnotVector::new(3, knots).unwrap(),
+            Net::new(k, k, points).unwrap(),
+            w.map(|w| Net::new(k, k, vec![w; k * k]).unwrap()),
+        )
+        .unwrap()
+    }
+
+    /// Row PF3677: the pin's `NetShape`. A gentle net is not suspicious and its spacing is
+    /// the mean of its neighbour gaps; a rational one is, whatever its weights; a net that
+    /// doubles back (a turn sharper than the pin's cosine -0.61) is, and so is one with two
+    /// coincident points inside, but coincident points along an end row (a pole) are not.
+    #[test]
+    fn a_net_is_suspicious_where_the_pin_calls_it_so() {
+        let flat = grid(6, |_, _| 0.0, None);
+        assert_eq!(
+            flat.net_shape(),
+            NetShape {
+                suspicious: false,
+                average_spacing: 1.0
+            }
+        );
+        assert!(grid(6, |_, _| 0.0, Some(1.0)).net_shape().suspicious);
+        // A spike at (2, 2): the legs into and out of it along u turn by more than 127.6 deg.
+        let spike = grid(6, |i, j| if (i, j) == (2, 2) { 5.0 } else { 0.0 }, None);
+        assert!(!well_behaved(&spike, 2, 2));
+        assert!(spike.net_shape().suspicious);
+        // Gentle waves are fine everywhere.
+        let wave = grid(6, |i, j| 0.1 * (i as f64 - j as f64).abs(), None);
+        assert!(!wave.net_shape().suspicious);
+        // Two coincident points along v inside the net, and along the first row (a pole).
+        let points = |pole_row: usize| {
+            let mut points = Vec::new();
+            for i in 0..5 {
+                for j in 0..5_usize {
+                    let y = if i == pole_row && j == 2 {
+                        1.0
+                    } else {
+                        j as f64
+                    };
+                    points.push([i as f64, y, 0.0]);
+                }
+            }
+            points
+        };
+        let net = |row: usize| {
+            let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0];
+            NurbsSurface::new(
+                KnotVector::new(3, knots.clone()).unwrap(),
+                KnotVector::new(3, knots).unwrap(),
+                Net::new(5, 5, points(row)).unwrap(),
+                None,
+            )
+            .unwrap()
+        };
+        assert!(!well_behaved(&net(2), 2, 2));
+        assert!(well_behaved(&net(0), 0, 2));
+        // A clone shares the shape with the tree.
+        let c = spike.clone();
+        assert!(Arc::ptr_eq(c.patch_tree(), spike.patch_tree()));
+        assert!(c.net_shape().suspicious);
     }
 }
