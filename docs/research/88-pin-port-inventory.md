@@ -113625,23 +113625,24 @@ the same host):
   on its `Sampled` record, the edge listed unchecked.
 
 Costs (instructions:u, op only: op run minus load run, best of 3, one pinned core, the scx
-test profile; the pin a release probe of ba1011fe0d, one op per process; same host):
+test profile, summed over the cpu lines; re-measured on the tip 4c63e56a7f against main
+2c85634592, one host, 12-14; the pin column is the earlier release-probe count of
+ba1011fe0d, one op per process, taken on another host, so read it as a scale only):
 
-| row | scx main | scx branch | pin |
+| row | scx main | scx tip | pin |
 |---|---|---|---|
-| plain -1e-9 u | 5650M | 4871M | 7000M |
-| plain -1e-9 tr | 5723M | 5139M | 4781M |
-| plain -1e-9 rt | 4143M | 4013M | 6367M |
-| plain -1e-11 rt | 6282M | 5670M | 1888M |
-| plain -1e-11 u | 6333M | 5509M | 1899M |
-| plain +1e-9 rt | 5596M | 5590M | 3327M |
-| plain +1e-8 rt | 4529M | 4512M | 3624M |
+| plain -1e-9 u | 5586M | 4983M | 7000M |
+| plain -1e-9 tr | 5656M | 5256M | 4781M |
+| plain -1e-9 rt | 4130M | 4130M | 6367M |
+| plain -1e-11 rt | 6386M | 6503M | 1888M |
+| plain -1e-11 u | 6204M | 6336M | 1899M |
+| plain +1e-9 rt | 5672M | 5673M | 3327M |
+| plain +1e-8 rt | 4502M | 4503M | 3624M |
 
-These were measured on the first cut, before the corner windows went back. The rows that
-change take the same route on both cuts. Not re-measured on the tip. The two scx runs were an
-hour apart, and the pin's own counts moved up to 3% between them
-(the main-run pin column is 2-3% higher). The branch is no costlier on any row. -1e-11 stays
-about 3x the pin: that is PF3957, the thread's cost, unchanged here.
+The tip is cheaper on the -1e-9 u and tr rows (the joints step replaces the kinks), equal on
+the rest, and 1.8% (-1e-11 rt) and 2.1% (-1e-11 u) costlier on the -1e-11 rows, where the
+joints step runs and the trace still ends in Radius/Sharp (K1, PF3855). -1e-11 stays about 3x
+the pin: that is PF3957, the thread's cost.
 
 Tests:
 - `scx_nurbs::short_runs::tests::joints_given_their_least_move_derivative_are_smooth_within_their_bound`:
@@ -113663,7 +113664,7 @@ Tests:
 Ledger: no key changes. `smooth_joints` and the continued bounds are scx's own; the pin's
 `surface_bound` stays mapped to `image_speed`.
 
-retries: none. slow-downs: none (no row costs more). The added work is one derivative pair
+retries: none. slow-downs: plain -1e-11 rt +1.8% and u +2.1% (6386M -> 6503M, 6204M -> 6336M; pin 1888M, 1899M; cheaper on -1e-9 u and tr). The added work is one derivative pair
 per C0 joint the check would fail, and one more continued enclosure where a pcurve box leaves
 the domain; the `// perf:` line in `compact.rs` is unchanged. sampled: none new (the refit's
 bounds are certified, as before). pin-shape: none. solidcore bugs: none new.
