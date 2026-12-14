@@ -117434,3 +117434,35 @@ spends 0.21G to fail.
 
 retries: none (each read is a closed form, decided up front). slow-downs: the sliver scan, +0.0% to +0.8% against main on the shared cases (spike 45 gap 1.0 +0.80%); the hump corner 1.35G against main's 1.46G for a wrong body (pin 0.21G, refused); no case-cost run (per gate batch, by the coordinator). sampled:
 none. pin-shape: none. solidcore bugs: none new.
+
+## PF4169 as built (12-14, gear-ef-2): the edge-face search keeps what it asks again
+
+**The case.** The PF4157 case: the double-helical gear's mirror union (operand `a` 722 faces, `b` its mirror across `z = 20`). About 1280 of stage 2's `contact::ef` calls pair a helical rim edge with its mirror's tip-land wall, meeting only at the wall's corner, where the edge crosses the wall continued past its side at a slope of about 0.025. Krawczyk proves no root in wide boxes there, so `Search::feet` halves `t` about 18 levels: about 37 pieces, 286 `foot_over` and 132 `foot_at` proofs a pair (gear-ef-1's count).
+
+**Ruling kept.** The result must stay identical to main: no change to the partition of `t` or to any box a piece searches in (gear-ef-1's `side_cuts` cut the pieces elsewhere and moved five CI tests). Each step is made cheaper instead.
+
+**Where a step's time went** (LBR call graph, the union's run, scx test profile without debug assertions): the curve enclosures (`Search::curve`, `Curve::enclose_derivs_over`) about 21% of the union op, most of it Newton's foot (`newton_foot`) enclosing the curve at the same `t` at every step, and each piece's middle and ends enclosed again by `foot_middle`, `foot_system`, `delta_at`, `slope_over`, `delta_over` and the floor test. `foot_along`'s three `foot_at` calls about 17%; the surface's memo of boxes (`Middles`) about 4% in its hash alone.
+
+**The change** (no new arithmetic, no route or box changed):
+
+- *`Memo`* (nurbs_hits): a `Search` keeps the values of three pure functions by their arguments' bits: `curve` by `t` and `o`, `foot_image` by the job, `y` and `ts`, `newton_foot` by the job, `t` and the hint. A kept value is the one asked, bit for bit. Emptied past `MEMO_CAP` (`1 << 12`, a bound on memory); behind an uncontended `Mutex` like `Middles`, a held lock asks afresh. Hit rates on the union: curve 1.63M of 1.76M asks (93%), foot images 34k of 344k (10%), Newton feet 19k of 170k (11%).
+- *`feet`*: `slope` and the direct `delta` over a piece share one `normal_over` (both asked it with the same `k` and `o`); `slope_over` and `delta_over` are gone.
+- *`BoxKey`, `MiddleKey`* (scx-nurbs-surface): hashed one word a field, the small fields packed into one, not the derived hash's length prefixes and byte runs (25 SplitMix steps a box key down to 12). The hash only places a key in the map; nothing iterates it.
+
+**Answers.** The union's record is byte-identical to main's (`scx_record::write_text` of the result, compared with `cmp`). The CI tests gear-ef-1's partition change moved all pass unchanged: `insert_tangent_floor` (2), `sc_weld_tack` (4), `gear_union` (4), `end_section::a_law_or_curvature_round_under_the_lip`, scx-rig `a_cusp_swept_onto_a_coaxial_cylinder_*`; `booleans_count.txt` and `rig_count.txt` blessed by the change's difftest and by main's (a3a679c6) agree line for line: 0 lines differ. Both move the same three `26766-shell-disc-with-slanted-flat-*` rig lines from `CurveShape:Kink` to `CurveShape:Radius` against the committed file, so that drift is already on main and not this change's.
+
+**Costs** (instructions:u, one core; scx test profile with debug assertions and overflow checks off. Gear: union op = the run with the union less the load-only run. Booleans: the difftest run of the case less a run matching nothing, so the case's calls with their check and volume. Pin: the gear as in PF4157 (22ba5d37ce release, op = full less skip); booleans cases the 12-13 pin survey's op, release):
+
+| case | scx main a3a679c6 | scx PF4169 | pin |
+|---|---|---|---|
+| gear mirror union (PF4157) | 197.60G | 152.50G (-22.8%) | 118.8G |
+| sweeps/2891-twisted-sweep-cut-through-a-tube | 20.60G | 15.03G (-27.0%) | not in the survey; not measured |
+| 13462-rod-cut-by-two-counter-wound-channel-coils | 98.23G | 94.55G (-3.7%) | not in the survey; not measured |
+| ladder/06-threads/023-external-1-2-npt | 162.45G | 156.92G (-3.4%) | 21.81G (survey, op only) |
+| threads/1395-long-external-m6-thread-24-turns | 287.89G | 281.87G (-2.1%) | 27.04G (survey, op only) |
+| crashes/2992-join-disk-and-36-twisted-loft-blades | 73.75G | 72.34G (-1.9%) | 99.75G (survey, op only) |
+| ladder/06-threads/016-external-m10-left-hand | 152.11G | 149.98G (-1.4%) | 17.90G (survey, op only) |
+
+The load-only run also fell 0.3% (175.99G to 175.46G), from the surface memo's hash. The gear union is now 1.28x the pin (1.66x before). The rest of its ef cost is the partition itself: the same pieces and proofs, each cheaper; gear-ef-1's `side_cuts` measured 129.38G (-35%) by cutting fewer pieces, which the ruling leaves for a route that keeps the answers.
+
+- sampled: none (no new site). solidcore bugs: none. pin-shape: none. retries: none (a memo hit is the value already asked; a held lock asks afresh, the same value). slow-downs: none measured; each miss adds a hash and an insert (on the union 0.46M misses against 1.68M hits).

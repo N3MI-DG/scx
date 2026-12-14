@@ -1479,6 +1479,68 @@ fn the_memo_of_middles_gives_the_fresh_enclosure_bit_for_bit() {
     }
 }
 
+/// The memo's keys hash one word a field with the small fields packed into one (row PF4169):
+/// keys that differ in any one field, a packed one included, hash apart here, and equal keys
+/// hash alike, so the packing loses none of a key.
+#[test]
+fn the_memo_keys_hash_every_field() {
+    use core::hash::BuildHasher;
+    let ivl = [Ivl::new(0.25, 0.5), Ivl::new(0.5, 0.75)];
+    let at = [0.375, 0.625];
+    let boxes = [
+        BoxKey::<3>::new::<2>([2, 3], at, [false, false], ivl, About::Origin),
+        BoxKey::<3>::new::<2>([2, 4], at, [false, false], ivl, About::Origin),
+        BoxKey::<3>::new::<2>([2, 3], [0.375, 0.5], [false, false], ivl, About::Origin),
+        BoxKey::<3>::new::<2>([2, 3], at, [true, false], ivl, About::Origin),
+        BoxKey::<3>::new::<2>([2, 3], at, [false, true], ivl, About::Origin),
+        BoxKey::<3>::new::<1>([2, 3], at, [false, false], ivl, About::Origin),
+        BoxKey::<3>::new::<2>([2, 3], at, [false, false], ivl, About::Middle),
+        BoxKey::<3>::new::<2>([2, 3], at, [false, false], ivl, About::Point([0.0; 3])),
+        BoxKey::<3>::new::<2>(
+            [2, 3],
+            at,
+            [false, false],
+            ivl,
+            About::Point([0.0, 1.0, 0.0]),
+        ),
+        BoxKey::<3>::new::<2>(
+            [2, 3],
+            at,
+            [false, false],
+            [Ivl::new(0.25, 0.5), Ivl::new(0.5, 0.875)],
+            About::Origin,
+        ),
+    ];
+    let hashes: Vec<u64> = boxes.iter().map(|k| FixedState.hash_one(k)).collect();
+    for (i, a) in hashes.iter().enumerate() {
+        assert_eq!(*a, FixedState.hash_one(boxes[i]), "equal keys hash alike");
+        for b in &hashes[i + 1..] {
+            assert_ne!(a, b, "{i}");
+        }
+    }
+    let middle = |span: [usize; 2], orders: [usize; 2], flat: [bool; 2], weight: bool| MiddleKey {
+        span,
+        at: [1, 2],
+        orders,
+        flat,
+        weight,
+    };
+    let middles = [
+        middle([1, 2], [2, 3], [false, false], false),
+        middle([2, 1], [2, 3], [false, false], false),
+        middle([1, 2], [3, 2], [false, false], false),
+        middle([1, 2], [2, 3], [true, false], false),
+        middle([1, 2], [2, 3], [false, true], false),
+        middle([1, 2], [2, 3], [false, false], true),
+    ];
+    let hashes: Vec<u64> = middles.iter().map(|k| FixedState.hash_one(k)).collect();
+    for (i, a) in hashes.iter().enumerate() {
+        for b in &hashes[i + 1..] {
+            assert_ne!(a, b, "{i}");
+        }
+    }
+}
+
 /// Past [`MIDDLES_CAP`] middles, or [`BOXES_CAP`] enclosures, that half of the memo is
 /// emptied and starts again: it never holds more, and what it gives is still the fresh
 /// enclosure.
