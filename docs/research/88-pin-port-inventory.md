@@ -112023,3 +112023,9 @@ Check lines:
 Not ported: `..._keeps_its_touch_point_inside_the_wedge`, which reads the pin's own wedge plan. Measured: r 1 removes 9.51595545928 and r 0.5 removes 2.40479173362, each within 2e-12 of the closed form.
 
 Check lines: sampled: none (exact planes, cylinder, torus; the Boolean certifies the sections). retries: none. slow-downs: one more Boolean per region at such an end (two at radius 1), and only where the end was refused before. pin-shape: none. solidcore bugs: none.
+
+**Cost** (instructions:u, one core, the op alone, the pin at its own tree on the same case; main refused this case, so there is no main cell):
+
+| case | pin | scx | scx/pin |
+|---|---|---|---|
+| fillets `24512-round-arm-rim-runs-under-a-taller-cylinder-past-its-arc#5` | 7.376 G | 3.180 G | 0.43 |
