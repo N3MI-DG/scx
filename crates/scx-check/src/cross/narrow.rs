@@ -29,6 +29,15 @@
 //! certified bound over the region. The bound only shrinks as `R` does, so the bisection
 //! keeps the widest end proved to its last step. A choice of method (the proof holds for any
 //! `a*` it proves), not a tolerance.
+//!
+//! **Bounds kept** (row PF3955). The ends tried (from the face's pcurves) and the bound over
+//! each region tried depend on the face, the surface it is read on and its box, never on the
+//! room: the room only judges a bound. So they are kept ([`Reads`]) for the face's other
+//! pairs, whose rooms differ (each pair's allowance is its own), and a read at any room takes
+//! what an earlier read worked out. Each region tried is charged as when its bound is worked
+//! out, so the ends, the work charged and where a cut falls are those of a fresh read.
+
+use std::collections::BTreeMap;
 
 use scx_brep::{EdgeShape, Face, UseGeom};
 use scx_curve::Curve2;
@@ -47,9 +56,63 @@ const FIRST_SHARE: f64 = 1.0 / 1024.0;
 /// The bisection steps toward the widest end.
 const STEPS: usize = 32;
 
+/// What [`ends_kept`] has read of one face on one surface over one box (module doc, "Bounds
+/// kept"): the ends it tries, read from the face's pcurves, and the bound over each region
+/// worked out, by the end tried and the bits of the region's far end along the sides
+/// (`None` where the bound is not enclosed). Neither depends on the room.
+#[derive(Default)]
+pub(super) struct Reads {
+    tries: Option<Vec<Try>>,
+    bounds: BTreeMap<(usize, bool, u64), Option<f64>>,
+}
+
+/// One end of the box tried (module doc, "The end"), everything about it but the room.
+#[derive(Clone, Copy)]
+struct Try {
+    /// The coordinate the sides are constant in (`c`): 0 or 1.
+    k: usize,
+    /// Whether the end is at the high end of the other coordinate (`a`).
+    high: bool,
+    /// The box along `c` and along `a`.
+    c: (f64, f64),
+    a: (f64, f64),
+    /// How far the sides' stretches fall short of the box's end along `a`, and their largest
+    /// offset across.
+    gap: f64,
+    off: f64,
+    /// The first, shortest end's far side along `a`, and the farthest it may reach.
+    first: f64,
+    far: f64,
+}
+
+impl Try {
+    /// The end of the box reaching to `at` along `a`.
+    fn region(&self, at: f64) -> Option<Extent2d> {
+        let (a0, a1) = self.a;
+        if self.high {
+            region_of(self.k, (at, a1), self.c)
+        } else {
+            region_of(self.k, (a0, at), self.c)
+        }
+    }
+
+    /// The bound over the end reaching to `at` (module doc, "The proof"): the farthest any
+    /// point of it lies from a side's pcurve's image. `None` where it is not enclosed.
+    fn bound(&self, surface: &Surface, at: f64) -> Option<f64> {
+        let r = self.region(at)?;
+        let [su, sv] = speeds(surface, r)?;
+        let (sc, sa) = if self.k == 0 { (su, sv) } else { (sv, su) };
+        let (c0, c1) = self.c;
+        let bound = (Ivl::from(0.5 * (c1 - c0)) + Ivl::from(self.off)) * Ivl::from(sc)
+            + Ivl::from(self.gap) * Ivl::from(sa);
+        Some(bound.hi)
+    }
+}
+
 /// The ends of `uv`, the box of `face` on `surface` (as the pair is asked), in which every
 /// point of the face lies within `room` (the allowance less the face's accuracy) of a
 /// boundary edge (module doc); empty where there is none or the budget runs out.
+#[cfg(test)]
 pub(super) fn ends(
     face: Face<'_>,
     surface: &Surface,
@@ -57,10 +120,70 @@ pub(super) fn ends(
     room: f64,
     budget: &mut Budget,
 ) -> Vec<Extent2d> {
+    ends_kept(face, surface, uv, room, &mut Reads::default(), budget)
+}
+
+/// [`ends`], taking the ends tried and each bound from `reads` where an earlier read of the
+/// same face, surface and box worked them out, and keeping them there otherwise (module doc,
+/// "Bounds kept"). The same ends and the same work charged as [`ends`] at any room.
+pub(super) fn ends_kept(
+    face: Face<'_>,
+    surface: &Surface,
+    uv: Extent2d,
+    room: f64,
+    reads: &mut Reads,
+    budget: &mut Budget,
+) -> Vec<Extent2d> {
     let mut out = Vec::new();
     if room.is_nan() || room <= 0.0 {
         return out;
     }
+    let Reads { tries, bounds } = reads;
+    for t in tries.get_or_insert_with(|| tried(face, uv)).iter() {
+        let mut holds = |at: f64, budget: &mut Budget| -> Option<bool> {
+            budget.charge(1).ok()?;
+            let hi = *bounds
+                .entry((t.k, t.high, at.to_bits()))
+                .or_insert_with(|| t.bound(surface, at));
+            Some(hi? <= room)
+        };
+        match holds(t.first, budget) {
+            Some(true) => {}
+            Some(false) => continue,
+            None => return out,
+        }
+        // Bisection between the proved `inside` and the farthest `outside`.
+        let (mut inside, mut outside) = (t.first, t.far);
+        match holds(t.far, budget) {
+            Some(true) => inside = t.far,
+            Some(false) => {
+                for _ in 0..STEPS {
+                    let mid = 0.5 * (inside + outside);
+                    if mid == inside || mid == outside {
+                        break;
+                    }
+                    match holds(mid, budget) {
+                        Some(true) => inside = mid,
+                        Some(false) => outside = mid,
+                        None => return out,
+                    }
+                }
+            }
+            None => return out,
+        }
+        if let Some(r) = t.region(inside) {
+            out.push(r);
+        }
+    }
+    out
+}
+
+/// The ends of `uv`, the box of `face`, that [`ends_kept`] tries, in its order: each
+/// direction the sides are constant in, then each end of the box along them, where each
+/// side carries a stretch of a curve edge's pcurve reaching it and the first, shortest end
+/// lies within the stretches (module doc, "The end").
+fn tried(face: Face<'_>, uv: Extent2d) -> Vec<Try> {
+    let mut out = Vec::new();
     let (x, y) = ((uv.x_min(), uv.x_max()), (uv.y_min(), uv.y_max()));
     // `k` is the coordinate the sides are constant in (`c`), the other the one they run
     // along (`a`).
@@ -129,22 +252,6 @@ pub(super) fn ends(
             let off = s0.2.max(s1.2);
             // The farthest the end may reach: where both sides' stretches still run.
             let far = if high { s0.0.max(s1.0) } else { s0.1.min(s1.1) };
-            let region = |at: f64| {
-                if high {
-                    region_of(k, (at, a1), (c0, c1))
-                } else {
-                    region_of(k, (a0, at), (c0, c1))
-                }
-            };
-            let holds = |at: f64, budget: &mut Budget| -> Option<bool> {
-                budget.charge(1).ok()?;
-                let r = region(at)?;
-                let [su, sv] = speeds(surface, r)?;
-                let (sc, sa) = if k == 0 { (su, sv) } else { (sv, su) };
-                let bound = (Ivl::from(0.5 * (c1 - c0)) + Ivl::from(off)) * Ivl::from(sc)
-                    + Ivl::from(gap) * Ivl::from(sa);
-                Some(bound.hi <= room)
-            };
             let first = if high {
                 a1 - FIRST_SHARE * (a1 - a0)
             } else {
@@ -156,33 +263,16 @@ pub(super) fn ends(
             if (high && (first < far || first > near)) || (!high && (first > far || first < near)) {
                 continue;
             }
-            match holds(first, budget) {
-                Some(true) => {}
-                Some(false) => continue,
-                None => return out,
-            }
-            // Bisection between the proved `inside` and the farthest `outside`.
-            let (mut inside, mut outside) = (first, far);
-            match holds(far, budget) {
-                Some(true) => inside = far,
-                Some(false) => {
-                    for _ in 0..STEPS {
-                        let mid = 0.5 * (inside + outside);
-                        if mid == inside || mid == outside {
-                            break;
-                        }
-                        match holds(mid, budget) {
-                            Some(true) => inside = mid,
-                            Some(false) => outside = mid,
-                            None => return out,
-                        }
-                    }
-                }
-                None => return out,
-            }
-            if let Some(r) = region(inside) {
-                out.push(r);
-            }
+            out.push(Try {
+                k,
+                high,
+                c: (c0, c1),
+                a: (a0, a1),
+                gap,
+                off,
+                first,
+                far,
+            });
         }
     }
     out

@@ -633,6 +633,14 @@ pub(crate) fn run_pairs_marched(
 ) -> Result<Found, CheckError> {
     let mut out = Found::default();
     let n = pairs.len();
+    // Each face's surface as the general intersector is asked it ([`as_asked`]), made at its
+    // first pair that asks and kept for the rest (row PF3955): the same net in every pair, so
+    // `cells` keeps a net's cells for its other pairs as it keeps a face's own surface's.
+    let asked: AskedNets<'_> = pairs
+        .iter()
+        .flat_map(|&(a, b)| [a, b])
+        .map(|f| (f, OnceCell::new()))
+        .collect();
     // Each face's speeds over its box, worked out at its first pair and kept for the rest
     // (`band::AxisSpeeds`): a face is asked as the same surface over the same box in every
     // pair it is in, and its bands read the same surface in every pair (its definition or
@@ -655,8 +663,8 @@ pub(crate) fn run_pairs_marched(
     // Each face's boundary edges and their boxes ([`bounds`]), read at its first pair and kept
     // for the rest (row PF3955: the edges' enclosures were read again for every pair).
     let mut edges = BTreeMap::new();
-    // Each face's narrow ends ([`narrow::ends`]) by the room they are read at, with the work
-    // they cost, kept for its other pairs at the same room (row PF3955).
+    // Each face's bounds over the narrow ends it tries ([`narrow::ends`]), kept for its other
+    // pairs at any room (row PF3955).
     let mut ends = NarrowEnds::default();
     for (i, &(a, b)) in pairs.iter().enumerate() {
         stop.check().map_err(|_| CheckError::Cancelled)?;
@@ -675,6 +683,7 @@ pub(crate) fn run_pairs_marched(
             &mut flats,
             &mut spans,
             &mut kept_speeds,
+            &asked,
             &mut cells,
             &mut boxes,
             &mut edges,
@@ -687,6 +696,22 @@ pub(crate) fn run_pairs_marched(
         budget.record(sub.used().min(share));
     }
     Ok(out)
+}
+
+/// Each face's surface as asked ([`as_asked`]) and its pad, made once for all its pairs.
+type AskedNets<'b> = BTreeMap<FaceId, OnceCell<(Cow<'b, Surface>, f64)>>;
+
+/// The surface `f` is asked as, and its pad ([`as_asked`]): the one kept in `asked` for all
+/// its pairs, borrowed, so the intersector keeps its cells; made for this pair alone where
+/// `asked` has no place for the face.
+fn kept_net<'n, 'b: 'n>(asked: &'n AskedNets<'b>, f: Face<'b>) -> (Cow<'n, Surface>, f64) {
+    if let Some(kept) = asked.get(&f.id()) {
+        let (net, pad) = kept.get_or_init(|| as_asked(f.surface()));
+        (Cow::Borrowed(&**net), *pad)
+    } else {
+        let (net, pad) = as_asked(f.surface());
+        (Cow::Owned(net.into_owned()), pad)
+    }
 }
 
 /// The pairs whose boxes meet, and every pair with a face that has no box, each once, the
@@ -714,12 +739,12 @@ pub(crate) fn pairs(body: &Brep) -> Vec<(FaceId, FaceId)> {
     set.into_iter().collect()
 }
 
-/// Each face's narrow ends ([`narrow::ends`]) as read at a room, and the work they cost,
-/// for the face's other pairs: its net and uv box are the face's own in every pair, so the
-/// same room reads the same ends. A pair given them is charged the same work, so its budget
-/// runs as if it had read them; ends read where the budget ran out are not kept.
+/// Each face's bounds over the narrow ends it tries ([`narrow::Reads`]), for the face's
+/// other pairs: its net and uv box are the face's own in every pair, and a bound does not
+/// depend on the room, so every pair reads the ends a fresh read would at its own room, and
+/// is charged the same work (`narrow` module doc, "Bounds kept").
 #[derive(Default)]
-struct NarrowEnds(BTreeMap<(FaceId, u64), (Vec<Extent2d>, u64)>);
+struct NarrowEnds(BTreeMap<FaceId, narrow::Reads>);
 
 impl NarrowEnds {
     fn ends(
@@ -730,19 +755,8 @@ impl NarrowEnds {
         room: f64,
         budget: &mut Budget,
     ) -> Vec<Extent2d> {
-        let key = (face.id(), room.to_bits());
-        if let Some((kept, work)) = self.0.get(&key)
-            && budget.remaining() >= *work
-            && budget.charge(*work).is_ok()
-        {
-            return kept.clone();
-        }
-        let before = budget.used();
-        let read = narrow::ends(face, surface, uv, room, budget);
-        if budget.remaining() > 0 {
-            self.0.insert(key, (read.clone(), budget.used() - before));
-        }
-        read
+        let reads = self.0.entry(face.id()).or_default();
+        narrow::ends_kept(face, surface, uv, room, reads, budget)
     }
 }
 
@@ -1334,10 +1348,11 @@ fn one_surface_overlap(domain: UvDomain, ea: Extent2d, eb: Extent2d) -> Vec<anal
 /// face's whole knot spans as the crease proof reads them ([`AlongKept`]) and `kept_speeds`
 /// each face's speeds over a box as the corner holes size it ([`band::KeptSpeeds`]), likewise
 /// (row PF3162); `cells` each face's cells over a box as the general intersector reads them
-/// ([`general::KeptCells`], row PF3428); `boxes` each face's other uses' pcurve boxes as
-/// its bands' tubes read them ([`band::KeptBoxes`], row PF3710).
+/// ([`general::KeptCells`], row PF3428), on each face's surface as asked, kept in `asked`
+/// (row PF3955); `boxes` each face's other uses' pcurve boxes as its bands' tubes read them
+/// ([`band::KeptBoxes`], row PF3710).
 #[allow(clippy::too_many_arguments)]
-fn pair<'b>(
+fn pair<'n, 'b: 'n>(
     body: &'b Brep,
     a: Face<'b>,
     b: Face<'b>,
@@ -1346,7 +1361,8 @@ fn pair<'b>(
     flats: &mut BTreeMap<(FaceId, Read), Option<Surface>>,
     spans: &mut BTreeMap<FaceId, AlongKept<'b>>,
     kept_speeds: &mut band::KeptSpeeds,
-    cells: &mut general::KeptCells<'b>,
+    asked: &'n AskedNets<'b>,
+    cells: &mut general::KeptCells<'n>,
     boxes: &mut band::KeptBoxes,
     edges: &mut BTreeMap<FaceId, Option<Vec<Bound<'b>>>>,
     narrows: &mut NarrowEnds,
@@ -1579,7 +1595,7 @@ fn pair<'b>(
         // Each face's surface as the general intersector is asked it: a blend as its exact
         // net (module doc, "Blend faces"), whose speeds and partials the strips and bands
         // read too, so all three are of the same points.
-        let [(net_a, pad_a), (net_b, pad_b)] = [as_asked(a.surface()), as_asked(b.surface())];
+        let [(net_a, pad_a), (net_b, pad_b)] = [kept_net(asked, a), kept_net(asked, b)];
         let nets = [net_a, net_b];
         let pads = [pad_a, pad_b];
         // A procedural face's net is within its bound of the face's surface (module doc,
@@ -1805,9 +1821,10 @@ fn pair<'b>(
             Asked::BlendAsNet => (&*nets[0], &*nets[1]),
             Asked::AsIs => (a.surface(), b.surface()),
         };
-        // The same two surfaces where both are the body's own (not a net made for this pair),
-        // so that the intersector keeps their cells for the faces' other pairs (row PF3428).
-        let own = |n: &Cow<'b, Surface>| match n {
+        // The same two surfaces where both are the body's own or kept nets (`asked`, row
+        // PF3955), so that the intersector keeps their cells for the faces' other pairs (row
+        // PF3428).
+        let own = |n: &Cow<'n, Surface>| match n {
             Cow::Borrowed(s) => Some(*s),
             Cow::Owned(_) => None,
         };
@@ -5935,37 +5952,49 @@ mod tests {
         assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));
     }
 
-    /// Row PF3955: a face's narrow ends kept for its other pairs ([`NarrowEnds`]) are the
-    /// ends read afresh, and a pair given them is charged the work reading them costs; ends
-    /// read where the budget ran out are not kept, so a later pair with room reads them whole.
+    /// Row PF3955: a face's narrow ends read on its kept bounds ([`NarrowEnds`]) are the
+    /// ends read afresh at every room, in any order of the rooms, and charge the same work; a
+    /// read cut short by the budget leaves a later read with room the whole ends.
     #[test]
     fn kept_narrow_ends_are_the_ends_read_and_cost_the_same_work() {
-        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
-        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
-        let Some((body, _)) = done else {
-            panic!("a cylinder is made")
-        };
-        for face in body.faces() {
-            let Some(uv) = face.uv_box() else {
-                panic!("a face has a box")
+        for kind in [Kind::Cylinder, Kind::Cone, Kind::Sphere, Kind::Torus] {
+            let draft = generate(kind, 0, 1).map(|g| g.draft);
+            let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+            let Some((body, _)) = done else {
+                panic!("a {kind:?} is made")
             };
-            let (net, _) = as_asked(face.surface());
-            for room in [1e-6, 1e-3, 0.5] {
-                let mut fresh = Budget::unlimited();
-                let read = narrow::ends(face, &net, uv, room, &mut fresh);
-                let mut kept = NarrowEnds::default();
-                let mut first = Budget::unlimited();
-                assert_eq!(kept.ends(face, &net, uv, room, &mut first), read);
-                let mut again = Budget::unlimited();
-                assert_eq!(kept.ends(face, &net, uv, room, &mut again), read);
-                assert_eq!((first.used(), again.used()), (fresh.used(), fresh.used()));
-                if fresh.used() > 1 {
-                    let mut short = NarrowEnds::default();
-                    let mut cut = Budget::new(fresh.used() - 1);
-                    let _ = short.ends(face, &net, uv, room, &mut cut);
-                    let mut whole = Budget::unlimited();
-                    assert_eq!(short.ends(face, &net, uv, room, &mut whole), read);
-                    assert_eq!(whole.used(), fresh.used());
+            for face in body.faces() {
+                let Some(uv) = face.uv_box() else {
+                    panic!("a face has a box")
+                };
+                let (net, _) = as_asked(face.surface());
+                // One store for every room, read in both orders: the rooms differ as pairs' do.
+                let rooms = [1e-6, 1e-3, 0.5, 2e-3, 1e-6];
+                let mut up = NarrowEnds::default();
+                let mut down = NarrowEnds::default();
+                for (i, &room) in rooms.iter().enumerate() {
+                    let mut fresh = Budget::unlimited();
+                    let read = narrow::ends(face, &net, uv, room, &mut fresh);
+                    let mut first = Budget::unlimited();
+                    assert_eq!(up.ends(face, &net, uv, room, &mut first), read);
+                    let back = rooms[rooms.len() - 1 - i];
+                    let mut fresh_back = Budget::unlimited();
+                    let read_back = narrow::ends(face, &net, uv, back, &mut fresh_back);
+                    let mut other = Budget::unlimited();
+                    assert_eq!(down.ends(face, &net, uv, back, &mut other), read_back);
+                    assert_eq!(other.used(), fresh_back.used());
+                    let mut kept = NarrowEnds::default();
+                    let mut again = Budget::unlimited();
+                    assert_eq!(kept.ends(face, &net, uv, room, &mut again), read);
+                    assert_eq!((first.used(), again.used()), (fresh.used(), fresh.used()));
+                    if fresh.used() > 1 {
+                        let mut short = NarrowEnds::default();
+                        let mut cut = Budget::new(fresh.used() - 1);
+                        let _ = short.ends(face, &net, uv, room, &mut cut);
+                        let mut whole = Budget::unlimited();
+                        assert_eq!(short.ends(face, &net, uv, room, &mut whole), read);
+                        assert_eq!(whole.used(), fresh.used());
+                    }
                 }
             }
         }
