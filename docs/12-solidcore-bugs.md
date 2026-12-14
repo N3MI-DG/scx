@@ -101,6 +101,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`strip-corner-intersect-wrong-volume`](#strip-corner-intersect-wrong-volume): a box intersected with a triangular prism, the box's side a strip 1.5e-5 to 1.8e-5 wide, gives a body 10% too big.
 - [`pins-beside-block-union-turned-frame-wrong`](#pins-beside-block-union-turned-frame-wrong): two touching pins, a block 5e-6 beside one of them and the block they stand in, united, give a negative volume, a refusal or a volume 2.5e-3 off when the scene is turned in space, and fail solidcore's own check unturned.
 - [`offset-ball-and-landing-tread-drops-bar`](#offset-ball-and-landing-tread-drops-bar): offsetting a ball and a step's tread raised to just under its top, in one body, gives the ball alone: the bar is gone.
+- [`dipping-corner-wedge-intersect-empty`](#dipping-corner-wedge-intersect-empty): a cube corner dipping 1.01e-5 under a block's top by a nearly flat edge gives an empty intersection, though the wedge is 1.01e-5 deep at the corner.
+- [`dipping-corner-union-status-1001`](#dipping-corner-union-status-1001): the same dipping corner, flat 1e-6, united block-first fails with Status(1001).
 
 **Wrong intersections, projections and sections**
 
@@ -1170,6 +1172,28 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Also: the bar with a sloped underside running on past the tread (research 88, "PF3839 fix round 2 as built"), the ball beyond its far end: one face, the ball alone, at every gap tried.
 - Evidence: research 88, "PF3839 as built".
 - Seen: pin ba1011fe0d.
+
+### `dipping-corner-wedge-intersect-empty`
+
+**A cube corner dipping 1.01e-5 under a block's top by a nearly flat edge gives an empty intersection, though the wedge is 1.01e-5 deep at the corner.**
+
+- Input: a block 20 x 20 x 10 and a cube of side 5 whose corner dips 1.01e-5 under the block's top, 2e-5 in from the top's edge; the cube is turned so one edge at that corner rises only 2e-6 (or 1e-6) a unit; both bodies in a turned, moved frame; block ∩ cube, both orders (row `PF4060`).
+- Truth: the wedge between the top plane and the cube's corner, 1.01e-5 deep at the corner and 1e-7 at the far end over 5 mm, in closed form: 1.7887e-10 (flat 2e-6), 3.1168e-10 (flat 1e-6). It is deeper than the resolution (1e-5) at the corner.
+- solidcore (22ba5d37ce, release probe of `solidcore_ops::boolean`): the intersection is empty in all four cases.
+- scx: builds the wedge, one solid, Full clean, to the closed form within 1e-12, with the far end's sliver recorded, since PF4060.
+- Evidence: research 88, "PF4060 as built".
+- Seen: current pin.
+
+### `dipping-corner-union-status-1001`
+
+**The same dipping corner, flat 1e-6, united block-first fails with Status(1001).**
+
+- Input: as `dipping-corner-wedge-intersect-empty`, flat 1e-6; block ∪ cube (ab).
+- Truth: 4125 - w, with w the wedge above (3.1168e-10); the other order and flat 2e-6 build 4125 in the pin.
+- solidcore (22ba5d37ce, release probe of `solidcore_ops::boolean`): `Status(1001)`.
+- scx: one solid, Full clean, 4125 - w, since PF4060.
+- Evidence: research 88, "PF4060 as built".
+- Seen: current pin.
 
 ## Wrong intersections, projections and sections
 
