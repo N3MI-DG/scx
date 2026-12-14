@@ -120222,3 +120222,28 @@ The pin cannot read scx records, so its op cost on these operands is not measure
 - retries: none. slow-downs: boolean +0.016% on the repro (measured); the added pass runs only for points PF4150 records on. sampled: none. pin-shape: none. solidcore bugs: none.
 - Other checks: scx-boolean 1384 tests pass; clippy scx-boolean scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
 
+
+## PF3680 as built (12-06, area-counterbore-step-1): a bridged gap closed inside a merged face is recorded on the edges the merge moved
+
+**Case.** A 2.5 plate whose pilot hole steps from radius 1.4 to 1.5 at `h = 1.5 ± 3e-6`, less a counterbore ring (radius 3 out, its bore `1.5 + 2e-6` wide and `2e-6` off axis, seams at 0, 90 and 180 degrees) whose floor is at 1.5. Main refused all six with `Defect(Build)`.
+
+**Cause.** The ring's floor (z 1.5) and the plate's step (z `h`) lie within the resolution of each other, so the merge makes them one face (the step's plane survives). Stage 2 reads the bore's bottom rim along the step's rim in pieces. The `3e-6` gaps between the pieces are bridged (PF2989/PF3002), so the span records a `BridgeGap` of `3e-6`. The rim's draft pieces then sit between the floor and the step. They are taken out when the two become one face, so `build::record_bridged` finds no edge over the span and no draft edge within the zone of the gap's point. It returns a defect ("the dropped strip is never left unrecorded"). Nothing was dropped: the gap is closed inside the merged face.
+
+**Fix (`build::merge`, `build::record_bridged`).** Only where some stage-2 span was bridged, the merge notes each group of faces it makes one face (`Joined`). For each group it keeps the edges between two of the group's faces and the other edges of the faces the survivor absorbs. A bridged span whose pieces are all gone and are among a group's inner edges records its gap on the edges that group moved onto the survivor's surface. Here that is the floor's outer rim, which stands `3e-6` off the step's plane. Where the group moved none, the gap goes on the survivor's edges. `AccuracyRaised` and `Sampled { owed: BridgeGap }` are the warnings the bridge already owes (ruling (d)). Every other bridged span is recorded as before, and one held nowhere is still a defect.
+
+**Port first.** There is nothing to port. The pin builds these cases through its SMLib merge, which has no bridge record. scx's route here is its own (stage 2 bridge, stage 7 merge, both on main), and the refusal came from scx's own ruling-(d) record, not from a missing pin step. No pin function was ported and no ledger row changed.
+
+**Result vs pin.** scx builds all six Full clean with 9 faces, 18 edges and 12 vertices (the floor and the step are one face, as both kernels give at `h = 1.5`). The pin keeps the floor and the step as two faces, 10/19/13, and removes the ring's material exactly (`h+`: 962.489386449; `h-`: 962.489380983). scx's volume differs from the pin's by the floor's move onto the step's plane over the floor's area: `+6.36e-5` (`h+`) and `-6.36e-5` (`h-`), which is `π (9 - 2.25) · 3e-6`. That move is the accuracy recorded on the floor's rim. The survivor rule (a plane, then a face of `a`) keeps the step's plane, the smaller face. Keeping the larger face's plane would make the floor exact; that is not done here.
+
+**Costs.** instructions:u, least of 3 processes, one pinned core. scx: release profile, the op is the boolean alone (operands-only run subtracted). Pin: release probe, the same way.
+
+| case | pin op | main op (refused) | fix op (built) |
+|---|---|---|---|
+| h 1.500003, psi 0 | 316.3M | 495.0M | 495.6M (+0.12%) |
+| h 1.499997, psi 0 | 314.1M | 494.8M | 495.4M (+0.12%) |
+
+The built op is 1.57x the pin. Main had already spent that work before it refused; the fix adds 0.12% (the group notes and the raise).
+
+**Tests.** scx-boolean `counterbore_off_axis::a_counterbore_over_a_pilot_hole_stepped_a_hair_off_its_floor_builds`: `h = 1.5 ± 3e-6`, seams 0, 90 and 180. Each case must build, keep its contract under radial contacts, check Full clean, record a move of at least `3e-6`, and lose the ring's material within the recorded move over the floor's area. It fails on main with `Defect(Build)`. The pin has no test of this case. No test removed.
+
+- retries: none. slow-downs: +0.12% on the two measured cases (the merge's group notes, only where a span was bridged, and the raise). sampled: the existing `BridgeGap` site (contact.rs, pending); its record now also lands where the bridged edge was merged into a face. pin-shape: none. solidcore bugs: none.

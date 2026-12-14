@@ -196,3 +196,82 @@ fn a_counterbore_tangent_inside_its_pilot_hole_wide_of_the_zone_builds() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+/// PF3680: the pilot hole stepped (radius 1.4 below) at `3e-6` either side of the
+/// counterbore's floor, the bore `2e-6` off axis (its seams at 0, 90 and 180). The floor and
+/// the step lie within the resolution of each other and are one face; the bore's bottom rim,
+/// read along the step's rim, was bridged over a `3e-6` gap whose edge the merge took inside
+/// that face, and the build found no edge to record the gap on: `Defect(Build)` on main. The
+/// gap is now recorded on the edges the merge moved onto the face (`AccuracyRaised`, owing
+/// `BridgeGap`). Built clean (the full check too), its contract held, the crescent opened as
+/// on the plain plate, and the volume the plate's less the ring's within the floor's move.
+/// The pin builds all six with the floor and the step two faces (10 faces), the ring's
+/// material removed exactly.
+#[test]
+fn a_counterbore_over_a_pilot_hole_stepped_a_hair_off_its_floor_builds() {
+    let mut wrong = Vec::new();
+    for h in [1.5 + 3e-6, 1.5 - 3e-6] {
+        let slab = block(
+            &turned([-10.0, -10.0, 0.0], 0.0),
+            [20.0, 20.0, 2.5].map(Length::from_mm),
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let lower = run(
+            &slab,
+            &cyl([0.0, 0.0, -1.0], 1.4, 5.0, 0.0),
+            BooleanOp::Subtract,
+        )
+        .unwrap();
+        let plate = run(
+            &lower,
+            &cyl([0.0, 0.0, h], 1.5, 4.0 - h, 0.0),
+            BooleanOp::Subtract,
+        )
+        .unwrap();
+        let whole = volume(&plate);
+        for psi in [0.0, 90.0, 180.0] {
+            let done = match boolean(
+                &plate,
+                &ring(2e-6, psi),
+                BooleanOp::Subtract,
+                &mut PlainCx::new().cx(&Document::default()),
+            ) {
+                Ok(done) => done,
+                Err(e) => {
+                    wrong.push(format!("{h} {psi}: {e:?}"));
+                    continue;
+                }
+            };
+            let moved = done
+                .report
+                .raised
+                .iter()
+                .map(|r| r.after.length().mm())
+                .fold(0.0, f64::max);
+            if moved < 3e-6 * (1.0 - 1e-6) {
+                wrong.push(format!("{h} {psi}: the floor's move recorded as {moved}"));
+            }
+            let body = done.body;
+            let doc = Document::default();
+            let mut plain = PlainCx::new();
+            let mut cx = plain.cx(&doc);
+            if let Err(e) = scx_check::contract(&body, &mut cx, Contacts::Radial) {
+                wrong.push(format!("{h} {psi}: contract {e:?}"));
+            }
+            let found = scx_check::check(&body, &mut cx, Scope::Full).unwrap();
+            if !found.is_clean() {
+                wrong.push(format!("{h} {psi}: {:?} {:?}", found.list, found.undecided));
+            }
+            // The ring's material within the plate, the crescent opened; the floor (radius
+            // 1.5 to 3) stands on the step's plane, off its own by the recorded move.
+            let want = PI * (9.0 - 2.25);
+            let lost = whole - volume(&body);
+            if (lost - want).abs() > PI * (9.0 - 2.25) * moved + 1e-9 * want {
+                wrong.push(format!("{h} {psi}: lost {lost} against {want}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
