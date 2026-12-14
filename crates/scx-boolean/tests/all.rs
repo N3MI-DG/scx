@@ -59,6 +59,7 @@ mod nodal_mass;
 mod nurbs;
 mod operand_edges;
 mod ops_cases;
+mod parallel_cylinders_seam;
 mod part_slit;
 mod pf1241;
 mod pf1542;

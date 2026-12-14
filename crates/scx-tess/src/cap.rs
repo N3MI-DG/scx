@@ -528,6 +528,7 @@ pub(crate) fn fan_poles(
                             at: [at(p)?, at(q)?, at(r)?],
                             pole: [pole_at(p), pole_at(q), pole_at(r)],
                             rim: [false; 3],
+                            on: None,
                         })
                     })();
                     c.as_ref().is_some_and(holds)

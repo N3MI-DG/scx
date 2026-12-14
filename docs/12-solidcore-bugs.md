@@ -3454,6 +3454,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - This entry first called the pin short against the swept point set and the corners' outer wedges (PF3572, 12-12). Brett ruled PF3469 on 12-13: at a sharp sweep path corner the body is the mitre-trimmed one, each run cut by its corner's mitre plane, the arc run's sweep behind the mitre taken next to its corner. The pin's 37.412621, 74.770175, 35.487449 (and 57.110301 on SolidCraft's test) are that body in closed form; scx builds the same.
 - scx reads the mitre as each piece's sweep clipped by its own corner's mitre half-plane, an arc piece's halves split at the arc's middle (the joint-half reading), plus the leads: that is scx's definition of the mitre-trimmed body, and its harness truth ("JH"). Where the arc's two ends' mitres give the same body the pin agrees with it (the cases above). Where they do not the pin's box takes more or less than the joint's half, so the pin differs from the joint-half reading, at arcs of a half turn or less as well as past it. Harness cases (scx = joint-half, pin): D legs 0 `R[-1.5, 1.5]` 29.492255, 19.797893; sector 150 `R[-3, 3]` 133.058926, 126.768658; segment 120 `R[-1, 1]` 21.085288, 20.935320; past a half turn (PF3571, the box also takes the arc's sweep by its far end, beyond the plane through its axis and its far end) sector 240 `R[-3, 1.2]` 94.511646, 87.063629; sector 300 `R[1.2, 4]` 40.787166, 39.602005; segment 240 `R[0.9, 3]` 9.417548, 6.266532; segment 240 `R[-2, 2]` 70.509576, 69.391863.
 - Where a corner's mitre line misses the circle the section's nearest point sweeps about such an arc (the bar `w = 2.5` at 300 degrees, `R - w = 0.5`), the mitre does not say how far it cuts the arc run: scx builds that corner as its runs' union, decided from the geometry and named by `WarningKind::CornerNotMitred` (PF3722, coordinator's ruling 12-13): 93.450651 in closed form; the pin 92.483867. The same holds where a run's mitre cut would reach a third piece's sweep, or a mitre cut's lean leaves its own piece's half undefined.
+- Past 290 degrees the same sector under the bar `[-1.8, 4.5]` (radius 5 from the origin along `+x`, the arc about `-y`, the bar 1 high, its 4.5 on the loop's outside) has both arc-end corners' mitres undefined, and the pin is short on the big side: 247.4 at 290 degrees against a swept-set truth of 274.6, falling to 242.8 against 275.5 at 294 (the small side is `sector-295-small-side-short`; from 295 the pin errors, `sector-295-bar-round-mitre-error`). scx builds each such corner as its runs' union, named by `CornerNotMitred` (PF3722, PF3954). Pin 1dd23931a8.
 - Evidence: research 88, "PF3722 (sweep-corner-vol-1): PF3469 mitre at arc corners" and "PF3722 fix round (sweep-corner-vol-2) as built".
 - Seen: pin ba1011fe0d.
 
@@ -3523,4 +3524,37 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (1dd23931a8, recorded `fillets_bt`): refused, "the body is not a closed solid facing out: its validity check fails". At ba1011fe0d both built the truth; 10.01 and 12 degrees and the r1 round at 6 degrees still build it. Not bisected; #28605 (the stitch keeps an edge's tolerance for a loosely fitted trim) is the likeliest of the range's chamfer changes.
 - scx: builds both, Full clean, at the truth.
 - Evidence: research 80, "repin4 as built".
+- Seen: pin 1dd23931a8.
+
+### `parallel-cylinders-near-touch-union-refused-off-seam`
+
+**A pin bug: two parallel cylinders overlapping by less than the resolution unite only where the second's seam stands on the line they touch along; with that seam turned a hair off it, the union is refused.**
+
+- Input: A, radius 12.5 on the z axis over z 0..10, its seam on the ruling the two touch at; B, radius 12.5 over z 2..8, its axis at `(25 - 2e-6, 0)` (a lens 2e-6 deep), turned about its axis so its seam stands `f beta` off that ruling, `beta` = 4.0e-4 the half angle of the lens's chord seen from B's axis; A united with B (scx-boolean `parallel_cylinders_seam`, row `PF3885`).
+- Truth: the lens is thinner than the resolution: the union is the two cylinders, volume `va + vb` (7853.981633974) within the lens's 8e-8, wherever either seam stands.
+- solidcore (ba1011fe0d, release probe of `solidcore_ops::boolean`, B turned with `Body::transform`): f 0: two lumps sharing nothing, volume 7853.981633974, its own check clean (`near-touch-union-two-lumps`); f 0.5, 1, 1.5, 2: `Status(1001)`. The common part is empty at every f.
+- scx: two solids at an edge of four fins (D5) at every f, volume `va + vb`; the common part empty with the lens named and recorded; the differences the operands.
+- Evidence: research 88, "PF3885 (area-seam-strip-2) as built".
+- Seen: pin ba1011fe0d.
+
+### `sector-295-bar-round-mitre-error`
+
+**A pin bug (the sweep mitre): a bar swept round a 295 to 305 degree sector with its long side outside the loop is refused, the mitre Boolean failing non-manifold.**
+
+- Input: a sector of 295 to 305 degrees (radius 5 from the origin along `+x`, the arc about `-y`, the other radius back), the bar `[-1.8, 4.5]` 1 high swept round it with its 4.5 on the loop's outside, and the bar `[-4.5, 1.8]` round the reversed sector (the same swept set). Probed at every whole degree from 295 to 303 and at 305 (304 not probed).
+- Truth: the area of the swept set (the line bands, the annulus sector and the corners' wedges) by two harnesses, 275.6 at 295 and 276.3 at 300, 1 high.
+- solidcore (1dd23931a8, release): refused at every probed angle from 295 to 305, `Wrapper { call: "SMLib sweep mitre", ... SmApiBoolean: boolean::merge::p4::manifold_bo... }`; at 290 to 294 it builds, but short (see `arc-corner-box-cut-short`).
+- scx: builds both orientations, Full clean, at the truth, each arc-end corner named by `CornerNotMitred` (the arc's two leads cross in the gap, each swept alone and cut by its own cutter).
+- Evidence: research 88, "PF3954 as built (area-sweep-295-1)".
+- Seen: pin 1dd23931a8.
+
+### `sector-295-small-side-short`
+
+**A pin bug (the sweep mitre): the same sector under the bar with its long side inside the loop builds a body about 55 to 57 percent of the swept set.**
+
+- Input: the sector of `sector-295-bar-round-mitre-error` at 290 to 300 degrees under the bar `[-4.5, 1.8]` (its 4.5 on the loop's inside), and the bar `[-1.8, 4.5]` round the reversed sector.
+- Truth: the swept set's area, 137.7 at 290, 140.1 at 295 and 142.8 at 300, 1 high.
+- solidcore (1dd23931a8, release): builds without a refusal, but 75.8 at 290, 78.2 at 295 and 81.0 at 300 (about 76 to 81 over 290 to 300).
+- scx: builds at the truth, Full clean, the corners named by `CornerNotMitred`.
+- Evidence: research 88, "PF3954 as built (area-sweep-295-1)".
 - Seen: pin 1dd23931a8.
