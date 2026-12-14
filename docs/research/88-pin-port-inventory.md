@@ -112633,3 +112633,20 @@ All three count files were identical in every version. Not landed. The code is k
   - Cost estimate: sample's 0.87G plus about 6.8M a certified span. With 5% of pt-93fc's 5.5k spans near, that is about 2 to 3G, about 1.5 times the pin. The 5% is a guess; measure the crossing's run first.
 
 Check lines: sampled: none. retries: none landed. slow-downs: none landed. pin-shape: none. solidcore bugs: none.
+
+
+## PF3430 as built (12-14, cone-seam-rod-1): a rod turned about the cone's seam ruling
+
+**Case.** The cone of `cylinder_on_a_cone_ruling` (radius 4 to 1 over 6 about `z`) and a radius-1 rod lying on its seam ruling, the one through `(4, 0, 0)` where the cone's face starts and ends (`u = 0`), turned about that ruling by `w`, at lengths 3, 2 and 1.5 (from 1.5, 0.2 and 4 along it). cross-review-1's sweep on 9cc0b689bb found every operation `Defect(Loops)` at `w` about +-6.2e-6 to 1e-5.
+
+**Cause.** Past the PF3390 slack (the rest of the quartic more than the tolerance less the moves off the ruling, about `2 r w`), the pair's closed form answered `General` and the pair was traced. The traced rest stands within a zone of the ruling inside both extents, and here the ruling is the seam of the cone's face, so the traced pieces lie on both ends of the face's `u` and the face's loop could not be written (`loops_error`). PF3410's band reading (CR1, the crescent touch) answers these pairs by the ruling alone, as it does on the mid ruling, so no traced piece is left beside the seam. Bisected over first-parent main 9cc0b689bb..c85789686b: first fixed commit e7c0613751 (merge of CR1, PF3410). No code change was needed. The fix is at the cause: the seam pair now takes the same closed-form route as the mid-ruling pair.
+
+**Sweep on main (c85789686b).** Lengths 3, 2 and 1.5, 30 values of `w` from -1e-4 to 3e-3 (0, 1e-9, +-1e-7, +-1e-6, +-6.2e-6, +-7e-6, +-1e-5, 7e-6, 8e-6 and the steps between), the four operations (360 results). All built, volumes equal to the closed forms (cone 42 pi, rod `len pi`, intersection empty) within 1e-9, Full clean (no findings, nothing undecided). The rod from -2 for 10 (through both of the cone's ends) is never a defect (its volumes are not checked here). At 3e-5, 1e-3 and 3e-3 its union is refused `Unsupported(NonManifold)`. That is a typed refusal outside PF3430's lengths, not a defect.
+
+**The pin (1dd23931a8).** Same cases, `make_cone` / `make_cylinder` moved onto the seam ruling. It builds every operation valid with the same volumes (union 7 faces), except the union at `w = 1e-4` at all three lengths: `Status(1001)`. scx builds those.
+
+**Tests.** `scx-boolean` `tests::tangent::a_rod_turned_about_the_cone_seam_ruling_builds_every_operation`: lengths 3, 2 and 1.5, `w` 0, 1e-9, 1e-6, 7e-6, 8e-6, 1e-5, 1e-4, -7e-6 and -1e-5. It asserts all four volumes and the union's one four-fin edge, plus a Full-clean check on the union and both differences, either operand order. Helper `rod_turned_on_the_cone_seam`. Removed: none.
+
+**Cost** (instructions:u, one pinned core on the same host, best of 3, op only = run with the op less the run without; scx in the test profile with debug assertions on, the pin release, one call per process). Union (1.5, 3) at 7e-6: scx 7.16M, pin 1156.8M. Rod less cone (1.5, 3) at 7e-6: 5.00M vs 1178.6M. Union (0.2, 2) at 8e-6: 7.55M vs 1144.9M. Union (4, 1.5) at 1e-5: 6.50M vs 1155.6M. Rod less cone (1.5, 3) at 1e-4: 6.30M vs 1309.5M. Main and tip are the same code (test-only slice).
+
+retries: none (no code change). slow-downs: none (no code change). sampled: none. pin-shape: none. solidcore bugs: the pin refuses the union at `w = 1e-4` (Status 1001) where the closed form is the sum (45/44/43.5 pi). Added to docs/12 `cone-ruling-turned-rod-loses-rod` (seam ruling bullet).
