@@ -116599,6 +116599,91 @@ The sector is 27% cheaper on the tip: main builds it exact (with `FeatureRemoved
   `f64` more per point; none in the check (one unit replaces a search). pin-shape: none. solidcore bugs: pin intersect empty where the wedge is
   `5e-10`, `Status(1001)` on five of eight lift `1.2e-5` cases, union failing its own check (tests 33, 34).
 
+## PF4183 as built (12-06, area-lean-union-1): a union keeps a hair-leaning lens on a seam as one solid
+
+The ten cases PF4035 round 2 left worse than main: B ∪ A of two 12.5/12.5 cylinders leaning in
+the plane of their axes (1e-6 over a height of 6 either way, 1e-7 over 60), A's seam on the
+touch line and B's at twice the lens's half angle, at the deepest 0.95 of the coincidence or
+3e-6 at B's middle (6e-6 at one rim, a touch at the other), at the origin and 5000 off. The
+union keeps the lens as its crossing (the 12-14 ruling), so the answer is one solid. Two causes:
+
+1. **Classify** (`Defect(Classify)`, the max 0.95 cases). B's strip of the lens, between the
+   two crossings, has no clear side along its edges (`sides_along`), and its inside point lies
+   on A's seam: `point_class` answered `On(Edge)` and no arm read it. A new arm reads a lone
+   piece's point on a seam of the other as on the seam's face where the whole piece is, by
+   `lies_on`, as a point on that face is read below it. `lies_on` stood the strip off A's wall
+   by a box over its corners, 1.7e-5, its sagitta, for a strip within 9.5e-6 of it, past the
+   reach 1.5e-5: it now also takes `wall_far`, `strip_gap` over the cylinder piece's uv
+   enclosure (the bound `strips` reads), and the piece is near when that is within the reach.
+2. **Imprint** (`Defect(Build)`, the 3e-6 cases in the far frame). B's rim dips 6e-6 into A's
+   wall, under the coincidence, so stage 4 collapses the dip to one tangent point, and both
+   crossings' ends, 8.7e-3 either side of it, are snapped to it (`spread_end`). There the two
+   crossings and A's seam lying between them leave one vertex with their own end points 8.7e-3
+   apart across their directions, which cross. `next` orders such a lens by where the ends
+   stand only where `crevice_walls` proves the two never cross between the vertices; without
+   it the directions decided, and by rounding: the near frame walked the near crossing first
+   and built, the far frame the far one and A's wall wrapped round both lens pieces
+   (`FaceWraps`). Stage 4 now records the pairs of leaning cylinders a union keeps the lens of
+   as its crossing (`FaceFace::crossed`), and `crevice_walls` reads them as it reads an opened
+   pair: their surfaces meet only along the two crossings, so the proof is the opened pair's.
+
+Tried and dropped: not snapping the crossings' ends to the tangent point for such a union
+(their own end points on B's rim). Every 3e-6 case then refused `NonManifold` at an edge, the
+near frame's included.
+
+**Census** (the lean-lens probe, 1008 cases × 6 ops, main 26855d36 to this tip):
+108 better, 0 worse.
+
+| class (all ops) | main | this tip |
+|---|---|---|
+| ok | 4378 | 4476 |
+| refused | 1309 | 1201 |
+| lens dropped, unnamed | 141 | 141 |
+| lens dropped, named | 92 | 102 |
+| empty unnamed | 4 | 4 |
+| empty short | 12 | 12 |
+| unclean | 112 | 112 |
+
+The ten B ∪ A cases above all build one solid, Full clean. Over the height of 6 the union is
+exact to 2e-11 at 0.95 and to 7e-8 at 3e-6 (the lens named). Over 60 at 3e-6 it is 5.5e-7 off
+for a lens of 1.7e-6, named, as the other unions of that pair are (the probe's "lens dropped,
+named"). A ∪ B over 60 still builds two solids, as on main (PF4087). The other 98 better are
+unions with the same seams (A's on the touch line, B's at 2 beta) at the other radii and leans
+(12.5/5, 3/50, 50/3; short, skew), in either order, that refused on main and build now.
+
+A first version read `wall_far` in every `lies_on`. It put a crossed pair's lens strip on
+the other wall in both differences (r 50/3 crossed 1e-4 over 60, at 0.95), and those four
+refused `Defect(Build)`. It is now read only for a lone piece on a seam of the other.
+
+**Costs** (instructions:u, op only: (11 ops less 1) / 10 in one process, best of 3, core 6,
+server-class host; scx test program with debug assertions and overflow checks off; pin
+22ba5d37ce release probe, one call less the load-only run; cylinders of height 40):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| r 10/10 crossed 90°, union | 5.7386M | 5.7461M | 152.6M |
+| r 12.5/5 tee, A - B | 662.68M | 662.70M | 747.5M |
+| r 10/10 crossed 45°, union | 24.035M | 24.033M | 259.2M |
+| r 10/4 lean 20°, offset 3, A - B | 284.41M | 284.42M | 477.7M |
+| r 10/10 lean 5°, A ∩ B | 78.175M | 78.175M | 296.6M |
+
+The crossed 90° union costs 7.5k more (0.13%), not traced to one site: its pair leans, so
+stage 4 records it in `crossed`, and the new classify arm may be asked there. The others are
+within 22k (under 0.01%).
+
+Check lines: retries: none. slow-downs: crossed 90° union +0.13% (7.5k), others under
+0.01%. The new classify arm runs only for a lone piece's point on a seam of the other, and
+`wall_far` (one `strip_gap`) only in the `lies_on` it asks; `crossed` is one insert per leaning
+pair in a union and one more set lookup where `crevice_walls` is asked. sampled: none.
+pin-shape: none. solidcore bugs: none new.
+
+Tests:
+- new `parallel_cylinders_seam::a_union_keeps_a_hair_leaning_lens_on_a_seam_as_one_solid`
+  (both orders for the height of 6; B first for 60, where A first builds two solids as on main,
+  PF4087).
+- `parallel_cylinders_seam::tilted` now calls `tilted_at` (the same pair placed at an origin);
+  no test's case changed.
+- none removed.
 ## PF4190 as built (12-14, area-transform-cert-1): certificates Draft::transform keeps hold
 
 **The fault (gear-ring-review-1).** `Draft::transform` kept an edge's certified record (`CurveOnSurfaces`, `CurveToIntersection`) with the map's rounding taken at the edge curve's reach only, so the rounding of its faces' surface images (an analytic frame's origin, a NURBS face's control points, a placed path sweep's `fl(A P)`) was not in the bound; and it kept `CurveToIntersection` under every similarity, though where two surfaces meet moves by their images' error over the sine of their angle, which no bound read. Both are certificates that may not hold.
@@ -116915,6 +117000,43 @@ Census (fillets, fillets pin_tests, bt, rig and blend replay under Prove, Defer 
 - The rig census needs one test at a time (four threads OOM at 16G). Under Defer it OOMs at 16G even on main; at 24G, main and branch both finish.
 
 The room check (`cross::pair`, about 27% of pt-859a under Sample) is next.
+## PF3955 as built (12-14, sample-859a-7 slice 5): the room check's narrow-end bounds and blend nets kept across a face's pairs
+
+After slice 4 the room check (`scx-check` `cross::run_pairs_marched -> pair`, decision site `RoomCross`) was about 27% of pt-859a under Sample. Measured per pair (side-channel op counts, 503 pairs in two calls): 11.5G in all. The narrow ends took 2.29G, and every one of the 503 reads found none. The intersector's survey took 4.04G, seeds 1.26G, the boundary planes 1.39G and the march 0.18G. 76 pairs end `SsiRefused` (Stalled), 5.87G of the 11.5G.
+
+Two reads in a pair did not depend on the pair:
+- **Narrow ends** (`cross/narrow.rs`, module doc "Bounds kept"). The ends tried (from the face's pcurves) and the bound over each region tried depend on the face, the surface it is read on and its box, never on the room: the room only judges a bound. Each pair's room differs (its own allowance less the face's accuracy), so slice 2's cache by room seldom hit. `narrow::Reads` now keeps, per face, the ends tried and each region's bound (by end and the bits of the region's far end). A read at any room takes what an earlier read worked out. Each region tried is still charged one unit as when its bound is worked out, so the ends, the work charged and where a budget cut falls are those of a fresh read.
+- **Blend nets** (`cross.rs` `kept_net`). A blend face's net (`as_asked`) was made for every pair as an owned surface, so the intersector never kept its cells (row PF3428 keeps a body's own surfaces' cells only). It is now made once per call, at the face's first pair, and borrowed, so `KeptCells` keeps its cells for the face's other pairs. `intersect_kept` and `intersect_marched` differ only in the store.
+
+Both are pure caches of reads that the same face gives the same answer to, in every mode; nothing sampled, no fork, no Owed tag.
+
+Test: `scx-check` `cross::tests::kept_narrow_ends_are_the_ends_read_and_cost_the_same_work` reads five rooms (1e-6, 1e-3, 0.5, 2e-3, 1e-6) in both orders on shared stores, on cylinder, cone, sphere and torus faces, and checks the ends and the work charged against a fresh `narrow::ends`, plus a read cut short by the budget.
+
+Costs (op instructions:u, one core; main = f1aa85900a (no scx-check change since); pin as in slice 3):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 330.89 -> 329.72G | 108.44 -> 108.16G | 43.77 -> 43.18G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.45 -> 4.45G | 3.60 -> 3.60G | 1.19 -> 1.19G | 4.59 / 3.16G |
+| pt-6c56 | 20.69 -> 20.68G | 15.85 -> 15.85G | 5.34 -> 5.34G | 17.90 / 2.99G |
+| pt-bbc2 | 46.46 -> 46.45G | 41.64 -> 41.64G | 12.73 -> 12.73G | 20.81 / 5.65G |
+| pt-2ed1 | 27.58 -> 27.58G | 27.58 -> 27.58G | 1.11 -> 1.11G | 0.95G (pin refuses) |
+| pt-c968 | 220.49 -> 220.49G | 220.49 -> 220.49G | 0.76 -> 0.76G | 0.89G (pin refuses) |
+| pt-13a2 | 170.87 -> 170.87G | 170.87 -> 170.87G | 0.10 -> 0.10G | (pin refuses) |
+
+A first cut kept only the bounds (not the ends tried) and was no better than main (pt-859a Sample 43.74G, Prove and Defer 0.18G worse): reading the ends tried from the pcurves again cost more than the bounds saved. Keeping the ends tried too gives the numbers above.
+
+On pt-859a the room check's per-pair total under Sample went 11.5G -> about 10.9G (narrow ends 2.29 -> 2.09G, survey 4.04 -> 3.67G). The cut is small next to the 27%: most of the room check is the intersector itself on pairs that do not cross (next, below).
+
+Census (fillets, fillets pin_tests, bt, rig and blend replay under Prove, Defer and Sample, every count line, main vs branch): identical.
+- Under Sample, fillets_corpus_progress panics on main and branch alike after writing its counts: 1207-fillet-bar-top-edge-after-boss-arc-round#3 no longer fails the check (CurveShape:Radius,TrimShape:Sharp, PF3841) and should come off `checks::KNOWN`. That comes from main, not from this branch.
+- The rig census ran at two tests at a time in a 30G lane.
+
+Not cut, for the next slice (pt-859a under Sample, from the LBR profile of the branch):
+- `field::apart` in `Candidates::prove` is about 4.5% of the op. Half of it is `Net::of` -> `Surface::to_nurbs` on a kept piece, made again for every pair that reaches the piece. Keeping the piece's Bernstein net with the cell (`KeptCells`) would cut about 1G.
+- The 76 stalled pairs (5.87G, 38 at about 150M each) are discarded by the room check (`room.rs` reads only `FacesCross` findings). Cutting them needs a reason they cannot cross that holds before the march, not a cap.
+- Boundary planes (1.39G, 116 pairs at about 12M each) read the face's `cut` for every pair.
+
 ## PF4095 as built (2026-12-14, repin5-ports-1): chord ends for a loft that goes behind its end plane
 
 **Pin.** #29644 (merge 3069029760): in `create_skin_from_faces_traced`, a loft whose ends are free
@@ -117800,7 +117922,280 @@ none. pin-shape: none. solidcore bugs: none new.
 The load-only run also fell 0.3% (175.99G to 175.46G), from the surface memo's hash. The gear union is now 1.28x the pin (1.66x before). The rest of its ef cost is the partition itself: the same pieces and proofs, each cheaper; gear-ef-1's `side_cuts` measured 129.38G (-35%) by cutting fewer pieces, which the ruling leaves for a route that keeps the answers.
 
 - sampled: none (no new site). solidcore bugs: none. pin-shape: none. retries: none (a memo hit is the value already asked; a held lock asks afresh, the same value). slow-downs: none measured; each miss adds a hash and an insert (on the union 0.46M misses against 1.68M hits).
+## PF3557 as built (12-06, area-loft-chord-1): a nearly straight section takes the plane through its chord
+- **What moved.** loft-review-1 R2. `space::met_planes` turns a straight planar section's plane
+  to face along the loft (SolidCraft's `section_planes`, #4056). A section straight only within
+  the loft's tolerance (`Curve::line_within`) bows off its chord, so its middle (the centroid,
+  which the pin's `section_planes` puts the plane through) stands off the line through its ends.
+  For a bow out past the rails' ends, the plane through the middle stood a third of the bow past
+  the rails' first points. At review time (PF3076 tip) the keel stopped short of it and the loft
+  was refused `RailCrossing Short`. On main 1eb0b8abe4 the slab rule (`keeps_to_slab`) now keeps
+  the drawn plane y = 0 there, which holds the keel, and the loft builds a different sheet: 3610.585
+  at f 0.1, against 3616.435 for the straight bow. That is a jump of -5.85 at any -x offset, Full
+  clean but not continuous through the straight bow. The plane now goes through the chord
+  (`line_within`'s start point, with the normal square to the chord). It holds the section's ends
+  exactly, and so the rails' first points. For a true line the centroid lies on the chord, so the
+  two planes agree. The facing (`along`, from the neighbours' middles) is unchanged.
+- **Departure from the pin (ruled, coordinator, for review).** The pin puts the plane through
+  the middle (`section_planes`'s `mid`) and builds these cases (its sheet reaches the bow's own
+  bulge: x min -0.0027386 at f 0.5). scx's choice is more concretely correct: the plane contains
+  the section's ends exactly. It changes no result for a true line. It is not a solidcore bug
+  (the pin builds a right sheet), so there is no docs/12 entry.
+- **Results** (hull of `a_line_section_drawn_in_a_rails_plane_still_takes_the_rail`, bow a
+  quadratic with its middle control point `f * tol` off in x, tol 0.0109545; area by f, + and -
+  x; branch, main):
 
+| f | branch +x | branch -x | main +x | main -x |
+|---|---|---|---|---|
+| 0 | 3616.435161 | 3616.435161 | 3616.435161 | 3616.435161 |
+| 0.1 | 3616.424337 | 3616.445984 | 3616.414646 | 3610.584852 |
+| 0.25 | 3616.408103 | 3616.462220 | 3616.396285 | 3610.599996 |
+| 0.5 | 3616.381047 | 3616.489281 | 3616.365798 | 3610.625238 |
+| 0.75 | 3616.353992 | 3616.516343 | 3616.335267 | 3610.650481 |
+| 0.99 | 3616.328021 | 3616.542325 | 3616.317910 | 3610.674715 |
+
+  On the branch the area moves from the straight bow's in proportion to the offset, the same
+  amount either way (+-0.0541 at f 0.5, symmetric to 1e-5). The pin does the same on its own
+  pairing (+-0.0588; 3660.875707 / 3660.758051 about 3660.816875). On main the +x side had a step at
+  f 0.1 (the middle plane cut inside the bow) and the -x side the 5.85 jump. Every build is Full
+  clean. The rails stay within 6.2e-3 of the sheet and the bow within 1e-6.
+- **Truth checks** (test `sc_b14::rails::a_nearly_straight_bow_bulging_past_the_rails_ends_takes_the_plane_through_its_chord`,
+  f 0, 0.5, 0.99, both ways, both orders, frames plain, far (137, 251, -93) and turned off every axis):
+  Full clean; the rails on the sheet within 1e-2 and the bow within 1e-6; in the plain and far frames the sheet's
+  forward reach is the bow's own `off / 2` (the box's 1e-5 pad allowed) and its aft end x = 100; each
+  order gives the same area; the two ways are symmetric about the straight bow, and the move at f 0.99 is 1.98x the
+  move at 0.5 (linear); the turned frame matches the plain frame's straight-bow area within 5e-6 and its move
+  per mm of offset within 1% (turning changes the loft's tolerance, which follows the points' box: 2.2e-6
+  off at f 0). Unit test `loft::space::tests::a_nearly_straight_section_takes_the_plane_through_its_chord`:
+  both ends of a bow 0.8 tol off its chord lie in the plane exactly, in both orders.
+  `a_straight_section_takes_the_plane_the_loft_meets_it_in` now expects the plane's point at the chord's
+  start (0, 0, 0), not the middle (0, 0, 10): the same plane.
+- **Costs** (instructions:u, best of 3, one P-core, cpu_core; scx release example (debug
+  assertions off), pin release probe on 22ba5d37ce through the app's `loft_sheet_with_rails`; op =
+  one loft minus the inputs-only run; f 0.5):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| bow -x, stern->bow | 391.37M (builds the 3610.6 sheet) | 357.14M (-8.7%) | 101.17M (3.53x) |
+| bow -x, bow->stern | 392.72M | 354.29M (-9.8%) | 98.87M (3.58x) |
+| bow +x, stern->bow | 336.29M | 356.23M (+5.9%) | 99.84M (3.57x) |
+| bow +x, bow->stern | 335.14M | 354.77M (+5.9%) | 96.33M (3.68x) |
+| straight bow (f 0) | 356.17M | 356.51M (+0.1%) | 101.26M (3.52x) |
+
+  The +x bow costs 5.9% more than on main: the plane moved from inside the bow (through its
+  middle) to its chord, and the sheet is now the same shape as the straight bow's (the same cost
+  as f 0). The added work is not a new step: `line_within` already returned the chord point. The
+  3.5x against the pin is the existing rail loft (SD412), not this row.
+- **Census.** scx-make, every test program and the lib: 1846 pass, 18 skipped, none failed. `met_planes` has no
+  caller outside scx-make (`loft_rails_space`). Rig cases with "loft" in their key: see the slice report.
+- retries: none. slow-downs: +5.9% on the +x near-line bow (sheet changed, above); no new work. sampled: none.
+  pin-shape: none. solidcore bugs: none (the pin builds these; the plane choice is a deliberate difference, ruled).
+- Mapping: no pin function is ported (SolidCraft's `section_planes` was already mapped to `space::met_planes`,
+  PF3076). Ledger: no key changed.
+
+### PF3557 fix round (12-06, loft-chord-fix-1): a rail meeting the bow inside its bulge moves the plane
+- **Finding** (loft-chord-review-1 F1). The hull's bow bulging `f` tol toward the stern (+x) with
+  a third rail from the bow's point at `u` 0.15 (x = 0.255 of the offset) to the stern's corner
+  (100, 30, 5), bending 8 mm in y. The chord's plane x = 0 stands behind every inner point of a +x
+  bow, so that rail starts past it and never crosses it: refused `StationFolds` span 0, where main
+  (the centroid's plane, x = off / 3) builds 4939.025 (f 0.5) / 4938.643 (f 0.99) and the pin
+  4724.054 / 4723.750.
+- **Fix.** `space::past_chord`: the turned plane keeps the chord unless a rail ends on the
+  section (within the reach `Beside::within` of it, read by one inversion) past the chord on the
+  loft's side (`loft_side` from the one neighbour) by more than the resolution; then it moves
+  along its normal to the deepest such end. Every rail end on the section then lies on the plane
+  or behind it. Rails met only at the section's ends keep the chord (their ends stand within the
+  resolution of it), so every case of the first round is unchanged; a section between two (the
+  loft on both sides) keeps the chord. New `sweep::rail::Rail::ends` (a clamped NURBS rail's first
+  and last control points, a line's ends, an arc's start and its start turned by its angle).
+- **Probe grid** (review probe, u 0.15/0.3/0.5, +x/-x, f 0/0.5/0.99, both orders; S bow, flat top,
+  middle section, short bow, both near-line): against main, every case is built where main builds,
+  findings kinds and warnings identical (none; Full: the hull's sampled crease and kink, as at f 0).
+  Changed only: +x at u 0.15 now builds again (4939.066 / 4938.706); +x u 0.3 (both f) and u 0.5
+  at f 0.99 build where main refuses `StationFolds` (the pin refuses them too, "a guide rail that
+  does not reach a station's plane"); +x u 0.5 at f 0.5 builds 3777.887 reaching no further
+  forward than the bow, where main built 3795.382 reaching 0.31 mm past it (PF4217, fixed here).
+  The -x gains of the first round (u 0.15 4939.716 against main's 5393.002, reaching 11.3 mm past
+  the bow) are kept. Every +x area lies within 0.015% of the straight bow's at the same u.
+- **Test** `sc_b14::rails::a_rail_meeting_a_nearly_straight_bow_inside_its_bulge_moves_the_plane_to_it`:
+  f 0.5 and 0.99 by u 0.15, 0.3, 0.5, both orders: `clean`, rails within 1e-2 of the sheet, the bow
+  within 1e-6, x from the bow's ends (1.1e-5 pad) to 100, the two orders' areas equal (1e-9) and
+  each at its recorded area (1e-6 relative).
+- **Costs** (instructions:u, best of 3, one P-core, cpu_core; scx release example, debug
+  assertions off; op = one loft minus the inputs-only run; f 0.5; main 755293c51b; pin release probe on
+  22ba5d37ce from the first round, its code unchanged):
+
+| case | main | fix | first round | pin |
+|---|---|---|---|---|
+| bow -x, stern->bow | 391.04M | 356.92M (-8.7%) | 356.69M | 101.17M (3.53x) |
+| bow -x, bow->stern | 392.27M | 353.81M (-9.8%) | 353.83M | 98.87M (3.58x) |
+| bow +x, stern->bow | 335.88M | 356.62M (+6.2%) | 355.77M | 99.84M (3.57x) |
+| bow +x, bow->stern | 334.71M | 355.10M (+6.1%) | 354.32M | 96.33M (3.69x) |
+| straight bow (f 0) | 355.71M | 356.23M (+0.1%) | 356.05M | 101.26M (3.52x) |
+
+  On these cases `past_chord` reads one inversion per rail (each rail's far end stands past the
+  chord; corrected in fix round 2, which skips them): within 0.25% of the first round. The +6% on +x is the first round's (the sheet the
+  straight bow's shape). The 3.5x against the pin is the existing rail loft (SD412).
+- retries: none. slow-downs: one inversion per rail end standing past the chord on a straight
+  section (one per rail on the five cost cases, corrected in fix round 2); measured above. sampled: none. pin-shape: none.
+  solidcore bugs: none new (the pin refuses the u 0.3 / 0.5 +x cases; the plane choice is ruled).
+
+### PF3557 fix round 2 (12-06, loft-chord-fix-2): the plane moves to the rail's foot on the section
+- **Finding** (loft-chord-review-2 F1). Round 1 moved the plane to the deepest rail *end* past the
+  chord within the reach of the section, so an end standing off the section toward the loft (still
+  within reach) carried the plane off the section. The rails met at the section's ends then cross
+  it about the move over the sine of their angle to the plane off the section, past the reach. The
+  hull (tol 1.0954e-2, res 1e-5) with a keel `(100 s^k, 20 sin(pi s), 0)` leaving the bow at 58, 26,
+  9 and 2 degrees (k 1, 1.3, 1.6, 2) and the sheer starting `g` tol aft of the bow's top: main and
+  round 1 build all 24 (g 0.3/0.6/0.9, both orders) on a true-line bow; round 1's tip refused 16
+  `OffSection` (and built the others' sheets differently, 3211.23 for main's 3249.50 at g 0.3 k 1),
+  and 18 more on the f 0.5 +x bow; the sheer 0.99 tol aft over the flat keel (`reach-`) built
+  4166.417 / 4166.373 on main and was refused `RailCrossing` on the tip.
+- **Fix.** `space::past_chord` moves the plane to the end's *foot* on the section (the certified
+  inversion it already read), not to the end: the plane never stands past the section's own points
+  toward the loft (at most its crest), and a true line (every foot on the chord) never moves. Ends on
+  the section (round 1's cases) move it exactly as before. The reviewer's variant capped the move at
+  the section's crest (sampled at 65 points); the foot is exact and tighter: on the f 0.5 +x bow the
+  crest cap still moved the plane 0.25 tol for a sheer ending off the bow's end, where the foot is
+  the bow's end itself (depth ~3e-9).
+- **Cost (Q5).** Round 1's text said `past_chord` read no inversion on the cost cases; it read one
+  per rail per straight planar section, since every rail's far end stands past the chord. A free
+  prefilter now skips them: the section lies within `tol` of its chord's line (`line_within`) and
+  the normal is square to it, so an end within the reach of the section stands no deeper than
+  `tol + within`; deeper ends are skipped before `nearest`. The five cost cases now read none.
+- **Probe grids** (the reviewer's probe, 352 cases: A u/f/sign, B S-bow, C flat top, D middle
+  section, E short bow, F both near-line, G sheer start pushed g tol x keel k, H/H2 third rail in a
+  shallow-keel hull, I/I2 several inner rails, J ends at the resolution and the reach, K ends pushed
+  sideways, G2 the test's sheer pushed). Against main: none worse (built -> refused 0), 30 built
+  where main refuses, 50 built with another area (the first round's chord plane on near-line bows,
+  and the A/I2 gains), 56 refused with another kind. Against round 1's first commit: none worse.
+  Against round 1's tip: the 40 F1 refusals build again (main's sheets), the A grid is identical
+  (the +x u 0.15/0.3/0.5 gains and the PF4217 fix kept), and 4 cases are refused again that only the
+  tip built: K (end pushed 0.5 tol sideways and 0.5 aft; 0.9 sideways and 0.3 aft), refused
+  `RailCrossing Short` on main and round 1's first commit too.
+- **Ends at the resolution (not kept).** The tip built `J res+` / `res2` (sheer start 1.01 / 2 res aft
+  of a straight bow) as 4176.207, continuous with `res-` (0.99 res, the start met on the plane),
+  because it moved the plane by the end's depth. With the foot rule they build main's 4166.419 (f 0)
+  / 4166.375 (f 0.5), as round 1's first commit did. The step (about 9.8 mm2 between 0.99 and 1.01
+  res, and 38 mm2 between g 0 and g 0.3 on the G hull: 3211.17 vs 3249.50) is main's: an end past
+  the plane by more than the resolution is not met on the turned plane, and the loft takes another
+  plane for the bow. Keeping the tip's continuity needs the move the review rules out (a true line's
+  plane moving off the line); filed for the coordinator, not built here.
+- **Test** `sc_b14::rails::a_rail_ending_off_a_straight_bow_toward_the_loft_keeps_the_plane_on_the_bow`:
+  f 0 and 0.5, g 0.3 and 0.9, k 1, 1.6, 2, and the flat keel at g 0.99, both orders: `clean`, rails
+  within the reach of the sheet, the bow within 1e-6, both orders' areas equal (1e-9) and each at
+  main's area (1e-6 relative). The round-1 test is unchanged and passes (its doc now says foot).
+- **Costs** (instructions:u, best of 3, one P-core, cpu_core; scx release example (debug assertions
+  off) on main 326603415e; op = one loft minus the inputs-only run; f 0.5; pin release probe on
+  22ba5d37ce from the first round, its code unchanged):
+
+| case | main | first commit | round 1 tip | fix 2 | pin |
+|---|---|---|---|---|---|
+| bow -x, stern->bow | 391.38M | 357.15M | 357.39M | 357.15M (-8.7%) | 101.17M (3.53x) |
+| bow -x, bow->stern | 392.74M | 354.30M | 354.27M | 354.30M (-9.8%) | 98.87M (3.58x) |
+| bow +x, stern->bow | 336.30M | 356.24M | 357.09M | 356.24M (+5.9%) | 99.84M (3.57x) |
+| bow +x, bow->stern | 335.15M | 354.79M | 355.56M | 354.79M (+5.9%) | 96.33M (3.68x) |
+| straight bow (f 0) | 356.18M | 356.52M | 356.71M | 356.52M (+0.1%) | 101.26M (3.52x) |
+
+  Fix 2 equals the first commit to 0.001% (no inversion read: the prefilter skips every far end);
+  round 1's tip paid 0.05-0.24% for one inversion per rail. The +5.9% on +x is the first commit's
+  (the sheet the straight bow's shape); the 3.5x against the pin is the existing rail loft (SD412).
+- **Rig** (`t_rig::rig_corpus_progress`, `SCX_RIG_ONLY=loft`): main and fix 2 give the same 123
+  lines (56 cases: 19 built rig, 35 built truth, 1 built unchecked, 1 check-fails #0 already
+  expected under PF2124); the test passes.
+- retries: none. slow-downs: none against the first commit; one inversion per rail end standing
+  past the chord by more than the resolution and within `tol + reach` of it (a rail drawn to a point
+  inside a near-line bow); not measured on its own (the A cases read one per inner rail, within
+  their loft's cost). sampled: none.
+  pin-shape: none. solidcore bugs: none new.
+
+## PF4171 as built (12-06, area-pole-defect-1): a ball's radial order beside its pole is read from the ball
+
+A weld's circle that passes a ball's pole a little past the zone (the pole 1.03e-5 to 1.3e-5
+off the circle, the resolution 1e-5) is cut at its point nearest the pole (`pole_points`), so
+the use's first piece lifts within a few zones of the pole and its box in space holds the
+ball's axis. Its exact chart pcurve's enclosure over such a piece has an unbounded `u` (the
+angle is not enclosed about the axis). The radial-order certificate (scx-check `radial.rs`)
+read the face normal only from a uv box, so it read none there, halved the piece
+`MAX_MISSES` times (still holding the axis at 1/128 of a turn) and left the edge undecided:
+`RadialOrder ... Enclosure`. The union was built, one solid, but the full check was not clean.
+On main that was every ball on a block in the review grid with the pole 9e-6 or more beside the
+block's weld (R 0.5, 5 and 20, every frame, psi 0.7 and pi+0.05), and two balls (R 5 and 20)
+with the second ball's pole beside the circle (psi pi+0.05) in the tilted and far frames: 892
+lines.
+
+Fix: `leg_normal` reads a sphere's normal without a uv box where the piece's `u` is unbounded
+(`ball_normal_about_axis`): the surface's box `B` over the use's `v` band at every `u` holds
+every point the piece lifts to, and the ball's normal at a point `p` is `sense (p - o) / r`, so
+`sense (B - o)` holds a positive multiple of `S_u x S_v` at each of them (and its limit at the
+pole). The order reads only the leavings' directions against a margin scaled by their lengths,
+so a positive multiple serves. Proved, not sampled: the box is a rounded-outward enclosure.
+Other surfaces, and spheres whose piece has a bounded `u`, read as before.
+
+Census (the review probe: balls and ball on block at R 0.5, 5, 20; overlaps 1e-9, 1e-6, 5e-6;
+the pole 0 to 1.2e-5 beside the circle; psi 0, 0.7, pi+0.05; both orders; frames up, tilt,
+far, far2, vfar; 38,610 lines), 892 lines move from built undecided to built clean; the lens family at R 0.5, 5 and 20
+(5,904 lines), 232 move the same way. None worse, no other outcome changed. thin_lens, lens_near_pole,
+pole_ball_union, pole_on_rims, dipped_ball, close_balls, the scx-check radial tests, the
+booleans difftest and t_rig: unchanged.
+
+Not fixed here: R 0.5 two balls (the second's axis a quarter turn, psi pi+0.05) with the pole
+1.03e-5 to 1.3e-5 off the circle still end `Defect(Build)` (56 lines over the five frames, as
+on main). The cause is the use's end at the circle's point nearest the pole, which lies within
+the body check's pole reach (two zones, `least_pole_reach`) of the pole, so the check asks that
+the pcurve hold its `u` near that end (`DogLeg`). The exact chart form turns its `u` there; the
+fit that holds it (PF3997) cannot, because the circle runs up to about 1.7e-5 off the pole's
+meridian plane inside that reach, past the fit's tolerance (worst 1.067e-5 against 1.0e-5 at
+R 0.5, and the end 1.0023e-5 off the axis past the `CLOSE` limit 8.75e-6). At R 5 and 20 the
+same geometry passes only because the check's samples and probes fall outside the reach
+there. Not cutting the circle there is refused by name (`SectionBesidePole`, every such line);
+cutting it at the pole's vertex instead takes the arc past the fit's tolerance. Each remaining
+answer (hold the two balls at the touch, a wider recorded bound on the use, or a check rule
+that reads `DogLeg` by the lift's travel, not the end's distance) changes a rule shared with
+other cases and needs a ruling: filed for the coordinator.
+
+Cost (instructions:u, best of 3, one pinned core; scx: the union, its volume where named and
+the full check, test-profile binary; the pin: union and `check(All)`, release):
+
+| case | scx main | scx tip | pin 22ba5d37ce |
+|---|---|---|---|
+| block R 5, o 1e-9, s 9e-6, psi 0.7, up | 275.9M (undecided) | 289.7M (clean) | 1.46G (valid) |
+| block R 0.5, o 5e-6, s 1.2e-5, psi 0.7, vfar | 230.3M (undecided) | 366.3M (clean) | 1.61G (valid) |
+| balls R 5, o 1e-6, s 9e-6, psi pi+0.05, vfar, volume too | 39.37G (undecided) | 39.72G (clean) | 2.97G (valid) |
+| balls R 5, same, up (clean on both, the arm not taken) | 1.3204G | 1.3204G | |
+
+The added work is the order decided where main gave up: one surface box per piece whose `u` is
+unbounded, and the order's usual pieces after it. A use whose `u` is bounded costs nothing more.
+
+Tests:
+- New: scx-check `radial::tests::a_balls_normal_about_its_axis_holds_the_normal_of_the_band`
+  (the box holds the ball's normal over bands at both poles and the equator, both senses, a far
+  frame).
+- New: scx-boolean `thin_lens::a_weld_passing_a_pole_just_past_the_zone_has_its_radial_order_decided`
+  (two balls R 5 and 20, a ball on a block R 0.5 and 5, near and vfar frames, both orders: one
+  clean solid). Its cases are undecided on main (the census lines).
+- No test removed.
+
+## PF4171 review fix as built (12-06, area-pole-defect-1, pole-defect-fix-1): an axis-read normal is never compared by length
+
+**The finding** (pole-defect-review-1 F1). `leg_normal` reads a ball's normal about its axis, `sense (B - o)`, about `r` long, where a piece's chart angle is unbounded; the chart's `S_u x S_v` is about `2 pi^2 r^2 cos(lat)` long (the ball's `u` and `v` are fractions of a turn and a half turn). `Edgewise::excused` compared the piece's normal length with `SMALL` (`2^-16`) of the chart normal at the middle. Past about `R` 3300 / `cos(lat)` the axis reading fell under that, so on a cap of a ball of `R` 9000 or 10000, its axis tilted 5° and cut at latitude 60°, the ring's two half-turn runs were excused whole, and a disc passing through the ball along the ring checked clean (main finds the swap, `RadialOrder{edge 0, fins [ball, disc], at ~5.4624}`).
+
+**The fix** (`crates/scx-check/src/radial.rs`). A normal now carries how it was read, `Normal::Chart` or `Normal::Ball`. Every place that compares lengths, or adds or divides `S` values from different reads, takes only chart reads:
+- `excused`: only a chart read is excused by its length or (at the floor) by holding zero, against the chart's normal at the middle (`0` where the middle is not read on the chart, as on main). An axis-read normal is never degenerate (`|p - o| = r`), so it excuses nothing: it is decided or halved.
+- `centred` adds `S(c)`, the slope (chart scale) and the margin of the piece's box: it declines a piece or middle whose fin was read about the axis.
+- `tie_stretch` divides `|S(e)|` by the chart slope: an end read about the axis proves no stretch.
+- Unchanged, each self-consistent within one read: `Leaves::parts`/`test` (`S`, `C` and margin all scale with the same normals), `parted` (a sign), `swap`/`side` and `kink` (signs past each read's own margin).
+The reviewer's other option, scaling the axis reading to `S_u x S_v` (times `2 pi^2 r cos(lat)` over the band), was not taken: near the pole that factor's interval reaches 0, every component of the box then holds zero and the order reads nothing, which loses the PF4171 gains.
+
+**Census** (the review grid of the first round, rebuilt on main 49f4278c07 and this tip, scx-boolean test profile; Full check on every result): balls/block 38610 lines, 892 better (built undecided -> built clean), 0 worse; lens family 5904 lines, 232 better, 0 worse. The same gains as the first round's tip.
+
+**Cost** (instructions:u, best of 3, one pinned core).
+- Check of the cap alone (scx-check test profile with debug assertions and overflow checks off; check run less the build-only run), main / first tip / this tip: R 10000 tilt 5 valid 1349.6M / 1345.2M / 1350.8M; bumped 5019.8M / 5001.7M / 5021.3M (the first tip cheaper by missing the swap); untilted valid 4.2M all; untilted bumped 3448.4M all; R 10 tilt 5 valid 178.7M / 180.1M / 179.9M; bumped 555.9M / 557.7M / 557.4M. Pin (22ba5d37ce release, the same cap built as ball ∩ box, `check(All)`, op = with check less without): R 10000 tilt 5 535M, untilted 448M, R 10 tilt 5 150M. scx's cap check is 2.5x the pin's at R 10000 tilt 5 on main already; this round adds nothing (+0.1%).
+- Union + Full check of a weld beside the pole (scx-boolean test profile; the delta is the check's), main / first tip / this tip: far R 20 o 1e-9 s 9e-6 psi pi+0.05: 415.3M / 2144.0M / 2142.1M; tilt R 0.5 o 5e-6 s 1.2e-5 psi pi+0.05: 240.2M / 703.6M / 702.2M. Main is cheap there because the check stops at the first undecided piece (`Enclosure`); the tip certifies the whole weld circle. For scale, a weld main already certifies (far R 20 s 0 psi 0.7) is 1220.2M on main and 1220.8M on the tip. Pin on the same far R 20 weld: union 86.4M, check 347.2M. The check's cost on a decided weld circle is the first round's (declared here: about 5x the pin's union + check); this round changes it by -0.1%.
+
+Tests: `radial_order_pole::a_disc_passing_through_a_ball_beside_its_axis_is_found_on_any_ball` (new): the valid cap is clean and the bumped cap's swap is found at R 10, 5000, 8000, 9000 and 10000, tilted 0° and 5°. On the first round's tip it fails at R 9000 and 10000 tilted (the swap not found). No test removed.
+
+Check lines: sampled: none. retries: none. slow-downs: none this round (+0.1% or less); the first round's check cost on newly decided welds is stated above. pin-shape: none. solidcore bugs: none.
 ## PF3589 as built (12-06, area-blend-foot-1/2): a leave past an end drops on the edge interval
 
 `scx_blend::plan::beyond_end_section` is the pin's second test of `leaves_past_an_end`
@@ -118083,3 +118478,72 @@ Cost (op only, instructions:u, best of 3 on one core, test profile with debug as
 
 Tests (each fails on main: no `FeatureRemoved` warning reaches the caller): `sweep_solid::u_block_slid_a_hair_short_warns_the_gap_closed` (scx-make), `parts::tests::the_union_of_pieces_a_hair_apart_warns_the_gap_closed` (scx-mesh), `ops::tests::joined_bodies_a_hair_apart_warn_the_gap_closed` (scx-rig). No pin test (the pin has no warnings). No test removed.
 Retries: none. Slow-downs: none measured (+0.04% at most on the cases above, within run noise). Sampled: none. Pin-shape: none. Solidcore bugs: none.
+## PF4148 as built (12-14, area-dome-corner-1): a narrow-flat corner whose end edges are curves
+
+The brief's dome-top silent body was a probe pick bug. The probe picked the flat's bottom
+edge for both asks. With the right picks, main builds every unarmed dome row exactly. The real
+silent family was the column on a hump whose axis is not along the flat. There the flat's end
+edges are curves, and the read declined them. The normal path then built a Full-clean wrong
+body with no warning: th 45, R1/1.5, rel 1.9e-3 to 3.2e-3, 18 probe rows over three frames.
+
+**As built** (`scx-blend` `src/flat_corner.rs`):
+- Curved end edges are taken. On a curved end face, the sliver's end plane runs square to the
+  edges through the flat's farthest point that way. That point comes from the curve's exact
+  enclosure in the corner's frame (`Curve::transformed`, `enclose_over`).
+- The record's area with a curved end is the flat's width times its reach along the edges.
+  This is an upper bound, and `bound` stays 0.
+- The sliver scan reads a plane face by its plane: the face keeps out when all six sliver
+  corners lie strictly on one side. Before this, a slab's side wall 20 mm off, turned 45
+  degrees, had a box over the whole sliver. That refused the corner on an R60 hump (Unrolled).
+- An end face that collapses to a point over the corner (a sphere's pole, a cone's apex) is
+  declined. The deletion cannot carry a face through it: taking it gave a `PoleNeedsEdge`
+  defect, so those picks answer as on main.
+
+**Probe against main** (zzcrr4 plus a `dome2` sweep):
+- Unchanged on every row: rod, zone_touch, spike_touch, near_sq, near_sq_big, sw_world,
+  sw_far, based, ceil, holed.
+- Curved bases:
+  - the 18 silent rows become exact;
+  - 39 Unrolled or TooLarge refusals become exact;
+  - the rest are unchanged.
+- trough_fine: one row (th 90 on an R60 hump along the flat) goes from Unrolled to exact.
+  Troughs refuse as before.
+- Domes (945 rows over cylinders along the bisector or x, and spheres and cones over or off
+  the corner):
+  - 266 refusals become exact corners. In 4 of them (cone off the corner, th 60, rc 5, far
+    and turned frames), the body carries one undecided Full-check item. The pointed twin's
+    exact body carries the same item, so it comes from the cone blend, not the corner.
+  - 126 refusals become `FlatCorner` refusals by name.
+  - None is worse.
+  - The 5 panics are probe-side construction, the same on main.
+
+**Cost** (instructions:u, op alone = the blend run less the body-only run, best of 3, one
+pinned core):
+- scx: the probe's test profile with debug assertions off, main and the tip on one host.
+- pin: the release build of `crf4-pinprobe` on the main box.
+
+| case | main | tip | pin |
+| --- | --- | --- | --- |
+| square c 0.3 R1 (corner) | 4.806M | 4.805M | 519.9M TooLarge (12-06) |
+| level base c 0.3 R1 (corner) | 4.487M | 4.488M | 545.6M TooLarge (12-06) |
+| holed th 90 R1.5, world (corner) | 32.05M | 32.05M | 706.2M BlendFailed (12-06) |
+| th 45 R1/1.5 on a hump R20 along x (curved ends) | 477.3M, a silent wrong body | 111.0M (-77%), exact | 262.8M BlendFailed 1001 |
+| th 45 R1/1.5 on a hump R20 along the flat | 116.2M | 116.2M | (12-06: 208.4M BlendFailed) |
+| th 45 R1/1.5 on a hump R60 along the flat | 85.45M | 85.41M | 203.0M BlendFailed 1001 |
+| th 45 R1/1.5 in a trough R20 (declined) | 10.259M Unrolled | 10.257M Unrolled | not run |
+| c 0.3 R1 under a dome R20 along x (curved ends) | 210.4M TooLarge | 63.7M (-70%), exact | 2341.4M TooLarge |
+
+There is no added cost on the shared cases: the span read is one enclosure per curved flat
+edge, and the plane skip replaces a surface carry with a dot product.
+
+**Tests** (`scx-blend` `tests/corner_flat.rs`):
+- `a_corner_whose_flat_ends_on_curves_is_rounded_as_its_pointed_twin` is new and fails on
+  main. It covers a dome along x, a sphere off the corner, a hump along x, and an R60 hump
+  along the flat, at R1/1 and R1/1.5. Each body equals the pointed twin's, is Full clean, and
+  reports the flat removed.
+- `a_dome_whose_pole_stands_over_the_corner_answers_as_before` is new. With a sphere's pole
+  over the corner, there is no `FlatCorner` and no flat removed.
+- No test is removed or re-truthed.
+
+retries: none. slow-downs: none (shared cases within ±0.05% of main). sampled: none.
+pin-shape: none. solidcore bugs: none new (the pin refuses every case here).

@@ -385,6 +385,21 @@ fn cylinders_leaning_a_hair_touch_along_a_line_in_either_order() {
 /// of centres), overlapping `depth` at `B`'s middle, with the lens's volume summed over `B`'s
 /// height as in [`leaned`] (2000 slices).
 fn tilted(
+    radii: [f64; 2],
+    depth: f64,
+    t: f64,
+    phi: f64,
+    heights: [f64; 2],
+    sa: f64,
+    f: f64,
+) -> (Brep, Brep, f64) {
+    tilted_at(Point3::ORIGIN, radii, depth, t, phi, heights, sa, f)
+}
+
+/// [`tilted`], `A`'s base centre at `o` (a far frame rounds the same pair differently).
+#[expect(clippy::too_many_arguments, reason = "the pair's parameters")]
+fn tilted_at(
+    o: Point3,
     [r1, r2]: [f64; 2],
     depth: f64,
     t: f64,
@@ -398,7 +413,7 @@ fn tilted(
     let beta = fmath::acos(((d * d + r2 * r2 - r1 * r1) / (2.0 * d * r2)).min(1.0));
     let s = PI + f * beta;
     let za = Frame::new(
-        Point3::ORIGIN,
+        o,
         Vec3::new(0.0, 0.0, 1.0),
         Vec3::new(fmath::cos(sa), fmath::sin(sa), 0.0),
     )
@@ -406,7 +421,7 @@ fn tilted(
     let st = fmath::sin(t);
     let z = Vec3::new(st * fmath::cos(phi), st * fmath::sin(phi), fmath::cos(t));
     let x0 = Vec3::new(fmath::cos(s), fmath::sin(s), 0.0);
-    let mid = Point3::new(d, 0.0, 0.5 * ha);
+    let mid = o + Vec3::new(d, 0.0, 0.5 * ha);
     let zb = Frame::new(mid - z * (0.5 * hb), z, x0 - z * x0.dot(z)).unwrap();
     let a = made::cylinder(&za, Length::from_mm(r1), Length::from_mm(ha), &doc)
         .unwrap()
@@ -519,6 +534,54 @@ fn cylinders_crossed_past_a_ruling_are_no_touch_line() {
                     }
                     Ok(Err(e)) => bad.push(format!("{tag}: contract {e}")),
                     Err(e) => bad.push(format!("{tag}: refused {e:?}")),
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{} failures: {bad:#?}", bad.len());
+}
+
+/// PF4183: cylinders 12.5 and 12.5 leaning a hair in the plane of their axes (1e-6 either way
+/// over a height of 6, 1e-7 over 60), overlapping 0.95 of the coincidence at the deepest or
+/// 3e-6 at `B`'s middle (so 6e-6 at one rim, closing to a touch at the other), `A`'s seam on
+/// the touch line and `B`'s at twice the lens's half angle, at the origin and 5000 off. The
+/// union keeps the lens as its crossing (PF4035): one solid, Full clean, its volume the
+/// operands' less the lens, to within the lens's volume. Before, `B` first refused every one:
+/// `Defect(Classify)` where the lens strip's middle lay on `A`'s seam and its box stood off
+/// `A`'s wall by its sagitta, `Defect(Build)` where the walk round a crossing's tangent point
+/// took the lens's far crossing first (the far frame); `A` first did too, for the shorter pair.
+/// `A` first over the height of 60 still builds two solids, as main does (PF4087).
+#[test]
+fn a_union_keeps_a_hair_leaning_lens_on_a_seam_as_one_solid() {
+    let mut bad = Vec::new();
+    for o in [Point3::ORIGIN, Point3::new(5000.0, -5000.0, 4000.0)] {
+        for (t, [ha, hb]) in [
+            (1e-6, [10.0, 6.0]),
+            (-1e-6, [10.0, 6.0]),
+            (1e-7, [100.0, 60.0]),
+        ] {
+            let swing = 0.5 * hb * fmath::sin(t).abs();
+            for depth in [0.95 * COINCIDENCE - swing, 3e-6] {
+                let (a, b, cap) = tilted_at(o, [R1, R1], depth, t, 0.0, [ha, hb], 0.0, 2.0);
+                let want = vol(&a) + vol(&b) - cap;
+                let orders: &[_] = if hb > 10.0 {
+                    &[(&b, &a, "b first")]
+                } else {
+                    &[(&b, &a, "b first"), (&a, &b, "a first")]
+                };
+                for &(x, y, what) in orders {
+                    let tag = format!("at {o:?} lean {t:e} depth {depth:e} {what}");
+                    match run(x, y, BooleanOp::Union, Contacts::Radial) {
+                        Ok(Ok(done)) => {
+                            let solids = done.body.regions().filter(|r| r.is_solid()).count();
+                            let got = vol(&done.body);
+                            if solids != 1 || (got - want).abs() > cap + 1e-7 {
+                                bad.push(format!("{tag}: {solids} solids, {got}, want {want}"));
+                            }
+                        }
+                        Ok(Err(e)) => bad.push(format!("{tag}: contract {e}")),
+                        Err(e) => bad.push(format!("{tag}: refused {e:?}")),
+                    }
                 }
             }
         }

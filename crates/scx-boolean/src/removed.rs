@@ -654,7 +654,7 @@ fn plane_torus(a: &Surface, b: &Surface) -> bool {
 }
 
 /// Whether `a` and `b` are cylinders whose axes are not parallel.
-fn leaning(a: &Surface, b: &Surface) -> bool {
+pub(crate) fn leaning(a: &Surface, b: &Surface) -> bool {
     match (a, b) {
         (Surface::Cylinder(ca), Surface::Cylinder(cb)) => {
             ca.frame()
