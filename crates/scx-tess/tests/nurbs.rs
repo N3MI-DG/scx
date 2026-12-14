@@ -1070,8 +1070,8 @@ fn a_deferred_plans_nurbs_edges_are_spaced_as_its_lattice_where_they_run() {
     );
 }
 
-/// [`bumped`] with its top's net lowered `gap` along the plane's normal: the block's top edges
-/// stand `gap` off the top surface (the bump is nil at the edges), each of them, their
+/// [`bumped`] with its top's net lowered `gap` along the plane's normal (raised where `gap` is
+/// negative): the block's top edges stand `|gap|` off the top surface (the bump is nil at the edges), each of them, their
 /// vertices and the top's uses of them recorded a quarter past that gap, as an import states
 /// its tolerance with room.
 fn bumped_below(gap: f64) -> (Brep, FaceId) {
@@ -1106,7 +1106,7 @@ fn bumped_below(gap: f64) -> (Brep, FaceId) {
         .with_points(Net::new(net.points().nrows(), net.points().ncols(), points).unwrap())
         .unwrap();
     let stated = Some(Arc::new(Recorded {
-        acc: Accuracy::new(Length::from_mm(1.25 * gap)).unwrap(),
+        acc: Accuracy::new(Length::from_mm(1.25 * gap.abs())).unwrap(),
         basis: Basis::Stated,
     }));
     let mut d = body.into_draft();
@@ -1168,4 +1168,110 @@ fn a_sampled_plan_meshes_a_nurbs_face_whose_edges_stand_off_it() {
             );
         }
     }
+}
+
+/// PF4015 / PF4016: the bound a plan shows for a face (`chord_bound`) is the most its mesh lies
+/// off the face's surface, under every mode, on a face whose edges stand off it. Measured
+/// densely: the distance to the nearest surface point from each of 45 points of every triangle
+/// (its corners, points along its sides and inside), found by [`nearest`] from the point's `uv`
+/// and checked against [`Surface::invert`]'s global nearest on every sixteenth triangle. The edges stand `gap` off (above
+/// or below the surface), the chord from twice the gap to a tenth of it. Before, Defer and
+/// Sample showed 0.81 to 0.99 of the gap (their readings missed the boundary corners and the
+/// boundary sides, which carry the whole gap), and Prove showed its bend alone (about the
+/// chord) with the mesh the whole gap off. The bound is also no more than the measured
+/// distance and the chord, so it says how far off the mesh is.
+#[test]
+fn a_planned_faces_shown_bound_holds_its_mesh_off_its_surface_in_every_mode() {
+    use scx_num::cert::Proofs;
+    const N: u32 = 8;
+    for (gap, chord) in [(0.01, 0.004), (-0.01, 0.004), (0.002, 0.004), (0.01, 0.001)] {
+        let (body, top) = bumped_below(gap);
+        let surface = body.face(top).unwrap().surface().clone();
+        let t = scx_tess::face_index(top);
+        for proofs in [Proofs::Defer, Proofs::Sample, Proofs::Prove] {
+            let (plan, _) = scx_tess::display_plan(
+                &body,
+                &spec(chord),
+                proofs,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert!(plan.unmeshed.is_empty(), "{proofs:?}: {:?}", plan.unmeshed);
+            let mesh = plan.mesh();
+            let shown = mesh
+                .chord_bound
+                .iter()
+                .find(|(f, _)| *f == t)
+                .unwrap()
+                .1
+                .mm();
+            let face = plan.faces.iter().find(|f| f.face == t).unwrap();
+            let lo = face
+                .uv
+                .iter()
+                .fold(Point2::new(f64::MAX, f64::MAX), |m, q| {
+                    Point2::new(m.x.min(q.x), m.y.min(q.y))
+                });
+            let hi = face
+                .uv
+                .iter()
+                .fold(Point2::new(f64::MIN, f64::MIN), |m, q| {
+                    Point2::new(m.x.max(q.x), m.y.max(q.y))
+                });
+            let mut most = 0.0_f64;
+            for (k, tri) in face.triangles.iter().enumerate() {
+                let [a, b, c] = tri.map(|i| mesh.positions[face.index[i as usize] as usize]);
+                let [qa, qb, qc] = tri.map(|i| face.uv[i as usize]);
+                for i in 0..=N {
+                    for j in 0..=N - i {
+                        let (wb, wc) = (f64::from(i) / f64::from(N), f64::from(j) / f64::from(N));
+                        let x = a + (b - a) * wb + (c - a) * wc;
+                        let near = qa + (qb - qa) * wb + (qc - qa) * wc;
+                        let d = nearest(&surface, x, near, lo, hi);
+                        if k % 16 == 0 && i == 1 && j == 1 {
+                            // The local search checked against the surface's global nearest
+                            // point: never nearer (it is a surface point), and here no farther.
+                            let foot = surface
+                                .invert(x, Some(near), None, &mut Budget::unlimited(), &Stop::new())
+                                .unwrap()
+                                .into_foot();
+                            assert!(
+                                d >= foot.distance - 1e-12 && d <= foot.distance + 1e-9,
+                                "{d} {foot:?}"
+                            );
+                        }
+                        most = most.max(d);
+                    }
+                }
+            }
+            let at =
+                format!("gap {gap} chord {chord} {proofs:?}: shown {shown:e}, measured {most:e}");
+            assert!(most >= gap.abs() * (1.0 - 1e-9), "{at}");
+            // The corners' gap is read alike by both, to its rounding.
+            assert!(shown >= most * (1.0 - 1e-12), "{at}");
+            assert!(shown <= most + chord, "{at}");
+        }
+    }
+}
+
+/// The distance from `x` to the surface's point nearest it near `uv`: Gauss-Newton on
+/// `(S(uv) - x) · S_u = (S(uv) - x) · S_v = 0` from `uv`, kept in `[lo, hi]`. A surface point, so
+/// never nearer than the surface's nearest.
+fn nearest(surface: &Surface, x: Point3, uv: Point2, lo: Point2, hi: Point2) -> f64 {
+    use scx_nurbs::Approach;
+    let mut q = uv;
+    for _ in 0..8 {
+        let jet = surface.jet::<1>(q, [Approach::Above; 2]);
+        let (su, sv) = (jet.get(1, 0).unwrap(), jet.get(0, 1).unwrap());
+        let d = jet.point() - x.to_vec();
+        let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let (r, s) = (d.dot(su), d.dot(sv));
+        let det = a * c - b * b;
+        q = Point2::new(
+            (q.x - (c * r - b * s) / det).clamp(lo.x, hi.x),
+            (q.y - (a * s - b * r) / det).clamp(lo.y, hi.y),
+        );
+    }
+    surface.point(q).distance(x)
 }
