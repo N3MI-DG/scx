@@ -3500,3 +3500,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: g 7.5, 6.5 and 1.02 to 3 zones short of `(6, 8)` build the truth, Full clean, the volume to 1e-12; g 5.5, 5 and 1.02 to 10 zones past refuse `EndsPassed` before anything is built (the passed-ends test, PF1747).
 - Evidence: research 88, "PF3477 (delete-extend-1) as built".
 - Seen: pin ba1011fe0d.
+
+### `wall-edge-chamfer-at-shallow-cylinder-invalid`
+
+**A pin regression: a 1 mm chamfer on a box's top edge that ends on a cylinder wall leaving the side at 6 or 9.99 degrees now builds a body the pin's own check fails; at ba1011fe0d it built the closed form.**
+
+- Input: a 40 x 40 x 20 box with a vertical cylinder R10 joined, its wall leaving the side y = 20 at 6 degrees (or 9.99); a chamfer d 1 on the side's top edge, which runs from the box end to the cylinder (tangency-labs/solidcraft#4047's small case; blend-track cases `4047-chamfer-wall-edge-ending-on-a-cylinder-at-6-deg-d1` and `-9-99-deg-d1`).
+- Truth: the case file's closed form (the joined volume less the chamfer's prism and its end on the cylinder).
+- solidcore (1dd23931a8, recorded `fillets_bt`): refused, "the body is not a closed solid facing out: its validity check fails". At ba1011fe0d both built the truth; 10.01 and 12 degrees and the r1 round at 6 degrees still build it. Not bisected; #28605 (the stitch keeps an edge's tolerance for a loosely fitted trim) is the likeliest of the range's chamfer changes.
+- scx: builds both, Full clean, at the truth.
+- Evidence: research 80, "repin4 as built".
+- Seen: pin 1dd23931a8.

@@ -1465,7 +1465,7 @@ impl Seams {
 /// pcurve to the vertex leaves them. The common end is the middle of the two where both
 /// pcurves can move an end ([`end_moved`]) and are of one kind, the line's end where a line
 /// meets a NURBS curve (a turned line moves along its whole length, a NURBS end only over its
-/// last span), the fixed one's end where only one can; the joint
+/// last two spans), the fixed one's end where only one can; the joint
 /// stays as it is where neither can, where either's image would move past the `zone` (not a
 /// hair: a tolerant vertex's joint, left as written), and on a surface with no enclosure of
 /// its partials (a procedural one). Decided from the kinds up front: nothing is tried and undone. Gives, per
@@ -1524,7 +1524,7 @@ fn common_ends(
         let to = match (movable(a, *ia, sense, true), movable(b, *ib, nsense, false)) {
             // A line's end move turns the whole line about its other end, so its image moves
             // along all its length (a strip of the face's area, gap times length over two); a
-            // NURBS end move moves its last span only. So a line meeting a NURBS curve keeps
+            // NURBS end move moves its last two spans only. So a line meeting a NURBS curve keeps
             // its place (an iso of the face, the exact one, stays on it) and the NURBS end
             // meets it, as the pin trims each pcurve to the vertex and leaves the line whole.
             (true, true) if matches!((a, b), (Curve2::Line(_), Curve2::Nurbs(_))) => *end,
@@ -1651,8 +1651,9 @@ fn clamped_end(n: &NurbsCurve<2>, t: f64) -> Option<usize> {
 
 /// `pc` with the end [`movable`] names moved to `to`, the same over `over` elsewhere as far
 /// as the kind allows: a line turned about its other end over the same parameters (each
-/// point moves by its share of the move), a NURBS curve's end control point moved (each point
-/// moves by its basis weight of the move, at most the whole).
+/// point moves by its share of the move), a NURBS curve's end control point moved and the
+/// others over its last two spans by a share falling off linearly to none (each point of the
+/// curve moves by a share of the move, at most the whole).
 fn end_moved(pc: &Curve2, over: Extent1d, sense: Sense, last: bool, to: Point2) -> Option<Curve2> {
     let t = end_param(over, sense, last);
     match pc {
@@ -1667,11 +1668,58 @@ fn end_moved(pc: &Curve2, over: Extent1d, sense: Sense, last: bool, to: Point2) 
             Line2::new(fixed - dir * o, dir).ok().map(Curve2::Line)
         }
         Curve2::Nurbs(n) => {
-            let n = cut_at(n, t, t == over.max())?;
+            let below = t == over.max();
+            let n = cut_at(n, t, below)?;
+            // The move falls off over the two spans next to the end: a cut a hair before a
+            // knot leaves a stub of a span, and the end control point moved alone turns the
+            // trim within the stub (PF3450: a section grazing a dome's seam, its end moved
+            // 8e-10 across a span 4e-9 long, a mapped radius of 1.7e-7). Where those spans
+            // reach the use's other end, the curve is cut there too, so that end's control
+            // point stays; where that end is no clamped end even so (an unclamped domain end),
+            // the end control point moves alone, as before.
+            let far = if below { over.min() } else { over.max() };
+            let next = if below {
+                n.knot_vector()
+                    .breakpoints_down_from(t)
+                    .map(|(k, _)| k)
+                    .filter(|&k| k < t)
+                    .nth(1)
+            } else {
+                n.knot_vector()
+                    .breakpoints_from(t)
+                    .map(|(k, _)| k)
+                    .filter(|&k| k > t)
+                    .nth(1)
+            };
+            let (n, reach) = match next {
+                Some(k) if (k - t).abs() < (far - t).abs() => (n, Some(k)),
+                _ => {
+                    let cut = cut_at(&n, far, !below)?;
+                    let held = clamped_end(&cut, far).is_some();
+                    (cut, held.then_some(far))
+                }
+            };
             let i = clamped_end(&n, t)?;
             let mut points = n.points().to_vec();
-            let at = points.get_mut(i)?;
-            *at = [to.x, to.y];
+            let [x, y] = *points.get(i)?;
+            let d = [to.x - x, to.y - y];
+            let (p, knots) = (n.degree(), n.knots());
+            for (j, at) in points.iter_mut().enumerate() {
+                // The point's share by its Greville abscissa: a linear ramp from the end
+                // (one) to `reach` (none), reproduced exactly where the curve is polynomial.
+                let share = match reach {
+                    Some(r) => {
+                        let xi = knots.get(j + 1..=j + p)?.iter().sum::<f64>() / p as f64;
+                        (1.0 - (xi - t).abs() / (r - t).abs()).clamp(0.0, 1.0)
+                    }
+                    None => 0.0,
+                };
+                if j == i {
+                    *at = [to.x, to.y];
+                } else if share > 0.0 {
+                    *at = [at[0] + share * d[0], at[1] + share * d[1]];
+                }
+            }
             NurbsCurve::new(
                 n.knot_vector().clone(),
                 points,
