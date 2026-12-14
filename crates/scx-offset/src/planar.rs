@@ -979,6 +979,12 @@ impl Soup {
         let w_minus = |q: Point2| w_plus(q) + cop.iter().map(|p| wind(&p.0, q)).sum::<i32>();
         let solid_below = |q: Point2| w_minus(q) >= 1 && w_plus(q) <= 0;
         let solid_above = |q: Point2| w_plus(q) >= 1 && w_minus(q) <= 0;
+        // Each piece's two samples, one on each side (`sampled`).
+        let sides: Vec<(Point2, Point2)> = pieces
+            .iter()
+            .enumerate()
+            .map(|(k, &[a, b])| sampled(&pieces, k, [a, b], &above))
+            .collect();
         let mut faces = Vec::new();
         for (up, sel) in [
             (true, &solid_below as &dyn Fn(Point2) -> bool),
@@ -986,18 +992,7 @@ impl Soup {
         ] {
             // Directed pieces with the selection on their left, and an inside sample.
             let mut kept: Vec<(Point2, Point2, Point2)> = Vec::new();
-            for (k, &[a, b]) in pieces.iter().enumerate() {
-                let len = (b - a).length();
-                let mid = Point2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
-                let near = pieces
-                    .iter()
-                    .enumerate()
-                    .filter(|&(j, _)| j != k)
-                    .map(|(_, s)| seg_distance(mid, s[0], s[1]))
-                    .fold(len, f64::min);
-                let delta = 0.25 * near;
-                let left = Vec2::new(-(b.y - a.y), b.x - a.x) * (1.0 / len);
-                let (l, r) = (mid + left * delta, mid - left * delta);
+            for (&[a, b], &(l, r)) in pieces.iter().zip(&sides) {
                 match (sel(l), sel(r)) {
                     (true, false) => kept.push((a, b, l)),
                     (false, true) => kept.push((b, a, r)),
@@ -1486,20 +1481,31 @@ fn arrange(
             }
             let s = d - c;
             let sl = s.length();
-            let den = cross2(r, s);
-            if den.abs() > 1e-12 * rl * sl {
-                let t = cross2(c - a, s) / den;
-                let u = cross2(c - a, r) / den;
-                let (et, eu) = (tol / rl, tol / sl);
-                if t > -et && t < 1.0 + et && u > -eu && u < 1.0 + eu {
-                    ts.push(t.clamp(0.0, 1.0));
-                }
-            } else if (cross2(r, c - a) / rl).abs() <= tol {
+            // Two segments lie along one line where each one's ends are within `tol` of the
+            // other's line (row PF4079). Read by distances, not by the angle between them:
+            // a segment a few zones long has its direction only to the rounding of its ends
+            // over its length, far coarser than its neighbours', so an angle test called a
+            // short riser edge and a long side edge along it crossing, and their crossing,
+            // read off two nearly parallel lines, fell anywhere along the edge (only in a
+            // turned frame: in the world's axes the two are exactly parallel).
+            let off_i = |p: Point2| (cross2(r, p - a) / rl).abs();
+            let off_j = |p: Point2| (cross2(s, p - c) / sl).abs();
+            if off_i(c) <= tol && off_i(d) <= tol && off_j(a) <= tol && off_j(b) <= tol {
                 for p in [c, d] {
                     let t = (p - a).dot(r) / (rl * rl);
                     if t > 0.0 && t < 1.0 {
                         ts.push(t);
                     }
+                }
+                continue;
+            }
+            let den = cross2(r, s);
+            if den != 0.0 {
+                let t = cross2(c - a, s) / den;
+                let u = cross2(c - a, r) / den;
+                let (et, eu) = (tol / rl, tol / sl);
+                if t > -et && t < 1.0 + et && u > -eu && u < 1.0 + eu {
+                    ts.push(t.clamp(0.0, 1.0));
                 }
             }
         }
@@ -1542,6 +1548,68 @@ fn arrange(
 fn spend(budget: &mut Budget, stop: &Stop, work: usize) -> Result<(), OffsetError> {
     stop.check().map_err(|_| OffsetError::Stopped)?;
     budget.charge(work as u64).map_err(exhausted)
+}
+
+/// The two points piece `k` (`a b`) of `pieces` is read at, one on each side: a step to its
+/// left and right from a point along it, a quarter of the way to the nearest other piece
+/// (an eighth where that is not clear), so no other piece lies between the piece and either
+/// point. Taken where both points stand clear of the projected edges of the polygons
+/// `above` by half the step, trying the middle first, then points a fifth and three tenths
+/// to either side (row PF4079). A polygon above counts a point on its own edge by the
+/// half-open crossing rule, which holds for two polygons sharing an edge only where both
+/// read it with the same bits: two faces at different heights whose edges lie one over the
+/// other (a tread and the top past it, joined by a riser square to the plane) project their
+/// edges to the same line only to rounding in a turned frame, and a point on that line was
+/// counted by both or neither. The winding just above the plane does not change across
+/// such an edge (the raw offset is closed, so it changes only where the surface meets the
+/// plane, along the pieces), so any point of the side near the piece reads it. Where none
+/// is clear, the clearest is taken.
+fn sampled(
+    pieces: &[[Point2; 2]],
+    k: usize,
+    [a, b]: [Point2; 2],
+    above: &[Vec<Point2>],
+) -> (Point2, Point2) {
+    let len = (b - a).length();
+    let left = Vec2::new(-(b.y - a.y), b.x - a.x) * (1.0 / len);
+    // how far `q` stands from the nearest projected edge of a polygon above
+    let clear = |q: Point2| {
+        above
+            .iter()
+            .flat_map(|p| {
+                let n = p.len();
+                (0..n).map(move |i| {
+                    seg_distance(
+                        q,
+                        get(p, i, Point2::new(0.0, 0.0)),
+                        get(p, (i + 1) % n, Point2::new(0.0, 0.0)),
+                    )
+                })
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    let mut best = (f64::NEG_INFINITY, (a, b));
+    for t in [0.5, 0.3, 0.7, 0.2, 0.8] {
+        let at = a + (b - a) * t;
+        let near = pieces
+            .iter()
+            .enumerate()
+            .filter(|&(j, _)| j != k)
+            .map(|(_, s)| seg_distance(at, s[0], s[1]))
+            .fold(len, f64::min);
+        for part in [0.25, 0.125] {
+            let delta = part * near;
+            let (l, r) = (at + left * delta, at - left * delta);
+            let c = clear(l).min(clear(r));
+            if c > 0.5 * delta {
+                return (l, r);
+            }
+            if c > best.0 {
+                best = (c, (l, r));
+            }
+        }
+    }
+    best.1
 }
 
 /// The distance from `q` to the segment `a b`.
@@ -2344,6 +2412,61 @@ mod tests {
                 made.moved
             );
         }
+    }
+
+    /// A strip 10 long and 1.5 zones wide with a long segment running on along one of its
+    /// short ends (a riser's edge and the side face's edge past it, PF4079), turned about
+    /// `(3, -2)`: no piece is cut short and no point moves past the rounding, at every turn.
+    /// Read by the angle between them, the short end and the long segment were taken as
+    /// crossing at 0.3 radians, and their crossing, read off two lines a rounding apart in
+    /// direction, cut the short end 8.3e-6 from its corner.
+    #[test]
+    fn segments_along_one_line_are_read_by_distance_in_any_frame() {
+        let tol = 1e-5;
+        let h = 1.5 * tol;
+        let stop = Stop::new();
+        for turn in [0.0, 0.123, 0.3, 0.456, 0.7, 1.1, 2.0, 2.9] {
+            let (c, s) = (scx_num::fmath::cos(turn), scx_num::fmath::sin(turn));
+            let at = |x: f64, y: f64| Point2::new(3.0 + c * x - s * y, -2.0 + s * x + c * y);
+            let corners = [at(0.0, 0.0), at(10.0, 0.0), at(10.0, h), at(0.0, h)];
+            let mut segs: Vec<[Point2; 2]> =
+                (0..4).map(|i| [corners[i], corners[(i + 1) % 4]]).collect();
+            segs.push([at(10.0, -10.0), at(10.0, h)]);
+            let made = arrange(&segs, tol, &mut Budget::unlimited(), &stop).unwrap();
+            assert!(made.moved <= 1e-14, "turn {turn}: {}", made.moved);
+            // the strip's four sides, and the long segment cut at the strip's corner
+            assert_eq!(made.pieces.len(), 5, "turn {turn}: {:?}", made.pieces);
+        }
+    }
+
+    /// A piece whose middle lies under the seam where two polygons above meet (a tread and
+    /// a top past it, their edges over one another to rounding, PF4079) is read at points
+    /// clear of the seam; a piece with no seam over it at its middle.
+    #[test]
+    fn a_piece_is_read_clear_of_the_edges_above_it() {
+        let square = |x0: f64, x1: f64| {
+            vec![
+                Point2::new(x0, 0.0),
+                Point2::new(x1, 0.0),
+                Point2::new(x1, 10.0),
+                Point2::new(x0, 10.0),
+            ]
+        };
+        let pieces = [
+            [Point2::new(0.0, 0.0), Point2::new(20.0, 0.0)],
+            [Point2::new(20.0, 0.0), Point2::new(20.0, 10.0)],
+            [Point2::new(20.0, 10.0), Point2::new(0.0, 10.0)],
+            [Point2::new(0.0, 10.0), Point2::new(0.0, 0.0)],
+        ];
+        let above = [square(0.0, 10.0), square(10.0 + 1e-15, 20.0)];
+        let (l, r) = sampled(&pieces, 0, pieces[0], &above);
+        for q in [l, r] {
+            assert!((q.x - 10.0).abs() > 1.0, "{q:?}");
+        }
+        assert!(l.y > 0.0 && r.y < 0.0, "{l:?} {r:?}");
+        let (l, r) = sampled(&pieces, 1, pieces[1], &above);
+        assert_eq!((l.y, r.y), (5.0, 5.0));
+        assert!(l.x < 20.0 && r.x > 20.0, "{l:?} {r:?}");
     }
 
     /// The arrangement charges each segment the segments it is cut against, before the
