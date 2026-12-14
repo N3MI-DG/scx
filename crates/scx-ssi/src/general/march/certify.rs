@@ -3686,7 +3686,11 @@ mod tests {
                 &mut budget,
                 &stop,
             );
-            m.rule = super::super::Rule { sampled };
+            m.rule = if sampled {
+                super::super::Rule::SAMPLED
+            } else {
+                super::super::Rule::CERTIFIED
+            };
             let (u_hi, v_hi) = if sampled { (1.0, 1.0) } else { (0.5, 0.4) };
             assert_eq!(m.cell(0, 0, 0.2, 0.3), (0.0, u_hi), "sampled {sampled}");
             assert_eq!(m.cell(0, 1, 0.1, 0.2), (0.0, v_hi), "sampled {sampled}");
@@ -3702,7 +3706,11 @@ mod tests {
                 &mut budget,
                 &stop,
             );
-            m.rule = super::super::Rule { sampled };
+            m.rule = if sampled {
+                super::super::Rule::SAMPLED
+            } else {
+                super::super::Rule::CERTIFIED
+            };
             let (lo, hi) = m.cell(0, 0, 1.2 * quarter, 1.5 * quarter);
             assert!(
                 (lo - quarter).abs() <= 1e-12 * quarter
@@ -3731,7 +3739,7 @@ mod tests {
             &mut budget,
             &stop,
         );
-        m.rule = super::super::Rule { sampled: true };
+        m.rule = super::super::Rule::SAMPLED;
         let br = ridge_branch(&mut m, &pts);
         let turns = turns(&br);
         assert_eq!(turns.len(), 1, "{:?}", br.curve.knot_vector());

@@ -111477,3 +111477,249 @@ Slow-downs: union (1/2, 1) +1.2% (PF3978 case, wrong on main too: the ruling rea
 section's touch_strip), common (0, 1) +1.1% (refused -> built). Retries: none. Sampled: none.
 pin-shape: none. Open: the r 50/3 depth 1e-7 common part's record bound (1.35e-7) is short of
 the lens it removes (2.3e-7); main refused it.
+## PF3388 as built (12-06, sweep-bend-1): a lone bend's arcs are one axis within the coincidence reach
+
+`walls::lone_axis`, `walls::capped` and `bent::coaxial` compared two arcs' centres and axes bit
+for bit (`capped` alone had a closed path's own zone test for its wrap-round run). A lone bend
+split in two arcs whose second centre was moved, or whose axis was tilted, by 1e-15 was then
+not one run: main refused (`Pcurve(OffSurface)`) or swept the two arcs as two bends with
+records. Now one test, `walls::one_axis_run`, serves all three (as corrected by the fix round
+below: each piece's `walls::drift` from the run's first axis, summed along the run). The sum
+is compared with `scx_num::tol::zone_reach_3d` (the zone plus the rounding of copies at the
+pieces' size), the proved coincidence reach of two places held to the zone. No new constant.
+Every place the run sweeps then lies within that reach of where its turns about the first
+axis put it. `bent::run_through` also needs the turns to go the same way (the axes signed by
+the angles point the same way).
+
+- **Test:** `sweep::a_lone_bend_in_two_arcs_off_one_axis_by_rounding_is_one_bend`. A square past
+  the axis by 1.2e-5 and by 1e-3, swept round two eighth turns of radius 2. The second arc's
+  centre is moved along x, y or z, or its axis tilted in x or z, by 0, 1e-15, 1e-12 or 1e-9.
+  Each must be Full clean with nothing removed and no warnings, and have Pappus' volume to
+  1e-12 relative. Probe main -> branch over these 50 cases: 42 refused -> clean,
+  4 refused -> clean in Full but flagged by the testkit oracle, 4 clean but flagged by the
+  testkit oracle -> clean.
+- **The pin** (release `ba1011fe0d`, `sweep`): builds both squares at 1e-3 (169.58946405080,
+  the truth).
+- **Cost** (instructions:u, op alone = run less a run that sets up and skips the sweep, best of
+  7, one pinned core; scx dev profile at opt-level 2 with debug assertions on; pin release, one
+  call per process). Square at 1e-3, tilt 1e-12: main 78.1M (two bends) -> 17.9M (pin 1158M).
+  Tilt 0: main 17.87M -> 17.89M (+0.1%, noise; pin 1154M).
+- **retries:** none. **slow-downs:** none measurable. **sampled:** none. **pin-shape:** none.
+  **solidcore bugs:** none. No test removed.
+
+## PF3400 as built (12-06, sweep-bend-1): a circle's lens past a lone bend's axis under the zone is cut off
+
+A circle crossing a lone bend's axis by `e` under the zone was swept by the walls as the horn
+torus, its centre and radius moved by `e / 2`. That shifts the volume by about
+`angle pi r^2 e / 2` (within the recorded bound). Now `bent::Bend::lens_under_zone` sends such
+a profile by sides when all of these hold:
+
+- the outer loop is one whole circle;
+- every hole stays short of the axis by the zone;
+- the reach past the axis is over `gamma_8` of the magnitudes it is made of;
+- the chord along the axis `s = sqrt(e (2 rho - e))` is over the zone;
+- `s / rho` is over twice `revolve::CROSSING_RATE`, the rate at which revolve reads a curve as
+  crossing the axis, not touching it.
+
+The near side's cut (`bent::lens_cut`) replaces the circle with the arc between its two
+crossings `(0, cy +- s)` and the axis line between them. That side is revolved with
+`revolve::Lens::Exact` (crate-private, `revolve_joined_lens`), so revolve's arc branch takes
+the arc as the exact spindle-outer piece, not the horn: a horn that `crosses` and does not
+`holds_near` is refused as `SpindleTorus` there, and the ellipse piece follows. Every other
+revolve keeps `Lens::Horn`, main's snap. The first CI run made it the default, and scx-offset's
+`a_napkin_ring_grown_by_exactly_its_rims_radius_builds` then refused at 3 + 1e-6: the rim's
+round, a tube grown past the axis by 1e-6, reads the horn downstream (`Collapses { Radius }`).
+
+The far side is gone and recorded, and warned once, on a cap (PF3374). Mostly the cut leaves
+nothing past the axis (the lens is thinner than the resolution), and `bent::dropped` records
+it `Collapsed`; where the cut keeps the lens, it is a fin thinner than the resolution,
+`Opened`, bound `e h e sin(min(turn, pi/2))` (see the fix round below for the counts and the
+bound on a mirrored bend). The rest is swept exact. The lens
+moment `M` is in the truth used: `angle (pi r^2 (r - e)) + 2 angle M` up to a half turn, and
+`+ (angle + pi) M` past it. The result is Pappus `+ angle M` (or `+ pi M`), off the truth by at
+most the record's bound.
+
+- **The other cases.** A lens whose chord is under the zone (R2 r1 at 1e-11) keeps the walls'
+  horn as on main. At the zone or more (1e-5, 1.2e-5, 2e-5) the circle is swept by sides as on
+  main: it builds Full clean with the truth within the bound, or is refused by name
+  (`Unsupported(CornerJoin | BendCut)`).
+- **PF3541 (ruled 12-13, option A).** Half turns and turns `pi +- 1e-6` in a frame far from
+  the origin now leave one undecided: the spindle wall's start and end meridians crossing
+  (`LoopsCross`, `Precision` exactly at pi, `Exhausted` a hair off). The two meridians leave
+  the pole in one plane about `2 sqrt(2 e / r)` apart. The tests allow that entry, and only
+  that one: on a surface of revolution, between its two curve edges that run pole to pole and
+  each bound a different plane cap. It is read from the build, not by index; anything else
+  fails. 33 probe cases went from clean to that one undecided. All are in the far frame:
+  - R2 r1: `pi +- 1e-6` at e 1e-10, 1e-9, 1e-8, 1e-7;
+  - R100 r5: `pi - 1e-6` at e 1e-10, 1e-9, 1e-8; `pi` at e 1e-10, 1e-9, 1e-8, 1e-7;
+    `pi + 1e-6` at e 1e-10, 1e-9, 1e-8;
+  - R20 r10: `pi - 1e-6` at e 1e-10, 1e-9, 1e-8, 1e-7; `pi` at e 1e-10, 1e-8, 1e-7;
+    `pi + 1e-6` at e 1e-10, 1e-9, 1e-8, 1e-7;
+  - R3 r0.1: `pi +- 1e-6` at e 1e-9, 1e-8.
+
+  Against truth, main was off by about `-angle pi r^2 e / 2` (for example R100 r5 at `pi`, e
+  1e-7: -1.23e-5 within a bound of 4.9e-4). The branch is within 7e-11 absolute (relative 1e-14
+  on R100, 1e-10 on R3 r0.1, where the measure's rounding at the far frame's offset reads
+  about 9e-13 mm^3).
+- **Tests (scx-make `sweep.rs`):**
+  - New `a_circle_past_a_lone_bend_s_axis_either_side_of_the_zone`: plain and far frames,
+    R2 r1 and R100 r5; below the zone, turns 0.3 to 1.5 pi at e 1e-11 to 9.99e-6; above it,
+    four turns at 1e-5, 1.2e-5 and 2e-5.
+  - New `a_half_turn_far_from_the_origin_past_the_axis_leaves_only_pf3541_open`: the 33
+    cases above, build, Full but PF3541, records, warnings and volume to the truth.
+  - The PF3569 test (`assert_past_the_axis`) now checks against the exact truth
+    (`past_axis_truth`), not main's horn. It allows the PF3541 entry in the far frame at
+    half turns.
+  - The turning-vertex test allows the PF3541 entry in the far frame above 1e-12.
+  - `assert_removed_as_warned` (PF3374's, one warning per record) no longer requires every record
+    `Collapsed`: the lens is `Opened`.
+  - New helpers `assert_full_but_pf3541` and `meridians_of_a_spindle_wall`.
+  - No test removed.
+- **The pin** (release `ba1011fe0d`, `sweep`) refuses every circle case: R100 r5 at `pi`
+  (`Invalid`: the profile reaches past the bend's centre), R2 r1 2.4 at 5e-6 and R2 r1 pi/2 at
+  1.2e-5 (SMLib status 1025).
+- **Census** (branch): scx-make 1806/1806; t_rig 11/11. Built -> refused: 0. Clean -> unclean:
+  only the 33 above (ruled). Circle probe (bend cases over plain, moved and far frames, e
+  1e-13 to 9.99e-6): undecided -> clean 39, clean with oracle flags -> clean 324.
+- **Cost** (as PF3388 above):
+  - R100 r5 pi e 1e-7, plain: main 4.78M (horn) -> 9.49M exact (pin refused, 8.06M).
+  - R2 r1 2.4 e 5e-6: 4.03M -> 8.56M (pin refused, 30.5M).
+  - R2 r1 pi e 1e-8, far: 5.05M -> 9.34M.
+  - R2 r1 pi/2 e 1.2e-5, refused: 790.7M -> 788.5M (-0.3%; pin refused, 25.9M).
+
+  The near cut and the exact spindle pieces about double main's horn op, still within about
+  1.2x the pin's refusal.
+- **retries:** none. **slow-downs:** the lens cut, about 2x main's horn op (`// perf:` in
+  `bent::sides`). **sampled:** none. **pin-shape:** none. **solidcore bugs:** none (the pin
+  refuses these).
+
+## PF3388 and PF3400 fix round as built (12-06, sweep-bend-fix-1): drifts summed and scaled by the turn; a lens's record bounded by its box
+
+The fresh review found one wrong body and one untrue record.
+
+**FIX 1 (a wrong body).** `walls::one_axis` held `off + tilt * lever` to the coincidence
+reach. A turn of `theta` about the wrong axis line moves a place by up to
+`2 sin(min(theta, pi) / 2)` times that, so twice as much at a half turn. Also each piece was
+compared only with the first, so the errors added up along a run. A quarter turn followed by a
+half turn whose centre was 0.99 zone off built Full clean, with its end corners 1.98 zone off
+the path. Main builds that one exactly as two bends.
+
+Now `walls::drift(a, b, reach)` bounds how far piece `b`'s turn can put a swept place from
+where the same turn about `a`'s axis line puts it:
+`2 sin(min(theta_b, pi) / 2) (|c - d| off y + |y - x| (|start_b - d| + |c - d| + reach))`.
+Here `x` is signed to whichever way is nearer `y`.
+- It follows from `R_y(q - d) + d - R_x(q - c) - c = (R_y - R_x)(q - c) + (R_y - I)(c - d)`.
+- It uses `|R_y(phi) - R_x(phi)| <= 2 sin(phi / 2) |y - x|`, which was checked numerically
+  over 20000 random axis pairs and angles (largest ratio 1.00000000005).
+
+`walls::one_axis_run(first, rest, zone, reach)` sums the drifts of `rest` from `first`'s axis
+along the run and stops at the first piece whose running sum passes
+`zone_reach_3d(zone, size)`. Each turn is rigid and starts where the one before left the
+place, so the drifts add. Three callers use it:
+- `lone_axis`;
+- `capped`, for each run and for a closed path's joined run through its start (summed from the
+  last run's first piece across the wrap);
+- `bent::run_through`, which replaces `coaxial`'s pairwise chain and still needs every turn to
+  go the same way as the first.
+
+No new constant.
+
+**FIX 2 (an untrue record).** Take a mirrored bend: centre at `-x`, axis `-y`, the circle
+starting on its side away from the axis. There the far cut comes back empty, and
+`bent::dropped` read only vertices past the axis. So it recorded `Collapsed` with bound 0,
+while the lens lost 6e-14 to 3.7e-13 mm^3.
+
+`dropped` now reads a curve by its box: wherever its box reaches past the axis by `x` (an end
+there or not), it counts one sliver at most `x` thick, as long as the box's diagonal, turned
+at most `x` plus its box's farther side from the axis. A line is read as before.
+
+Most far sides are `Collapsed`, not `Opened`. In the reviewer's lens probe on this tip, the
+built cases' records are:
+- 540 all `Collapsed`;
+- 6 `Opened`, the cases where the cut keeps the lens.
+
+`assert_removed_as_warned` again checks each record's kind: `Collapsed` or `Opened`.
+
+- **Tests (scx-make `sweep.rs`):**
+  - New `a_half_turn_off_the_first_arc_s_axis_by_most_of_the_zone_keeps_its_end_cap_on_the_path`.
+    - The setup: a square past the axis by 1.2e-5, or short of it by half its width, swept a
+      quarter turn and then a half turn. The second centre is moved along x or z, or its axis
+      tilted in x or z, by 0.5 and 0.99 zone at the lever.
+    - The check: a refusal must be by name. A build must put the end cap's far corners within
+      `zone_reach_3d` of where the path puts them. `along_arcs` gives that place: each arc turns
+      about its own axis, with the path's kink at the joint in between.
+    - The near corners turned a half turn past the second axis lie inside the solid, so they
+      are not checked.
+  - New `a_circle_past_a_mirrored_lone_bend_s_axis_records_its_lens`: R2 r1 and R100 r5, turns
+    0.3 to pi, e 1e-9 to 5e-6. Each case must be Full clean and warned, every record
+    `Collapsed` or `Opened`, the bound over 0, and the volume within the bound of
+    `past_axis_truth`.
+  - `assert_removed_as_warned`: the kind check is back.
+  - No test removed.
+- **Probes (the reviewer's, main `0710529617` vs this tip, same build).**
+  - **one_axis (216 cases) and one_axis_long (96 cases):** 6 differ.
+    - 3 refused on main now build clean: 2 `Finish(EdgeTooShort)` at scale 50, tilt 0.5 zone;
+      1 `ChainCutTwice` at a quarter turn plus a half turn, tilt 0.5 zone.
+    - 2 built with records and oracle flags on main now build clean, with nothing removed.
+    - 1 left undecided on main now builds clean.
+  - **Kink-aware end corners (`zzk`, 96 cases):** the far corners on this tip are at most 1.000
+    zone off. That case is a centre 0.5 zone off on a half turn, whose drift is exactly the
+    budget. Every case main builds as two bends is the same here.
+    - The near corners of the e 1.2e-5 cases read up to 3.7 zone off on main and on this tip
+      alike. They are corners turned inside the solid, not wrong places.
+    - The reviewer's 1.98 zone (centre) and 1.53 zone (tilt) cases now go as on main: two
+      bends, or refused by name.
+  - **Lens bound (768 cases, two frames, four senses):**
+    - 546 built, all with the loss within the records' bound, and every bound over 0
+      (mirrored included).
+    - 192 are negative-angle paths, which `Path::new` refuses (the probe's sense 2).
+    - 24 are `CornerJoin(Nurbs)` at 1e-5 and above, and 6 are `Turn` refusals at 1.9 pi.
+    - The only open entries are the far frame's half turns: PF3541, and the horn-route
+      R2 r1 e 4e-11 case with 2 undecided, as before this round.
+- **Cost** (instructions:u, op alone, best of 3, one pinned core, test profile; the previous
+  tip `9012ab7109` vs this tip):
+  - square tilt 1e-12 (s1): 18.435M -> 18.435M;
+  - square tilt 0: 18.434M -> 18.436M;
+  - R100 r5 pi e 1e-7: 9.478M -> 9.476M;
+  - R2 r1 2.4 e 5e-6: 8.529M -> 8.526M;
+  - R2 r1 pi e 1e-8 far: 9.335M -> 9.333M;
+  - R2 r1 pi/2 e 1.2e-5 (refused): 784.7M -> 784.7M;
+  - the mirrored R100 r5 pi: 9.463M -> 9.466M;
+  - the quarter plus half turn 0.99 zone off (now two bends): 3.591M -> 3.593M.
+
+  All are within 0.04%. The pin's figures are those above at `ba1011fe0d` (1158M on s1;
+  it refuses the circles). It was not re-measured at the moved pin, since this round adds no
+  work.
+- **retries:** none. **slow-downs:** none measurable (a sine and a sum per arc pair).
+  **sampled:** none. **pin-shape:** none. **solidcore bugs:** none.
+## PF3955 as built (12-14, sample-859a-3 slice 1): the room check's sampled march left uncompacted, kept face reads, and the pin's past-side fit under Sample
+
+After PF3871/PF3872, pt-859a cost 76.1G under Sample (pin 34.5G certify off, refused). The room check's pairs (503 on 859a, all found apart: 348 cylinder against blend, 115 NURBS against blend) went through `general::moved`: the field path (`field::trace_by`, `zeros::Trace`) about 14%, then `compact::compacted` (the refit of short spans, re-proved through `shape_check::unsmooth_corners`) about 7%, the survey (`Candidates::new_kept`) about 4%; per pair `cross::bounds` read every edge's enclosure again (3.6%) and `narrow::ends` every face's narrow ends again (5.3% after the rest).
+
+Tried and dropped: the pin's route for the whole pair (every pair marched, the field path skipped) under `March::sampled`: 76.1 -> 149.2G. scx's sampled seeding still runs the certified critical-point search (`loops::Crit`, 52% of that run); the pin's seeding is its box subdivision. Left for a later slice (it is the sampled seeding, row PF3757's ground).
+
+Fix:
+- `scx-ssi` `general`: `Rule::queried(lic)`, the sampled rule for an answer only read. `March::sampled` (the room check's sampled arm, RoomCross) now makes it; `moved` skips `compact::compacted` under it. The pin collapses a trace's short spans where it writes the edge use (`collapse_trace` from `topology::edgeuse::p3`), never in its intersector, and the room check writes nothing. The Boolean's sampled rule (`Rule::sampled`, MarchCert) and `Rule::CERTIFIED` compact as before.
+- `scx-check` `cross`: each face's boundary edges and boxes (`bounds`) and its narrow ends by room (`NarrowEnds`) are read at its first pair and kept for the run's other pairs. A pair given kept ends is charged the work reading them cost, and ends read where the budget ran out are not kept, so every pair's budget runs as before.
+- `scx-blend` `geom`: `NetFeet::rail` lifts each trace node to the support once, not once per net knot it is compared with (bit-identical; every mode).
+- `scx-blend` `insert` (the refusal class): a new decision site `StallFit` (Owed 211, class decision; pin method `fit_of_end_past_side_edges`). Prove and Defer arm: the trace's own refusal. Sample arm (`insert::sampled::stall_fit`): a trace refused `Stalled` or `Rail` (the pin's sampled trace, SampledTrace's arm, whose route is the probes' and never the centre curve the certified pieces choose) is named by the fit the pin asks before any trace, `fit_of_end_past_side_edges` (`ends_past_side_before_trace`, the asked ball through `runout::past_side::fit_before_trace`): too large where an End's rail runs past its side edge at a smaller ball. Then the pin's one build at the named fit (`fit_named_if_built`). Only a refusal is renamed.
+
+Costs (op instructions:u, one P-core, release with line tables; main = 53f8ed5f6b; pin certify on / off from docs/88 PF3856 as built, same pin):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 367.15 -> 331.40G | 118.43 -> 109.25G | 76.06 -> 61.63G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.49 -> 4.49G | 3.64 -> 3.64G | 1.33 -> 1.33G | 4.59 / 3.16G |
+| pt-6c56 | 20.83 -> 20.75G | 15.92 -> 15.91G | 5.61 -> 5.60G | 17.90 / 2.99G |
+| pt-bbc2 | 46.63 -> 46.56G | 41.74 -> 41.73G | 13.20 -> 13.19G | 20.81 / 5.65G |
+| pt-2ed1 | 27.68 -> 27.68G | 27.68 -> 27.68G | 0.46 -> 1.47G | 0.95G (pin refuses) |
+| pt-c968 | 220.56 -> 220.53G | 220.56 -> 220.53G | 0.22 -> 1.04G | 0.89G (pin refuses) |
+| pt-13a2 | 170.74 -> 170.71G | 170.74 -> 170.71G | 0.16 -> 0.16G | (pin refuses) |
+
+Left on pt-859a under Sample (61.6G): the room check (`cross::pair`) about 17% (field path 7%, survey 6%); Newton's feet (`feet_from`) 12%; `geom::Ctx::on_support`'s rail feet (`feet_jet`, the series' box test per node) 8%; the march's knots 6%; `leave::leaves_read` 5%.
+
+Census (fillets, fillets pin_tests, bt, rig, blend replay; Prove, Defer, Sample; every count line main vs branch): Prove and Defer identical. Sample: pt-2ed1184276428415 unsupported `trace_stalled` -> refused `blend_too_large`, and pt-c968874193b59312 unsupported `trace_rail` -> refused `blend_too_large`: both are the pin's own class ("too large: it builds at a Radius of 3.970440963887304" and "a Distance of 0.9774168909669765"). No other line changes; nothing built changes to refused.
+
+Tests: `scx-ssi` `general::tests::a_queried_sampled_march_is_the_sampled_one_left_uncompacted` (tpipe on its cylinders, through the field path, and as NURBS, and the NURBS sphere against a plane: the queried rule traces the same branches as the compacting one, on the curve, with at least its knots; only `Rule::queried` does not compact); `scx-check` `cross::tests::kept_narrow_ends_are_the_ends_read_and_cost_the_same_work` (a cylinder's faces at three rooms: kept ends equal those read afresh and charge the same work; ends cut short by the budget are not kept); `scx-difftest` `t_fillets::a_sampled_trace_that_stalls_is_refused_by_the_pins_past_side_fit` (both pin tests under Sample land refused `blend_too_large`). No test removed.
+
+retries: none. slow-downs: Sample pt-2ed1184276428415 0.46 -> 1.47G and pt-c968874193b59312 0.22 -> 1.04G (pin 0.95G, 0.89G): the pin's fit and its one build at the fit, on the refusal only (`// perf:` at the arm). Everything else equal or cheaper. sampled: new site `StallFit` (Owed 211, decision), arms prove (the trace's refusal stands) + sample (the pin's pre-trace fit names it), proof owed: the certified trace's route, settled by a re-run under Prove; `Rule::queried` adds no site (RoomCross's sampled arm). pin-shape: none. solidcore bugs: none.

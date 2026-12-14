@@ -89,7 +89,7 @@ use scx_num::certified::{Bounded, UNDERFLOW_ROOT, Verdict, gamma};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::tol::zone_for_size;
+use scx_num::tol::{zone_for_size, zone_reach_3d};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, UnitVec2, Vec2};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -1141,8 +1141,10 @@ impl Plan {
         // so the touch is a vertex turning in place (the pin's horn bend).
         // a lone bend's band is the zone (PF3274, `band`); a bend capped at one end keeps the
         // pin's only while its turn's chord stays under the zone (PF3340, `capped`)
-        let lone = lone_axis(path, path.is_closed(doc.resolution()));
-        let capped = capped(path, path.is_closed(doc.resolution()), zone);
+        // the profile's farthest from the path, the lever of the runs' axes (`drift`)
+        let lever = farthest(loops.first().map_or(&[][..], |l| &l.segments[..]));
+        let lone = lone_axis(path, path.is_closed(doc.resolution()), zone, lever);
+        let capped = capped(path, path.is_closed(doc.resolution()), zone, lever);
         let capped_at = |i: usize| capped.get(i).copied().unwrap_or(Cap::None);
         let mut axes = Vec::new();
         for (i, (piece, ..)) in joints.iter().enumerate() {
@@ -2272,20 +2274,105 @@ fn within(phi: f64, a0: f64, sweep: f64) -> bool {
 }
 
 /// The axis (a point on it and its direction) of a lone bend: an open path whose pieces are
-/// all arcs about one axis (one centre, one axis line), each turn's caps then in planes
-/// through it. `None` for any other path, and for a closed one.
-pub(super) fn lone_axis(path: &Path, closed: bool) -> Option<(Point3, Vec3)> {
+/// all arcs about one axis line ([`one_axis_run`], the first piece's; `reach` the profile's
+/// farthest from the path, [`farthest`]), each turn's caps then in planes through it. `None`
+/// for any other path, and for a closed one.
+pub(super) fn lone_axis(
+    path: &Path,
+    closed: bool,
+    zone: f64,
+    reach: f64,
+) -> Option<(Point3, Vec3)> {
     let mut joints = path.joints();
-    let Some((&Piece::Arc { centre, axis, .. }, ..)) = joints.next() else {
+    let Some((first @ &Piece::Arc { centre, axis, .. }, ..)) = joints.next() else {
         return None;
     };
-    let a = axis.as_vec();
-    (!closed
-        && joints.all(|(p, ..)| {
-            matches!(*p, Piece::Arc { centre: c, axis: x, .. }
-                if c == centre && (x.as_vec() == a || x.as_vec() == a * -1.0))
-        }))
-    .then_some((centre, a))
+    let rest = path.joints().count() - 1;
+    (!closed && one_axis_run(first, joints.map(|(p, ..)| p), zone, reach) == rest)
+        .then_some((centre, axis.as_vec()))
+}
+
+/// How far arc piece `b`'s turn about its own axis line can put a place it sweeps from where
+/// the same turn about arc piece `a`'s axis line puts it, with the largest coordinate of the
+/// pieces' centres and starts (the size their rounding is at). `None` where either is not
+/// an arc.
+///
+/// A place `q` that `b` sweeps lies within `reach` (the profile's farthest from the path)
+/// of `b`'s circle, so within `|start_b - d| + |d - c| + reach` of `a`'s centre `c` (`d`
+/// `b`'s). Turned by `phi` about `b`'s line (`d`, direction `y`) instead of `a`'s (`c`, `x`,
+/// signed nearer `y`, either way round it): `R_y (q - d) + d - R_x (q - c) - c =
+/// (R_y - R_x)(q - c) + (R_y - I)(c - d)`. For every `phi` up to `b`'s turn `theta`,
+/// `|R_y - R_x| <= 2 sin(min(theta, pi) / 2) |y - x|` and `|(R_y - I) v|` is at most that
+/// sine times `v`'s distance off `y`: the bound is `2 sin(min(theta, pi) / 2)` times that
+/// distance of `c - d` plus `|y - x|` times the lever above (sweep-bend-fix-1 FIX 1: the
+/// first form, the distances unscaled, was up to twice under it at a half turn).
+pub(super) fn drift(a: &Piece, b: &Piece, reach: f64) -> Option<(f64, f64)> {
+    let (
+        &Piece::Arc {
+            centre: c,
+            axis: x,
+            start: s,
+            ..
+        },
+        &Piece::Arc {
+            centre: d,
+            axis: y,
+            start: t,
+            angle,
+        },
+    ) = (a, b)
+    else {
+        return None;
+    };
+    let (x, y) = (x.as_vec(), y.as_vec());
+    let chord = (y - x).length().min((y + x).length());
+    let w = c - d;
+    let off = (w - y * w.dot(y)).length();
+    let lever = (t - d).length() + w.length() + reach;
+    let size = [c, d, s, t]
+        .iter()
+        .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        .fold(0.0, f64::max);
+    let sine = 2.0 * fmath::sin(0.5 * angle.abs().min(PI));
+    Some((sine * (off + chord * lever), size))
+}
+
+/// How many of the pieces `rest`, which follow arc piece `first` in order, turn with it about
+/// `first`'s axis line (either way round it) as one run: while the [`drift`]s of each from
+/// `first`'s axis, summed along the run, stay within the coincidence reach of two places held
+/// to the zone (`scx_num::tol::zone_reach_3d`: the zone and the rounding of copies at the
+/// run's size). Each turn is rigid and starts where the one before left the place, so the
+/// drifts add: every place the run sweeps then lies within that reach of where the run's turns
+/// about `first`'s axis put it. 0 where `first` is not an arc; a piece that is not one ends
+/// the run.
+///
+/// PF3388: compared bit for bit, a second arc on the same axis whose centre was moved along
+/// it, or whose axis was tilted, by 1e-15 was not one run, and a lone bend fell back to the
+/// pin's band. A closed path's first and last pieces, made apart (a path starting mid-bend:
+/// about 6e-15 apart on a rounded square), are read the same way ([`capped`]).
+/// sweep-bend-fix-1 FIX 1: each piece was compared with `first` alone, so drifts under the
+/// reach each added up past it along a run.
+pub(super) fn one_axis_run<'p>(
+    first: &Piece,
+    rest: impl IntoIterator<Item = &'p Piece>,
+    zone: f64,
+    reach: f64,
+) -> usize {
+    let (mut spent, mut size) = (0.0_f64, 0.0_f64);
+    let mut n = 0;
+    for p in rest {
+        let Some((d, s)) = drift(first, p, reach) else {
+            break;
+        };
+        spent += d;
+        size = size.max(s);
+        // a NaN drift (a degenerate piece) ends the run too
+        if spent.is_nan() || spent > zone_reach_3d(Length::from_mm(zone), size).mm() {
+            break;
+        }
+        n += 1;
+    }
+    n
 }
 
 /// How an arc piece's run of arcs about its one axis (one centre, one axis line, as
@@ -2325,19 +2412,15 @@ impl Cap {
 /// axis ends ([`Cap`]): at a cap where it reaches an end of the open path, else at walls
 /// ([`Cap::Walls`], every arc of a closed path; a run round the whole of a closed path turns
 /// all of it). [`Cap::None`] for a line.
-pub(super) fn capped(path: &Path, closed: bool, zone: f64) -> Vec<Cap> {
+pub(super) fn capped(path: &Path, closed: bool, zone: f64, reach: f64) -> Vec<Cap> {
     let pieces: Vec<Piece> = path.joints().map(|(p, ..)| *p).collect();
     let n = pieces.len();
-    let same = |i: usize, k: usize| match (pieces.get(i), pieces.get(k)) {
-        (
-            Some(&Piece::Arc {
-                centre: c, axis: x, ..
-            }),
-            Some(&Piece::Arc {
-                centre: d, axis: y, ..
-            }),
-        ) => c == d && (x.as_vec() == y.as_vec() || x.as_vec() == y.as_vec() * -1.0),
-        _ => false,
+    // the pieces from `hi` on that turn with piece `lo` about its one axis line
+    // ([`one_axis_run`], the drifts summed along the run)
+    let run = |lo: usize, rest: &mut dyn Iterator<Item = &Piece>| {
+        pieces
+            .get(lo)
+            .map_or(0, |first| one_axis_run(first, rest, zone, reach))
     };
     let turn = |lo: usize, hi: usize| -> f64 {
         pieces
@@ -2351,15 +2434,13 @@ pub(super) fn capped(path: &Path, closed: bool, zone: f64) -> Vec<Cap> {
             .sum()
     };
     let mut out = vec![Cap::None; n];
-    // each run `lo..hi` of arcs about one axis (`same` is an equivalence on arcs), once
+    // each run `lo..hi` of arcs about one axis, once
     let mut runs = Vec::new();
     let mut lo = 0;
     while lo < n {
-        let mut hi = lo + 1;
-        while hi < n && same(hi, lo) {
-            hi += 1;
-        }
-        let cap = match (same(lo, lo), closed, lo == 0, hi == n) {
+        let arc = matches!(pieces.get(lo), Some(Piece::Arc { .. }));
+        let hi = lo + 1 + run(lo, &mut pieces.iter().skip(lo + 1));
+        let cap = match (arc, closed, lo == 0, hi == n) {
             (false, ..) => Cap::None,
             (true, true, ..) | (true, false, false, false) => Cap::Walls {
                 turn: turn(lo, hi),
@@ -2372,28 +2453,10 @@ pub(super) fn capped(path: &Path, closed: bool, zone: f64) -> Vec<Cap> {
         lo = hi;
     }
     // A closed path's run through its start: its first and last runs are one where their
-    // arcs share the axis. Their centres and axes come from pieces made apart (a path
-    // starting mid-bend: about 6e-15 apart on a rounded square), so they are compared
-    // within the zone, the circles' axes parallel to within it at the radius, not exactly.
+    // arcs share the axis, the drifts summed over the joined run from the last run's first
+    // piece ([`one_axis_run`]: their centres and axes come from pieces made apart).
     // (The band is read before the vertices that turn in place are known (`touch` reads
     // it), so the run cannot be taken from the flagged run `turns` walks.)
-    let one_axis = |i: usize, k: usize| match (pieces.get(i), pieces.get(k)) {
-        (
-            Some(&Piece::Arc {
-                centre: c, axis: x, ..
-            }),
-            Some(&Piece::Arc {
-                centre: d,
-                axis: y,
-                start,
-                ..
-            }),
-        ) => {
-            (c - d).length() <= zone
-                && (start - d).length() * x.as_vec().cross(y.as_vec()).length() <= zone
-        }
-        _ => false,
-    };
     if let (
         true,
         [
@@ -2402,7 +2465,10 @@ pub(super) fn capped(path: &Path, closed: bool, zone: f64) -> Vec<Cap> {
             (l1, _, Cap::Walls { turn: t1, .. }),
         ],
     ) = (closed, &runs[..])
-        && one_axis(0, n - 1)
+        && run(
+            *l1,
+            &mut pieces.iter().skip(*l1 + 1).chain(pieces.iter().take(*h0)),
+        ) == n - *l1 - 1 + *h0
     {
         let joined = Cap::Walls {
             turn: *t0 + *t1,
