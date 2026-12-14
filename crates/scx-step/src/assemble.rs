@@ -2240,13 +2240,31 @@ impl<'a> Assembler<'a> {
         if !count.iter().any(|&c| c > 2) {
             return Ok(());
         }
-        // Each crowded edge's uses in face order: (face, loop, position).
+        // Each face's turn as `orient` reads it from the ordinary joins (edges of two uses), so
+        // a crowded edge's uses are compared as they will run once the sheet is oriented (row
+        // PF3604).
+        let shell_of: Vec<usize> = self.faces.iter().map(|f| f.shell).collect();
+        let mut turns = Turns::new(self.faces.len());
+        let join = |turns: &mut Turns, f: usize, g: usize, same: bool| {
+            if f != g && shell_of.get(f) == shell_of.get(g) {
+                turns.join(f, g, same);
+            }
+        };
+        // Each crowded edge's uses in face order: (face, loop, position); each ordinary edge's
+        // first use (face, forward about its normal), held until its second.
         let mut uses: BTreeMap<EdgeId, Vec<(usize, usize, usize)>> = BTreeMap::new();
+        let mut held: Vec<Option<(usize, bool)>> = vec![None; count.len()];
         for (fi, f) in self.faces.iter().enumerate() {
             for (li, l) in f.loops.iter().enumerate() {
-                for (p, &(e, _)) in l.iter().enumerate() {
+                for (p, &(e, s)) in l.iter().enumerate() {
+                    let forward = s == Sense::Forward;
                     if crowded(e) {
                         uses.entry(e).or_default().push((fi, li, p));
+                    } else if let Some(slot) = held.get_mut(e.index()) {
+                        match slot.take() {
+                            Some((g, earlier)) => join(&mut turns, g, fi, earlier == forward),
+                            None => *slot = Some((fi, forward)),
+                        }
                     }
                 }
             }
@@ -2271,21 +2289,34 @@ impl<'a> Assembler<'a> {
                 edge.ends,
                 edge.owed,
             );
-            // The first use keeps the edge, with the first later use running the other way
-            // about its face's normal, else the second use (row PF3604).
-            let sense_at = |&(fi, li, p): &(usize, usize, usize)| {
-                self.faces
-                    .get(fi)
-                    .and_then(|f| f.loops.get(li))
-                    .and_then(|l| l.get(p))
-                    .map(|u| u.1)
+            // The first use keeps the edge, with the first later use that runs the other way
+            // once the faces are turned, else the first later use on a face no join ties to
+            // the first's, else the second use (the pin's pair; row PF3604).
+            let read: Vec<(usize, usize, bool, bool)> = at
+                .iter()
+                .map(|&(fi, li, p)| {
+                    let forward = self
+                        .faces
+                        .get(fi)
+                        .and_then(|f| f.loops.get(li))
+                        .and_then(|l| l.get(p))
+                        .is_some_and(|u| u.1 == Sense::Forward);
+                    let (set, turned) = turns.find(fi);
+                    (fi, set, forward, forward != turned)
+                })
+                .collect();
+            let Some(&(f0, set0, forward0, runs0)) = read.first() else {
+                continue;
             };
-            let first = at.first().and_then(sense_at);
-            let partner = at
+            let partner = read
                 .iter()
                 .skip(1)
-                .position(|u| sense_at(u).is_some_and(|s| Some(s) != first))
+                .position(|u| u.3 != runs0)
+                .or_else(|| read.iter().skip(1).position(|u| u.1 != set0))
                 .map_or(1, |k| k + 1);
+            if let Some(&(g, _, forward, _)) = read.get(partner) {
+                join(&mut turns, f0, g, forward == forward0);
+            }
             let moved: Vec<(usize, usize, usize)> = at
                 .iter()
                 .enumerate()
@@ -2572,6 +2603,57 @@ impl<'a> Assembler<'a> {
 /// more than `10 reach`, so a sliver is thin, not collapsed (the pin's `poles_within`, which
 /// also snaps a side within its tolerance to one point; Owed: the read takes a near-pole
 /// side as found, its vertex within the reach).
+/// Faces tied by joins, each with whether it turns against the lowest face of its set (a
+/// union-find with parity): the turns [`Assembler::orient`] gives them, read before
+/// [`Assembler::sheet_copies`] picks the pair a crowded edge keeps (row PF3604).
+struct Turns {
+    /// Each face's parent in its set, and whether it turns against it.
+    up: Vec<(usize, bool)>,
+}
+
+impl Turns {
+    fn new(faces: usize) -> Self {
+        Self {
+            up: (0..faces).map(|f| (f, false)).collect(),
+        }
+    }
+
+    /// The lowest face of `f`'s set, and whether `f` turns against it.
+    fn find(&mut self, f: usize) -> (usize, bool) {
+        let (mut root, mut turned) = (f, false);
+        while let Some(&(up, t)) = self.up.get(root)
+            && up != root
+        {
+            turned ^= t;
+            root = up;
+        }
+        // Each face on the path now points at the set's face directly.
+        let (mut at, mut left) = (f, turned);
+        while at != root {
+            let Some(slot) = self.up.get_mut(at) else {
+                break;
+            };
+            let (up, t) = *slot;
+            *slot = (root, left);
+            left ^= t;
+            at = up;
+        }
+        (root, turned)
+    }
+
+    /// Ties `f` and `g` by a join whose uses run the same way about their faces' normals
+    /// where `same` (one of the two turns); a join within a set changes nothing.
+    fn join(&mut self, f: usize, g: usize, same: bool) {
+        let ((a, ta), (b, tb)) = (self.find(f), self.find(g));
+        if a == b {
+            return;
+        }
+        if let Some(slot) = self.up.get_mut(a.max(b)) {
+            *slot = (a.min(b), ta ^ tb ^ same);
+        }
+    }
+}
+
 fn net_poles(n: &NurbsSurface<3>, reach: f64) -> Vec<Point3> {
     let net = n.points();
     let (rows, cols) = (net.nrows(), net.ncols());
