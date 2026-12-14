@@ -113674,8 +113674,8 @@ rounded corners. That is the bent flange's flat end again: a planar rim with its
 plane and tangent rim vertices. So the lip is one flat ring face, 11/24/16, as main builds it with
 the proof's pairs lifted and as the sharp-cornered open box already gives. The pin builds one
 side wall per edge use, so it has four coplanar lip faces (14/28/16), and SolidCraft's test counts
-those. Its count moves to 11/24/16 with the ruling (rulings.md 12-14, "thicken rim walls, final",
-which supersedes the per-edge line). A first build of this slice broke the walls at every rim
+those. Its count moves to 11/24/16 with the ruling: BRETT 12-14, option A (rulings.md "thicken rim
+walls, final", which supersedes the per-edge line). A first build of this slice broke the walls at every rim
 vertex with one up direction, to match the pin's 14. The review found that it also split the
 bent flange's flat ends (10/24/16 to 14/28/16, in `offset_thicken` and four `pf88_named`
 builds) and one wall of the sculpted sheet (9/19/12 to 10/20/12). It was taken out.
