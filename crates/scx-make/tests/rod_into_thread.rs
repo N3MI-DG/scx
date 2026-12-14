@@ -1230,6 +1230,22 @@ fn a_turned_rod_moved_back_reads_its_sampled_section_s_knee_unchecked() {
     }
 }
 
+/// PF3845: the rod moved `1e-9` back, the thread seamed at its rim's top. The march's
+/// certified sections end in chords, and the two sections on the thread's wall carry 18 C0
+/// joints of 1 to 7 degrees in `1.7e-4` of parameter about the knee: the check read a
+/// `Kink` on the thread first union and the thread less the rod. The compaction now gives
+/// each joint the derivative that moves its two legs least (`scx_nurbs::smooth_joints`, moving the
+/// curve `4e-7` against the bar's `5e-6`), and bounds the thread's pcurve's image speed over
+/// its box, which dips `4e-8` past the wall's start, on the wall's end pieces continued.
+/// All four answers build contract-clean at the moved rod's volume with no Full finding.
+#[test]
+fn a_rod_moved_a_nanometre_back_across_the_rim_top_s_seam_turns_no_corner() {
+    let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for (key, full) in rim_top_row(&plain, -1e-9, false) {
+        assert!(full.list.is_empty(), "{key}: {:?}", full.list);
+    }
+}
+
 /// PF3406: the rod moved back `1e-9` and `3e-9` across the rim, the thread seamed at the
 /// rim's top ([`SEAMS`]' third). The rod's wall section runs up into the near rim touch, and
 /// stage 4 ends it at the touch's point by an oblique cut: its curve stops `7.2e-5` and

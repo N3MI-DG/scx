@@ -360,6 +360,51 @@ fn the_image_speed_bounds_the_surface_partials_over_the_box() {
     assert!(l.is_finite(), "{l}");
 }
 
+/// PF3845: a box past a NURBS surface's domain is read as the surface is evaluated there. Past
+/// a bounded end, on its end pieces continued: the saddle's box reaching `u = -0.4` and
+/// `v = 1.3` holds its true partials at the far corner (a pcurve on a thread's wall dips
+/// past the wall's start). Across a periodic cut, copy by copy: a closed rational cylinder of
+/// radius 5 over a box across `u = 0` has a finite bound, and every chord across the cut is
+/// within it (its rational arcs are not run at unit speed, so no closed-form bound is asserted).
+#[test]
+fn the_image_speed_reads_a_box_past_the_domain_as_the_surface_is_evaluated_there() {
+    use scx_num::extent2d::Extent2d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::vector2d::Point2;
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::trace_refit::image_speed;
+    let s = saddle();
+    let (u, v) = (-0.4_f64, 1.3_f64);
+    let truth = (4.0 + v * v / 4.0 + 9.0 + u * u / 4.0).sqrt();
+    let l = image_speed(&s, [[u, 0.1], [0.9, v]]).unwrap();
+    assert!(l >= truth && l < 1.01 * truth, "{l} against {truth}");
+    let r = 5.0;
+    let c = scx_surface::Cylinder::new(
+        Frame::WORLD,
+        scx_num::units::Length::from_mm(r),
+        Sense::Forward,
+    )
+    .unwrap();
+    let whole = Extent2d::from_bounds(0.0, 0.0, core::f64::consts::TAU * r, 10.0).unwrap();
+    let n = c
+        .to_nurbs(&whole)
+        .unwrap()
+        .with_period(ParamAxis::U)
+        .unwrap();
+    let wall = Surface::Nurbs(Arc::new(n));
+    let l = image_speed(&wall, [[-0.1, 0.1], [1.0, 2.0]]).unwrap();
+    assert!(l.is_finite(), "{l}");
+    for (p, q) in [
+        ((-0.1, 1.0), (0.1, 2.0)),
+        ((-0.05, 1.5), (0.05, 1.5)),
+        ((-1e-3, 1.0), (1e-3, 1.0)),
+    ] {
+        let (p, q) = (Point2::new(p.0, p.1), Point2::new(q.0, q.1));
+        let chord = wall.point(p).distance(wall.point(q));
+        assert!(chord <= l * p.distance(q), "{chord} > {l} |p - q|");
+    }
+}
+
 /// Pin `a_trace_with_tiny_steps_is_refitted_compact_within_its_budget_and_keeps_its_ends`: the
 /// trace refitted on one knot vector with fewer than a third of its control points, no span
 /// under the floor, its ends the source's to the bit, each member within its bound (the uv one
@@ -512,4 +557,30 @@ fn a_kinked_inner_run_is_refitted_between_the_kept_pieces_derivatives() {
     within(&out, &c3, &c2, &even(0.49, 0.51));
     let c = collapse_trace(&members, 1e-3, floor).unwrap().unwrap();
     assert!(largest_turn(space(&c.curves[0])) > 1.0);
+}
+
+/// PF3845 review: an analytic surface's box across its periodic cut is read as given, not
+/// split there. A cylinder's box running `4.5e-15` below `u = 0` (a rounding past the cut)
+/// reads the speed of the same box from `u = 0` within a part in a thousand; split at the
+/// cut, its sliver past the period's end was read on a net of no width, many times too fast
+/// (438 times on a rod's cylinder), and refits main accepted were refused.
+#[test]
+fn an_analytic_box_across_the_cut_by_a_rounding_reads_the_box_s_own_speed() {
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::trace_refit::image_speed;
+    let wall = Surface::Cylinder(
+        scx_surface::Cylinder::new(
+            Frame::WORLD,
+            scx_num::units::Length::from_mm(152.0),
+            Sense::Forward,
+        )
+        .unwrap(),
+    );
+    let v = [-152.582_973_875, -152.582_791_525];
+    let from_cut = image_speed(&wall, [[0.0, 3.35e-4], v]).unwrap();
+    let across = image_speed(&wall, [[-4.5e-15, 3.35e-4], v]).unwrap();
+    assert!(
+        (across - from_cut).abs() <= 1e-3 * from_cut,
+        "{across} against {from_cut}"
+    );
 }
