@@ -29,6 +29,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-fit-inside-rolling-ball`](#round-fit-inside-rolling-ball): a round between a cylinder and a sphere is fitted up to 3.7e-5 inside the rolling-ball surface, so the body is a little too small.
 - [`rim-rounds-corner-joined-low`](#rim-rounds-corner-joined-low): rounds of a chamfer's inner rim that overlap past a nearly flat rib are joined in one section at each corner, so the body is 3.9e-4 too small.
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
+- [`sector-sweep-depends-on-start`](#sector-sweep-depends-on-start): a bar swept round a 296 to 302 degree sector, the path started in the middle of its arc, builds about 2 short; started at a corner it is refused.
 - [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
@@ -101,6 +102,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`strip-corner-intersect-wrong-volume`](#strip-corner-intersect-wrong-volume): a box intersected with a triangular prism, the box's side a strip 1.5e-5 to 1.8e-5 wide, gives a body 10% too big.
 - [`pins-beside-block-union-turned-frame-wrong`](#pins-beside-block-union-turned-frame-wrong): two touching pins, a block 5e-6 beside one of them and the block they stand in, united, give a negative volume, a refusal or a volume 2.5e-3 off when the scene is turned in space, and fail solidcore's own check unturned.
 - [`offset-ball-and-landing-tread-drops-bar`](#offset-ball-and-landing-tread-drops-bar): offsetting a ball and a step's tread raised to just under its top, in one body, gives the ball alone: the bar is gone.
+- [`dipping-corner-wedge-intersect-empty`](#dipping-corner-wedge-intersect-empty): a cube corner dipping 1.01e-5 under a block's top by a nearly flat edge gives an empty intersection, though the wedge is 1.01e-5 deep at the corner.
+- [`dipping-corner-union-status-1001`](#dipping-corner-union-status-1001): the same dipping corner, flat 1e-6, united block-first fails with Status(1001).
 
 **Wrong intersections, projections and sections**
 
@@ -1170,6 +1173,28 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - Also: the bar with a sloped underside running on past the tread (research 88, "PF3839 fix round 2 as built"), the ball beyond its far end: one face, the ball alone, at every gap tried.
 - Evidence: research 88, "PF3839 as built".
 - Seen: pin ba1011fe0d.
+
+### `dipping-corner-wedge-intersect-empty`
+
+**A cube corner dipping 1.01e-5 under a block's top by a nearly flat edge gives an empty intersection, though the wedge is 1.01e-5 deep at the corner.**
+
+- Input: a block 20 x 20 x 10 and a cube of side 5 whose corner dips 1.01e-5 under the block's top, 2e-5 in from the top's edge; the cube is turned so one edge at that corner rises only 2e-6 (or 1e-6) a unit; both bodies in a turned, moved frame; block ∩ cube, both orders (row `PF4060`).
+- Truth: the wedge between the top plane and the cube's corner, 1.01e-5 deep at the corner and 1e-7 at the far end over 5 mm, in closed form: 1.7887e-10 (flat 2e-6), 3.1168e-10 (flat 1e-6). It is deeper than the resolution (1e-5) at the corner.
+- solidcore (release probe of `solidcore_ops::boolean`, PF4060 slice): the intersection is empty in all four cases.
+- scx: builds the wedge, one solid, Full clean, to the closed form within 1e-12, with the far end's sliver recorded, since PF4060.
+- Evidence: research 88, "PF4060 as built".
+- Seen: earlier pin.
+
+### `dipping-corner-union-status-1001`
+
+**The same dipping corner, flat 1e-6, united block-first fails with Status(1001).**
+
+- Input: as `dipping-corner-wedge-intersect-empty`, flat 1e-6; block ∪ cube (ab).
+- Truth: 4125 - w, with w the wedge above (3.1168e-10); the other order and flat 2e-6 build 4125 in the pin.
+- solidcore (release probe of `solidcore_ops::boolean`, PF4060 slice): `Status(1001)`.
+- scx: one solid, Full clean, 4125 - w, since PF4060.
+- Evidence: research 88, "PF4060 as built".
+- Seen: earlier pin.
 
 ## Wrong intersections, projections and sections
 
@@ -3609,6 +3634,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (1dd23931a8, release probe of `kernel-solidcore::sweep`): most inputs refused, "SMLib's result is not a closed solid"; the rest built short: 46.004 for legs 1 (`2 +- 1e-9`, `2 + 1e-6`), 86.004 for legs 6 (`2 + 1e-6`), 19.493 for legs 0 (`2 +- 1e-9`, forward).
 - scx: refused `TightArc` at the bend, up front (bars within the corner band of the axis); `w = 2 +- 1e-3` builds at the truth.
 - Evidence: research 88, "PF3460 as built".
+- Seen: pin 1dd23931a8.
+
+### `sector-sweep-depends-on-start`
+
+**A pin bug (the sweep mitre): the same closed path gives a different body depending on where it starts.**
+
+- Input: the sector of `sector-295-bar-round-mitre-error` at 296, 298 and 302 degrees under the bar `[-1.8, 4.5]`, the closed path started inside its arc (the arc split at a half and at a third of its angle) instead of at a corner.
+- Truth: the swept set's area by two harnesses (PF3954's polygon union and polar integration), 275.806533 at 296, 276.086808 at 298, 276.406819 at 302, 1 high. A closed path's swept set does not depend on where the path starts.
+- solidcore (1dd23931a8, release): started at a corner it is refused (`sector-295-bar-round-mitre-error`); started inside the arc it builds 273.775 (half) and 273.769 (third) at 296, 274.055 and 274.031 at 298, 274.375 and 274.296 at 302, about 2 short, with 16 to 20 faces.
+- scx: restates a closed path started inside a piece from its first corner, the piece whole, so every start builds the same body: the swept set, Full clean, both arc corners named by `CornerNotMitred` (PF4039).
+- Evidence: research 88, "PF4039 and PF4042 as built (area-sweep-wrong-1)".
 - Seen: pin 1dd23931a8.
 
 ### `step-bspline-pcurve-on-spline-refused`

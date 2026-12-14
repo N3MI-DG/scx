@@ -725,6 +725,12 @@ fn face_flux(t: &Tables, face: &FaceRecord, c: Vec3, level: Level) -> Option<Est
 /// A plane's `h` times the area of its loops. `h` is constant over a plane, and the area is
 /// `1/2` of the closed integral of `(p - p0) x p'` along the loops, on the edges' own curves
 /// (a straight edge exactly, any other by the rules), counter-clockwise about the normal.
+///
+/// Each loop is closed by the chords between one use's curve end and the next one's start:
+/// edges meet at a vertex only within their records, and an open loop's integral depends on
+/// `p0`, the plane's origin, by the gaps times its distance (row `PF4060`: a sliver `1e-5`
+/// thick, 5 mm long, read `+2.2e-6` for a true `-1.8e-10` from an origin 5 mm off). Closed,
+/// the area is the loop's own, whatever `p0` is.
 fn plane_flux(t: &Tables, face: &FaceRecord, c: Vec3, level: Level) -> Option<Estimate> {
     let jet = face
         .surface
@@ -734,49 +740,83 @@ fn plane_flux(t: &Tables, face: &FaceRecord, c: Vec3, level: Level) -> Option<Es
     let h = (p0 - c).dot(n);
     let at = Point3::new(p0.x, p0.y, p0.z);
     let (mut area, mut error) = (0.0, 0.0);
-    for u in face.loops.iter().flat_map(|l| &l.uses) {
-        let sign = match u.sense {
-            Sense::Forward => 1.0,
-            Sense::Reversed => -1.0,
-        };
-        let edge = t.edges.get(u.edge)?;
-        let EdgeShape::Curve { curve, interval } = &edge.shape else {
-            continue;
-        };
-        let (lo, hi) = (interval.min(), interval.max());
-        if let Curve::Line(_) = curve {
-            let (a, b) = (curve.point(lo) - at, curve.point(hi) - at);
-            area += sign * 0.5 * a.cross(b).dot(n);
-        } else if let Curve::Circle(_) | Curve::Ellipse(_) = curve {
-            // `p = C + A cos t + B sin t` in its angle `t`: `p'' = C - p` and `p' x p''` is
-            // the constant `A x B`, so the integral of `(p - at) x p'` is
-            // `(C - at) x (p(hi) - p(lo)) + (A x B) (hi - lo)`.
-            let j = curve.jet::<2>(lo, Approach::Above);
-            let centre = j.point + j.d[1];
-            let axb = j.d[0].cross(j.d[1]);
-            let chord = curve.point(hi) - j.point;
-            area += sign * 0.5 * ((centre - at).cross(chord) + axb * (hi - lo)).dot(n);
-        } else {
-            let sweep = |rule: Rule| {
-                edge_panels(curve, lo, hi, level)
-                    .into_iter()
-                    .try_fold(0.0, |acc, (a, b)| {
-                        gauss(rule, a, b, |s| {
-                            let j = curve.jet::<1>(s, Approach::Above);
-                            Some(0.5 * (j.point - at).cross(j.d[0]).dot(n))
-                        })
-                        .map(|x| acc + x)
-                    })
+    let chord = |a: Point3, b: Point3| 0.5 * (a - at).cross(b - at).dot(n);
+    for l in &face.loops {
+        // The loop's first curve start and the last curve end so far.
+        let mut ends: Option<(Point3, Point3)> = None;
+        for u in &l.uses {
+            let sign = match u.sense {
+                Sense::Forward => 1.0,
+                Sense::Reversed => -1.0,
             };
-            let (coarse, fine) = (sweep(Rule(level.rules[0]))?, sweep(Rule(level.rules[1]))?);
-            area += sign * fine;
-            error += (fine - coarse).abs();
+            let edge = t.edges.get(u.edge)?;
+            let EdgeShape::Curve { curve, interval } = &edge.shape else {
+                continue;
+            };
+            let (lo, hi) = (interval.min(), interval.max());
+            let (from, to) = match u.sense {
+                Sense::Forward => (curve.point(lo), curve.point(hi)),
+                Sense::Reversed => (curve.point(hi), curve.point(lo)),
+            };
+            ends = Some(match ends {
+                None => (from, to),
+                Some((first, last)) => {
+                    area += chord(last, from);
+                    (first, to)
+                }
+            });
+            area += sign * use_area(curve, lo, hi, at, n, level, &mut error)?;
+        }
+        if let Some((first, last)) = ends {
+            area += chord(last, first);
         }
     }
     Some(Estimate {
         value: h * area,
         error: h.abs() * error,
     })
+}
+
+/// `1/2` the integral of `(p - at) x p'` . `n` along `curve` over `[lo, hi]` (forward), a
+/// line and a conic exactly, any other curve by the level's rules, whose difference is
+/// added to `error`.
+fn use_area(
+    curve: &Curve,
+    lo: f64,
+    hi: f64,
+    at: Point3,
+    n: Vec3,
+    level: Level,
+    error: &mut f64,
+) -> Option<f64> {
+    if let Curve::Line(_) = curve {
+        let (a, b) = (curve.point(lo) - at, curve.point(hi) - at);
+        return Some(0.5 * a.cross(b).dot(n));
+    }
+    if let Curve::Circle(_) | Curve::Ellipse(_) = curve {
+        // `p = C + A cos t + B sin t` in its angle `t`: `p'' = C - p` and `p' x p''` is
+        // the constant `A x B`, so the integral of `(p - at) x p'` is
+        // `(C - at) x (p(hi) - p(lo)) + (A x B) (hi - lo)`.
+        let j = curve.jet::<2>(lo, Approach::Above);
+        let centre = j.point + j.d[1];
+        let axb = j.d[0].cross(j.d[1]);
+        let chord = curve.point(hi) - j.point;
+        return Some(0.5 * ((centre - at).cross(chord) + axb * (hi - lo)).dot(n));
+    }
+    let sweep = |rule: Rule| {
+        edge_panels(curve, lo, hi, level)
+            .into_iter()
+            .try_fold(0.0, |acc, (a, b)| {
+                gauss(rule, a, b, |s| {
+                    let j = curve.jet::<1>(s, Approach::Above);
+                    Some(0.5 * (j.point - at).cross(j.d[0]).dot(n))
+                })
+                .map(|x| acc + x)
+            })
+    };
+    let (coarse, fine) = (sweep(Rule(level.rules[0]))?, sweep(Rule(level.rules[1]))?);
+    *error += (fine - coarse).abs();
+    Some(fine)
 }
 
 /// The pieces of an edge's curve over `[lo, hi]`: a polyline's corners cut, the rest in eighths.
