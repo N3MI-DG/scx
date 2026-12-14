@@ -2550,9 +2550,8 @@ fn assert_recorded(
 /// point, so it is gone (`Removal::Opened`, warned), the body the near side exactly
 /// (`theta x 3 (6 - e)^2`), its record's bound covering the fin `theta x 6 e^2 / 2` (Pappus).
 /// Before, the fin built and Full found its edges within the zone (`EdgeAlongChain`,
-/// `DegenerateEdge`). At `zone / sin 1` on it stands, exactly the truth. Short of the axis by
-/// `1.01e-5` the inner wall's edges are `9.68e-6` across (an arc of 1 rad at that radius):
-/// refused by name, `ShortPiece`, as at the zone.
+/// `DegenerateEdge`). At `zone / sin 1` on it stands, exactly the truth. Short of the axis
+/// see [`a_square_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed`].
 #[test]
 fn a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone() {
     for rho in [0.5, 2.0] {
@@ -2582,13 +2581,126 @@ fn a_fin_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone() {
                 );
             }
         }
-        let a = rho - 1.01e-5;
-        let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
-        let err = refusal(&[sq], &plain(), &lone_arc(rho, 1.0));
-        assert!(
-            matches!(err, MakeError::Refused(Refusal::ShortPiece { .. })),
-            "rho {rho}: {err:?}"
-        );
+    }
+}
+
+/// The lone arc of [`lone_arc`] (radius `rho`, turning `theta`) placed by `frame`, sweeping
+/// `loops` drawn in the frame's plane.
+fn lone_in(
+    frame: &Frame,
+    loops: &[Vec<Seg>],
+    rho: f64,
+    theta: f64,
+) -> Result<scx_make::Made<SweepFaces>, MakeError> {
+    let w = |p: Point3| frame.to_world(p);
+    let y = (w(p3(0.0, 1.0, 0.0)) - w(Point3::ORIGIN))
+        .normalized()
+        .unwrap();
+    let arc = Piece::Arc {
+        centre: w(p3(rho, 0.0, 0.0)),
+        axis: y,
+        start: w(Point3::ORIGIN),
+        angle: theta,
+    };
+    sweep(
+        &region(loops),
+        frame,
+        &path(&[arc]),
+        &PLAIN,
+        &mut PlainCx::new().cx(&doc()),
+    )
+}
+
+/// The plain frame, and the far frame of the PF3569 tests (turned off every axis).
+fn plain_and_far() -> [Frame; 2] {
+    let far = Frame::new(
+        p3(137.0, 251.0, -93.0),
+        Vec3::new(-0.3, 0.7, 0.2),
+        Vec3::new(1.0, 1.0, 0.0),
+    )
+    .unwrap();
+    [plain(), far]
+}
+
+/// PF3464: the 6 x 6 square short of a lone bend's axis by `d`, where the inner wall's arcs
+/// (`2 d sin(theta / 2)` across, `d theta` long) are under the zone though the square is not:
+/// 1 rad short by 1.01e-5 to 1.04e-5 (chords 9.68e-6 to 9.97e-6), half a radian short by
+/// 1.5e-5, 0.3 rad short by 3e-5. The wall between the inner corners is thinner than the
+/// resolution at every point (the sector between the axis and it is at most its chord
+/// across), so its corners turn on the axis (`Removal::Collapsed`, warned), the body within
+/// the records' bound of the truth `theta x 3 ((6 + d)^2 - d^2)`. Main refused `ShortPiece`.
+/// Plain and far frames, three radii; past the chord the square builds with no record.
+#[test]
+fn a_square_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed() {
+    let cases = [
+        (1.0, 1.01e-5, true),
+        (1.0, 1.04e-5, true),
+        (1.0, 1.1e-5, false),
+        (0.5, 1.5e-5, true),
+        (0.5, 2.05e-5, false),
+        (0.3, 3e-5, true),
+    ];
+    for (k, frame) in plain_and_far().iter().enumerate() {
+        for rho in [0.5, 2.0, 1000.0] {
+            for (theta, d, thin) in cases {
+                let a = rho - d;
+                let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+                let what = format!("frame {k} rho {rho} theta {theta} short by {d:e}");
+                let m =
+                    lone_in(frame, &[sq], rho, theta).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let truth = theta * 3.0 * ((6.0 + d) * (6.0 + d) - d * d);
+                if thin {
+                    let how = scx_brep::op::Removal::Collapsed;
+                    assert_recorded(&m.body, &m.faces, truth, how, &what);
+                } else {
+                    assert_full(&m.body, &what);
+                    assert!(m.body.removed().is_empty(), "{what}");
+                    let mass = measure_to(&m.body, 1e-13).unwrap();
+                    let off = (mass.volume - truth).abs();
+                    assert!(off <= mass.error.volume + 1e-11, "{what}: off {off:e}");
+                }
+            }
+        }
+    }
+}
+
+/// PF3487: the 6 x 6 square past a lone bend's axis by a fin that stands (`e sin(theta)`
+/// and, past a quarter turn, `e sin(pi - theta)` at or over the zone): 1 rad by 1.19e-5 and
+/// 1.2e-5, half a radian by 2.1e-5, a quarter turn by 1.2e-5, `3 pi / 4` by 1.42e-5. In the
+/// far frame these built with a `Full` undecided; Full clean now, testkit clean, no record,
+/// the volume the truth `theta x 3 (r1^2 + e^2)`. Radii 0.5 and 2 in the plain and far
+/// frames, 1000 in the plain (far, its volume reads 1e-10 off on main as here: rounding).
+#[test]
+fn a_standing_fin_past_a_lone_bends_axis_is_full_clean_in_any_frame() {
+    let cases = [
+        (1.0, 1.19e-5),
+        (1.0, 1.2e-5),
+        (0.5, 2.1e-5),
+        (FRAC_PI_2, 1.2e-5),
+        (0.75 * PI, 1.42e-5),
+    ];
+    for (k, frame) in plain_and_far().iter().enumerate() {
+        for rho in [0.5, 2.0, 1000.0]
+            .into_iter()
+            .take(if k == 0 { 3 } else { 2 })
+        {
+            for (theta, e) in cases {
+                let a = rho + e;
+                let sq = polygon(&[[a - 6.0, -3.0], [a, -3.0], [a, 3.0], [a - 6.0, 3.0]]);
+                let what = format!("frame {k} rho {rho} theta {theta} past by {e:e}");
+                let m =
+                    lone_in(frame, &[sq], rho, theta).unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                assert_full(&m.body, &what);
+                let bad = violations(&m.body.edit(), Tolerance::default());
+                assert!(bad.is_empty(), "{what}: {bad:?}");
+                assert!(m.body.removed().is_empty(), "{what}");
+                let r1 = 6.0 - e;
+                let truth = theta * 3.0 * (r1 * r1 + e * e);
+                let mass = measure_to(&m.body, 1e-13).unwrap();
+                let off = (mass.volume - truth).abs();
+                assert!(off <= mass.error.volume + 1e-11, "{what}: off {off:e}");
+            }
+        }
     }
 }
 
@@ -2739,6 +2851,176 @@ fn a_tip_past_a_lone_bends_axis_its_crossings_one_place_is_recorded() {
             "{what}: {} vs {want}",
             mass.volume
         );
+    }
+}
+
+/// PF3488: a 53-degree tip (edges 6 long, 3 off the axis's normal at their far ends)
+/// reaching `e` past a lone bend's axis, `e` 1.2e-5 and 1.4e-5: its crossings of the axis
+/// are `e` apart, over the zone, but the triangle past the axis is `0.62 e` across at its
+/// widest (its inscribed circle), under the zone, and so is its sweep (every meridian
+/// section of it is the triangle): gone (`Removal::Opened`, warned), the body exactly the
+/// near side's, its lines kept to the axis. Main refused `BendCut(Undecided)`: the cut along
+/// the axis cannot tell the tip's sides, within the zone of it, from it. A quarter turn,
+/// 1 rad and `3 pi / 4`, plain and far frames.
+#[test]
+fn a_tip_past_a_lone_bends_axis_thinner_than_the_resolution_is_gone() {
+    let (rho, l, w) = (2.0, 6.0, 3.0);
+    for (k, frame) in plain_and_far().iter().enumerate() {
+        for theta in [FRAC_PI_2, 1.0, 0.75 * PI] {
+            for e in [1.2e-5, 1.4e-5] {
+                let a = rho + e;
+                let p = [
+                    [a - l, -w],
+                    [a, 0.0],
+                    [a - l, w],
+                    [a - l - 4.0, w],
+                    [a - l - 4.0, -w],
+                ];
+                let what = format!("frame {k} theta {theta} e {e:e}");
+                let m = lone_in(frame, &[polygon(&p)], rho, theta)
+                    .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let truth = pappus(&p, rho, theta);
+                let how = scx_brep::op::Removal::Opened;
+                assert_recorded(&m.body, &m.faces, truth, how, &what);
+                let y = w * e / l;
+                let mut near = p.to_vec();
+                near.splice(1..2, [[rho, -y], [rho, y]]);
+                let want = pappus(&near, rho, theta);
+                let mass = measure_to(&m.body, 1e-13).unwrap();
+                let off = (mass.volume - want).abs();
+                assert!(off <= mass.error.volume + 1e-11, "{what}: off {off:e}");
+            }
+        }
+    }
+}
+
+/// The plain frame, one turned off every axis at the origin, the far frame of the PF3569
+/// tests, and one turned 2.1 rad about the same axis 1.2e4 from the origin: the frames
+/// bend-tip-review-1 found the lone bend's apex walls fail in (each in some, never all).
+fn four_frames() -> [Frame; 4] {
+    let n = 14.0_f64.sqrt();
+    let k = Vec3::new(1.0 / n, 2.0 / n, 3.0 / n);
+    let turned = |angle: f64, at: Point3| {
+        let (s, c) = fmath::sin_cos(angle);
+        let r = |v: Vec3| v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c));
+        Frame::new(at, r(Vec3::new(0.0, 0.0, 1.0)), r(Vec3::new(1.0, 0.0, 0.0))).unwrap()
+    };
+    let [plain, far] = plain_and_far();
+    let rot = turned(0.7, Point3::ORIGIN);
+    let far8k = turned(2.1, p3(8123.5, -5345.25, 6987.125));
+    [plain, rot, far, far8k]
+}
+
+/// PF3464, PF4130: a dart pointing at a lone bend's axis, its edges `phi` off the axis's
+/// normal, its apex short of the axis by `e` under `zone / (2 sin(theta / 2))` (its inner
+/// edge, an arc of radius `e` over the turn, under the zone across) and `e sin(phi)` (the
+/// sliver each edge moves by) under the zone: the apex turns on the axis
+/// (`Removal::Collapsed`, warned), each edge's wall the cone from there to its far end, the
+/// body within the record's bound of the truth. Main refused these `ShortPiece` from the zone
+/// on and gave `Defect(Pcurve(NeedsFit))` under it (PF4130): the walls were the cones of the
+/// profile's edges, which pass the turned apex by `e`. Also the dart's apex on the axis
+/// exactly (the pin's #24715), Full clean in every frame; in the plain and turned frames the
+/// pcurve writer read the cone's apex, 1e-14 off its axis by rounding, as a place beside it
+/// (`Defect(Pcurve(PoleNeedsEdge))`). Four frames, turns 0.1 and 0.3.
+#[test]
+fn a_dart_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed_in_any_frame() {
+    let (rho, zone) = (2.0, 1e-5);
+    for (k, frame) in four_frames().iter().enumerate() {
+        for theta in [0.1_f64, 0.3] {
+            let short = zone / (2.0 * fmath::sin(0.5 * theta));
+            for phi in [10.0_f64, 30.0, 60.0] {
+                let phi = phi.to_radians();
+                let h = 3.0 / fmath::tan(phi);
+                for f in [0.0, 0.5, 0.9, 1.5, 3.0] {
+                    let e = f * zone;
+                    if e >= short || e * fmath::sin(phi) >= zone {
+                        continue;
+                    }
+                    let a = rho - e;
+                    let p = [
+                        [a, 0.0],
+                        [a - h, 3.0],
+                        [a - h - 6.0, 3.0],
+                        [a - h - 6.0, -3.0],
+                        [a - h, -3.0],
+                    ];
+                    let what = format!("frame {k} theta {theta} phi {phi} short by {e:e}");
+                    let m = lone_in(frame, &[polygon(&p)], rho, theta)
+                        .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                    let truth = pappus(&p, rho, theta);
+                    if e == 0.0 {
+                        assert_full(&m.body, &what);
+                        let bound: f64 = m.body.removed().iter().map(|r| r.bound).sum();
+                        let mass = measure_to(&m.body, 1e-13).unwrap();
+                        let off = (mass.volume - truth).abs();
+                        assert!(
+                            off <= bound + mass.error.volume + 1e-10,
+                            "{what}: off {off:e}"
+                        );
+                    } else {
+                        let how = scx_brep::op::Removal::Collapsed;
+                        assert_recorded(&m.body, &m.faces, truth, how, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// PF3488: tips past a lone bend's axis whose triangle past it is under the zone across (its
+/// inscribed circle 0.98 of the zone): a sharp one (half as wide as long over 10, `e`
+/// 1.03e-4, its crossings 1.03 zones apart) and a blunt one (`w / l` 1/2, `e` 1.59e-5), and a
+/// notch's apex 1.8 zones past the axis of a profile that crosses it. Each is gone
+/// (`Removal::Opened`, warned), the body the near side's exactly, in every frame. With the
+/// tip gone the near side meets the axis at two apexes of flat cones (half-angles to 87
+/// degrees); the pcurve writer read such an apex, up to 5e-12 off its axis by rounding, as a
+/// place beside it and refused `Defect(Pcurve(PoleNeedsEdge))` in some frames (main refused
+/// all `BendCut(Undecided)`). Turns 0.05 and 0.5.
+#[test]
+fn a_thin_tip_past_a_lone_bends_axis_is_gone_in_any_frame() {
+    let (rho, zone) = (2.0_f64, 1e-5);
+    let tip = |t: f64, w: f64| {
+        let k = 2.0 * t / (t + fmath::hypot(1.0, t));
+        let e = 0.98 * zone / k;
+        let (a, l) = (rho + e, w / t);
+        let p = vec![
+            [a - l, -w],
+            [a, 0.0],
+            [a - l, w],
+            [a - l - 4.0, w],
+            [a - l - 4.0, -w],
+        ];
+        let y = w * e / l;
+        let mut near = p.clone();
+        near.splice(1..2, [[rho, -y], [rho, y]]);
+        (p, near)
+    };
+    let e = 1.8 * zone;
+    let notch = vec![
+        [rho - 6.0, -3.0],
+        [rho + 2.0, -3.0],
+        [rho + 2.0, 3.0],
+        [rho - 6.0, 3.0],
+        [rho - 6.0, 2.0],
+        [rho + e, 0.0],
+        [rho - 6.0, -2.0],
+    ];
+    let cases = [tip(0.05, 0.3), tip(0.5, 3.0), (notch.clone(), notch)];
+    for (k, frame) in four_frames().iter().enumerate() {
+        for theta in [0.05, 0.5] {
+            for (j, (p, near)) in cases.iter().enumerate() {
+                let what = format!("frame {k} theta {theta} case {j}");
+                let m = lone_in(frame, &[polygon(p)], rho, theta)
+                    .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                let how = scx_brep::op::Removal::Opened;
+                assert_recorded(&m.body, &m.faces, pappus(p, rho, theta), how, &what);
+                if j < 2 {
+                    let mass = measure_to(&m.body, 1e-13).unwrap();
+                    let off = (mass.volume - pappus(near, rho, theta)).abs();
+                    assert!(off <= mass.error.volume + 1e-10, "{what}: off {off:e}");
+                }
+            }
+        }
     }
 }
 
@@ -6098,6 +6380,180 @@ fn a_bar_round_a_thin_triangle_builds_the_same_body_from_any_start() {
             );
             assert_full(&m.body, &what);
             assert_eq!(m.faces.walls.len(), pieces.len(), "{what}");
+        }
+    }
+}
+
+/// PF4125: the sector at 296 degrees under the bar `[-1.8, 4.5]`, started a hair more than the
+/// zone along its first line, both ways round, placed at the origin and far from it (turned
+/// 0.7 about `(1, 2, 3)` and moved to `(3000, 2000, -4000)`). The short half of the split
+/// line has a tangent known only to the coordinates' rounding over its length: far out it
+/// came out about 1e-7 off the long half's, past the G1 rule, so the split was read as a
+/// corner and the sweep built 241.259 for 275.807, Full clean. The halves are now one line
+/// where their joint lies on the line through their ends to the coordinates' rounding, in any
+/// frame: every placement builds the swept set to 1e-5, Full clean, as the corner start does.
+#[test]
+fn a_sector_started_a_zone_from_a_corner_builds_the_swept_set_far_from_the_origin() {
+    let (radius, phi) = (5.0_f64, f64::to_radians(296.0));
+    let start = p3(radius, 0.0, 0.0);
+    let end = p3(radius * fmath::cos(phi), 0.0, radius * fmath::sin(phi));
+    let sector = vec![
+        line(Point3::ORIGIN, start),
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, -1.0, 0.0),
+            start,
+            angle: phi,
+        },
+        line(end, Point3::ORIGIN),
+    ];
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let far = Vec3::new(3000.0, 2000.0, -4000.0);
+    let place = |p: Point3, moved: bool| {
+        if moved {
+            turned_about(p, Point3::ORIGIN, axis, 0.7) + far
+        } else {
+            p
+        }
+    };
+    let placed = |pieces: &[Piece], moved: bool| -> Vec<Piece> {
+        pieces
+            .iter()
+            .map(|p| match *p {
+                Piece::Line { from, to } => line(place(from, moved), place(to, moved)),
+                Piece::Arc {
+                    centre,
+                    axis: a,
+                    start,
+                    angle,
+                } => {
+                    let tip = turned_about(Point3::ORIGIN + a.as_vec(), Point3::ORIGIN, axis, 0.7);
+                    Piece::Arc {
+                        centre: place(centre, moved),
+                        axis: if moved {
+                            (tip - Point3::ORIGIN).normalized().unwrap()
+                        } else {
+                            a
+                        },
+                        start: place(start, moved),
+                        angle,
+                    }
+                }
+                Piece::Helix { .. } => unreachable!("lines and arcs"),
+            })
+            .collect()
+    };
+    let want = 275.806_533;
+    for (round, way, bar) in [
+        (sector.clone(), "forward", [-1.8, 4.5]),
+        (reversed(&sector), "reversed", [-4.5, 1.8]),
+    ] {
+        for moved in [false, true] {
+            for (k, gap) in [(0, 1.000_01e-5), (2, 1.000_01e-5), (0, 1.5e-5)] {
+                let f = gap / 5.0;
+                let pieces = placed(&started_inside(&round, k, f), moved);
+                let what = format!("{way}, line {k} at {gap}, moved {moved}");
+                // the bar's thickness along `+y` as placed
+                let up = if moved {
+                    turned_about(p3(0.0, 1.0, 0.0), Point3::ORIGIN, axis, 0.7) - Point3::ORIGIN
+                } else {
+                    Vec3::new(0.0, 1.0, 0.0)
+                };
+                let t = pieces[0].tangents().unwrap().0.as_vec();
+                let Piece::Line { from, .. } = pieces[0] else {
+                    unreachable!("a line first")
+                };
+                let frame = Frame::new(from, t, up.cross(t)).unwrap();
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &frame,
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let got = measure_to(&m.body, 1e-10).unwrap().volume;
+                assert!((got - want).abs() <= 1e-5, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+            }
+        }
+    }
+}
+
+/// sweep-star-review-1 (PF4125): the square of side 10 in `(x, z)` with a chamfer 1.35e-5 long
+/// at 42 degrees cut across its first corner, from `S = (-9e-6, 1e-5)` to the corner `A`, the
+/// path started at `S` (the chamfer first) or at `A` (the chamfer last), under the bars
+/// `[0, 3]` and `[0, 6]`, at the origin and turned 0.7 about `(1, 2, 3)` and moved to
+/// `(3000, 2000, -4000)`. The side into `S` and the chamfer, or the chamfer and the side out
+/// of `A`, join within the zone of the line through their outer ends; the first PF4125 tip
+/// joined them, sweeping a sharp square (156.0 for 154.4619 under `[0, 3]`, 384.0 for
+/// 377.8475 under `[0, 6]`), Full clean. Two lines join only where their joint is on that
+/// line to the coordinates' rounding, so the chamfer stays a piece and every placement builds
+/// the swept set (an independent truth: the union of each piece's band cut by its corners'
+/// mitre lines, integrated exactly), Full clean, as main and the pin do.
+#[test]
+fn a_square_with_a_chamfer_a_zone_long_keeps_the_chamfer_from_either_start() {
+    let corners = [
+        [-9e-6, 1e-5],
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+    ];
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let far = Vec3::new(3000.0, 2000.0, -4000.0);
+    let place = |q: [f64; 2], moved: bool| {
+        let p = p3(q[0], 0.0, q[1]);
+        if moved {
+            turned_about(p, Point3::ORIGIN, axis, 0.7) + far
+        } else {
+            p
+        }
+    };
+    for (bar, want) in [
+        ([0.0, 3.0], 154.461_892_596_702_2),
+        ([0.0, 6.0], 377.847_549_665_043_2),
+    ] {
+        for (start, from) in [("S", 0), ("A", 1)] {
+            for moved in [false, true] {
+                let pieces: Vec<Piece> = (0..corners.len())
+                    .map(|k| {
+                        let i = (from + k) % corners.len();
+                        let j = (i + 1) % corners.len();
+                        line(place(corners[i], moved), place(corners[j], moved))
+                    })
+                    .collect();
+                let what = format!("bar {bar:?}, from {start}, moved {moved}");
+                let up = if moved {
+                    turned_about(p3(0.0, 1.0, 0.0), Point3::ORIGIN, axis, 0.7) - Point3::ORIGIN
+                } else {
+                    Vec3::new(0.0, 1.0, 0.0)
+                };
+                let t = pieces[0].tangents().unwrap().0.as_vec();
+                let frame = Frame::new(place(corners[from], moved), t, up.cross(t)).unwrap();
+                let m = sweep(
+                    &region(&[polygon(&[
+                        [bar[0], 0.0],
+                        [bar[1], 0.0],
+                        [bar[1], 1.0],
+                        [bar[0], 1.0],
+                    ])]),
+                    &frame,
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                let got = measure_to(&m.body, 1e-10).unwrap().volume;
+                assert!((got - want).abs() <= 1e-6, "{what}: volume {got} vs {want}");
+                assert_full(&m.body, &what);
+                assert_eq!(m.faces.walls.len(), pieces.len(), "{what}");
+            }
         }
     }
 }
