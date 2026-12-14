@@ -125,6 +125,17 @@ fn rim_block(pl: &Place, x0: f64, off: f64, doc: Document) -> Brep {
     block(&f, [mm(1.0), mm(0.6), mm(0.6)], &doc).unwrap().body
 }
 
+/// The same block turned a quarter about the `x` axis: from `y = -0.3` and `z = off`, its rim
+/// edge `z = off` running along the parallel, `off` round the tube from the touch.
+fn across_block(pl: &Place, x0: f64, off: f64, doc: Document) -> Brep {
+    let f = pl.frame(
+        Point3::new(x0, -0.3, off),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    block(&f, [mm(1.0), mm(0.6), mm(0.6)], &doc).unwrap().body
+}
+
 fn volume(b: &Brep) -> f64 {
     scx_mass::volume(
         b,
@@ -245,14 +256,18 @@ fn a_torus_and_a_block_overlapping_under_the_resolution_build_held_at_the_touch(
 /// The rim cases: the subtraction builds; the union's neck reaches the block's rim edge,
 /// past which the torus crosses the block's side face under the resolution, which a held
 /// touch would keep (the Full check's `ShellsTouch`, as for a ball's clipped weld): refused
-/// by name as that is (PF3939), where main built it with Full findings.
+/// by name as that is (PF3939), where main built it with Full findings. So with the touch
+/// just outside the block's face (`off` past 0, the face's extent clipping the touch out)
+/// while the face still crosses the lens about it (seam-subres-review-1: built two solids
+/// meeting at a vertex, `VertexNotManifold`, no warning): the lens at `3e-6` reaches
+/// `sqrt(2 5.5 3e-6) = 5.7e-3` along the parallel.
 #[test]
 fn a_torus_by_a_block_rim_edge_under_the_resolution_subtracts_and_refuses_the_union_by_name() {
     let doc = Document::default();
     for pl in places() {
         let tor = ring(&pl, doc);
         let vt = volume(&tor);
-        for off in [0.0, 3e-6, -3e-6] {
+        for off in [0.0, 3e-6, -3e-6, 1e-4, 1e-3, 4e-3] {
             for d in DEPTHS {
                 let tag = format!("{} rim off {off:e} {d:e}", pl.name);
                 let blk = rim_block(&pl, BIG + SMALL - d, off, doc);
@@ -276,6 +291,67 @@ fn a_torus_by_a_block_rim_edge_under_the_resolution_subtracts_and_refuses_the_un
                 let v = volume(&s.body);
                 assert!((v - vt).abs() <= cap + 1e-12 * vt, "{tag}: {v}");
             }
+        }
+        // The face clear of the lens (`2e-2` past the touch, where the torus stands `3.6e-5`
+        // short of the face's plane): the union is the two solids apart, as answered.
+        for d in DEPTHS {
+            let tag = format!("{} rim clear {d:e}", pl.name);
+            let blk = rim_block(&pl, BIG + SMALL - d, 2e-2, doc);
+            let u = run(&tor, &blk, BooleanOp::Union, doc, &tag);
+            assert_eq!(solids(&u.body), 2, "{tag}");
+            assert!(
+                u.report.warnings.is_empty(),
+                "{tag}: {:?}",
+                u.report.warnings
+            );
+            assert!(findings(&u.body, doc, &tag).is_empty(), "{tag}");
+            let v = volume(&u.body);
+            let want = vt + volume(&blk);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
+        }
+    }
+}
+
+/// A rim edge running along the parallel `8e-3` round the tube from the touch: the lens
+/// reaches `sqrt(2 1.5 3e-6) = 3e-3` round the tube, so the rim is clear of the neck there
+/// though within the ball's bound (`sqrt(2 5.5 (3e-6 + reach))`, the parallel's), which alone
+/// refused both (main built both two solids apart, unwarned). With the touch on the face the
+/// union is held at it, named and recorded; with the face beside the touch, the two solids are
+/// apart (the torus stands `2e-5` short of the face at its rim).
+#[test]
+fn a_torus_by_a_rim_round_the_tube_from_the_touch_holds_or_parts_the_union() {
+    let doc = Document::default();
+    for pl in places() {
+        let tor = ring(&pl, doc);
+        let vt = volume(&tor);
+        for d in DEPTHS {
+            let tag = format!("{} across held {d:e}", pl.name);
+            let blk = across_block(&pl, BIG + SMALL - d, -8e-3, doc);
+            let vb = volume(&blk);
+            let cap = lens(d, SMALL, BIG + SMALL);
+            let u = run(&tor, &blk, BooleanOp::Union, doc, &tag);
+            assert_eq!(solids(&u.body), 2, "{tag}");
+            assert!(findings(&u.body, doc, &tag).is_empty(), "{tag}");
+            held(&u, volume(&u.body), vt + vb - cap, cap, &tag);
+            let tag = format!("{} across apart {d:e}", pl.name);
+            let blk = across_block(&pl, BIG + SMALL - d, 8e-3, doc);
+            let u = run(&tor, &blk, BooleanOp::Union, doc, &tag);
+            assert_eq!(solids(&u.body), 2, "{tag}");
+            assert!(
+                u.report.warnings.is_empty(),
+                "{tag}: {:?}",
+                u.report.warnings
+            );
+            assert!(findings(&u.body, doc, &tag).is_empty(), "{tag}");
+            let v = volume(&u.body);
+            let want = vt + volume(&blk);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
         }
     }
 }
