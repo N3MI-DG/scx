@@ -26,6 +26,14 @@
 //!   #18252). Of the faces the join's refusal names, a moved face whose new surface is proved
 //!   apart from a kept cylinder or cone near the corner they shared with a plane: the wall
 //!   would have to be cut back or closed.
+//! - **Two walls that part** ([`past_crossing`], the pin's `sections_part` and
+//!   `corner_sections_part`, #32148). A moved plane beside two kept cones or cylinders that
+//!   meet each other, both axes square to it: each cuts the plane in a circle about a fixed
+//!   centre whose radius changes linearly with the plane's height, `r + m s`. The circles
+//!   cross while `|r_a - r_c| < d < r_a + r_c` (`d` between the axes), so they part at the
+//!   nearest root of `r_a + r_c = d` or `r_a - r_c = ±d` on the side the plane moves to; a
+//!   plane moved that far or further (to the tolerance) has no corner there (a cone's top
+//!   raised past the end of a notch in its rim). `side` is the wall of the smaller circle.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,14 +75,23 @@ pub(crate) fn named(
         });
     }
     // A kept wall the moved face no longer meets near their corner (`scx_local::missed_wall`).
-    let with: Vec<(FaceId, Surface)> = moved.into_iter().collect();
+    let with: Vec<(FaceId, Surface)> = moved.iter().map(|(&f, s)| (f, s.clone())).collect();
     let found: BTreeSet<FaceId> = found.iter().copied().collect();
-    let m = scx_local::missed_wall(body, &with, &found).ok()??;
-    Some(OffsetError::MissesWall {
-        face: m.face,
-        wall: m.wall,
-        vertex: m.vertex,
-        clear: m.clear,
+    if let Some(m) = scx_local::missed_wall(body, &with, &found).ok().flatten() {
+        return Some(OffsetError::MissesWall {
+            face: m.face,
+            wall: m.wall,
+            vertex: m.vertex,
+            clear: m.clear,
+        });
+    }
+    // Two kept walls beside the moved plane that no longer cross in it (the pin's
+    // `corner_sections_part`, asked after its `corner_refusal`).
+    let (face, side, largest) = past_crossing(body, &moved, tol)?;
+    Some(OffsetError::PastSide {
+        face,
+        side,
+        largest: Length::from_mm(largest),
     })
 }
 
@@ -392,6 +409,105 @@ fn past_side(
         }
     }
     None
+}
+
+/// The first moved plane past where two kept cones or cylinders beside it, which meet each
+/// other, stop crossing in it (module docs): the plane, the wall of the smaller circle and how
+/// far the plane could move.
+fn past_crossing(
+    body: &Brep,
+    moved: &BTreeMap<FaceId, Surface>,
+    tol: f64,
+) -> Option<(FaceId, FaceId, f64)> {
+    let beside = |id: FaceId| -> BTreeSet<FaceId> {
+        body.face(id)
+            .into_iter()
+            .flat_map(scx_brep::Face::uses)
+            .flat_map(|u| u.edge().fins().map(|fin| fin.face).collect::<Vec<_>>())
+            .filter(|&f| f != id)
+            .collect()
+    };
+    for (&id, new) in moved {
+        let Surface::Plane(np) = new else { continue };
+        let Some(face) = body.face(id) else { continue };
+        let Surface::Plane(op) = face.surface() else {
+            continue;
+        };
+        let n = *np.frame().z();
+        if op.frame().z().cross(n).length() > EFF_ZERO {
+            continue;
+        }
+        let was = op.frame().origin();
+        let moves = n.dot(np.frame().origin() - was);
+        let walls: Vec<FaceId> = beside(id)
+            .into_iter()
+            .filter(|w| !moved.contains_key(w))
+            .collect();
+        for (i, &a) in walls.iter().enumerate() {
+            let Some(sa) = body.face(a).and_then(|f| section(f.surface(), was, n, tol)) else {
+                continue;
+            };
+            let next = beside(a);
+            for &c in walls.iter().skip(i + 1).filter(|c| next.contains(c)) {
+                let Some(sc) = body.face(c).and_then(|f| section(f.surface(), was, n, tol)) else {
+                    continue;
+                };
+                if let Some(largest) = sections_part(sa, sc, n, moves, tol) {
+                    let side = if sa.1 <= sc.1 { a } else { c };
+                    return Some((id, side, largest));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The circle a cone or cylinder `s` cuts in the plane through `at` with unit normal `n`, its
+/// axis square to the plane to `tol` over the sizes in play: its centre, its radius and the
+/// radius's change per unit of the plane's height. `None` for other surfaces or a tilted axis.
+fn section(s: &Surface, at: Point3, n: Vec3, tol: f64) -> Option<(Point3, f64, f64)> {
+    let (frame, radius, slope) = match s {
+        Surface::Cylinder(c) => (c.frame(), c.radius().mm(), 0.0),
+        Surface::Cone(c) => (c.frame(), c.radius().mm(), c.slope()),
+        _ => return None,
+    };
+    let (origin, axis) = (frame.origin(), *frame.z());
+    let up = axis.dot(n);
+    let along = (at - origin).dot(n) / up;
+    let centre = origin + axis * along;
+    let scale = [origin, centre, at]
+        .iter()
+        .flat_map(|v| [v.x.abs(), v.y.abs(), v.z.abs()])
+        .fold(radius.abs(), f64::max);
+    (n.cross(axis).length() * scale <= tol).then_some((centre, radius + slope * along, slope / up))
+}
+
+/// How far a plane of unit normal `n` moving by `moves` could go before the circles `a` and
+/// `c` ([`section`]), which cross in it, part (the pin's `sections_part`, #32148), where the
+/// move reaches that to `tol`; `None` for circles that do not cross or a move that stops short.
+fn sections_part(
+    (ca, ra, ma): (Point3, f64, f64),
+    (cc, rc, mc): (Point3, f64, f64),
+    n: Vec3,
+    moves: f64,
+    tol: f64,
+) -> Option<f64> {
+    let between = cc - ca;
+    let d = (between - n * between.dot(n)).length();
+    if !((ra - rc).abs() < d && d < ra + rc) {
+        return None;
+    }
+    let largest = [
+        (d - ra - rc) / (ma + mc),
+        (d - ra + rc) / (ma - mc),
+        (-d - ra + rc) / (ma - mc),
+    ]
+    .into_iter()
+    .filter(|s| s.is_finite() && s * moves > 0.0)
+    .map(f64::abs)
+    .min_by(f64::total_cmp)?;
+    // within the tolerance of where they part they touch: no corner there either
+    (moves.abs() >= largest - tol).then_some(largest)
 }
 
 /// The middle and half-width of `s`'s extent along the unit `n`: a sphere's `centre ± r`, a

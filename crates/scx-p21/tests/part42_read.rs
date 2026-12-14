@@ -810,6 +810,36 @@ fn refusals_say_why() {
                 limit: MAX_DEGREE,
             })),
         ),
+        // More knots than two control points of degree 1 can have, refused before the lists
+        // are read (the pin's #32070 rows).
+        (
+            "#10=B_SPLINE_CURVE_WITH_KNOTS('',1,(#1,#1),.UNSPECIFIED.,.F.,.F.,(1,1,1,1,1),(0.,1.,2.,3.,4.),.UNSPECIFIED.);",
+            10,
+            Err(P21Error::entity(
+                10,
+                EntityCause::Invalid(InvalidValue::KnotCount),
+            )),
+        ),
+        (
+            "#10=B_SPLINE_CURVE_WITH_KNOTS('',1,(#1,#1),.UNSPECIFIED.,.F.,.F.,(2,2),(0.,1.,2.,3.,4.),.UNSPECIFIED.);",
+            10,
+            Err(P21Error::entity(
+                10,
+                EntityCause::Invalid(InvalidValue::KnotCount),
+            )),
+        ),
+        // 2^32 + 2: a 32-bit `as usize` would read it as 2.
+        (
+            "#10=B_SPLINE_CURVE_WITH_KNOTS('',1,(#1,#1),.UNSPECIFIED.,.F.,.F.,(4294967298,2),(0.,1.),.UNSPECIFIED.);",
+            10,
+            Err(P21Error::entity(
+                10,
+                EntityCause::BadParam {
+                    index: 6,
+                    expected: "knot multiplicities from 1 to the degree + 1",
+                },
+            )),
+        ),
         (
             "#10=B_SPLINE_CURVE_WITH_KNOTS('',1,(#1,#1),.UNSPECIFIED.,.F.,.F.,(4000000000000,1),(0.,1.),.UNSPECIFIED.);",
             10,
