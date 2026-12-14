@@ -880,7 +880,9 @@ fn covered(
 /// the triangle and the near side opposite it), so a ball as wide as the zone fits in the
 /// swept tip only where a disc that wide fits in the triangle: under the zone the swept tip
 /// is thinner than the resolution at every point, gone (12-12 ruling; [`Removal::Opened`],
-/// warned). The cut along the axis could not have told the tip's sides from it (they are
+/// warned). Where the turn at `v` goes against the loop's sense (a notch: `v` reflex) the
+/// triangle is empty space and `p q` fills it, so the record is [`Removal::Closed`] (PF4195);
+/// the body and the bound are the same. The cut along the axis could not have told the tip's sides from it (they are
 /// within the zone of the axis between the crossings: `Undecided`), so the profile's tip
 /// gives way to the segment `p q` on the axis before the cut, and the near side keeps its
 /// own lines as far as `p` and `q` exactly. Turned through `turn` at most `x` (`v`'s
@@ -891,6 +893,9 @@ fn covered(
 /// whole of it.
 fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Removed>) {
     let n = outer.len();
+    // the loop's sense, as `loop_orientation` proves it (undecided: a loop with no area to
+    // speak of, whose tips read as convex, the record's earlier kind)
+    let ccw = scx_planar::loop_orientation(outer).unwrap_or(true);
     let at = |j: usize| -> Option<(Point2, Point2, Removed)> {
         let (Some(before @ Segment::Line { .. }), Some(after @ Segment::Line { .. })) =
             (outer.get((j + n - 1) % n), outer.get(j))
@@ -908,9 +913,17 @@ fn tips(outer: &[Segment], turn: f64, zone: f64) -> (Vec<Segment>, Slots, Vec<Re
         let side = |u: Point2| fmath::hypot(v.x - u.x, v.y - u.y);
         let area = 0.5 * v.x * pq;
         let across = 4.0 * area / (side(p) + side(q) + pq);
+        // the turn at `v` against the loop's sense is a reflex corner (a notch): the triangle
+        // `p v q` is empty space and the segment `p q` fills it, a gap closed, not a tip opened
+        let turn_at_v = (v.x - a.x) * (b.y - v.y) - (v.y - a.y) * (b.x - v.x);
+        let how = if (turn_at_v > 0.0) == ccw {
+            Removal::Opened
+        } else {
+            Removal::Closed
+        };
         (pq >= zone && across < zone).then(|| {
             let removed = Removed {
-                how: Removal::Opened,
+                how,
                 area,
                 bound: turn * area * v.x,
             };

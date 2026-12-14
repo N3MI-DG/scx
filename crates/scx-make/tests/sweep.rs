@@ -2971,7 +2971,9 @@ fn a_dart_short_of_a_lone_bends_axis_by_a_thin_wall_is_collapsed_in_any_frame() 
 /// inscribed circle 0.98 of the zone): a sharp one (half as wide as long over 10, `e`
 /// 1.03e-4, its crossings 1.03 zones apart) and a blunt one (`w / l` 1/2, `e` 1.59e-5), and a
 /// notch's apex 1.8 zones past the axis of a profile that crosses it. Each is gone
-/// (`Removal::Opened`, warned), the body the near side's exactly, in every frame. With the
+/// (`Removal::Opened`, warned; the notch `Removal::Closed`, its apex reflex: the profile's
+/// turn there goes against the loop's sense and the gap fills, PF4195), the body the near
+/// side's exactly, in every frame. With the
 /// tip gone the near side meets the axis at two apexes of flat cones (half-angles to 87
 /// degrees); the pcurve writer read such an apex, up to 5e-12 off its axis by rounding, as a
 /// place beside it and refused `Defect(Pcurve(PoleNeedsEdge))` in some frames (main refused
@@ -3005,19 +3007,40 @@ fn a_thin_tip_past_a_lone_bends_axis_is_gone_in_any_frame() {
         [rho + e, 0.0],
         [rho - 6.0, -2.0],
     ];
+    // each case with its record's kind: a tip is opened, a notch (a reflex apex) is closed
+    let how = [
+        scx_brep::op::Removal::Opened,
+        scx_brep::op::Removal::Opened,
+        scx_brep::op::Removal::Closed,
+    ];
     let cases = [tip(0.05, 0.3), tip(0.5, 3.0), (notch.clone(), notch)];
+    // the kind goes with the turn against the loop's sense, not with the frame or the way the
+    // loop is drawn: each case as drawn, its loop reversed, mirrored across the path's plane
+    // (`y` to `-y`), and mirrored and reversed (PF4195)
+    let flip = |p: &[[f64; 2]]| -> Vec<[f64; 2]> { p.iter().map(|q| [q[0], -q[1]]).collect() };
+    let rev = |p: &[[f64; 2]]| -> Vec<[f64; 2]> { p.iter().rev().copied().collect() };
     for (k, frame) in four_frames().iter().enumerate() {
         for theta in [0.05, 0.5] {
             for (j, (p, near)) in cases.iter().enumerate() {
-                let what = format!("frame {k} theta {theta} case {j}");
-                let m = lone_in(frame, &[polygon(p)], rho, theta)
-                    .unwrap_or_else(|x| panic!("{what}: {x:?}"));
-                let how = scx_brep::op::Removal::Opened;
-                assert_recorded(&m.body, &m.faces, pappus(p, rho, theta), how, &what);
-                if j < 2 {
-                    let mass = measure_to(&m.body, 1e-13).unwrap();
-                    let off = (mass.volume - pappus(near, rho, theta)).abs();
-                    assert!(off <= mass.error.volume + 1e-10, "{what}: off {off:e}");
+                let drawn = [
+                    ("as drawn", p.clone(), near.clone()),
+                    ("reversed", rev(p), rev(near)),
+                    ("mirrored", flip(p), flip(near)),
+                    ("mirrored and reversed", rev(&flip(p)), rev(&flip(near))),
+                ];
+                for (way, p, near) in drawn {
+                    let what = format!("frame {k} theta {theta} case {j} {way}");
+                    let m = lone_in(frame, &[polygon(&p)], rho, theta)
+                        .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                    // the sweep's body is the same however the loop is drawn: the truth is
+                    // the polygon's swept volume, unsigned
+                    let truth = pappus(&p, rho, theta).abs();
+                    assert_recorded(&m.body, &m.faces, truth, how[j], &what);
+                    if j < 2 {
+                        let mass = measure_to(&m.body, 1e-13).unwrap();
+                        let off = (mass.volume - pappus(&near, rho, theta).abs()).abs();
+                        assert!(off <= mass.error.volume + 1e-10, "{what}: off {off:e}");
+                    }
                 }
             }
         }
