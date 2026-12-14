@@ -4669,7 +4669,9 @@ fn vertex_dips(ops: Operands<'_>, points: &[Point], out: &FaceFace) -> Vec<DipLe
                 // The vertex stands past the plane inside the member, and every edge leaves
                 // it back out across the plane.
                 let depth = -(at - p.frame().origin()).dot(n);
-                if !(depth > 0.0 && depth < zone) {
+                // Under the resolution only where the depth's upper bound is (12-10 (e)): a
+                // corner at the zone stays, as [`lone_lens`]'s lens does.
+                if !(depth > 0.0 && depth + rounding < zone) {
                     continue;
                 }
                 let Some(reach) = leave
@@ -5042,7 +5044,7 @@ fn dip_stretch(
 ///
 /// The height of the circle over the plane is the sinusoid `h_c + M cos(t - phi)`, read from
 /// the circle at `0`, `pi / 2` and `pi`; the dip is `d = M - |h_c|`, raised by the rounding of
-/// the copies at the circle's size. The rim passes the plane only within the half-angle
+/// the copies at the operands' largest coordinate. The rim passes the plane only within the half-angle
 /// `w = acos(1 - d / M)` of its lowest point, a chord `2 r sin(w / 2)` from it.
 ///
 /// Along the wall's axis `z` into the face (PF3441): the section `t` in is a disc of radius
@@ -5075,7 +5077,11 @@ fn touch_lens(
     let r = c.radius().mm();
     let centre = c.frame().origin();
     let size = (centre - q).length() + r;
-    let rounding = scx_num::tol::rounding_of_copies(size).mm();
+    // The rounding is read at the operands' largest coordinate (`ops.size()`), as everywhere
+    // else: `size` above is a local distance, and the dip's cancellation scales with where
+    // the bodies stand (a rim `1e-5` under a top at `(1e5, -1e5, 1e5)` reads its dip `1e-11`
+    // off, past a bracket read at the local size, about `5e-14`).
+    let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
     let d = big_m - hc.abs() + rounding;
     if !d.is_finite() || big_m <= 0.0 || d - 2.0 * rounding > reach {
         return None;

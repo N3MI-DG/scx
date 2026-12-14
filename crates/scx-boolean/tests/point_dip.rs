@@ -57,8 +57,13 @@ fn made_block(f: &Frame, size: [f64; 3]) -> Brep {
 
 /// The block 20 x 20 x 10, its top at z = 10.
 fn top_block() -> Brep {
+    top_block_at([0.0; 3])
+}
+
+/// [`top_block`] moved by `o`.
+fn top_block_at(o: [f64; 3]) -> Brep {
     made_block(
-        &frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        &frame(o, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
         [20.0, 20.0, 10.0],
     )
 }
@@ -72,12 +77,22 @@ fn seam_leaning(a: f64, lift: f64) -> Brep {
 /// The cylinder of [`seam_leaning`], its rim's seam vertex turned `phi` about its axis from
 /// the lowest point.
 fn seam_at(a: f64, lift: f64, phi: f64) -> Brep {
+    seam_from([0.0; 3], a, lift, phi)
+}
+
+/// [`seam_at`] moved by `o`.
+fn seam_from(o: [f64; 3], a: f64, lift: f64, phi: f64) -> Brep {
     let n = fmath::hypot(a, 1.0);
     let z = Vec3::new(1.0 / n, 0.0, a / n);
     let low = Vec3::new(a / n, 0.0, -1.0 / n);
     let x = low * fmath::cos(phi) + z.cross(low) * fmath::sin(phi);
     cylinder(
-        &Frame::new(Point3::new(5.0, 10.0, 10.0 + R / n + lift), z, x).unwrap(),
+        &Frame::new(
+            Point3::new(o[0] + 5.0, o[1] + 10.0, o[2] + 10.0 + R / n + lift),
+            z,
+            x,
+        )
+        .unwrap(),
         Length::from_mm(R),
         Length::from_mm(10.0 * n),
         &Document::default(),
@@ -506,6 +521,48 @@ fn a_corner_that_removes_nothing_records_nothing() {
                 );
                 if done.body.regions().any(scx_brep::Region::is_solid) {
                     full(&done.body, false, &tag);
+                }
+            }
+        }
+    }
+}
+
+/// 12-10 (e) away from the origin: the depth's bracket is read at the operands' largest
+/// coordinate, not at the touch's local size. The block and the rim (leaning 0.5, its seam
+/// `1e-3` round from the low point) and the cube's corner on the top, at the origin and moved
+/// to `(1e3, -1e3, 1e3)` and `(1e5, -1e5, 1e5)`. At the zone (`1e-5` under) nothing is
+/// removed or recorded in any operation (the tip before read the rim's bracket at the local
+/// size, about `5e-14` wide against a cancellation of about `1e-11` at `1e5`, and removed and
+/// recorded the lens in every row there). Under it the lens (`9.9e-6`) and the corner's tip
+/// (`5e-6`; deeper, its edges' crossings stand apart and the corner is no tip the point holds)
+/// are removed and recorded in every operation.
+#[test]
+fn a_dip_at_the_zone_is_kept_away_from_the_origin() {
+    for o in [[0.0; 3], [1e3, -1e3, 1e3], [1e5, -1e5, 1e5]] {
+        let bx = top_block_at(o);
+        let corner = |lift: f64| corner_down([o[0] + 10.0, o[1] + 10.0, o[2] + 10.0 + lift]);
+        for (rim, sunk) in [(-1e-5, -1e-5), (-9.9e-6, -5e-6)] {
+            let under = rim > -1e-5;
+            let cases = [
+                ("rim", rim, seam_from(o, 0.5, rim, 1e-3)),
+                ("corner", sunk, corner(sunk)),
+            ];
+            for (what, lift, c) in &cases {
+                for op in [BooleanOp::Union, BooleanOp::Subtract, BooleanOp::Intersect] {
+                    for (p, q, order) in [(&bx, c, "ab"), (c, &bx, "ba")] {
+                        let tag = format!("{what} at {:e} lift {lift:e} {op:?} {order}", o[0]);
+                        let r = boolean(p, q, op, &mut PlainCx::new().cx(&Document::default()));
+                        if under {
+                            let done = r.unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+                            crate::x::removal_recorded(&done, 0.0, &tag);
+                        } else if let Ok(done) = r {
+                            assert!(
+                                done.body.removed().is_empty(),
+                                "{tag}: {:?}",
+                                done.report.warnings
+                            );
+                        }
+                    }
                 }
             }
         }
