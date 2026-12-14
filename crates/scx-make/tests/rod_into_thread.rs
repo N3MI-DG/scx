@@ -1120,3 +1120,112 @@ fn a_far_rod_moved_a_tenth_of_a_micron_across_ends_its_section_at_the_stretch_s_
     ];
     turned_builds_clean(1, [1e-7, 0.0], 0.0, [1000.0, -700.0, 300.0], &all);
 }
+
+/// The answers of one row of the rod matrix with the thread seamed at its rim's top
+/// ([`SEAMS`]' third), in the frame `g`, the rod moved `dx` along `x`: each of the four
+/// operations built (contract-clean where `contract`), at the moved rod's volume (within
+/// `1e-9` and the removed bounds), with its Full findings.
+fn rim_top_row(g: &Frame, dx: f64, contract: bool) -> Vec<(String, scx_check::Findings)> {
+    let (rod, thread) = (PI * 0.16, 0.16 * PI * PI * 5.5);
+    let common = overlap_at([dx, 0.0]);
+    let mut out = Vec::new();
+    for (op, a_is_thread) in [
+        (BooleanOp::Union, true),
+        (BooleanOp::Union, false),
+        (BooleanOp::Subtract, false),
+        (BooleanOp::Subtract, true),
+    ] {
+        let key = format!("{op:?} thread first {a_is_thread}");
+        let truth = match (op, a_is_thread) {
+            (BooleanOp::Union, _) => thread + rod - common,
+            (_, true) => thread - common,
+            (_, false) => rod - common,
+        };
+        let doc = Document::default();
+        let (seam, rod_x) = SEAMS[2];
+        let (wound, rodb) = bodies_in(doc, seam, rod_x, [dx, 0.0], g);
+        let (a, b) = if a_is_thread {
+            (&wound, &rodb)
+        } else {
+            (&rodb, &wound)
+        };
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let settings = Settings::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = boolean(a, b, op, &mut cx).unwrap_or_else(|e| panic!("{key}: {e:?}"));
+        if contract {
+            clean(&done.body);
+        }
+        let removed: f64 = done.body.removed().iter().map(|r| r.bound).sum();
+        let v = volume(&done.body);
+        assert!(
+            (v - truth).abs() <= 1e-9 + removed,
+            "{key}: {v} vs {truth} (removed {removed})"
+        );
+        let mut pcx = PlainCx::new();
+        let full = scx_check::check(&done.body, &mut pcx.cx(&doc), scx_check::Scope::Full)
+            .unwrap_or_else(|e| panic!("{key}: {e:?}"));
+        out.push((key, full));
+    }
+    out
+}
+
+/// PF3844: the rod moved `1e-9` across, the thread seamed at its rim's top. The section on
+/// the thread's wall leaves the seam's vertex within `4.3e-8` rad of the rim, and the
+/// imprint read which of the two comes first clockwise by chords `6.7e-9` mm apart, a
+/// rounding: it walked the rim where the section was next, a cycle took a half-edge twice
+/// and every operation was refused `Unsupported(Nurbs, Imprint)`. A cut lies in its face,
+/// on the rim's face side, so where the two tie the cut is the rim's left whatever they
+/// read. All four answers build at the moved rod's volume (the pin builds the rod less the
+/// thread, `0.032904036733`, and refuses the other three, status 1001). Their Full findings
+/// are the two sections' radius readings at the knee of the walls' near-tangent crossing
+/// (true geometry, `PF3705`): the sections' sampled record, `6.3e-6` the branch over,
+/// is past the knee rule's `8 a k < 1` there (ruling 12-13 (B2)), so they stand, and
+/// no other finding does (what the check leaves undecided is not asserted).
+#[test]
+fn a_rod_moved_a_nanometre_across_the_rim_top_s_seam_builds() {
+    let plain = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    for (key, full) in rim_top_row(&plain, 1e-9, true) {
+        assert!(
+            full.list.iter().all(|f| matches!(
+                f,
+                scx_check::Finding::CurveShape {
+                    test: scx_curve::ShapeTest::Radius,
+                    ..
+                } | scx_check::Finding::TrimShape {
+                    fault: scx_check::TrimFault::Sharp,
+                    ..
+                }
+            )),
+            "{key}: {:?}",
+            full.list
+        );
+    }
+}
+
+/// PF3845: the turned rod moved `1e-10` back, the thread seamed at its rim's top. Its
+/// section's radius reading at the walls' near-tangent knee is the true crossing's (within
+/// the sag bound of its record), but the section is the Boolean's refit, its record
+/// `Sampled` owing `TracedSpan`, which the knee rule did not read. It now reads it as a
+/// decided record (ruling 12-13): the knee passes and the edge is listed unchecked, owing
+/// that proof; the body has no Full finding and is not proved. Its uses leave a uv gap and
+/// a vertex off its edge past the test tolerances, as on main: not asserted here.
+#[test]
+fn a_turned_rod_moved_back_reads_its_sampled_section_s_knee_unchecked() {
+    let turned = frame([0.0; 3], [0.3, -0.5, 0.8], [0.7, 0.6, 0.1]);
+    for (key, full) in rim_top_row(&turned, -1e-10, false) {
+        assert!(full.list.is_empty(), "{key}: {:?}", full.list);
+        assert!(!full.knees.is_empty(), "{key}");
+        assert!(
+            !full.unchecked.is_empty()
+                && full.unchecked.iter().all(|(e, owed)| matches!(
+                    (e, owed),
+                    (scx_brep::Entity::Edge(_), scx_num::cert::Owed::TracedSpan)
+                )),
+            "{key}: {:?}",
+            full.unchecked
+        );
+        assert!(!full.is_proved(), "{key}");
+    }
+}

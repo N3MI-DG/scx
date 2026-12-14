@@ -2173,11 +2173,16 @@ impl Build<'_> {
         }
         let mut halves = Vec::with_capacity(boundary.len() + 2 * live.len());
         for &(e, s) in boundary {
-            halves.push(self.half(e, s).ok_or_else(trace_err)?);
+            let role = if boundary.iter().filter(|(x, _)| *x == e).count() > 1 {
+                Role::Seam
+            } else {
+                Role::Rim
+            };
+            halves.push(self.half(e, s, role).ok_or_else(trace_err)?);
         }
         for &c in &live {
             for s in [Sense::Forward, Sense::Reversed] {
-                halves.push(self.half(c, s).ok_or_else(trace_err)?);
+                halves.push(self.half(c, s, Role::Cut).ok_or_else(trace_err)?);
             }
         }
         // The cycles. With no cut, a boundary that passes a cut point twice (a pinch: two of
@@ -2713,8 +2718,8 @@ impl Build<'_> {
         self.draft.edge(e).map(scx_brep::Edge::geometry)
     }
 
-    /// The half-edge of draft edge `e` in `sense`.
-    fn half(&self, e: EdgeId, sense: Sense) -> Option<Half> {
+    /// The half-edge of draft edge `e` in `sense`, playing `role` in the face being traced.
+    fn half(&self, e: EdgeId, sense: Sense, role: Role) -> Option<Half> {
         let g = self.geometry(e)?;
         let EdgeShape::Curve { curve, interval } = &g.shape else {
             return None;
@@ -2751,6 +2756,7 @@ impl Build<'_> {
                 back_slack: l1,
                 start: p0,
                 end: p1,
+                role,
             },
             Sense::Reversed => Half {
                 edge: e,
@@ -2767,6 +2773,7 @@ impl Build<'_> {
                 back_slack: l0,
                 start: p1,
                 end: p0,
+                role,
             },
         })
     }
@@ -3045,6 +3052,31 @@ struct Half {
     start: Point3,
     /// The curve's own point at `to`.
     end: Point3,
+    /// What the half-edge is in the face being traced.
+    role: Role,
+}
+
+/// What a half-edge is in the face [`Build::trace`] walks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// A use of the face's boundary by an edge the face uses once: the face lies on its
+    /// left (counter-clockwise about the surface's normal), along its whole length.
+    Rim,
+    /// A use of an edge the face uses twice (its seam): the face lies on both sides.
+    Seam,
+    /// A cut across the face (a section or a lying piece): it lies in the face.
+    Cut,
+}
+
+/// Whether one of `p` and `q` is a cut and the other a rim: where nothing [`next`] reads
+/// parts them (no proved lens, curvature or parting), the cut is taken on the rim's face
+/// side. Only then: a cut may run past its face's rim by up to the zone, and a proved
+/// reading of where the two stand (a crevice's walls, line-join-12) holds over it.
+fn cut_and_rim(p: &Half, q: &Half) -> bool {
+    matches!(
+        (p.role, q.role),
+        (Role::Cut, Role::Rim) | (Role::Rim, Role::Cut)
+    )
 }
 
 /// The clockwise angle about `n` from `r` to `x`, in `(0, 2 pi]`; `None` when either has
@@ -3286,6 +3318,15 @@ fn next(
                 Some((b, o)) if !turn_tie(b, o) => TAU,
                 _ => match parted((x, true), (at, false)) {
                     Some((xs, rs)) => clockwise(n, rs, xs).unwrap_or(TAU),
+                    // A cut tied with a rim that nothing above parts (PF3844): the cut
+                    // lies in the face, so on the rim's face side, its left. Arriving along
+                    // a rim, the face is clockwise of the way back, so a cut leaving along
+                    // it comes first; arriving along a cut, a rim leaving along it has the
+                    // cut on its left, so it stands clockwise of the way back and comes
+                    // first. The chords are not asked: two curves no reading above parts
+                    // lie within the zone of each other, and their chords at a common
+                    // distance read the side by rounding.
+                    None if cut_and_rim(x, at) => 0.0,
                     None => *chord.insert(chord_of(x)),
                 },
             }
@@ -3312,7 +3353,6 @@ fn next(
                     || lens_touch(tan - bt, out_turn, bo, zone) =>
             {
                 let b = halves.get(bi)?;
-                // Two candidates bounding a lens proved apart (PF3331): by their middles.
                 if let Some((xs, bs)) = lens_apart(x, b) {
                     let r = way_back();
                     clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
@@ -3324,6 +3364,11 @@ fn next(
                                 let r = way_back();
                                 clockwise(n, r, xs).unwrap_or(TAU)
                                     < clockwise(n, r, bs).unwrap_or(TAU)
+                            } else if cut_and_rim(x, b) {
+                                // A cut tied with a rim leaving here that nothing above
+                                // parts (PF3844): the cut lies on the rim's left,
+                                // counter-clockwise of it, so first clockwise.
+                                x.role == Role::Cut
                             } else {
                                 let bc = match bc {
                                     Some(v) => v,

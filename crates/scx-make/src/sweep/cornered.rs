@@ -865,6 +865,7 @@ impl Section<'_> {
             cut,
             kept,
             height: du,
+            spared: None,
         })
     }
 
@@ -1185,6 +1186,9 @@ struct LeadCut {
     cut: Vec<Point2>,
     kept: Vec<Point2>,
     height: f64,
+    /// The other lead's kept outline in this cutter's frame, which the cutter leaves: the
+    /// run's two leads side by side past corners whose mitre is undefined (PF3440)
+    spared: Option<Vec<Point2>>,
 }
 
 /// The convex outline `poly` where `a x + b y + c >= 0` (one Sutherland-Hodgman pass).
@@ -1274,9 +1278,9 @@ fn overlapping(p: &LeadCut, q: &LeadCut, zone: f64) -> bool {
 }
 
 /// Two lead cutters of one run standing on one span (their frames' `z` along one axis, either
-/// way, and their prisms' ends at one height each within `zone`): `p`'s frame and `q`'s
-/// outline in it. `None` where they do not.
-fn common(p: &LeadCut, q: &LeadCut, zone: f64) -> Option<(Frame, Vec<Point2>)> {
+/// way, and their prisms' ends at one height each within `zone`): `p`'s frame and `outline`
+/// (in `q`'s frame) in it. `None` where they do not.
+fn common(p: &LeadCut, q: &LeadCut, outline: &[Point2], zone: f64) -> Option<(Frame, Vec<Point2>)> {
     let (o, x, y, z) = (
         p.frame.origin(),
         p.frame.x().as_vec(),
@@ -1298,8 +1302,7 @@ fn common(p: &LeadCut, q: &LeadCut, zone: f64) -> Option<(Frame, Vec<Point2>)> {
     if (a.min(b)).abs() > zone || (a.max(b) - p.height).abs() > zone {
         return None;
     }
-    let cut = q
-        .cut
+    let cut = outline
         .iter()
         .map(|c| {
             let w = qo + qx * c.x + qy * c.y - o;
@@ -2171,6 +2174,23 @@ fn swept(
                 )
             };
             takes_kept = shares(a, b) || shares(b, a);
+            // where the mitre is undefined at both corners the run is cut by its leads'
+            // cutters alone (PF3722), and each cutter leaves the other lead's kept part, its
+            // corner's outer wedge (PF3440: the 300 degree sector, its arc's leads side by
+            // side in the gap; taking the boxes there dropped the corners' warnings)
+            let undefined = mitre_cuts.len() == 2 && mitre_cuts.iter().all(|m| m.undefined);
+            if takes_kept
+                && undefined
+                && !by_sides
+                && let (Some((_, ka)), Some((_, kb))) =
+                    (common(a, b, &b.kept, zone), common(b, a, &a.kept, zone))
+            {
+                if let [a, b] = &mut leads_past[..] {
+                    a.spared = Some(ka);
+                    b.spared = Some(kb);
+                }
+                takes_kept = false;
+            }
         }
         // a cutter that takes the sweep of its own arc of more than a half turn, not kept
         // short of the arc's far end, takes it on either route (the box holds the cutter):
@@ -2479,8 +2499,8 @@ fn swept(
                 // one's face on the plane of the other's joint: taken as one prism of their
                 // outlines' union, so the Boolean meets no face of one tool lying on another's
                 let one = match (short, &leads_past[..]) {
-                    (true, [p, q]) if overlapping(p, q, zone) => {
-                        common(p, q, zone).map(|(frame, q_cut)| (p, frame, q_cut))
+                    (true, [p, q]) if p.spared.is_none() && overlapping(p, q, zone) => {
+                        common(p, q, &q.cut, zone).map(|(frame, q_cut)| (p, frame, q_cut))
                     }
                     _ => None,
                 };
@@ -2509,7 +2529,27 @@ fn swept(
                             let face = outline_of(&c.cut)?;
                             let span =
                                 crate::extrude::Span::new(Length::ZERO, Length::from_mm(c.height));
-                            blocks.push(crate::extrude::extrude(&face, &c.frame, span, cx)?.body);
+                            let Some(spared) = &c.spared else {
+                                blocks
+                                    .push(crate::extrude::extrude(&face, &c.frame, span, cx)?.body);
+                                continue;
+                            };
+                            let mut budget = cx.budget();
+                            let left = scx_planar::boolean(
+                                &[&face],
+                                &[&outline_of(spared)?],
+                                RegionOp::Subtract,
+                                res,
+                                &mut budget,
+                                cx.stop,
+                            )
+                            .map_err(|e| MakeError::Unsupported(Unsupported::RegionUnion(e)))?;
+                            for piece in left {
+                                blocks.push(
+                                    crate::extrude::extrude(&piece.region, &c.frame, span, cx)?
+                                        .body,
+                                );
+                            }
                         }
                     }
                 }

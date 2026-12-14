@@ -51,6 +51,14 @@ struct Known {
 
 /// The bodies known to fail the check.
 const KNOWN: &[Known] = &[
+    // #31466's small round (re-pin to 1dd23931a8): scx's traced round has a degenerate row
+    // of its surface's net where the torus and the cone touch (PF3893).
+    Known {
+        case: "fillets:31466-fillet-small-round-traced-from-where-a-torus-and-a-cone-touch#2",
+        kinds: "SurfaceFlaw:DegenerateRow",
+        row: "PF3893",
+        under: None,
+    },
     // Inherited from the operand (the pin test's input): b0 holds the same findings (two
     // cubes written with two vertices at the corner they touch); the union leaves it as the
     // pin does, 12/24/16 (ruled 12-09, PF2249 closed this way; look_from for Booleans is PF2505).

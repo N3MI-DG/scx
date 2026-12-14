@@ -4629,3 +4629,150 @@ fn a_square_short_of_a_lone_half_or_three_quarter_bends_axis_by_the_zone_is_deci
         }
     }
 }
+
+/// PF3440: the D ([`d_with_legs`] on no legs: a semicircle of radius 2 closed by its
+/// diameter) under the bar `[-w, w]` 1 high, mitred at both corners (PF3469), for bars short
+/// of `2 - sqrt 2` (where the mitre line first meets the circle of radius `2 - w` before the
+/// diameter band's inner edge does not). In the plane the swept set is the D grown by `w`
+/// with mitred corners, `(4 + 2 w) w + pi (2 + w)^2 / 2`, less its hole, the disc of radius
+/// `r = 2 - w` past the line `w` in from the diameter. The mitre then takes from it, at each
+/// corner, the sliver between that line, the mitre line and the circle: on the line's side of
+/// the mitre and past its band, it is no run's. Main's "loss" of 0.012 against the swept set
+/// at `w = 0.5` is these two slivers, and the pin builds the same (10.242805).
+#[test]
+fn a_bar_round_the_d_loses_the_slivers_past_its_mitres() {
+    let d = d_with_legs(0.0, &[]);
+    for w in [0.25_f64, 0.4, 0.5] {
+        let r = 2.0 - w;
+        let grown = (4.0 + 2.0 * w) * w + PI * (2.0 + w) * (2.0 + w) / 2.0;
+        let hole = r * r * fmath::acos(w / r) - w * (r * r - w * w).sqrt();
+        // the sliver: over `w <= y <= top`, from the mitre line `x = y` to the circle
+        // `x = 2 - sqrt(r^2 - y^2)`, `top` where they meet ([`under_circle`])
+        let top = 1.0 - ((r * r - 2.0) / 2.0).sqrt();
+        let sliver = 2.0 * (top - w)
+            - (top * top - w * w) / 2.0
+            - (under_circle(r, top) - under_circle(r, w));
+        let want = grown - hole - 2.0 * sliver;
+        if w == 0.5 {
+            assert!(
+                (want - 10.242_805).abs() < 1e-6,
+                "the pin's 10.242805 vs {want}"
+            );
+        }
+        for (pieces, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+            let what = format!("w {w}, {way}");
+            let m = sweep(
+                &region(&[across(w, 1.0)]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
+            assert_volume(&m.body, want, &what);
+            assert_full(&m.body, &what);
+            assert_eq!(m.body.shells().len(), 2, "{what}");
+            assert!(
+                m.faces.warnings.is_empty(),
+                "{what}: {:?}",
+                m.faces.warnings
+            );
+        }
+    }
+}
+
+/// PF3440: the bar `[-w, w]` 1 high holed `[-w / 2, w / 5] x [0.3, 0.7]` round
+/// [`one_round_corner`] (three square corners and one rounded 2), from every start and both
+/// ways round: a ring with a hollow, 4 shells (the outer surface and the hollow's, each seen
+/// from both sides). Each offset band `[a, b]` of the path, length `L = 116 + pi`, mitred at
+/// its square corners, is `(b - a) L + K (b^2 - a^2) / 2`, `K = 6 + pi / 2` (three corners'
+/// `2 tan 45` and the round one's quarter turn), `a`, `b` outward: the bar's band less 0.4 of
+/// the hole's. The pin builds the same (306.669869 one way round, 308.100749 the other).
+#[test]
+fn a_holed_bar_round_a_closed_path_with_a_rounded_corner_is_a_hollow_ring() {
+    let w = 1.5;
+    let (length, k) = (116.0 + PI, 6.0 + PI / 2.0);
+    let band = |a: f64, b: f64| (b - a) * length + k * (b * b - a * a) / 2.0;
+    let hole: Vec<Seg> = polygon(&[
+        [-0.5 * w, 0.3],
+        [-0.5 * w, 0.7],
+        [0.2 * w, 0.7],
+        [0.2 * w, 0.3],
+    ]);
+    for (round, way, out) in [
+        (one_round_corner(), "forward", -1.0),
+        (reversed(&one_round_corner()), "reversed", 1.0),
+    ] {
+        let (a, b) = (out * -0.5 * w, out * 0.2 * w);
+        let want = band(-w, w) - 0.4 * band(a.min(b), a.max(b));
+        for s in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(s);
+            let what = format!("{way}, from piece {s}");
+            let m = sweep(
+                &region(&[across(w, 1.0), hole.clone()]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
+            assert_volume(&m.body, want, &what);
+            assert_full(&m.body, &what);
+            assert_eq!(m.body.shells().len(), 4, "{what}");
+        }
+    }
+}
+
+/// PF3440: a sector of 300 degrees (radius 5 from the origin along `+x`, the arc about `y`,
+/// the other radius back) under the bar `[-2, 2]` 1 high. The two arc-end corners' mitre
+/// lines pass 5 / sqrt 2 = 3.54 from the axis, missing the circle of radius 3 the bar's
+/// inner edge sweeps, on an arc of more than a half turn: the mitre leaves the arc run's cut
+/// undefined, and both corners are built as their runs' union, each named by a
+/// `CornerNotMitred` warning (PF3722), as the 240 degree sector's are. Before, the arc's two
+/// leads, side by side in the 60 degree gap, sent the run to main's boxes and dropped the
+/// warning: 140.793874, the pin's box answer. The swept set's area 143.158532 (the polygon
+/// union of the bands and the corners' outer wedges, two harnesses to 1e-6), 1 high.
+#[test]
+fn a_bar_round_a_300_degree_sector_whose_mitres_miss_its_inner_circle_is_united() {
+    let (radius, phi) = (5.0_f64, f64::to_radians(300.0));
+    let start = p3(radius, 0.0, 0.0);
+    let end = p3(radius * fmath::cos(phi), 0.0, -radius * fmath::sin(phi));
+    let sector = vec![
+        line(Point3::ORIGIN, start),
+        Piece::Arc {
+            centre: Point3::ORIGIN,
+            axis: unit(0.0, 1.0, 0.0),
+            start,
+            angle: phi,
+        },
+        line(end, Point3::ORIGIN),
+    ];
+    let want = 143.158_532;
+    for (round, way) in [(sector.clone(), "forward"), (reversed(&sector), "reversed")] {
+        for s in 0..round.len() {
+            let mut pieces = round.clone();
+            pieces.rotate_left(s);
+            let what = format!("{way}, from piece {s}");
+            let m = sweep(
+                &region(&[across(2.0, 1.0)]),
+                &at_start(&pieces),
+                &path(&pieces),
+                &PLAIN,
+                &mut PlainCx::new().cx(&doc()),
+            )
+            .unwrap();
+            let got = measure_to(&m.body, 1e-9).unwrap().volume;
+            assert!((got - want).abs() <= 2e-6, "{what}: volume {got} vs {want}");
+            assert_full(&m.body, &what);
+            assert_eq!(m.body.shells().len(), 2, "{what}");
+            let unmitred = m
+                .faces
+                .warnings
+                .iter()
+                .filter(|x| matches!(x.kind, WarningKind::CornerNotMitred { .. }))
+                .count();
+            assert_eq!(unmitred, 2, "{what}");
+        }
+    }
+}
