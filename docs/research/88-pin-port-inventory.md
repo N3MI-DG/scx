@@ -117107,7 +117107,7 @@ Cost (A1 F0 `all(blk; p1, p2)`, op only, instructions:u, best of 3 on one core, 
 Tests: `removed_features::boolean_all_warns_every_gap_its_steps_close` (fold route: the warnings equal the chain's exactly; composed route: both gaps warn; records and volumes as the chain's; fails on main with no warning). No pin test (the pin has no warnings). No test removed.
 Retries: none. Slow-downs: +0.013% on the measured case (report composition). Sampled: none. Pin-shape: none. Solidcore bugs: none.
 
-## PF4075 as built (12-14, weld-clip-1): a weld clipped at a block's convex edge closes across it
+## PF4075 as built (12-14, weld-clip-1): a weld clipped at a block's square edge closes across it
 
 The row: a ball's touch on a block's top a few thousandths from its edge, sunk under the resolution, was refused
 `ThinnerThanResolution`. The weld's circle is clipped by the top's extent. With the ball's seam turned away and the
@@ -117115,10 +117115,11 @@ touch on the edge itself (`ballrot`), main refused `NonManifold`. Continues seam
 
 What changed:
 
-- **The weld crosses the edge.** Where the clip is one straight convex edge to another plane's face, the
+- **The weld crosses the edge.** Where the clip is one straight square edge (a right dihedral) to another plane's face, the
   neighbour is moved out by the same gap too. The moved ball crosses the two moved planes in two arcs that meet at
   the moved edge: one loop. The neighbour's pair and its arc are the weld's other half (`weld::Beside`). From a
-  second stage pass, run only for such welds, they are that pair's section, so both orders agree. Any other clip
+  second stage pass, run only for such welds, they are that pair's section, so both orders agree. A convex edge
+  at any other angle (45 to 170 degrees probed) is refused by name, as main (PF4147 builds it). Any other clip
   (a curved or concave neighbour, two edges, a band past the edge's ends) is still refused by name (PF3939).
 - **The side arc runs along the edge.** It stands within the zone of the edge, so its feet on the side face are
   within the edge's coincidence. That is proved in closed form (`foot_along::plane_foot_along`: across and along
@@ -117168,3 +117169,36 @@ Tests:
 - retries: none. slow-downs: none on existing builds (+0.2% on an unclipped weld); the clipped case costs 18-66M,
   previously refused. sampled: none (closed forms with rounding bounds). pin-shape: none. solidcore bugs: none new
   (the pin builds the touch without the band; 1001 at 3e-3/5e-6).
+
+## PF4075 fix round as built (12-14, weld-clip-fix-1)
+
+The review found that the control case could fail with a `Defect` in frames turned off the axes, and that
+the docs overstated which clips are built. Both are fixed.
+
+1. **A seam at the touch, turned off the axes (`Piece`).** With the ball's seam toward the block, the seam
+   meets the block's face beside the edge at its tangent point. The face's uv test read that hit `Inside`,
+   4.8e-13 from the edge. The edge itself had been ruled out by the ball's own crossings (PF2234), so the hit
+   became a face contact. It split the ball's seam but nothing on the block, and no lying piece matched it
+   (`BooleanDefect::Piece`). On the axes the same hit reads `Near` and is dropped. Now
+   `contact::ef` also drops it when PF2234 is the only reason no edge remains. Frames (2e3,-3e3,5e3),
+   (1e3,1e3,1e3) and (8e3,-8e3,8e3) at overlaps 1e-9 to 1e-7 now build one Full-clean solid, as on the axes.
+2. **A seam away, at an overlap of half the coincidence (`Trace`).** Found by this round's probe. The original
+   tip had it; main refused there by name. At o = 5e-6 the side arc's feet across the edge reach the coincidence
+   exactly. In some frames the arc is kept as a cut beside the edge, and its lens with the rim is as wide as
+   the zone. At (1e3,1e3,1e3), `lens_apart` could not prove the two apart. The curvatures alone then put the arc
+   past the rim, against its direction, and the walk reused a half. In `next`, a cut tied with a rim by
+   curvature alone is now ordered by its direction when that direction puts it on the rim's face side (the
+   side PF3844 gives it). Overlaps 4.99e-6 to 5.01e-6 build in all six probed frames.
+3. **Docs.** The weld.rs header, docs/12 and the section above now say "one straight square edge (a right
+   dihedral)". A convex edge at any other angle is refused by name, as main; PF4147 builds it.
+
+Not changed: with the seam at the touch, the block in the frame with its z along z (PF4139) is still refused
+`ThinnerThanResolution`, by name and as main. The cause is not shared with item 1: that refusal comes from
+outside the weld clip's own refusals, and neither fix changes it.
+
+Test: new `thin_lens::a_weld_on_a_block_edge_closes_across_it_turned_and_far` builds the control turned about
+(1, 2, 3) at the origin and the three far origins: both seams, overlaps 1e-9 to 8e-6 including 5e-6, both
+orders.
+
+- retries: none. slow-downs: none (a count and a comparison on paths already run). sampled: none. pin-shape:
+  none. solidcore bugs: none new.

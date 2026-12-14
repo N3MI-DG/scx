@@ -45,13 +45,15 @@
 //! a neck reaching a rim of either face is refused as a clipped weld is. So is a plane face
 //! whose extent clips that touch out while its rim comes within the neck's reach
 //! ([`clipped_torus_touch`]): the torus crosses the face beside it under the resolution.
-//! A weld whose circle a plane face's extent clips at one straight convex edge to another
-//! plane's face (a ball's touch near or on a block's edge, PF4075) is built across the edge:
-//! the neighbour is moved too, and its arc with the moved ball is the weld's other half
-//! ([`Beside`]). Refused by name ([`BooleanRefusal::ThinnerThanResolution`]; PF3939 owes
-//! them, each with no case yet built clean): any other clip of a weld's curve by its face's
-//! extent (a curved or concave neighbour, two edges, a band past the edge's ends), and welds
-//! whose bands meet ([`apart`]: each band is marked alone, never chained through another).
+//! A weld whose circle a plane face's extent clips at one straight square edge (a right
+//! dihedral) to another plane's face (a ball's touch near or on a block's edge, PF4075) is
+//! built across the edge: the neighbour is moved too, and its arc with the moved ball is the
+//! weld's other half ([`Beside`]). Refused by name
+//! ([`BooleanRefusal::ThinnerThanResolution`]; PF3939 owes them, each with no case yet built
+//! clean): any other clip of a weld's curve by its face's extent (a convex edge at any other
+//! angle, PF4147; a curved or concave neighbour, two edges, a band past the edge's ends), and
+//! welds whose bands meet ([`apart`]: each band is marked alone, never chained through
+//! another).
 
 use scx_brep::{Face, FaceId, FaceSide};
 use scx_num::extent2d::Extent2d;
@@ -675,11 +677,12 @@ pub(crate) fn weld(
     };
     let (mut radius, mut size, circle) = reach_of(&c).ok_or_else(refused)?;
     // A circle clipped by a face's extent: its band reaches the face's boundary. Where that
-    // is a straight convex edge of a plane's face to another plane's (a ball touching a
+    // is a straight square edge of a plane's face to another plane's (a ball touching a
     // block's face near or on its edge, PF4075, W2-2), the block is moved too on that face:
     // the moved ball crosses the two moved planes in two arcs meeting at the moved edge, one
-    // loop, the weld across the edge. Any other clip is refused by name (PF3939): a curved
-    // or concave neighbour, a band past the edge's ends, two edges.
+    // loop, the weld across the edge. Any other clip is refused by name (PF3939): a convex
+    // edge at another angle (the arcs' ends miss each other by more than `gap`, PF4147), a
+    // curved or concave neighbour, a band past the edge's ends, two edges.
     let mut beside = None;
     if c.span.length() < FULL_TURN {
         let plane_first = match (sa, sb) {

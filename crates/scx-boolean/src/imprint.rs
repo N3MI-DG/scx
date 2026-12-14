@@ -3637,12 +3637,18 @@ fn next(
                 .flatten()
                 .map(|(xs, rs)| clockwise(n, rs, xs).unwrap_or(TAU))
         };
+        // A cut tied with a rim on the way back by their curvatures alone, the cut leaving on
+        // the face's side of the way back by its direction (PF3844's side): the cut lies in
+        // the face, so the curvatures, a reading within the zone, do not put it past the rim
+        // (PF4075 fix, with the tie between candidates below).
+        let inward = !along && cut_and_rim(x, at) && tan < core::f64::consts::PI;
         let tan = if let Some((xs, rs)) = apart {
             clockwise(n, rs, xs).unwrap_or(TAU)
         } else if tied {
             match (parted_first(), back_turn.zip(out_turn)) {
                 (Some(t), _) => t,
                 (None, Some((b, o))) if !turn_tie(b, o) && b > o => 0.0,
+                (None, Some((b, o))) if !turn_tie(b, o) && inward => tan,
                 (None, Some((b, o))) if !turn_tie(b, o) => TAU,
                 _ => match parted((x, true), (at, false)) {
                     Some((xs, rs)) => clockwise(n, rs, xs).unwrap_or(TAU),
@@ -3693,6 +3699,20 @@ fn next(
                     clockwise(n, r, xs).unwrap_or(TAU) < clockwise(n, r, bs).unwrap_or(TAU)
                 } else {
                     match (out_turn, bo) {
+                        // A cut and a rim read as a touch by their curvatures alone, the cut
+                        // first clockwise by its direction (on the rim's face side, as PF3844
+                        // takes it): the cut lies in the face, and the curvatures, a reading
+                        // within the zone, do not put it past the rim (PF4075 fix: a weld's
+                        // arc beside a block's edge, its lens with the edge as wide as the
+                        // zone, was read off the face in one frame and the walk failed).
+                        (Some(o), Some(bo))
+                            if !turn_tie(o, bo)
+                                && !along
+                                && cut_and_rim(x, b)
+                                && (tan < bt) == (x.role == Role::Cut) =>
+                        {
+                            tan < bt
+                        }
                         (Some(o), Some(bo)) if !turn_tie(o, bo) => o > bo,
                         _ => {
                             if let Some((xs, bs)) = parted((x, true), (b, true)) {

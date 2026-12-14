@@ -1515,3 +1515,68 @@ fn a_weld_along_a_seams_meridian_through_a_pole_is_held_in_both_orders() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// PF4075's control turned off the axes (local z along `(1, 2, 3)`) and moved up to 8e3 out:
+/// the same one Full-clean solid, `Closed` and recorded, in every frame, both seams, both
+/// orders. Two causes made it a `Defect` before the fix round (weld-clip-fix-1): with the
+/// seam at the touch, the seam's tangent hit on the block's face beside the edge read
+/// `Inside` the face by 4.8e-13 (the edge itself ruled apart there by the ball's own
+/// crossings, PF2234), a face contact no lying piece holds (`Piece`); with the seam away at
+/// an overlap of half the coincidence, the side arc's lens with the edge is as wide as the
+/// zone, and the walk of the side face read the arc off the face by the curvatures alone
+/// (`Trace`).
+#[test]
+fn a_weld_on_a_block_edge_closes_across_it_turned_and_far() {
+    let doc = doc(1e-5);
+    let zone = doc.resolution().zone().mm();
+    let r = 2.0;
+    let ball_v = 4.0 / 3.0 * PI * r * r * r;
+    let block_v = 0.6 * 0.6;
+    // world = o + m local, m's columns the images of local x, y, z
+    let unit = |v: Vec3| v * (1.0 / v.length());
+    let z = unit(Vec3::new(1.0, 2.0, 3.0));
+    let x = unit(Vec3::new(0.3, -1.0, 0.7).cross(z));
+    let y = z.cross(x);
+    let dir = |l: [f64; 3]| x * l[0] + y * l[1] + z * l[2];
+    let mut wrong = Vec::new();
+    for o3 in [
+        [0.0, 0.0, 0.0],
+        [1e3, 1e3, 1e3],
+        [2e3, -3e3, 5e3],
+        [8e3, -8e3, 8e3],
+    ] {
+        let place = |l: [f64; 3]| Point3::new(o3[0], o3[1], o3[2]) + dir(l);
+        for (seam, dx) in [("away", -1.0), ("at the touch", 1.0)] {
+            let frame =
+                Frame::new(place([0.0; 3]), dir([0.0, 0.0, 1.0]), dir([dx, 0.0, 0.0])).unwrap();
+            let b = sphere(&frame, Length::from_mm(r), &doc).unwrap().body;
+            for o in [1e-9, 1e-8, 1e-7, 1e-6, 5e-6, 8e-6] {
+                let blk = block(
+                    &Frame::new(
+                        place([2.0 - o, 0.0, -0.3]),
+                        dir([1.0, 0.0, 0.0]),
+                        dir([0.0, 1.0, 0.0]),
+                    )
+                    .unwrap(),
+                    [1.0, 0.6, 0.6].map(Length::from_mm),
+                    &doc,
+                )
+                .unwrap()
+                .body;
+                let want = block_v + ball_v - cap(r, o) / 2.0;
+                for (order, (p, q)) in [(&blk, &b), (&b, &blk)].into_iter().enumerate() {
+                    let tag = format!("at {o3:?} seam {seam} o {o} order {order}");
+                    match run_done(p, q, BooleanOp::Union, doc) {
+                        Ok(done) if solids(&done.body) == 1 => {
+                            wrong.extend(weld_closed(&done, want, 0.0, zone, &tag));
+                        }
+                        other => {
+                            wrong.push(format!("{tag}: {:?}", other.map(|d| solids(&d.body))));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
