@@ -30,8 +30,8 @@ use scx_nurbs::KnotVector;
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{
-    Aim, Bracket, Plane, Surface, curve_surface_gap, curve_surface_gap_then, pcurve_edge_gap,
-    pcurve_of,
+    Aim, Bracket, GapError, Plane, Short, Surface, curve_surface_gap, curve_surface_gap_then,
+    pcurve_edge_gap, pcurve_of,
 };
 
 const W: f64 = 1e-9;
@@ -91,6 +91,15 @@ fn holds(b: Bracket, truth: f64) {
         "{b:?} does not hold {truth}"
     );
     assert!(b.width() <= W, "{b:?} wider than {W}");
+}
+
+/// `b` holds `truth`, to rounding at its scale.
+fn encloses(b: Bracket, truth: f64, at: &str) {
+    let slack = 1e-12 * (1.0 + truth.abs());
+    assert!(
+        b.lower() <= truth + slack && truth <= b.upper() + slack,
+        "{at}: {b:?} does not hold {truth}"
+    );
 }
 
 fn gap(c: &Curve, o: Extent1d, s: &Surface) -> Bracket {
@@ -678,5 +687,169 @@ fn a_traced_edge_over_its_pcurve_is_its_lift() {
         let local: Vec<(f64, f64, f64)> = uv.iter().map(|&[x, y]| (x, y, h)).collect();
         let edge = nurbs(3, knots.clone(), pts(&f, &local), None);
         holds(pgap(&plane, &pcurve, &edge, over(0.0, 1.0)), h);
+    }
+}
+
+/// Row PF3550: [`Aim::Bound`] asks the allowance's question and, within it, the bound to
+/// record. A torus's meridian seam (the circle of radius 1.5 about `(4, 0, 0)` in `y = 0`)
+/// across a drill's wall (a cylinder of radius 0.5 along `x`, its axis at `y = 0.5 - 1e-5`,
+/// `z = 0.6`) stands off the wall at most `0.5 - 0.49999`, at `z = 0.6`: the zone plus
+/// the rounding of `0.49999`, `1.000000000001e-5`. A bracket the zone's 64th wide states
+/// it up to 1.56e-7 high (1.0039e-5 in the drill); asked [`Aim::bound_at`] with an allowance
+/// over the gap, the search ends within the allowance at most the bound's width wide about
+/// it, and with an allowance under the gap, at once, past it.
+#[test]
+fn a_bound_within_its_allowance_is_held_to_the_search_resolution() {
+    let seam = Circle::new(
+        Frame::new(Point3::new(4.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap(),
+        Length::from_mm(1.5),
+        Sense::Forward,
+    )
+    .unwrap();
+    let axis = 0.5 + -1e-5;
+    let wall = scx_surface::Cylinder::new(
+        Frame::new(Point3::new(0.0, axis, 0.6), Vec3::X, Vec3::Y).unwrap(),
+        Length::from_mm(0.5),
+        Sense::Forward,
+    )
+    .unwrap();
+    let (c, s) = (Curve::Circle(seam), Surface::Cylinder(wall));
+    let top = fmath::asin(0.4);
+    let o = over(top - 2e-3, top + 2e-3);
+    assert!((c.point(top).z - 0.6).abs() < 1e-15);
+    let truth = 0.5 - axis;
+    let stop = Stop::new();
+    let mut budget = Budget::new(50_000_000);
+    let coarse =
+        curve_surface_gap(&c, &o, &s, Aim::Width(1e-5 / 64.0), &mut budget, &stop).unwrap();
+    assert!(
+        coarse.lower() <= truth && truth <= coarse.upper(),
+        "{coarse:?}"
+    );
+    let fine = 1e-5 / 64.0;
+    let bound = |allowance| Aim::bound_at(allowance, 5.5, &s, fine).unwrap();
+    let Aim::Bound { width, .. } = bound(1.5e-5) else {
+        panic!("a bound");
+    };
+    let held = curve_surface_gap(&c, &o, &s, bound(1.5e-5), &mut budget, &stop).unwrap();
+    assert_eq!(held.exceeds(1.5e-5), Some(false), "{held:?}");
+    assert!(held.width() <= width, "{held:?} {width}");
+    assert!(
+        held.lower() <= truth + 1e-15 && truth <= held.upper() + 1e-15,
+        "{held:?} {truth}"
+    );
+    assert!(held.upper() < 1e-5 + 1e-10, "{held:?}");
+    let past = curve_surface_gap(&c, &o, &s, bound(0.9e-5), &mut budget, &stop).unwrap();
+    assert_eq!(past.exceeds(0.9e-5), Some(true), "{past:?}");
+    // Far from the origin (`scale` 1e5) the search's own resolution, 4e-7, is wider than a
+    // 64th of the zone: no bound is asked there (the point dip at `(1e5, -1e5, 1e5)`, whose
+    // carried bracket met the wider aim on the way and was recorded 1.01565e-5 against the
+    // writer's first 1.00394e-5).
+    assert!(Aim::bound_at(1.5e-5, 1e5, &s, fine).is_none());
+    assert!(Aim::bound_at(1.5e-5, 1e3, &s, fine).is_some());
+}
+
+/// A rational quarter cylinder of radius `r` about `z` from `z = -2` to `2`, `x, y >= 0`.
+fn quarter_cylinder(r: f64) -> Surface {
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let (mut p, mut w) = (Vec::new(), Vec::new());
+    for (x, y, wt) in [(r, 0.0, 1.0), (r, r, s), (0.0, r, 1.0)] {
+        for z in [-2.0, 2.0] {
+            p.push([x, y, z]);
+            w.push(wt);
+        }
+    }
+    let net = Net::new(3, 2, p).unwrap();
+    Surface::from(NurbsSurface::new(u, v, net, Some(Net::new(3, 2, w).unwrap())).unwrap())
+}
+
+/// Row PF3550 (review): on a NURBS surface a point's distance is a search of its own, its
+/// bracket about [`Aim::finest`]'s width wide, so [`Aim::bound_at`] does not ask that width
+/// there: a line or circle the zone (to `1e-9` and `1e-6` of it) off a rational quarter
+/// cylinder of radius 5, within 1.5 and 3 zones, ran a carried [`Aim::Bound`] past 5e7 units
+/// (197 s), its bracket held at 2.82e-11 just over the width 2.8e-11. Asked as the loops
+/// writer asks (a 64th of the zone, then the allowance where the bracket straddles it), each
+/// search decides within a capped budget, as main's did (at most about 128k units). And a
+/// [`Aim::Bound`] asked there anyway of the line ends [`Short::Precision`] once the carried
+/// bracket stops narrowing (at most 7,575 units), not on the budget. (Of the circle, it still
+/// narrows, slowly: 1.0156e-5 to 1.00023e-5 over 1e6 units; the guard is a backstop, and the
+/// writer never asks it there.)
+#[test]
+fn a_bound_on_a_nurbs_cylinder_at_the_zone_ends_within_a_capped_budget() {
+    let (r, zone) = (5.0, 1e-5);
+    let cyl = quarter_cylinder(r);
+    let fine = zone / 64.0;
+    let stop = Stop::new();
+    let straddles = |b: Bracket, at: f64| b.lower() <= at && b.upper() > at;
+    let a = std::f64::consts::FRAC_PI_6;
+    for f in [0.0, 1e-9, -1e-9, 1e-6, -1e-6] {
+        let g = zone * (1.0 + f);
+        let line = Curve::Line(
+            scx_curve::Line::new(
+                Point3::new((r + g) * fmath::cos(a), (r + g) * fmath::sin(a), -1.0),
+                Vec3::Z,
+            )
+            .unwrap(),
+        );
+        let circle = Curve::Circle(
+            Circle::new(
+                Frame::new(Point3::new(0.0, 0.0, 0.3), Vec3::Z, Vec3::X).unwrap(),
+                Length::from_mm(r + g),
+                Sense::Forward,
+            )
+            .unwrap(),
+        );
+        for (what, c, o) in [
+            ("line", &line, over(0.0, 2.0)),
+            ("circle", &circle, over(0.17, 1.4)),
+        ] {
+            for within in [1.5 * zone, 3.0 * zone] {
+                let at = format!("{what} f {f:e} within {within:e}");
+                assert!(Aim::bound_at(within, 6.0, &cyl, fine).is_none(), "{at}");
+                let mut budget = Budget::new(1_000_000);
+                let (first, then) = curve_surface_gap_then(
+                    c,
+                    &o,
+                    &cyl,
+                    Aim::Width(fine),
+                    Aim::Against(within),
+                    |b| straddles(b, within),
+                    &mut budget,
+                    &stop,
+                )
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+                let b = then.unwrap_or(first);
+                encloses(b, g, &at);
+                assert_eq!(b.exceeds(within), Some(false), "{at}: {b:?}");
+                if what != "line" {
+                    continue;
+                }
+                let mut budget = Budget::new(1_000_000);
+                let bound = Aim::Bound {
+                    allowance: within,
+                    width: 4e-12 * 7.0,
+                };
+                let carried = curve_surface_gap_then(
+                    c,
+                    &o,
+                    &cyl,
+                    Aim::Width(fine),
+                    bound,
+                    |b| straddles(b, zone),
+                    &mut budget,
+                    &stop,
+                );
+                match carried {
+                    Ok((first, then)) => encloses(then.unwrap_or(first), g, &at),
+                    Err(GapError::Undecided {
+                        reached,
+                        why: Short::Precision,
+                    }) => encloses(reached, g, &at),
+                    Err(e) => panic!("{at}: {e:?}"),
+                }
+            }
+        }
     }
 }

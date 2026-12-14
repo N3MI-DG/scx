@@ -117147,6 +117147,147 @@ Cost (A1 F0 `all(blk; p1, p2)`, op only, instructions:u, best of 3 on one core, 
 Tests: `removed_features::boolean_all_warns_every_gap_its_steps_close` (fold route: the warnings equal the chain's exactly; composed route: both gaps warn; records and volumes as the chain's; fails on main with no warning). No pin test (the pin has no warnings). No test removed.
 Retries: none. Slow-downs: +0.013% on the measured case (report composition). Sampled: none. Pin-shape: none. Solidcore bugs: none.
 
+## PF3550 as built (12-06, area-seam-measure-1): a seam piece's gap recorded to the search's resolution
+
+Cause. The torus-seam drill at `d = -1e-5` (meridian and outer equator, either side): the
+seam's two pieces between the wall's crossings stand off the drill's wall by at most `|d|`,
+at the dip's middle. In floats that is `0.5 - 0.49999 = 1.000000000001e-5`, the zone plus
+the rounding of the drill's offset: the seam is past the zone of the wall by 1e-17, so
+the pieces need a record, and no seam piece can be within the zone. The loops writer
+(`Build::write_loops`) read the piece off the wall (`miss` 1.000000000001e-5, its own
+reading exact) and recorded the upper end of a certified bracket asked a 64th of the zone
+wide: `[9.99999998e-6, 1.0039e-5]`, recorded `Measured` 1.0039e-5. Neither the seam's
+split, its pcurve fit nor the section curve put it there: the seam pieces are exact circles,
+and the record overstated their gap by 3.9e-8 (the bracket's width) and called a certified
+bracket a measurement.
+
+Fix. (a) `scx-surface`: a new `Aim::Bound { allowance, width }` (with `Aim::bound_at`):
+as `Aim::Against`, but a bracket under the allowance ends only once at most `width` wide,
+so one search asks the coincidence's question and gives the bound to record. `Aim::met` is
+public, and `scx-bodyq`'s contact search calls it instead of its own copy. (b)
+`write_loops`: a first bracket that straddles the zone (or, as before, the coincidence) is
+carried on in the same search to `Aim::bound_at(within, scale)`, the search's own
+resolution at the edge's scale (`Aim::finest`'s width, as PF3159's mouth corners). Where it
+was carried on, from the zone or under it, and the edge had no record, the record is
+`Certified` `Claim::CurveOnSurfaces` at the wall's gap, where the curve's certified gaps
+from the faces of each operand edge it is a piece of (its own faces, a few units of
+rounding) are proved within it too (`Build::on_own_faces`, `Aim::Against` of the record:
+asked to `Aim::finest`, a near-zero gap on a NURBS face ran the 5e6-unit budget out on
+`pt-4d096c8568aa7860` and `pt-5da7659bf1ee9337`, CI run 1). Elsewhere the record is
+`Measured` as before. No bound moved, the zone
+did not move.
+
+Result (sweep of `seam_drill.rs`'s 5 operands x 11 offsets x 2 sides, 110 differences,
+every edge record listed): before, 8 records `Measured` 1.003908e-5 to 1.003914e-5 (the two
+seam pieces of the torus meridian and equator at `d = -1e-5`, both sides), 184 Certified;
+after, those 8 are `Certified` 1.0000009547e-5 to 1.0000009722e-5 (past the gap by under
+the search width, 2.6e-11), 192 Certified, none Measured. Topology, volumes and every
+other record unchanged. The pin gives the same pieces tolerance 4e-5 (2e-5 elsewhere).
+
+Costs (op alone, instructions:u, best of 3, one core, test profile with debug assertions,
+one call minus the operands-only run):
+| case | main | branch | pin (release, one call per process) |
+|---|---|---|---|
+| torus meridian d -1e-5 side +1 | 309.69 M | 311.47 M (+0.57%) | 720.6 M |
+| torus meridian d -1e-5 side -1 | 274.99 M | 276.77 M (+0.65%) | 764.2 M |
+| torus meridian d -5e-6 side +1 (no carry) | 290.68 M | 290.68 M (first version) | not measured |
+| torus meridian d -5e-6 side -1 (no carry) | 261.11 M | 261.11 M (first version) | not measured |
+
+The `d -5e-6` rows were measured on the slice's first version (own faces asked to
+`Aim::finest`); that path is not reached there (no bracket straddles the zone), unchanged
+since.
+
+Tests: `seam_drill::a_torus_seam_piece_across_a_drills_dip_records_its_gap_to_the_search_resolution`
+(meridian and equator, both sides: no Measured record; the two seam pieces Certified
+`CurveOnSurfaces` under `1e-5 + 1e-10`); `gap_truth::a_bound_within_its_allowance_is_held_to_the_search_resolution`
+(the seam circle against the wall: a zone/64 bracket holds the truth; `Aim::bound_at` over
+the gap ends within it at most its width wide about the truth, under the gap ends at once
+past it). Pin tests: none (no pin PR). Removed: none.
+
+retries: none (the carried search is one search; its aim is chosen up front).
+slow-downs: +0.57% / +0.65% on the two cases above (the search carried to its resolution
+and one certified gap per face of the seam's operand edge, `// perf:` at both sites); none
+on cases that do not straddle the zone. Case-cost: not run (per gate batch, by the
+coordinator). sampled: none. pin-shape: none. solidcore bugs: none.
+Mapping: none (no pin function; the pin records these pieces by its own sampled tolerance).
+
+
+## PF3550 fix round (12-06, area-seam-measure-fix-1r): bound only where it ends, a guarded carry, the tighter bracket
+
+Review (seam-measure-review-1): certificates sound; three fixes.
+
+FIX 1 (a bound that never ends on a NURBS face). A line or circle the zone off a rational
+quarter cylinder of radius 5, within 1.5 or 3 zones, carried to `Aim::Bound` ran 5e7 units
+(197 s): a NURBS point's distance is a search of its own, and the bracket held at 2.82e-11
+against the asked width 2.8e-11. (a) `Aim::bound_at(allowance, scale, surface, under)` is
+now `Option`: a bound only on an analytic kind (`kind_of`) and only where the finest width
+at the edge's scale is under `under` (the writer passes a 64th of the zone). Elsewhere the
+writer carries `Aim::Against(within)` as main did, and only on a bracket straddling
+`within`. (c) A guard in `staged` (`Narrowing`): a run carried to an `Aim::Bound` must have
+narrowed its bracket each time the work since the search began doubles, else it ends
+`Short::Precision`. Only Bound carries are guarded: a run carried to `Aim::Against` or
+`Aim::Width` (the writer's coincidence carry, the import's `kept_off_surface`, the step
+assembly's `OnSurface::prove_then`) ends exactly as on main, so no caller's answer moves.
+(Guarding those too was measured: the scx-boolean tests' write_loops spent 4,980 fewer gap
+units with the same records, but it changes when main's at-allowance NURBS searches end, so
+it is left for a row of its own.) Test: `gap_truth::a_bound_on_a_nurbs_cylinder_at_the_zone_ends_within_a_capped_budget`
+(line and circle at the zone, 1e-9 and 1e-6 either side, within 1.5 and 3 zones: no bound is
+asked, the writer's search decides in a 1e6-unit budget and holds the truth; a Bound asked
+of the line anyway ends Precision).
+
+FIX 2 (far frames). At scale 1e5 the finest width (4e-7) is wider than a 64th of the zone,
+and the carried bracket was the first that met the wider aim on the way: point_dip recorded
+1.01565e-5 against main's 1.00394e-5. No bound is asked there now (FIX 1a's `under`), and
+where a carried bracket is taken, the record is the common part of both brackets (lower =
+max, upper = min). Test: `gap_truth::a_bound_within_its_allowance_is_held_to_the_search_resolution`
+(no bound at scale 1e5, one at 1e3).
+
+FIX 3 (numbers, final tip, instrumented side-channel over every write_loops call; main mode
+= the bound and the guard switched off in the same binary):
+- scx-boolean tests (2,125 calls): 879 records Measured -> Certified (zone_apart 435,
+  line_join 148, counterbore_off_axis 107, crevice_frames 64, thin_at_the_zone 42,
+  parallel_cylinders_seam 35, interference 24, seam_drill 12, pin_in_hole 8, ops_cases 4);
+  76 records drop in value (counterbore_off_axis 38, thin_at_the_zone 18, seam_drill 12,
+  parallel_cylinders_seam 8); none rises. All 1001 tests pass.
+- Gap units over those calls: main 11,319, tip 16,974 (+5,655) plus 14,306 for the own-face
+  proofs (`on_own_faces`): 31,280 against 11,319, 2.76x in this side's work.
+- Corpora (the same side-channel, one test per process, main mode then tip): booleans corpus
+  4 calls, 4 Measured -> Certified, 4 drop, none rises (gap units 24 -> 43, plus 40 own-face);
+  pin-tests booleans 40 calls, 25 Measured -> Certified, 2 drop, none rises (gap units
+  172 -> 192, plus 442 own-face). Whole test, instructions:u (4 cores, both core types summed):
+  booleans corpus 7,791.92 G -> 7,791.83 G, pin-tests booleans 15,662.99 G -> 15,662.60 G
+  (under 0.01% either way).
+- Count files (blessed on the tip, diffed against main's): the booleans count files do not
+  change (no row moves, no warning lost). rig_count.txt's three
+  `shell/26766-shell-disc-with-slanted-flat-*` lines read `CurveShape:Radius`, not `Kink`,
+  with the fix switched off in the same binary too (equal rank, a stale count file): blessed
+  in a commit of its own.
+- Clippy asked for two edits after these figures, neither changing behaviour: the guard's
+  `match` is an `if let`, and the gap_truth test's angle is `FRAC_PI_6` (was `0.5236`); the
+  capped-budget test's line now ends Precision within 7,575 units (re-run).
+
+Op cost (instructions:u, whole test, one test per process, one pinned core, best of 3,
+test profile, main vs tip in the same binary):
+| test | main | tip | delta |
+|---|---|---|---|
+| zone_apart::two_pins_a_zone_apart_join_a_plate | 55.849 G | 56.200 G | +0.63% |
+| line_join::a_post_split_along_a_pins_crevice_closes_it_in_every_order | 2.460 G | 2.480 G | +0.78% |
+| crevice_frames::a_pin_and_its_beside_block_united_last_close_both_crevices_in_every_frame | 4.661 G | 4.688 G | +0.58% |
+| thin_at_the_zone::a_counterbores_film_is_read_over_the_whole_pair_wherever_its_seam_lies | 14.898 G | 14.921 G | +0.15% |
+| counterbore_off_axis::a_counterbore_tangent_inside_its_pilot_hole_builds_clean_or_is_refused | 54.755 G | 54.806 G | +0.09% |
+| interference::a_screw_off_its_hole_within_its_bands_is_built_in_both_orders | 34.740 G | 34.740 G | 0.00% |
+| interference::a_screw_cut_at_its_crevice_s_end_is_refused_as_thinner_than_the_resolution | 22.013 G | 22.013 G | 0.00% |
+| seam_drill::a_drill_beside_either_torus_seam_builds_at_the_closed_form | 107.983 G | 107.989 G | +0.01% |
+Whole scx-boolean test program (8 threads, both core types summed): main 1,729.2 G, tip
+1,744.5 G (+0.9%; a multi-threaded run, noisy). Pin: these are scx's own test programs, which the pin
+cannot run. On the one pin-recorded case the round reaches (the torus seam drill, PF3550 above:
+pin 720.6 M / 764.2 M against scx 311.5 M / 276.8 M), seam_drill's test moves +0.01%.
+
+retries: none (the guard ends a carried run Precision; nothing is searched again).
+slow-downs: up to +0.78% per test above (the bound's carry and one certified gap per own
+face, `// perf:` at both sites); gap units 2.76x on write_loops' calls; case-cost not run
+(per gate batch, by the coordinator).
+sampled: none. pin-shape: none. solidcore bugs: none.
 ## PF3540 as built (12-06, area-bend-short-1): a lone bend's circles seamed farthest from its axis
 
 - **The case** (bend-rim-1): a unit circle short of a lone bend's axis (radius 2), turned `TAU - 0.01`. Main built

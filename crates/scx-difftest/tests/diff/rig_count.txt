@@ -2145,11 +2145,11 @@ shell/26766-shell-cabin-block-with-two-rear-rounds-5-mm-wall unsupported #2 shel
 shell/26766-shell-cabin-block-with-two-rear-rounds-5-mm-wall#2 shell unsupported offset_local pin=built
 shell/26766-shell-cabin-block-with-two-rear-rounds-8-mm-wall unsupported #2 shell offset_local rig=none
 shell/26766-shell-cabin-block-with-two-rear-rounds-8-mm-wall#2 shell unsupported offset_local pin=built
-shell/26766-shell-disc-with-slanted-flat-2-mm-wall check-fails #2 shell CurveShape:Kink rig=none
+shell/26766-shell-disc-with-slanted-flat-2-mm-wall check-fails #2 shell CurveShape:Radius rig=none
 shell/26766-shell-disc-with-slanted-flat-2-mm-wall#2 shell built pin=built
-shell/26766-shell-disc-with-slanted-flat-3-mm-wall check-fails #2 shell CurveShape:Kink rig=none
+shell/26766-shell-disc-with-slanted-flat-3-mm-wall check-fails #2 shell CurveShape:Radius rig=none
 shell/26766-shell-disc-with-slanted-flat-3-mm-wall#2 shell built pin=built
-shell/26766-shell-disc-with-slanted-flat-both-edges-rounded-4-mm-wall check-fails #2 shell CurveShape:Kink rig=none
+shell/26766-shell-disc-with-slanted-flat-both-edges-rounded-4-mm-wall check-fails #2 shell CurveShape:Radius rig=none
 shell/26766-shell-disc-with-slanted-flat-both-edges-rounded-4-mm-wall#2 shell built pin=built
 shell/26766-shell-disc-with-slanted-flat-half-mm-wall built truth rig=none
 shell/26766-shell-disc-with-slanted-flat-half-mm-wall#2 shell built pin=built

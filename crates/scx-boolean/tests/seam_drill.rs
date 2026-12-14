@@ -18,6 +18,7 @@ use scx_brep::Document;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_check::Contacts;
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Claim};
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
@@ -233,5 +234,53 @@ fn a_drill_crossing_a_torus_meridian_by_under_three_zones_is_at_the_closed_form(
         // 3.9e-9 and 3.5e-10 at -1e-5, -5e-6 and -1e-6, so each of those fails on it.
         let tight = drill(x0, yc, 0.6, doc);
         drilled_within(&ring, &tight, Some(want), 1e-10, &what, doc);
+    }
+}
+
+/// PF3550: at `d` one zone inside either torus seam, the seam's pieces between the wall's two
+/// crossings stand off the wall by at most `|d|`, the zone plus the rounding of `0.49999`
+/// (`1.000000000001e-5`). The loops writer recorded each as the upper end of a bracket a 64th
+/// of the zone wide, `Measured` 1.0039e-5. Each is now the gap to the search's own resolution
+/// (under `1e-5 + 1e-10`), certified on the seam's faces and the wall
+/// (`Claim::CurveOnSurfaces`), and no edge of the body is recorded `Measured`.
+#[test]
+fn a_torus_seam_piece_across_a_drills_dip_records_its_gap_to_the_search_resolution() {
+    let doc = Document::default();
+    let zone = doc.resolution().zone().mm();
+    let (big, small, x0) = (4.0, 1.5, 4.5);
+    let ring = torus(&frame([0.0; 3], Vec3::Z, Vec3::X), mm(big), mm(small), &doc)
+        .unwrap()
+        .body;
+    for s in [1.0, -1.0] {
+        let off = s * (RD - 1e-5);
+        for (seam, yc, zc) in [("meridian", off, 0.6), ("equator", 1.2, off)] {
+            let what = format!("torus {seam} side {s}");
+            let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let done = boolean(&ring, &drill(x0, yc, zc, doc), BooleanOp::Subtract, &mut cx)
+                .unwrap_or_else(|e| panic!("{what}: {}", e.name()));
+            let mut seams = 0;
+            for e in done.body.edges() {
+                let Some(r) = e.accuracy() else {
+                    continue;
+                };
+                let acc = r.acc.length().mm();
+                assert!(
+                    !matches!(r.basis, Basis::Measured),
+                    "{what}: {:?} {r:?}",
+                    e.id()
+                );
+                if acc < 0.5 * zone {
+                    continue;
+                }
+                assert!(acc < zone + 1e-10, "{what}: {:?} {acc:e}", e.id());
+                let Basis::Certified(c) = r.basis else {
+                    panic!("{what}: {:?} {r:?}", e.id());
+                };
+                assert_eq!(c.claim, Claim::CurveOnSurfaces, "{what}");
+                seams += 1;
+            }
+            assert_eq!(seams, 2, "{what}: the two seam pieces");
+        }
     }
 }
