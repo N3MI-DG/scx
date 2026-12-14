@@ -632,6 +632,64 @@ impl<'s> Survey<'s> {
         Ok(out)
     }
 
+    /// The seeds of the room check's sampled march (row PF3955): the pin's start points, in
+    /// f64 as the pin finds them, on each candidate pair the cells' proofs left (the pin's
+    /// leaf node pairs: a cell is a span of the surface, as a leaf of the pin's cache is a
+    /// part of one, and the pairs left are those whose boxes meet). On each piece side that
+    /// lies on its extent's rim, the side's local solve against the other piece
+    /// ([`interior::rim_start`], the pin's `find_boundary_start_points_under`); then the
+    /// local solve from the pieces' middles ([`interior::start`], `find_interior_curves`).
+    /// No critical solve, no valley test and no proof of the rim crossings: a curve that no
+    /// solve lands on is not found, as in the pin. Seeds at one point are one seed.
+    ///
+    /// # Errors
+    ///
+    /// [`SsiError::Budget`] and [`SsiError::Stopped`].
+    pub(super) fn leaf_seeds(
+        &self,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Seed>, SsiError> {
+        let tol = self.found.tolerance();
+        let mut out: Vec<Seed> = Vec::new();
+        let add = |s: Seed, out: &mut Vec<Seed>| {
+            if !out.iter().any(|o| o.same_as(&s, tol)) {
+                out.push(s);
+            }
+        };
+        let (Some(ea), Some(eb)) = (self.found.extent(0), self.found.extent(1)) else {
+            return Ok(out);
+        };
+        for p in self.found.pairs() {
+            budget.charge(1)?;
+            stop.check()?;
+            for (on, (piece, extent)) in [(&p.a.uv, ea), (&p.b.uv, eb)].into_iter().enumerate() {
+                for side in [Side::ULow, Side::UHigh, Side::VLow, Side::VHigh] {
+                    let (along_u, at, rim) = match side {
+                        Side::ULow => (false, piece.x_min(), extent.x_min()),
+                        Side::UHigh => (false, piece.x_max(), extent.x_max()),
+                        Side::VLow => (true, piece.y_min(), extent.y_min()),
+                        Side::VHigh => (true, piece.y_max(), extent.y_max()),
+                    };
+                    // The rims of the extents only: the pin's boundary curves.
+                    if at != rim {
+                        continue;
+                    }
+                    if let Some((point, uv)) =
+                        interior::rim_start(self.surfaces, [ea, eb], p, (on, along_u, at), tol)
+                    {
+                        let site = Site::Edge { surface: on, side };
+                        add(Seed::found(point, uv, site), &mut out);
+                    }
+                }
+            }
+            if let Some((point, uv)) = interior::start(self.surfaces, [ea, eb], p, tol) {
+                add(Seed::found(point, uv, Site::Interior), &mut out);
+            }
+        }
+        Ok(out)
+    }
+
     /// The valleys of the candidate pairs (module docs, "Valleys"), whose cones are not apart,
     /// in the pairs' order. A pair whose patch or normal cone is not bounded is passed over:
     /// [`Survey::plans`] halves it and seeks the valley in its halves.

@@ -994,7 +994,9 @@ fn crosses_knots_within_ulps(in_v: bool) {
 /// Row PF3955: the sampled march a caller only reads ([`super::March::sampled`], the room
 /// check's) leaves its branches as traced, while the sampled rule whose answer is written
 /// (the Boolean's, [`super::Rule::sampled`]) compacts them; both trace the same branches,
-/// each on its curve.
+/// each on its curve. The read march is seeded at the pin's start points (`Rule::by_leaves`)
+/// and the written one at the survey's, so the two traces start apart and their knots are
+/// not compared (row PF3955 slice 2).
 #[test]
 fn a_queried_sampled_march_is_the_sampled_one_left_uncompacted() {
     use scx_num::cert::{DecisionSite, Proofs};
@@ -1060,13 +1062,75 @@ fn a_queried_sampled_march_is_the_sampled_one_left_uncompacted() {
                 off(which, p)
             );
         }
-        let knots = |t: &Traced| {
-            t.branches
-                .iter()
-                .map(|b| b.curve.knots().len())
-                .sum::<usize>()
-        };
-        assert!(knots(&read) >= knots(&written), "pair {k}");
     }
     assert!(super::Rule::CERTIFIED.compacts());
+}
+
+/// Row PF3955: the room check's sampled march ([`super::March::sampled`]) alone takes the
+/// pin's route (`Rule::by_leaves`: seeds from the pin's start points, no critical solve, no
+/// field path); the proved march and the Boolean's sampled one do not. On pairs that cross
+/// (an analytic pair the field path would answer, and NURBS pairs) it finds the branches the
+/// proved march finds, each on its curve; on a pair apart it finds none.
+#[test]
+fn the_room_checks_sampled_march_seeds_at_the_pins_start_points() {
+    use scx_num::cert::{DecisionSite, Proofs};
+    assert!(!super::Rule::CERTIFIED.by_leaves());
+    let [(sphere, se), (_, pe)] = nurbs_sphere_and_plane();
+    let far = Plane::new(frame([0.0, 0.0, 10.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]));
+    let pairs = [
+        tpipe(),
+        as_nurbs(tpipe()),
+        as_nurbs(nurbs_sphere_and_plane()),
+        [(sphere, se), (Surface::Plane(far), pe)],
+    ];
+    for (k, pair) in pairs.iter().enumerate() {
+        let [(a, ae), (b, be)] = pair;
+        let ask = |rule: super::Rule, budget: &mut Budget| {
+            super::moved(
+                a,
+                ae,
+                b,
+                be,
+                acc(),
+                None,
+                &[],
+                res(),
+                zone(),
+                false,
+                false,
+                None,
+                rule,
+                budget,
+                &Stop::new(),
+            )
+            .map(|(t, _)| t)
+            .map_err(super::Refusal::from)
+        };
+        let proved = ask(super::Rule::CERTIFIED, &mut Budget::unlimited()).unwrap();
+        let read = Proofs::Sample
+            .fork_decision(
+                DecisionSite::MarchCert,
+                &mut Budget::unlimited(),
+                (),
+                |_, ()| -> Result<Traced, super::Refusal> { unreachable!("Sample takes the arm") },
+                |budget, lic, ()| {
+                    assert!(!super::Rule::sampled(lic).by_leaves());
+                    let rule = super::March::sampled(lic).0;
+                    assert!(rule.by_leaves());
+                    ask(rule, budget).map(|t| lic.unproved(t))
+                },
+            )
+            .unwrap()
+            .settle_with(|_| ());
+        assert_eq!(read.branches.len(), proved.branches.len(), "pair {k}");
+        assert_eq!(read.branches.is_empty(), k == 3, "pair {k}");
+        let which = usize::from(k == 2);
+        for p in points(&read) {
+            assert!(
+                off(which, p) < 1e-6,
+                "pair {k}: {p:?} off by {}",
+                off(which, p)
+            );
+        }
+    }
 }

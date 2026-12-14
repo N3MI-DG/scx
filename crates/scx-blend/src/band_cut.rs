@@ -163,6 +163,7 @@ fn judge(
         stop: cx.stop,
         rims: crate::closed::Rims::new(body),
         unjudged: false,
+        retried: false,
         licence,
         solve,
     };
@@ -204,6 +205,10 @@ fn judge(
     // solidcore::blend::fillet_executive::session::band_cuts::band_cuts_the_part_cached
     if j.unjudged || worst.is_some() {
         cx.scratch.owe(Owed::BandCutSections, None);
+    }
+    // the pin's retry (RD93, row PF3837): declared where it found a section
+    if j.retried {
+        cx.scratch.owe(Owed::PinRetry, None);
     }
     Ok(worst.map(|(e, fits)| {
         let accuracy = body
@@ -352,6 +357,9 @@ struct Judge<'a, 'f, 's> {
     rims: crate::closed::Rims<'a>,
     /// A section was not judged: the pin finds none there.
     unjudged: bool,
+    /// A section was found only by the pin's second solve, from the section before, after
+    /// the one from the dropped seeds found none (its retry, RD93: owed as `PinRetry`).
+    retried: bool,
     /// The licence of the sampled arm of [`DecisionSite::PointClass`] (row PF3769): the
     /// sections' middles are classified by the pin's ray fire
     /// ([`scx_bodyq::classify_point_sampled`]).

@@ -933,7 +933,10 @@ impl Read {
         else {
             return Err(defect());
         };
-        // A run starts where the wall differs from the one before it (round the loop).
+        // A run starts where the wall differs from the one before it (round the loop): the
+        // walls of adjacent rim edges that lie in one plane are one planar face, so a flat end
+        // or a box's lip is one face, not one per rim edge as the pin builds them (ruled 12-14,
+        // "thicken rim walls, final").
         let mut breaks: Vec<usize> = Vec::new();
         if n > 1 {
             let mut before = last_wall;

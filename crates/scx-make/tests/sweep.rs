@@ -2933,23 +2933,56 @@ fn a_closed_path_whose_bend_run_ends_at_both_corners_of_a_short_piece_is_filled(
     }
 }
 
-/// The same D on legs 6 with a bar wider than its base each side (4.1, 4.5): the two leads
-/// of the bend's run come side by side under the base, each cutter reaching the other's
-/// outer corner, which no other run holds. Refused [`Refusal::TightArc`] at the bend, decided
-/// before anything is cut (a body would come out short).
+/// PF3414: the D on legs with a bar wider than its base each side (4.1, 4.5, 6): the two leads
+/// of the bend's run come side by side under the base, each cutter reaching the other's outer
+/// corner, which no other run holds. Each lead is swept alone and cut by its own cutter, the
+/// run ending square at both corners: the filled outline offset with mitred corners,
+/// `A + w P + w^2 (pi / 2 + sum tan(turn / 2))`, exact, one solid and Full-clean from every
+/// start both ways. Before, refused [`Refusal::TightArc`] at the bend (SolidCraft builds legs 6, bar 4.5
+/// 143.602 against 202.866, docs/12 `sweep-bend-at-corner-cut-short`).
 #[test]
-fn a_bend_run_whose_leads_would_cut_each_others_corners_is_refused() {
-    let d = d_with_legs(6.0, &[]);
-    for w in [4.1, 4.5] {
-        for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
-            for k in 0..round.len() {
-                let mut pieces = round.clone();
-                pieces.rotate_left(k);
-                let e = refusal(&[across(w, 1.0)], &at_start(&pieces), &pieces);
-                assert!(
-                    matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
-                    "bar {w}, {way}, from piece {k}: {e:?}"
-                );
+fn a_bend_run_whose_leads_would_cut_each_others_corners_sweeps_its_leads_alone() {
+    let root2 = (2.0_f64).sqrt();
+    // (name, path, sum of tan(turn / 2) at the corners, area, perimeter)
+    let mut cases = Vec::new();
+    for legs in [0.0_f64, 1.0, 6.0] {
+        cases.push((
+            format!("legs {legs}"),
+            d_with_legs(legs, &[]),
+            2.0,
+            2.0 * PI + 4.0 * legs,
+            2.0 * PI + 2.0 * legs + 4.0,
+        ));
+    }
+    cases.push((
+        "V base".into(),
+        d_with_legs(6.0, &[p3(2.0, 0.0, -8.0)]),
+        2.0 * (root2 - 1.0) + 1.0,
+        2.0 * PI + 24.0 + 4.0,
+        2.0 * PI + 12.0 + 4.0 * root2,
+    ));
+    for (name, d, tans, area, perimeter) in cases {
+        for w in [4.1, 4.5, 6.0] {
+            let want = area + w * perimeter + w * w * (PI / 2.0 + tans);
+            for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
+                for k in 0..round.len() {
+                    let mut pieces = round.clone();
+                    pieces.rotate_left(k);
+                    let what = format!("{name}, bar {w}, {way}, from piece {k}");
+                    let m = sweep(
+                        &region(&[across(w, 1.0)]),
+                        &at_start(&pieces),
+                        &path(&pieces),
+                        &PLAIN,
+                        &mut PlainCx::new().cx(&doc()),
+                    )
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                    assert_volume(&m.body, want, &what);
+                    assert_full(&m.body, &what);
+                    assert_eq!(m.body.shells().len(), 2, "{what}");
+                    assert!(m.faces.start.is_empty() && m.faces.end.is_empty(), "{what}");
+                    assert_eq!(m.faces.walls.len(), pieces.len(), "{what}");
+                }
             }
         }
     }
@@ -3021,28 +3054,41 @@ fn a_closed_path_split_mid_line_has_no_corner_at_the_split() {
     }
 }
 
-/// sweep-review-3 F1: the D on unequal legs, 1 and 5, closed by the slanted base from
-/// `(4, -5)` to `(0, -1)` (corners turning 135 and 45 degrees), a bar past the bend's centre
-/// (2.5, 3, 4 each side). The short leg's lead, cut back to its mitre, would reach across the
-/// long leg's foot, which only the bend's run holds: refused [`Refusal::TightArc`] at the
-/// bend, decided before anything is cut, from every start both ways. Before, the body came
-/// out short (110.743 against 111.696 at bar 3).
+/// sweep-review-3 F1 and PF3414: the D on unequal legs, 1 and 5, closed by the slanted base
+/// from `(4, -5)` to `(0, -1)` (corners turning 135 and 45 degrees), a bar past the bend's
+/// centre (2.5, 3, 4 each side). The short leg's lead, cut back to its mitre, would reach
+/// across the long leg's foot, which only the bend's run holds: each lead is swept alone and
+/// cut by its own cutter, so the run keeps the foot. The filled outline offset with mitred
+/// corners, `A + w P + w^2 (pi / 2 + sum tan(turn / 2))`, exact, one solid and Full-clean from
+/// every start both ways. Before, refused [`Refusal::TightArc`] at the bend (and before that
+/// short, 110.743 against 111.696 at bar 3).
 #[test]
-fn a_bend_run_whose_lead_would_cut_its_own_other_leg_is_refused() {
+fn a_bend_run_whose_lead_would_cut_its_own_other_leg_sweeps_its_leads_alone() {
     let mut d = d_with_legs(1.0, &[]);
     // the right leg 5 long, the base slanted back to the left leg's foot
     d[2] = line(p3(4.0, 0.0, 0.0), p3(4.0, 0.0, -5.0));
     d[3] = line(p3(4.0, 0.0, -5.0), p3(0.0, 0.0, -1.0));
+    let root2 = (2.0_f64).sqrt();
+    // tan(135 / 2 degrees) + tan(45 / 2 degrees) = 2 sqrt 2
+    let (tans, area, perimeter) = (2.0 * root2, 2.0 * PI + 12.0, 2.0 * PI + 6.0 + 4.0 * root2);
     for w in [2.5, 3.0, 4.0] {
+        let want = area + w * perimeter + w * w * (PI / 2.0 + tans);
         for (round, way) in [(d.clone(), "forward"), (reversed(&d), "reversed")] {
             for k in 0..round.len() {
                 let mut pieces = round.clone();
                 pieces.rotate_left(k);
-                let e = refusal(&[across(w, 1.0)], &at_start(&pieces), &pieces);
-                assert!(
-                    matches!(e, MakeError::Refused(Refusal::TightArc { .. })),
-                    "bar {w}, {way}, from piece {k}: {e:?}"
-                );
+                let what = format!("bar {w}, {way}, from piece {k}");
+                let m = sweep(
+                    &region(&[across(w, 1.0)]),
+                    &at_start(&pieces),
+                    &path(&pieces),
+                    &PLAIN,
+                    &mut PlainCx::new().cx(&doc()),
+                )
+                .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_volume(&m.body, want, &what);
+                assert_full(&m.body, &what);
+                assert_eq!(m.body.shells().len(), 2, "{what}");
             }
         }
     }

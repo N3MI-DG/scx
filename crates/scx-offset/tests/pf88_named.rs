@@ -167,6 +167,10 @@ fn a_bent_sheet_thickened_past_its_bend_is_refused_naming_its_radius() {
         let b = thick(&sheet, point, t).unwrap();
         solid(&b);
         assert!(rel(vol(&b), v) < 1e-9, "by {t}: {} against {v}", vol(&b));
+        // Each flat end's three rim walls lie in one plane: one end face each (ruled 12-14,
+        // "thicken rim walls, final"; the pin builds one wall per edge use, 14/28/16).
+        let counts = [b.faces().len(), b.edges().len(), b.vertices().len()];
+        assert_eq!(counts, [10, 24, 16], "by {t}");
     }
 }
 

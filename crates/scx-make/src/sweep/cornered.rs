@@ -55,8 +55,11 @@
 //!   at both corners (PF3440, PF3954: the arc's two leads of the 295 degree sector cross in
 //!   its gap, so swept with the arc they make one body overlapping itself). A run
 //!   swept by sides (module `bent`) is cut by its leads' parts alone, the swept points'
-//!   union at its corners, with no warning. All of a run's other cutters are subtracted in
-//!   one Boolean.
+//!   union at its corners, with no warning; where one lead's part would reach the other
+//!   lead's kept corner or the run's own other line pieces (a bar wider than the piece
+//!   between the run's corners), each of its leads is swept alone and cut by its own part
+//!   alone, the run ending square at both corners (PF3414). All of a run's other cutters
+//!   are subtracted in one Boolean.
 //! - **Union.** The cut runs are united neighbours first, in a balanced tree (SolidCraft's
 //!   `joined_runs`), each meeting the next across its mitre plane.
 //!
@@ -2071,7 +2074,6 @@ fn swept(
         let (t0, t1, pre, post) = (p.t0, p.t1, p.pre, p.post);
         let s = p.run.pieces.first().copied().unwrap_or(0);
         let mut route = Vec::with_capacity(p.given.len() + 2);
-        let lead_in = usize::from(p.entry.is_some());
         if p.entry.is_some() {
             route.push(entry_lead(a0, t0, pre));
         }
@@ -2087,11 +2089,6 @@ fn swept(
             let z = if tilted { px.cross(py) } else { t0.as_vec() };
             Frame::new(a0 - t0.as_vec() * pre, z, px)
                 .ok_or(MakeError::Defect(Defect::PlaneFrame))?
-        };
-        let index = |k: usize| {
-            k.checked_sub(lead_in)
-                .and_then(|k| p.run.pieces.get(k).copied())
-                .unwrap_or(s)
         };
         // a smooth run reaching past a bend's axis is swept apart there (module `bent`, as
         // SolidCraft's `cornered` sweeps each run by `swept_run`); its leads are lines on
@@ -2255,9 +2252,9 @@ fn swept(
                 boxes.push(boxed);
             }
         }
-        // A lead's cutter that takes a part of the sweep no other run holds is the by-sides
-        // route's refusal (`bent::tight`); any other run then keeps main's route, cut by its
-        // boxes (decided here from the geometry, before any sweep): two leads of one run side
+        // A lead's cutter that takes a part of the sweep no other run holds sends a run swept
+        // by sides to its leads swept alone (PF3414); any other run then keeps main's route,
+        // cut by its boxes (decided here from the geometry, before any sweep): two leads of one run side
         // by side, a cutter reaching the other's kept outer corner (a section reaching across
         // more than the piece between them: sweep-review-2 F3, the D on legs with a bar wider
         // than its base), or a lead reaching across the run's own line pieces beyond the one
@@ -2383,8 +2380,15 @@ fn swept(
         }
         if takes_kept {
             match profile {
-                Profile::Region(r) if by_sides => {
-                    return Err(renamed(bent::tight(r, &frame, &route, zone)?, index));
+                // a run swept by sides keeps every point it sweeps (its leads' parts past the
+                // mitres take none of it): each lead is swept alone and cut by its own cutter
+                // alone, so no cutter reaches the other lead or the run, and the run ends
+                // square at both corners (PF3414: the D on legs with a bar wider than its
+                // base, the D on unequal legs)
+                Profile::Region(_) if by_sides => {
+                    for c in &mut leads_past {
+                        c.alone = true;
+                    }
                 }
                 _ => {
                     leads_past.clear();

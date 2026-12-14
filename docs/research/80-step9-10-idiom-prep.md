@@ -18185,3 +18185,15 @@ No case moved from built to refused at the pin; none of these is a pin defect, s
 **solidcore's tests.** `#[test]` functions under `solidcore/`: 15,644 to 16,918. 1,299 are new (about 400 calling a kernel operation), 242 have edited bodies and 28 left. PF3904 re-captures the parity table's pin tests at the new pin.
 
 **Rows.** PF3892-PF3904 (repin4): the behaviour changes this range brings that scx lacks, each with its pin PR and case files (PF3892-PF3900 and PF3905-PF3907, S; PF3908, P); refusal remedies (PF3901, P); the range's algorithmic speed-ups for fillets and for the other everyday ops (PF3902, PF3903, P late).
+
+## repin5 as built (12-14)
+
+**What.** The comparison pin moves from 1dd23931a8 to 22ba5d37ce, SolidCraft's main on 12-14, whose `solidcore/` tree (3775da4b28) is the public mirror tangency-labs/solidcore at a2ee948da1. 163 first-parent merges lie between them, 50 touching `solidcore/`: 32 fixes and behaviour changes, 3 new kernel calls (#32078 principal curvatures, #31598 material points, #23379 section positions), 4 refusal wordings, 1 speed-up (#32244), 4 tests or goldens only, 5 app-only and 1 new stage not yet wired in (#32204). #28313 is still open, so PF2069 stays a watch row.
+
+**What moved in scx.** The pin edits are repin4's (recorder, bench, difftest, CI pin script and paths, the NOTICE, the capture crate's pin line, 02). The ledger walker read the new pin's `p5/recovery.rs` (#31876) wrongly: a file loaded through `#[path]` is a mod-rs file to rustc, so its out-of-line children live beside it; the walker now does that, and its listing of the old pin is byte-identical. `sync-pin-cases --pin` copied 3 new files (kernel_cases 3639's draft and its bodies, 15863's loft). #31951's polygon-area fix is ported here (`scx_algo::geom::polygon_area` sums from the first point), as the gutil and pset parity tables compare against it.
+
+**What the pin's answers did.** Re-recorded with `--all` at 22ba5d37ce: 110 rows move by an ulp or so, three Boolean volumes by under 1e-10 relative, and two offset `differs` digests by the last digits. No call changes outcome. The polygon area (#31951) moves gu_polygon_area and ps_loop; scx follows with the port. The two new rig cases build at the pin and are refused by scx: 3639 (a draft past a cylinder's lower rim, `offset_local`; PF4091) and 15863 (a loft to a small end section 4 mm off centre, `BackThroughEnd`; PF4095, which decides by main's ruling whether the pin's chord-end skin is ported).
+
+**solidcore's tests.** `#[test]` functions under `solidcore/`: 16,928 to 17,106.
+
+**Rows.** PF4091-PF4099 (repin5) and more from the port and test-run slices.

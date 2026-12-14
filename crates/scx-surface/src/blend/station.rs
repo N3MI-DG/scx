@@ -5,7 +5,8 @@ use core::convert::Infallible;
 use std::sync::OnceLock;
 
 use scx_algo::krawczyk::{
-    Invert, contraction, krawczyk_region, newton, plus_c_times, scaled_contraction, start_minus_y,
+    Invert, Settle, contraction, krawczyk_region, newton, newton_until, plus_c_times,
+    scaled_contraction, start_minus_y,
 };
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::CurveJet;
@@ -237,15 +238,15 @@ fn root_near(
     blend: &Blend,
     t: f64,
     start: [f64; 4],
-    c: Vec3,
-    d: Vec3,
+    (c, d): (Vec3, Vec3),
+    settle: Settle,
 ) -> Result<[f64; 4], StationError> {
     let [s1, s2] = blend.supports();
     let surfaces = [s1.surface(), s2.surface()];
     let signs = [s1.side().sign(), s2.side().sign()];
     let size = blend.size();
     let mut no_foot = None;
-    let Ok(root) = newton(start, |x| {
+    let Ok(root) = newton_until(start, settle, |x| {
         let mut feet = [None, None];
         let each = surfaces.iter().zip(signs).zip(uvs(x));
         for (k, (out, ((s, sign), uv))) in feet.iter_mut().zip(each).enumerate() {
@@ -293,11 +294,33 @@ fn value_at(
 /// [`solve_from`] without its proof: the same root's feet and centre, and what is left of
 /// the system there.
 pub(super) fn feet_from(blend: &Blend, t: f64, start: [f64; 4]) -> Result<FeetNear, StationError> {
+    feet_until(blend, t, start, Settle::Step)
+}
+
+/// [`feet_from`] with Newton run on while its system still falls ([`Settle::Residual`]), as
+/// the pin's plane solve iterates to its residual (row `PF3837`): from a start where Newton's
+/// second step is longer than its first it goes on toward the root, where [`feet_from`]
+/// stops after one step.
+pub(super) fn feet_settled_from(
+    blend: &Blend,
+    t: f64,
+    start: [f64; 4],
+) -> Result<FeetNear, StationError> {
+    feet_until(blend, t, start, Settle::Residual)
+}
+
+/// [`feet_from`], Newton settled by `settle`.
+fn feet_until(
+    blend: &Blend,
+    t: f64,
+    start: [f64; 4],
+    settle: Settle,
+) -> Result<FeetNear, StationError> {
     if !t.is_finite() {
         return Err(StationError::ParamNotFinite { t });
     }
     let (c, d) = heading(blend, t);
-    let x = root_near(blend, t, start, c, d)?;
+    let x = root_near(blend, t, start, (c, d), settle)?;
     let undecided = StationError::Undecided { t, residual: None };
     let (feet, centre, v) = value_at(blend, t, x, c, d).ok_or(undecided)?;
     if !value_finite(&v) {
@@ -354,7 +377,7 @@ fn proved_from(
     let (c, d) = heading(blend, t);
     let (ci, di) = heading_over(blend, Ivl::from(t), Approach::Above);
 
-    let x = root_near(blend, t, start, c, d)?;
+    let x = root_near(blend, t, start, (c, d), Settle::Step)?;
 
     // the proof: each support's patch homed at Newton's foot, enclosed over boxes
     let [h1, h2] = uvs(x);
