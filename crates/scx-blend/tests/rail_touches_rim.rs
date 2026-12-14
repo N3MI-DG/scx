@@ -200,9 +200,15 @@ fn a_box_on_the_rim_cut_by_the_chamfered_slot_keeps_the_slot_between() {
     }
 }
 
+/// A chamfer short of the rim leaves each wall whole: at 0.15 the rail passes 0.05 under the
+/// rim, and at 0.1998 it passes 2e-4 under it, within the insert's reach but past the
+/// coincidence at the body's resolution, so the near approach is no touch (the wrapped
+/// pocket of scx-plastic `emboss_wrap` refused `EdgeEndOffVertex` when it was taken for one).
 #[test]
 fn a_chamfer_short_of_the_rim_leaves_each_wall_whole() {
-    let b = chamfered(0.15);
-    assert_eq!(counts(&b), [12, 30, 20]);
-    clean(&b);
+    for d in [0.15, 0.1998] {
+        let b = chamfered(d);
+        assert_eq!(counts(&b), [12, 30, 20], "d {d}");
+        clean(&b);
+    }
 }

@@ -12681,7 +12681,11 @@ impl Insert<'_> {
     /// [`crate::touch`]'s; a seam's, which the support uses twice, are crossings the seam
     /// cuts handle), each pair first by the curves' certified boxes. A meeting the
     /// curves do not prove ([`scx_curve::Meetings::proved`]) owes [`Owed::RailMeetings`] at
-    /// its vertex, as the rails' own do.
+    /// its vertex, as the rails' own do. A straight rail and a straight edge that share a
+    /// vertex meet nowhere else, so they are not asked. A meeting is a touch only where its
+    /// gap is within the coincidence at the body's resolution
+    /// ([`scx_num::tol::within_coincidence_tol`]): a rail that passes the rim by more (a
+    /// chamfer just short of the wall's depth) leaves the wall whole, as it is.
     // perf: one box pair per rail and old support edge, and a meetings search where the
     // boxes come within the reach (row PF3143)
     fn touch_edges_across(
@@ -12692,6 +12696,7 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<(), InsertError> {
         let reach = self.reach;
+        let res = self.body.resolution();
         let curve_of = |draft: &Draft, e: EdgeId| match draft.edge(e).map(|g| &g.geometry().shape) {
             Some(EdgeShape::Curve { curve, interval }) => Some((curve.clone(), *interval)),
             _ => None,
@@ -12722,6 +12727,8 @@ impl Insert<'_> {
             faces.dedup();
             let rb = boxed(&rc, ri);
             let rail_ends = ends_of(self.draft, r);
+            let rail_verts = self.draft.edge(r).map(scx_brep::Edge::ends);
+            let rail_straight = crate::flat::line_of(&rc, ri, self.tol).is_some();
             for face in faces {
                 let Some(rec) = self.draft.face(face).map(|f| f.record().clone()) else {
                     continue;
@@ -12744,10 +12751,17 @@ impl Insert<'_> {
                 others.dedup();
                 others.retain(|e| !seams.contains(e));
                 for e in others {
-                    budget.charge(1)?;
                     let Some((ec, ei)) = curve_of(self.draft, e) else {
                         continue;
                     };
+                    // two straight curves through one vertex meet only there
+                    let shares = self.draft.edge(e).is_some_and(|g| {
+                        rail_verts.is_some_and(|rv| g.ends().iter().any(|v| rv.contains(v)))
+                    });
+                    if shares && rail_straight && crate::flat::line_of(&ec, ei, self.tol).is_some()
+                    {
+                        continue;
+                    }
                     let eb = boxed(&ec, ei);
                     let apart = rb
                         .iter()
@@ -12768,6 +12782,18 @@ impl Insert<'_> {
                             continue;
                         };
                         let point = ec.point(te);
+                        let size = [point.x, point.y, point.z]
+                            .into_iter()
+                            .fold(0.0_f64, |m, c| m.max(c.abs()));
+                        if !scx_num::tol::within_coincidence_tol(
+                            res,
+                            gap,
+                            Accuracy::ZERO,
+                            Accuracy::ZERO,
+                            size,
+                        ) {
+                            continue;
+                        }
                         let near = |q: &Point3| (point - *q).length() <= reach;
                         if rail_ends.iter().chain(&edge_ends).any(near) {
                             continue;
