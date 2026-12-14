@@ -2491,6 +2491,7 @@ impl Build<'_> {
         }
         // The cycles.
         let zone = self.doc.resolution().zone().mm();
+        let plane = matches!(surface, Surface::Plane(_));
         let apart = self.lenses_apart(halves, &normals, zone, stop)?;
         let mut used = vec![false; halves.len()];
         let mut cycles: Vec<Vec<usize>> = Vec::new();
@@ -2526,6 +2527,13 @@ impl Build<'_> {
                                 || self.crevice_walls(p, q)
                         },
                         &|x, r| self.lens_apart(x, r, zone),
+                        &|x, r, n| {
+                            if plane {
+                                self.lines_lens(x, r, n)
+                            } else {
+                                None
+                            }
+                        },
                     ),
                     (None, Some(fan)) => fan_next(halves, h, cand, &lead, &trail, fan),
                     (None, None) => None,
@@ -2770,6 +2778,65 @@ impl Build<'_> {
         };
         let end = self.draft.vertex(x.from)?.point();
         Some((middle(gx)? - end, middle(gr)? - end))
+    }
+
+    /// Whether the line `x`, leaving its vertex, stands counter-clockwise of the line `r`
+    /// about the plane's normal `n`, where the two join the same two vertices (a lens) and
+    /// `x` is proved not to cross `r` between them ([`next`]'s lens rule, PF4064): `x`'s
+    /// offset across `r`'s line is linear along `x`, so where its two ends' offsets (its own
+    /// end points, past their rounding) do not have opposite signs, `x` keeps to one side of
+    /// `r` all along the lens, the side of its middle. Two straight edges of a face meeting
+    /// at a corner at a small angle, a merged point near the corner held on both, lie within
+    /// the zone of each other at that point: their directions there cross by the corner's
+    /// angle while their offset there is under the zone, so neither reads the side; the
+    /// corner itself, where they meet exactly, fixes it (a triangle 800 wide and 1.5 high
+    /// swept by sides, its base corners 0.0037 rad sharp, a cone section ending on its base
+    /// 1.3e-3 from a corner and 4.7e-6 from its slanted side). `None` otherwise: either is no
+    /// line, the two are no lens, or they cross or touch past rounding.
+    // perf: two dot products per pair of lines joining the same two vertices at a traced
+    // vertex of a plane face; most candidates leave at the first vertex test.
+    fn lines_lens(&self, x: &Half, r: &Half, n: Vec3) -> Option<bool> {
+        let (here, far) = (x.from, x.to);
+        if x.edge == r.edge || here == far {
+            return None;
+        }
+        let (r_here, r_far) = if r.from == here && r.to == far {
+            (r.start, r.end)
+        } else if r.to == here && r.from == far {
+            (r.end, r.start)
+        } else {
+            return None;
+        };
+        let line = |e: EdgeId| {
+            self.geometry(e).is_some_and(|g| {
+                matches!(
+                    g.shape,
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    }
+                )
+            })
+        };
+        if !line(x.edge) || !line(r.edge) {
+            return None;
+        }
+        let across = n.cross(r_far - r_here).normalized()?.as_vec();
+        let (o0, o1) = ((x.start - r_here).dot(across), (x.end - r_here).dot(across));
+        // The rounding of the offsets, not a tolerance: each is a difference of points (one
+        // rounding per coordinate, up to twice the largest coordinate `size` across three
+        // coordinates) dotted with a rounded unit vector (a few roundings of its own), so
+        // within a few dozen units in the last place of `size`; 32 bounds them.
+        let size = [x.start, x.end, r_here, r_far]
+            .iter()
+            .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+            .fold(0.0, f64::max);
+        let rounding = gamma(32) * size;
+        if (o0 < -rounding && o1 > rounding) || (o0 > rounding && o1 < -rounding) {
+            return None;
+        }
+        let mid = 0.5 * (o0 + o1);
+        (mid.abs() > rounding).then_some(mid > 0.0)
     }
 
     /// The end of half-edge `h` (its `from` when `out`, else its `to`), and from it to the
@@ -3325,6 +3392,7 @@ fn next(
     chord_at: &dyn Fn(&Half, bool, f64, f64) -> Chord,
     crevice_walls: &dyn Fn(EdgeId, EdgeId) -> bool,
     lens_apart: &dyn Fn(&Half, &Half) -> Middles,
+    lines_lens: &dyn Fn(&Half, &Half, Vec3) -> Option<bool>,
 ) -> Option<usize> {
     let at = halves.get(h)?;
     // Whether `x` (leaving here) stands counter-clockwise of the curve `r_edge` (its own
@@ -3444,16 +3512,17 @@ fn next(
         } else {
             tan
         };
-        // A lens with the way back whose directions cross: by where they stand, if proved.
-        let tan = match lens_ccw(x, at.edge, at.from, at.end, at.back) {
-            Some(ccw) if (tan < core::f64::consts::PI) == ccw && crevice_walls(x.edge, at.edge) => {
-                if ccw {
-                    TAU
-                } else {
-                    0.0
-                }
-            }
-            _ => tan,
+        // A lens with the way back whose directions cross: by where they stand, if proved
+        // (by the crevice's mouth, or, for two lines, by where they stand all along it).
+        let crossed = |ccw: bool| (tan < core::f64::consts::PI) == ccw;
+        let side = match lens_ccw(x, at.edge, at.from, at.end, at.back) {
+            Some(ccw) if crossed(ccw) && crevice_walls(x.edge, at.edge) => Some(ccw),
+            _ => lines_lens(x, at, n).filter(|&ccw| crossed(ccw)),
+        };
+        let tan = match side {
+            Some(true) => TAU,
+            Some(false) => 0.0,
+            None => tan,
         };
         // Among tied directions, the more a candidate turns counter-clockwise, the smaller
         // its clockwise angle.
@@ -3508,7 +3577,10 @@ fn next(
             Some((b, bt)) if (tan - bt).abs() < core::f64::consts::PI => {
                 match lens_ccw(x, b.edge, b.to, b.start, b.out) {
                     Some(ccw) if ccw != better && crevice_walls(x.edge, b.edge) => ccw,
-                    _ => better,
+                    _ => match lines_lens(x, b, n) {
+                        Some(ccw) if ccw != better => ccw,
+                        _ => better,
+                    },
                 }
             }
             _ => better,

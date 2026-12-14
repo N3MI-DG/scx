@@ -3211,6 +3211,96 @@ fn swept_triangle_volume(lines: &[([f64; 2], [f64; 2])], tans: f64, w: f64) -> f
     1.5 / w * (simpson(&slice, 0.0, top, 1e-10) + filled(w) - filled(top))
 }
 
+/// sweep-lead-review-1's frame: a turn of 0.7 rad about `(1, 2, 3)` (Rodrigues), then a move
+/// by `(10, -20, 30)`. [`turned`] applies it to a path, [`turned_vec`] to a direction.
+fn turned_vec(v: Vec3) -> Vec3 {
+    let a = Vec3::new(1.0, 2.0, 3.0);
+    let a = a * (1.0 / f64::sqrt(a.dot(a)));
+    let (c, s) = (fmath::cos(0.7), fmath::sin(0.7));
+    v * c + a.cross(v) * s + a * (a.dot(v) * (1.0 - c))
+}
+
+/// The point `p` in sweep-lead-review-1's frame ([`turned_vec`]).
+fn turned_point(p: Point3) -> Point3 {
+    let v = turned_vec(p - Point3::ORIGIN);
+    p3(v.x + 10.0, v.y - 20.0, v.z + 30.0)
+}
+
+/// `pieces` (lines and arcs) in sweep-lead-review-1's frame, and the frame at its start whose
+/// `y` axis is the turned `+y` (the turned [`at_start`]).
+fn turned(pieces: &[Piece]) -> (Vec<Piece>, Frame) {
+    let moved: Vec<Piece> = pieces
+        .iter()
+        .map(|p| match *p {
+            Piece::Line { from, to } => line(turned_point(from), turned_point(to)),
+            Piece::Arc {
+                centre,
+                axis,
+                start,
+                angle,
+            } => {
+                let a = turned_vec(axis.as_vec());
+                Piece::Arc {
+                    centre: turned_point(centre),
+                    axis: unit(a.x, a.y, a.z),
+                    start: turned_point(start),
+                    angle,
+                }
+            }
+            Piece::Helix { .. } => unreachable!("lines and arcs"),
+        })
+        .collect();
+    let f = at_start(pieces);
+    let t = moved[0].tangents().unwrap().0.as_vec();
+    let up = turned_vec(Vec3::new(0.0, 1.0, 0.0));
+    let frame = Frame::new(turned_point(f.origin()), t, up.cross(t)).unwrap();
+    (moved, frame)
+}
+
+/// `pieces` (lines and arcs) started at the middle of its first piece.
+fn from_middle(pieces: &[Piece]) -> Vec<Piece> {
+    let (a, b) = match pieces[0] {
+        Piece::Line { from, to } => {
+            let m = p3(
+                0.5 * (from.x + to.x),
+                0.5 * (from.y + to.y),
+                0.5 * (from.z + to.z),
+            );
+            (line(m, to), line(from, m))
+        }
+        Piece::Arc {
+            centre,
+            axis,
+            start,
+            angle,
+        } => {
+            let (v, ax) = (start - centre, axis.as_vec());
+            let h = 0.5 * angle;
+            let (c, s) = (fmath::cos(h), fmath::sin(h));
+            let m = centre + (v * c + ax.cross(v) * s + ax * (ax.dot(v) * (1.0 - c)));
+            (
+                Piece::Arc {
+                    centre,
+                    axis,
+                    start: m,
+                    angle: h,
+                },
+                Piece::Arc {
+                    centre,
+                    axis,
+                    start,
+                    angle: h,
+                },
+            )
+        }
+        Piece::Helix { .. } => unreachable!("lines and arcs"),
+    };
+    let mut out = vec![a];
+    out.extend_from_slice(&pieces[1..]);
+    out.push(b);
+    out
+}
+
 /// PF4064: the PF3414 route (each lead of a bend run swept alone) with a triangle by sides,
 /// `[-w, 0], [w, 0], [0, 1.5]`, so the leads' slanted walls cross each other and the run's
 /// inner cone passes its apex. Uniting the parts met an end plane of one leg holding the
@@ -3218,8 +3308,9 @@ fn swept_triangle_volume(lines: &[([f64; 2], [f64; 2])], tans: f64, w: f64) -> f
 /// the plane's surface for a stretch on the face and failed tracing the face
 /// (`CornerJoin(Defect(Trace))`, from 12 to 16 of 16 starts and frames). The D on legs 1 and
 /// 6, the V base and the D on unequal legs 1 and 5, bars past the bend's centre, every start
-/// both ways: the swept points and each lead's mitred fill, exact against
-/// [`swept_triangle_volume`] (Simpson slices), one solid, Full-clean.
+/// and every piece's middle both ways, in place and in sweep-lead-review-1's frame
+/// ([`turned`]): the swept points and each lead's mitred fill, exact against
+/// [`swept_triangle_volume`] (Simpson slices), one solid, Full-clean from the first piece.
 #[test]
 fn a_bend_run_swept_by_a_triangle_with_its_leads_alone_unites_them() {
     let root2 = (2.0_f64).sqrt();
@@ -3253,19 +3344,29 @@ fn a_bend_run_swept_by_a_triangle_with_its_leads_alone_unites_them() {
                 for k in 0..round.len() {
                     let mut pieces = round.clone();
                     pieces.rotate_left(k);
-                    let what = format!("{name}, bar {w}, {way}, from piece {k}");
-                    let m = sweep(
-                        &triangle,
-                        &at_start(&pieces),
-                        &path(&pieces),
-                        &PLAIN,
-                        &mut PlainCx::new().cx(&doc()),
-                    )
-                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
-                    assert_volume(&m.body, want, &what);
-                    assert_eq!(m.body.shells().len(), 2, "{what}");
-                    if k == 0 {
-                        assert_full(&m.body, &what);
+                    let middle = from_middle(&pieces);
+                    let (moved, moved_frame) = turned(&pieces);
+                    let (moved_middle, moved_middle_frame) = turned(&middle);
+                    for (start, ps, frame) in [
+                        ("at", &pieces, at_start(&pieces)),
+                        ("mid", &middle, at_start(&middle)),
+                        ("at, moved", &moved, moved_frame),
+                        ("mid, moved", &moved_middle, moved_middle_frame),
+                    ] {
+                        let what = format!("{name}, bar {w}, {way}, {start} piece {k}");
+                        let m = sweep(
+                            &triangle,
+                            &frame,
+                            &path(ps),
+                            &PLAIN,
+                            &mut PlainCx::new().cx(&doc()),
+                        )
+                        .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                        assert_volume(&m.body, want, &what);
+                        assert_eq!(m.body.shells().len(), 2, "{what}");
+                        if k == 0 {
+                            assert_full(&m.body, &what);
+                        }
                     }
                 }
             }
