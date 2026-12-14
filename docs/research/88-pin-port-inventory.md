@@ -110456,6 +110456,55 @@ main. The record is not checked in. No test removed.
 Check lines: sampled: none. retries: none. slow-downs: none (Normal +0.03%, Fine k4 faster).
 pin-shape: none. solidcore bugs: none.
 
+## PF3844 as built, with PF3845 slice 1 (12-13, thread-seam-2): the rod on the rim top's seam
+
+The rod matrix with the thread's profile seamed at its rim's top (`rod_into_thread` `SEAMS[2]`), the rod moved `dx` in -1e-9, -1e-10, -1e-11, 1e-10, 1e-9, 1e-8 along `x`, in the plain frame and the turned one (`[0.3, -0.5, 0.8]`, `[0.7, 0.6, 0.1]`), four operations each (48 rows a seam, 192 over the four seams).
+
+**PF3844 (imprint).** The plain frame at `dx = +1e-9` was refused `Unsupported(Nurbs, Imprint, Edge 0)` in all four operations. On the thread's wall the section starts at the seam's vertex, where the rim's top edge also leaves, the two within `4.3e-8` rad of each other. `next` read which came first clockwise from chords at a common distance that differed by `6.7e-9` mm, which is rounding. It walked the rim where the section was next, a later cycle took a half-edge twice (`Defect(Trace)`), and `on_rim` reported it at the face's first NURBS edge. Fix (`scx_boolean::imprint`): each half-edge `Build::trace` walks has a `Role`: `Rim` (a boundary edge the face uses once: the face is on its left all along), `Seam` (an edge it uses twice) or `Cut` (a live section or lying piece: inside the face). Where a cut and a rim tie, either as the way back and a candidate or as two candidates, and none of `next`'s readings parts them (a proved lens, the curvatures, `parted`), the cut is taken on the rim's face side: it comes first clockwise. That replaces only the last reading, the chords at a common distance, for such a pair. A proved reading still decides first, because a cut may run past its face's rim by up to the zone. In a crevice (line_join `touching_pins_tilted_...`, tilt 0.7) pin 2's section stands 1.3 zones past pin 1's rim, and the proved lens orders it there; a first version that put the role rule ahead of the proved readings refused that case `Defect(Trace)`. All four answers now build at the moved rod's volume (|dv| 1.4e-10).
+
+**PF3845 slice 1 (check, ruling 12-13 (B2)).** The 27 Full-unclean seam-2 rows on main, by kind:
+- K1, 20 rows: `CurveShape Radius` and `TrimShape Sharp` on the two section edges, at the knee of the walls' near-tangent crossing. Rows: plain +1e-10, plain +1e-9 (built here), turned -1e-10, -1e-11, +1e-10, +1e-9.
+- K2, 6 rows plus 4 of K1's: `CurveShape Kink`. Rows: plain -1e-9 ut/tr, plain -1e-11 all four ops, turned -1e-11.
+- K3, 2 rows: `RadialOrder` on edge 0, faces 0 and 7. Rows: turned +1e-9 rt and +1e-8 rt.
+
+K1's readings are true geometry. At every reading the edge's radius is the crossing's `1/k` from `meet_curvature` within about 1% (e.g. 4.69e-5 against 4.96e-5), and both faces' feet are within 5e-9 of the edge. The sections are the Boolean's refit of a loose branch, so their record is `Sampled { owed: TracedSpan }`, which `true_knee` did not read. It now reads that basis as it reads `Decided`. A knee passed on such a record lists the edge in `Findings::unchecked` owing `TracedSpan` (`knee::sampled_knees`, in `check` and `shapes`), so the body is clean but not proved (`is_proved` false). The `8 a k < 1` condition and every other condition are unchanged, and `a` is the edge's record as stored.
+
+That record is the branch's largest sampled span deviation plus the seam join's growth. For plain +1e-9 rt, edge 9:
+- the refit's spans about the knee (t 1.06965 to 1.06976) sample 2e-10 to 6e-9, the true offset (feet 2.4e-9 and 3e-14);
+- the record is 6.30e-6: the worst span, 4.39e-6 on the joined arc at t 0.628, plus `g` 1.9e-6.
+
+So `8 a k` is 0.70 to 0.81 at most readings and about 1.0 to 1.2 at the tightest, and those readings stand. They are named `PF3705` findings in the tests, as the ruling asks. A record per span would pass them; that is filed as its own design row, not this one.
+
+Census (probe of the full matrix, main vs branch, 192 rows):
+- seams 0, 1 and 3: 48 clean each, unchanged;
+- seam 2: refused 8 to 4, clean 13 to 17, unclean 27 to 27;
+- plain +1e-9 (4 rows): refused to unclean, K1 findings only;
+- turned -1e-10 (4 rows): K1 unclean to clean, with 1 unchecked edge each;
+- every other row: the same outcome and the same findings;
+- built to refused 0, clean to unclean 0.
+
+Still open:
+- K1 on 16 rows (8ak past 1 against the global record);
+- K2, 10 rows. The march leaves 18 C0 joints of 1 to 7 degrees in 1.7e-4 of parameter about the knee. `compact` finds them, but `smooth_trace`'s one Bezier for the merged window moves the curve 6.95e-6, past the bar of 5e-6. `image_speed` also has no bound for the thread's pcurve box, which reaches `u = -3.5e-6`, past the profile seam's `u = 0`. The next slice handles these.
+- K3, 2 rows, not yet traced;
+- turned -1e-9 (4 rows) is still refused, now `Unsupported(Nurbs, AfterFoot)` after `Defect(Classify, face 0)` (main: `Nurbs, Imprint`).
+
+Pin (ba1011fe0d, probe, plain frame only, one call per process): the volumes of the rows here. -1e-9: u 8.718155908819, rt 0.032904035860, tr 8.215501084244. -1e-10: u 8.718155909212, rt 0.032904036253, tr 8.215501084637. -1e-11: u 8.718155909251, rt 0.032904036292, tr 8.215501084676. +1e-10: u and tr refused (status 1001), rt 0.032904036340. +1e-9: u and tr refused (status 1001), rt 0.032904036733. +1e-8: u 8.718155913620, rt 0.032904040662, tr 8.215501089046.
+
+Cost, instructions:u, op only (op run minus load run, best of 3, one pinned core). The pin, plain frame:
+- +1e-9 rt 3231.8M (builds);
+- +1e-9 u 1134.4M and tr 1135.0M (refused 1001);
+- -1e-10 rt 3302.2M.
+
+scx: not measured (no release probe built for this slice). The added work is one enum compare per candidate pair in `next` and a walk of the passed knees in the check.
+
+Tests (`crates/scx-make/tests/rod_into_thread.rs`):
+- `a_rod_moved_a_nanometre_across_the_rim_top_s_seam_builds`: plain +1e-9, four operations. Each builds contract-clean at the moved rod's volume; its Full findings are only the knee's Radius and Sharp readings. What the check leaves undecided is not asserted: SsiRefused (Procedural) on every op, and a Precision LoopsCross on face 5 for ut. It fails on main (refused).
+- `a_turned_rod_moved_back_reads_its_sampled_section_s_knee_unchecked`: turned -1e-10, four operations. Each is Full clean, with knees, every unchecked entry an edge owing `TracedSpan`, and not proved. It fails on main (a Radius finding).
+
+`next_tests` builds its half-edges as cuts (unchanged behaviour).
+
+retries: none. slow-downs: none measured (see cost). sampled: none new; a sampled record's knee is now read and its edge listed unchecked owing `TracedSpan`. pin-shape: none. solidcore bugs: none new (the pin refuses plain +1e-9/+1e-10 u and tr with status 1001; scx builds them).
 ## PF3450 dome tack slice 1 as built (dome-tack-1, 12-06)
 
 **Cause.** A cylinder whose wall grazes a NURBS dome's seam within the resolution (the tack
