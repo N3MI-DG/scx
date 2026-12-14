@@ -26,7 +26,7 @@
 
 use std::f64::consts::PI;
 
-use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Done, PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Scope;
@@ -690,8 +690,8 @@ fn lens_left_out((lean, half, widens, lift): ConeCase, cone_first: bool, op: Boo
 /// stands for it, and the result names the pieces beside it (`FeatureRemoved`) and records
 /// it. Leaning 0.1 or 0.5, 5e-6 and 9e-6 under the top, stage 4's section of the wall runs
 /// from the rim's lowest point to the rim and was refused (`TouchSpread`); leaning 2e-6 or
-/// 1e-5, 1e-9 under, the same (the union there stays refused, PF3522 below). Each operation
-/// keeps one side as at the exact touch: the union two solids, the subtraction one, the intersection nothing.
+/// 1e-5, 1e-9 under, the same (PF3522, PF3367 below). Each operation keeps one side as at
+/// the exact touch: the union two solids, the subtraction one, the intersection nothing.
 fn removed_lens(a: f64, lift: f64) {
     removed_lens_in(
         a,
@@ -742,45 +742,35 @@ fn a_rim_dipping_under_the_top_past_the_inputs_accuracy_removes_the_lens() {
     }
 }
 
-/// PF3522: as above at a low lean (2e-6 or 1e-5, 1e-9 or 1e-10 under), the cylinder lying
-/// on its side: its far rim stands within the lens's extent of the top (2e-5 at 2e-6, the lens
-/// 7e-5), so the wall lies along the top, a line contact and not one place. The subtraction
-/// and the intersection keep one face of the pair and build, the lens named and recorded;
-/// the union keeps both and stays refused (`TouchSpread`), as on main: it was built with its
-/// shells touching along the generator.
+/// PF3522, PF3367 (point-touch-1): as above at a low lean (2e-6 or 1e-5, 1e-10 or 1e-9
+/// under), the cylinder lying on its side, its wall rising from the lens at the lean: it
+/// stands within the zone of the top for up to `zone / a` along (5 mm at 2e-6), as it does
+/// at the exact touch, which builds clean with no warning. Each operation keeps one side as
+/// there (the union two solids at the closed-form volume, as the pin's 9 / 16 / 11), the lens
+/// named and recorded, Full clean. Main refused the union (`TouchSpread`): the lens's vertex
+/// holds its extent as its accuracy (`7e-5` at 2e-6, 1e-10 under), and the Full check read
+/// that record as the allowance over the whole pair of faces, so it found the wall standing
+/// `1e-5` over the top 5 mm away touching it (`ShellsTouch`); the union was held refused for
+/// it. The check now holds a shared vertex's record in the vertex's own ball.
 #[test]
-fn pf3522_a_rim_dipping_at_a_low_lean_refuses_the_union() {
-    let bx = top_block();
+fn a_rim_dipping_at_a_low_lean_unites_full_clean() {
     for (a, lift) in [(2e-6, -1e-10), (2e-6, -1e-9), (1e-5, -1e-9)] {
-        union_spread(&bx, &leaning(a, lift), &format!("a {a:e} lift {lift:e}"));
-        removed_lens_in(
+        removed_lens(a, lift);
+        united_at_volume(
+            &top_block(),
+            &leaning(a, lift),
             a,
-            lift,
-            &[(BooleanOp::Subtract, 1), (BooleanOp::Intersect, 0)],
+            10.0,
+            &format!("a {a:e} lift {lift:e}"),
         );
     }
 }
 
-/// The PF3522 target: the union above built as two solids, the lens named and recorded, Full
-/// clean (the sub-resolution near-contact strip removed by the tangent-strip path, the
-/// coordinator's 12-12 PF3522 ruling). It is held refused until then.
+/// PF3522, thin-review-11 R1 cases: the cylinder 30 to 400 long, running past the block's
+/// far edge (its wall leaves the top `1.5e-5` to `3e-5` over it). Main refused these unions
+/// (`TouchSpread`) by the same held record; they build as the short ones do.
 #[test]
-#[ignore = "PF3522: the sub-resolution near-contact strip along the wall is not removed yet"]
-fn a_rim_dipping_at_a_low_lean_unites_full_clean() {
-    for (a, lift) in [(2e-6, -1e-10), (2e-6, -1e-9), (1e-5, -1e-9)] {
-        removed_lens(a, lift);
-    }
-}
-
-/// PF3522, thin-review-11 R1: what holds the wall along the top is how high it stands where it
-/// leaves the top face, not its far rim. A cylinder 30 to 400 long, from x 5 over a 20-wide
-/// block, runs past the block's far edge: its far rim stands clear of the top by more than the
-/// lens's gap (`2e-4` against `7e-5`), yet the wall leaves the top at x 20 only `1.5e-5` to
-/// `3e-5` over it, and a union built with both faces had its shells touching along the
-/// generator over the top (`ShellsTouch`). The nearest generator's height where it crosses the
-/// top's edge decides: these unions stay refused (`TouchSpread`), as on main.
-#[test]
-fn pf3522_a_low_lean_wall_leaving_the_top_low_refuses_the_union() {
+fn a_low_lean_wall_leaving_the_top_low_unites_full_clean() {
     let bx = top_block();
     for (a, lift, l) in [
         (2e-6, -1e-10, 100.0),
@@ -790,34 +780,38 @@ fn pf3522_a_low_lean_wall_leaving_the_top_low_refuses_the_union() {
         (1e-5, -1e-9, 100.0),
         (1e-5, -1e-9, 400.0),
     ] {
-        union_spread(
+        united_at_volume(
             &bx,
             &leaning_long(a, lift, l, 10.0),
+            a,
+            l,
             &format!("a {a:e} lift {lift:e} L{l}"),
         );
     }
 }
 
-/// The union of `bx` and `c`, in both orders, refused as a touch spread along a line
-/// (`TouchSpread`).
-fn union_spread(bx: &Brep, c: &Brep, tag: &str) {
+/// The union of `bx` and the leaning cylinder `c` (`l` long, slope `a`), in both orders: two
+/// solids at the closed-form volume, the lens named and recorded, Full clean.
+fn united_at_volume(bx: &Brep, c: &Brep, a: f64, l: f64, tag: &str) {
+    let want = 4000.0 + PI * R * R * l * fmath::hypot(a, 1.0);
     for (x, y, order) in [(bx, c, "block first"), (c, bx, "cylinder first")] {
         let tag = format!("{tag} {order}");
-        let e = boolean(
+        let done = boolean(
             x,
             y,
             BooleanOp::Union,
             &mut PlainCx::new().cx(&Document::default()),
         )
-        .err()
-        .unwrap_or_else(|| panic!("{tag}: built"));
+        .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+        let b = &done.body;
+        assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
+        let v = volume(b);
         assert!(
-            matches!(
-                e,
-                BooleanError::Unsupported(BooleanUnsupported::TouchSpread { .. })
-            ),
-            "{tag}: {e:?}"
+            (v - want).abs() <= 1e-12 * want,
+            "{tag}: {v} against {want}"
         );
+        lens_named(&done, true, &tag);
+        full_clean(b, &tag);
     }
 }
 
@@ -845,4 +839,182 @@ fn a_low_lean_rim_lens_intersected_is_gone() {
             assert!(!done.body.removed().is_empty(), "{tag}");
         }
     }
+}
+
+/// #22582's pair (the pin's `a_box_and_a_cylinder_touching_at_a_rim_point_intersect_to_nothing`):
+/// a box x 7.5..12.5, y 25..30, z 10..30 and a cylinder r 2.5 from z 30 to 35 on the axis
+/// through (10, 22.5), its bottom cap in the box's top plane, its rim tangent to the box's top
+/// edge y = 25 at (10, 25, 30). The cylinder's seam turned `seam` degrees from x.
+fn rim_on_edge(seam: f64) -> (Brep, Brep) {
+    let bx = block(
+        &Frame::new(
+            Point3::new(7.5, 25.0, 10.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        [5.0, 5.0, 20.0].map(Length::from_mm),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    let (s, c) = fmath::sin_cos(seam.to_radians());
+    let cyl = cylinder(
+        &Frame::new(
+            Point3::new(10.0, 22.5, 30.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(c, s, 0.0),
+        )
+        .unwrap(),
+        Length::from_mm(2.5),
+        Length::from_mm(5.0),
+        &Document::default(),
+    )
+    .unwrap()
+    .body;
+    (bx, cyl)
+}
+
+/// PF3368 (point-touch-1): the union of #22582's pair is two solids meeting at the touch, the
+/// pin's answer (9 / 16 / 10), and the Full check's only finding is the shared vertex
+/// (`VertexNotManifold`, the recorded difference of PF3050), whatever the seam and the
+/// order. With the seam through the touch (90 degrees), box first, the face-face stage read
+/// the clip of the cap's and the top's overlap, `(0, 0) (5, 0) (5, -2e-300)`, no width, as
+/// having width (`Overlap::has_width` at its sides' middles, one side a rounding long), so the
+/// cap and the top were taken as one surface; the body built so, the same topology, also
+/// failed Full with the shells touching `4.9e-3` along the box's edge (`ShellsTouch`), where
+/// cylinder first passed. Read at the sides' chords the clip has no width: a touch, in both
+/// orders.
+#[test]
+fn a_cylinder_whose_cap_rim_touches_a_boxs_top_edge_unites_at_one_vertex() {
+    let want = 500.0 + PI * 2.5 * 2.5 * 5.0;
+    for seam in [0.0, 35.13, 90.0, 215.13] {
+        let (bx, cyl) = rim_on_edge(seam);
+        for (x, y, order) in [(&bx, &cyl, "box first"), (&cyl, &bx, "cylinder first")] {
+            let tag = format!("seam {seam} {order}");
+            let done = boolean(
+                x,
+                y,
+                BooleanOp::Union,
+                &mut PlainCx::new().cx(&Document::default()),
+            )
+            .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+            let b = &done.body;
+            assert_eq!(b.regions().filter(|g| g.is_solid()).count(), 2, "{tag}");
+            let v = volume(b);
+            assert!(
+                (v - want).abs() <= 1e-12 * want,
+                "{tag}: {v} against {want}"
+            );
+            assert!(done.report.warnings.is_empty(), "{tag}");
+            let r = scx_check::check(b, &mut PlainCx::new().cx(&Document::default()), Scope::Full)
+                .unwrap();
+            assert!(r.undecided.is_empty(), "{tag}: {r:?}");
+            assert!(
+                matches!(
+                    r.list[..],
+                    [scx_check::Finding::VertexNotManifold { pieces: 2, .. }]
+                ),
+                "{tag}: {r:?}"
+            );
+        }
+    }
+}
+
+/// The coordinator's PF3367 condition (1): the Full check holds a shared vertex's record in the
+/// vertex's own ball, not over the pair, so a real touch of the pair away from the vertex is
+/// still found. The union of the block and the cylinder dipping `1e-10` at lean 2e-6 (two
+/// solids sharing the lens's vertex, recorded `7e-5`), with the cylinder turned about the
+/// line through that vertex along y until its axis is level: its lowest generator then lies
+/// on the top from the vertex to the far rim, 10 mm, a line contact no topology holds.
+/// `ShellsTouch` between the wall and the top, away from the vertex's ball.
+#[test]
+fn a_shared_vertexs_record_does_not_hide_a_touch_away_from_it() {
+    use std::collections::BTreeSet;
+
+    use scx_brep::EdgeShape;
+    use scx_curve::ParamShift;
+    use scx_num::math::Affine;
+    use scx_surface::{Surface, UvMap};
+
+    let (a, lift) = (2e-6, -1e-10);
+    let done = boolean(
+        &top_block(),
+        &leaning(a, lift),
+        BooleanOp::Union,
+        &mut PlainCx::new().cx(&Document::default()),
+    )
+    .unwrap();
+    let body = &done.body;
+    full_clean(body, "as built");
+    // the cylinder's faces: the wall and its two ends, all within x 4..16 (the block's
+    // faces reach x 0 or 20)
+    let faces: BTreeSet<_> = body
+        .faces()
+        .filter(|f| {
+            f.bounding_box()
+                .is_some_and(|bx| bx.min().x > 4.0 && bx.max().x < 16.0)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert!(
+        body.faces()
+            .filter(|f| faces.contains(&f.id()))
+            .any(|f| matches!(f.surface(), Surface::Cylinder(_)))
+    );
+    assert_eq!(faces.len(), 3);
+    let edges: BTreeSet<_> = body
+        .edges()
+        .filter(|e| e.fins().all(|fin| faces.contains(&fin.face)))
+        .map(scx_brep::Edge::id)
+        .collect();
+    let shared = body
+        .vertices()
+        .find(|v| v.accuracy().is_some_and(|r| r.acc.length().mm() > 1e-5))
+        .unwrap();
+    let at = shared.point();
+    let held = shared.accuracy().unwrap().acc.length().mm();
+    let vertices: BTreeSet<_> = edges
+        .iter()
+        .flat_map(|&e| body.edge(e).unwrap().ends())
+        .filter(|&v| v != shared.id())
+        .collect();
+    let turn = Affine::rotation(at, Vec3::new(0.0, 1.0, 0.0), fmath::atan(a)).unwrap();
+    // the axis (1, 0, a) turned level
+    assert!(turn.apply_vec(Vec3::new(1.0, 0.0, a)).z.abs() < 1e-15);
+    let mut d = body.edit();
+    for v in &vertices {
+        let g = d.vertex_mut(*v).unwrap();
+        g.point = turn.apply(g.point);
+    }
+    for e in &edges {
+        let g = d.edge_mut(*e).unwrap();
+        if let EdgeShape::Curve { curve, .. } = &mut g.shape {
+            let (moved, shift) = curve.transformed(&turn).unwrap();
+            assert_eq!(shift, ParamShift::NONE);
+            *curve = moved;
+        }
+    }
+    for f in &faces {
+        let rec = d.face_mut(*f).unwrap();
+        let (moved, uv) = rec.surface.transformed(&turn).unwrap();
+        assert_eq!(uv, UvMap::IDENTITY);
+        rec.surface = moved;
+    }
+    let turned = d
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    let r = scx_check::check(
+        &turned,
+        &mut PlainCx::new().cx(&Document::default()),
+        Scope::Full,
+    )
+    .unwrap();
+    let away = r.list.iter().any(|x| {
+        matches!(x, scx_check::Finding::ShellsTouch { witness, .. }
+            if witness.distance(at) > 10.0 * held)
+    });
+    assert!(away, "{r:?}");
 }
