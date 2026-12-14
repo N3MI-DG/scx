@@ -117801,6 +117801,64 @@ The load-only run also fell 0.3% (175.99G to 175.46G), from the surface memo's h
 
 - sampled: none (no new site). solidcore bugs: none. pin-shape: none. retries: none (a memo hit is the value already asked; a held lock asks afresh, the same value). slow-downs: none measured; each miss adds a hash and an insert (on the union 0.46M misses against 1.68M hits).
 
+## PF3589 as built (12-06, area-blend-foot-1/2): a leave past an end drops on the edge interval
+
+`scx_blend::plan::beyond_end_section` is the pin's second test of `leaves_past_an_end`
+(`beyond_end_section`, `fillet_solver/p5/rails_fit.rs`). The pin drops the leave point on the
+filleted edge over its interval (`Curve::drop_point`; the line's `drop_point_fast` clamps the foot
+to the interval). On main, scx read the inversion's foot even when it lay `Outside` the interval,
+on the curve's extension: a leave far past the end's section was then near its foot, and was not
+taken as past the end unless it was within the tolerance of it.
+
+As built:
+- New helper `plan::dropped`. An `Inside` foot is kept. An `Outside` foot becomes the interval
+  end nearer the point: over an interval that holds no local least distance, the least lies at an
+  end. The #16654 guard (an end nearer than the foot) is unchanged.
+- The side edge's nearest point in the meeting search (`gap`) is read on the side edge's interval
+  through `dropped` too. A bare clamp on the leave alone failed 19 scx-blend tests: they read an
+  `Outside` foot on a side curve's infinite extension as a meeting.
+- A meeting found only at the side edge's far end vertex (away from `v`) is not a crossing. The
+  rail reaches the face's corner there, not its side edge. The leave is judged as on main. The
+  #19092 notch chamfer (`pt-7d05f127790bac42#0`) keeps main's exact route and the pin's volume
+  (6500). Without this rule it would owe `RailEnd` on the sampled meeting. The pin trims the rail
+  at that vertex (`side_edge_ends` reads a leave through a side edge's vertex as across it) and
+  gets the same body. This is a deliberate route difference with the same result, so it is not a
+  solidcore bug.
+- Doc fix: `beyond_end_section`'s doc comment sat on the `BISECTIONS` const. The consts now come
+  before it.
+
+Mapping: `solidcore::blend::fillet_solver::p5::rails_fit::beyond_end_section ->
+scx_blend::plan::beyond_end_section (whole)`. Ledger row updated.
+
+**Tests:**
+- `plan::tests::a_point_past_an_edge_s_end_drops_on_that_end` (unit). A line in a turned frame:
+  points far past either end drop on that end, and a point beside the edge drops square onto it.
+  An arc of 1.5 pi: past its end it drops on the nearer end (the #16654 reading); inside, it drops
+  on its own foot.
+- `pin_move_pm1_3a::a_chamfer_whose_rail_passes_the_notch_corner_builds_exact`. The #19092 first
+  step: chamfer 10 of the notched stock, in the world frame and a turned one. Solid, volume 6500,
+  nothing owed.
+- No pin test is attached to the row (it came from a test gap). No test was removed or re-truthed.
+
+**Cost** (instructions:u, one P-core, best of 3, release; pin = recorder with the row removed
+minus recorded; scx = difftest case minus none, less the recorder's load):
+
+| case | pin op | scx main | scx branch | branch vs main | branch/pin |
+|---|---|---|---|---|---|
+| pt-7d05f127790bac42#0 (#19092 chamfer) | 0.084G | 0.0790G | 0.0793G | +0.44% | 0.94 |
+| 16654 drum rim beside a boss r0.5 #12 | 4.680G | 8.6849G | 8.6849G | +0.00% | 1.86 (as on main) |
+| 16654 drum rim under a box r4 #12 | 4.517G | 4.0153G | 4.0153G | +0.00% | 0.89 |
+| 1080 notched block top outline r7 #3 | 0.408G | 0.2813G | 0.2814G | +0.04% | 0.69 |
+| 1557 vertical corners after bottom rounds #3 | 0.607G | 0.8885G | 0.8885G | -0.01% | 1.46 |
+| 1668 both sides of a thin wall #3 | 0.295G | 0.0746G | 0.0747G | +0.12% | 0.25 |
+
+Everyday fillets cost +0.12% at most, under the 1% bar, so no early reject was added. More leaves
+now reach the side-edge search: about 2000 leaves in the scx-blend tests run the 60-step
+bisection and the 32-sample search, and 10 of them find a meeting. Where this costs anything, it
+is the `+0.44%` on the #19092 chamfer. The drum at 1.86x the pin is as on main (not this row).
+
+retries: none. slow-downs: up to +0.44% (above). sampled: none new (the meeting search is the
+existing PF1144 site, `Owed::RailEnd`, pending). pin-shape: none. solidcore bugs: none.
 ## PF3558 as built (12-06, crevice-far-1): a curve the tolerance off its face takes the projection
 
 Carries PF3530. Cause. In the B1 scene (cylinders `p1` r 1.5 and `p2` r 1 touching along a
