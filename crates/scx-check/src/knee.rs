@@ -17,7 +17,10 @@
 //!    sampled march's own bound, not a proof, and the knee is read on it as on a certified
 //!    one; the check lists the edge as unchecked
 //!    ([`Findings::unchecked`](crate::Findings::unchecked)), so the body is not proved
-//!    either way;
+//!    either way. Or it is [`Basis::Sampled`] owing [`Owed::TracedSpan`] (a crossing the
+//!    Boolean's refit took by the pin's sampled span test, row PF3845, ruling 12-13): `a` is
+//!    the branch's largest sampled deviation, read as a decided one's; a knee passed on it
+//!    lists the edge as unchecked owing that proof ([`sampled_knees`]), never as checked;
 //! 2. the edge has exactly two uses, on two faces, each with a pcurve, and the faces' points at
 //!    `t` lie within `a` (plus the use's own recorded bound) of the edge's point there. A trim
 //!    may run on past its edge's end, and its readings cover the whole trim, as the pin's do:
@@ -44,9 +47,9 @@
 //! **Work.** Only a reading below the tolerance asks; the first condition is a field read, so
 //! an edge that is not a certified intersection costs nothing more.
 
-use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, UseGeom};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, FaceId, UseGeom};
 use scx_curve::Curve;
-use scx_num::cert::{Basis, Claim};
+use scx_num::cert::{Basis, Claim, Owed};
 use scx_nurbs::Approach;
 use scx_surface::meet_curvature;
 
@@ -75,7 +78,10 @@ pub fn true_knee(edge: Edge<'_>, t: f64, reading: f64) -> Option<f64> {
     let acc = edge.accuracy()?;
     let crossing = match &acc.basis {
         Basis::Certified(cert) => cert.claim == Claim::CurveToIntersection,
-        Basis::Decided { .. } => true,
+        Basis::Decided { .. }
+        | Basis::Sampled {
+            owed: Owed::TracedSpan,
+        } => true,
         Basis::Measured
         | Basis::Unproven(_)
         | Basis::Stated
@@ -206,4 +212,27 @@ pub(crate) fn least_radius(curve: &Curve, t: f64) -> Option<(f64, f64)> {
         }
     }
     Some(least)
+}
+
+/// The edges among `knees` whose record is [`Basis::Sampled`] owing [`Owed::TracedSpan`],
+/// each with that proof: a knee passed on a sampled record (condition 1) leaves the edge
+/// unchecked ([`Findings::unchecked`](crate::Findings::unchecked)), its debt in sight.
+#[must_use]
+pub(crate) fn sampled_knees(body: &Brep, knees: &[Knee]) -> Vec<(Entity, Owed)> {
+    let mut out: Vec<(Entity, Owed)> = knees
+        .iter()
+        .filter_map(|k| {
+            let rec = body.edge(k.edge)?.accuracy()?;
+            matches!(
+                rec.basis,
+                Basis::Sampled {
+                    owed: Owed::TracedSpan
+                }
+            )
+            .then_some((Entity::Edge(k.edge), Owed::TracedSpan))
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }

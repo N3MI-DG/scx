@@ -140,4 +140,5 @@ owed_kinds! {
     PointClass = 204, "point_class", "solidcore::query::brep::BrepQuery::point_3d_classify", decision;
     BandSectionSolve = 203, "band_section_solve", "solidcore::blend::fillet_executive::session::ball_regular::ball_section_at", decision;
     CrossPairs = 209, "cross_pairs", "none", bound(in_place);
+    RoomCross = 210, "room_cross", "solidcore::intersect::surface_intersector::p4::SurfaceIntersector::trace_curve", decision;
 }

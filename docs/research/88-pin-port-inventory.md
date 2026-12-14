@@ -108716,6 +108716,39 @@ Left on pt-859a under Sample (80.8G, LBR profile): `scx_blend::room::breaks` -> 
 Tests: `blend::net::tests::a_sampled_station_is_the_proved_one_without_its_proof` (circle, G2 and rim-chord blends: `station::sampled` equals `solve(..).near()`, `section_near` equals `section_at`, the sampled knots equal those read from proved stations, and the span's sampled distance is bit-equal both ways); `blend::rail::tests::a_sampled_rail_reads_the_proved_stations_values` (the sampled knots' rates and spans' deviations equal those from proved stations). No test removed.
 
 retries: none. slow-downs: Sample pt-2ed1184276428415 2.59 -> 7.42G and pt-c968874193b59312 2.62 -> 5.78G (refused both sides; they now reach the pin's refusal class); everything else equal or cheaper. sampled: no new site (`station::sampled` is read only inside the sampled net's arm, `Owed::BlendNet`, and the sampled trace's, `Owed::TraceAtSeam` / `SampledTrace`). pin-shape: none. solidcore bugs: none.
+## PF3871/PF3872 as built (12-13, sample-859a-2): the room check and the sampled trace's knots under Sample
+
+After PF3856, pt-859a cost 80.7G under Sample (pin 34.5G certify off, refused). Its profile: BL40's room check (`room::breaks` -> `scx_check::faces_cross_pairs`, certified crossing tests; the pin has none) about 30%; the march's knot stations (`Tracer::knot_at_once` -> `station_from`, Krawczyk's proof of every knot) about 16%. Two Sample cases the pin refuses, pt-2ed1184276428415 and pt-c968874193b59312, cost 7.42G and 5.78G (pin 0.95G, 0.89G): about 80% of each was `planes_may_fold`'s `pieces_hold` (row PF2590 (c)), Krawczyk's test of the edge's stations piece by piece to choose the run's route.
+
+Fix:
+- PF3871 (`scx-blend` `room`, `scx-check` `cross`/`findings`, `scx-ssi` `general`): a new decision site `RoomCross` (Owed 210, class decision; pin method `SurfaceIntersector::trace_curve`) forks the room check's far and partner pair asks. Prove arm: as before (`March::PROVED`). Sample arm (`room::sampled::far_crossings`): the same pairs asked through `scx_check::faces_cross_pairs_marched` with `March::sampled(lic)`, the general SSI's sampled march rule (MarchCert's sampled arm: the pin's span test, no Krawczyk), so the crossings found are sampled. `general::March` names the rule; `general::intersect_marched` and `KeptCells::marched` carry it into both of `cross::pair`'s paths. The result carries `Basis::Decided` for `Owed::RoomCross` (its warning). BL28's near pairs (debug only) are unchanged. `room::room`/`breaks` take the op's `Cx`.
+- PF3872 (`scx-surface` `blend::rail`, `scx-blend` `trace`): a `RailKnot` holds its station as `KnotAt::Proved(Station)` or `KnotAt::Sampled { near: FeetNear, seed }` (the type split by how it was solved). Under the trace the caller samples (`Owed::SampledTrace`, `Tracer::knots_by_newton`) `knot_at_once` solves the knot by `Blend::rail_knot_sampled_from` (Newton's feet, `feet_from`, no proof); a station is proved from the same seed (`Blend::knot_station`, bit-identical to the old one) only where an exit or a carried span reads one. The other sampled traces (TraceAtSeam, TraceOnRound, BallNotEnclosed, TraceContraction, run under Prove) keep proved knots. Under that trace `planes_may_fold` takes `pieces` false: no piece is proved, the route is PF1724's probes from the start (as before PF2590 (c)), and nothing is owed for the choice (the run already carries SampledTrace's Decided mark, whose arm the choice is).
+
+Costs (op instructions:u, one P-core, release with line tables; main = de02e28ff5; pin certify on / off from docs/88 PF3856 as built, same pin):
+
+| case | Prove main -> branch | Defer main -> branch | Sample main -> branch | pin on / off |
+|---|---|---|---|---|
+| pt-859a | 367.18 -> 367.11G | 118.44 -> 118.46G | 80.74 -> 76.09G | 285.0 / 34.5G (pin refuses) |
+| pt-a424 | 4.48 -> 4.49G | 3.64 -> 3.64G | 1.48 -> 1.33G | 4.59 / 3.16G |
+| pt-6c56 | 20.83 -> 20.84G | 15.92 -> 15.92G | 5.78 -> 5.61G | 17.90 / 2.99G |
+| pt-bbc2 | 46.65 -> 46.66G | 41.74 -> 41.75G | 13.36 -> 13.19G | 20.81 / 5.65G |
+| pt-2ed1 | 27.68 -> 27.68G | 27.68 -> 27.68G | 7.42 -> 0.46G | 0.95G (pin refuses) |
+| pt-c968 | 220.52 -> 220.56G | 220.52 -> 220.56G | 5.78 -> 0.22G | 0.89G (pin refuses) |
+| pt-13a2 | 170.71 -> 170.74G | 170.71 -> 170.74G | 0.30 -> 0.16G | (pin refuses) |
+
+On pt-859a under Sample the room check fell from about 24G to 14.6G (19% of 76.1G): what remains is the general SSI's field path (`general::moved` -> `field::traced`, `zeros::Trace`), which the march rule does not reach. The knot stations' Krawczyk tests are gone; Newton's feet (`feet_from`, about 11%, PF3856's central-difference knot reads three of them) take their place. Left for later: the field path under a sampled rule, `geom::Ctx::on_support` SSI (about 11%), `shape_check::corner` (about 7%).
+
+Census (fillets, fillets pin_tests, bt, rig, blend replay; Prove, Defer, Sample; every count line main vs branch): Prove and Defer identical. Sample:
+- `4143-fillet-notch-rim-on-bspline-ramp#3`: built sampled `owed=FoldUnproved` -> built, checked against its truth, nothing owed beyond SampledTrace's mark.
+- pt-6f3a7fc59b261c24, pt-b527babfa5f81020 (pin built): built `owed=FoldUnproved` -> built, no FoldUnproved (route from the probes under the sampled trace).
+- pt-2ed1184276428415 (pin refused): refused `geom_past_side_edge fits 3.9704410` -> unsupported `trace_stalled` (the probes' route, the edge's march, stalls), 7.42 -> 0.46G.
+- pt-c968874193b59312 (pin refused): refused `geom_passes_over_end_face fits 0` -> unsupported `trace_rail`, 5.78 -> 0.22G (its class before PF3856).
+- pt-13a20d764d5c5b14 (pin refused): unsupported `trace_station` either way, the message's t and residual differ in the last digits (Newton's knots).
+- No case built changes to refused or back.
+
+Tests: `scx-blend` `hollow::the_room_check_is_a_sampled_decision_under_sample_only` (in Prove, Defer and Sample: r 5 builds at the same volume, marked `Owed::RoomCross` only under Sample; r 7 is refused BreaksThrough with fit 4+2√2 in every mode); `trace::tests::a_sampled_run_takes_the_fold_route_from_the_probes_alone` (with `pieces` false no piece is enclosed, the probes decide, nothing owed; proved route unchanged when asked). No test removed.
+
+retries: none. slow-downs: none (every case measured equal or cheaper). sampled: new site `RoomCross` (Owed 210, decision), arms prove (certified pairs, `March::PROVED`) + sample (`March::sampled`); PF3872 adds no site (Newton's knots and the probes' route are SampledTrace's sampled arm). pin-shape: none. solidcore bugs: none.
 ## PF3671 as built (12-06, lens-walk-1): a lens along an edge is walked alike at both ends
 - **Cause.** #779 TvcMountTrim17 intersects `TvcMountC` (after PF3603) with TvcKeep17. B's face 56 is a
   sphere of radius 49 that passes within `1e-5` to `4.8e-5` of five of A's edges (166, 167, 236, 254, 388),
@@ -110442,3 +110475,237 @@ proved; now 186, and fewer triangles than Prove).
   `Owed::SampledDisplayMesh`
 - solidcore bugs: none
 - pin-shape: none
+## PF3440 as built (12-13, area-sweep-closed-2): closed-path sweeps against the mitre
+
+Site: `scx-make` `sweep/cornered.rs` (the route decision's side-by-side check, `LeadCut::spared`,
+`common` taking any outline). Ruled by PF3469 (the mitre, what users expect) and PF3722 (an
+undefined mitre builds the union, `CornerNotMitred`).
+
+**What the row's cases were.** Of the four symptoms only one was a fault:
+
+- D, bar 0.5 (-0.012 against the union of placements): the mitre answer. At each corner the
+  mitre takes the sliver between the diameter band's inner edge, the mitre line and the circle of
+  radius `2 - w` (on the line's side of the mitre and past its band: no run's). Closed form
+  `(4 + 2w) w + pi (2 + w)^2 / 2 - hole - 2 sliver` gives 10.242805, the pin's and main's.
+- Segment 240, bar 3 (-26): already the union since PF3722 (105.276100 = the swept set, 2
+  `CornerNotMitred`); the pin's 79.23 is its box defect (PF3571).
+- Holed profiles, 4 shells: right. `shells()` counts both sides of each boundary: a ring is 2,
+  a ring with a hollow 4. The 40 x 20 frame with one corner rounded 2 under Holed1.5 builds the
+  mitre closed form (306.669869 / 308.100749, the pin's), 4 shells.
+- Sector 300, bar 2 (-2.4): the fault. Both arc-end corners' mitre lines miss the circle of
+  radius 3 (they pass 5/sqrt 2 = 3.54 from the axis) on an arc of more than a half turn, so the
+  mitre is undefined (PF3722), as on the 240 degree sector. But the arc run's two leads lie side
+  by side in the 60 degree gap, each cutter reaching the other's kept part, and that check sent
+  the run (and so every run) to main's boxes, dropping the undefined flags: 140.793874, the
+  pin's box answer, no warning.
+
+**The fix.** Where the mitre is undefined at both of a run's corners and the run's leads are side
+by side, each cutter leaves the other lead's kept part (its corner's outer wedge): the cutter's
+outline less the other's kept outline in its frame (a planar subtract, then one prism a piece).
+The run takes the PF3722 union and both corners warn. Any other side-by-side run keeps main's
+boxes, as before. No new constant, tolerance or retry; exact (outline booleans on the cutters'
+own outlines, decided before any sweep).
+
+**Results** (main 5c679bae4 -> branch, sr3 harness, 9560 cases over the D family, rectangles,
+sectors and segments, every start, both ways): 72 changed, all sector 300; 0 built -> refused,
+0 clean -> unclean.
+
+| sector 300 | main | branch | swept set |
+|---|---|---|---|
+| R[-2,2] (both ways) | 140.793874, no warning | 143.158533, 2 CNM | 143.158533 |
+| R[-3,3] | refused CornerWallLost/TightArc | 199.963151 | 199.963151 |
+| R[-1.2,3] r / R[-3,1.2] f | refused CornerWallLost | 113.021532 | 113.021532 |
+| Trap2 f / r | 111.516754 / 109.750787 | 112.506742 / 110.804943 | same |
+| Trap3 f / r | refused | 164.512207 / 159.611647 | 164.51222 / 159.611936 (err 1e-5) |
+| Tri3 r | 70.679299 | 99.559259 | 99.560594 (err 1.7e-3) |
+| R[-1.6,4] f | 218.867405 | 240.978639 | 241.001584 (open: -0.023) |
+| Tri2 f / Tri3 f | 74.022429 / 85.763882 | 74.484354 / 111.573640 | 74.635766 / 111.915681 (open) |
+| Holed2 f / r | 121.545333 (4 sh) / 119.568521 (2 sh) | 125.756694 / 123.192034, 4 shells | 127.234710 / 124.485298 |
+
+Every branch body is Full clean. The open rows are short of the swept set the way the union route
+already is on the 240 degree sector for the same sections (Tri2 f -0.0097, Tri3 f -0.023,
+Holed2 f -0.037, r -0.23, 4 shells where the swept set's slice has two or three hollows): the
+union route's non-rectangular and holed sections, not this change's. R[-1.6,4] f is the one
+rectangle short (1e-4 relative), with the leads side by side; its cause is not found.
+
+**Holed shell counts left as they are.** Segment 120 Holed1 (2 shells) builds the mitre volume
+(18.576515 = the joint-half truth): the mitre opens the hollow at the arc corner (the slice's
+cavity meets the outside along about 2 mm), so 2 is right. D on legs 6 Holed0.5 (4 shells, -0.1 on
+the union) is the mitre answer too. Segment 120 Holed3 r (5 shells) and the union-route 6-shell
+cases are exact in volume; the 5 is odd and is not judged here.
+
+**Costs** (instructions:u, whole process, main -> branch; pin probe whole process): D bar 0.5
+152.5M -> 152.6M (pin 519.7M); segment 240 bar 3 130.50M -> 130.54M (pin 584.5M); sector 300
+bar 1 226.9M -> 226.7M (pin 1002.6M); sector 300 bar 2 265.6M -> 295.8M, +11% (pin 1176.2M):
+the union route's added cutter subtracts and the CNM unions, work the box answer skipped.
+
+**Tests** (`scx-make` `tests/sweep.rs`): `a_bar_round_the_d_loses_the_slivers_past_its_mitres`
+(w 0.25, 0.4, 0.5, both ways, closed form, no warning),
+`a_holed_bar_round_a_closed_path_with_a_rounded_corner_is_a_hollow_ring` (every start, both
+ways, closed form, 4 shells), `a_bar_round_a_300_degree_sector_whose_mitres_miss_its_inner_circle_is_united`
+(every start, both ways, swept set, 2 CNM). No test removed.
+## PF3934 as built (12-06, area-rim-fold-1): a ruled side past the turn fails alone
+
+After PF3880, Z Chain Lower Mount's face 99 (a quarter round of a 1 mm cylinder, its rim cut by a
+plane tilted about 2e-7) was still refused `Folded` at SolidCraft's Fine display, 4 halvings
+(chord 1.18e-3, angle 3 degrees), under Prove, Defer and Sample. Cause: the rim edge is
+sampled at the 3 degree turn in its own reading, 30 sides over the quarter. Read back in the
+face's `uv` (the arcs' angle map), 29 sides span 3.8e-13 of the turn less and the side at the
+`u` = pi/4 corner 1.5e-12 of it more, past `SLACK` (1e-12). `Rules::bound` refuses every
+triangle on that side, whatever its third corner, but `Rules::side_fails` read only the
+side's length and sag on a ruled face, not its angle, so the side was never cut: each round
+added the failing triangle's centroid, the centroids closed in on the side's middle, and at
+round 19 the next centroid repeated a point (the PF727 repeated-point stop), `Folded`. It
+was not the display lattice: Prove, with no node rows, folded the same way.
+
+Fix (`curved::Rules::side_fails`, ruled arm): a side spanning more angle than the turn
+`Rules::bound` reads at the wider of its corners' radii fails alone. Exact: a triangle on it
+spans at least that angle, at a widest radius at least that wide (`turn_at` only gains a
+bound as the radius grows), so no third corner holds. The side is then cut where the edges
+may be cut (PF713's route), else the face is refused `Refinement` at once rather than after
+the rounds. No new constant, no tolerance raised; `SLACK` unchanged.
+
+Results on the body, SolidCraft's ladder (Normal / Fine / Ultra, 4 halvings each, 15 rungs),
+Prove / Defer / Sample: face 99 meshes on every rung under all three. The same cause also
+refused faces 22, 58, 90, 121 and 75 at some rungs (main: Normal k3 121, Normal k4 90, Fine
+k4 22/58/90/99, Ultra k4 75); all now mesh. Prove meshes every face on every rung. Left:
+face 100 under Defer/Sample only, `Refinement` at Fine k4 and Ultra k2-k4, as on main
+(a separate cause, not looked into; follow-up row). New unmeshed faces: 0.
+
+Cost (instructions:u, plan minus record read, best of 3, one core, dev profile, debug
+assertions on in both):
+
+| rung | mode | main | branch |
+|---|---|---|---|
+| Normal k0 | Prove | 278.60M (6152 tris) | 278.67M (6152) |
+| Normal k0 | Defer | 174.98M (6158) | 175.05M (6158) |
+| Normal k0 | Sample | 98.00M (6132) | 98.03M (6132) |
+| Fine k4 | Prove | 36.98G (209784, 4 faces refused) | 31.43G (238294, none) |
+| Fine k4 | Defer | 62.80G (224026, 5 refused) | 59.75G (229892, face 100) |
+| Fine k4 | Sample | 63.21G (224898, 5 refused) | 60.22G (230764, face 100) |
+
+The pin was not run on this body: it is an scx record of a third-party extract, which the pin
+does not read. 71-body display corpus (SolidCraft display tolerance, release build, op-only
+instructions:u summed): Defer 5.0605G main, 5.0598G branch; Sample 2.2656G main, 2.2657G
+branch; the pin 4.1045G. Triangle counts are the same on every body and both modes, 0
+unmeshed on either; no body moved past noise (one 17M case read 6% lower on the branch).
+
+Test: `curved::tests::a_ruled_side_past_the_turn_fails_alone` (a 1 mm cylinder at face 99's
+spec: a side 1.52e-12 of the turn past it fails `bound` for every third corner, from 1e-8 to
+0.5 off the side, and `side_fails` alone; a side 3.8e-13 under it does neither). It fails on
+main. The record is not checked in. No test removed.
+
+Check lines: sampled: none. retries: none. slow-downs: none (Normal +0.03%, Fine k4 faster).
+pin-shape: none. solidcore bugs: none.
+
+## PF3844 as built, with PF3845 slice 1 (12-13, thread-seam-2): the rod on the rim top's seam
+
+The rod matrix with the thread's profile seamed at its rim's top (`rod_into_thread` `SEAMS[2]`), the rod moved `dx` in -1e-9, -1e-10, -1e-11, 1e-10, 1e-9, 1e-8 along `x`, in the plain frame and the turned one (`[0.3, -0.5, 0.8]`, `[0.7, 0.6, 0.1]`), four operations each (48 rows a seam, 192 over the four seams).
+
+**PF3844 (imprint).** The plain frame at `dx = +1e-9` was refused `Unsupported(Nurbs, Imprint, Edge 0)` in all four operations. On the thread's wall the section starts at the seam's vertex, where the rim's top edge also leaves, the two within `4.3e-8` rad of each other. `next` read which came first clockwise from chords at a common distance that differed by `6.7e-9` mm, which is rounding. It walked the rim where the section was next, a later cycle took a half-edge twice (`Defect(Trace)`), and `on_rim` reported it at the face's first NURBS edge. Fix (`scx_boolean::imprint`): each half-edge `Build::trace` walks has a `Role`: `Rim` (a boundary edge the face uses once: the face is on its left all along), `Seam` (an edge it uses twice) or `Cut` (a live section or lying piece: inside the face). Where a cut and a rim tie, either as the way back and a candidate or as two candidates, and none of `next`'s readings parts them (a proved lens, the curvatures, `parted`), the cut is taken on the rim's face side: it comes first clockwise. That replaces only the last reading, the chords at a common distance, for such a pair. A proved reading still decides first, because a cut may run past its face's rim by up to the zone. In a crevice (line_join `touching_pins_tilted_...`, tilt 0.7) pin 2's section stands 1.3 zones past pin 1's rim, and the proved lens orders it there; a first version that put the role rule ahead of the proved readings refused that case `Defect(Trace)`. All four answers now build at the moved rod's volume (|dv| 1.4e-10).
+
+**PF3845 slice 1 (check, ruling 12-13 (B2)).** The 27 Full-unclean seam-2 rows on main, by kind:
+- K1, 20 rows: `CurveShape Radius` and `TrimShape Sharp` on the two section edges, at the knee of the walls' near-tangent crossing. Rows: plain +1e-10, plain +1e-9 (built here), turned -1e-10, -1e-11, +1e-10, +1e-9.
+- K2, 6 rows plus 4 of K1's: `CurveShape Kink`. Rows: plain -1e-9 ut/tr, plain -1e-11 all four ops, turned -1e-11.
+- K3, 2 rows: `RadialOrder` on edge 0, faces 0 and 7. Rows: turned +1e-9 rt and +1e-8 rt.
+
+K1's readings are true geometry. At every reading the edge's radius is the crossing's `1/k` from `meet_curvature` within about 1% (e.g. 4.69e-5 against 4.96e-5), and both faces' feet are within 5e-9 of the edge. The sections are the Boolean's refit of a loose branch, so their record is `Sampled { owed: TracedSpan }`, which `true_knee` did not read. It now reads that basis as it reads `Decided`. A knee passed on such a record lists the edge in `Findings::unchecked` owing `TracedSpan` (`knee::sampled_knees`, in `check` and `shapes`), so the body is clean but not proved (`is_proved` false). The `8 a k < 1` condition and every other condition are unchanged, and `a` is the edge's record as stored.
+
+That record is the branch's largest sampled span deviation plus the seam join's growth. For plain +1e-9 rt, edge 9:
+- the refit's spans about the knee (t 1.06965 to 1.06976) sample 2e-10 to 6e-9, the true offset (feet 2.4e-9 and 3e-14);
+- the record is 6.30e-6: the worst span, 4.39e-6 on the joined arc at t 0.628, plus `g` 1.9e-6.
+
+So `8 a k` is 0.70 to 0.81 at most readings and about 1.0 to 1.2 at the tightest, and those readings stand. They are named `PF3705` findings in the tests, as the ruling asks. A record per span would pass them; that is filed as its own design row, not this one.
+
+Census (probe of the full matrix, main vs branch, 192 rows):
+- seams 0, 1 and 3: 48 clean each, unchanged;
+- seam 2: refused 8 to 4, clean 13 to 17, unclean 27 to 27;
+- plain +1e-9 (4 rows): refused to unclean, K1 findings only;
+- turned -1e-10 (4 rows): K1 unclean to clean, with 1 unchecked edge each;
+- every other row: the same outcome and the same findings;
+- built to refused 0, clean to unclean 0.
+
+Still open:
+- K1 on 16 rows (8ak past 1 against the global record);
+- K2, 10 rows. The march leaves 18 C0 joints of 1 to 7 degrees in 1.7e-4 of parameter about the knee. `compact` finds them, but `smooth_trace`'s one Bezier for the merged window moves the curve 6.95e-6, past the bar of 5e-6. `image_speed` also has no bound for the thread's pcurve box, which reaches `u = -3.5e-6`, past the profile seam's `u = 0`. The next slice handles these.
+- K3, 2 rows, not yet traced;
+- turned -1e-9 (4 rows) is still refused, now `Unsupported(Nurbs, AfterFoot)` after `Defect(Classify, face 0)` (main: `Nurbs, Imprint`).
+
+Pin (ba1011fe0d, probe, plain frame only, one call per process): the volumes of the rows here. -1e-9: u 8.718155908819, rt 0.032904035860, tr 8.215501084244. -1e-10: u 8.718155909212, rt 0.032904036253, tr 8.215501084637. -1e-11: u 8.718155909251, rt 0.032904036292, tr 8.215501084676. +1e-10: u and tr refused (status 1001), rt 0.032904036340. +1e-9: u and tr refused (status 1001), rt 0.032904036733. +1e-8: u 8.718155913620, rt 0.032904040662, tr 8.215501089046.
+
+Cost, instructions:u, op only (op run minus load run, best of 3, one pinned core). The pin, plain frame:
+- +1e-9 rt 3231.8M (builds);
+- +1e-9 u 1134.4M and tr 1135.0M (refused 1001);
+- -1e-10 rt 3302.2M.
+
+scx: not measured (no release probe built for this slice). The added work is one enum compare per candidate pair in `next` and a walk of the passed knees in the check.
+
+Tests (`crates/scx-make/tests/rod_into_thread.rs`):
+- `a_rod_moved_a_nanometre_across_the_rim_top_s_seam_builds`: plain +1e-9, four operations. Each builds contract-clean at the moved rod's volume; its Full findings are only the knee's Radius and Sharp readings. What the check leaves undecided is not asserted: SsiRefused (Procedural) on every op, and a Precision LoopsCross on face 5 for ut. It fails on main (refused).
+- `a_turned_rod_moved_back_reads_its_sampled_section_s_knee_unchecked`: turned -1e-10, four operations. Each is Full clean, with knees, every unchecked entry an edge owing `TracedSpan`, and not proved. It fails on main (a Radius finding).
+
+`next_tests` builds its half-edges as cuts (unchanged behaviour).
+
+retries: none. slow-downs: none measured (see cost). sampled: none new; a sampled record's knee is now read and its edge listed unchecked owing `TracedSpan`. pin-shape: none. solidcore bugs: none new (the pin refuses plain +1e-9/+1e-10 u and tr with status 1001; scx builds them).
+## PF3450 dome tack slice 1 as built (dome-tack-1, 12-06)
+
+**Cause.** A cylinder whose wall grazes a NURBS dome's seam within the resolution (the tack
+sweep's `y2`, `y4`: the wall `1e-9` and `1e-7` mm past the seam's plane) gives a section that
+touches the seam there; the vertex merged on the seam records an accuracy, and PF801's
+`Draft::end_at_one_uv` moves the section's NURBS pcurve end onto the seam line's end
+(`pcurve::common_ends`, the teapot rule). The section's cut left a stub of a span (`7.7e-8`
+long) behind the end, and `end_moved` moved only the end control point: the trim turned
+within the stub, to a mapped radius of `1e-7..1e-10` mm, and `TrimShape Sharp` fired on the
+union and the cut (16 cases in the reviewer's run).
+
+**Fix.** `end_moved` (NURBS arm) moves every control point by a share of the move falling off
+linearly, by Greville abscissa, from the end (all of it) to the second breakpoint in (none of
+it), reproducing the move exactly where the curve is polynomial. Where those two spans reach
+the use's other end, the curve is cut there too so that end's control point is held; where
+that end is no clamped end (an unclamped domain end) the end point moves alone, as before.
+Each curve point still moves by a share of the move in `[0, 1]`, so `lifted`'s bound and the
+widening it gives hold unchanged. Docs of `common_ends`, `end_moved` updated. No constant, no
+tolerance, no retry.
+
+**Sweep** (tack+, tack-, diag, mirror, shear; 52 planes and 24 cylinders each, U/S/I;
+the review sweep with a 180 s stop per op), main 5c679bae4 -> branch: 1125 outcomes: 26 Full-dirty
+built bodies now build Full clean (tack+/tack- cyl z0=0.6/0.95 y2/y4 U/S; diag and mirror cyl
+z0=0.6 y2/y4 U/S; shear plane47 S/I), 948 clean stay clean, 136 refusals stay refused, 15
+dirty stay dirty (all outside this cause, below). 0 built -> refused, 0 clean -> unclean, built
+volumes unchanged.
+
+**Pin** (probe `dometack-pinprobe`, ba1011fe0d, the sweep's cases): the 18 fixed cases build
+valid on the pin at the branch's volumes to 12 digits (e.g. tack+ cyl z0=0.6 y2: U
+1161.097281360, S 385.395391585, I 28.312282962).
+
+**Test** `scx-boolean/tests/dome_seam_graze.rs`: the tack dome and its flipped twin, each cut
+by a cylinder grazing the seam (`1e-9`), U/S/I Full clean and S + I = the dome's volume to
+`1e-9`; both fail on main (Sharp). No test removed.
+
+**Census**: `booleans_corpus_progress`, `pin_tests_booleans_progress`,
+`rig_corpus_progress` pass against the committed count files with no row moved: 0 built ->
+refused, 0 clean -> unclean.
+
+**Cost**: instructions:u, one pinned core, best of 3, the U, S and I ops alone (the sweep
+run less the same run with no op; test profile): tack+ cyl z0=0.6 y2 2.0144G -> 2.0163G
+(+0.09%), tack- cyl z0=0.95 y4 2.3121G -> 2.3125G (+0.02%), diag cyl z0=0.6 y2 1.8272G ->
+1.8276G (+0.02%), diag cyl z0=0.6 y1 (no end moved) 1.72255G -> 1.72256G. The pin (release,
+the same three ops, construction included): 3.14G, 2.75G, 3.35G. The added work is one more
+cut and one pass over the control points per NURBS end moved.
+
+**Left** (rows filed by the coordinator; the pin's answers from `dometack-pinprobe`):
+PF3940 a plane within `1e-9..1e-7` of the seam's plane, or tilted `1e-9..1e-7` off it, refuses
+in the SSI (`a region of size 0 ... neither proved apart nor loop-free`, from the field solve,
+or `a span ... could not be certified`; 81 outcomes); the pin builds them all, valid on tack and
+shear, invalid on diag/mirror plane37/38/45/49. PF3941 diag/mirror planes 37, 38, 45, 49 run
+past 180 s an op (24 outcomes, stopped). PF3942 a cylinder grazing the seam from inside
+(`-1e-9`, z0 0 and 0.6) refuses `a section ... ends at no merged point` (18); the pin builds
+them, U/S invalid at z0=0.6. PF3943 the plane `1e-9` under the tip: tack refuses `a piece could
+not be placed`, diag/mirror/shear U build with Sharp on the cap's ellipse (radius of curvature
+`5e-5` mm), their I refuse ThinnerThanResolution; the pin builds U/S valid and I empty.
+PF3944 planes within `1e-5` of the poles: plane47 InnerPoles (tack+, diag, mirror), shear
+plane39 Sharp near the pole, shear plane40 `the pcurve writer refused a traced loop`, shear
+plane47 U non-manifold; the pin is invalid on plane39 and plane47 everywhere.
+
+Check lines: sampled: none. retries: none. slow-downs: none (see cost). pin-shape: none.
+solidcore bugs: none.

@@ -157,7 +157,7 @@ impl Blend {
         }
         Ok(TangentClose {
             t: [t0, t_end],
-            from: from.station().uv(),
+            from: from.near().uv,
             to: end,
             gap: worst,
         })
