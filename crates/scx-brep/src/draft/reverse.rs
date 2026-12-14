@@ -272,7 +272,7 @@ impl Draft {
                         |r: Option<&Arc<Recorded>>| r.map_or(zone, |r| r.acc.length().max(zone));
                     let reach: Length = reach(u.bound.as_ref()).max(reach(g.accuracy.as_ref()));
                     let res = Resolution::new(reach * 2.0).unwrap_or_else(|| doc.resolution());
-                    let (geom, carried) = use_image(id, u, &image, &surface, &uv, res)
+                    let (geom, carried) = use_image(id, u, &image, &surface, &uv, None, res)
                         .map_err(ReverseError::Pcurve)?;
                     let mut out = EdgeUse::new(u.edge, flip(u.sense), geom);
                     out.bound = match carried {

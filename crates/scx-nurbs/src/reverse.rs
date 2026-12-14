@@ -39,7 +39,8 @@ impl<const D: usize> NurbsCurve<D> {
     /// points are their quotients), which is why the curve is not rebuilt from its points.
     #[must_use]
     pub fn reflected(&self, negate: [bool; D]) -> Self {
-        self.coordinates_mapped(|c, k| if negate[k] { -c } else { c })
+        // `-1 x` is `-x` to the bit, the sign of a zero included.
+        self.multiplied(negate.map(|n| if n { -1.0 } else { 1.0 }))
     }
 
     /// The curve with each coordinate `k` multiplied by `by[k]` (an axis-aligned scale, a
@@ -54,21 +55,22 @@ impl<const D: usize> NurbsCurve<D> {
         if by.iter().any(|k| !k.is_finite() || *k == 0.0) {
             return None;
         }
-        let image = self.coordinates_mapped(|c, k| c * by[k]);
+        let image = self.multiplied(by);
         let finite = |v: &[[f64; D]]| v.iter().flatten().all(|c| c.is_finite());
         (finite(image.points()) && image.weighted_points().is_none_or(finite)).then_some(image)
     }
 
-    /// The curve with `f(c, k)` for each coordinate `c` of axis `k` of its control points and
-    /// homogeneous points, as stored (a rational curve's stored homogeneous points need not
-    /// be its control points times its weights to the bit), on the same knots and weights.
-    fn coordinates_mapped(&self, f: impl Fn(f64, usize) -> f64) -> Self {
+    /// The curve with each coordinate of axis `k` of its control points and homogeneous
+    /// points multiplied by `by[k]`, as stored (a rational curve's stored homogeneous points
+    /// need not be its control points times its weights to the bit), on the same knots and
+    /// weights.
+    fn multiplied(&self, by: [f64; D]) -> Self {
         let map = |v: &[[f64; D]]| -> Vec<[f64; D]> {
             v.iter()
                 .map(|x| {
                     let mut y = *x;
-                    for (k, c) in y.iter_mut().enumerate() {
-                        *c = f(*c, k);
+                    for (c, k) in y.iter_mut().zip(by) {
+                        *c *= k;
                     }
                     y
                 })

@@ -86,7 +86,7 @@ use std::sync::Arc;
 use scx_curve::arcs::Arcs;
 use scx_curve::{
     AngleAxis, AngleLine2, AngleWave2, BoostLine2, Circle2, Curve, Curve2, CurveError, Ellipse2,
-    Hyperbola2, Line2, ParamShift,
+    Hyperbola2, Line2, OnChart, ParamShift,
 };
 use scx_num::cert::{Basis, Cert, Claim, Recorded};
 use scx_num::domain::{ParamDomain, UvDomain};
@@ -867,7 +867,7 @@ impl Draft {
                                 let (geom, carried) = if refit {
                                     (refit_use(id, u, image)?, Carried::Exact)
                                 } else {
-                                    use_image(id, u, image, &surface, &uv, res)?
+                                    use_image(id, u, image, &surface, &uv, Some(a), res)?
                                 };
                                 let bound = match carried {
                                     Carried::Exact => {
@@ -972,12 +972,15 @@ pub(super) enum Carried {
 }
 
 /// A use's image in its moved face's uv (module docs, Parameters), and how it was carried.
+/// `map` is the body's map where the edit moves the space (a transform), `None` where it
+/// keeps it (a sheet reversed).
 pub(super) fn use_image(
     face: FaceId,
     u: &EdgeUse,
     edge: &EdgeImage,
     surface: &Surface,
     uv: &UvMap,
+    map: Option<&Affine>,
     res: Resolution,
 ) -> Result<(UseGeom, Carried)> {
     let kind = || TransformError::PcurveKind { face, edge: u.edge };
@@ -1024,6 +1027,22 @@ pub(super) fn use_image(
             mapped_by,
         ));
     }
+    if unshifted
+        && let (Curve2::OnChart(on), Some(a)) = (curve, map)
+        && let Some(made) =
+            on_chart_image(on, surface, uv, a).map_err(|cause| TransformError::Curve {
+                edge: u.edge,
+                cause,
+            })?
+    {
+        return Ok((
+            UseGeom::Pcurve {
+                curve: Curve2::OnChart(Arc::new(made)),
+                interval,
+            },
+            Carried::Remade,
+        ));
+    }
     let EdgeShape::Curve {
         curve: moved,
         interval: over,
@@ -1045,6 +1064,36 @@ pub(super) fn use_image(
         },
         Carried::Remade,
     ))
+}
+
+/// An exact pcurve's image under a similarity `a` (row PF4213): its 3-D curve mapped by `a`
+/// seen through the image surface's chart, the lift's reference mapped by `uv`
+/// ([`OnChart::carried`](scx_curve::OnChart::carried)). The chart's inverse follows the
+/// surface's map, `chart'⁻¹(A p) = uv(chart⁻¹(p))`, so this is the pcurve `pcurve_of` would
+/// make on the moved curve and surface, with the old lift carried over rather than found
+/// again; `pcurve_of` has no closed form for some curves the old pcurve was made for (a
+/// traced NURBS curve on a cylinder, `NoClosedForm`). It reads the curve through the chart
+/// as a made pcurve does, so it is carried as [`Carried::Remade`]. `None` (made again by
+/// `pcurve_of`) where the map shifts the 3-D curve's parameter, the image surface has no
+/// chart, or `uv` has a shear or an offset (a plane under a map that is not a similarity).
+fn on_chart_image(
+    on: &OnChart,
+    surface: &Surface,
+    uv: &UvMap,
+    a: &Affine,
+) -> core::result::Result<Option<OnChart>, CurveError> {
+    let [[_, q], [r, _]] = uv.matrix();
+    let Some(chart) = surface.chart() else {
+        return Ok(None);
+    };
+    if q != 0.0 || r != 0.0 || uv.offset() != [0.0, 0.0] {
+        return Ok(None);
+    }
+    let (curve, shift) = on.curve().transformed(a)?;
+    if shift != ParamShift::NONE {
+        return Ok(None);
+    }
+    on.carried(curve, chart, |p| uv.apply(p)).map(Some)
 }
 
 /// `uv` applied to `curve` where the image is of the same kind with the same parameter
