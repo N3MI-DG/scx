@@ -862,9 +862,10 @@ fn a_sweep_round_a_closed_path_whose_sides_meet_comes_out_filled() {
 }
 
 /// `issue_12126_tests.rs::a_sweep_round_a_sharp_closed_path_whose_sides_meet_comes_out_filled`:
-/// the same round a sharp-cornered square: the filled 42 mm square, 2 high.
+/// the same round a sharp-cornered square: the filled 42 mm square, 2 high. The bar is to one
+/// side (not mirror symmetric): its lines' mitres meet inside the section, so every corner is
+/// cut and the four sides united (PF3073's route, widened to hole-free sections by PF3982).
 #[test]
-#[ignore = "PF3469: a bar to one side of a closed path past its bends or across lines whose mitres meet is refused until the notch semantics are settled (PF3073, sweep-review-4)"]
 fn a_sweep_round_a_sharp_closed_path_whose_sides_meet_comes_out_filled() {
     let (pl, bar) = bar_across(40.0, 25.0);
     let b = swept(&bar, &pl, rounded_square(40.0, 0.0)).unwrap();

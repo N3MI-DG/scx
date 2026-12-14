@@ -258,6 +258,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`wall-fold-largest-overstated`](#wall-fold-largest-overstated): the pin's `WallFolds.largest`, documented as the largest wall that works, is only the wall at which the face's offset folds; walls under it are refused too.
 - [`repeated-pick-refused`](#repeated-pick-refused): a round listed twice in a fillet removal is refused in solidcore and taken as one pick in scx.
+- [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 
 **Suspected**
 
@@ -2385,6 +2386,19 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - scx: `delete_faces` (and `remove_round_junction`, `remove_crossing_pair`) take a face listed twice as one pick and build the truth (`t_defeature_replay`, `match-truth`); `DeleteRefusal::RepeatedFace` is gone.
 - Evidence: research 88, "delete-heal-1 slice 1 as built".
 - Seen: pin ba1011fe0d.
+
+### `equal-crossing-rounds-built-a-and-b`
+
+**Two equal rounds whose bands cross on the face they share build their `A ∩ B`; the pin refuses them.** These are two equal convex rounds on the two parallel edges of one plane face, wider together than the face, their bands overlapping along both edges' whole length. No body exists with one round built after the other: the second ball is as large as the first's cylinder, so it fits neither on the strip left nor inside the cylinder. solidcore refuses the joint ask `TooLarge` (`BandsOverlap`) and names the size that fits. Rule B (row `PF3326`, approved by the owner 12-13) builds the two single rounds' `A ∩ B` instead: each edge rounded alone, the bodies intersected. That is the body less the union of the two corner sections.
+- Input and truth: the 80 x 15 x 20 box, its two end verticals at 7.51 (corpus `4782-fillet-two-end-verticals-past-a-full-round#3`). The case expected a refusal naming 7.5; the closed form of `A ∩ B` is 23515.857399105. The 30 x 2 x 10 wall, both top edges at 1.5 and 1.8 (the pin's `a_round_larger_than_its_faces_is_refused_with_the_size_that_fits`, `pt-bd0da9f55677d1b6`, `pt-390d2b9d8eb655cf`): 571.876557235 and 561.216717781. The 50 x 50 x 20 block's floor and top front edges at 10.5 to 25: scx Boolean `A ∩ B` to 1e-6.
+- solidcore: `TooLarge` at 7.5, 1.0 and 10 respectively (at 21 and 25 on the block, `BlendFailed` 1001).
+- scx: `A ∩ B`, Full-clean; t_fillets `TRUTHS` and t_rig `RETRUTHED` hold these volumes in place of the case's expected refusal. Equal bands that cross over only part of their length (the #871 part's window edge beside the top's side) build together, as before.
+- Evidence: research 88, "PF3326 as built"; scx-blend `short_edge_mitre.rs`. Current pin.
+- Extended 12-14 (owner's rulings; research 88, "PF3326 / PF3953 rule B land as built"):
+  - Every equal pair on the two parallel edges of one plane face, past half its width, builds `A ∩ B`: a crease along the face's middle (a pointed arch on a bar's end). This includes #199's 14 x 6 x 10 bar's four uprights past 3, #1073's post, WR-542's 10-wide end at 6, the 80 x 15 x 20 box's end at 10, the 30 x 2 x 10 wall and the 40 x 4 x 20 rib's top edges. SolidCraft's fit-report tests that expected `TooLarge` naming the half width now expect the closed form `l (w h − U)`, where `U` is the union of the two corner sections (scx-blend `tests/x`, `crossing_corners`).
+  - Equal chord chamfers do the same (row `PF3953`): a sharp ridge where the two chamfer planes meet. The section loses `d² − (2d − w)² / 4`. Examples: the wall at 1.5 gives 540 (`pt-f38950df50bcefe4`, the pin's `a_chamfer_too_large_is_refused_with_the_distance_that_builds`), and the rib at 3 gives 2880. The pin refuses both, `TooLarge` naming the half width.
+  - Only where the two bands' other faces face apart (parallel): where they meet at an angle, one corner round tangent to both is what is meant. The 1e-4 flat across a block's corner, both its edges at 1, keeps main's `Interacts` refusal; building that corner round is row `PF3962`.
+  - Unequal rounds where the smaller has no room beside the larger (the coordinator's 12-14 reading of rule B; research 88, "rule B fix round as built"): the smaller ball, resting on its own other face, must reach the larger round's cylinder from inside, which between parallel faces `H` apart means `2r < H`. Where it can, the larger goes first and the smaller rounds what it leaves (row `PF3281`, the pin's one-after-the-other body). Where it cannot, no one-after-the-other body exists and the pair builds `A ∩ B`. On the wall, 1.5 with 1.2 gives 576.565479046 and 1.5 with 1.5001 gives 571.874853866 (scx-blend `tests/x`, `crossing_corners_unequal`). Main refused both `BandsCross`. The volume jumps at `2r = H` (r = 1 on the wall: 557.39 just below, 579.20 at and past it), a known limit of rule B.
 
 ## Suspected
 

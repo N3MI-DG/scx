@@ -211,6 +211,11 @@ pub struct Corner {
     /// At a closed edge's Join: the seams that lie inside the round's band, taken out of
     /// [`Corner::others`] (the pin's `seams_short_of_rails`, [`crate::short_seam`]).
     short_seams: Vec<crate::short_seam::ShortSeam>,
+    /// At an [`EndKind::OnEndFace`] end of one round: an edge not asked continues the round's
+    /// tangentially along one of its faces, the round run on past the vertex running out of
+    /// the part there ([`runs_on_past`]; [`at_smooth`] took every one that keeps it): the
+    /// pin's End on the end face then runs the blend on (tangency-labs/solidcore#2656).
+    runs_out: bool,
 }
 
 impl Corner {
@@ -224,6 +229,12 @@ impl Corner {
     #[must_use]
     pub const fn kind(&self) -> CornerKind {
         self.kind
+    }
+
+    /// At an [`EndKind::OnEndFace`] end of one round, whether the round run on past the
+    /// vertex runs out of the part along an edge continuing it there (the field's docs).
+    pub(crate) const fn runs_out(&self) -> bool {
+        self.runs_out
     }
 
     /// The asked edges that end at the vertex, in the order they were asked.
@@ -3002,6 +3013,7 @@ fn plan_body(
                         others,
                         sides: None,
                         short_seams: Vec::new(),
+                        runs_out: false,
                     });
                     continue;
                 }
@@ -3204,10 +3216,16 @@ fn corner_at(
         Ok(CornerKind::Join(JoinKind::Plain))
     };
     let mut retried = None;
+    let mut runs_out = false;
     let kind = match blended.as_slice() {
         _ if vanishes_at(v, &blended, ctx) => CornerKind::End(EndKind::Vanishes),
         [e] if is_closed(body, *e)? => join(spans, budget)?,
-        [e] => end_at(body, v, *e, &others, size, ctx, budget, stop)?.owing(&mut retried),
+        [e] => {
+            let (kind, past) =
+                end_at(body, v, *e, &others, size, ctx, budget, stop)?.owing(&mut retried);
+            runs_out = past;
+            kind
+        }
         [a, b] => {
             let linked = ctx.links.get(&v).is_some();
             if linked {
@@ -3276,6 +3294,7 @@ fn corner_at(
             others,
             sides,
             short_seams,
+            runs_out: runs_out && kind == CornerKind::End(EndKind::OnEndFace),
         },
         retried,
     })
@@ -3525,7 +3544,9 @@ fn vanishes_at(v: VertexId, blended: &[EdgeId], ctx: &Ctx<'_>) -> bool {
     !runs.is_empty() && runs.len() == blended.len() && runs.into_iter().all(at_v)
 }
 
-/// The end of the chain holding `e` at its open end `v`.
+/// The end of the chain holding `e` at its open end `v`, with whether the round run on past
+/// `v` runs out of the part along an edge that continues `e` there ([`runs_on_past`], where
+/// [`at_smooth`] took none).
 #[allow(clippy::too_many_arguments)]
 fn end_at(
     body: &Brep,
@@ -3536,11 +3557,11 @@ fn end_at(
     ctx: &Ctx<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<CornerKind>, PlanError> {
+) -> Result<Retried<(CornerKind, bool)>, PlanError> {
     // A sheet's free edge at the vertex leaves the round open there (the pin's open corner,
     // #24959): no face across it ends the round, and none of the other ends' tests reads it
     if open_at(body, v) {
-        return Ok(Retried::clean(CornerKind::End(EndKind::Open)));
+        return Ok(Retried::clean((CornerKind::End(EndKind::Open), false)));
     }
     // A tangent continuation into an unasked sharp edge of the same bend comes first: it
     // is a fact of the body, where a rail running out is a fact of the trace (the spine
@@ -3562,16 +3583,16 @@ fn end_at(
     .owing(&mut retried)
     {
         return Ok(Retried {
-            value: CornerKind::End(EndKind::AtSmooth { edge: o }),
+            value: (CornerKind::End(EndKind::AtSmooth { edge: o }), false),
             retried,
         });
     }
     // A blend run on past this end into the part refuses before anything is built: only
     // where it runs on past the vertex at all ([`runs_on_past`]), the cap at a smooth vertex
     // having ended it otherwise.
-    if runs_on_past(body, v, e, others, size, ctx.bend_of, budget, stop)?.owing(&mut retried)
-        && let Some((vertex, fits)) = into_the_part(body, v, e, size, ctx, budget, stop)?
-    {
+    let past =
+        runs_on_past(body, v, e, others, size, ctx.bend_of, budget, stop)?.owing(&mut retried);
+    if past && let Some((vertex, fits)) = into_the_part(body, v, e, size, ctx, budget, stop)? {
         return Err(PlanError::IntoThePart {
             edge: e,
             vertex,
@@ -3597,12 +3618,12 @@ fn end_at(
         });
     if runs_out {
         return Ok(Retried {
-            value: CornerKind::End(EndKind::RunsOut),
+            value: (CornerKind::End(EndKind::RunsOut), past),
             retried,
         });
     }
     Ok(Retried {
-        value: CornerKind::End(EndKind::OnEndFace),
+        value: (CornerKind::End(EndKind::OnEndFace), past),
         retried,
     })
 }

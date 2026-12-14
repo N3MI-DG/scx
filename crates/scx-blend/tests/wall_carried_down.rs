@@ -491,3 +491,88 @@ fn a_round_under_a_whole_cylinder_wall_still_builds_with_the_guard() {
         }
     }
 }
+
+/// Row PF3983: the arc alone (the straight edge not asked) at radius `r`, the arc's round
+/// run on past its end `J = (sqrt(303), 39)`, where the straight edge continues it and the
+/// round run on leaves the part through the side wall `y = 39` (the pin's End on the end
+/// face, tangency-labs/solidcore#2656). Over the arc the band is [`closed_form`]'s; past `J`,
+/// turned on by `phi` beyond `-pi/2` about `A`, a band point at `d` from the edge lies at
+/// `y = 49 - (10 + d) cos(phi + pi/2)`, in the part (`y <= 39`) for `d >= 10 / cos - 10`,
+/// up to `phi + pi/2 = acos(10 / (10 + r))` where the whole section has left it.
+fn arc_alone(r: f64) -> f64 {
+    let (c, t) = centre_touch();
+    let i_sqrt = |y: f64| {
+        let q = (r * r - y * y).max(0.0).sqrt();
+        0.5 * (y * q + r * r * fmath::asin((y / r).clamp(-1.0, 1.0)))
+    };
+    let f = |y: f64| {
+        let q = (r * r - y * y).max(0.0).sqrt();
+        r * ((RC + r) * y - y * y / 2.0) - ((RC + r) * i_sqrt(y) + q * q * q / 3.0)
+    };
+    // the integral of h(x) (10 + x) over x from 0 to d
+    let band = |d: f64| f(r) - f(r - d);
+    let simpson = |from: f64, to: f64, h: &dyn Fn(f64) -> f64| {
+        let steps = 4000_u32;
+        let mut sum = 0.0;
+        for i in 0..=steps {
+            let x = from + (to - from) * f64::from(i) / f64::from(steps);
+            let weight = if i == 0 || i == steps {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            sum += weight * h(x);
+        }
+        (to - from).abs() / f64::from(steps) / 3.0 * sum
+    };
+    let depth = |phi: f64| {
+        let (s, co) = fmath::sin_cos(phi);
+        let along = c[0] * co + c[1] * s;
+        let disc = along * along - (c[0] * c[0] + c[1] * c[1] - R_BIG * R_BIG);
+        if disc <= 0.0 {
+            r
+        } else {
+            (-along - disc.sqrt() - RC).clamp(0.0, r)
+        }
+    };
+    let over_arc = simpson(-PI / 2.0, angle(c, t), &|phi| band(depth(phi)));
+    let run = fmath::acos(RC / (RC + r));
+    let past = simpson(0.0, run, &|a| {
+        let inside = RC / fmath::cos(a) - RC;
+        if inside >= r {
+            0.0
+        } else {
+            band(r) - band(inside)
+        }
+    });
+    over_arc + past
+}
+
+/// Row PF3983: the round on the arc alone runs on past its tangent end J into the straight
+/// edge's corner until it leaves the part, as the pin's End on the end face runs it on: at
+/// radius 0.3 it takes off 0.068435371 and at 0.5 0.192644546, the pin's own volumes (its
+/// `blend` on the arc alone) and the closed form of [`arc_alone`]. Before, the region was cut
+/// on the side wall's plane `y = 39`, which touches the arc at J, keeping the arc's middle
+/// side: the round tapered to nothing at J and took off 0.028344 and 0.056719.
+#[test]
+fn a_round_on_the_arc_alone_runs_on_past_its_tangent_end_out_of_the_part() {
+    let body = arm_under_a_cylinder_proud_by(0.0, &Frame::WORLD);
+    let before = vol(&body);
+    let [arc, _] = arc_and_line(&body, &Frame::WORLD);
+    for (r, pin) in [(0.3, 0.068_435_371), (0.5, 0.192_644_546)] {
+        let want = arc_alone(r);
+        assert!(
+            (want - pin).abs() < 1e-9,
+            "r {r}: {want} against the pin's {pin}"
+        );
+        let out = rounded(&body, &[arc], r);
+        let removed = before - vol(&out);
+        assert!(
+            (removed - want).abs() < 1e-9,
+            "r {r}: {removed} against {want}"
+        );
+        assert_eq!(out.faces().count(), body.faces().count() + 1, "r {r}");
+    }
+}
