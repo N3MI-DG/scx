@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`rod-sliver-over-top-dropped`](#rod-sliver-over-top-dropped): a rod rising through a block's top at a small slope, ending a hair over it, is dropped from the union: the result is the block.
 - [`ball-on-torus-sliver-subtract-empty`](#ball-on-torus-sliver-subtract-empty): a ball standing a hair out of a torus's tube, less the torus, gives no body, though the ball's protrusion is a sliver thicker than the resolution.
+- [`cone-rod-touch-cut-drops-the-cone`](#cone-rod-touch-cut-drops-the-cone): a cone united with a rod lying on its ruling, cut square to the cone's axis, loses the cone's frustum and keeps only the rod's piece.
 - [`hole-round-beside-sphere-or-cone-seam-invalid`](#hole-round-beside-sphere-or-cone-seam-invalid): a round on a hole's opening through a ball or a cone pin, with the seam turned near the opening, fails solidcore's own check or is refused, though the same part with the seam elsewhere rounds.
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
 - [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
@@ -300,6 +301,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: at d 2e-5 builds the sliver, 3.59033e-6 (-0.78%, a mean offset about 7e-8 mm over its faces), Full not clean (test 14 radius at the loop's tips, which the true curve also fails); at d 1.2e-5 refused `Defect(Build)`, held open under `PF3555`.
 - Evidence: research 88, "PF3111 + PF3555 as built".
 - Seen: current pin.
+
+### `cone-rod-touch-cut-drops-the-cone`
+
+**A cone united with a rod lying on its ruling, cut square to the cone's axis, loses the cone's frustum and keeps only the rod's piece.**
+
+- Input: the cone of radius 4 to 1 over z 0 to 6 united with a rod of radius 1 lying on its ruling at x = 0, from 1.5 along it for 3 (scx-boolean `tests::tangent`'s `cylinder_on_a_cone_ruling` and `rod_turned_on_a_cone_ruling` at w = 0, row `PF3945`); less the box z >= 3, or z >= 2.
+- Truth: the cone's frustum under the cut, `(2/3) pi (64 - (4 - z/2)^3)` (32.25 pi at z 3, 24.667 pi at z 2), plus the rod's piece under it (1.354 pi, 0.259 pi), 33.604 pi and 24.926 pi (closed form; the two only touch along the ruling).
+- solidcore (1dd23931a8 and ba1011fe0d, release probe through `solidcore_ops::boolean`, `check(All)`): 1.354101966 pi (4 faces) and 0.258940202 pi (5 faces), valid: the rod's piece alone. Turned by 1e-5 about the ruling the z >= 3 cut builds 33.604101966 pi.
+- scx: builds both at the truth, Full clean.
+- Evidence: research 88, "PF3945 + PF3976 as built".
+- Seen: pin 1dd23931a8.
 
 ### `tilted-touch-cut-fails-check`
 
@@ -3006,6 +3018,7 @@ Found by us or held by our tests, and fixed at or before the current pin. Kept s
 | A vertex on a tangent-field edge got a tolerance of twice its distance from the origin | #22387 | [l-tangent-field-gap](research/issues-as-filed/l-tangent-field-gap.md) |
 | A cubic with a discriminant near zero lost crossings | #22595 | research 71 |
 | A capsule opened at its dome, when the dome is one face, shelled wrong | #25032 | research 74 §90 |
+| A cone united with a rod turned -1e-5 on its ruling through both its ends, cut 1e-3 or 2e-3 off the ruling away from the touch, gave no body (truth: the cone and rod past the cut) | by 1dd23931a8, not bisected (now refused `LoopLeftOpen`) | research 88, "PF3945 + PF3976 as built" |
 
 The fixes were checked only as being in the pin's history. Our own reproductions of the `issues-as-filed` ones have not been run again.
 
