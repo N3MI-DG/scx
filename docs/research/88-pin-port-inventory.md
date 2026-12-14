@@ -116370,3 +116370,83 @@ The sector is 27% cheaper on the tip: main builds it exact (with `FeatureRemoved
 - sampled: none. retries: none. slow-downs: per merged point, one distance per crossing member in `merge`, and one
   `f64` more per point; none in the check (one unit replaces a search). pin-shape: none. solidcore bugs: pin intersect empty where the wedge is
   `5e-10`, `Status(1001)` on five of eight lift `1.2e-5` cases, union failing its own check (tests 33, 34).
+
+## PF3553 as built (12-14, seam-subres-1): a torus and a block overlapping under the resolution
+
+Brett's 12-12 sub-resolution rule on a torus: a block overlapping a ring torus's tube by less than
+the resolution at a touch on its outside, and a ball whose seam runs within the resolution of a
+block's rim edge. Probe (in place, turned about (1, 2, 3) by 0.7, and moved to (1234.5, -876.25,
+432.125)): a 0.6 x 0.6 x 1 block tangent to a torus (major 4, minor 1.5) at its seam vertex, on its
+seam at 60 degrees round the tube and on its outer equator at 60 degrees round the axis, and a 1 x
+0.6 x 0.6 block whose rim edge runs by the touch (`0`, `+-3e-6` off it); a ball of radius 2 the
+same; overlaps `1e-5`, `3e-6`, `1e-6`, `1e-7`, the exact touch and gaps; union and subtraction.
+
+**Why the torus differed from the ball.** The closed forms read a plane cutting a sphere's cap no
+deeper than the tolerance as one touch at the deepest point (the module's depth rule), but the
+torus arm (73 §27) read a tube-outside cut as a touch only up to `kappa tol^2 / 2` deep (about
+`1e-11`) and sent anything deeper to the general path. That path proved the lens shallow and
+answered a touch at its loop's centroid, `1.9e-4` off the deepest point along the meridian. On a
+seam of the torus (`y = 0` or `z = 0`) no stage-2 point was within reach of it, so the touch had no
+merged point and `cells::touches` refused the union `NonManifold` in place; turned, the point fell
+elsewhere and the union built two solids with no warning (or refused). A union touch on a torus
+never reached the weld either: `weld::outside` read only planes and balls.
+
+**What changed.**
+- `scx-ssi` `analytic::section::torus`: a tube-outside cut no deeper than the tolerance and surely
+  under the resolution (its depth plus the rounding of copies at the pair's coordinates below the
+  zone) is one touch at the deepest point, exactly, as the sphere's cap is. At the resolution or
+  past it the cut stays a spiric oval (`General`) as on main (12-10 (e)): every `1e-5` row is as main
+  answers it.
+- `scx-boolean` `weld`: a plane on a torus's outer half (convex toward it both ways) whose union
+  overlaps under the resolution is held at the touch ([`Welded::Held`], PF3421's path): two solids
+  meeting at the point, the neck named `FeatureRemoved { Collapsed }` and recorded. The neck lies
+  in the ball that holds the torus at the touch (centred where the touch's normal meets the axis,
+  radius that distance plus the minor radius: tangent to the torus along the whole parallel, so
+  the torus is inside it), so a cut `depth + 2 gap` deep is within `sqrt(2 rho (depth + 2 gap))`
+  of the touch: the band's radius, closed form, nothing sampled. A neck reaching a rim edge of
+  either face is refused `ThinnerThanResolution`, as a ball's clipped weld is (PF3939): held, the
+  torus would still cross the block's side face under the resolution (`ShellsTouch`).
+- `scx-boolean` `contact` (edge against face): a tangent hit keeps the rim edges within the
+  coincidence that PF2234's `inside_own_ball` dropped. A ball's seam passing 3e-6 over a block's
+  rim edge that dips 3e-6 into the ball touched the block's face 3e-6 from the rim: kept as the
+  face's alone, the seam's run along the rim was cut at it and the rim's was not, and imprint
+  refused `imprint_piece` in every frame. The touch is the rim's now, as the module docs say of
+  any hit within the coincidence of a rim edge. Only for a rim dipping surely under the zone (its
+  closed-form depth in the ball plus the rounding of copies): at the resolution the rim is
+  dropped as before, and the `1e-5` rows answer as on main.
+
+**Results** (probe, 423 rows; against main ed4eb56008, nothing outside these rows changed):
+
+| rows | main | branch |
+|---|---|---|
+| torus seam/equator unions, `3e-6`..`1e-7` (27) | `non_manifold` 8 (world 6, turned 2), Full findings 1, else 2 solids unnamed | 2 solids, Full clean, named + recorded, all frames |
+| torus rim subtractions, `3e-6`..`1e-7` (27) | `Defect(Build)` 18, built 9 | built, Full clean, all frames |
+| torus rim unions, `3e-6`..`1e-7` (27) | built with Full findings (`VertexNotManifold`, `VerticesWithinCoincidence`) | refused `thinner_than_resolution` (PF3939's clipped neck) |
+| ball rim subtractions by the seam (`-3e-6` off), `3e-6`..`1e-7` (9) | `imprint_piece` | built, Full clean (sampled run-along warning, as `+3e-6` off on main) |
+| ball rim subtractions on the rim (`0` off), far, `3e-6`..`1e-7` (3) | `imprint_piece` | built, Full clean |
+
+Volumes: each held union is the two operands' sum, within its record of the truth (the lens
+`pi d^2 sqrt(R1 R2)`, `8e-11` at `3e-6` against a `4.5e-9` record); each subtraction is the
+operand less nothing, within the lens of the truth.
+
+**Cost** (instructions:u, op only, best of 3, one pinned core; scx the test profile, the op run
+less the operands-only run; the pin a release probe, one call per process, less the load-only
+run; at `3e-6`, in place, millions, union / subtraction):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| torus seam vertex | 54.4 / 53.4 | 7.43 / 6.39 | 1283 / 5958 |
+| torus seam at 60 | 63.4 / 66.8 | 35.5 / 34.5 | 1457 / 2729 |
+| torus rim, `0` off | 757 (Full findings) / 773 (`Defect(Build)`) | 9.00 (refused) / 10.4 | 3528 / 4951 |
+| ball rim, `-3e-6` off | 2.75 (refused) / 3.76 (refused) | 2.75 (refused) / 8.97 | 40.6 / 34.0 |
+
+The pin builds every one (the rim union as one solid with the lens, no record).
+
+**Open.** The torus rim union refuses with the ball's clipped welds (PF3939). Subtractions under
+the resolution leave the dimple out with no warning or record, ball and torus alike, on main too
+(the 12-12 point-touch ruling asks for both): not changed here.
+
+Check lines: sampled: none new (the ball's seam-by-rim subtractions reach main's
+`RunAlongSampled` run, as the `+3e-6` rows did on main). retries: none. slow-downs: the ball-rim
+subtraction that refused at 3.76M builds at 8.97M; none elsewhere. pin-shape: none. solidcore bugs:
+none.
