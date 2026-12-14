@@ -307,12 +307,17 @@ impl Walk {
     }
 
     fn file(&mut self, file: &Path, modpath: &[String]) -> Result<(), String> {
+        self.file_in(file, &child_dir(file), modpath)
+    }
+
+    /// Parse `file`, whose out-of-line children live in `dir`.
+    fn file_in(&mut self, file: &Path, dir: &Path, modpath: &[String]) -> Result<(), String> {
         let text = read(file)?;
         let ast = syn::parse_file(&text).map_err(|e| format!("{}: {e}", file.display()))?;
         if is_test(&ast.attrs) {
             return Ok(());
         }
-        self.items(&ast.items, file, &child_dir(file), modpath, &[])
+        self.items(&ast.items, file, dir, modpath, &[])
     }
 
     fn items(
@@ -390,7 +395,15 @@ impl Walk {
                 } else {
                     let target = mod_file(file, dir, m);
                     if target.exists() {
-                        self.file(&target, &p)?;
+                        // rustc reads a file loaded through `#[path]` as a mod-rs file: its own
+                        // out-of-line children live beside it (the pin's `p5/recovery.rs`, #31876).
+                        if path_attr(&m.attrs).is_some() {
+                            let beside =
+                                target.parent().map_or_else(PathBuf::new, Path::to_path_buf);
+                            self.file_in(&target, &beside, &p)?;
+                        } else {
+                            self.file(&target, &p)?;
+                        }
                     } else {
                         return Err(format!(
                             "{}: module {} has no file",

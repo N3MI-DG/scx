@@ -53,8 +53,10 @@ fn ring(n: u32) -> Stretches {
 fn a_near_fold_ring_is_clear_of_itself_however_finely_it_is_cut() {
     let sections = Sections {
         reach: 4.9,
+        width: 4.9,
         off: 0.0,
         lean: fmath::cos(60.0_f64.to_radians()),
+        spread: None,
     };
     for n in [16, 64, 256, 512, 2048] {
         let got = ring(n).clear_of_itself(&sections, 1e-6);

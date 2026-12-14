@@ -57,6 +57,12 @@
 //! without a tangent meet, and every face moved is `Draft::transform`'s body to the bit with
 //! no intersection. An offset has no map and is met as before.
 //!
+//! **The offset's passes (PF3485).** An offset, or a translation of plane faces, first reads
+//! the faces that close on the way and the planes that land ([`crate::passes`], the reading
+//! `scx-offset` makes), so a move and an offset of the same planes by the same distance make
+//! the same body: a face left under the resolution is gone with a warning and a record, not
+//! refused.
+//!
 //! The cost is the tangency proofs of the edges between a moved and an unmoved face when one
 //! of the two is curved (none for planes alone), plus the replacement's own work, which
 //! carry lowers.
@@ -76,6 +82,7 @@ use scx_surface::{OffsetError, Surface, same_surface};
 use crate::blend::stored_supports;
 use crate::draft::out_side;
 use crate::error::{LocalDefect, LocalError, LocalRefusal};
+use crate::passes::{PassError, Squeezed};
 use crate::replace::{Carry, ReplaceRefusal, absent, is_analytic, replace_carrying};
 
 /// The most the normals of two faces across an edge may differ, radians, for the edge to be
@@ -265,6 +272,86 @@ pub fn move_faces(
             None
         }
     };
+    // The faces that close on the way and the planes that land are read first, as the offset
+    // reads them (row PF3485, [`crate::passes`]): a move and an offset of the same planes by
+    // the same distance make the same body. Chosen from the motion and the faces, up front.
+    if let Some(asks) = level_asks(body, faces, by)? {
+        match crate::passes::squeezed::<Moved>(body, &asks, cx).map_err(pass_error)? {
+            Some(Squeezed::Landed(done)) => return Ok(done),
+            Some(Squeezed::Closed(pre)) => {
+                // The planes that landed are gone; the rest move on, on the body the passes
+                // leave.
+                let rest: Vec<FaceId> = faces
+                    .iter()
+                    .copied()
+                    .filter(|&f| pre.body.face(f).is_some())
+                    .collect();
+                if rest.is_empty() {
+                    return Ok(pre);
+                }
+                let done = moved_as_given(&pre.body, &rest, by, map, cx)?;
+                return Ok(pre.then(done));
+            }
+            None => {}
+        }
+    }
+    moved_as_given(body, faces, by, map, cx)
+}
+
+/// The asks the passes read for a move ([`crate::passes::squeezed`]): an offset moves every
+/// face by its distance along its outward normal, as `scx-offset` asks; a translation moves
+/// a plane face onto its plane offset by the translation's part along its outward normal,
+/// the same plane, so a translation of plane faces is read as that offset. `None` for a
+/// rotation, or a translation of a face that is no plane or has no material side: those are
+/// met as given.
+fn level_asks(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+) -> Result<Option<Vec<(FaceId, Length)>>, LocalError> {
+    match by {
+        Motion::Offset(d) => Ok(Some(faces.iter().map(|&f| (f, d)).collect())),
+        Motion::Translate(t) => {
+            let mut asks = Vec::with_capacity(faces.len());
+            for &f in faces {
+                let face = body.face(f).ok_or(LocalRefusal::NoFace(f))?;
+                let Surface::Plane(p) = face.surface() else {
+                    return Ok(None);
+                };
+                let Some(out) = out_side(body, f)? else {
+                    return Ok(None);
+                };
+                asks.push((f, Length::from_mm(out * p.frame().z().as_vec().dot(t))));
+            }
+            Ok(Some(asks))
+        }
+        Motion::Rotate { .. } | Motion::TurnThenShift { .. } => Ok(None),
+    }
+}
+
+/// A pass's error as a move's: a gap that does not close is
+/// [`ReplaceRefusal::GapDoesNotClose`] naming the faces, as the replacement names the faces
+/// whose gap it cannot close; a record that did not finish the body
+/// [`LocalDefect::Finish`]; the deletion's own error as it is.
+fn pass_error(e: PassError) -> LocalError {
+    match e {
+        PassError::DoesNotClose { faces } => ReplaceRefusal::GapDoesNotClose { faces }.into(),
+        PassError::Finish(cause) => LocalDefect::Finish(cause).into(),
+        PassError::Local(e) => e,
+        PassError::Stopped => LocalError::Stopped,
+    }
+}
+
+/// [`move_faces`] on `faces` as given, after the passes: each face's moved surface given to
+/// the replacement, `map` the rigid motion's, `None` for an offset.
+fn moved_as_given(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    map: Option<Affine>,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, LocalError> {
+    let moved: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut budget = cx.budget();
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(faces.len());
     for &f in faces {

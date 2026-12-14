@@ -19,7 +19,10 @@
 //!   dropped to the tangent plane at the patch's middle, then (where that leaves the patch) the
 //!   interval's tenth and ninth tenths, then the patch's middle against the interval's
 //!   middle, start and end; each guess is solved by the pin's local curve-surface solve
-//!   ([`Local::local_solve`], `Surface::local_curve_intersect`);
+//!   ([`Local::local_solve`], `Surface::local_curve_intersect`); where the first guess's root
+//!   has the ray within 20 degrees of the tangent plane, the ray's other meeting with the
+//!   surface's osculating circle there is one more guess (`classify_curve_surface_xsect_point`,
+//!   row PF4025: a ray crossing a rounded edge twice, once near a patch's end);
 //! - then the pin's search with "Certify geometry" off (`LsiGlobalSolver::add_sampled_roots`):
 //!   the same local solve from the middles of a 3 x 3 grid of cells over the patch, the line
 //!   parameter the foot of the cell's surface point on the interval, keeping each root no
@@ -29,8 +32,7 @@
 //!
 //! Not ported (row PF3769, research 88): the pseudo-box narrowing of the line interval, the
 //! patch normal map's "no other crossing" decision that spares a patch the grid (here every
-//! patch kept runs it: more work, no fewer roots), the near-tangent extra guess
-//! (`classify_curve_surface_xsect_point`), the boundary solves at the patch's
+//! patch kept runs it: more work, no fewer roots), the boundary solves at the patch's
 //! discontinuities, and the trimmed cache's splitting of patches along the face's trim (the
 //! caller classifies hits against the face).
 //!
@@ -43,8 +45,9 @@ use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Licence;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
-use scx_num::math::EFF_ZERO;
+use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -67,6 +70,11 @@ const SAMPLED_SEEDS: usize = 3;
 /// adds (`SAMPLED_MIN_SINE`, `surface::surface::p10`): a near-tangent contact is left to the
 /// guesses.
 const SAMPLED_MIN_SINE: f64 = 1.0e-3;
+
+/// The pin's angle, in degrees, within which a ray runs near the tangent plane at a root and
+/// its other crossing nearby is guessed (`classify_curve_surface_xsect_point`: "not within 20
+/// degrees of tangency").
+const NEAR_TANGENT_DEG: f64 = 20.0;
 
 /// A hit: the ray's parameter, the surface's, the point and the contact.
 type Hit = (f64, Point2, Point3, Contact);
@@ -294,11 +302,24 @@ impl Ray<'_> {
         }
         guesses.insert(0, (first_uv, first_t));
         let mut charge = || tick(budget);
-        for (uv, t) in guesses {
-            if let Some(r) = local.local_solve(&cell, uv, t, &mut charge)?
-                && let Some(hit) = self.hit(r.t, r.uv)
+        let mut i = 0;
+        while let Some(&(uv, t)) = guesses.get(i) {
+            i += 1;
+            let Some(r) = local.local_solve(&cell, uv, t, &mut charge)? else {
+                continue;
+            };
+            let Some(hit) = self.hit(r.t, r.uv) else {
+                continue;
+            };
+            hits.push(hit);
+            // The pin's look for a second crossing near this one (`LocalSolve`'s
+            // `classify_curve_surface_xsect_point`, after the first guess's root only): where
+            // the ray runs near the tangent plane, its other meeting with the surface's
+            // osculating circle there is one more guess.
+            if i == 1
+                && let Some(next) = self.near_tangent_guess(&cell, r.uv, r.t)
             {
-                hits.push(hit);
+                guesses.push(next);
             }
         }
         // The pin's grid with "Certify geometry" off (`add_sampled_roots`): the local solve from
@@ -340,6 +361,79 @@ impl Ray<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The pin's guess at a second crossing near the crossing at the ray's `t` and the
+    /// surface's `uv` (`classify_curve_surface_xsect_point`, `surface::surface::p4`, for a
+    /// straight curve): where the ray lies within [`NEAR_TANGENT_DEG`] of the tangent plane
+    /// and the surface's normal section along it bends, the ray's other meeting with that
+    /// section's osculating circle, moved to `uv` by the first partials; clamped into `cell`.
+    /// `None` where the ray crosses steeply, the section is flat, the ray meets the circle
+    /// once (tangent) or not, or the guess leaves both the interval and the patch.
+    fn near_tangent_guess(&self, cell: &Cell, uv: Point2, t: f64) -> Option<(Point2, f64)> {
+        let j = self.surface.jet::<2>(uv.to_array(), ABOVE).ok()?;
+        let v = |i, k| j.get(i, k).map(|a: [f64; 3]| Vec3::new(a[0], a[1], a[2]));
+        let (s, su, sv) = (v(0, 0)?, v(1, 0)?, v(0, 1)?);
+        let (suu, suv, svv) = (v(2, 0)?, v(1, 1)?, v(0, 2)?);
+        let n = su.cross(sv).normalized()?.as_vec();
+        // (the pin: no work where the ray is not within 20 degrees of the tangent plane)
+        if n.dot(self.d).abs() >= fmath::sin(NEAR_TANGENT_DEG.to_radians()) {
+            return None;
+        }
+        // The normal section along the ray (its plane holds the ray and the normal): its
+        // curvature from the fundamental forms, with `d`'s tangent part in `uv`.
+        let (e, f, g) = (su.dot(su), su.dot(sv), sv.dot(sv));
+        let det = e * g - f * f;
+        let (a, b) = (su.dot(self.d), sv.dot(self.d));
+        let (w1, w2) = ((g * a - f * b) / det, (e * b - f * a) / det);
+        let first = e * w1 * w1 + 2.0 * f * w1 * w2 + g * w2 * w2;
+        let second = suu.dot(n) * w1 * w1 + 2.0 * suv.dot(n) * w1 * w2 + svv.dot(n) * w2 * w2;
+        let bend = second / first;
+        // (a flat section: the ray and the section are two lines, which cross once)
+        if first <= 0.0 || !bend.is_finite() || bend.abs() < EFF_ZERO_SQRT {
+            return None;
+        }
+        let radius = 1.0 / bend.abs();
+        let centre = s + n * (radius * bend.signum());
+        // The ray's meetings with the circle (`line_coplanar_circle_intersect_distinct`: the
+        // band the solve's tolerance and the pin's curve band, the point tolerance the
+        // solve's), from the ray's point at `t` along `d`.
+        let p = self.o.to_vec() + self.d * t;
+        let along = (centre - p).dot(self.d);
+        let gap = (p + self.d * along - centre).length();
+        let band = self.tol + EFF_ZERO_SQRT;
+        if gap >= radius {
+            return None;
+        }
+        let half = ((radius + gap) * (radius - gap)).sqrt();
+        if gap > radius - band {
+            if 2.0 * half <= band && radius - gap <= self.tol {
+                return None;
+            }
+            let at = p + self.d * (along - half);
+            if (radius - gap).abs() < (radius - (at - centre).length()).abs() {
+                return None;
+            }
+        }
+        // the meeting farther from the ray's point: the one not found
+        let (lo, hi) = (along - half, along + half);
+        let step = if hi.abs() > lo.abs() { hi } else { lo };
+        let found = self.d * step;
+        let (b0, b1) = (su.dot(found), sv.dot(found));
+        let (n0, n1) = (b0 * g - b1 * f, e * b1 - f * b0);
+        if det == 0.0 || det.abs() < n0.abs() * EFF_ZERO || det.abs() < n1.abs() * EFF_ZERO {
+            return None;
+        }
+        let next_uv = Point2::new(uv.x + n0 / det, uv.y + n1 / det);
+        let next_t = t + step;
+        if !(next_t.is_finite() && next_uv.x.is_finite() && next_uv.y.is_finite()) {
+            return None;
+        }
+        // (a guess outside both the interval and the patch is left to the other starts)
+        if (next_t < cell.t.lo || next_t > cell.t.hi) && !cell.holds(next_uv) {
+            return None;
+        }
+        Some((cell.clamp(next_uv), next_t.clamp(cell.t.lo, cell.t.hi)))
     }
 
     /// The hit at the ray's `t` and the surface's `uv`, where `t` lies on `[0, len]`.
@@ -506,5 +600,53 @@ mod tests {
         let n = NurbsSurface::new(u, v, Net::new(4, 2, points).unwrap(), w).unwrap();
         let (found, _, _) = agree(n, 40.0, 0x15858);
         assert!(found > 40, "{found}");
+    }
+
+    /// Row PF4025: a ray that runs near the tangent plane crosses a rational quadratic
+    /// quarter cylinder twice inside one patch, the first crossing near the patch's end
+    /// (as a fillet's band middle cast across a rounded edge): no start of the grid
+    /// converges to it, and the pin's guess at the near-tangent ray's other crossing of the
+    /// osculating circle finds it. The ray fire finds both crossings the certified search
+    /// finds; before, it found the far one only, read the point outside and refused the
+    /// chamfer.
+    #[test]
+    fn a_shallow_ray_finds_both_crossings_of_a_quarter_cylinder() {
+        let (r, h) = (2.6, core::f64::consts::FRAC_1_SQRT_2);
+        let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let v = KnotVector::new(1, vec![-30.0, -30.0, 30.0, 30.0]).unwrap();
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for ([x, z], w) in [[r, 0.0], [r, r], [0.0, r]].into_iter().zip([1.0, h, 1.0]) {
+            for y in [-30.0, 30.0] {
+                points.push([x, y, z]);
+                weights.push(w);
+            }
+        }
+        let w = Some(Net::new(3, 2, weights).unwrap());
+        let n = NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), w).unwrap();
+        let se = n.domain();
+        let s = Surface::Nurbs(Arc::new(n));
+        let on = |a: f64, y: f64| Point3::new(r * fmath::cos(a), y, r * fmath::sin(a));
+        let (near, far) = (on(0.001, -20.0), on(0.37, -19.5));
+        let d = (far - near).normalized().unwrap().as_vec();
+        let line = Curve::Line(Line::new(near - d * 4.5, d).unwrap());
+        let ce = Extent1d::new(0.0, 20.0).unwrap();
+        let res = Resolution::DEFAULT;
+        let mut budget = Budget::unlimited();
+        let want = intersect_curve(&line, &ce, &s, &se, res, &mut budget, &Stop::new()).unwrap();
+        let got = sampled(&line, &ce, &s, &se, &mut Budget::unlimited());
+        let t = |h: &[CurveSurfaceHit]| -> Vec<f64> {
+            h.iter()
+                .filter_map(|h| match h {
+                    CurveSurfaceHit::Point { t, .. } => Some(*t),
+                    CurveSurfaceHit::Overlap { .. } => None,
+                })
+                .collect()
+        };
+        let (w, g) = (t(&want), t(&got));
+        assert_eq!(w.len(), 2, "{want:?}");
+        assert_eq!(g.len(), 2, "{got:?}");
+        for (a, b) in w.iter().zip(&g) {
+            assert!((a - b).abs() < 1e-6, "{a} {b}");
+        }
     }
 }

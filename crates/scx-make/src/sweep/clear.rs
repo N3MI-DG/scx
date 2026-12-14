@@ -32,6 +32,13 @@
 //!   second's end) within a box of diameter `D` and curvature at most `kappa`, a point of a
 //!   section there is within `R + D` of every point of it, so `h` is strictly monotone and has
 //!   one zero while `kappa (R + D) < a`: sections there do not meet. This covers the part of the path the fold rule already holds together.
+//!   Tighter (PF3443): with `X = p(s1) + M(s1) w + o' n(s1)` on section `s1` (`w` the profile
+//!   point's offset in its plane from the foot of `p0`, at most `W`, the section's width;
+//!   `|o'| = o` the start's distance from the plane), `(B x n(s)) . n(s1)` is at most the
+//!   normals' turn between `s` and `s1`, at most `kappa L`, so `|(B x n) . (X - p(s))| <= W +
+//!   o min(kappa L, 1) + D`, and `R` there may be read as `W + o min(kappa L, 1)`. A profile
+//!   drawn ahead of the path (carried back from beside it) has `R` past the arc's radius but
+//!   `W` within it.
 //! - **Bent window** (PF2825; the whole path in one plane of unit normal `B`). The local
 //!   rule's `R + D` lets through only a sliver of path near the fold limit. In a plane the
 //!   frame turns about `B` with the tangent (`n' = kappa B x n`, `kappa` signed), so `c = B .
@@ -47,15 +54,31 @@
 //!   margin. Read where every hull point lies within rounding of one plane; a span's pieces
 //!   there read their normal in closed form (its start's turned as far as the tangent turns,
 //!   off the skin's own end frame by its `slack`) and turn at most `kappa` times their
-//!   control polygon's length, where the planes rule then holds them apart.
+//!   control polygon's length, where the planes rule then holds them apart. Along lines and
+//!   arcs alone the frame turns exactly about `B`, so at a section `f = (B x n0) . w` (`w` as
+//!   in "Local"), and the leading `R` (not the one in `H`) may be read as the most of that
+//!   over the caller's [`Spread`] of `w` (PF3443).
 //! - **Apart** (the balls). Sections in the balls of radius `R` about points of two boxes more
 //!   than `2 R` (and the zone) apart do not meet.
+//! - **Feet apart** (PF3443). Writing `q - p0 = w + o' n0` (`o' n0` the foot of `p0` on
+//!   the profile's plane, `|w| <= W` the section's width), section `s` lies in the ball of
+//!   radius `W` about its foot `p(s) + o' n(s)`. Over a part whose normals lie within `turn`
+//!   of `n`, the feet lie in its box moved by `o' n` and widened by `|o'| min(turn, 2)`; two
+//!   parts whose feet boxes are more than `2 W` apart do not meet. Along lines and arcs in one
+//!   plane of normal `B`, every foot has the same height along `B` and the frame turns about
+//!   `B`, so `W` there may be read as `w`'s most square to `B`. A profile drawn ahead of
+//!   the path (carried back from beside it, `W` well within `R`) settles here where the balls
+//!   about the path do not.
 //! - **Planes apart.** A section of the second part misses the plane of every section of the
 //!   first, so the two cannot meet: writing `X2 = p2 + M2 (q - p0)`,
 //!   `n1 . (X2 - c1) = n1 . (p2 - p1) + (M2^T n1) . w + o (n1 . n2 - 1)`, `w` the profile
-//!   point's offset in its plane from the foot of `p0` (at most `R`) and `o` the start's
-//!   distance from the plane: past `R sin(psi) + |o| (1 - cos psi)` in one sign, `psi` the
-//!   angle between the normals, the section lies on one side. The normals over a stretch are
+//!   point's offset in its plane from the foot of `p0` (at most `W`, within `R`) and `o` the
+//!   start's distance from the plane: past `W sin(psi) + |o| (1 - cos psi)` in one sign, `psi` the
+//!   angle between the normals, the section lies on one side. Along lines and arcs in one
+//!   plane of normal `B` the frame turns about `B`, so `M2^T n1 = n0 cos + (B x n0) sin + B
+//!   (B . n0)(1 - cos)` of the turn `theta` about `B` (up to its sense), and `W sin(psi)` may
+//!   be read as `|(B x n0) . w| sin(theta) + |B . n0| W (1 - cos(theta))`, where
+//!   `sin(theta / 2) = sin(psi / 2) / sqrt(1 - (B . n0)^2)` (PF3443). The normals over a stretch are
 //!   its start's within the stretch's turn (a line's none, an arc's its angle, a free-form
 //!   span's its curvature bound times its length, or its stations' frames), which bounds
 //!   `n1` and `psi`. Either way round. A part of many stretches is read by the cone of its
@@ -146,10 +169,62 @@ struct Stretch {
 pub struct Sections {
     /// The profile's farthest point from the path's start (mm).
     pub reach: f64,
-    /// The path's start's distance from the profile's plane (mm).
+    /// The profile's farthest point from the foot of the path's start on its plane (mm), at
+    /// most `reach` (`sqrt(reach^2 - off^2)`; PF3443): the in-plane offset `w` of the module
+    /// docs' "Local" and "Planes apart" rules. A caller with no tighter reading gives `reach`.
+    pub width: f64,
+    /// The path's start's height over the profile's plane along its unit normal `n0` (mm,
+    /// signed: `n0 . (p0 - origin)`); the rules read its size, the feet its sign.
     pub off: f64,
     /// `|n0 . t0|`: the profile's plane's unit normal against the start's unit tangent.
     pub lean: f64,
+    /// Where the in-plane offsets `w` lie, when the caller reads them (PF3443): the bent
+    /// window's `|f|` at a section is `|(B x n0) . w|` along an exact path in one plane.
+    pub spread: Option<Spread>,
+}
+
+/// A box holding the profile's in-plane offsets `w` from the foot of the path's start on its
+/// plane: `w = a x + b y` with `a` in `lo[0]..hi[0]`, `b` in `lo[1]..hi[1]`, `x` and `y` the
+/// plane's unit axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spread {
+    /// The plane's unit `x`.
+    pub x: Vec3,
+    /// The plane's unit `y`.
+    pub y: Vec3,
+    /// The least offsets along `x` and `y`.
+    pub lo: [f64; 2],
+    /// The most offsets along `x` and `y`.
+    pub hi: [f64; 2],
+}
+
+impl Spread {
+    /// The most `|w - b (b . w)|` over the box (at a corner; `b` a unit vector), rounded up:
+    /// the offsets' reach square to `b`.
+    fn most_off(&self, b: Vec3) -> f64 {
+        let [a0, b0] = self.lo;
+        let [a1, b1] = self.hi;
+        [(a0, b0), (a0, b1), (a1, b0), (a1, b1)]
+            .into_iter()
+            .map(|(a, c)| {
+                let w = self.x * a + self.y * c;
+                (w - b * b.dot(w)).length()
+            })
+            .fold(0.0_f64, f64::max)
+            * (1.0 + gamma(8))
+    }
+
+    /// The most `|u . w|` over the box (at a corner), rounded up.
+    fn most_along(&self, u: Vec3) -> f64 {
+        let (ux, uy) = (u.dot(self.x), u.dot(self.y));
+        let [a0, b0] = self.lo;
+        let [a1, b1] = self.hi;
+        [(a0, b0), (a0, b1), (a1, b0), (a1, b1)]
+            .into_iter()
+            .map(|(a, b)| (ux * a + uy * b).abs())
+            .fold(0.0_f64, f64::max)
+            * (1.0 + gamma(8))
+    }
 }
 
 /// The path cut into stretches for the guard (module docs), in path order.
@@ -294,12 +369,39 @@ impl Stretches {
                 s.bend_in(axis);
             }
         }
+        // the bent window's `|f|` at a section (module docs): `(B x n0) . w` where the frame
+        // turns exactly about `B` (lines and arcs only), else the reach
+        let width = sections.width.min(sections.reach);
+        let exact = match (bend, sections.spread) {
+            (Some(axis), Some(spread))
+                if list
+                    .iter()
+                    .all(|s| matches!(s.course, Course::Line { .. } | Course::Arc { .. })) =>
+            {
+                let b = axis.as_vec();
+                Some((
+                    spread.most_along(b.cross(first.normal)).min(width),
+                    b.dot(first.normal).abs() * (1.0 + gamma(4)),
+                    spread.most_off(b).min(width),
+                ))
+            }
+            _ => None,
+        };
+        let across = exact.map_or(sections.reach, |(a, ..)| a);
+        // "Planes apart": `(M2^T n1) . w` turned about `B`; "Feet apart": `w` square to `B`
+        let swung = exact.map(|(a, c, _)| (a, c));
+        let feet = exact.map_or(width, |(.., f)| f);
         let tree = Tree::new(&list);
         let guard = Guard {
             tree: &tree,
             leaves: &list,
             reach: sections.reach,
+            width,
+            swung,
+            feet,
             off: sections.off.abs(),
+            lead: -sections.off,
+            across,
             lean: sections.lean,
             zone,
             least: sections.reach / LEAST,
@@ -404,6 +506,18 @@ impl Aabb {
             ) {
                 *lo = lo.min(*a);
                 *hi = hi.max(*b);
+            }
+        }
+        out
+    }
+
+    /// Moved by `v`.
+    fn shifted(&self, v: Vec3) -> Self {
+        let mut out = *self;
+        for (k, c) in [v.x, v.y, v.z].into_iter().enumerate() {
+            if let (Some(lo), Some(hi)) = (out.lo.get_mut(k), out.hi.get_mut(k)) {
+                *lo += c;
+                *hi += c;
             }
         }
         out
@@ -924,7 +1038,20 @@ struct Guard<'a> {
     tree: &'a Tree,
     leaves: &'a [Stretch],
     reach: f64,
+    /// [`Sections::width`].
+    width: f64,
+    /// Along an exact path in one plane ("Planes apart"): the most `|(B x n0) . w|` and
+    /// `|B . n0|` (rounded up).
+    swung: Option<(f64, f64)>,
+    /// The balls' radius about the feet ("Feet apart"): the width, or along an exact path in
+    /// one plane the offsets' most square to `B`.
+    feet: f64,
     off: f64,
+    /// The foot of the path's start on the profile's plane, along the start's normal:
+    /// `n0 . (foot - p0)` (module docs, "Feet apart").
+    lead: f64,
+    /// The bent window's most `|f|` at a section (module docs, "Bent window").
+    across: f64,
     lean: f64,
     zone: f64,
     least: f64,
@@ -1049,7 +1176,15 @@ impl Guard<'_> {
         if kappa * (self.reach + bbox.diameter()) * (1.0 + gamma(8)) < self.lean {
             return true;
         }
-        self.bend && self.bent(kappa, self.length(p, q))
+        // the section's point `X` off `p(s)` across `B x n`: its in-plane offset, the path's
+        // run and the offset's part along the normals' turn over the stretch (module docs)
+        let len = self.length(p, q);
+        let turned = (self.width + self.off * (kappa * len).min(1.0)) * (1.0 + gamma(4));
+        if turned < self.reach && kappa * (turned + bbox.diameter()) * (1.0 + gamma(8)) < self.lean
+        {
+            return true;
+        }
+        self.bend && self.bent(kappa, len)
     }
 
     /// The most the path from the start of `p` to the end of `q` is long (as [`Guard::local`]
@@ -1090,8 +1225,28 @@ impl Guard<'_> {
     /// at most, its curvature at most `kappa`, cannot meet (module docs, "Bent window").
     fn bent(&self, kappa: f64, len: f64) -> bool {
         let (k, l, a, r) = (kappa, len, self.lean, self.reach);
-        let most = r + self.drift * k * l * 0.5 + k * (k * (r + l) + a) * l * l * 0.25;
+        let most = self.across + self.drift * k * l * 0.5 + k * (k * (r + l) + a) * l * l * 0.25;
         k * most * (1.0 + gamma(16)) < a
+    }
+
+    /// Whether the sections over `a` and over `b` lie in balls of the width about their feet
+    /// whose boxes are more than twice the width (and the zone) apart (module docs, "Feet
+    /// apart"). Read only where the width is less than the reach.
+    fn feet_apart(&self, a: &Read, b: &Read) -> bool {
+        if self.feet >= self.reach {
+            return false;
+        }
+        let feet = |r: &Read| {
+            let c = r.cone;
+            c.turn.is_finite().then(|| {
+                let swing = self.lead.abs() * (c.turn.min(2.0) + gamma(8)) * (1.0 + gamma(8));
+                r.bbox.shifted(c.normal * self.lead).widened(swing)
+            })
+        };
+        match (feet(a), feet(b)) {
+            (Some(fa), Some(fb)) => fa.gap(&fb) > 2.0 * self.feet * (1.0 + gamma(8)) + self.zone,
+            _ => false,
+        }
     }
 
     /// Whether every section over `a` misses the plane of every section over `b`, or the
@@ -1118,7 +1273,27 @@ impl Guard<'_> {
         } else {
             1.0 - fmath::cos(psi)
         };
-        let slack = (self.reach * sin + self.off * omc) * (1.0 + gamma(8)) + self.zone;
+        let mut slack = (self.width * sin + self.off * omc) * (1.0 + gamma(8)) + self.zone;
+        // along an exact path in one plane: the turn `theta` about `B` between the normals has
+        // `sin(theta / 2) = sin(psi / 2) / sqrt(1 - c^2)`, `c = |B . n0|` (module docs)
+        if let Some((across, c)) = self.swung
+            && c < 1.0
+        {
+            let x = fmath::sin(0.5 * psi.min(core::f64::consts::PI)) / (1.0 - c * c).sqrt()
+                * (1.0 + gamma(8));
+            if x < 1.0 {
+                let x2 = x * x;
+                let sin_t = if x2 >= 0.5 {
+                    1.0
+                } else {
+                    2.0 * x * (1.0 - x2).sqrt()
+                };
+                let turned = (across * sin_t + c * self.width * 2.0 * x2 + self.off * omc)
+                    * (1.0 + gamma(8))
+                    + self.zone;
+                slack = slack.min(turned);
+            }
+        }
         let side = |from: &Read, to: &Read| {
             let c = from.cone;
             let (lo, hi, far) = from.bbox.across(&to.bbox, c.normal);
@@ -1183,7 +1358,7 @@ impl Guard<'_> {
             if pr.bbox.gap(&qr.bbox) > 2.0 * self.reach * (1.0 + gamma(8)) + self.zone {
                 continue;
             }
-            if self.planes_apart(&pr, &qr) {
+            if self.planes_apart(&pr, &qr) || self.feet_apart(&pr, &qr) {
                 continue;
             }
             if self.local(&pr, &qr) {

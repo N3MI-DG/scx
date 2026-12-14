@@ -108,6 +108,7 @@ mod revolve_axis_touch;
 mod revolve_conic;
 mod revolve_cubic;
 mod revolve_ellipse;
+mod revolve_far_tiny_hole;
 mod revolve_open;
 mod revolve_options;
 mod revolve_runs;

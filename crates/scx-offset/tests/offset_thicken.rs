@@ -279,11 +279,14 @@ fn a_bent_flange_thickens_round_its_bend() {
         10.0,
     );
     let bent = joined(&[floor, bend, wall]);
-    held(
+    let made = held(
         &bent,
         toward([-5.0, 4.0, -0.5], 1.0),
         160.0 + PI * (9.0 - 4.0) / 4.0 * 8.0,
     );
+    // Each flat end's three rim walls lie in one plane: one end face each (ruled 12-14,
+    // "thicken rim walls, final"; the pin builds one wall per edge use, 14/28/16).
+    assert_eq!(counts(&made), [10, 24, 16]);
     // Inside the bend by more than its radius: the bend collapses.
     assert!(matches!(
         thick(&bent, toward([-5.0, 4.0, 1.5], 3.0)),
@@ -306,14 +309,22 @@ fn open_box() -> Brep {
 
 #[test]
 fn an_open_box_thickens_in_and_out() {
-    held(
+    // Either way the four rim walls lie in the rim's plane: one ring lip face (ruled 12-14,
+    // "thicken rim walls, final"), as the Forms open box (`open_box_thicken`).
+    let inward = held(
         &open_box(),
         toward([0.5, 5.0, 5.0], 1.0),
         1000.0 - 8.0 * 8.0 * 9.0,
     );
-    held(
+    assert_eq!(counts(&inward), [11, 24, 16]);
+    let outward = held(
         &open_box(),
         toward([-0.5, 5.0, 5.0], 1.0),
         12.0 * 12.0 * 11.0 - 1000.0,
     );
+    assert_eq!(counts(&outward), [11, 24, 16]);
+}
+
+fn counts(b: &Brep) -> [usize; 3] {
+    [b.faces().len(), b.edges().len(), b.vertices().len()]
 }

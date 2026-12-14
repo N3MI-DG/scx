@@ -76,6 +76,35 @@ impl<const D: usize> NurbsSurface<D> {
         span: [usize; 2],
         uv: [Ivl; 2],
     ) -> Option<SurfaceJet<[Ivl; D], N>> {
+        self.bernstein_partials_by::<N>(span, uv, None)
+    }
+
+    /// The partials over `uv` of the surface mapped by the linear map `m` (row `i` of the
+    /// image is `m[i] . S`), from the Bernstein form (module docs) of the piece's coordinates
+    /// mapped before any partial is taken: the hull of each mapped coordinate's coefficients,
+    /// not the image of the hull of each original one. A map that turns the piece's own frame
+    /// onto the axes keeps a partial that runs along one direction narrow in the others, where
+    /// the axis-aligned box of the original coordinates takes all of its length in every
+    /// direction. The map's sums carry their rounding (`Bounded`), so the enclosure is of the
+    /// map with `m`'s numbers exactly. `None` where the Bernstein form is not available (as
+    /// [`NurbsSurface::partials_over_piece_tight`] lists); there is no Taylor form here to
+    /// fall back to.
+    pub fn partials_over_piece_mapped<const N: usize>(
+        &self,
+        span: [usize; 2],
+        uv: [Ivl; 2],
+        m: &[[f64; D]; D],
+    ) -> Option<SurfaceJet<[Ivl; D], N>> {
+        self.bernstein_partials_by::<N>(span, uv, Some(m))
+    }
+
+    /// [`Self::bernstein_partials`], the coordinates' forms mapped by `m` first when given.
+    fn bernstein_partials_by<const N: usize>(
+        &self,
+        span: [usize; 2],
+        uv: [Ivl; 2],
+        m: Option<&[[f64; D]; D]>,
+    ) -> Option<SurfaceJet<[Ivl; D], N>> {
         check_order::<N>().ok()?;
         for (axis, k) in AXES.into_iter().zip(span) {
             check_piece(axis, self.knot_vector(axis), k).ok()?;
@@ -119,7 +148,18 @@ impl<const D: usize> NurbsSurface<D> {
             .collect::<Option<_>>()?;
         let (coords, weight) = forms.split_at(D);
         let weight = weight.first();
-        partials(coords, weight, (hu, hv))
+        let Some(m) = m else {
+            return partials(coords, weight, (hu, hv));
+        };
+        let mapped = m
+            .iter()
+            .map(|row| {
+                let mut terms = row.iter().zip(coords);
+                let (&x, first) = terms.next()?;
+                terms.try_fold(first.scale(x), |acc, (&x, c)| acc.plus_scaled(c, x).ok())
+            })
+            .collect::<Option<Vec<Bounded>>>()?;
+        partials(&mapped, weight, (hu, hv))
     }
 }
 

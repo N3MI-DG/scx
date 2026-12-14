@@ -1331,7 +1331,12 @@ fn folded(mesh: &Mesh, points: &Points) -> Vec<Again> {
                 }
                 if let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c)) {
                     let n = (b - a).cross(c - a);
-                    if folds(n, lean.normal) {
+                    // A neighbour that folds against the leaning face's own surface at the
+                    // triangle's middle, not only against the triangle, meets it at a knife
+                    // edge the surfaces make at the mesh's scale (a ribbon thinner than the
+                    // chord, its rim turning within a triangle): no point or cut mends it, and
+                    // halving the edge only fans the fold, twice as many each round (PF4030).
+                    if folds(n, lean.normal) && !lean.surface.is_some_and(|m| folds(n, m)) {
                         found.push(Again {
                             face: lean.face,
                             side,
@@ -2494,7 +2499,7 @@ mod tests {
                 ))
             })
             .unwrap();
-        let found = |normal: Vec3, face: FaceId| {
+        let found_on = |normal: Vec3, face: FaceId, surface: Option<Vec3>| {
             let mut points = Points::default();
             points.vertices = body.vertices().len();
             points.beside.push(Beside {
@@ -2502,11 +2507,13 @@ mod tests {
                 normal,
                 face,
                 up,
+                surface,
             });
             let found = folded(&mesh, &points);
             let found = found.iter().map(|f| (f.face, f.side, f.across));
             found.collect::<Vec<_>>()
         };
+        let found = |normal: Vec3, face: FaceId| found_on(normal, face, None);
         let (mine, n) = (mesh.face_of[0], normal(other));
         assert_eq!(
             found(-n, face_id(mine)),
@@ -2514,5 +2521,13 @@ mod tests {
         );
         assert_eq!(found(normal(0), face_id(mine)), vec![]);
         assert_eq!(found(-normal(0), face_id(mesh.face_of[0])), vec![]);
+        // PF4030: where the leaning face's own surface folds against the neighbour too, the
+        // two meet at a knife edge finer than the mesh, which no cut mends: no fold. Where the
+        // surface turns with the neighbour, the triangle alone folds: still one.
+        assert_eq!(found_on(-n, face_id(mine), Some(-n)), vec![]);
+        assert_eq!(
+            found_on(-n, face_id(mine), Some(n)),
+            vec![(face_id(mine), side, Some(n))]
+        );
     }
 }

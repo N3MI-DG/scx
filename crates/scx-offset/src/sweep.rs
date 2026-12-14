@@ -23,6 +23,15 @@
 //! derivative's determinant of the other sign, ends the search. So does a second point found
 //! with the image of one over the sheet's middle or a side's, asked first.
 //!
+//! **A cell's frame** (the tangents, normal and its turns that the derivative is built from)
+//! is the box's own jet's, met with a model from its middle's jet, and met with the frame read
+//! from the sheet in axes turned onto the middle's tangent and normal (`aligned`). Where a
+//! fitted patch's knots bunch (a Forms box's corners) its partials change by a third across a
+//! cell, and a hull in the sheet's own axes spreads that change over every component: the
+//! normal's enclosure was a hundred times its spread and the pairs ran past their bound. In
+//! the turned axes the normal is near the third axis, its enclosure near its spread (row
+//! PF3141).
+//!
 //! The solid's own faces are within the resolution's approximation tolerance of that
 //! boundary (`crate::spline_rim`), not on it.
 
@@ -38,8 +47,10 @@ use scx_surface::patch::Jet;
 use crate::error::OffsetError;
 
 mod affine;
+mod aligned;
 
 use affine::Lin;
+use aligned::Aligned;
 
 /// The most times a cell is halved, about a thousandth of a sheet each way, and the most
 /// pairs asked: a parabolic trough thickened to 0.975 of its least radius takes 30 000, to
@@ -201,6 +212,34 @@ impl Frame {
         })
     }
 
+    /// The frame with the normal's third component met with `sqrt(1 - x^2 - y^2)` (it is a
+    /// unit vector) and each turn's with `-(x t_x + y t_y) / z` (a turn is square to the
+    /// normal), where the third component is known to be positive: in axes whose third is
+    /// near the normal ([`Aligned`]) the first two are small and narrow, and the third read
+    /// as the quotient of the normal by its length is as wide as that length.
+    fn upright(mut self) -> Self {
+        let square = |x: Ivl| {
+            if x.lo >= 0.0 || x.hi <= 0.0 {
+                x * x
+            } else {
+                Ivl::new(0.0, (x * x).hi)
+            }
+        };
+        let n = self.normal;
+        if n.z.lo <= 0.0 {
+            return self;
+        }
+        let rest = Ivl::from(1.0) - square(n.x) - square(n.y);
+        if rest.lo > 0.0 {
+            self.normal.z = meet(n.z, rest.sqrt());
+        }
+        let n = self.normal;
+        for t in &mut self.turns {
+            t.z = meet(t.z, Ivl::from(0.0) - (n.x * t.x + n.y * t.y) / n.z);
+        }
+        self
+    }
+
     /// The meet of two enclosures of one frame, part by part.
     fn met(self, o: Self) -> Self {
         let [p, q] = self.tangents;
@@ -297,14 +336,38 @@ impl Sweep<'_> {
     }
 
     /// The frame over a box from its jet `j`, met with its model from the jet at its middle,
-    /// `centre`, where that is known ([`Frame::modelled`]); then its normal narrowed by the
+    /// `centre`, where that is known ([`Frame::modelled`]), and with the frame read in axes
+    /// turned onto the middle's ([`Sweep::aligned`]); then its normal narrowed by the
     /// middle's ([`Frame::narrowed`]). `None` where the normal is not known to be.
     fn narrowed(&self, uv: [Ivl; 2], j: &Jet, centre: Option<&Jet>) -> Option<Frame> {
         let f = Frame::of(j)?;
         let Some(c) = centre else { return Some(f) };
         let half = uv.map(|x| x - Ivl::from(x.mid()));
         let f = Frame::modelled(j, c, self.third_over(uv), half).map_or(f, |g| f.met(g));
-        Some(Frame::of(c).map_or(f, |c| f.narrowed(c.normal, half)))
+        let Some(c) = Frame::of(c) else {
+            return Some(f);
+        };
+        let f = self.aligned(uv, &c).map_or(f, |g| f.met(g));
+        Some(f.narrowed(c.normal, half))
+    }
+
+    /// The frame over a box read from the sheet mapped by a similarity that turns `centre`'s
+    /// tangent and normal onto the axes ([`Aligned`]), made upright ([`Frame::upright`]) and
+    /// mapped back. `None` where the map or the mapped jet is not found.
+    // perf: one more Bernstein jet per frame of a box (row PF3141); the open box's corners,
+    // whose frames it narrows a hundredfold, ask 2 699 pairs per side where they asked 36 403.
+    fn aligned(&self, uv: [Ivl; 2], centre: &Frame) -> Option<Frame> {
+        let a = Aligned::onto(mid(centre.tangents[0]), mid(centre.normal))?;
+        let [u, v] = uv;
+        let j = self
+            .surface
+            .jet_over_mapped(Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)?, &a.m)?;
+        let f = Frame::of(&j)?.upright();
+        Some(Frame {
+            tangents: f.tangents.map(|t| a.back(t, 2)),
+            normal: a.back(f.normal, 1),
+            turns: f.turns.map(|t| a.back(t, 1)),
+        })
     }
 
     /// [`Sweep::narrowed`] over a box, its jets read here.
@@ -816,5 +879,106 @@ mod tests {
                 raw.turns[k]
             );
         }
+    }
+
+    /// A bicubic patch whose parameters bunch at its `u = 0, v = 0` corner (its control
+    /// points 0, 0.3, 3 and 10 along each side, as a fitted patch's knots bunch at a box's
+    /// corner: the second partials there change by a third across a box), on a bowl of
+    /// least radius 10, turned so its frames lie across the axes.
+    fn bunched() -> NurbsSurface<3> {
+        let at = [0.0, 0.3, 3.0, 10.0];
+        let mut pts = Vec::new();
+        for x in at {
+            for y in at {
+                pts.push([x, y, 0.05 * (x * x + y * y)]);
+            }
+        }
+        let k = || KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let s = NurbsSurface::new(k(), k(), Net::new(4, 4, pts).unwrap(), None).unwrap();
+        let turn = scx_num::math::Affine::rotation(
+            scx_num::vector3d::Point3::new(1.0, -2.0, 0.5),
+            Vec3::new(1.0, 2.0, 3.0),
+            0.7,
+        )
+        .unwrap();
+        s.transformed(&turn).unwrap()
+    }
+
+    fn sweep_of(s: &Surface, heights: [f64; 2]) -> Sweep<'_> {
+        Sweep {
+            surface: s,
+            domain: [Ivl::new(0.0, 1.0), Ivl::new(0.0, 1.0)],
+            closed: [false, false],
+            heights: Ivl::new(heights[0], heights[1]),
+            knots: [vec![0.0, 1.0], vec![0.0, 1.0]],
+            cells: Vec::new(),
+        }
+    }
+
+    /// Row PF3141: over a box at the bunched corner the frame read in axes turned onto the
+    /// box's middle ([`Sweep::aligned`]) holds the frame at every sampled point of the box, and
+    /// its normal and turns are five times narrower than the box's own frame met with its model.
+    #[test]
+    fn a_frame_read_in_turned_axes_encloses_the_box_and_is_five_times_tighter() {
+        let s = Surface::Nurbs(std::sync::Arc::new(bunched()));
+        let sweep = sweep_of(&s, [-0.8, 0.0]);
+        let b = [0.02, 0.03, 0.04, 0.05];
+        let (um, vm) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let uv = [Ivl::new(b[0], b[2]), Ivl::new(b[1], b[3])];
+        let centre = Frame::of(&jet(&s, [um, vm, um, vm])).unwrap();
+        let turned = sweep.aligned(uv, &centre).unwrap();
+        let boxed = jet(&s, b);
+        let half = uv.map(|x| x - Ivl::from(x.mid()));
+        let own = Frame::of(&boxed).unwrap();
+        let own = Frame::modelled(
+            &boxed,
+            &jet(&s, [um, vm, um, vm]),
+            sweep.third_over(uv),
+            half,
+        )
+        .map_or(own, |g| own.met(g))
+        .narrowed(centre.normal, half);
+        let inside = |c: Vec3<Ivl>, x: Vec3| {
+            [(c.x, x.x), (c.y, x.y), (c.z, x.z)]
+                .iter()
+                .all(|(c, x)| c.lo <= *x && *x <= c.hi)
+        };
+        for i in 0..=10 {
+            for k in 0..=10 {
+                let u = b[0] + (b[2] - b[0]) * f64::from(i) / 10.0;
+                let v = b[1] + (b[3] - b[1]) * f64::from(k) / 10.0;
+                let p = Frame::of(&jet(&s, [u, v, u, v])).unwrap();
+                assert!(inside(turned.normal, mid(p.normal)), "normal at {u}, {v}");
+                assert!(
+                    inside(turned.tangents[0], mid(p.tangents[0])),
+                    "su at {u}, {v}"
+                );
+                assert!(
+                    inside(turned.tangents[1], mid(p.tangents[1])),
+                    "sv at {u}, {v}"
+                );
+                assert!(inside(turned.turns[0], mid(p.turns[0])), "tu at {u}, {v}");
+                assert!(inside(turned.turns[1], mid(p.turns[1])), "tv at {u}, {v}");
+            }
+        }
+        let width = |v: Vec3<Ivl>| (v.x.hi - v.x.lo).max(v.y.hi - v.y.lo).max(v.z.hi - v.z.lo);
+        // Here 0.057 against 0.38 for the normal, and 2.5 against 19 for each turn.
+        assert!(width(turned.normal) * 5.0 < width(own.normal));
+        for k in 0..2 {
+            assert!(width(turned.turns[k]) * 5.0 < width(own.turns[k]));
+        }
+    }
+
+    /// Row PF3141: the bunched patch swept 0.7 against its normal is proved one to one within
+    /// the pairs allowed (7 255 asked); with the boxes' own frames alone the proof asked past
+    /// them (32 603 when it stopped) and was refused.
+    #[test]
+    fn a_patch_bunched_at_its_corner_is_proved_one_to_one() {
+        let s = Surface::Nurbs(std::sync::Arc::new(bunched()));
+        let mut sweep = sweep_of(&s, [-0.7, 0.0]);
+        let proved = sweep
+            .proved(&mut Budget::unlimited(), &Stop::new())
+            .unwrap();
+        assert!(proved);
     }
 }

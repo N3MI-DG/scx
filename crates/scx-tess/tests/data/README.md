@@ -64,3 +64,9 @@ a drone fuselage, one NURBS wall between two planar caps.
 circles in planes `z = 2000 t` (`t` from 0 to 1 in sixtieths), centred at `y = 84 t²`, of
 radius `12 + 138 sin(π min(t, 0.6) / 1.2) (1 - 0.6 max(t - 0.6, 0))`: the same kind of
 fuselage, one NURBS wall of sixty-one sections between two planar caps.
+
+`thin_helical_ramp.txt` (`tests/display_plan.rs`) is the screw sweep of
+23570-sector-groove-cut-by-screwed-disc-top-wall (`kernel_cases/booleans`, Apache-2.0): a
+radius 1 disc square to the axis at radius 10, screwed 0.78 turns at a lead of 0.5. Its two
+walls meet at rims about 0.016 mm apart, turning from the axis's direction to radial within a
+hundredth of a millimetre: a knife edge far finer than the display chord. Built by scx.

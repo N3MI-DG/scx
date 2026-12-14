@@ -331,6 +331,21 @@ impl Surface {
         self.over_pieces(uv, false, Patch::jet_tight, |a, b| a.hull(&b))
     }
 
+    /// The jet over `uv` of the surface mapped by the linear map `m` (row `i` of the image is
+    /// `m[i] . S`), hulled over the knot pieces as [`Surface::jet_over`]: each piece's from
+    /// the Bernstein form of its mapped coordinates ([`Patch::jet_mapped`]), so a map that
+    /// turns the box's own frame onto the axes keeps a partial along one direction narrow in
+    /// the others. A NURBS surface's only; `None` for any other kind.
+    #[must_use]
+    pub fn jet_over_mapped(&self, uv: Extent2d, m: &[[f64; 3]; 3]) -> Option<Jet> {
+        self.over_pieces(
+            uv,
+            false,
+            |p, u, v| p.jet_mapped(u, v, m),
+            |a, b| a.hull(&b),
+        )
+    }
+
     /// [`Surface::jet_over`], and also for a revolution or an extrusion (not one that is
     /// exactly its net), read from its definition ([`Patch::jet`]) over the parts of the box
     /// cut at its arcs ([`Procedural::near_arcs`]), as [`Surface::normal_over`] reads its
