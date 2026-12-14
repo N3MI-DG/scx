@@ -119339,6 +119339,61 @@ The two far cases cost what main does within 0.15% (the reading is tried only at
 
 - retries: none. slow-downs: far R100 r5 e 1e-9 +0.12%, far R2 r1 e 1e-7 +0.14%, plain R2 r1 e -5e-6 +0.0039% over main (measured, all under 0.5%); none else. sampled: none. pin-shape: none. solidcore bugs: none new.
 - Other checks: difftest `t_rig::rig_corpus_progress` passes (SCCACHE_RECACHE once); scx-check `loops::` 11 tests, scx-make `sweep::` 136 pass; clippy scx-check scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
+## PF3907 as built (12-14, area-offset-thread-1): a thread flank's offset as the screw of its offset generator
+
+Row PF3907: offsetting a modelled thread's faces at a sketch-extruded shoulder (the five
+`31237-offset-tilted-*` cases, pin #31238). SolidCraft stores the thread flank as a screw sweep.
+The pin keeps that definition as a label beside the face's net and offsets the definition (#14683
+`screw_offset`, #29873/#30105 `screw_reach`). scx-import-sc keeps the net alone (`Why::Sweep`,
+PF1270), so scx sent the flank to the general NURBS route. That route failed two ways:
+
+- the corner reach at the round and cap corners grew the net by up to 5.8 mm, past the axis
+  (Unbounded);
+- with that reach capped, the refit halved its `u` breaks at one station (13 pi) down to
+  7e-15 wide and stopped on the Greville defect.
+
+**Ruled 12-14 (coordinator), for review: read the screw from the net (B).**
+
+- The flank's net is read back as its screw sweep (`net_screw`), following the
+  `net_revolution` / `RECOGNISED` precedent. No brep or record data is added.
+- (a) The reading is proved, not sampled. The definition found from the net is built again, and
+  every control point must match within `1e-10` of the net's size (weights within `1e-10`
+  relative). Every row is then the screw's: the station rows are rigid screw images, and the
+  middle rows are its quadratic lift.
+- (b) The gap between the net and the screw is the built net's certified bound plus that slack.
+  It is enclosed, and recorded on the result as the input's (`ScrewedOffset::recognised`), not
+  folded into the offset's bound.
+  - Measured on SolidCraft's flank (pitch 2.5, stations pi/8 apart): the lift stands up to
+    2.34e-4 off the screw, against the body tolerance of 2e-5.
+  - The pin leaves that same gap with its input's net.
+- A net that is not the screw's lift goes to the general route (C). This covers a span with one
+  middle control point moved by 1e-6.
+- A face that scx's own ops make as a procedural screw sweep takes the route directly.
+- Rejected, (A): labels on the brep naming the face's sweep. This was rejected because it adds
+  brep data, and the reading works on nets from any source.
+
+**Slice 1 (scx-surface).**
+
+- `net_screw` reads the net.
+- `offset_screwed` builds the offset as the screw sweep, about the same axis with the same
+  pitch, of the fitted offset generator `C = G + d n(v)`. Here
+  `n = normalize((lambda k + k x (G - o)) x G')` (the pin's `ScrewOffsetSection`).
+  - The fit is the certified `fit_within_under` at the generator's own `v`.
+  - Because the motion is rigid, the fit's bound is the surface's distance from the exact
+    offset.
+- Tests in `scx-surface/tests/screwed.rs`:
+  - a flank's net reads back as its screw, from a first station at zero and off it;
+  - one perturbed middle control point is no screw;
+  - the flank offset by -0.2 and +0.05 is within its bound of the exact offset at 61 x 11
+    angle/profile points.
+- The offset keeps the source's stations, so its `uv` is the source's (as `offset_revolved`'s
+  is): the face's box and margins read on it unchanged.
+- Measured on `31237-offset-tilted-rounded-thread-moved-cap`'s face 11:
+  - read as its screw with gap 2.347e-4;
+  - offset by -0.2 and +0.05 in about 1 ms each, with fit bounds 4.7e-7 and 8.6e-7 (aim 2e-6).
+- **(C) diagnosis, for the later slice.** The general route's refit halves its `u` breaks at
+  `u = 13 pi`, down to 7e-15, and stops on the Greville defect after 50 fits.
+- Slice 2 (scx-offset) routes recognised nets and procedural screws through it.
 
 ## PF4240 as built (12-06, area-slant-hang-1): a translated sweep along a straight line is the linear sweep
 
