@@ -147,7 +147,8 @@ struct Leg<'a> {
     /// Whether the use runs along a stalled side of its surface, whose normal is read as
     /// the limit across it ([`leg_normal`]).
     stalled: bool,
-    /// The lower bound of the normal's length at the middle, found when first asked.
+    /// The lower bound of the chart's normal's length at the middle ([`Normal::Chart`];
+    /// `0` where it is not read there), found when first asked.
     middle: OnceCell<f64>,
 }
 
@@ -477,6 +478,11 @@ impl<'a> Edgewise<'a> {
     /// a 90° edge missed `S` across one), and the slope's hull holds the two sides'
     /// derivatives but not the jump; such a piece is declined here and left to the box form,
     /// which holds both sides, and to halving.
+    ///
+    /// The form adds `S(c)`, the slope and the margin, so all three must be in one scale:
+    /// the slope is the chart's (`N = S_u x S_v`), and a piece or middle where either fin's
+    /// normal was read about a ball's axis ([`Normal::Ball`], about `r` where the chart's is
+    /// about `r^2`) is declined too (pole-defect-review-1 F1).
     // perf: four more enclosures on each piece the boxes do not show, also where the centred
     // form does not show it either; rig checks of booleans/4879 and 23062 took 32.6 s -> 40.5 s
     // and 32.4 s -> 38.7 s (1140: 88 s, unchanged). Slow-down declared with PF2785's weld fix.
@@ -491,11 +497,17 @@ impl<'a> Edgewise<'a> {
         if !(smooth(p.a) && smooth(p.b)) {
             return false;
         }
+        if !(at.charted(p.a) && at.charted(p.b)) {
+            return false;
+        }
         let (_, _, m) = at.parts(pa, pb, p.spread);
         let c = 0.5 * (a + b);
         let Ok(mid) = self.enclose(c, c, &[k], budget) else {
             return false;
         };
+        if !(mid.charted(p.a) && mid.charted(p.b)) {
+            return false;
+        }
         let (Some(&qa), Some(&qb)) = (mid.p.get(p.a), mid.p.get(p.b)) else {
             return false;
         };
@@ -562,6 +574,9 @@ impl<'a> Edgewise<'a> {
     /// and here the certified first-order term shows the faces part from the vertex. No
     /// tolerance is chosen; each try is decided from enclosures alone, not a retry after a
     /// refusal (the stretch is a finer certificate for the pieces the margin cannot reach).
+    /// `|S(e)| / min |dS/ds|` divides an `S` by its slope, so both are read in the chart's
+    /// scale: an end where either fin's normal was read about a ball's axis
+    /// ([`Normal::Ball`]) proves no stretch (pole-defect-review-1 F1).
     fn tie_stretch(&self, k: usize, at_lo: bool, budget: &mut Budget) -> Option<f64> {
         let p = *self.pairs.get(k)?;
         let (e, side, dir) = if at_lo {
@@ -570,6 +585,9 @@ impl<'a> Edgewise<'a> {
             (self.hi, Approach::Below, -1.0)
         };
         let at = self.enclose_at(e, side, &[k], budget).ok()?;
+        if !(at.charted(p.a) && at.charted(p.b)) {
+            return None;
+        }
         let (pa, pb) = (*at.p.get(p.a)?, *at.p.get(p.b)?);
         let (s0, c0, m0) = at.parts(pa, pb, p.spread);
         if !(c0.lo > 0.0 && s0.lo <= m0 && s0.hi >= -m0) {
@@ -733,7 +751,7 @@ impl<'a> Edgewise<'a> {
                 continue;
             }
             let n = leg_normal(leg, a, b).ok_or(Miss::Enclosure)?;
-            *slot = n.cross(t) * leg.sense;
+            *slot = n.vec().cross(t) * leg.sense;
             *normal = Some(n);
         }
         Ok(Leaves { t, p, normals })
@@ -790,6 +808,12 @@ impl<'a> Edgewise<'a> {
     /// side still carry the certificate. A wide piece's box may hold zero by
     /// overestimation alone, so above the floor only the length counts.
     /// A piece over which the curve is stationary is excused too (see the module doc).
+    ///
+    /// Only a normal read on the chart ([`Normal::Chart`]) is asked, against the chart's
+    /// normal at the middle (`0` where the middle is not read there, as when it has none):
+    /// one scale. A ball's normal read about its axis ([`Normal::Ball`]) is never
+    /// degenerate, `|sense (p - o)| = r` at every point, so it excuses nothing; its
+    /// direction is decided or the piece is halved (pole-defect-review-1 F1).
     fn excused(&self, at: &Leaves, left: &[usize], floor: bool) -> bool {
         if length_hi(at.t) <= SMALL * self.speed {
             return true;
@@ -799,16 +823,21 @@ impl<'a> Edgewise<'a> {
             .filter_map(|&k| self.pairs.get(k))
             .flat_map(|p| [p.a, p.b])
             .any(|i| {
-                let (Some(leg), Some(Some(n))) = (self.legs.get(i), at.normals.get(i)) else {
+                let (Some(leg), Some(Some(n))) = (
+                    self.legs.get(i),
+                    at.normals.get(i).map(|n| n.and_then(Normal::chart)),
+                ) else {
                     return false;
                 };
-                if floor && holds_zero(*n) {
+                if floor && holds_zero(n) {
                     return true;
                 }
-                let m = *leg
-                    .middle
-                    .get_or_init(|| leg_normal(leg, mid, mid).map_or(0.0, length_lo));
-                length_hi(*n) <= SMALL * m
+                let m = *leg.middle.get_or_init(|| {
+                    leg_normal(leg, mid, mid)
+                        .and_then(Normal::chart)
+                        .map_or(0.0, length_lo)
+                });
+                length_hi(n) <= SMALL * m
             })
     }
 
@@ -1038,19 +1067,19 @@ const fn open(a: f64, b: f64, why: Why) -> Verdict {
 /// The normal box of `leg`'s face over its use's uv over `[a, b]`, the box cut to the
 /// surface's domain ([`one_period`]): an enclosure of a pcurve ending on the domain's edge
 /// may poke past it by its rounding, where a bounded surface has no normal.
-fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Vec3<Ivl>> {
+fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Normal> {
     let uv = leg.pc.enclose_over(a, b);
     if let Surface::Sphere(sphere) = leg.surface
         && !(uv.x.lo.is_finite() && uv.x.hi.is_finite())
     {
-        return ball_normal_about_axis(leg.surface, sphere, uv.y);
+        return ball_normal_about_axis(leg.surface, sphere, uv.y).map(Normal::Ball);
     }
     let bx = Extent2d::from_bounds(uv.x.lo, uv.y.lo, uv.x.hi, uv.y.hi)?;
     let bx = one_period(leg.surface, bx);
     if leg.stalled {
-        return leg.surface.stalled_normal_over(bx);
+        return leg.surface.stalled_normal_over(bx).map(Normal::Chart);
     }
-    leg.surface.normal_over(bx)
+    leg.surface.normal_over(bx).map(Normal::Chart)
 }
 
 /// A ball's normal over a piece of a use whose uv box has no bound on `u` ([`leg_normal`]):
@@ -1065,7 +1094,8 @@ fn leg_normal(leg: &Leg<'_>, a: f64, b: f64) -> Option<Vec3<Ivl>> {
 /// holds a positive multiple of `S_u x S_v` at each of those points (`r cos(lat)` times
 /// it, the latitude's cosine not negative on the domain) and, at a pole, where `S_u x S_v`
 /// vanishes, that direction's limit. The order reads only the leavings' directions (`S`
-/// and `C` against a margin scaled by their lengths), so a positive multiple serves.
+/// and `C` against a margin scaled by their lengths), so a positive multiple serves; its
+/// length is never compared with a chart normal's ([`Normal::Ball`]).
 // perf: one surface box over the use's v band, only on a piece whose u box is unbounded,
 // where no normal was read at all before.
 fn ball_normal_about_axis(
@@ -1170,7 +1200,44 @@ struct Leaves {
     t: Vec3<Ivl>,
     p: Vec<Vec3<Ivl>>,
     /// Each enclosed fin's normal box over the piece.
-    normals: Vec<Option<Vec3<Ivl>>>,
+    normals: Vec<Option<Normal>>,
+}
+
+/// A fin's normal box over a piece, and how it was read ([`leg_normal`]).
+///
+/// The leavings' directions are all the order reads, and within one [`Leaves`] `S`, `C`
+/// and the margin scale alike with each normal ([`Leaves::parts`]), so either reading
+/// serves there. Their **lengths** are another matter: `S_u x S_v` on a ball is about
+/// `r^2` long and its `sense (B - o)` about `r`, so a length (or an `S`) read one way is
+/// never compared with one read the other (pole-defect-review-1 F1: at `R` 9000 and
+/// 10000 the axis reading's `r` fell under [`SMALL`] of the chart's `r^2` normal at the
+/// middle, two half-turn runs of a ring were excused whole, and a disc passing through
+/// the ball along the ring checked clean).
+#[derive(Clone, Copy)]
+enum Normal {
+    /// `N = S_u x S_v` over the use's uv box (a stalled side's limit along it): the
+    /// surface's own normal, whose length is comparable along the edge.
+    Chart(Vec3<Ivl>),
+    /// A ball's `sense (B - o)` read about its axis ([`ball_normal_about_axis`]): a
+    /// positive multiple of `N`, of another scale, and never degenerate.
+    Ball(Vec3<Ivl>),
+}
+
+impl Normal {
+    /// The box, however read.
+    const fn vec(self) -> Vec3<Ivl> {
+        match self {
+            Self::Chart(n) | Self::Ball(n) => n,
+        }
+    }
+
+    /// The box where it is the chart's `N`.
+    const fn chart(self) -> Option<Vec3<Ivl>> {
+        match self {
+            Self::Chart(n) => Some(n),
+            Self::Ball(_) => None,
+        }
+    }
 }
 
 /// How a pair stands over a piece.
@@ -1183,6 +1250,12 @@ enum Test {
 }
 
 impl Leaves {
+    /// Whether fin `i`'s normal over the piece was read on its chart ([`Normal::Chart`]),
+    /// so its `S`, `C` and margin are in the surface's own scale.
+    fn charted(&self, i: usize) -> bool {
+        matches!(self.normals.get(i), Some(Some(Normal::Chart(_))))
+    }
+
     /// `S`, `C` and the margin `m` of the leavings `pa`, `pb` with spread `w`.
     fn parts(&self, pa: Vec3<Ivl>, pb: Vec3<Ivl>, w: f64) -> (Ivl, Ivl, f64) {
         let sine = pa.cross(pb).dot(self.t);
