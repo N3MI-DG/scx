@@ -111789,6 +111789,67 @@ Tests: `scx-ssi` `general::tests::a_queried_sampled_march_is_the_sampled_one_lef
 
 retries: none. slow-downs: Sample pt-2ed1184276428415 0.46 -> 1.47G and pt-c968874193b59312 0.22 -> 1.04G (pin 0.95G, 0.89G): the pin's fit and its one build at the fit, on the refusal only (`// perf:` at the arm). Everything else equal or cheaper. sampled: new site `StallFit` (Owed 211, decision), arms prove (the trace's refusal stands) + sample (the pin's pre-trace fit names it), proof owed: the certified trace's route, settled by a re-run under Prove; `Rule::queried` adds no site (RoomCross's sampled arm). pin-shape: none. solidcore bugs: none.
 
+
+## PF3062/PF3063 as built (12-06, area-shell-plate-1): a shell's step ending on a round, and a saddle split
+
+Both SolidCraft B11 shells (`sc_b11_shells`) refused in the faces' offset (`scx-local` replace),
+before any route of `hollow` ran: `TopologyChanges` from a gap at one vertex. The pin builds both
+(plate 1.5: 7511.3263, 16 faces; saddle 1.5: 5734.5, the closed form).
+
+**PF3062, the tutorial plate at 1.5** (60 x 40 x 15, top front and front right edges rounded 2,
+open at the top). Faces {1, 5, 6} gap at (60, 2, 15), where the open top, the top front round, the
+right side x = 60 and the vertical front right round meet: four edges. The step along the top
+round (the open face tangent to a round) reaches `four_edge_end` (`replace/step.rs`), whose side
+pieces are the right side, a plane, and the vertical round, a cylinder tangent to it along x = 60,
+y = 2. `four_edge_end` took one plane, a cylinder split along a ruling, or a cone; a plane beside a
+tangent cylinder had no arm, so it returned `None` and the vertex was a gap. The new arm reads the
+round by the plane, as a step reads a round elsewhere: the wall meets the plane's new surface in a
+line (`planes_line`), and the fourth edge, the round's tangent ruling, must stay that line after as
+before (`tangent_side`: old plane and the old cylinder's tangent plane along the edge one plane
+over the edge; new plane and new cylinder's one plane over the step's corners (58.5, 2, 15) and
+(58.5, 2, 13.5); both corners on the new cylinder within the tolerance). Closed form; no
+constant, no tolerance added.
+
+**PF3063, box on box over a saddle at 1.5** (25 x 17.5 x 35 under 15 x 20 x 7.5 from x 7.5,
+opened at x = 7.5). The vertex (7.5, 17.5, 35) is a saddle: F0 the open face x = 7.5, F1 the lower
+box's top z = 35 (material below), F2 its back y = 17.5, F3 the overhang's underside z = 35
+(material above). F1 and F3 are one plane faced opposite ways; moved, z = 33.5 and z = 36.5, they
+are parallel and apart, with no line. `Work::split` (`replace/split.rs`) took four flat faces only
+by each face's cone side, which F1 and F3 have not (their edges lie in their plane). The new
+`saddle` case, tried first for four flat faces: two opposite faces on one plane faced opposite ways
+(outward normals, as the curved case reads them), parallel after over the edges' reach, the other
+two crossing it; `A` = F0 n F1' n F2', `B` = F2 n F3' n F0, each past the tolerance outside the
+other's new plane (moved apart; moved towards each other the material overlaps, which is no
+split, and the pair is not taken). Taken where exactly one pair is so, then `planned` as the other
+splits. The truth's split: A (7.5, 16, 33.5), B (7.5, 16, 36.5), the new edge on F0 n F2.
+
+Both cases then build through `hollow`'s existing direct-write-then-Boolean route (RD54,
+`Owed::ScxRetry`, research 74 §94: the cavity's wall reaches past the open face), as the L-block
+open at its step does; no new route.
+
+Costs (instructions:u, op only, best of 3, one pinned core; scx and the pin measured on two
+machines of one instruction set):
+
+| case | main | branch | pin |
+|---|---|---|---|
+| plate 1.5 | refused, 24.8e6 | built, 24.1e6 | 2.87e9 |
+| saddle 1.5 | refused, 61.4e6 | built, 15.5e6 | 0.70e9 |
+| plate 2 (path unchanged) | 9.96e6 | 10.24e6 (+2.8%) | 0.47e9 |
+
+Census (`scx-local` + `scx-offset`, all tests incl. ignored): built->refused 0, clean->unclean 0,
+refused->built 2 (the two un-ignored tests); the 27 still-ignored tests land the same on main and
+branch (13 pass, 14 fail, the same names).
+
+Tests: `sc_b11_shells::shell_of_the_tutorial_plate` and
+`sc_b11_shells::shell_box_on_box_overhanging_saddle_corner` un-ignored; new
+`shell_step_corners::a_plate_whose_rounds_meet_under_its_open_top_shells_at_each_wall` (rounds 2
+and 3, walls 1 to 2, Full clean, within the rounds' shared corner of the closed form) and
+`shell_step_corners::a_box_on_box_opened_over_its_saddle_corner_shells_at_each_wall` (overhangs 1,
+2.5, 4 by walls 0.5 to 2.5, Full clean, closed form to 1e-9). No test removed.
+
+Check lines: sampled: none. retries: none new (both build through RD54's existing direct-write ->
+Boolean fall-back, Owed::ScxRetry). slow-downs: plate 2 +2.8% (0.28e6: that corner now reaches the
+new arm's tangent check; recorded as measured). pin-shape: none. solidcore bugs: none.
 ## PF3970 as built (weld-pole-1): a weld passing a ball's pole within the zone is held
 
 Two balls overlapping under the resolution, the second set off the first's pole so that the
@@ -112129,3 +112190,41 @@ Interacts); `a_flat_narrower_than_both_bands_is_one_corner_at_any_width` now ass
 retries: none. slow-downs: the feet read adds one pass over the two side faces' edges, only
 where the earlier closed-form reads already took the route (not measured: no case leaves the
 route's cost class). sampled: none. pin-shape: none. solidcore bugs: none.
+## PF3945 + PF3976 as built (12-06, area-cone-fin-cut-1/-2): a cut beside a rod's touch with a cone
+
+The scene: the cone of radius 4 to 1 over z 0 to 6 united with a rod of radius 1 lying on its ruling at x = 0 (`tests::tangent`'s `cylinder_on_a_cone_ruling`, `rod_turned_on_a_cone_ruling`), the rod turned by `w` about the ruling, at four places along it: wholly beside the cone (1.5, 3), through both its ends (-2, 10), through its base (-1, 9), from near its base (0.2, 2). The union keeps the touch as the four-fin edge e8 (PF3410). Then a box cut whose face stands `d` off the ruling: "near" keeps the side with e8, "far" cuts it away; both mirrors.
+
+**PF3945 (cone-fin-cut-1): a slit loop is no piece.** The union keeps e8 as a slit in the cone's face (or the rod's), a loop [e8 forward, e8 reversed] (`build::slit`, BO31b). Any later Boolean touching that face asked the slit's certified area for its sense in the face trace (`imprint::Build::trace`), found 0, and refused `Unsupported(LoopSense)`: every near and far cut on main, 3 mm off too. Now a cycle whose edges are each used once each way, at one place in uv (middles within `build::SAME_UV`), is no piece; it is nested into the piece it lies in, as a hole is. A seam loop (its two uses a period apart) is not a slit. Cost: one map per lone ring.
+
+**PF3976 (cone-fin-cut-2): two sections within coincidence are one edge** (`imprint/paired.rs`, after `doubled`). On the box's face the cone's wall leaves a hyperbola and the rod's wall a line beside it, apart by about `1.9 d^2 / 2` (under 1e-6 at d 1e-3, 3.8e-6 at 2e-3; with the turn, `+- w d` more). Kept apart, the sliver of face between them is dropped and the far side is two shells within the tolerance of each other with no shared topology (Full: `ShellsTouch`). Now, for each face cut by two or more transversal sections of the other operand's different faces, each pair is read: the shorter is kept whole, the longer cut at the feet of its ends (closed form for a line or conic; a budgeted search on NURBS), and where every point between is proved within the two edges' coincidence (`doubled::near`, the PF2794 proof), the piece is folded into the kept edge (`doubled::fold`) and the measured bound recorded on it (ruling 12-10 clause (d)). No gap warning: within the coincidence this is an exact touch (coordinator 12-14); the only warning is the sampled decision's (below). The folded edge carries the two walls and the box face's two caps, four fins, the sole link (D5), as e8 is.
+
+The fold is made only where every radial reader will put the two walls about the one edge in the order the sections stood in on the face (`walls_in_order`, read at the edge's middle and its two ends):
+- Past the face the walls close toward each other on one side (toward the touch) and open on the other. Where they open, their directions order them as the sections stand. Where they close, the directions give the order past the walls' crossing; only the bends give the sections' order, and the readers order by bend only where the directions lie within their spread or part by a lens under the edge's reach (`scx_brep::radial_tie::lens_tied`, the one rule all radial readers call). So the closing side must be lens-tied, or carry no wall the selection keeps (`mouth::Pinch::keeps_walls`; with no selection every side counts). Without this the near cut at (1.5, 3) w 3e-3 d 2e-3 folded with the walls leaving 5.7e-3 apart (a lens of 1.2e-5, past the reach) and refused `Defect(Build)` at the pinch's sector link, where it built clean before.
+- Where the walls' directions turn through each other along the edge (the angle's sign differs between the samples) and the selection keeps a closing side's walls anywhere, there is no fold: through the cone's ends and through its base at w 3e-3, d 2e-3, the near (crescent) side folded showed `RadialOrder` (the finish check reads the faces crossing along the edge), so both sides stay as before (near `Defect(Seeds)`, far `ShellsTouch`; PF3996 files the far side).
+
+**A sampled decision: `WallsOrder` (Owed 212, class decision, coordinator ruling 12-14).** The order is read at three points, so nothing is proved between them. `Build::paired` forks at the decision site `DecisionSite::WallsOrder`: the Sample arm (`imprint::paired::sampled::paired`, which takes the licence the three-point read needs) makes the folds and the kept edges record `Basis::Decided { owed: WallsOrder }` (through `Imprint::decided`, the op's `Decided` warning with it); proof owed: the walls' leaving order holds over the whole edge. Prove arm: no fold (the order over the whole edge would need an enclosure of the walls' angle and of the readers' lens tie along the kept section, not cheap), so under Prove and Defer the stage is skipped and the result is what the branch built without the fold (far sides two shells, `ShellsTouch`; crescent sides `Defect(Seeds)`). Prove runs no added work at the stage. The pin has no fold (it refuses these cuts), so the pin method is "none". Twin: `tangent::a_fold_of_two_sections_is_a_sampled_decision_under_sample_only` (one far cut under all three modes).
+
+Census (build server, test profile, under `Proofs::Sample`; 4 places, w 0, +-1e-5, 1e-4, 1e-3, 3e-3, d 1e-3, 2e-3, all four sides, Full): 192 cases. Against the branch without the fold (PF3945 alone): 94 unclean -> clean (every far side: `ShellsTouch` gone), 10 `Defect(Seeds)` -> clean (PF3964's crescent cuts, now folded), 80 clean -> clean, 6 unclean -> unclean, 2 `Seeds` -> `Seeds`; none built -> refused, none clean -> unclean, every volume the same to 1e-9 (w 0 at the closed form `beside_the_ruling`, else the two sides of a plane adding to the union). The 6 unclean: PF3968's `FacesCross` at (-2, 10) and (-1, 9), w 0, d 1e-3, near (4, as ruled); and (-2, 10), (-1, 9) at w 3e-3, d 2e-3 far, the walls turning (2, `ShellsTouch` as before; their crescent side stays `Seeds`, PF3964). At d 4e-3 the sections on the crescent's side are within the coincidence too (`1.9 d^2 / 2 - w d`): at w 1e-3 and 3e-3 those folded (12 cases) are Full clean; (-2, 10) and (-1, 9) at w 1e-3 d 4e-3 far are not folded (gap past the reach) and stay `ShellsTouch`. d 1e-2: no fold anywhere, volumes as before. PF3965's undecided caps at 4e-3 and 1e-2 are unchanged.
+
+Pin (1dd23931a8, release probe of the same scene): refuses every cut within 2e-3 (`LoopLeftOpen`, `Status(1001)`), every cut at w 1e-4, and from w 1e-3 its union is not a solid; where it builds, the volumes are scx's. Two bugs (docs/12): `cone-rod-touch-cut-drops-the-cone` (z cuts at (1.5, 3) w 0 keep the rod's piece alone: 1.354 pi and 0.259 pi, truth 33.604 pi and 24.926 pi; still at 1dd23931a8), and ba1011fe0d's empty answer at (-2, 10) w -1e-5 far d <= 2e-3, now a refusal (docs/12, fixed in solidcore).
+
+Costs (build server, op-only `instructions:u` on one pinned core: the probe with the cut minus the probe without it; the same binary under Prove and Sample, so the Sample column's extra is the fold's added work; pin 1dd23931a8 release probe, the same scene, union-only subtracted):
+
+| case | scx Prove | scx Sample | pin |
+|---|---|---|---|
+| (1.5, 3) w 0 d 2e-3 far | 27.98M (two shells, `ShellsTouch`) | 34.60M (+6.62M, folded, clean) | 56.0M, refuses `LoopLeftOpen` |
+| (1.5, 3) w 0 d 2e-3 near | 35.04M | 37.82M (+2.79M) | 58.7M, refuses `LoopLeftOpen` |
+| (1.5, 3) w 0 d 1e-2 near | 35.96M | 36.05M (+0.09M, no fold) | 73.3M, builds |
+| (-2, 10) w 3e-3 d 2e-3 near | 31.72M | 31.94M (+0.22M, turned, no fold) | union not a solid (0.9M) |
+
+Under Prove the stage costs nothing (the fork's Prove arm makes no fold and reads nothing); under Sample the added work is the pair reads (feet, the nearness proof, three walls readings) and the fold, under the pin's op in every case. Census: scx-boolean (978 integration, 349 unit) pass; difftest `t_booleans::pin_tests_booleans_progress`, `booleans_corpus_progress` and `t_rig::rig_corpus_progress` (booleans) pass, no regression (they run under Prove, where the stage folds nothing).
+
+Tests (`crates/scx-boolean/src/tests/tangent.rs`; the whole `tangent` module 7.1 s):
+- `a_cut_beside_a_rod_lying_on_a_cone_ruling_builds_its_closed_form` (PF3945, trimmed): Full now at d <= 2e-3 only, volumes at every d (735 s -> 0.9 s).
+- `a_cut_square_to_the_cone_through_a_rods_touch_keeps_the_cone` (new): the z 3 cut at its closed form, Full clean (the pin's bug).
+- `a_cut_away_from_a_rods_touch_with_a_cone_folds_its_two_sections_into_one_edge` (new, PF3976, under Sample): far sides at d 1e-3 and 2e-3, w 0, -1e-5, 1e-3, 3e-3, every place but PF3996's two: one four-fin edge with its record, the `WallsOrder` decided warning only, Full clean, w 0 at the closed form.
+- `a_fold_of_two_sections_is_a_sampled_decision_under_sample_only` (new, the site's twin): one far cut under Prove, Defer (no fold, unmarked, `ShellsTouch`) and Sample (folded, marked, warned, Full clean), the same volume.
+- `a_cut_beside_a_turned_rods_four_fin_edge_splits_the_union` (reworked, under Sample): every place, w +-1e-5, 1e-4, 1e-3, 3e-3, d to 1e-2: both sides build and add to the union, Full clean on both at d <= 2e-3; the PF3964 `Seeds` expectation removed on purpose (those cuts now build), the two turning cases named (1966 s -> 2.2 s).
+- `mouth::tests::a_selection_keeps_an_operands_walls_where_their_two_cells_differ` (new).
+
+retries: none. slow-downs: none under Prove; under Sample the fold adds up to +6.6M instructions on a cut beside a touch (+24%, still 0.62x the pin, which refuses). sampled: `WallsOrder` (Owed 212, decision; pin method none), `imprint::paired::sampled::paired`, Sample = the three-point read, Prove = no fold (whole-edge enclosure not built: not cheap); proof owed: the walls' leaving order holds over the whole edge. solidcore bugs: `cone-rod-touch-cut-drops-the-cone` (new); the empty far-side answer (fixed by 1dd23931a8, in "Fixed in solidcore"). pin-shape: none.

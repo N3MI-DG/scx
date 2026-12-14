@@ -21,6 +21,14 @@
 //! Every point is three planes' meet in closed form, held on each within the tolerance,
 //! and the new edge is the line between them: nothing is sampled.
 //!
+//! A saddle (row PF3063): two opposite faces `F_{k+1}` and `F_{k+3}` lie on one plane, the
+//! other two cross it (a box on a box overhanging it, shelled open at the upper box's side:
+//! the lower box's top and the overhang's underside meet at the corner under the open face).
+//! No edge has a cone side, but moved apart the two coplanar faces' planes are parallel and
+//! have no line, so only the other pair can take the new edge: `A` on `F_{k+1}`'s new plane,
+//! `B` on `F_{k+3}`'s, both on the line of `F_k` and `F_{k+2}`. Taken where exactly one pair
+//! is so, before the cone test.
+//!
 //! Curved faces (the pin's `curved_corner_split`, #24317; #21215's offset tube and flare
 //! rounds): any of the four faces may be curved. `A` and `B` are then where the edges' new
 //! sections cross the third face: `A` is edge `k`'s section on `F_{k+2}` (or edge `k + 1`'s
@@ -208,6 +216,11 @@ impl Work<'_, '_> {
             });
         }
         if new.iter().all(|s| matches!(s, Side::Flat(_))) {
+            // A saddle of two faces of one plane moved apart (PF3063).
+            let reach = round.iter().map(|r| r.2.distance(old)).fold(0.0, f64::max);
+            if let Some(split) = self.saddle(v, &new, reach, &at, &edge, &edges)? {
+                return Ok(Some(split));
+            }
             // Each plane's cone side: the side both edges off it leave to.
             let mut side: Vec<f64> = Vec::new();
             for (i, s) in new.iter().enumerate() {
@@ -487,6 +500,74 @@ impl Work<'_, '_> {
                 }
                 found = Some((k, a, b));
             }
+        }
+        let Some((k, a, b)) = found else {
+            return Ok(None);
+        };
+        self.planned(v, k, a, b, at, edge, edges)
+    }
+
+    /// The split of a saddle (module docs; `reach` the farthest edge end from `v`): of the four
+    /// faces round `v`, two opposite ones `F_{k+1}` and `F_{k+3}` lie on one plane faced
+    /// opposite ways, their new planes parallel and moved apart (each corner outside the
+    /// other's), and the other two cross that plane. `F_{k+1}`'s and `F_{k+3}`'s new planes
+    /// have no line, so the new edge runs on the other pair, `F_k` and `F_{k+2}`, between `A`
+    /// on `F_{k+1}`'s new plane and `B` on `F_{k+3}`'s. `None` where no pair, or both, is so.
+    fn saddle(
+        &self,
+        v: VertexId,
+        new: &[Side],
+        reach: f64,
+        at: &dyn Fn(usize) -> Result<FaceId, LocalError>,
+        edge: &dyn Fn(usize) -> Result<EdgeId, LocalError>,
+        edges: &[EdgeId],
+    ) -> Result<Option<Split>, LocalError> {
+        let gone = || absent(v.into());
+        let old = |i: usize| -> Result<Option<Flat>, LocalError> {
+            let f = at(i)?;
+            Ok(Flat::of(
+                self.body.face(f).ok_or_else(|| absent(f.into()))?.surface(),
+            ))
+        };
+        let now = |i: usize| match new.get(i % 4) {
+            Some(Side::Flat(f)) => Ok(*f),
+            _ => Err(gone()),
+        };
+        // Parallel over the edges' reach from the vertex: apart there by no more than the
+        // tolerance.
+        let parallel = |p: Flat, q: Flat| p.n.cross(q.n).length() * reach <= self.tol;
+        let mut found: Option<(usize, Point3, Point3)> = None;
+        for k in 0..2 {
+            let (Some(w1), Some(w3), Some(w0), Some(w2)) =
+                (old(k + 1)?, old(k + 3)?, old(k)?, old(k + 2)?)
+            else {
+                return Ok(None);
+            };
+            // One plane before (both hold the vertex), faced opposite ways (outward normals,
+            // as the curved case reads them); the other two cross it.
+            if !parallel(w1, w3) || w1.n.dot(w3.n) >= 0.0 || parallel(w0, w1) || parallel(w2, w1) {
+                continue;
+            }
+            // Parallel after, and apart.
+            let (n1, n3) = (now(k + 1)?, now(k + 3)?);
+            if !parallel(n1, n3) {
+                continue;
+            }
+            let a = meet([now(k)?, n1, now(k + 2)?], self.tol);
+            let b = meet([now(k + 2)?, n3, now(k)?], self.tol);
+            let (Some(a), Some(b)) = (a, b) else {
+                continue;
+            };
+            // Apart, not through each other: each corner past the tolerance outside the other
+            // face's new plane. Moved towards each other the faces' material overlaps there,
+            // which is no split of `v`.
+            if a.distance(b) <= self.tol || n3.height(a) <= self.tol || n1.height(b) <= self.tol {
+                continue;
+            }
+            if found.is_some() {
+                return Ok(None);
+            }
+            found = Some((k, a, b));
         }
         let Some((k, a, b)) = found else {
             return Ok(None);

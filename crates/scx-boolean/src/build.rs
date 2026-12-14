@@ -72,7 +72,7 @@ mod run_on;
 mod wafer;
 
 /// Two uses' middles closer than this in uv are one place: a cut, not a seam.
-const SAME_UV: f64 = 1e-7;
+pub(crate) const SAME_UV: f64 = 1e-7;
 
 /// Faces whose normals at a shared edge are further apart than 60 degrees (or nearer than
 /// 120) are not on one surface, which the merge then need not test.

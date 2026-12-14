@@ -131,7 +131,8 @@ pub(crate) struct Imprint {
     /// For each face pair of [`FaceFace::decided`] (the march's sampled arm took its general
     /// intersection, PF3302), the draft edges to record [`Basis::Decided`] owing
     /// [`Owed::MarchCert`] on, the nearest first as [`Imprint::pairs`]': the mark is kept even
-    /// where the pair built no section (the faces read as not crossing).
+    /// where the pair built no section (the faces read as not crossing). Then the folds of
+    /// the decision site `WallsOrder` ([`Build::paired`], PF3976), on their kept edges.
     pub(crate) decided: Vec<(Basis, Vec<EdgeId>)>,
     /// The edges of each merged face the build wrote only after its first splice walk was
     /// refused (`build::splice`'s chain: seams kept, the run-on, slits), to record owing
@@ -369,6 +370,7 @@ pub(crate) fn imprint(
     // (PF3671, `doubled`'s end balls).
     b.reach()?;
     b.doubled(ff, budget, stop)?;
+    b.paired(ff, found.pinch, budget, stop)?;
     b.alike()?;
     let shells = b.shells()?;
     for side in Side::BOTH {
@@ -386,11 +388,12 @@ pub(crate) fn imprint(
         let pieces = b.edges.get(k).into_iter().flatten().map(|p| p.edge);
         (Owed::ScxRetry, pieces.collect())
     }));
-    let decided = ff
+    let mut decided: Vec<(Basis, Vec<EdgeId>)> = ff
         .decided
         .iter()
         .map(|&(faces, basis)| (basis, b.near_pair(ff, faces)))
         .collect();
+    decided.append(&mut b.decided);
     let mut cuts = b.cuts;
     cuts.sort_unstable();
     cuts.dedup();
@@ -607,6 +610,9 @@ struct Build<'a> {
     /// The face pairs stage 4 answered by their opened mouth ([`FaceFace::opened`]), `a`'s
     /// face first: [`Build::crevice_walls`] reads them.
     opened: BTreeSet<[FaceId; 2]>,
+    /// The folds of the decision site `WallsOrder`'s sampled arm ([`Build::paired`]): its
+    /// basis and the kept edges, for [`Imprint::decided`].
+    decided: Vec<(Basis, Vec<EdgeId>)>,
 }
 
 impl<'a> Build<'a> {
@@ -630,6 +636,7 @@ impl<'a> Build<'a> {
             given: BTreeMap::new(),
             proofs,
             opened: BTreeSet::new(),
+            decided: Vec::new(),
         }
     }
 }
@@ -2308,9 +2315,17 @@ impl Build<'_> {
         let mut rings: Vec<Ring> = Vec::with_capacity(alone.len());
         for lr in alone {
             let rec = FaceRecord::new(surface.clone(), sides, vec![lr.record().clone()]);
-            let outer = rec.is_bounded_region().ok_or(BooleanError::Unsupported(
-                BooleanUnsupported::LoopSense { operand, face: f },
-            ))?;
+            // A slit (PF3945): a cycle that runs out along its edges and back, each edge used
+            // both ways (a tangent contact kept inside a piece, `build::slit`, BO31b),
+            // bounds no area, so no sign shows. It is no piece: it goes into the piece it
+            // lies in, as a hole does, and stays a slit there.
+            let outer = if is_slit(lr.record()) {
+                false
+            } else {
+                rec.is_bounded_region().ok_or(BooleanError::Unsupported(
+                    BooleanUnsupported::LoopSense { operand, face: f },
+                ))?
+            };
             rings.push((lr, outer, rec));
         }
         // Pieces: the counter-clockwise cycles; each clockwise one is a hole of the
@@ -3681,6 +3696,34 @@ fn fan_next(
 
 /// Points on `lp`'s exact pcurves in uv: each use's middle, then its quarters, so a test
 /// one cannot settle (it lies on another loop) has others to try.
+/// Whether `lp` is a slit: each edge it uses, used once each way at one place in uv
+/// (`build::slit`'s loop of its own, or a tree of such edges), so it encloses nothing. A
+/// seam's two uses lie a period apart: a loop of seams (a whole torus) is no slit.
+fn is_slit(lp: &LoopRecord) -> bool {
+    let mid = |g: &UseGeom| match g {
+        UseGeom::Pcurve { curve, interval } => {
+            curve.point(interval.min() + 0.5 * interval.length())
+        }
+        UseGeom::Point(p) => *p,
+    };
+    let mut ways: BTreeMap<EdgeId, [Option<Point2>; 2]> = BTreeMap::new();
+    for u in &lp.uses {
+        let w = ways.entry(u.edge).or_default();
+        let slot = match u.sense {
+            Sense::Forward => &mut w[0],
+            Sense::Reversed => &mut w[1],
+        };
+        if slot.replace(mid(&u.geom)).is_some() {
+            return false;
+        }
+    }
+    !ways.is_empty()
+        && ways.values().all(|w| match *w {
+            [Some(a), Some(b)] => (a - b).length() <= crate::build::SAME_UV,
+            _ => false,
+        })
+}
+
 pub(crate) fn on_loop(lp: &LoopRecord) -> Vec<Point2> {
     let mut out = Vec::with_capacity(lp.uses.len() * 3);
     for f in [0.5, 0.25, 0.75] {
@@ -3727,6 +3770,7 @@ impl ChordFrame {
 }
 
 mod doubled;
+mod paired;
 
 #[cfg(test)]
 mod lens_tests;
