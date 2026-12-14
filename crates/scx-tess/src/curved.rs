@@ -830,19 +830,35 @@ impl Reader<'_> {
             for (r, (p, q)) in c.rim.iter_mut().zip([(t0, t1), (t1, t2), (t2, t0)]) {
                 *r = on.binary_search(&[p.min(q), p.max(q)]).is_ok();
             }
-            // A boundary point has its mesh index from the start; an inner one is the
-            // surface's point at its `uv` ([`Points::mesh`]).
-            let held = t.map(|k| s.mesh.get(k as usize).copied().flatten().is_some());
-            if held.iter().any(|&h| h) {
-                let mut on = c.at;
-                for ((p, k), h) in on.iter_mut().zip(t).zip(held) {
-                    if h {
-                        *p = s.surface_point(k as usize, self.surface).unwrap_or(*p);
-                    }
-                }
-                c.on = Some(on);
-            }
         }
+        // A boundary point has its mesh index from the start; an inner one is the surface's
+        // point at its `uv` ([`Points::mesh`]).
+        let held = t.map(|k| s.mesh.get(k as usize).copied().flatten().is_some());
+        let mut on = None;
+        if held.iter().any(|&h| h) {
+            let mut at = c.at;
+            for ((p, k), h) in at.iter_mut().zip(t).zip(held) {
+                if h {
+                    *p = s.surface_point(k as usize, self.surface).unwrap_or(*p);
+                }
+            }
+            on = Some(at);
+        }
+        // A sampled bound reads the bend from the surface's points and shows the edge points'
+        // gaps itself ([`crate::sampled::sag`]); a proved one bounds the surface's distance
+        // from the triangle through the surface's points, so the mesh, whose boundary corners
+        // are the edge points, lies within that bound plus the farthest corner's gap (PF4016):
+        // the most the shown mesh is off the surface, as under the sampled bound.
+        let edge = if self.rims {
+            c.on = on;
+            0.0
+        } else {
+            on.map_or(0.0, |on| {
+                c.at.iter()
+                    .zip(on)
+                    .fold(0.0, |m: f64, (a, o)| m.max(a.distance(o)))
+            })
+        };
         // A triangle whose sides are all within the resolution is a point to the body: it
         // lies within its longest side of its corners, which are on the surface, and its normal
         // says nothing (slivers where edges meet closer than the zone).
@@ -858,7 +874,12 @@ impl Reader<'_> {
             }));
         }
         match (self.bound)(&c) {
-            Some(h) if !along_ruling(&c, longest, self.size, self.surface) => Some(Read::Holds(h)),
+            Some(h) if !along_ruling(&c, longest, self.size, self.surface) => {
+                Some(Read::Holds(Held {
+                    sag: h.sag + edge,
+                    ..h
+                }))
+            }
             _ => {
                 // A boundary side that fails alone holds the triangle out whatever is put
                 // inside: it is cut instead of a point added.
@@ -1676,8 +1697,9 @@ impl Points {
         self.pole.push(pole);
     }
 
-    /// Makes room to keep each point's [`Points::surface_point`]: for a face whose triangles
-    /// mark their boundary corners ([`Corners::on`]), once per round of [`refine`].
+    /// Makes room to keep each point's [`Points::surface_point`], read at a triangle's boundary
+    /// corners ([`Corners::on`], and a proved bound's corner gaps, PF4016), once per round of
+    /// [`refine`].
     fn keep_surface_points(&mut self) {
         self.surface.resize_with(self.uv.len(), OnceLock::new);
     }
@@ -2275,9 +2297,7 @@ pub(crate) fn refine(
         live = None;
         loop {
             stop.check()?;
-            if rims {
-                s.keep_surface_points();
-            }
+            s.keep_surface_points();
             let held = live.as_ref().map_or(0, |l| l.cdt.len());
             if live.is_none() {
                 s.xy.clear();

@@ -380,7 +380,6 @@ fn blend_the_arc_top_edge_and_the_top_front_edge() {
 /// PF3032: the arc's top edge and the front's top edge rounded 2 one after the other, either
 /// way round, check clean in full.
 #[test]
-#[ignore = "PF3032: Full check leaves the arc and front rounds' faces undecided (FacesCross)"]
 fn the_arc_top_and_the_front_rounded_in_turn_check_clean() {
     let body = part();
     for (first, then) in [(arc_top(), tf()), (tf(), arc_top())] {
