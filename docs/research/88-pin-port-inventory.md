@@ -119182,3 +119182,37 @@ The tip is 68-70% cheaper where main ended undecided, 7.4% cheaper on the moved 
 
 - retries: none. slow-downs: plain R2 r1 e -5e-6 +0.0044% over main (measured); none else. sampled: none. pin-shape: none. solidcore bugs: none new (the pin's SMLib check rejects three of these half turns it builds; not filed, its validity is not a check scx ports).
 - Other checks: difftest `t_rig::rig_corpus_progress` passes (SCCACHE_RECACHE once); scx-check 414 tests, scx-make `sweep::` 141 pass; clippy scx-check scx-make `-D warnings`; `cargo xtask lint`.
+
+## PF3541 fix round 2 (12-06, bend-loops-fix-2)
+
+**Review 3.** The frame-free readings along the normal (`D` there clear of zero, monotone with one strict sign at both ends, or bending one way with both ends strictly on the side it bends from) say only that the two pieces do not meet in space. Below the allowance along the normal two edges can still cross in the face: on the plane `z = 0`, `a = (x, s x + c x^3 / 6, h)` and `b = (x, 0, -h)` with `2h` under the allowance cross once at `x = 0` and part across the face past it at both arms' ends. Where curvature made the search frame's window round the crossing `Cut`, the reading along the normal dropped it, and the windows beside it read clear across in the search frame: the crossing was lost and the pair read clean (480-case grid `s` 1e-5..3e-3, `c` 0.1..10, `h` 1e-6..9e-6, 4 splits: main 160 found / 320 `Precision` / 0 clean; the reviewed tip 160 / 195 / 125 clean).
+
+**Fix (`Pair::clear_across`).** The frame-free readings are taken only where the search frame's window bounds the crossings in the face: its `D` has one strict sign at both ends and `across` (its `D` over the window) keeps within the allowance (an even number of crossings in the window, each loop no deeper than `across`), or one end of the window is a stop at a vertex both edges share with `hypot(D over the window along the normal, across)` within the end's allowance (every crossing's arms back to the vertex keep within it, as the search frame's stop asks). Otherwise the pair stays `Cut`. The stop and dip readings (each needing a shared-vertex stop) are unchanged. Since every reading now needs one of the two, the reading is not tried (no graphs, no budget) where the search frame's ends are not one strict sign within the allowance and the pieces share no vertex; this changes no outcome (census identical with and without it) and keeps the cost where it fails at main's.
+
+**What it gives up.** The far frame's half turns past the axis: the spindle wall's two meridians lie in one plane through the wall's normal, so their gap across the face is zero, and in a frame far from the origin its enclosure straddles zero at every window's ends; the parity cannot be read there, and the pair is left undecided as on main (40 census cases: shapes arc-pi, circle-cw, circle-far-vertex, two-quarters x far x 5 sizes x e +1e-9, +1e-7). Deciding them needs a reading that does not project along one normal (for instance the face's parameters, where the meridians lie half a period apart): a follow-up row, not this fix.
+
+**Tests.** scx-check `loops/tests.rs`: `an_offset_crossing_in_the_face_is_not_cleared_along_the_normal` (the review's 480-case grid; none cleared; fails on the reviewed tip with 125 cleared); helper `on_a_plane`, which `a_double_crossing_on_a_sloped_face_is_not_cleared_along_the_normal` now uses too. scx-make `tests/sweep.rs`: the far-frame half turns are again allowed their one `LoopsCross` (`assert_full_but_pf3541` and `meridians_of_a_spindle_wall` restored from main; `a_half_turn_far_from_the_origin_past_the_axis_checks_clean` renamed back to `..._leaves_only_pf3541_open`; in `a_turning_vertex_records_its_reach_over_the_inner_circle` frame 2 past by 1e-10, and `assert_past_the_axis`'s far half turns). The moved-frame and short-of-the-axis cases stay `assert_full`. No test removed. The review's harnesses (not checked in) on the tip are identical to main case by case: offset crossings (160 found, 320 `Precision`, 0 clean), transversal arcs off the face (the same 167 of 420), fixed-normal and NURBS-face double crossings, saddle crossings.
+
+**Census** (as in the section above, 3575 cases; only `loops.rs` differs between rows):
+
+| | clean | undecided | finding | refused |
+|---|---|---|---|---|
+| main c2cb95cfb3 (bend-loops-1) | 2372 | 621 | 0 | 582 |
+| reviewed tip 0c8f3d080f (bend-loops-fix-1) | 2980 | 13 | 0 | 582 |
+| this tip | 2940 | 53 | 0 | 582 |
+
+Case by case against bend-loops-1's runs: every case its tip 0c84fca491 cleared still clears but these 40, and no case clean on main c2cb95cfb3 is not clean here. This tip's census is the same with and without the early return.
+
+**Costs:** instructions:u, least of 3 processes, one pinned core, scx release profile, main fe67163fcd's `loops.rs` against this tip's in one tree (Full check = build-and-check run less build-only run); pin as in the section above.
+
+| case | main | tip | pin |
+|---|---|---|---|
+| far R100 r5 e 1e-9 | 2595433782 (undecided) | 2598518988 (undecided, +0.12%) | 331618316 |
+| far R2 r1 e 1e-7 | 2433021331 (undecided) | 2436371817 (undecided, +0.14%) | 358000623 |
+| tests' moved R100 r5 e 0 | 7498972637 (undecided) | 6946844360 (clean, -7.4%) | 539968513 |
+| plain R2 r1 e -5e-6 | 4014920953 | 4015075609 (+0.0039%) | 1592388056 |
+
+The two far cases cost what main does within 0.15% (the reading is tried only at the pieces that end at the poles); the round-1 figures there (846M, 738M) were the cases this round gives back.
+
+- retries: none. slow-downs: far R100 r5 e 1e-9 +0.12%, far R2 r1 e 1e-7 +0.14%, plain R2 r1 e -5e-6 +0.0039% over main (measured, all under 0.5%); none else. sampled: none. pin-shape: none. solidcore bugs: none new.
+- Other checks: difftest `t_rig::rig_corpus_progress` passes (SCCACHE_RECACHE once); scx-check `loops::` 11 tests, scx-make `sweep::` 136 pass; clippy scx-check scx-make `--all-targets -D warnings`; `cargo fmt --check`; `cargo xtask lint`.
