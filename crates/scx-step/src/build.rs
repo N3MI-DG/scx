@@ -482,6 +482,21 @@ fn named_face(why: &BuildError, body: &ImportedBody) -> Option<u64> {
         .map(|f| f.entity)
 }
 
+/// What a body planned as `planned` was built as: a surface model whose shells all close
+/// ([`ShellRole::Model`](crate::ShellRole)) is a solid, every face of it between material and
+/// the outside (rows PF3605 and PF3606); one with a sheet's face (a face with one shell on
+/// both sides) stays a sheet, a closed shell's material beside it or not.
+fn built_kind(planned: SolidOrSheet, body: &Brep) -> SolidOrSheet {
+    let sheet_face = body
+        .faces()
+        .any(|f| f.record().side(FaceSide::Front) == f.record().side(FaceSide::Back));
+    if planned == SolidOrSheet::Sheet && body.faces().len() > 0 && !sheet_face {
+        SolidOrSheet::Solid
+    } else {
+        planned
+    }
+}
+
 /// The built body of `parts`, after the import check, run on what is left of `work`.
 fn finished(
     body: &ImportedBody,
@@ -519,7 +534,7 @@ fn finished(
     Ok(Built {
         entity: body.entity,
         name: body.name.clone(),
-        kind: body.kind,
+        kind: built_kind(body.kind, &body_out),
         body: body_out,
         recognized: parts.recognized,
         raised: parts.raised,

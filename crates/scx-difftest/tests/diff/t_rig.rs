@@ -1285,3 +1285,121 @@ fn rig_saves_are_stable() {
         cases.len()
     );
 }
+
+/// A 31237 tilted-thread offset case (row PF3907, the pin's #31238 tests): its one call built,
+/// written as a record and read back, the body read again Full clean, with its volume.
+#[expect(
+    clippy::panic,
+    reason = "a test helper: a case that does not open or build fails the test"
+)]
+fn thread_offset_reopened(case_path: &str) -> (Brep, f64) {
+    let path = crate::pin_cases::kernel_cases().join(case_path);
+    let case: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let recs = records(path.parent().unwrap(), &case);
+    let doc = Document::default();
+    let opened = scx_rig::record::open(&tree(&recs["b1"]).unwrap(), &mut PlainCx::new().cx(&doc))
+        .unwrap_or_else(|l| panic!("b1 opens: {}", l.why()));
+    let call_ = &case["calls"][0];
+    let made = call(
+        "offset_faces",
+        &call_["params"],
+        &[Operand::opened(&opened.body, &opened.index)],
+        &doc,
+    )
+    .unwrap_or_else(|l| panic!("the offset builds: {}", land_text(&l)));
+    let [body] = made.as_slice() else {
+        panic!("one body, got {}", made.len());
+    };
+    let bytes = saved(body, &doc).unwrap_or_else(|w| panic!("the result saves: {w}"));
+    let back = scx_record::decode(&bytes, &doc, scx_record::Limits::DEFAULT).unwrap();
+    assert_eq!(checked(&back, &doc), Verdict::Clean);
+    let v = scx_volume(&back).unwrap();
+    (back, v)
+}
+
+/// The pin's `assert_thread_offset_lands_and_planes`: the crest (10) and root (8.6468) lands
+/// moved by `offset`, as cylinders about the thread's axis, and the shoulder (z = 155) and the
+/// cap (`cap`) planes square to it, each within 1e-5.
+fn assert_lands_and_planes(body: &Brep, offset: f64, cap: f64) {
+    use scx_surface::Surface;
+    for radius in [10.0, 8.646_835_306_586_814] {
+        let want = radius + offset;
+        assert!(
+            body.faces().any(|f| matches!(f.surface(),
+                Surface::Cylinder(c) if (c.radius().mm() - want).abs() < 1e-5)),
+            "no land of radius {want} at offset {offset}"
+        );
+    }
+    for height in [155.0, cap] {
+        assert!(
+            body.faces()
+                .any(|f| matches!(f.surface(), Surface::Plane(p) if {
+                    let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+                    (o.z - height).abs() < 1e-5 && n.x.abs() < 1e-5 && n.y.abs() < 1e-5
+                })),
+            "no plane at z = {height}"
+        );
+    }
+}
+
+/// The pin's volumes for the cases (solidcore at the pin, `Body::volume(1e-10)`), each read
+/// from the pin's own run of the case.
+const THREAD_PIN_VOLUMES: [(&str, f64); 3] = [
+    ("rounded-thread-moved-cap", 109_724.500_763_450_53),
+    ("thread-fixed-cap", 109_783.419_388_000_68),
+    ("thread-unrounded-moved-cap", 109_733.357_157_475_11),
+];
+
+fn thread_offset(name: &str) -> Brep {
+    let (body, v) = thread_offset_reopened(&format!("shell/31237-offset-tilted-{name}.json"));
+    let pin = THREAD_PIN_VOLUMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| *v)
+        .unwrap();
+    eprintln!(
+        "31237 {name}: scx volume {v}, pin {pin}, rel {:e}",
+        (v - pin) / pin
+    );
+    assert!(
+        ((v - pin) / pin).abs() < 1e-6,
+        "{name}: {v} against the pin's {pin}"
+    );
+    body
+}
+
+/// Moving the cap and flanks keeps the round at the cap, on its torus (centre z = 168 on the
+/// axis, major 8, minor 1.8) to 1e-5 at every point read, through the record.
+#[test]
+fn tilted_thread_offset_keeps_the_round_with_a_moved_cap() {
+    let body = thread_offset("rounded-thread-moved-cap");
+    assert_lands_and_planes(&body, -0.2, 169.8);
+    let on_torus = |f: scx_brep::Face<'_>| {
+        let Some(b) = f.uv_box() else { return false };
+        (0..=8).all(|i| {
+            (0..=8).all(|j| {
+                let uv = scx_num::vector2d::Point2::new(
+                    b.min().x + (b.max().x - b.min().x) * f64::from(i) / 8.0,
+                    b.min().y + (b.max().y - b.min().y) * f64::from(j) / 8.0,
+                );
+                let p = f.surface().point(uv);
+                let r = scx_num::fmath::hypot(p.x, p.y);
+                (scx_num::fmath::hypot(r - 8.0, p.z - 168.0) - 1.8).abs() < 1e-5
+            })
+        })
+    };
+    assert!(
+        body.faces().any(on_torus),
+        "the round at the moved cap is gone"
+    );
+}
+
+#[test]
+fn tilted_thread_offset_keeps_the_unrounded_cap_stationary_when_unselected() {
+    assert_lands_and_planes(&thread_offset("thread-fixed-cap"), -0.2, 170.0);
+}
+
+#[test]
+fn tilted_thread_offset_moves_the_selected_unrounded_cap() {
+    assert_lands_and_planes(&thread_offset("thread-unrounded-moved-cap"), -0.2, 169.8);
+}

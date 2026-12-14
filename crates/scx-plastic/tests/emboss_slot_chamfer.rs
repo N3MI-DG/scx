@@ -194,21 +194,20 @@ fn a_wrapped_slot_takes_a_chamfer_as_deep_as_the_slot() {
         }
     }
     assert_eq!(strips, 2);
-    // Full check: no finding. The undecided are the wrap's own (on the pocket before the
-    // chamfer: SsiRefused, RadialOrder) and, owed by row PF4228, two rails of the round ends:
-    // their pcurves reach the rim's v = 0.2 at the apex, past the wrapped wall's net box,
-    // so their gap is open (PcurveOffEdge, Precision) and so is the edge's face gap
-    // (Procedural). When PF4228 lands these four go and this test changes.
+    // Full check: no finding, and nothing undecided past the wrap's own (on the pocket before
+    // the chamfer: SsiRefused, RadialOrder). Row PF4228: the round ends' rails reach the rim's
+    // v = 0.2 at the apex, a few roundings past the wrapped wall's net box; their gap is read
+    // from the wall's definition there, so neither the rail's gap (PcurveOffEdge) nor the
+    // edge's face gap (Procedural) is left open.
     let found = with_cx(|cx| check(&body, cx, Scope::Full)).unwrap();
     assert!(found.list.is_empty(), "{:?}", found.list);
-    let (mut off, mut procedural) = (0, 0);
     for u in &found.undecided {
-        match u {
-            Undecided::PcurveOffEdge { .. } => off += 1,
-            Undecided::Procedural { .. } => procedural += 1,
-            Undecided::SsiRefused { .. } | Undecided::RadialOrder { .. } => {}
-            other => panic!("undecided past the wrap's own and PF4228's: {other:?}"),
-        }
+        assert!(
+            matches!(
+                u,
+                Undecided::SsiRefused { .. } | Undecided::RadialOrder { .. }
+            ),
+            "undecided past the wrap's own: {u:?}"
+        );
     }
-    assert_eq!((off, procedural), (2, 2), "PF4228's open rails");
 }

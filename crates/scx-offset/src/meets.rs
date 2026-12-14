@@ -57,6 +57,12 @@
 //!   surface). Continuing the base first would carry its meridian past the axis, where it is
 //!   no revolution, and leave the fitted definition a fold it cannot decide (row `PF1737`:
 //!   a bore through a spheroid, whose ellipse continued past its rims crosses the axis).
+//! - **A screw.** A net read as a screw sweep (`scx_surface::net_screw`: a thread's flank,
+//!   which SolidCraft records as a screw sweep and scx imports as its net), or a procedural
+//!   screw sweep, is offset as the pin offsets the definition (`ScrewOffsetSection`, #14683):
+//!   the screw of its offset generator on the face's own stations and `uv`, proved regular,
+//!   continued past its turn by the same screw and by the margins as a revolution's is (row
+//!   PF3907, ruled 12-14). The general route continued the flank's net past the axis.
 //! - **Within the net.** The replacement takes a new surface over the domain it is given
 //!   (it continues only the kept neighbours, `LO3n`), so every face ends inside its net: an
 //!   edge that would run past it does not close, and is refused as a gap.
@@ -81,7 +87,7 @@ use crate::error::{NetWhy, OffsetFacesError, OffsetSurfaceError};
 use crate::faces::offsets_by;
 use crate::margin::extension_margins;
 use crate::moved_round::{MovedRound, moved_round};
-use crate::surface::{Apex, Regular, Route, clamped, offset_with, revolved};
+use crate::surface::{Apex, Regular, Route, clamped, offset_with, revolved, screwed};
 
 /// An asked face's surface for the replacement, or why it has none.
 pub(crate) enum Meet {
@@ -240,14 +246,17 @@ pub(crate) fn continued_ruled(
 
 /// A NURBS face read as a revolution, offset by `along` as one on its own domain, then
 /// continued by its margins (module docs, "A revolution"), decided by the net before
-/// anything is fitted; `None` for any other face, a face not moved, and a revolution whose
-/// offset [`revolved`] does not give (those go to [`meet_surface`]). The join asks this
+/// anything is fitted; else a screw sweep (a NURBS net read as one, or a procedural one),
+/// offset as the screw of its offset generator on its own domain and continued the same way
+/// (module docs, "A screw"); `None` for any other face, a face not moved, and a revolution
+/// whose offset [`revolved`] does not give (those go to [`meet_surface`]). The join asks this
 /// first, of every face, so it knows which faces go through a continuation of their base
 /// before it decides how to continue them ([`keeps_normal`], row PF2946).
 ///
 /// # Errors
 ///
-/// [`revolved`]'s refusals (a fold, a collapse, the stop) and a missing box.
+/// [`revolved`]'s and [`screwed`]'s refusals (a fold, a collapse, regularity not proved, the
+/// stop) and a missing box.
 pub(crate) fn meet_revolved(
     face: Face<'_>,
     along: Length,
@@ -261,19 +270,36 @@ pub(crate) fn meet_revolved(
     // perf: the certified meridian fit (`offset_revolved`) is most of the spheroid ring's
     // 30-40G op against the pin's 2.3-4.2G (docs/13, PF1737; SD row asked). Under
     // `Proofs::Defer` the fit is the pin's sampled one (row PF2826), noted by the caller.
-    let Surface::Nurbs(_) = s else {
-        return Ok(None);
-    };
     if along.mm() == 0.0 {
         return Ok(None);
     }
-    let Some((made, bound)) = revolved(s, along, (aim, proofs), budget, stop)? else {
+    let made = match s {
+        Surface::Nurbs(_) => match revolved(s, along, (aim, proofs), budget, stop)? {
+            Some(made) => Some(made),
+            // A thread's flank read as its screw (row PF3907, ruled 12-14).
+            None => screwed(s, along, (aim, proofs), budget, stop)?,
+        },
+        // A screw sweep of scx's own takes the route as it is.
+        Surface::Procedural(_) => screwed(s, along, (aim, proofs), budget, stop)?,
+        _ => None,
+    };
+    let Some((made, bound)) = made else {
         return Ok(None);
     };
     let fb = face.uv_box().ok_or(OffsetSurfaceError::NoBox)?;
     let margins =
         extension_margins(face, distances, zone).map_or_else(SideMargins::default, |m| m.sides);
     let (net, _) = scx_surface::extend_by_side_margins(&made.surface, fb, margins);
+    // The replacement traces no procedural face: a screw's offset goes on its sweep's net (the
+    // screw's quadratic lift on the source's stations), as the pin's face is that net, its
+    // gap from the screw added to the fit's.
+    let (net, bound) = match (&net, made.route) {
+        (Surface::Procedural(p), Route::Screwed) => (
+            Surface::Nurbs(Arc::clone(p.shared_net())),
+            bound + p.bound(),
+        ),
+        _ => (net, bound),
+    };
     Ok(Some(Meet::Revolved {
         net,
         bound,

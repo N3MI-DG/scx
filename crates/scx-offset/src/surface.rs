@@ -34,7 +34,8 @@ use scx_nurbs::Approach;
 use scx_surface::blend::{NetError, NetFit, OffsetBlendError, StationCache};
 use scx_surface::{
     BlendSurface, Collapse, Cone, Definition, FaceRegion, Offset, OffsetError, Procedural,
-    ProceduralError, RevolvedError, Surface, UvMap, WholeBox, offset_revolved,
+    ProceduralError, RevolvedError, ScrewedError, Surface, UvMap, WholeBox, offset_revolved,
+    offset_screwed,
 };
 
 use crate::error::{OffsetSurfaceError, Part};
@@ -65,6 +66,9 @@ pub enum Route {
     /// meridian (research 74 §104, `CO22`), whose normal at a pole is the meridian's, on the
     /// same uv, the meridian's fold checked.
     Revolved,
+    /// A screw sweep (procedural, or a NURBS net read as one): the screw sweep of its offset
+    /// generator (row PF3907), on the same uv, proved regular.
+    Screwed,
 }
 
 impl Route {
@@ -77,6 +81,7 @@ impl Route {
             Self::Identity => "blend",
             Self::Defined => "procedural",
             Self::Revolved => "revolved",
+            Self::Screwed => "screwed",
         }
     }
 }
@@ -552,6 +557,38 @@ pub(crate) fn revolved(
         ))),
         Err(e) => from_revolved(e, d.mm()).map_or(Ok(None), Err),
         Ok(None) => Ok(None),
+    }
+}
+
+/// A screw sweep's offset as the screw of its offset generator, on the source's stations and
+/// `uv` (`scx_surface::offset_screwed`, the pin's `ScrewOffsetSection`, row PF3907): a
+/// procedural screw sweep as it is, a NURBS net where it reads as one (the gap between the net
+/// and its screw left with the input); `None` for any other surface. With the offset, the
+/// bound of its gap from the exact offset of the screw at the same `uv` (the generator's fit;
+/// its sampled estimate under [`Proofs::Defer`]).
+///
+/// # Errors
+///
+/// [`OffsetSurfaceError::Surface`] with [`OffsetError::Screwed`]: a focal fold, regularity
+/// not proved, the fit; the stop.
+pub(crate) fn screwed(
+    surface: &Surface,
+    d: Length,
+    (aim, proofs): (f64, Proofs),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(SurfaceOffset, f64)>, OffsetSurfaceError> {
+    match offset_screwed(surface, d.mm(), aim, proofs, budget, stop) {
+        Ok(Some(o)) => Ok(Some((
+            SurfaceOffset {
+                deferred: o.deferred,
+                ..SurfaceOffset::new(o.surface, UvMap::IDENTITY, Route::Screwed)
+            },
+            o.bound,
+        ))),
+        Ok(None) => Ok(None),
+        Err(ScrewedError::Stopped) => Err(OffsetSurfaceError::Stopped),
+        Err(e) => Err(OffsetSurfaceError::Surface(OffsetError::Screwed(e))),
     }
 }
 

@@ -5,8 +5,8 @@
 //! a line across it, crossing lines and a chain that ends on another's line in either order,
 //! a triangle with a line past its edge and the chains that bound nothing beside it, a floor
 //! and wall where the wall stays whole, a cut that splits a shared edge, and the slot dropped
-//! onto a half cylinder at two distances (its arcs' drops fitted, PF2963); refusals are
-//! tested here too.
+//! onto a half cylinder at two distances (its arcs' drops fitted, PF2963), and onto a
+//! frustum against the pin's area (PF4267); refusals are tested here too.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -22,20 +22,21 @@ use scx_boolean::{
     BooleanError, BooleanRefusal, Cut, DroppedRefusal, NoItems, Source, TrimRefusal,
     trim_by_dropped_curves,
 };
-use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, deferred};
 use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, RegionId, ShellId, ShellRecord,
     VertexId, VertexRecord,
 };
 use scx_curve::{Circle, Curve, Line};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Surface};
-use scx_testkit::bodies::made::block;
+use scx_testkit::bodies::made::{block, cone};
 
 fn frame(o: [f64; 3], z: [f64; 3]) -> Frame {
     let x = if z[2].abs() > 0.5 {
@@ -454,6 +455,89 @@ fn a_slot_drawn_farther_away_drops_onto_a_narrower_piece() {
         "inside {got} against {inside}"
     );
 }
+
+/// PF4267: the slot of [`slot`] (half width 3, drawn at y = 20) dropped square onto the wall
+/// of a frustum about z, radius 10 at z = 0 to 6 at z = 40 (the pin's `make_cone`): the wall's
+/// foot is closed (`fit_drop`'s cone), where main refused `NeedsFitter`. The pin's
+/// `trim_by_dropped_curves` keeps `PIN_SLOT_ON_FRUSTUM` inside (`make_cone([0; 3], 10, 6, 40)`,
+/// tolerance 1e-6, the kept body's area); here the piece inside is one face within
+/// [`slot_bound`] of it, and the rest (the wall's other piece with both caps) the body's area
+/// less it.
+#[test]
+fn a_slot_dropped_onto_a_frustum_cuts_out_the_pins_area() {
+    let doc = Document::default();
+    let b = cone(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        [10.0, 6.0].map(Length::from_mm),
+        Length::from_mm(40.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let all = area(&b);
+    let chains = [slot(3.0, 20.0)];
+    let bound = slot_bound(3.0);
+    let inside = dropped(&b, &chains, &[[0.0, 8.0, 20.0]]).unwrap();
+    assert_eq!(inside.body.faces().len(), 1, "inside: one face");
+    let got = area(&inside.body);
+    assert!(
+        (got - PIN_SLOT_ON_FRUSTUM).abs() < bound,
+        "inside {got} against the pin's {PIN_SLOT_ON_FRUSTUM}"
+    );
+    let rest = dropped(&b, &chains, &[[0.0, -8.0, 20.0]]).unwrap();
+    assert_eq!(
+        rest.body.faces().len(),
+        3,
+        "outside: the wall's piece and both caps"
+    );
+    let left = area(&rest.body);
+    assert!(
+        (left - (all - got)).abs() < bound,
+        "outside {left} against {}",
+        all - got
+    );
+}
+
+/// SD356: under `Proofs::Defer` (and `Sample`) the fitted ends' spans are estimated, not
+/// proved (`fit_drop` through `fit_within_under`): the slot on the frustum keeps the pin's
+/// area as under Prove, and the result lists the deferral (`Owed::FitWithin`, once); under
+/// Prove it lists none.
+#[test]
+fn a_deferred_drop_is_noted_on_the_result() {
+    let doc = Document::default();
+    let b = cone(
+        &frame([0.0; 3], [0.0, 0.0, 1.0]),
+        [10.0, 6.0].map(Length::from_mm),
+        Length::from_mm(40.0),
+        &doc,
+    )
+    .unwrap()
+    .body;
+    let chains = [slot(3.0, 20.0)];
+    let keep = [pt([0.0, 8.0, 20.0])];
+    for proofs in [Proofs::Prove, Proofs::Defer, Proofs::Sample] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let done = trim_by_dropped_curves(&b, &chains, &keep, &mut cx).unwrap();
+        let got = area(&done.body);
+        assert!(
+            (got - PIN_SLOT_ON_FRUSTUM).abs() < slot_bound(3.0),
+            "{proofs:?}: {got}"
+        );
+        let owed: Vec<Owed> = deferred(&done.body).into_iter().map(|(_, o)| o).collect();
+        match proofs {
+            Proofs::Prove => assert!(owed.is_empty(), "{owed:?}"),
+            Proofs::Defer => assert_eq!(owed, vec![Owed::FitWithin]),
+            // Sample also samples the imprint's pcurve gaps (its own fork).
+            Proofs::Sample => assert!(owed.contains(&Owed::FitWithin), "{owed:?}"),
+        }
+    }
+}
+
+/// The pin's area inside the slot on the frustum (module docs of
+/// [`a_slot_dropped_onto_a_frustum_cuts_out_the_pins_area`]).
+const PIN_SLOT_ON_FRUSTUM: f64 = 49.851_394_370_527;
 
 /// A closed curve cuts a sheet in two: inside 100 and outside 300; both picked keep 400 in two
 /// faces.

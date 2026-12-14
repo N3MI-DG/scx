@@ -1115,6 +1115,56 @@ impl Screw {
         if b.is_nan() { f64::INFINITY } else { b }
     }
 
+    /// The same screw over a turn that covers `to`: stations added past each end the turn does
+    /// not reach, as far apart as its widest span (at most `pi / 4`), so its own stations, and
+    /// with them the parameter on its turn, are kept. `None` where the turn covers `to`.
+    ///
+    /// # Errors
+    ///
+    /// [`ProceduralError::NotFinite`] for an end of `to` not finite;
+    /// [`ProceduralError::TooFine`] past [`Screw::most_spans`] spans.
+    pub(crate) fn turned_to(&self, to: Extent1d) -> Result<Option<Self>, ProceduralError> {
+        let (lo, hi) = (self.turn.min(), self.turn.max());
+        if to.min() >= lo && to.max() <= hi {
+            return Ok(None);
+        }
+        if !(to.min().is_finite() && to.max().is_finite()) {
+            return Err(ProceduralError::NotFinite);
+        }
+        let step = self
+            .stations
+            .array_windows::<2>()
+            .map(|&[a, b]| b - a)
+            .fold(0.0_f64, f64::max);
+        let most = most_spans(to.max().max(hi) - to.min().min(lo));
+        let past = |gap: f64| {
+            let n = (gap.max(0.0) / step).ceil();
+            if n <= most as f64 {
+                Ok(n as usize)
+            } else {
+                Err(ProceduralError::TooFine { spans: most + 1 })
+            }
+        };
+        // perf: one span per `step` of the extension, under the screw's cap.
+        let (before, after) = (past(lo - to.min())?, past(to.max() - hi)?);
+        if self.spans() + before + after > most {
+            return Err(ProceduralError::TooFine {
+                spans: self.spans() + before + after,
+            });
+        }
+        let gap_lo = lo - to.min();
+        let gap_hi = to.max() - hi;
+        let mut stations: Vec<f64> = (1..=before)
+            .rev()
+            .map(|i| lo - gap_lo * i as f64 / before as f64)
+            .collect();
+        stations.extend_from_slice(&self.stations);
+        stations.extend((1..=after).map(|i| hi + gap_hi * i as f64 / after as f64));
+        Unstationed::unit(self.origin, self.axis, self.pitch, self.law.clone())?
+            .stationed(stations)
+            .map(Some)
+    }
+
     /// The number of spans.
     pub(crate) fn spans(&self) -> usize {
         self.stations.len().saturating_sub(1)

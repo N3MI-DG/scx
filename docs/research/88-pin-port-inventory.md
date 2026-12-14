@@ -119712,6 +119712,69 @@ PF1270), so scx sent the flank to the general NURBS route. That route failed two
   `u = 13 pi`, down to 7e-15, and stops on the Greville defect after 50 fits.
 - Slice 2 (scx-offset) routes recognised nets and procedural screws through it.
 
+**Slice 2 (scx-offset): the screw route in the join.**
+
+- `meet_revolved` tries, in order:
+  - for a NURBS face: the revolved route, then `Route::Screwed`, which reads the net with
+    `net_screw` and offsets it with `offset_screwed`;
+  - for a procedural screw sweep: `Route::Screwed` directly.
+- The replacement traces no procedural face, so the screwed offset goes in as its sweep's
+  net. Its bound is the fit's bound plus the sweep's gap from its net.
+- `offset_screwed` now proves the offset regular before it fits, a port of the pin's
+  `certify_regular`:
+  - It proves `(W(C) x C') . V > 0` over the profile by interval enclosure, halving any
+    interval that straddles zero, within the pin's caps (16384 leaves, depth 48).
+  - A sign change is refused as `screwed_fold`, and an unproved interval as
+    `screwed_not_regular`.
+- `Procedural::extended` continues a screw sweep past its turn, using `Screw::turned_to`
+  with stations spaced by the widest span. Path sweeps are still refused.
+
+**Results on the five #31238 cases.** Volumes are within 1e-6 relative of the pin's:
+
+| case | rig before (main) | rig now | scx volume / pin |
+| --- | --- | --- | --- |
+| rounded-thread-moved-cap | refused (fit defect) | built truth | 109724.50076 |
+| thread-fixed-cap | refused | built truth | 109783.41939 |
+| thread-unrounded-moved-cap | refused | built truth | 109733.35716 |
+| rounded-thread-fixed-cap-inward | refused | unsupported (`offset_unsupported_topology_change`) | pin 109774.56 |
+| rounded-thread-fixed-cap-outward | failed | check-fails (CurveShape Radius, edge 13) | pin 110115.23 |
+
+- The two fixed-cap rounded cases now get past the flank. They stop where the pin uses its
+  screw_reach `round_end` / `rounded_seam` / `thread_extent`: the stationary cap (face 3)
+  and the exact round blend (face 4) would change topology.
+- The pin builds both cases, so they remain a parity gap, carried by the next slice.
+
+**Cost** (instructions:u, best of 3, one pinned core):
+- scx is the whole t_rig test: open, offset, save, Full check and volume.
+- The pin is its op alone.
+- On main, all five were refused after 60-170 s.
+
+| case | scx test (tip) | pin op |
+| --- | --- | --- |
+| rounded-thread-moved-cap | 354.4G | 28.34G |
+| thread-fixed-cap (unselected cap) | 315.0G | 23.88G |
+| thread-unrounded-moved-cap | 338.4G | 22.74G |
+
+- In the rig, the scx op takes about 25 s of a 42 s call. Nearly all of it is spent in
+  `scx_local::replace_faces_opened`, meeting the screwed net with its neighbours. The fit
+  and the regularity proof take about 1 ms.
+- This is a slow-down against the pin, recorded as an SD row. There is none against main,
+  which refused these cases.
+
+**Tests:**
+- `scx-surface` `tests/screwed.rs`:
+  - `an_offset_past_the_focal_fold_is_refused`;
+  - `a_screw_sweep_continues_past_its_turn`.
+- `scx-difftest` `t_rig`: the pin's three #31238 tests are ported, and each asserts a Full
+  clean reopen at the pin's volume within 1e-6:
+  - `tilted_thread_offset_keeps_the_round_with_a_moved_cap`;
+  - `..._keeps_the_unrounded_cap_stationary_when_unselected`;
+  - `..._moves_the_selected_unrounded_cap`.
+- No test is removed.
+
+retries: none. slow-downs: the three built cases cost far more than the pin (SD row). sampled:
+none. pin-shape: none. solidcore bugs: none new.
+
 ## PF4240 as built (12-06, area-slant-hang-1): a translated sweep along a straight line is the linear sweep
 
 **Case.** The rig's `sweep` with `frame: translate` sweeps a profile of two 5 x 5 squares
@@ -119836,3 +119899,95 @@ Sample builds the body Prove builds (5 faces, 7 edges); its two joined curved ed
 retries: none (a sample that cannot be read reports the proved bound; nothing runs again).
 slow-downs: none (Prove unchanged; `// perf: SD393` on `tightened`).
 sampled: JoinedGap prove+sample. pin-shape: none. solidcore bugs: none new.
+## PF3605 + PF3606 as built (12-06, step-closure-1)
+
+**Pin.** solidcore-step `Assembly::finish` (assembly.rs) decides a shell's closure from its edges' uses (`Assembly::closed`: every edge its faces' loops use has two uses or more), late, on the faces as read. Over `Kind::Model` (a `SHELL_BASED_SURFACE_MODEL`, a shell no body lists) each shell that closes bounds a region of material of its own and the body is a sheet only where none closes. A solid on an `OPEN_SHELL` is read as a solid. The file's `CLOSED_SHELL`/`OPEN_SHELL` name decides only how `topology::items` splits a model into bodies. Checked on the pin 22ba5d37ce with eight hand-written files (closed-only model, a `CLOSED_SHELL` box left open beside a sheet, an `OPEN_SHELL` cube, a `CLOSED_SHELL` box left open alone, a solid on an `OPEN_SHELL` cube, an open cube beside an open sheet, two closed cubes, a closed cube beside a `CLOSED_SHELL` box left open).
+
+**scx.** `ShellRole::Model` (scx-step `skeleton.rs`) marks a surface model's shells and unlisted shells, whatever the file names them. `Assembler::model_closure` (`assemble.rs`, first step of `finish_on`) counts each shell's edge uses: a shell that does not close becomes `Sheet`; one that closes keeps `Model` and gets a region of material in a sheet body (`shells()`), or every shell becomes `Outer` and the body `Solid` where all close. Faces built apart to be sewn (`join`) stay sheets (the sewing decides). `sheet_copies` and `pieces` count only sheets' faces. `Built::kind` is the body as built (`build.rs` `built_kind`); `ImportedBody::kind` stays the file's statement. The skeleton no longer refuses a solid on an `OPEN_SHELL`. `pieces` still splits a model by name as the pin's `items` does, but each piece is now a model of `Model` shells, so a `CLOSED_SHELL` that does not close is a sheet. All eight files now read as the pin reads them (on main: closed-only and two-closed models were sheets, the open-named cube a sheet, the `OPEN_SHELL` solid refused, the `CLOSED_SHELL` box left open beside a sheet unbuilt with `sides_disagree`).
+
+**Census.** 514 distinct STEP files on hand that hold a surface model, an `OPEN_SHELL` or a bodiless `CLOSED_SHELL` (685 distinct STEP files scanned on the main box; the servers' 6113 + 2717 files hold no further case by a structural scan), read main vs this tip: one file changes, a gate-log case of three `OPEN_SHELL`s in one model, two of which close: now two lumps (volume 1819.9) beside the sheet, as the pin's `Kind::Model` reads it (the pin itself refuses that file: pcurves fail on 14 of 20 faces). No other body changes.
+
+**Tests.** scx-step `tests/sc_b19/closure.rs` (new, 8): `a_surface_model_of_a_closed_shell_is_a_solid`, `a_surface_model_of_two_closed_shells_is_one_solid_of_two_lumps`, `a_closed_shell_whose_edges_do_not_close_beside_a_sheet_is_a_sheet`, `a_surface_model_of_a_closed_shell_left_open_is_a_sheet`, `a_surface_model_of_an_open_shell_that_closes_is_a_solid`, `a_solid_on_an_open_shell_that_closes_is_the_solid`, `a_closed_shell_beside_one_left_open_bounds_material_beside_a_sheet`, `a_surface_model_of_open_shells_is_a_sheet` (the pin's test of that name). Changed on purpose in `tests/synthetic.rs`: `solids_with_voids_and_sheets` expects a model's shell role `Model` (was `Sheet`); `bodies_that_cannot_be_read_are_skipped_with_a_reason_and_the_rest_are_read` now reads the `OPEN_SHELL` solid 'Open' (was skipped `wrong_type`), so three bodies and two skips. No test removed.
+
+**Costs:** instructions:u, import only (parse subtracted), least of 3, one pinned core, scx release test profile, main 10805eda1's scx-step against this tip's in one tree; pin = `read_solids` less parse.
+
+| case | main | tip | pin |
+|---|---|---|---|
+| closed-only model (cube) | 1623766 (sheet) | 3678438 (solid) | 7974101 |
+| two closed cubes | 3264051 (sheet) | 7371149 (solid, 2 lumps) | 15294135 |
+| closed cube + `CLOSED_SHELL` box left open | 3021301 (sheet) | 5078893 (lump + sheet) | 14117828 |
+| gate-log three-shell model | 5058793993 (sheet) | 5218838236 (2 lumps + sheet, +3.2%) | 307734391 (refused) |
+| closed box + open fin (split by name, unchanged) | 3979241 | 3985145 (+0.15%) | 22710740 |
+| one-face sheet model | 330822 | 332244 (+0.43%) | 1449034 |
+
+The first three grow because they now build and check material the main read left out; the last two are `model_closure`'s count on reads whose result is unchanged.
+
+- retries: none. slow-downs: unchanged reads pay the closure count, +0.15% and +0.43% measured; the gate-log model +3.2% for its two lumps now built. sampled: none. pin-shape: none. solidcore bugs: none new.
+- Open: a bodiless `Unlisted::Face` is still a plain sheet (no closure count); a mixed model sewn under `close_gaps` (`join`) is read as sheets; closure is counted on the faces as read, before walls and seams are rebuilt (the pin counts after its repairs), so a shell only those repairs close reads as a sheet here.
+### PF4228 as built (12-06): a pcurve past an in-volume wall's net box is read from the definition (area ph2-trim-raise slice 1)
+
+**Case.** `scx-plastic` `emboss_slot_chamfer` (PF4220): the stadium slot sunk 0.2 into a radius 22 cylinder by the exact wrap, its floor chamfered 0.2. The body builds 14/27/16 at the closed-form volume, but the Full check left 2 PcurveOffEdge (`[0, inf]`, Precision) and 2 Procedural undecided on the round ends' rails.
+
+**Cause.** The wrapped wall is an in-volume surface (the bend of the extruded slot wall) read through its fitted net (`Way::Net` with a `NetPad`). Its net box ends at `v = 0.1999999999999994`, the rounding of `22 - 21.8`. Each rail pcurve touches the rim at the apex through three equal control points at `v = 0.2000000000000034` (and `0.20000000000000068` on the other end): 4e-15 past the box, 2.2 times `EDGE_SLACK` there. `kept_in` proves nothing on a padded net with no period unless the points are in the box exactly, so every enclosure at the apex left the box, and `PcurveOnNurbs` made that point and piece unbounded: the search could only end Undecided, and the edge's face gap after it was Procedural.
+
+**Pin.** `solidcore::surface::surface::exact_pieces::eval_offset_on_net` / `eval_offset_allow_ext_oob`: where a span's uv enclosure leaves the net's domain, the pin reads the surface's extension net there (an extendable offset), or clamps the enclosure into the domain (any other). The pin builds the case and its validity is empty (88 PF4220).
+
+**Fix** (`scx-surface` `gap/nurbs.rs`, `gap.rs`). `PcurveOnNurbs` carries `past`: for a procedural surface read through its net whose definition is read past the net's box (`reads_past_box`: an in-volume surface over an analytic or NURBS base; the volume map is defined everywhere, a NURBS base continues by its end pieces as the rest of the gap code reads it), a point or piece whose enclosure leaves the box is bounded by the direct enclosure of `|S(p) - C(t)|` from the definition (`Procedural::eval` in `Ivl`), not left unbounded. This is the pin's extension read, with the surface's own definition as the extension. Inside the box nothing changes (net plus bound). Blends, offsets, draft walls and in-volume surfaces over a procedural base keep their box (Undecided past it): their definitions read a solve or a fit there. The pin's clamp for a non-extendable surface is not ported: it bounds `S(clamp(p))`, not the trim's own image, so it is no proof. No tolerance, constant or retry: the past-box read is chosen by the enclosure, before any bound is given, and the direct enclosure narrows with the piece, so the search ends where the curve leaves the box by roundings.
+
+**Result.** Full check: list empty, and the only undecided left are the wrap's own (SsiRefused, RadialOrder, present on the pocket before the chamfer). The body, volume and strips are unchanged.
+
+**Tests.**
+- `scx-surface` `gap::tests::a_pcurve_a_rounding_past_an_in_volume_box_is_bounded_by_its_definition` (new): a bent oblique plane (in-volume, net within 1e-6), an iso-line pcurve on the box's top edge, 4e-15 past it and 1e-9 past it, against the chord of its image: each bracket finite and above the gap at 65 samples. It fails on main (the 4e-15 copy is Undecided).
+- `scx-plastic` `a_wrapped_slot_takes_a_chamfer_as_deep_as_the_slot` (changed on purpose): it asserted the 2 PcurveOffEdge + 2 Procedural owed by this row; it now asserts no undecided but the wrap's own.
+- No pin test: the pin's offset-lift tests (`certified_lift_checks_supremum_on_plane_bspline_and_offset`) are on offset surfaces with an extension base, which scx does not read past the box (see above). Removed: none.
+
+**Costs** (instructions:u, least of 3, one pinned core, server-side, test profile; base = this tree with `past` off):
+
+| case | main | tip | pin |
+|---|---|---|---|
+| emboss_slot_chamfer whole test (pocket, chamfer, mass, Full check) | 118,311,972,263 (4 undecided) | 82,479,925,927 (clean, -30.3%) | not run (the pin's validity is not this check) |
+| chamfer op alone (pocket+chamfer less pocket) | 56,696,149,523 | 56,695,805,925 (-0.0006%) | 11.81G (88 PF4220, release; scx release op 32.70G there) |
+
+The check's open search at the apex was the 35.8G saved. The op does not reach the past-box read.
+
+- retries: none. slow-downs: none measured (the op is unchanged; the check is 30% cheaper); work added: one definition enclosure per point or piece whose enclosure leaves a padded net's box, only on in-volume surfaces. sampled: none. pin-shape: none. solidcore bugs: none.
+- Mapping: `exact_pieces::eval_offset_allow_ext_oob` -> `scx_surface::gap::nurbs::PcurveOnNurbs::past_box` (partial: the in-volume definition past the box; an offset's extension net is not read); `exact_pieces::eval_offset_on_net` -> `scx_surface::gap::pcurve_edge_gap` (replaced; the clamp branch not ported, not a proof).
+
+## ph2-drop-trace slice 1 as built (12-14, area-ph2-drop-trace): PF4267 a drop onto a cone or a horn torus, SD356 the drop fit deferred
+
+- Case: `trim_by_dropped_curves` with a curve dropped onto a cone's wall (PF4267: the pin's `DropAndTrimCurve` marches it, `drop_curves` of a line onto `make_cone(0,10,4,10)` gives two cubic pieces split at the seam). On main `fit_drop` took a cylinder, a sphere and a ring torus only; a cone or a horn torus refused `NeedsFitter`.
+- Pin: `surface_drop_lib::p3::Surface::drop_curve_base_in` and `surface_tracer::trace_curve_base` (with `SurfaceDropCurve::next_point`, `span_deviation`, `compute_point_values_with_prev`) march the drop in uv: each foot by a local solve from the previous one, the tangent the curve's projected onto the tangent plane, each Hermite span accepted at 5 sampled inner points within the approximation tolerance, then lifted.
+- Change, Prove arm (`scx_surface::drop_fit`): the cone and the horn torus get their closed-form foot, as the cylinder, sphere and ring torus have (`Foot::Cone`: `v = ((rho - r) k + h) / (1 + k^2)` on the nappe, the apex where `r + k v <= 0` is not a single foot; `Foot::Torus` now also takes `R == r`, its pole on the axis). The foot is evaluated in f64, intervals and jets, and the fit (FT3's halving search) certifies every span against it, as for the other kinds. A curve within its clearance of the axis, the apex or the centre circle refuses `NoSingleFoot`, as before.
+- Change, Defer/Sample (SD356): `fit_drop` fits through `fit_within_under` with the caller's proofs; under Defer and Sample each span's certificate is its sampled estimate (bound site `FitWithin`, the pin accepts its spans by samples, `TestSpanAccuracy`), and `trim_by_dropped_curves` notes the deferral once on the result (`Cx::defer_at(FitWithin, None)`, settled at the end of the op). Default (Prove) unchanged.
+- Not taken (slice 2): a NURBS face or a procedural one (a spindle torus's apple or lemon is a revolution in scx), still `NeedsFitter`; its Sample arm is the pin march under Owed `DropTrace` (216, pending).
+- Results: the slot (3 x 20) dropped onto a frustum (radii 10 and 6, height 40) keeps the pin's inside area, 49.851394370527, within the slot bound (Prove, Defer and Sample); the outside pick gives 3 faces, area equal to the whole wall less the inside, as the pin.
+- Tests: `scx-surface` `tests/drop_fit.rs`: drops onto two cones (one of negative slope) within the tolerance, checked against the surface's own inversion; a line past a cone's apex refuses `NoSingleFoot`; a line onto a horn torus; a NURBS surface still refuses `NoFitter` (replaces `a_curve_through_the_axis_and_a_cone_are_refused`, whose cone half now builds on purpose; its axis half is kept). `scx-boolean` `tests/trim_dropped.rs`: the slot on the frustum against the pin's area, and the deferral noted (Defer: exactly `FitWithin`; Sample: `FitWithin` among the imprint's own `PcurveEdgeGap`; Prove: none).
+- Cost (instructions:u, cpu_atom + cpu_core, one pinned core, best of 3, release; op = run minus load, one op per process): slot on frustum: main refused (0.01M) / tip Prove 758.1M / tip Defer 90.3M / pin 556.8M. Slot on cylinder (SD356's case, r10 h40): main 853.6M / tip Prove 853.8M (+0.02%) / tip Defer 78.4M / pin 644.1M. Under Defer the drop is 0.16x (frustum) and 0.12x (cylinder) the pin; under Prove 1.36x and 1.33x.
+- retries: none. slow-downs: none added (Prove on a cylinder as on main; the frustum was refused on main and is 1.36x the pin under Prove, the certified interval fit, SD356's cause; under Defer it is below the pin). sampled: `fit_drop` (bound site FitWithin, Prove arm + Defer/Sample arm, both built; the NURBS/procedural drop is pending, Owed DropTrace, slice 2). solidcore bugs: none. pin-shape: none (closed-form feet in place of the pin's march on analytic kinds, one route with the existing kinds).
+## ph2-tess port slice 1 as built (12-06): the Sample arm of an edge's curve samples
+
+Phase 2 sample port, tessellation family (coord's ph2-tess list). The pin draws a curve with no face (`solidcore_tess::curve::curve_points`) by bisecting it until the sag measured at each segment's quarter points holds the chord (`mesher::edges::bisect`), with no enclosure of the curve. scx's `sample_edge_curve` (PF2886) had only the proved count, whose NURBS enclosures cost seconds on a long lofted rim (SD354).
+
+**Built.** `scx_tess::sample_edge_curve(edge, spec, proofs, budget, stop)` takes the mode. Under `Proofs::Sample` a NURBS curve goes through `edge::bisected`, the display plan's existing Sample arm of the edge chord (PF3519), so no new sampling code; lines and conics keep their closed forms; Prove and Defer are unchanged, bit for bit. `EdgeSamples::owed()` names `Owed::SampledEdgeChord` on sampled samples (their `chord()` is the largest sag measured, not a bound); it is `None` everywhere else. `sample_edge_for` takes how its NURBS curve is held (`Quality`) as an argument instead of reading it from the grids, so the curve-only call can choose it; the plan passes its grids' as before. The mode is read in `sample_edge_curve` (a second MODE_READERS listing beside `display_plan`'s, both on the pending site SampledEdgeChord 202; PF3773 forks them).
+
+**Callers.** Only callers of `sample_edge_curve` that pass `Proofs::Sample` reach the arm (none in scx today; SolidCraft's edge-name and save-stamp sampling once it passes its mode). The default is unchanged.
+
+**Mapping.**
+- `solidcore_tess::curve::curve_points -> scx_tess::edge::sample_edge_curve (partial: prove+sample, Sample arm pending; a free curve with no edge still has no entry, PF3497)`
+- `solidcore::curve::curve::p1::Curve::tessellate_base -> (no display port: kernel-internal curve sampling for trimming_tools, face p3, brep p1, each replaced in its own op)`
+- `solidcore::curve::curve::p1::Curve::approximate_curve -> (not tessellation: a curve fit, PT46; dropped from this family)`
+- `solidcore::surface::surface::p9::Surface::find_splits_at_depth`, `SurfaceCache::subdivide_by_block`, `SurfaceCache::test_against_tolerances -> (not this family: the SmSurfaceCache tree is the pin's subdivision tree for surface intersection, ray fire and blend, not its display mesh; any sampled gap there belongs to the intersection families)`
+
+**Cost** (instructions:u, one pinned core, least of 3, scx release profile, op = run less the loft-only run; SolidCraft's 28-section fuselage, scx loft 3 faces / 3 edges, `MeshTolerance::display_of(1045.79)`, all edges):
+
+| | op | segments |
+|---|---|---|
+| Prove (= main's path) | 4,905.7M | 123 |
+| Sample (this slice) | 0.560M | 127 |
+| pin `curve_points`, its loft of the same Bezier sections (54 faces, 156 edges) | 12.03M | |
+
+**Rows.** SD354: improved under Sample (4.906G -> 0.56M, the pin 12.0M for its 156 edges); Prove/Defer untouched, so the row stays open for those modes. PF3497, PF3773, PF3628, PF1539, SD286: untouched.
+
+**Tests.** scx-tess `nurbs.rs` `curve_samples_under_sample_bisect_a_nurbs_edge_and_say_so` (lofted fuselage at two specs and the bumped block: NURBS edges owe SampledEdgeChord, points on the curve in order, closed edges at least four segments, the curve read 32 times per segment stays within the chord; other kinds and Defer equal Prove bit for bit). The pin's `curve_points` tests: `a_curves_points_stay_within_the_tolerance_and_end_on_its_ends` and the closed-curve four-segment start are covered by this test and PF2886's; `a_straight_spline_is_one_chord_and_a_bad_interval_is_refused` and the closed periodic B-spline test stay not portable until a free-curve entry exists (PF3497; test-gaps line from PF2886). Removed: none.
+
+- retries: none. slow-downs: none (Prove/Defer paths unchanged; Sample is new and faster). sampled: `scx-tess/src/edge.rs` `sample_edge_curve` -> `bisected`, Owed::SampledEdgeChord (202), pending (the Prove arm is the existing proved count; a fork is PF3773). pin-shape: none. solidcore bugs: none.

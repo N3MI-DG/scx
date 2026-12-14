@@ -25,8 +25,8 @@ use scx_num::units::Accuracy;
 use scx_num::vector3d::Point3;
 
 use super::Assembler;
+use crate::ShellRole;
 use crate::import::Note;
-use crate::{ShellRole, SolidOrSheet};
 
 /// The root of `i`'s set, halving the path to it.
 fn root(parent: &mut [usize], mut i: usize) -> usize {
@@ -77,9 +77,9 @@ impl Assembler<'_> {
     /// so the file's one shell is read as the sheets it is made of (the pin and SolidCraft read
     /// the same faces as one sheet body).
     pub(super) fn pieces(&mut self) {
-        let sheet = self.kind == SolidOrSheet::Sheet;
         let mut k = 0;
         while let Some(&plan) = self.shells.get(k) {
+            let sheet = plan.role == ShellRole::Sheet;
             let parts = if plan.role == ShellRole::Void {
                 Vec::new()
             } else {

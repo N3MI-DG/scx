@@ -2951,6 +2951,10 @@ pub fn pcurve_edge_gap(
         curve,
         net: pad,
         kept: nurbs::kept_in(n, pcurve, pad.is_some()),
+        past: match surface {
+            Surface::Procedural(p) if pad.is_some() && nurbs::reads_past_box(p) => Some(p),
+            _ => None,
+        },
     };
     let cells = compose::PcurveOnCells(&field);
     if cells.composes() {

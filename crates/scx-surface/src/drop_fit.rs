@@ -11,10 +11,11 @@
 //! |---|---|---|
 //! | cylinder, radius `r` | `o + h z + r w / abs(w)` | on the axis |
 //! | sphere, radius `r` | `o + r q / abs(q)` | at the centre |
-//! | ring torus, radii `R > r` | `c + r (p - c) / abs(p - c)`, `c = o + R w / abs(w)` the near centre | on the axis or on the centre circle |
+//! | ring or horn torus, radii `R >= r` | `c + r (p - c) / abs(p - c)`, `c = o + R w / abs(w)` the near centre | on the axis (a horn torus's pole is on it) or on the centre circle |
+//! | cone, radius `r` at `v = 0`, slope `k` | `o + v z + (r + k v) w / abs(w)`, `v = ((abs(w) - r) k + h) / (1 + k^2)` | on the axis, or where `r + k v <= 0` (the foot is the apex) |
 //!
 //! [`fit_drop`] fits `foot(curve(t))` over the curve's extent with FT3's halving search
-//! ([`fit_within`]) at the curve's own parameter, every span's distance from it certified
+//! ([`fit_within_under`]) at the curve's own parameter, every span's distance from it certified
 //! (the foot is evaluated over intervals and jets as the fit's certificate asks), within the
 //! approximation tolerance, half the zone (the pin drops within its `tolerance` and lifts
 //! within it again). The fit leaves and reaches its ends along the drop's own tangent there,
@@ -30,19 +31,21 @@
 //! |---|---|
 //! | `DropAndTrimCurve` over the face's parameter box: a march of drop points, each span accepted by its sampled `TestSpanAccuracy`, split where the drop leaves the box or crosses the seam | the foot in closed form at every parameter, one fit over the curve's extent, each span's distance proved; no box (the faces' trims cut the drop) |
 //! | `LiftCurve` of each traced uv curve to 3-D within `tolerance` | the fit is in 3-D; its pcurve is the imprint's ([`fit_pcurve`](crate::fit_pcurve)) |
-//! | a cone, a NURBS or another parametric surface | not taken here: [`DropFitError::NoFitter`] |
+//! | `DropAndTrimCurve` onto a cone or a horn torus: the same march | the foot in closed form (above), as on a cylinder (row PF4267) |
+//! | a NURBS or another parametric surface (a spindle torus's apple or lemon, a revolution) | not taken here: [`DropFitError::NoFitter`] |
 
 use std::sync::Arc;
 
 use scx_curve::{Curve, ParamShift};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::jet::Jet2;
 use scx_num::trig::Trig;
 use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
+use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within_under};
 
 use crate::Surface;
 use crate::pcurve::{CurveKind, DENSE, SurfaceKind};
@@ -52,8 +55,7 @@ use crate::project::Projected;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum DropFitError {
-    /// The surface is not one the fitter takes (a cone, a spindle torus, a NURBS or another
-    /// parametric surface): the drop still needs a fitter there.
+    /// The surface is not one the fitter takes (a NURBS or another parametric surface): the drop still needs a fitter there.
     NoFitter {
         /// The curve's kind.
         curve: CurveKind,
@@ -61,7 +63,7 @@ pub enum DropFitError {
         surface: SurfaceKind,
     },
     /// A point of the curve is within the zone of the points with no single foot (a
-    /// cylinder's or torus's axis, a sphere's centre, a torus's centre circle).
+    /// cylinder's, cone's or torus's axis, a sphere's centre, a torus's centre circle, the points whose foot on a cone is its apex).
     NoSingleFoot,
     /// The fit's search ended with its bound past the approximation tolerance.
     Unproven {
@@ -99,6 +101,13 @@ enum Foot {
         major: f64,
         r: f64,
     },
+    /// `r` the radius at `v = 0`, `k` the slope: the radius at height `v` is `r + k v`.
+    Cone {
+        o: Point3,
+        z: Vec3,
+        r: f64,
+        k: f64,
+    },
 }
 
 impl Foot {
@@ -116,14 +125,24 @@ impl Foot {
                 o: sp.axes().o,
                 r: sp.radius().mm(),
             }),
-            // A ring torus: a spindle's near meridian circle crosses the other's.
-            Surface::Torus(t) if t.major().mm() > t.minor().mm() => {
+            // A ring torus, or a horn torus (equal radii): the near meridian circle holds the
+            // foot. (A spindle torus is not a `Torus`: each part is a revolution.)
+            Surface::Torus(t) => {
                 let a = t.axes();
                 Some(Self::Torus {
                     o: a.o,
                     z: a.z,
                     major: t.major().mm(),
                     r: t.minor().mm(),
+                })
+            }
+            Surface::Cone(c) => {
+                let a = c.axes();
+                Some(Self::Cone {
+                    o: a.o,
+                    z: a.z,
+                    r: c.radius().mm(),
+                    k: c.slope(),
                 })
             }
             _ => None,
@@ -163,6 +182,16 @@ impl Foot {
                 let d = sub(p, c);
                 along(c, T::lift(r) / len(d), d)
             }
+            // The foot in `p`'s meridian half-plane: `(abs(w), h)` taken square onto the
+            // generator `(r + k v, v)`.
+            Self::Cone { o, z, r, k } => {
+                let o = lift(o);
+                let (w, h, z) = split(sub(p, o), z);
+                let rho = len(w);
+                let (r, k) = (T::lift(r), T::lift(k));
+                let v = ((rho - r) * k + h) / (T::lift(1.0) + k * k);
+                along(along(o, v, z), (r + k * v) / rho, w)
+            }
         }
     }
 
@@ -175,11 +204,23 @@ impl Foot {
         match self {
             Self::Cylinder { o, z, .. } => off_axis(o, z),
             Self::Sphere { o, .. } => (p - o).length(),
+            // Off the axis (which holds a horn torus's pole) and off the centre circle.
             Self::Torus { o, z, major, .. } => {
                 let q = p - o;
                 let h = q.dot(z);
                 let rho = (q - z * h).length();
                 rho.min(scx_num::fmath::hypot(rho - major, h))
+            }
+            // Off the axis, and short of the line through the apex square to the generator in
+            // `p`'s half-plane (past it the foot is the apex): `p`'s distance from that line is
+            // its foot's from the apex, `(r + k v) sqrt(1 + k^2) / abs(k)`.
+            Self::Cone { o, z, r, k } => {
+                let q = p - o;
+                let h = q.dot(z);
+                let rho = (q - z * h).length();
+                let v = ((rho - r) * k + h) / (1.0 + k * k);
+                let apex = (r + k * v) * scx_num::fmath::hypot(1.0, k) / k.abs();
+                rho.min(apex)
             }
         }
     }
@@ -213,9 +254,15 @@ impl CurveFn<3> for Dropped<'_> {
 /// cubic B-spline at `c`'s own parameter over `ce`, within `res.approx()` of the exact drop
 /// at every parameter, proved.
 ///
+/// Under [`Proofs::Defer`] and [`Proofs::Sample`] each span's certificate is its sampled
+/// estimate ([`fit_within_under`], bound site `FitWithin`; the pin accepts each span of its
+/// drop by samples, `TestSpanAccuracy`), and the basis returned is that deferral, for the
+/// caller to record; `None` under [`Proofs::Prove`], where every span is proved (rows SD356,
+/// PF4267).
+///
 /// # Errors
 ///
-/// [`DropFitError::NoFitter`] for a cone, a spindle torus, a NURBS or another parametric
+/// [`DropFitError::NoFitter`] for a NURBS or another parametric
 /// surface; [`DropFitError::NoSingleFoot`] for a curve that meets (within the zone) the
 /// points with no single foot; [`DropFitError::Unproven`] when the search ends past the aim;
 /// [`DropFitError::Fit`] for the fitter's refusals, the budget and the stop flag.
@@ -224,9 +271,10 @@ pub fn fit_drop(
     ce: Extent1d,
     s: &Surface,
     res: Resolution,
+    proofs: Proofs,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Projected, DropFitError> {
+) -> Result<(Projected, Option<Basis>), DropFitError> {
     let Some(foot) = Foot::of(s) else {
         return Err(DropFitError::NoFitter {
             curve: CurveKind::of(c),
@@ -270,7 +318,7 @@ pub fn fit_drop(
         start: held(ce.min()),
         end: held(ce.max()),
     };
-    let fitted = match fit_within(&source, &aim, budget, stop) {
+    let fitted = match fit_within_under(&source, &aim, proofs, budget, stop) {
         // The foot is undefined only on the set of no single foot.
         Err(FitError::SourceNotFinite { .. }) => return Err(DropFitError::NoSingleFoot),
         r => r?,
@@ -281,12 +329,15 @@ pub fn fit_drop(
             ended: fitted.ended,
         });
     }
-    Ok(Projected {
-        curve: Curve::Nurbs(Arc::new(fitted.curve)),
-        extent: ce,
-        from: ce,
-        kept: Some(ParamShift::NONE),
-    })
+    Ok((
+        Projected {
+            curve: Curve::Nurbs(Arc::new(fitted.curve)),
+            extent: ce,
+            from: ce,
+            kept: Some(ParamShift::NONE),
+        },
+        fitted.deferred,
+    ))
 }
 
 /// The least clearance of the curve over `ce`: [`DENSE`] even samples, each sample lower
